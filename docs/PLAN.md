@@ -275,7 +275,7 @@ private-view support follows without changing the parity target:
 |---|---|---|
 | **M0 — Audit and design** | Legacy inventory, architecture, key design decisions and verification approach | All existing capabilities accounted for; major risks and extension boundaries understood |
 | **M1 — Working core** | Core engine, representative game support, platform abstraction, minimal UI, safe deploy/restore | End-to-end installation, deployment and restoration with meaningful recovery tests |
-| **M2 — Essential workflows** | Complete P0 on Linux and Windows, including onboarding and settings | P0 behaviour verified on both platforms |
+| **M2 — Essential workflows** | [Skyrim SE desktop essentials](superpowers/specs/2026-11-23-m2-desktop-essentials-design.md), including onboarding and editable profiles | Installed real-game smoke on Linux and Windows |
 | **M3 — Major integrations** | P1 downloads, archives, sources and additional game handlers | P1 behaviour verified, including failures and recovery |
 | **M4 — Remaining parity and hardening** | Private views per platform, retained P2 functionality, broader compatibility, UX, recovery, security and performance | All retained capabilities verified before claiming full parity; regressions and recovery covered |
 

@@ -29,7 +29,7 @@ Core callers see operation inputs/outputs, not adapter plumbing. The M1 workspac
 
 ## Persistence and recovery
 
-**Recommendation:** Single local SQLite database for durable app metadata, revisions, and operation journal; store immutable payload, download partials, staging, backup data and captured files separately. SQLite WAL with `synchronous=FULL` is the starting proposal for durability-critical connections, not a claim that SQLite makes file edits transactional. Journal/schema migrations are forward-versioned and must not discard pending work. Use normal backups independent of SQLite sidecars; never copy a live WAL-managed database file alone as a backup.
+One local SQLite database owns registered paths and the recovery journal. [ADR 0007](adr/0007-editable-profiles-and-mod-folders.md) assigns current profile and mod state to editable files. Keep download partials, staging, backups and captured files outside the database. SQLite WAL with `synchronous=FULL` is not a claim that SQLite makes file edits transactional. Use normal backups independent of SQLite sidecars; never copy a live WAL-managed database file alone as a backup.
 
 See [ADR 0002](adr/0002-journal-external-effects-before-publication.md) for the rationale and the alternatives rejected.
 
@@ -49,10 +49,10 @@ Shared resolution produces a deterministic generation: logical winners, ownershi
 
 See [ADR 0001](adr/0001-resolve-deployment-before-placement.md) for how and why the responsibilities are separated.
 
-- **Two deployment strategies, chosen per title and OS.** (A) *Materialised:* copy-based in M1; in M2 add qualified hardlinks and symlinks using isolated mutable sources, not immutable library or recovery bytes. The [link contract](contracts/m2-physical-links.md) owns the capability rules; require approval for each fallback plan before writes. No fallback on ENOSPC, ordinary permission denial or unknown failure. (B) *Private view:* the title reads an overlay and the install is not written, so most conflict, displacement and restore work disappears for that route. Both are first-class users' choices; neither is the default for every game.
+- **Deployment strategies:** the [M2 design](superpowers/specs/2026-11-23-m2-desktop-essentials-design.md#copy-deployment-and-skyrim-settings) uses temporary materialised copy. Qualify later link and private-view routes separately against their actual needs; do not add fallback to M2.
 - **Private views are per-OS routes, not one portable component.** On Windows evaluate, in order: relocated materialised tree, the existing USVFS injection runtime, then ProjFS or WinFsp — each has different launch, anti-cheat, antivirus and dependency costs, and injection does not cover tools that bypass the hooked process. On Linux evaluate overlayfs or bind mounts inside a launch namespace, then FUSE, and prove Proton/Wine, Steam-launched titles, Flatpak and unprivileged-userns availability before claiming the route. Preserve the clean install on supported routes; report any hybrid root writes separately. Do not couple core to any candidate: a private view registers as a deploy method and a launch route through the existing seams, and no runtime ships before its licence, safe-failure and distribution gates.
 - **Generated files:** separate captured outputs from originals and immutable mod payloads. Offer provenance and explicit publish/promote actions. Private view teardown, physical restore, and rollback all preserve recovery evidence. Capture is not license to scan or delete broadly.
-- **User selection:** expose physical copy/hardlink/symlink and private game view as separate supported choices. Recommend based on the game, configured paths and runtime. Do not confuse a game-appropriate recommendation with an implementation priority, or make backend choices a requirement users have to understand.
+- **User selection:** expose only methods available for the game, paths and runtime. M2 has no method picker.
 - **Game specialization:** adapters map content and post-deploy work into explicit root intents or separately authorized tool workflows; multi-root operations use recoverable intents. Bethesda plugin order, BG3 mods/settings, RE invalidation, external loaders, and Wabbajack stock game are independent validation cases, not flags on one global game switch.
 
 ## Clients, throughput and trust

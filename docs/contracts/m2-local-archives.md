@@ -1,6 +1,6 @@
 # M2-I01: local archive admission and install
 
-**Status:** Draft. [M1-C02](m1-zip-library.md) owns baseline ZIP safety and publication. [Archive trace](../research/archive-crosswalk.md) is evidence for candidate coverage, not a shipped-format list.
+**Status:** Historical reader/variant proposal. The [M2 design](../superpowers/specs/2026-11-23-m2-desktop-essentials-design.md#archives) owns M2 format scope. Do not qualify the exploratory matrix below for M2. [M1-C02](m1-zip-library.md) owns baseline ZIP safety.
 
 ## Freeze one reader per qualified variant
 

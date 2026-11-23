@@ -1,6 +1,6 @@
 # M2 desktop workspace and essential settings
 
-**Status:** Interaction direction selected; packet contracts and fixtures below are drafts. No product or visual-layout approval implied. M2-G01 owns setup and path defaults; M2-P01 owns profile/modlist interactions and preferences; M2-I01 owns local install review; M2-D01/D02 and M2-L01 own deployment/recovery and launch effects. M2-A01 verifies the installed shell. [Inventory](../inventory.md) owns parity, not this screen map.
+**Status:** Superseded for M2 by the [M2 design](../superpowers/specs/2026-11-23-m2-desktop-essentials-design.md). Historical workflow notes only; do not freeze these fixtures or use this as visual direction.
 
 ## Navigation and authority
 

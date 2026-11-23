@@ -1,6 +1,6 @@
 # M2-D01: copy redeploy and recovery contract
 
-**Status:** Draft handoff, not execution approval. Consumes [M1 copy recovery](m1-recovery.md), [its oracle](../research/recovery-oracle.md), and the accepted M2-P01 profile contract. Files and names below are proposed until the predecessor tree and native directory effects are known. Refine this packet independently of the subsequent link modes and multi-root work.
+**Status:** Superseded for M2 by the [M2 design](../superpowers/specs/2026-11-23-m2-desktop-essentials-design.md#copy-deployment-and-skyrim-settings). Historical delta/cleanup proposal only; do not execute.
 
 ## Design
 

@@ -1,6 +1,6 @@
 # M2-D02: physical link methods and fallback
 
-**Status:** Fallback consent selected; native contract and routes are drafts. Consumes [copy redeploy](m2-redeploy.md) and the [filesystem proof matrix](../research/filesystem-support.md). M2-D03 owns added filesystem/driver qualification.
+**Status:** Deferred out of M2. Historical design candidate, not a packet. Revisit against measured needs when qualifying link modes; do not assume the copy-delta or fallback design below is a prerequisite. See the [M2 design](../superpowers/specs/2026-11-23-m2-desktop-essentials-design.md).
 
 Preserve Hardlink → Symlink → Copy as the order of recommendations when a method is **known unsupported**. Each fallback needs explicit approval for this plan, including when more than one target changes method. No remembered fallback permission. The alternative, a saved per-instance fallback, would preserve unattended convenience but was not selected. Do not rewrite the requested preference from a single approved plan. No private-to-physical fallback.
 

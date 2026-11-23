@@ -24,7 +24,7 @@
 - Prior backup or root unavailable during restart: leave state actionable, never rediscover a different writable root and continue. M1-R02, M2-D01.
 - Package filename appears equivalent on only one filesystem: refuse ambiguous candidates without changing user files. M1-R01, M2-I01.
 - Provider replaces the object during restart/resume: stale partial or approval cannot be reused. M3-S01, M4-S01, M4-S03.
-- Game/tool writes through its deployed path: never corrupt the original or immutable payload through an alias. M2-D02, M4-X01, M4-X02.
+- Game/tool writes through its deployed path: preserve the original and keep library bytes independent of the deployed copy. M2-D01, M4-X01, M4-X02.
 - Last parity gap hidden by compatible UI or broad green tests: require a positive witness per retained outcome and supported route. M0-A04, M4-A04.
 
 ## Checkpoints

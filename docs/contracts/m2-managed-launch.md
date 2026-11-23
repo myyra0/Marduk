@@ -1,6 +1,6 @@
 # M2-L01: managed launch and process ownership brief
 
-**Status:** Draft, not dispatchable. One orchestrator owns this packet. Consumes the checked installation/profile identities from M2-G01 and committed deployment plus resource leases from M2-D01. Private-view implementation belongs to M4-X01/X02, runner/prefix mutation to M4-Y02, and tool-specific execution/output to M4-Y03/Y04. See [pinned launch traces](../research/headless-crosswalk.md#resource-and-effect-trace-launch-wine-and-game-configuration) and [platform evidence and route gates](../research/launch-tool-upstream-review.md).
+**Status:** Superseded for M2 by [Steam Play and running detection](../superpowers/specs/2026-11-23-m2-desktop-essentials-design.md#play-and-stop). Historical multi-route proposal only; do not execute. See [pinned launch traces](../research/headless-crosswalk.md#resource-and-effect-trace-launch-wine-and-game-configuration).
 
 **Recommendation:** One launch module with a small review/dispatch/observe/stop interface. Direct routes and external-launcher handoffs are different adapters; do not reduce both to “spawn and wait.” A direct-only interface loses supported store or launcher behavior; an open-ended command or wrapper interface loses precise identity and effect control. Do not add a resident helper or unprivileged process supervisor until the route matrix demonstrates a safety or compatibility need.
 
