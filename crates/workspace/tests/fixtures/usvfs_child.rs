@@ -33,7 +33,7 @@ fn main() {
         let _ = fs::write(log, announced);
     }
     let outcome = match task.as_str() {
-        "canonical" => canonical(&data),
+        "direct" => direct(&data),
         "identity" => identity(&data),
         "sentinel" => sentinel(&cwd),
         _ => Ok(()),
@@ -44,7 +44,7 @@ fn main() {
     }
 }
 
-fn canonical(data: &Path) -> Result<(), String> {
+fn direct(data: &Path) -> Result<(), String> {
     let plugin = PathBuf::from(env::var("MARDUK_PROOF_PLUGINS").map_err(|_| "no plugin role")?);
     let ini = PathBuf::from(env::var("MARDUK_PROOF_INI").map_err(|_| "no ini role")?);
     let winner = read(&data.join("textures/winner.dds"))?;
@@ -58,15 +58,14 @@ fn canonical(data: &Path) -> Result<(), String> {
     )
     .map_err(|error| format!("observed: {error}"))?;
 
+    // A mapped winner is the library file: this write changes the mod in place.
     fs::write(data.join("textures/winner.dds"), b"edited\n")
         .map_err(|error| format!("edit winner: {error}"))?;
+    // These land in the writable view copy and are captured afterwards.
+    fs::write(data.join("textures/vanilla-only.txt"), b"vanilla-edited\n")
+        .map_err(|error| format!("edit vanilla: {error}"))?;
     fs::write(data.join("textures/created.txt"), b"created\n")
         .map_err(|error| format!("create: {error}"))?;
-    fs::rename(
-        data.join("textures/vanilla-only.txt"),
-        data.join("textures/renamed.txt"),
-    )
-    .map_err(|error| format!("rename: {error}"))?;
     fs::remove_file(data.join("textures/delete-me.txt"))
         .map_err(|error| format!("delete: {error}"))?;
     fs::write(&plugin, b"plugins-edited\n").map_err(|error| format!("plugin write: {error}"))?;

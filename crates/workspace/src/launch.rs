@@ -654,12 +654,23 @@ fn spawn_route(
     let mut session = runtime
         .create(&instance_name(record.id))
         .map_err(view_error)?;
+    // The vanilla copy supplies every non-winner file; `CREATETARGET` on the
+    // recursive mapping is the writable role that capture turns into the
+    // launching profile's output.
     session
         .map_directory(&view::mapped_root(plan), &plan.game_root)
         .map_err(view_error)?;
     for setting in &plan.settings {
         session
             .map_directory(&setting.view, &setting.source)
+            .map_err(view_error)?;
+    }
+    // Each winner is exposed directly from the library. A write to one changes
+    // that mod file in place; nothing copies it into the view.
+    for overlay in &plan.overlay {
+        let target = view::overlay_target(plan, overlay).map_err(view_error)?;
+        session
+            .map_file(&overlay.source, &target)
             .map_err(view_error)?;
     }
     let pid = session.spawn(plan).map_err(view_error)?;

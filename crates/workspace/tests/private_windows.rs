@@ -534,15 +534,24 @@ fn copy_directory(source: &Path, destination: &Path) {
 
 #[test]
 #[ignore = "requires the packaged USVFS runtime"]
-fn canonical_view_is_private_and_captures_output() {
+fn view_edit_changes_mod_and_captures_new_files() {
     let _serial = serial();
     let mut fixture = Fixture::new();
     let installation = fixture.setup_steam(&fixture.a.clone());
     let (revision, installed) = fixture.import_and_order();
     fixture.install_child();
-    proof_environment(&fixture, "canonical");
+    proof_environment(&fixture, "direct");
     let plugin = fixture.roles.plugin.clone();
     let ini = fixture.roles.ini.clone();
+    let payload = fixture
+        .app
+        .join("revisions")
+        .join(installed.to_string())
+        .join("payload");
+    let winner = payload.join("textures/winner.dds");
+    let mod_only = payload.join("textures/mod-only.dds");
+    assert_eq!(fs::read(&winner).unwrap(), POST);
+    assert_eq!(fs::read(&mod_only).unwrap(), ONLY);
 
     let preview = fixture.preview(&installation, revision);
     let launch_id = preview["launchId"].as_str().unwrap().to_owned();
@@ -568,27 +577,42 @@ fn canonical_view_is_private_and_captures_output() {
     let cleaned = fixture.wait_cleanup(&launch_id);
     assert_eq!(cleaned["cleanup"]["state"], json!("complete"));
 
-    // The child read the winner, the vanilla file, the mod-only winner and the
-    // two settings roles through the view.
+    // The child read the mapped winner, the vanilla file, the mod-only winner
+    // and both settings roles through the view.
     let observed =
         fs::read_to_string(fixture.output("Data/observed.txt")).expect("captured observation");
     assert_eq!(
         observed, "post\n|vanilla\n|only\n|plugins-original\n|ini-original\n",
-        "the private view resolved winners, vanilla and settings"
+        "the view resolved the mapped winners, vanilla and settings"
     );
-    // The child's own writes, rename, delete and settings edits are captured in
-    // the launching profile's output role.
+
+    // The edit to the mapped winner changed the mod folder itself. The mod-only
+    // winner was only read and keeps its bytes.
     assert_eq!(
-        fs::read(fixture.output("Data/textures/winner.dds")).unwrap(),
-        b"edited\n"
+        fs::read(&winner).unwrap(),
+        b"edited\n",
+        "a write to a mapped winner changes the library file"
     );
     assert_eq!(
-        fs::read(fixture.output("Data/textures/renamed.txt")).unwrap(),
-        VANILLA_ONLY
+        fs::read(&mod_only).unwrap(),
+        ONLY,
+        "a read-only mapped winner is unchanged"
     );
+    assert!(
+        !fixture.output("Data/textures/winner.dds").exists(),
+        "a mod edit is in the library, not captured as a new file"
+    );
+
+    // New and vanilla-only writes stayed in the view and were captured into the
+    // launching profile's output role. The deletion is not a captured file.
     assert_eq!(
         fs::read(fixture.output("Data/textures/created.txt")).unwrap(),
         b"created\n"
+    );
+    assert_eq!(
+        fs::read(fixture.output("Data/textures/vanilla-only.txt")).unwrap(),
+        b"vanilla-edited\n",
+        "a vanilla-only edit is captured from the private copy"
     );
     assert!(
         !fixture.output("Data/textures/delete-me.txt").exists(),
@@ -603,17 +627,7 @@ fn canonical_view_is_private_and_captures_output() {
         b"ini-created\n"
     );
 
-    // The library payload and the clean installation keep their bytes.
-    let payload = fixture
-        .app
-        .join("revisions")
-        .join(installed.to_string())
-        .join("payload/textures/winner.dds");
-    assert_eq!(
-        fs::read(payload).unwrap(),
-        POST,
-        "library payload is untouched"
-    );
+    // The clean installation never saw the child's writes.
     assert_eq!(
         fs::read(fixture.target("Data/textures/winner.dds")).unwrap(),
         BASE,
@@ -639,19 +653,20 @@ fn canonical_view_is_private_and_captures_output() {
         "cleanup removed the view"
     );
 
-    // 32-bit child row: an x86 child inside the same reviewed mapping. Its reads
-    // resolve to the private copy and its writes stay there.
+    // The controller is outside the managed launch: it reads the clean
+    // installation directly and sees the vanilla bytes (asserted above).
+    assert!(
+        !fixture.view_root(&launch_id).exists(),
+        "cleanup removed the view"
+    );
+
+    // 32-bit child row: an x86 child under the x64 controller reads the direct
+    // library mappings and writes only the private copy.
     let settings_real = fixture.temp.path().join("settings-x86");
     fs::create_dir_all(&settings_real).unwrap();
+    let settings_ini = settings_real.join("Skyrim.ini");
+    fs::write(&settings_ini, b"x86-original\n").unwrap();
     let view_root = fixture.temp.path().join("x86-view");
-    let script = fixture.temp.path().join("x86.bat");
-    fs::write(
-        &script,
-        "@echo off\r\ntype Data\\textures\\winner.dds > Data\\x86-observed.txt\r\n\
-         echo x86-edited> Data\\textures\\winner.dds\r\n\
-         echo x86-created> Data\\textures\\x86-created.txt\r\n",
-    )
-    .unwrap();
     let plan = usvfs::ViewPlan {
         game_root: fixture.a.game.clone(),
         data_name: "Data".to_owned(),
@@ -664,15 +679,36 @@ fn canonical_view_is_private_and_captures_output() {
             source: settings_real.clone(),
             view: view_root.join("settings/GameIni"),
         }],
-        // The overlay copy is the product route's job (covered by the x64 row);
-        // this row writes the winner straight into the prepared private copy.
+        // The product route's exclusion is covered by the x64 row; this row
+        // removes the vanilla copy of the winner and maps the library file.
         overlay: Vec::new(),
     };
     usvfs::prepare(&plan).expect("the x86 row prepares its own view");
-    fs::write(plan.view_root.join("root/Data/textures/winner.dds"), POST).unwrap();
+    fs::remove_file(view_root.join("root/Data/textures/winner.dds")).unwrap();
+    let library_winner = fs::read(&winner).unwrap();
+    // The settings copy is authoritative inside the route: prove the child reads
+    // it rather than the live source by changing the source after preparation.
+    fs::write(&settings_ini, b"x86-real-changed\n").unwrap();
+    let script = fixture.temp.path().join("x86.bat");
+    fs::write(
+        &script,
+        format!(
+            "@echo off\r\n\
+type Data\\textures\\winner.dds > Data\\x86-observed.txt\r\n\
+type Data\\textures\\mod-only.dds >> Data\\x86-observed.txt\r\n\
+type Data\\textures\\vanilla-only.txt >> Data\\x86-observed.txt\r\n\
+echo x86-edited> Data\\textures\\winner.dds\r\n\
+type \"{}\" > Data\\x86-settings-observed.txt 2>&1\r\n\
+echo x86-vanilla> Data\\textures\\vanilla-only.txt\r\n\
+echo x86-created> Data\\textures\\x86-created.txt\r\n\
+echo x86-ini> \"{}\"\r\n",
+            settings_ini.display(),
+            settings_ini.display()
+        ),
+    )
+    .unwrap();
     let runtime = usvfs::Runtime::open(&artifacts(), None).unwrap();
-    let instance = "marduk-proof-x86";
-    let mut session = runtime.create(instance).unwrap();
+    let mut session = runtime.create("marduk-proof-x86-direct").unwrap();
     session
         .map_directory(&usvfs::mapped_root(&plan), &plan.game_root)
         .unwrap();
@@ -681,6 +717,15 @@ fn canonical_view_is_private_and_captures_output() {
             .map_directory(&setting.view, &setting.source)
             .unwrap();
     }
+    session
+        .map_file(&winner, &plan.game_root.join("Data/textures/winner.dds"))
+        .unwrap();
+    session
+        .map_file(
+            &mod_only,
+            &plan.game_root.join("Data/textures/mod-only.dds"),
+        )
+        .unwrap();
     let command = format!("call \"{}\"", script.display());
     let started = Instant::now();
     let pid = session
@@ -699,12 +744,20 @@ fn canonical_view_is_private_and_captures_output() {
     drop(session);
     assert_eq!(
         fs::read_to_string(view_root.join("root/Data/x86-observed.txt")).unwrap(),
-        "post\n",
-        "the 32-bit child reads the resolved winner"
+        format!(
+            "{}only\nvanilla\n",
+            String::from_utf8_lossy(&library_winner)
+        ),
+        "the 32-bit child reads the direct library winners and the vanilla copy"
     );
     assert_eq!(
-        fs::read(view_root.join("root/Data/textures/winner.dds")).unwrap(),
-        b"x86-edited\r\n"
+        fs::read(&winner).unwrap(),
+        b"x86-edited\r\n",
+        "the 32-bit child's winner edit changes the library file"
+    );
+    assert_eq!(
+        fs::read(view_root.join("root/Data/textures/vanilla-only.txt")).unwrap(),
+        b"x86-vanilla\r\n"
     );
     assert!(
         view_root
@@ -712,11 +765,25 @@ fn canonical_view_is_private_and_captures_output() {
             .is_file()
     );
     assert_eq!(
+        fs::read(view_root.join("settings/GameIni/Skyrim.ini")).unwrap(),
+        b"x86-ini\r\n"
+    );
+    assert_eq!(
+        fs::read_to_string(view_root.join("root/Data/x86-settings-observed.txt")).unwrap(),
+        "x86-original\n",
+        "the settings read resolves to the prepared copy, not the live source"
+    );
+    assert_eq!(
         fs::read(fixture.target("Data/textures/winner.dds")).unwrap(),
         BASE,
         "the 32-bit child does not reach the clean installation"
     );
+    assert_eq!(
+        fs::read(fixture.target("Data/textures/vanilla-only.txt")).unwrap(),
+        VANILLA_ONLY
+    );
     assert!(!fixture.target("Data/textures/x86-created.txt").exists());
+    assert_eq!(fs::read(&settings_ini).unwrap(), b"x86-real-changed\n");
     usvfs::remove_view(&view_root).unwrap();
     clear_proof_environment();
 }

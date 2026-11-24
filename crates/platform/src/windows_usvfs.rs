@@ -1,16 +1,19 @@
 //! Windows private-view primitives backed by the pinned USVFS runtime.
 //!
-//! A view is an independent copy of one installation exposed at its canonical
-//! paths inside a hooked child. The reviewed mapping pairs every private tree
-//! with the path the child expects, recursively, and redirects creation into the
-//! private copy. Nothing here maps a library payload or a clean-install file as
-//! a writable source: the first-experiment evidence in
-//! `docs/research/2026-11-24-v02-usvfs.md` shows that such a mapping lets the
-//! child rewrite the mapped payload.
+//! A view is a vanilla-only copy of one installation, exposed at its canonical
+//! paths inside a hooked child. Mod winners are not copied into that tree: each
+//! resolved library file is mapped directly over its target with
+//! `usvfsVirtualLinkFile`, so a write to a deployed mod file changes the mod
+//! folder in place ([ADR 0008](../../../docs/adr/0008-direct-mod-linking.md)).
+//! The first-experiment evidence in `docs/research/2026-11-24-v02-usvfs.md` shows
+//! that the file mapping itself redirects reads and writes to the library file;
+//! the recursive directory mapping carries the vanilla copy and its
+//! `LINKFLAG_CREATETARGET` role catches new files.
 //!
 //! `docs/contracts/m2-deployment-and-launch.md` owns the guarantees; this module
 //! owns the filesystem, ABI and process work and reports typed outcomes.
 
+use std::collections::BTreeSet;
 use std::ffi::{OsStr, OsString, c_void};
 use std::fs::{self, OpenOptions};
 use std::io::{self, Read, Write};
@@ -115,7 +118,7 @@ pub struct SettingsBinding {
     pub view: PathBuf,
 }
 
-/// One winner materialised at its exact relative path inside the private copy.
+/// One winner mapped directly from the library at its exact relative path.
 #[derive(Clone, Debug)]
 pub struct OverlayFile {
     pub source: PathBuf,
@@ -435,9 +438,14 @@ impl Session<'_> {
         self.finish_mapping(mapped)
     }
 
-    /// Map one file over one destination path. It is used by the mapping-failure
-    /// proof and never by the shipped route: a mapped library payload is
-    /// writable by the child (experiment row S3).
+    /// Map one library file directly over one target path.
+    ///
+    /// This is the shipped publication for a mod winner: the destination resolves
+    /// to the library file, so a read returns the mod bytes and a write changes
+    /// that mod file in place, as [ADR 0008] requires. The destination's parent
+    /// directory must exist in the mapped view; `prepare` creates it.
+    ///
+    /// [ADR 0008]: ../../../docs/adr/0008-direct-mod-linking.md
     pub fn map_file(&mut self, source: &Path, destination: &Path) -> Result<(), ViewError> {
         let source = canonical(source)?;
         let destination = canonical(destination)?;
@@ -782,8 +790,12 @@ pub fn mapped_root(plan: &ViewPlan) -> PathBuf {
     plan.view_root.join("root")
 }
 
-/// Copy the bound installation and its settings roles into the private view,
-/// then overlay the resolved winners.
+/// Copy the bound installation's vanilla payload and its settings roles into the
+/// private view, excluding every mod winner target.
+///
+/// A winner is never copied: its library file is verified here and mapped
+/// directly by the spawn. The excluded path keeps the directory mapping from
+/// shadowing or writing through to a vanilla copy of the mod file.
 pub fn prepare(plan: &ViewPlan) -> Result<Vec<ManifestEntry>, ViewError> {
     if overlaps(&plan.game_root, &plan.view_root) {
         return Err(ViewError::InvalidPath);
@@ -801,6 +813,15 @@ pub fn prepare(plan: &ViewPlan) -> Result<Vec<ManifestEntry>, ViewError> {
         _ => return Err(ViewError::MissingExecutable),
     }
 
+    // Validate every winner path and prove the reviewed library bytes before a
+    // single view file is written.
+    let mut excluded = BTreeSet::new();
+    for overlay in &plan.overlay {
+        join_relative(&data, &overlay.relative)?;
+        verify_source(overlay)?;
+        excluded.insert(target_key(&plan.data_name, &overlay.relative));
+    }
+
     // Create and prove the app-owned view root before writing beneath it.
     let handle =
         crate::open_private_directory(&plan.view_root).map_err(|_| ViewError::InvalidPath)?;
@@ -813,26 +834,29 @@ pub fn prepare(plan: &ViewPlan) -> Result<Vec<ManifestEntry>, ViewError> {
     fs::create_dir(&root).map_err(|_| ViewError::Io)?;
     fs::create_dir(&settings_root).map_err(|_| ViewError::Io)?;
 
-    copy_tree(&plan.game_root, &root)?;
+    let mut relative = Vec::new();
+    copy_tree_excluding(&plan.game_root, &root, &mut relative, &excluded)?;
     for setting in &plan.settings {
         if !setting.source.is_dir() {
             return Err(ViewError::MissingSettings);
         }
         fs::create_dir_all(&setting.view).map_err(|_| ViewError::Io)?;
-        copy_tree(&setting.source, &setting.view)?;
+        let mut relative = Vec::new();
+        copy_tree_excluding(
+            &setting.source,
+            &setting.view,
+            &mut relative,
+            &BTreeSet::new(),
+        )?;
     }
 
+    // A mod-only winner has no vanilla parent directory. The direct file
+    // mapping's destination parent must still exist in the view tree.
     let data_view = root.join(&plan.data_name);
     for overlay in &plan.overlay {
         let destination = join_relative(&data_view, &overlay.relative)?;
         if let Some(parent) = destination.parent() {
             fs::create_dir_all(parent).map_err(|_| ViewError::Io)?;
-        }
-        make_writable(&destination)?;
-        let (len, sha256) = copy_file(&overlay.source, &destination)?;
-        if len != overlay.len || sha256 != overlay.sha256 {
-            let _ = fs::remove_file(&destination);
-            return Err(ViewError::SourceChanged);
         }
     }
 
@@ -846,9 +870,55 @@ pub fn prepare(plan: &ViewPlan) -> Result<Vec<ManifestEntry>, ViewError> {
     Ok(manifest)
 }
 
+/// The install destination a direct file mapping targets.
+pub fn overlay_target(plan: &ViewPlan, overlay: &OverlayFile) -> Result<PathBuf, ViewError> {
+    join_relative(&plan.game_root.join(&plan.data_name), &overlay.relative)
+}
+
+/// Lowercase path key for a winner target below the data root. Windows compares
+/// names case-insensitively, so exclusion uses the same spelling rule.
+fn target_key(data_name: &str, relative: &str) -> Vec<u8> {
+    let mut key = data_name.as_bytes().to_vec();
+    key.push(b'/');
+    key.extend_from_slice(relative.as_bytes());
+    key.make_ascii_lowercase();
+    key
+}
+
+/// Verify the reviewed library bytes without copying them.
+fn verify_source(overlay: &OverlayFile) -> Result<(), ViewError> {
+    let metadata = fs::symlink_metadata(&overlay.source).map_err(|_| ViewError::SourceChanged)?;
+    if !metadata.is_file() || is_reparse(&metadata) || metadata.file_type().is_symlink() {
+        return Err(ViewError::SourceChanged);
+    }
+    let mut input = fs::File::open(&overlay.source).map_err(|_| ViewError::Io)?;
+    let mut hasher = Sha256::new();
+    let mut len = 0u64;
+    let mut buffer = [0u8; 64 * 1024];
+    loop {
+        let read = input.read(&mut buffer).map_err(|_| ViewError::Io)?;
+        if read == 0 {
+            break;
+        }
+        hasher.update(&buffer[..read]);
+        len += read as u64;
+    }
+    let mut sha256 = [0u8; 32];
+    sha256.copy_from_slice(&hasher.finalize());
+    if len != overlay.len || sha256 != overlay.sha256 {
+        return Err(ViewError::SourceChanged);
+    }
+    Ok(())
+}
+
 /// Copy files that are new or differ from the prepared manifest into the
 /// recorded output role, preserving their relative paths. Repeat capture writes
 /// the same bytes to the same names.
+///
+/// Only the prepared vanilla tree and settings copies are inspected. A mod
+/// winner target is not in that tree: `prepare` excludes it and the direct file
+/// mapping sends the write to the library, so a mod edit is never captured as a
+/// new file.
 pub fn capture(plan: &ViewPlan, manifest: &[ManifestEntry]) -> Result<Vec<Vec<u8>>, ViewError> {
     let known: std::collections::BTreeMap<&[u8], (u64, i64, u32)> = manifest
         .iter()
@@ -977,15 +1047,23 @@ fn remove_if_present(path: &Path) -> Result<(), ViewError> {
     }
 }
 
-fn copy_tree(source: &Path, destination: &Path) -> Result<(), ViewError> {
-    let metadata = fs::symlink_metadata(source).map_err(|_| ViewError::Io)?;
+/// Copy a tree, skipping every regular file whose root-relative path is in
+/// `excluded` (lowercase, `/`-separated). Directories are always copied so the
+/// direct file mapping has a real destination parent.
+fn copy_tree_excluding(
+    root: &Path,
+    destination: &Path,
+    relative: &mut Vec<u8>,
+    excluded: &BTreeSet<Vec<u8>>,
+) -> Result<(), ViewError> {
+    let metadata = fs::symlink_metadata(root).map_err(|_| ViewError::Io)?;
     if is_reparse(&metadata) || metadata.file_type().is_symlink() {
         return Err(ViewError::UnsupportedObject);
     }
     if !metadata.is_dir() {
         return Err(ViewError::UnsupportedObject);
     }
-    let mut entries: Vec<_> = fs::read_dir(source)
+    let mut entries: Vec<_> = fs::read_dir(root)
         .map_err(|_| ViewError::Io)?
         .collect::<Result<Vec<_>, _>>()
         .map_err(|_| ViewError::Io)?;
@@ -997,15 +1075,31 @@ fn copy_tree(source: &Path, destination: &Path) -> Result<(), ViewError> {
         if is_reparse(&metadata) || metadata.file_type().is_symlink() {
             return Err(ViewError::UnsupportedObject);
         }
+        let saved = relative.len();
+        if !relative.is_empty() {
+            relative.push(b'/');
+        }
+        relative.extend_from_slice(
+            &entry
+                .file_name()
+                .to_string_lossy()
+                .into_owned()
+                .into_bytes(),
+        );
         if metadata.is_dir() {
             fs::create_dir(&to).map_err(|_| ViewError::Io)?;
-            copy_tree(&from, &to)?;
-            continue;
-        }
-        if !metadata.is_file() {
+            copy_tree_excluding(&from, &to, relative, excluded)?;
+        } else if metadata.is_file() {
+            let mut key = relative.clone();
+            key.make_ascii_lowercase();
+            if !excluded.contains(&key) {
+                copy_file(&from, &to)?;
+            }
+        } else {
+            relative.truncate(saved);
             return Err(ViewError::UnsupportedObject);
         }
-        copy_file(&from, &to)?;
+        relative.truncate(saved);
     }
     Ok(())
 }

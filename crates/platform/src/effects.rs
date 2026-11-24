@@ -339,6 +339,14 @@ pub fn fingerprint_linked_path(path: &std::path::Path) -> Result<Fingerprint, Ro
     crate::native::fingerprint_linked_path(path)
 }
 
+/// Windows has no hardlink publication route in this slice; a caller that asks
+/// for a linked-inode fingerprint gets a typed refusal rather than a generic
+/// error.
+#[cfg(not(target_os = "linux"))]
+pub fn fingerprint_linked_path(_path: &std::path::Path) -> Result<Fingerprint, RootError> {
+    Err(RootError::UnsupportedTarget(UnsupportedReason::Metadata))
+}
+
 /// Whether `path` is the second name of the recorded working inode, proved by
 /// identity without reading the bytes again.
 #[cfg(target_os = "linux")]
