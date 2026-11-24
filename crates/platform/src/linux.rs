@@ -471,13 +471,13 @@ pub(crate) fn observe_target(target: &ResolvedTarget<'_>) -> Result<TargetObserv
 /// Observe a target in a hardlink session.
 ///
 /// An unmanaged regular file has one link and is reported as before. A
-/// publication or a restored publication has two links: the public name and
-/// its working source, so this observation accepts `nlink == 2` as well. The
-/// caller proves the stage alias before it credits a published inode, and a
-/// third alias is refused. Ownership, mode, size, bytes and the filesystem
-/// domain are proved as in the generic observation; the caller canonicalizes
-/// the link count for fingerprint comparison because the sealed working
-/// fingerprint predates the second link.
+/// publication links the approved library file directly, so the public name
+/// shares its inode with the library and with every other target of the same
+/// file; the link count is therefore not fixed. The caller proves the library
+/// identity before it credits a published inode. Ownership, mode, size, bytes
+/// and the filesystem domain are proved as in the generic observation; the
+/// caller canonicalizes the link count for fingerprint comparison because the
+/// sealed library fingerprint may have had fewer links.
 pub(crate) fn observe_linked_target(
     target: &ResolvedTarget<'_>,
 ) -> Result<TargetObservation, RootError> {
@@ -502,12 +502,13 @@ fn observe_target_with_alias(
             reason: UnsupportedReason::ObjectKind,
         });
     }
-    // One link is an ordinary file; two links are the recorded working source
-    // of a publication or a restored publication that still carries its
-    // working link. The caller proves the stage alias before it credits a
-    // published inode, and comparisons against the sealed fingerprint decide
-    // whether the object is the recorded one. A third alias is unsupported.
-    let links_supported = stx.stx_nlink == 1 || (allow_link && stx.stx_nlink == 2);
+    // A hardlink session accepts the library's link count, which grows with
+    // every deployed target. The generic route still requires exactly one.
+    let links_supported = if allow_link {
+        stx.stx_nlink >= 1
+    } else {
+        stx.stx_nlink == 1
+    };
     if stx.stx_mask & libc::STATX_BASIC_STATS != libc::STATX_BASIC_STATS
         || !links_supported
         || stx.stx_uid != unsafe { libc::geteuid() } as u32
@@ -530,7 +531,7 @@ fn observe_target_with_alias(
     }
     ensure_within(&target.binding.data, &file, &before)?;
 
-    let fingerprint = match if stx.stx_nlink == 2 {
+    let fingerprint = match if allow_link {
         fingerprint_linked_open_file(&file)
     } else {
         fingerprint_open_file(&file)
@@ -1323,10 +1324,10 @@ pub(crate) fn fingerprint_open_file(file: &File) -> Result<Fingerprint, RootErro
     fingerprint_open_file_with_links(file, false)
 }
 
-/// Fingerprint an already open regular file that is one of two names for the
-/// same operation-owned working inode. The generic fingerprint refuses more
-/// than one link; this variant accepts exactly one or two and leaves the alias
-/// proof to [`observe_linked_target`] and the caller's recorded stage.
+/// Fingerprint an already open regular file that names the approved library
+/// object. The generic fingerprint refuses more than one link; this variant
+/// accepts any positive link count and leaves the ownership proof to
+/// [`observe_linked_target`] and the caller's recorded source.
 pub(crate) fn fingerprint_linked_open_file(file: &File) -> Result<Fingerprint, RootError> {
     fingerprint_open_file_with_links(file, true)
 }
@@ -1339,7 +1340,11 @@ fn fingerprint_open_file_with_links(
     if before.stx_mode as u32 & libc::S_IFMT != libc::S_IFREG {
         return Err(RootError::UnsupportedTarget(UnsupportedReason::ObjectKind));
     }
-    let links_supported = before.stx_nlink == 1 || (allow_link && before.stx_nlink == 2);
+    let links_supported = if allow_link {
+        before.stx_nlink >= 1
+    } else {
+        before.stx_nlink == 1
+    };
     if before.stx_mask & libc::STATX_BASIC_STATS != libc::STATX_BASIC_STATS
         || !links_supported
         || before.stx_uid != unsafe { libc::geteuid() } as u32
@@ -1582,17 +1587,16 @@ pub(crate) fn open_file(path: &Path) -> Result<File, RootError> {
     Ok(file)
 }
 
-/// Fingerprint a working inode that is the second link of a published target.
-/// The generic fingerprint refuses more than one link; this one accepts the
-/// recorded two-name shape and refuses a third alias.
+/// Fingerprint the approved library object, which may have one link per
+/// deployed target plus any retained journal link.
 pub(crate) fn fingerprint_linked_path(path: &Path) -> Result<Fingerprint, RootError> {
     let file = open_file(path)?;
     fingerprint_linked_open_file(&file)
 }
 
-/// Whether `path` is the second name of the recorded working inode: the same
-/// durable identity with exactly two links. Uses the statx identity, so it does
-/// not read the file's bytes again.
+/// Whether `path` names the recorded library inode. It uses the statx
+/// identity, so it does not read the file's bytes again; the link count is not
+/// fixed because every deployed target shares the inode.
 pub(crate) fn same_linked_inode(path: &Path, expected: &NativeIdentity) -> bool {
     let Ok(file) = open_file(path) else {
         return false;
@@ -1600,7 +1604,7 @@ pub(crate) fn same_linked_inode(path: &Path, expected: &NativeIdentity) -> bool 
     let Ok(stx) = statx_fd(&file) else {
         return false;
     };
-    stx.stx_nlink == 2 && identity_from(&file, &stx).is_ok_and(|actual| actual == *expected)
+    stx.stx_nlink >= 1 && identity_from(&file, &stx).is_ok_and(|actual| actual == *expected)
 }
 
 pub(crate) fn sync_directory(path: &Path) -> Result<(), RootError> {

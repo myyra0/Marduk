@@ -75,6 +75,10 @@ pub struct NativeEffects {
     /// value is copied from the sealed step whenever recovery or apply inspects
     /// it, so a restart does not depend on the map that `prepare` built.
     staged: BTreeMap<(u64, u32, StepDirection), Fingerprint>,
+    /// The approved library file a hardlink step publishes. It is not an
+    /// operation-owned copy; the map lets restart-time evidence resolve the
+    /// sealed source without re-reading the plan.
+    sources: BTreeMap<(u64, u32, StepDirection), PathBuf>,
     proof_events: Option<Vec<ProofEvent>>,
     proof_after_prepare: Option<fn(StepDirection)>,
 }
@@ -157,6 +161,7 @@ impl NativeEffects {
             root_gate,
             library_gate,
             staged: BTreeMap::new(),
+            sources: BTreeMap::new(),
             proof_events: None,
             proof_after_prepare: None,
         })
@@ -239,8 +244,34 @@ impl NativeEffects {
     }
 
     fn stage_path(&self, at: StageRef) -> PathBuf {
+        let key = (at.operation().get(), at.ordinal(), at.direction());
+        if let Some(source) = self.sources.get(&key) {
+            return source.clone();
+        }
         self.op_dir(at.operation().get(), at.ordinal(), at.direction())
             .join("stage")
+    }
+
+    /// Resolve and remember the approved library file for a linked Source step.
+    /// A non-Source step keeps its operation-owned stage. The cache is rebuilt
+    /// on every inspection, so a restarted adapter resolves the same object.
+    fn remember_source(&mut self, step: &PreparedStep) {
+        let key = (step.op.get(), step.ordinal, step.direction);
+        match (&step.spec.output, self.hardlink()) {
+            (StepOutput::Source(source), true) => {
+                match self.source_path(source.installed, &source.path) {
+                    Ok(path) => {
+                        self.sources.insert(key, path);
+                    }
+                    Err(_) => {
+                        self.sources.remove(&key);
+                    }
+                }
+            }
+            _ => {
+                self.sources.remove(&key);
+            }
+        }
     }
 
     fn quarantine_unrecorded_slots(
@@ -489,7 +520,8 @@ impl NativeEffects {
     /// pre-image before the effect and the sealed staged inode after it. Only
     /// the staged inode may carry the step's own stage as its second link; the
     /// pre-image is authorized by its recorded identity.
-    fn observe_step_into(&self, step: &PreparedStep) -> Observation {
+    fn observe_step_into(&mut self, step: &PreparedStep) -> Observation {
+        self.remember_source(step);
         let staged = step.staged.as_ref().map(|(_, fingerprint)| fingerprint);
         let pre = match &step.spec.pre {
             PreState::Regular(fingerprint) => Some(fingerprint),
@@ -533,7 +565,7 @@ impl NativeEffects {
         expected: Option<&Fingerprint>,
     ) -> Evidence {
         let directory = self.op_dir(op.get(), ordinal, direction);
-        let stage_path = directory.join("stage");
+        let stage_path = self.stage_path(StageRef::from_record(op, ordinal, direction));
         let stage_observation = if self.hardlink() {
             linked_artifact(&stage_path)
         } else {
@@ -862,10 +894,15 @@ impl NativeEffects {
                 Err(error) => return EffectOutcome::Unavailable(error),
             };
 
+        let Some(stage_name) = stage_path.file_name().and_then(|name| name.to_str()) else {
+            return EffectOutcome::Unavailable(RootError::UnsupportedTarget(
+                UnsupportedReason::Metadata,
+            ));
+        };
         self.trace(ProofEvent::PublicEffect);
         let result = effects::link_publish(
             &stage_dir,
-            "stage",
+            stage_name,
             &target_dir,
             &leaf,
             &stage_path,
@@ -1013,13 +1050,25 @@ impl NativeEffects {
                 Err(error) => return EffectOutcome::Unavailable(error),
             };
 
+        let Some(stage_name) = stage_path.file_name().and_then(|name| name.to_str()) else {
+            return EffectOutcome::Unavailable(RootError::UnsupportedTarget(
+                UnsupportedReason::Metadata,
+            ));
+        };
+        let retain_path = self.backup_path(retain);
+        let Some(retain_directory) = retain_path.parent() else {
+            return EffectOutcome::Unavailable(RootError::TargetUnavailable);
+        };
+        let Ok(retain_dir) = effects::open_directory(retain_directory) else {
+            return EffectOutcome::Unavailable(RootError::TargetUnavailable);
+        };
         self.trace(ProofEvent::PublicEffect);
         let result = effects::link_replace(
             &stage_dir,
-            "stage",
+            stage_name,
             &target_dir,
             &leaf,
-            &stage_dir,
+            &retain_dir,
             "displaced",
             &stage_path,
             &target_path,
@@ -1439,6 +1488,12 @@ impl CopyEffects for NativeEffects {
         if step.mode != DeploymentMode::LinuxHardlink {
             return;
         }
+        // A Source step's sealed object is the approved library file; never
+        // unlink it. Only an undo stage copied from a vanilla original is ours
+        // to reclaim after the operation is final.
+        if matches!(step.spec.output, StepOutput::Source(_)) {
+            return;
+        }
         let Some((at, fingerprint)) = &step.staged else {
             return;
         };
@@ -1565,15 +1620,34 @@ impl CopyEffects for NativeEffects {
             StepOutput::Absent => None,
             StepOutput::Source(source) => {
                 let source_path = self.source_path(source.installed, &source.path)?;
-                let observed =
-                    effects::fingerprint_path(&source_path).map_err(|_| DeployError::StalePlan)?;
-                if observed.len != source.len || observed.sha256 != source.sha256 {
-                    return Err(DeployError::StalePlan);
+                if self.hardlink() {
+                    // The approved library file is the publication object. It
+                    // is not copied into an operation stage; a second target or
+                    // a retained link may already raise its link count.
+                    let observed = effects::fingerprint_linked_path(&source_path)
+                        .map_err(|_| DeployError::StalePlan)?;
+                    if observed.len != source.len || observed.sha256 != source.sha256 {
+                        return Err(DeployError::StalePlan);
+                    }
+                    self.sources
+                        .insert((op.get(), ordinal, direction), source_path);
+                    Some(canonical_fingerprint(self.mode, observed))
+                } else {
+                    let observed = effects::fingerprint_path(&source_path)
+                        .map_err(|_| DeployError::StalePlan)?;
+                    if observed.len != source.len || observed.sha256 != source.sha256 {
+                        return Err(DeployError::StalePlan);
+                    }
+                    let stage_path = self.stage_path(StageRef::from_record(op, ordinal, direction));
+                    let fingerprint = self.ensure_copy(
+                        &source_path,
+                        &stage_path,
+                        source.len,
+                        source.sha256,
+                        None,
+                    )?;
+                    Some(fingerprint)
                 }
-                let stage_path = self.stage_path(StageRef::from_record(op, ordinal, direction));
-                let fingerprint =
-                    self.ensure_copy(&source_path, &stage_path, source.len, source.sha256, None)?;
-                Some(fingerprint)
             }
             StepOutput::Original(at) => {
                 let PreState::Regular(expected) = &intent.original.observation else {
@@ -1597,7 +1671,11 @@ impl CopyEffects for NativeEffects {
             return Err(DeployError::RecoveryConflict);
         }
         if staged.is_some() {
-            let stage_directory = self.op_dir(op.get(), ordinal, direction);
+            let stage_directory = self
+                .stage_path(StageRef::from_record(op, ordinal, direction))
+                .parent()
+                .ok_or(DeployError::Io)?
+                .to_path_buf();
             let target_parent = self
                 .resolved(&intent.target)
                 .map_err(map_root)?
@@ -1718,6 +1796,7 @@ impl CopyEffects for NativeEffects {
         step: &PreparedStep,
         action: InterruptedExchange,
     ) -> EffectOutcome {
+        self.remember_source(step);
         if !self.hardlink() {
             // A Linux copy publication is one atomic exchange and never leaves
             // this shape; a recorded one is not ours to resume.
@@ -1756,11 +1835,16 @@ impl CopyEffects for NativeEffects {
         {
             return EffectOutcome::Conflict(evidence);
         }
+        let Some(stage_name) = stage_path.file_name().and_then(|name| name.to_str()) else {
+            return EffectOutcome::Unavailable(RootError::UnsupportedTarget(
+                UnsupportedReason::Metadata,
+            ));
+        };
         self.trace(ProofEvent::PublicEffect);
         let result = match action {
             InterruptedExchange::Complete => effects::link_publish(
                 &stage_dir,
-                "stage",
+                stage_name,
                 &directory,
                 &step.spec.target.leaf,
                 &stage_path,
@@ -1815,6 +1899,7 @@ impl CopyEffects for NativeEffects {
                     .remove(&(step.op.get(), step.ordinal, step.direction));
             }
         }
+        self.remember_source(step);
         self.evidence_for_step(step)
     }
 
@@ -1975,12 +2060,33 @@ impl DeploymentInputs for NativeEffects {
         // operation directory, stage copy or game write.
         let (stored_path, len, sha256) = self.catalogued_source(installed, path)?;
         let source_path = self.source_path(installed, &stored_path)?;
-        let live = effects::fingerprint_path(&source_path).map_err(|error| match error {
+        // A hardlink deployment leaves the approved library file with one link
+        // per deployed target (and possibly a retained link). The generic
+        // single-link fingerprint would refuse a valid library after the first
+        // target; the linked variant still checks ownership, bytes and shape.
+        let live = if self.hardlink() {
+            effects::fingerprint_linked_path(&source_path)
+        } else {
+            effects::fingerprint_path(&source_path)
+        }
+        .map_err(|error| match error {
             RootError::TargetUnavailable => DeployError::StalePlan,
             RootError::UnsupportedTarget(_) => DeployError::UnsupportedTarget,
             RootError::Io => DeployError::Io,
             _ => DeployError::InvalidPath,
         })?;
+        if self.hardlink() {
+            // The editable mod folder is authoritative: an in-place mod edit is
+            // a legitimate next-deploy input, not a stale import. The plan
+            // records the live bytes, so a later change before Apply is still a
+            // typed StalePlan.
+            return Ok(SourceRef {
+                installed,
+                path: stored_path,
+                sha256: live.sha256,
+                len: live.len,
+            });
+        }
         if live.len != len || live.sha256 != sha256 {
             return Err(DeployError::StalePlan);
         }

@@ -26,7 +26,10 @@ const POST: &[u8] = b"b\n";
 const ONLY: &[u8] = b"only-a\n";
 const EDIT: &[u8] = b"edited\n";
 const WINNER: &str = "textures/winner.dds";
+const WINNER_COPY: &str = "textures/winner-copy.dds";
 const ONLY_A: &str = "textures/a-only.dds";
+const BULK: &str = "textures/bulk.dds";
+const BULK_BYTES: [u8; 1 << 20] = [0u8; 1 << 20];
 const MODE: &str = "linux_hardlink";
 
 fn expect_ok(envelope: Envelope<Value>) -> Value {
@@ -46,6 +49,30 @@ fn expect_error(envelope: Envelope<Value>) -> Value {
 fn identity(path: &Path) -> (u64, u64, u64) {
     let metadata = fs::metadata(path).unwrap();
     (metadata.dev(), metadata.ino(), metadata.nlink())
+}
+
+/// Allocated bytes under the paths, counting each inode once so a hardlink
+/// does not look like a second copy.
+fn allocated(paths: &[&Path]) -> u64 {
+    use std::collections::HashSet;
+
+    fn walk(path: &Path, seen: &mut HashSet<(u64, u64)>, total: &mut u64) {
+        let metadata = fs::symlink_metadata(path).unwrap();
+        if metadata.is_dir() {
+            for entry in fs::read_dir(path).unwrap() {
+                walk(&entry.unwrap().path(), seen, total);
+            }
+        } else if metadata.is_file() && seen.insert((metadata.dev(), metadata.ino())) {
+            *total += metadata.blocks() * 512;
+        }
+    }
+
+    let mut seen = HashSet::new();
+    let mut total = 0;
+    for path in paths {
+        walk(path, &mut seen, &mut total);
+    }
+    total
 }
 
 struct Fixture {
@@ -98,7 +125,9 @@ impl Fixture {
             &zip,
             ClassicZip::new(&[
                 Record::file(WINNER.as_bytes(), POST),
+                Record::file(WINNER_COPY.as_bytes(), POST),
                 Record::file(b"textures/a-only.dds", ONLY),
+                Record::file(BULK.as_bytes(), &BULK_BYTES),
             ])
             .bytes,
         )
@@ -181,6 +210,18 @@ impl Fixture {
             .join("forward")
     }
 
+    /// Make the second library path a hardlink of the first. Both rows carry
+    /// the same catalogued length/digest, so the resolver deploys two targets
+    /// from one library inode.
+    fn share_library_inode(&self) {
+        let winner = self.staged_winner();
+        let copy = winner.with_file_name("winner-copy.dds");
+        // The import already wrote an independent inode at the second path;
+        // replace it with a link so both catalogued rows share one object.
+        let _ = fs::remove_file(&copy);
+        fs::hard_link(&winner, &copy).unwrap();
+    }
+
     fn staged_winner(&self) -> PathBuf {
         let revisions: Vec<PathBuf> = fs::read_dir(self.app.join("revisions"))
             .unwrap()
@@ -231,75 +272,90 @@ impl Drop for Subvolume {
 
 #[test]
 #[ignore = "requires TMPDIR on Btrfs"]
-fn hardlink_uses_owned_source() {
+fn hardlink_links_library_file() {
     let mut fixture = Fixture::new();
     fixture.setup();
     let revision = fixture.import_and_order();
+    fixture.share_library_inode();
     let preview = fixture.preview(revision);
-    let winner_ordinal = Fixture::ordinal(&preview, WINNER);
-    let only_ordinal = Fixture::ordinal(&preview, ONLY_A);
     let operation = fixture.apply(&preview);
     assert_eq!(operation["phase"], json!("completed"));
 
-    let target = fixture.target(WINNER);
-    let stage = fixture.step_dir(&operation, winner_ordinal).join("stage");
     let library = fixture.staged_winner();
-    let (target_dev, target_ino, target_links) = identity(&target);
-    let (stage_dev, stage_ino, stage_links) = identity(&stage);
+    let winner = fixture.target(WINNER);
+    let copy = fixture.target(WINNER_COPY);
+    let (target_dev, target_ino, target_links) = identity(&winner);
+    let (library_dev, library_ino, library_links) = identity(&library);
     assert_eq!(
         (target_dev, target_ino),
-        (stage_dev, stage_ino),
-        "the public name is a link to the operation-owned stage inode"
+        (library_dev, library_ino),
+        "the public name is the approved library inode"
     );
     assert_eq!(
-        (target_links, stage_links),
-        (2, 2),
-        "exactly one extra link"
+        identity(&copy).1,
+        library_ino,
+        "a second target of the same library inode shares it"
     );
-    assert_ne!(
-        identity(&library).1,
-        target_ino,
-        "the shared library payload must never be the published inode"
+    assert!(
+        target_links >= 3 && library_links >= 3,
+        "library, both targets and the library alias share one inode"
     );
+    for relative in [WINNER, WINNER_COPY, ONLY_A] {
+        let ordinal = Fixture::ordinal(&preview, relative);
+        assert!(
+            !fixture.step_dir(&operation, ordinal).join("stage").exists(),
+            "no mod stage copy exists for {relative}"
+        );
+    }
     println!(
-        "hardlink witness: target=(dev {target_dev}, ino {target_ino}, nlink {target_links}) \
-         stage=(dev {stage_dev}, ino {stage_ino}, nlink {stage_links}) library_ino={}",
-        identity(&library).1
+        "direct-link witness: library=(dev {library_dev}, ino {library_ino}, nlink {library_links}) \
+         winner=(dev {target_dev}, ino {target_ino}, nlink {target_links})"
     );
 
-    fs::write(&target, EDIT).unwrap();
+    // Editing through the deployed name changes the mod in place.
+    fs::write(&winner, EDIT).unwrap();
     assert_eq!(
         fs::read(&library).unwrap(),
-        POST,
-        "editing the deployed target never writes the library"
+        EDIT,
+        "target edit is a mod edit"
     );
     assert_eq!(
-        fs::read(fixture.target(ONLY_A)).unwrap(),
-        ONLY,
-        "a second target is a different inode"
+        fs::read(&copy).unwrap(),
+        EDIT,
+        "the second target shares the mod edit"
     );
-    let step = fixture.step_dir(&operation, winner_ordinal);
-    assert_eq!(fs::read(step.join("original")).unwrap(), BASE);
-    assert_eq!(fs::read(step.join("step")).unwrap(), BASE);
-    assert_eq!(
-        fs::read(fixture.step_dir(&operation, only_ordinal).join("stage")).unwrap(),
-        ONLY,
-        "the second file keeps its own working inode"
-    );
+
+    // Editing the library changes every deployed name.
+    fs::write(&library, b"library edit\n").unwrap();
+    assert_eq!(fs::read(&winner).unwrap(), b"library edit\n");
+    assert_eq!(fs::read(&copy).unwrap(), b"library edit\n");
 }
 
 #[test]
 #[ignore = "requires TMPDIR on Btrfs"]
-fn hardlink_shared_mod_edit_does_not_change_deployed() {
+fn hardlink_deploy_adds_no_modlist_delta() {
     let mut fixture = Fixture::new();
-    let operation = fixture.deploy();
+    fixture.setup();
+    let revision = fixture.import_and_order();
+    fixture.share_library_inode();
+    let before = allocated(&[&fixture.app, &fixture.game]);
+    let preview = fixture.preview(revision);
+    let operation = fixture.apply(&preview);
     assert_eq!(operation["phase"], json!("completed"));
-    let before = identity(&fixture.target(WINNER));
-
-    fs::write(fixture.staged_winner(), b"library edit\n").unwrap();
-
-    assert_eq!(fixture.game_bytes(), POST);
-    assert_eq!(identity(&fixture.target(WINNER)), before);
+    let after = allocated(&[&fixture.app, &fixture.game]);
+    // The 1 MiB bulk payload is linked; a copy fallback would add it here.
+    let mod_bytes = 1 << 20;
+    let delta = after.saturating_sub(before);
+    println!("allocated before={before} after={after} delta={delta} bulk_mod_bytes={mod_bytes}");
+    assert!(
+        delta < mod_bytes / 2,
+        "deploy must not add a modlist-sized copy (delta {delta}, bulk {mod_bytes})"
+    );
+    assert_eq!(
+        identity(&fixture.target(WINNER)).1,
+        identity(&fixture.staged_winner()).1,
+        "the target remains the library inode"
+    );
 }
 
 #[test]
@@ -419,35 +475,34 @@ fn hardlink_io_failure_does_not_commit() {
 
 #[test]
 #[ignore = "requires TMPDIR on Btrfs"]
-fn unexpected_alias_refuses() {
+fn foreign_inode_refuses() {
     let mut fixture = Fixture::new();
     let (preview, operation) = fixture.deploy_with_preview();
     assert_eq!(operation["phase"], json!("completed"));
     let ordinal = Fixture::ordinal(&preview, WINNER);
-    let stage = fixture.step_dir(&operation, ordinal).join("stage");
-    let extra = fixture.temp.path().join("third-alias.dds");
-    fs::hard_link(fixture.target(WINNER), &extra).unwrap();
+
+    // Replace the deployed name with a new inode. It does not name the
+    // library file, so Restore must not overwrite or delete it.
+    fs::remove_file(fixture.target(WINNER)).unwrap();
+    fs::write(fixture.target(WINNER), POST).unwrap();
+    let foreign = identity(&fixture.target(WINNER));
+    assert_ne!(
+        foreign.1,
+        identity(&fixture.staged_winner()).1,
+        "the replacement is a different inode"
+    );
 
     let error = expect_error(fixture.restore());
-    assert!(
-        matches!(
-            error["code"].as_str(),
-            Some("RecoveryConflict" | "UnsupportedTarget")
-        ),
-        "an unexpected alias is not a success: {error}"
-    );
+    assert_eq!(error["code"], json!("RecoveryConflict"));
     assert_eq!(fixture.game_bytes(), POST);
-    assert_eq!(fs::read(&stage).unwrap(), POST);
     assert_eq!(
-        fs::read(&extra).unwrap(),
-        POST,
-        "an unknown alias is never removed"
+        identity(&fixture.target(WINNER)),
+        foreign,
+        "the foreign inode is left untouched"
     );
-    assert!(fixture.target(WINNER).exists());
-    assert_eq!(
-        identity(&fixture.target(WINNER)).2,
-        3,
-        "the third alias is still present"
+    assert!(
+        !fixture.step_dir(&operation, ordinal).join("stage").exists(),
+        "no mod stage copy exists"
     );
 }
 
@@ -566,8 +621,8 @@ fn hardlink_publish_and_detach_process_cuts() {
                     |progress: Progress| {
                         if progress.phase == "applying" {
                             seen += 1;
-                            if seen == 2 {
-                                // Both links are published; no finalize.
+                            if seen == 3 {
+                                // All three links are published; no finalize.
                                 std::process::exit(71);
                             }
                         }
@@ -667,7 +722,7 @@ fn hardlink_publish_and_detach_process_cuts() {
 
 #[test]
 #[ignore = "requires TMPDIR on Btrfs"]
-fn restore_retains_edit_and_refuses_foreign_replacement() {
+fn restore_keeps_edited_mod_bytes() {
     let mut fixture = Fixture::new();
     let (revision, preview) = {
         fixture.setup();
@@ -681,55 +736,60 @@ fn restore_retains_edit_and_refuses_foreign_replacement() {
     let only_ordinal = Fixture::ordinal(&preview, ONLY_A);
     fs::write(fixture.target(WINNER), EDIT).unwrap();
     fs::write(fixture.target(ONLY_A), EDIT).unwrap();
+    assert_eq!(
+        fs::read(fixture.staged_winner()).unwrap(),
+        EDIT,
+        "the edit through the deployed name is a mod edit"
+    );
 
     let restored = expect_ok(fixture.restore());
     assert_eq!(restored["outcome"], json!("operation"));
     assert_eq!(restored["operation"]["phase"], json!("completed"));
     let restore = &restored["operation"];
-    assert_eq!(
-        fixture.game_bytes(),
-        BASE,
-        "the original bytes are restored"
-    );
+    assert_eq!(fixture.game_bytes(), BASE, "the vanilla original is back");
     assert!(
         !fixture.target(ONLY_A).exists(),
         "the managed creation is detached"
     );
-    let displaced = fixture.step_dir(restore, winner_ordinal).join("displaced");
     assert_eq!(
-        fs::read(&displaced).unwrap(),
+        fs::read(fixture.staged_winner()).unwrap(),
         EDIT,
-        "the edited deployed bytes are retained at the recorded displaced slot"
+        "the edited mod bytes stay in the mod"
     );
+    let only_library = fixture.staged_winner().with_file_name("a-only.dds");
     assert_eq!(
-        fs::read(fixture.step_dir(restore, only_ordinal).join("displaced")).unwrap(),
+        fs::read(&only_library).unwrap(),
         EDIT,
-        "an edited created file is detached and its bytes retained"
+        "the created mod's edited bytes also stay in the mod"
+    );
+    assert!(
+        !fixture
+            .step_dir(restore, winner_ordinal)
+            .join("stage")
+            .exists(),
+        "no mod stage copy exists"
+    );
+    assert!(
+        !fixture
+            .step_dir(restore, only_ordinal)
+            .join("stage")
+            .exists(),
+        "no mod stage copy exists for the created file"
     );
 
-    // A new deployment, then a foreign replacement inode with matching bytes.
+    // Restore is repeatable without touching the mod or the vanilla name.
+    let second = expect_ok(fixture.restore());
+    assert_eq!(second["outcome"], json!("noActiveDeployment"));
+    assert_eq!(fixture.game_bytes(), BASE);
+    assert_eq!(fs::read(fixture.staged_winner()).unwrap(), EDIT);
     let preview = fixture.preview(revision);
     let operation = fixture.apply(&preview);
     assert_eq!(operation["phase"], json!("completed"));
-    fs::remove_file(fixture.target(WINNER)).unwrap();
-    fs::write(fixture.target(WINNER), POST).unwrap();
-    let foreign = identity(&fixture.target(WINNER));
-
-    let error = expect_error(fixture.restore());
-    assert_eq!(error["code"], json!("RecoveryConflict"));
+    assert_eq!(fs::read(fixture.staged_winner()).unwrap(), EDIT);
     assert_eq!(
-        fixture.game_bytes(),
-        POST,
-        "the foreign inode is never overwritten"
-    );
-    assert_eq!(
-        identity(&fixture.target(WINNER)),
-        foreign,
-        "the foreign replacement is left untouched"
-    );
-    assert!(
-        !fixture.marker().exists() || fs::read(fixture.marker()).is_ok(),
-        "the marker stays readable"
+        fs::read(fixture.target(WINNER)).unwrap(),
+        EDIT,
+        "the next deploy reuses the edited library bytes"
     );
 }
 
