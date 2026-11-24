@@ -11,7 +11,7 @@
 ## Dispatch order
 
 - [ ] **B00 — owner approval, baseline and routing.** Run before dispatch. G01/P01/I01 continue under the [existing M2 index](2026-11-23-m2-desktop-essentials.md); do not run D01 as written once replacement is approved.
-- [ ] **H01 — Linux physical Hardlink.** Needs G01/P01/I01 and B00. Native proof first, then journal composition and ordinary Steam Play.
+- [x] **H01 — Linux physical Hardlink.** Accepted 2026-11-24 (commit `8d8ff32`; evidence and Windows compile in [H01 results](../../research/2026-11-24-h01-hardlink.md)). Needs G01/P01/I01 and B00; settings/Steam/P01 rows remain open. Native proof first, then journal composition and ordinary Steam Play.
 - [ ] **V01 — Linux private view.** Needs G01/P01/I01 and B00. Freeze the shared managed-launch contract here; scope the first bound route before qualifying direct shadow launch.
 - [ ] **V02 — Windows USVFS.** License/build/proof work can start after B00 independently of H01/V01. Product integration takes the V01 shared contract; do not assign concurrent writers to common paths.
 - [ ] **A01 — retire Copy and qualify new user workflows.** Needs the accepted modes for the intended release; a missing runtime or route is a blocker for its claim, not permission to ship an unreviewed substitute.
