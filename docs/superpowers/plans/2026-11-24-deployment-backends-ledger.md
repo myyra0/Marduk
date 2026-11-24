@@ -57,3 +57,11 @@ This is the V02 design constraint: map the prepared view, never the library; req
 - H01 correction accepted at `7a611dd`: library inode linked directly, sealed fingerprint canonicalized, restart resolves `StepOutput::Source`, no stage reclaim for Source. 10/10 frozen tests and 25 storage native tests pass; the cut now keys on the winner library link, not planned order.
 - V01 correction accepted at `8ca06d1`: winners hardlinked from the library, mod-link names recorded and skipped by capture, `view_writes_follow_reference_policy` passes on the real bwrap route.
 - V02 correction accepted at `e318d5b`: vanilla-only view copy, direct library winner mappings, create-target output, settings copies, mod edits in place, no per-mod copy. 8/8 native `private_windows` cases pass on the VM (x64 managed + x86 child), full Windows workspace `RUN_EXIT_0`, Linux workspace green. The Windows compile break from the H01 change is fixed by a typed non-Linux fallback. The d42c68f copy-in-view connector is historical only.
+
+
+## A01 result
+
+- Copy is not a selectable or default mode: `deploy_preview` requires an explicit token, Linux accepts only `linux_hardlink`, Windows has no physical mode, and private-route tokens are refused for physical work. `status.modes` is the client matrix.
+- CLI and Tauri expose the five launch ops; the app has a functional managed Play panel using existing styles. Final visual design remains the owner gate.
+- Frozen cases `copy_is_not_selectable_or_a_fallback`, `windows_hardlink_is_not_offered`, `unqualified_route_is_explained_without_spawn`, `managed_launch_uses_selected_profile_without_physical_deploy`, `restore_stays_reachable_for_active_state` pass.
+- Linux workspace 62 suites, app 89 tests/build, Tauri 5 tests, Windows workspace `RUN_EXIT_0` all pass. Installed real Skyrim/Steam and package activation remain `not run`; P01/I01 remain open predecessors.
