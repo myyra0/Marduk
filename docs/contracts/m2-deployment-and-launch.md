@@ -25,10 +25,10 @@ Existing `deploy_preview`, `deploy_apply`, `restore`, `recover` and `operation` 
 
 Hardlink invariants (frozen for H01):
 
-- Each file intent has one operation-owned working inode created in the target's proven link domain; the public name is a link to that inode, never a link to the shared library file, a vanilla file or a recovery pre-image.
-- Source/stage/public identity checks name the inode, link count and ownership at each phase. Unexpected aliases, lost ownership, a foreign filesystem/link domain, `EXDEV`, ENOSPC, access denial or a missing prerequisite fail the operation. There is no Copy publication fallback.
-- Atomic publication and detached bytes use the existing recovery journal, replacement and retain slots. A recorded working source is reclaimed only after no live or recovery reference needs it.
-- Restore writes the recorded original bytes, retains an edited deployed file as a conflict artifact, and never overwrites a foreign replacement inode with matching bytes.
+- Each file intent publishes the approved library file directly in the target's proven link domain; the public name links that file, never a vanilla file or a recovery pre-image. No per-generation working copy of mod payload exists ([ADR 0008](../adr/0008-direct-mod-linking.md)).
+- Source/public identity checks name the inode, link count and ownership at each phase. Unexpected aliases, a foreign filesystem/link domain, `EXDEV`, ENOSPC, access denial or a missing prerequisite fail the operation. There is no Copy publication fallback.
+- Atomic publication and detached bytes use the existing recovery journal, replacement and retain slots. A mod link is detached by identity and never followed into its referent.
+- Restore restores the recorded original bytes for a displaced game file and detaches the mod link; bytes written through the link stay in the mod. A replaced inode is retained as the existing conflict, never silently deleted.
 
 ## Private operations (`linux_private_view`, `windows_usvfs`)
 
@@ -42,7 +42,7 @@ Hardlink invariants (frozen for H01):
 
 Private invariants (frozen for V01/V02):
 
-- Prepare from one bound installation/profile snapshot. The view is private to the reviewed launch; writes, edits, renames, creates and deletes go to private input or the profile-owned output role and never alias the library or the clean install. The logged-in user can still read the view outside the managed process only where the platform route exposes it; the clean install stays the default outside the route.
+- Prepare from one bound installation/profile snapshot. The view is private to the reviewed launch. New files, renames, creates and deletes stay inside the view and are captured to the profile-owned output role; a write to an existing mod file changes that mod in place, as under the reference ([ADR 0008](../adr/0008-direct-mod-linking.md)). The clean install is never an effect destination. The logged-in user can still read the view outside the managed process only where the platform route exposes it; the clean install stays the default outside the route.
 - Capture is bound to the recorded launch and launching profile, even if the current selection changes. Capture runs once after observed exit; on a cut it either retains the exact output once or preserves the tree and reports `pending`/`blocked`.
 - `Busy` is returned when a physical plan is pending/active on the same root. A private route does not auto-Restore.
 - A missing wrapper, prerequisite, binding or executable fails before spawn; the plain game is never launched as a substitute.
@@ -51,8 +51,8 @@ Stable error outcomes for private routes: `UnsupportedTarget` (unqualified mode/
 
 ## Owned paths and isolation
 
-- Physical working sources, stages, backups and retained artifacts stay under the operation directory beneath the app-owned `effects/` root, or a checked slot in the target's link domain as the packet proves.
-- Private views live under `app_data/views/<launchId>/` and are recorded in the catalog with their installation/profile/launch identity. Captured files land in the launching profile's output role; originals and library bytes are never mutated.
+- Physical vanilla pre-images, backups and retained artifacts stay under the operation directory beneath the app-owned `effects/` root, or a checked slot in the target's link domain as the packet proves. A mod publication has no working source copy.
+- Private views live under `app_data/views/<launchId>/` and are recorded in the catalog with their installation/profile/launch identity. Captured new files land in the launching profile's output role; a game or tool that edits an existing mod file changes that mod in place, as under the reference ([ADR 0008](../adr/0008-direct-mod-linking.md)).
 - `core` sees only typed intents, identities and outcomes. `platform` owns link/link-domain and view primitives; `storage` owns journal/view records and recovery references; `workspace` composes them for CLI and Tauri.
 
 ## Test commands (frozen)
