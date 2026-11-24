@@ -5,8 +5,8 @@ Owner-approved plan [6b1658c](../superpowers/plans/2026-11-24-deployment-backend
 | Packet | Status | Predecessors | Model | Evidence |
 |---|---|---|---|---|
 | B00 | Accepted `136cbc5` | Owner approval | Controller | [baseline](2026-11-24-deployment-baseline.md), [ADR 0010](../adr/0010-deployment-modes.md), [contract](../contracts/m2-deployment-and-launch.md) |
-| H01 | Accepted `8d8ff32`; review fixes `ea228c0`, `8d78ad8`, `363874e` | B00; G01 code; P01/I01 open | `opencode-go/deepseek-v4.1-flash#high` | [H01 evidence](2026-11-24-h01-hardlink.md) |
-| V01 | Implemented `6573c60`; synthetic bound route accepted; real Skyrim/Proton/tool rows open | H01 accepted | `opencode-go/deepseek-v4.1-flash#high` | [V01 evidence](2026-11-24-v01-linux-view.md) |
+| H01 | Accepted `8d8ff32`; **direct-link correction** in progress (`173340b`; 9/10 frozen, process-cut expectation being fixed) | B00; G01 code; P01/I01 open | `opencode-go/deepseek-v4.1-flash#high` | [H01 evidence](2026-11-24-h01-hardlink.md) |
+| V01 | Implemented `6573c60`; **direct-link correction** assigned with H01 | H01 correction | `opencode-go/deepseek-v4.1-flash#high` | [V01 evidence](2026-11-24-v01-linux-view.md) |
 | V02 | Upstream gate passed; runtime bundled `306c8bb`; connector dispatched | B00; V01 contract | `opencode-go/deepseek-v4.1-flash#high` | [USVFS build/tests](2026-11-24-v02-usvfs.md), [connector brief](../superpowers/plans/m2/v02-connector.md) |
 | A01 | Not dispatched | H01, V01, V02; G01/P01/I01; visual gate | Not dispatched | — |
 
@@ -48,3 +48,10 @@ The pinned runtime was exercised on the VM with an injected child, not inferred 
 - Without `CREATETARGET`, new files landed in the real install. A partial view (winners only) still needs a witness for a write to a vanilla-only file before it can replace the full copy.
 
 This is the V02 design constraint: map the prepared view, never the library; require `RECURSIVE | CREATETARGET`; keep the full-copy route until a partial route proves vanilla-write isolation.
+
+
+## Direct-link correction dispatch (2026-11-24)
+
+- Controller committed the first H01 correction slice at `173340b` after ADR 0008: library inode linked directly, sealed fingerprint canonicalized, restart resolves `StepOutput::Source`, no stage reclaim for Source. 9/10 frozen H01 tests pass; the process-cut cut point still expects the old order.
+- One worker (`opencode-go/deepseek-v4.1-flash#high`) owns the remaining H01 test fix and the V01 winner-hardlink/capture correction. It was told not to touch V02 files.
+- V02 currently runs under the pre-correction view-copy experiment; its connector must be reoriented after it reports to map library files directly with a create-target output and settings copies. No V02 change is accepted until that probe is repeated.
