@@ -169,3 +169,41 @@ probe-only wrapper and do not spawn a real game.
 - Live winner binding: Preview reads each winner's live identity/length/SHA-256 (multi-link allowed on Linux) and persists the `LaunchBinding` (migration `0006`, schema v6); Apply recomputes it and returns `StalePlan` on a library or selection change before preparing a view. An approved in-game mod edit is now a reviewed payload.
 - Controller re-run: Linux workspace green; hardlink native 11/11; private Linux native 4/4; Windows workspace `RUN_EXIT_0` at `5e55ecc`.
 - Residuals: forward step links accumulate in operation directories until pruning; pre-release private-view rows without a binding are `StalePlan`; the three binding cases use the injectable proof wrapper.
+
+## Review remediation 3: capture identity and atomic output (2026-11-24)
+
+Writer `opencode-go/deepseek-v4.1-flash#high`. Scope: the capture finding from
+the final review only. Restore routing, physical wire settings, CLI refusal and
+the Windows activation/cleanup/runtime-pin work are untouched.
+
+- **Linux capture (finding 3).** `prepare` records each hardlinked winner's
+  `(dev, ino)` in its `linked/` manifest entry. `capture` skips that name only
+  while the view file still has the recorded identity; a different inode (a tool
+  writing a temporary file and renaming it over the path) is copied to the
+  output role, and a deleted link is not visited. `private_views` encodes and
+  decodes both fields, so a restarted client compares the same identity.
+  `capture_keeps_a_rename_over_inode` proves skip, replacement capture, deletion
+  skip and preserved output after view removal.
+- **Windows capture (finding 3).** Output files are written to an exclusive
+  temporary name in the output directory, flushed, then installed with
+  `MoveFileExW(MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)`; the source
+  and temporary are opened with `FILE_FLAG_OPEN_REPARSE_POINT`, and a reparse
+  destination or ancestor up to the output root is `UnsupportedObject` before a
+  missing parent is created. A `linked/` entry is skipped by volume serial plus
+  file index (`GetFileInformationByHandle`); the Windows route writes no such
+  entry, so the skip is dormant there. `capture_keeps_a_rename_over_inode` and
+  `capture_replaces_atomically_and_refuses_a_reparse_output_parent` cover the
+  rename-over and the atomic/junction behaviour.
+
+**Verification.** Linux `TMPDIR=/home/parth/.cache/marduk-fix3 cargo test
+--locked --workspace` green; native `private_linux` 4/4 (the new row plus the
+existing bound, write-policy, restart and child-lifetime rows). Windows
+`cargo test --workspace --locked` `RUN_EXIT_0`; native `private_windows` 10/10 in
+21.38 s (the new rows are non-ignored and ran in the workspace suite). Native
+logs: `/tmp/opencode/fix3-*.log` on this host are local only; the committed
+record is the two research-doc sections.
+
+**Residuals.** A same-privilege process that swaps the destination between the
+Windows reparse check and `MoveFileExW` is not fenced. `MoveFileExW` replacement
+is atomic on one volume for ordinary use, not a claimed power-cut guarantee. The
+Windows `linked/` skip has no product writer; only the proof test exercises it.

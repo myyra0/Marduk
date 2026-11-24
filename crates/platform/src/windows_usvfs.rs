@@ -18,7 +18,8 @@ use std::ffi::{OsStr, OsString, c_void};
 use std::fs::{self, OpenOptions};
 use std::io::{self, Read, Write};
 use std::os::windows::ffi::OsStrExt;
-use std::os::windows::fs::MetadataExt;
+use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+use std::os::windows::io::AsRawHandle;
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
@@ -26,7 +27,10 @@ use sha2::{Digest, Sha256};
 use windows_sys::Win32::Foundation::{
     CloseHandle, FreeLibrary, HANDLE, HMODULE, WAIT_OBJECT_0, WAIT_TIMEOUT,
 };
-use windows_sys::Win32::Storage::FileSystem::SYNCHRONIZE;
+use windows_sys::Win32::Storage::FileSystem::{
+    BY_HANDLE_FILE_INFORMATION, FILE_FLAG_OPEN_REPARSE_POINT, GetFileInformationByHandle, MoveFileExW,
+    MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, SYNCHRONIZE,
+};
 use windows_sys::Win32::System::LibraryLoader::{
     GetProcAddress, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW,
 };
@@ -168,12 +172,21 @@ pub struct ViewPlan {
     pub overlay: Vec<OverlayFile>,
 }
 
+/// Marker namespace for a prepared name that is a link to the approved library
+/// file. The Linux route records these entries; capture skips one only while
+/// the name still carries the recorded identity.
+const MOD_LINK_PREFIX: &[u8] = b"linked/";
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ManifestEntry {
     pub path: Vec<u8>,
     pub len: u64,
     pub mtime: i64,
     pub mtime_nsec: u32,
+    /// Volume serial and file index of the prepared name, used to tell an
+    /// unchanged recorded link from a replacement inode. Zero when unknown.
+    pub dev: u64,
+    pub ino: u64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1034,10 +1047,18 @@ fn verify_source(overlay: &OverlayFile) -> Result<(), ViewError> {
 /// Only the prepared vanilla tree and settings copies are inspected. A mod
 /// winner target is not in that tree: `prepare` excludes it and the direct file
 /// mapping sends the write to the library, so a mod edit is never captured as a
-/// new file.
+/// new file. If a manifest entry records a link identity (the Linux-shaped
+/// `linked/` namespace), the name is skipped only while that identity still
+/// holds; a replacement inode is captured.
+///
+/// Every output file is replaced atomically: the bytes are written and flushed
+/// to a new temporary name in the output directory first, and the destination
+/// changes only after that name is complete. A reparse-point destination or
+/// ancestor is refused, never followed.
 pub fn capture(plan: &ViewPlan, manifest: &[ManifestEntry]) -> Result<Vec<Vec<u8>>, ViewError> {
     let known: std::collections::BTreeMap<&[u8], (u64, i64, u32)> = manifest
         .iter()
+        .filter(|entry| !is_mod_link(&entry.path))
         .map(|entry| {
             (
                 entry.path.as_slice(),
@@ -1045,13 +1066,21 @@ pub fn capture(plan: &ViewPlan, manifest: &[ManifestEntry]) -> Result<Vec<Vec<u8
             )
         })
         .collect();
+    let mut mod_links = std::collections::BTreeMap::new();
+    for entry in manifest {
+        if let Some(key) = entry.path.strip_prefix(MOD_LINK_PREFIX) {
+            mod_links.insert(key.to_vec(), (entry.dev, entry.ino));
+        }
+    }
     let mut captured = Vec::new();
     let data_view = plan.view_root.join("root").join(&plan.data_name);
     capture_area(
         &data_view,
         format!("root/{}/", plan.data_name).as_bytes(),
         &plan.output_directory.join(&plan.data_name),
+        &plan.output_directory,
         &known,
+        &mod_links,
         &mut captured,
     )?;
     for setting in &plan.settings {
@@ -1059,18 +1088,26 @@ pub fn capture(plan: &ViewPlan, manifest: &[ManifestEntry]) -> Result<Vec<Vec<u8
             &setting.view,
             format!("settings/{}/", setting.role).as_bytes(),
             &plan.output_directory.join(&setting.role),
+            &plan.output_directory,
             &known,
+            &mod_links,
             &mut captured,
         )?;
     }
     Ok(captured)
 }
 
+fn is_mod_link(path: &[u8]) -> bool {
+    path.starts_with(MOD_LINK_PREFIX)
+}
+
 fn capture_area(
     source_root: &Path,
     key_prefix: &[u8],
     output_root: &Path,
+    output_boundary: &Path,
     known: &std::collections::BTreeMap<&[u8], (u64, i64, u32)>,
+    mod_links: &std::collections::BTreeMap<Vec<u8>, (u64, u64)>,
     captured: &mut Vec<Vec<u8>>,
 ) -> Result<(), ViewError> {
     let mut entries = Vec::new();
@@ -1085,6 +1122,13 @@ fn capture_area(
     for (relative, source, len, (mtime, mtime_nsec)) in entries {
         let mut key = key_prefix.to_vec();
         key.extend_from_slice(&relative);
+        if let Some(recorded) = mod_links.get(&key) {
+            // The identity is read only for a recorded link, so an ordinary
+            // capture does not open each prepared file a second time.
+            if *recorded == file_identity(&source)? {
+                continue;
+            }
+        }
         let changed =
             known
                 .get(key.as_slice())
@@ -1097,12 +1141,98 @@ fn capture_area(
         let destination = output_root.join(OsString::from(
             String::from_utf8_lossy(&relative).into_owned(),
         ));
+        // The boundary must be checked before creating a missing parent, or a
+        // reparse point would be followed by `create_dir_all`.
+        refuse_reparse_chain(&destination, output_boundary)?;
         if let Some(parent) = destination.parent() {
             fs::create_dir_all(parent).map_err(|_| ViewError::Io)?;
         }
-        make_writable(&destination)?;
-        copy_file(&source, &destination)?;
+        replace_capture(&source, &destination, output_boundary)?;
         captured.push(key);
+    }
+    Ok(())
+}
+
+/// Write `source` to a new temporary name under `output_root`, flush it, then
+/// replace `destination`. A reparse point anywhere in the output chain is a
+/// refusal, so capture neither truncates through a link nor writes outside the
+/// output role.
+fn replace_capture(source: &Path, destination: &Path, output_root: &Path) -> Result<(), ViewError> {
+    let input = OpenOptions::new()
+        .read(true)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(source)
+        .map_err(|_| ViewError::Io)?;
+    let metadata = input.metadata().map_err(|_| ViewError::Io)?;
+    if !metadata.is_file() || is_reparse(&metadata) || metadata.file_type().is_symlink() {
+        return Err(ViewError::UnsupportedObject);
+    }
+    refuse_reparse_chain(destination, output_root)?;
+    make_writable(destination)?;
+
+    let parent = destination.parent().ok_or(ViewError::InvalidPath)?;
+    let temporary = parent.join(format!(".marduk-capture-{}.tmp", std::process::id()));
+    // A stale temporary from an interrupted capture is not an artifact; remove
+    // it before the exclusive create.
+    let _ = fs::remove_file(&temporary);
+    let mut output = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(&temporary)
+        .map_err(|_| ViewError::Io)?;
+    let result = (|| {
+        let mut buffer = [0u8; 64 * 1024];
+        let mut input = input;
+        loop {
+            let read = input.read(&mut buffer).map_err(|_| ViewError::Io)?;
+            if read == 0 {
+                break;
+            }
+            output
+                .write_all(&buffer[..read])
+                .map_err(|_| ViewError::Io)?;
+        }
+        output.flush().map_err(|_| ViewError::Io)?;
+        output.sync_all().map_err(|_| ViewError::Io)
+    })();
+    drop(output);
+    if result.is_err() {
+        let _ = fs::remove_file(&temporary);
+        return result;
+    }
+    let moved = unsafe {
+        MoveFileExW(
+            wide(temporary.as_os_str()).as_ptr(),
+            wide(destination.as_os_str()).as_ptr(),
+            MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
+        )
+    };
+    if moved == 0 {
+        let _ = fs::remove_file(&temporary);
+        return Err(ViewError::Io);
+    }
+    Ok(())
+}
+
+/// Refuse any reparse point from `destination` up to and including
+/// `output_root`. A missing ancestor cannot be followed and is skipped.
+fn refuse_reparse_chain(destination: &Path, output_root: &Path) -> Result<(), ViewError> {
+    for ancestor in destination.ancestors() {
+        if !ancestor.starts_with(output_root) {
+            break;
+        }
+        match fs::symlink_metadata(ancestor) {
+            Ok(metadata) if is_reparse(&metadata) || metadata.file_type().is_symlink() => {
+                return Err(ViewError::UnsupportedObject);
+            }
+            Ok(_) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(_) => return Err(ViewError::Io),
+        }
+        if ancestor == output_root {
+            break;
+        }
     }
     Ok(())
 }
@@ -1153,6 +1283,34 @@ fn modified(metadata: &fs::Metadata) -> (i64, u32) {
         },
         Err(_) => (0, 0),
     }
+}
+
+/// Volume serial and file index, the Windows identity a prepared name keeps
+/// across a restart. `std`'s `MetadataExt` equivalents are still unstable, so
+/// this reads the identity from a handle.
+fn file_identity(path: &Path) -> Result<(u64, u64), ViewError> {
+    let file = OpenOptions::new()
+        .read(true)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)
+        .map_err(|_| ViewError::Io)?;
+    let handle = file.as_raw_handle() as HANDLE;
+    let mut information: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
+    let read = unsafe { GetFileInformationByHandle(handle, &mut information) };
+    if read == 0 {
+        return Err(ViewError::Io);
+    }
+    Ok((
+        u64::from(information.dwVolumeSerialNumber),
+        (u64::from(information.nFileIndexHigh) << 32) | u64::from(information.nFileIndexLow),
+    ))
+}
+
+/// Proof-lane helper: the volume serial and file index of a prepared name, as
+/// `capture` records and compares them.
+#[doc(hidden)]
+pub fn proof_file_identity(path: &Path) -> Result<(u64, u64), ViewError> {
+    file_identity(path)
 }
 
 fn remove_if_present(path: &Path) -> Result<(), ViewError> {
@@ -1277,6 +1435,8 @@ fn walk_files(root: &Path, prefix: &[u8], out: &mut Vec<ManifestEntry>) -> Resul
             len: metadata.len(),
             mtime,
             mtime_nsec,
+            dev: 0,
+            ino: 0,
         });
     })
 }

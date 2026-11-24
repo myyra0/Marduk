@@ -954,6 +954,8 @@ fn stored_manifest_entry(
         len: entry.len,
         mtime: entry.mtime,
         mtime_nsec: entry.mtime_nsec,
+        dev: entry.dev,
+        ino: entry.ino,
     }
 }
 
@@ -965,6 +967,8 @@ fn platform_manifest_entry(
         len: entry.len,
         mtime: entry.mtime,
         mtime_nsec: entry.mtime_nsec,
+        dev: entry.dev,
+        ino: entry.ino,
     }
 }
 

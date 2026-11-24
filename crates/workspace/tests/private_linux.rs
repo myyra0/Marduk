@@ -17,12 +17,14 @@ use std::time::Duration;
 
 use marduk_core::recovery::{Claim, Finalize, Journal};
 use marduk_games::skyrim_se::LAYOUT;
+use marduk_platform::linux_view::{self as view, OverlayFile, ViewPlan};
 use marduk_platform::{DEPLOYMENT_MARKER, DeploymentOwner};
 use marduk_storage::Catalog;
 use marduk_storage::operation_journal::OperationJournal;
 use marduk_storage::private_views::PrivateViewStore;
 use marduk_workspace::{Code, Envelope, Workspace};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use tempfile::TempDir;
 use zip_fixture::{ClassicZip, Record};
 
@@ -469,6 +471,76 @@ fn view_writes_follow_reference_policy() {
     assert!(
         !fixture.view_root(&launch_id).exists(),
         "cleanup removed the view"
+    );
+}
+
+#[test]
+fn capture_keeps_a_rename_over_inode() {
+    let temp = tempfile::tempdir().unwrap();
+    let game = temp.path().join("game");
+    fs::create_dir_all(game.join("Data/textures")).unwrap();
+    fs::write(game.join("Data/textures/winner.dds"), BASE).unwrap();
+    write_exe(&game, "exit 0");
+    let library = temp.path().join("library/textures");
+    fs::create_dir_all(&library).unwrap();
+    let source = library.join("winner.dds");
+    fs::write(&source, b"mod\n").unwrap();
+    let mod_bytes = fs::read(&source).unwrap();
+    let mut sha256 = [0u8; 32];
+    sha256.copy_from_slice(&Sha256::digest(&mod_bytes));
+    let overlay = OverlayFile {
+        source,
+        relative: "textures/winner.dds".to_owned(),
+        len: mod_bytes.len() as u64,
+        sha256,
+    };
+    let view_root = temp.path().join("view");
+    let output = temp.path().join("output");
+    let plan = ViewPlan {
+        game_root: game.clone(),
+        data_name: "Data".to_owned(),
+        working_directory: game.clone(),
+        executable: game.join(EXE),
+        view_root: view_root.clone(),
+        output_directory: output.clone(),
+        settings: Vec::new(),
+        overlay: vec![overlay],
+    };
+    let manifest = view::prepare(&plan).unwrap();
+    let linked = view_root.join("root/Data/textures/winner.dds");
+    assert_eq!(fs::read(&linked).unwrap(), b"mod\n");
+
+    // The recorded name is still the prepared inode: capture skips it.
+    assert!(view::capture(&plan, &manifest).unwrap().is_empty());
+    assert!(!output.join("Data/textures/winner.dds").exists());
+
+    // A tool writes a temp file and renames it over the mod-link name, which
+    // installs a new inode at that path.
+    let replaced = b"tool-wrote\n";
+    let temporary = view_root.join("root/Data/textures/.tool.tmp");
+    fs::write(&temporary, replaced).unwrap();
+    fs::rename(&temporary, &linked).unwrap();
+    assert_eq!(fs::read(&linked).unwrap(), replaced);
+
+    let captured = view::capture(&plan, &manifest).unwrap();
+    assert_eq!(
+        captured,
+        vec![b"root/Data/textures/winner.dds".to_vec()],
+        "the replacement inode is captured, not skipped by name"
+    );
+    assert_eq!(
+        fs::read(output.join("Data/textures/winner.dds")).unwrap(),
+        replaced
+    );
+
+    // A deleted link is not a captured file, and cleanup keeps what was
+    // captured from the replacement.
+    fs::remove_file(&linked).unwrap();
+    assert!(view::capture(&plan, &manifest).unwrap().is_empty());
+    view::remove_view(&view_root).unwrap();
+    assert_eq!(
+        fs::read(output.join("Data/textures/winner.dds")).unwrap(),
+        replaced
     );
 }
 

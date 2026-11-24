@@ -121,14 +121,18 @@ pub struct PrivateViewSettings {
     pub view: PathBuf,
 }
 
-/// One prepared view file: its view-relative byte path, length and mtime. The
-/// path is bytes because a game tree has no UTF-8 guarantee.
+/// One prepared view file: its view-relative byte path, length, mtime and the
+/// device/inode it carried at preparation. The path is bytes because a game
+/// tree has no UTF-8 guarantee; a `linked/` entry uses the identity to tell an
+/// unchanged mod link from a name a tool replaced with a new inode.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ManifestEntry {
     pub path: Vec<u8>,
     pub len: u64,
     pub mtime: i64,
     pub mtime_nsec: u32,
+    pub dev: u64,
+    pub ino: u64,
 }
 
 /// One reviewed library binding: the overlay row's target, the live library
@@ -781,6 +785,8 @@ fn encode_manifest(entries: &[ManifestEntry]) -> Vec<u8> {
         out.extend_from_slice(&entry.len.to_le_bytes());
         out.extend_from_slice(&entry.mtime.to_le_bytes());
         out.extend_from_slice(&entry.mtime_nsec.to_le_bytes());
+        out.extend_from_slice(&entry.dev.to_le_bytes());
+        out.extend_from_slice(&entry.ino.to_le_bytes());
     }
     out
 }
@@ -795,11 +801,15 @@ fn decode_manifest(blob: &[u8]) -> Result<Vec<ManifestEntry>, DeployError> {
         let len = cursor.u64()?;
         let mtime = cursor.i64()?;
         let mtime_nsec = cursor.u32()?;
+        let dev = cursor.u64()?;
+        let ino = cursor.u64()?;
         entries.push(ManifestEntry {
             path,
             len,
             mtime,
             mtime_nsec,
+            dev,
+            ino,
         });
     }
     if !cursor.bytes.is_empty() {

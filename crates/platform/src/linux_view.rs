@@ -129,6 +129,10 @@ pub struct ManifestEntry {
     pub len: u64,
     pub mtime: i64,
     pub mtime_nsec: u32,
+    /// Device and inode of the prepared name. A `linked/` entry is skipped by
+    /// capture only while the name still carries this identity.
+    pub dev: u64,
+    pub ino: u64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -263,6 +267,8 @@ pub fn prepare(plan: &ViewPlan) -> Result<Vec<ManifestEntry>, ViewError> {
             len: linked.len(),
             mtime: linked.mtime(),
             mtime_nsec: linked.mtime_nsec() as u32,
+            dev: linked.dev(),
+            ino: linked.ino(),
         });
     }
 
@@ -285,8 +291,10 @@ pub fn prepare(plan: &ViewPlan) -> Result<Vec<ManifestEntry>, ViewError> {
 ///
 /// Repeat capture writes the same bytes to the same names; it never appends or
 /// duplicates. Capture walks the data root and every settings role only, and
-/// never a name the manifest records as a mod link: that name is the library
-/// inode, so an edit already landed in the mod.
+/// skips a recorded mod link only while the name still carries the prepared
+/// inode: the bytes already live in the mod. If a tool replaced that name (a
+/// temp file renamed over it, a delete followed by a create), the new inode's
+/// bytes are captured, and a deleted name is never visited.
 pub fn capture(plan: &ViewPlan, manifest: &[ManifestEntry]) -> Result<Vec<Vec<u8>>, ViewError> {
     let known: std::collections::BTreeMap<&[u8], (u64, i64, u32)> = manifest
         .iter()
@@ -298,10 +306,10 @@ pub fn capture(plan: &ViewPlan, manifest: &[ManifestEntry]) -> Result<Vec<Vec<u8
             )
         })
         .collect();
-    let mut mod_links = std::collections::BTreeSet::new();
+    let mut mod_links = std::collections::BTreeMap::new();
     for entry in manifest {
         if let Some(key) = entry.path.strip_prefix(MOD_LINK_PREFIX) {
-            mod_links.insert(key.to_vec());
+            mod_links.insert(key.to_vec(), (entry.dev, entry.ino));
         }
     }
     let mut captured = Vec::new();
@@ -336,7 +344,7 @@ fn capture_area(
     key_prefix: &[u8],
     output_root: &Path,
     known: &std::collections::BTreeMap<&[u8], (u64, i64, u32)>,
-    mod_links: &std::collections::BTreeSet<Vec<u8>>,
+    mod_links: &std::collections::BTreeMap<Vec<u8>, (u64, u64)>,
     captured: &mut Vec<Vec<u8>>,
 ) -> Result<(), ViewError> {
     let mut entries = Vec::new();
@@ -347,13 +355,20 @@ fn capture_area(
             metadata.len(),
             metadata.mtime(),
             metadata.mtime_nsec() as u32,
+            metadata.dev(),
+            metadata.ino(),
         ));
     })?;
-    for (relative, source, len, mtime, mtime_nsec) in entries {
+    for (relative, source, len, mtime, mtime_nsec, dev, ino) in entries {
         let mut key = key_prefix.to_vec();
         key.extend_from_slice(&relative);
-        if mod_links.contains(&key) {
-            continue;
+        if let Some((link_dev, link_ino)) = mod_links.get(&key) {
+            // The recorded name is still the prepared library inode, so an
+            // edit landed in the mod. A different inode means a tool replaced
+            // the name: those bytes are new and belong in the output role.
+            if (*link_dev, *link_ino) == (dev, ino) {
+                continue;
+            }
         }
         let changed =
             known
@@ -721,6 +736,8 @@ fn walk_files(
             len: metadata.len(),
             mtime: metadata.mtime(),
             mtime_nsec: metadata.mtime_nsec() as u32,
+            dev: metadata.dev(),
+            ino: metadata.ino(),
         });
     })
 }
@@ -842,6 +859,8 @@ mod tests {
             len: 3,
             mtime: 7,
             mtime_nsec: 9,
+            dev: 1,
+            ino: 2,
         };
         assert_eq!(entry.path, b"root/Data/a");
     }

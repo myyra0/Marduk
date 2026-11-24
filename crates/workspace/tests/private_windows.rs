@@ -20,6 +20,7 @@
 mod zip_fixture;
 
 use std::fs;
+use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
@@ -814,6 +815,135 @@ echo x86-ini> \"{}\"\r\n",
     assert_eq!(fs::read(&settings_ini).unwrap(), b"x86-real-changed\n");
     usvfs::remove_view(&view_root).unwrap();
     clear_proof_environment();
+}
+
+#[test]
+fn capture_keeps_a_rename_over_inode() {
+    let temp = tempfile::tempdir().unwrap();
+    let view_root = temp.path().join("view");
+    let data = view_root.join("root/Data/textures");
+    fs::create_dir_all(&data).unwrap();
+    let linked = data.join("winner.dds");
+    fs::write(&linked, b"mod\n").unwrap();
+    let identity = usvfs::proof_file_identity(&linked).unwrap();
+    let plan = usvfs::ViewPlan {
+        game_root: view_root.join("root"),
+        data_name: "Data".to_owned(),
+        working_directory: view_root.join("root"),
+        executable: view_root.join("root").join(EXE),
+        view_root: view_root.clone(),
+        output_directory: temp.path().join("output"),
+        settings: Vec::new(),
+        overlay: Vec::new(),
+    };
+    let manifest = vec![usvfs::ManifestEntry {
+        path: b"linked/root/Data/textures/winner.dds".to_vec(),
+        len: 4,
+        mtime: 0,
+        mtime_nsec: 0,
+        dev: identity.0,
+        ino: identity.1,
+    }];
+
+    // The recorded name still carries the prepared identity: capture skips it.
+    assert!(usvfs::capture(&plan, &manifest).unwrap().is_empty());
+    assert!(!plan
+        .output_directory
+        .join("Data/textures/winner.dds")
+        .exists());
+
+    // A tool writes a temp file and renames it over the recorded name, which
+    // installs a new identity at that path.
+    let replaced = b"tool-wrote\n";
+    let temporary = data.join(".tool.tmp");
+    fs::write(&temporary, replaced).unwrap();
+    fs::rename(&temporary, &linked).unwrap();
+    assert_eq!(fs::read(&linked).unwrap(), replaced);
+
+    let captured = usvfs::capture(&plan, &manifest).unwrap();
+    assert_eq!(
+        captured,
+        vec![b"root/Data/textures/winner.dds".to_vec()],
+        "the replacement identity is captured, not skipped by name"
+    );
+    let captured_path = plan.output_directory.join("Data/textures/winner.dds");
+    assert_eq!(fs::read(&captured_path).unwrap(), replaced);
+
+    // A deleted link is not a captured file, and cleanup keeps the captured
+    // replacement bytes.
+    fs::remove_file(&linked).unwrap();
+    assert!(usvfs::capture(&plan, &manifest).unwrap().is_empty());
+    usvfs::remove_view(&view_root).unwrap();
+    assert_eq!(fs::read(&captured_path).unwrap(), replaced);
+}
+
+#[test]
+fn capture_replaces_atomically_and_refuses_a_reparse_output_parent() {
+    let temp = tempfile::tempdir().unwrap();
+    let view_root = temp.path().join("view");
+    let data = view_root.join("root/Data");
+    fs::create_dir_all(data.join("textures")).unwrap();
+    fs::create_dir_all(data.join("junction")).unwrap();
+    let large: Vec<u8> = (0..512 * 1024).map(|index| (index % 251) as u8).collect();
+    fs::write(data.join("textures/large.bin"), &large).unwrap();
+    fs::write(data.join("junction/file.txt"), b"new\n").unwrap();
+    let plan = usvfs::ViewPlan {
+        game_root: view_root.join("root"),
+        data_name: "Data".to_owned(),
+        working_directory: view_root.join("root"),
+        executable: view_root.join("root").join(EXE),
+        view_root: view_root.clone(),
+        output_directory: temp.path().join("output"),
+        settings: Vec::new(),
+        overlay: Vec::new(),
+    };
+    let destination = plan.output_directory.join("Data/textures/large.bin");
+    fs::create_dir_all(destination.parent().unwrap()).unwrap();
+    fs::write(&destination, b"old\n").unwrap();
+
+    // The destination is replaced only after the complete new bytes exist:
+    // no temporary name survives and the result is exactly the source.
+    usvfs::capture(&plan, &[]).unwrap();
+    assert_eq!(fs::read(&destination).unwrap(), large);
+    let leftovers: Vec<_> = fs::read_dir(destination.parent().unwrap())
+        .unwrap()
+        .filter_map(Result::ok)
+        .filter(|entry| {
+            entry
+                .file_name()
+                .to_string_lossy()
+                .starts_with(".marduk-capture-")
+        })
+        .collect();
+    assert!(leftovers.is_empty(), "no capture temporary survives");
+
+    // A junction in the output chain is a reparse point: capture refuses rather
+    // than writing through it.
+    let outside = temp.path().join("outside");
+    fs::create_dir_all(&outside).unwrap();
+    let mut refused_plan = plan.clone();
+    refused_plan.output_directory = temp.path().join("output-refused");
+    let junction = refused_plan.output_directory.join("Data").join("junction");
+    fs::create_dir_all(junction.parent().unwrap()).unwrap();
+    let command = format!(
+        "mklink /J \"{}\" \"{}\"",
+        junction.display(),
+        outside.display()
+    );
+    let status = Command::new("cmd")
+        .arg("/C")
+        .raw_arg(&command)
+        .status()
+        .expect("run mklink");
+    assert!(status.success(), "a junction is created for the proof");
+    let refused = usvfs::capture(&refused_plan, &[]).unwrap_err();
+    assert_eq!(refused, usvfs::ViewError::UnsupportedObject);
+    assert!(
+        fs::read_dir(&outside).unwrap().next().is_none(),
+        "capture did not follow the junction"
+    );
+    let _ = fs::remove_dir(&junction);
+    usvfs::remove_view(&view_root).unwrap();
 }
 
 #[test]
