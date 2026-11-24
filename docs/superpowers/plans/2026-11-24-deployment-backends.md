@@ -36,6 +36,8 @@ Each packet gets its own orchestrator, a scoped brief and reviewed test oracle. 
 
 ## V01 — Linux private VFS and managed launch contract
 
+**Status:** Implemented `6573c60`; synthetic bound route and frozen checks pass. The real Skyrim/Proton route, tool registry and Flatpak rows remain `not run`, so release qualification is open.
+
 **Owned seams:** add `crates/platform/src/linux_view.rs` for shadow preparation and bound/direct launch inputs; `crates/workspace` composes profile/launch and capture; `crates/storage` owns recorded private views and recovery references. Name new storage/workspace modules in the packet brief against the existing profile implementation. Add `crates/workspace/tests/private_linux.rs`; freeze the common fake-port cases here for reuse by V02.
 
 - [ ] **Freeze and run red.** `bound_view_sees_winners_outside_stays_vanilla` compares one duplicate-path winner, one vanilla-only file and the exact `Data`/settings paths inside and outside a real namespace. `view_writes_and_deletes_do_not_alias_inputs` exercises overwrite, rename, delete and create; assert private output, profile INI save-back, and byte-for-byte original and library preservation. `failed_route_never_starts_plain_game` expects no launch when wrapper/prerequisites are missing or verified binding fails.

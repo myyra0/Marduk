@@ -6,7 +6,7 @@ Owner-approved plan [6b1658c](../superpowers/plans/2026-11-24-deployment-backend
 |---|---|---|---|---|
 | B00 | Accepted `136cbc5` | Owner approval | Controller | [baseline](2026-11-24-deployment-baseline.md), [ADR 0008](../adr/0008-hardlink-and-private-view-deployment.md), [contract](../contracts/m2-deployment-and-launch.md) |
 | H01 | Accepted `8d8ff32`; review fixes `ea228c0`, `8d78ad8`, `363874e` | B00; G01 code; P01/I01 open | `opencode-go/deepseek-v4.1-flash#high` | [H01 evidence](2026-11-24-h01-hardlink.md) |
-| V01 | In progress | H01 accepted | `opencode-go/deepseek-v4.1-flash#high` | `docs/research/2026-11-24-v01-linux-view.md` when accepted |
+| V01 | Implemented `6573c60`; synthetic bound route accepted; real Skyrim/Proton/tool rows open | H01 accepted | `opencode-go/deepseek-v4.1-flash#high` | [V01 evidence](2026-11-24-v01-linux-view.md) |
 | V02 | Upstream gate passed; connector blocked on V01 | B00; V01 contract | Not dispatched | [USVFS build/tests](2026-11-24-v02-usvfs.md) |
 | A01 | Not dispatched | H01, V01, V02; G01/P01/I01; visual gate | Not dispatched | — |
 
@@ -26,3 +26,9 @@ Owner-approved plan [6b1658c](../superpowers/plans/2026-11-24-deployment-backend
 - The Windows VM ran `cargo test --workspace --locked` at `8d8ff32` with `TEST_EXIT_0`. This is a VM run, not the MSVC CI matrix row; ignored native-effect cases and a Windows hardlink route do not exist.
 - `git push` was not possible from this session (no credentials). CI rows are therefore unrun; the local Linux and Windows runs above are the evidence.
 - A transient H01 composed-cut failure during concurrent packet edits is recorded as an unexplained residual, not fixed.
+
+## V01 review notes
+
+- Frozen checks: 6 non-native (`private_linux`) and 4 native bwrap/bind checks pass on the Btrfs scratch. `private_launch_refuses_foreign_marker` was added after review; H01 files were untouched.
+- Residuals recorded in [V01 evidence](../../research/2026-11-24-v01-linux-view.md): no real Skyrim/Proton/UMU/Flatpak run; `tool` executable unsupported (no tool registry); output role is `app_data/runtime/<profileId>/` pending P01; capture uses length+mtime against the prepared manifest; a child that creates its own session escapes the process-group proof; the local `flock` transient is serialized only in the test file; a post-finalize capture/remove failure is `blocked`, not retried automatically.
+- The "profile A -> B" frozen case moves the installation selection because M1 has one profile; the record retains the launching profile/installation/revision. P01 must replace this with a real second profile.
