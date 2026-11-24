@@ -692,9 +692,8 @@ fn observe_route(
         .runtime
         .clone()
         .ok_or_else(super::unsupported_effect)?;
-    let observation =
-        view::observe(&directory, &instance_name(record.id), pid).map_err(view_error)?;
-    Ok((observation.exit, observation.participants > 0))
+    let observation = view::observe(&directory, &instance_name(record.id), pid);
+    Ok((observation.exit, !observation.participants.is_empty()))
 }
 
 #[cfg(windows)]

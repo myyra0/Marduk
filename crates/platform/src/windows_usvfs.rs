@@ -27,7 +27,8 @@ use windows_sys::Win32::Storage::FileSystem::SYNCHRONIZE;
 use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
 use windows_sys::Win32::System::Threading::{
     CREATE_UNICODE_ENVIRONMENT, GetExitCodeProcess, OpenProcess, PROCESS_INFORMATION,
-    PROCESS_QUERY_LIMITED_INFORMATION, STARTUPINFOW, WaitForSingleObject,
+    PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE, STARTUPINFOW, TerminateProcess,
+    WaitForSingleObject,
 };
 
 /// The durable token for this private-view route.
@@ -57,6 +58,10 @@ const LINKFLAG_RECURSIVE: u32 = 0x0000_0008;
 /// The reviewed mapping flags: every file under the destination resolves to the
 /// private copy and every new object is created there.
 pub const MAPPING_FLAGS: u32 = LINKFLAG_RECURSIVE | LINKFLAG_CREATETARGET;
+
+/// How long the controller waits for the started child to attach before it
+/// refuses the launch and terminates it.
+const REGISTRATION_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
 const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0000_0400;
 const FILE_ATTRIBUTE_READONLY: u32 = 0x0000_0001;
@@ -235,6 +240,7 @@ type CreateParameters = unsafe extern "system" fn() -> Parameters;
 type FreeParameters = unsafe extern "system" fn(Parameters);
 type SetInstanceName = unsafe extern "system" fn(Parameters, *const u8);
 type CreateVfs = unsafe extern "system" fn(*const c_void) -> i32;
+type InitLogging = unsafe extern "system" fn(i32);
 type VoidCall = unsafe extern "system" fn();
 type Link = unsafe extern "system" fn(*const u16, *const u16, u32) -> i32;
 type CreateProcess = unsafe extern "system" fn(
@@ -260,10 +266,15 @@ unsafe extern "C" {
 }
 
 struct Api {
-    module: HMODULE,
+    /// The runtime module, loaded once and deliberately never freed: it holds
+    /// process-global state (the shared log queue that a later
+    /// cross-architecture injection needs) and it installs hooks in this
+    /// process. Unloading it between launches breaks the next proxy.
+    _module: HMODULE,
     create_parameters: CreateParameters,
     free_parameters: FreeParameters,
     set_instance_name: SetInstanceName,
+    init_logging: InitLogging,
     create_vfs: CreateVfs,
     connect_vfs: CreateVfs,
     disconnect_vfs: VoidCall,
@@ -285,10 +296,11 @@ impl Api {
         }
         let api = unsafe {
             Ok::<Api, ViewError>(Api {
-                module,
+                _module: module,
                 create_parameters: symbol(module, b"usvfsCreateParameters\0")?,
                 free_parameters: symbol(module, b"usvfsFreeParameters\0")?,
                 set_instance_name: symbol(module, b"usvfsSetInstanceName\0")?,
+                init_logging: symbol(module, b"usvfsInitLogging\0")?,
                 create_vfs: symbol(module, b"usvfsCreateVFS\0")?,
                 connect_vfs: symbol(module, b"usvfsConnectVFS\0")?,
                 disconnect_vfs: symbol(module, b"usvfsDisconnectVFS\0")?,
@@ -307,12 +319,6 @@ impl Api {
                 Err(error)
             }
         }
-    }
-}
-
-impl Drop for Api {
-    fn drop(&mut self) {
-        unsafe { FreeLibrary(self.module) };
     }
 }
 
@@ -366,6 +372,13 @@ impl Runtime {
     }
 
     fn connect_with(&self, instance: &str, reset: bool) -> Result<Session<'_>, ViewError> {
+        // A cross-architecture child is injected through `usvfs_proxy_<arch>`,
+        // and that helper opens the runtime's shared log queue before it does
+        // anything. Without this the queue does not exist, the proxy throws and
+        // shows a modal dialog, and the hook waits out its own timeout before
+        // killing the proxy.
+        static LOGGING: std::sync::Once = std::sync::Once::new();
+        LOGGING.call_once(|| unsafe { (self.api.init_logging)(0) });
         let mut name = instance.as_bytes().to_vec();
         name.push(0);
         let parameters = unsafe { (self.api.create_parameters)() };
@@ -480,6 +493,11 @@ impl Session<'_> {
         } else {
             environment.as_ptr().cast()
         };
+        let environment_flags = if environment.is_empty() {
+            0
+        } else {
+            CREATE_UNICODE_ENVIRONMENT
+        };
         let startup = STARTUPINFOW {
             cb: std::mem::size_of::<STARTUPINFOW>() as u32,
             ..Default::default()
@@ -492,7 +510,7 @@ impl Session<'_> {
                 std::ptr::null(),
                 std::ptr::null(),
                 0,
-                CREATE_UNICODE_ENVIRONMENT,
+                environment_flags,
                 environment_pointer,
                 directory.as_ptr(),
                 &startup,
@@ -509,6 +527,7 @@ impl Session<'_> {
             CloseHandle(process.hThread);
             CloseHandle(process.hProcess);
         }
+        self.registered(pid)?;
         // The child owns the shared mapping tree from here; the controller must
         // not clear it on the way out.
         self.spawned = true;
@@ -572,7 +591,7 @@ impl Session<'_> {
                 std::ptr::null(),
                 std::ptr::null(),
                 0,
-                CREATE_UNICODE_ENVIRONMENT,
+                0,
                 std::ptr::null(),
                 directory.as_ptr(),
                 &startup,
@@ -587,26 +606,58 @@ impl Session<'_> {
             CloseHandle(process.hThread);
             CloseHandle(process.hProcess);
         }
+        self.registered(pid)?;
         self.spawned = true;
         self.clear_on_drop = false;
         Ok(pid)
     }
 
-    /// How many hooked processes the runtime still reports for this instance.
-    pub fn participants(&self) -> Result<usize, ViewError> {
+    /// Wait until the started child is attached to this VFS.
+    ///
+    /// The runtime attaches a hooked child asynchronously, after
+    /// `usvfsCreateProcessHooked` has returned, and the controller's connection
+    /// is what keeps the mapping tree alive. The controller therefore waits for
+    /// the child's registration before it drops its own connection; a child
+    /// that has already exited needs no view and is accepted, and one that
+    /// never joins is terminated and refused rather than left running with no
+    /// view.
+    fn registered(&self, pid: u32) -> Result<(), ViewError> {
+        let deadline = std::time::Instant::now() + REGISTRATION_TIMEOUT;
+        loop {
+            if self
+                .participants()
+                .is_ok_and(|participants| participants.contains(&pid))
+            {
+                return Ok(());
+            }
+            if observe_process(pid) != ExitObservation::Running {
+                return Ok(());
+            }
+            if std::time::Instant::now() >= deadline {
+                terminate(pid);
+                return Err(ViewError::SpawnRefused);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
+
+    /// The hooked processes the runtime still reports for this instance.
+    pub fn participants(&self) -> Result<Vec<u32>, ViewError> {
         let mut count = 0usize;
         let mut buffer: *mut u32 = std::ptr::null_mut();
         let listed = unsafe { (self.api.process_list)(&mut count, &mut buffer) };
-        if listed == 0 {
-            if !buffer.is_null() {
-                unsafe { free(buffer.cast()) };
+        if !buffer.is_null() {
+            let pids = unsafe { std::slice::from_raw_parts(buffer, count) }.to_vec();
+            unsafe { free(buffer.cast()) };
+            if listed == 0 {
+                return Err(ViewError::RuntimeUnusable);
             }
+            return Ok(pids);
+        }
+        if listed == 0 {
             return Err(ViewError::RuntimeUnusable);
         }
-        if !buffer.is_null() {
-            unsafe { free(buffer.cast()) };
-        }
-        Ok(count)
+        Ok(Vec::new())
     }
 }
 
@@ -625,21 +676,39 @@ impl Drop for Session<'_> {
 /// participant count is what blocks cleanup under a still-connected child.
 pub struct Observation {
     pub exit: ExitObservation,
-    pub participants: usize,
+    pub exit_code: Option<u32>,
+    pub participants: Vec<u32>,
 }
 
-pub fn observe(directory: &Path, instance: &str, pid: u32) -> Result<Observation, ViewError> {
-    let runtime = Runtime::open(directory, None)?;
-    let participants = match runtime.connect(instance) {
-        Ok(session) => session.participants().unwrap_or(0),
-        // A VFS that no longer exists has no participants; the recorded pid
-        // decides the launch state.
-        Err(_) => 0,
+/// A runtime that can no longer be loaded leaves the recorded pid as the only
+/// participant evidence; it never reports a live child as exited.
+pub fn observe(directory: &Path, instance: &str, pid: u32) -> Observation {
+    let participants = match Runtime::open(directory, None) {
+        Ok(runtime) => match runtime.connect(instance) {
+            Ok(session) => session.participants().unwrap_or_default(),
+            Err(_) => Vec::new(),
+        },
+        Err(_) => Vec::new(),
     };
-    Ok(Observation {
+    Observation {
         exit: observe_process(pid),
+        exit_code: exit_code(pid),
         participants,
-    })
+    }
+}
+
+/// Terminate a child that never joined the VFS, so it cannot keep running with
+/// an unvirtualized view.
+fn terminate(pid: u32) {
+    let handle = unsafe { OpenProcess(PROCESS_TERMINATE, 0, pid) };
+    if handle.is_null() {
+        return;
+    }
+    unsafe {
+        TerminateProcess(handle, 1);
+        WaitForSingleObject(handle, 5_000);
+        CloseHandle(handle);
+    }
 }
 
 fn observe_process(pid: u32) -> ExitObservation {
@@ -1073,6 +1142,82 @@ mod tests {
     fn canonical_paths_have_no_parent_components() {
         let path = canonical(Path::new(r"C:\view\..\view\root")).unwrap();
         assert_eq!(path, PathBuf::from(r"C:\view\root"));
+    }
+
+    /// Native diagnostic: does the runtime report a live hooked child?
+    ///
+    /// Run with `MARDUK_USVFS_ARTIFACTS=<packaged runtime>` and
+    /// `--ignored --nocapture`.
+    #[test]
+    #[ignore = "requires the packaged USVFS runtime"]
+    fn live_child_is_listed_as_a_participant() {
+        let directory = std::env::var_os("MARDUK_USVFS_ARTIFACTS")
+            .map(PathBuf::from)
+            .expect("MARDUK_USVFS_ARTIFACTS");
+        let scratch =
+            PathBuf::from(std::env::var_os("TEMP").expect("TEMP")).join("marduk-usvfs-list");
+        let _ = fs::remove_dir_all(&scratch);
+        fs::create_dir_all(scratch.join("install/Data")).unwrap();
+        fs::create_dir_all(scratch.join("view")).unwrap();
+        fs::write(scratch.join("install/Data/a.txt"), b"a\n").unwrap();
+        let runtime = Runtime::open(&directory, None).unwrap();
+        let mut session = runtime.create("marduk-list-probe").unwrap();
+        session
+            .map_directory(&scratch.join("view"), &scratch.join("install/Data"))
+            .unwrap();
+        let mut plan = ViewPlan {
+            game_root: scratch.join("install"),
+            data_name: "Data".to_owned(),
+            working_directory: scratch.join("install"),
+            executable: PathBuf::from(r"C:\Windows\System32\cmd.exe"),
+            view_root: scratch.join("view"),
+            output_directory: scratch.join("out"),
+            settings: Vec::new(),
+            overlay: Vec::new(),
+        };
+        plan.executable = PathBuf::from(r"C:\Windows\System32\cmd.exe");
+        for (arch, program) in [
+            ("x64-cmd", PathBuf::from(r"C:\Windows\System32\cmd.exe")),
+            ("x86-cmd", PathBuf::from(r"C:\Windows\SysWOW64\cmd.exe")),
+            ("x86-ping", PathBuf::from(r"C:\Windows\SysWOW64\ping.exe")),
+            (
+                "x86-ops",
+                PathBuf::from(r"C:\usvfs-src\test\bin\test_file_operations_x86.exe"),
+            ),
+        ] {
+            let mut session = runtime
+                .create(&format!("marduk-list-probe-{arch}"))
+                .unwrap();
+            session
+                .map_directory(&scratch.join("view"), &scratch.join("install/Data"))
+                .unwrap();
+            let started = std::time::Instant::now();
+            let arguments: &[&str] = if arch == "x86-ping" {
+                &["-n", "6", "127.0.0.1"]
+            } else {
+                &["/d", "/s", "/c", "ping -n 6 127.0.0.1 > nul"]
+            };
+            let pid = match session.spawn_proof(&program, arguments, &plan.working_directory) {
+                Ok(pid) => pid,
+                Err(error) => {
+                    println!(
+                        "{arch}: spawn refused after {:?}: {error:?}",
+                        started.elapsed()
+                    );
+                    continue;
+                }
+            };
+            println!("{arch}: pid={pid} registered after {:?}", started.elapsed());
+            for attempt in 0..20 {
+                let listed = session.participants().unwrap();
+                println!("{arch} attempt {attempt}: participants={listed:?}");
+                if listed.contains(&pid) {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(250));
+            }
+            drop(session);
+        }
     }
 
     #[test]

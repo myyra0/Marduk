@@ -13,9 +13,25 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 fn main() {
+    // The runtime attaches a hooked child asynchronously after
+    // `usvfsCreateProcessHooked` returns. A game lives for minutes; this proof
+    // child must live long enough for the controller to observe its attachment
+    // before the controller drops its own connection.
+    std::thread::sleep(std::time::Duration::from_millis(1500));
     let task = env::var("MARDUK_PROOF_TASK").unwrap_or_default();
     let cwd = env::current_dir().expect("a working directory");
     let data = cwd.join("Data");
+    if let Ok(log) = env::var("MARDUK_PROOF_LOG") {
+        let announced = format!(
+            "pid={} cwd={} task={:?} plugins={:?} ini={:?}\n",
+            std::process::id(),
+            cwd.display(),
+            task,
+            env::var("MARDUK_PROOF_PLUGINS"),
+            env::var("MARDUK_PROOF_INI")
+        );
+        let _ = fs::write(log, announced);
+    }
     let outcome = match task.as_str() {
         "canonical" => canonical(&data),
         "identity" => identity(&data),
