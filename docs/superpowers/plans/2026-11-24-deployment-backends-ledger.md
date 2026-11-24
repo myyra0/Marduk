@@ -35,5 +35,5 @@ Owner-approved plan [6b1658c](../superpowers/plans/2026-11-24-deployment-backend
 
 ## Next gate
 
-- **V02 connector is the next packet.** The upstream USVFS build/tests pass, but no connector, storage mode, mapping proof or package exists. The remaining decision is where the pinned `usvfs_x64.dll`/`usvfs_x86.dll` and proxies live in the shipped package and whether those binaries are committed with the `licenses/` notices or produced by a documented build step. That is a distribution decision, not a code detail; do not add the DLLs to the repository before it is recorded.
+- **V02 connector is in progress.** The owner chose to bundle the pinned runtime. [ADR 0009](../adr/0009-bundle-pinned-usvfs.md) records the artifacts, hashes, build inputs and notices under `app/src-tauri/resources/usvfs/` (flat layout), included by `bundle.resources`. The connector must prove write isolation on the VM before integration; a mapping BOOL or DLL load is not activation evidence.
 - **A01 is blocked** on V02 (for the Windows route), P01/I01, and the owner-supplied visual gate. It cannot honestly remove Copy selection while Windows would have no supported mode.
