@@ -65,3 +65,25 @@ This is the V02 design constraint: map the prepared view, never the library; req
 - CLI and Tauri expose the five launch ops; the app has a functional managed Play panel using existing styles. Final visual design remains the owner gate.
 - Frozen cases `copy_is_not_selectable_or_a_fallback`, `windows_hardlink_is_not_offered`, `unqualified_route_is_explained_without_spawn`, `managed_launch_uses_selected_profile_without_physical_deploy`, `restore_stays_reachable_for_active_state` pass.
 - Linux workspace 62 suites, app 89 tests/build, Tauri 5 tests, Windows workspace `RUN_EXIT_0` all pass. Installed real Skyrim/Steam and package activation remain `not run`; P01/I01 remain open predecessors.
+
+## Final Sol review (2026-11-24)
+
+**Verdict: block.** 2 Critical, 7 Important, plus evidence cleanup. Sol ran the Linux workspace, app tests, Tauri tests, native hardlink/recovery/private Linux cases, `git diff --check` and the USVFS hash manifest; it did not reuse a Windows installer or rerun the VM native lane.
+
+Critical:
+- Windows child starts before activation is proven; an early write can reach the clean install.
+- Cleanup treats `Gone`/failed participant proof as permission to delete a view that may still be in use.
+
+Important:
+- Direct-linked hardlink Restore still copies every deployed mod file into a step backup, so Restore needs another modlist of free space.
+- A private launch binds import-time hashes, so an approved in-place mod edit makes the next launch refuse; Apply also reopens the old installation after a selection change.
+- Linux capture skips a mod path by name, so a rename-over loses the new bytes; Windows capture truncates and may follow a reparse destination.
+- CLI managed launch is not functional: bwrap `--die-with-parent` kills the game when the CLI exits, and the Windows CLI never configures the runtime directory.
+- Windows runtime verification trusts the adjacent `SHA256SUMS`, checks only the controller DLL and uses unrestricted `LoadLibraryW` resolution.
+- The physical wire contract is missing `settings`, and Restore/Recover still route by current selection rather than the requested installation.
+
+Evidence cleanup: ledger/architecture/inventory still describe the superseded stage/`nlink == 2`/immutable-library rules.
+
+**Owner ruling (2026-11-24):** there are no deployed users or pre-existing Copy catalogs; this is still being built. The "pre-upgrade Copy plan still deploys" finding is rejected as out of scope: no migration or backward-compatibility obligation, and no requirement to remove the schema defaults. `DeploymentMode::Copy` stays an internal/proof primitive; no public path creates a Copy plan.
+
+Remediation order: (1) Windows activation/cleanup and runtime pin; (2) direct-link Restore pre-image, live winner binding, capture by inode/atomic replacement; (3) physical wire settings/restore routing and CLI refusal or supervisor; (4) docs/evidence cleanup; then re-review the exact diff.
