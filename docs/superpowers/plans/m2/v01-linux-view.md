@@ -1,42 +1,66 @@
 # M2-V01 worker brief: Linux private view and managed launch
 
-**Status:** Blocked on H01 acceptance for shared seams. Model: `opencode-go/deepseek-v4.1-flash#high`. Reviewer: independent DeepSeek; Sol only for an unclear ownership/recovery invariant.
+**Status:** Dispatch after H01 is accepted. Model: `opencode-go/deepseek-v4.1-flash#high`. Reviewer: independent DeepSeek; Sol only for an unclear ownership/recovery invariant.
 
 **Read first:** [plan](2026-11-24-deployment-backends.md#v01--linux-private-vfs-and-managed-launch-contract), [managed-launch contract](../../contracts/m2-deployment-and-launch.md), [ADR 0008](../../adr/0008-hardlink-and-private-view-deployment.md), [source crosswalk](../../research/deployment-backend-reuse.md), [baseline](../../research/2026-11-24-deployment-baseline.md).
+
+**Predecessors:** H01 accepted. G01 has Linux evidence. P01 is **not** implemented, so there is no profile folder yet: use a recorded `app_data/runtime/<profileId>/` output role, keyed by the launching profile id, with a comment that P01/A01 adopts the real profile folder. Do not invent the P01 editable-modlist format. Settings are resolved from the existing `marduk_platform::steam::settings_paths` where the registration supplies them; an unresolved required settings role keeps the full route `UnsupportedTarget`.
 
 ## Goal
 
 One Linux bound-route private view: a materialised shadow of the bound installation/profile, exposed at the canonical game root for a reviewed managed launch, with private writes and captured output. No resident service, no OverlayFS/FUSE fallback, no plain launch.
 
-## Owned seams
+## Files and modules
 
-- Add `crates/platform/src/linux_view.rs`: view preparation (clone/copy tree, overlay winners, settings mapping), bubblewrap invocation and capability probe, spawn and observation.
-- `crates/storage`: a private-view record (launch id, installation, bound profile/profile revision, view root, output root, process evidence, state) and recovery of pending captures/cleanups.
-- `crates/workspace/src/lib.rs`: `launch_preview`, `launch_apply`, `launch_status`, `launch_cleanup`, `launch_discard` per the contract.
-- Tests: `crates/workspace/tests/private_linux.rs`; reuse the fake-port cases for V02. Extend `recovery_route.rs` only for the composed cut.
+- Add `crates/platform/src/linux_view.rs` and register it in `crates/platform/src/lib.rs` for Linux only.
+- Add `crates/storage/src/private_views.rs` and a migration `0004_private_views.sql` for the launch/view record.
+- Extend `crates/workspace/src/lib.rs` with the ops below.
+- Add `crates/workspace/tests/private_linux.rs`; extend `recovery_route.rs` only for the composed cut.
 
-Do not touch CLI/Tauri (A01). Do not edit H01's hardlink files except where a shared helper is unavoidable; name it in the report.
+No CLI/Tauri work (A01). Do not change H01's link publication except a shared helper you name in the report.
 
-## Route
+## Wire shape (extends the frozen contract)
 
-- Prepare under `app_data/views/<launchId>/`:
-  - `root/`: a full independent copy of the bound game root. Use `FICLONE`/reflink where the filesystem supports it, otherwise ordinary copy. Never symlink base files into the view; writes must not reach originals.
-  - `data/`: the resolved winners copied from the library payloads into `root/Data` (and other registered roots) at their exact relative paths. Writes in the view stay in the view.
-  - `settings/`: a profile-owned writable directory for the named settings roles. Bind it over the real settings directory when the route can resolve it; if the route cannot map a required settings role, return `UnsupportedTarget` rather than falling back to assets-only.
-  - `output/`: the capture destination for files the managed game/tool creates or edits. It is separate from the view inputs and from the library.
-- Launch with the host `bwrap` (>= 0.13). Prefer the pinned form:
+Add `Op` variants and serde DTOs:
+
+| Request | Args | Result |
+|---|---|---|
+| `launch_preview` | `{installationId, atRevision, executable: {kind: "game"\|"tool", id?}}` | `{launchId, mode, executable, workingDirectory, gameRoot, dataRoot, settings: [{role, source, view}], outputDirectory, profileId, revision}`. Binds the selected installation and exact revision; `Busy` if a physical plan is pending/active on the same root; no spawn, no view. |
+| `launch_apply` | `{launchId}` | `{launchId, launch: {state, pid?, startedAt?}, cleanup: {state, reason?}, outputDirectory}`. Prepares the view, reserves the launch, spawns, returns immediately after a successful spawn. |
+| `launch_status` | `{launchId}` | Same record after reconciliation: `launch.state` in `prepared/running/exited/capture_failed/failed`; `cleanup.state` in `pending/complete/blocked`. |
+| `launch_cleanup` | `{launchId}` | Idempotent reconciliation/capture/cleanup. Never spawns. |
+| `launch_discard` | `{launchId}` | Removes a `prepared`-and-never-spawned view; refuses after a possible spawn. |
+
+Stable codes: `UnsupportedTarget`, `Busy`, `StalePlan`, `TargetUnavailable`, `InvalidPath`, `RecoveryConflict`, `LaunchFailed`, `Io`. Add `LaunchFailed` to `Code` only if no existing code names a refused/uncertain spawn; the client test expects a typed refusal, not a plain launch.
+
+## View preparation
+
+Under `app_data/views/<launchId>/`:
+
+- `root/`: an independent copy of the bound game root. Use `FICLONE`/reflink per file where the filesystem supports it (verified on Btrfs), otherwise ordinary copy. Preserve directories, regular files, modes and mtimes; recreate symlinks only if they stay inside the copied tree, otherwise refuse the route (`UnsupportedTarget`) rather than alias the original.
+- Overlay winners at their exact relative paths under `root/<data>`. Copy bytes from the library payload; never link or symlink them. Verify the copied bytes against the resolved fingerprint before launch.
+- `settings/<role>/`: profile-owned writable copies for `PluginSettings` and `GameIni` when the registration supplies those paths; bind each over the real directory. Missing required role for `full` → `UnsupportedTarget` before spawn.
+- `output/`: the captured output role; the launch record names the launching profile id.
+- Record the view root, settings mappings, output dir, launch id, installation, profile/revision and prepared file manifest (path, len, mtime) in the catalog. The manifest is how capture distinguishes new/changed files from the prepared view without hashing the whole game root.
+
+## Launch and ownership
+
+Probe before preparation: `bwrap --help` contains `--bind`/`--dev-bind`, and a real `bwrap --die-with-parent --dev-bind / / -- /bin/sh -c 'exit 0'` succeeds. A missing binary, bind support or namespace permission is a typed refusal with the reason.
+
+Use:
 
 ```sh
 bwrap --die-with-parent --dev-bind / / \
   --bind <view>/root <gameRoot> \
-  [--bind <view>/settings <settingsDir>] \
+  [--bind <view>/settings/<role> <realSettingsDir>] \
   --chdir <cwd> -- /usr/bin/env <pinned env…> -- <command…>
 ```
 
-  Probe `bwrap --help` and a real namespace creation (`--dev-bind / / -- /bin/sh -c 'exit 0'`) before preparation; a missing binary, bind support or namespace permission is `UnsupportedTarget`/launch refusal with the reason, never a plain launch. Record an inert native fixture first; then one actual Skyrim SE Proton route can be recorded, but a missing Steam/Proton/game keeps that row `not run`.
-- Process ownership: record `prepared` before spawn, `running` only after the spawn succeeds, and `exited` only from the owned child's wait status. Reserve before spawn. An uncertain spawn (spawn call returned but no child handle/exit evidence) is `LaunchFailed` and is never retried. `--die-with-parent` protects against Marduk dying, but cleanup still waits for the recorded child to be gone; no timer deletion.
-- Capture: after observed exit, move runtime-created/edited files from `view/data` (and mapped settings) into the launching profile's output role, exactly once. A cut after exit before capture leaves the view and a `pending` record; `launch_cleanup` retries. A live or unobserved participating child keeps cleanup `blocked`.
-- `Busy` when the same root has a pending or active physical generation. No auto-Restore.
+- `Command::process_group(0)` so the managed launch has its own process group. Record `pid` and `pgid` in the same durable reservation that precedes the spawn.
+- `launch_apply` returns immediately after a successful spawn. `launch_status`/`launch_cleanup` reconcile: `waitpid(pid, WNOHANG)` for exit, then `kill(-pgid, 0)` to detect a live participating child. Capture/cleanup only when the group is empty (or the child is provably gone). A wrapper exit with a live child leaves `cleanup.state = blocked`; no timer deletion.
+- An uncertain spawn records `failed`, clears the reservation as not-replayable, and never spawns again.
+- Capture once after observed exit: walk `view/settings/*` and `view/root/<data>` and copy files that are new or differ from the prepared manifest into `output/`, preserving relative paths. Keep the view if capture is incomplete and report `pending`/`blocked`; repeat capture is idempotent (same bytes, no duplicates).
+- `Busy` when a physical plan is pending/active on the root. No auto-Restore.
 
 ## Frozen acceptance tests
 
@@ -44,20 +68,22 @@ bwrap --die-with-parent --dev-bind / / \
 
 | Test | Exact assertions |
 |---|---|
-| `bound_view_sees_winners_outside_stays_vanilla` | Inside a real bwrap namespace on the inert fixture: the duplicate-path winner bytes, a vanilla-only file and the exact `Data`/settings paths are visible as resolved. Outside the namespace, the original game root still has the pre-deploy bytes. |
-| `view_writes_and_deletes_do_not_alias_inputs` | A managed process overwrites, renames, deletes and creates files under `Data` and settings. All changes stay in the view/output; the library payload, profile INIs and original game root are byte-identical afterwards. |
-| `failed_route_never_starts_plain_game` | Missing `bwrap`, missing bind support, denied namespace creation, missing executable and unverified settings mapping each refuse before spawn. The fixture records no child start and no plain game launch. |
-| `view_capture_uses_launching_profile_after_restart` | Launch under profile A, change selection to B, cut after child exit before capture, reopen. Capture is applied once to A's output role (or preserved with `pending`/`blocked` and retryable state), not to B. |
-| `live_child_blocks_cleanup_after_wrapper_exits` | Wrapper/parent exits while the participating child is still alive. Cleanup is `blocked`; no view deletion. After the child exits, cleanup completes. Repeat cleanup is a no-op. |
-| `uncertain_spawn_is_not_replayed` | Cut after dispatch before receipt. Reopen reports `LaunchFailed` (or preserves the recorded uncertainty) and never spawns a second child. |
-| `private_launch_refuses_physical_root` | With a pending or active physical generation on the same root, `launch_preview/apply` returns `Busy` and does not modify the generation or start a child. |
+| `bound_view_sees_winners_outside_stays_vanilla` | Inside a real bwrap namespace on the inert fixture: duplicate-path winner bytes, a vanilla-only file and exact `Data`/settings paths are visible as resolved. Outside the namespace the original root still has pre-deploy bytes. |
+| `view_writes_and_deletes_do_not_alias_inputs` | A managed process overwrites, renames, deletes and creates under `Data` and settings. Changes stay in view/output; library payload, profile files and original root are byte-identical afterwards. |
+| `failed_route_never_starts_plain_game` | Missing `bwrap`, missing bind support, denied namespace creation, missing executable and unresolved settings each refuse before spawn; no child start and no plain launch. |
+| `view_capture_uses_launching_profile_after_restart` | Launch under profile A, change selection to B, cut after child exit before capture, reopen. Capture is applied once to A's output role (or preserved with `pending`/`blocked` and retryable state), not B. |
+| `live_child_blocks_cleanup_after_wrapper_exits` | Wrapper exits while a participating child stays alive in the group: cleanup is `blocked`, no view deletion. After the child exits, cleanup completes. Repeat cleanup is a no-op. |
+| `uncertain_spawn_is_not_replayed` | Cut after dispatch before receipt: reopen reports `LaunchFailed` or preserved uncertainty and never spawns a second child. |
+| `private_launch_refuses_physical_root` | Pending/active physical generation on the same root: preview/apply returns `Busy`, no child, no generation change. |
+| `launch_never_falls_back_to_unvirtualized` | If preparation or the bind fails after the command is built, the process is not started. |
 
-Direct shadow launch, UMU/Proton routing beyond the qualified row, Flatpak and other launchers get independent rows in the report; they are not inferred from the bound route.
+Direct shadow launch, UMU/Proton routing beyond one qualified row, Flatpak and other launchers get independent report rows; do not infer them from the bound route.
 
 ## Commands and evidence
 
 ```sh
+cargo test --locked -p marduk-platform -p marduk-storage
 cargo test --locked -p marduk-workspace --test private_linux --test recovery_route
 ```
 
-Run the ignored cases on the exact host with `bwrap --version`, `findmnt -T` for the scratch root and a recorded namespace probe. Write `docs/research/2026-11-24-v01-linux-view.md` with one row per named check, cold/warm preparation time and allocated bytes for the reference fixture, and every `not run` row (Steam, Proton, real Skyrim, Flatpak). Do not claim a sandbox guarantee for arbitrary software.
+Run ignored cases with `bwrap --version`, `findmnt -T` on the scratch, and a recorded namespace probe. Write `docs/research/2026-11-24-v01-linux-view.md`: one row per named check, cold/warm preparation time and allocated bytes for the reference fixture, and every `not run` row (real Skyrim, Steam/Proton, Flatpak). A passing synthetic launch is not a real-game or sandbox guarantee.
