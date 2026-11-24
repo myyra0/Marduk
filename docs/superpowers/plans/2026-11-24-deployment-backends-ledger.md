@@ -252,3 +252,12 @@ USVFS artifacts are untouched.
 - CLI `launch apply` is a typed route/requirement refusal before spawn; preview/status/cleanup/discard remain.
 - Controller re-run: Linux workspace green; CLI 4+11; app 90/build 0; Tauri 5; Windows workspace `RUN_EXIT_0` at `f22cb70`.
 - Residuals: full settings transfer remains unimplemented; the desktop UI has one selected installation and no switcher (wire/CLI can address others); no CLI supervisor; native ignored rows and real-game/package rows not rerun.
+
+
+## Focused re-review accepted (2026-11-24)
+
+A read-only reviewer verified the six blockers from the code and accepted the remediation. Its shell was denied, so it ran nothing; the controller closed that gap by re-running the Linux workspace, CLI, app, Tauri, fmt and the Windows native `private_windows` lane (10/10 in 21.52 s) at the final code (`f22cb70`, docs-only commits after).
+
+Non-blocking residuals kept: the Windows `linked/` capture namespace is dormant on the product route (winners are excluded from the copy), the hardlink step pre-image is a linked name rather than a snapshot (a later in-place edit refuses rather than restores old bytes; no corruption), live binding hashes each winner three times, and no pruning of accumulated step links exists. None has an ordinary-use failure path.
+
+Docs aligned after the review: the connector brief now names the embedded digests and restricted load (not `SHA256SUMS`/`LoadLibraryW`), and the contract distinguishes `TargetUnavailable` (root mismatch) from `StalePlan` (revision/source mismatch).

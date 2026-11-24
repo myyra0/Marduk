@@ -19,7 +19,7 @@ Existing `deploy_preview`, `deploy_apply`, `restore`, `recover` and `operation` 
 | Request | Addition |
 |---|---|
 | `deploy_preview {atRevision, mode, settings}` | `mode` and `settings` are required for a new plan; the preview echoes both. A plan is bound to the selected installation/data identities exactly as in M1. |
-| `deploy_apply {planId}` | Uses the recorded mode/settings. A reopened plan whose recorded root, profile revision or source fingerprints no longer match returns `StalePlan`; no re-resolution and no mode substitution. |
+| `deploy_apply {planId}` | Uses the recorded mode/settings. A reopened plan whose recorded installation/data root no longer matches returns `TargetUnavailable`; a changed profile revision or source fingerprint returns `StalePlan`. No re-resolution and no mode substitution. |
 | `restore {installationId}` | Restores the recorded generation regardless of current selection, as in M1. |
 | `recover {installationId}` | Reconciles the one recorded pending operation for that installation, as in M1. |
 

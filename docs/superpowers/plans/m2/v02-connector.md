@@ -38,7 +38,7 @@ Record the exact mapping/flag combination and the observed byte locations in `do
 
 Add `crates/platform/src/windows_usvfs.rs` (Windows only). No Qt, Win32 types or USVFS types in core.
 
-- Load the matching DLL from the bundled directory with `LoadLibraryW`/`GetProcAddress` (add the `Win32_System_LibraryLoader` feature to `windows-sys` if needed). Verify the file hash against `SHA256SUMS` before loading; refuse a mismatch/missing proxy.
+- Load the matching DLL from the bundled directory with `LoadLibraryExW(LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32)` and resolve exports with `GetProcAddress` (add the `Win32_System_LibraryLoader` feature to `windows-sys` if needed). Verify all four shipped files against the ADR 0009 digests embedded in the code, not the adjacent `SHA256SUMS`; refuse a mismatch/missing proxy. The four-file pin and restricted load path are the shipped behavior.
 - C ABI: `usvfsCreateParameters`, `usvfsSetInstanceName`, `usvfsCreateVFS`, `usvfsVirtualLinkFile`, `usvfsVirtualLinkDirectoryStatic`, `usvfsCreateProcessHooked`, `usvfsGetVFSProcessList2`, `usvfsDisconnectVFS`, `usvfsFreeParameters`. Every mapping BOOL is checked; a prepare failure clears mappings/disconnects and never spawns.
 - Check every mapping result. A missing/mismatched runtime, a refused mapping or an unsupported child is a typed refusal; never a plain launch.
 - Spawn with `usvfsCreateProcessHooked`; keep the process handle, wait for it, read the exit code, then block cleanup while `usvfsGetVFSProcessList2` still names a connected process. Do not use the process-list entry alone as activation proof.
