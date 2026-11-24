@@ -207,3 +207,6 @@ record is the two research-doc sections.
 Windows reparse check and `MoveFileExW` is not fenced. `MoveFileExW` replacement
 is atomic on one volume for ordinary use, not a claimed power-cut guarantee. The
 Windows `linked/` skip has no product writer; only the proof test exercises it.
+The manifest encoding gained two fields per entry, so a private-view row written
+by an older checkout does not decode; there is no pre-release data migration
+(there are no deployed catalogs).
