@@ -16,6 +16,11 @@
     "allow-deploy-apply",
     "allow-restore",
     "allow-recover",
-    "allow-operation"
+    "allow-operation",
+    "allow-launch-preview",
+    "allow-launch-apply",
+    "allow-launch-status",
+    "allow-launch-cleanup",
+    "allow-launch-discard"
   ]
 }

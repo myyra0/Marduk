@@ -29,7 +29,7 @@
     "id": "9223372036854775703",
     "installationId": "9007199254740993",
     "label": "Skyrim Special Edition",
-    "mode": "copy",
+    "mode": "linux_hardlink",
     "profileId": "1",
     "revision": "42"
   }

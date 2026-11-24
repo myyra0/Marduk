@@ -16,6 +16,11 @@ fn main() {
             "restore",
             "recover",
             "operation",
+            "launch_preview",
+            "launch_apply",
+            "launch_status",
+            "launch_cleanup",
+            "launch_discard",
         ]),
     ))
     .expect("failed to run the Tauri build script");

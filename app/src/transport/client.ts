@@ -10,6 +10,9 @@ import { Channel, invoke as tauriInvoke } from '@tauri-apps/api/core';
 
 import {
   parseEnvelope,
+  parseLaunchDiscard,
+  parseLaunchIntent,
+  parseLaunchRecord,
   parseOperation,
   parsePrepared,
   parsePreview,
@@ -21,7 +24,11 @@ import {
   parseWorkspaceStatus,
   type Envelope,
   type Id,
+  type LaunchDiscard,
+  type LaunchIntent,
+  type LaunchRecord,
   type Operation,
+  type PhysicalMode,
   type Prepared,
   type Preview,
   type Progress,
@@ -47,6 +54,11 @@ export const COMMANDS = [
   'restore',
   'recover',
   'operation',
+  'launch_preview',
+  'launch_apply',
+  'launch_status',
+  'launch_cleanup',
+  'launch_discard',
 ] as const;
 
 export type Command = (typeof COMMANDS)[number];
@@ -86,7 +98,8 @@ export interface WorkspaceTransport {
   ): Promise<Envelope<Prepared>>;
   importApply(importId: Id): Promise<Envelope<Snapshot>>;
   order(atRevision: Revision, memberIds: readonly Id[]): Promise<Envelope<Snapshot>>;
-  deployPreview(atRevision: Revision): Promise<Envelope<Preview>>;
+  /** Physical review requires the installation's one supported mode. */
+  deployPreview(atRevision: Revision, mode: PhysicalMode): Promise<Envelope<Preview>>;
   deployApply(
     planId: Id,
     onProgress?: ProgressHandler,
@@ -98,6 +111,17 @@ export interface WorkspaceTransport {
   ): Promise<Envelope<RestoreResult>>;
   recover(): Promise<Envelope<Recover>>;
   operation(operationId: Id): Promise<Envelope<Operation>>;
+  /** Review the managed launch; no view is prepared and no process starts. */
+  launchPreview(
+    installationId: Id,
+    atRevision: Revision,
+    executable: 'game' | 'tool',
+    executableId?: Id,
+  ): Promise<Envelope<LaunchIntent>>;
+  launchApply(launchId: Id): Promise<Envelope<LaunchRecord>>;
+  launchStatus(launchId: Id): Promise<Envelope<LaunchRecord>>;
+  launchCleanup(launchId: Id): Promise<Envelope<LaunchRecord>>;
+  launchDiscard(launchId: Id): Promise<Envelope<LaunchDiscard>>;
 }
 
 export type ChannelFactory = <T>() => Channel<T>;
@@ -154,7 +178,8 @@ export function createTauriTransport(
     importApply: (importId) => request('import_apply', { importId }, parseSnapshot),
     order: (atRevision, memberIds) =>
       request('order', { atRevision, memberIds: [...memberIds] }, parseSnapshot),
-    deployPreview: (atRevision) => request('deploy_preview', { atRevision }, parsePreview),
+    deployPreview: (atRevision, mode) =>
+      request('deploy_preview', { atRevision, mode }, parsePreview),
     deployApply: (planId, onProgress, onProgressFault) =>
       request(
         'deploy_apply',
@@ -169,6 +194,16 @@ export function createTauriTransport(
       ),
     operation: (operationId) => request('operation', { operationId }, parseOperation),
     recover: () => request('recover', undefined, parseRecover),
+    launchPreview: (installationId, atRevision, executable, executableId) =>
+      request(
+        'launch_preview',
+        { installationId, atRevision, executableKind: executable, executableId },
+        parseLaunchIntent,
+      ),
+    launchApply: (launchId) => request('launch_apply', { launchId }, parseLaunchRecord),
+    launchStatus: (launchId) => request('launch_status', { launchId }, parseLaunchRecord),
+    launchCleanup: (launchId) => request('launch_cleanup', { launchId }, parseLaunchRecord),
+    launchDiscard: (launchId) => request('launch_discard', { launchId }, parseLaunchDiscard),
   };
 }
 

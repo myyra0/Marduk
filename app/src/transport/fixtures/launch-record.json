@@ -1,0 +1,15 @@
+{
+  "ok": true,
+  "result": {
+    "launchId": "9007199254742001",
+    "launch": {
+      "state": "running",
+      "pid": 4242,
+      "startedAt": "1763932800"
+    },
+    "cleanup": {
+      "state": "pending"
+    },
+    "outputDirectory": "/home/user/.local/share/com.marduk.desktop/m2/runtime/1"
+  }
+}

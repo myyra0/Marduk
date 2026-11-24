@@ -1,0 +1,24 @@
+{
+  "ok": true,
+  "result": {
+    "launchId": "9007199254742001",
+    "mode": "linux_private_view",
+    "executable": {
+      "kind": "game",
+      "path": "/games/Skyrim Special Edition/SkyrimSE.exe"
+    },
+    "workingDirectory": "/games/Skyrim Special Edition",
+    "gameRoot": "/games/Skyrim Special Edition",
+    "dataRoot": "/games/Skyrim Special Edition/Data",
+    "settings": [
+      {
+        "role": "PluginSettings",
+        "source": "/home/user/.local/share/Steam/steamapps/compatdata/489830/pfx/drive_c/users/steamuser/AppData/Local/Skyrim Special Edition/plugins.txt",
+        "view": "/home/user/.local/share/com.marduk.desktop/m2/views/9007199254742001/root/settings/PluginSettings"
+      }
+    ],
+    "outputDirectory": "/home/user/.local/share/com.marduk.desktop/m2/runtime/1",
+    "profileId": "1",
+    "revision": "9223372036854775807"
+  }
+}

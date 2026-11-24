@@ -8,6 +8,8 @@ import type {
   Availability,
   Envelope,
   Id,
+  LaunchIntent,
+  LaunchRecord,
   Operation,
   Prepared,
   Preview,
@@ -48,6 +50,9 @@ export function App({ transport }: Props) {
     null,
   );
   const [recoveryError, setRecoveryError] = useState<WireError | null>(null);
+  const [launchIntent, setLaunchIntent] = useState<LaunchIntent | null>(null);
+  const [launchRecord, setLaunchRecord] = useState<LaunchRecord | null>(null);
+  const [launchError, setLaunchError] = useState<WireError | null>(null);
   const mounted = useRef(true);
   const stream = useRef(new ProgressStream());
   const operationRef = useRef<Operation | null>(null);
@@ -280,6 +285,8 @@ export function App({ transport }: Props) {
   const blocked = busy || statusStale;
   const deployAvailable = status?.availability.deploy.available === true;
   const restoreAvailable = status?.availability.restore.available === true;
+  const physicalMode = status?.modes.physical ?? null;
+  const managedMode = status?.modes.managed ?? null;
   const deployBlocker =
     status === null || status.availability.deploy.available
       ? null
@@ -444,8 +451,14 @@ export function App({ transport }: Props) {
     setReview(null);
     setReviewError(null);
     setReviewInvalidated(false);
+    if (physicalMode === null) {
+      setNotice(
+        'No physical deployment mode is offered on this platform. Use managed Play instead.',
+      );
+      return;
+    }
     await perform(
-      () => transport.deployPreview(status.profile.revision),
+      () => transport.deployPreview(status.profile.revision, physicalMode),
       {
         apply: (next) => setReview(next),
         reject: setReviewError,
@@ -527,6 +540,89 @@ export function App({ transport }: Props) {
     );
   }
 
+  async function reviewManagedLaunch() {
+    if (status === null || status.installation === null) return;
+    setLaunchIntent(null);
+    setLaunchRecord(null);
+    setLaunchError(null);
+    if (managedMode === null) {
+      setNotice('No managed launch route is offered on this platform.');
+      return;
+    }
+    await perform(
+      () =>
+        transport.launchPreview(
+          status.installation!.id,
+          status.profile.revision,
+          'game',
+        ),
+      {
+        apply: (intent) => setLaunchIntent(intent),
+        reject: setLaunchError,
+        rejectNotice: (error) => `Managed launch blocked: ${describeBlocker(error)}`,
+      },
+    );
+  }
+
+  async function applyManagedLaunch() {
+    if (launchIntent === null) return;
+    setLaunchError(null);
+    await perform(
+      () => transport.launchApply(launchIntent.launchId),
+      {
+        apply: (record) => setLaunchRecord(record),
+        reject: setLaunchError,
+        rejectNotice: (error) => `Managed launch refused: ${describeBlocker(error)}`,
+      },
+    );
+  }
+
+  async function refreshManagedLaunch() {
+    const launchId = launchRecord?.launchId ?? launchIntent?.launchId;
+    if (launchId === undefined) return;
+    setLaunchError(null);
+    await perform(
+      () => transport.launchStatus(launchId),
+      {
+        apply: (record) => setLaunchRecord(record),
+        reject: setLaunchError,
+        rejectNotice: (error) => `Launch status unavailable: ${describeBlocker(error)}`,
+      },
+    );
+  }
+
+  async function cleanupManagedLaunch() {
+    const launchId = launchRecord?.launchId ?? launchIntent?.launchId;
+    if (launchId === undefined) return;
+    setLaunchError(null);
+    await perform(
+      () => transport.launchCleanup(launchId),
+      {
+        apply: (record) => setLaunchRecord(record),
+        reject: setLaunchError,
+        rejectNotice: (error) => `Launch cleanup blocked: ${describeBlocker(error)}`,
+      },
+    );
+  }
+
+  async function discardManagedLaunch() {
+    const launchId = launchIntent?.launchId;
+    if (launchId === undefined || launchRecord !== null) return;
+    setLaunchError(null);
+    await perform(
+      () => transport.launchDiscard(launchId),
+      {
+        apply: () => {
+          setLaunchIntent(null);
+          setLaunchRecord(null);
+        },
+        reject: setLaunchError,
+        rejectNotice: (error) => `Launch discard refused: ${describeBlocker(error)}`,
+      },
+    );
+  }
+
+
   async function reconnect() {
     await settleRecovery('Authoritative state reloaded.');
   }
@@ -602,6 +698,26 @@ export function App({ transport }: Props) {
             <AvailabilityRow label="Import staging" availability={status.availability.import} />
             <AvailabilityRow label="Deploy" availability={status.availability.deploy} />
             <AvailabilityRow label="Restore" availability={status.availability.restore} />
+            <div className="availability">
+              <span>Physical mode</span>
+              <span>
+                {physicalMode === null ? (
+                  <span className="badge badge--blocked">Not offered</span>
+                ) : (
+                  <code>{physicalMode}</code>
+                )}
+              </span>
+            </div>
+            <div className="availability">
+              <span>Managed route</span>
+              <span>
+                {managedMode === null ? (
+                  <span className="badge badge--blocked">Not offered</span>
+                ) : (
+                  <code>{managedMode}</code>
+                )}
+              </span>
+            </div>
             {deployAvailable && isWindowsPlatform() && (
               <p className="hint" role="note">
                 On Windows, writes use standard Windows flushing. An interrupted deploy may leave
@@ -798,6 +914,120 @@ export function App({ transport }: Props) {
                 <span className="badge badge--blocked">Apply unavailable</span>{' '}
                 <code>{describeBlocker(deployBlocker)}</code>
               </p>
+            )}
+          </section>
+
+          <section className="panel">
+            <div className="panel__row">
+              <h2>Managed Play</h2>
+              <button
+                type="button"
+                onClick={() => void reviewManagedLaunch()}
+                disabled={blocked || managedMode === null || status.installation === null}
+              >
+                Review managed launch
+              </button>
+            </div>
+            {managedMode === null ? (
+              <p>
+                <span className="badge badge--blocked">Not offered</span> This platform has no
+                managed launch route, so Play stays disabled instead of starting a plain game.
+              </p>
+            ) : (
+              <p className="hint">
+                Managed Play starts the selected profile&apos;s revision through{' '}
+                <code>{managedMode}</code>. It creates no physical generation; launch state and
+                cleanup are reported separately.
+              </p>
+            )}
+
+            {launchError !== null && (
+              <p role="alert">
+                <span className="badge badge--blocked">Launch refused</span>{' '}
+                <code>{describeBlocker(launchError)}</code>
+              </p>
+            )}
+
+            {launchIntent !== null && (
+              <div className="review">
+                <p>
+                  Reviewed launch <code>{launchIntent.launchId}</code> for profile{' '}
+                  <code>{launchIntent.profileId}</code> revision{' '}
+                  <code>{launchIntent.revision}</code> via <code>{launchIntent.mode}</code>
+                </p>
+                <p className="muted">
+                  <code>{launchIntent.executable.path}</code>
+                </p>
+                <p className="muted">
+                  Output role: <code>{launchIntent.outputDirectory}</code>
+                </p>
+                {launchIntent.settings.length > 0 && (
+                  <ul className="review__files">
+                    {launchIntent.settings.map((setting) => (
+                      <li key={setting.role}>
+                        <div>
+                          <code>{setting.role}</code>
+                        </div>
+                        <div className="review__detail">
+                          <code>{setting.source}</code> → <code>{setting.view}</code>
+                        </div>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+                <div className="panel__row">
+                  <button
+                    type="button"
+                    onClick={() => void applyManagedLaunch()}
+                    disabled={blocked || launchRecord !== null}
+                  >
+                    Start managed launch
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void discardManagedLaunch()}
+                    disabled={blocked || launchRecord !== null}
+                  >
+                    Discard reviewed launch
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {launchRecord !== null && (
+              <div className="operation">
+                <p>
+                  launch <code>{launchRecord.launch.state}</code>
+                  {launchRecord.launch.pid !== undefined && (
+                    <> · pid <code>{launchRecord.launch.pid}</code></>
+                  )}{' '}
+                  · cleanup <code>{launchRecord.cleanup.state}</code>
+                  {launchRecord.cleanup.reason !== undefined && (
+                    <> ({launchRecord.cleanup.reason})</>
+                  )}
+                </p>
+                <p className="muted">
+                  Output role: <code>{launchRecord.outputDirectory}</code>
+                </p>
+                <div className="panel__row">
+                  <button type="button" onClick={() => void refreshManagedLaunch()} disabled={busy}>
+                    Check launch status
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void cleanupManagedLaunch()}
+                    disabled={busy || launchRecord.cleanup.state === 'complete'}
+                  >
+                    Retry capture and cleanup
+                  </button>
+                </div>
+                {launchRecord.cleanup.state === 'blocked' && (
+                  <p>
+                    <span className="badge badge--blocked">Cleanup blocked</span> The view is
+                    preserved; nothing is deleted without recorded exit evidence.
+                  </p>
+                )}
+              </div>
             )}
           </section>
 

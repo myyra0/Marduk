@@ -54,6 +54,81 @@ use serde_json::Value;
 /// catalog.
 pub const APP_IDENTIFIER: &str = "com.marduk.desktop";
 
+/// The one physical publication mode offered on Linux.
+pub const LINUX_HARDLINK: &str = "linux_hardlink";
+/// The managed-launch route on Linux.
+pub const LINUX_PRIVATE_VIEW: &str = "linux_private_view";
+/// The managed-launch route on Windows.
+pub const WINDOWS_USVFS: &str = "windows_usvfs";
+
+/// The platform whose supported mode matrix a client should show.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Platform {
+    Linux,
+    Windows,
+    Other,
+}
+
+pub fn host_platform() -> Platform {
+    if cfg!(target_os = "linux") {
+        Platform::Linux
+    } else if cfg!(windows) {
+        Platform::Windows
+    } else {
+        Platform::Other
+    }
+}
+
+/// The modes this platform supports, one per kind of work.
+///
+/// `physical` is the mode `deploy_preview` accepts for Deploy/Restore;
+/// `managed` is the route managed Play/tool uses. A missing entry is an
+/// explained absence, never a substitute: Copy is not a mode on any platform.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModeMatrix {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub physical: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub managed: Option<String>,
+}
+
+impl ModeMatrix {
+    pub fn for_platform(platform: Platform) -> Self {
+        match platform {
+            Platform::Linux => Self {
+                physical: Some(LINUX_HARDLINK.to_owned()),
+                managed: Some(LINUX_PRIVATE_VIEW.to_owned()),
+            },
+            Platform::Windows => Self {
+                physical: None,
+                managed: Some(WINDOWS_USVFS.to_owned()),
+            },
+            Platform::Other => Self {
+                physical: None,
+                managed: None,
+            },
+        }
+    }
+}
+
+/// The matrix for the platform this client is running on.
+pub fn host_modes() -> ModeMatrix {
+    ModeMatrix::for_platform(host_platform())
+}
+
+/// The physical mode a client may request, or the typed reason none exists.
+///
+/// The CLI and desktop clients call this so neither can offer a mode the
+/// platform does not support.
+pub fn physical_mode() -> Result<&'static str, WireError> {
+    match host_platform() {
+        Platform::Linux => Ok(LINUX_HARDLINK),
+        Platform::Windows | Platform::Other => Err(physical_unsupported()),
+    }
+}
+
 #[cfg(target_os = "linux")]
 fn default_view_wrapper() -> &'static str {
     marduk_platform::linux_view::WRAPPER
@@ -486,6 +561,9 @@ pub struct WorkspaceStatus {
     pub installation: Option<Installation>,
     pub profile: Snapshot,
     pub availability: AvailabilitySet,
+    /// The supported mode matrix for this platform. Clients show this instead
+    /// of a method picker; Copy never appears here.
+    pub modes: ModeMatrix,
     pub pending: Option<Operation>,
     pub active_generation_id: Option<String>,
     /// The owner of a readable marker, or `null` if no owner could be read.
@@ -765,13 +843,7 @@ impl Workspace {
             Op::DeployPreview => {
                 let args: DeployPreviewArgs = decode(request.args)?;
                 let revision = parse_revision(&args.at_revision)?;
-                let mode = match args.mode.as_deref() {
-                    // The M1 callers predate the mode boundary; A01 makes it
-                    // explicit and removes this default.
-                    None => DeploymentMode::Copy,
-                    Some("linux_hardlink") => DeploymentMode::LinuxHardlink,
-                    Some(_) => return Err(unsupported_effect()),
-                };
+                let mode = parse_deployment_mode(&args.mode)?;
                 Ok(json(self.deploy_preview(revision, mode)?)?)
             }
             Op::DeployApply => {
@@ -1083,6 +1155,7 @@ impl Workspace {
                 deploy: effects.clone(),
                 restore: effects,
             },
+            modes: host_modes(),
             pending,
             active_generation_id,
             deployment,
@@ -1149,13 +1222,26 @@ impl Workspace {
         revision: ProfileRevision,
         mode: DeploymentMode,
     ) -> Result<Preview, WireError> {
-        if mode == DeploymentMode::LinuxHardlink && !cfg!(target_os = "linux") {
-            return Err(unsupported_effect());
-        }
         let selected = self.selected_pair()?;
         let binding = self.reopen(&selected)?;
         self.marker_owner(&binding)?;
-        self.require_native_effects(&selected, &binding)?;
+        // The client surface accepts only the one physical mode this platform
+        // offers. A refused mode names the route; nothing is written and no
+        // Copy publication is substituted.
+        if mode != DeploymentMode::LinuxHardlink || !cfg!(target_os = "linux") {
+            return Err(physical_unsupported());
+        }
+        self.preview_plan(selected, &binding, revision, mode)
+    }
+
+    fn preview_plan(
+        &mut self,
+        selected: SelectedInstallation,
+        binding: &InstallationBinding,
+        revision: ProfileRevision,
+        mode: DeploymentMode,
+    ) -> Result<Preview, WireError> {
+        self.require_native_effects(&selected, binding)?;
         let mut port = self.native_effects(&selected, mode)?;
         let named = self
             .catalog
@@ -1395,7 +1481,14 @@ impl Workspace {
                 Some(deployment_info(&owner)),
             ),
             Ok(owner) => {
-                let blocker = self.require_native_effects(selected, binding).err();
+                let blocker = if ModeMatrix::for_platform(host_platform())
+                    .physical
+                    .is_none()
+                {
+                    Some(physical_unsupported())
+                } else {
+                    self.require_native_effects(selected, binding).err()
+                };
                 (
                     Availability {
                         available: blocker.is_none(),
@@ -1506,7 +1599,12 @@ impl Workspace {
         &mut self,
         revision: ProfileRevision,
     ) -> Result<Preview, WireError> {
-        self.deploy_preview(revision, DeploymentMode::Copy)
+        // The proof lane keeps the internal Copy primitive for synthetic
+        // witnesses. It is not a client route: `deploy_preview` rejects Copy.
+        let selected = self.selected_pair()?;
+        let binding = self.reopen(&selected)?;
+        self.marker_owner(&binding)?;
+        self.preview_plan(selected, &binding, revision, DeploymentMode::Copy)
     }
 
     /// Synthetic Apply, see [`Self::proof_preview_deployment`].
@@ -1673,10 +1771,9 @@ struct OrderArgs {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct DeployPreviewArgs {
     at_revision: String,
-    /// Contract mode name. Omitted keeps the M1 copy path until A01 makes the
-    /// mode explicit and removes Copy selection.
-    #[serde(default)]
-    mode: Option<String>,
+    /// Required contract mode name. There is no omitted-mode default and Copy
+    /// is not a mode.
+    mode: String,
 }
 
 #[derive(Deserialize)]
@@ -1909,6 +2006,51 @@ fn unsupported_effect() -> WireError {
             reason: ReasonDto::Configuration,
         },
     )
+}
+
+/// The one wire token a client may request for physical work.
+///
+/// `copy` and every private-route token are refused here, before a plan or a
+/// write exists. There is no default mode.
+fn parse_deployment_mode(token: &str) -> Result<DeploymentMode, WireError> {
+    match token {
+        LINUX_HARDLINK => Ok(DeploymentMode::LinuxHardlink),
+        other => Err(unselectable_mode(other)),
+    }
+}
+
+fn unselectable_mode(token: &str) -> WireError {
+    let message = match ModeMatrix::for_platform(host_platform()).physical {
+        Some(mode) => format!("{token} is not a deployment mode; the supported mode is {mode}"),
+        None => format!(
+            "{token} is not a deployment mode; this platform has no physical mode and uses managed Play"
+        ),
+    };
+    WireError {
+        code: Code::UnsupportedTarget,
+        detail: Some(Detail::Reason {
+            reason: ReasonDto::Configuration,
+        }),
+        message: Some(message),
+    }
+}
+
+/// A physical route this platform does not offer. The message names the route
+/// and the supported alternative; it never proposes Copy.
+fn physical_unsupported() -> WireError {
+    let message = match ModeMatrix::for_platform(host_platform()).managed {
+        Some(managed) => format!(
+            "{LINUX_HARDLINK}: physical deployment is not offered on this platform; use managed Play ({managed})"
+        ),
+        None => format!("{LINUX_HARDLINK}: physical deployment is not offered on this platform"),
+    };
+    WireError {
+        code: Code::UnsupportedTarget,
+        detail: Some(Detail::Reason {
+            reason: ReasonDto::Configuration,
+        }),
+        message: Some(message),
+    }
 }
 
 /// The typed refusal for a marker owned by another catalog root. The message
@@ -2430,6 +2572,10 @@ mod wire_fixture {
                 label: "Skyrim Special Edition".to_owned(),
             }),
             profile: snapshot_fixture(),
+            modes: ModeMatrix {
+                physical: Some(LINUX_HARDLINK.to_owned()),
+                managed: Some(LINUX_PRIVATE_VIEW.to_owned()),
+            },
             availability: AvailabilitySet {
                 target: Availability {
                     available: true,
@@ -2521,7 +2667,7 @@ mod wire_fixture {
             revision: "42".to_owned(),
             installation_id: LARGE_A.to_owned(),
             label: "Skyrim Special Edition".to_owned(),
-            mode: "copy".to_owned(),
+            mode: LINUX_HARDLINK.to_owned(),
             files: vec![PreviewFile {
                 target: Target {
                     role: Role::Data,

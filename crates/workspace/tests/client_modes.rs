@@ -1,0 +1,374 @@
+//! A01 client witnesses: the mode matrix, explicit refusals and the managed
+//! launch route shared by the CLI and the desktop shell.
+//!
+//! These drive the typed dispatcher, not a hidden menu entry. Linux route cases
+//! use an injected wrapper so they run without a real namespace or game.
+
+use std::fs;
+use std::path::PathBuf;
+
+#[cfg(target_os = "linux")]
+use std::os::unix::fs::PermissionsExt;
+
+use marduk_workspace::{
+    Envelope, ModeMatrix, Platform, Workspace, LINUX_HARDLINK, LINUX_PRIVATE_VIEW, WINDOWS_USVFS,
+};
+use serde_json::{json, Value};
+use tempfile::TempDir;
+
+fn expect_ok(envelope: Envelope<Value>) -> Value {
+    match envelope {
+        Envelope::Ok { result } => result,
+        Envelope::Error { error } => panic!("unexpected error: {error:?}"),
+    }
+}
+
+fn expect_error(envelope: Envelope<Value>) -> Value {
+    match envelope {
+        Envelope::Ok { result } => panic!("unexpected success: {result}"),
+        Envelope::Error { error } => serde_json::to_value(error).unwrap(),
+    }
+}
+
+fn code(error: &Value) -> &str {
+    error["code"].as_str().unwrap()
+}
+
+struct Fixture {
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    temp: TempDir,
+    app: PathBuf,
+    game: PathBuf,
+    workspace: Workspace,
+}
+
+impl Fixture {
+    fn new() -> Self {
+        let temp = tempfile::tempdir().unwrap();
+        let app = temp.path().join("app");
+        let game = temp.path().join("Skyrim Special Edition");
+        fs::create_dir_all(game.join("Data")).unwrap();
+        std::fs::write(game.join("SkyrimSE.exe"), b"").unwrap();
+        let workspace = Workspace::open(&app).unwrap();
+        Self {
+            temp,
+            app,
+            game,
+            workspace,
+        }
+    }
+
+    fn send(&mut self, op: &str, args: Value) -> Envelope<Value> {
+        self.workspace
+            .dispatch(serde_json::from_value(json!({ "op": op, "args": args })).unwrap())
+    }
+
+    fn setup(&mut self) -> Value {
+        expect_ok(self.send("setup", json!({ "gameDir": self.game.to_str().unwrap() })))
+    }
+
+    fn status(&mut self) -> Value {
+        expect_ok(self.send("status", json!({})))
+    }
+
+    #[cfg(target_os = "linux")]
+    fn write_exe(&self, body: &str) {
+        let path = self.game.join("SkyrimSE.exe");
+        fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    /// Two existing settings sources and an executable wrapper that passes the
+    /// route probe and exits without running the game.
+    #[cfg(target_os = "linux")]
+    fn arm_managed_route(&mut self) {
+        let settings = self.temp.path().join("settings");
+        let plugin = settings.join("PluginSettings");
+        let ini = settings.join("GameIni");
+        fs::create_dir_all(&plugin).unwrap();
+        fs::create_dir_all(&ini).unwrap();
+        fs::write(plugin.join("plugins.txt"), b"plugins\n").unwrap();
+        fs::write(ini.join("Skyrim.ini"), b"ini\n").unwrap();
+        self.workspace.proof_set_settings_roles(vec![
+            ("PluginSettings".to_owned(), plugin),
+            ("GameIni".to_owned(), ini),
+        ]);
+        self.workspace
+            .proof_set_view_wrapper(self.fake_wrapper("probe-ok"));
+    }
+
+    #[cfg(target_os = "linux")]
+    fn fake_wrapper(&self, name: &str) -> PathBuf {
+        let bin = self.temp.path().join("bin");
+        fs::create_dir_all(&bin).unwrap();
+        let path = bin.join(name);
+        fs::write(
+            &path,
+            "#!/bin/sh\ncase \"$*\" in\n  *--help*) printf '  --bind\\n  --dev-bind\\n'; exit 0;;\n  *) exit 0;;\nesac\n",
+        )
+        .unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        path
+    }
+
+    fn views_empty(&self) -> bool {
+        let views = self.app.join("views");
+        fs::read_dir(views)
+            .map(|mut entries| entries.next().is_none())
+            .unwrap_or(true)
+    }
+}
+
+#[test]
+fn copy_is_not_selectable_or_a_fallback() {
+    let mut fixture = Fixture::new();
+    fixture.setup();
+
+    // A mode is required; omission is an invalid request, not Copy.
+    let error = expect_error(fixture.send("deploy_preview", json!({ "atRevision": "0" })));
+    assert_eq!(code(&error), "InvalidRequest", "{error}");
+
+    // Copy is not a mode and is refused before a plan or a write exists.
+    let error = expect_error(fixture.send(
+        "deploy_preview",
+        json!({ "atRevision": "0", "mode": "copy" }),
+    ));
+    assert_eq!(code(&error), "UnsupportedTarget", "{error}");
+    assert_eq!(error["detail"]["reason"], json!("Configuration"));
+    assert!(
+        error["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("copy"),
+        "the refusal names the refused token: {error}"
+    );
+
+    // A private-route token is not a physical mode either.
+    for refused in ["windows_usvfs", "linux_private_view", "windows_hardlink"] {
+        let error = expect_error(fixture.send(
+            "deploy_preview",
+            json!({ "atRevision": "0", "mode": refused }),
+        ));
+        assert_eq!(code(&error), "UnsupportedTarget", "{refused}: {error}");
+        assert_eq!(error["detail"]["reason"], json!("Configuration"));
+    }
+
+    // No refusal recorded a plan, prepared a view or created an effect directory.
+    assert!(!fixture.app.join("effects/ops").exists());
+    assert!(fixture.views_empty());
+
+    // The status surface itself never advertises Copy.
+    let status = fixture.status();
+    let modes = &status["modes"];
+    for value in [&modes["physical"], &modes["managed"]] {
+        if let Some(mode) = value.as_str() {
+            assert_ne!(mode, "copy");
+        }
+    }
+    assert_eq!(
+        status["profile"]["revision"],
+        json!("0"),
+        "a refused mode consumed no revision"
+    );
+}
+
+#[test]
+fn windows_hardlink_is_not_offered() {
+    let windows = ModeMatrix::for_platform(Platform::Windows);
+    assert_eq!(windows.physical, None, "Windows offers no physical mode");
+    assert_eq!(windows.managed.as_deref(), Some(WINDOWS_USVFS));
+    for mode in windows.physical.iter().chain(windows.managed.iter()) {
+        assert!(
+            !mode.contains("hardlink"),
+            "no Windows hardlink route or stub: {mode}"
+        );
+    }
+
+    let linux = ModeMatrix::for_platform(Platform::Linux);
+    assert_eq!(linux.physical.as_deref(), Some(LINUX_HARDLINK));
+    assert_eq!(linux.managed.as_deref(), Some(LINUX_PRIVATE_VIEW));
+    assert!(!linux.physical.as_deref().unwrap().contains("windows"));
+
+    // Both Windows-specific tokens are refused by the physical dispatcher.
+    let mut fixture = Fixture::new();
+    for refused in ["windows_hardlink", "windows_usvfs"] {
+        let error = expect_error(fixture.send(
+            "deploy_preview",
+            json!({ "atRevision": "0", "mode": refused }),
+        ));
+        assert_eq!(code(&error), "UnsupportedTarget", "{refused}: {error}");
+    }
+    assert!(!fixture.app.join("effects/ops").exists());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn unqualified_route_is_explained_without_spawn() {
+    let mut fixture = Fixture::new();
+    let status = fixture.setup();
+    let installation = status["installation"]["id"].as_str().unwrap().to_owned();
+    fixture.arm_managed_route();
+    let ran = fixture.temp.path().join("ran.txt");
+    fixture.write_exe(&format!("printf ran >> '{}'", ran.display()));
+    let missing = fixture.temp.path().join("no-such-bwrap");
+    fixture.workspace.proof_set_view_wrapper(missing);
+
+    let error = expect_error(fixture.send(
+        "launch_preview",
+        json!({
+            "installationId": installation,
+            "atRevision": "0",
+            "executable": { "kind": "game" },
+        }),
+    ));
+
+    assert_eq!(code(&error), "UnsupportedTarget", "{error}");
+    assert_eq!(error["detail"]["reason"], json!("Configuration"));
+    let message = error["message"].as_str().unwrap_or_default();
+    assert!(message.contains(LINUX_PRIVATE_VIEW), "{message}");
+    assert!(message.contains("bind wrapper"), "{message}");
+    assert!(!ran.exists(), "no plain launch was substituted");
+    assert!(fixture.views_empty(), "a refused route prepares no view");
+    assert_eq!(
+        fixture.status()["modes"]["managed"],
+        json!(LINUX_PRIVATE_VIEW),
+        "status names the managed route instead of hiding it"
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn managed_launch_uses_selected_profile_without_physical_deploy() {
+    let mut fixture = Fixture::new();
+    let status = fixture.setup();
+    let installation = status["installation"]["id"].as_str().unwrap().to_owned();
+    // Move the profile off revision 0 so the launch must record the selected
+    // revision rather than a default.
+    let ordered = expect_ok(fixture.send("order", json!({ "atRevision": "0", "memberIds": [] })));
+    let revision = ordered["revision"].as_str().unwrap().to_owned();
+    assert_ne!(revision, "0");
+    fixture.arm_managed_route();
+    fixture.write_exe("exit 0");
+
+    let intent = expect_ok(fixture.send(
+        "launch_preview",
+        json!({
+            "installationId": installation,
+            "atRevision": revision,
+            "executable": { "kind": "game" },
+        }),
+    ));
+    let launch_id = intent["launchId"].as_str().unwrap().to_owned();
+    assert_eq!(intent["mode"], json!(LINUX_PRIVATE_VIEW));
+    assert_eq!(intent["revision"], json!(revision));
+    assert_eq!(intent["profileId"], json!("1"));
+    assert_eq!(intent["executable"]["kind"], json!("game"));
+
+    let applied = expect_ok(fixture.send("launch_apply", json!({ "launchId": launch_id })));
+    assert!(applied["launchId"].is_string());
+    assert!(
+        applied["launch"]["state"].is_string(),
+        "launch state is reported"
+    );
+    assert!(
+        applied["cleanup"]["state"].is_string(),
+        "cleanup state is reported separately"
+    );
+
+    // A managed launch records no physical generation and no effect work.
+    let mut journal =
+        marduk_storage::operation_journal::OperationJournal::open(&fixture.app).unwrap();
+    let selected = journal.selected_installation().unwrap().unwrap();
+    let state = marduk_core::recovery::Journal::root_state(&mut journal, &selected.data).unwrap();
+    assert_eq!(state.active, None);
+    assert_eq!(state.pending, None);
+    assert!(!fixture.app.join("effects/ops").exists());
+
+    // The status read reconciles only the recorded launch; it creates no
+    // physical work either.
+    let status = expect_ok(fixture.send("launch_status", json!({ "launchId": launch_id })));
+    assert!(status["launch"]["state"].is_string());
+    assert!(status["cleanup"]["state"].is_string());
+    assert_eq!(status["outputDirectory"], json!(intent["outputDirectory"]));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn restore_stays_reachable_for_active_state() {
+    let mut fixture = Fixture::new();
+    let status = fixture.setup();
+    let installation = status["installation"]["id"].as_str().unwrap().to_owned();
+    fixture.arm_managed_route();
+    fixture.write_exe("exit 0");
+
+    // A managed launch leaves no physical generation, and Restore still answers
+    // from the journal instead of being hidden behind the mode choice.
+    let intent = expect_ok(fixture.send(
+        "launch_preview",
+        json!({
+            "installationId": installation,
+            "atRevision": "0",
+            "executable": { "kind": "game" },
+        }),
+    ));
+    let launch_id = intent["launchId"].as_str().unwrap().to_owned();
+    expect_ok(fixture.send("launch_apply", json!({ "launchId": launch_id })));
+    let restore = expect_ok(fixture.send("restore", json!({})));
+    assert_eq!(restore["outcome"], json!("noActiveDeployment"), "{restore}");
+    assert_eq!(restore["code"], json!("NoActiveDeployment"));
+
+    // Record a supported active physical generation. Restore/recovery stays
+    // reachable for it: on a qualified volume it completes, and elsewhere the
+    // refusal is the volume, never a missing mode or a Copy substitution.
+    {
+        use marduk_core::deployment::Phase;
+        use marduk_core::ids::{ProfileId, ProfileRevision};
+        use marduk_core::recovery::{Claim, Finalize, Journal as _};
+        let mut journal =
+            marduk_storage::operation_journal::OperationJournal::open(&fixture.app).unwrap();
+        let selected = journal.selected_installation().unwrap().unwrap();
+        let plan = journal
+            .save_plan(
+                ProfileId::new(1),
+                ProfileRevision::new(0),
+                selected.installation,
+                selected.data,
+                marduk_core::deployment::DeploymentMode::LinuxHardlink,
+                Vec::new(),
+            )
+            .unwrap();
+        let operation = journal.claim(Claim::Deploy(plan)).unwrap();
+        journal.seal(operation, Vec::new()).unwrap();
+        journal
+            .set_phase(operation, Phase::Prepared, Phase::Applying)
+            .unwrap();
+        let committed = journal
+            .finish(operation, Finalize::DeployCommitted)
+            .unwrap();
+        assert!(committed.generation.is_some());
+    }
+
+    let status = fixture.status();
+    assert!(status["activeGenerationId"].is_string());
+    let qualified = marduk_platform::deploy_volume_qualified(&fixture.app)
+        && marduk_platform::deploy_volume_qualified(&fixture.game);
+    if qualified {
+        assert_eq!(status["availability"]["restore"]["available"], json!(true));
+        let restored = expect_ok(fixture.send("restore", json!({})));
+        assert_eq!(restored["outcome"], json!("operation"), "{restored}");
+        assert_eq!(restored["operation"]["kind"], json!("restore"));
+        assert_eq!(restored["operation"]["phase"], json!("completed"));
+        assert_eq!(fixture.status()["activeGenerationId"], Value::Null);
+    } else {
+        // An unqualified volume is the only reason this active state cannot be
+        // restored here; the recorded generation is retained for recovery.
+        assert_eq!(
+            status["availability"]["restore"]["blocker"]["code"],
+            json!("UnsupportedTarget")
+        );
+        assert!(
+            status["activeGenerationId"].is_string(),
+            "the active generation stays recorded"
+        );
+    }
+}

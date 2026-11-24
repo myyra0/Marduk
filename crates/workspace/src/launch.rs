@@ -37,8 +37,8 @@ use {
 
 #[cfg(any(target_os = "linux", windows))]
 use super::{
-    Detail, ReasonDto, decimal, deploy_error, game, import_error, parse_id, parse_revision,
-    profile, root_error,
+    decimal, deploy_error, game, import_error, parse_id, parse_revision, profile, root_error,
+    Detail, ReasonDto,
 };
 
 #[cfg(any(target_os = "linux", windows))]
@@ -66,7 +66,7 @@ pub(crate) struct LaunchIdArgs {
     pub launch_id: String,
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LaunchExecutable {
     pub kind: String,
@@ -75,7 +75,7 @@ pub struct LaunchExecutable {
     pub path: String,
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LaunchSetting {
     pub role: String,
@@ -84,7 +84,7 @@ pub struct LaunchSetting {
 }
 
 /// The reviewed intent. No view exists and no process was started.
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LaunchIntent {
     pub launch_id: String,
@@ -99,7 +99,7 @@ pub struct LaunchIntent {
     pub revision: String,
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LaunchProcess {
     pub state: String,
@@ -109,7 +109,7 @@ pub struct LaunchProcess {
     pub started_at: Option<String>,
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LaunchCleanup {
     pub state: String,
@@ -117,7 +117,7 @@ pub struct LaunchCleanup {
     pub reason: Option<String>,
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LaunchRecord {
     pub launch_id: String,
@@ -126,7 +126,7 @@ pub struct LaunchRecord {
     pub output_directory: String,
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LaunchDiscard {
     pub launch_id: String,
@@ -605,7 +605,7 @@ fn route_program(workspace: &Workspace) -> Result<PathBuf, WireError> {
     workspace
         .usvfs_artifacts
         .clone()
-        .ok_or_else(super::unsupported_effect)
+        .ok_or_else(|| unqualified_route("the bundled USVFS runtime directory is not configured"))
 }
 
 /// Prove the route and return the runtime artifact a Windows launch records.
@@ -776,12 +776,18 @@ fn resolve_executable(
 }
 
 fn tool_role_unsupported() -> WireError {
+    unqualified_route("tool executable roles are not implemented")
+}
+
+/// A typed route refusal that names the mode and the unmet requirement. A
+/// client shows this instead of starting a plain game or switching modes.
+fn unqualified_route(requirement: &str) -> WireError {
     WireError {
         code: Code::UnsupportedTarget,
         detail: Some(Detail::Reason {
             reason: ReasonDto::Configuration,
         }),
-        message: Some("tool executable roles are not implemented".to_owned()),
+        message: Some(format!("{MODE}: {requirement}")),
     }
 }
 
@@ -801,16 +807,9 @@ fn payload_path(
 }
 
 fn settings_unavailable() -> WireError {
-    WireError {
-        code: Code::UnsupportedTarget,
-        detail: Some(Detail::Reason {
-            reason: ReasonDto::Configuration,
-        }),
-        message: Some(
-            "the registration has no verified settings roles; a full private launch is unsupported"
-                .to_owned(),
-        ),
-    }
+    unqualified_route(
+        "verified settings roles are unavailable for this registration; a full private launch is unsupported",
+    )
 }
 
 #[cfg(target_os = "linux")]
@@ -821,13 +820,7 @@ fn view_error(error: view::ViewError) -> WireError {
         ViewError::SourceChanged => WireError::new(Code::StalePlan),
         ViewError::InvalidPath => WireError::new(Code::InvalidPath),
         ViewError::Io => WireError::new(Code::Io),
-        other => WireError {
-            code: Code::UnsupportedTarget,
-            detail: Some(Detail::Reason {
-                reason: ReasonDto::Configuration,
-            }),
-            message: Some(other.reason().to_owned()),
-        },
+        other => unqualified_route(other.reason()),
     }
 }
 
@@ -842,13 +835,7 @@ fn view_error(error: view::ViewError) -> WireError {
             WireError::with_message(Code::LaunchFailed, error.reason())
         }
         ViewError::Io => WireError::new(Code::Io),
-        other => WireError {
-            code: Code::UnsupportedTarget,
-            detail: Some(Detail::Reason {
-                reason: ReasonDto::Configuration,
-            }),
-            message: Some(other.reason().to_owned()),
-        },
+        other => unqualified_route(other.reason()),
     }
 }
 

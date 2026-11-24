@@ -38,6 +38,10 @@
       "id": "9007199254740993",
       "label": "Skyrim Special Edition"
     },
+    "modes": {
+      "managed": "linux_private_view",
+      "physical": "linux_hardlink"
+    },
     "pending": {
       "blocker": {
         "code": "RecoveryConflict"

@@ -23,6 +23,8 @@ import type {
 } from './transport/wire';
 import {
   createStubTransport,
+  fixtureLaunchIntent,
+  fixtureLaunchRecord,
   fixtureOperation,
   fixturePreview,
   fixturePrepared,
@@ -438,7 +440,42 @@ describe('workspace shell', () => {
     expect(deployApply).not.toHaveBeenCalled();
     expect(restore).not.toHaveBeenCalled();
     expect(mutations(calls)).toEqual([]);
-    expect(deployPreview).toHaveBeenCalledWith('9223372036854775807');
+    expect(deployPreview).toHaveBeenCalledWith('9223372036854775807', 'linux_hardlink');
+  });
+
+  it('managed_launch_uses_selected_profile_without_physical_deploy', async () => {
+    const user = userEvent.setup();
+    const status = statusWithEffects();
+    const launchPreview = vi.fn(async () => ({
+      ok: true as const,
+      result: fixtureLaunchIntent(),
+    }));
+    const launchApply = vi.fn(async () => ({
+      ok: true as const,
+      result: fixtureLaunchRecord(),
+    }));
+    const deployPreview = vi.fn(async () => ({ ok: true as const, result: fixturePreview() }));
+    const { calls } = await renderReady({ launchPreview, launchApply, deployPreview });
+
+    expect(screen.getAllByText('linux_private_view').length).toBeGreaterThanOrEqual(1);
+    await user.click(screen.getByRole('button', { name: /Review managed launch/ }));
+
+    expect(await screen.findByText(/Reviewed launch/)).toBeInTheDocument();
+    expect(launchPreview).toHaveBeenCalledWith(
+      status.installation?.id,
+      status.profile.revision,
+      'game',
+    );
+
+    await user.click(screen.getByRole('button', { name: /Start managed launch/ }));
+
+    await waitFor(() => expect(launchApply).toHaveBeenCalledTimes(1));
+    expect(
+      await screen.findByRole('button', { name: /Retry capture and cleanup/ }),
+    ).toBeInTheDocument();
+    expect(calls.some((call) => call.command === 'deploy_preview')).toBe(false);
+    expect(calls.some((call) => call.command === 'deploy_apply')).toBe(false);
+    expect(calls.some((call) => call.command === 'restore')).toBe(false);
   });
 
   it('renders every review field and applies only the reviewed plan ID', async () => {
@@ -727,7 +764,7 @@ describe('workspace shell', () => {
 
     await user.click(screen.getByRole('button', { name: /Review deployment/ }));
     await waitFor(() => {
-      expect(deployPreview).toHaveBeenLastCalledWith('43');
+      expect(deployPreview).toHaveBeenLastCalledWith('43', 'linux_hardlink');
     });
     expect(calls.filter((call) => call.command === 'deploy_apply')).toEqual([]);
   });

@@ -8,8 +8,8 @@ use std::path::PathBuf;
 use std::process;
 
 use clap::{Parser, Subcommand};
-use marduk_workspace::{Code, Envelope, Op, Request, WireError, Workspace, app_data_root};
-use serde_json::{Value, json};
+use marduk_workspace::{app_data_root, Code, Envelope, Op, Request, WireError, Workspace};
+use serde_json::{json, Value};
 
 #[derive(Parser)]
 #[command(
@@ -55,6 +55,11 @@ enum Command {
     Restore,
     /// Reconcile pending work recorded before an interrupted apply or restore.
     Recover,
+    /// Review, start, poll or clean up a managed private launch.
+    Launch {
+        #[command(subcommand)]
+        command: LaunchCommand,
+    },
     /// Read one operation's authoritative status.
     Operation { operation_id: String },
 }
@@ -82,6 +87,30 @@ enum DeployCommand {
     },
     /// Apply an approved plan by its durable ID.
     Apply { plan_id: String },
+}
+
+#[derive(Subcommand)]
+enum LaunchCommand {
+    /// Review a managed launch intent without preparing a view or starting a process.
+    Preview {
+        #[arg(long, value_name = "ID")]
+        installation_id: String,
+        #[arg(long, value_name = "REVISION")]
+        at_revision: String,
+        /// Executable role: `game` or `tool`.
+        #[arg(long, default_value = "game")]
+        executable: String,
+        #[arg(long, value_name = "ID")]
+        executable_id: Option<String>,
+    },
+    /// Prepare the reviewed view and start the game or tool.
+    Apply { launch_id: String },
+    /// Read the recorded launch and cleanup state separately.
+    Status { launch_id: String },
+    /// Retry capture and cleanup for a recorded launch.
+    Cleanup { launch_id: String },
+    /// Remove a prepared-but-never-spawned view.
+    Discard { launch_id: String },
 }
 
 fn main() {
@@ -181,12 +210,45 @@ fn request(command: Command) -> Result<Request, WireError> {
         ),
         Command::Deploy { command } => match command {
             DeployCommand::Preview { at_revision } => {
-                (Op::DeployPreview, json!({ "atRevision": at_revision }))
+                // The installation's one supported physical mode, or a typed
+                // refusal. There is no mode flag and no Copy fallback.
+                let mode = marduk_workspace::physical_mode()?;
+                (
+                    Op::DeployPreview,
+                    json!({ "atRevision": at_revision, "mode": mode }),
+                )
             }
             DeployCommand::Apply { plan_id } => (Op::DeployApply, json!({ "planId": plan_id })),
         },
         Command::Restore => (Op::Restore, json!({})),
         Command::Recover => (Op::Recover, json!({})),
+        Command::Launch { command } => match command {
+            LaunchCommand::Preview {
+                installation_id,
+                at_revision,
+                executable,
+                executable_id,
+            } => (
+                Op::LaunchPreview,
+                json!({
+                    "installationId": installation_id,
+                    "atRevision": at_revision,
+                    "executable": { "kind": executable, "id": executable_id },
+                }),
+            ),
+            LaunchCommand::Apply { launch_id } => {
+                (Op::LaunchApply, json!({ "launchId": launch_id }))
+            }
+            LaunchCommand::Status { launch_id } => {
+                (Op::LaunchStatus, json!({ "launchId": launch_id }))
+            }
+            LaunchCommand::Cleanup { launch_id } => {
+                (Op::LaunchCleanup, json!({ "launchId": launch_id }))
+            }
+            LaunchCommand::Discard { launch_id } => {
+                (Op::LaunchDiscard, json!({ "launchId": launch_id }))
+            }
+        },
         Command::Operation { operation_id } => {
             (Op::Operation, json!({ "operationId": operation_id }))
         }
@@ -276,6 +338,108 @@ fn is_blocked(value: &Value) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn copy_is_not_selectable_or_a_fallback() {
+        // The CLI exposes no mode flag: `deploy preview` sends the one mode the
+        // installation supports, and never a Copy request.
+        let preview = Command::Deploy {
+            command: DeployCommand::Preview {
+                at_revision: "7".to_owned(),
+            },
+        };
+        match marduk_workspace::physical_mode() {
+            Ok(mode) => {
+                let request = request(preview).expect("a supported physical mode");
+                assert_eq!(request.op, Op::DeployPreview);
+                assert_eq!(request.args, json!({ "atRevision": "7", "mode": mode }));
+                assert_eq!(request.args["mode"].as_str(), Some(mode));
+                assert!(!request.args.to_string().contains("copy"));
+            }
+            Err(_) => {
+                // A platform without a physical mode refuses before a request
+                // exists.
+                let error = request(preview).err().expect("no physical mode");
+                assert_eq!(error.code, Code::UnsupportedTarget);
+            }
+        }
+        for platform in [
+            marduk_workspace::Platform::Linux,
+            marduk_workspace::Platform::Windows,
+            marduk_workspace::Platform::Other,
+        ] {
+            let matrix = marduk_workspace::ModeMatrix::for_platform(platform);
+            assert!(
+                matrix
+                    .physical
+                    .iter()
+                    .chain(matrix.managed.iter())
+                    .all(|mode| mode != "copy"),
+                "{platform:?} offers Copy"
+            );
+        }
+    }
+
+    #[test]
+    fn managed_launch_ops_are_exposed() {
+        let preview = request(Command::Launch {
+            command: LaunchCommand::Preview {
+                installation_id: "9007199254740993".to_owned(),
+                at_revision: "9223372036854775807".to_owned(),
+                executable: "game".to_owned(),
+                executable_id: None,
+            },
+        })
+        .unwrap();
+        assert_eq!(preview.op, Op::LaunchPreview);
+        assert_eq!(
+            preview.args,
+            json!({
+                "installationId": "9007199254740993",
+                "atRevision": "9223372036854775807",
+                "executable": { "kind": "game", "id": null },
+            })
+        );
+
+        for (command, op) in [
+            (
+                Command::Launch {
+                    command: LaunchCommand::Apply {
+                        launch_id: "5".to_owned(),
+                    },
+                },
+                Op::LaunchApply,
+            ),
+            (
+                Command::Launch {
+                    command: LaunchCommand::Status {
+                        launch_id: "5".to_owned(),
+                    },
+                },
+                Op::LaunchStatus,
+            ),
+            (
+                Command::Launch {
+                    command: LaunchCommand::Cleanup {
+                        launch_id: "5".to_owned(),
+                    },
+                },
+                Op::LaunchCleanup,
+            ),
+            (
+                Command::Launch {
+                    command: LaunchCommand::Discard {
+                        launch_id: "5".to_owned(),
+                    },
+                },
+                Op::LaunchDiscard,
+            ),
+        ] {
+            let request = request(command).unwrap();
+            assert_eq!(request.op, op);
+            assert_eq!(request.args, json!({ "launchId": "5" }));
+        }
+    }
 
     #[test]
     fn cli_resolves_the_shared_app_data_root() {

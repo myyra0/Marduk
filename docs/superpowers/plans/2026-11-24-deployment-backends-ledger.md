@@ -8,7 +8,7 @@ Owner-approved plan [6b1658c](../superpowers/plans/2026-11-24-deployment-backend
 | H01 | Accepted `8d8ff32`; **direct-link correction accepted `7a611dd`** (10/10 frozen, 25 storage native) | B00; G01 code; P01/I01 open | `opencode-go/deepseek-v4.1-flash#high` | [H01 evidence](2026-11-24-h01-hardlink.md) |
 | V01 | Implemented `6573c60`; **direct-link correction accepted `8ca06d1`** (4 native, `view_writes_follow_reference_policy`) | H01 correction | `opencode-go/deepseek-v4.1-flash#high` | [V01 evidence](2026-11-24-v01-linux-view.md) |
 | V02 | **Direct-route connector accepted `e318d5b`**; 8/8 native x64/x86, full Windows workspace, Linux workspace. Real Skyrim/Steam/installed package open | B00; V01 | `opencode-go/deepseek-v4.1-flash#high` | [USVFS evidence](2026-11-24-v02-usvfs.md), [connector brief](../superpowers/plans/m2/v02-connector.md) |
-| A01 | Not dispatched; backends now exist | H01, V01, V02; G01/P01/I01; visual gate | Not dispatched | [A01 brief](../superpowers/plans/m2/a01-retirement.md) |
+| A01 | Implemented (packet commit); 5/5 frozen client cases on Linux, 2/2 applicable on Windows; installed acceptance open | H01, V01, V02; G01/P01/I01; visual gate | `opencode-go/deepseek-v4.1-flash#high` | [A01 evidence](2026-11-24-a01-clients.md), [A01 brief](../superpowers/plans/m2/a01-retirement.md) |
 
 ## Rulings
 
@@ -19,10 +19,12 @@ Owner-approved plan [6b1658c](../superpowers/plans/2026-11-24-deployment-backend
 - H01's generic checked route keeps the `nlink == 1` guard; link-aware observation is only used with a proved sealed stage alias.
 - H01 was reviewed by the controller as an independent pass (not the writer). Findings: pre-existing two-link originals were accepted; restored targets kept two links; Windows gating was missing. All three were fixed and re-verified.
 - V02's upstream build/test gate is recorded separately from Marduk activation. A built DLL or `TRUE` return is not activation evidence.
+- **A01 client surface (2026-11-24):** `deploy_preview` requires `mode`; `status.modes` is the only mode matrix; Windows offers no physical mode and no Hardlink token; managed launch is exposed through `launch_*` in the CLI and Tauri app. Copy remains only an internal primitive and in the `#[doc(hidden)]` proof lane. The bundle glob was corrected from `resources/usvfs/**` to `resources/usvfs/**/*`; the `glob` crate matched only the directory with the old spelling, so the desktop crate had not built since the artifact was added.
 
 ## Open inputs and residuals
 
 - P01 (editable profile folders) and I01 (archive installation) are not accepted in this checkout, so H01's settings/Steam rows, V01's profile output role (currently `app_data/runtime/<profileId>/`) and A01's installed acceptance remain open. This is recorded, not claimed.
+- A01's managed Play panel is functional only; the owner visual gate and every installed row (real Skyrim SE, Steam/Proton, Windows USVFS package) remain open in [A01 evidence](../../research/2026-11-24-a01-clients.md).
 - No real Skyrim SE installation, Steam/Proton launch or Flatpak route was exercised.
 - The Windows VM ran `cargo test --workspace --locked` at `8d8ff32` with `TEST_EXIT_0`. This is a VM run, not the MSVC CI matrix row; ignored native-effect cases and a Windows hardlink route do not exist.
 - `git push` was not possible from this session (no credentials). CI rows are therefore unrun; the local Linux and Windows runs above are the evidence.
@@ -36,8 +38,8 @@ Owner-approved plan [6b1658c](../superpowers/plans/2026-11-24-deployment-backend
 
 ## Next gate
 
-- **V02 connector is in progress.** The owner chose to bundle the pinned runtime. [ADR 0009](../adr/0009-bundle-pinned-usvfs.md) records the artifacts, hashes, build inputs and notices under `app/src-tauri/resources/usvfs/` (flat layout), included by `bundle.resources`. The connector must prove write isolation on the VM before integration; a mapping BOOL or DLL load is not activation evidence.
-- **A01 is blocked** on V02 (for the Windows route), P01/I01, and the owner-supplied visual gate. It cannot honestly remove Copy selection while Windows would have no supported mode.
+- **V02 connector is accepted.** The owner chose to bundle the pinned runtime. [ADR 0009](../adr/0009-bundle-pinned-usvfs.md) records the artifacts, hashes, build inputs and notices under `app/src-tauri/resources/usvfs/` (flat layout), included by `bundle.resources`.
+- **A01 is implemented for clients.** The five frozen cases pass at the dispatcher, CLI and transport layers; the Windows workspace lane is green. Installed acceptance against a real Skyrim SE/Steam install, the Linux native isolation rows, the Windows USVFS installed rows, P01/I01 and the owner visual gate remain open, so no support claim is made.
 
 ## V02 probe result (2026-11-24)
 

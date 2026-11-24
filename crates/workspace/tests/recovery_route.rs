@@ -23,7 +23,7 @@ use marduk_platform::DEPLOYMENT_MARKER;
 use marduk_storage::native_effects::NativeEffects;
 use marduk_storage::operation_journal::OperationJournal;
 use marduk_workspace::{Envelope, Op, Request, Workspace};
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use tempfile::TempDir;
 use zip_fixture::{ClassicZip, Record};
 
@@ -185,7 +185,7 @@ fn nothing_pending_but_a_foreign_marker_refuses_and_names_the_owner() {
     );
     let preview = expect_error(fixture.workspace.dispatch(Request::new(
         Op::DeployPreview,
-        json!({ "atRevision": "0" }),
+        json!({ "atRevision": "0", "mode": "linux_hardlink" }),
     )));
     assert_eq!(preview["code"], json!("ActiveDeployment"));
 

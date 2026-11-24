@@ -116,7 +116,7 @@ describe('Tauri transport', () => {
     );
 
     await transport.importApply('9223372036854775702');
-    await transport.deployPreview('9223372036854775807');
+    await transport.deployPreview('9223372036854775807', 'linux_hardlink');
     await transport.deployApply('9223372036854775700');
     await transport.operation('9223372036854775801');
     await transport.restore();
@@ -126,6 +126,7 @@ describe('Tauri transport', () => {
     });
     expect(invoke).toHaveBeenNthCalledWith(2, 'deploy_preview', {
       atRevision: '9223372036854775807',
+      mode: 'linux_hardlink',
     });
     const deployArgs = invoke.mock.calls[2][1] as Record<string, unknown>;
     expect(deployArgs.planId).toBe('9223372036854775700');

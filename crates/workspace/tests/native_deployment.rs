@@ -723,10 +723,19 @@ fn qualified_native_round_trip_retains_backups_and_restores_the_original_tree() 
     let status = fixture.setup();
 
     // The record proves the composition on this volume, so the client routes
-    // are available; this witness still drives the proof lane directly.
-    assert_eq!(status["availability"]["deploy"]["available"], json!(true));
-    assert_eq!(status["availability"]["restore"]["available"], json!(true));
-    assert_eq!(status["availability"]["deploy"]["blocker"], Value::Null);
+    // are available; this witness still drives the proof lane directly. A
+    // platform with no physical mode reports the explained absence instead.
+    if status["modes"]["physical"].is_string() {
+        assert_eq!(status["availability"]["deploy"]["available"], json!(true));
+        assert_eq!(status["availability"]["restore"]["available"], json!(true));
+        assert_eq!(status["availability"]["deploy"]["blocker"], Value::Null);
+    } else {
+        assert_eq!(status["availability"]["deploy"]["available"], json!(false));
+        assert_eq!(
+            status["availability"]["deploy"]["blocker"]["code"],
+            json!("UnsupportedTarget")
+        );
+    }
 
     let (revision, imported) = fixture.import_and_order();
     assert_eq!(imported["members"].as_array().unwrap().len(), 1);
@@ -1115,7 +1124,7 @@ fn qualified_volume_with_a_replaced_root_advertises_no_effects() {
 
     let error = expect_error(fixture.send(json!({
         "op": "deploy_preview",
-        "args": { "atRevision": revision },
+        "args": { "atRevision": revision, "mode": "linux_hardlink" },
     })));
     assert_eq!(error["code"], json!("TargetUnavailable"));
     let ops = fixture.app.join("effects/ops");
@@ -1210,7 +1219,7 @@ fn dispatch_deploy_and_restore_through_the_whole_composition() {
 
     let preview = expect_ok(fixture.send(json!({
         "op": "deploy_preview",
-        "args": { "atRevision": revision.to_string() },
+        "args": { "atRevision": revision.to_string(), "mode": "linux_hardlink" },
     })));
     assert_eq!(preview["blockers"], json!([]));
     let plan_id = preview["id"].as_str().expect("preview plan id").to_owned();
@@ -1327,7 +1336,7 @@ fn unqualified_installation_root_keeps_client_deploy_and_restore_refused() {
     );
 
     for request in [
-        json!({"op": "deploy_preview", "args": {"atRevision": "0"}}),
+        json!({"op": "deploy_preview", "args": {"atRevision": "0", "mode": "linux_hardlink"}}),
         json!({"op": "deploy_apply", "args": {"planId": "1"}}),
     ] {
         let error = expect_error(fixture.send(request));

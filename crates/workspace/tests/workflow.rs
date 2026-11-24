@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use marduk_workspace::{
     Code, Envelope, Member, Op, Purpose, Request, Snapshot, WireError, Workspace, WorkspaceStatus,
 };
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use tempfile::TempDir;
 use zip_fixture::{ClassicZip, Record};
 
@@ -143,11 +143,14 @@ fn setup_status_and_restart_share_the_authoritative_state() {
             json!("StageUnavailable")
         );
     }
+    // Windows offers no physical mode; Linux requires the qualified volume.
+    let physical_offered = marduk_workspace::host_modes().physical.is_some();
+    let deploy_available = physical_offered && fixture.deploy_qualified();
     assert_eq!(
         status["availability"]["deploy"]["available"],
-        json!(fixture.deploy_qualified())
+        json!(deploy_available)
     );
-    if fixture.deploy_qualified() {
+    if deploy_available {
         assert!(status["availability"]["deploy"]["blocker"].is_null());
     } else {
         assert_eq!(
@@ -325,7 +328,7 @@ fn moved_installation_reports_target_unavailable_on_status_and_deploy() {
     for envelope in [
         fixture.send(json!({
             "op": "deploy_preview",
-            "args": { "atRevision": "0" },
+            "args": { "atRevision": "0", "mode": "linux_hardlink" },
         })),
         fixture.send(json!({
             "op": "deploy_apply",
@@ -373,7 +376,7 @@ fn unqualified_app_volume_still_reports_unsupported_target_with_its_reason() {
 
     let error = expect_error(fixture.send(json!({
         "op": "deploy_preview",
-        "args": { "atRevision": "0" },
+        "args": { "atRevision": "0", "mode": "linux_hardlink" },
     })));
     assert_eq!(code(&error), "UnsupportedTarget");
     assert_eq!(error["detail"]["reason"], json!("Configuration"));
@@ -574,6 +577,7 @@ fn ids_and_revisions_serialize_as_exact_decimal_strings() {
                 blocker: Some(WireError::new(Code::UnsupportedTarget)),
             },
         },
+        modes: marduk_workspace::host_modes(),
         pending: None,
         active_generation_id: Some(large_id.to_owned()),
         deployment: None,

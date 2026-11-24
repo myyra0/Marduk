@@ -59,6 +59,11 @@ pub fn run() {
             commands::restore,
             commands::recover,
             commands::operation,
+            commands::launch_preview,
+            commands::launch_apply,
+            commands::launch_status,
+            commands::launch_cleanup,
+            commands::launch_discard,
         ])
         .run(tauri::generate_context!())
         .expect("failed to run the Marduk desktop shell");
@@ -74,7 +79,7 @@ mod tests {
     fn desktop_resolves_the_shared_app_data_root() {
         let root = app_data_root().expect("an OS data directory is available");
         assert_eq!(
-            root.file_name(),
+            root.parent().and_then(std::path::Path::file_name),
             Some(OsStr::new(marduk_workspace::APP_IDENTIFIER))
         );
         assert_eq!(root, marduk_workspace::app_data_root().unwrap());

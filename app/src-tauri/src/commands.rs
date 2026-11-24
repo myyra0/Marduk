@@ -3,8 +3,9 @@ use std::sync::Mutex;
 use std::sync::mpsc;
 
 use marduk_workspace::{
-    Code, Envelope, Op, Operation, Prepared, Preview, Progress, Purpose, Request, RestoreResult,
-    SelectionId, Snapshot, WireError, Workspace, WorkspaceStatus,
+    Code, Envelope, LaunchDiscard, LaunchIntent, LaunchRecord, Op, Operation, Prepared, Preview,
+    Progress, Purpose, Request, RestoreResult, SelectionId, Snapshot, WireError, Workspace,
+    WorkspaceStatus,
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -213,6 +214,59 @@ pub fn operation(operation_id: String, state: State<'_, DesktopState>) -> Envelo
     state.dispatch(Request::new(
         Op::Operation,
         json!({ "operationId": operation_id }),
+    ))
+}
+
+#[tauri::command(async)]
+pub fn launch_preview(
+    installation_id: String,
+    at_revision: String,
+    executable_kind: String,
+    executable_id: Option<String>,
+    state: State<'_, DesktopState>,
+) -> Envelope<LaunchIntent> {
+    state.dispatch(Request::new(
+        Op::LaunchPreview,
+        json!({
+            "installationId": installation_id,
+            "atRevision": at_revision,
+            "executable": { "kind": executable_kind, "id": executable_id },
+        }),
+    ))
+}
+
+#[tauri::command(async)]
+pub fn launch_apply(launch_id: String, state: State<'_, DesktopState>) -> Envelope<LaunchRecord> {
+    state.dispatch(Request::new(
+        Op::LaunchApply,
+        json!({ "launchId": launch_id }),
+    ))
+}
+
+#[tauri::command(async)]
+pub fn launch_status(launch_id: String, state: State<'_, DesktopState>) -> Envelope<LaunchRecord> {
+    state.dispatch(Request::new(
+        Op::LaunchStatus,
+        json!({ "launchId": launch_id }),
+    ))
+}
+
+#[tauri::command(async)]
+pub fn launch_cleanup(launch_id: String, state: State<'_, DesktopState>) -> Envelope<LaunchRecord> {
+    state.dispatch(Request::new(
+        Op::LaunchCleanup,
+        json!({ "launchId": launch_id }),
+    ))
+}
+
+#[tauri::command(async)]
+pub fn launch_discard(
+    launch_id: String,
+    state: State<'_, DesktopState>,
+) -> Envelope<LaunchDiscard> {
+    state.dispatch(Request::new(
+        Op::LaunchDiscard,
+        json!({ "launchId": launch_id }),
     ))
 }
 

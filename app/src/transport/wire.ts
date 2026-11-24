@@ -76,6 +76,40 @@ export type Envelope<T> = { ok: true; result: T } | { ok: false; error: WireErro
 export type Id = string;
 export type Revision = string;
 
+/**
+ * The only physical mode a client may request. Copy is not a mode, and a
+ * Windows hardlink route does not exist, so neither token is representable
+ * here or accepted by the parser.
+ */
+export const PHYSICAL_MODES = ['linux_hardlink'] as const;
+export type PhysicalMode = (typeof PHYSICAL_MODES)[number];
+
+/** The managed-launch route for the platform. */
+export const MANAGED_MODES = ['linux_private_view', 'windows_usvfs'] as const;
+export type ManagedMode = (typeof MANAGED_MODES)[number];
+
+/** The supported mode matrix for this platform. */
+export type ModeMatrix = {
+  physical: PhysicalMode | null;
+  managed: ManagedMode | null;
+};
+
+export function parseModeMatrix(value: unknown, field = 'modes'): ModeMatrix {
+  const modes = record(value, field);
+  const physical = modes.physical;
+  const managed = modes.managed;
+  return {
+    physical:
+      physical === null || physical === undefined
+        ? null
+        : oneOf(physical, PHYSICAL_MODES, `${field}.physical`),
+    managed:
+      managed === null || managed === undefined
+        ? null
+        : oneOf(managed, MANAGED_MODES, `${field}.managed`),
+  };
+}
+
 export type Member = {
   id: Id;
   installedId: Id;
@@ -166,6 +200,7 @@ export type WorkspaceStatus = {
   installation: Installation | null;
   profile: Snapshot;
   availability: AvailabilitySet;
+  modes: ModeMatrix;
   pending: Operation | null;
   activeGenerationId: Id | null;
   deployment: DeploymentInfo | null;
@@ -195,6 +230,7 @@ export type Preview = {
   revision: Revision;
   installationId: Id;
   label: string;
+  mode: PhysicalMode;
   files: PreviewFile[];
   blockers: Blocker[];
 };
@@ -217,6 +253,64 @@ export type Progress = {
   sequence: Id;
   phase: Phase;
 };
+
+export const LAUNCH_STATES = [
+  'prepared',
+  'running',
+  'exited',
+  'capture_failed',
+  'failed',
+] as const;
+
+export type LaunchState = (typeof LAUNCH_STATES)[number];
+
+export const CLEANUP_STATES = ['pending', 'complete', 'blocked'] as const;
+
+export type CleanupState = (typeof CLEANUP_STATES)[number];
+
+export type LaunchExecutable = {
+  kind: 'game' | 'tool';
+  id?: Id;
+  path: string;
+};
+
+/** One settings role the reviewed view maps from a source into the view. */
+export type LaunchSetting = { role: string; source: string; view: string };
+
+/** The reviewed launch intent. No view exists and no process was started. */
+export type LaunchIntent = {
+  launchId: Id;
+  mode: ManagedMode;
+  executable: LaunchExecutable;
+  workingDirectory: string;
+  gameRoot: string;
+  dataRoot: string;
+  settings: LaunchSetting[];
+  outputDirectory: string;
+  profileId: Id;
+  revision: Revision;
+};
+
+export type LaunchProcess = {
+  state: LaunchState;
+  pid?: number;
+  startedAt?: string;
+};
+
+/** Cleanup is reported separately from the launch state. */
+export type LaunchCleanup = {
+  state: CleanupState;
+  reason?: string;
+};
+
+export type LaunchRecord = {
+  launchId: Id;
+  launch: LaunchProcess;
+  cleanup: LaunchCleanup;
+  outputDirectory: string;
+};
+
+export type LaunchDiscard = { launchId: Id; discarded: boolean };
 
 export class WireFormatError extends Error {
   constructor(message: string) {
@@ -474,6 +568,7 @@ export function parseWorkspaceStatus(value: unknown, field = 'status'): Workspac
   const status = record(value, field);
   for (const key of [
     'installation',
+    'modes',
     'pending',
     'activeGenerationId',
     'deployment',
@@ -508,6 +603,7 @@ export function parseWorkspaceStatus(value: unknown, field = 'status'): Workspac
       deploy: parseAvailability(availability.deploy, `${field}.availability.deploy`),
       restore: parseAvailability(availability.restore, `${field}.availability.restore`),
     },
+    modes: parseModeMatrix(status.modes, `${field}.modes`),
     pending:
       pending === null || pending === undefined
         ? null
@@ -566,6 +662,7 @@ export function parsePreview(value: unknown, field = 'preview'): Preview {
     revision: parseRevision(preview.revision, `${field}.revision`),
     installationId: parseId(preview.installationId, `${field}.installationId`),
     label: text(preview.label, `${field}.label`),
+    mode: oneOf(preview.mode, PHYSICAL_MODES, `${field}.mode`),
     files: list(preview.files, `${field}.files`).map((entry, index) => {
       const fileField = `${field}.files[${index}]`;
       const file = record(entry, fileField);
@@ -604,6 +701,89 @@ export function parseRecover(value: unknown, field = 'recover'): Recover {
     return null;
   }
   return parseOperation(value, field);
+}
+
+export function parseLaunchExecutable(
+  value: unknown,
+  field = 'executable',
+): LaunchExecutable {
+  const executable = record(value, field);
+  const id = executable.id;
+  return {
+    kind: oneOf(executable.kind, ['game', 'tool'] as const, `${field}.kind`),
+    ...(id === undefined || id === null
+      ? {}
+      : { id: parseId(id, `${field}.id`) }),
+    path: text(executable.path, `${field}.path`),
+  };
+}
+
+export function parseLaunchIntent(value: unknown, field = 'launch'): LaunchIntent {
+  const launch = record(value, field);
+  return {
+    launchId: parseId(launch.launchId, `${field}.launchId`),
+    mode: oneOf(launch.mode, MANAGED_MODES, `${field}.mode`),
+    executable: parseLaunchExecutable(launch.executable, `${field}.executable`),
+    workingDirectory: text(launch.workingDirectory, `${field}.workingDirectory`),
+    gameRoot: text(launch.gameRoot, `${field}.gameRoot`),
+    dataRoot: text(launch.dataRoot, `${field}.dataRoot`),
+    settings: list(launch.settings, `${field}.settings`).map((entry, index) => {
+      const settingField = `${field}.settings[${index}]`;
+      const setting = record(entry, settingField);
+      return {
+        role: text(setting.role, `${settingField}.role`),
+        source: text(setting.source, `${settingField}.source`),
+        view: text(setting.view, `${settingField}.view`),
+      };
+    }),
+    outputDirectory: text(launch.outputDirectory, `${field}.outputDirectory`),
+    profileId: parseId(launch.profileId, `${field}.profileId`),
+    revision: parseRevision(launch.revision, `${field}.revision`),
+  };
+}
+
+function parseLaunchProcess(value: unknown, field: string): LaunchProcess {
+  const process = record(value, field);
+  const pid = process.pid;
+  const startedAt = process.startedAt;
+  return {
+    state: oneOf(process.state, LAUNCH_STATES, `${field}.state`),
+    ...(pid === undefined || pid === null
+      ? {}
+      : { pid: integer(pid, `${field}.pid`, 4_294_967_295) }),
+    ...(startedAt === undefined || startedAt === null
+      ? {}
+      : { startedAt: text(startedAt, `${field}.startedAt`) }),
+  };
+}
+
+function parseLaunchCleanup(value: unknown, field: string): LaunchCleanup {
+  const cleanup = record(value, field);
+  const reason = cleanup.reason;
+  return {
+    state: oneOf(cleanup.state, CLEANUP_STATES, `${field}.state`),
+    ...(reason === undefined || reason === null
+      ? {}
+      : { reason: text(reason, `${field}.reason`) }),
+  };
+}
+
+export function parseLaunchRecord(value: unknown, field = 'launch'): LaunchRecord {
+  const recordValue = record(value, field);
+  return {
+    launchId: parseId(recordValue.launchId, `${field}.launchId`),
+    launch: parseLaunchProcess(recordValue.launch, `${field}.launch`),
+    cleanup: parseLaunchCleanup(recordValue.cleanup, `${field}.cleanup`),
+    outputDirectory: text(recordValue.outputDirectory, `${field}.outputDirectory`),
+  };
+}
+
+export function parseLaunchDiscard(value: unknown, field = 'discard'): LaunchDiscard {
+  const discard = record(value, field);
+  return {
+    launchId: parseId(discard.launchId, `${field}.launchId`),
+    discarded: bool(discard.discarded, `${field}.discarded`),
+  };
 }
 
 export function parseProgress(value: unknown, field = 'progress'): Progress {
