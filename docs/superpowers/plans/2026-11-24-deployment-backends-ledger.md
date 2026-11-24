@@ -15,8 +15,7 @@ Owner-approved plan [6b1658c](../superpowers/plans/2026-11-24-deployment-backend
 - Copy is not a selectable mode and never a fallback ([ADR 0010](../adr/0010-deployment-modes.md)). It stays an internal primitive for vanilla pre-images, settings, archive import and recovery.
 - **Direct mod linking (owner, `b790def`):** [ADR 0008](../adr/0008-direct-mod-linking.md) supersedes the per-generation staging copy. H01 links the library file directly; V01 hardlinks winners into the shadow; V02 maps library files directly. A game write to a mod file changes the library in place and is expected. Vanilla originals, journal slots and Restore stay. No modlist-sized deploy delta.
 - Windows Hardlink is deferred; no code or stub ([backlog](../backlog-deferred.md), D-13).
-- H01 keeps the deploy stage as the recorded working source (frozen oracle), so the public name stays `nlink == 2` while the generation is active. Restore reclaims its undo link after finalize, returning the target to `nlink == 1`. A crash between restore finalize and reclaim leaves `nlink == 2`; the next preview refuses and does not auto-repair. Reclaim failure is a residual, never a rollback.
-- H01's generic checked route keeps the `nlink == 1` guard; link-aware observation is only used with a proved sealed stage alias.
+- **(Superseded by the direct-link correction, `7a611dd`.)** The first H01 slice kept a per-generation stage and a fixed `nlink == 2`; that ruling is historical only. Current H01 links the library inode directly; see the correction section below.
 - H01 was reviewed by the controller as an independent pass (not the writer). Findings: pre-existing two-link originals were accepted; restored targets kept two links; Windows gating was missing. All three were fixed and re-verified.
 - V02's upstream build/test gate is recorded separately from Marduk activation. A built DLL or `TRUE` return is not activation evidence.
 - **A01 client surface (2026-11-24):** `deploy_preview` requires `mode`; `status.modes` is the only mode matrix; Windows offers no physical mode and no Hardlink token; managed launch is exposed through `launch_*` in the CLI and Tauri app. Copy remains only an internal primitive and in the `#[doc(hidden)]` proof lane. The bundle glob was corrected from `resources/usvfs/**` to `resources/usvfs/**/*`; the `glob` crate matched only the directory with the old spelling, so the desktop crate had not built since the artifact was added.
@@ -45,11 +44,11 @@ Owner-approved plan [6b1658c](../superpowers/plans/2026-11-24-deployment-backend
 
 The pinned runtime was exercised on the VM with an injected child, not inferred from a BOOL:
 
-- Mapping a **library file** directly and letting the child edit it changed the library file. Library payloads must never be the mapping source.
+- **(Superseded by ADR 0008.)** The pre-correction probe showed that mapping a library file and editing it changed the library. That is now the required behavior: mod payload is mapped directly and an edit changes the mod.
 - A complete writable view copy mapped with `LINKFLAG_RECURSIVE | LINKFLAG_CREATETARGET` over the real `Data` and settings kept reads, in-place edits, renames and new files in the view; the clean install and library stayed unchanged. The child was injected (`usvfs dll 0.5.7.2 initialized`) and the mapping table showed `Data -> view/data`.
 - Without `CREATETARGET`, new files landed in the real install. A partial view (winners only) still needs a witness for a write to a vanilla-only file before it can replace the full copy.
 
-This is the V02 design constraint: map the prepared view, never the library; require `RECURSIVE | CREATETARGET`; keep the full-copy route until a partial route proves vanilla-write isolation.
+- **(Superseded by ADR 0008.)** The pre-correction V02 constraint was a full view copy; the accepted route maps library winners directly plus a vanilla-only copy with `RECURSIVE | CREATETARGET` (`e318d5b`).
 
 
 ## Direct-link correction (2026-11-24)
