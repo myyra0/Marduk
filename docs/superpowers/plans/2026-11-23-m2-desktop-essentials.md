@@ -35,9 +35,9 @@
 - [ ] [P01 — editable profiles and folders](m2/p01-profiles.md).
 - [ ] [I01 — local archives and installation](m2/i01-local-install.md).
 - [ ] [B00 — approval, baseline and routing](2026-11-24-deployment-backends.md#b00--baseline-and-routing). Not a worker packet; the controller runs it.
-- [ ] [H01 — Linux physical Hardlink](2026-11-24-deployment-backends.md#h01--linux-physical-hardlink). Supersedes D01's copy effects; carries its settings behavior.
-- [ ] [V01 — Linux private view](2026-11-24-deployment-backends.md#v01--linux-private-vfs-and-managed-launch-contract).
-- [ ] [V02 — Windows USVFS](2026-11-24-deployment-backends.md#v02--windows-native-usvfs).
+- [ ] [H01 — Linux physical Hardlink](m2/h01-hardlink.md). Supersedes D01's copy effects; carries its settings behavior.
+- [ ] [V01 — Linux private view](m2/v01-linux-view.md).
+- [ ] [V02 — Windows USVFS](m2/v02-windows-usvfs.md).
 - [ ] [D01 — copy and Skyrim settings](m2/d01-copy.md). **Superseded as written**; its [settings section](m2/d01-copy.md#skyrim-settings) is carried by H01. Do not dispatch its copy effects.
 - [ ] [L01 — Steam Play and running guard](m2/l01-steam.md). Its observation guard is carried into H01/A01; no direct modded Steam route on Windows in this slice.
 - [ ] [A01 — desktop and installed acceptance](m2/a01-desktop-acceptance.md).
