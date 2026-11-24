@@ -169,7 +169,7 @@ fn migrates_v1_catalog_in_place_and_reopens() {
     let dir = fixture_v1();
     drop(open_fixture(&dir));
     let check = Connection::open(dir.path().join(DB)).unwrap();
-    assert_eq!(scalar(&check, "PRAGMA user_version"), 3);
+    assert_eq!(scalar(&check, "PRAGMA user_version"), 4);
     assert_eq!(
         scalar(&check, "SELECT revision FROM profiles WHERE id = 1"),
         7

@@ -11,6 +11,8 @@ pub struct GameDefinition {
     pub display_name: &'static str,
     pub layout: GameLayout,
     pub steam_app_id: u32,
+    /// The reviewed game executable, relative to the installation root.
+    pub executable: &'static str,
     /// Directory name under the platform settings roots.
     pub settings_directory: &'static str,
     pub plugin_file: &'static str,
@@ -22,6 +24,7 @@ const SKYRIM_SE: GameDefinition = GameDefinition {
     display_name: "Skyrim Special Edition",
     layout: skyrim_se::LAYOUT,
     steam_app_id: 489830,
+    executable: "SkyrimSE.exe",
     settings_directory: "Skyrim Special Edition",
     plugin_file: "plugins.txt",
     ini_files: &["Skyrim.ini", "SkyrimPrefs.ini", "SkyrimCustom.ini"],

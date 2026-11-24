@@ -3,6 +3,7 @@
 pub mod library;
 pub mod native_effects;
 pub mod operation_journal;
+pub mod private_views;
 mod schema;
 
 pub use library::Catalog;

@@ -41,6 +41,8 @@ impl std::error::Error for GateError {}
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "linux")]
+pub mod linux_view;
+#[cfg(target_os = "linux")]
 pub use linux::{WriterGate, WriterGuard};
 
 #[cfg(windows)]

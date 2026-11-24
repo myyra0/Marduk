@@ -275,6 +275,33 @@ impl Catalog {
         Ok(ResolvedInputs { manifests })
     }
 
+    /// The catalogued length and digest of one installed payload entry. The
+    /// private-view overlay verifies the copied bytes against this record
+    /// before a launch; the live payload is never trusted on its own.
+    pub fn recorded_source(
+        &mut self,
+        installed: InstalledRevisionId,
+        path: &RelativePath,
+    ) -> Result<Option<(u64, [u8; 32])>, ImportError> {
+        let revision = i64::try_from(installed.get()).map_err(|_| ImportError::Storage)?;
+        let row: Option<(i64, Vec<u8>)> = self
+            .connection
+            .query_row(
+                "SELECT len, sha FROM revision_files \
+                 WHERE revision_id = ?1 AND role = 'data' AND path = ?2",
+                params![revision, path.as_str()],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()
+            .map_err(storage_error)?;
+        let Some((len, sha)) = row else {
+            return Ok(None);
+        };
+        let len = u64::try_from(len).map_err(|_| ImportError::Storage)?;
+        let sha = sha.try_into().map_err(|_| ImportError::Storage)?;
+        Ok(Some((len, sha)))
+    }
+
     pub fn prepare_import(
         &mut self,
         input: impl Read,

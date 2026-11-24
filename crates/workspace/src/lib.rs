@@ -13,8 +13,14 @@ use std::fmt::Write as _;
 use std::fs::File;
 use std::path::{Path, PathBuf};
 
+mod launch;
 mod selection;
 
+pub use launch::{
+    LaunchCleanup, LaunchDiscard, LaunchExecutable, LaunchIntent, LaunchProcess, LaunchRecord,
+    LaunchSetting,
+};
+use launch::{LaunchIdArgs, LaunchPreviewArgs};
 pub use selection::{Purpose, Selection, SelectionId};
 use selection::{SelectionStore, Source};
 
@@ -36,6 +42,7 @@ use marduk_storage::library::{QuarantineReason, ReconcileReport};
 use marduk_storage::native_effects::NativeEffects;
 use marduk_storage::operation_journal::OperationJournal;
 use marduk_storage::operation_journal::SelectedInstallation;
+use marduk_storage::private_views::PrivateViewStore;
 use serde::ser::SerializeMap;
 use serde::{Deserialize, Serialize, Serializer};
 use serde_json::Value;
@@ -46,6 +53,16 @@ use serde_json::Value;
 /// generation segment to `app.path().app_data_dir()` before opening the
 /// catalog.
 pub const APP_IDENTIFIER: &str = "com.marduk.desktop";
+
+#[cfg(target_os = "linux")]
+fn default_view_wrapper() -> &'static str {
+    marduk_platform::linux_view::WRAPPER
+}
+
+#[cfg(not(target_os = "linux"))]
+fn default_view_wrapper() -> &'static str {
+    "bwrap"
+}
 
 /// Join the OS data directory with [`APP_IDENTIFIER`] and the `m2` generation
 /// segment. Pure so tests can check the frozen layout without touching the
@@ -95,6 +112,11 @@ pub enum Op {
     Restore,
     Recover,
     Operation,
+    LaunchPreview,
+    LaunchApply,
+    LaunchStatus,
+    LaunchCleanup,
+    LaunchDiscard,
 }
 
 /// One client request: `{op,args}`. Each handler decodes only its own args.
@@ -184,6 +206,7 @@ pub enum Code {
     RecoveryConflict,
     UnknownOperation,
     NoActiveDeployment,
+    LaunchFailed,
     Io,
 }
 
@@ -217,6 +240,7 @@ impl Code {
             Self::RecoveryConflict => "RecoveryConflict",
             Self::UnknownOperation => "UnknownOperation",
             Self::NoActiveDeployment => "NoActiveDeployment",
+            Self::LaunchFailed => "LaunchFailed",
             Self::Io => "Io",
         }
     }
@@ -594,6 +618,9 @@ pub struct Workspace {
     app_data: PathBuf,
     catalog: Catalog,
     journal: OperationJournal,
+    views: PrivateViewStore,
+    /// The wrapper the bound private route is probed and spawned with.
+    view_wrapper: PathBuf,
     selections: SelectionStore,
     reconciliation: Reconciliation,
 }
@@ -614,10 +641,13 @@ impl Workspace {
         // and this path never deletes anything the catalog refused to reclaim.
         let reconciliation = reconciliation(catalog.reconcile().map_err(import_error)?);
         let journal = OperationJournal::open(&app_data).map_err(deploy_error)?;
+        let views = PrivateViewStore::open(&app_data).map_err(deploy_error)?;
         Ok(Self {
             app_data,
             catalog,
             journal,
+            views,
+            view_wrapper: PathBuf::from(default_view_wrapper()),
             selections: SelectionStore::new(),
             reconciliation,
         })
@@ -754,6 +784,26 @@ impl Workspace {
             Op::Operation => {
                 let args: OperationArgs = decode(request.args)?;
                 Ok(json(self.operation(args)?)?)
+            }
+            Op::LaunchPreview => {
+                let args: LaunchPreviewArgs = decode(request.args)?;
+                Ok(json(self.launch_preview(args)?)?)
+            }
+            Op::LaunchApply => {
+                let args: LaunchIdArgs = decode(request.args)?;
+                Ok(json(self.launch_apply(args)?)?)
+            }
+            Op::LaunchStatus => {
+                let args: LaunchIdArgs = decode(request.args)?;
+                Ok(json(self.launch_status(args)?)?)
+            }
+            Op::LaunchCleanup => {
+                let args: LaunchIdArgs = decode(request.args)?;
+                Ok(json(self.launch_cleanup(args)?)?)
+            }
+            Op::LaunchDiscard => {
+                let args: LaunchIdArgs = decode(request.args)?;
+                Ok(json(self.launch_discard(args)?)?)
             }
         }
     }
@@ -1514,6 +1564,13 @@ impl Workspace {
         self.recover_pending()
     }
 
+    /// Name the wrapper used by the bound private route. Only the frozen
+    /// refusal witnesses call this; a client never supplies a path.
+    #[doc(hidden)]
+    pub fn proof_set_view_wrapper(&mut self, program: PathBuf) {
+        self.view_wrapper = program;
+    }
+
     fn operation(&mut self, args: OperationArgs) -> Result<Operation, WireError> {
         let id = marduk_core::deployment::OperationId::try_from_u64(parse_id(&args.operation_id)?)
             .map_err(|_| WireError::new(Code::InvalidRequest))?;
@@ -2109,6 +2166,7 @@ mod tests {
             Code::RecoveryConflict,
             Code::UnknownOperation,
             Code::NoActiveDeployment,
+            Code::LaunchFailed,
             Code::Io,
         ];
         for code in codes {

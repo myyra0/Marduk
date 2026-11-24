@@ -13,12 +13,16 @@ pub(crate) const JOURNAL_LOCK_FILE: &str = "journal.lock";
 /// recovery call. It is app-owned; the installation directory is never used as
 /// a lock location.
 pub(crate) const ROOT_LOCK_FILE: &str = "root.lock";
-pub(crate) const MIGRATION_VERSION: i64 = 3;
+/// Cross-client lease for private-launch records. It never blocks a physical
+/// deployment lease; the two record kinds own different work.
+pub(crate) const VIEW_LOCK_FILE: &str = "views.lock";
+pub(crate) const MIGRATION_VERSION: i64 = 4;
 
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 const SCHEMA_V1: &str = include_str!("../migrations/0001_library.sql");
 const SCHEMA_V2: &str = include_str!("../migrations/0002_operations.sql");
 const SCHEMA_V3: &str = include_str!("../migrations/0003_deployment_mode.sql");
+const SCHEMA_V4: &str = include_str!("../migrations/0004_private_views.sql");
 /// Additive recovery records that are re-applied on every open. The script
 /// must stay idempotent (`IF NOT EXISTS`, guarded copies) because it is not
 /// version-gated; the schema version stays at 2.
@@ -113,6 +117,11 @@ fn migrate(connection: &Connection) -> Result<(), SchemaError> {
     if version < 3 {
         connection.execute_batch(SCHEMA_V3)?;
         connection.pragma_update(None, "user_version", 3)?;
+    }
+
+    if version < 4 {
+        connection.execute_batch(SCHEMA_V4)?;
+        connection.pragma_update(None, "user_version", 4)?;
     }
 
     if user_version(connection)? != MIGRATION_VERSION {

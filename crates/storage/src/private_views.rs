@@ -1,0 +1,746 @@
+//! Durable records for bound-route private launches.
+//!
+//! One record owns the reviewed launch intent, the reservation that is written
+//! before the spawn, the prepared-view manifest capture compares against, and
+//! the separately reported launch and cleanup states. It is bound to the
+//! launching installation, profile and revision; a later live selection change
+//! never re-binds a recorded launch. `docs/contracts/m2-deployment-and-launch.md`
+//! owns the wire behavior this store makes durable.
+
+use std::fs::File;
+use std::path::{Path, PathBuf};
+
+use marduk_core::deployment::DeployError;
+use marduk_core::root_identity::RootIdentity;
+use marduk_platform::{GateError, WriterGate, WriterGuard};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
+
+use crate::operation_journal::{decode_locator, decode_root, encode_locator, encode_root};
+
+/// The durable token for the bound-route private view mode.
+pub const MODE: &str = "linux_private_view";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LaunchState {
+    Prepared,
+    Running,
+    Exited,
+    CaptureFailed,
+    Failed,
+}
+
+impl LaunchState {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Prepared => "prepared",
+            Self::Running => "running",
+            Self::Exited => "exited",
+            Self::CaptureFailed => "capture_failed",
+            Self::Failed => "failed",
+        }
+    }
+
+    fn parse(value: &str) -> Option<Self> {
+        match value {
+            "prepared" => Some(Self::Prepared),
+            "running" => Some(Self::Running),
+            "exited" => Some(Self::Exited),
+            "capture_failed" => Some(Self::CaptureFailed),
+            "failed" => Some(Self::Failed),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SpawnState {
+    /// The reviewed intent exists and no reservation was written.
+    Previewed,
+    /// The durable reservation exists; the spawn receipt is not recorded.
+    Spawning,
+    /// The spawn receipt exists.
+    Spawned,
+    /// A receipt was refused. It is terminal and never replayed.
+    Failed,
+}
+
+impl SpawnState {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Previewed => "previewed",
+            Self::Spawning => "spawning",
+            Self::Spawned => "spawned",
+            Self::Failed => "failed",
+        }
+    }
+
+    fn parse(value: &str) -> Option<Self> {
+        match value {
+            "previewed" => Some(Self::Previewed),
+            "spawning" => Some(Self::Spawning),
+            "spawned" => Some(Self::Spawned),
+            "failed" => Some(Self::Failed),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CleanupState {
+    Pending,
+    Complete,
+    Blocked,
+}
+
+impl CleanupState {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Pending => "pending",
+            Self::Complete => "complete",
+            Self::Blocked => "blocked",
+        }
+    }
+
+    fn parse(value: &str) -> Option<Self> {
+        match value {
+            "pending" => Some(Self::Pending),
+            "complete" => Some(Self::Complete),
+            "blocked" => Some(Self::Blocked),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PrivateViewSettings {
+    pub role: String,
+    pub source: PathBuf,
+    pub view: PathBuf,
+}
+
+/// One prepared view file: its view-relative byte path, length and mtime. The
+/// path is bytes because a game tree has no UTF-8 guarantee.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ManifestEntry {
+    pub path: Vec<u8>,
+    pub len: u64,
+    pub mtime: i64,
+    pub mtime_nsec: u32,
+}
+
+/// The reviewed launch intent a new row records before any view exists.
+#[derive(Clone, Debug)]
+pub struct NewPrivateView {
+    pub installation_id: u64,
+    pub locator: PathBuf,
+    pub installation: RootIdentity,
+    pub data: RootIdentity,
+    pub game_key: String,
+    pub profile_id: u64,
+    pub revision: u64,
+    pub executable_kind: String,
+    pub executable: PathBuf,
+    pub working_directory: PathBuf,
+    pub game_root: PathBuf,
+    pub data_root: PathBuf,
+    pub output_directory: PathBuf,
+}
+
+#[derive(Clone, Debug)]
+pub struct PrivateViewRecord {
+    pub id: u64,
+    pub installation_id: u64,
+    pub locator: PathBuf,
+    pub installation: RootIdentity,
+    pub data: RootIdentity,
+    pub game_key: String,
+    pub profile_id: u64,
+    pub revision: u64,
+    pub executable_kind: String,
+    pub executable: PathBuf,
+    pub working_directory: PathBuf,
+    pub game_root: PathBuf,
+    pub data_root: PathBuf,
+    pub view_root: Option<PathBuf>,
+    pub output_directory: PathBuf,
+    pub settings: Vec<PrivateViewSettings>,
+    pub launch_state: LaunchState,
+    pub spawn_state: SpawnState,
+    pub pid: Option<u32>,
+    pub pgid: Option<u32>,
+    pub started_at: Option<String>,
+    pub exit_observed: bool,
+    pub cleanup_state: CleanupState,
+    pub cleanup_reason: Option<String>,
+    pub manifest: Vec<ManifestEntry>,
+    pub captured: bool,
+}
+
+pub struct PrivateViewStore {
+    root: PathBuf,
+    _root_handle: File,
+    _catalog: marduk_platform::PrivateFile,
+    connection: Connection,
+    gate: WriterGate,
+}
+
+impl PrivateViewStore {
+    /// Open the shared catalog and apply the private-view migration under the
+    /// view lease.
+    pub fn open(app_data: &Path) -> Result<Self, DeployError> {
+        let root_handle =
+            marduk_platform::open_private_directory(app_data).map_err(|_| DeployError::Io)?;
+        let gate =
+            WriterGate::open_at(&root_handle, crate::schema::VIEW_LOCK_FILE).map_err(gate_error)?;
+        let catalog =
+            marduk_platform::open_or_create_private_file(&root_handle, crate::schema::CATALOG_FILE)
+                .map_err(|_| DeployError::Io)?;
+        let path = catalog.path(&root_handle).map_err(|_| DeployError::Io)?;
+        let mut connection = Connection::open_with_flags(&path, OpenFlags::default())
+            .map_err(|_| DeployError::Io)?;
+        catalog.verify(&root_handle).map_err(|_| DeployError::Io)?;
+        crate::library::verify_root_path(app_data, &root_handle).map_err(|_| DeployError::Io)?;
+
+        let _guard = gate.try_lock().map_err(gate_error)?;
+        crate::schema::prepare(&mut connection).map_err(|_| DeployError::Io)?;
+        catalog.verify(&root_handle).map_err(|_| DeployError::Io)?;
+        crate::library::verify_root_path(app_data, &root_handle).map_err(|_| DeployError::Io)?;
+
+        Ok(Self {
+            root: app_data.to_path_buf(),
+            _root_handle: root_handle,
+            _catalog: catalog,
+            connection,
+            gate,
+        })
+    }
+
+    fn lock(&self) -> Result<WriterGuard, DeployError> {
+        self.gate.try_lock().map_err(gate_error)
+    }
+
+    fn immediate(&mut self) -> Result<rusqlite::Transaction<'_>, DeployError> {
+        self.connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|_| DeployError::Io)
+    }
+
+    /// Record the reviewed intent, its id-derived view root and the settings
+    /// role mapping in one durable write. The reservation follows separately.
+    pub fn create(
+        &mut self,
+        new: &NewPrivateView,
+        settings: &[(String, PathBuf)],
+    ) -> Result<(u64, PathBuf, Vec<PrivateViewSettings>), DeployError> {
+        let _guard = self.lock()?;
+        let root = self.root.clone();
+        let transaction = self.immediate()?;
+        transaction
+            .execute(
+                "INSERT INTO private_views \
+                 (installation_id, location, installation, data, game_key, profile_id, revision, \
+                  mode, executable_kind, executable, working_directory, game_root, data_root, \
+                  output_directory, launch_state, spawn_state, cleanup_state, manifest, created_at) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, \
+                         'prepared', 'previewed', 'pending', ?15, ?16)",
+                params![
+                    sql_id(new.installation_id)?,
+                    encode_locator(&new.locator).as_slice(),
+                    encode_root(&new.installation).as_slice(),
+                    encode_root(&new.data).as_slice(),
+                    new.game_key,
+                    sql_id(new.profile_id)?,
+                    sql_nonnegative(new.revision)?,
+                    MODE,
+                    new.executable_kind,
+                    encode_locator(&new.executable).as_slice(),
+                    encode_locator(&new.working_directory).as_slice(),
+                    encode_locator(&new.game_root).as_slice(),
+                    encode_locator(&new.data_root).as_slice(),
+                    encode_locator(&new.output_directory).as_slice(),
+                    encode_manifest(&[]),
+                    timestamp(),
+                ],
+            )
+            .map_err(|_| DeployError::Io)?;
+        let id = positive(transaction.last_insert_rowid())?;
+        let view_root = root.join("views").join(id.to_string());
+        transaction
+            .execute(
+                "UPDATE private_views SET view_root = ?1 WHERE id = ?2",
+                params![encode_locator(&view_root).as_slice(), sql_id(id)?],
+            )
+            .map_err(|_| DeployError::Io)?;
+        let mut mappings = Vec::with_capacity(settings.len());
+        for (ordinal, (role, source)) in settings.iter().enumerate() {
+            let mapping = PrivateViewSettings {
+                role: role.clone(),
+                source: source.clone(),
+                view: view_root.join("settings").join(role),
+            };
+            transaction
+                .execute(
+                    "INSERT INTO private_view_settings (launch_id, role, source, view, ordinal) \
+                     VALUES (?1, ?2, ?3, ?4, ?5)",
+                    params![
+                        sql_id(id)?,
+                        mapping.role,
+                        encode_locator(&mapping.source).as_slice(),
+                        encode_locator(&mapping.view).as_slice(),
+                        i64::try_from(ordinal).map_err(|_| DeployError::Io)?,
+                    ],
+                )
+                .map_err(|_| DeployError::Io)?;
+            mappings.push(mapping);
+        }
+        transaction.commit().map_err(|_| DeployError::Io)?;
+        Ok((id, view_root, mappings))
+    }
+
+    /// Record the complete prepared manifest before a reservation is written.
+    pub fn mark_prepared(
+        &mut self,
+        id: u64,
+        manifest: &[ManifestEntry],
+    ) -> Result<(), DeployError> {
+        let _guard = self.lock()?;
+        let changed = self
+            .connection
+            .execute(
+                "UPDATE private_views SET manifest = ?1, launch_state = 'prepared' \
+                 WHERE id = ?2 AND spawn_state = 'previewed'",
+                params![encode_manifest(manifest), sql_id(id)?],
+            )
+            .map_err(|_| DeployError::Io)?;
+        if changed == 1 {
+            Ok(())
+        } else {
+            Err(DeployError::Io)
+        }
+    }
+
+    /// The durable reservation. It precedes the spawn and is never replayed.
+    pub fn mark_spawning(&mut self, id: u64) -> Result<(), DeployError> {
+        let _guard = self.lock()?;
+        let changed = self
+            .connection
+            .execute(
+                "UPDATE private_views SET spawn_state = 'spawning' \
+                 WHERE id = ?1 AND spawn_state = 'previewed'",
+                [sql_id(id)?],
+            )
+            .map_err(|_| DeployError::Io)?;
+        if changed == 1 {
+            Ok(())
+        } else {
+            Err(DeployError::Busy)
+        }
+    }
+
+    /// The spawn receipt. `pid` is the wrapper and `pgid` its managed group.
+    pub fn mark_spawned(
+        &mut self,
+        id: u64,
+        pid: u32,
+        pgid: u32,
+        started_at: &str,
+    ) -> Result<(), DeployError> {
+        let _guard = self.lock()?;
+        let changed = self
+            .connection
+            .execute(
+                "UPDATE private_views SET spawn_state = 'spawned', launch_state = 'running', \
+                 pid = ?1, pgid = ?2, started_at = ?3 \
+                 WHERE id = ?4 AND spawn_state = 'spawning'",
+                params![i64::from(pid), i64::from(pgid), started_at, sql_id(id)?],
+            )
+            .map_err(|_| DeployError::Io)?;
+        if changed == 1 {
+            Ok(())
+        } else {
+            Err(DeployError::Io)
+        }
+    }
+
+    /// A definite refused spawn: no process was created. Unlike an uncertain
+    /// reservation this is not replayable and the empty view may be cleaned.
+    pub fn mark_spawn_refused(&mut self, id: u64) -> Result<(), DeployError> {
+        let _guard = self.lock()?;
+        self.connection
+            .execute(
+                "UPDATE private_views SET spawn_state = 'failed', launch_state = 'failed' \
+                 WHERE id = ?1 AND spawn_state = 'spawning'",
+                [sql_id(id)?],
+            )
+            .map_err(|_| DeployError::Io)?;
+        Ok(())
+    }
+
+    /// A preparation failure that never attempted a spawn. The record stays
+    /// retryable and discardable.
+    pub fn mark_failed(&mut self, id: u64) -> Result<(), DeployError> {
+        let _guard = self.lock()?;
+        self.connection
+            .execute(
+                "UPDATE private_views SET launch_state = 'failed' WHERE id = ?1",
+                [sql_id(id)?],
+            )
+            .map_err(|_| DeployError::Io)?;
+        Ok(())
+    }
+
+    /// Refuse the reservation and preserve the record as unprovable work.
+    pub fn mark_uncertain(&mut self, id: u64) -> Result<(), DeployError> {
+        let _guard = self.lock()?;
+        self.connection
+            .execute(
+                "UPDATE private_views SET spawn_state = 'failed', launch_state = 'failed', \
+                 cleanup_state = 'blocked', cleanup_reason = 'spawn_uncertain' WHERE id = ?1",
+                [sql_id(id)?],
+            )
+            .map_err(|_| DeployError::Io)?;
+        Ok(())
+    }
+
+    pub fn record_reconcile(
+        &mut self,
+        id: u64,
+        launch_state: LaunchState,
+        exit_observed: bool,
+        cleanup_state: CleanupState,
+        cleanup_reason: Option<&str>,
+    ) -> Result<(), DeployError> {
+        let _guard = self.lock()?;
+        self.connection
+            .execute(
+                "UPDATE private_views SET launch_state = ?1, exit_observed = ?2, \
+                 cleanup_state = ?3, cleanup_reason = ?4 WHERE id = ?5",
+                params![
+                    launch_state.as_str(),
+                    i64::from(exit_observed),
+                    cleanup_state.as_str(),
+                    cleanup_reason,
+                    sql_id(id)?,
+                ],
+            )
+            .map_err(|_| DeployError::Io)?;
+        Ok(())
+    }
+
+    pub fn mark_capture_failed(&mut self, id: u64) -> Result<(), DeployError> {
+        let _guard = self.lock()?;
+        self.connection
+            .execute(
+                "UPDATE private_views SET launch_state = 'capture_failed', \
+                 cleanup_state = 'blocked', cleanup_reason = 'capture_failed' WHERE id = ?1",
+                [sql_id(id)?],
+            )
+            .map_err(|_| DeployError::Io)?;
+        Ok(())
+    }
+
+    pub fn mark_captured(&mut self, id: u64) -> Result<(), DeployError> {
+        let _guard = self.lock()?;
+        self.connection
+            .execute(
+                "UPDATE private_views SET captured = 1 WHERE id = ?1",
+                [sql_id(id)?],
+            )
+            .map_err(|_| DeployError::Io)?;
+        Ok(())
+    }
+
+    pub fn mark_blocked(&mut self, id: u64, reason: &str) -> Result<(), DeployError> {
+        let _guard = self.lock()?;
+        self.connection
+            .execute(
+                "UPDATE private_views SET cleanup_state = 'blocked', cleanup_reason = ?1 \
+                 WHERE id = ?2",
+                params![reason, sql_id(id)?],
+            )
+            .map_err(|_| DeployError::Io)?;
+        Ok(())
+    }
+
+    pub fn mark_complete(&mut self, id: u64) -> Result<(), DeployError> {
+        let _guard = self.lock()?;
+        self.connection
+            .execute(
+                "UPDATE private_views SET cleanup_state = 'complete', cleanup_reason = NULL \
+                 WHERE id = ?1",
+                [sql_id(id)?],
+            )
+            .map_err(|_| DeployError::Io)?;
+        Ok(())
+    }
+
+    pub fn get(&mut self, id: u64) -> Result<Option<PrivateViewRecord>, DeployError> {
+        let transaction = self.connection.transaction().map_err(|_| DeployError::Io)?;
+        let record = transaction
+            .query_row(
+                "SELECT id, installation_id, location, installation, data, game_key, profile_id, \
+                 revision, executable_kind, executable, working_directory, game_root, data_root, \
+                 view_root, output_directory, launch_state, spawn_state, pid, pgid, started_at, \
+                 exit_observed, cleanup_state, cleanup_reason, manifest, captured \
+                 FROM private_views WHERE id = ?1",
+                [sql_id(id)?],
+                |row| {
+                    let id: i64 = row.get(0)?;
+                    let installation_id: i64 = row.get(1)?;
+                    let launch_state: String = row.get(15)?;
+                    let spawn_state: String = row.get(16)?;
+                    let cleanup_state: String = row.get(21)?;
+                    let pid: Option<i64> = row.get(17)?;
+                    let pgid: Option<i64> = row.get(18)?;
+                    let manifest: Vec<u8> = row.get(23)?;
+                    let captured: i64 = row.get(24)?;
+                    Ok(RawRecord {
+                        id,
+                        installation_id,
+                        locator: row.get(2)?,
+                        installation: row.get(3)?,
+                        data: row.get(4)?,
+                        game_key: row.get(5)?,
+                        profile_id: row.get(6)?,
+                        revision: row.get(7)?,
+                        executable_kind: row.get(8)?,
+                        executable: row.get(9)?,
+                        working_directory: row.get(10)?,
+                        game_root: row.get(11)?,
+                        data_root: row.get(12)?,
+                        view_root: row.get(13)?,
+                        output_directory: row.get(14)?,
+                        launch_state,
+                        spawn_state,
+                        pid,
+                        pgid,
+                        started_at: row.get(19)?,
+                        exit_observed: row.get(20)?,
+                        cleanup_state,
+                        cleanup_reason: row.get(22)?,
+                        manifest,
+                        captured,
+                    })
+                },
+            )
+            .optional()
+            .map_err(|_| DeployError::Io)?;
+        let Some(raw) = record else {
+            transaction.commit().map_err(|_| DeployError::Io)?;
+            return Ok(None);
+        };
+        let mut statement = transaction
+            .prepare(
+                "SELECT role, source, view FROM private_view_settings \
+                 WHERE launch_id = ?1 ORDER BY ordinal",
+            )
+            .map_err(|_| DeployError::Io)?;
+        let rows = statement
+            .query_map([sql_id(id)?], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, Vec<u8>>(1)?,
+                    row.get::<_, Vec<u8>>(2)?,
+                ))
+            })
+            .map_err(|_| DeployError::Io)?;
+        let mut settings = Vec::new();
+        for row in rows {
+            let (role, source, view) = row.map_err(|_| DeployError::Io)?;
+            settings.push(PrivateViewSettings {
+                role,
+                source: decode_locator(&source).ok_or(DeployError::Io)?,
+                view: decode_locator(&view).ok_or(DeployError::Io)?,
+            });
+        }
+        drop(statement);
+        transaction.commit().map_err(|_| DeployError::Io)?;
+        raw.finish(settings)
+    }
+}
+
+struct RawRecord {
+    id: i64,
+    installation_id: i64,
+    locator: Vec<u8>,
+    installation: Vec<u8>,
+    data: Vec<u8>,
+    game_key: String,
+    profile_id: i64,
+    revision: i64,
+    executable_kind: String,
+    executable: Vec<u8>,
+    working_directory: Vec<u8>,
+    game_root: Vec<u8>,
+    data_root: Vec<u8>,
+    view_root: Option<Vec<u8>>,
+    output_directory: Vec<u8>,
+    launch_state: String,
+    spawn_state: String,
+    pid: Option<i64>,
+    pgid: Option<i64>,
+    started_at: Option<String>,
+    exit_observed: i64,
+    cleanup_state: String,
+    cleanup_reason: Option<String>,
+    manifest: Vec<u8>,
+    captured: i64,
+}
+
+impl RawRecord {
+    fn finish(
+        self,
+        settings: Vec<PrivateViewSettings>,
+    ) -> Result<Option<PrivateViewRecord>, DeployError> {
+        let pid = self
+            .pid
+            .map(u32::try_from)
+            .transpose()
+            .map_err(|_| DeployError::Io)?;
+        let pgid = self
+            .pgid
+            .map(u32::try_from)
+            .transpose()
+            .map_err(|_| DeployError::Io)?;
+        Ok(Some(PrivateViewRecord {
+            id: positive(self.id)?,
+            installation_id: positive(self.installation_id)?,
+            locator: decode_locator(&self.locator).ok_or(DeployError::Io)?,
+            installation: decode_root(&self.installation)?,
+            data: decode_root(&self.data)?,
+            game_key: self.game_key,
+            profile_id: positive(self.profile_id)?,
+            revision: nonnegative(self.revision)?,
+            executable_kind: self.executable_kind,
+            executable: decode_locator(&self.executable).ok_or(DeployError::Io)?,
+            working_directory: decode_locator(&self.working_directory).ok_or(DeployError::Io)?,
+            game_root: decode_locator(&self.game_root).ok_or(DeployError::Io)?,
+            data_root: decode_locator(&self.data_root).ok_or(DeployError::Io)?,
+            view_root: self
+                .view_root
+                .map(|blob| decode_locator(&blob).ok_or(DeployError::Io))
+                .transpose()?,
+            output_directory: decode_locator(&self.output_directory).ok_or(DeployError::Io)?,
+            settings,
+            launch_state: LaunchState::parse(&self.launch_state).ok_or(DeployError::Io)?,
+            spawn_state: SpawnState::parse(&self.spawn_state).ok_or(DeployError::Io)?,
+            pid,
+            pgid,
+            started_at: self.started_at,
+            exit_observed: self.exit_observed == 1,
+            cleanup_state: CleanupState::parse(&self.cleanup_state).ok_or(DeployError::Io)?,
+            cleanup_reason: self.cleanup_reason,
+            manifest: decode_manifest(&self.manifest)?,
+            captured: self.captured == 1,
+        }))
+    }
+}
+
+fn gate_error(error: GateError) -> DeployError {
+    match error {
+        GateError::Busy => DeployError::Busy,
+        GateError::Unavailable | GateError::Io => DeployError::Io,
+    }
+}
+
+fn sql_id(value: u64) -> Result<i64, DeployError> {
+    if value == 0 || value > i64::MAX as u64 {
+        return Err(DeployError::Io);
+    }
+    Ok(value as i64)
+}
+
+fn sql_nonnegative(value: u64) -> Result<i64, DeployError> {
+    i64::try_from(value).map_err(|_| DeployError::Io)
+}
+
+fn positive(value: i64) -> Result<u64, DeployError> {
+    let value = u64::try_from(value).map_err(|_| DeployError::Io)?;
+    if value == 0 {
+        return Err(DeployError::Io);
+    }
+    Ok(value)
+}
+
+fn nonnegative(value: i64) -> Result<u64, DeployError> {
+    u64::try_from(value).map_err(|_| DeployError::Io)
+}
+
+fn timestamp() -> String {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_secs().to_string())
+        .unwrap_or_else(|_| "0".to_owned())
+}
+
+fn encode_manifest(entries: &[ManifestEntry]) -> Vec<u8> {
+    let mut out = Vec::new();
+    out.extend_from_slice(&u32::try_from(entries.len()).unwrap_or(0).to_le_bytes());
+    for entry in entries {
+        out.extend_from_slice(&u32::try_from(entry.path.len()).unwrap_or(0).to_le_bytes());
+        out.extend_from_slice(&entry.path);
+        out.extend_from_slice(&entry.len.to_le_bytes());
+        out.extend_from_slice(&entry.mtime.to_le_bytes());
+        out.extend_from_slice(&entry.mtime_nsec.to_le_bytes());
+    }
+    out
+}
+
+fn decode_manifest(blob: &[u8]) -> Result<Vec<ManifestEntry>, DeployError> {
+    let mut cursor = Cursor { bytes: blob };
+    let count = cursor.u32()?;
+    let mut entries = Vec::new();
+    for _ in 0..count {
+        let path_len = cursor.u32()? as usize;
+        let path = cursor.take(path_len)?.to_vec();
+        let len = cursor.u64()?;
+        let mtime = cursor.i64()?;
+        let mtime_nsec = cursor.u32()?;
+        entries.push(ManifestEntry {
+            path,
+            len,
+            mtime,
+            mtime_nsec,
+        });
+    }
+    if !cursor.bytes.is_empty() {
+        return Err(DeployError::Io);
+    }
+    Ok(entries)
+}
+
+struct Cursor<'a> {
+    bytes: &'a [u8],
+}
+
+impl<'a> Cursor<'a> {
+    fn take(&mut self, len: usize) -> Result<&'a [u8], DeployError> {
+        if self.bytes.len() < len {
+            return Err(DeployError::Io);
+        }
+        let (taken, rest) = self.bytes.split_at(len);
+        self.bytes = rest;
+        Ok(taken)
+    }
+
+    fn u32(&mut self) -> Result<u32, DeployError> {
+        let bytes = self.take(4)?;
+        Ok(u32::from_le_bytes(
+            bytes.try_into().map_err(|_| DeployError::Io)?,
+        ))
+    }
+
+    fn u64(&mut self) -> Result<u64, DeployError> {
+        let bytes = self.take(8)?;
+        Ok(u64::from_le_bytes(
+            bytes.try_into().map_err(|_| DeployError::Io)?,
+        ))
+    }
+
+    fn i64(&mut self) -> Result<i64, DeployError> {
+        let bytes = self.take(8)?;
+        Ok(i64::from_le_bytes(
+            bytes.try_into().map_err(|_| DeployError::Io)?,
+        ))
+    }
+}

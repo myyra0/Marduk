@@ -2453,7 +2453,7 @@ fn valid_locator(location: &[u8]) -> bool {
 }
 
 #[cfg(unix)]
-fn encode_locator(locator: &Path) -> Vec<u8> {
+pub(crate) fn encode_locator(locator: &Path) -> Vec<u8> {
     use std::os::unix::ffi::OsStrExt;
     let mut blob = vec![0u8];
     blob.extend_from_slice(locator.as_os_str().as_bytes());
@@ -2461,7 +2461,7 @@ fn encode_locator(locator: &Path) -> Vec<u8> {
 }
 
 #[cfg(windows)]
-fn encode_locator(locator: &Path) -> Vec<u8> {
+pub(crate) fn encode_locator(locator: &Path) -> Vec<u8> {
     use std::os::windows::ffi::OsStrExt;
     let mut blob = vec![1u8];
     for unit in locator.as_os_str().encode_wide() {

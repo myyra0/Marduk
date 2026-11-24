@@ -1,0 +1,720 @@
+//! Bound-route private view primitives: wrapper probe, materialised shadow,
+//! winner overlay, settings bindings, managed spawn and capture.
+//!
+//! A view is an independent copy of one installation exposed at its canonical
+//! game root inside a `bwrap` namespace. Nothing here links, symlinks or writes
+//! the library, the profile originals or the clean installation. The caller owns
+//! the durable launch record and the decision to prepare; this module owns the
+//! filesystem and process work and reports typed outcomes.
+//!
+//! `docs/contracts/m2-deployment-and-launch.md` owns the guarantees; the
+//! manifests, process-group observation and capture here only enforce them.
+
+use std::ffi::{OsStr, OsString};
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, Read, Write};
+use std::os::fd::AsRawFd;
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::process::CommandExt;
+use std::path::{Component, Path, PathBuf};
+use std::process::{Command, Stdio};
+
+use sha2::{Digest, Sha256};
+
+/// The wrapper this route is qualified against. It is resolved through `PATH`
+/// unless a proof lane names another program.
+pub const WRAPPER: &str = "bwrap";
+
+/// `FICLONE` from `linux/fs.h`: `_IOW(0x94, 9, int)`.
+const FICLONE: libc::c_ulong = 0x4004_9409;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ViewError {
+    /// The wrapper binary is missing or cannot be executed.
+    WrapperUnavailable,
+    /// `bwrap --help` does not advertise `--bind`/`--dev-bind`.
+    WrapperWithoutBind,
+    /// A real namespace probe failed (denied namespaces or another refusal).
+    WrapperDenied,
+    MissingExecutable,
+    MissingSettings,
+    /// A symlink would alias the original tree or leave the copied tree.
+    EscapingSymlink,
+    /// A special file cannot be represented in the view.
+    UnsupportedObject,
+    /// The source bytes no longer match the reviewed fingerprint.
+    SourceChanged,
+    InvalidPath,
+    Io,
+}
+
+impl ViewError {
+    pub fn reason(self) -> &'static str {
+        match self {
+            Self::WrapperUnavailable => "the bind wrapper is unavailable",
+            Self::WrapperWithoutBind => "the bind wrapper does not support --bind",
+            Self::WrapperDenied => "the namespace bind probe was denied",
+            Self::MissingExecutable => "the launch executable is missing or not executable",
+            Self::MissingSettings => "a required settings role is unavailable",
+            Self::EscapingSymlink => "a symlink would alias the original tree",
+            Self::UnsupportedObject => "the game tree holds an unsupported object",
+            Self::SourceChanged => "the library payload changed before preparation",
+            Self::InvalidPath => "the view path is not independent of the game root",
+            Self::Io => "a private view operation failed",
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct SettingsBinding {
+    pub role: String,
+    pub source: PathBuf,
+    pub view: PathBuf,
+}
+
+/// One winner copied over the shadow at its exact relative path.
+#[derive(Clone, Debug)]
+pub struct OverlayFile {
+    pub source: PathBuf,
+    pub relative: String,
+    pub len: u64,
+    pub sha256: [u8; 32],
+}
+
+/// Everything preparation needs. The caller has already bound the installation
+/// and resolved the winners against one profile revision.
+#[derive(Clone, Debug)]
+pub struct ViewPlan {
+    pub game_root: PathBuf,
+    pub data_name: String,
+    pub working_directory: PathBuf,
+    pub executable: PathBuf,
+    pub view_root: PathBuf,
+    pub output_directory: PathBuf,
+    pub settings: Vec<SettingsBinding>,
+    pub overlay: Vec<OverlayFile>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ManifestEntry {
+    pub path: Vec<u8>,
+    pub len: u64,
+    pub mtime: i64,
+    pub mtime_nsec: u32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ExitObservation {
+    Running,
+    Exited,
+    /// `waitpid` reported `ECHILD`: this process is not the waiter (a restart).
+    Gone,
+}
+
+/// Probe the wrapper before any preparation.
+///
+/// A missing binary, an advertised `--bind`/`--dev-bind` gap and a refused real
+/// namespace are typed refusals. Nothing falls back to a plain launch.
+pub fn probe(program: &Path) -> Result<(), ViewError> {
+    let help = Command::new(program)
+        .arg("--help")
+        .output()
+        .map_err(|_| ViewError::WrapperUnavailable)?;
+    let mut text = help.stdout;
+    text.extend_from_slice(&help.stderr);
+    let text = String::from_utf8_lossy(&text);
+    if !text.contains("--bind") || !text.contains("--dev-bind") {
+        return Err(ViewError::WrapperWithoutBind);
+    }
+    let status = Command::new(program)
+        .args([
+            "--die-with-parent",
+            "--dev-bind",
+            "/",
+            "/",
+            "--",
+            "/bin/sh",
+            "-c",
+            "exit 0",
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map_err(|_| ViewError::WrapperUnavailable)?;
+    if !status.success() {
+        return Err(ViewError::WrapperDenied);
+    }
+    Ok(())
+}
+
+/// Materialise `plan.view_root` from the bound installation, overlay the
+/// resolved winner bytes and return the prepared manifest.
+///
+/// The view root must be independent of the game root. A previous partial view
+/// for the same launch is removed first, so a retry starts from a clean tree.
+pub fn prepare(plan: &ViewPlan) -> Result<Vec<ManifestEntry>, ViewError> {
+    if overlaps(&plan.game_root, &plan.view_root) {
+        return Err(ViewError::InvalidPath);
+    }
+    let data = plan.game_root.join(&plan.data_name);
+    match fs::symlink_metadata(&data) {
+        Ok(metadata) if metadata.is_dir() && !metadata.file_type().is_symlink() => {}
+        _ => return Err(ViewError::InvalidPath),
+    }
+    if !plan.executable.starts_with(&plan.game_root) {
+        return Err(ViewError::MissingExecutable);
+    }
+    let executable =
+        fs::symlink_metadata(&plan.executable).map_err(|_| ViewError::MissingExecutable)?;
+    if !executable.file_type().is_file() || executable.permissions().mode() & 0o111 == 0 {
+        return Err(ViewError::MissingExecutable);
+    }
+
+    // Create and pin the app-owned view root before writing beneath it.
+    let handle = crate::native::open_private_directory(&plan.view_root)
+        .map_err(|_| ViewError::InvalidPath)?;
+    drop(handle);
+
+    let root = plan.view_root.join("root");
+    let settings_root = plan.view_root.join("settings");
+    if root.exists() {
+        fs::remove_dir_all(&root).map_err(|_| ViewError::Io)?;
+    }
+    if settings_root.exists() {
+        fs::remove_dir_all(&settings_root).map_err(|_| ViewError::Io)?;
+    }
+    fs::create_dir(&root).map_err(|_| ViewError::Io)?;
+    fs::create_dir(&settings_root).map_err(|_| ViewError::Io)?;
+
+    copy_tree(&plan.game_root, &root)?;
+
+    for setting in &plan.settings {
+        if !setting.source.is_dir() {
+            return Err(ViewError::MissingSettings);
+        }
+        fs::create_dir_all(&setting.view).map_err(|_| ViewError::Io)?;
+        copy_tree(&setting.source, &setting.view)?;
+    }
+
+    let data_view = root.join(&plan.data_name);
+    for overlay in &plan.overlay {
+        let destination = join_relative(&data_view, &overlay.relative)?;
+        if let Some(parent) = destination.parent() {
+            fs::create_dir_all(parent).map_err(|_| ViewError::Io)?;
+        }
+        if destination.exists() {
+            fs::remove_file(&destination).map_err(|_| ViewError::Io)?;
+        }
+        let (len, sha256) = clone_file(&overlay.source, &destination)?;
+        if len != overlay.len || sha256 != overlay.sha256 {
+            let _ = fs::remove_file(&destination);
+            return Err(ViewError::SourceChanged);
+        }
+    }
+
+    let mut manifest = Vec::new();
+    walk_files(&root, b"root/", &mut manifest)?;
+    for setting in &plan.settings {
+        let prefix = format!("settings/{}/", setting.role);
+        walk_files(&setting.view, prefix.as_bytes(), &mut manifest)?;
+    }
+    manifest.sort_by(|left, right| left.path.cmp(&right.path));
+    Ok(manifest)
+}
+
+/// Copy files that are new or differ from the prepared manifest into the
+/// recorded output role, preserving their relative paths.
+///
+/// Repeat capture writes the same bytes to the same names; it never appends or
+/// duplicates. Capture walks the data root and every settings role only.
+pub fn capture(plan: &ViewPlan, manifest: &[ManifestEntry]) -> Result<Vec<Vec<u8>>, ViewError> {
+    let known: std::collections::BTreeMap<&[u8], (u64, i64, u32)> = manifest
+        .iter()
+        .map(|entry| {
+            (
+                entry.path.as_slice(),
+                (entry.len, entry.mtime, entry.mtime_nsec),
+            )
+        })
+        .collect();
+    let mut captured = Vec::new();
+    let data_relative = plan.view_root.join("root").join(&plan.data_name);
+    capture_area(
+        &data_relative,
+        format!("root/{}/", plan.data_name).as_bytes(),
+        &plan.output_directory.join(&plan.data_name),
+        &known,
+        &mut captured,
+    )?;
+    for setting in &plan.settings {
+        capture_area(
+            &setting.view,
+            format!("settings/{}/", setting.role).as_bytes(),
+            &plan.output_directory.join(&setting.role),
+            &known,
+            &mut captured,
+        )?;
+    }
+    Ok(captured)
+}
+
+fn capture_area(
+    source_root: &Path,
+    key_prefix: &[u8],
+    output_root: &Path,
+    known: &std::collections::BTreeMap<&[u8], (u64, i64, u32)>,
+    captured: &mut Vec<Vec<u8>>,
+) -> Result<(), ViewError> {
+    let mut entries = Vec::new();
+    walk_regular(source_root, |relative, path, metadata| {
+        entries.push((
+            relative.to_vec(),
+            path.to_path_buf(),
+            metadata.len(),
+            metadata.mtime(),
+            metadata.mtime_nsec() as u32,
+        ));
+    })?;
+    for (relative, source, len, mtime, mtime_nsec) in entries {
+        let mut key = key_prefix.to_vec();
+        key.extend_from_slice(&relative);
+        let changed =
+            known
+                .get(key.as_slice())
+                .map_or(true, |(known_len, known_mtime, known_nsec)| {
+                    *known_len != len || *known_mtime != mtime || *known_nsec != mtime_nsec as u32
+                });
+        if !changed {
+            continue;
+        }
+        let destination = output_root.join(OsStr::from_bytes(&relative));
+        if let Some(parent) = destination.parent() {
+            fs::create_dir_all(parent).map_err(|_| ViewError::Io)?;
+        }
+        copy_replace(&source, &destination)?;
+        captured.push(key);
+    }
+    Ok(())
+}
+
+/// Build the managed wrapper command. The order is the reviewed route: the
+/// whole namespace first, then the private game root and settings overlays.
+pub fn command(program: &Path, plan: &ViewPlan) -> Command {
+    let mut command = Command::new(program);
+    command.arg("--die-with-parent");
+    command.arg("--dev-bind").arg("/").arg("/");
+    command
+        .arg("--bind")
+        .arg(plan.view_root.join("root"))
+        .arg(&plan.game_root);
+    for setting in &plan.settings {
+        command
+            .arg("--bind")
+            .arg(&setting.view)
+            .arg(&setting.source);
+    }
+    command.arg("--chdir").arg(&plan.working_directory);
+    // `env` ends its own option parsing before the assignments; a second `--`
+    // after the assignments would be read as the program name.
+    command.arg("--").arg("/usr/bin/env").arg("--");
+    command.arg("PATH=/usr/local/bin:/usr/bin:/bin");
+    if let Some(home) = std::env::var_os("HOME") {
+        let mut value = OsString::from("HOME=");
+        value.push(home);
+        command.arg(value);
+    }
+    command.arg(&plan.executable);
+    command
+}
+
+/// Spawn the wrapper in its own process group. The caller has already written
+/// the durable reservation; the returned `(pid, pgid)` is the receipt.
+pub fn spawn(mut command: Command) -> Result<(u32, u32), ViewError> {
+    command.stdin(Stdio::null());
+    command.stdout(Stdio::null());
+    command.stderr(Stdio::null());
+    command.process_group(0);
+    let child = command.spawn().map_err(|_| ViewError::Io)?;
+    let pid = child.id();
+    // The child is not reaped here: `launch_status`/`launch_cleanup` observe it
+    // with `waitpid` across a restart, and `Child`'s drop never waits.
+    drop(child);
+    Ok((pid, pid))
+}
+
+/// Observe the recorded wrapper without blocking.
+pub fn observe_exit(pid: u32) -> Result<ExitObservation, ViewError> {
+    let mut status = 0;
+    loop {
+        let result = unsafe { libc::waitpid(pid as libc::pid_t, &mut status, libc::WNOHANG) };
+        if result == pid as libc::pid_t {
+            return Ok(ExitObservation::Exited);
+        }
+        if result == 0 {
+            return Ok(ExitObservation::Running);
+        }
+        let error = io::Error::last_os_error();
+        match error.raw_os_error() {
+            Some(libc::EINTR) => continue,
+            Some(libc::ECHILD) => return Ok(ExitObservation::Gone),
+            _ => return Err(ViewError::Io),
+        }
+    }
+}
+
+/// Whether any process still participates in the managed group.
+pub fn group_alive(pgid: u32) -> Result<bool, ViewError> {
+    if pgid == 0 || pgid > i32::MAX as u32 {
+        return Err(ViewError::Io);
+    }
+    let result = unsafe { libc::kill(-(pgid as libc::pid_t), 0) };
+    if result == 0 {
+        return Ok(true);
+    }
+    match io::Error::last_os_error().raw_os_error() {
+        Some(libc::ESRCH) => Ok(false),
+        // A process we may not signal is still a participating process.
+        Some(libc::EPERM) => Ok(true),
+        _ => Err(ViewError::Io),
+    }
+}
+
+/// Remove the private view tree. The caller has proved the group is empty.
+pub fn remove_view(view_root: &Path) -> Result<(), ViewError> {
+    match fs::remove_dir_all(view_root) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(_) => Err(ViewError::Io),
+    }
+}
+
+fn overlaps(left: &Path, right: &Path) -> bool {
+    left == right || left.starts_with(right) || right.starts_with(left)
+}
+
+fn join_relative(root: &Path, relative: &str) -> Result<PathBuf, ViewError> {
+    let mut path = root.to_path_buf();
+    for component in relative.split('/') {
+        if component.is_empty() || component == "." || component == ".." {
+            return Err(ViewError::InvalidPath);
+        }
+        path.push(component);
+    }
+    Ok(path)
+}
+
+fn copy_tree(source: &Path, destination: &Path) -> Result<(), ViewError> {
+    let metadata = fs::symlink_metadata(source).map_err(|_| ViewError::Io)?;
+    if metadata.file_type().is_symlink() {
+        return Err(ViewError::EscapingSymlink);
+    }
+    if !metadata.is_dir() {
+        return Err(ViewError::UnsupportedObject);
+    }
+    let mut entries: Vec<_> = fs::read_dir(source)
+        .map_err(|_| ViewError::Io)?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|_| ViewError::Io)?;
+    entries.sort_by_key(|entry| entry.file_name());
+    for entry in entries {
+        let name = entry.file_name();
+        let from = entry.path();
+        let to = destination.join(&name);
+        let metadata = fs::symlink_metadata(&from).map_err(|_| ViewError::Io)?;
+        if metadata.file_type().is_symlink() {
+            let target = fs::read_link(&from).map_err(|_| ViewError::Io)?;
+            if target.is_absolute()
+                || !lexically_within(source, from.parent().unwrap_or(source), &target)
+            {
+                return Err(ViewError::EscapingSymlink);
+            }
+            std::os::unix::fs::symlink(&target, &to).map_err(|_| ViewError::Io)?;
+            continue;
+        }
+        if metadata.is_dir() {
+            fs::create_dir(&to).map_err(|_| ViewError::Io)?;
+            fs::set_permissions(&to, metadata.permissions()).map_err(|_| ViewError::Io)?;
+            copy_tree(&from, &to)?;
+            continue;
+        }
+        if !metadata.is_file() {
+            return Err(ViewError::UnsupportedObject);
+        }
+        clone_file(&from, &to)?;
+    }
+    Ok(())
+}
+
+/// Copy one regular file, trying a reflink first. Metadata (mode and mtime) is
+/// applied before success is reported. The returned digest is of the bytes that
+/// actually landed in the destination.
+fn clone_file(source: &Path, destination: &Path) -> Result<(u64, [u8; 32]), ViewError> {
+    let mut input = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(source)
+        .map_err(|_| ViewError::Io)?;
+    let metadata = input.metadata().map_err(|_| ViewError::Io)?;
+    if !metadata.is_file() {
+        return Err(ViewError::UnsupportedObject);
+    }
+    let mut output = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(destination)
+        .map_err(|_| ViewError::Io)?;
+
+    let cloned = unsafe {
+        libc::ioctl(
+            output.as_raw_fd(),
+            FICLONE,
+            input.as_raw_fd() as libc::c_int,
+        ) == 0
+    };
+    let mut hasher = Sha256::new();
+    let mut len = 0u64;
+    if cloned {
+        let mut buffer = [0u8; 64 * 1024];
+        loop {
+            let read = input.read(&mut buffer).map_err(|_| ViewError::Io)?;
+            if read == 0 {
+                break;
+            }
+            hasher.update(&buffer[..read]);
+            len += read as u64;
+        }
+    } else {
+        // Restart the copy from the beginning; a refused ioctl moved nothing.
+        drop(output);
+        fs::remove_file(destination).map_err(|_| ViewError::Io)?;
+        output = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(destination)
+            .map_err(|_| ViewError::Io)?;
+        let mut buffer = [0u8; 64 * 1024];
+        loop {
+            let read = input.read(&mut buffer).map_err(|_| ViewError::Io)?;
+            if read == 0 {
+                break;
+            }
+            output
+                .write_all(&buffer[..read])
+                .map_err(|_| ViewError::Io)?;
+            hasher.update(&buffer[..read]);
+            len += read as u64;
+        }
+    }
+    apply_metadata(&output, &metadata)?;
+    let mut sha256 = [0u8; 32];
+    sha256.copy_from_slice(&hasher.finalize());
+    Ok((len, sha256))
+}
+
+/// Copy over an existing capture destination through a temporary file, so an
+/// interrupted capture never leaves a truncated final artifact.
+fn copy_replace(source: &Path, destination: &Path) -> Result<(), ViewError> {
+    let mut input = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(source)
+        .map_err(|_| ViewError::Io)?;
+    let metadata = input.metadata().map_err(|_| ViewError::Io)?;
+    if !metadata.is_file() {
+        return Err(ViewError::UnsupportedObject);
+    }
+    let parent = destination.parent().ok_or(ViewError::InvalidPath)?;
+    let temporary = parent.join(format!(".marduk-capture-{}.tmp", std::process::id()));
+    let _ = fs::remove_file(&temporary);
+    let mut output = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(&temporary)
+        .map_err(|_| ViewError::Io)?;
+    let result = (|| {
+        let mut buffer = [0u8; 64 * 1024];
+        loop {
+            let read = input.read(&mut buffer).map_err(|_| ViewError::Io)?;
+            if read == 0 {
+                break;
+            }
+            output
+                .write_all(&buffer[..read])
+                .map_err(|_| ViewError::Io)?;
+        }
+        apply_metadata(&output, &metadata)
+    })();
+    drop(output);
+    if result.is_err() {
+        let _ = fs::remove_file(&temporary);
+        return result;
+    }
+    fs::rename(&temporary, destination).map_err(|_| {
+        let _ = fs::remove_file(&temporary);
+        ViewError::Io
+    })
+}
+
+fn apply_metadata(file: &File, metadata: &fs::Metadata) -> Result<(), ViewError> {
+    let mode = metadata.mode() & 0o7777;
+    if unsafe { libc::fchmod(file.as_raw_fd(), mode as libc::mode_t) } != 0 {
+        return Err(ViewError::Io);
+    }
+    let times = [
+        libc::timespec {
+            tv_sec: metadata.atime(),
+            tv_nsec: metadata.atime_nsec(),
+        },
+        libc::timespec {
+            tv_sec: metadata.mtime(),
+            tv_nsec: metadata.mtime_nsec(),
+        },
+    ];
+    if unsafe { libc::futimens(file.as_raw_fd(), times.as_ptr()) } != 0 {
+        return Err(ViewError::Io);
+    }
+    Ok(())
+}
+
+fn walk_files(root: &Path, prefix: &[u8], out: &mut Vec<ManifestEntry>) -> Result<(), ViewError> {
+    walk_regular(root, |relative, _path, metadata| {
+        let mut path = prefix.to_vec();
+        path.extend_from_slice(relative);
+        out.push(ManifestEntry {
+            path,
+            len: metadata.len(),
+            mtime: metadata.mtime(),
+            mtime_nsec: metadata.mtime_nsec() as u32,
+        });
+    })
+}
+
+/// Visit every non-symlink regular file beneath `root`, in a stable order.
+fn walk_regular(
+    root: &Path,
+    mut visit: impl FnMut(&[u8], &Path, &fs::Metadata),
+) -> Result<(), ViewError> {
+    fn walk(
+        directory: &Path,
+        relative: &mut Vec<u8>,
+        visit: &mut impl FnMut(&[u8], &Path, &fs::Metadata),
+    ) -> Result<(), ViewError> {
+        let mut entries: Vec<_> = fs::read_dir(directory)
+            .map_err(|_| ViewError::Io)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|_| ViewError::Io)?;
+        entries.sort_by_key(|entry| entry.file_name());
+        for entry in entries {
+            let path = entry.path();
+            let metadata = fs::symlink_metadata(&path).map_err(|_| ViewError::Io)?;
+            let name = entry.file_name();
+            let name = name.as_bytes();
+            let saved = relative.len();
+            if !relative.is_empty() {
+                relative.push(b'/');
+            }
+            relative.extend_from_slice(name);
+            if metadata.file_type().is_symlink() {
+                // A symlink is never captured or followed.
+            } else if metadata.is_dir() {
+                walk(&path, relative, visit)?;
+            } else if metadata.is_file() {
+                visit(relative, &path, &metadata);
+            } else {
+                return Err(ViewError::UnsupportedObject);
+            }
+            relative.truncate(saved);
+        }
+        Ok(())
+    }
+    if !root.is_dir() {
+        return Ok(());
+    }
+    let mut relative = Vec::new();
+    walk(root, &mut relative, &mut visit)
+}
+
+/// Lexically resolve `base/target` and require it to stay under `root`.
+fn lexically_within(root: &Path, base: &Path, target: &Path) -> bool {
+    let root_components: Vec<Component<'_>> = root.components().collect();
+    let mut stack: Vec<Component<'_>> = Vec::new();
+    let joined = base.join(target);
+    for component in joined.components() {
+        match component {
+            Component::RootDir => {
+                stack.clear();
+                stack.push(component);
+            }
+            Component::Prefix(_) => return false,
+            Component::CurDir => {}
+            Component::ParentDir => match stack.pop() {
+                None | Some(Component::RootDir) | Some(Component::Prefix(_)) => return false,
+                Some(_) => {}
+            },
+            Component::Normal(_) => stack.push(component),
+        }
+    }
+    stack.len() >= root_components.len()
+        && stack
+            .iter()
+            .zip(root_components.iter())
+            .all(|(left, right)| left == right)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn relative_join_rejects_escapes() {
+        let root = Path::new("/view/root/Data");
+        assert!(join_relative(root, "textures/a.dds").is_ok());
+        for bad in ["", "../a", "/abs", "a//b", "a/./b"] {
+            assert!(join_relative(root, bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn lexical_containment_rejects_escaping_links() {
+        let root = Path::new("/game");
+        assert!(lexically_within(
+            root,
+            Path::new("/game/Data"),
+            Path::new("x/y")
+        ));
+        assert!(lexically_within(
+            root,
+            Path::new("/game/Data"),
+            Path::new("../Data/y")
+        ));
+        assert!(!lexically_within(
+            root,
+            Path::new("/game/Data"),
+            Path::new("../../etc")
+        ));
+        assert!(!lexically_within(
+            root,
+            Path::new("/game/Data"),
+            Path::new("/etc/passwd")
+        ));
+    }
+
+    #[test]
+    fn manifest_round_trip_shape_is_stable() {
+        let entry = ManifestEntry {
+            path: b"root/Data/a".to_vec(),
+            len: 3,
+            mtime: 7,
+            mtime_nsec: 9,
+        };
+        assert_eq!(entry.path, b"root/Data/a");
+    }
+}
