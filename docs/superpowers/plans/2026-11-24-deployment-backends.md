@@ -47,6 +47,8 @@ Each packet gets its own orchestrator, a scoped brief and reviewed test oracle. 
 
 ## V02 — Windows native USVFS
 
+**Status:** Implemented `e318d5b`; direct library mappings, 8/8 native x64/x86, full Windows workspace. Real Skyrim/Steam/installed package rows remain open.
+
 **Owned seams:** pinned USVFS source/artifact definition (choose location during B00 preflight); add `crates/platform/src/windows_usvfs.rs`, Windows-only build/package inputs, and `crates/workspace/tests/private_windows.rs`. Reuse the V01 contract, storage ownership and test cases. No Qt or Windows API in core.
 
 - [ ] **Prove upstream build/tests before integration.** Review license/notices and pin the toolchain/dependency inputs. In a disposable Windows environment, set up upstream's VS2022/vcpkg prerequisites, build with `cmake --preset vs2022-windows-x64` then `cmake --build --preset vs2022-windows-x64 --config Release`; repeat for x86 when the qualified process tree needs it. Use `ctest --test-dir vsbuild64 -C Release -N` to list tests, then run `ctest --test-dir vsbuild64 -C Release --output-on-failure -R '_x64$'`; use `vsbuild32` and `'_x86$'` for x86. Check named results and ensure the filter selected tests. This gate is distinct from packaging and from Marduk's smoke. A Windows VM without the native toolchain remains `not run`.
