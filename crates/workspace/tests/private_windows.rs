@@ -847,10 +847,12 @@ fn capture_keeps_a_rename_over_inode() {
 
     // The recorded name still carries the prepared identity: capture skips it.
     assert!(usvfs::capture(&plan, &manifest).unwrap().is_empty());
-    assert!(!plan
-        .output_directory
-        .join("Data/textures/winner.dds")
-        .exists());
+    assert!(
+        !plan
+            .output_directory
+            .join("Data/textures/winner.dds")
+            .exists()
+    );
 
     // A tool writes a temp file and renames it over the recorded name, which
     // installs a new identity at that path.
