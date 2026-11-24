@@ -87,3 +87,14 @@ Evidence cleanup: ledger/architecture/inventory still describe the superseded st
 **Owner ruling (2026-11-24):** there are no deployed users or pre-existing Copy catalogs; this is still being built. The "pre-upgrade Copy plan still deploys" finding is rejected as out of scope: no migration or backward-compatibility obligation, and no requirement to remove the schema defaults. `DeploymentMode::Copy` stays an internal/proof primitive; no public path creates a Copy plan.
 
 Remediation order: (1) Windows activation/cleanup and runtime pin; (2) direct-link Restore pre-image, live winner binding, capture by inode/atomic replacement; (3) physical wire settings/restore routing and CLI refusal or supervisor; (4) docs/evidence cleanup; then re-review the exact diff.
+
+## Review remediation scope (owner, 2026-11-24)
+
+Fix every blocking finding except the ones with no ordinary trigger or that would add machinery without a real user path:
+
+- **Skipped:** pre-upgrade Copy-plan migration/back-compat (no deployed catalogs; owner ruling above).
+- **Skipped as overengineering:** a CLI process supervisor. The CLI cannot own a managed child after it exits; make managed `launch apply` a typed refusal in the CLI and keep the long-lived desktop client as the supported route.
+- **Kept, minimal:** embedded artifact hashes and a restricted DLL load path (already in the first fix pass; it is a few constants, not a new trust service).
+- **Kept:** Windows activation-before-resume, cleanup only with recorded exit + empty-participant proof, direct-link Restore without a modlist copy, live winner binding at Preview, capture by inode/atomic replacement, physical `settings` field and installation-ID routing.
+
+Order is sequential, one writer: (1) Windows activation/cleanup/pin; (2) direct-link Restore + live bindings + capture; (3) physical wire/restore routing + CLI refusal; (4) docs; then a focused re-review of the fixes.
