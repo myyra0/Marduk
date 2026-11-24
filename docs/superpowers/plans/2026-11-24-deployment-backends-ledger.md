@@ -5,9 +5,9 @@ Owner-approved plan [6b1658c](../superpowers/plans/2026-11-24-deployment-backend
 | Packet | Status | Predecessors | Model | Evidence |
 |---|---|---|---|---|
 | B00 | Accepted `136cbc5` | Owner approval | Controller | [baseline](2026-11-24-deployment-baseline.md), [ADR 0010](../adr/0010-deployment-modes.md), [contract](../contracts/m2-deployment-and-launch.md) |
-| H01 | Accepted `8d8ff32`; **direct-link correction** in progress (`173340b`; 9/10 frozen, process-cut expectation being fixed) | B00; G01 code; P01/I01 open | `opencode-go/deepseek-v4.1-flash#high` | [H01 evidence](2026-11-24-h01-hardlink.md) |
-| V01 | Implemented `6573c60`; **direct-link correction** assigned with H01 | H01 correction | `opencode-go/deepseek-v4.1-flash#high` | [V01 evidence](2026-11-24-v01-linux-view.md) |
-| V02 | Upstream gate passed; runtime bundled `306c8bb`; connector dispatched | B00; V01 contract | `opencode-go/deepseek-v4.1-flash#high` | [USVFS build/tests](2026-11-24-v02-usvfs.md), [connector brief](../superpowers/plans/m2/v02-connector.md) |
+| H01 | Accepted `8d8ff32`; **direct-link correction accepted `7a611dd`** (10/10 frozen, 25 storage native) | B00; G01 code; P01/I01 open | `opencode-go/deepseek-v4.1-flash#high` | [H01 evidence](2026-11-24-h01-hardlink.md) |
+| V01 | Implemented `6573c60`; **direct-link correction accepted `8ca06d1`** (4 native, `view_writes_follow_reference_policy`) | H01 correction | `opencode-go/deepseek-v4.1-flash#high` | [V01 evidence](2026-11-24-v01-linux-view.md) |
+| V02 | Upstream gate passed; runtime bundled; connector checkpoint `d42c68f`; **direct-mapping rework dispatched** | B00; V01 | `opencode-go/deepseek-v4.1-flash#high` | [USVFS evidence](2026-11-24-v02-usvfs.md), [connector brief](../superpowers/plans/m2/v02-connector.md) |
 | A01 | Not dispatched | H01, V01, V02; G01/P01/I01; visual gate | Not dispatched | — |
 
 ## Rulings
@@ -50,8 +50,8 @@ The pinned runtime was exercised on the VM with an injected child, not inferred 
 This is the V02 design constraint: map the prepared view, never the library; require `RECURSIVE | CREATETARGET`; keep the full-copy route until a partial route proves vanilla-write isolation.
 
 
-## Direct-link correction dispatch (2026-11-24)
+## Direct-link correction (2026-11-24)
 
-- Controller committed the first H01 correction slice at `173340b` after ADR 0008: library inode linked directly, sealed fingerprint canonicalized, restart resolves `StepOutput::Source`, no stage reclaim for Source. 9/10 frozen H01 tests pass; the process-cut cut point still expects the old order.
-- One worker (`opencode-go/deepseek-v4.1-flash#high`) owns the remaining H01 test fix and the V01 winner-hardlink/capture correction. It was told not to touch V02 files.
-- V02 currently runs under the pre-correction view-copy experiment; its connector must be reoriented after it reports to map library files directly with a create-target output and settings copies. No V02 change is accepted until that probe is repeated.
+- H01 correction accepted at `7a611dd`: library inode linked directly, sealed fingerprint canonicalized, restart resolves `StepOutput::Source`, no stage reclaim for Source. 10/10 frozen tests and 25 storage native tests pass; the cut now keys on the winner library link, not planned order.
+- V01 correction accepted at `8ca06d1`: winners hardlinked from the library, mod-link names recorded and skipped by capture, `view_writes_follow_reference_policy` passes on the real bwrap route.
+- V02 checkpoint `d42c68f` is committed but obsolete in strategy: it copies mod winners into a full view. A fresh worker is reworking it to a vanilla-only copy plus direct library mappings and a create-target output, and to fix the Windows compile break in `effects::fingerprint_linked_path`. No V02 claim is accepted until the new probe and Windows tests pass.
