@@ -50,6 +50,7 @@ fn empty_plan(journal: &mut OperationJournal) -> DeploymentPlan {
             root(1),
             root(2),
             marduk_core::deployment::DeploymentMode::Copy,
+            marduk_core::deployment::DeploymentSettings::AssetsOnly,
             Vec::new(),
         )
         .unwrap()

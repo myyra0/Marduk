@@ -440,7 +440,7 @@ describe('workspace shell', () => {
     expect(deployApply).not.toHaveBeenCalled();
     expect(restore).not.toHaveBeenCalled();
     expect(mutations(calls)).toEqual([]);
-    expect(deployPreview).toHaveBeenCalledWith('9223372036854775807', 'linux_hardlink');
+    expect(deployPreview).toHaveBeenCalledWith('9223372036854775807', 'linux_hardlink', 'assets_only');
   });
 
   it('managed_launch_uses_selected_profile_without_physical_deploy', async () => {
@@ -764,7 +764,7 @@ describe('workspace shell', () => {
 
     await user.click(screen.getByRole('button', { name: /Review deployment/ }));
     await waitFor(() => {
-      expect(deployPreview).toHaveBeenLastCalledWith('43', 'linux_hardlink');
+      expect(deployPreview).toHaveBeenLastCalledWith('43', 'linux_hardlink', 'assets_only');
     });
     expect(calls.filter((call) => call.command === 'deploy_apply')).toEqual([]);
   });

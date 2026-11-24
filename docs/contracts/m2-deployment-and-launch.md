@@ -10,7 +10,7 @@
 | `linux_private_view` | Linux under `marduk-platform` | No | Yes |
 | `windows_usvfs` | Windows under `marduk-platform` | No | Yes |
 
-Copy is not a mode. An unsupported or wrong-platform mode returns `UnsupportedTarget` before any public or private write, with no fallback. `settings` is orthogonal to `mode`: `full` writes the verified `plugins.txt`/INI roles, `assets_only` does not. A physical plan records both; apply and restore use the recorded values, never the current request or selection.
+Copy is not a mode. An unsupported or wrong-platform mode returns `UnsupportedTarget` before any public or private write, with no fallback. `settings` is orthogonal to `mode`: `full` writes the verified `plugins.txt`/INI roles, `assets_only` does not. A physical plan records both; apply and restore use the recorded values, never the current request or selection. A client without a qualified settings route refuses `full` with `UnsupportedTarget`; it never substitutes `assets_only`.
 
 ## Physical operations (`linux_hardlink`)
 

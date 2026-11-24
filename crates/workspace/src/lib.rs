@@ -60,6 +60,11 @@ pub const LINUX_HARDLINK: &str = "linux_hardlink";
 pub const LINUX_PRIVATE_VIEW: &str = "linux_private_view";
 /// The managed-launch route on Windows.
 pub const WINDOWS_USVFS: &str = "windows_usvfs";
+/// The only settings choice a current client may request.
+pub const ASSETS_ONLY: &str = "assets_only";
+/// The settings choice that writes the verified plugin/INI roles. No qualified
+/// route implements it yet, so the client boundary refuses it.
+pub const FULL_SETTINGS: &str = "full";
 
 /// The platform whose supported mode matrix a client should show.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -126,6 +131,19 @@ pub fn physical_mode() -> Result<&'static str, WireError> {
     match host_platform() {
         Platform::Linux => Ok(LINUX_HARDLINK),
         Platform::Windows | Platform::Other => Err(physical_unsupported()),
+    }
+}
+
+/// Normalize the client settings choice.
+///
+/// Only `assets_only` is implemented. `full` is refused here, before a plan or
+/// any write, because the qualified settings route (plugins/INI transfer is a
+/// separate open row) does not exist. It is never converted to assets-only.
+pub fn deploy_settings(token: &str) -> Result<&'static str, WireError> {
+    match token {
+        ASSETS_ONLY => Ok(ASSETS_ONLY),
+        FULL_SETTINGS => Err(full_settings_unsupported()),
+        _ => Err(WireError::new(Code::InvalidRequest)),
     }
 }
 
@@ -614,6 +632,7 @@ pub struct Preview {
     pub installation_id: String,
     pub label: String,
     pub mode: String,
+    pub settings: String,
     pub files: Vec<PreviewFile>,
     pub blockers: Vec<Blocker>,
 }
@@ -788,8 +807,10 @@ impl Workspace {
                     .map_err(|_| WireError::new(Code::InvalidRequest))?;
                 json(self.deploy_apply_with_progress(plan, progress)?)
             }),
-            Op::Restore => decode::<NoArgs>(request.args)
-                .and_then(|_| json(self.restore_with_progress(progress)?)),
+            Op::Restore => decode::<InstallationArgs>(request.args).and_then(|args| {
+                let installation = parse_id(&args.installation_id)?;
+                json(self.restore_with_progress(installation, progress)?)
+            }),
             _ => Err(WireError::new(Code::InvalidRequest)),
         };
         match result {
@@ -844,7 +865,8 @@ impl Workspace {
                 let args: DeployPreviewArgs = decode(request.args)?;
                 let revision = parse_revision(&args.at_revision)?;
                 let mode = parse_deployment_mode(&args.mode)?;
-                Ok(json(self.deploy_preview(revision, mode)?)?)
+                let settings = deploy_settings(&args.settings)?;
+                Ok(json(self.deploy_preview(revision, mode, settings)?)?)
             }
             Op::DeployApply => {
                 let args: DeployApplyArgs = decode(request.args)?;
@@ -853,12 +875,14 @@ impl Workspace {
                 Ok(json(self.deploy_apply(plan)?)?)
             }
             Op::Restore => {
-                let _: NoArgs = decode(request.args)?;
-                Ok(json(self.restore_generation()?)?)
+                let args: InstallationArgs = decode(request.args)?;
+                let installation = parse_id(&args.installation_id)?;
+                Ok(json(self.restore_with_progress(installation, |_| {})?)?)
             }
             Op::Recover => {
-                let _: NoArgs = decode(request.args)?;
-                Ok(json(self.recover_pending()?)?)
+                let args: InstallationArgs = decode(request.args)?;
+                let installation = parse_id(&args.installation_id)?;
+                Ok(json(self.recover_pending(installation)?)?)
             }
             Op::Operation => {
                 let args: OperationArgs = decode(request.args)?;
@@ -1221,6 +1245,7 @@ impl Workspace {
         &mut self,
         revision: ProfileRevision,
         mode: DeploymentMode,
+        settings: &'static str,
     ) -> Result<Preview, WireError> {
         let selected = self.selected_pair()?;
         let binding = self.reopen(&selected)?;
@@ -1231,7 +1256,7 @@ impl Workspace {
         if mode != DeploymentMode::LinuxHardlink || !cfg!(target_os = "linux") {
             return Err(physical_unsupported());
         }
-        self.preview_plan(selected, &binding, revision, mode)
+        self.preview_plan(selected, &binding, revision, mode, settings)
     }
 
     fn preview_plan(
@@ -1240,6 +1265,7 @@ impl Workspace {
         binding: &InstallationBinding,
         revision: ProfileRevision,
         mode: DeploymentMode,
+        settings: &'static str,
     ) -> Result<Preview, WireError> {
         self.require_native_effects(&selected, binding)?;
         let mut port = self.native_effects(&selected, mode)?;
@@ -1262,6 +1288,8 @@ impl Workspace {
             &selected.installation,
             &selected.data,
             mode,
+            marduk_core::deployment::DeploymentSettings::parse(settings)
+                .ok_or_else(full_settings_unsupported)?,
         )
         .map_err(deploy_error)?;
         // Rebuild the candidate list from the same resolver inputs. The plan
@@ -1310,6 +1338,7 @@ impl Workspace {
             installation_id: decimal(selected.id),
             label: label(&selected.locator),
             mode: plan.mode.as_str().to_owned(),
+            settings: plan.settings.as_str().to_owned(),
             files,
             blockers: Vec::new(),
         })
@@ -1366,15 +1395,22 @@ impl Workspace {
     }
 
     fn restore_generation(&mut self) -> Result<RestoreResult, WireError> {
-        self.restore_with_progress(|_| {})
+        let selected = self.selected_pair()?;
+        self.restore_with_progress(selected.id, |_| {})
     }
 
+    /// Restore the recorded generation of the requested installation.
+    ///
+    /// The route reopens that installation's own recorded locator and root
+    /// identities; the current UI selection is not consulted and cannot
+    /// redirect the restore.
     fn restore_with_progress(
         &mut self,
+        installation_id: u64,
         progress: impl FnMut(Progress),
     ) -> Result<RestoreResult, WireError> {
         let mut feed = ProgressFeed::new(progress);
-        let selected = self.selected_pair()?;
+        let selected = self.installation(installation_id)?;
         let binding = self.reopen(&selected);
         let owner = binding
             .as_ref()
@@ -1456,6 +1492,14 @@ impl Workspace {
     fn selected_pair(&mut self) -> Result<SelectedInstallation, WireError> {
         self.journal
             .selected_installation()
+            .map_err(deploy_error)?
+            .ok_or_else(|| WireError::new(Code::TargetUnavailable))
+    }
+
+    /// The requested installation's recorded locator and roots.
+    fn installation(&mut self, id: u64) -> Result<SelectedInstallation, WireError> {
+        self.journal
+            .installation(id)
             .map_err(deploy_error)?
             .ok_or_else(|| WireError::new(Code::TargetUnavailable))
     }
@@ -1601,7 +1645,13 @@ impl Workspace {
         let selected = self.selected_pair()?;
         let binding = self.reopen(&selected)?;
         self.marker_owner(&binding)?;
-        self.preview_plan(selected, &binding, revision, DeploymentMode::Copy)
+        self.preview_plan(
+            selected,
+            &binding,
+            revision,
+            DeploymentMode::Copy,
+            ASSETS_ONLY,
+        )
     }
 
     /// Synthetic Apply, see [`Self::proof_preview_deployment`].
@@ -1620,8 +1670,8 @@ impl Workspace {
     ///
     /// `Recover` settles an already-recorded pending operation and creates no
     /// work; the availability rule is owned by `docs/contracts/m1-clients.md`.
-    fn recover_pending(&mut self) -> Result<Option<Operation>, WireError> {
-        let selected = self.selected_pair()?;
+    fn recover_pending(&mut self, installation_id: u64) -> Result<Option<Operation>, WireError> {
+        let selected = self.installation(installation_id)?;
         let binding = self.reopen(&selected)?;
         let owner = self.marker_owner(&binding)?;
         let state = self
@@ -1663,7 +1713,8 @@ impl Workspace {
     /// Synthetic restart reconciliation, see [`Self::proof_preview_deployment`].
     #[doc(hidden)]
     pub fn proof_recover_pending(&mut self) -> Result<Option<Operation>, WireError> {
-        self.recover_pending()
+        let selected = self.selected_pair()?;
+        self.recover_pending(selected.id)
     }
 
     /// Name the wrapper used by the bound private route. Only the frozen
@@ -1771,6 +1822,14 @@ struct DeployPreviewArgs {
     /// Required contract mode name. There is no omitted-mode default and Copy
     /// is not a mode.
     mode: String,
+    /// Required `full` or `assets_only`; no omitted default.
+    settings: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct InstallationArgs {
+    installation_id: String,
 }
 
 #[derive(Deserialize)]
@@ -2029,6 +2088,21 @@ fn unselectable_mode(token: &str) -> WireError {
             reason: ReasonDto::Configuration,
         }),
         message: Some(message),
+    }
+}
+
+/// A settings transfer this boundary cannot perform. The message names the
+/// unqualified route instead of offering a silent assets-only fallback.
+fn full_settings_unsupported() -> WireError {
+    WireError {
+        code: Code::UnsupportedTarget,
+        detail: Some(Detail::Reason {
+            reason: ReasonDto::Configuration,
+        }),
+        message: Some(
+            "full settings transfer is not implemented; the qualified plugins.txt/INI settings route is required (D01/H01), so request assets_only"
+                .to_owned(),
+        ),
     }
 }
 
@@ -2665,6 +2739,7 @@ mod wire_fixture {
             installation_id: LARGE_A.to_owned(),
             label: "Skyrim Special Edition".to_owned(),
             mode: LINUX_HARDLINK.to_owned(),
+            settings: ASSETS_ONLY.to_owned(),
             files: vec![PreviewFile {
                 target: Target {
                     role: Role::Data,

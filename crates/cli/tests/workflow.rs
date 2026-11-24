@@ -100,6 +100,10 @@ fn setup_status_and_empty_order_workflow() {
     assert_eq!(output.status.code(), Some(0));
     let value = envelope(&output);
     assert_eq!(value["ok"], json!(true));
+    let installation_id = value["result"]["installation"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
     assert_eq!(
         value["result"]["installation"]["label"],
         json!("Skyrim Special Edition")
@@ -134,7 +138,7 @@ fn setup_status_and_empty_order_workflow() {
 
     // A clean root has no pending work; reconciliation answers null without a
     // native effect.
-    let output = fixture.run(&["recover", "--json"]);
+    let output = fixture.run(&["recover", "--installation-id", &installation_id, "--json"]);
     assert_eq!(
         output.status.code(),
         Some(0),
@@ -217,7 +221,7 @@ fn human_mode_keeps_the_stable_code_and_serialized_detail() {
     let fixture = Fixture::new();
 
     // No bound installation is a typed refusal, never a simulated clean root.
-    let output = fixture.run(&["recover"]);
+    let output = fixture.run(&["recover", "--installation-id", "1"]);
     assert_eq!(output.status.code(), Some(1));
     assert_eq!(
         String::from_utf8_lossy(&output.stderr).trim(),
@@ -231,8 +235,10 @@ fn human_mode_keeps_the_stable_code_and_serialized_detail() {
         "stderr: {}",
         String::from_utf8_lossy(&output.stderr)
     );
+    let setup: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let installation_id = setup["installation"]["id"].as_str().unwrap().to_owned();
 
-    let output = fixture.run(&["recover"]);
+    let output = fixture.run(&["recover", "--installation-id", &installation_id]);
     assert_eq!(output.status.code(), Some(0));
     assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "null");
 
@@ -379,7 +385,7 @@ fn blocked_routes_are_typed_unavailable() {
 
     // Reconciliation without a bound installation refuses; it never answers
     // `null` as though the root were clean.
-    let output = fixture.run(&["recover", "--json"]);
+    let output = fixture.run(&["recover", "--installation-id", "1", "--json"]);
     assert_eq!(output.status.code(), Some(1));
     assert_eq!(code(&envelope(&output)), "TargetUnavailable");
 
@@ -416,7 +422,7 @@ fn blocked_routes_are_typed_unavailable() {
     for arguments in [
         vec!["deploy", "preview", "--at-revision", "0", "--json"],
         vec!["deploy", "apply", "1", "--json"],
-        vec!["restore", "--json"],
+        vec!["restore", "--installation-id", "1", "--json"],
     ] {
         let output = fixture.run(&arguments);
         assert_eq!(output.status.code(), Some(1));
@@ -524,4 +530,46 @@ fn a_running_client_makes_the_next_one_busy() {
         Some("Busy"),
         "gate frees after release"
     );
+}
+
+#[test]
+fn cli_managed_launch_apply_is_a_typed_route_refusal() {
+    let fixture = Fixture::new();
+    let output = fixture.run(&["launch", "apply", "1", "--json"]);
+    assert_eq!(output.status.code(), Some(1));
+    let value = envelope(&output);
+    assert_eq!(code(&value), "UnsupportedTarget");
+    assert_eq!(value["error"]["detail"]["reason"], json!("Configuration"));
+    let message = value["error"]["message"].as_str().unwrap_or_default();
+    assert!(message.contains("desktop lifecycle owner"), "{message}");
+    assert!(
+        !fixture.app_root().join("views").exists(),
+        "a refused CLI apply prepares no view"
+    );
+
+    // Preview, status, cleanup and discard remain typed routes the CLI exposes;
+    // without an installation they refuse rather than spawning anything.
+    for arguments in [
+        vec![
+            "launch",
+            "preview",
+            "--installation-id",
+            "1",
+            "--at-revision",
+            "0",
+            "--json",
+        ],
+        vec!["launch", "status", "1", "--json"],
+        vec!["launch", "cleanup", "1", "--json"],
+        vec!["launch", "discard", "1", "--json"],
+    ] {
+        let output = fixture.run(&arguments);
+        assert_eq!(
+            output.status.code(),
+            Some(1),
+            "arguments: {arguments:?}, stderr: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_ne!(code(&envelope(&output)), "InvalidRequest", "{arguments:?}");
+    }
 }

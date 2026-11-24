@@ -53,14 +53,27 @@ describe('deployment mode client surface', () => {
       refused('UnsupportedTarget', 'copy is not a deployment mode; the supported mode is linux_hardlink'),
     );
     const transport = createTauriTransport(invoke);
-    const envelope = await transport.deployPreview('9223372036854775807', 'linux_hardlink');
+    const envelope = await transport.deployPreview(
+      '9223372036854775807',
+      'linux_hardlink',
+      'assets_only',
+    );
 
     expect(envelope.ok).toBe(false);
     expect(invoke).toHaveBeenCalledTimes(1);
     expect(invoke).toHaveBeenCalledWith('deploy_preview', {
       atRevision: '9223372036854775807',
       mode: 'linux_hardlink',
+      settings: 'assets_only',
     });
+
+    // Full settings has no qualified route; the transport refuses before IPC.
+    const fullInvoke = vi.fn<InvokeFn>(async () => previewFixture);
+    const fullTransport = createTauriTransport(fullInvoke);
+    await expect(
+      fullTransport.deployPreview('9223372036854775807', 'linux_hardlink', 'full' as never),
+    ).rejects.toMatchObject({ kind: 'invalid-request' });
+    expect(fullInvoke).not.toHaveBeenCalled();
   });
 
   it('windows_hardlink_is_not_offered', () => {
@@ -175,7 +188,7 @@ describe('deployment mode client surface', () => {
     );
 
     await transport.launchStatus('9007199254742001');
-    const restore = await transport.restore();
+    const restore = await transport.restore('9007199254740993');
 
     // The managed route records no physical generation, and Restore remains a
     // callable client surface instead of disappearing behind the mode choice.

@@ -73,8 +73,12 @@ impl Fixture {
     }
 
     fn recover(&mut self) -> Envelope<Value> {
-        self.workspace
-            .dispatch(Request::new(Op::Recover, json!({})))
+        let status = expect_ok(self.workspace.dispatch(Request::new(Op::Status, json!({}))));
+        let installation_id = status["installation"]["id"].as_str().unwrap_or("1");
+        self.workspace.dispatch(Request::new(
+            Op::Recover,
+            json!({ "installationId": installation_id }),
+        ))
     }
 
     /// Record a zero-step pending Deploy in the journal. A preparation crash
@@ -92,6 +96,7 @@ impl Fixture {
                 selected.installation,
                 selected.data,
                 marduk_core::deployment::DeploymentMode::Copy,
+                marduk_core::deployment::DeploymentSettings::AssetsOnly,
                 Vec::new(),
             )
             .unwrap();
@@ -185,7 +190,7 @@ fn nothing_pending_but_a_foreign_marker_refuses_and_names_the_owner() {
     );
     let preview = expect_error(fixture.workspace.dispatch(Request::new(
         Op::DeployPreview,
-        json!({ "atRevision": "0", "mode": "linux_hardlink" }),
+        json!({ "atRevision": "0", "mode": "linux_hardlink", "settings": "assets_only" }),
     )));
     assert_eq!(preview["code"], json!("ActiveDeployment"));
 
@@ -447,7 +452,7 @@ fn hardlink_interrupted_exchange_recovers_through_the_route() {
     let revision: u64 = ordered["revision"].as_str().unwrap().parse().unwrap();
     let preview = expect_ok(fixture.workspace.dispatch(Request::new(
         Op::DeployPreview,
-        json!({ "atRevision": revision.to_string(), "mode": "linux_hardlink" }),
+        json!({ "atRevision": revision.to_string(), "mode": "linux_hardlink", "settings": "assets_only" }),
     )));
     let plan_id = PlanId::try_from_u64(preview["id"].as_str().unwrap().parse().unwrap()).unwrap();
     let before = fixture.game_bytes();

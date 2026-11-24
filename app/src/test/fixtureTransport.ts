@@ -118,20 +118,20 @@ export function createStubTransport(overrides: Partial<WorkspaceTransport> = {})
         result: { ...snapshot, revision: '43', members: reordered(snapshot.members, memberIds) },
       };
     },
-    async deployPreview(atRevision, mode) {
-      record('deploy_preview', { atRevision, mode });
+    async deployPreview(atRevision, mode, settings) {
+      record('deploy_preview', { atRevision, mode, settings });
       return { ok: true, result: fixturePreview() };
     },
     async deployApply(planId) {
       record('deploy_apply', { planId });
       return { ok: true, result: fixtureOperation() };
     },
-    async restore() {
-      record('restore');
+    async restore(installationId) {
+      record('restore', { installationId });
       return { ok: true, result: fixtureRestore() };
     },
-    async recover() {
-      record('recover');
+    async recover(installationId) {
+      record('recover', { installationId });
       return { ok: true, result: null };
     },
     async operation(operationId) {

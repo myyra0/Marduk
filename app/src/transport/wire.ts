@@ -84,6 +84,16 @@ export type Revision = string;
 export const PHYSICAL_MODES = ['linux_hardlink'] as const;
 export type PhysicalMode = (typeof PHYSICAL_MODES)[number];
 
+/**
+ * A plan's settings choice. `full` is part of the wire vocabulary but no client
+ * can request it: the qualified settings route is not implemented, so sending
+ * it is a refusal rather than an assets-only conversion.
+ */
+export const DEPLOY_SETTINGS = ['assets_only', 'full'] as const;
+export type DeploySettings = (typeof DEPLOY_SETTINGS)[number];
+export const CLIENT_DEPLOY_SETTINGS = ['assets_only'] as const;
+export type ClientDeploySettings = (typeof CLIENT_DEPLOY_SETTINGS)[number];
+
 /** The managed-launch route for the platform. */
 export const MANAGED_MODES = ['linux_private_view', 'windows_usvfs'] as const;
 export type ManagedMode = (typeof MANAGED_MODES)[number];
@@ -231,6 +241,7 @@ export type Preview = {
   installationId: Id;
   label: string;
   mode: PhysicalMode;
+  settings: DeploySettings;
   files: PreviewFile[];
   blockers: Blocker[];
 };
@@ -663,6 +674,7 @@ export function parsePreview(value: unknown, field = 'preview'): Preview {
     installationId: parseId(preview.installationId, `${field}.installationId`),
     label: text(preview.label, `${field}.label`),
     mode: oneOf(preview.mode, PHYSICAL_MODES, `${field}.mode`),
+    settings: oneOf(preview.settings, DEPLOY_SETTINGS, `${field}.settings`),
     files: list(preview.files, `${field}.files`).map((entry, index) => {
       const fileField = `${field}.files[${index}]`;
       const file = record(entry, fileField);

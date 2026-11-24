@@ -106,6 +106,7 @@ fn plan(journal: &mut OperationJournal) -> DeploymentPlan {
             root(1),
             root(2),
             marduk_core::deployment::DeploymentMode::Copy,
+            marduk_core::deployment::DeploymentSettings::AssetsOnly,
             vec![FileIntent {
                 target: target(),
                 source: source(),
@@ -169,7 +170,7 @@ fn migrates_v1_catalog_in_place_and_reopens() {
     let dir = fixture_v1();
     drop(open_fixture(&dir));
     let check = Connection::open(dir.path().join(DB)).unwrap();
-    assert_eq!(scalar(&check, "PRAGMA user_version"), 6);
+    assert_eq!(scalar(&check, "PRAGMA user_version"), 7);
     assert_eq!(
         scalar(&check, "SELECT revision FROM profiles WHERE id = 1"),
         7

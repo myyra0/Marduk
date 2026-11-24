@@ -290,6 +290,7 @@ fn pending_deploy(app: &Path) -> u64 {
             selected.installation,
             selected.data,
             marduk_core::deployment::DeploymentMode::Copy,
+            marduk_core::deployment::DeploymentSettings::AssetsOnly,
             Vec::new(),
         )
         .unwrap();

@@ -133,9 +133,9 @@ export function App({ transport }: Props) {
    * the call was stale. A non-null blocker is a refusal: the envelope is `Ok`,
    * but the recorded work did not settle.
    */
-  const recoverPending = useCallback(async (): Promise<RecoveryOutcome> => {
+  const recoverPending = useCallback(async (installationId: Id): Promise<RecoveryOutcome> => {
     try {
-      const envelope = await transport.recover();
+      const envelope = await transport.recover(installationId);
       if (!mounted.current) return { kind: 'blocked' };
       if (envelope.ok) {
         const operation = envelope.result;
@@ -210,7 +210,8 @@ export function App({ transport }: Props) {
           if (target !== undefined) await loadOperation(target);
           return;
         }
-        const outcome = await recoverPending();
+        if (authoritative.installation === null) return;
+        const outcome = await recoverPending(authoritative.installation.id);
         if (!mounted.current) return;
         if (outcome.kind === 'blocked') {
           // A refusal is reported once and nothing is retried; the recorded
@@ -458,7 +459,7 @@ export function App({ transport }: Props) {
       return;
     }
     await perform(
-      () => transport.deployPreview(status.profile.revision, physicalMode),
+      () => transport.deployPreview(status.profile.revision, physicalMode, 'assets_only'),
       {
         apply: (next) => setReview(next),
         reject: setReviewError,
@@ -510,12 +511,14 @@ export function App({ transport }: Props) {
 
   async function restoreDeployment() {
     if (!restoreAvailable || blocked || pending !== null) return;
+    const installationId = status?.installation?.id;
+    if (installationId === undefined) return;
     stream.current = new ProgressStream();
     setRestoreNoActive(false);
     setProgressHint(null);
     setProgressIssue(null);
     await perform(
-      () => transport.restore(onProgress, onProgressFault),
+      () => transport.restore(installationId, onProgress, onProgressFault),
       {
         apply: async (result) => {
           if (result.outcome === 'operation') {

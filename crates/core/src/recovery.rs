@@ -337,6 +337,7 @@ pub trait Journal {
         installation: RootIdentity,
         data: RootIdentity,
         mode: crate::deployment::DeploymentMode,
+        settings: crate::deployment::DeploymentSettings,
         intents: Vec<FileIntent>,
     ) -> Result<DeploymentPlan, DeployError>;
 

@@ -1624,6 +1624,7 @@ fn hardlink_transfer_error_fails_without_success_commit() {
         &fixture.installation,
         &fixture.data,
         DeploymentMode::LinuxHardlink,
+        marduk_core::deployment::DeploymentSettings::AssetsOnly,
     )
     .unwrap();
     fs::set_permissions(&parent, fs::Permissions::from_mode(0o500)).unwrap();

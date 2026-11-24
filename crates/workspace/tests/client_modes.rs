@@ -119,6 +119,16 @@ impl Fixture {
     }
 }
 
+/// This sandbox occasionally reports a spurious `EWOULDBLOCK` from `flock`, so
+/// the witnesses that open a second journal or spawn a managed wrapper run one
+/// at a time. The durable gate behavior itself is unchanged.
+fn serial() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: std::sync::OnceLock<std::sync::Mutex<()>> = std::sync::OnceLock::new();
+    LOCK.get_or_init(|| std::sync::Mutex::new(()))
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 #[test]
 fn copy_is_not_selectable_or_a_fallback() {
     let mut fixture = Fixture::new();
@@ -131,7 +141,7 @@ fn copy_is_not_selectable_or_a_fallback() {
     // Copy is not a mode and is refused before a plan or a write exists.
     let error = expect_error(fixture.send(
         "deploy_preview",
-        json!({ "atRevision": "0", "mode": "copy" }),
+        json!({ "atRevision": "0", "mode": "copy", "settings": "assets_only" }),
     ));
     assert_eq!(code(&error), "UnsupportedTarget", "{error}");
     assert_eq!(error["detail"]["reason"], json!("Configuration"));
@@ -147,7 +157,7 @@ fn copy_is_not_selectable_or_a_fallback() {
     for refused in ["windows_usvfs", "linux_private_view", "windows_hardlink"] {
         let error = expect_error(fixture.send(
             "deploy_preview",
-            json!({ "atRevision": "0", "mode": refused }),
+            json!({ "atRevision": "0", "mode": refused, "settings": "assets_only" }),
         ));
         assert_eq!(code(&error), "UnsupportedTarget", "{refused}: {error}");
         assert_eq!(error["detail"]["reason"], json!("Configuration"));
@@ -194,7 +204,7 @@ fn windows_hardlink_is_not_offered() {
     for refused in ["windows_hardlink", "windows_usvfs"] {
         let error = expect_error(fixture.send(
             "deploy_preview",
-            json!({ "atRevision": "0", "mode": refused }),
+            json!({ "atRevision": "0", "mode": refused, "settings": "assets_only" }),
         ));
         assert_eq!(code(&error), "UnsupportedTarget", "{refused}: {error}");
     }
@@ -204,6 +214,7 @@ fn windows_hardlink_is_not_offered() {
 #[cfg(target_os = "linux")]
 #[test]
 fn unqualified_route_is_explained_without_spawn() {
+    let _serial = serial();
     let mut fixture = Fixture::new();
     let status = fixture.setup();
     let installation = status["installation"]["id"].as_str().unwrap().to_owned();
@@ -239,6 +250,7 @@ fn unqualified_route_is_explained_without_spawn() {
 #[cfg(target_os = "linux")]
 #[test]
 fn managed_launch_uses_selected_profile_without_physical_deploy() {
+    let _serial = serial();
     let mut fixture = Fixture::new();
     let status = fixture.setup();
     let installation = status["installation"]["id"].as_str().unwrap().to_owned();
@@ -295,14 +307,12 @@ fn managed_launch_uses_selected_profile_without_physical_deploy() {
 #[cfg(target_os = "linux")]
 #[test]
 fn restore_stays_reachable_for_active_state() {
+    let _serial = serial();
     let mut fixture = Fixture::new();
     let status = fixture.setup();
     let installation = status["installation"]["id"].as_str().unwrap().to_owned();
     fixture.arm_managed_route();
     fixture.write_exe("exit 0");
-
-    // A managed launch leaves no physical generation, and Restore still answers
-    // from the journal instead of being hidden behind the mode choice.
     let intent = expect_ok(fixture.send(
         "launch_preview",
         json!({
@@ -313,7 +323,7 @@ fn restore_stays_reachable_for_active_state() {
     ));
     let launch_id = intent["launchId"].as_str().unwrap().to_owned();
     expect_ok(fixture.send("launch_apply", json!({ "launchId": launch_id })));
-    let restore = expect_ok(fixture.send("restore", json!({})));
+    let restore = expect_ok(fixture.send("restore", json!({ "installationId": installation })));
     assert_eq!(restore["outcome"], json!("noActiveDeployment"), "{restore}");
     assert_eq!(restore["code"], json!("NoActiveDeployment"));
 
@@ -334,6 +344,7 @@ fn restore_stays_reachable_for_active_state() {
                 selected.installation,
                 selected.data,
                 marduk_core::deployment::DeploymentMode::LinuxHardlink,
+                marduk_core::deployment::DeploymentSettings::AssetsOnly,
                 Vec::new(),
             )
             .unwrap();
@@ -350,11 +361,13 @@ fn restore_stays_reachable_for_active_state() {
 
     let status = fixture.status();
     assert!(status["activeGenerationId"].is_string());
-    let qualified = marduk_platform::deploy_volume_qualified(&fixture.app)
+    let qualified = marduk_workspace::physical_mode().is_ok()
+        && marduk_platform::deploy_volume_qualified(&fixture.app)
         && marduk_platform::deploy_volume_qualified(&fixture.game);
     if qualified {
         assert_eq!(status["availability"]["restore"]["available"], json!(true));
-        let restored = expect_ok(fixture.send("restore", json!({})));
+        let restored =
+            expect_ok(fixture.send("restore", json!({ "installationId": installation })));
         assert_eq!(restored["outcome"], json!("operation"), "{restored}");
         assert_eq!(restored["operation"]["kind"], json!("restore"));
         assert_eq!(restored["operation"]["phase"], json!("completed"));
@@ -371,4 +384,160 @@ fn restore_stays_reachable_for_active_state() {
             "the active generation stays recorded"
         );
     }
+}
+
+#[test]
+fn full_settings_is_refused_not_downgraded() {
+    let mut fixture = Fixture::new();
+    fixture.setup();
+
+    // `full` is part of the contract vocabulary but no qualified settings route
+    // is implemented; it must not become an assets-only plan.
+    let error = expect_error(fixture.send(
+        "deploy_preview",
+        json!({ "atRevision": "0", "mode": "linux_hardlink", "settings": "full" }),
+    ));
+    assert_eq!(code(&error), "UnsupportedTarget", "{error}");
+    assert_eq!(error["detail"]["reason"], json!("Configuration"));
+    let message = error["message"].as_str().unwrap_or_default();
+    assert!(message.contains("full settings transfer"), "{message}");
+    assert!(message.contains("plugins.txt"), "{message}");
+
+    // Omission is invalid, never an implicit assets-only request.
+    let error = expect_error(fixture.send(
+        "deploy_preview",
+        json!({ "atRevision": "0", "mode": "linux_hardlink" }),
+    ));
+    assert_eq!(code(&error), "InvalidRequest", "{error}");
+
+    assert!(!fixture.app.join("effects/ops").exists());
+    assert!(fixture.views_empty());
+    assert_eq!(fixture.status()["profile"]["revision"], json!("0"));
+}
+
+#[test]
+fn restore_and_recover_route_by_requested_installation() {
+    let _serial = serial();
+    let mut fixture = Fixture::new();
+    let status = fixture.setup();
+    let first = status["installation"]["id"].as_str().unwrap().to_owned();
+
+    // Record an active generation and a later pending operation while the first
+    // installation is selected; Claim requires the selected record.
+    {
+        use marduk_core::deployment::Phase;
+        use marduk_core::ids::{ProfileId, ProfileRevision};
+        use marduk_core::recovery::{Claim, Finalize, Journal as _};
+        let mut journal =
+            marduk_storage::operation_journal::OperationJournal::open(&fixture.app).unwrap();
+        let record = journal
+            .installation(first.parse().unwrap())
+            .unwrap()
+            .expect("the first installation row");
+        let plan = journal
+            .save_plan(
+                ProfileId::new(1),
+                ProfileRevision::new(0),
+                record.installation,
+                record.data,
+                marduk_core::deployment::DeploymentMode::LinuxHardlink,
+                marduk_core::deployment::DeploymentSettings::AssetsOnly,
+                Vec::new(),
+            )
+            .unwrap();
+        let operation = journal.claim(Claim::Deploy(plan)).unwrap();
+        journal.seal(operation, Vec::new()).unwrap();
+        journal
+            .set_phase(operation, Phase::Prepared, Phase::Applying)
+            .unwrap();
+        assert!(
+            journal
+                .finish(operation, Finalize::DeployCommitted)
+                .unwrap()
+                .generation
+                .is_some()
+        );
+    }
+
+    // Bind a second installation, then leave it selected. Restore and Recover
+    // must still address the requested record, not the current selection.
+    let second_game = fixture.temp.path().join("Skyrim Second Edition");
+    fs::create_dir_all(second_game.join("Data")).unwrap();
+    fs::write(second_game.join("SkyrimSE.exe"), b"").unwrap();
+    let status =
+        expect_ok(fixture.send("setup", json!({ "gameDir": second_game.to_str().unwrap() })));
+    let second = status["installation"]["id"].as_str().unwrap().to_owned();
+    assert_ne!(first, second);
+    assert_eq!(fixture.status()["installation"]["id"], json!(second));
+
+    let qualified = marduk_workspace::physical_mode().is_ok()
+        && marduk_platform::deploy_volume_qualified(&fixture.app)
+        && marduk_platform::deploy_volume_qualified(&fixture.game);
+    let restored = fixture.send("restore", json!({ "installationId": first }));
+    if qualified {
+        let restored = expect_ok(restored);
+        assert_eq!(restored["outcome"], json!("operation"), "{restored}");
+        assert_eq!(restored["operation"]["phase"], json!("completed"));
+    } else {
+        let error = expect_error(restored);
+        assert_eq!(code(&error), "UnsupportedTarget", "{error}");
+    }
+
+    // Recovery routing has the same rule. Use a fresh catalog so the refused
+    // platform restore above cannot leave an active lease in the way.
+    let mut fixture = Fixture::new();
+    let status = fixture.setup();
+    let first = status["installation"]["id"].as_str().unwrap().to_owned();
+    {
+        use marduk_core::deployment::Phase;
+        use marduk_core::ids::{ProfileId, ProfileRevision};
+        use marduk_core::recovery::{Claim, Journal as _};
+        let mut journal =
+            marduk_storage::operation_journal::OperationJournal::open(&fixture.app).unwrap();
+        let record = journal
+            .installation(first.parse().unwrap())
+            .unwrap()
+            .expect("the first installation row");
+        let plan = journal
+            .save_plan(
+                ProfileId::new(1),
+                ProfileRevision::new(0),
+                record.installation,
+                record.data,
+                marduk_core::deployment::DeploymentMode::LinuxHardlink,
+                marduk_core::deployment::DeploymentSettings::AssetsOnly,
+                Vec::new(),
+            )
+            .unwrap();
+        let operation = journal.claim(Claim::Deploy(plan)).unwrap();
+        journal.seal(operation, Vec::new()).unwrap();
+        journal
+            .set_phase(operation, Phase::Prepared, Phase::Applying)
+            .unwrap();
+    }
+
+    let second_game = fixture.temp.path().join("Skyrim Second Edition");
+    fs::create_dir_all(second_game.join("Data")).unwrap();
+    fs::write(second_game.join("SkyrimSE.exe"), b"").unwrap();
+    let status =
+        expect_ok(fixture.send("setup", json!({ "gameDir": second_game.to_str().unwrap() })));
+    let second = status["installation"]["id"].as_str().unwrap().to_owned();
+    assert_eq!(fixture.status()["installation"]["id"], json!(second));
+
+    let recovered = fixture.send("recover", json!({ "installationId": first }));
+    match recovered {
+        Envelope::Ok { result } => {
+            assert!(
+                !result.is_null(),
+                "Recover answered the selected installation"
+            );
+            assert_eq!(result["phase"], json!("rolled_back"), "{result}");
+        }
+        Envelope::Error { error } => {
+            assert_eq!(error.code.as_str(), "UnsupportedTarget", "{error:?}");
+        }
+    }
+
+    // The second installation was never selected away by the routed calls.
+    assert_eq!(fixture.status()["installation"]["id"], json!(second));
 }

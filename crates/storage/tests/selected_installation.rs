@@ -109,6 +109,7 @@ fn plan(journal: &mut OperationJournal) -> DeploymentPlan {
             root(1),
             root(2),
             marduk_core::deployment::DeploymentMode::Copy,
+            marduk_core::deployment::DeploymentSettings::AssetsOnly,
             vec![FileIntent {
                 target: target(),
                 source: source(),
@@ -192,4 +193,29 @@ fn selected_installation_reports_the_claim_and_the_committed_generation() {
     let selected = writer.selected_installation().unwrap().unwrap();
     assert!(selected.pending.is_none());
     assert_eq!(selected.active_generation, Some(generation.get()));
+}
+
+#[test]
+fn plan_persists_the_reviewed_settings_choice() {
+    let dir = fixture_v1();
+    let mut journal = open_fixture(&dir);
+    let plan = journal
+        .save_plan(
+            ProfileId::new(1),
+            ProfileRevision::new(7),
+            root(1),
+            root(2),
+            DeploymentMode::Copy,
+            DeploymentSettings::Full,
+            vec![FileIntent {
+                target: target(),
+                source: source(),
+                original: PreState::Absent,
+            }],
+        )
+        .unwrap();
+    assert_eq!(plan.settings, DeploymentSettings::Full);
+
+    let reopened = journal.plan(plan.id).unwrap().expect("the recorded plan");
+    assert_eq!(reopened.settings, DeploymentSettings::Full);
 }

@@ -69,6 +69,40 @@ impl DeploymentMode {
     }
 }
 
+/// Whether the plan also writes the verified settings roles.
+///
+/// `Full` is recorded for a future qualified settings route; no current client
+/// may request it. It stays distinct from `AssetsOnly` so a recorded plan can
+/// never be re-read as the other choice.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum DeploymentSettings {
+    Full,
+    AssetsOnly,
+}
+
+impl DeploymentSettings {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Full => "full",
+            Self::AssetsOnly => "assets_only",
+        }
+    }
+
+    pub fn parse(token: &str) -> Option<Self> {
+        match token {
+            "full" => Some(Self::Full),
+            "assets_only" => Some(Self::AssetsOnly),
+            _ => None,
+        }
+    }
+}
+
+impl Default for DeploymentSettings {
+    fn default() -> Self {
+        Self::AssetsOnly
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DeploymentPlan {
     pub id: PlanId,
@@ -77,6 +111,7 @@ pub struct DeploymentPlan {
     pub installation: RootIdentity,
     pub data: RootIdentity,
     pub mode: DeploymentMode,
+    pub settings: DeploymentSettings,
     pub intents: Vec<FileIntent>,
 }
 
@@ -291,10 +326,12 @@ pub fn preview_deployment<J: Journal, P: DeploymentInputs>(
         installation,
         data,
         DeploymentMode::Copy,
+        DeploymentSettings::AssetsOnly,
     )
 }
 
-/// [`preview_deployment`] that records the reviewed publication mode.
+/// [`preview_deployment`] that records the reviewed publication mode and
+/// settings choice.
 pub fn preview_deployment_mode<J: Journal, P: DeploymentInputs>(
     journal: &mut J,
     port: &mut P,
@@ -303,6 +340,7 @@ pub fn preview_deployment_mode<J: Journal, P: DeploymentInputs>(
     installation: &RootIdentity,
     data: &RootIdentity,
     mode: DeploymentMode,
+    settings: DeploymentSettings,
 ) -> Result<DeploymentPlan, DeployError> {
     port.use_mode(mode)?;
     port.verify_root(installation, data)?;
@@ -349,6 +387,7 @@ pub fn preview_deployment_mode<J: Journal, P: DeploymentInputs>(
         installation.clone(),
         data.clone(),
         mode,
+        settings,
         intents,
     )
 }

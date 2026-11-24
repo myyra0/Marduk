@@ -217,3 +217,31 @@ by an older checkout does not decode; there is no pre-release data migration
 - Windows capture writes an exclusive temp in the output dir, flushes/syncs, then `MoveFileExW(REPLACE_EXISTING|WRITE_THROUGH)`; a reparse destination/ancestor is refused before parents are created. `capture_replaces_atomically_and_refuses_a_reparse_output_parent` covers a 512 KiB replacement, no surviving temp and a junction refusal.
 - Controller re-run: Linux workspace green; native private 4/4; Windows workspace `RUN_EXIT_0`; Windows native `private_windows` 10/10 in 21.44 s.
 - Residuals: same-privilege swap between proof and replace is not fenced; manifest encoding gained two fields and has no pre-release migration (no deployed catalogs).
+
+## Review remediation pass 4 accepted (physical wire and routing)
+
+Writer `opencode-go/deepseek-v4.1-flash#high`. Scope: the physical `settings`
+wire, Restore/Recover by requested installation, and the CLI managed-apply
+refusal from the final review. Windows activation/cleanup, capture and the
+USVFS artifacts are untouched.
+
+- `deploy_preview` requires `settings` (`full`/`assets_only`) and records it with
+  the plan (`0007_plan_settings.sql`, schema v7); the preview echoes it. `full`
+  is `UnsupportedTarget`/`Configuration` naming the unqualified plugins/INI
+  route and is never downgraded. CLI, Tauri and the TS transport send
+  `assets_only`; the TS transport refuses `full` before IPC.
+- `restore {installationId}` and `recover {installationId}` reopen the requested
+  installation's recorded locator/roots. `Claim` and `verify_pending_pair` are no
+  longer gated on the `selected` bit, so recorded work remains executable after
+  another installation is selected. Unknown IDs are `TargetUnavailable` before
+  writes.
+- CLI `launch apply` returns `UnsupportedTarget`/`Configuration` naming the
+  desktop lifecycle owner before a spawn; preview/status/cleanup/discard stay
+  usable. No supervisor was added.
+- Verification: Linux workspace 62 binaries green, `client_modes` 7/7; CLI 4+11;
+  app 90 tests and build; Tauri 5; Windows workspace `RUN_EXIT_0`. Committed
+  evidence: [wire/routing results](../../research/2026-11-24-m2-wire-routing.md).
+- Residuals: full settings transfer remains unimplemented; the desktop UI has
+  one selected installation and no switcher, so restoring a non-selected record
+  is reachable through the wire/CLI but not exposed in that UI; ignored native
+  rows and real-game rows stay open.

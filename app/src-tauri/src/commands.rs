@@ -172,10 +172,19 @@ pub fn order(
 }
 
 #[tauri::command(async)]
-pub fn deploy_preview(at_revision: String, state: State<'_, DesktopState>) -> Envelope<Preview> {
+pub fn deploy_preview(
+    at_revision: String,
+    mode: String,
+    settings: String,
+    state: State<'_, DesktopState>,
+) -> Envelope<Preview> {
+    let settings = match marduk_workspace::deploy_settings(&settings) {
+        Ok(settings) => settings,
+        Err(error) => return Envelope::error(error),
+    };
     state.dispatch(Request::new(
         Op::DeployPreview,
-        json!({ "atRevision": at_revision }),
+        json!({ "atRevision": at_revision, "mode": mode, "settings": settings }),
     ))
 }
 
@@ -196,17 +205,27 @@ pub fn deploy_apply(
 
 #[tauri::command(async)]
 pub fn restore(
+    installation_id: String,
     on_progress: Channel<Progress>,
     state: State<'_, DesktopState>,
 ) -> Envelope<RestoreResult> {
-    state.dispatch_streaming(Request::new(Op::Restore, json!({})), &on_progress)
+    state.dispatch_streaming(
+        Request::new(Op::Restore, json!({ "installationId": installation_id })),
+        &on_progress,
+    )
 }
 
 /// Reconcile work recorded before an interrupted apply or restore. Returns the
 /// recorded operation, or `None` when nothing is pending.
 #[tauri::command(async)]
-pub fn recover(state: State<'_, DesktopState>) -> Envelope<Option<Operation>> {
-    state.dispatch(Request::new(Op::Recover, json!({})))
+pub fn recover(
+    installation_id: String,
+    state: State<'_, DesktopState>,
+) -> Envelope<Option<Operation>> {
+    state.dispatch(Request::new(
+        Op::Recover,
+        json!({ "installationId": installation_id }),
+    ))
 }
 
 #[tauri::command(async)]
@@ -382,7 +401,7 @@ mod tests {
     fn unavailable_restore_keeps_its_typed_blocker() {
         let (_dir, state) = state();
         let envelope: Envelope<RestoreResult> =
-            state.dispatch(Request::new(Op::Restore, json!({})));
+            state.dispatch(Request::new(Op::Restore, json!({ "installationId": "1" })));
         match envelope {
             Envelope::Error { error } => {
                 assert_eq!(error.code, Code::TargetUnavailable);
@@ -396,7 +415,7 @@ mod tests {
     fn recover_without_a_bound_root_is_a_typed_refusal() {
         let (_dir, state) = state();
         let envelope: Envelope<Option<Operation>> =
-            state.dispatch(Request::new(Op::Recover, json!({})));
+            state.dispatch(Request::new(Op::Recover, json!({ "installationId": "1" })));
         match envelope {
             Envelope::Error { error } => assert_eq!(error.code, Code::TargetUnavailable),
             Envelope::Ok { .. } => panic!("recover must not simulate a clean unbound root"),

@@ -10,8 +10,8 @@ use std::fs::File;
 use std::path::{Path, PathBuf};
 
 use marduk_core::deployment::{
-    BoundTarget, DeployError, DeploymentMode, DeploymentPlan, FileIntent, GenerationId,
-    OperationId, OperationKind, OperationStatus, Phase, PlanId, PreState, SourceRef,
+    BoundTarget, DeployError, DeploymentMode, DeploymentPlan, DeploymentSettings, FileIntent,
+    GenerationId, OperationId, OperationKind, OperationStatus, Phase, PlanId, PreState, SourceRef,
 };
 use marduk_core::ids::{InstalledRevisionId, ProfileId, ProfileRevision};
 use marduk_core::recovery::{
@@ -306,9 +306,26 @@ impl OperationJournal {
         read.commit().map_err(|_| DeployError::Io)?;
         Ok(selected)
     }
+
+    /// One recorded installation by stable ID, with its locator and lease state.
+    ///
+    /// Restore and Recover route by this record, never by the current selection.
+    pub fn installation(&mut self, id: u64) -> Result<Option<SelectedInstallation>, DeployError> {
+        let read = self.connection.transaction().map_err(|_| DeployError::Io)?;
+        let found = read_installation(&read, Some(sql_id(id)?))?;
+        read.commit().map_err(|_| DeployError::Io)?;
+        Ok(found)
+    }
 }
 
 fn read_selected(connection: &Connection) -> Result<Option<SelectedInstallation>, DeployError> {
+    read_installation(connection, None)
+}
+
+fn read_installation(
+    connection: &Connection,
+    id: Option<i64>,
+) -> Result<Option<SelectedInstallation>, DeployError> {
     let row: Option<(
         i64,
         Vec<u8>,
@@ -325,8 +342,8 @@ fn read_selected(connection: &Connection) -> Result<Option<SelectedInstallation>
              FROM installations i \
              LEFT JOIN root_leases l \
                ON l.data = i.data AND l.installation = i.installation \
-             WHERE i.selected = 1",
-            [],
+             WHERE (i.selected = 1 AND ?1 IS NULL) OR i.id = ?1",
+            [id],
             |row| {
                 Ok((
                     row.get(0)?,
@@ -423,6 +440,7 @@ impl Journal for OperationJournal {
         installation: RootIdentity,
         data: RootIdentity,
         mode: DeploymentMode,
+        settings: DeploymentSettings,
         intents: Vec<FileIntent>,
     ) -> Result<DeploymentPlan, DeployError> {
         let _guard = self.lock()?;
@@ -434,15 +452,16 @@ impl Journal for OperationJournal {
         transaction
             .execute(
                 "INSERT INTO deployment_plans \
-                 (installation_id, profile_id, revision, installation, data, mode) \
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                 (installation_id, profile_id, revision, installation, data, mode, settings) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
                 params![
                     installation_id,
                     sql_id(profile.get())?,
                     sql_nonnegative(revision.get())?,
                     installation_blob.as_slice(),
                     data_blob.as_slice(),
-                    mode.as_str()
+                    mode.as_str(),
+                    settings.as_str()
                 ],
             )
             .map_err(|_| DeployError::Io)?;
@@ -455,6 +474,7 @@ impl Journal for OperationJournal {
             installation,
             data,
             mode,
+            settings,
             intents,
         };
 
@@ -535,7 +555,7 @@ impl Journal for OperationJournal {
              JOIN root_leases l ON l.pending_op = o.id AND l.data = o.data AND l.installation = o.installation
              JOIN installations i ON i.id = o.installation_id AND i.data = o.data AND i.installation = o.installation
              JOIN operation_proofs p ON p.operation_id = o.id AND p.location = i.location
-             WHERE o.id = ?1 AND o.installation = ?2 AND o.data = ?3 AND i.selected = 1",
+             WHERE o.id = ?1 AND o.installation = ?2 AND o.data = ?3",
             params![sql_id(op.get())?, encode_root(installation), encode_root(data)],
             |row| row.get(0),
         ).optional().map_err(|_| DeployError::Io)?;
@@ -637,7 +657,7 @@ impl Journal for OperationJournal {
 
         let location: Vec<u8> = transaction
             .query_row(
-                "SELECT location FROM installations WHERE id = ?1 AND selected = 1",
+                "SELECT location FROM installations WHERE id = ?1",
                 [installation_id],
                 |row| row.get(0),
             )
@@ -2125,9 +2145,9 @@ fn validate_undo(forward: &PreparedStep, undo: &PreparedStep) -> Result<(), Depl
 
 fn read_plan(connection: &Connection, id: PlanId) -> Result<Option<DeploymentPlan>, DeployError> {
     let key = sql_id(id.get())?;
-    let row: Option<(i64, i64, Vec<u8>, Vec<u8>, String)> = connection
+    let row: Option<(i64, i64, Vec<u8>, Vec<u8>, String, String)> = connection
         .query_row(
-            "SELECT profile_id, revision, installation, data, mode \
+            "SELECT profile_id, revision, installation, data, mode, settings \
              FROM deployment_plans WHERE id = ?1",
             [key],
             |row| {
@@ -2137,12 +2157,13 @@ fn read_plan(connection: &Connection, id: PlanId) -> Result<Option<DeploymentPla
                     row.get(2)?,
                     row.get(3)?,
                     row.get(4)?,
+                    row.get(5)?,
                 ))
             },
         )
         .optional()
         .map_err(|_| DeployError::Io)?;
-    let Some((profile, revision, installation, data, mode)) = row else {
+    let Some((profile, revision, installation, data, mode, settings)) = row else {
         return Ok(None);
     };
     let plan = DeploymentPlan {
@@ -2152,6 +2173,7 @@ fn read_plan(connection: &Connection, id: PlanId) -> Result<Option<DeploymentPla
         installation: decode_root(&installation)?,
         data: decode_root(&data)?,
         mode: parse_mode(&mode)?,
+        settings: parse_settings(&settings)?,
         intents: read_intents(connection, key)?,
     };
     let digest: Vec<u8> = connection
@@ -2352,6 +2374,10 @@ fn parse_kind(value: &str) -> Result<OperationKind, DeployError> {
 
 fn parse_mode(value: &str) -> Result<DeploymentMode, DeployError> {
     DeploymentMode::parse(value).ok_or(DeployError::Io)
+}
+
+fn parse_settings(value: &str) -> Result<DeploymentSettings, DeployError> {
+    DeploymentSettings::parse(value).ok_or(DeployError::Io)
 }
 
 /// The two states name the same durable inode. A hardlink session uses this

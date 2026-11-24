@@ -311,6 +311,10 @@ fn moved_installation_reports_target_unavailable_on_status_and_deploy() {
     fs::rename(&fixture.game, &real).unwrap();
 
     let status = fixture.status();
+    let installation_id = status["installation"]["id"]
+        .as_str()
+        .expect("the record retains its id")
+        .to_owned();
     assert_eq!(status["availability"]["target"]["available"], json!(false));
     assert_eq!(
         status["availability"]["target"]["blocker"]["code"],
@@ -328,7 +332,7 @@ fn moved_installation_reports_target_unavailable_on_status_and_deploy() {
     for envelope in [
         fixture.send(json!({
             "op": "deploy_preview",
-            "args": { "atRevision": "0", "mode": "linux_hardlink" },
+            "args": { "atRevision": "0", "mode": "linux_hardlink", "settings": "assets_only" },
         })),
         fixture.send(json!({
             "op": "deploy_apply",
@@ -340,7 +344,10 @@ fn moved_installation_reports_target_unavailable_on_status_and_deploy() {
     }
 
     // No work is recorded, so Restore answers from the journal before the gate.
-    let restore = expect_ok(fixture.send(json!({ "op": "restore", "args": {} })));
+    let restore = expect_ok(fixture.send(json!({
+        "op": "restore",
+        "args": { "installationId": installation_id },
+    })));
     assert_eq!(restore["outcome"], json!("noActiveDeployment"));
     assert_eq!(restore["code"], json!("NoActiveDeployment"));
 
@@ -376,7 +383,7 @@ fn unqualified_app_volume_still_reports_unsupported_target_with_its_reason() {
 
     let error = expect_error(fixture.send(json!({
         "op": "deploy_preview",
-        "args": { "atRevision": "0", "mode": "linux_hardlink" },
+        "args": { "atRevision": "0", "mode": "linux_hardlink", "settings": "assets_only" },
     })));
     assert_eq!(code(&error), "UnsupportedTarget");
     assert_eq!(error["detail"]["reason"], json!("Configuration"));

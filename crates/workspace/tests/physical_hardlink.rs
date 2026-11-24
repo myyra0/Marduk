@@ -163,7 +163,7 @@ impl Fixture {
     fn preview(&mut self, revision: u64) -> Value {
         expect_ok(self.send(json!({
             "op": "deploy_preview",
-            "args": { "atRevision": revision.to_string(), "mode": MODE },
+            "args": { "atRevision": revision.to_string(), "mode": MODE, "settings": "assets_only" },
         })))
     }
 
@@ -186,12 +186,21 @@ impl Fixture {
         self.deploy_with_preview().1
     }
 
+    fn installation_id(&mut self) -> String {
+        self.status()["installation"]["id"]
+            .as_str()
+            .expect("a bound installation")
+            .to_owned()
+    }
+
     fn restore(&mut self) -> Envelope<Value> {
-        self.send(json!({ "op": "restore", "args": {} }))
+        let installation_id = self.installation_id();
+        self.send(json!({ "op": "restore", "args": { "installationId": installation_id } }))
     }
 
     fn recover(&mut self) -> Envelope<Value> {
-        self.send(json!({ "op": "recover", "args": {} }))
+        let installation_id = self.installation_id();
+        self.send(json!({ "op": "recover", "args": { "installationId": installation_id } }))
     }
 
     fn status(&mut self) -> Value {
@@ -675,7 +684,10 @@ fn hardlink_publish_and_detach_process_cuts() {
                 panic!("deploy did not reach the cut after {seen} steps: {envelope:?}");
             }
             "restore" => {
-                let request = Request::new(Op::Restore, json!({}));
+                let status = expect_ok(workspace.dispatch(Request::new(Op::Status, json!({}))));
+                let installation_id = status["installation"]["id"].as_str().unwrap();
+                let request =
+                    Request::new(Op::Restore, json!({ "installationId": installation_id }));
                 let mut seen = 0;
                 let envelope = workspace.dispatch_streaming(request, |progress: Progress| {
                     if progress.phase == "restoring" {
@@ -689,7 +701,12 @@ fn hardlink_publish_and_detach_process_cuts() {
                 panic!("restore did not reach the cut: {envelope:?}");
             }
             "recover" => {
-                let recovered = expect_ok(workspace.dispatch(Request::new(Op::Recover, json!({}))));
+                let status = expect_ok(workspace.dispatch(Request::new(Op::Status, json!({}))));
+                let installation_id = status["installation"]["id"].as_str().unwrap();
+                let recovered = expect_ok(workspace.dispatch(Request::new(
+                    Op::Recover,
+                    json!({ "installationId": installation_id }),
+                )));
                 println!("recovered: {recovered}");
                 return;
             }

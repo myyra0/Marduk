@@ -218,6 +218,14 @@ impl Fixture {
         })))
     }
 
+    fn installation_id(&mut self) -> String {
+        let status = expect_ok(self.send(json!({ "op": "status", "args": {} })));
+        status["installation"]["id"]
+            .as_str()
+            .expect("a bound installation")
+            .to_owned()
+    }
+
     fn zip(&self) -> PathBuf {
         let directory = &self.archive_winner[..self.archive_winner.rfind('/').unwrap()];
         let only = format!("{directory}/a-only.dds");
@@ -1085,7 +1093,11 @@ fn dispatch_replays_a_claimed_plan_after_the_installation_root_is_gone() {
     assert_eq!(tree(&moved), deployed);
     assert_eq!(entry_names(&ops), ops_before);
 
-    let restore = expect_ok(fixture.send(json!({"op": "restore", "args": {}})));
+    let installation_id = fixture.installation_id();
+
+    let restore = expect_ok(
+        fixture.send(json!({ "op": "restore", "args": { "installationId": installation_id } })),
+    );
     assert_eq!(restore["outcome"], json!("operation"));
     assert_eq!(restore["operation"]["id"], json!(pending.get().to_string()));
     assert_eq!(restore["operation"]["kind"], json!("restore"));
@@ -1124,7 +1136,7 @@ fn qualified_volume_with_a_replaced_root_advertises_no_effects() {
 
     let error = expect_error(fixture.send(json!({
         "op": "deploy_preview",
-        "args": { "atRevision": revision, "mode": "linux_hardlink" },
+        "args": { "atRevision": revision, "mode": "linux_hardlink", "settings": "assets_only" },
     })));
     assert_eq!(error["code"], json!("TargetUnavailable"));
     let ops = fixture.app.join("effects/ops");
@@ -1219,9 +1231,10 @@ fn dispatch_deploy_and_restore_through_the_whole_composition() {
 
     let preview = expect_ok(fixture.send(json!({
         "op": "deploy_preview",
-        "args": { "atRevision": revision.to_string(), "mode": "linux_hardlink" },
+        "args": { "atRevision": revision.to_string(), "mode": "linux_hardlink", "settings": "assets_only" },
     })));
     assert_eq!(preview["blockers"], json!([]));
+    assert_eq!(preview["settings"], json!("assets_only"));
     let plan_id = preview["id"].as_str().expect("preview plan id").to_owned();
     let replaced = preview["files"]
         .as_array()
@@ -1294,7 +1307,11 @@ fn dispatch_deploy_and_restore_through_the_whole_composition() {
     assert!(status.pending.is_none());
     assert_eq!(status.active_generation_id, Some(generation));
 
-    let restored = expect_ok(fixture.send(json!({ "op": "restore", "args": {} })));
+    let installation_id = fixture.installation_id();
+
+    let restored = expect_ok(
+        fixture.send(json!({ "op": "restore", "args": { "installationId": installation_id } })),
+    );
     assert_eq!(restored["outcome"], json!("operation"));
     assert_eq!(restored["operation"]["kind"], json!("restore"));
     assert_eq!(restored["operation"]["phase"], json!("completed"));
@@ -1305,7 +1322,11 @@ fn dispatch_deploy_and_restore_through_the_whole_composition() {
     assert_eq!(mode_of(&deployed_winner), ORIGINAL_MODE);
     assert_eq!(mtime_of(&deployed_winner), ORIGINAL_MTIME);
 
-    let second = expect_ok(fixture.send(json!({ "op": "restore", "args": {} })));
+    let installation_id = fixture.installation_id();
+
+    let second = expect_ok(
+        fixture.send(json!({ "op": "restore", "args": { "installationId": installation_id } })),
+    );
     assert_eq!(second["outcome"], json!("noActiveDeployment"));
     assert_eq!(second["code"], json!("NoActiveDeployment"));
     assert_eq!(tree(&fixture.game), fixture.initial);
@@ -1336,7 +1357,7 @@ fn unqualified_installation_root_keeps_client_deploy_and_restore_refused() {
     );
 
     for request in [
-        json!({"op": "deploy_preview", "args": {"atRevision": "0", "mode": "linux_hardlink"}}),
+        json!({"op": "deploy_preview", "args": {"atRevision": "0", "mode": "linux_hardlink", "settings": "assets_only" }}),
         json!({"op": "deploy_apply", "args": {"planId": "1"}}),
     ] {
         let error = expect_error(fixture.send(request));
@@ -1345,7 +1366,10 @@ fn unqualified_installation_root_keeps_client_deploy_and_restore_refused() {
 
     // A clean root has no recorded work, so Restore answers from the journal
     // before the gate; the refusal applies to new writes only.
-    let restore = expect_ok(fixture.send(json!({"op": "restore", "args": {}})));
+    let installation_id = fixture.installation_id();
+    let restore = expect_ok(
+        fixture.send(json!({ "op": "restore", "args": { "installationId": installation_id } })),
+    );
     assert_eq!(restore["outcome"], json!("noActiveDeployment"));
     assert_eq!(restore["code"], json!("NoActiveDeployment"));
 

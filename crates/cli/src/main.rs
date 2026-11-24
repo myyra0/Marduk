@@ -8,7 +8,9 @@ use std::path::PathBuf;
 use std::process;
 
 use clap::{Parser, Subcommand};
-use marduk_workspace::{Code, Envelope, Op, Request, WireError, Workspace, app_data_root};
+use marduk_workspace::{
+    Code, Detail, Envelope, Op, ReasonDto, Request, WireError, Workspace, app_data_root,
+};
 use serde_json::{Value, json};
 
 #[derive(Parser)]
@@ -51,10 +53,16 @@ enum Command {
         #[command(subcommand)]
         command: DeployCommand,
     },
-    /// Restore the recorded deployed generation.
-    Restore,
+    /// Restore the recorded deployed generation of one installation.
+    Restore {
+        #[arg(long, value_name = "ID")]
+        installation_id: String,
+    },
     /// Reconcile pending work recorded before an interrupted apply or restore.
-    Recover,
+    Recover {
+        #[arg(long, value_name = "ID")]
+        installation_id: String,
+    },
     /// Review, start, poll or clean up a managed private launch.
     Launch {
         #[command(subcommand)]
@@ -215,13 +223,21 @@ fn request(command: Command) -> Result<Request, WireError> {
                 let mode = marduk_workspace::physical_mode()?;
                 (
                     Op::DeployPreview,
-                    json!({ "atRevision": at_revision, "mode": mode }),
+                    json!({
+                        "atRevision": at_revision,
+                        "mode": mode,
+                        "settings": marduk_workspace::ASSETS_ONLY,
+                    }),
                 )
             }
             DeployCommand::Apply { plan_id } => (Op::DeployApply, json!({ "planId": plan_id })),
         },
-        Command::Restore => (Op::Restore, json!({})),
-        Command::Recover => (Op::Recover, json!({})),
+        Command::Restore { installation_id } => {
+            (Op::Restore, json!({ "installationId": installation_id }))
+        }
+        Command::Recover { installation_id } => {
+            (Op::Recover, json!({ "installationId": installation_id }))
+        }
         Command::Launch { command } => match command {
             LaunchCommand::Preview {
                 installation_id,
@@ -236,8 +252,20 @@ fn request(command: Command) -> Result<Request, WireError> {
                     "executable": { "kind": executable, "id": executable_id },
                 }),
             ),
-            LaunchCommand::Apply { launch_id } => {
-                (Op::LaunchApply, json!({ "launchId": launch_id }))
+            LaunchCommand::Apply { .. } => {
+                // The CLI exits after this request, so it cannot own the child's
+                // view, capture or cleanup. The desktop lifecycle owner is the
+                // only supported route; nothing is spawned here.
+                return Err(WireError {
+                    code: Code::UnsupportedTarget,
+                    detail: Some(Detail::Reason {
+                        reason: ReasonDto::Configuration,
+                    }),
+                    message: Some(
+                        "managed launch apply requires the desktop lifecycle owner; the CLI cannot keep the child, view and cleanup record alive after it exits. Use launch preview, status, cleanup or discard, or start Play from the desktop app."
+                            .to_owned(),
+                    ),
+                });
             }
             LaunchCommand::Status { launch_id } => {
                 (Op::LaunchStatus, json!({ "launchId": launch_id }))
@@ -352,8 +380,16 @@ mod tests {
             Ok(mode) => {
                 let request = request(preview).expect("a supported physical mode");
                 assert_eq!(request.op, Op::DeployPreview);
-                assert_eq!(request.args, json!({ "atRevision": "7", "mode": mode }));
+                assert_eq!(
+                    request.args,
+                    json!({
+                        "atRevision": "7",
+                        "mode": mode,
+                        "settings": marduk_workspace::ASSETS_ONLY,
+                    })
+                );
                 assert_eq!(request.args["mode"].as_str(), Some(mode));
+                assert_eq!(request.args["settings"].as_str(), Some("assets_only"));
                 assert!(!request.args.to_string().contains("copy"));
             }
             Err(_) => {
@@ -404,14 +440,6 @@ mod tests {
         for (command, op) in [
             (
                 Command::Launch {
-                    command: LaunchCommand::Apply {
-                        launch_id: "5".to_owned(),
-                    },
-                },
-                Op::LaunchApply,
-            ),
-            (
-                Command::Launch {
                     command: LaunchCommand::Status {
                         launch_id: "5".to_owned(),
                     },
@@ -439,6 +467,30 @@ mod tests {
             assert_eq!(request.op, op);
             assert_eq!(request.args, json!({ "launchId": "5" }));
         }
+
+        // The CLI cannot own a managed child after it exits, so apply is a typed
+        // route refusal and never reaches a spawn.
+        let error = request(Command::Launch {
+            command: LaunchCommand::Apply {
+                launch_id: "5".to_owned(),
+            },
+        })
+        .expect_err("CLI managed apply must refuse");
+        assert_eq!(error.code, Code::UnsupportedTarget);
+        assert_eq!(
+            error.detail,
+            Some(Detail::Reason {
+                reason: ReasonDto::Configuration,
+            })
+        );
+        assert!(
+            error
+                .message
+                .as_deref()
+                .unwrap_or_default()
+                .contains("desktop lifecycle owner")
+        );
+        assert_eq!(exit_code(&Envelope::error(error), Some(Op::LaunchApply)), 1);
     }
 
     #[test]

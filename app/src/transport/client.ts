@@ -9,6 +9,7 @@
 import { Channel, invoke as tauriInvoke } from '@tauri-apps/api/core';
 
 import {
+  CLIENT_DEPLOY_SETTINGS,
   parseEnvelope,
   parseLaunchDiscard,
   parseLaunchIntent,
@@ -22,6 +23,7 @@ import {
   parseSelection,
   parseSnapshot,
   parseWorkspaceStatus,
+  type ClientDeploySettings,
   type Envelope,
   type Id,
   type LaunchDiscard,
@@ -64,7 +66,7 @@ export const COMMANDS = [
 export type Command = (typeof COMMANDS)[number];
 export type InvokeFn = (command: Command, args?: Record<string, unknown>) => Promise<unknown>;
 
-export type TransportFaultKind = 'ipc' | 'invalid-response';
+export type TransportFaultKind = 'ipc' | 'invalid-response' | 'invalid-request';
 
 /** A failure to obtain or decode a response; never a wire result. */
 export class TransportFault extends Error {
@@ -99,17 +101,22 @@ export interface WorkspaceTransport {
   importApply(importId: Id): Promise<Envelope<Snapshot>>;
   order(atRevision: Revision, memberIds: readonly Id[]): Promise<Envelope<Snapshot>>;
   /** Physical review requires the installation's one supported mode. */
-  deployPreview(atRevision: Revision, mode: PhysicalMode): Promise<Envelope<Preview>>;
+  deployPreview(
+    atRevision: Revision,
+    mode: PhysicalMode,
+    settings: ClientDeploySettings,
+  ): Promise<Envelope<Preview>>;
   deployApply(
     planId: Id,
     onProgress?: ProgressHandler,
     onProgressFault?: ProgressFaultHandler,
   ): Promise<Envelope<Operation>>;
   restore(
+    installationId: Id,
     onProgress?: ProgressHandler,
     onProgressFault?: ProgressFaultHandler,
   ): Promise<Envelope<RestoreResult>>;
-  recover(): Promise<Envelope<Recover>>;
+  recover(installationId: Id): Promise<Envelope<Recover>>;
   operation(operationId: Id): Promise<Envelope<Operation>>;
   /** Review the managed launch; no view is prepared and no process starts. */
   launchPreview(
@@ -146,6 +153,20 @@ function progressChannel(
   return channel;
 }
 
+/**
+ * Refuse a settings choice the client cannot request, before any IPC call.
+ * `full` is never silently converted to `assets_only`.
+ */
+function requireClientSettings(settings: ClientDeploySettings): ClientDeploySettings {
+  if (!(CLIENT_DEPLOY_SETTINGS as readonly string[]).includes(settings)) {
+    throw new TransportFault(
+      'invalid-request',
+      'deploy_preview: full settings transfer is not implemented; request assets_only',
+    );
+  }
+  return settings;
+}
+
 export function createTauriTransport(
   invoke: InvokeFn = tauriInvoke,
   makeChannel: ChannelFactory = defaultChannel,
@@ -178,22 +199,29 @@ export function createTauriTransport(
     importApply: (importId) => request('import_apply', { importId }, parseSnapshot),
     order: (atRevision, memberIds) =>
       request('order', { atRevision, memberIds: [...memberIds] }, parseSnapshot),
-    deployPreview: (atRevision, mode) =>
-      request('deploy_preview', { atRevision, mode }, parsePreview),
+    deployPreview: async (atRevision, mode, settings) =>
+      request(
+        'deploy_preview',
+        { atRevision, mode, settings: requireClientSettings(settings) },
+        parsePreview,
+      ),
     deployApply: (planId, onProgress, onProgressFault) =>
       request(
         'deploy_apply',
         { planId, onProgress: progressChannel(makeChannel, onProgress, onProgressFault) },
         parseOperation,
       ),
-    restore: (onProgress, onProgressFault) =>
+    restore: (installationId, onProgress, onProgressFault) =>
       request(
         'restore',
-        { onProgress: progressChannel(makeChannel, onProgress, onProgressFault) },
+        {
+          installationId,
+          onProgress: progressChannel(makeChannel, onProgress, onProgressFault),
+        },
         parseRestoreResult,
       ),
     operation: (operationId) => request('operation', { operationId }, parseOperation),
-    recover: () => request('recover', undefined, parseRecover),
+    recover: (installationId) => request('recover', { installationId }, parseRecover),
     launchPreview: (installationId, atRevision, executable, executableId) =>
       request(
         'launch_preview',

@@ -116,10 +116,10 @@ describe('Tauri transport', () => {
     );
 
     await transport.importApply('9223372036854775702');
-    await transport.deployPreview('9223372036854775807', 'linux_hardlink');
+    await transport.deployPreview('9223372036854775807', 'linux_hardlink', 'assets_only');
     await transport.deployApply('9223372036854775700');
     await transport.operation('9223372036854775801');
-    await transport.restore();
+    await transport.restore('9007199254740993');
 
     expect(invoke).toHaveBeenNthCalledWith(1, 'import_apply', {
       importId: '9223372036854775702',
@@ -127,6 +127,7 @@ describe('Tauri transport', () => {
     expect(invoke).toHaveBeenNthCalledWith(2, 'deploy_preview', {
       atRevision: '9223372036854775807',
       mode: 'linux_hardlink',
+      settings: 'assets_only',
     });
     const deployArgs = invoke.mock.calls[2][1] as Record<string, unknown>;
     expect(deployArgs.planId).toBe('9223372036854775700');
@@ -136,18 +137,29 @@ describe('Tauri transport', () => {
       operationId: '9223372036854775801',
     });
     const restoreArgs = invoke.mock.calls[4][1] as Record<string, unknown>;
+    expect(restoreArgs.installationId).toBe('9007199254740993');
     expect(restoreArgs.onProgress).toBe(channel);
-    expect(Object.keys(restoreArgs)).toEqual(['onProgress']);
+    expect(Object.keys(restoreArgs)).toEqual(['installationId', 'onProgress']);
   });
 
-  it('passes no arguments to recover and accepts an operation or null', async () => {
+  it('refuses full settings before invoking the command', async () => {
+    const invoke = invokeReturning(previewFixture);
+    const transport = createTauriTransport(invoke);
+
+    await expect(
+      transport.deployPreview('1', 'linux_hardlink', 'full' as never),
+    ).rejects.toMatchObject({ kind: 'invalid-request' });
+    expect(invoke).not.toHaveBeenCalled();
+  });
+
+  it('recovers the requested installation and accepts an operation or null', async () => {
     const invoke = invokeReturning(operationFixture);
     const transport = createTauriTransport(invoke);
 
-    const envelope = await transport.recover();
+    const envelope = await transport.recover('9007199254740993');
 
     expect(invoke).toHaveBeenCalledTimes(1);
-    expect(invoke).toHaveBeenCalledWith('recover');
+    expect(invoke).toHaveBeenCalledWith('recover', { installationId: '9007199254740993' });
     expect(envelope.ok).toBe(true);
     if (envelope.ok) {
       expect(envelope.result?.id).toBe('9223372036854775801');
@@ -155,7 +167,7 @@ describe('Tauri transport', () => {
     }
 
     const empty = createTauriTransport(invokeReturning({ ok: true, result: null }));
-    await expect(empty.recover()).resolves.toEqual({ ok: true, result: null });
+    await expect(empty.recover('9007199254740993')).resolves.toEqual({ ok: true, result: null });
   });
 
   it('validates progress channel messages and reports undecodable ones', async () => {
@@ -226,7 +238,7 @@ describe('Tauri transport', () => {
       (() => fakeChannel()) as unknown as ChannelFactory,
     );
 
-    const failure = await transport.restore().catch((error: unknown) => error);
+    const failure = await transport.restore('9007199254740993').catch((error: unknown) => error);
 
     expect(failure).toBeInstanceOf(TransportFault);
     expect((failure as TransportFault).kind).toBe('ipc');

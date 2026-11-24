@@ -496,6 +496,7 @@ fn save_plan(journal: &mut OperationJournal) -> DeploymentPlan {
             root(1),
             root(2),
             marduk_core::deployment::DeploymentMode::Copy,
+            marduk_core::deployment::DeploymentSettings::AssetsOnly,
             vec![intent()],
         )
         .unwrap()
@@ -876,6 +877,7 @@ fn interrupted_zero_step_deploy_rolls_back_and_releases_the_lease() {
             root(1),
             root(2),
             marduk_core::deployment::DeploymentMode::Copy,
+            marduk_core::deployment::DeploymentSettings::AssetsOnly,
             Vec::new(),
         )
         .unwrap();

@@ -658,6 +658,7 @@ impl Journal for Ledger {
         installation: RootIdentity,
         data: RootIdentity,
         mode: DeploymentMode,
+        settings: marduk_core::deployment::DeploymentSettings,
         intents: Vec<FileIntent>,
     ) -> Result<DeploymentPlan, DeployError> {
         let id = PlanId::try_from_u64(self.visible.plans.len() as u64 + 1)?;
@@ -668,6 +669,7 @@ impl Journal for Ledger {
             installation,
             data,
             mode,
+            settings,
             intents,
         };
         self.visible.plans.insert(id, plan.clone());
