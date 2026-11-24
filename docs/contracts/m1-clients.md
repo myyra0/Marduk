@@ -11,11 +11,11 @@ Both clients call the same core commands. Desktop Tauri commands decode/encode a
 One catalog location is shared by the CLI and the desktop shell. `marduk-workspace::app_data_root()` is the only resolution function; clients must not derive their own path.
 
 - Bundle identifier: `com.marduk.desktop`.
-- Root: the OS user data directory joined with the identifier.
-  - Linux: `$XDG_DATA_HOME/com.marduk.desktop`, else `$HOME/.local/share/com.marduk.desktop`.
-  - Windows: `%APPDATA%\com.marduk.desktop` (Roaming), matching `dirs::data_dir()`.
-  - macOS: `$HOME/Library/Application Support/com.marduk.desktop`.
-- The catalog and journal are `<root>/catalog.sqlite3`; earlier paths such as `.../marduk` are not read or migrated.
+- Root: the OS user data directory joined with the identifier and the `m2` generation segment.
+  - Linux: an absolute `$XDG_DATA_HOME/com.marduk.desktop/m2`; a relative `XDG_DATA_HOME` is ignored, falling back to `$HOME/.local/share/com.marduk.desktop/m2`.
+  - Windows: the Roaming AppData Known Folder (`FOLDERID_RoamingAppData`, as `dirs::data_dir()` resolves it) joined with `com.marduk.desktop\m2`; the `APPDATA` environment variable is not consulted.
+  - macOS: `$HOME/Library/Application Support/com.marduk.desktop/m2`.
+- The catalog and journal are `<root>/catalog.sqlite3`; earlier paths such as `.../marduk` and the pre-generation `.../com.marduk.desktop/catalog.sqlite3` are not read or migrated.
 
 Phase B fixes the Tauri bundle identifier to `com.marduk.desktop`, and the desktop shell calls `marduk_workspace::app_data_root()` once and passes the result to `Workspace::open`. Tauri's own resolver is not a second authority. Environment variables are read only as the base data directory; tests isolate them, product code never adds a second override.
 

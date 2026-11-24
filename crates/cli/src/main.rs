@@ -281,7 +281,7 @@ mod tests {
     fn cli_resolves_the_shared_app_data_root() {
         let root = resolved_app_data().expect("an OS data directory is available");
         assert_eq!(
-            root.file_name(),
+            root.parent().and_then(std::path::Path::file_name),
             Some(std::ffi::OsStr::new(marduk_workspace::APP_IDENTIFIER))
         );
         assert_eq!(root, app_data_root().unwrap());

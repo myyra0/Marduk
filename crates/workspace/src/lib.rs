@@ -28,7 +28,7 @@ use marduk_core::import::{
 };
 use marduk_core::recovery::{BackupRef, BackupSlot, Journal, StepDirection};
 use marduk_core::root_identity::{NativeIdentity, RootError, RootIdentity, UnsupportedReason};
-use marduk_games::skyrim_se;
+use marduk_games::{DEFAULT_GAME_KEY, GameDefinition, definition};
 use marduk_platform::{DeploymentOwner, InstallationBinding};
 use marduk_storage::Catalog;
 use marduk_storage::library::{QuarantineReason, ReconcileReport};
@@ -41,23 +41,25 @@ use serde_json::Value;
 
 /// Bundle identifier that fixes the desktop and CLI data root.
 ///
-/// Phase B must configure the Tauri identifier to this exact value so
-/// `app.path().app_data_dir()` resolves to the same catalog as the CLI.
+/// The Tauri bundle identifier is this value. The workspace adds the `m2`
+/// generation segment to `app.path().app_data_dir()` before opening the
+/// catalog.
 pub const APP_IDENTIFIER: &str = "com.marduk.desktop";
 
-/// Join the OS data directory with [`APP_IDENTIFIER`]. Pure so tests can
-/// check the frozen layout without touching the process environment.
+/// Join the OS data directory with [`APP_IDENTIFIER`] and the `m2` generation
+/// segment. Pure so tests can check the frozen layout without touching the
+/// process environment.
 pub fn app_data_root_in(data_dir: &Path) -> PathBuf {
-    data_dir.join(APP_IDENTIFIER)
+    data_dir.join(APP_IDENTIFIER).join("m2")
 }
 
 /// The one application data root used by every client.
 ///
-/// This is exactly Tauri 2's `app_data_dir()` resolution for
-/// [`APP_IDENTIFIER`]: `dirs::data_dir()` plus the bundle identifier. It uses
-/// the Windows known-folder roaming data directory (not the `APPDATA`
-/// environment variable), and on Linux it ignores a relative `XDG_DATA_HOME` in
-/// favour of `$HOME/.local/share`. No client may derive a different location.
+/// `<dirs::data_dir()>/com.marduk.desktop/m2`. `dirs::data_dir()` is the Windows
+/// known-folder roaming data directory (not the `APPDATA` environment
+/// variable); on Linux a relative `XDG_DATA_HOME` is ignored in favour of
+/// `$HOME/.local/share`. The Tauri shell must join the same `m2` segment to
+/// `app.path().app_data_dir()`; no client may derive a different location.
 pub fn app_data_root() -> Result<PathBuf, WireError> {
     dirs::data_dir()
         .map(|base| app_data_root_in(&base))
@@ -69,12 +71,21 @@ fn profile() -> ProfileId {
     ProfileId::new(1)
 }
 
+/// Resolve a persisted game key. An unknown key is a typed refusal, never a
+/// substitution with the default game.
+fn game(key: &str) -> Result<&'static GameDefinition, WireError> {
+    definition(key).ok_or_else(|| WireError::new(Code::TargetUnavailable))
+}
+
 /// Request operation names. These are internal wire names, not CLI verbs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Op {
     Setup,
     Status,
+    ScanInstallations,
+    ListInstallations,
+    SelectInstallation,
     ImportPreview,
     ImportApply,
     Order,
@@ -315,6 +326,49 @@ pub struct Availability {
 pub struct Installation {
     pub id: String,
     pub label: String,
+}
+
+/// One installation a scan may select. The handle, not the path, is the input.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InstallationCandidate {
+    pub selection_id: String,
+    pub game_key: String,
+    pub label: String,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ScanIssueKind {
+    Unreadable,
+    InvalidMetadata,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InstallationIssue {
+    pub label: String,
+    pub kind: ScanIssueKind,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InstallationScan {
+    pub candidates: Vec<InstallationCandidate>,
+    pub issues: Vec<InstallationIssue>,
+}
+
+/// One registration in the ordered list. `settings.available` means the paths
+/// were identified, not that they are qualified for a write.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ListedInstallation {
+    pub id: String,
+    pub game_key: String,
+    pub label: String,
+    pub selected: bool,
+    pub target: Availability,
+    pub settings: Availability,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -584,8 +638,9 @@ impl Workspace {
                 // and consumption re-binds this same spelling.
                 let resolved =
                     std::path::absolute(&path).map_err(|_| WireError::new(Code::InvalidPath))?;
-                let binding = marduk_platform::bind_installation(&resolved, &skyrim_se::LAYOUT)
-                    .map_err(root_error)?;
+                let layout = game(DEFAULT_GAME_KEY)?.layout;
+                let binding =
+                    marduk_platform::bind_installation(&resolved, &layout).map_err(root_error)?;
                 let (installation, data) = binding.identities();
                 self.selections
                     .insert_installation(resolved, installation.clone(), data.clone())
@@ -636,6 +691,21 @@ impl Workspace {
             Op::Status => {
                 let _: NoArgs = decode(request.args)?;
                 Ok(json(self.status()?)?)
+            }
+            Op::ScanInstallations => {
+                let _: NoArgs = decode(request.args)?;
+                let roots = marduk_platform::steam::client_roots();
+                Ok(json(self.scan_installations_at(&roots)?)?)
+            }
+            Op::ListInstallations => {
+                let _: NoArgs = decode(request.args)?;
+                Ok(json(self.list_installations()?)?)
+            }
+            Op::SelectInstallation => {
+                let args: SelectInstallationArgs = decode(request.args)?;
+                let id = parse_id(&args.installation_id)?;
+                let selected = self.select_installation(id)?;
+                Ok(json(self.status_from(Some(selected))?)?)
             }
             Op::ImportPreview => {
                 let args: ImportPreviewArgs = decode(request.args)?;
@@ -695,8 +765,14 @@ impl Workspace {
         // become the stored location.
         let selection =
             std::path::absolute(&path).map_err(|_| WireError::new(Code::InvalidPath))?;
-        let binding = marduk_platform::bind_installation(&selection, &skyrim_se::LAYOUT)
-            .map_err(root_error)?;
+        let game_key = picked.as_ref().map_or_else(
+            || DEFAULT_GAME_KEY.to_owned(),
+            |picked| picked.game_key.clone(),
+        );
+        let steamapps = picked.as_ref().and_then(|picked| picked.steamapps.clone());
+        let game = game(&game_key)?;
+        let binding =
+            marduk_platform::bind_installation(&selection, &game.layout).map_err(root_error)?;
         let (installation, data) = binding.identities();
         if picked
             .as_ref()
@@ -704,9 +780,159 @@ impl Workspace {
         {
             return Err(WireError::new(Code::TargetUnavailable));
         }
-        self.journal
-            .select_verified_installation(&selection, installation, data)
-            .map_err(deploy_error)
+        let previous = self.journal.selected_installation().map_err(deploy_error)?;
+        let selected = self
+            .journal
+            .select_verified_game_installation(
+                &selection,
+                &game_key,
+                steamapps.as_deref(),
+                installation,
+                data,
+            )
+            .map_err(deploy_error)?;
+        self.selection_changed(previous.as_ref(), &selected);
+        Ok(selected)
+    }
+
+    /// Report Steam's read-only observations and mint one-use handles for the
+    /// candidates that bind as this game. Nothing is registered or selected.
+    fn scan_installations_at(
+        &mut self,
+        client_roots: &[PathBuf],
+    ) -> Result<InstallationScan, WireError> {
+        let game = game(DEFAULT_GAME_KEY)?;
+        let scan = marduk_platform::steam::scan_libraries(client_roots, game.steam_app_id);
+        let mut candidates = Vec::new();
+        let mut pairs: Vec<(RootIdentity, RootIdentity)> = Vec::new();
+        for install in scan.installs {
+            if candidates.len() >= selection::MAX_SELECTIONS {
+                break;
+            }
+            let Ok(binding) = marduk_platform::bind_installation(&install.root, &game.layout)
+            else {
+                continue;
+            };
+            let (installation, data) = binding.identities();
+            if pairs
+                .iter()
+                .any(|(known, known_data)| known == installation && known_data == data)
+            {
+                continue;
+            }
+            let selection_id = self.selections.insert_installation_for(
+                game.key,
+                install.root,
+                installation.clone(),
+                data.clone(),
+                Some(install.steamapps),
+            )?;
+            pairs.push((installation.clone(), data.clone()));
+            candidates.push(InstallationCandidate {
+                selection_id: selection_id.to_string(),
+                game_key: game.key.to_owned(),
+                label: game.display_name.to_owned(),
+            });
+        }
+        let issues = scan
+            .issues
+            .into_iter()
+            .map(|issue| InstallationIssue {
+                label: issue.path.display().to_string(),
+                kind: match issue.kind {
+                    marduk_platform::steam::SteamIssueKind::Unreadable => ScanIssueKind::Unreadable,
+                    marduk_platform::steam::SteamIssueKind::InvalidMetadata => {
+                        ScanIssueKind::InvalidMetadata
+                    }
+                },
+            })
+            .collect();
+        Ok(InstallationScan { candidates, issues })
+    }
+
+    /// Synthetic scan with explicit client roots.
+    #[doc(hidden)]
+    pub fn proof_scan_installations(
+        &mut self,
+        client_roots: &[PathBuf],
+    ) -> Result<InstallationScan, WireError> {
+        self.scan_installations_at(client_roots)
+    }
+
+    /// Every registration in stable id order. Availability is observed now and
+    /// never persisted.
+    fn list_installations(&mut self) -> Result<Vec<ListedInstallation>, WireError> {
+        let records = self.journal.installations().map_err(deploy_error)?;
+        let mut listed = Vec::with_capacity(records.len());
+        for record in records {
+            let game = game(&record.game_key)?;
+            let target = match marduk_platform::reopen_installation(
+                &record.locator,
+                &game.layout,
+                &record.installation,
+                &record.data,
+            ) {
+                Ok(_) => Availability {
+                    available: true,
+                    blocker: None,
+                },
+                Err(error) => Availability {
+                    available: false,
+                    blocker: Some(root_error(error)),
+                },
+            };
+            let settings = match record.steamapps.as_deref().and_then(|steamapps| {
+                marduk_platform::steam::settings_paths(
+                    steamapps,
+                    game.steam_app_id,
+                    game.settings_directory,
+                )
+            }) {
+                Some(_) => Availability {
+                    available: true,
+                    blocker: None,
+                },
+                None => Availability {
+                    available: false,
+                    blocker: Some(WireError::with_message(
+                        Code::TargetUnavailable,
+                        "settings paths are unavailable; run Skyrim once from Steam and retry registration",
+                    )),
+                },
+            };
+            listed.push(ListedInstallation {
+                id: decimal(record.id),
+                game_key: record.game_key,
+                label: label(&record.locator),
+                selected: record.selected,
+                target,
+                settings,
+            });
+        }
+        Ok(listed)
+    }
+
+    /// Change only the selected registration. The record's files and journal
+    /// are untouched even when its root is currently unavailable.
+    fn select_installation(&mut self, id: u64) -> Result<SelectedInstallation, WireError> {
+        let previous = self.journal.selected_installation().map_err(deploy_error)?;
+        let selected = self
+            .journal
+            .select_installation(id)
+            .map_err(deploy_error)?
+            .ok_or_else(|| WireError::new(Code::InvalidRequest))?;
+        self.selection_changed(previous.as_ref(), &selected);
+        Ok(selected)
+    }
+
+    fn selection_changed(
+        &mut self,
+        before: Option<&SelectedInstallation>,
+        after: &SelectedInstallation,
+    ) {
+        if before.map(|selected| selected.id) != Some(after.id) {
+            self.selections.discard(Purpose::Installation);
+        }
     }
 
     fn status(&mut self) -> Result<WorkspaceStatus, WireError> {
@@ -1167,9 +1393,10 @@ impl Workspace {
     }
 
     fn reopen(&self, selected: &SelectedInstallation) -> Result<InstallationBinding, WireError> {
+        let game = game(&selected.game_key)?;
         marduk_platform::reopen_installation(
             &selected.locator,
-            &skyrim_se::LAYOUT,
+            &game.layout,
             &selected.installation,
             &selected.data,
         )
@@ -1177,8 +1404,8 @@ impl Workspace {
     }
 
     fn native_effects(&self, selected: &SelectedInstallation) -> Result<NativeEffects, WireError> {
-        NativeEffects::open(&self.app_data, &selected.locator, skyrim_se::LAYOUT)
-            .map_err(deploy_error)
+        let game = game(&selected.game_key)?;
+        NativeEffects::open(&self.app_data, &selected.locator, game.layout).map_err(deploy_error)
     }
 
     /// Proof-lane preview that bypasses the client availability gate.
@@ -1288,6 +1515,12 @@ impl SetupArgs {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct NoArgs {}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct SelectInstallationArgs {
+    installation_id: String,
+}
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -1951,8 +2184,12 @@ mod tests {
     #[test]
     fn app_data_root_is_the_identifier_under_the_os_data_directory() {
         let root = app_data_root_in(Path::new("/var/lib/user-data"));
-        assert_eq!(root, Path::new("/var/lib/user-data").join(APP_IDENTIFIER));
-        assert_eq!(root.file_name().unwrap(), APP_IDENTIFIER);
+        assert_eq!(
+            root,
+            Path::new("/var/lib/user-data")
+                .join(APP_IDENTIFIER)
+                .join("m2")
+        );
     }
 }
 

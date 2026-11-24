@@ -116,11 +116,19 @@ fn missing_sealed_rows_cannot_commit_a_generation() {
 }
 
 #[test]
-fn setup_cannot_deselect_pending_pair() {
+fn switching_registration_keeps_prior_recovery() {
     let (_dir, mut journal, op) = claimed_fixture();
+    let original = journal.selected_installation().unwrap().unwrap();
+    let other = journal
+        .select_verified_installation(Path::new("other"), &root(5), &root(6))
+        .expect("pending work on A does not prevent selecting B");
+    assert_ne!(original.id, other.id);
+    assert_eq!(journal.selected_installation().unwrap(), Some(other));
     assert_eq!(
-        journal.select_verified_installation(Path::new("other"), &root(5), &root(6)),
-        Err(DeployError::Busy)
+        journal
+            .select_verified_installation(Path::new("different-locator"), &root(1), &root(2))
+            .unwrap(),
+        original
     );
     root_state(&mut journal, Some(op), None);
 }
@@ -345,9 +353,18 @@ fn restore_seal_requires_the_committed_managed_identity() {
         .unwrap()
         .generation
         .unwrap();
+    let original = journal.selected_installation().unwrap().unwrap();
+    assert_eq!(original.active_generation, Some(generation.get()));
+    let other = journal
+        .select_verified_installation(Path::new("other"), &root(5), &root(6))
+        .expect("a committed deployment on A does not prevent selecting B");
+    assert_ne!(original.id, other.id);
+    assert_eq!(journal.selected_installation().unwrap(), Some(other));
     assert_eq!(
-        journal.select_verified_installation(Path::new("other"), &root(5), &root(6)),
-        Err(DeployError::ActiveDeployment)
+        journal
+            .select_verified_installation(Path::new("different-locator"), &root(1), &root(2))
+            .unwrap(),
+        original
     );
 
     let restore = journal

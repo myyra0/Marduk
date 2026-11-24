@@ -51,9 +51,28 @@ pub struct SelectedInstallation {
     pub locator: PathBuf,
     pub installation: RootIdentity,
     pub data: RootIdentity,
+    pub game_key: String,
+    /// The library that owned the verified Steam manifest, when one was bound.
+    pub steamapps: Option<PathBuf>,
     pub pending: Option<OperationStatus>,
     pub active_generation: Option<u64>,
 }
+
+/// One persisted installation row, selected or not.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InstallationRecord {
+    pub id: u64,
+    pub locator: PathBuf,
+    pub installation: RootIdentity,
+    pub data: RootIdentity,
+    pub game_key: String,
+    pub steamapps: Option<PathBuf>,
+    pub selected: bool,
+}
+
+/// Game key used by the path-only selection shape. A scanned registration
+/// passes its verified key through the metadata call instead.
+const DEFAULT_GAME_KEY: &str = "skyrim_se";
 
 impl OperationJournal {
     /// Open (and migrate) the shared catalog under the application data root.
@@ -90,10 +109,28 @@ impl OperationJournal {
     }
 
     /// Persist the verified Setup pair. A pending operation keeps its recorded
-    /// locator; a different pair cannot silently replace the lease.
+    /// locator and metadata; a different pair cannot silently replace the lease.
+    ///
+    /// This call keeps the path-only shape used by existing clients. It
+    /// selects the default game and no Steam metadata.
     pub fn select_verified_installation(
         &mut self,
         locator: &Path,
+        installation: &RootIdentity,
+        data: &RootIdentity,
+    ) -> Result<SelectedInstallation, DeployError> {
+        self.select_verified_game_installation(locator, DEFAULT_GAME_KEY, None, installation, data)
+    }
+
+    /// Persist a verified Setup pair with its game key and optional verified
+    /// Steam library. Switching away from a pending or active installation is
+    /// allowed; an existing row for the same pair keeps its original identity,
+    /// locator and metadata while it owns recorded recovery work.
+    pub fn select_verified_game_installation(
+        &mut self,
+        locator: &Path,
+        game_key: &str,
+        steamapps: Option<&Path>,
         installation: &RootIdentity,
         data: &RootIdentity,
     ) -> Result<SelectedInstallation, DeployError> {
@@ -101,26 +138,11 @@ impl OperationJournal {
         let installation_blob = encode_root(installation);
         let data_blob = encode_root(data);
         let location = encode_locator(locator);
+        let steamapps_blob = steamapps.map(encode_locator);
 
         let transaction = self.immediate()?;
-        let deselect: Option<(Option<i64>, Option<i64>)> = transaction
-            .query_row(
-                "SELECT l.pending_op, l.active_generation FROM installations i
-                 JOIN root_leases l ON l.data = i.data AND l.installation = i.installation
-                 WHERE i.selected = 1 AND (i.installation <> ?1 OR i.data <> ?2)",
-                params![installation_blob, data_blob],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )
-            .optional()
-            .map_err(|_| DeployError::Io)?;
-        if let Some((pending, active)) = deselect {
-            if pending.is_some() {
-                return Err(DeployError::Busy);
-            }
-            if active.is_some() {
-                return Err(DeployError::ActiveDeployment);
-            }
-        }
+        // A lease belongs to the data directory. A different installation root
+        // claiming a leased data directory is a rebind, never a second owner.
         let lease: Option<(Vec<u8>, Option<i64>, Option<i64>)> = transaction
             .query_row(
                 "SELECT installation, pending_op, active_generation FROM root_leases \
@@ -131,7 +153,7 @@ impl OperationJournal {
             .optional()
             .map_err(|_| DeployError::Io)?;
 
-        let keep_location = match lease {
+        let keep_metadata = match lease {
             Some((recorded, pending, active)) => {
                 if recorded != installation_blob {
                     return Err(if pending.is_some() {
@@ -153,30 +175,39 @@ impl OperationJournal {
                 [],
             )
             .map_err(|_| DeployError::Io)?;
-        if keep_location {
+        if keep_metadata {
+            // The row already exists for this pair; the conflict arm only
+            // restores its selection bit and leaves locator and metadata alone.
             transaction
                 .execute(
-                    "INSERT INTO installations (selected, location, installation, data) \
-                     VALUES (1, ?1, ?2, ?3) \
+                    "INSERT INTO installations \
+                     (selected, location, installation, data, game_key, steamapps) \
+                     VALUES (1, ?1, ?2, ?3, ?4, ?5) \
                      ON CONFLICT (installation, data) DO UPDATE SET selected = 1",
                     params![
                         location.as_slice(),
                         installation_blob.as_slice(),
-                        data_blob.as_slice()
+                        data_blob.as_slice(),
+                        game_key,
+                        steamapps_blob.as_deref()
                     ],
                 )
                 .map_err(|_| DeployError::Io)?;
         } else {
             transaction
                 .execute(
-                    "INSERT INTO installations (selected, location, installation, data) \
-                     VALUES (1, ?1, ?2, ?3) \
-                     ON CONFLICT (installation, data) \
-                     DO UPDATE SET selected = 1, location = excluded.location",
+                    "INSERT INTO installations \
+                     (selected, location, installation, data, game_key, steamapps) \
+                     VALUES (1, ?1, ?2, ?3, ?4, ?5) \
+                     ON CONFLICT (installation, data) DO UPDATE SET \
+                       selected = 1, location = excluded.location, \
+                       steamapps = COALESCE(excluded.steamapps, installations.steamapps)",
                     params![
                         location.as_slice(),
                         installation_blob.as_slice(),
-                        data_blob.as_slice()
+                        data_blob.as_slice(),
+                        game_key,
+                        steamapps_blob.as_deref()
                     ],
                 )
                 .map_err(|_| DeployError::Io)?;
@@ -184,6 +215,82 @@ impl OperationJournal {
         let selected = read_selected(&transaction)?.ok_or(DeployError::Io)?;
         transaction.commit().map_err(|_| DeployError::Io)?;
         Ok(selected)
+    }
+
+    /// Every persisted installation, ordered by ascending stable id.
+    pub fn installations(&mut self) -> Result<Vec<InstallationRecord>, DeployError> {
+        let read = self.connection.transaction().map_err(|_| DeployError::Io)?;
+        let mut statement = read
+            .prepare(
+                "SELECT id, location, installation, data, game_key, steamapps, selected \
+                 FROM installations ORDER BY id",
+            )
+            .map_err(|_| DeployError::Io)?;
+        let rows = statement
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, Vec<u8>>(1)?,
+                    row.get::<_, Vec<u8>>(2)?,
+                    row.get::<_, Vec<u8>>(3)?,
+                    row.get::<_, String>(4)?,
+                    row.get::<_, Option<Vec<u8>>>(5)?,
+                    row.get::<_, i64>(6)?,
+                ))
+            })
+            .map_err(|_| DeployError::Io)?;
+        let mut records = Vec::new();
+        for row in rows {
+            let (id, location, installation, data, game_key, steamapps, selected) =
+                row.map_err(|_| DeployError::Io)?;
+            records.push(InstallationRecord {
+                id: positive(id)?,
+                locator: decode_locator(&location).ok_or(DeployError::Io)?,
+                installation: decode_root(&installation)?,
+                data: decode_root(&data)?,
+                game_key,
+                steamapps: steamapps
+                    .map(|blob| decode_locator(&blob).ok_or(DeployError::Io))
+                    .transpose()?,
+                selected: selected == 1,
+            });
+        }
+        drop(statement);
+        read.commit().map_err(|_| DeployError::Io)?;
+        Ok(records)
+    }
+
+    /// Change only the selection bit of an existing registration. `None` means
+    /// no row has that id.
+    pub fn select_installation(
+        &mut self,
+        id: u64,
+    ) -> Result<Option<SelectedInstallation>, DeployError> {
+        let _guard = self.lock()?;
+        let id = sql_id(id)?;
+        let transaction = self.immediate()?;
+        let exists: bool = transaction
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM installations WHERE id = ?1)",
+                [id],
+                |row| row.get(0),
+            )
+            .map_err(|_| DeployError::Io)?;
+        if !exists {
+            return Ok(None);
+        }
+        transaction
+            .execute(
+                "UPDATE installations SET selected = 0 WHERE selected = 1",
+                [],
+            )
+            .map_err(|_| DeployError::Io)?;
+        transaction
+            .execute("UPDATE installations SET selected = 1 WHERE id = ?1", [id])
+            .map_err(|_| DeployError::Io)?;
+        let selected = read_selected(&transaction)?.ok_or(DeployError::Io)?;
+        transaction.commit().map_err(|_| DeployError::Io)?;
+        Ok(Some(selected))
     }
 
     /// Read the selected installation, its locator and the lease state.
@@ -202,9 +309,18 @@ impl OperationJournal {
 }
 
 fn read_selected(connection: &Connection) -> Result<Option<SelectedInstallation>, DeployError> {
-    let row: Option<(i64, Vec<u8>, Vec<u8>, Vec<u8>, Option<i64>, Option<i64>)> = connection
+    let row: Option<(
+        i64,
+        Vec<u8>,
+        Vec<u8>,
+        Vec<u8>,
+        String,
+        Option<Vec<u8>>,
+        Option<i64>,
+        Option<i64>,
+    )> = connection
         .query_row(
-            "SELECT i.id, i.location, i.installation, i.data, \
+            "SELECT i.id, i.location, i.installation, i.data, i.game_key, i.steamapps, \
              l.pending_op, l.active_generation \
              FROM installations i \
              LEFT JOIN root_leases l \
@@ -219,12 +335,14 @@ fn read_selected(connection: &Connection) -> Result<Option<SelectedInstallation>
                     row.get(3)?,
                     row.get(4)?,
                     row.get(5)?,
+                    row.get(6)?,
+                    row.get(7)?,
                 ))
             },
         )
         .optional()
         .map_err(|_| DeployError::Io)?;
-    let Some((id, location, installation, data, pending, active)) = row else {
+    let Some((id, location, installation, data, game_key, steamapps, pending, active)) = row else {
         return Ok(None);
     };
 
@@ -244,6 +362,10 @@ fn read_selected(connection: &Connection) -> Result<Option<SelectedInstallation>
         locator,
         installation,
         data,
+        game_key,
+        steamapps: steamapps
+            .map(|blob| decode_locator(&blob).ok_or(DeployError::Io))
+            .transpose()?,
         pending,
         active_generation,
     }))
@@ -1079,9 +1201,9 @@ fn ensure_installation(
     }
     connection
         .execute(
-            "INSERT INTO installations (selected, location, installation, data) \
-             VALUES (0, ?1, ?2, ?3)",
-            params![empty_locator(), installation, data],
+            "INSERT INTO installations (selected, location, installation, data, game_key) \
+             VALUES (0, ?1, ?2, ?3, ?4)",
+            params![empty_locator(), installation, data, DEFAULT_GAME_KEY],
         )
         .map_err(|_| DeployError::Io)?;
     Ok(connection.last_insert_rowid())

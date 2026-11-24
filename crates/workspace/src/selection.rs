@@ -61,9 +61,11 @@ pub enum Selection {
 /// A picked installation plus the identity pair verified when it was picked.
 #[derive(Debug)]
 pub(crate) struct PickedInstallation {
+    pub game_key: String,
     pub path: PathBuf,
     pub installation: RootIdentity,
     pub data: RootIdentity,
+    pub steamapps: Option<PathBuf>,
 }
 
 #[derive(Debug)]
@@ -73,7 +75,7 @@ pub(crate) enum Source {
 }
 
 /// Bounds process memory if a client keeps opening pickers without consuming.
-const MAX_SELECTIONS: usize = 32;
+pub(crate) const MAX_SELECTIONS: usize = 32;
 
 pub(crate) struct SelectionStore {
     next: u64,
@@ -104,13 +106,32 @@ impl SelectionStore {
         installation: RootIdentity,
         data: RootIdentity,
     ) -> Result<SelectionId, WireError> {
+        self.insert_installation_for(
+            marduk_games::DEFAULT_GAME_KEY,
+            path,
+            installation,
+            data,
+            None,
+        )
+    }
+
+    pub(crate) fn insert_installation_for(
+        &mut self,
+        game_key: &str,
+        path: PathBuf,
+        installation: RootIdentity,
+        data: RootIdentity,
+        steamapps: Option<PathBuf>,
+    ) -> Result<SelectionId, WireError> {
         let absolute = std::path::absolute(&path).map_err(|_| WireError::new(Code::InvalidPath))?;
         Ok(self.insert(
             Purpose::Installation,
             Source::Installation(PickedInstallation {
+                game_key: game_key.to_owned(),
                 path: absolute,
                 installation,
                 data,
+                steamapps,
             }),
         ))
     }
@@ -140,6 +161,11 @@ impl SelectionStore {
             return Err(WireError::new(Code::InvalidRequest));
         }
         Ok(entry.source)
+    }
+
+    /// Drop every outstanding handle of one purpose.
+    pub(crate) fn discard(&mut self, purpose: Purpose) {
+        self.entries.retain(|_, entry| entry.purpose != purpose);
     }
 }
 

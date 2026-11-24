@@ -57,7 +57,7 @@ impl Fixture {
     }
 
     fn app_root(&self) -> PathBuf {
-        self.data.join("com.marduk.desktop")
+        marduk_workspace::app_data_root_in(&self.data)
     }
 
     fn game_dir(&self) -> &str {
