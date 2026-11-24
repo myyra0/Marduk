@@ -1,11 +1,12 @@
 //! Bound-route private view primitives: wrapper probe, materialised shadow,
-//! winner overlay, settings bindings, managed spawn and capture.
+//! winner links, settings bindings, managed spawn and capture.
 //!
 //! A view is an independent copy of one installation exposed at its canonical
-//! game root inside a `bwrap` namespace. Nothing here links, symlinks or writes
-//! the library, the profile originals or the clean installation. The caller owns
-//! the durable launch record and the decision to prepare; this module owns the
-//! filesystem and process work and reports typed outcomes.
+//! game root inside a `bwrap` namespace. The copy never aliases the clean
+//! installation, and the prepared manifest records every winner name so capture
+//! can leave it alone. Winner names are hardlinks to the approved library
+//! payload: a write through the view is a write to that mod file, not a copy of
+//! it. The clean installation is never an effect destination.
 //!
 //! `docs/contracts/m2-deployment-and-launch.md` owns the guarantees; the
 //! manifests, process-group observation and capture here only enforce them.
@@ -37,6 +38,12 @@ pub struct RouteProof;
 /// `FICLONE` from `linux/fs.h`: `_IOW(0x94, 9, int)`.
 const FICLONE: libc::c_ulong = 0x4004_9409;
 
+/// Marker namespace for a prepared name that is a hardlink to the approved
+/// library file. The entry is recorded in the durable manifest so capture can
+/// skip it after a restart: the bytes already live in the mod, and copying the
+/// name into the output role would duplicate the mod payload.
+const MOD_LINK_PREFIX: &[u8] = b"linked/";
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ViewError {
     /// The wrapper binary is missing or cannot be executed.
@@ -51,6 +58,9 @@ pub enum ViewError {
     EscapingSymlink,
     /// A special file cannot be represented in the view.
     UnsupportedObject,
+    /// The library and the view root cannot share one link domain, so a winner
+    /// cannot be linked and is never copied instead.
+    CrossDevice,
     /// The source bytes no longer match the reviewed fingerprint.
     SourceChanged,
     InvalidPath,
@@ -67,6 +77,7 @@ impl ViewError {
             Self::MissingSettings => "a required settings role is unavailable",
             Self::EscapingSymlink => "a symlink would alias the original tree",
             Self::UnsupportedObject => "the game tree holds an unsupported object",
+            Self::CrossDevice => "the library and the view are not one link domain",
             Self::SourceChanged => "the library payload changed before preparation",
             Self::InvalidPath => "the view path is not independent of the game root",
             Self::Io => "a private view operation failed",
@@ -81,7 +92,11 @@ pub struct SettingsBinding {
     pub view: PathBuf,
 }
 
-/// One winner copied over the shadow at its exact relative path.
+/// One winner published over the shadow at its exact relative path.
+///
+/// `source` is the approved library payload. Preparation links it, so a write
+/// through the view reaches that mod file in place; the plan never carries a
+/// private copy of the payload.
 #[derive(Clone, Debug)]
 pub struct OverlayFile {
     pub source: PathBuf,
@@ -92,6 +107,10 @@ pub struct OverlayFile {
 
 /// Everything preparation needs. The caller has already bound the installation
 /// and resolved the winners against one profile revision.
+///
+/// The overlay list is the plan's record of the mod-link paths: every entry
+/// becomes a hardlink in the view and a `linked/` manifest entry that capture
+/// skips.
 #[derive(Clone, Debug)]
 pub struct ViewPlan {
     pub game_root: PathBuf,
@@ -157,11 +176,17 @@ pub fn probe(program: &Path) -> Result<RouteProof, ViewError> {
     Ok(RouteProof)
 }
 
-/// Materialise `plan.view_root` from the bound installation, overlay the
-/// resolved winner bytes and return the prepared manifest.
+/// Materialise `plan.view_root` from the bound installation, link the resolved
+/// winners and return the prepared manifest.
 ///
 /// The view root must be independent of the game root. A previous partial view
 /// for the same launch is removed first, so a retry starts from a clean tree.
+///
+/// A winner is a hardlink to the approved library file: the vanilla copy at
+/// that path is removed, the library inode is linked in, and the linked name is
+/// checked against the resolved identity and digest. A refused link (different
+/// filesystem or a link-capable-domain error) refuses the route; the payload is
+/// never copied as a fallback.
 pub fn prepare(plan: &ViewPlan) -> Result<Vec<ManifestEntry>, ViewError> {
     if overlaps(&plan.game_root, &plan.view_root) {
         return Err(ViewError::InvalidPath);
@@ -207,26 +232,49 @@ pub fn prepare(plan: &ViewPlan) -> Result<Vec<ManifestEntry>, ViewError> {
     }
 
     let data_view = root.join(&plan.data_name);
+    let mut manifest = Vec::new();
+    let mut mod_links = std::collections::BTreeSet::new();
     for overlay in &plan.overlay {
         let destination = join_relative(&data_view, &overlay.relative)?;
         if let Some(parent) = destination.parent() {
             fs::create_dir_all(parent).map_err(|_| ViewError::Io)?;
         }
-        if destination.exists() {
-            fs::remove_file(&destination).map_err(|_| ViewError::Io)?;
+        match fs::remove_file(&destination) {
+            Ok(()) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(_) => return Err(ViewError::Io),
         }
-        let (len, sha256) = clone_file(&overlay.source, &destination)?;
-        if len != overlay.len || sha256 != overlay.sha256 {
-            let _ = fs::remove_file(&destination);
-            return Err(ViewError::SourceChanged);
-        }
+        fs::hard_link(&overlay.source, &destination).map_err(|error| {
+            match error.raw_os_error() {
+                Some(libc::EXDEV) | Some(libc::EPERM) | Some(libc::EOPNOTSUPP) => {
+                    ViewError::CrossDevice
+                }
+                _ => ViewError::Io,
+            }
+        })?;
+        let linked = verify_linked(overlay, &destination)?;
+        let mut key = format!("root/{}/", plan.data_name).into_bytes();
+        key.extend_from_slice(overlay.relative.as_bytes());
+        mod_links.insert(key.clone());
+        let mut link = MOD_LINK_PREFIX.to_vec();
+        link.extend_from_slice(&key);
+        manifest.push(ManifestEntry {
+            path: link,
+            len: linked.len(),
+            mtime: linked.mtime(),
+            mtime_nsec: linked.mtime_nsec() as u32,
+        });
     }
 
-    let mut manifest = Vec::new();
-    walk_files(&root, b"root/", &mut manifest)?;
+    walk_files(&root, b"root/", &mod_links, &mut manifest)?;
     for setting in &plan.settings {
         let prefix = format!("settings/{}/", setting.role);
-        walk_files(&setting.view, prefix.as_bytes(), &mut manifest)?;
+        walk_files(
+            &setting.view,
+            prefix.as_bytes(),
+            &std::collections::BTreeSet::new(),
+            &mut manifest,
+        )?;
     }
     manifest.sort_by(|left, right| left.path.cmp(&right.path));
     Ok(manifest)
@@ -236,10 +284,13 @@ pub fn prepare(plan: &ViewPlan) -> Result<Vec<ManifestEntry>, ViewError> {
 /// recorded output role, preserving their relative paths.
 ///
 /// Repeat capture writes the same bytes to the same names; it never appends or
-/// duplicates. Capture walks the data root and every settings role only.
+/// duplicates. Capture walks the data root and every settings role only, and
+/// never a name the manifest records as a mod link: that name is the library
+/// inode, so an edit already landed in the mod.
 pub fn capture(plan: &ViewPlan, manifest: &[ManifestEntry]) -> Result<Vec<Vec<u8>>, ViewError> {
     let known: std::collections::BTreeMap<&[u8], (u64, i64, u32)> = manifest
         .iter()
+        .filter(|entry| !is_mod_link(&entry.path))
         .map(|entry| {
             (
                 entry.path.as_slice(),
@@ -247,6 +298,12 @@ pub fn capture(plan: &ViewPlan, manifest: &[ManifestEntry]) -> Result<Vec<Vec<u8
             )
         })
         .collect();
+    let mut mod_links = std::collections::BTreeSet::new();
+    for entry in manifest {
+        if let Some(key) = entry.path.strip_prefix(MOD_LINK_PREFIX) {
+            mod_links.insert(key.to_vec());
+        }
+    }
     let mut captured = Vec::new();
     let data_relative = plan.view_root.join("root").join(&plan.data_name);
     capture_area(
@@ -254,6 +311,7 @@ pub fn capture(plan: &ViewPlan, manifest: &[ManifestEntry]) -> Result<Vec<Vec<u8
         format!("root/{}/", plan.data_name).as_bytes(),
         &plan.output_directory.join(&plan.data_name),
         &known,
+        &mod_links,
         &mut captured,
     )?;
     for setting in &plan.settings {
@@ -262,10 +320,15 @@ pub fn capture(plan: &ViewPlan, manifest: &[ManifestEntry]) -> Result<Vec<Vec<u8
             format!("settings/{}/", setting.role).as_bytes(),
             &plan.output_directory.join(&setting.role),
             &known,
+            &mod_links,
             &mut captured,
         )?;
     }
     Ok(captured)
+}
+
+fn is_mod_link(path: &[u8]) -> bool {
+    path.starts_with(MOD_LINK_PREFIX)
 }
 
 fn capture_area(
@@ -273,6 +336,7 @@ fn capture_area(
     key_prefix: &[u8],
     output_root: &Path,
     known: &std::collections::BTreeMap<&[u8], (u64, i64, u32)>,
+    mod_links: &std::collections::BTreeSet<Vec<u8>>,
     captured: &mut Vec<Vec<u8>>,
 ) -> Result<(), ViewError> {
     let mut entries = Vec::new();
@@ -288,6 +352,9 @@ fn capture_area(
     for (relative, source, len, mtime, mtime_nsec) in entries {
         let mut key = key_prefix.to_vec();
         key.extend_from_slice(&relative);
+        if mod_links.contains(&key) {
+            continue;
+        }
         let changed =
             known
                 .get(key.as_slice())
@@ -455,6 +522,51 @@ fn copy_tree(source: &Path, destination: &Path) -> Result<(), ViewError> {
     Ok(())
 }
 
+/// Prove that the prepared name is the approved library inode with the reviewed
+/// bytes. A mismatch removes the name (it is the library link, never a copy) and
+/// reports the source as changed.
+fn verify_linked(overlay: &OverlayFile, destination: &Path) -> Result<fs::Metadata, ViewError> {
+    let source = fs::symlink_metadata(&overlay.source).map_err(|_| ViewError::SourceChanged)?;
+    let linked = fs::symlink_metadata(destination).map_err(|_| ViewError::Io)?;
+    if !linked.is_file() || (linked.dev(), linked.ino()) != (source.dev(), source.ino()) {
+        let _ = fs::remove_file(destination);
+        return Err(ViewError::SourceChanged);
+    }
+    let (len, sha256) = digest_file(destination)?;
+    if len != overlay.len || sha256 != overlay.sha256 {
+        let _ = fs::remove_file(destination);
+        return Err(ViewError::SourceChanged);
+    }
+    Ok(linked)
+}
+
+/// Length and SHA-256 of one regular file, opened without following a link.
+fn digest_file(path: &Path) -> Result<(u64, [u8; 32]), ViewError> {
+    let mut input = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(path)
+        .map_err(|_| ViewError::Io)?;
+    let metadata = input.metadata().map_err(|_| ViewError::Io)?;
+    if !metadata.is_file() {
+        return Err(ViewError::UnsupportedObject);
+    }
+    let mut hasher = Sha256::new();
+    let mut buffer = [0u8; 64 * 1024];
+    let mut len = 0u64;
+    loop {
+        let read = input.read(&mut buffer).map_err(|_| ViewError::Io)?;
+        if read == 0 {
+            break;
+        }
+        hasher.update(&buffer[..read]);
+        len += read as u64;
+    }
+    let mut sha256 = [0u8; 32];
+    sha256.copy_from_slice(&hasher.finalize());
+    Ok((len, sha256))
+}
+
 /// Copy one regular file, trying a reflink first. Metadata (mode and mtime) is
 /// applied before success is reported. The returned digest is of the bytes that
 /// actually landed in the destination.
@@ -592,10 +704,18 @@ fn apply_metadata(file: &File, metadata: &fs::Metadata) -> Result<(), ViewError>
     Ok(())
 }
 
-fn walk_files(root: &Path, prefix: &[u8], out: &mut Vec<ManifestEntry>) -> Result<(), ViewError> {
+fn walk_files(
+    root: &Path,
+    prefix: &[u8],
+    skip: &std::collections::BTreeSet<Vec<u8>>,
+    out: &mut Vec<ManifestEntry>,
+) -> Result<(), ViewError> {
     walk_regular(root, |relative, _path, metadata| {
         let mut path = prefix.to_vec();
         path.extend_from_slice(relative);
+        if skip.contains(&path) {
+            return;
+        }
         out.push(ManifestEntry {
             path,
             len: metadata.len(),

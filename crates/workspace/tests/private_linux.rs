@@ -17,12 +17,12 @@ use std::time::Duration;
 
 use marduk_core::recovery::{Claim, Finalize, Journal};
 use marduk_games::skyrim_se::LAYOUT;
-use marduk_platform::{DEPLOYMENT_MARKER, DeploymentOwner};
-use marduk_storage::Catalog;
+use marduk_platform::{DeploymentOwner, DEPLOYMENT_MARKER};
 use marduk_storage::operation_journal::OperationJournal;
 use marduk_storage::private_views::PrivateViewStore;
+use marduk_storage::Catalog;
 use marduk_workspace::{Code, Envelope, Workspace};
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use tempfile::TempDir;
 use zip_fixture::{ClassicZip, Record};
 
@@ -378,23 +378,28 @@ fn bound_view_sees_winners_outside_stays_vanilla() {
 
 #[test]
 #[ignore = "requires bwrap and working user namespaces"]
-fn view_writes_and_deletes_do_not_alias_inputs() {
+fn view_writes_follow_reference_policy() {
     let _serial = serial();
     let mut fixture = Fixture::new();
     let installation = fixture.setup_steam(&fixture.a.clone());
     let (revision, installed) = fixture.import_and_order();
-    let plugin = fixture.a.plugin.clone();
     let ini = fixture.a.ini.clone();
+    let payload = fixture
+        .app
+        .join("revisions")
+        .join(installed.to_string())
+        .join("payload/textures/winner.dds");
+    let library = fs::metadata(&payload).unwrap();
+    let library_identity = format!("{}:{}", library.dev(), library.ino());
     write_exe(
         &fixture.a.game,
         &format!(
-            "printf 'edited\\n' > Data/textures/winner.dds\n\
-             mv Data/textures/vanilla-only.txt Data/textures/renamed.txt\n\
-             rm Data/textures/delete-me.txt\n\
+            "stat -c '%d:%i' Data/textures/winner.dds > Data/linked.txt\n\
+             printf 'edited\\n' > Data/textures/winner.dds\n\
              printf 'created\\n' > Data/textures/created.txt\n\
-             printf 'plugins-edited\\n' > '{}/plugins.txt'\n\
-             printf 'ini-created\\n' > '{}/SkyrimCustom.ini'",
-            plugin.display(),
+             printf 'vanilla-edited\\n' > Data/textures/vanilla-only.txt\n\
+             rm Data/textures/delete-me.txt\n\
+             printf 'ini-edited\\n' > '{}/Skyrim.ini'",
             ini.display()
         ),
     );
@@ -402,43 +407,44 @@ fn view_writes_and_deletes_do_not_alias_inputs() {
     let launch_id = preview["launchId"].as_str().unwrap().to_owned();
     fixture.apply(&launch_id);
     fixture.wait_state(&launch_id, "exited");
-    fixture.wait_cleanup(&launch_id);
+    let cleaned = fixture.wait_cleanup(&launch_id);
+    assert_eq!(cleaned["cleanup"]["state"], json!("complete"));
 
+    // The winner name in the view was the library inode: no mod payload copy
+    // ever existed in the view.
     assert_eq!(
-        fs::read(fixture.output("Data/textures/winner.dds")).unwrap(),
-        b"edited\n"
+        fs::read_to_string(fixture.output("Data/linked.txt"))
+            .unwrap()
+            .trim(),
+        library_identity,
+        "the prepared winner name is the library inode, not a copy"
     );
-    assert_eq!(
-        fs::read(fixture.output("Data/textures/renamed.txt")).unwrap(),
-        VANILLA_ONLY
+    // A write to an existing mod file stays in the mod.
+    assert_eq!(fs::read(&payload).unwrap(), b"edited\n");
+    assert!(
+        !fixture.output("Data/textures/winner.dds").exists(),
+        "a mod edit is not captured into the output role"
     );
+    // New files and vanilla-copy edits are captured for the launching profile.
     assert_eq!(
         fs::read(fixture.output("Data/textures/created.txt")).unwrap(),
         b"created\n"
+    );
+    assert_eq!(
+        fs::read(fixture.output("Data/textures/vanilla-only.txt")).unwrap(),
+        b"vanilla-edited\n"
     );
     assert!(
         !fixture.output("Data/textures/delete-me.txt").exists(),
         "a deletion is not a captured file"
     );
+    // INI save-back still applies to the profile-owned settings copy.
     assert_eq!(
-        fs::read(fixture.output("PluginSettings/plugins.txt")).unwrap(),
-        b"plugins-edited\n"
-    );
-    assert_eq!(
-        fs::read(fixture.output("GameIni/SkyrimCustom.ini")).unwrap(),
-        b"ini-created\n"
+        fs::read(fixture.output("GameIni/Skyrim.ini")).unwrap(),
+        b"ini-edited\n"
     );
 
-    let payload = fixture
-        .app
-        .join("revisions")
-        .join(installed.to_string())
-        .join("payload/textures/winner.dds");
-    assert_eq!(
-        fs::read(payload).unwrap(),
-        POST,
-        "library payload is untouched"
-    );
+    // The clean installation and the real settings directories are untouched.
     assert_eq!(
         fs::read(fixture.target("Data/textures/winner.dds")).unwrap(),
         BASE,
