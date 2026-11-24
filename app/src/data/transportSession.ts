@@ -1,0 +1,768 @@
+/**
+ * Transport-backed workspace session for the desktop client.
+ *
+ * The session keeps three things between calls: the last authoritative status,
+ * the reviewed deployment plan and the prepared import. All three are dropped
+ * as soon as status proves them stale, so a screen can never apply a plan or an
+ * import from an older revision. Nothing here fabricates state: every field in
+ * the projection is either a backend value or an empty value the view model
+ * requires.
+ */
+
+import { describeBlocker } from '../format';
+import {
+  isTransportFault,
+  type ProgressFaultHandler,
+  type ProgressHandler,
+  type WorkspaceTransport,
+} from '../transport/client';
+import type {
+  Availability,
+  Code,
+  Envelope,
+  Id,
+  LaunchDiscard,
+  LaunchRecord,
+  Operation,
+  Prepared,
+  Preview,
+  Recover,
+  RestoreResult,
+  Revision,
+  WireError,
+  WorkspaceStatus,
+} from '../transport/wire';
+import type {
+  ConflictFile,
+  Installation,
+  ModDefinition,
+  PendingRecovery,
+  Profile,
+  ProfileEntry,
+  Settings,
+  WorkspaceData,
+} from './model';
+
+/** Deployment and import refusals that make the held plan or import dead. */
+export const INVALIDATING_CODES = [
+  'StalePlan',
+  'StageChanged',
+  'UnknownImport',
+  'ImportNotPrepared',
+] as const;
+
+export type InvalidatingCode = (typeof INVALIDATING_CODES)[number];
+
+export type SessionCapability = 'import' | 'deploy' | 'restore' | 'recover' | 'launch';
+
+/** The plan or import that was held and has now been discarded. */
+export type SessionState = {
+  status: WorkspaceStatus;
+  data: WorkspaceData;
+  preview: Preview | null;
+  prepared: Prepared | null;
+};
+
+/**
+ * A typed outcome a caller can branch on. `invalidated` always carries the
+ * refreshed state so the caller can render the new revision and review again;
+ * `unavailable` never sent the command.
+ */
+export type SessionFailure =
+  | {
+      kind: 'unavailable';
+      capability: SessionCapability;
+      blocker: WireError | null;
+      detail: string;
+    }
+  | { kind: 'cancelled'; selection: 'installation' | 'archive' }
+  | { kind: 'invalidated'; code: Code | null; error: WireError | null; state: SessionState }
+  | { kind: 'rejected'; error: WireError; state: SessionState | null }
+  | { kind: 'busy'; operation: Operation | null; state: SessionState }
+  | { kind: 'invalid-request'; detail: string; state: SessionState | null }
+  | { kind: 'fault'; message: string; state: SessionState | null };
+
+export type SessionResult<T> = { ok: true; value: T } | { ok: false; failure: SessionFailure };
+
+export type DeployOutcome = { operation: Operation; state: SessionState | null };
+export type RestoreOutcome = { restore: RestoreResult; state: SessionState | null };
+export type RecoverOutcome = { recovered: Recover; state: SessionState | null };
+export type LaunchOutcome = { record: LaunchRecord; state: SessionState | null };
+
+export type TransportLaunch = { kind: 'game' | 'tool'; id?: Id };
+
+export type TransportSessionOptions = {
+  /** Executable `launch()` requests; the game is the default. */
+  launchExecutable?: TransportLaunch;
+  /** A progress channel fault means reload status; it never retries the write. */
+  onProgressFault?: ProgressFaultHandler;
+};
+
+export interface TransportSession {
+  status(): Promise<SessionResult<SessionState>>;
+  bindInstallation(): Promise<SessionResult<SessionState>>;
+  importArchive(name: string): Promise<SessionResult<SessionState>>;
+  reorderMembers(
+    atRevision: Revision,
+    memberIds: readonly Id[],
+  ): Promise<SessionResult<SessionState>>;
+  reviewDeploy(): Promise<SessionResult<SessionState>>;
+  applyDeploy(planId: Id, onProgress?: ProgressHandler): Promise<SessionResult<DeployOutcome>>;
+  restore(onProgress?: ProgressHandler): Promise<SessionResult<RestoreOutcome>>;
+  recover(): Promise<SessionResult<RecoverOutcome>>;
+  launch(): Promise<SessionResult<LaunchOutcome>>;
+  operation(operationId: Id): Promise<SessionResult<Operation>>;
+  launchStatus(launchId: Id): Promise<SessionResult<LaunchRecord>>;
+  launchCleanup(launchId: Id): Promise<SessionResult<LaunchRecord>>;
+  launchDiscard(launchId: Id): Promise<SessionResult<LaunchDiscard>>;
+}
+
+const DEFAULT_SETTINGS: Settings = {
+  theme: 'dark',
+  accent: 'amber',
+  density: 'comfortable',
+  interfaceScale: 100,
+  showPlay: true,
+  showDeploymentState: true,
+  compactButtons: false,
+  showStatusBar: true,
+  deploySettingsFiles: false,
+  warnMissingMasters: true,
+  deployMethod: 'hardlink',
+  restoreSettingsFiles: false,
+  confirmRestore: true,
+  retainOriginals: '7',
+  clearArchiveAfterInstall: false,
+  importNewModsDisabled: false,
+  defaultInstallName: 'mod-name',
+  maxConcurrentDownloads: 4,
+  speedLimit: 'unlimited',
+  nexusServer: 'automatic',
+  useNxm: false,
+  maxExtractions: 2,
+  cpuThreads: 'half',
+  lowPriorityExtractions: false,
+};
+
+function libraryFrom(status: WorkspaceStatus): ModDefinition[] {
+  return status.profile.members.map((member) => ({
+    id: member.id,
+    name: member.displayName,
+    version: '',
+    category: '',
+    source: '',
+    author: '',
+    installedAt: '',
+    size: '',
+    notes: '',
+    missingMaster: null,
+    files: [],
+  }));
+}
+
+function profileFrom(status: WorkspaceStatus): Profile {
+  const entries: ProfileEntry[] = status.profile.members.map((member) => ({
+    kind: 'mod',
+    modId: member.id,
+    enabled: member.enabled,
+    pinned: false,
+  }));
+  return {
+    id: status.profile.id,
+    // The wire snapshot carries no profile name; its stable ID is the only label.
+    name: status.profile.id,
+    entries,
+    // Only this catalog's active generation means its profile is deployed; a
+    // marker owned by another catalog is not this profile's deployment.
+    deployedAt: status.activeGenerationId,
+  };
+}
+
+function installationFrom(status: WorkspaceStatus): Installation | null {
+  if (status.installation === null) {
+    return null;
+  }
+  return {
+    id: status.installation.id,
+    label: status.installation.label,
+    path: '',
+    source: '',
+    version: '',
+    monogram: '',
+    detected: false,
+  };
+}
+
+function pendingRecoveryFrom(status: WorkspaceStatus): PendingRecovery | null {
+  const pending = status.pending;
+  if (pending === null) {
+    return null;
+  }
+  return {
+    operationId: pending.id,
+    kind: pending.kind,
+    phase: pending.phase,
+    progress:
+      pending.retained.length === 0
+        ? pending.phase
+        : `${pending.retained.length} retained ${
+            pending.retained.length === 1 ? 'entry' : 'entries'
+          }`,
+    target: status.installation?.label ?? '',
+    started: '',
+    blocker: pending.blocker === null ? '' : describeBlocker(pending.blocker),
+  };
+}
+
+function conflictsFrom(preview: Preview | null | undefined): ConflictFile[] {
+  if (preview === null || preview === undefined) {
+    return [];
+  }
+  // A preview lists every target; only competing candidates are conflicts.
+  return preview.files
+    .filter((file) => file.candidates.length > 1)
+    .map((file) => ({
+      path: file.target.path,
+      winnerId: file.winner,
+      candidates: [...file.candidates],
+    }));
+}
+
+/**
+ * Project one authoritative status into the view model.
+ *
+ * Only fields the backend actually sends are populated. Library rows carry no
+ * author, version, category, files or conflict claims; conflicts exist only
+ * when a deployment preview is supplied.
+ */
+export function toDisplayState(
+  status: WorkspaceStatus,
+  preview?: Preview | null,
+): WorkspaceData {
+  const installation = installationFrom(status);
+  return {
+    library: libraryFrom(status),
+    conflicts: conflictsFrom(preview),
+    profiles: [profileFrom(status)],
+    activeProfileId: status.profile.id,
+    installations: installation === null ? [] : [installation],
+    activeInstallationId: installation?.id ?? '',
+    libraryPath: '',
+    downloadsPath: '',
+    cachePath: '',
+    plugins: [],
+    archives: [],
+    saves: [],
+    tools: [],
+    downloads: [],
+    browse: [],
+    collections: [],
+    providers: [],
+    capturedFiles: [],
+    dataEntries: [],
+    pendingRecovery: pendingRecoveryFrom(status),
+    settings: {
+      ...DEFAULT_SETTINGS,
+      // linux_hardlink is the only physical mode the client may request. When
+      // none is offered, the view model's other value is copy; it is not a
+      // capability this client asks the backend for.
+      deployMethod: status.modes.physical === 'linux_hardlink' ? 'hardlink' : 'copy',
+    },
+    lastDeployedAt: status.activeGenerationId,
+  };
+}
+
+type Call<T> =
+  | { ok: true; value: T }
+  | { ok: false; error: WireError }
+  | { ok: false; fault: string };
+
+function messageOf(error: unknown): string {
+  if (isTransportFault(error) || error instanceof Error) {
+    return error.message.length > 0 ? error.message : 'The transport failed.';
+  }
+  return 'The transport failed.';
+}
+
+async function call<T>(run: () => Promise<Envelope<T>>): Promise<Call<T>> {
+  try {
+    const envelope = await run();
+    if (envelope.ok) {
+      return { ok: true, value: envelope.result };
+    }
+    return { ok: false, error: envelope.error };
+  } catch (error) {
+    return { ok: false, fault: messageOf(error) };
+  }
+}
+
+function isInvalidating(code: Code): code is InvalidatingCode {
+  return (INVALIDATING_CODES as readonly string[]).includes(code);
+}
+
+function unavailable<T>(
+  capability: SessionCapability,
+  blocker: WireError | null,
+  detail: string,
+): SessionResult<T> {
+  return { ok: false, failure: { kind: 'unavailable', capability, blocker, detail } };
+}
+
+export function createTransportSession(
+  transport: WorkspaceTransport,
+  options: TransportSessionOptions = {},
+): TransportSession {
+  let current: WorkspaceStatus | null = null;
+  let preview: Preview | null = null;
+  let prepared: Prepared | null = null;
+  const launchExecutable: TransportLaunch = options.launchExecutable ?? { kind: 'game' };
+
+  function visibleState(): SessionState | null {
+    if (current === null) {
+      return null;
+    }
+    return {
+      status: current,
+      data: toDisplayState(current, preview),
+      preview,
+      prepared,
+    };
+  }
+
+  function liveState(): SessionState {
+    const state = visibleState();
+    if (state === null) {
+      throw new Error('session has no authoritative status');
+    }
+    return state;
+  }
+
+  function acceptStatus(next: WorkspaceStatus): void {
+    current = next;
+    if (preview !== null && !previewIsCurrent(next)) {
+      preview = null;
+    }
+    if (
+      prepared !== null &&
+      (prepared.profileId !== next.profile.id ||
+        prepared.expectedRevision !== next.profile.revision)
+    ) {
+      prepared = null;
+    }
+  }
+
+  function previewIsCurrent(status: WorkspaceStatus): boolean {
+    return (
+      preview !== null &&
+      preview.profileId === status.profile.id &&
+      preview.revision === status.profile.revision &&
+      preview.installationId === status.installation?.id
+    );
+  }
+
+  function discardFor(code: InvalidatingCode): void {
+    prepared = null;
+    if (code === 'StalePlan') {
+      preview = null;
+    }
+  }
+
+  function readFailure<T>(
+    outcome: { ok: false; error: WireError } | { ok: false; fault: string },
+  ): SessionResult<T> {
+    if ('fault' in outcome) {
+      return {
+        ok: false,
+        failure: { kind: 'fault', message: outcome.fault, state: visibleState() },
+      };
+    }
+    return {
+      ok: false,
+      failure: { kind: 'rejected', error: outcome.error, state: visibleState() },
+    };
+  }
+
+  async function commandFailure<T>(
+    outcome: { ok: false; error: WireError } | { ok: false; fault: string },
+  ): Promise<SessionResult<T>> {
+    if ('fault' in outcome) {
+      return {
+        ok: false,
+        failure: { kind: 'fault', message: outcome.fault, state: visibleState() },
+      };
+    }
+    if (isInvalidating(outcome.error.code)) {
+      discardFor(outcome.error.code);
+      const refreshed = await refreshStatus();
+      const state = refreshed.ok ? refreshed.value : visibleState();
+      if (state === null) {
+        return {
+          ok: false,
+          failure: { kind: 'rejected', error: outcome.error, state: null },
+        };
+      }
+      return {
+        ok: false,
+        failure: {
+          kind: 'invalidated',
+          code: outcome.error.code,
+          error: outcome.error,
+          state,
+        },
+      };
+    }
+    const refreshed = await refreshStatus();
+    return {
+      ok: false,
+      failure: {
+        kind: 'rejected',
+        error: outcome.error,
+        state: refreshed.ok ? refreshed.value : visibleState(),
+      },
+    };
+  }
+
+  async function refreshStatus(): Promise<SessionResult<SessionState>> {
+    const outcome = await call(() => transport.status());
+    if (!outcome.ok) {
+      return readFailure(outcome);
+    }
+    acceptStatus(outcome.value);
+    return { ok: true, value: liveState() };
+  }
+
+  async function ensureStatus(): Promise<SessionResult<SessionState>> {
+    const state = visibleState();
+    if (state !== null) {
+      return { ok: true, value: state };
+    }
+    return refreshStatus();
+  }
+
+  function gate(capability: SessionCapability, availability: Availability): SessionFailure | null {
+    if (availability.available) {
+      return null;
+    }
+    return {
+      kind: 'unavailable',
+      capability,
+      blocker: availability.blocker,
+      detail: `${capability} is unavailable`,
+    };
+  }
+
+  async function refreshAfterCommand<T>(
+    value: T,
+  ): Promise<{ value: T; state: SessionState | null }> {
+    const refreshed = await refreshStatus();
+    return { value, state: refreshed.ok ? refreshed.value : null };
+  }
+
+  async function bindInstallation(): Promise<SessionResult<SessionState>> {
+    const picked = await call(() => transport.pickInstallation());
+    if (!picked.ok) {
+      return readFailure(picked);
+    }
+    const selection = picked.value;
+    if (selection === null) {
+      return { ok: false, failure: { kind: 'cancelled', selection: 'installation' } };
+    }
+    const setup = await call(() => transport.setup(selection.selectionId));
+    if (!setup.ok) {
+      return commandFailure(setup);
+    }
+    // A bind replaces the profile and installation, so no held plan survives it.
+    preview = null;
+    prepared = null;
+    return refreshStatus();
+  }
+
+  async function importArchive(name: string): Promise<SessionResult<SessionState>> {
+    const ready = await ensureStatus();
+    if (!ready.ok) {
+      return ready;
+    }
+    const status = ready.value.status;
+    const unavailableImport = gate('import', status.availability.import);
+    if (unavailableImport !== null) {
+      return { ok: false, failure: unavailableImport };
+    }
+    const trimmed = name.trim();
+    if (trimmed.length === 0) {
+      return {
+        ok: false,
+        failure: {
+          kind: 'invalid-request',
+          detail: 'a mod name is required before importing',
+          state: ready.value,
+        },
+      };
+    }
+    // Starting a new import abandons any previously prepared one.
+    prepared = null;
+    const picked = await call(() => transport.pickZip());
+    if (!picked.ok) {
+      return readFailure(picked);
+    }
+    const selection = picked.value;
+    if (selection === null) {
+      return { ok: false, failure: { kind: 'cancelled', selection: 'archive' } };
+    }
+    const previewed = await call(() =>
+      transport.importPreview(selection.selectionId, trimmed, status.profile.revision),
+    );
+    if (!previewed.ok) {
+      return commandFailure(previewed);
+    }
+    prepared = previewed.value;
+    const applied = await call(() => transport.importApply(previewed.value.id));
+    if (!applied.ok) {
+      // No public operation applies a prepared import, so a refused apply
+      // cannot leave one behind.
+      prepared = null;
+      return commandFailure(applied);
+    }
+    prepared = null;
+    return refreshStatus();
+  }
+
+  async function reorderMembers(
+    atRevision: Revision,
+    memberIds: readonly Id[],
+  ): Promise<SessionResult<SessionState>> {
+    const ready = await ensureStatus();
+    if (!ready.ok) {
+      return ready;
+    }
+    const ordered = await call(() => transport.order(atRevision, memberIds));
+    if (!ordered.ok) {
+      return commandFailure(ordered);
+    }
+    return refreshStatus();
+  }
+
+  async function reviewDeploy(): Promise<SessionResult<SessionState>> {
+    const ready = await ensureStatus();
+    if (!ready.ok) {
+      return ready;
+    }
+    const status = ready.value.status;
+    const unavailableDeploy = gate('deploy', status.availability.deploy);
+    if (unavailableDeploy !== null) {
+      return { ok: false, failure: unavailableDeploy };
+    }
+    const physical = status.modes.physical;
+    if (physical === null) {
+      return unavailable(
+        'deploy',
+        null,
+        'no physical deployment mode is offered on this platform',
+      );
+    }
+    // Only the assessed settings route a client may request is sent.
+    preview = null;
+    const reviewed = await call(() =>
+      transport.deployPreview(status.profile.revision, physical, 'assets_only'),
+    );
+    if (!reviewed.ok) {
+      return commandFailure(reviewed);
+    }
+    preview = reviewed.value;
+    return { ok: true, value: liveState() };
+  }
+
+  async function applyDeploy(
+    planId: Id,
+    onProgress?: ProgressHandler,
+  ): Promise<SessionResult<DeployOutcome>> {
+    const ready = await ensureStatus();
+    if (!ready.ok) {
+      return ready;
+    }
+    const status = ready.value.status;
+    const unavailableDeploy = gate('deploy', status.availability.deploy);
+    if (unavailableDeploy !== null) {
+      return { ok: false, failure: unavailableDeploy };
+    }
+    if (status.pending !== null) {
+      return {
+        ok: false,
+        failure: { kind: 'busy', operation: status.pending, state: ready.value },
+      };
+    }
+    if (preview === null) {
+      return {
+        ok: false,
+        failure: {
+          kind: 'invalid-request',
+          detail: 'no deployment plan has been reviewed',
+          state: ready.value,
+        },
+      };
+    }
+    if (preview.id === null) {
+      return {
+        ok: false,
+        failure: {
+          kind: 'invalid-request',
+          detail: 'the reviewed deployment issued no plan',
+          state: ready.value,
+        },
+      };
+    }
+    if (preview.id !== planId) {
+      return {
+        ok: false,
+        failure: {
+          kind: 'invalid-request',
+          detail: 'the plan is not the reviewed deployment',
+          state: ready.value,
+        },
+      };
+    }
+    if (preview.blockers.length > 0) {
+      return {
+        ok: false,
+        failure: {
+          kind: 'invalid-request',
+          detail: 'the reviewed deployment still has blockers',
+          state: ready.value,
+        },
+      };
+    }
+    if (!previewIsCurrent(status)) {
+      preview = null;
+      return {
+        ok: false,
+        failure: { kind: 'invalidated', code: null, error: null, state: liveState() },
+      };
+    }
+    const applied = await call(() =>
+      transport.deployApply(planId, onProgress, options.onProgressFault),
+    );
+    if (!applied.ok) {
+      // The write may have landed before the refusal; only a fresh review may
+      // send this plan again.
+      preview = null;
+      return commandFailure(applied);
+    }
+    preview = null;
+    const result = await refreshAfterCommand(applied.value);
+    return { ok: true, value: { operation: result.value, state: result.state } };
+  }
+
+  async function restore(onProgress?: ProgressHandler): Promise<SessionResult<RestoreOutcome>> {
+    const ready = await ensureStatus();
+    if (!ready.ok) {
+      return ready;
+    }
+    const status = ready.value.status;
+    const unavailableRestore = gate('restore', status.availability.restore);
+    if (unavailableRestore !== null) {
+      return { ok: false, failure: unavailableRestore };
+    }
+    const installation = status.installation;
+    if (installation === null) {
+      return unavailable('restore', null, 'no installation is bound');
+    }
+    if (status.pending !== null) {
+      return {
+        ok: false,
+        failure: { kind: 'busy', operation: status.pending, state: ready.value },
+      };
+    }
+    const restored = await call(() =>
+      transport.restore(installation.id, onProgress, options.onProgressFault),
+    );
+    if (!restored.ok) {
+      return commandFailure(restored);
+    }
+    const result = await refreshAfterCommand(restored.value);
+    return { ok: true, value: { restore: result.value, state: result.state } };
+  }
+
+  async function recover(): Promise<SessionResult<RecoverOutcome>> {
+    const ready = await ensureStatus();
+    if (!ready.ok) {
+      return ready;
+    }
+    const installation = ready.value.status.installation;
+    if (installation === null) {
+      return unavailable('recover', null, 'no installation is bound');
+    }
+    const recovered = await call(() => transport.recover(installation.id));
+    if (!recovered.ok) {
+      return commandFailure(recovered);
+    }
+    const result = await refreshAfterCommand(recovered.value);
+    return { ok: true, value: { recovered: result.value, state: result.state } };
+  }
+
+  async function launch(): Promise<SessionResult<LaunchOutcome>> {
+    const ready = await ensureStatus();
+    if (!ready.ok) {
+      return ready;
+    }
+    const status = ready.value.status;
+    const installation = status.installation;
+    if (installation === null) {
+      return unavailable('launch', null, 'no installation is bound');
+    }
+    if (status.modes.managed === null) {
+      return unavailable('launch', null, 'no managed launch mode is offered on this platform');
+    }
+    const reviewed = await call(() =>
+      transport.launchPreview(
+        installation.id,
+        status.profile.revision,
+        launchExecutable.kind,
+        launchExecutable.id,
+      ),
+    );
+    if (!reviewed.ok) {
+      return commandFailure(reviewed);
+    }
+    const applied = await call(() => transport.launchApply(reviewed.value.launchId));
+    if (!applied.ok) {
+      return commandFailure(applied);
+    }
+    const result = await refreshAfterCommand(applied.value);
+    return { ok: true, value: { record: result.value, state: result.state } };
+  }
+
+  async function operation(operationId: Id): Promise<SessionResult<Operation>> {
+    const outcome = await call(() => transport.operation(operationId));
+    return outcome.ok ? { ok: true, value: outcome.value } : readFailure(outcome);
+  }
+
+  async function launchStatus(launchId: Id): Promise<SessionResult<LaunchRecord>> {
+    const outcome = await call(() => transport.launchStatus(launchId));
+    return outcome.ok ? { ok: true, value: outcome.value } : readFailure(outcome);
+  }
+
+  async function launchCleanup(launchId: Id): Promise<SessionResult<LaunchRecord>> {
+    const outcome = await call(() => transport.launchCleanup(launchId));
+    return outcome.ok ? { ok: true, value: outcome.value } : readFailure(outcome);
+  }
+
+  async function launchDiscard(launchId: Id): Promise<SessionResult<LaunchDiscard>> {
+    const outcome = await call(() => transport.launchDiscard(launchId));
+    return outcome.ok ? { ok: true, value: outcome.value } : readFailure(outcome);
+  }
+
+  return {
+    status: refreshStatus,
+    bindInstallation,
+    importArchive,
+    reorderMembers,
+    reviewDeploy,
+    applyDeploy,
+    restore,
+    recover,
+    launch,
+    operation,
+    launchStatus,
+    launchCleanup,
+    launchDiscard,
+  };
+}

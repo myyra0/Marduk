@@ -1,0 +1,130 @@
+/* Dark is the reference theme; the others override the same 14 roles. */
+:root,
+:root[data-theme='dark'] {
+  color-scheme: dark;
+  --base: #0f1217;
+  --panel: #12161c;
+  --raised: #151a21;
+  --border: #232a33;
+  --text: #e6e9ed;
+  --muted: #9aa3ae;
+  --faint: #66707c;
+  --accent: #c08a4e;
+  --accent-ink: #17120b;
+  --success: #7fa88b;
+  --warning: #e0b15e;
+  --error: #c97a6d;
+  --lose: #191417;
+  --win: #131a17;
+  --selected: #1b2029;
+  --focus: #8fa7c8;
+}
+
+:root[data-theme='light'] {
+  color-scheme: light;
+  --base: #f4f2ee;
+  --panel: #fbfaf8;
+  --raised: #ece9e3;
+  --border: #d8d2c8;
+  --text: #1c2127;
+  --muted: #5d6670;
+  --faint: #8b929a;
+  --accent: #b4762f;
+  --accent-ink: #fffaf1;
+  --success: #4f7d5f;
+  --warning: #9a6a12;
+  --error: #a8443a;
+  --lose: #f7ece9;
+  --win: #eaf1e8;
+  --selected: #e7e2d8;
+  --focus: #4c6f9c;
+}
+
+:root[data-theme='catppuccin'] {
+  color-scheme: dark;
+  --base: #1e1e2e;
+  --panel: #181825;
+  --raised: #313244;
+  --border: #45475a;
+  --text: #cdd6f4;
+  --muted: #a6adc8;
+  --faint: #7f849c;
+  --accent: #cba6f7;
+  --accent-ink: #1e1e2e;
+  --success: #a6e3a1;
+  --warning: #f9e2af;
+  --error: #f38ba8;
+  --lose: #2a1f2a;
+  --win: #1f2a24;
+  --selected: #2a2a3c;
+  --focus: #89b4fa;
+}
+
+:root[data-theme='dracula'] {
+  color-scheme: dark;
+  --base: #282a36;
+  --panel: #21222c;
+  --raised: #343746;
+  --border: #44475a;
+  --text: #f8f8f2;
+  --muted: #b0b4c8;
+  --faint: #7f849c;
+  --accent: #bd93f9;
+  --accent-ink: #21222c;
+  --success: #50fa7b;
+  --warning: #f1fa8c;
+  --error: #ff5555;
+  --lose: #33232b;
+  --win: #22332a;
+  --selected: #33364a;
+  --focus: #8be9fd;
+}
+
+:root[data-theme='nord'] {
+  color-scheme: dark;
+  --base: #2e3440;
+  --panel: #292e39;
+  --raised: #3b4252;
+  --border: #4c566a;
+  --text: #eceff4;
+  --muted: #aeb7c4;
+  --faint: #7b8698;
+  --accent: #88c0d0;
+  --accent-ink: #2e3440;
+  --success: #a3be8c;
+  --warning: #ebcb8b;
+  --error: #bf616a;
+  --lose: #3a2f33;
+  --win: #303a36;
+  --selected: #3a4252;
+  --focus: #81a1c1;
+}
+
+/* Accent presets keep the ink readable on every theme. */
+:root[data-accent='sage'] {
+  --accent: #7fa88b;
+  --accent-ink: #0f1a13;
+}
+:root[data-accent='lavender'] {
+  --accent: #b49ad6;
+  --accent-ink: #17121f;
+}
+:root[data-accent='coral'] {
+  --accent: #c97a6d;
+  --accent-ink: #1c0f0d;
+}
+:root[data-accent='blue'] {
+  --accent: #7f9fc0;
+  --accent-ink: #0c131b;
+}
+
+:root {
+  --radius: 4px;
+  --row-height: 34px;
+  --font-sans: 'IBM Plex Sans', 'Segoe UI', system-ui, sans-serif;
+  --font-mono: 'IBM Plex Mono', ui-monospace, 'SFMono-Regular', Consolas, monospace;
+}
+
+:root[data-density='compact'] {
+  --row-height: 28px;
+}

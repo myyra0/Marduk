@@ -1,0 +1,43 @@
+import type {
+  DownloadStatus,
+  Settings,
+  WorkspaceData,
+} from './model';
+
+/**
+ * Every mutation the shell performs. Returned data is the authoritative state
+ * after the change, so a real client can map this one-to-one onto the typed
+ * backend (status, snapshot, preview) and the screens need no change.
+ */
+export interface WorkspaceApi {
+  load(): Promise<WorkspaceData>;
+  selectInstallation(installationId: string): Promise<WorkspaceData>;
+  selectProfile(profileId: string): Promise<WorkspaceData>;
+  updateMods(
+    ids: string[],
+    patch: { enabled?: boolean; category?: string; name?: string; notes?: string },
+  ): Promise<WorkspaceData>;
+  reorderEntries(profileId: string, orderedEntryIds: string[]): Promise<WorkspaceData>;
+  createSeparator(name?: string): Promise<WorkspaceData>;
+  renameSeparator(separatorId: string, name: string): Promise<WorkspaceData>;
+  removeSeparator(separatorId: string): Promise<WorkspaceData>;
+  setSeparatorCollapsed(separatorId: string, collapsed: boolean): Promise<WorkspaceData>;
+  removeMods(ids: string[]): Promise<WorkspaceData>;
+  createProfile(name: string, cloneFrom?: string): Promise<WorkspaceData>;
+  deleteProfile(profileId: string): Promise<WorkspaceData>;
+  deploy(profileId: string): Promise<WorkspaceData>;
+  restore(): Promise<WorkspaceData>;
+  saveSettings(settings: Settings): Promise<WorkspaceData>;
+  addMod(name: string, archiveName?: string): Promise<WorkspaceData>;
+  installDownload(id: string): Promise<WorkspaceData>;
+  installCollection(id: string): Promise<WorkspaceData>;
+  setDownloadStatus(id: string, status: DownloadStatus): Promise<WorkspaceData>;
+  runTool(id: string): Promise<WorkspaceData>;
+  setPluginEnabled(id: string, enabled: boolean): Promise<WorkspaceData>;
+  reorderPlugins(orderedIds: string[]): Promise<WorkspaceData>;
+  setArchiveEnabled(id: string, enabled: boolean): Promise<WorkspaceData>;
+  keepCaptured(): Promise<WorkspaceData>;
+  deleteCaptured(): Promise<WorkspaceData>;
+  addInstallation(label: string, path: string): Promise<WorkspaceData>;
+  finishSetup(installationId: string, profileName: string): Promise<WorkspaceData>;
+}

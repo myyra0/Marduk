@@ -1,3 +1,8 @@
+/**
+ * Transport integration harness. The product shell lives in
+ * `desktop/DesktopApp.tsx`; this component exercises the typed command surface
+ * directly and is kept as the test oracle for that boundary.
+ */
 import { useCallback, useEffect, useRef, useState } from 'react';
 
 import { ModList } from './components/ModList';

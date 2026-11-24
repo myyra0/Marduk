@@ -1,0 +1,171 @@
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { describe, expect, it } from 'vitest';
+
+import { createDemoApi } from '../data/demoApi';
+import { DesktopApp } from './DesktopApp';
+
+async function renderWorkspace() {
+  render(<DesktopApp api={createDemoApi()} />);
+  await screen.findByRole('listbox', { name: /mods, low priority to high priority/i });
+}
+
+describe('desktop workspace', () => {
+  it('shows the conflicts for the selected mod', async () => {
+    const user = userEvent.setup();
+    await renderWorkspace();
+
+    await user.click(screen.getByRole('option', { name: /SkyUI/i }));
+    expect(
+      await screen.findByRole('heading', { name: /SkyUI conflicts/i }),
+    ).toBeInTheDocument();
+    expect(document.querySelector('.file-conflict--lose')).not.toBeNull();
+  });
+
+  it('collapses a separator and hides the mods below it', async () => {
+    const user = userEvent.setup();
+    await renderWorkspace();
+
+    const smim = screen.getByRole('option', { name: /Static Mesh Improvement Mod/i });
+    expect(smim).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: /Textures \(3\)/i }));
+
+    await waitFor(() =>
+      expect(
+        screen.queryByRole('option', { name: /Static Mesh Improvement Mod/i }),
+      ).not.toBeInTheDocument(),
+    );
+    expect(screen.getByRole('option', { name: /Ordinator/i })).toBeInTheDocument();
+  });
+
+  it('creates a separator from the Edit menu', async () => {
+    const user = userEvent.setup();
+    await renderWorkspace();
+
+    await user.click(screen.getByRole('button', { name: 'Edit' }));
+    await user.click(screen.getByRole('menuitem', { name: 'Create separator' }));
+
+    expect(await screen.findByRole('button', { name: /New separator \(0\)/i })).toBeInTheDocument();
+  });
+
+  it('searches, then selects every visible result', async () => {
+    const user = userEvent.setup();
+    await renderWorkspace();
+
+    await user.type(screen.getByRole('textbox', { name: 'Search mods' }), 'Cathedral');
+
+    expect(screen.getAllByRole('option')).toHaveLength(2);
+    await user.click(screen.getByRole('option', { name: /Cathedral Landscapes/i }));
+    await user.keyboard('{Control>}a{/Control}');
+
+    expect(await screen.findByText('2 selected')).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'Selected mods' })).toBeInTheDocument();
+  });
+
+  it('enables a disabled mod from its row checkbox', async () => {
+    const user = userEvent.setup();
+    await renderWorkspace();
+
+    const row = screen.getByRole('option', { name: /Alternate Start/i });
+    expect(row).toHaveAttribute('aria-disabled', 'true');
+
+    await user.click(screen.getByRole('checkbox', { name: /Enable Alternate Start/i }));
+
+    await waitFor(() => expect(row).toHaveAttribute('aria-disabled', 'false'));
+  });
+
+  it('reviews and applies a deployment from the Tools menu', async () => {
+    const user = userEvent.setup();
+    await renderWorkspace();
+
+    await user.click(screen.getByRole('button', { name: 'Tools' }));
+    await user.click(screen.getByRole('menuitem', { name: /Deploy/ }));
+    expect(screen.getByRole('dialog', { name: 'Review deployment' })).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: /Apply deployment/i }));
+
+    expect(await screen.findByText(/Deployed Default/i)).toBeInTheDocument();
+    expect(screen.queryByRole('dialog', { name: 'Review deployment' })).not.toBeInTheDocument();
+    expect(screen.getByText('Deployed · Default')).toBeInTheDocument();
+  });
+
+  it('opens settings as a sheet and previews a theme live', async () => {
+    const user = userEvent.setup();
+    await renderWorkspace();
+
+    await user.click(screen.getByRole('button', { name: 'Settings' }));
+
+    expect(screen.getByRole('dialog', { name: 'Settings' })).toBeInTheDocument();
+    await user.click(screen.getByRole('tab', { name: 'Downloads' }));
+    expect(screen.getByText('Clear archive after install')).toBeInTheDocument();
+
+    await user.click(screen.getByRole('tab', { name: 'Appearance' }));
+    await user.click(screen.getByRole('button', { name: 'Dracula' }));
+    expect(document.documentElement.dataset.theme).toBe('dracula');
+
+    await user.click(screen.getByRole('button', { name: 'Close' }));
+    await waitFor(() =>
+      expect(screen.queryByRole('dialog', { name: 'Settings' })).not.toBeInTheDocument(),
+    );
+    expect(document.documentElement.dataset.theme).toBe('dracula');
+  });
+
+  it('renames a mod from the context menu without losing typed text', async () => {
+    const user = userEvent.setup();
+    await renderWorkspace();
+
+    fireEvent.contextMenu(screen.getByRole('option', { name: /SkyUI/i }));
+    await user.click(await screen.findByRole('menuitem', { name: 'Rename' }));
+
+    const dialog = screen.getByRole('dialog', { name: 'Rename mod' });
+    const input = within(dialog).getByRole('textbox', { name: 'Name' });
+    await user.clear(input);
+    await user.type(input, 'SkyUI Renamed');
+    expect(input).toHaveValue('SkyUI Renamed');
+
+    await user.click(within(dialog).getByRole('button', { name: 'Save' }));
+
+    expect(
+      await screen.findByRole('option', { name: /SkyUI Renamed/i }),
+    ).toBeInTheDocument();
+  });
+
+  it('shows a neutral state when every separator is collapsed', async () => {
+    const user = userEvent.setup();
+    await renderWorkspace();
+
+    for (const name of ['Fixes', 'Interface', 'Textures', 'Gameplay', 'Overwrite']) {
+      const toggle = screen.getByRole('button', { name: new RegExp(`^${name.replace('Interface', 'Interface')} \\(`) });
+      await user.click(toggle);
+    }
+
+    expect(await screen.findByText('All sections are collapsed')).toBeInTheDocument();
+    expect(screen.queryByText('No mods yet')).not.toBeInTheDocument();
+  });
+
+  it('refuses to delete a deployed profile', async () => {
+    const user = userEvent.setup();
+    await renderWorkspace();
+
+    await user.click(screen.getByRole('button', { name: 'Active profile' }));
+    await user.click(screen.getByRole('menuitem', { name: 'Manage profiles' }));
+    await user.click(await screen.findByRole('button', { name: /Delete profile/i }));
+
+    expect(
+      await screen.findByText('Restore this profile before deleting it.'),
+    ).toBeInTheDocument();
+    expect(document.querySelector('.profile-row')).not.toBeNull();
+  });
+
+  it('opens mod information from the context menu', async () => {
+    const user = userEvent.setup();
+    await renderWorkspace();
+
+    await user.dblClick(screen.getByRole('option', { name: /SkyUI/i }));
+
+    const dialog = await screen.findByRole('dialog', { name: /SkyUI information/i });
+    expect(within(dialog).getByRole('tab', { name: 'Nexus' })).toBeInTheDocument();
+    expect(within(dialog).getByText('Nexus Mods, mod 12604')).toBeInTheDocument();
+  });
+});
