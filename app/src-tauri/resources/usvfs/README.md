@@ -5,8 +5,8 @@ These are unmodified build outputs of
 bundled for the Windows private-view connector. See [ADR 0009](../../../../docs/adr/0009-bundle-pinned-usvfs.md).
 
 ```
-x64/usvfs_x64.dll            + x64/usvfs_proxy_x64.exe
-x86/usvfs_x86.dll            + x86/usvfs_proxy_x86.exe
+usvfs_x64.dll            + usvfs_proxy_x64.exe
+usvfs_x86.dll            + usvfs_proxy_x86.exe
 ```
 
 `SHA256SUMS` covers every file in this directory. `LICENSE` is the upstream

@@ -2,6 +2,8 @@
 
 **Status:** B00 approval done. **The upstream build/test gate is complete** on the native Windows VM: pinned USVFS x64 and x86 build, and 12/12 ctest pass on both ([evidence](../../research/2026-11-24-v02-usvfs.md)). Connector and storage work waits on V01's shared contract. Model: `opencode-go/deepseek-v4.1-flash#high` for integration; the installed/real-game proof is recorded as evidence, not inferred.
 
+**Implementation brief:** [V02 connector](v02-connector.md) (use this next).
+
 **Read first:** [plan](2026-11-24-deployment-backends.md#v02--windows-native-usvfs), [managed-launch contract](../../contracts/m2-deployment-and-launch.md), [ADR 0008](../../adr/0008-hardlink-and-private-view-deployment.md), [source crosswalk](../../research/deployment-backend-reuse.md), [upstream results](../../research/2026-11-24-v02-usvfs.md), [Windows VM rules](../../../AGENTS.md#windows-test-vm).
 
 ## Goal

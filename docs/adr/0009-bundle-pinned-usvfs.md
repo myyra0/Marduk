@@ -8,10 +8,10 @@ Windows private views use the native USVFS runtime. The pinned upstream build ou
 
 | File | SHA-256 |
 |---|---|
-| `x64/usvfs_x64.dll` | `1736d7ff7ff902fdf5b679094747f44a3dbc9084465281e66e52a16809fe9d21` |
-| `x64/usvfs_proxy_x64.exe` | `5fa405548933c3f63f741278c07ff6d81f5a81b23bf332502415a8feea34fab9` |
-| `x86/usvfs_x86.dll` | `47105d7bbe9e718ccdddd0d24e55016f275ac86b340226291e04e2478182aa5e` |
-| `x86/usvfs_proxy_x86.exe` | `739360b0d8cfd3c91f6619c772d4a5f366bf74abf8c44fb60549d0423175dc69` |
+| `usvfs_x64.dll` | `1736d7ff7ff902fdf5b679094747f44a3dbc9084465281e66e52a16809fe9d21` |
+| `usvfs_proxy_x64.exe` | `5fa405548933c3f63f741278c07ff6d81f5a81b23bf332502415a8feea34fab9` |
+| `usvfs_x86.dll` | `47105d7bbe9e718ccdddd0d24e55016f275ac86b340226291e04e2478182aa5e` |
+| `usvfs_proxy_x86.exe` | `739360b0d8cfd3c91f6619c772d4a5f366bf74abf8c44fb60549d0423175dc69` |
 
 Source pin: [`ModOrganizer2/usvfs@57f1ea5e6ad13f7435a7af184748e6c1312c5637`](https://github.com/ModOrganizer2/usvfs/tree/57f1ea5e6ad13f7435a7af184748e6c1312c5637). The build is unmodified upstream source, produced with the presets in that tree:
 

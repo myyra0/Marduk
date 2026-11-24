@@ -7,7 +7,7 @@ Owner-approved plan [6b1658c](../superpowers/plans/2026-11-24-deployment-backend
 | B00 | Accepted `136cbc5` | Owner approval | Controller | [baseline](2026-11-24-deployment-baseline.md), [ADR 0008](../adr/0008-hardlink-and-private-view-deployment.md), [contract](../contracts/m2-deployment-and-launch.md) |
 | H01 | Accepted `8d8ff32`; review fixes `ea228c0`, `8d78ad8`, `363874e` | B00; G01 code; P01/I01 open | `opencode-go/deepseek-v4.1-flash#high` | [H01 evidence](2026-11-24-h01-hardlink.md) |
 | V01 | Implemented `6573c60`; synthetic bound route accepted; real Skyrim/Proton/tool rows open | H01 accepted | `opencode-go/deepseek-v4.1-flash#high` | [V01 evidence](2026-11-24-v01-linux-view.md) |
-| V02 | Upstream gate passed; connector blocked on V01 | B00; V01 contract | Not dispatched | [USVFS build/tests](2026-11-24-v02-usvfs.md) |
+| V02 | Upstream gate passed; runtime bundled `306c8bb`; connector dispatched | B00; V01 contract | `opencode-go/deepseek-v4.1-flash#high` | [USVFS build/tests](2026-11-24-v02-usvfs.md), [connector brief](../superpowers/plans/m2/v02-connector.md) |
 | A01 | Not dispatched | H01, V01, V02; G01/P01/I01; visual gate | Not dispatched | — |
 
 ## Rulings
