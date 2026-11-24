@@ -32,3 +32,8 @@ Owner-approved plan [6b1658c](../superpowers/plans/2026-11-24-deployment-backend
 - Frozen checks: 6 non-native (`private_linux`) and 4 native bwrap/bind checks pass on the Btrfs scratch. `private_launch_refuses_foreign_marker` was added after review; H01 files were untouched.
 - Residuals recorded in [V01 evidence](../../research/2026-11-24-v01-linux-view.md): no real Skyrim/Proton/UMU/Flatpak run; `tool` executable unsupported (no tool registry); output role is `app_data/runtime/<profileId>/` pending P01; capture uses length+mtime against the prepared manifest; a child that creates its own session escapes the process-group proof; the local `flock` transient is serialized only in the test file; a post-finalize capture/remove failure is `blocked`, not retried automatically.
 - The "profile A -> B" frozen case moves the installation selection because M1 has one profile; the record retains the launching profile/installation/revision. P01 must replace this with a real second profile.
+
+## Next gate
+
+- **V02 connector is the next packet.** The upstream USVFS build/tests pass, but no connector, storage mode, mapping proof or package exists. The remaining decision is where the pinned `usvfs_x64.dll`/`usvfs_x86.dll` and proxies live in the shipped package and whether those binaries are committed with the `licenses/` notices or produced by a documented build step. That is a distribution decision, not a code detail; do not add the DLLs to the repository before it is recorded.
+- **A01 is blocked** on V02 (for the Windows route), P01/I01, and the owner-supplied visual gate. It cannot honestly remove Copy selection while Windows would have no supported mode.
