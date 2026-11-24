@@ -17,8 +17,8 @@ Start here when the owner asks to run M2. Read the [execution index](../2026-11-
 |---|---|
 | G01 frozen Linux baseline | Existing [red record](../../../research/m2-g01-test-first.md); verify it matches the carried tests. Discovery is not a write qualification. |
 | P01 format dependency; I01 archive readers | Pin versions/features in the owning packet, then record named green cases from both OSes where applicable. Check license and reader bounds before product changes. |
-| D01 native effects | Record primitive and process-cut results separately with actual OS, volumes, commands, tested commit and test names. |
-| L01 process checks | Record exact Steam route and tested observation cases; omit Stop if no owned handle. |
+| D01 native effects | **Superseded.** H01 closes Linux Hardlink primitives and process cuts; V01 closes the Linux private route; V02 closes USVFS. Record primitive and process-cut results separately with actual OS, volumes, commands, tested commit and test names. |
+| L01 process checks | The running/dispatch observation guard is carried into H01/V01/A01. Record exact Steam route and tested observation cases; omit Stop if no owned handle. |
 | A01 installed behavior | Record package/build, real game checks per OS, design reference and final review. A missing game or Figma reference stays a blocker for acceptance, not for prior backend work. |
 
 Use `docs/research/m2-native-results.md` for new runtime evidence, with one row per named check/configuration. Use `not run`, `failed`, or `passed` only as warranted by the recorded result.
@@ -29,6 +29,8 @@ Use `docs/research/m2-native-results.md` for new runtime evidence, with one row 
 - **P01:** one editable modlist, one shared mod library, one starting INI set per installation. No SQL mirror, watchers, history or separate group tree.
 - **I01:** one installer and one publication path. Existing ZIP plus two reader families. No helper chain or archive-variant project.
 - **D01:** existing journal, fixed settings paths, whole-file INI transfer. No delta, link fallback, directory ownership, settings merge or generalized routing.
+- **H01:** Linux Hardlink through the existing journal with an operation-owned working inode. No Copy fallback, directory ownership, per-mod modes or cross-domain link.
+- **V01/V02:** one private-view mode per platform, one managed launch/capture route, USVFS native. No resident service, arbitrary hooks or plain-launch fallback.
 - **L01:** one native Steam route with observation before writes. No supervisor; omit Stop without a verified owned handle.
 - **A01:** extend the existing shell. Match useful MO2 behaviors in this slice; keep deferred non-VFS workflows explicit in the inventory.
 

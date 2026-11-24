@@ -1,5 +1,7 @@
 # M2-D01 worker brief: copy deployment and Skyrim settings
 
+> **Superseded as written (2026-11-24).** [ADR 0008](../../adr/0008-hardlink-and-private-view-deployment.md) retires selectable Copy. H01 implements Linux Hardlink and carries the [Skyrim settings](#skyrim-settings) behavior; V01/V02 implement private views; A01 retires the Copy control. Do not dispatch the copy effects below. Keep this file as the settings and historical reference.
+
 **Dispatch gate:** G01/P01/I01 accepted. Sol verifies the destination-local primitives with scratch files and freezes the recovery oracle before dispatch. Run the composed Deploy/Restore process cuts after implementation. If a named layout cannot meet M1's checked replacement rule, record the unsupported layout and continue unaffected work. Do not replace the journal with a new engine. Scratch witnesses do not authorize real game writes; L01 supplies the running-game guard and A01 runs release acceptance.
 
 ## Files and interface

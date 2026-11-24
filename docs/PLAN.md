@@ -147,10 +147,12 @@ third-party plugins, external integrations and platform-specific functionality w
 
 Record consequential design choices and their trade-offs in `docs/adr/`. The initial architecture must resolve:
 
-1. **Deployment per OS:** supported link, hardlink and copy approaches, permissions and filesystem limitations, and whether
-   virtual-file views are applicable per game/launcher/OS. Preserve user selection among supported deployment modes. Copy
-   is the first vertical slice, not a product-wide default. See [deployment research](research/deployment.md) for the Linux
-   shadow/OverlayFS/FUSE comparison and the Windows alternatives.
+1. **Deployment per OS:** supported link, hardlink and private-view approaches, permissions and filesystem limitations.
+   Preserve user selection among supported deployment modes; an unavailable mode is explained, never replaced by another.
+   [ADR 0008](adr/0008-hardlink-and-private-view-deployment.md) sets the M2 matrix: Linux Hardlink, Linux private view and
+   Windows USVFS. Copy stays an internal primitive, not a selectable mode. Windows Hardlink, symlink deployment, cross-domain
+   physical deployment and per-mod modes are deferred with native qualification as re-entry. See
+   [deployment research](research/deployment.md) for route evidence.
 2. **Transactions and recovery:** safe write boundaries, journaling, rollback/recovery guarantees, and behaviour after crashes or
    power loss. This is a critical risk area.
 3. **Cross-platform paths:** case sensitivity, long paths, reserved names, normalization and collision handling.
@@ -275,9 +277,9 @@ private-view support follows without changing the parity target:
 |---|---|---|
 | **M0 — Audit and design** | Legacy inventory, architecture, key design decisions and verification approach | All existing capabilities accounted for; major risks and extension boundaries understood |
 | **M1 — Working core** | Core engine, representative game support, platform abstraction, minimal UI, safe deploy/restore | End-to-end installation, deployment and restoration with meaningful recovery tests |
-| **M2 — Essential workflows** | [Skyrim SE desktop essentials](superpowers/specs/2026-11-23-m2-desktop-essentials-design.md), including onboarding and editable profiles | Installed real-game smoke on Linux and Windows |
+| **M2 — Essential workflows** | [Skyrim SE desktop essentials](superpowers/specs/2026-11-23-m2-desktop-essentials-design.md) with [hardlink and private-view deployment](superpowers/specs/2026-11-24-deployment-backends-design.md), including onboarding and editable profiles | Installed real-game smoke on Linux and Windows, with at least one supported deployment mode per platform |
 | **M3 — Major integrations** | P1 downloads, archives, sources and additional game handlers | P1 behaviour verified, including failures and recovery |
-| **M4 — Remaining parity and hardening** | Private views per platform, retained P2 functionality, broader compatibility, UX, recovery, security and performance | All retained capabilities verified before claiming full parity; regressions and recovery covered |
+| **M4 — Remaining parity and hardening** | Remaining private-view routes, retained P2 functionality, broader compatibility, UX, recovery, security and performance | All retained capabilities verified before claiming full parity; regressions and recovery covered |
 
 If an intermediate release excludes a retained feature, record that scope explicitly and keep the missing capability tracked.
 Completion of an intermediate stage is not permission to silently discard deferred functionality.
