@@ -210,3 +210,10 @@ Windows `linked/` skip has no product writer; only the proof test exercises it.
 The manifest encoding gained two fields per entry, so a private-view row written
 by an older checkout does not decode; there is no pre-release data migration
 (there are no deployed catalogs).
+
+## Review remediation pass 3 accepted (`b4ba360`, format `a4a6c4c`)
+
+- Linux capture records the linked view inode in the durable manifest and skips a mod path only while that identity still occupies it; a rename-over is captured, a deleted link is skipped. `capture_keeps_a_rename_over_inode` proves unchanged/temp-rename/deleted cases and that cleanup keeps the captured bytes.
+- Windows capture writes an exclusive temp in the output dir, flushes/syncs, then `MoveFileExW(REPLACE_EXISTING|WRITE_THROUGH)`; a reparse destination/ancestor is refused before parents are created. `capture_replaces_atomically_and_refuses_a_reparse_output_parent` covers a 512 KiB replacement, no surviving temp and a junction refusal.
+- Controller re-run: Linux workspace green; native private 4/4; Windows workspace `RUN_EXIT_0`; Windows native `private_windows` 10/10 in 21.44 s.
+- Residuals: same-privilege swap between proof and replace is not fenced; manifest encoding gained two fields and has no pre-release migration (no deployed catalogs).
