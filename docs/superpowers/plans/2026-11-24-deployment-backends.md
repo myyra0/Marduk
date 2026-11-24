@@ -16,7 +16,7 @@
 - [ ] **V02 — Windows USVFS.** License/build/proof work can start after B00 independently of H01/V01. Product integration takes the V01 shared contract; do not assign concurrent writers to common paths.
 - [ ] **A01 — retire Copy and qualify new user workflows.** Needs the accepted modes for the intended release; a missing runtime or route is a blocker for its claim, not permission to ship an unreviewed substitute.
 
-Each packet gets its own orchestrator, a scoped brief and reviewed test oracle. The controller records approved predecessors, exact model strings, red/green results, upstream source/fixture use, blockers and native evidence paths. Risk-intensive native, recovery, process ownership and final reviews use Sol under `AGENTS.md`. If a model binding or proof environment is unavailable, record the failed preflight and proceed only with unaffected work. No dispatch or implementation is implied by this document.
+Each packet gets its own orchestrator, a scoped brief and reviewed test oracle. The controller records approved predecessors, exact model strings, red/green results, upstream source/fixture use, blockers and native evidence paths in the [packet ledger](2026-11-24-deployment-backends-ledger.md). Risk-intensive native, recovery, process ownership and final reviews use Sol under `AGENTS.md`. If a model binding or proof environment is unavailable, record the failed preflight and proceed only with unaffected work. No dispatch or implementation is implied by this document.
 
 ## B00 — baseline and routing
 
