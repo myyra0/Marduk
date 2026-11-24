@@ -11,9 +11,9 @@ use std::path::PathBuf;
 use std::os::unix::fs::PermissionsExt;
 
 use marduk_workspace::{
-    Envelope, ModeMatrix, Platform, Workspace, LINUX_HARDLINK, LINUX_PRIVATE_VIEW, WINDOWS_USVFS,
+    Envelope, LINUX_HARDLINK, LINUX_PRIVATE_VIEW, ModeMatrix, Platform, WINDOWS_USVFS, Workspace,
 };
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use tempfile::TempDir;
 
 fn expect_ok(envelope: Envelope<Value>) -> Value {

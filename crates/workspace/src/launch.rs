@@ -37,8 +37,8 @@ use {
 
 #[cfg(any(target_os = "linux", windows))]
 use super::{
-    decimal, deploy_error, game, import_error, parse_id, parse_revision, profile, root_error,
-    Detail, ReasonDto,
+    Detail, ReasonDto, decimal, deploy_error, game, import_error, parse_id, parse_revision,
+    profile, root_error,
 };
 
 #[cfg(any(target_os = "linux", windows))]

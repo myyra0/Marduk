@@ -23,7 +23,7 @@ use marduk_platform::DEPLOYMENT_MARKER;
 use marduk_storage::native_effects::NativeEffects;
 use marduk_storage::operation_journal::OperationJournal;
 use marduk_workspace::{Envelope, Op, Request, Workspace};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use tempfile::TempDir;
 use zip_fixture::{ClassicZip, Record};
 

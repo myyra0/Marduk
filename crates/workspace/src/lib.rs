@@ -1481,10 +1481,7 @@ impl Workspace {
                 Some(deployment_info(&owner)),
             ),
             Ok(owner) => {
-                let blocker = if ModeMatrix::for_platform(host_platform())
-                    .physical
-                    .is_none()
-                {
+                let blocker = if ModeMatrix::for_platform(host_platform()).physical.is_none() {
                     Some(physical_unsupported())
                 } else {
                     self.require_native_effects(selected, binding).err()

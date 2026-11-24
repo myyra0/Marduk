@@ -17,12 +17,12 @@ use std::time::Duration;
 
 use marduk_core::recovery::{Claim, Finalize, Journal};
 use marduk_games::skyrim_se::LAYOUT;
-use marduk_platform::{DeploymentOwner, DEPLOYMENT_MARKER};
+use marduk_platform::{DEPLOYMENT_MARKER, DeploymentOwner};
+use marduk_storage::Catalog;
 use marduk_storage::operation_journal::OperationJournal;
 use marduk_storage::private_views::PrivateViewStore;
-use marduk_storage::Catalog;
 use marduk_workspace::{Code, Envelope, Workspace};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use tempfile::TempDir;
 use zip_fixture::{ClassicZip, Record};
 

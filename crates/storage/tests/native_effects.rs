@@ -10,7 +10,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use marduk_core::deployment::{
-    commit_deployment, BoundTarget, DeployError, DeploymentInputs, OperationId, PreState,
+    BoundTarget, DeployError, DeploymentInputs, OperationId, PreState, commit_deployment,
 };
 use marduk_core::ids::{InstalledRevisionId, MemberId, ProfileId, ProfileRevision};
 use marduk_core::profiles::{ProfileMember, ProfileSnapshot};
@@ -23,7 +23,7 @@ use marduk_core::root_identity::{Fingerprint, GameLayout, RootError, RootIdentit
 use marduk_core::targets::{RelativePath, RootRole, TargetFile};
 use marduk_storage::native_effects::{NativeEffects, ProofEvent};
 use marduk_storage::operation_journal::OperationJournal;
-use rusqlite::{params, Connection};
+use rusqlite::{Connection, params};
 use tempfile::TempDir;
 
 const LAYOUT: GameLayout = GameLayout {
@@ -431,14 +431,16 @@ fn restart_after_apply_before_ack_rolls_back_and_never_reapplies() {
     assert_eq!(journal.status(op).unwrap().unwrap().generation, None);
 
     // A second recovery in the resolved state is a no-op, not a replay.
-    assert!(marduk_core::recovery::recover_pending(
-        &mut journal,
-        &mut port,
-        &fixture.installation,
-        &fixture.data,
-    )
-    .unwrap()
-    .is_none());
+    assert!(
+        marduk_core::recovery::recover_pending(
+            &mut journal,
+            &mut port,
+            &fixture.installation,
+            &fixture.data,
+        )
+        .unwrap()
+        .is_none()
+    );
     assert_eq!(fs::read(fixture.target(WINNER)).unwrap(), BASE);
     assert!(!fixture.target(ONLY_A).exists());
 }
@@ -1300,7 +1302,7 @@ fn a_normal_exchange_still_settles_cleanly() {
 
 use std::os::unix::fs::MetadataExt;
 
-use marduk_core::deployment::{preview_deployment_mode, DeploymentMode};
+use marduk_core::deployment::{DeploymentMode, preview_deployment_mode};
 
 fn linked_identity(path: &Path) -> (u64, u64, u64) {
     let metadata = fs::metadata(path).unwrap();
