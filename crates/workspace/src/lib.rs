@@ -619,8 +619,13 @@ pub struct Workspace {
     catalog: Catalog,
     journal: OperationJournal,
     views: PrivateViewStore,
-    /// The wrapper the bound private route is probed and spawned with.
+    /// The wrapper the Linux bound private route is probed and spawned with.
     view_wrapper: PathBuf,
+    /// The bundled USVFS artifact directory the Windows route loads. Only
+    /// composition can set it; no client request carries a path.
+    usvfs_artifacts: Option<PathBuf>,
+    /// Settings roles the proof lane supplies instead of the live user profile.
+    settings_roles: Option<Vec<(String, PathBuf)>>,
     selections: SelectionStore,
     reconciliation: Reconciliation,
 }
@@ -648,6 +653,8 @@ impl Workspace {
             journal,
             views,
             view_wrapper: PathBuf::from(default_view_wrapper()),
+            usvfs_artifacts: None,
+            settings_roles: None,
             selections: SelectionStore::new(),
             reconciliation,
         })
@@ -1569,6 +1576,22 @@ impl Workspace {
     #[doc(hidden)]
     pub fn proof_set_view_wrapper(&mut self, program: PathBuf) {
         self.view_wrapper = program;
+    }
+
+    /// Bind the bundled USVFS artifact directory for Windows private launches.
+    ///
+    /// Composition calls this with `resource_dir()/resources/usvfs`; the proof
+    /// lane calls it with the same packaged directory. No request field can set
+    /// it, so a client cannot redirect the loaded runtime.
+    pub fn set_usvfs_artifacts(&mut self, directory: PathBuf) {
+        self.usvfs_artifacts = Some(directory);
+    }
+
+    /// Supply the settings roles for a synthetic installation. Only the proof
+    /// lane calls this; a real client resolves them from its registration.
+    #[doc(hidden)]
+    pub fn proof_set_settings_roles(&mut self, roles: Vec<(String, PathBuf)>) {
+        self.settings_roles = Some(roles);
     }
 
     fn operation(&mut self, args: OperationArgs) -> Result<Operation, WireError> {

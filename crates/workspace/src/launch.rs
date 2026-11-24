@@ -2,36 +2,47 @@
 //!
 //! `launch_preview` records one reviewed intent; `launch_apply` prepares the
 //! view, writes the durable reservation and spawns; `launch_status` and
-//! `launch_cleanup` reconcile the recorded process group and capture once after
-//! an observed exit. The launching profile/installation/revision is recorded at
+//! `launch_cleanup` reconcile the recorded child and capture once after an
+//! observed exit. The launching profile/installation/revision is recorded at
 //! preview and never re-read from the live selection.
+//!
+//! One route is compiled per platform: the Linux bind wrapper or the pinned
+//! Windows USVFS runtime. Both routes expose the same view-plan, manifest and
+//! capture shapes, so the five operations below are written once.
 //!
 //! `docs/contracts/m2-deployment-and-launch.md` owns the wire behavior.
 
-#[cfg(target_os = "linux")]
-use marduk_storage::private_views::PrivateViewRecord;
+#[cfg(any(target_os = "linux", windows))]
+use std::path::{Path, PathBuf};
+
 use serde::{Deserialize, Serialize};
 
 use super::{Code, WireError, Workspace};
 
 #[cfg(target_os = "linux")]
-use std::path::{Path, PathBuf};
-#[cfg(target_os = "linux")]
+use marduk_platform::linux_view as view;
+#[cfg(windows)]
+use marduk_platform::windows_usvfs as view;
+
+#[cfg(any(target_os = "linux", windows))]
 use {
     marduk_core::ids::ProfileRevision,
     marduk_core::recovery::Journal,
     marduk_core::resolve::resolve_files,
     marduk_storage::operation_journal::SelectedInstallation,
-    marduk_storage::private_views::{CleanupState, LaunchState, NewPrivateView, SpawnState},
+    marduk_storage::private_views::{
+        CleanupState, LaunchState, NewPrivateView, PrivateViewRecord, SpawnState,
+    },
 };
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 use super::{
     Detail, ReasonDto, decimal, deploy_error, game, import_error, parse_id, parse_revision,
     profile, root_error,
 };
 
-pub const MODE: &str = marduk_storage::private_views::MODE;
+#[cfg(any(target_os = "linux", windows))]
+pub const MODE: &str = view::MODE;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -122,14 +133,12 @@ pub struct LaunchDiscard {
     pub discarded: bool,
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 impl Workspace {
     pub(crate) fn launch_preview(
         &mut self,
         args: LaunchPreviewArgs,
     ) -> Result<LaunchIntent, WireError> {
-        use marduk_platform::linux_view;
-
         let installation_id = parse_id(&args.installation_id)?;
         let revision = parse_revision(&args.at_revision)?;
         let selected = self
@@ -163,10 +172,11 @@ impl Workspace {
         // Resolve every winner now so a stale library is refused before the
         // client reviews a launch that cannot be prepared.
         let _ = self.launch_overlay(revision)?;
-        let settings = launch_settings(&selected, definition)?;
+        let settings = self.launch_settings(&selected, definition)?;
         let (kind, executable) =
             resolve_executable(&selected.locator, definition, &args.executable)?;
-        linux_view::probe(&self.view_wrapper).map_err(view_error)?;
+        let program = route_program(self)?;
+        let (runtime, runtime_hash) = probe_route(&program)?;
 
         let output_directory = self.app_data.join("runtime").join(decimal(profile().get()));
         let record = NewPrivateView {
@@ -177,12 +187,15 @@ impl Workspace {
             game_key: selected.game_key.clone(),
             profile_id: profile().get(),
             revision: revision.get(),
+            mode: MODE.to_owned(),
             executable_kind: kind,
             executable: executable.clone(),
             working_directory: selected.locator.clone(),
             game_root: selected.locator.clone(),
             data_root: selected.locator.join(definition.layout.data),
             output_directory: output_directory.clone(),
+            runtime,
+            runtime_hash,
         };
         let (launch_id, _view_root, mappings) = self
             .views
@@ -215,8 +228,6 @@ impl Workspace {
     }
 
     pub(crate) fn launch_apply(&mut self, args: LaunchIdArgs) -> Result<LaunchRecord, WireError> {
-        use marduk_platform::linux_view;
-
         let id = parse_id(&args.launch_id)?;
         let record = self.record(id)?;
         match record.spawn_state {
@@ -263,10 +274,9 @@ impl Workspace {
             return Err(WireError::new(Code::StalePlan));
         }
         let overlay = self.launch_overlay(ProfileRevision::new(record.revision))?;
-        linux_view::probe(&self.view_wrapper).map_err(view_error)?;
         let plan = self.view_plan(&record, definition.layout.data, overlay)?;
 
-        let manifest = match linux_view::prepare(&plan) {
+        let manifest = match view::prepare(&plan) {
             Ok(manifest) => manifest,
             Err(error) => {
                 // No spawn was attempted; the launch is retryable and the
@@ -282,16 +292,17 @@ impl Workspace {
             .map_err(deploy_error)?;
         // The reservation is durable before the spawn can occur.
         self.views.mark_spawning(id).map_err(deploy_error)?;
-        let command = linux_view::command(&self.view_wrapper, &plan);
-        match linux_view::spawn(command) {
+        match spawn_route(self, &record, &plan) {
             Ok((pid, pgid)) => {
                 self.views
                     .mark_spawned(id, pid, pgid, &started_at())
                     .map_err(deploy_error)?;
             }
-            Err(_) => {
+            Err(error) => {
+                // The route refused before the child existed: the record is
+                // terminal and is never replayed as a plain launch.
                 self.views.mark_spawn_refused(id).map_err(deploy_error)?;
-                return Err(launch_failed("the managed spawn was refused"));
+                return Err(error);
             }
         }
         Ok(record_dto(&self.record(id)?))
@@ -304,8 +315,6 @@ impl Workspace {
     }
 
     pub(crate) fn launch_cleanup(&mut self, args: LaunchIdArgs) -> Result<LaunchRecord, WireError> {
-        use marduk_platform::linux_view;
-
         let id = parse_id(&args.launch_id)?;
         let record = self.record(id)?;
         if record.cleanup_state == CleanupState::Complete {
@@ -326,7 +335,7 @@ impl Workspace {
         match record.spawn_state {
             // A refused spawn left no process. A previewed launch never spawned.
             SpawnState::Failed | SpawnState::Previewed => {
-                if let Err(error) = linux_view::remove_view(&view_root) {
+                if let Err(error) = view::remove_view(&view_root) {
                     self.views
                         .mark_blocked(id, cleanup_reason(error))
                         .map_err(deploy_error)?;
@@ -347,12 +356,12 @@ impl Workspace {
                     // role. It must not consult the live library or selection:
                     // the reviewed overlay is already materialised in the view.
                     let plan = self.view_plan(&record, definition.layout.data, Vec::new())?;
-                    let manifest: Vec<linux_view::ManifestEntry> = record
+                    let manifest: Vec<view::ManifestEntry> = record
                         .manifest
                         .iter()
                         .map(platform_manifest_entry)
                         .collect();
-                    match linux_view::capture(&plan, &manifest) {
+                    match view::capture(&plan, &manifest) {
                         Ok(_) => self.views.mark_captured(id).map_err(deploy_error)?,
                         Err(_) => {
                             self.views.mark_capture_failed(id).map_err(deploy_error)?;
@@ -360,7 +369,7 @@ impl Workspace {
                         }
                     }
                 }
-                if let Err(error) = linux_view::remove_view(&view_root) {
+                if let Err(error) = view::remove_view(&view_root) {
                     self.views
                         .mark_blocked(id, cleanup_reason(error))
                         .map_err(deploy_error)?;
@@ -376,8 +385,6 @@ impl Workspace {
         &mut self,
         args: LaunchIdArgs,
     ) -> Result<LaunchDiscard, WireError> {
-        use marduk_platform::linux_view;
-
         let id = parse_id(&args.launch_id)?;
         let record = self.record(id)?;
         if record.spawn_state != SpawnState::Previewed || record.pid.is_some() {
@@ -386,7 +393,7 @@ impl Workspace {
             ));
         }
         if let Some(view_root) = &record.view_root {
-            linux_view::remove_view(view_root).map_err(view_error)?;
+            view::remove_view(view_root).map_err(view_error)?;
         }
         self.views.mark_failed(id).map_err(deploy_error)?;
         self.views.mark_complete(id).map_err(deploy_error)?;
@@ -397,16 +404,21 @@ impl Workspace {
     }
 
     fn record(&mut self, id: u64) -> Result<PrivateViewRecord, WireError> {
-        self.views
+        let record = self
+            .views
             .get(id)
             .map_err(deploy_error)?
-            .ok_or_else(|| WireError::new(Code::TargetUnavailable))
+            .ok_or_else(|| WireError::new(Code::TargetUnavailable))?;
+        // A record written under another platform's route cannot be replayed
+        // here: the two routes have different preparation and cleanup.
+        if record.mode != MODE {
+            return Err(super::unsupported_effect());
+        }
+        Ok(record)
     }
 
-    /// Reconcile the recorded wrapper and its group without spawning.
+    /// Reconcile the recorded child and its participants without spawning.
     fn reconcile(&mut self, record: &PrivateViewRecord) -> Result<PrivateViewRecord, WireError> {
-        use marduk_platform::linux_view;
-
         if record.cleanup_state == CleanupState::Complete
             || record.spawn_state != SpawnState::Spawned
         {
@@ -416,11 +428,8 @@ impl Workspace {
             }
             return Ok(record.clone());
         }
-        let pid = record.pid.ok_or_else(|| WireError::new(Code::Io))?;
-        let pgid = record.pgid.ok_or_else(|| WireError::new(Code::Io))?;
-        let exit = linux_view::observe_exit(pid).map_err(view_error)?;
-        let alive = linux_view::group_alive(pgid).map_err(view_error)?;
-        if exit == linux_view::ExitObservation::Running {
+        let (exit, alive) = observe_route(self, record)?;
+        if exit == view::ExitObservation::Running {
             if record.launch_state != LaunchState::Running {
                 self.views
                     .record_reconcile(
@@ -444,7 +453,7 @@ impl Workspace {
             .record_reconcile(
                 record.id,
                 LaunchState::Exited,
-                record.exit_observed || exit == linux_view::ExitObservation::Exited,
+                record.exit_observed || exit == view::ExitObservation::Exited,
                 cleanup,
                 reason,
             )
@@ -456,9 +465,9 @@ impl Workspace {
         &self,
         record: &PrivateViewRecord,
         data_name: &str,
-        overlay: Vec<marduk_platform::linux_view::OverlayFile>,
-    ) -> Result<marduk_platform::linux_view::ViewPlan, WireError> {
-        Ok(marduk_platform::linux_view::ViewPlan {
+        overlay: Vec<view::OverlayFile>,
+    ) -> Result<view::ViewPlan, WireError> {
+        Ok(view::ViewPlan {
             game_root: record.game_root.clone(),
             data_name: data_name.to_owned(),
             working_directory: record.working_directory.clone(),
@@ -471,7 +480,7 @@ impl Workspace {
             settings: record
                 .settings
                 .iter()
-                .map(|setting| marduk_platform::linux_view::SettingsBinding {
+                .map(|setting| view::SettingsBinding {
                     role: setting.role.clone(),
                     source: setting.source.clone(),
                     view: setting.view.clone(),
@@ -486,7 +495,7 @@ impl Workspace {
     fn launch_overlay(
         &mut self,
         revision: ProfileRevision,
-    ) -> Result<Vec<marduk_platform::linux_view::OverlayFile>, WireError> {
+    ) -> Result<Vec<view::OverlayFile>, WireError> {
         let named = self
             .catalog
             .named_profile(profile())
@@ -511,7 +520,7 @@ impl Workspace {
                 .recorded_source(winner.installed, &winner.input.relative)
                 .map_err(import_error)?
                 .ok_or_else(|| WireError::new(Code::StalePlan))?;
-            overlay.push(marduk_platform::linux_view::OverlayFile {
+            overlay.push(view::OverlayFile {
                 source: payload_path(
                     &self.app_data,
                     winner.installed.get(),
@@ -524,9 +533,36 @@ impl Workspace {
         }
         Ok(overlay)
     }
+
+    /// The verified settings roles for a synthetic or registered installation.
+    /// The proof lane may supply them directly; a real client always resolves
+    /// them from the registration.
+    fn launch_settings(
+        &self,
+        selected: &SelectedInstallation,
+        definition: &marduk_games::GameDefinition,
+    ) -> Result<Vec<(String, PathBuf)>, WireError> {
+        if let Some(roles) = &self.settings_roles {
+            return Ok(roles.clone());
+        }
+        let Some(steamapps) = &selected.steamapps else {
+            return Err(settings_unavailable());
+        };
+        let Some(paths) = marduk_platform::steam::settings_paths(
+            steamapps,
+            definition.steam_app_id,
+            definition.settings_directory,
+        ) else {
+            return Err(settings_unavailable());
+        };
+        Ok(vec![
+            ("PluginSettings".to_owned(), paths.plugins),
+            ("GameIni".to_owned(), paths.ini),
+        ])
+    }
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", windows)))]
 impl Workspace {
     pub(crate) fn launch_preview(
         &mut self,
@@ -558,25 +594,125 @@ impl Workspace {
     }
 }
 
+/// The program or artifact directory this route probes.
 #[cfg(target_os = "linux")]
-fn launch_settings(
-    selected: &SelectedInstallation,
-    definition: &marduk_games::GameDefinition,
-) -> Result<Vec<(String, PathBuf)>, WireError> {
-    let Some(steamapps) = &selected.steamapps else {
-        return Err(settings_unavailable());
-    };
-    let Some(paths) = marduk_platform::steam::settings_paths(
-        steamapps,
-        definition.steam_app_id,
-        definition.settings_directory,
-    ) else {
-        return Err(settings_unavailable());
-    };
-    Ok(vec![
-        ("PluginSettings".to_owned(), paths.plugins),
-        ("GameIni".to_owned(), paths.ini),
-    ])
+fn route_program(workspace: &Workspace) -> Result<PathBuf, WireError> {
+    Ok(workspace.view_wrapper.clone())
+}
+
+#[cfg(windows)]
+fn route_program(workspace: &Workspace) -> Result<PathBuf, WireError> {
+    workspace
+        .usvfs_artifacts
+        .clone()
+        .ok_or_else(super::unsupported_effect)
+}
+
+/// Prove the route and return the runtime artifact a Windows launch records.
+#[cfg(target_os = "linux")]
+fn probe_route(program: &Path) -> Result<(Option<PathBuf>, Option<String>), WireError> {
+    view::probe(program).map_err(view_error)?;
+    Ok((None, None))
+}
+
+#[cfg(windows)]
+fn probe_route(program: &Path) -> Result<(Option<PathBuf>, Option<String>), WireError> {
+    let proof = view::probe(program).map_err(view_error)?;
+    let hash = proof.hash();
+    Ok((Some(proof.directory), Some(hash)))
+}
+
+/// Map the prepared view and start the reviewed child. No route falls back to a
+/// plain launch.
+#[cfg(target_os = "linux")]
+fn spawn_route(
+    workspace: &Workspace,
+    _record: &PrivateViewRecord,
+    plan: &view::ViewPlan,
+) -> Result<(u32, u32), WireError> {
+    let command = view::command(&workspace.view_wrapper, plan);
+    view::spawn(command).map_err(view_error)
+}
+
+#[cfg(windows)]
+fn spawn_route(
+    workspace: &Workspace,
+    record: &PrivateViewRecord,
+    plan: &view::ViewPlan,
+) -> Result<(u32, u32), WireError> {
+    let directory = record
+        .runtime
+        .clone()
+        .ok_or_else(super::unsupported_effect)?;
+    let expected = record
+        .runtime_hash
+        .as_deref()
+        .and_then(parse_sha256)
+        .ok_or_else(super::unsupported_effect)?;
+    let _ = workspace;
+    let runtime = view::Runtime::open(&directory, Some(&expected)).map_err(view_error)?;
+    let mut session = runtime
+        .create(&instance_name(record.id))
+        .map_err(view_error)?;
+    session
+        .map_directory(&view::mapped_root(plan), &plan.game_root)
+        .map_err(view_error)?;
+    for setting in &plan.settings {
+        session
+            .map_directory(&setting.view, &setting.source)
+            .map_err(view_error)?;
+    }
+    let pid = session.spawn(plan).map_err(view_error)?;
+    // The child keeps the shared mapping tree; this drops the controller's
+    // connection without clearing it.
+    drop(session);
+    Ok((pid, pid))
+}
+
+/// Observe the recorded child and whether any hooked participant remains.
+#[cfg(target_os = "linux")]
+fn observe_route(
+    _workspace: &Workspace,
+    record: &PrivateViewRecord,
+) -> Result<(view::ExitObservation, bool), WireError> {
+    let pid = record.pid.ok_or_else(|| WireError::new(Code::Io))?;
+    let pgid = record.pgid.ok_or_else(|| WireError::new(Code::Io))?;
+    let exit = view::observe_exit(pid).map_err(view_error)?;
+    let alive = view::group_alive(pgid).map_err(view_error)?;
+    Ok((exit, alive))
+}
+
+#[cfg(windows)]
+fn observe_route(
+    _workspace: &Workspace,
+    record: &PrivateViewRecord,
+) -> Result<(view::ExitObservation, bool), WireError> {
+    let pid = record.pid.ok_or_else(|| WireError::new(Code::Io))?;
+    let directory = record
+        .runtime
+        .clone()
+        .ok_or_else(super::unsupported_effect)?;
+    let observation =
+        view::observe(&directory, &instance_name(record.id), pid).map_err(view_error)?;
+    Ok((observation.exit, observation.participants > 0))
+}
+
+#[cfg(windows)]
+fn instance_name(id: u64) -> String {
+    format!("marduk-view-{id}")
+}
+
+#[cfg(windows)]
+fn parse_sha256(value: &str) -> Option<[u8; 32]> {
+    if value.len() != 64 {
+        return None;
+    }
+    let mut out = [0u8; 32];
+    for (index, chunk) in value.as_bytes().chunks(2).enumerate() {
+        let text = std::str::from_utf8(chunk).ok()?;
+        out[index] = u8::from_str_radix(text, 16).ok()?;
+    }
+    Some(out)
 }
 
 #[cfg(target_os = "linux")]
@@ -600,35 +736,60 @@ fn resolve_executable(
             }
             Ok(("game".to_owned(), path))
         }
-        "tool" => Err(WireError {
-            code: Code::UnsupportedTarget,
-            detail: Some(Detail::Reason {
-                reason: ReasonDto::Configuration,
-            }),
-            message: Some("tool executable roles are not implemented".to_owned()),
-        }),
+        "tool" => Err(tool_role_unsupported()),
         _ => Err(WireError::new(Code::InvalidRequest)),
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(windows)]
+fn resolve_executable(
+    locator: &Path,
+    definition: &marduk_games::GameDefinition,
+    executable: &LaunchExecutableArg,
+) -> Result<(String, PathBuf), WireError> {
+    match executable.kind.as_str() {
+        "game" => {
+            if executable.id.is_some() {
+                return Err(WireError::new(Code::InvalidRequest));
+            }
+            let path = locator.join(definition.executable);
+            let metadata = std::fs::symlink_metadata(&path)
+                .map_err(|_| WireError::new(Code::TargetUnavailable))?;
+            if !metadata.file_type().is_file() {
+                return Err(WireError::new(Code::TargetUnavailable));
+            }
+            Ok(("game".to_owned(), path))
+        }
+        "tool" => Err(tool_role_unsupported()),
+        _ => Err(WireError::new(Code::InvalidRequest)),
+    }
+}
+
+fn tool_role_unsupported() -> WireError {
+    WireError {
+        code: Code::UnsupportedTarget,
+        detail: Some(Detail::Reason {
+            reason: ReasonDto::Configuration,
+        }),
+        message: Some("tool executable roles are not implemented".to_owned()),
+    }
+}
+
 fn payload_path(
     app_data: &Path,
     installed: u64,
     relative: &marduk_core::targets::RelativePath,
 ) -> PathBuf {
-    use std::os::unix::ffi::OsStrExt;
     let mut path = app_data
         .join("revisions")
         .join(installed.to_string())
         .join("payload");
     for component in relative.as_str().split('/') {
-        path.push(std::ffi::OsStr::from_bytes(component.as_bytes()));
+        path.push(component);
     }
     path
 }
 
-#[cfg(target_os = "linux")]
 fn settings_unavailable() -> WireError {
     WireError {
         code: Code::UnsupportedTarget,
@@ -643,7 +804,7 @@ fn settings_unavailable() -> WireError {
 }
 
 #[cfg(target_os = "linux")]
-fn view_error(error: marduk_platform::linux_view::ViewError) -> WireError {
+fn view_error(error: view::ViewError) -> WireError {
     use marduk_platform::linux_view::ViewError;
     match error {
         ViewError::MissingExecutable => WireError::new(Code::TargetUnavailable),
@@ -660,20 +821,38 @@ fn view_error(error: marduk_platform::linux_view::ViewError) -> WireError {
     }
 }
 
-#[cfg(target_os = "linux")]
-fn cleanup_reason(error: marduk_platform::linux_view::ViewError) -> &'static str {
+#[cfg(windows)]
+fn view_error(error: view::ViewError) -> WireError {
+    use marduk_platform::windows_usvfs::ViewError;
     match error {
-        marduk_platform::linux_view::ViewError::Io => "cleanup_failed",
+        ViewError::MissingExecutable => WireError::new(Code::TargetUnavailable),
+        ViewError::SourceChanged => WireError::new(Code::StalePlan),
+        ViewError::InvalidPath => WireError::new(Code::InvalidPath),
+        ViewError::MappingRefused | ViewError::SpawnRefused => {
+            WireError::with_message(Code::LaunchFailed, error.reason())
+        }
+        ViewError::Io => WireError::new(Code::Io),
+        other => WireError {
+            code: Code::UnsupportedTarget,
+            detail: Some(Detail::Reason {
+                reason: ReasonDto::Configuration,
+            }),
+            message: Some(other.reason().to_owned()),
+        },
+    }
+}
+
+fn cleanup_reason(error: view::ViewError) -> &'static str {
+    match error {
+        view::ViewError::Io => "cleanup_failed",
         _ => "cleanup_refused",
     }
 }
 
-#[cfg(target_os = "linux")]
 fn launch_failed(message: &str) -> WireError {
     WireError::with_message(Code::LaunchFailed, message)
 }
 
-#[cfg(target_os = "linux")]
 fn started_at() -> String {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -681,14 +860,12 @@ fn started_at() -> String {
         .unwrap_or_else(|_| "0".to_owned())
 }
 
-#[cfg(target_os = "linux")]
 fn display(path: &Path) -> String {
     path.to_string_lossy().into_owned()
 }
 
-#[cfg(target_os = "linux")]
 fn stored_manifest_entry(
-    entry: &marduk_platform::linux_view::ManifestEntry,
+    entry: &view::ManifestEntry,
 ) -> marduk_storage::private_views::ManifestEntry {
     marduk_storage::private_views::ManifestEntry {
         path: entry.path.clone(),
@@ -698,11 +875,10 @@ fn stored_manifest_entry(
     }
 }
 
-#[cfg(target_os = "linux")]
 fn platform_manifest_entry(
     entry: &marduk_storage::private_views::ManifestEntry,
-) -> marduk_platform::linux_view::ManifestEntry {
-    marduk_platform::linux_view::ManifestEntry {
+) -> view::ManifestEntry {
+    view::ManifestEntry {
         path: entry.path.clone(),
         len: entry.len,
         mtime: entry.mtime,
@@ -710,7 +886,6 @@ fn platform_manifest_entry(
     }
 }
 
-#[cfg(target_os = "linux")]
 fn record_dto(record: &PrivateViewRecord) -> LaunchRecord {
     LaunchRecord {
         launch_id: record.id.to_string(),

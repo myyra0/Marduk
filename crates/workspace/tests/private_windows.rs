@@ -1,0 +1,1022 @@
+//! Windows bound-route private view and managed launch: the frozen V02 oracle.
+//!
+//! The native cases need the bundled USVFS runtime and are `#[ignore]`d; run
+//! them with a scratch `TMPDIR` and one thread:
+//!
+//! ```text
+//! cargo test -p marduk-workspace --test private_windows -- --ignored --test-threads=1 --nocapture
+//! ```
+//!
+//! The runtime is loaded from the packaged resource directory
+//! (`MARDUK_USVFS_ARTIFACTS`, or the Tauri `resources/usvfs` path). The managed
+//! child is built from `tests/fixtures/usvfs_child.rs` with `rustc` and installed
+//! as the fixture game executable, because the reviewed route starts the
+//! recorded executable with no arguments.
+
+#![cfg(windows)]
+
+#[allow(dead_code)]
+#[path = "../../archive/tests/fixtures/mod.rs"]
+mod zip_fixture;
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::{Duration, Instant};
+
+use marduk_core::recovery::{Claim, Finalize, Journal};
+use marduk_games::skyrim_se::LAYOUT;
+use marduk_platform::windows_usvfs as usvfs;
+use marduk_platform::{DEPLOYMENT_MARKER, DeploymentOwner};
+use marduk_storage::Catalog;
+use marduk_storage::operation_journal::OperationJournal;
+use marduk_storage::private_views::PrivateViewStore;
+use marduk_workspace::{Code, Envelope, Workspace};
+use serde_json::{Value, json};
+use tempfile::TempDir;
+use zip_fixture::{ClassicZip, Record};
+
+const BASE: &[u8] = b"base\n";
+const POST: &[u8] = b"post\n";
+const ONLY: &[u8] = b"only\n";
+const VANILLA_ONLY: &[u8] = b"vanilla\n";
+const DELETE_ME: &[u8] = b"delete\n";
+const EXE: &str = "SkyrimSE.exe";
+const TITLE: &str = "Skyrim Special Edition";
+
+#[track_caller]
+fn expect_ok(envelope: Envelope<Value>) -> Value {
+    match envelope {
+        Envelope::Ok { result } => result,
+        Envelope::Error { error } => panic!("unexpected error: {error:?}"),
+    }
+}
+
+fn expect_error(envelope: Envelope<Value>) -> Value {
+    match envelope {
+        Envelope::Ok { result } => panic!("unexpected success: {result}"),
+        Envelope::Error { error } => serde_json::to_value(error).unwrap(),
+    }
+}
+
+/// The packaged runtime directory. The proof lane must run from the Tauri
+/// resource path, not a copy inside the source tree.
+fn artifacts() -> PathBuf {
+    let path = std::env::var_os("MARDUK_USVFS_ARTIFACTS")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../app/src-tauri/resources/usvfs")
+        });
+    std::path::absolute(&path).expect("an absolute artifact path")
+}
+
+#[derive(Clone)]
+struct SteamGame {
+    client: PathBuf,
+    game: PathBuf,
+}
+
+struct Roles {
+    plugin: PathBuf,
+    ini: PathBuf,
+}
+
+/// One qualified Steam library layout. The settings roles are fixture
+/// directories: the Windows registration resolves them from the live user
+/// profile, which a synthetic installation cannot own.
+fn steam_game(temp: &Path, name: &str) -> (SteamGame, Roles) {
+    let client = temp.join(format!("steam-{name}"));
+    let library = temp.join(format!("library-{name}"));
+    let steamapps = library.join("steamapps");
+    let game = steamapps.join("common").join(TITLE);
+    fs::create_dir_all(game.join("Data/textures")).unwrap();
+    fs::write(game.join("Data/textures/winner.dds"), BASE).unwrap();
+    fs::write(game.join("Data/textures/vanilla-only.txt"), VANILLA_ONLY).unwrap();
+    fs::write(game.join("Data/textures/delete-me.txt"), DELETE_ME).unwrap();
+    fs::write(game.join(EXE), b"placeholder\n").unwrap();
+    fs::create_dir_all(client.join("steamapps")).unwrap();
+    fs::write(
+        steamapps.join("appmanifest_489830.acf"),
+        r#""AppState" { "appid" "489830" "installdir" "Skyrim Special Edition" }"#,
+    )
+    .unwrap();
+    std::fs::write(
+        client.join("steamapps/libraryfolders.vdf"),
+        format!(
+            r#""libraryfolders" {{ "0" {{ "path" "{}" }} }}"#,
+            library.to_str().unwrap().replace('\\', "\\\\")
+        ),
+    )
+    .unwrap();
+    let roles = Roles {
+        plugin: temp.join(format!("settings-{name}/plugin")),
+        ini: temp.join(format!("settings-{name}/ini")),
+    };
+    fs::create_dir_all(&roles.plugin).unwrap();
+    fs::write(roles.plugin.join("plugins.txt"), b"plugins-original\n").unwrap();
+    fs::create_dir_all(&roles.ini).unwrap();
+    fs::write(roles.ini.join("Skyrim.ini"), b"ini-original\n").unwrap();
+    (SteamGame { client, game }, roles)
+}
+
+struct Fixture {
+    temp: TempDir,
+    app: PathBuf,
+    workspace: Workspace,
+    a: SteamGame,
+    roles: Roles,
+}
+
+impl Fixture {
+    fn new() -> Self {
+        Self::named("a")
+    }
+
+    fn named(name: &str) -> Self {
+        Self::with_artifacts(name, Some(artifacts()))
+    }
+
+    fn with_artifacts(name: &str, artifacts: Option<PathBuf>) -> Self {
+        let temp = tempfile::tempdir().unwrap();
+        let app = temp.path().join("app");
+        let (a, roles) = steam_game(temp.path(), name);
+        let mut workspace = Workspace::open(&app).unwrap();
+        if let Some(directory) = artifacts {
+            workspace.set_usvfs_artifacts(directory);
+        }
+        workspace.proof_set_settings_roles(vec![
+            ("PluginSettings".to_owned(), roles.plugin.clone()),
+            ("GameIni".to_owned(), roles.ini.clone()),
+        ]);
+        Self {
+            temp,
+            app,
+            workspace,
+            a,
+            roles,
+        }
+    }
+
+    /// Register the fixture installation and return its id.
+    fn register(&mut self) -> String {
+        self.setup_steam(&self.a.clone())
+    }
+
+    fn install_child(&self) {
+        install_child(self);
+    }
+
+    fn send(&mut self, op: &str, args: Value) -> Envelope<Value> {
+        self.workspace
+            .dispatch(serde_json::from_value(json!({ "op": op, "args": args })).unwrap())
+    }
+
+    fn setup_steam(&mut self, game: &SteamGame) -> String {
+        let scan = self
+            .workspace
+            .proof_scan_installations(std::slice::from_ref(&game.client))
+            .unwrap();
+        assert_eq!(
+            scan.candidates.len(),
+            1,
+            "one Steam candidate in this library"
+        );
+        let selection = scan.candidates[0].selection_id.clone();
+        let status = expect_ok(self.send("setup", json!({ "selectionId": selection })));
+        status["installation"]["id"].as_str().unwrap().to_owned()
+    }
+
+    fn import_and_order(&mut self) -> (u64, u64) {
+        let zip = self.temp.path().join("view.zip");
+        fs::write(
+            &zip,
+            ClassicZip::new(&[
+                Record::file(b"textures/winner.dds", POST),
+                Record::file(b"textures/mod-only.dds", ONLY),
+            ])
+            .bytes,
+        )
+        .unwrap();
+        let prepared = expect_ok(self.send(
+            "import_preview",
+            json!({ "zip": zip.to_str().unwrap(), "name": "View", "atRevision": "0" }),
+        ));
+        let imported = expect_ok(self.send("import_apply", json!({ "importId": prepared["id"] })));
+        let ordered = expect_ok(self.send(
+            "order",
+            json!({
+                "atRevision": imported["revision"],
+                "memberIds": [imported["members"][0]["id"].as_str().unwrap()],
+            }),
+        ));
+        let revision = ordered["revision"].as_str().unwrap().parse().unwrap();
+        let installed = imported["members"][0]["installedId"]
+            .as_str()
+            .unwrap()
+            .parse()
+            .unwrap();
+        (revision, installed)
+    }
+
+    fn preview(&mut self, installation_id: &str, revision: u64) -> Value {
+        expect_ok(self.preview_envelope(installation_id, revision))
+    }
+
+    fn preview_envelope(&mut self, installation_id: &str, revision: u64) -> Envelope<Value> {
+        self.send(
+            "launch_preview",
+            json!({
+                "installationId": installation_id,
+                "atRevision": revision.to_string(),
+                "executable": { "kind": "game" },
+            }),
+        )
+    }
+
+    fn apply(&mut self, launch_id: &str) -> Value {
+        expect_ok(self.send("launch_apply", json!({ "launchId": launch_id })))
+    }
+
+    fn status(&mut self, launch_id: &str) -> Value {
+        expect_ok(self.send("launch_status", json!({ "launchId": launch_id })))
+    }
+
+    fn cleanup(&mut self, launch_id: &str) -> Value {
+        expect_ok(self.send("launch_cleanup", json!({ "launchId": launch_id })))
+    }
+
+    fn wait_state(&mut self, launch_id: &str, state: &str) -> Value {
+        for _ in 0..400 {
+            let status = self.status(launch_id);
+            if status["launch"]["state"] == json!(state) {
+                return status;
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        panic!(
+            "launch {launch_id} never reached {state}: {:?}",
+            self.status(launch_id)
+        );
+    }
+
+    fn wait_cleanup(&mut self, launch_id: &str) -> Value {
+        for _ in 0..400 {
+            let status = self.cleanup(launch_id);
+            if status["cleanup"]["state"] == json!("complete") {
+                return status;
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        panic!(
+            "launch {launch_id} cleanup never completed: {:?}",
+            self.cleanup(launch_id)
+        );
+    }
+
+    fn view_root(&self, launch_id: &str) -> PathBuf {
+        self.app.join("views").join(launch_id)
+    }
+
+    fn output(&self, relative: &str) -> PathBuf {
+        self.app.join("runtime").join("1").join(relative)
+    }
+
+    fn target(&self, relative: &str) -> PathBuf {
+        self.a.game.join(relative)
+    }
+}
+
+/// A fresh fixture registered at profile revision 0.
+fn named_fixture(name: &str) -> (Fixture, String) {
+    let mut fixture = Fixture::named(name);
+    let installation = fixture.register();
+    (fixture, installation)
+}
+
+/// Build the proof child once per fixture and install it as the game executable.
+fn install_child(fixture: &Fixture) -> PathBuf {
+    let directory = fixture.temp.path().join("child");
+    fs::create_dir_all(&directory).unwrap();
+    let source = directory.join("usvfs_child.rs");
+    fs::write(&source, include_str!("fixtures/usvfs_child.rs")).unwrap();
+    let exe = directory.join("usvfs_child.exe");
+    let status = Command::new("rustc")
+        .arg("--edition=2024")
+        .arg("-O")
+        .arg("-o")
+        .arg(&exe)
+        .arg(&source)
+        .status()
+        .expect("rustc must be available to build the proof child");
+    assert!(status.success(), "rustc failed to build the proof child");
+    let installed = fixture.a.game.join(EXE);
+    fs::copy(&exe, &installed).unwrap();
+    installed
+}
+
+/// Task and settings roles are passed through the client's environment, which
+/// the reviewed route hands to the child unchanged.
+fn proof_environment(fixture: &Fixture, task: &str) {
+    unsafe {
+        std::env::set_var("MARDUK_PROOF_TASK", task);
+        std::env::set_var(
+            "MARDUK_PROOF_PLUGINS",
+            fixture.roles.plugin.join("plugins.txt"),
+        );
+        std::env::set_var("MARDUK_PROOF_INI", &fixture.roles.ini);
+    }
+}
+
+fn clear_proof_environment() {
+    unsafe {
+        std::env::remove_var("MARDUK_PROOF_TASK");
+        std::env::remove_var("MARDUK_PROOF_PLUGINS");
+        std::env::remove_var("MARDUK_PROOF_INI");
+    }
+}
+
+fn wait_process(pid: u32) {
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while usvfs::running(pid) {
+        assert!(Instant::now() < deadline, "the proof child never exited");
+        std::thread::sleep(Duration::from_millis(25));
+    }
+}
+
+fn pending_deploy(app: &Path) -> u64 {
+    let mut journal = OperationJournal::open(app).unwrap();
+    let selected = journal.selected_installation().unwrap().unwrap();
+    let plan = journal
+        .save_plan(
+            marduk_core::ids::ProfileId::new(1),
+            marduk_core::ids::ProfileRevision::new(0),
+            selected.installation,
+            selected.data,
+            marduk_core::deployment::DeploymentMode::Copy,
+            Vec::new(),
+        )
+        .unwrap();
+    journal.claim(Claim::Deploy(plan)).unwrap().get()
+}
+
+fn cancel_pending(app: &Path, operation: u64) {
+    let mut journal = OperationJournal::open(app).unwrap();
+    let id = marduk_core::deployment::OperationId::try_from_u64(operation).unwrap();
+    journal.finish(id, Finalize::Cancelled).unwrap();
+}
+
+fn id_of(launch_id: &str) -> u64 {
+    launch_id.parse().unwrap()
+}
+
+/// The local proof lane runs one native case at a time; this keeps the process
+/// environment and the runtime's single VFS per instance name unambiguous.
+fn serial() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: std::sync::OnceLock<std::sync::Mutex<()>> = std::sync::OnceLock::new();
+    LOCK.get_or_init(|| std::sync::Mutex::new(()))
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner())
+}
+
+#[test]
+fn checked_mapping_failure_prevents_spawn() {
+    let _serial = serial();
+    let fixture = Fixture::new();
+    let directory = fixture.temp.path();
+    let install = directory.join("install");
+    fs::create_dir_all(install.join("Data")).unwrap();
+    let good = directory.join("good.txt");
+    fs::write(&good, b"good\n").unwrap();
+    let view_settings = directory.join("view-settings");
+    fs::create_dir_all(&view_settings).unwrap();
+    let settings = directory.join("settings-real");
+    fs::create_dir_all(&settings).unwrap();
+    let child = install_child(&fixture);
+    proof_environment(&fixture, "sentinel");
+    let runtime = usvfs::Runtime::open(&artifacts(), None).unwrap();
+
+    // One file mapping prepares, the next is refused: the session is cleared and
+    // cannot start a child.
+    let mut session = runtime.create("marduk-proof-map-file").unwrap();
+    session
+        .map_file(&good, &install.join("Data/good.txt"))
+        .unwrap();
+    assert!(
+        session.proof_mappings().contains("good.txt"),
+        "the first mapping is in the tree"
+    );
+    let error = session
+        .map_file(&good, &directory.join("missing/x.txt"))
+        .unwrap_err();
+    assert_eq!(error, usvfs::ViewError::MappingRefused);
+    let dump = session.proof_mappings();
+    assert!(
+        !dump.contains("good.txt"),
+        "a refused mapping clears the partial tree: {dump}"
+    );
+    assert!(
+        session.spawn_proof(&child, &[], &install).is_err(),
+        "a poisoned session never spawns"
+    );
+    drop(session);
+    assert!(
+        !install.join("sentinel.txt").exists(),
+        "no child started from a failed file mapping"
+    );
+
+    // The same rule for the output/settings role mapping.
+    let mut session = runtime.create("marduk-proof-map-output").unwrap();
+    session.map_directory(&view_settings, &settings).unwrap();
+    assert!(!session.proof_mappings().is_empty());
+    let error = session
+        .map_directory(&view_settings, &directory.join("missing/role"))
+        .unwrap_err();
+    assert_eq!(error, usvfs::ViewError::MappingRefused);
+    assert!(
+        session.proof_mappings().is_empty(),
+        "a refused output mapping clears the partial tree"
+    );
+    assert!(session.spawn_proof(&child, &[], &install).is_err());
+    drop(session);
+    assert!(!install.join("sentinel.txt").exists());
+    clear_proof_environment();
+}
+
+#[test]
+fn failed_hook_or_unsupported_child_does_not_succeed() {
+    let _serial = serial();
+    // A route that was never bound cannot be reviewed, let alone launched.
+    {
+        let mut fixture = Fixture::with_artifacts("unbound", None);
+        let installation = fixture.register();
+        fixture.install_child();
+        proof_environment(&fixture, "sentinel");
+        let error = expect_error(fixture.preview_envelope(&installation, 0));
+        assert_eq!(error["code"], json!("UnsupportedTarget"), "{error}");
+        assert!(!fixture.a.game.join("sentinel.txt").exists());
+        assert!(!fixture.app.join("views").exists());
+    }
+
+    // A runtime whose bytes differ from `SHA256SUMS` is refused before spawn.
+    {
+        let mut fixture = Fixture::named("mismatch");
+        let installation = fixture.register();
+        fixture.install_child();
+        proof_environment(&fixture, "sentinel");
+        let broken = fixture.temp.path().join("broken-runtime");
+        copy_directory(&artifacts(), &broken);
+        let dll = broken.join(usvfs::DLL_NAME);
+        let mut bytes = fs::read(&dll).unwrap();
+        let last = bytes.len() - 1;
+        bytes[last] ^= 0xff;
+        fs::write(&dll, &bytes).unwrap();
+        fixture.workspace.set_usvfs_artifacts(broken);
+        let error = expect_error(fixture.preview_envelope(&installation, 0));
+        assert_eq!(error["code"], json!("UnsupportedTarget"), "{error}");
+        assert!(!fixture.a.game.join("sentinel.txt").exists());
+        assert!(!fixture.app.join("views").exists());
+    }
+
+    // A missing cross-architecture proxy also refuses the route.
+    {
+        let mut fixture = Fixture::named("proxy");
+        let installation = fixture.register();
+        fixture.install_child();
+        proof_environment(&fixture, "sentinel");
+        let missing = fixture.temp.path().join("missing-proxy");
+        copy_directory(&artifacts(), &missing);
+        fs::remove_file(missing.join(usvfs::PROXY_NAME)).unwrap();
+        fixture.workspace.set_usvfs_artifacts(missing);
+        let error = expect_error(fixture.preview_envelope(&installation, 0));
+        assert_eq!(error["code"], json!("UnsupportedTarget"), "{error}");
+        assert!(!fixture.a.game.join("sentinel.txt").exists());
+    }
+
+    // An executable that disappears after the review is a typed refusal, not a
+    // plain launch of something else.
+    {
+        let mut fixture = Fixture::named("no-exe");
+        let installation = fixture.register();
+        fixture.install_child();
+        proof_environment(&fixture, "sentinel");
+        let preview = fixture.preview(&installation, 0);
+        let launch_id = preview["launchId"].as_str().unwrap().to_owned();
+        fs::remove_file(fixture.a.game.join(EXE)).unwrap();
+        let error = expect_error(fixture.send("launch_apply", json!({ "launchId": launch_id })));
+        assert_eq!(error["code"], json!("TargetUnavailable"), "{error}");
+        assert!(!fixture.a.game.join("sentinel.txt").exists());
+        let record = PrivateViewStore::open(&fixture.app)
+            .unwrap()
+            .get(id_of(&launch_id))
+            .unwrap()
+            .unwrap();
+        assert_eq!(record.pid, None);
+    }
+    clear_proof_environment();
+}
+
+fn copy_directory(source: &Path, destination: &Path) {
+    fs::create_dir_all(destination).unwrap();
+    for entry in fs::read_dir(source).unwrap() {
+        let entry = entry.unwrap();
+        let target = destination.join(entry.file_name());
+        if entry.path().is_dir() {
+            copy_directory(&entry.path(), &target);
+        } else {
+            fs::copy(entry.path(), &target).unwrap();
+        }
+    }
+}
+
+#[test]
+fn canonical_view_is_private_and_captures_output() {
+    let _serial = serial();
+    let mut fixture = Fixture::new();
+    let installation = fixture.setup_steam(&fixture.a.clone());
+    let (revision, installed) = fixture.import_and_order();
+    fixture.install_child();
+    proof_environment(&fixture, "canonical");
+    let plugin = fixture.roles.plugin.clone();
+    let ini = fixture.roles.ini.clone();
+
+    let preview = fixture.preview(&installation, revision);
+    let launch_id = preview["launchId"].as_str().unwrap().to_owned();
+    assert_eq!(preview["mode"], json!("windows_usvfs"));
+    assert_eq!(preview["profileId"], json!("1"));
+    let record = PrivateViewStore::open(&fixture.app)
+        .unwrap()
+        .get(id_of(&launch_id))
+        .unwrap()
+        .unwrap();
+    assert_eq!(record.mode, "windows_usvfs");
+    assert_eq!(
+        record.runtime.as_deref(),
+        Some(artifacts().as_path()),
+        "the reviewed artifact directory is recorded"
+    );
+    let proof = usvfs::probe(&artifacts()).unwrap();
+    assert_eq!(record.runtime_hash.as_deref(), Some(proof.hash().as_str()));
+
+    let applied = fixture.apply(&launch_id);
+    assert_eq!(applied["launch"]["state"], json!("running"));
+    fixture.wait_state(&launch_id, "exited");
+    let cleaned = fixture.wait_cleanup(&launch_id);
+    assert_eq!(cleaned["cleanup"]["state"], json!("complete"));
+
+    // The child read the winner, the vanilla file, the mod-only winner and the
+    // two settings roles through the view.
+    let observed =
+        fs::read_to_string(fixture.output("Data/observed.txt")).expect("captured observation");
+    assert_eq!(
+        observed, "post\n|vanilla\n|only\n|plugins-original\n|ini-original\n",
+        "the private view resolved winners, vanilla and settings"
+    );
+    // The child's own writes, rename, delete and settings edits are captured in
+    // the launching profile's output role.
+    assert_eq!(
+        fs::read(fixture.output("Data/textures/winner.dds")).unwrap(),
+        b"edited\n"
+    );
+    assert_eq!(
+        fs::read(fixture.output("Data/textures/renamed.txt")).unwrap(),
+        VANILLA_ONLY
+    );
+    assert_eq!(
+        fs::read(fixture.output("Data/textures/created.txt")).unwrap(),
+        b"created\n"
+    );
+    assert!(
+        !fixture.output("Data/textures/delete-me.txt").exists(),
+        "a deletion is not a captured file"
+    );
+    assert_eq!(
+        fs::read(fixture.output("PluginSettings/plugins.txt")).unwrap(),
+        b"plugins-edited\n"
+    );
+    assert_eq!(
+        fs::read(fixture.output("GameIni/SkyrimCustom.ini")).unwrap(),
+        b"ini-created\n"
+    );
+
+    // The library payload and the clean installation keep their bytes.
+    let payload = fixture
+        .app
+        .join("revisions")
+        .join(installed.to_string())
+        .join("payload/textures/winner.dds");
+    assert_eq!(
+        fs::read(payload).unwrap(),
+        POST,
+        "library payload is untouched"
+    );
+    assert_eq!(
+        fs::read(fixture.target("Data/textures/winner.dds")).unwrap(),
+        BASE,
+        "outside the route the clean installation keeps its bytes"
+    );
+    assert_eq!(
+        fs::read(fixture.target("Data/textures/vanilla-only.txt")).unwrap(),
+        VANILLA_ONLY
+    );
+    assert_eq!(
+        fs::read(fixture.target("Data/textures/delete-me.txt")).unwrap(),
+        DELETE_ME
+    );
+    assert!(!fixture.target("Data/textures/created.txt").exists());
+    assert_eq!(
+        fs::read(plugin.join("plugins.txt")).unwrap(),
+        b"plugins-original\n"
+    );
+    assert_eq!(fs::read(ini.join("Skyrim.ini")).unwrap(), b"ini-original\n");
+    assert!(!ini.join("SkyrimCustom.ini").exists());
+    assert!(
+        !fixture.view_root(&launch_id).exists(),
+        "cleanup removed the view"
+    );
+
+    // 32-bit child row: an x86 child inside the same reviewed mapping. Its reads
+    // resolve to the private copy and its writes stay there.
+    let settings_real = fixture.temp.path().join("settings-x86");
+    fs::create_dir_all(&settings_real).unwrap();
+    let view_root = fixture.temp.path().join("x86-view");
+    let script = fixture.temp.path().join("x86.bat");
+    fs::write(
+        &script,
+        "@echo off\r\ntype Data\\textures\\winner.dds > Data\\x86-observed.txt\r\n\
+         echo x86-edited> Data\\textures\\winner.dds\r\n\
+         echo x86-created> Data\\textures\\x86-created.txt\r\n",
+    )
+    .unwrap();
+    let plan = usvfs::ViewPlan {
+        game_root: fixture.a.game.clone(),
+        data_name: "Data".to_owned(),
+        working_directory: fixture.a.game.clone(),
+        executable: fixture.a.game.join(EXE),
+        view_root: view_root.clone(),
+        output_directory: fixture.temp.path().join("x86-out"),
+        settings: vec![usvfs::SettingsBinding {
+            role: "GameIni".to_owned(),
+            source: settings_real.clone(),
+            view: view_root.join("settings/GameIni"),
+        }],
+        // The overlay copy is the product route's job (covered by the x64 row);
+        // this row writes the winner straight into the prepared private copy.
+        overlay: Vec::new(),
+    };
+    usvfs::prepare(&plan).expect("the x86 row prepares its own view");
+    fs::write(plan.view_root.join("root/Data/textures/winner.dds"), POST).unwrap();
+    let runtime = usvfs::Runtime::open(&artifacts(), None).unwrap();
+    let instance = "marduk-proof-x86";
+    let mut session = runtime.create(instance).unwrap();
+    session
+        .map_directory(&usvfs::mapped_root(&plan), &plan.game_root)
+        .unwrap();
+    for setting in &plan.settings {
+        session
+            .map_directory(&setting.view, &setting.source)
+            .unwrap();
+    }
+    let command = format!("call \"{}\"", script.display());
+    let pid = session
+        .spawn_proof(
+            Path::new(r"C:\Windows\SysWOW64\cmd.exe"),
+            &["/d", "/s", "/c", &command],
+            &plan.working_directory,
+        )
+        .expect("the 32-bit child starts through the proxy");
+    wait_process(pid);
+    drop(session);
+    assert_eq!(
+        fs::read_to_string(view_root.join("root/Data/x86-observed.txt")).unwrap(),
+        "post\n",
+        "the 32-bit child reads the resolved winner"
+    );
+    assert_eq!(
+        fs::read(view_root.join("root/Data/textures/winner.dds")).unwrap(),
+        b"x86-edited\r\n"
+    );
+    assert!(
+        view_root
+            .join("root/Data/textures/x86-created.txt")
+            .is_file()
+    );
+    assert_eq!(
+        fs::read(fixture.target("Data/textures/winner.dds")).unwrap(),
+        BASE,
+        "the 32-bit child does not reach the clean installation"
+    );
+    assert!(!fixture.target("Data/textures/x86-created.txt").exists());
+    usvfs::remove_view(&view_root).unwrap();
+    clear_proof_environment();
+}
+
+#[test]
+fn view_capture_uses_launching_profile_after_restart() {
+    let _serial = serial();
+    let mut fixture = Fixture::new();
+    let a = fixture.setup_steam(&fixture.a.clone());
+    let (revision, _) = fixture.import_and_order();
+    fixture.install_child();
+    proof_environment(&fixture, "identity");
+    let preview = fixture.preview(&a, revision);
+    let launch_id = preview["launchId"].as_str().unwrap().to_owned();
+    let output = preview["outputDirectory"].as_str().unwrap().to_owned();
+    assert_eq!(preview["profileId"], json!("1"));
+    fixture.apply(&launch_id);
+    fixture.wait_state(&launch_id, "exited");
+
+    // Cut before capture: drop the workspace and reopen from the catalog.
+    let app = fixture.app.clone();
+    let temp = fixture.temp.path().to_path_buf();
+    drop(fixture.workspace);
+    let mut workspace = Workspace::open(&app).unwrap();
+    workspace.set_usvfs_artifacts(artifacts());
+    let (b, _roles) = steam_game(&temp, "b2");
+    let b_scan = workspace
+        .proof_scan_installations(std::slice::from_ref(&b.client))
+        .unwrap();
+    let b_selection = b_scan.candidates[0].selection_id.clone();
+    let selected = expect_ok(
+        workspace.dispatch(
+            serde_json::from_value(json!({
+                "op": "setup",
+                "args": { "selectionId": b_selection },
+            }))
+            .unwrap(),
+        ),
+    );
+    assert_ne!(
+        selected["installation"]["id"],
+        json!(a),
+        "selection moved to B"
+    );
+
+    let status = expect_ok(
+        workspace.dispatch(
+            serde_json::from_value(
+                json!({ "op": "launch_status", "args": { "launchId": launch_id } }),
+            )
+            .unwrap(),
+        ),
+    );
+    assert_eq!(status["launch"]["state"], json!("exited"));
+    assert_eq!(Path::new(&output), app.join("runtime/1"));
+    let cleaned = wait_cleanup(&mut workspace, &launch_id);
+    assert_eq!(cleaned["cleanup"]["state"], json!("complete"));
+    assert_eq!(
+        fs::read(app.join("runtime/1/Data/identity.txt")).unwrap(),
+        b"A\n",
+        "capture is bound to the launching profile, not the current selection"
+    );
+    let record = PrivateViewStore::open(&app)
+        .unwrap()
+        .get(id_of(&launch_id))
+        .unwrap()
+        .unwrap();
+    assert_eq!(record.installation_id.to_string(), a);
+    assert_eq!(record.profile_id, 1);
+    assert_eq!(record.revision, revision);
+    assert_eq!(record.mode, "windows_usvfs");
+
+    // Reopening again must not duplicate or re-run capture.
+    drop(workspace);
+    let mut workspace = Workspace::open(&app).unwrap();
+    workspace.set_usvfs_artifacts(artifacts());
+    let cleaned = wait_cleanup(&mut workspace, &launch_id);
+    assert_eq!(cleaned["cleanup"]["state"], json!("complete"));
+    assert_eq!(
+        fs::read(app.join("runtime/1/Data/identity.txt")).unwrap(),
+        b"A\n"
+    );
+    clear_proof_environment();
+}
+
+fn wait_cleanup(workspace: &mut Workspace, launch_id: &str) -> Value {
+    for _ in 0..400 {
+        let status = expect_ok(
+            workspace.dispatch(
+                serde_json::from_value(
+                    json!({ "op": "launch_cleanup", "args": { "launchId": launch_id } }),
+                )
+                .unwrap(),
+            ),
+        );
+        if status["cleanup"]["state"] == json!("complete") {
+            return status;
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    panic!("cleanup never completed for launch {launch_id}");
+}
+
+#[test]
+fn uncertain_spawn_is_not_replayed() {
+    let _serial = serial();
+    let mut fixture = Fixture::new();
+    let installation = fixture.setup_steam(&fixture.a.clone());
+    let (revision, _) = fixture.import_and_order();
+    fixture.install_child();
+    proof_environment(&fixture, "sentinel");
+    let launch_id = fixture.preview(&installation, revision)["launchId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    // The crash window: the prepared view and the durable reservation exist,
+    // but there is no spawn receipt and no pid.
+    fs::create_dir_all(fixture.view_root(&launch_id).join("root")).unwrap();
+    fs::write(
+        fixture.view_root(&launch_id).join("root/sentinel"),
+        b"kept\n",
+    )
+    .unwrap();
+    PrivateViewStore::open(&fixture.app)
+        .unwrap()
+        .mark_spawning(id_of(&launch_id))
+        .unwrap();
+    drop(fixture.workspace);
+    let mut workspace = Workspace::open(&fixture.app).unwrap();
+    workspace.set_usvfs_artifacts(artifacts());
+    let error = expect_error(
+        workspace.dispatch(
+            serde_json::from_value(
+                json!({ "op": "launch_apply", "args": { "launchId": launch_id } }),
+            )
+            .unwrap(),
+        ),
+    );
+    assert_eq!(error["code"], json!("LaunchFailed"), "{error}");
+    let status = expect_ok(
+        workspace.dispatch(
+            serde_json::from_value(
+                json!({ "op": "launch_status", "args": { "launchId": launch_id } }),
+            )
+            .unwrap(),
+        ),
+    );
+    assert_eq!(status["launch"]["state"], json!("failed"));
+    assert_eq!(status["launch"]["pid"], Value::Null);
+    let cleaned = expect_ok(
+        workspace.dispatch(
+            serde_json::from_value(
+                json!({ "op": "launch_cleanup", "args": { "launchId": launch_id } }),
+            )
+            .unwrap(),
+        ),
+    );
+    assert_eq!(cleaned["cleanup"]["state"], json!("blocked"));
+    assert!(
+        !fixture.a.game.join("sentinel.txt").exists(),
+        "an uncertain spawn is never replayed"
+    );
+    assert!(
+        fixture.app.join("views").join(&launch_id).exists(),
+        "uncertain ownership is preserved, not deleted"
+    );
+    clear_proof_environment();
+}
+
+#[test]
+fn private_launch_refuses_physical_root() {
+    let _serial = serial();
+    let mut fixture = Fixture::new();
+    let installation = fixture.setup_steam(&fixture.a.clone());
+    let (revision, _) = fixture.import_and_order();
+    fixture.install_child();
+    proof_environment(&fixture, "sentinel");
+
+    let pending = pending_deploy(&fixture.app);
+    let error = expect_error(fixture.preview_envelope(&installation, revision));
+    assert_eq!(error["code"], json!("Busy"), "{error}");
+    cancel_pending(&fixture.app, pending);
+
+    let preview = fixture.preview(&installation, revision);
+    let launch_id = preview["launchId"].as_str().unwrap().to_owned();
+    let pending = pending_deploy(&fixture.app);
+    let error = expect_error(fixture.send("launch_apply", json!({ "launchId": launch_id })));
+    assert_eq!(error["code"], json!("Busy"), "{error}");
+    let status = fixture.status(&launch_id);
+    assert_eq!(status["launch"]["state"], json!("prepared"));
+    assert_eq!(status["launch"]["pid"], Value::Null);
+    assert!(
+        !fixture.view_root(&launch_id).join("root").exists(),
+        "no view was prepared while a physical plan owns the root"
+    );
+    assert!(!fixture.a.game.join("sentinel.txt").exists());
+    let mut journal = OperationJournal::open(&fixture.app).unwrap();
+    let selected = journal.selected_installation().unwrap().unwrap();
+    let state = journal.root_state(&selected.data).unwrap();
+    assert_eq!(state.pending.map(|id| id.get()), Some(pending));
+
+    // The launch is still discardable because no spawn was attempted.
+    let discarded = expect_ok(fixture.send("launch_discard", json!({ "launchId": launch_id })));
+    assert_eq!(discarded["discarded"], json!(true));
+    clear_proof_environment();
+}
+
+#[test]
+fn private_launch_refuses_foreign_marker() {
+    let _serial = serial();
+    let mut fixture = Fixture::new();
+    let installation = fixture.setup_steam(&fixture.a.clone());
+    let (revision, _) = fixture.import_and_order();
+    fixture.install_child();
+    proof_environment(&fixture, "sentinel");
+    let foreign = fixture.temp.path().join("app-foreign");
+    let catalog = Catalog::open(&foreign).unwrap();
+    let owner = marduk_platform::bind_installation(&fixture.a.game, &LAYOUT)
+        .unwrap()
+        .claim_deployment(catalog.id(), &foreign)
+        .unwrap();
+    assert_eq!(owner, DeploymentOwner::Owned(foreign.clone()));
+    let error = expect_error(fixture.preview_envelope(&installation, revision));
+    assert_eq!(error["code"], json!("ActiveDeployment"), "{error}");
+    assert!(
+        error["message"]
+            .as_str()
+            .unwrap()
+            .contains(foreign.to_str().unwrap()),
+        "the refusal names the owner: {error}"
+    );
+    assert!(!fixture.a.game.join("sentinel.txt").exists());
+    let marker = fixture.a.game.join(DEPLOYMENT_MARKER);
+    assert!(marker.is_file(), "a foreign marker stays in place");
+    clear_proof_environment();
+}
+
+#[test]
+fn launch_never_falls_back_to_unvirtualized() {
+    let _serial = serial();
+    // A preparation failure after the review: the library payload is gone. The
+    // child is never started.
+    {
+        let mut fixture = Fixture::new();
+        let installation = fixture.setup_steam(&fixture.a.clone());
+        let (revision, installed) = fixture.import_and_order();
+        fixture.install_child();
+        proof_environment(&fixture, "sentinel");
+        let launch_id = fixture.preview(&installation, revision)["launchId"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        fs::remove_file(
+            fixture
+                .app
+                .join("revisions")
+                .join(installed.to_string())
+                .join("payload/textures/winner.dds"),
+        )
+        .unwrap();
+        let error = expect_error(fixture.send("launch_apply", json!({ "launchId": launch_id })));
+        assert!(
+            matches!(error["code"].as_str(), Some("StalePlan") | Some("Io")),
+            "preparation failed with a typed code: {error}"
+        );
+        let record = PrivateViewStore::open(&fixture.app)
+            .unwrap()
+            .get(id_of(&launch_id))
+            .unwrap()
+            .unwrap();
+        assert_eq!(record.pid, None);
+        assert!(!fixture.a.game.join("sentinel.txt").exists());
+    }
+    // A runtime that changed after the review is refused before the mapping and
+    // before any child starts.
+    {
+        let (mut fixture, installation) = named_fixture("changed");
+        fixture.install_child();
+        proof_environment(&fixture, "sentinel");
+        let launch_id = fixture.preview(&installation, 0)["launchId"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let replacement = fixture.temp.path().join("changed-runtime");
+        copy_directory(&artifacts(), &replacement);
+        let dll = replacement.join(usvfs::DLL_NAME);
+        let mut bytes = fs::read(&dll).unwrap();
+        let last = bytes.len() - 1;
+        bytes[last] ^= 0xff;
+        fs::write(&dll, &bytes).unwrap();
+        fixture.workspace.set_usvfs_artifacts(replacement);
+        let error = expect_error(fixture.send("launch_apply", json!({ "launchId": launch_id })));
+        assert_eq!(error["code"], json!("UnsupportedTarget"), "{error}");
+        assert!(!fixture.a.game.join("sentinel.txt").exists());
+        let record = PrivateViewStore::open(&fixture.app)
+            .unwrap()
+            .get(id_of(&launch_id))
+            .unwrap()
+            .unwrap();
+        assert_eq!(record.pid, None);
+        assert!(record.runtime_hash.is_some());
+    }
+    clear_proof_environment();
+}
+
+#[test]
+fn launch_codes_are_stable_strings() {
+    assert_eq!(Code::LaunchFailed.as_str(), "LaunchFailed");
+    assert_eq!(
+        serde_json::to_value(Code::LaunchFailed).unwrap(),
+        json!("LaunchFailed")
+    );
+}

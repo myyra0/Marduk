@@ -48,6 +48,8 @@ pub use linux::{WriterGate, WriterGuard};
 #[cfg(windows)]
 mod windows;
 #[cfg(windows)]
+pub mod windows_usvfs;
+#[cfg(windows)]
 pub use windows::{WriterGate, WriterGuard};
 
 pub use instance::{InstanceGuard, acquire_instance_guard};

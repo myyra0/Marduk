@@ -47,7 +47,7 @@ fn catalog_and_journal_share_one_schema() {
     let version: i64 = db
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .unwrap();
-    assert_eq!(version, 4);
+    assert_eq!(version, 5);
 }
 
 #[cfg(windows)]

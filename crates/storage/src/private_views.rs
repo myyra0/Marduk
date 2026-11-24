@@ -17,7 +17,7 @@ use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, pa
 
 use crate::operation_journal::{decode_locator, decode_root, encode_locator, encode_root};
 
-/// The durable token for the bound-route private view mode.
+/// The durable token for the Linux bound-route private view mode.
 pub const MODE: &str = "linux_private_view";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -138,12 +138,18 @@ pub struct NewPrivateView {
     pub game_key: String,
     pub profile_id: u64,
     pub revision: u64,
+    /// The route this launch is bound to: `linux_private_view` or `windows_usvfs`.
+    pub mode: String,
     pub executable_kind: String,
     pub executable: PathBuf,
     pub working_directory: PathBuf,
     pub game_root: PathBuf,
     pub data_root: PathBuf,
     pub output_directory: PathBuf,
+    /// The verified runtime artifact directory, for the Windows route only.
+    pub runtime: Option<PathBuf>,
+    /// Hex SHA-256 of the loaded runtime DLL, for the Windows route only.
+    pub runtime_hash: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -161,8 +167,11 @@ pub struct PrivateViewRecord {
     pub working_directory: PathBuf,
     pub game_root: PathBuf,
     pub data_root: PathBuf,
+    pub mode: String,
     pub view_root: Option<PathBuf>,
     pub output_directory: PathBuf,
+    pub runtime: Option<PathBuf>,
+    pub runtime_hash: Option<String>,
     pub settings: Vec<PrivateViewSettings>,
     pub launch_state: LaunchState,
     pub spawn_state: SpawnState,
@@ -240,9 +249,10 @@ impl PrivateViewStore {
                 "INSERT INTO private_views \
                  (installation_id, location, installation, data, game_key, profile_id, revision, \
                   mode, executable_kind, executable, working_directory, game_root, data_root, \
-                  output_directory, launch_state, spawn_state, cleanup_state, manifest, created_at) \
+                  output_directory, runtime, runtime_hash, launch_state, spawn_state, \
+                  cleanup_state, manifest, created_at) \
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, \
-                         'prepared', 'previewed', 'pending', ?15, ?16)",
+                         ?15, ?16, 'prepared', 'previewed', 'pending', ?17, ?18)",
                 params![
                     sql_id(new.installation_id)?,
                     encode_locator(&new.locator).as_slice(),
@@ -251,13 +261,15 @@ impl PrivateViewStore {
                     new.game_key,
                     sql_id(new.profile_id)?,
                     sql_nonnegative(new.revision)?,
-                    MODE,
+                    new.mode,
                     new.executable_kind,
                     encode_locator(&new.executable).as_slice(),
                     encode_locator(&new.working_directory).as_slice(),
                     encode_locator(&new.game_root).as_slice(),
                     encode_locator(&new.data_root).as_slice(),
                     encode_locator(&new.output_directory).as_slice(),
+                    new.runtime.as_deref().map(|path| encode_locator(path)),
+                    new.runtime_hash,
                     encode_manifest(&[]),
                     timestamp(),
                 ],
@@ -481,7 +493,8 @@ impl PrivateViewStore {
                 "SELECT id, installation_id, location, installation, data, game_key, profile_id, \
                  revision, executable_kind, executable, working_directory, game_root, data_root, \
                  view_root, output_directory, launch_state, spawn_state, pid, pgid, started_at, \
-                 exit_observed, cleanup_state, cleanup_reason, manifest, captured \
+                 exit_observed, cleanup_state, cleanup_reason, manifest, captured, mode, \
+                 runtime, runtime_hash \
                  FROM private_views WHERE id = ?1",
                 [sql_id(id)?],
                 |row| {
@@ -494,6 +507,7 @@ impl PrivateViewStore {
                     let pgid: Option<i64> = row.get(18)?;
                     let manifest: Vec<u8> = row.get(23)?;
                     let captured: i64 = row.get(24)?;
+                    let runtime: Option<Vec<u8>> = row.get(26)?;
                     Ok(RawRecord {
                         id,
                         installation_id,
@@ -510,6 +524,9 @@ impl PrivateViewStore {
                         data_root: row.get(12)?,
                         view_root: row.get(13)?,
                         output_directory: row.get(14)?,
+                        mode: row.get(25)?,
+                        runtime,
+                        runtime_hash: row.get(27)?,
                         launch_state,
                         spawn_state,
                         pid,
@@ -575,6 +592,9 @@ struct RawRecord {
     data_root: Vec<u8>,
     view_root: Option<Vec<u8>>,
     output_directory: Vec<u8>,
+    mode: String,
+    runtime: Option<Vec<u8>>,
+    runtime_hash: Option<String>,
     launch_state: String,
     spawn_state: String,
     pid: Option<i64>,
@@ -616,11 +636,17 @@ impl RawRecord {
             working_directory: decode_locator(&self.working_directory).ok_or(DeployError::Io)?,
             game_root: decode_locator(&self.game_root).ok_or(DeployError::Io)?,
             data_root: decode_locator(&self.data_root).ok_or(DeployError::Io)?,
+            mode: self.mode,
             view_root: self
                 .view_root
                 .map(|blob| decode_locator(&blob).ok_or(DeployError::Io))
                 .transpose()?,
             output_directory: decode_locator(&self.output_directory).ok_or(DeployError::Io)?,
+            runtime: self
+                .runtime
+                .map(|blob| decode_locator(&blob).ok_or(DeployError::Io))
+                .transpose()?,
+            runtime_hash: self.runtime_hash,
             settings,
             launch_state: LaunchState::parse(&self.launch_state).ok_or(DeployError::Io)?,
             spawn_state: SpawnState::parse(&self.spawn_state).ok_or(DeployError::Io)?,

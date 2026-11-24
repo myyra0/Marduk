@@ -26,6 +26,14 @@ use sha2::{Digest, Sha256};
 /// unless a proof lane names another program.
 pub const WRAPPER: &str = "bwrap";
 
+/// The durable token for this private-view route.
+pub const MODE: &str = "linux_private_view";
+
+/// What a successful route probe proved. This route has no artifact to record;
+/// the wrapper is resolved from `PATH` by name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RouteProof;
+
 /// `FICLONE` from `linux/fs.h`: `_IOW(0x94, 9, int)`.
 const FICLONE: libc::c_ulong = 0x4004_9409;
 
@@ -116,7 +124,7 @@ pub enum ExitObservation {
 ///
 /// A missing binary, an advertised `--bind`/`--dev-bind` gap and a refused real
 /// namespace are typed refusals. Nothing falls back to a plain launch.
-pub fn probe(program: &Path) -> Result<(), ViewError> {
+pub fn probe(program: &Path) -> Result<RouteProof, ViewError> {
     let help = Command::new(program)
         .arg("--help")
         .output()
@@ -146,7 +154,7 @@ pub fn probe(program: &Path) -> Result<(), ViewError> {
     if !status.success() {
         return Err(ViewError::WrapperDenied);
     }
-    Ok(())
+    Ok(RouteProof)
 }
 
 /// Materialise `plan.view_root` from the bound installation, overlay the

@@ -35,8 +35,15 @@ pub fn run() {
                         )),
                     },
                 )?;
+            // The bundled private-view runtime is loaded from the packaged
+            // resource directory, never from the source tree or a client path.
+            let usvfs_artifacts = app
+                .path()
+                .resource_dir()
+                .ok()
+                .map(|directory| directory.join("resources").join("usvfs"));
             app.manage(instance);
-            app.manage(DesktopState::new(app_data));
+            app.manage(DesktopState::new(app_data, usvfs_artifacts));
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![

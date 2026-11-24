@@ -17,6 +17,9 @@ use tauri_plugin_dialog::DialogExt;
 /// `marduk_workspace::app_data_root()`; no client input can change it.
 pub struct DesktopState {
     app_data: PathBuf,
+    /// The bundled USVFS runtime directory, resolved from the packaged
+    /// resources. `None` on a platform without the Windows route.
+    usvfs_artifacts: Option<PathBuf>,
     workspace: Mutex<Option<Workspace>>,
 }
 
@@ -29,9 +32,10 @@ pub struct SelectionDto {
 }
 
 impl DesktopState {
-    pub fn new(app_data: PathBuf) -> Self {
+    pub fn new(app_data: PathBuf, usvfs_artifacts: Option<PathBuf>) -> Self {
         Self {
             app_data,
+            usvfs_artifacts,
             workspace: Mutex::new(None),
         }
     }
@@ -44,7 +48,11 @@ impl DesktopState {
             .lock()
             .map_err(|_| WireError::new(Code::Storage))?;
         if guard.is_none() {
-            *guard = Some(Workspace::open(&self.app_data)?);
+            let mut workspace = Workspace::open(&self.app_data)?;
+            if let Some(directory) = &self.usvfs_artifacts {
+                workspace.set_usvfs_artifacts(directory.clone());
+            }
+            *guard = Some(workspace);
         }
         Ok(guard)
     }
@@ -285,7 +293,7 @@ mod tests {
 
     fn state() -> (tempfile::TempDir, DesktopState) {
         let dir = tempfile::tempdir().unwrap();
-        let state = DesktopState::new(dir.path().to_path_buf());
+        let state = DesktopState::new(dir.path().to_path_buf(), None);
         (dir, state)
     }
 
