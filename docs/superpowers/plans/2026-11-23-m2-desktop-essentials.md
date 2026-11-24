@@ -8,7 +8,7 @@
 
 **Tech stack:** Existing Rust workspace, SQLite, Tauri 2 and React. Keep the locked ZIP reader. Reader pins for 7z/TAR require the I01 gate. Linux private views use the pinned shadow-tree and bound-namespace route; Windows uses the pinned native USVFS runtime.
 
-**Spec:** [M2 design](../specs/2026-11-23-m2-desktop-essentials-design.md), [deployment backend design](../specs/2026-11-24-deployment-backends-design.md), [ADR 0008](../../adr/0008-hardlink-and-private-view-deployment.md), [file authority ADR](../../adr/0007-editable-profiles-and-mod-folders.md).
+**Spec:** [M2 design](../specs/2026-11-23-m2-desktop-essentials-design.md), [deployment backend design](../specs/2026-11-24-deployment-backends-design.md), [ADR 0010](../../adr/0010-deployment-modes.md), [file authority ADR](../../adr/0007-editable-profiles-and-mod-folders.md).
 
 ## Dispatch and constraints
 

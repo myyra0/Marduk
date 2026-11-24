@@ -149,7 +149,7 @@ Record consequential design choices and their trade-offs in `docs/adr/`. The ini
 
 1. **Deployment per OS:** supported link, hardlink and private-view approaches, permissions and filesystem limitations.
    Preserve user selection among supported deployment modes; an unavailable mode is explained, never replaced by another.
-   [ADR 0008](adr/0008-hardlink-and-private-view-deployment.md) sets the M2 matrix: Linux Hardlink, Linux private view and
+   [ADR 0010](adr/0010-deployment-modes.md) sets the M2 matrix: Linux Hardlink, Linux private view and
    Windows USVFS. Copy stays an internal primitive, not a selectable mode. Windows Hardlink, symlink deployment, cross-domain
    physical deployment and per-mod modes are deferred with native qualification as re-entry. See
    [deployment research](research/deployment.md) for route evidence.

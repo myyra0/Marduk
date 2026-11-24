@@ -1,63 +1,66 @@
 # M2-H01 worker brief: Linux physical Hardlink
 
-**Status:** Ready for dispatch after B00. Model: `opencode-go/deepseek-v4.1-flash#high` (worker-standard). Reviewer: independent DeepSeek pass from the frozen table; escalate to Sol only if a recovery invariant is unclear.
+**Status:** Correction packet inside the accepted H01 run, after [ADR 0008](../../adr/0008-direct-mod-linking.md) (commit `b790def`) superseded the owned-staging rule. Model: `opencode-go/deepseek-v4.1-flash#high`. Reviewer: independent DeepSeek pass from the frozen table.
 
-**Predecessors:** B00 approved and committed. G01 is implemented with Linux evidence; P01/I01 are not accepted in this checkout. Therefore this packet implements the **effect, journal composition and recovery** against the existing M1 profile/installation composition. The editable-profile, archive-install, settings-transfer, Steam-handoff and UI rows stay open and are recorded as unmet predecessors, not silently claimed. Do not add P01/I01 work here.
+**Predecessors:** B00 approved and committed. G01 is implemented with Linux evidence; P01/I01 are not accepted in this checkout. The effect, journal composition and recovery are implemented against the existing M1 profile/installation composition. The editable-profile, archive-install, settings-transfer, Steam-handoff and UI rows stay open and are recorded, not claimed.
 
-**Read first:** [plan](2026-11-24-deployment-backends.md#h01--linux-physical-hardlink), [contract](../../contracts/m2-deployment-and-launch.md), [ADR 0008](../../adr/0008-hardlink-and-private-view-deployment.md), [recovery contract](../../contracts/m1-recovery.md), [source crosswalk](../../research/deployment-backend-reuse.md), [baseline](../../research/2026-11-24-deployment-baseline.md).
+**Read first:** [plan](2026-11-24-deployment-backends.md#h01--linux-physical-hardlink), [contract](../../contracts/m2-deployment-and-launch.md), [ADR 0008](../../adr/0008-direct-mod-linking.md), [ADR 0010](../../adr/0010-deployment-modes.md), [recovery contract](../../contracts/m1-recovery.md), [source crosswalk](../../research/deployment-backend-reuse.md), [baseline](../../research/2026-11-24-deployment-baseline.md).
 
 ## Goal
 
-Publish a deployed file as a hardlink to an **operation-owned working inode**, through the existing journal, with Restore retaining edits and refusing foreign replacements. No copy fallback, no direct link to the library payload, no new engine.
+Publish a deployed name as a hardlink to the **approved library file**, through the existing journal. No per-generation working copy, no copy fallback, no new engine. Vanilla pre-images, the journal, replacement/retain slots and rollback keep their current shapes.
+
+## Correction from the accepted run
+
+The current implementation copies the source into `app_data/effects/...` and links that copy. `b790def` replaces this rule:
+
+- The public name **is** the library inode. A second target of the same mod shares it.
+- Editing the library after Deploy changes the deployed name (same inode); editing through the deployed name changes the library. Both are expected, not an error.
+- Restore detaches the deployed name (the retain slot may keep a link to the library; no copy) and restores the displaced vanilla original. Edited mod bytes stay in the mod.
+- No `stage` directory or per-generation mod copy exists. The only copies are vanilla pre-images and the copy primitive used by archive/settings/recovery.
+- Deploy adds no modlist-sized disk delta, only directory entries and vanilla backups.
 
 ## Owned seams
 
-- `crates/platform/src/effects.rs`, `crates/platform/src/linux.rs`: add the owned-link primitive and a link-aware target observation. Linux only; do **not** add a Windows hardlink stub (deferred).
-- `crates/storage/src/native_effects.rs`: open a hardlink session, link publication, interrupted-exchange resume, linked observation.
-- `crates/core/src/recovery.rs`, `crates/core/src/deployment.rs`: accept the linked post-state (stage remains as the second link), and keep pre/post reasoning exact.
-- `crates/workspace/src/lib.rs`: mode plumbing for preview/apply and adapter selection.
-- Tests: add `crates/workspace/tests/physical_hardlink.rs`; extend `crates/storage/tests/native_effects.rs` and `crates/workspace/tests/recovery_route.rs` where the composed cut belongs. Do not fork the existing fixture helpers.
+- `crates/platform/src/effects.rs`, `crates/platform/src/linux.rs`: keep the link primitive; add a multi-link library-object fingerprint/observation and an identity check against the library inode.
+- `crates/storage/src/native_effects.rs`: no source copy in `prepare`; resolve the library path from `StepSpec.output`; link it directly; inspect/edit/restore identity; remove the reclaim of the stage.
+- `crates/core/src/recovery.rs`, `crates/core/src/deployment.rs`: accept the linked post-state where the sealed "stage" object is the library file; keep pre/post reasoning exact; do not reclaim a library link.
+- `crates/workspace/src/lib.rs`, `crates/storage/src/operation_journal.rs`: mode plumbing unchanged.
+- Tests: rewrite `crates/workspace/tests/physical_hardlink.rs`, extend `crates/storage/tests/native_effects.rs` and the composed cut in `recovery_route.rs`.
 
-Do not modify `crates/platform/src/windows.rs` or add Windows hardlink code. Do not touch CLI/Tauri (A01).
+Do not add Windows hardlink code. Do not touch CLI/Tauri (A01).
 
 ## Required design
 
-1. **Working inode.** `prepare` still copies the reviewed source into the operation stage under `app_data/effects/...` (an independent inode, not the library). Publication creates the target name with `linkat` from that stage inode. Keep the stage name after publication: it is the second link to the same inode and is the recorded working source. One inode per file intent.
-2. **Link domain.** Use the existing `same_rename_domain` check before publication, and let `linkat` report `EXDEV`. A cross-domain or unqualified layout returns `UnsupportedTarget`/`Unavailable` before any public write. Never fall back to copy.
-3. **Identity.** After publication the target and stage are the same `(st_dev, st_ino)` with `st_nlink == 2`; the library payload is a different inode. Reject a target whose link count or alias set does not match the recorded stage (an unexpected third alias or a foreign inode), and never unlink an unknown alias.
-4. **Observation.** Keep `observe_target`'s `nlink == 1` guard for the generic route. Add a link-aware observation used only by the hardlink session that allows `nlink == 2` when the stage path names the same inode and the ownership/mode/size/hash checks pass. The journal's post-state accepts either `stage == Absent` (copy publication) or `stage == Regular(staged)` with `target == Regular(staged)` (link publication).
-5. **Publish.** `publish_new_absent` = `linkat(stage → target)` with no-clobber. `replace_existing_retain_displaced` = rename target → displaced retain slot (existing checked exchange), then link stage → target. A cut between those two is the existing interrupted-exchange shape; `resume_interrupted_exchange(Complete)` must **link**, not rename, when the session is hardlink. `detach_existing_retain` is unchanged.
-6. **Restore.** Undo preparation still copies the recorded original into the undo stage. Undo publication is a link when the forward generation was hardlink, so the restored target is a link to the undo working inode. The edited deployed inode is retained in the displaced slot; the original bytes are restored. A foreign replacement (different inode, even with matching bytes) is a `RecoveryConflict` with preserved evidence.
-7. **No direct library link.** The library payload must never be the published inode. Editing the library after deploy must not change the deployed target.
-8. **Reclaim.** Do not delete a recorded working source while a live or recovery reference exists. Leaving the second link in place is acceptable (same inode, no extra data blocks); record it in the report. Do not add a cleanup daemon or purge routine.
+1. **Library object.** In hardlink mode, `prepare` resolves `StepSpec.output = Source(SourceRef)` to the library payload, verifies the recorded `len`/`sha256` and seals the library file's fingerprint as the expected object. It creates the operation directory only for vanilla pre-image/retain slots. No `stage` copy is written.
+2. **Link domain.** The library parent and the target parent must be one proven link domain. Use the actual source path, not just `app_data` vs installation. `EXDEV` or a cross-subvolume/volume pair returns `UnsupportedTarget`/`Unavailable` before any public write. No copy fallback.
+3. **Identity.** After publication the target and library share `(st_dev, st_ino)` and bytes. The link count may exceed 2 when another target or a journal retain slot shares the inode; do not demand a fixed count. An inode that is not the recorded library file is the conflict, and no unknown name is unlinked.
+4. **Observation.** Keep `observe_target`'s `nlink == 1` guard for unmanaged originals. The hardlink session observes a sealed step's target by identity against the library object; the library object itself is fingerprinted with a multi-link variant that allows any positive link count and still checks ownership, mode, size and digest.
+5. **Publish.** `publish_new_absent` = `linkat(library → target)` with no-clobber. `replace_existing_retain_displaced` = rename the vanilla target → displaced retain slot, then link library → target. A cut between those two is the existing interrupted-exchange shape; `resume_interrupted_exchange(Complete)` links. `detach_existing_retain` keeps its current shape (the detached link may be retained; no bytes are copied).
+6. **Restore.** Undo preparation still copies the recorded vanilla original into the undo stage (vanilla copies remain allowed). Undo publication moves the library link to the restore retain slot, then publishes the original copy at the target. The library inode and edited bytes are untouched. A foreign replacement (different inode, even with matching bytes) is a `RecoveryConflict` with preserved evidence.
+7. **No library cleanup.** Remove/disable `reclaim_working_link` and any code that unlinks the sealed stage in hardlink mode; the sealed object is the library. Journal retain slots may keep links, which cost no data blocks. No purge daemon.
+8. **Multi-link source checks.** `source()`/preview and `prepare` must accept a library file that already has links from another target or a prior retained slot. Do not refuse it as multiply linked; still refuse a foreign inode or changed bytes.
+9. **Disk delta.** Deploy must not copy the mod payload. Record inode/file-id equality and an allocated-byte comparison for a reference modlist on the named layouts: the delta is the directory entries plus vanilla backups, not the modlist size.
 
-## Mode plumbing
-
-Add a deployment mode to the plan/preview boundary so the recorded mode survives restart:
-
-- `DeploymentMode { Copy, LinuxHardlink }` in core; `Copy` remains the default for existing M1 callers until A01 removes it.
-- Persist it with the plan (schema column with a safe default). `commit`/`restore` reopen the recorded mode; a mismatched live request is `StalePlan`/`InvalidRequest`, never a substitution.
-- Workspace `deploy_preview` accepts `mode` (contract names: `linux_hardlink`); the existing no-mode call keeps `Copy` for M1 compatibility in this packet. A01 makes the mode explicit and removes Copy selection.
-- The adapter is chosen from the recorded mode; there is no fallback when the hardlink adapter refuses.
-
-Keep the change as small as those requirements allow. If a schema column or trait signature change would touch more fakes than necessary, prefer the smallest change that still survives a process restart and does not infer the mode from live files.
-
-## Frozen acceptance tests (do not weaken; names are the oracle)
+## Frozen acceptance tests
 
 Put the composed cases in `crates/workspace/tests/physical_hardlink.rs` with `#[ignore]` native tests as the existing suites do.
 
 | Test | Exact assertions |
 |---|---|
-| `hardlink_uses_owned_source` | After Deploy: deployed target and the recorded stage share `(st_dev, st_ino)` with `nlink == 2`; the library payload has a different inode; editing the deployed target changes neither the library bytes nor a second target nor the retained original. |
-| `hardlink_shared_mod_edit_does_not_change_deployed` | Edit the library payload after Deploy: the deployed target's bytes and inode are unchanged. |
-| `different_link_domain_refuses_without_fallback` | With app data and game root on different filesystems/subvolumes, preview/apply returns `UnsupportedTarget` (or `Unavailable` at the effect boundary) and no target name is published. No copy bytes appear at the target. |
-| `hardlink_io_failure_does_not_commit` | Make the target parent non-writable (ordinary access denial; skip as root) or inject ENOSPC-equivalent failure. The operation blocks, the original bytes remain at the target, and no generation is active. |
-| `unexpected_alias_refuses` | Add a third hardlink name to the deployed inode. Observation is not a success; the operation/recovery reports a conflict or unsupported metadata and removes no unknown alias. |
-| `hardlink_publish_and_detach_process_cuts` | Kill after the link/rename and before ACK in separate child processes. Reopen: unfinished Deploy rolls back or settles to the exact reviewed state; unfinished Restore completes or reports a preserved conflict; a second recovery changes nothing. |
-| `restore_retains_edit_and_refuses_foreign_replacement` | Edit the deployed target, Restore: original bytes are at the target, edited bytes are retained at the recorded displaced location, and the operation reports success. Separately replace the target with a new inode (same or different bytes): Restore returns `RecoveryConflict` and leaves the foreign inode untouched. |
-| `restore_twice_is_noop` | A completed Restore followed by a second Restore reports no active deployment (or the recorded no-op) and changes no sentinel. |
+| `hardlink_links_library_file` | The deployed name and the library file share one `(st_dev, st_ino)`; a second target of the same mod shares it too; no mod `stage` copy/directory exists. |
+| `hardlink_edit_changes_mod` | Edit the deployed name: the library bytes change. Edit the library: the deployed name changes. `nlink` is not required to be 2. |
+| `restore_keeps_edited_mod_bytes` | Edit through the deployed name, Restore: the edited bytes are still in the mod, the displaced vanilla original is back at the target with its exact inode/bytes, and no copy of the mod exists. |
+| `foreign_inode_refuses` | Replace the target with a different inode (same or different bytes): Restore returns `RecoveryConflict` and leaves the foreign inode untouched. |
+| `different_link_domain_refuses_without_fallback` | Library and game target on different filesystems/subvolumes: preview/apply returns `UnsupportedTarget` (or `Unavailable` at the effect boundary) and no target name is published. No copy bytes appear. |
+| `hardlink_io_failure_does_not_commit` | Ordinary access denial (skip as root) or an injected ENOSPC-equivalent failure: the operation blocks, the original remains, no generation is active. |
+| `hardlink_publish_and_detach_process_cuts` | Kill after the link/rename and before ACK in separate children. Reopen: unfinished Deploy rolls back or settles; unfinished Restore completes or reports a preserved conflict; repeat recovery changes nothing. |
+| `restore_twice_is_noop` | A completed Restore followed by a second Restore reports no active deployment and changes no sentinel. |
+| `hardlink_deploy_adds_no_modlist_delta` | For a reference modlist, the allocated-byte delta after Deploy is the vanilla backups plus directory metadata, not the modlist size; library inode/file-id witnesses are recorded. |
 
-Extend `crates/storage/tests/native_effects.rs` with the primitive-level cases: same-inode proof, `EXDEV` refusal, link-count/alias refusal, and the interrupted exchange resuming by link. Port the relevant negative fixtures named in the crosswalk (`test_standard_transfer_errors_fail_without_success_commit`, `test_enospc_remains_fatal`) and invert the fallback fixture: unsupported domain refuses before public writes.
+Remove `hardlink_shared_mod_edit_does_not_change_deployed` and `unexpected_alias_refuses`; they encode the superseded rule. Keep `pre_existing_two_link_original_refuses` only if it still describes a refused unmanaged vanilla original (not a library link); otherwise replace it with the foreign-inode case.
+
+Extend `crates/storage/tests/native_effects.rs` with: same-inode proof against the library, multi-link library accepted, second target sharing, `EXDEV` refusal, foreign-inode conflict, and the interrupted exchange resuming by link.
 
 ## Commands and evidence
 
@@ -67,4 +70,4 @@ cargo test --locked -p marduk-workspace --test physical_hardlink --test recovery
 TMPDIR=<qualified Btrfs scratch> cargo test --locked -p marduk-workspace --test physical_hardlink -- --ignored --nocapture
 ```
 
-Record in the packet report: exact commit, host, `findmnt`/`stat -f` for the scratch and cross-domain roots, the named test lines, inode/link-count witnesses, each process-cut result, and anything `not run` (Windows, real Skyrim, settings/Steam predecessors). Do not claim power-cut durability or zero-copy behaviour. `docs/research/2026-11-24-h01-hardlink.md` holds the evidence rows.
+Update `docs/research/2026-11-24-h01-hardlink.md` with a correction section and new rows: exact commit, host, `findmnt`/`stat -f`, named test lines, inode/file-id and link-count witnesses, allocated-byte delta, each process cut, and anything `not run` (Windows, real Skyrim, settings/Steam). Mark the old working-inode evidence as historical and superseded. Do not claim power-cut durability.

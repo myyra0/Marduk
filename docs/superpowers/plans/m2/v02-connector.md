@@ -2,7 +2,7 @@
 
 **Status:** Upstream build/test gate passed and the pinned runtime is bundled (`306c8bb`). This packet is the connector and native proof. Model: `opencode-go/deepseek-v4.1-flash#high`.
 
-**Read first:** [plan](2026-11-24-deployment-backends.md#v02--windows-native-usvfs), [V02 results](../../research/2026-11-24-v02-usvfs.md), [managed-launch contract](../../contracts/m2-deployment-and-launch.md), [ADR 0008](../../adr/0008-hardlink-and-private-view-deployment.md), [ADR 0009](../../adr/0009-bundle-pinned-usvfs.md).
+**Read first:** [plan](2026-11-24-deployment-backends.md#v02--windows-native-usvfs), [V02 results](../../research/2026-11-24-v02-usvfs.md), [managed-launch contract](../../contracts/m2-deployment-and-launch.md), [ADR 0010](../../adr/0010-deployment-modes.md), [ADR 0008](../../adr/0008-direct-mod-linking.md), [ADR 0009](../../adr/0009-bundle-pinned-usvfs.md).
 
 **Bundled runtime:** `app/src-tauri/resources/usvfs/` (flat): `usvfs_x64.dll`, `usvfs_proxy_x64.exe`, `usvfs_x86.dll`, `usvfs_proxy_x86.exe`, notices, `SHA256SUMS`. Load through the reviewed connector only.
 
@@ -27,10 +27,10 @@ metadata is corrupted; do not delete `C:\usvfs-src` (upstream checkout).
 Determine what this pinned runtime actually does to a **writable mapped source**
 and to an **existing destination file**:
 
-1. Create `view/data` and `view/settings` as ordinary independent copies of a fixture `Data`/settings tree.
-2. `usvfsCreateParameters` → `usvfsSetInstanceName` → `usvfsCreateVFS`; link `view/data` to the fixture `Data`, and `view/settings` to the settings path, with the flags you intend to ship (start without `FAILIFEXISTS`; test `RECURSIVE` and `CREATETARGET` deliberately).
-3. Spawn the test child through `usvfsCreateProcessHooked` (the child can be the test binary re-invoked with a mode argument). The child reads a mapped winner, writes/renames/deletes a mapped file and creates a new file.
-4. Assert where the bytes landed: `view/data`, the original `Data`, the library fixture, and the output role. If a write reaches the original install or the library, that path is unsupported pending a reviewed fix — do not claim isolation and do not fall back.
+1. Re-run the experiment under the direct-link policy: map the **library winner file** directly to its game target and map an empty **output role** directory over `Data` with `LINKFLAG_CREATETARGET` (and settings copies separately). Do not create a per-mod view copy.
+2. Spawn the child through `usvfsCreateProcessHooked`; it reads the winner, edits the winner, edits a vanilla-only file, creates a new file, renames and deletes.
+3. Expected by [ADR 0008](../../adr/0008-direct-mod-linking.md): the winner edit lands in the **library file**, the new file lands in the output role, and the clean install stays unchanged. A vanilla-only write must go to the output role or be left unsupported; it must not modify the clean install. Record the exact flags and byte locations.
+4. If a direct library edit lands in the install instead of the library, the direct mapping is not qualified for that path; fix the mapping or leave it unsupported. Do not fall back to a full view copy or Copy.
 
 Record the exact mapping/flag combination and the observed byte locations in `docs/research/2026-11-24-v02-usvfs.md`. Only then integrate.
 
@@ -43,7 +43,7 @@ Add `crates/platform/src/windows_usvfs.rs` (Windows only). No Qt, Win32 types or
 - Check every mapping result. A missing/mismatched runtime, a refused mapping or an unsupported child is a typed refusal; never a plain launch.
 - Spawn with `usvfsCreateProcessHooked`; keep the process handle, wait for it, read the exit code, then block cleanup while `usvfsGetVFSProcessList2` still names a connected process. Do not use the process-list entry alone as activation proof.
 - Capture from the recorded writable view/output roles once after exit; preserve the view if capture/cleanup is incomplete. No timer deletion.
-- The view/output roles are independent of the library and the clean install. If a qualified path cannot keep an edit private, leave it unsupported.
+- Mod winners are mapped from the library directly; no per-mod view copy exists. The output role is independent of the library and the clean install. A mod edit changes the library (expected); a vanilla/new write must land in the output role or be unsupported.
 
 ## Workspace/storage
 
@@ -58,9 +58,9 @@ Add `crates/platform/src/windows_usvfs.rs` (Windows only). No Qt, Win32 types or
 
 | Test | Exact assertions |
 |---|---|
-| `checked_mapping_failure_prevents_spawn` | Break one file and one output mapping independently; no process starts, partial mappings cleared. |
+| `checked_mapping_failure_prevents_spawn` | Break one library-file and one output mapping independently; no process starts, partial mappings cleared. |
 | `failed_hook_or_unsupported_child_does_not_succeed` | Missing/mismatched runtime and an unbound route report failure; no plain launch. |
-| `canonical_view_is_private_and_captures_output` | Winner/vanilla/settings reads resolve; writes/edits/rename/delete stay private; an outside process sees vanilla; edited/generated bytes land in the approved profile output. Include a child with its own reads. Record x64/x86/mixed rows separately. |
+| `view_edit_changes_mod_and_captures_new_files` | Winner/vanilla/settings reads resolve. An edit to a mapped winner changes the **mod file**, not a copy; a new file lands in the approved profile output; a vanilla-only write stays out of the clean install; an outside process sees the untouched vanilla install. Include a child with its own reads. Record x64/x86/mixed rows separately. |
 | `view_capture_uses_launching_profile_after_restart` | Same cut semantics as V01. |
 | `uncertain_spawn_is_not_replayed` | Same no-replay rule. |
 | `private_launch_refuses_physical_root` | `Busy` with pending/active physical work; no child. |

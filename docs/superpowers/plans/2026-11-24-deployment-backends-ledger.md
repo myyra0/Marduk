@@ -4,7 +4,7 @@ Owner-approved plan [6b1658c](../superpowers/plans/2026-11-24-deployment-backend
 
 | Packet | Status | Predecessors | Model | Evidence |
 |---|---|---|---|---|
-| B00 | Accepted `136cbc5` | Owner approval | Controller | [baseline](2026-11-24-deployment-baseline.md), [ADR 0008](../adr/0008-hardlink-and-private-view-deployment.md), [contract](../contracts/m2-deployment-and-launch.md) |
+| B00 | Accepted `136cbc5` | Owner approval | Controller | [baseline](2026-11-24-deployment-baseline.md), [ADR 0010](../adr/0010-deployment-modes.md), [contract](../contracts/m2-deployment-and-launch.md) |
 | H01 | Accepted `8d8ff32`; review fixes `ea228c0`, `8d78ad8`, `363874e` | B00; G01 code; P01/I01 open | `opencode-go/deepseek-v4.1-flash#high` | [H01 evidence](2026-11-24-h01-hardlink.md) |
 | V01 | Implemented `6573c60`; synthetic bound route accepted; real Skyrim/Proton/tool rows open | H01 accepted | `opencode-go/deepseek-v4.1-flash#high` | [V01 evidence](2026-11-24-v01-linux-view.md) |
 | V02 | Upstream gate passed; runtime bundled `306c8bb`; connector dispatched | B00; V01 contract | `opencode-go/deepseek-v4.1-flash#high` | [USVFS build/tests](2026-11-24-v02-usvfs.md), [connector brief](../superpowers/plans/m2/v02-connector.md) |
@@ -12,7 +12,8 @@ Owner-approved plan [6b1658c](../superpowers/plans/2026-11-24-deployment-backend
 
 ## Rulings
 
-- Copy is not a selectable mode and never a fallback ([ADR 0008](../adr/0008-hardlink-and-private-view-deployment.md)). It stays an internal primitive.
+- Copy is not a selectable mode and never a fallback ([ADR 0010](../adr/0010-deployment-modes.md)). It stays an internal primitive for vanilla pre-images, settings, archive import and recovery.
+- **Direct mod linking (owner, `b790def`):** [ADR 0008](../adr/0008-direct-mod-linking.md) supersedes the per-generation staging copy. H01 links the library file directly; V01 hardlinks winners into the shadow; V02 maps library files directly. A game write to a mod file changes the library in place and is expected. Vanilla originals, journal slots and Restore stay. No modlist-sized deploy delta.
 - Windows Hardlink is deferred; no code or stub ([backlog](../backlog-deferred.md), D-13).
 - H01 keeps the deploy stage as the recorded working source (frozen oracle), so the public name stays `nlink == 2` while the generation is active. Restore reclaims its undo link after finalize, returning the target to `nlink == 1`. A crash between restore finalize and reclaim leaves `nlink == 2`; the next preview refuses and does not auto-repair. Reclaim failure is a residual, never a rollback.
 - H01's generic checked route keeps the `nlink == 1` guard; link-aware observation is only used with a proved sealed stage alias.

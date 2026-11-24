@@ -2,7 +2,7 @@
 
 **Date:** 2026-11-24
 
-**Status:** Accepted for V02, following [ADR 0008](0008-hardlink-and-private-view-deployment.md) and the owner's packaging choice.
+**Status:** Accepted for V02, following [ADR 0010](0010-deployment-modes.md) and the owner's packaging choice.
 
 Windows private views use the native USVFS runtime. The pinned upstream build output ships under `app/src-tauri/resources/usvfs/`:
 

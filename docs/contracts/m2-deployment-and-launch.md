@@ -1,6 +1,6 @@
 # M2 deployment and managed-launch contract
 
-**Status:** Frozen by B00, 2026-11-24, against [ADR 0008](../adr/0008-hardlink-and-private-view-deployment.md). This is the typed boundary H01, V01, V02 and A01 share. It extends the [M1 recovery contract](m1-recovery.md); it does not restate its guarantees.
+**Status:** Frozen by B00, 2026-11-24, against [ADR 0010](../adr/0010-deployment-modes.md) and [ADR 0008](../adr/0008-direct-mod-linking.md). This is the typed boundary H01, V01, V02 and A01 share. It extends the [M1 recovery contract](m1-recovery.md); it does not restate its guarantees.
 
 ## Modes
 
@@ -26,9 +26,9 @@ Existing `deploy_preview`, `deploy_apply`, `restore`, `recover` and `operation` 
 Hardlink invariants (frozen for H01):
 
 - Each file intent publishes the approved library file directly in the target's proven link domain; the public name links that file, never a vanilla file or a recovery pre-image. No per-generation working copy of mod payload exists ([ADR 0008](../adr/0008-direct-mod-linking.md)).
-- Source/public identity checks name the inode, link count and ownership at each phase. Unexpected aliases, a foreign filesystem/link domain, `EXDEV`, ENOSPC, access denial or a missing prerequisite fail the operation. There is no Copy publication fallback.
-- Atomic publication and detached bytes use the existing recovery journal, replacement and retain slots. A mod link is detached by identity and never followed into its referent.
-- Restore restores the recorded original bytes for a displaced game file and detaches the mod link; bytes written through the link stay in the mod. A replaced inode is retained as the existing conflict, never silently deleted.
+- Source/public identity checks name the inode, ownership, bytes and link ownership at each phase. A deployed name is the library inode; a second target of the same library file shares that inode, so an extra link is not by itself a conflict. An inode that is not the recorded library file, a foreign filesystem/link domain, `EXDEV`, ENOSPC, access denial or a missing prerequisite fails the operation. There is no Copy publication fallback and no per-generation staging directory.
+- Atomic publication and detached bytes use the existing recovery journal, replacement and retain slots. A mod link is detached by identity and never followed into its referent. Vanilla pre-images and displaced originals keep the existing copy/retain behavior; only the mod payload is linked.
+- Restore restores the recorded original bytes for a displaced game file and detaches the mod link; bytes written through the link stay in the mod in place. A replaced inode is retained as the existing conflict, never silently deleted.
 
 ## Private operations (`linux_private_view`, `windows_usvfs`)
 
@@ -42,7 +42,7 @@ Hardlink invariants (frozen for H01):
 
 Private invariants (frozen for V01/V02):
 
-- Prepare from one bound installation/profile snapshot. The view is private to the reviewed launch. New files, renames, creates and deletes stay inside the view and are captured to the profile-owned output role; a write to an existing mod file changes that mod in place, as under the reference ([ADR 0008](../adr/0008-direct-mod-linking.md)). The clean install is never an effect destination. The logged-in user can still read the view outside the managed process only where the platform route exposes it; the clean install stays the default outside the route.
+- Prepare from one bound installation/profile snapshot. Mod files are linked or exposed directly, never copied into the view; a write to an existing mod file changes that mod in place, as under the reference ([ADR 0008](../adr/0008-direct-mod-linking.md)). New files are captured to the profile-owned output role. On Linux a shadow keeps its own copy of vanilla files, so a vanilla edit changes only that view and is captured; the clean install is never an effect destination. The logged-in user can still read the view outside the managed process only where the platform route exposes it; the clean install stays the default outside the route.
 - Capture is bound to the recorded launch and launching profile, even if the current selection changes. Capture runs once after observed exit; on a cut it either retains the exact output once or preserves the tree and reports `pending`/`blocked`.
 - `Busy` is returned when a physical plan is pending/active on the same root. A private route does not auto-Restore.
 - A missing wrapper, prerequisite, binding or executable fails before spawn; the plain game is never launched as a substitute.
