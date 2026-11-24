@@ -162,3 +162,10 @@ pre-images, so operation directories still accumulate links until pruned
 (pruning is not implemented). A pre-binding private view row is `StalePlan` at
 Apply; there is no pre-release data migration. The three binding cases use the
 probe-only wrapper and do not spawn a real game.
+
+## Review remediation pass 2 accepted (`5e55ecc`)
+
+- Hardlink Restore: a forward Source step's `step` pre-image is a hardlink to the current target (same inode, no data blocks); undo steps keep the byte-exact copy; the vanilla `original` slot remains a copy. `hardlink_restore_adds_no_modlist_delta` restores a 1 MiB payload with a 114688-byte delta and asserts the step backup shares the library inode.
+- Live winner binding: Preview reads each winner's live identity/length/SHA-256 (multi-link allowed on Linux) and persists the `LaunchBinding` (migration `0006`, schema v6); Apply recomputes it and returns `StalePlan` on a library or selection change before preparing a view. An approved in-game mod edit is now a reviewed payload.
+- Controller re-run: Linux workspace green; hardlink native 11/11; private Linux native 4/4; Windows workspace `RUN_EXIT_0` at `5e55ecc`.
+- Residuals: forward step links accumulate in operation directories until pruning; pre-release private-view rows without a binding are `StalePlan`; the three binding cases use the injectable proof wrapper.
