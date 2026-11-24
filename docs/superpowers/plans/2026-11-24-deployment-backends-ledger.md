@@ -37,3 +37,13 @@ Owner-approved plan [6b1658c](../superpowers/plans/2026-11-24-deployment-backend
 
 - **V02 connector is in progress.** The owner chose to bundle the pinned runtime. [ADR 0009](../adr/0009-bundle-pinned-usvfs.md) records the artifacts, hashes, build inputs and notices under `app/src-tauri/resources/usvfs/` (flat layout), included by `bundle.resources`. The connector must prove write isolation on the VM before integration; a mapping BOOL or DLL load is not activation evidence.
 - **A01 is blocked** on V02 (for the Windows route), P01/I01, and the owner-supplied visual gate. It cannot honestly remove Copy selection while Windows would have no supported mode.
+
+## V02 probe result (2026-11-24)
+
+The pinned runtime was exercised on the VM with an injected child, not inferred from a BOOL:
+
+- Mapping a **library file** directly and letting the child edit it changed the library file. Library payloads must never be the mapping source.
+- A complete writable view copy mapped with `LINKFLAG_RECURSIVE | LINKFLAG_CREATETARGET` over the real `Data` and settings kept reads, in-place edits, renames and new files in the view; the clean install and library stayed unchanged. The child was injected (`usvfs dll 0.5.7.2 initialized`) and the mapping table showed `Data -> view/data`.
+- Without `CREATETARGET`, new files landed in the real install. A partial view (winners only) still needs a witness for a write to a vanilla-only file before it can replace the full copy.
+
+This is the V02 design constraint: map the prepared view, never the library; require `RECURSIVE | CREATETARGET`; keep the full-copy route until a partial route proves vanilla-write isolation.
