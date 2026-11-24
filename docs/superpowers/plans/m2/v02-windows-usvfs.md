@@ -1,8 +1,8 @@
 # M2-V02 worker brief: Windows native USVFS private view
 
-**Status:** B00 approval done; **blocked on native Windows environment** for the build/test gate. The connector and storage work can proceed after V01 freezes the shared contract (blocked on H01/V01 shared seams). Model: `opencode-go/deepseek-v4.1-flash#high` for integration; the native build/proof is recorded as evidence, not inferred.
+**Status:** B00 approval done. **The upstream build/test gate is complete** on the native Windows VM: pinned USVFS x64 and x86 build, and 12/12 ctest pass on both ([evidence](../../research/2026-11-24-v02-usvfs.md)). Connector and storage work waits on V01's shared contract. Model: `opencode-go/deepseek-v4.1-flash#high` for integration; the installed/real-game proof is recorded as evidence, not inferred.
 
-**Read first:** [plan](2026-11-24-deployment-backends.md#v02--windows-native-usvfs), [managed-launch contract](../../contracts/m2-deployment-and-launch.md), [ADR 0008](../../adr/0008-hardlink-and-private-view-deployment.md), [source crosswalk](../../research/deployment-backend-reuse.md), [Windows VM rules](../../../AGENTS.md#windows-test-vm).
+**Read first:** [plan](2026-11-24-deployment-backends.md#v02--windows-native-usvfs), [managed-launch contract](../../contracts/m2-deployment-and-launch.md), [ADR 0008](../../adr/0008-hardlink-and-private-view-deployment.md), [source crosswalk](../../research/deployment-backend-reuse.md), [upstream results](../../research/2026-11-24-v02-usvfs.md), [Windows VM rules](../../../AGENTS.md#windows-test-vm).
 
 ## Goal
 
@@ -17,14 +17,16 @@ Use the pinned native USVFS runtime to present approved mappings to a reviewed W
 ## Gates before product integration
 
 1. **License/notices.** Record the exact runtime files, linked dependencies, build inputs and notices in `docs/research/`. GPLv3-compatible alone is not clearance; if notices conflict with branding, stop and escalate.
-2. **Upstream build/test on native Windows** in the documented VM. Install VS2022 Build Tools, CMake, `VCPKG_ROOT`, and the preset prerequisites. From the pinned checkout:
+2. **Upstream build/test on native Windows** in the documented VM. The toolchain and both configuration results are recorded in [the upstream results](../../research/2026-11-24-v02-usvfs.md). Reproduce from the pinned checkout with:
    ```bat
    cmake --preset vs2022-windows-x64
    cmake --build --preset vs2022-windows-x64 --config Release
-   ctest --test-dir vsbuild64 -C Release -N
-   ctest --test-dir vsbuild64 -C Release --output-on-failure -R "_x64$"
+   cmake --preset vs2022-windows-x86
+   cmake --build --preset vs2022-windows-x86 --config Release
+   ctest --test-dir vsbuild64 -C Release --output-on-failure
+   ctest --test-dir vsbuild32 -C Release --output-on-failure
    ```
-   Repeat `vs2022-windows-x86`/`vsbuild32`/`_x86$` when the qualified process tree needs x86. Record the named test lines and confirm the filter selected tests. A VM without the native toolchain is `not run`, not a pass.
+   Expected: 12/12 on each, including the cross-architecture runners once both binaries exist. A VM without the native toolchain is `not run`, not a pass.
 3. **Artifact package.** Bind exact package-local DLLs/proxies; record architecture, hashes, matching filenames and notice files. A DLL load or a `TRUE` return is not activation evidence.
 
 ## Integration
