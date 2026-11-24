@@ -244,3 +244,11 @@ USVFS artifacts are untouched.
   one selected installation and no switcher, so restoring a non-selected record
   is reachable through the wire/CLI but not exposed in that UI; ignored native
   rows and real-game rows stay open.
+
+## Review remediation pass 4 accepted (`f22cb70`, docs `fcd62db`)
+
+- Physical wire `settings` is required; `assets_only` is recorded on the plan/preview (migration `0007`, schema v7), and `full` is refused with a typed configuration reason naming the unqualified plugins/INI route. CLI/Tauri/TS send `assets_only` and refuse `full` before IPC.
+- Restore/Recover take the requested `installationId`, look up the recorded locator/roots, and reopen that installation; unknown IDs are `TargetUnavailable` before writes. The selection-bit gate was removed from the claim locator/pending pair so recorded work remains reachable after another selection.
+- CLI `launch apply` is a typed route/requirement refusal before spawn; preview/status/cleanup/discard remain.
+- Controller re-run: Linux workspace green; CLI 4+11; app 90/build 0; Tauri 5; Windows workspace `RUN_EXIT_0` at `f22cb70`.
+- Residuals: full settings transfer remains unimplemented; the desktop UI has one selected installation and no switcher (wire/CLI can address others); no CLI supervisor; native ignored rows and real-game/package rows not rerun.
