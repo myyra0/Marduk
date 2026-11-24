@@ -1295,3 +1295,394 @@ fn a_normal_exchange_still_settles_cleanly() {
     assert!(!directory.join("displaced").exists());
     assert_eq!(fs::read(fixture.target(WINNER)).unwrap(), POST);
 }
+
+// ---------------------------------------------------------------------------
+// Linux physical hardlink session.
+// ---------------------------------------------------------------------------
+
+use std::os::unix::fs::MetadataExt;
+
+use marduk_core::deployment::{DeploymentMode, preview_deployment_mode};
+
+fn linked_identity(path: &Path) -> (u64, u64, u64) {
+    let metadata = fs::metadata(path).unwrap();
+    (metadata.dev(), metadata.ino(), metadata.nlink())
+}
+
+impl Fixture {
+    fn hardlink_adapter(&self) -> NativeEffects {
+        NativeEffects::open_with_mode(&self.app, &self.game, LAYOUT, DeploymentMode::LinuxHardlink)
+            .unwrap()
+    }
+
+    fn staged_winner(&self) -> PathBuf {
+        self.app.join("revisions/7/payload/textures/winner.dds")
+    }
+}
+
+/// Create a nested Btrfs subvolume; the guard deletes it before its parent
+/// temporary directory is removed.
+struct Subvolume {
+    path: PathBuf,
+}
+
+impl Subvolume {
+    fn create(path: &Path) -> Option<Self> {
+        std::process::Command::new("btrfs")
+            .arg("subvolume")
+            .arg("create")
+            .arg(path)
+            .status()
+            .ok()?
+            .success()
+            .then(|| Self {
+                path: path.to_path_buf(),
+            })
+    }
+}
+
+impl Drop for Subvolume {
+    fn drop(&mut self) {
+        let _ = std::process::Command::new("btrfs")
+            .arg("subvolume")
+            .arg("delete")
+            .arg(&self.path)
+            .status();
+    }
+}
+
+fn prepare_forward(
+    port: &mut NativeEffects,
+    target: &BoundTarget,
+    ordinal: u32,
+    relative: &str,
+    pre: PreState,
+) -> PreparedStep {
+    let source = port
+        .source(
+            InstalledRevisionId::new(7),
+            &RelativePath::parse(relative).unwrap(),
+        )
+        .unwrap();
+    port.prepare(
+        OperationId::try_from_u64(1).unwrap(),
+        ordinal,
+        StepDirection::Forward,
+        &StepSpec {
+            target: target.clone(),
+            original: PreImage {
+                observation: pre.clone(),
+                backup: None,
+            },
+            pre,
+            output: StepOutput::Source(source),
+        },
+    )
+    .unwrap()
+}
+
+fn ino_of(fingerprint: &Fingerprint) -> u64 {
+    match fingerprint.identity {
+        marduk_core::root_identity::NativeIdentity::Linux { ino, .. } => ino,
+        _ => panic!("these witnesses run on Linux"),
+    }
+}
+
+#[test]
+#[ignore = "requires TMPDIR on Btrfs"]
+fn hardlink_publication_links_the_operation_owned_stage() {
+    let fixture = Fixture::new();
+    drop(fixture.journal());
+    let mut port = fixture.hardlink_adapter();
+    let library = marduk_platform::effects::fingerprint_path(&fixture.staged_winner()).unwrap();
+
+    // A new file: the public name is a link to the stage inode.
+    let target = TargetFile {
+        root: RootRole::Data,
+        relative: RelativePath::parse(ONLY_A).unwrap(),
+    };
+    let bound = port.resolve_target(&target).unwrap();
+    let step = prepare_forward(&mut port, &bound, 0, ONLY_A, PreState::Absent);
+    let (stage_ref, _) = step.staged.as_ref().unwrap();
+    let outcome = port.publish_new_absent(&bound, *stage_ref);
+    let EffectOutcome::Observed(evidence) = outcome else {
+        panic!("expected a linked publication: {outcome:?}");
+    };
+    let stage = fixture.effect_dir(step.op, step.ordinal).join("stage");
+    let created = fixture.target(ONLY_A);
+    assert_eq!(
+        linked_identity(&created),
+        (linked_identity(&stage).0, linked_identity(&stage).1, 2)
+    );
+    assert_ne!(linked_identity(&created).1, ino_of(&library));
+    assert_eq!(fs::read(&created).unwrap(), ONLY);
+    assert_eq!(fs::read(&stage).unwrap(), ONLY);
+    assert_eq!(
+        evidence.stage,
+        Artifact::Regular(step.staged.as_ref().unwrap().1.clone()),
+        "the stage stays as the second link"
+    );
+
+    // An existing file: the original moves to the recorded displaced slot and
+    // the public name becomes a second link to the stage inode.
+    let target = TargetFile {
+        root: RootRole::Data,
+        relative: RelativePath::parse(WINNER).unwrap(),
+    };
+    let bound = port.resolve_target(&target).unwrap();
+    let original = marduk_platform::effects::fingerprint_path(&fixture.target(WINNER)).unwrap();
+    let step = prepare_forward(
+        &mut port,
+        &bound,
+        1,
+        WINNER,
+        PreState::Regular(original.clone()),
+    );
+    let (stage_ref, _) = step.staged.as_ref().unwrap();
+    let outcome =
+        port.replace_existing_retain_displaced(&bound, &original, *stage_ref, step.retain);
+    let EffectOutcome::Observed(_) = outcome else {
+        panic!("expected a linked exchange: {outcome:?}");
+    };
+    let stage = fixture.effect_dir(step.op, step.ordinal).join("stage");
+    let winner = fixture.target(WINNER);
+    assert_eq!(
+        (linked_identity(&winner).0, linked_identity(&winner).1),
+        (linked_identity(&stage).0, linked_identity(&stage).1)
+    );
+    assert_eq!(linked_identity(&winner).2, 2);
+    println!(
+        "hardlink primitive witness: target=(dev {}, ino {}, nlink {}) \
+         stage=(dev {}, ino {}, nlink {}) library_ino={}",
+        linked_identity(&winner).0,
+        linked_identity(&winner).1,
+        linked_identity(&winner).2,
+        linked_identity(&stage).0,
+        linked_identity(&stage).1,
+        linked_identity(&stage).2,
+        ino_of(&marduk_platform::effects::fingerprint_path(&fixture.staged_winner()).unwrap())
+    );
+    assert_eq!(fs::read(&winner).unwrap(), POST);
+    assert_eq!(
+        fs::read(fixture.effect_dir(step.op, step.ordinal).join("displaced")).unwrap(),
+        BASE
+    );
+    assert_ne!(
+        ino_of(&marduk_platform::effects::fingerprint_path(&fixture.staged_winner()).unwrap()),
+        linked_identity(&winner).1
+    );
+}
+
+#[test]
+#[ignore = "requires TMPDIR on Btrfs"]
+fn hardlink_third_alias_is_unsupported_and_preserved() {
+    let fixture = Fixture::new();
+    drop(fixture.journal());
+    let mut port = fixture.hardlink_adapter();
+    let target = TargetFile {
+        root: RootRole::Data,
+        relative: RelativePath::parse(WINNER).unwrap(),
+    };
+    let bound = port.resolve_target(&target).unwrap();
+    let original = marduk_platform::effects::fingerprint_path(&fixture.target(WINNER)).unwrap();
+    let step = prepare_forward(
+        &mut port,
+        &bound,
+        1,
+        WINNER,
+        PreState::Regular(original.clone()),
+    );
+    let (stage_ref, _) = step.staged.as_ref().unwrap();
+    let outcome =
+        port.replace_existing_retain_displaced(&bound, &original, *stage_ref, step.retain);
+    assert!(matches!(outcome, EffectOutcome::Observed(_)));
+
+    let extra = fixture.temp_path().join("third-alias.dds");
+    fs::hard_link(fixture.target(WINNER), &extra).unwrap();
+    let evidence = port.inspect_step(&step);
+    assert!(
+        matches!(
+            evidence.target,
+            marduk_core::recovery::Observation::Unavailable(RootError::UnsupportedTarget(_))
+        ),
+        "a third alias is unsupported metadata, not a success: {evidence:?}"
+    );
+    assert_eq!(fs::read(&extra).unwrap(), POST);
+    assert!(fixture.target(WINNER).exists());
+    assert_eq!(linked_identity(&fixture.target(WINNER)).2, 3);
+}
+
+#[test]
+#[ignore = "requires TMPDIR on Btrfs"]
+fn hardlink_interrupted_exchange_resumes_by_link() {
+    let fixture = Fixture::new();
+    drop(fixture.journal());
+    let mut port = fixture.hardlink_adapter();
+    let target = TargetFile {
+        root: RootRole::Data,
+        relative: RelativePath::parse(WINNER).unwrap(),
+    };
+    let bound = port.resolve_target(&target).unwrap();
+    let original = marduk_platform::effects::fingerprint_path(&fixture.target(WINNER)).unwrap();
+    let step = prepare_forward(
+        &mut port,
+        &bound,
+        1,
+        WINNER,
+        PreState::Regular(original.clone()),
+    );
+    let directory = fixture.effect_dir(step.op, step.ordinal);
+    // The cut shape: the target name moved to the retain slot and the stage
+    // still holds the working inode.
+    fs::rename(fixture.target(WINNER), directory.join("displaced")).unwrap();
+    assert!(!fixture.target(WINNER).exists());
+
+    let outcome = port
+        .resume_interrupted_exchange(&step, marduk_core::recovery::InterruptedExchange::Complete);
+    let EffectOutcome::Observed(_) = outcome else {
+        panic!("completing the cut exchange must link, not conflict: {outcome:?}");
+    };
+    assert_eq!(fs::read(fixture.target(WINNER)).unwrap(), POST);
+    assert_eq!(fs::read(directory.join("displaced")).unwrap(), BASE);
+    assert_eq!(fs::read(directory.join("stage")).unwrap(), POST);
+    assert_eq!(
+        (
+            linked_identity(&fixture.target(WINNER)).0,
+            linked_identity(&fixture.target(WINNER)).1
+        ),
+        (
+            linked_identity(&directory.join("stage")).0,
+            linked_identity(&directory.join("stage")).1
+        ),
+        "the resumed publication is a link to the stage inode, not a rename"
+    );
+    assert_eq!(linked_identity(&fixture.target(WINNER)).2, 2);
+}
+
+#[test]
+#[ignore = "requires TMPDIR on Btrfs and a non-root user"]
+fn hardlink_transfer_error_fails_without_success_commit() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let fixture = Fixture::new();
+    // A root or capability-holding test process can write through the mode
+    // bits. Probe the ordinary denial instead of assuming the user identity.
+    let parent = fixture.target("textures");
+    let mut journal = fixture.journal();
+    let mut port = fixture.hardlink_adapter();
+    let plan = preview_deployment_mode(
+        &mut journal,
+        &mut port,
+        &profile(),
+        &inputs(),
+        &fixture.installation,
+        &fixture.data,
+        DeploymentMode::LinuxHardlink,
+    )
+    .unwrap();
+    fs::set_permissions(&parent, fs::Permissions::from_mode(0o500)).unwrap();
+    let denied = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(parent.join("access-probe"))
+        .is_err();
+    let result = if denied {
+        commit_deployment(&mut journal, &mut port, plan.id, || false)
+    } else {
+        fs::remove_file(parent.join("access-probe")).ok();
+        fs::set_permissions(&parent, fs::Permissions::from_mode(0o755)).unwrap();
+        eprintln!("skipped: access denial does not apply to this test process");
+        return;
+    };
+    fs::set_permissions(&parent, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let error = result.unwrap_err();
+    assert!(
+        matches!(
+            error,
+            DeployError::Io | DeployError::RecoveryConflict | DeployError::TargetUnavailable
+        ),
+        "the native failure is fatal: {error:?}"
+    );
+    assert_eq!(fs::read(fixture.target(WINNER)).unwrap(), BASE);
+    assert!(!fixture.target(ONLY_A).exists());
+    assert_eq!(journal.root_state(&fixture.data).unwrap().active, None);
+    assert_eq!(
+        journal.claimed(plan.id).unwrap().unwrap().generation,
+        None,
+        "a failed hardlink deploy creates no generation"
+    );
+}
+
+#[test]
+#[ignore = "requires TMPDIR on Btrfs"]
+fn hardlink_cross_domain_refuses_before_publication() {
+    let temp = tempfile::tempdir().unwrap();
+    assert!(
+        marduk_platform::effects::volume_qualified(temp.path()),
+        "this witness needs a qualified volume; point TMPDIR at Btrfs"
+    );
+    let app = temp.path().join("app-subvolume");
+    let _subvolume = Subvolume::create(&app).unwrap_or_else(|| {
+        panic!("this witness needs a Btrfs scratch so a nested subvolume can be created")
+    });
+    let game = temp.path().join("Skyrim Special Edition");
+    fs::create_dir_all(game.join("Data/textures")).unwrap();
+    fs::write(game.join("SkyrimSE.exe"), b"").unwrap();
+    fs::write(game.join("Data/textures/winner.dds"), BASE).unwrap();
+    fs::create_dir_all(app.join("revisions/7/payload/textures")).unwrap();
+    fs::write(app.join("revisions/7/payload/textures/winner.dds"), POST).unwrap();
+    fs::write(app.join("revisions/7/payload/textures/a-only.dds"), ONLY).unwrap();
+
+    let binding = marduk_platform::bind_installation(&game, &LAYOUT).unwrap();
+    let (installation, data) = binding.identities();
+    let (installation, data) = (installation.clone(), data.clone());
+    drop(binding);
+    let mut journal = OperationJournal::open(&app).unwrap();
+    seed_revision_files(&app);
+    journal
+        .select_verified_installation(&game, &installation, &data)
+        .unwrap();
+    let mut port =
+        NativeEffects::open_with_mode(&app, &game, LAYOUT, DeploymentMode::LinuxHardlink).unwrap();
+    let target = TargetFile {
+        root: RootRole::Data,
+        relative: RelativePath::parse(WINNER).unwrap(),
+    };
+    let bound = port.resolve_target(&target).unwrap();
+    let original =
+        marduk_platform::effects::fingerprint_path(&game.join("Data/textures/winner.dds")).unwrap();
+    let source = port
+        .source(
+            InstalledRevisionId::new(7),
+            &RelativePath::parse(WINNER).unwrap(),
+        )
+        .unwrap();
+    let error = port
+        .prepare(
+            OperationId::try_from_u64(1).unwrap(),
+            0,
+            StepDirection::Forward,
+            &StepSpec {
+                target: bound.clone(),
+                original: PreImage {
+                    observation: PreState::Regular(original.clone()),
+                    backup: None,
+                },
+                pre: PreState::Regular(original),
+                output: StepOutput::Source(source),
+            },
+        )
+        .unwrap_err();
+    assert_eq!(
+        error,
+        DeployError::UnsupportedTarget,
+        "a separate link domain is refused before any public write"
+    );
+    assert_eq!(
+        fs::read(&game.join("Data/textures/winner.dds")).unwrap(),
+        BASE
+    );
+    assert!(!game.join("Data/textures/a-only.dds").exists());
+    drop(journal);
+}

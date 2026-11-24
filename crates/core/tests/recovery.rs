@@ -463,6 +463,7 @@ impl CopyEffects for Effects {
             op,
             ordinal,
             direction,
+            mode: DeploymentMode::Copy,
             spec,
             step_pre,
             staged,
@@ -656,6 +657,7 @@ impl Journal for Ledger {
         revision: ProfileRevision,
         installation: RootIdentity,
         data: RootIdentity,
+        mode: DeploymentMode,
         intents: Vec<FileIntent>,
     ) -> Result<DeploymentPlan, DeployError> {
         let id = PlanId::try_from_u64(self.visible.plans.len() as u64 + 1)?;
@@ -665,6 +667,7 @@ impl Journal for Ledger {
             revision,
             installation,
             data,
+            mode,
             intents,
         };
         self.visible.plans.insert(id, plan.clone());
@@ -904,6 +907,7 @@ impl Journal for Ledger {
         Ok(GenerationRecord {
             id,
             deploy,
+            mode: DeploymentMode::Copy,
             steps: self.visible.steps[&deploy].clone(),
         })
     }

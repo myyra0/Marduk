@@ -22,7 +22,7 @@ fn revision(catalog: &mut Catalog) -> u64 {
 }
 
 #[test]
-fn catalog_and_journal_share_one_v2_schema() {
+fn catalog_and_journal_share_one_schema() {
     let dir: TempDir = tempfile::tempdir().unwrap();
 
     let mut catalog = Catalog::open(dir.path()).unwrap();
@@ -47,7 +47,7 @@ fn catalog_and_journal_share_one_v2_schema() {
     let version: i64 = db
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .unwrap();
-    assert_eq!(version, 2);
+    assert_eq!(version, 3);
 }
 
 #[cfg(windows)]

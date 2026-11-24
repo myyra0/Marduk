@@ -127,6 +127,7 @@ fn plan(journal: &mut OperationJournal) -> DeploymentPlan {
             ProfileRevision::new(7),
             root(1),
             root(2),
+            marduk_core::deployment::DeploymentMode::Copy,
             vec![intent()],
         )
         .unwrap()
@@ -139,6 +140,7 @@ fn empty_plan(journal: &mut OperationJournal) -> DeploymentPlan {
             ProfileRevision::new(7),
             root(1),
             root(2),
+            marduk_core::deployment::DeploymentMode::Copy,
             Vec::new(),
         )
         .unwrap()
@@ -150,6 +152,7 @@ fn original_ref(op: OperationId) -> BackupRef {
 
 fn deploy_step(op: OperationId) -> PreparedStep {
     PreparedStep {
+        mode: marduk_core::deployment::DeploymentMode::Copy,
         op,
         ordinal: 0,
         direction: StepDirection::Forward,
@@ -181,6 +184,7 @@ fn deploy_step(op: OperationId) -> PreparedStep {
 
 fn restore_step(op: OperationId, original: BackupRef) -> PreparedStep {
     PreparedStep {
+        mode: marduk_core::deployment::DeploymentMode::Copy,
         op,
         ordinal: 0,
         direction: StepDirection::Forward,
@@ -334,6 +338,7 @@ fn undo_accepts_only_undo_slots_and_reads_back() {
     let step_ref = forward.step_pre.backup.unwrap();
 
     let undo = PreparedStep {
+        mode: marduk_core::deployment::DeploymentMode::Copy,
         op,
         ordinal: 0,
         direction: StepDirection::Undo,

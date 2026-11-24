@@ -49,6 +49,7 @@ fn empty_plan(journal: &mut OperationJournal) -> DeploymentPlan {
             ProfileRevision::new(7),
             root(1),
             root(2),
+            marduk_core::deployment::DeploymentMode::Copy,
             Vec::new(),
         )
         .unwrap()

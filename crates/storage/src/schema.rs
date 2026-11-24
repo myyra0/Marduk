@@ -13,11 +13,12 @@ pub(crate) const JOURNAL_LOCK_FILE: &str = "journal.lock";
 /// recovery call. It is app-owned; the installation directory is never used as
 /// a lock location.
 pub(crate) const ROOT_LOCK_FILE: &str = "root.lock";
-pub(crate) const MIGRATION_VERSION: i64 = 2;
+pub(crate) const MIGRATION_VERSION: i64 = 3;
 
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 const SCHEMA_V1: &str = include_str!("../migrations/0001_library.sql");
 const SCHEMA_V2: &str = include_str!("../migrations/0002_operations.sql");
+const SCHEMA_V3: &str = include_str!("../migrations/0003_deployment_mode.sql");
 /// Additive recovery records that are re-applied on every open. The script
 /// must stay idempotent (`IF NOT EXISTS`, guarded copies) because it is not
 /// version-gated; the schema version stays at 2.
@@ -107,6 +108,11 @@ fn migrate(connection: &Connection) -> Result<(), SchemaError> {
     if version < 2 {
         connection.execute_batch(SCHEMA_V2)?;
         connection.pragma_update(None, "user_version", 2)?;
+    }
+
+    if version < 3 {
+        connection.execute_batch(SCHEMA_V3)?;
+        connection.pragma_update(None, "user_version", 3)?;
     }
 
     if user_version(connection)? != MIGRATION_VERSION {

@@ -123,6 +123,10 @@ pub struct PreparedStep {
     pub op: OperationId,
     pub ordinal: u32,
     pub direction: StepDirection,
+    /// The publication method this step was prepared under. It is sealed with
+    /// the step so a restart classifies evidence exactly as the live session
+    /// did, including the retained second link of a hardlink publication.
+    pub mode: crate::deployment::DeploymentMode,
     pub spec: StepSpec,
     pub step_pre: PreImage,
     pub staged: Option<(StageRef, Fingerprint)>,
@@ -152,6 +156,17 @@ impl PreparedStep {
                 BackupSlot::StageDisplaced,
             )
         })
+    }
+
+    /// Whether the recorded pre-image is a previous publication rather than
+    /// this step's unmanaged original.
+    ///
+    /// An undo or restore step starts from the managed public name, which the
+    /// game may edit in place without changing its inode; its pre-state is
+    /// compared by identity. A forward deploy step starts from the unmanaged
+    /// original, which is sealed exactly and compared exactly.
+    pub fn pre_is_publication(&self) -> bool {
+        self.direction == StepDirection::Undo || self.spec.pre != self.spec.original.observation
     }
 }
 
@@ -212,6 +227,15 @@ pub enum InterruptedExchange {
 /// session; core supplies only prepared intents and owns no native path.
 pub trait CopyEffects {
     fn observe(&mut self, target: &BoundTarget) -> Observation;
+    /// Observe a sealed step's target with the alias set that step published.
+    /// The default is the generic observation for ports without linked names.
+    fn observe_step(&mut self, step: &PreparedStep) -> Observation {
+        self.observe(&step.spec.target)
+    }
+    /// Release the operation-owned working link that a completed step left on
+    /// its published inode, when the adapter keeps one. Best effort after the
+    /// operation is final: a failure is a residual, never a rollback.
+    fn reclaim_working_link(&mut self, _step: &PreparedStep) {}
     fn prepare(
         &mut self,
         op: OperationId,
@@ -273,6 +297,7 @@ pub struct StepRecord {
 pub struct GenerationRecord {
     pub id: GenerationId,
     pub deploy: OperationId,
+    pub mode: crate::deployment::DeploymentMode,
     pub steps: Vec<StepRecord>,
 }
 
@@ -311,10 +336,20 @@ pub trait Journal {
         revision: ProfileRevision,
         installation: RootIdentity,
         data: RootIdentity,
+        mode: crate::deployment::DeploymentMode,
         intents: Vec<FileIntent>,
     ) -> Result<DeploymentPlan, DeployError>;
 
     fn plan(&mut self, id: PlanId) -> Result<Option<DeploymentPlan>, DeployError>;
+
+    /// The publication mode recorded for one operation. Recovery reopens this
+    /// instead of inferring the mode from live files.
+    fn operation_mode(
+        &mut self,
+        _op: OperationId,
+    ) -> Result<crate::deployment::DeploymentMode, DeployError> {
+        Ok(crate::deployment::DeploymentMode::Copy)
+    }
 
     fn claimed(&mut self, id: PlanId) -> Result<Option<OperationStatus>, DeployError>;
 
@@ -432,6 +467,7 @@ pub fn recover_pending<J: Journal, P: crate::deployment::DeploymentInputs>(
     }
 
     let status = journal.status(op)?.ok_or(DeployError::UnknownOperation)?;
+    port.use_mode(journal.operation_mode(op)?)?;
     // Classify every sealed row before any effect. A failed target read still
     // requires both private slots to be inspected, so hidden evidence cannot
     // be skipped and a later readable row cannot run first.
@@ -587,10 +623,17 @@ pub(crate) fn preserve_canonical_displacement<J: Journal>(
     if matches!(
         evidence.retained,
         Artifact::Regular(_) | Artifact::Unsupported(_)
-    ) && evidence.retained != crate::deployment::expected_retained(step)
-    {
-        journal.block_displacement(step.op, step, step.retain, evidence)?;
-        return Ok(true);
+    ) {
+        let unexpected = match &step.spec.pre {
+            PreState::Regular(expected) => {
+                slot_is_unexpected(step.mode, &evidence.retained, expected)
+            }
+            PreState::Absent => evidence.retained != Artifact::Absent,
+        };
+        if unexpected {
+            journal.block_displacement(step.op, step, step.retain, evidence)?;
+            return Ok(true);
+        }
     }
     // A readable slot that shows the expected state supersedes any earlier
     // unreadable observation for the same exact slot.
@@ -721,7 +764,8 @@ fn recover_deploy<J: Journal, P: CopyEffects>(
     }
 
     // Recheck earlier resolutions after later effects, before releasing the lease.
-    for row in journal.steps(op)? {
+    let resolved = journal.steps(op)?;
+    for row in &resolved {
         let result = match &row.undo {
             Some(undo) => check_forward_slots(journal, port, &row.prepared).and_then(|()| {
                 let evidence = inspect_checked(journal, port, undo)?;
@@ -737,7 +781,14 @@ fn recover_deploy<J: Journal, P: CopyEffects>(
     if status.blocker.is_some() {
         journal.block(op, None)?;
     }
-    crate::deployment::finish(journal, op, Finalize::RolledBack).map(Some)
+    let rolled_back = crate::deployment::finish(journal, op, Finalize::RolledBack)?;
+    if rolled_back.phase == Phase::RolledBack {
+        crate::deployment::reclaim_finalized_links(
+            port,
+            resolved.iter().filter_map(|row| row.undo.as_ref()),
+        );
+    }
+    Ok(Some(rolled_back))
 }
 
 fn resume_undo<J: Journal, P: CopyEffects>(
@@ -896,7 +947,11 @@ fn recover_restore<J: Journal, P: CopyEffects>(
     if status.blocker.is_some() {
         journal.block(op, None)?;
     }
-    crate::deployment::finish(journal, op, Finalize::RestoreCompleted).map(Some)
+    let completed = crate::deployment::finish(journal, op, Finalize::RestoreCompleted)?;
+    if completed.phase == Phase::Completed {
+        crate::deployment::reclaim_finalized_links(port, rows.iter().map(|row| &row.prepared));
+    }
+    Ok(Some(completed))
 }
 
 /// Read-only, phase-aware rollback check for every sealed row.
@@ -1068,8 +1123,44 @@ fn check_recoverable_pre<P: CopyEffects>(
 pub fn matches_interrupted_exchange(step: &PreparedStep, evidence: &Evidence) -> bool {
     matches!((&step.spec.pre, &step.staged), (PreState::Regular(pre), Some((_, staged)))
         if evidence.target == Observation::Absent
-            && matches!(&evidence.stage, Artifact::Regular(actual) if actual == staged)
-            && matches!(&evidence.retained, Artifact::Regular(actual) if actual == pre))
+            && artifact_matches(step.mode, &evidence.stage, staged)
+            && artifact_matches(step.mode, &evidence.retained, pre))
+}
+
+/// Whether an observed private slot holds the recorded object.
+///
+/// A hardlink publication leaves the working inode reachable from two names, so
+/// the object in a recorded slot may have been edited in place by the game on
+/// the public name. The slot is still the recorded object when its inode
+/// identity matches; the journal separately holds the byte-exact pre-image. A
+/// copy publication is exact: it is a different inode with a sealed
+/// fingerprint.
+fn artifact_matches(
+    mode: crate::deployment::DeploymentMode,
+    artifact: &Artifact,
+    expected: &Fingerprint,
+) -> bool {
+    match artifact {
+        Artifact::Regular(actual) => {
+            actual == expected
+                || (mode == crate::deployment::DeploymentMode::LinuxHardlink
+                    && actual.identity == expected.identity)
+        }
+        _ => false,
+    }
+}
+
+/// Whether an observed slot holds anything the recorded step did not promise.
+pub(crate) fn slot_is_unexpected(
+    mode: crate::deployment::DeploymentMode,
+    artifact: &Artifact,
+    expected: &Fingerprint,
+) -> bool {
+    match artifact {
+        Artifact::Absent => false,
+        Artifact::Regular(_) => !artifact_matches(mode, artifact, expected),
+        Artifact::Unsupported(_) | Artifact::Unavailable => true,
+    }
 }
 
 /// Compare recorded evidence against the complete pre-effect namespace.
@@ -1078,6 +1169,8 @@ pub fn matches_pre(step: &PreparedStep, evidence: &Evidence) -> bool {
         &step.spec.pre,
         step.staged.as_ref().map(|(_, fp)| fp),
         false,
+        step.mode,
+        step.pre_is_publication(),
         evidence,
     )
 }
@@ -1088,29 +1181,57 @@ pub fn matches_post(step: &PreparedStep, evidence: &Evidence) -> bool {
         &step.spec.pre,
         step.staged.as_ref().map(|(_, fp)| fp),
         true,
+        step.mode,
+        false,
         evidence,
     )
 }
 
 /// Check phase evidence against the recorded pre-image and staged token.
+///
+/// A hardlink publication keeps the stage name as the second link to the public
+/// inode, so its post-state has `stage == Regular(staged)` rather than an absent
+/// stage. A pre-state that starts from a previous publication
+/// (`allow_identity_pre`) accepts a recorded object whose inode identity still
+/// matches after an in-place edit, because the bytes are retained in the
+/// displaced slot and the byte-exact pre-image is separately durable. A
+/// forward deploy pre-image is the unmanaged original and is exact.
 pub fn matches_step_state(
     pre: &PreState,
     staged: Option<&Fingerprint>,
     post: bool,
+    mode: crate::deployment::DeploymentMode,
+    allow_identity_pre: bool,
     evidence: &Evidence,
 ) -> bool {
+    let hardlink = mode == crate::deployment::DeploymentMode::LinuxHardlink;
+    let stage_matches = |expected: &Fingerprint| artifact_matches(mode, &evidence.stage, expected);
     if post {
-        evidence.target == staged.map_or(Observation::Absent, |fp| Observation::Regular(fp.clone()))
-            && evidence.stage == Artifact::Absent
-            && evidence.retained
-                == match pre {
-                    PreState::Absent => Artifact::Absent,
-                    PreState::Regular(fp) => Artifact::Regular(fp.clone()),
-                }
+        let target_ok = evidence.target
+            == staged.map_or(Observation::Absent, |fp| Observation::Regular(fp.clone()));
+        let stage_ok = match staged {
+            None => evidence.stage == Artifact::Absent,
+            Some(fp) if hardlink => stage_matches(fp),
+            Some(_) => evidence.stage == Artifact::Absent,
+        };
+        let retained_ok = match pre {
+            PreState::Absent => evidence.retained == Artifact::Absent,
+            PreState::Regular(fp) => artifact_matches(mode, &evidence.retained, fp),
+        };
+        target_ok && stage_ok && retained_ok
     } else {
-        evidence.target == as_observation(pre)
-            && evidence.stage == staged.map_or(Artifact::Absent, |fp| Artifact::Regular(fp.clone()))
-            && evidence.retained == Artifact::Absent
+        let target_ok = match (&evidence.target, pre) {
+            (Observation::Regular(actual), PreState::Regular(expected)) => {
+                actual == expected
+                    || (hardlink && allow_identity_pre && actual.identity == expected.identity)
+            }
+            _ => evidence.target == as_observation(pre),
+        };
+        let stage_ok = match staged {
+            None => evidence.stage == Artifact::Absent,
+            Some(fp) => artifact_matches(mode, &evidence.stage, fp),
+        };
+        target_ok && stage_ok && evidence.retained == Artifact::Absent
     }
 }
 
@@ -1140,10 +1261,19 @@ fn classify_forward_state<P: CopyEffects>(
     forward: &PreparedStep,
     evidence: &Evidence,
 ) -> Result<(), DeployError> {
-    if matches!(evidence.target, Observation::Unavailable(_))
-        || evidence.stage != Artifact::Absent
-        || evidence.retained != crate::deployment::expected_retained(forward)
-    {
+    let hardlink = forward.mode == crate::deployment::DeploymentMode::LinuxHardlink;
+    let stage_ok = match &forward.staged {
+        None => evidence.stage == Artifact::Absent,
+        Some((_, staged)) if hardlink => artifact_matches(forward.mode, &evidence.stage, staged),
+        Some(_) => evidence.stage == Artifact::Absent,
+    };
+    let retained_ok = match &forward.spec.pre {
+        PreState::Absent => evidence.retained == Artifact::Absent,
+        PreState::Regular(expected) => {
+            !slot_is_unexpected(forward.mode, &evidence.retained, expected)
+        }
+    };
+    if matches!(evidence.target, Observation::Unavailable(_)) || !stage_ok || !retained_ok {
         return Err(observation_error(&evidence.target));
     }
     check_backup(port, &forward.spec.original)?;

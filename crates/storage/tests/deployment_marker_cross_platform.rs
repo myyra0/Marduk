@@ -327,6 +327,7 @@ fn unrecorded_slots_are_quarantined_but_recorded_slots_refuse_prepare() {
             ProfileRevision::new(0),
             fixture.installation.clone(),
             fixture.data.clone(),
+            marduk_core::deployment::DeploymentMode::Copy,
             vec![FileIntent {
                 target: bound.clone(),
                 source: source.clone(),

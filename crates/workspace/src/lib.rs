@@ -19,7 +19,8 @@ pub use selection::{Purpose, Selection, SelectionId};
 use selection::{SelectionStore, Source};
 
 use marduk_core::deployment::{
-    DeployError, OperationId, OperationKind, OperationStatus, Phase, PlanId, PreState, StepEvent,
+    DeployError, DeploymentMode, OperationId, OperationKind, OperationStatus, Phase, PlanId,
+    PreState, StepEvent,
 };
 use marduk_core::ids::{MemberId, ProfileId, ProfileRevision};
 use marduk_core::import::NamedProfile;
@@ -510,6 +511,7 @@ pub struct Preview {
     pub revision: String,
     pub installation_id: String,
     pub label: String,
+    pub mode: String,
     pub files: Vec<PreviewFile>,
     pub blockers: Vec<Blocker>,
 }
@@ -726,7 +728,14 @@ impl Workspace {
             Op::DeployPreview => {
                 let args: DeployPreviewArgs = decode(request.args)?;
                 let revision = parse_revision(&args.at_revision)?;
-                Ok(json(self.deploy_preview(revision)?)?)
+                let mode = match args.mode.as_deref() {
+                    // The M1 callers predate the mode boundary; A01 makes it
+                    // explicit and removes this default.
+                    None => DeploymentMode::Copy,
+                    Some("linux_hardlink") => DeploymentMode::LinuxHardlink,
+                    Some(_) => return Err(unsupported_effect()),
+                };
+                Ok(json(self.deploy_preview(revision, mode)?)?)
             }
             Op::DeployApply => {
                 let args: DeployApplyArgs = decode(request.args)?;
@@ -1078,12 +1087,19 @@ impl Workspace {
         Ok(snapshot_dto(named))
     }
 
-    fn deploy_preview(&mut self, revision: ProfileRevision) -> Result<Preview, WireError> {
+    fn deploy_preview(
+        &mut self,
+        revision: ProfileRevision,
+        mode: DeploymentMode,
+    ) -> Result<Preview, WireError> {
+        if mode == DeploymentMode::LinuxHardlink && !cfg!(target_os = "linux") {
+            return Err(unsupported_effect());
+        }
         let selected = self.selected_pair()?;
         let binding = self.reopen(&selected)?;
         self.marker_owner(&binding)?;
         self.require_native_effects(&selected, &binding)?;
-        let mut port = self.native_effects(&selected)?;
+        let mut port = self.native_effects(&selected, mode)?;
         let named = self
             .catalog
             .named_profile(profile())
@@ -1095,13 +1111,14 @@ impl Workspace {
             .catalog
             .resolved_inputs(profile())
             .map_err(import_error)?;
-        let plan = marduk_core::deployment::preview_deployment(
+        let plan = marduk_core::deployment::preview_deployment_mode(
             &mut self.journal,
             &mut port,
             &named.snapshot,
             &inputs,
             &selected.installation,
             &selected.data,
+            mode,
         )
         .map_err(deploy_error)?;
         // Rebuild the candidate list from the same resolver inputs. The plan
@@ -1149,6 +1166,7 @@ impl Workspace {
             revision: decimal(plan.revision.get()),
             installation_id: decimal(selected.id),
             label: label(&selected.locator),
+            mode: plan.mode.as_str().to_owned(),
             files,
             blockers: Vec::new(),
         })
@@ -1175,9 +1193,8 @@ impl Workspace {
         let binding = self.reopen(&selected)?;
         self.marker_owner(&binding)?;
         self.require_native_effects(&selected, &binding)?;
-        let mut port = self.native_effects(&selected)?;
-        // The marker is claimed after the plan exists and names this
-        // installation, but before the first public effect.
+        // The recorded mode decides the effect method; the live request never
+        // substitutes one publication for another.
         let stored = self
             .journal
             .plan(plan)
@@ -1186,6 +1203,7 @@ impl Workspace {
         if stored.installation != selected.installation || stored.data != selected.data {
             return Err(WireError::new(Code::TargetUnavailable));
         }
+        let mut port = self.native_effects(&selected, stored.mode)?;
         if let DeploymentOwner::Foreign(owner) = binding
             .claim_deployment(self.catalog.id(), &self.app_data)
             .map_err(deploy_error)?
@@ -1258,7 +1276,13 @@ impl Workspace {
         }
         let binding = binding?;
         self.require_native_effects(&selected, &binding)?;
-        let mut port = self.native_effects(&selected)?;
+        let generation = state.active.expect("an active generation was checked");
+        let mode = self
+            .journal
+            .generation(generation)
+            .map_err(deploy_error)?
+            .mode;
+        let mut port = self.native_effects(&selected, mode)?;
         match marduk_core::deployment::restore_with_progress(
             &mut self.journal,
             &mut port,
@@ -1403,9 +1427,14 @@ impl Workspace {
         .map_err(root_error)
     }
 
-    fn native_effects(&self, selected: &SelectedInstallation) -> Result<NativeEffects, WireError> {
+    fn native_effects(
+        &self,
+        selected: &SelectedInstallation,
+        mode: DeploymentMode,
+    ) -> Result<NativeEffects, WireError> {
         let game = game(&selected.game_key)?;
-        NativeEffects::open(&self.app_data, &selected.locator, game.layout).map_err(deploy_error)
+        NativeEffects::open_with_mode(&self.app_data, &selected.locator, game.layout, mode)
+            .map_err(deploy_error)
     }
 
     /// Proof-lane preview that bypasses the client availability gate.
@@ -1420,7 +1449,7 @@ impl Workspace {
         &mut self,
         revision: ProfileRevision,
     ) -> Result<Preview, WireError> {
-        self.deploy_preview(revision)
+        self.deploy_preview(revision, DeploymentMode::Copy)
     }
 
     /// Synthetic Apply, see [`Self::proof_preview_deployment`].
@@ -1454,7 +1483,11 @@ impl Workspace {
             return Ok(None);
         }
         self.require_native_effects(&selected, &binding)?;
-        let mut port = self.native_effects(&selected)?;
+        let mode = self
+            .journal
+            .operation_mode(state.pending.expect("a pending operation was checked"))
+            .map_err(deploy_error)?;
+        let mut port = self.native_effects(&selected, mode)?;
         let recovered = marduk_core::recovery::recover_pending(
             &mut self.journal,
             &mut port,
@@ -1560,6 +1593,10 @@ struct OrderArgs {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct DeployPreviewArgs {
     at_revision: String,
+    /// Contract mode name. Omitted keeps the M1 copy path until A01 makes the
+    /// mode explicit and removes Copy selection.
+    #[serde(default)]
+    mode: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -2403,6 +2440,7 @@ mod wire_fixture {
             revision: "42".to_owned(),
             installation_id: LARGE_A.to_owned(),
             label: "Skyrim Special Edition".to_owned(),
+            mode: "copy".to_owned(),
             files: vec![PreviewFile {
                 target: Target {
                     role: Role::Data,

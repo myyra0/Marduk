@@ -801,6 +801,7 @@ impl CopyEffects for ProofSession {
             op,
             ordinal,
             direction,
+            mode: marduk_core::deployment::DeploymentMode::Copy,
             spec,
             step_pre,
             staged: staged

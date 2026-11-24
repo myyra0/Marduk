@@ -385,6 +385,7 @@ impl CopyEffects for MemEffects {
             (at, file.fingerprint)
         });
         let step = PreparedStep {
+            mode: marduk_core::deployment::DeploymentMode::Copy,
             op,
             ordinal,
             direction,
@@ -494,6 +495,7 @@ fn save_plan(journal: &mut OperationJournal) -> DeploymentPlan {
             ProfileRevision::new(7),
             root(1),
             root(2),
+            marduk_core::deployment::DeploymentMode::Copy,
             vec![intent()],
         )
         .unwrap()
@@ -501,6 +503,7 @@ fn save_plan(journal: &mut OperationJournal) -> DeploymentPlan {
 
 fn deploy_step(op: OperationId) -> PreparedStep {
     PreparedStep {
+        mode: marduk_core::deployment::DeploymentMode::Copy,
         op,
         ordinal: 0,
         direction: StepDirection::Forward,
@@ -640,6 +643,7 @@ fn recovery_reuses_recorded_undo_after_lost_phase_write() {
         .unwrap();
 
     let undo = PreparedStep {
+        mode: marduk_core::deployment::DeploymentMode::Copy,
         op,
         ordinal: 0,
         direction: StepDirection::Undo,
@@ -725,6 +729,7 @@ fn recovery_reexecutes_a_reverted_applied_restore_step() {
         })
         .unwrap();
     let step = PreparedStep {
+        mode: marduk_core::deployment::DeploymentMode::Copy,
         op: restore,
         ordinal: 0,
         direction: StepDirection::Forward,
@@ -870,6 +875,7 @@ fn interrupted_zero_step_deploy_rolls_back_and_releases_the_lease() {
             ProfileRevision::new(7),
             root(1),
             root(2),
+            marduk_core::deployment::DeploymentMode::Copy,
             Vec::new(),
         )
         .unwrap();

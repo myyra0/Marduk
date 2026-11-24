@@ -108,6 +108,7 @@ fn plan(journal: &mut OperationJournal) -> DeploymentPlan {
             ProfileRevision::new(7),
             root(1),
             root(2),
+            marduk_core::deployment::DeploymentMode::Copy,
             vec![FileIntent {
                 target: target(),
                 source: source(),
@@ -126,6 +127,7 @@ fn absent() -> PreImage {
 
 fn prepared(op: OperationId) -> PreparedStep {
     PreparedStep {
+        mode: marduk_core::deployment::DeploymentMode::Copy,
         op,
         ordinal: 0,
         direction: StepDirection::Forward,

@@ -13,7 +13,7 @@ mod zip_fixture;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use marduk_core::deployment::{DeploymentInputs, Phase, PlanId, PreState};
+use marduk_core::deployment::{DeploymentInputs, DeploymentMode, Phase, PlanId, PreState};
 use marduk_core::ids::{ProfileId, ProfileRevision};
 use marduk_core::recovery::{
     Claim, CopyEffects, Journal, PreImage, StepDirection, StepOutput, StepPhase, StepSpec,
@@ -91,6 +91,7 @@ impl Fixture {
                 ProfileRevision::new(0),
                 selected.installation,
                 selected.data,
+                marduk_core::deployment::DeploymentMode::Copy,
                 Vec::new(),
             )
             .unwrap();
@@ -401,6 +402,139 @@ fn one_step_apply_before_ack_recovers_once_and_preserves_bytes() {
     assert_eq!(fixture.game_bytes(), before);
 
     // Resolved work stays resolved: one rollback, then nothing pending.
+    assert_eq!(expect_ok(fixture.recover()), Value::Null);
+    assert_eq!(fixture.game_bytes(), before);
+}
+
+/// A hardlink deploy cut between the retain rename and the publication link is
+/// an interrupted exchange. Recovering through the client route must reopen the
+/// recorded mode and revert by rename; it must not fall back to copy or leave a
+/// half-linked target.
+#[test]
+#[ignore = "requires TMPDIR on Btrfs"]
+fn hardlink_interrupted_exchange_recovers_through_the_route() {
+    let mut fixture = Fixture::new();
+    assert!(
+        marduk_platform::effects::volume_qualified(fixture.temp.path()),
+        "this witness needs a qualified volume; point TMPDIR at Btrfs"
+    );
+    fixture.setup();
+    let zip = fixture.temp.path().join("hardlink-cut.zip");
+    fs::write(
+        &zip,
+        ClassicZip::new(&[Record::file(b"textures/winner.dds", b"b\n")]).bytes,
+    )
+    .unwrap();
+    let prepared = expect_ok(fixture.workspace.dispatch(Request::new(
+        Op::ImportPreview,
+        json!({
+            "zip": zip.to_str().unwrap(),
+            "name": "Hardlink cut",
+            "atRevision": "0",
+        }),
+    )));
+    let imported = expect_ok(fixture.workspace.dispatch(Request::new(
+        Op::ImportApply,
+        json!({ "importId": prepared["id"] }),
+    )));
+    let ordered = expect_ok(fixture.workspace.dispatch(Request::new(
+        Op::Order,
+        json!({
+            "atRevision": imported["revision"],
+            "memberIds": [imported["members"][0]["id"].as_str().unwrap()],
+        }),
+    )));
+    let revision: u64 = ordered["revision"].as_str().unwrap().parse().unwrap();
+    let preview = expect_ok(fixture.workspace.dispatch(Request::new(
+        Op::DeployPreview,
+        json!({ "atRevision": revision.to_string(), "mode": "linux_hardlink" }),
+    )));
+    let plan_id = PlanId::try_from_u64(preview["id"].as_str().unwrap().parse().unwrap()).unwrap();
+    let before = fixture.game_bytes();
+
+    // Drive the real hardlink session far enough to publish the exchange, then
+    // remove the public name to reproduce the cut before the link is created.
+    let pending = {
+        let mut journal = OperationJournal::open(&fixture.app).unwrap();
+        let selected = journal.selected_installation().unwrap().unwrap();
+        let plan = journal.plan(plan_id).unwrap().unwrap();
+        let op = journal.claim(Claim::Deploy(plan.clone())).unwrap();
+        let mut port = NativeEffects::open_with_mode(
+            &fixture.app,
+            &selected.locator,
+            skyrim_se::LAYOUT,
+            DeploymentMode::LinuxHardlink,
+        )
+        .unwrap();
+        port.try_root_gate().unwrap();
+        port.verify_root(&plan.installation, &plan.data).unwrap();
+        let mut steps = Vec::new();
+        for (ordinal, intent) in plan.intents.iter().enumerate() {
+            steps.push(
+                port.prepare(
+                    op,
+                    u32::try_from(ordinal).unwrap(),
+                    StepDirection::Forward,
+                    &StepSpec {
+                        target: intent.target.clone(),
+                        original: PreImage {
+                            observation: intent.original.clone(),
+                            backup: None,
+                        },
+                        pre: intent.original.clone(),
+                        output: StepOutput::Source(intent.source.clone()),
+                    },
+                )
+                .unwrap(),
+            );
+        }
+        journal.seal(op, steps.clone()).unwrap();
+        journal
+            .set_phase(op, Phase::Prepared, Phase::Applying)
+            .unwrap();
+        let step = &steps[0];
+        journal
+            .record_step(
+                op,
+                step.ordinal,
+                StepPhase::Ready,
+                StepPhase::Attempting,
+                None,
+            )
+            .unwrap();
+        let expected = match &step.spec.pre {
+            PreState::Regular(fingerprint) => fingerprint,
+            PreState::Absent => panic!("winner exists before the exchange"),
+        };
+        let (stage, _) = step.staged.as_ref().unwrap();
+        let outcome = port.inspect_step(step).target.clone();
+        assert!(matches!(
+            outcome,
+            marduk_core::recovery::Observation::Regular(_)
+        ));
+        let outcome = port.replace_existing_retain_displaced(
+            &step.spec.target,
+            expected,
+            *stage,
+            step.retain,
+        );
+        assert!(
+            matches!(outcome, marduk_core::recovery::EffectOutcome::Observed(_)),
+            "{outcome:?}"
+        );
+        // Cut between the retain rename and the publication link.
+        fs::remove_file(fixture.game.join("Data/textures/winner.dds")).unwrap();
+        op.get()
+    };
+    assert!(!fixture.game.join("Data/textures/winner.dds").exists());
+
+    let recovered = expect_ok(fixture.recover());
+    assert_eq!(recovered["id"], json!(pending.to_string()));
+    assert_eq!(recovered["kind"], json!("deploy"));
+    assert_eq!(recovered["phase"], json!("rolled_back"));
+    assert_eq!(fixture.game_bytes(), before);
+    assert!(!fixture.game.join("Data/textures/a-only.dds").exists());
+    assert_eq!(fixture.pending_in(&fixture.app), None);
     assert_eq!(expect_ok(fixture.recover()), Value::Null);
     assert_eq!(fixture.game_bytes(), before);
 }

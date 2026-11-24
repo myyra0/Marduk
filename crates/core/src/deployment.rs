@@ -7,8 +7,8 @@
 use crate::ids::{InstalledRevisionId, ProfileId, ProfileRevision};
 use crate::profiles::ProfileSnapshot;
 use crate::recovery::{
-    Artifact, BackupRef, BarrierOutcome, Claim, CopyEffects, EffectOutcome, Evidence, Finalize,
-    Journal, Observation, PreImage, PreparedStep, StepDirection, StepOutput, StepPhase, StepSpec,
+    BackupRef, BarrierOutcome, Claim, CopyEffects, EffectOutcome, Evidence, Finalize, Journal,
+    Observation, PreImage, PreparedStep, StepDirection, StepOutput, StepPhase, StepSpec,
 };
 use crate::resolve::{ResolveError, ResolvedInputs, resolve_files};
 use crate::root_identity::{Fingerprint, RootError, RootIdentity};
@@ -39,6 +39,36 @@ checked_id!(PlanId);
 checked_id!(OperationId);
 checked_id!(GenerationId);
 
+/// How one reviewed plan publishes its files.
+///
+/// `Copy` remains the default for the M1 callers that predate the deployment
+/// mode boundary; `LinuxHardlink` is selected explicitly and recorded with the
+/// plan. Copy is never offered as a deployment mode once the client boundary
+/// names one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum DeploymentMode {
+    Copy,
+    LinuxHardlink,
+}
+
+impl DeploymentMode {
+    /// The durable token stored with a plan, operation and sealed step.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Copy => "copy",
+            Self::LinuxHardlink => "linux_hardlink",
+        }
+    }
+
+    pub fn parse(token: &str) -> Option<Self> {
+        match token {
+            "copy" => Some(Self::Copy),
+            "linux_hardlink" => Some(Self::LinuxHardlink),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DeploymentPlan {
     pub id: PlanId,
@@ -46,6 +76,7 @@ pub struct DeploymentPlan {
     pub revision: ProfileRevision,
     pub installation: RootIdentity,
     pub data: RootIdentity,
+    pub mode: DeploymentMode,
     pub intents: Vec<FileIntent>,
 }
 
@@ -209,6 +240,12 @@ pub trait DeploymentInputs: CopyEffects {
         installed: InstalledRevisionId,
         path: &RelativePath,
     ) -> Result<SourceRef, DeployError>;
+    /// Adopt the recorded mode for this call's effects. A different live mode
+    /// is a typed refusal, never a substitution from one publication method to
+    /// another. Synthetic ports have one mode and accept the recorded value.
+    fn use_mode(&mut self, _mode: DeploymentMode) -> Result<(), DeployError> {
+        Ok(())
+    }
 }
 
 pub(crate) fn map_root_error(error: RootError) -> DeployError {
@@ -235,6 +272,9 @@ fn map_resolve_error(error: ResolveError) -> DeployError {
 
 /// Validate the exact snapshot, roots, sources and destinations, then persist a
 /// plan. No game directory is written and no operation is claimed.
+///
+/// This M1 entry point records [`DeploymentMode::Copy`]. The explicit-mode
+/// boundary is [`preview_deployment_mode`].
 pub fn preview_deployment<J: Journal, P: DeploymentInputs>(
     journal: &mut J,
     port: &mut P,
@@ -243,6 +283,28 @@ pub fn preview_deployment<J: Journal, P: DeploymentInputs>(
     installation: &RootIdentity,
     data: &RootIdentity,
 ) -> Result<DeploymentPlan, DeployError> {
+    preview_deployment_mode(
+        journal,
+        port,
+        profile,
+        inputs,
+        installation,
+        data,
+        DeploymentMode::Copy,
+    )
+}
+
+/// [`preview_deployment`] that records the reviewed publication mode.
+pub fn preview_deployment_mode<J: Journal, P: DeploymentInputs>(
+    journal: &mut J,
+    port: &mut P,
+    profile: &ProfileSnapshot,
+    inputs: &ResolvedInputs,
+    installation: &RootIdentity,
+    data: &RootIdentity,
+    mode: DeploymentMode,
+) -> Result<DeploymentPlan, DeployError> {
+    port.use_mode(mode)?;
     port.verify_root(installation, data)?;
     if port.profile_revision(profile.id)? != profile.revision {
         return Err(DeployError::StalePlan);
@@ -286,6 +348,7 @@ pub fn preview_deployment<J: Journal, P: DeploymentInputs>(
         profile.revision,
         installation.clone(),
         data.clone(),
+        mode,
         intents,
     )
 }
@@ -363,6 +426,7 @@ pub fn commit_deployment_with_progress<J: Journal, P: DeploymentInputs>(
     }
 
     let plan = journal.plan(id)?.ok_or(DeployError::StalePlan)?;
+    port.use_mode(plan.mode)?;
     let _root = port.try_root_gate()?;
 
     // Recheck under the exclusive lease; another client may have claimed it.
@@ -521,6 +585,7 @@ pub fn restore_with_progress<J: Journal, P: DeploymentInputs>(
     }
     let generation = state.active.ok_or(DeployError::NoActiveDeployment)?;
     let record = journal.generation(generation)?;
+    port.use_mode(record.mode)?;
 
     let _library = port.try_library_gate()?;
 
@@ -539,12 +604,12 @@ pub fn restore_with_progress<J: Journal, P: DeploymentInputs>(
         if bound != forward.spec.target {
             return Err(DeployError::TargetUnavailable);
         }
-        let observed = match port.observe(&bound) {
+        let observed = match port.observe_step(forward) {
             Observation::Absent => PreState::Absent,
             Observation::Regular(fingerprint) => PreState::Regular(fingerprint),
             Observation::Unavailable(error) => return Err(map_root_error(error)),
         };
-        if observed != managed {
+        if !restore_pre_matches(forward, &observed) {
             return Err(DeployError::RecoveryConflict);
         }
 
@@ -619,6 +684,9 @@ pub fn restore_with_progress<J: Journal, P: DeploymentInputs>(
     }
 
     let status = finish(journal, op, Finalize::RestoreCompleted)?;
+    if status.phase == Phase::Completed {
+        reclaim_finalized_links(port, &steps);
+    }
     progress(StepEvent::at(
         op,
         status.phase,
@@ -626,6 +694,25 @@ pub fn restore_with_progress<J: Journal, P: DeploymentInputs>(
         steps.len() as u64,
     ));
     Ok(status)
+}
+
+/// Release operation-owned working links that finalized steps left on public
+/// names.
+///
+/// A hardlink restore or rollback publishes from the operation's stage, so the
+/// public name holds a second link until that stage is removed. The operation is
+/// already final: a cleanup failure leaves the published bytes and the terminal
+/// status intact and is recorded as a residual, never a rollback. Forward deploy
+/// stages are never reclaimed; they are the frozen published working source.
+pub(crate) fn reclaim_finalized_links<'a, P: CopyEffects>(
+    port: &mut P,
+    steps: impl IntoIterator<Item = &'a PreparedStep>,
+) {
+    for step in steps {
+        if step.staged.is_some() {
+            port.reclaim_working_link(step);
+        }
+    }
 }
 
 /// Inspect a step at the per-step apply boundary. An unreadable target is a
@@ -720,14 +807,6 @@ pub(crate) fn execute_undo<P: CopyEffects>(
     Ok(outcome)
 }
 
-/// The retained-artifact evidence promised by a settled step.
-pub(crate) fn expected_retained(step: &PreparedStep) -> Artifact {
-    match &step.spec.pre {
-        PreState::Absent => Artifact::Absent,
-        PreState::Regular(fingerprint) => Artifact::Regular(fingerprint.clone()),
-    }
-}
-
 /// Fully settled evidence: expected target, consumed stage and the exact
 /// retained pre-image (or explicit absence).
 pub(crate) fn validate_settled(
@@ -754,6 +833,24 @@ pub(crate) fn expected_post_state(step: &PreparedStep) -> PreState {
     match &step.staged {
         Some((_, fingerprint)) => PreState::Regular(fingerprint.clone()),
         None => PreState::Absent,
+    }
+}
+
+/// Whether a restore may start from the observed target.
+///
+/// Copy requires the exact sealed fingerprint. A hardlink publication keeps the
+/// working inode as the public name, so an in-place edit by the game changes the
+/// bytes but not the recorded inode; that edit is retained and the original
+/// bytes are restored. A different inode is a foreign replacement and refuses.
+fn restore_pre_matches(step: &PreparedStep, observed: &PreState) -> bool {
+    match (expected_post_state(step), observed) {
+        (PreState::Absent, PreState::Absent) => true,
+        (PreState::Regular(managed), PreState::Regular(actual)) => {
+            actual == &managed
+                || (step.mode == DeploymentMode::LinuxHardlink
+                    && actual.identity == managed.identity)
+        }
+        _ => false,
     }
 }
 

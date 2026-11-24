@@ -71,6 +71,8 @@
 use std::fs::File;
 use std::io;
 
+#[cfg(target_os = "linux")]
+use marduk_core::root_identity::NativeIdentity;
 use marduk_core::root_identity::{Fingerprint, RootError, RootIdentity, UnsupportedReason};
 
 /// Why [`copy_file`] could not produce a complete private copy.
@@ -258,6 +260,90 @@ pub fn publish(
         move_path_noreplace(stage_path, target_path)?;
         restore_creation_time(&staged_file, staged_creation).map_err(attribute_error)
     }
+}
+
+/// Publish the operation-owned working inode at `stage_dir/stage_name` as a
+/// second name at `target_dir/leaf`. The stage name stays; it is the recorded
+/// working source. The call never replaces an existing name and never follows
+/// a source link, so a target that appeared fails and a cross-device link
+/// reports `EXDEV` instead of a copy.
+#[cfg(target_os = "linux")]
+#[allow(unused_variables)]
+pub fn link_publish(
+    stage_dir: &File,
+    stage_name: &str,
+    target_dir: &File,
+    leaf: &str,
+    stage_path: &std::path::Path,
+    target_path: &std::path::Path,
+) -> io::Result<()> {
+    crate::native::linkat(stage_dir, stage_name, target_dir, leaf)
+}
+
+/// Replace an existing target with a link to the operation-owned stage.
+///
+/// The target is first moved to the retain slot without replacement, then the
+/// stage is linked onto the now-absent name. A cut between those two steps is
+/// the interrupted-exchange shape; recovery completes it with a link. The
+/// displaced bytes are never discarded.
+#[cfg(target_os = "linux")]
+#[allow(unused_variables)]
+pub fn link_replace(
+    stage_dir: &File,
+    stage_name: &str,
+    target_dir: &File,
+    leaf: &str,
+    retain_dir: &File,
+    retain_name: &str,
+    stage_path: &std::path::Path,
+    target_path: &std::path::Path,
+) -> Result<(), RootError> {
+    crate::native::renameat2(
+        target_dir,
+        leaf,
+        retain_dir,
+        retain_name,
+        libc::RENAME_NOREPLACE,
+    )
+    .map_err(link_root_error)?;
+    crate::native::linkat(stage_dir, stage_name, target_dir, leaf).map_err(link_root_error)
+}
+
+/// Typed refusal for a hardlink publication. `EXDEV` is a different link
+/// domain, not a reason to copy.
+#[cfg(target_os = "linux")]
+pub fn link_root_error(error: io::Error) -> RootError {
+    match error.raw_os_error() {
+        Some(libc::EXDEV) => RootError::OutsideBoundary,
+        Some(libc::ENOENT) | Some(libc::ENOTDIR) => RootError::TargetUnavailable,
+        Some(libc::EMLINK) => RootError::UnsupportedTarget(UnsupportedReason::Metadata),
+        _ => RootError::Io,
+    }
+}
+
+/// Move one entry between two bound directories without replacing the
+/// destination name. Used to revert an interrupted hardlink exchange.
+#[cfg(target_os = "linux")]
+pub fn move_noreplace_between(
+    from_dir: &File,
+    from: &str,
+    to_dir: &File,
+    to: &str,
+) -> io::Result<()> {
+    crate::native::renameat2(from_dir, from, to_dir, to, libc::RENAME_NOREPLACE)
+}
+
+/// Fingerprint a working inode that is the second link of a published target.
+#[cfg(target_os = "linux")]
+pub fn fingerprint_linked_path(path: &std::path::Path) -> Result<Fingerprint, RootError> {
+    crate::native::fingerprint_linked_path(path)
+}
+
+/// Whether `path` is the second name of the recorded working inode, proved by
+/// identity without reading the bytes again.
+#[cfg(target_os = "linux")]
+pub fn linked_alias_matches(path: &std::path::Path, expected: &NativeIdentity) -> bool {
+    crate::native::same_linked_inode(path, expected)
 }
 
 /// Exchange `stage_dir/stage_name` with `target_dir/leaf`, so the target name

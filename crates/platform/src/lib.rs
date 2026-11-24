@@ -268,3 +268,11 @@ pub fn resolve_existing_parent<'a>(
 pub fn observe_target(target: &ResolvedTarget<'_>) -> Result<TargetObservation, RootError> {
     native::observe_target(&target.inner)
 }
+
+/// Observe a target in a hardlink session: a regular file with one or two
+/// links. The caller proves the stage alias before it credits a published
+/// inode; a third alias is unsupported metadata.
+#[cfg(target_os = "linux")]
+pub fn observe_linked_target(target: &ResolvedTarget<'_>) -> Result<TargetObservation, RootError> {
+    native::observe_linked_target(&target.inner)
+}

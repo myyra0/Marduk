@@ -20,16 +20,13 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use marduk_core::deployment::{
-    BoundTarget, DeployError, DeploymentInputs, OperationId, PreState, SourceRef,
+    BoundTarget, DeployError, DeploymentInputs, DeploymentMode, OperationId, PreState, SourceRef,
 };
 use marduk_core::ids::{InstalledRevisionId, ProfileId, ProfileRevision};
 use marduk_core::recovery::{
     Artifact, BackupRef, BackupSlot, BarrierOutcome, CopyEffects, EffectOutcome, Evidence,
-    Observation, PreImage, PreparedStep, StageRef, StepDirection, StepOutput, StepSpec,
-};
-#[cfg(windows)]
-use marduk_core::recovery::{
-    InterruptedExchange, matches_interrupted_exchange, matches_post, matches_pre,
+    InterruptedExchange, Observation, PreImage, PreparedStep, StageRef, StepDirection, StepOutput,
+    StepSpec, matches_interrupted_exchange, matches_post, matches_pre,
 };
 use marduk_core::root_identity::{
     FileMetadata, Fingerprint, GameLayout, NativeIdentity, RootError, RootIdentity,
@@ -57,6 +54,9 @@ pub struct NativeEffects {
     locator: PathBuf,
     layout: GameLayout,
     binding: InstallationBinding,
+    /// The recorded publication mode. Effects branch on it; a plan or operation
+    /// for another mode is refused instead of substituted.
+    mode: DeploymentMode,
     /// The pinned `effects` directory. Operation-directory chains are created
     /// beneath this handle so a pre-existing redirect cannot receive writes.
     effects: File,
@@ -91,13 +91,31 @@ impl NativeEffects {
     /// Both roots are checked against the availability record
     /// (`marduk_core::qualification`). A refused volume returns
     /// `UnsupportedTarget` before the binding is opened or any directory is
-    /// created.
+    /// created. This entry point keeps the M1 copy mode; the workspace selects
+    /// the recorded mode with [`Self::open_with_mode`].
     pub fn open(app_data: &Path, locator: &Path, layout: GameLayout) -> Result<Self, DeployError> {
+        Self::open_with_mode(app_data, locator, layout, DeploymentMode::Copy)
+    }
+
+    /// Bind the selected installation for the recorded publication mode.
+    ///
+    /// A hardlink session is only meaningful where the platform implements the
+    /// link primitive; another platform refuses the mode before the binding is
+    /// opened, and no copy publication is substituted.
+    pub fn open_with_mode(
+        app_data: &Path,
+        locator: &Path,
+        layout: GameLayout,
+        mode: DeploymentMode,
+    ) -> Result<Self, DeployError> {
+        if mode == DeploymentMode::LinuxHardlink && cfg!(not(target_os = "linux")) {
+            return Err(DeployError::UnsupportedTarget);
+        }
         if !effects::volume_qualified(app_data) || !effects::volume_qualified(locator) {
             return Err(DeployError::UnsupportedTarget);
         }
         let binding = marduk_platform::bind_installation(locator, &layout).map_err(map_root)?;
-        Self::bind(app_data, locator, layout, binding)
+        Self::bind(app_data, locator, layout, binding, mode)
     }
 
     fn bind(
@@ -105,6 +123,7 @@ impl NativeEffects {
         locator: &Path,
         layout: GameLayout,
         binding: InstallationBinding,
+        mode: DeploymentMode,
     ) -> Result<Self, DeployError> {
         let root_handle =
             marduk_platform::open_private_directory(app_data).map_err(|_| DeployError::Io)?;
@@ -129,6 +148,7 @@ impl NativeEffects {
             locator: locator.to_path_buf(),
             layout,
             binding,
+            mode,
             effects: effects_directory,
             private,
             catalog,
@@ -405,23 +425,103 @@ impl NativeEffects {
         Ok(target_directory)
     }
 
-    fn observe_bound(&self, target: &BoundTarget) -> Observation {
+    fn hardlink(&self) -> bool {
+        self.mode == DeploymentMode::LinuxHardlink
+    }
+
+    /// Observe a public target on the generic checked route: exactly one link.
+    ///
+    /// A hardlink session must not accept an arbitrary pre-existing two-link
+    /// file as an ordinary original, so link-aware observation is reserved for
+    /// sealed step evidence where the recorded stage alias is proved first
+    /// ([`Self::observe_step_into`], [`Self::evidence_for`]).
+    fn observe_resolved(&self, target: &BoundTarget) -> Observation {
+        self.observe_with_alias(target, false)
+    }
+
+    /// Observe a target that a sealed step names, allowing its recorded second
+    /// link. Only call this where the caller proves the stage alias.
+    fn observe_linked_resolved(&self, target: &BoundTarget) -> Observation {
+        self.observe_with_alias(target, true)
+    }
+
+    fn observe_with_alias(&self, target: &BoundTarget, linked: bool) -> Observation {
         match self.resolved(target) {
-            Ok(resolved) => match marduk_platform::observe_target(&resolved) {
-                Ok(TargetObservation::Absent) => Observation::Absent,
-                Ok(TargetObservation::Regular { fingerprint }) => Observation::Regular(fingerprint),
-                Ok(TargetObservation::Unsupported { reason }) => {
-                    Observation::Unavailable(RootError::UnsupportedTarget(reason))
+            Ok(resolved) => {
+                let observed = if linked {
+                    observe_linked(&resolved)
+                } else {
+                    marduk_platform::observe_target(&resolved)
+                };
+                match observed {
+                    Ok(TargetObservation::Absent) => Observation::Absent,
+                    Ok(TargetObservation::Regular { fingerprint }) => {
+                        Observation::Regular(canonical_fingerprint(self.mode, fingerprint))
+                    }
+                    Ok(TargetObservation::Unsupported { reason }) => {
+                        Observation::Unavailable(RootError::UnsupportedTarget(reason))
+                    }
+                    Err(error) => Observation::Unavailable(error),
                 }
-                Err(error) => Observation::Unavailable(error),
-            },
+            }
             Err(error) => Observation::Unavailable(error),
         }
     }
 
+    fn observe_bound(&self, target: &BoundTarget) -> Observation {
+        self.observe_resolved(target)
+    }
+
+    /// Observe a target that the caller expects to hold `expected`. The
+    /// observation reports the object; the caller's fingerprint comparison
+    /// decides whether it is the recorded one. A hardlink session may observe a
+    /// recorded publication through its working link.
+    fn observe_expected(&self, target: &BoundTarget, expected: &Fingerprint) -> Observation {
+        let _ = expected;
+        if self.hardlink() {
+            self.observe_linked_resolved(target)
+        } else {
+            self.observe_resolved(target)
+        }
+    }
+
+    /// Observe the target a sealed step currently promises: the recorded
+    /// pre-image before the effect and the sealed staged inode after it. Only
+    /// the staged inode may carry the step's own stage as its second link; the
+    /// pre-image is authorized by its recorded identity.
+    fn observe_step_into(&self, step: &PreparedStep) -> Observation {
+        let staged = step.staged.as_ref().map(|(_, fingerprint)| fingerprint);
+        let pre = match &step.spec.pre {
+            PreState::Regular(fingerprint) => Some(fingerprint),
+            PreState::Absent => None,
+        };
+        if !self.hardlink() {
+            return match pre {
+                Some(fingerprint) => self.observe_expected(&step.spec.target, fingerprint),
+                None => self.observe_bound(&step.spec.target),
+            };
+        }
+        let observed = self.observe_linked_resolved(&step.spec.target);
+        if let (Observation::Regular(actual), Some(fingerprint)) = (&observed, staged) {
+            if actual.identity == fingerprint.identity {
+                let stage_path =
+                    self.stage_path(StageRef::from_record(step.op, step.ordinal, step.direction));
+                if !linked_alias(&stage_path, &fingerprint.identity) {
+                    return Observation::Unavailable(RootError::UnsupportedTarget(
+                        UnsupportedReason::Metadata,
+                    ));
+                }
+            }
+        }
+        observed
+    }
+
     /// Observe the target and both operation-owned slots. An exchange leaves
     /// the actually displaced object in the stage slot, so the slot's contents
-    /// distinguish "stage untouched" from "displaced target retained".
+    /// distinguish "stage untouched" from "displaced target retained". A
+    /// hardlink session keeps the stage as the second link of the published
+    /// inode, so its stage slot stays present and is never read as a displaced
+    /// copy.
     fn evidence_for(
         &self,
         target: &BoundTarget,
@@ -433,15 +533,49 @@ impl NativeEffects {
         expected: Option<&Fingerprint>,
     ) -> Evidence {
         let directory = self.op_dir(op.get(), ordinal, direction);
-        let stage_observation = artifact(&directory.join("stage"));
-        let displaced = artifact(&directory.join("displaced"));
-        let (stage, retained) = if exchange {
+        let stage_path = directory.join("stage");
+        let stage_observation = if self.hardlink() {
+            linked_artifact(&stage_path)
+        } else {
+            artifact(&stage_path)
+        };
+        let displaced = if self.hardlink() {
+            linked_artifact(&directory.join("displaced"))
+        } else {
+            artifact(&directory.join("displaced"))
+        };
+        let (stage, retained) = if self.hardlink() {
+            (stage_observation, displaced)
+        } else if exchange {
             exchange_slots(stage_observation, displaced, staged, expected)
         } else {
             (stage_observation, displaced)
         };
+        let target = if self.hardlink() {
+            let observed = self.observe_linked_resolved(target);
+            // A published inode is credited only while the stage still names
+            // the same inode with exactly two links. A pre-effect observation
+            // of the unmanaged original is a different identity and is
+            // authorized by the recorded pre-image instead.
+            if let (Observation::Regular(actual), Some(fingerprint)) = (&observed, staged) {
+                if actual.identity == fingerprint.identity
+                    && !linked_alias(&stage_path, &fingerprint.identity)
+                {
+                    return Evidence {
+                        target: Observation::Unavailable(RootError::UnsupportedTarget(
+                            UnsupportedReason::Metadata,
+                        )),
+                        stage,
+                        retained,
+                    };
+                }
+            }
+            observed
+        } else {
+            self.observe_bound(target)
+        };
         Evidence {
-            target: self.observe_bound(target),
+            target,
             stage,
             retained,
         }
@@ -521,6 +655,9 @@ impl NativeEffects {
         let Some(staged_fingerprint) = self.staged.get(&key).cloned() else {
             return EffectOutcome::Unavailable(RootError::TargetUnavailable);
         };
+        if self.hardlink() {
+            return self.publish_absent_linked(target, staged, staged_fingerprint);
+        }
         let stage_path = self.stage_path(staged);
         let stage_directory = stage_path
             .parent()
@@ -638,6 +775,306 @@ impl NativeEffects {
         }
     }
 
+    /// Publish a new target as a second name for the operation-owned stage.
+    ///
+    /// The stage stays: it is the recorded working source. A target that
+    /// appeared fails `linkat` without replacement, and a cross-device link is
+    /// a typed refusal, never a copy.
+    #[cfg(target_os = "linux")]
+    fn publish_absent_linked(
+        &mut self,
+        target: &BoundTarget,
+        staged: StageRef,
+        staged_fingerprint: Fingerprint,
+    ) -> EffectOutcome {
+        let stage_path = self.stage_path(staged);
+        let stage_directory = stage_path
+            .parent()
+            .expect("operation-owned stage has a parent")
+            .to_path_buf();
+
+        match self.observe_bound(target) {
+            Observation::Unavailable(error) => return EffectOutcome::Unavailable(error),
+            Observation::Regular(_) => {
+                return EffectOutcome::Conflict(self.evidence_for(
+                    target,
+                    staged.operation(),
+                    staged.ordinal(),
+                    staged.direction(),
+                    false,
+                    Some(&staged_fingerprint),
+                    None,
+                ));
+            }
+            Observation::Absent => {}
+        }
+        if linked_artifact(&stage_path) != Artifact::Regular(staged_fingerprint.clone()) {
+            return EffectOutcome::Conflict(self.evidence_for(
+                target,
+                staged.operation(),
+                staged.ordinal(),
+                staged.direction(),
+                false,
+                Some(&staged_fingerprint),
+                None,
+            ));
+        }
+
+        let (target_directory, leaf, target_parent_identity, target_path) =
+            match self.resolved(target) {
+                Ok(resolved) => (
+                    match resolved.parent_dir() {
+                        Ok(directory) => directory,
+                        Err(error) => return EffectOutcome::Unavailable(error),
+                    },
+                    target.leaf.clone(),
+                    resolved.parent_identity().clone(),
+                    Self::effect_path(&resolved, target),
+                ),
+                Err(error) => return EffectOutcome::Unavailable(error),
+            };
+        if self.observe_bound(target) != Observation::Absent
+            || linked_artifact(&stage_path) != Artifact::Regular(staged_fingerprint.clone())
+        {
+            return EffectOutcome::Conflict(self.evidence_for(
+                target,
+                staged.operation(),
+                staged.ordinal(),
+                staged.direction(),
+                false,
+                Some(&staged_fingerprint),
+                None,
+            ));
+        }
+        let Ok(stage_parent) = effects::directory_identity(&stage_directory) else {
+            return EffectOutcome::Unavailable(RootError::TargetUnavailable);
+        };
+        if !same_rename_domain(&stage_parent, &target_parent_identity) {
+            return EffectOutcome::Unavailable(RootError::OutsideBoundary);
+        }
+        let stage_dir = match effects::open_directory(&stage_directory) {
+            Ok(directory) => directory,
+            Err(error) => return EffectOutcome::Unavailable(error),
+        };
+        let target_dir =
+            match Self::effect_directory(target_directory, &target_path, &target_parent_identity) {
+                Ok(directory) => directory,
+                Err(error) => return EffectOutcome::Unavailable(error),
+            };
+
+        self.trace(ProofEvent::PublicEffect);
+        let result = effects::link_publish(
+            &stage_dir,
+            "stage",
+            &target_dir,
+            &leaf,
+            &stage_path,
+            &target_path,
+        );
+        let evidence = self.evidence_for(
+            target,
+            staged.operation(),
+            staged.ordinal(),
+            staged.direction(),
+            false,
+            Some(&staged_fingerprint),
+            None,
+        );
+        if result.is_err() {
+            return match &evidence.target {
+                Observation::Unavailable(error) => EffectOutcome::Unavailable(*error),
+                // The link applied despite the reported error: the staged bytes
+                // are at the public name.
+                Observation::Regular(actual) if *actual == staged_fingerprint => {
+                    EffectOutcome::Ambiguous(evidence)
+                }
+                _ => EffectOutcome::Conflict(evidence),
+            };
+        }
+        if evidence.target == Observation::Regular(staged_fingerprint.clone())
+            && evidence.stage == Artifact::Regular(staged_fingerprint)
+            && evidence.retained == Artifact::Absent
+        {
+            EffectOutcome::Observed(evidence)
+        } else {
+            EffectOutcome::Ambiguous(evidence)
+        }
+    }
+
+    /// A linked publication on a platform without the link primitive. The
+    /// recorded hardlink mode is a typed refusal here; no copy is substituted.
+    #[cfg(not(target_os = "linux"))]
+    fn publish_absent_linked(
+        &mut self,
+        _target: &BoundTarget,
+        _staged: StageRef,
+        _staged_fingerprint: Fingerprint,
+    ) -> EffectOutcome {
+        EffectOutcome::Unavailable(RootError::UnsupportedTarget(UnsupportedReason::Metadata))
+    }
+
+    /// Replace an existing target with a link to the operation-owned stage.
+    ///
+    /// The target is retained first and the stage linked onto the vacated name.
+    /// A cut between those calls is the interrupted-exchange shape, which the
+    /// journal resumes with a link. The stage is never consumed.
+    #[cfg(target_os = "linux")]
+    fn exchange_target_linked(
+        &mut self,
+        target: &BoundTarget,
+        expected: &Fingerprint,
+        staged: StageRef,
+        retain: BackupRef,
+        staged_fingerprint: Fingerprint,
+    ) -> EffectOutcome {
+        if retain
+            != BackupRef::from_record(
+                staged.operation(),
+                staged.ordinal(),
+                staged.direction(),
+                BackupSlot::Displaced,
+            )
+        {
+            return EffectOutcome::Conflict(self.evidence_for(
+                target,
+                staged.operation(),
+                staged.ordinal(),
+                staged.direction(),
+                true,
+                Some(&staged_fingerprint),
+                Some(expected),
+            ));
+        }
+        let stage_path = self.stage_path(staged);
+        let stage_directory = stage_path
+            .parent()
+            .expect("operation-owned stage has a parent")
+            .to_path_buf();
+        let retain_path = self.backup_path(retain);
+
+        if linked_artifact(&stage_path) != Artifact::Regular(staged_fingerprint.clone()) {
+            return EffectOutcome::Conflict(self.evidence_for(
+                target,
+                staged.operation(),
+                staged.ordinal(),
+                staged.direction(),
+                true,
+                Some(&staged_fingerprint),
+                Some(expected),
+            ));
+        }
+        let (target_directory, leaf, target_parent_identity, target_path) =
+            match self.resolved(target) {
+                Ok(resolved) => (
+                    match resolved.parent_dir() {
+                        Ok(directory) => directory,
+                        Err(error) => return EffectOutcome::Unavailable(error),
+                    },
+                    target.leaf.clone(),
+                    resolved.parent_identity().clone(),
+                    Self::effect_path(&resolved, target),
+                ),
+                Err(error) => return EffectOutcome::Unavailable(error),
+            };
+        let resuming = self.observe_bound(target) == Observation::Absent
+            && linked_artifact(&stage_path) == Artifact::Regular(staged_fingerprint.clone())
+            && linked_artifact(&retain_path) == Artifact::Regular(expected.clone());
+        let pre_matches = match self.observe_expected(target, expected) {
+            Observation::Regular(actual) => {
+                actual == *expected || actual.identity == expected.identity
+            }
+            Observation::Unavailable(error) => return EffectOutcome::Unavailable(error),
+            _ => false,
+        };
+        if !resuming && !pre_matches {
+            return EffectOutcome::Conflict(self.evidence_for(
+                target,
+                staged.operation(),
+                staged.ordinal(),
+                staged.direction(),
+                true,
+                Some(&staged_fingerprint),
+                Some(expected),
+            ));
+        }
+        let Ok(stage_parent) = effects::directory_identity(&stage_directory) else {
+            return EffectOutcome::Unavailable(RootError::TargetUnavailable);
+        };
+        if !same_rename_domain(&stage_parent, &target_parent_identity) {
+            return EffectOutcome::Unavailable(RootError::OutsideBoundary);
+        }
+        let stage_dir = match effects::open_directory(&stage_directory) {
+            Ok(directory) => directory,
+            Err(error) => return EffectOutcome::Unavailable(error),
+        };
+        let target_dir =
+            match Self::effect_directory(target_directory, &target_path, &target_parent_identity) {
+                Ok(directory) => directory,
+                Err(error) => return EffectOutcome::Unavailable(error),
+            };
+
+        self.trace(ProofEvent::PublicEffect);
+        let result = effects::link_replace(
+            &stage_dir,
+            "stage",
+            &target_dir,
+            &leaf,
+            &stage_dir,
+            "displaced",
+            &stage_path,
+            &target_path,
+        );
+        let evidence = self.evidence_for(
+            target,
+            staged.operation(),
+            staged.ordinal(),
+            staged.direction(),
+            true,
+            Some(&staged_fingerprint),
+            Some(expected),
+        );
+        match result {
+            Err(_) => match &evidence.target {
+                Observation::Unavailable(error) => EffectOutcome::Unavailable(*error),
+                // The retain rename may have completed before a failed link;
+                // recovery resumes that exact interrupted shape.
+                _ => EffectOutcome::Ambiguous(evidence),
+            },
+            Ok(()) => {
+                if evidence.target == Observation::Regular(staged_fingerprint.clone())
+                    && evidence.stage == Artifact::Regular(staged_fingerprint)
+                {
+                    match &evidence.retained {
+                        Artifact::Regular(actual) if actual.identity == expected.identity => {
+                            EffectOutcome::Observed(evidence)
+                        }
+                        Artifact::Regular(_) => EffectOutcome::Displaced {
+                            evidence,
+                            at: retain,
+                        },
+                        _ => EffectOutcome::Ambiguous(evidence),
+                    }
+                } else {
+                    EffectOutcome::Ambiguous(evidence)
+                }
+            }
+        }
+    }
+
+    /// A linked exchange on a platform without the link primitive. The recorded
+    /// hardlink mode is a typed refusal here; the target is not copied over.
+    #[cfg(not(target_os = "linux"))]
+    fn exchange_target_linked(
+        &mut self,
+        _target: &BoundTarget,
+        _expected: &Fingerprint,
+        _staged: StageRef,
+        _retain: BackupRef,
+        _staged_fingerprint: Fingerprint,
+    ) -> EffectOutcome {
+        EffectOutcome::Unavailable(RootError::UnsupportedTarget(UnsupportedReason::Metadata))
+    }
+
     fn exchange_target(
         &mut self,
         target: &BoundTarget,
@@ -653,6 +1090,15 @@ impl NativeEffects {
         let Some(staged_fingerprint) = self.staged.get(&key).cloned() else {
             return EffectOutcome::Unavailable(RootError::TargetUnavailable);
         };
+        if self.hardlink() {
+            return self.exchange_target_linked(
+                target,
+                expected,
+                staged,
+                retain,
+                staged_fingerprint,
+            );
+        }
         if retain
             != BackupRef::from_record(
                 staged.operation(),
@@ -816,7 +1262,7 @@ impl NativeEffects {
                 retain.direction(),
                 false,
                 None,
-                None,
+                Some(expected),
             ));
         }
         let displaced_path = self.backup_path(retain);
@@ -825,7 +1271,7 @@ impl NativeEffects {
             .expect("operation-owned retain has a parent")
             .to_path_buf();
 
-        match self.observe_bound(target) {
+        match self.observe_expected(target, expected) {
             Observation::Unavailable(error) => return EffectOutcome::Unavailable(error),
             _ => {}
         }
@@ -837,7 +1283,7 @@ impl NativeEffects {
                 retain.direction(),
                 false,
                 None,
-                None,
+                Some(expected),
             ));
         }
 
@@ -854,9 +1300,14 @@ impl NativeEffects {
                 ),
                 Err(error) => return EffectOutcome::Unavailable(error),
             };
-        if self.observe_bound(target) != Observation::Regular(expected.clone())
-            || artifact(&displaced_path) != Artifact::Absent
-        {
+        let expected_observed = match self.observe_expected(target, expected) {
+            Observation::Regular(actual) => {
+                actual == *expected || (self.hardlink() && actual.identity == expected.identity)
+            }
+            Observation::Unavailable(error) => return EffectOutcome::Unavailable(error),
+            _ => false,
+        };
+        if !expected_observed || artifact(&displaced_path) != Artifact::Absent {
             return EffectOutcome::Conflict(self.evidence_for(
                 target,
                 retain.operation(),
@@ -864,7 +1315,7 @@ impl NativeEffects {
                 retain.direction(),
                 false,
                 None,
-                None,
+                Some(expected),
             ));
         }
         let Ok(displaced_parent) = effects::directory_identity(&displaced_directory) else {
@@ -899,7 +1350,7 @@ impl NativeEffects {
             retain.direction(),
             false,
             None,
-            None,
+            Some(expected),
         );
 
         if result.is_err() {
@@ -914,9 +1365,15 @@ impl NativeEffects {
                 _ => EffectOutcome::Ambiguous(evidence),
             };
         }
+        let retained_ok = match &evidence.retained {
+            Artifact::Regular(actual) => {
+                actual == expected || (self.hardlink() && actual.identity == expected.identity)
+            }
+            _ => false,
+        };
         if evidence.target == Observation::Absent
             && evidence.stage == Artifact::Absent
-            && evidence.retained == Artifact::Regular(expected.clone())
+            && retained_ok
         {
             EffectOutcome::Observed(evidence)
         } else {
@@ -974,6 +1431,30 @@ impl CopyEffects for NativeEffects {
         self.observe_bound(target)
     }
 
+    fn observe_step(&mut self, step: &PreparedStep) -> Observation {
+        self.observe_step_into(step)
+    }
+
+    fn reclaim_working_link(&mut self, step: &PreparedStep) {
+        if step.mode != DeploymentMode::LinuxHardlink {
+            return;
+        }
+        let Some((at, fingerprint)) = &step.staged else {
+            return;
+        };
+        let stage_path = self.stage_path(*at);
+        // Unlink only the step's own recorded working inode. A stage that no
+        // longer names it is left in place for recovery to report.
+        if !linked_alias(&stage_path, &fingerprint.identity) {
+            return;
+        }
+        if fs::remove_file(&stage_path).is_ok() {
+            if let Some(directory) = stage_path.parent() {
+                let _ = effects::sync_directory(directory);
+            }
+        }
+    }
+
     fn prepare(
         &mut self,
         op: OperationId,
@@ -985,15 +1466,39 @@ impl CopyEffects for NativeEffects {
             self.bind_operation_directory(op.get(), ordinal, direction)?;
 
         let resolved = self.resolved(&intent.target).map_err(map_root)?;
-        let observed = marduk_platform::observe_target(&resolved).map_err(map_root)?;
-        let pre = match observed {
-            TargetObservation::Absent => PreState::Absent,
-            TargetObservation::Regular { fingerprint } => PreState::Regular(fingerprint),
-            TargetObservation::Unsupported { .. } => {
-                return Err(DeployError::UnsupportedTarget);
+        let observed = if self.hardlink() {
+            match &intent.pre {
+                PreState::Regular(fingerprint) => {
+                    self.observe_expected(&intent.target, fingerprint)
+                }
+                PreState::Absent => self.observe_bound(&intent.target),
+            }
+        } else {
+            match marduk_platform::observe_target(&resolved) {
+                Ok(observation) => match observation {
+                    TargetObservation::Absent => Observation::Absent,
+                    TargetObservation::Regular { fingerprint } => Observation::Regular(fingerprint),
+                    TargetObservation::Unsupported { reason } => {
+                        Observation::Unavailable(RootError::UnsupportedTarget(reason))
+                    }
+                },
+                Err(error) => Observation::Unavailable(error),
             }
         };
-        if pre != intent.pre {
+        let pre = match observed {
+            Observation::Absent => PreState::Absent,
+            Observation::Regular(fingerprint) => PreState::Regular(fingerprint),
+            Observation::Unavailable(error) => return Err(map_root(error)),
+        };
+        let pre_ok = pre == intent.pre
+            || (self.hardlink()
+                && match (&pre, &intent.pre) {
+                    (PreState::Regular(actual), PreState::Regular(recorded)) => {
+                        actual.identity == recorded.identity
+                    }
+                    _ => false,
+                });
+        if !pre_ok {
             return Err(DeployError::RecoveryConflict);
         }
         let target_path = resolved.public_path();
@@ -1026,17 +1531,31 @@ impl CopyEffects for NativeEffects {
                 backup: None,
             },
             PreState::Regular(fingerprint) => {
+                // A hardlink public name may have been edited in place since
+                // it was published. The displaced slot retains those actual
+                // bytes on the exchange; the step pre-image copy records what
+                // is on disk now, and recovery compares against the recorded
+                // object by identity.
+                let actual = if self.hardlink() {
+                    match self.observe_expected(&intent.target, fingerprint) {
+                        Observation::Regular(actual) => actual,
+                        Observation::Unavailable(error) => return Err(map_root(error)),
+                        _ => return Err(DeployError::RecoveryConflict),
+                    }
+                } else {
+                    fingerprint.clone()
+                };
                 let at = BackupRef::from_record(op, ordinal, direction, BackupSlot::Step);
                 self.ensure_copy(
                     &target_path,
                     &self.backup_path(at),
-                    fingerprint.len,
-                    fingerprint.sha256,
-                    Some(&fingerprint.metadata),
+                    actual.len,
+                    actual.sha256,
+                    Some(&actual.metadata),
                 )?;
-                self.validate_backup_inner(at, fingerprint)?;
+                self.validate_backup_inner(at, &actual)?;
                 PreImage {
-                    observation: PreState::Regular(fingerprint.clone()),
+                    observation: PreState::Regular(actual),
                     backup: Some(at),
                 }
             }
@@ -1095,6 +1614,7 @@ impl CopyEffects for NativeEffects {
             op,
             ordinal,
             direction,
+            mode: self.mode,
             spec,
             step_pre,
             staged: staged
@@ -1192,6 +1712,84 @@ impl CopyEffects for NativeEffects {
         }
     }
 
+    #[cfg(target_os = "linux")]
+    fn resume_interrupted_exchange(
+        &mut self,
+        step: &PreparedStep,
+        action: InterruptedExchange,
+    ) -> EffectOutcome {
+        if !self.hardlink() {
+            // A Linux copy publication is one atomic exchange and never leaves
+            // this shape; a recorded one is not ours to resume.
+            return EffectOutcome::Conflict(self.inspect_step(step));
+        }
+        let stage_ref = match &step.staged {
+            Some((at, _)) => *at,
+            None => return EffectOutcome::Conflict(self.inspect_step(step)),
+        };
+        let stage_path = self.stage_path(stage_ref);
+        let retain_path = self.backup_path(step.retain);
+        let bound = (|| {
+            let resolved = self.resolved(&step.spec.target)?;
+            let target = Self::effect_path(&resolved, &step.spec.target);
+            let directory = Self::effect_directory(
+                resolved.parent_dir()?,
+                &target,
+                resolved.parent_identity(),
+            )?;
+            let stage_dir =
+                effects::open_directory(stage_path.parent().ok_or(RootError::TargetUnavailable)?)?;
+            let retain_dir =
+                effects::open_directory(retain_path.parent().ok_or(RootError::TargetUnavailable)?)?;
+            Ok((directory, stage_dir, retain_dir, target))
+        })();
+        let (directory, stage_dir, retain_dir, target_path) = match bound {
+            Ok(bound) => bound,
+            Err(error) => return EffectOutcome::Unavailable(error),
+        };
+        let evidence = self.evidence_for_step(step);
+        if let Observation::Unavailable(error) = evidence.target {
+            return EffectOutcome::Unavailable(error);
+        }
+        if !matches_interrupted_exchange(step, &evidence)
+            || self.inspect_alternate_displacement(step) != Artifact::Absent
+        {
+            return EffectOutcome::Conflict(evidence);
+        }
+        self.trace(ProofEvent::PublicEffect);
+        let result = match action {
+            InterruptedExchange::Complete => effects::link_publish(
+                &stage_dir,
+                "stage",
+                &directory,
+                &step.spec.target.leaf,
+                &stage_path,
+                &target_path,
+            )
+            .map_err(effects::link_root_error),
+            InterruptedExchange::Revert => effects::move_noreplace_between(
+                &retain_dir,
+                "displaced",
+                &directory,
+                &step.spec.target.leaf,
+            )
+            .map_err(|_| RootError::Io),
+        };
+        let evidence = self.evidence_for_step(step);
+        if let Observation::Unavailable(error) = evidence.target {
+            return EffectOutcome::Unavailable(error);
+        }
+        let settled = match action {
+            InterruptedExchange::Complete => matches_post(step, &evidence),
+            InterruptedExchange::Revert => matches_pre(step, &evidence),
+        };
+        match result {
+            Ok(()) if settled => EffectOutcome::Observed(evidence),
+            Err(_) if settled => EffectOutcome::Ambiguous(evidence),
+            _ => EffectOutcome::Conflict(evidence),
+        }
+    }
+
     fn detach_existing_retain(
         &mut self,
         target: &BoundTarget,
@@ -1230,6 +1828,17 @@ impl CopyEffects for NativeEffects {
         evidence: &Evidence,
     ) -> Option<Artifact> {
         let (at, sealed) = step.staged.as_ref()?;
+        if self.hardlink() {
+            // The stage is the recorded working source and stays in place. It
+            // is only an obstruction when it holds another inode; an unreadable
+            // slot proves nothing and an absent stage fails the post-state.
+            let stage = linked_artifact(&self.stage_path(*at));
+            return match stage {
+                Artifact::Regular(actual) if actual.identity == sealed.identity => None,
+                Artifact::Regular(_) | Artifact::Unsupported(_) => Some(stage),
+                Artifact::Absent | Artifact::Unavailable => None,
+            };
+        }
         let unknown = |artifact: &Artifact| match artifact {
             Artifact::Regular(actual) => {
                 actual != sealed
@@ -1284,6 +1893,18 @@ impl CopyEffects for NativeEffects {
 impl DeploymentInputs for NativeEffects {
     type RootGuard = WriterGuard;
     type LibraryGuard = WriterGuard;
+
+    fn use_mode(&mut self, mode: DeploymentMode) -> Result<(), DeployError> {
+        if mode == DeploymentMode::LinuxHardlink && cfg!(not(target_os = "linux")) {
+            return Err(DeployError::UnsupportedTarget);
+        }
+        if mode != self.mode {
+            // A plan or operation recorded another publication method. Never
+            // substitute one effect for another behind the recorded plan.
+            return Err(DeployError::StalePlan);
+        }
+        Ok(())
+    }
 
     fn try_root_gate(&mut self) -> Result<Self::RootGuard, DeployError> {
         self.root_gate.try_lock().map_err(gate_error)
@@ -1487,6 +2108,85 @@ fn artifact(path: &Path) -> Artifact {
         Err(error) if error.kind() == io::ErrorKind::NotFound => Artifact::Absent,
         Err(_) => Artifact::Unavailable,
     }
+}
+
+/// Observe a hardlink-session target: a regular file with one or two links.
+///
+/// Only the Linux build implements linked publication, so another target reports
+/// the session as unsupported metadata. Callers classify that as
+/// `Observation::Unavailable`, never as an absent or copied target.
+#[cfg(target_os = "linux")]
+fn observe_linked(
+    resolved: &marduk_platform::ResolvedTarget<'_>,
+) -> Result<TargetObservation, RootError> {
+    marduk_platform::observe_linked_target(resolved)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn observe_linked(
+    _resolved: &marduk_platform::ResolvedTarget<'_>,
+) -> Result<TargetObservation, RootError> {
+    Err(RootError::UnsupportedTarget(UnsupportedReason::Metadata))
+}
+
+/// Whether `path` is the proven second name of the recorded working inode.
+///
+/// Only the Linux build proves a shared inode, so another target reports no
+/// match; the callers turn that into an unsupported observation rather than
+/// crediting a published link.
+#[cfg(target_os = "linux")]
+fn linked_alias(path: &Path, identity: &NativeIdentity) -> bool {
+    effects::linked_alias_matches(path, identity)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn linked_alias(_path: &Path, _identity: &NativeIdentity) -> bool {
+    false
+}
+
+/// Fingerprint one hardlink-session slot. The recorded working inode has two
+/// names after publication and one before; a third alias is unexpected.
+#[cfg(target_os = "linux")]
+fn linked_artifact(path: &Path) -> Artifact {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.file_type().is_symlink() => {
+            Artifact::Unsupported(UnsupportedReason::ObjectKind)
+        }
+        Ok(_) => match effects::fingerprint_linked_path(path) {
+            Ok(fingerprint) => Artifact::Regular(canonical_fingerprint(
+                DeploymentMode::LinuxHardlink,
+                fingerprint,
+            )),
+            Err(RootError::UnsupportedTarget(reason)) => Artifact::Unsupported(reason),
+            Err(_) => Artifact::Unavailable,
+        },
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Artifact::Absent,
+        Err(_) => Artifact::Unavailable,
+    }
+}
+
+/// A hardlink-session slot on a platform without linked publication. The slot is
+/// never read for evidence; the session itself is unsupported metadata.
+#[cfg(not(target_os = "linux"))]
+fn linked_artifact(_path: &Path) -> Artifact {
+    Artifact::Unsupported(UnsupportedReason::Metadata)
+}
+
+/// Canonicalize the link count of a hardlink-session fingerprint.
+///
+/// The sealed working fingerprint is taken before publication, when the stage
+/// has one name. Publishing adds the public name, so the same inode is
+/// observed with two links; the evidence compares the recorded object, not the
+/// alias count. The exact count is proved separately by the linked observation
+/// and the stage-alias check, which refuse one link on a published name and any
+/// third alias.
+fn canonical_fingerprint(mode: DeploymentMode, mut fingerprint: Fingerprint) -> Fingerprint {
+    if mode == DeploymentMode::LinuxHardlink {
+        if let FileMetadata::Linux { nlink, .. } = &mut fingerprint.metadata {
+            *nlink = 1;
+        }
+    }
+    fingerprint
 }
 
 fn same_rename_domain(left: &RootIdentity, right: &RootIdentity) -> bool {
@@ -1712,5 +2412,40 @@ mod tests {
             resolve_spelling(temp.path(), "TEXTURES").unwrap_err(),
             DeployError::InvalidPath
         );
+    }
+
+    /// Compile-only assertion for the Windows build: the adapter names every
+    /// hardlink helper, so this module fails to compile if a non-Linux target
+    /// still references a Linux-only symbol. Each helper answers with a typed
+    /// refusal instead of reading the slot.
+    #[cfg(not(target_os = "linux"))]
+    mod non_linux_hardlink {
+        use super::*;
+
+        #[test]
+        fn linked_slots_report_unsupported_metadata() {
+            let temp = tempfile::tempdir().unwrap();
+            let slot = temp.path().join("slot");
+            fs::write(&slot, b"bytes\n").unwrap();
+
+            assert_eq!(
+                linked_artifact(&slot),
+                Artifact::Unsupported(UnsupportedReason::Metadata)
+            );
+            assert_eq!(
+                linked_artifact(&temp.path().join("absent")),
+                Artifact::Unsupported(UnsupportedReason::Metadata)
+            );
+        }
+
+        #[test]
+        fn linked_alias_is_never_proved() {
+            let temp = tempfile::tempdir().unwrap();
+            let slot = temp.path().join("slot");
+            fs::write(&slot, b"bytes\n").unwrap();
+            let fingerprint = effects::fingerprint_path(&slot).unwrap();
+
+            assert!(!linked_alias(&slot, &fingerprint.identity));
+        }
     }
 }

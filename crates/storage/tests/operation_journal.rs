@@ -105,6 +105,7 @@ fn plan(journal: &mut OperationJournal) -> DeploymentPlan {
             ProfileRevision::new(7),
             root(1),
             root(2),
+            marduk_core::deployment::DeploymentMode::Copy,
             vec![FileIntent {
                 target: target(),
                 source: source(),
@@ -123,6 +124,7 @@ fn absent() -> PreImage {
 
 fn prepared(op: OperationId) -> PreparedStep {
     PreparedStep {
+        mode: marduk_core::deployment::DeploymentMode::Copy,
         op,
         ordinal: 0,
         direction: StepDirection::Forward,
@@ -167,7 +169,7 @@ fn migrates_v1_catalog_in_place_and_reopens() {
     let dir = fixture_v1();
     drop(open_fixture(&dir));
     let check = Connection::open(dir.path().join(DB)).unwrap();
-    assert_eq!(scalar(&check, "PRAGMA user_version"), 2);
+    assert_eq!(scalar(&check, "PRAGMA user_version"), 3);
     assert_eq!(
         scalar(&check, "SELECT revision FROM profiles WHERE id = 1"),
         7

@@ -465,6 +465,29 @@ pub(crate) fn resolve_existing_parent<'a>(
 }
 
 pub(crate) fn observe_target(target: &ResolvedTarget<'_>) -> Result<TargetObservation, RootError> {
+    observe_target_with_alias(target, false)
+}
+
+/// Observe a target in a hardlink session.
+///
+/// An unmanaged regular file has one link and is reported as before. A
+/// publication or a restored publication has two links: the public name and
+/// its working source, so this observation accepts `nlink == 2` as well. The
+/// caller proves the stage alias before it credits a published inode, and a
+/// third alias is refused. Ownership, mode, size, bytes and the filesystem
+/// domain are proved as in the generic observation; the caller canonicalizes
+/// the link count for fingerprint comparison because the sealed working
+/// fingerprint predates the second link.
+pub(crate) fn observe_linked_target(
+    target: &ResolvedTarget<'_>,
+) -> Result<TargetObservation, RootError> {
+    observe_target_with_alias(target, true)
+}
+
+fn observe_target_with_alias(
+    target: &ResolvedTarget<'_>,
+    allow_link: bool,
+) -> Result<TargetObservation, RootError> {
     target.check_chain()?;
     let parent = target.parents.parent();
     let Some(name) = leaf_matches(parent, &target.logical_leaf)? else {
@@ -479,8 +502,14 @@ pub(crate) fn observe_target(target: &ResolvedTarget<'_>) -> Result<TargetObserv
             reason: UnsupportedReason::ObjectKind,
         });
     }
+    // One link is an ordinary file; two links are the recorded working source
+    // of a publication or a restored publication that still carries its
+    // working link. The caller proves the stage alias before it credits a
+    // published inode, and comparisons against the sealed fingerprint decide
+    // whether the object is the recorded one. A third alias is unsupported.
+    let links_supported = stx.stx_nlink == 1 || (allow_link && stx.stx_nlink == 2);
     if stx.stx_mask & libc::STATX_BASIC_STATS != libc::STATX_BASIC_STATS
-        || stx.stx_nlink != 1
+        || !links_supported
         || stx.stx_uid != unsafe { libc::geteuid() } as u32
         || !group_is_current(stx.stx_gid)
         || stx.stx_mode as u32 & 0o7000 != 0
@@ -501,7 +530,11 @@ pub(crate) fn observe_target(target: &ResolvedTarget<'_>) -> Result<TargetObserv
     }
     ensure_within(&target.binding.data, &file, &before)?;
 
-    let fingerprint = match fingerprint_open_file(&file) {
+    let fingerprint = match if stx.stx_nlink == 2 {
+        fingerprint_linked_open_file(&file)
+    } else {
+        fingerprint_open_file(&file)
+    } {
         Ok(fingerprint) => fingerprint,
         Err(RootError::UnsupportedTarget(reason)) => {
             return Ok(TargetObservation::Unsupported { reason });
@@ -1287,12 +1320,28 @@ fn supported_metadata(file: &File) -> bool {
 /// decision; this helper only proves the object's own shape, metadata, bytes
 /// and stability across the read.
 pub(crate) fn fingerprint_open_file(file: &File) -> Result<Fingerprint, RootError> {
+    fingerprint_open_file_with_links(file, false)
+}
+
+/// Fingerprint an already open regular file that is one of two names for the
+/// same operation-owned working inode. The generic fingerprint refuses more
+/// than one link; this variant accepts exactly one or two and leaves the alias
+/// proof to [`observe_linked_target`] and the caller's recorded stage.
+pub(crate) fn fingerprint_linked_open_file(file: &File) -> Result<Fingerprint, RootError> {
+    fingerprint_open_file_with_links(file, true)
+}
+
+fn fingerprint_open_file_with_links(
+    file: &File,
+    allow_link: bool,
+) -> Result<Fingerprint, RootError> {
     let before = statx_fd(file)?;
     if before.stx_mode as u32 & libc::S_IFMT != libc::S_IFREG {
         return Err(RootError::UnsupportedTarget(UnsupportedReason::ObjectKind));
     }
+    let links_supported = before.stx_nlink == 1 || (allow_link && before.stx_nlink == 2);
     if before.stx_mask & libc::STATX_BASIC_STATS != libc::STATX_BASIC_STATS
-        || before.stx_nlink != 1
+        || !links_supported
         || before.stx_uid != unsafe { libc::geteuid() } as u32
         || !group_is_current(before.stx_gid)
         || before.stx_mode as u32 & 0o7000 != 0
@@ -1533,6 +1582,27 @@ pub(crate) fn open_file(path: &Path) -> Result<File, RootError> {
     Ok(file)
 }
 
+/// Fingerprint a working inode that is the second link of a published target.
+/// The generic fingerprint refuses more than one link; this one accepts the
+/// recorded two-name shape and refuses a third alias.
+pub(crate) fn fingerprint_linked_path(path: &Path) -> Result<Fingerprint, RootError> {
+    let file = open_file(path)?;
+    fingerprint_linked_open_file(&file)
+}
+
+/// Whether `path` is the second name of the recorded working inode: the same
+/// durable identity with exactly two links. Uses the statx identity, so it does
+/// not read the file's bytes again.
+pub(crate) fn same_linked_inode(path: &Path, expected: &NativeIdentity) -> bool {
+    let Ok(file) = open_file(path) else {
+        return false;
+    };
+    let Ok(stx) = statx_fd(&file) else {
+        return false;
+    };
+    stx.stx_nlink == 2 && identity_from(&file, &stx).is_ok_and(|actual| actual == *expected)
+}
+
 pub(crate) fn sync_directory(path: &Path) -> Result<(), RootError> {
     open_directory(path)?.sync_all().map_err(|_| RootError::Io)
 }
@@ -1581,6 +1651,31 @@ pub(crate) fn renameat2(
             to.as_ptr(),
             flags,
         ) as c_int
+    };
+    if result == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
+/// Create `to_dir/to` as a second name for `from_dir/from`.
+///
+/// `linkat` without flags never follows a source symlink and never replaces an
+/// existing destination, so a name that appeared under the target fails the
+/// call. A cross-device link reports `EXDEV`; the caller refuses it instead of
+/// falling back to a copy.
+pub(crate) fn linkat(from_dir: &File, from: &str, to_dir: &File, to: &str) -> io::Result<()> {
+    let from = CString::new(from).map_err(|_| io::Error::from_raw_os_error(libc::EINVAL))?;
+    let to = CString::new(to).map_err(|_| io::Error::from_raw_os_error(libc::EINVAL))?;
+    let result = unsafe {
+        libc::linkat(
+            from_dir.as_raw_fd(),
+            from.as_ptr(),
+            to_dir.as_raw_fd(),
+            to.as_ptr(),
+            0,
+        )
     };
     if result == 0 {
         Ok(())

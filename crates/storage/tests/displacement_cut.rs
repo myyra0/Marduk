@@ -415,6 +415,7 @@ fn undo_slot_keeps_its_latest_observation() {
         .set_phase(op, Phase::Applying, Phase::RollingBack)
         .unwrap();
     let undo = PreparedStep {
+        mode: marduk_core::deployment::DeploymentMode::Copy,
         op,
         ordinal: 0,
         direction: StepDirection::Undo,
@@ -751,6 +752,7 @@ fn undo_slot_unreadability_is_not_advertised_and_directions_stay_distinct() {
         .set_phase(op, Phase::Applying, Phase::RollingBack)
         .unwrap();
     let undo = PreparedStep {
+        mode: marduk_core::deployment::DeploymentMode::Copy,
         op,
         ordinal: 0,
         direction: StepDirection::Undo,

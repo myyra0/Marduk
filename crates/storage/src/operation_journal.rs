@@ -10,8 +10,8 @@ use std::fs::File;
 use std::path::{Path, PathBuf};
 
 use marduk_core::deployment::{
-    BoundTarget, DeployError, DeploymentPlan, FileIntent, GenerationId, OperationId, OperationKind,
-    OperationStatus, Phase, PlanId, PreState, SourceRef,
+    BoundTarget, DeployError, DeploymentMode, DeploymentPlan, FileIntent, GenerationId,
+    OperationId, OperationKind, OperationStatus, Phase, PlanId, PreState, SourceRef,
 };
 use marduk_core::ids::{InstalledRevisionId, ProfileId, ProfileRevision};
 use marduk_core::recovery::{
@@ -422,6 +422,7 @@ impl Journal for OperationJournal {
         revision: ProfileRevision,
         installation: RootIdentity,
         data: RootIdentity,
+        mode: DeploymentMode,
         intents: Vec<FileIntent>,
     ) -> Result<DeploymentPlan, DeployError> {
         let _guard = self.lock()?;
@@ -433,14 +434,15 @@ impl Journal for OperationJournal {
         transaction
             .execute(
                 "INSERT INTO deployment_plans \
-                 (installation_id, profile_id, revision, installation, data) \
-                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                 (installation_id, profile_id, revision, installation, data, mode) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
                 params![
                     installation_id,
                     sql_id(profile.get())?,
                     sql_nonnegative(revision.get())?,
                     installation_blob.as_slice(),
-                    data_blob.as_slice()
+                    data_blob.as_slice(),
+                    mode.as_str()
                 ],
             )
             .map_err(|_| DeployError::Io)?;
@@ -452,6 +454,7 @@ impl Journal for OperationJournal {
             revision,
             installation,
             data,
+            mode,
             intents,
         };
 
@@ -473,6 +476,13 @@ impl Journal for OperationJournal {
     fn plan(&mut self, id: PlanId) -> Result<Option<DeploymentPlan>, DeployError> {
         let read = self.connection.transaction().map_err(|_| DeployError::Io)?;
         read_plan(&read, id)
+    }
+
+    fn operation_mode(&mut self, op: OperationId) -> Result<DeploymentMode, DeployError> {
+        let read = self.connection.transaction().map_err(|_| DeployError::Io)?;
+        load_operation(&read, op)?
+            .map(|row| row.mode)
+            .ok_or(DeployError::UnknownOperation)
     }
 
     fn claimed(&mut self, id: PlanId) -> Result<Option<OperationStatus>, DeployError> {
@@ -539,7 +549,7 @@ impl Journal for OperationJournal {
         let _guard = self.lock()?;
         let transaction = self.immediate()?;
 
-        let (installation_blob, data_blob, installation_id, kind, plan_id, from_generation) =
+        let (installation_blob, data_blob, installation_id, kind, plan_id, from_generation, mode) =
             match &claim {
                 Claim::Deploy(plan) => {
                     let plan_value = sql_id(plan.id.get())?;
@@ -561,6 +571,7 @@ impl Journal for OperationJournal {
                         "deploy",
                         Some(plan_value),
                         None,
+                        plan.mode,
                     )
                 }
                 Claim::Restore {
@@ -569,15 +580,16 @@ impl Journal for OperationJournal {
                     generation,
                 } => {
                     let generation_value = sql_id(generation.get())?;
-                    let stored: Option<(Vec<u8>, Vec<u8>)> = transaction
+                    let stored: Option<(Vec<u8>, Vec<u8>, String)> = transaction
                         .query_row(
-                            "SELECT data, installation FROM generations WHERE id = ?1",
+                            "SELECT g.data, g.installation, o.mode FROM generations g \
+                             JOIN operations o ON o.id = g.deploy_op WHERE g.id = ?1",
                             [generation_value],
-                            |row| Ok((row.get(0)?, row.get(1)?)),
+                            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
                         )
                         .optional()
                         .map_err(|_| DeployError::Io)?;
-                    let Some((stored_data, stored_installation)) = stored else {
+                    let Some((stored_data, stored_installation, stored_mode)) = stored else {
                         return Err(DeployError::UnknownOperation);
                     };
                     if stored_data != encode_root(data)
@@ -596,6 +608,7 @@ impl Journal for OperationJournal {
                         "restore",
                         None,
                         Some(generation_value),
+                        parse_mode(&stored_mode)?,
                     )
                 }
             };
@@ -635,15 +648,16 @@ impl Journal for OperationJournal {
         transaction
             .execute(
                 "INSERT INTO operations \
-                 (plan_id, installation_id, installation, data, kind, phase, from_generation) \
-                 VALUES (?1, ?2, ?3, ?4, ?5, 'preparing', ?6)",
+                 (plan_id, installation_id, installation, data, kind, phase, from_generation, mode) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, 'preparing', ?6, ?7)",
                 params![
                     plan_id,
                     installation_id,
                     installation_blob.as_slice(),
                     data_blob.as_slice(),
                     kind,
-                    from_generation
+                    from_generation,
+                    mode.as_str()
                 ],
             )
             .map_err(|_| DeployError::Io)?;
@@ -682,7 +696,10 @@ impl Journal for OperationJournal {
         for step in &steps {
             if step.op != op
                 || step.direction != StepDirection::Forward
-                || step.spec.pre != step.step_pre.observation
+                || step.mode != row.mode
+                || (step.spec.pre != step.step_pre.observation
+                    && !(step.mode == DeploymentMode::LinuxHardlink
+                        && same_identity(&step.spec.pre, &step.step_pre.observation)))
             {
                 return Err(DeployError::Io);
             }
@@ -690,9 +707,9 @@ impl Journal for OperationJournal {
                 .execute(
                     "INSERT INTO operation_steps \
                      (operation_id, ordinal, target, output, original_observation, \
-                      original_backup, step_pre_observation, step_pre_backup, stage_ref, \
-                      stage_fingerprint, displaced_ref, phase) \
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, 'ready')",
+                      original_backup, step_pre_observation, step_pre_backup, spec_pre, \
+                      stage_ref, stage_fingerprint, displaced_ref, phase) \
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, 'ready')",
                     params![
                         op_value,
                         i64::from(step.ordinal),
@@ -702,6 +719,7 @@ impl Journal for OperationJournal {
                         step.spec.original.backup.map(encode_backup),
                         encode_pre_state(&step.step_pre.observation),
                         step.step_pre.backup.map(encode_backup),
+                        encode_pre_state(&step.spec.pre),
                         step.staged.as_ref().map(|(at, _)| encode_stage(*at)),
                         step.staged.as_ref().map(|(_, fp)| encode_fingerprint(fp)),
                         encode_backup(step.retain)
@@ -789,14 +807,23 @@ impl Journal for OperationJournal {
         }
         let pre = decode_pre_state(&pre)?;
         let stage = stage.as_deref().map(decode_fingerprint).transpose()?;
+        // A restore step starts from the managed publication and may have been
+        // edited in place; a rollback of a forward deploy step (no undo) starts
+        // from that step's unmanaged original and is compared exactly.
+        let pre_is_publication = operation.kind == OperationKind::Restore;
         use StepPhase::{Applied, Attempting, Ready, UndoAttempting, Undone};
         let legal = match (operation.phase, from, to, evidence.as_ref()) {
             (Phase::Applying | Phase::Restoring, Ready, Attempting, None) => true,
-            (Phase::Restoring, Applied, Attempting, Some(evidence)) => {
-                matches_step_state(&pre, stage.as_ref(), false, evidence)
-            }
+            (Phase::Restoring, Applied, Attempting, Some(evidence)) => matches_step_state(
+                &pre,
+                stage.as_ref(),
+                false,
+                operation.mode,
+                pre_is_publication,
+                evidence,
+            ),
             (Phase::Applying | Phase::Restoring, Attempting, Applied, Some(evidence)) => {
-                matches_step_state(&pre, stage.as_ref(), true, evidence)
+                matches_step_state(&pre, stage.as_ref(), true, operation.mode, false, evidence)
             }
             (Phase::RollingBack, Attempting | Applied, UndoAttempting, None) => undo.is_some(),
             (Phase::RollingBack, UndoAttempting, Undone, Some(evidence)) => undo
@@ -806,7 +833,15 @@ impl Journal for OperationJournal {
                 .as_ref()
                 .is_some_and(|undo| matches_post(undo, evidence)),
             (Phase::RollingBack, Ready | Attempting, Undone, Some(evidence)) => {
-                undo.is_none() && matches_step_state(&pre, stage.as_ref(), false, evidence)
+                undo.is_none()
+                    && matches_step_state(
+                        &pre,
+                        stage.as_ref(),
+                        false,
+                        operation.mode,
+                        false,
+                        evidence,
+                    )
             }
             _ => false,
         };
@@ -1132,6 +1167,7 @@ impl Journal for OperationJournal {
         Ok(GenerationRecord {
             id,
             deploy,
+            mode: operation.mode,
             steps: read_steps(&read, deploy)?,
         })
     }
@@ -1258,6 +1294,7 @@ struct OperationRow {
     installation: Vec<u8>,
     data: Vec<u8>,
     plan_id: Option<i64>,
+    mode: DeploymentMode,
 }
 
 fn load_operation(
@@ -1273,10 +1310,11 @@ fn load_operation(
         Vec<u8>,
         Vec<u8>,
         Option<i64>,
+        String,
     )> = connection
         .query_row(
             "SELECT kind, phase, from_generation, result_generation, blocker, \
-                  installation, data, plan_id FROM operations WHERE id = ?1",
+                  installation, data, plan_id, mode FROM operations WHERE id = ?1",
             [sql_id(op.get())?],
             |row| {
                 Ok((
@@ -1288,6 +1326,7 @@ fn load_operation(
                     row.get(5)?,
                     row.get(6)?,
                     row.get(7)?,
+                    row.get(8)?,
                 ))
             },
         )
@@ -1302,6 +1341,7 @@ fn load_operation(
         installation,
         data,
         plan_id,
+        mode,
     )) = row
     else {
         return Ok(None);
@@ -1335,6 +1375,7 @@ fn load_operation(
         installation,
         data,
         plan_id,
+        mode: parse_mode(&mode)?,
     }))
 }
 
@@ -1435,7 +1476,7 @@ fn read_steps(connection: &Connection, op: OperationId) -> Result<Vec<StepRecord
         let mut statement = connection
             .prepare(
                 "SELECT operation_id, ordinal, target, output, original_observation, \
-                 original_backup, step_pre_observation, step_pre_backup, stage_ref, \
+                 original_backup, step_pre_observation, step_pre_backup, spec_pre, stage_ref, \
                  stage_fingerprint, displaced_ref, phase, observed, undo \
                  FROM operation_steps WHERE operation_id = ?1 ORDER BY ordinal ASC",
             )
@@ -1453,10 +1494,11 @@ fn read_steps(connection: &Connection, op: OperationId) -> Result<Vec<StepRecord
                     row.get::<_, Option<Vec<u8>>>(7)?,
                     row.get::<_, Option<Vec<u8>>>(8)?,
                     row.get::<_, Option<Vec<u8>>>(9)?,
-                    row.get::<_, Vec<u8>>(10)?,
-                    row.get::<_, String>(11)?,
-                    row.get::<_, Option<Vec<u8>>>(12)?,
+                    row.get::<_, Option<Vec<u8>>>(10)?,
+                    row.get::<_, Vec<u8>>(11)?,
+                    row.get::<_, String>(12)?,
                     row.get::<_, Option<Vec<u8>>>(13)?,
+                    row.get::<_, Option<Vec<u8>>>(14)?,
                 ))
             })
             .map_err(|_| DeployError::Io)?;
@@ -1474,6 +1516,7 @@ fn read_steps(connection: &Connection, op: OperationId) -> Result<Vec<StepRecord
         original_backup,
         step_pre_observation,
         step_pre_backup,
+        spec_pre,
         stage_ref,
         stage_fingerprint,
         displaced_ref,
@@ -1520,6 +1563,13 @@ fn read_steps(connection: &Connection, op: OperationId) -> Result<Vec<StepRecord
 
         let step_pre_observation = decode_pre_state(&step_pre_observation)?;
         let step_pre_backup = step_pre_backup.as_deref().map(decode_backup).transpose()?;
+        // Rows written before the reviewed pre-state was stored separately
+        // used the step pre-image as the reviewed state.
+        let spec_pre = spec_pre
+            .as_deref()
+            .map(decode_pre_state)
+            .transpose()?
+            .unwrap_or_else(|| step_pre_observation.clone());
         if step_pre_backup.is_some_and(|at| {
             at != BackupRef::from_record(op, ordinal, StepDirection::Forward, BackupSlot::Step)
         }) || step_pre_backup.is_none() != matches!(step_pre_observation, PreState::Absent)
@@ -1556,13 +1606,14 @@ fn read_steps(connection: &Connection, op: OperationId) -> Result<Vec<StepRecord
             op,
             ordinal,
             direction: StepDirection::Forward,
+            mode: operation.mode,
             spec: StepSpec {
                 target,
                 original: PreImage {
                     observation: original_observation,
                     backup: original_backup,
                 },
-                pre: step_pre_observation.clone(),
+                pre: spec_pre,
                 output,
             },
             step_pre: PreImage {
@@ -1587,7 +1638,11 @@ fn read_steps(connection: &Connection, op: OperationId) -> Result<Vec<StepRecord
         } else if bindings
             .as_ref()
             .and_then(|bindings| bindings.get(&ordinal))
-            .is_none_or(|binding| binding.managed != prepared.spec.pre)
+            .is_none_or(|binding| {
+                binding.managed != prepared.spec.pre
+                    && !(operation.mode == DeploymentMode::LinuxHardlink
+                        && same_identity(&binding.managed, &prepared.spec.pre))
+            })
         {
             return Err(DeployError::Io);
         }
@@ -1727,9 +1782,10 @@ fn stage_matches_output(step: &PreparedStep, original: &PreState) -> bool {
 
 fn plan_digest(plan: &DeploymentPlan) -> [u8; 32] {
     let mut digest = Sha256::new();
-    digest.update(b"marduk-plan-v2");
+    digest.update(b"marduk-plan-v3");
     digest.update(plan.profile.get().to_le_bytes());
     digest.update(plan.revision.get().to_le_bytes());
+    digest.update(plan.mode.as_str().as_bytes());
     hash_record(&mut digest, &encode_root(&plan.installation));
     hash_record(&mut digest, &encode_root(&plan.data));
     for intent in &plan.intents {
@@ -2028,6 +2084,7 @@ fn validate_undo(forward: &PreparedStep, undo: &PreparedStep) -> Result<(), Depl
     if undo.op != forward.op
         || undo.ordinal != forward.ordinal
         || undo.direction != StepDirection::Undo
+        || undo.mode != forward.mode
         || undo.spec.target != forward.spec.target
         || undo.spec.pre != expected_post
         || !stage_matches_output(undo, &forward.spec.pre)
@@ -2068,15 +2125,24 @@ fn validate_undo(forward: &PreparedStep, undo: &PreparedStep) -> Result<(), Depl
 
 fn read_plan(connection: &Connection, id: PlanId) -> Result<Option<DeploymentPlan>, DeployError> {
     let key = sql_id(id.get())?;
-    let row: Option<(i64, i64, Vec<u8>, Vec<u8>)> = connection
+    let row: Option<(i64, i64, Vec<u8>, Vec<u8>, String)> = connection
         .query_row(
-            "SELECT profile_id, revision, installation, data FROM deployment_plans WHERE id = ?1",
+            "SELECT profile_id, revision, installation, data, mode \
+             FROM deployment_plans WHERE id = ?1",
             [key],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                ))
+            },
         )
         .optional()
         .map_err(|_| DeployError::Io)?;
-    let Some((profile, revision, installation, data)) = row else {
+    let Some((profile, revision, installation, data, mode)) = row else {
         return Ok(None);
     };
     let plan = DeploymentPlan {
@@ -2085,6 +2151,7 @@ fn read_plan(connection: &Connection, id: PlanId) -> Result<Option<DeploymentPla
         revision: ProfileRevision::new(nonnegative(revision)?),
         installation: decode_root(&installation)?,
         data: decode_root(&data)?,
+        mode: parse_mode(&mode)?,
         intents: read_intents(connection, key)?,
     };
     let digest: Vec<u8> = connection
@@ -2280,6 +2347,20 @@ fn parse_kind(value: &str) -> Result<OperationKind, DeployError> {
         "deploy" => Ok(OperationKind::Deploy),
         "restore" => Ok(OperationKind::Restore),
         _ => Err(DeployError::Io),
+    }
+}
+
+fn parse_mode(value: &str) -> Result<DeploymentMode, DeployError> {
+    DeploymentMode::parse(value).ok_or(DeployError::Io)
+}
+
+/// The two states name the same durable inode. A hardlink session uses this
+/// for a public name that was edited in place since it was published.
+fn same_identity(left: &PreState, right: &PreState) -> bool {
+    match (left, right) {
+        (PreState::Regular(left), PreState::Regular(right)) => left.identity == right.identity,
+        (PreState::Absent, PreState::Absent) => true,
+        _ => false,
     }
 }
 
@@ -2840,6 +2921,10 @@ fn encode_prepared(step: &PreparedStep) -> Vec<u8> {
         StepDirection::Forward => 0,
         StepDirection::Undo => 1,
     });
+    out.push(match step.mode {
+        DeploymentMode::Copy => 0,
+        DeploymentMode::LinuxHardlink => 1,
+    });
     put_blob(&mut out, &encode_bound(&step.spec.target));
     out.extend_from_slice(&encode_pre_image(&step.spec.original));
     put_blob(&mut out, &encode_pre_state(&step.spec.pre));
@@ -2866,6 +2951,11 @@ fn decode_prepared(blob: &[u8]) -> Result<PreparedStep, DeployError> {
         1 => StepDirection::Undo,
         _ => return Err(DeployError::Io),
     };
+    let mode = match reader.u8()? {
+        0 => DeploymentMode::Copy,
+        1 => DeploymentMode::LinuxHardlink,
+        _ => return Err(DeployError::Io),
+    };
     let target = decode_bound(reader.sized()?)?;
     let original = decode_pre_image(&mut reader)?;
     let pre = decode_pre_state(reader.sized()?)?;
@@ -2882,6 +2972,7 @@ fn decode_prepared(blob: &[u8]) -> Result<PreparedStep, DeployError> {
         op,
         ordinal,
         direction,
+        mode,
         spec: StepSpec {
             target,
             original,
