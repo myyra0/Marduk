@@ -2512,6 +2512,22 @@ pub(crate) fn encode_root(root: &RootIdentity) -> Vec<u8> {
     out
 }
 
+/// Encode one object identity for a launch binding. Callers own the surrounding
+/// record; the blob holds only the identity tag and its fields.
+pub(crate) fn encode_identity_blob(identity: &NativeIdentity) -> Vec<u8> {
+    let mut out = Vec::new();
+    encode_identity(&mut out, identity);
+    out
+}
+
+/// Decode one identity blob written by [`encode_identity_blob`].
+pub(crate) fn decode_identity_blob(blob: &[u8]) -> Result<NativeIdentity, DeployError> {
+    let mut reader = Reader::new(blob);
+    let identity = decode_identity(&mut reader)?;
+    reader.finish()?;
+    Ok(identity)
+}
+
 fn encode_identity(out: &mut Vec<u8>, identity: &NativeIdentity) {
     match identity {
         NativeIdentity::Linux {

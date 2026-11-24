@@ -595,6 +595,95 @@ fn empty_dir(path: &Path) -> bool {
         .unwrap_or(true)
 }
 
+/// Preview binds the live library bytes, so an approved in-game edit is the
+/// reviewed payload rather than a stale import digest.
+#[test]
+fn launch_binds_the_live_library_bytes() {
+    let _serial = serial();
+    let mut fixture = Fixture::new();
+    let installation = fixture.setup_steam(&fixture.a.clone());
+    let (revision, installed) = fixture.import_and_order();
+    let wrapper = fake_wrapper(&fixture.temp.path().join("bin"), PROBE_OK_NOOP);
+    fixture.workspace.proof_set_view_wrapper(wrapper);
+    let payload = fixture
+        .app
+        .join("revisions")
+        .join(installed.to_string())
+        .join("payload/textures/winner.dds");
+    fs::write(&payload, b"edited\n").unwrap();
+
+    let preview = fixture.preview(&installation, revision);
+    let launch_id = preview["launchId"].as_str().unwrap().to_owned();
+    fixture.apply(&launch_id);
+    assert_eq!(
+        fs::read(
+            fixture
+                .view_root(&launch_id)
+                .join("root/Data/textures/winner.dds")
+        )
+        .unwrap(),
+        b"edited\n",
+        "the prepared winner is the reviewed live library file"
+    );
+}
+
+/// A library change after the review is a stale plan, not a launch of bytes the
+/// client never saw.
+#[test]
+fn launch_refuses_a_library_change_after_preview() {
+    let _serial = serial();
+    let mut fixture = Fixture::new();
+    let installation = fixture.setup_steam(&fixture.a.clone());
+    let (revision, installed) = fixture.import_and_order();
+    let wrapper = fake_wrapper(&fixture.temp.path().join("bin"), PROBE_OK_NOOP);
+    fixture.workspace.proof_set_view_wrapper(wrapper);
+    let payload = fixture
+        .app
+        .join("revisions")
+        .join(installed.to_string())
+        .join("payload/textures/winner.dds");
+
+    let preview = fixture.preview(&installation, revision);
+    let launch_id = preview["launchId"].as_str().unwrap().to_owned();
+    fs::write(&payload, b"changed-after-preview\n").unwrap();
+    let error = expect_error(fixture.send("launch_apply", json!({ "launchId": launch_id })));
+    assert_eq!(error["code"], json!("StalePlan"), "{error}");
+    assert!(
+        !fixture.view_root(&launch_id).exists(),
+        "no view was prepared for a changed library"
+    );
+}
+
+/// A selection change after Preview refuses the old installation instead of
+/// launching the installation this client no longer has selected.
+#[test]
+fn launch_refuses_a_selection_change_after_preview() {
+    let _serial = serial();
+    let mut fixture = Fixture::new();
+    let installation = fixture.setup_steam(&fixture.a.clone());
+    let (revision, _) = fixture.import_and_order();
+    let wrapper = fake_wrapper(&fixture.temp.path().join("bin"), PROBE_OK_NOOP);
+    fixture.workspace.proof_set_view_wrapper(wrapper);
+    let preview = fixture.preview(&installation, revision);
+    let launch_id = preview["launchId"].as_str().unwrap().to_owned();
+
+    let b = steam_game(fixture.temp.path(), "b");
+    let b_scan = fixture
+        .workspace
+        .proof_scan_installations(std::slice::from_ref(&b.client))
+        .unwrap();
+    let b_selection = b_scan.candidates[0].selection_id.clone();
+    let selected = expect_ok(fixture.send("setup", json!({ "selectionId": b_selection })));
+    assert_ne!(selected["installation"]["id"], json!(installation));
+
+    let error = expect_error(fixture.send("launch_apply", json!({ "launchId": launch_id })));
+    assert_eq!(error["code"], json!("StalePlan"), "{error}");
+    assert!(
+        !fixture.view_root(&launch_id).exists(),
+        "the old installation was not prepared after the selection moved"
+    );
+}
+
 #[test]
 #[ignore = "requires bwrap and working user namespaces"]
 fn view_capture_uses_launching_profile_after_restart() {

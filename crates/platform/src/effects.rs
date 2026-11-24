@@ -507,6 +507,31 @@ pub fn fingerprint_path(path: &std::path::Path) -> Result<Fingerprint, RootError
     }
 }
 
+/// Create `destination` as a second name of `source`'s inode without writing
+/// any data. Used for a hardlink-session step pre-image: the target and the
+/// app-owned backup share the deployment's link domain, so the backup retains
+/// the object instead of duplicating it. An existing destination is refused,
+/// never adopted, and a cross-domain link is a typed refusal.
+#[cfg(target_os = "linux")]
+pub fn link_file(source: &std::path::Path, destination: &std::path::Path) -> Result<(), CopyError> {
+    std::fs::hard_link(source, destination).map_err(|error| match error.raw_os_error() {
+        Some(libc::EEXIST) => CopyError::DestinationExists,
+        Some(libc::EXDEV) => CopyError::Unsupported(UnsupportedReason::Configuration),
+        Some(libc::EMLINK) => CopyError::Unsupported(UnsupportedReason::Metadata),
+        _ => CopyError::Io,
+    })
+}
+
+/// Windows has no hardlink deployment route in this slice; the linked
+/// pre-image is a typed refusal rather than a silent copy.
+#[cfg(not(target_os = "linux"))]
+pub fn link_file(
+    _source: &std::path::Path,
+    _destination: &std::path::Path,
+) -> Result<(), CopyError> {
+    Err(CopyError::Unsupported(UnsupportedReason::Metadata))
+}
+
 /// Whether the availability record proves the composed native effect adapter on
 /// the volume holding `root`. `marduk_core::qualification` is the decision
 /// owner; this function only observes the volume and asks. Deployment

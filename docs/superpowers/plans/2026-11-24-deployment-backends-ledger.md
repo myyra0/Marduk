@@ -120,3 +120,45 @@ Scope: the two Critical findings and the Important runtime-pin finding only. Pre
 - Runtime pin: all four ADR 0009 digests embedded, adjacent `SHA256SUMS` no longer trusted, controller loaded with `LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32`.
 - Controller rerun: Linux workspace green; Windows workspace `RUN_EXIT_0`; Windows native `private_windows` 10/10 in 21.34 s at `55bd422`.
 - Residuals: blacklisted executable refusal is proven, not prevention (the shipped route never blacklists); a stub-init failure after LoadLibrary can return to an unhooked entry; a participant attaching between the cleanup proof and deletion is not fenced; Windows restart-before-exit stays blocked; a same-privilege hash/load swap is not prevented.
+
+## Review remediation 2: direct-link Restore and live winner binding (2026-11-24)
+
+Writer `opencode-go/deepseek-v4.1-flash#high`. Scope: findings 1 and 2 from the
+final review only. Windows activation/cleanup, capture atomics/inode work,
+physical wire settings, CLI refusal and the bundled artifacts are untouched.
+
+- **Restore pre-image (finding 1).** `NativeEffects::prepare` links the current
+  target into the `step` slot for every hardlink `StepDirection::Forward` step
+  (deploy or restore) instead of copying it; the vanilla `original` slot stays a
+  copy and undo steps keep their byte-exact copy. The slot is a new
+  `effects::link_file` name (`EEXIST` refused, cross-domain typed). Validation
+  accepts the copy by length/digest/metadata and the linked name by
+  identity/bytes while a second link exists; the link-count field itself is
+  canonicalized out of the comparison. `hardlink_restore_adds_no_modlist_delta`
+  measures 112 KiB delta for a 1 MiB payload and asserts the restore step
+  pre-image shares the library inode.
+- **Live winner binding (finding 2).** `launch_overlay` reads each winner's live
+  library fingerprint (identity, length, SHA-256; link-aware on Linux) and
+  Preview records it in `private_views.binding` (migration
+  `0006_launch_binding.sql`). Apply re-reads and compares it before preparing,
+  and rechecks the current installation selection; either difference is
+  `StalePlan`. Import-time `recorded_source` is no longer consulted.
+  Cases: `launch_binds_the_live_library_bytes`,
+  `launch_refuses_a_library_change_after_preview`,
+  `launch_refuses_a_selection_change_after_preview`.
+
+**Verification (Linux, this checkout).** `cargo test --locked -p marduk-core -p
+marduk-platform -p marduk-storage` green (25/25 storage native). `cargo test
+--locked -p marduk-workspace --test physical_hardlink --test recovery_route
+--test private_linux` green. `TMPDIR=/home/parth/.cache/marduk-fix2 cargo test
+--locked -p marduk-workspace --test physical_hardlink --test private_linux --
+--ignored --test-threads=1` green (11/11 hardlink, 4/4 private native).
+`cargo test --locked --workspace` green. On the disposable Windows VM the same
+uncommitted tree ran `cargo test --workspace --locked` to `RUN_EXIT_0`
+(`C:\marduk-fix2.log`); that is a VM run, not the MSVC CI matrix row.
+
+**Residuals.** Every forward hardlink step adds one link to the inode it
+pre-images, so operation directories still accumulate links until pruned
+(pruning is not implemented). A pre-binding private view row is `StalePlan` at
+Apply; there is no pre-release data migration. The three binding cases use the
+probe-only wrapper and do not spawn a real game.

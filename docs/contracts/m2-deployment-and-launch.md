@@ -34,8 +34,8 @@ Hardlink invariants (frozen for H01):
 
 | Request | Exact behavior |
 |---|---|
-| `launch_preview {installationId, atRevision, executable}` | Binds the selected installation and exact profile revision, resolves winners, checks that no pending or active physical generation exists on that root, and returns the reviewed launch intent: platform mode, executable role/id, working directory, mapped roots, settings roles and output role. No process is spawned and no view is prepared. |
-| `launch_apply {launchId}` | Prepares the view, reserves the launch, then spawns. Returns a launch record immediately after a successful spawn and does not wait for exit. An uncertain spawn returns `LaunchFailed` and is not retried. |
+| `launch_preview {installationId, atRevision, executable}` | Binds the selected installation and exact profile revision, resolves winners, reads each winner's live library identity, length and SHA-256, checks that no pending or active physical generation exists on that root, and returns the reviewed launch intent: platform mode, executable role/id, working directory, mapped roots, settings roles and output role. No process is spawned and no view is prepared. |
+| `launch_apply {launchId}` | Rechecks the current installation selection and the recorded live library fingerprints, then prepares the view, reserves the launch and spawns. A selection change or a library change after Preview is `StalePlan`; nothing is prepared or spawned. Returns a launch record immediately after a successful spawn and does not wait for exit. An uncertain spawn returns `LaunchFailed` and is not retried. |
 | `launch_status {launchId}` | Returns `launch` and `cleanup` separately. `launch.state` is `prepared`, `running`, `exited`, `capture_failed` or `failed`; `cleanup.state` is `pending`, `complete` or `blocked` with a reason. A live or unobserved participating child blocks cleanup; there is no time-based deletion. |
 | `launch_cleanup {launchId}` | Retries cleanup and capture for a recorded launch. It never launches, never replays an uncertain spawn, and never treats a missing child as success without recorded exit evidence. |
 | `launch_discard {launchId}` | Removes a prepared-but-never-spawned view. Refuses when a spawn may have occurred. |
@@ -47,7 +47,7 @@ Private invariants (frozen for V01/V02):
 - `Busy` is returned when a physical plan is pending/active on the same root. A private route does not auto-Restore.
 - A missing wrapper, prerequisite, binding or executable fails before spawn; the plain game is never launched as a substitute.
 
-Stable error outcomes for private routes: `UnsupportedTarget` (unqualified mode/platform/route), `Busy` (physical work on the root), `StalePlan` (changed profile revision/selection before prepare), `TargetUnavailable` (missing installation/executable), `InvalidPath`, `RecoveryConflict` (unprovable ownership after a cut), `LaunchFailed` (spawn refused or uncertain) and `Io`. New codes are added only by the owning packet and are listed in its brief.
+Stable error outcomes for private routes: `UnsupportedTarget` (unqualified mode/platform/route), `Busy` (physical work on the root), `StalePlan` (changed profile revision, selection or reviewed library fingerprint before prepare), `TargetUnavailable` (missing installation/executable), `InvalidPath`, `RecoveryConflict` (unprovable ownership after a cut), `LaunchFailed` (spawn refused or uncertain) and `Io`. New codes are added only by the owning packet and are listed in its brief.
 
 ## Owned paths and isolation
 

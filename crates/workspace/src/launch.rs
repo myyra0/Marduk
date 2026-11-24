@@ -31,7 +31,7 @@ use {
     marduk_core::resolve::resolve_files,
     marduk_storage::operation_journal::SelectedInstallation,
     marduk_storage::private_views::{
-        CleanupState, LaunchState, NewPrivateView, PrivateViewRecord, SpawnState,
+        CleanupState, LaunchBinding, LaunchState, NewPrivateView, PrivateViewRecord, SpawnState,
     },
 };
 
@@ -169,9 +169,9 @@ impl Workspace {
         if named.snapshot.revision != revision {
             return Err(WireError::new(Code::StalePlan));
         }
-        // Resolve every winner now so a stale library is refused before the
-        // client reviews a launch that cannot be prepared.
-        let _ = self.launch_overlay(revision)?;
+        // Bind every winner's live library bytes now, so an approved in-game
+        // edit is reviewed as it is and a later change is a stale plan.
+        let (_, binding) = self.launch_overlay(revision)?;
         let settings = self.launch_settings(&selected, definition)?;
         let (kind, executable) =
             resolve_executable(&selected.locator, definition, &args.executable)?;
@@ -196,6 +196,7 @@ impl Workspace {
             output_directory: output_directory.clone(),
             runtime,
             runtime_hash,
+            binding,
         };
         let (launch_id, _view_root, mappings) = self
             .views
@@ -244,6 +245,18 @@ impl Workspace {
             SpawnState::Previewed => {}
         }
 
+        // A reviewed intent belongs to the installation selected at Preview. A
+        // selection change before prepare is a stale plan, never a launch of
+        // the installation this client no longer has selected.
+        let selected = self
+            .journal
+            .selected_installation()
+            .map_err(deploy_error)?
+            .ok_or_else(|| WireError::new(Code::TargetUnavailable))?;
+        if selected.id != record.installation_id {
+            return Err(WireError::new(Code::StalePlan));
+        }
+
         let definition = game(&record.game_key)?;
         let binding = marduk_platform::reopen_installation(
             &record.locator,
@@ -273,7 +286,10 @@ impl Workspace {
         {
             return Err(WireError::new(Code::StalePlan));
         }
-        let overlay = self.launch_overlay(ProfileRevision::new(record.revision))?;
+        let (overlay, binding) = self.launch_overlay(ProfileRevision::new(record.revision))?;
+        if binding != record.binding {
+            return Err(WireError::new(Code::StalePlan));
+        }
         let plan = self.view_plan(&record, definition.layout.data, overlay)?;
 
         let manifest = match view::prepare(&plan) {
@@ -508,12 +524,17 @@ impl Workspace {
         })
     }
 
-    /// Resolve the exact winners for one revision and prove every library
-    /// payload row the overlay will copy.
+    /// Resolve the exact winners for one revision and bind the live library
+    /// bytes the overlay will expose.
+    ///
+    /// A library file may have changed in place since import, which ADR 0008
+    /// makes an expected mod edit. The binding records what the library holds
+    /// now (identity, length and digest), so the review and the prepared view
+    /// name the same object rather than the import-time digest.
     fn launch_overlay(
         &mut self,
         revision: ProfileRevision,
-    ) -> Result<Vec<view::OverlayFile>, WireError> {
+    ) -> Result<(Vec<view::OverlayFile>, Vec<LaunchBinding>), WireError> {
         let named = self
             .catalog
             .named_profile(profile())
@@ -528,28 +549,33 @@ impl Workspace {
         let resolved =
             resolve_files(&named.snapshot, &inputs).map_err(|_| WireError::new(Code::StalePlan))?;
         let mut overlay = Vec::new();
+        let mut binding = Vec::new();
         for entry in resolved.entries {
             let winner = entry
                 .candidates
                 .last()
                 .ok_or_else(|| WireError::new(Code::StalePlan))?;
-            let (len, sha256) = self
-                .catalog
-                .recorded_source(winner.installed, &winner.input.relative)
-                .map_err(import_error)?
-                .ok_or_else(|| WireError::new(Code::StalePlan))?;
+            let source = payload_path(
+                &self.app_data,
+                winner.installed.get(),
+                &winner.input.relative,
+            );
+            let live = live_library_fingerprint(&source)?;
+            let relative = entry.target.relative.as_str().to_owned();
             overlay.push(view::OverlayFile {
-                source: payload_path(
-                    &self.app_data,
-                    winner.installed.get(),
-                    &winner.input.relative,
-                ),
-                relative: entry.target.relative.as_str().to_owned(),
-                len,
-                sha256,
+                source,
+                relative: relative.clone(),
+                len: live.len,
+                sha256: live.sha256,
+            });
+            binding.push(LaunchBinding {
+                relative,
+                identity: live.identity,
+                len: live.len,
+                sha256: live.sha256,
             });
         }
-        Ok(overlay)
+        Ok((overlay, binding))
     }
 
     /// The verified settings roles for a synthetic or registered installation.
@@ -849,6 +875,26 @@ fn settings_unavailable() -> WireError {
     unqualified_route(
         "verified settings roles are unavailable for this registration; a full private launch is unsupported",
     )
+}
+
+/// The live fingerprint of one approved library file.
+///
+/// A deployed hardlink raises the library's link count, so the Linux route uses
+/// the link-aware observation; the Windows library import has no link route in
+/// this slice. A missing or unreadable file is a stale plan, not a new binding.
+#[cfg(target_os = "linux")]
+fn live_library_fingerprint(
+    path: &Path,
+) -> Result<marduk_core::root_identity::Fingerprint, WireError> {
+    marduk_platform::effects::fingerprint_linked_path(path)
+        .map_err(|_| WireError::new(Code::StalePlan))
+}
+
+#[cfg(windows)]
+fn live_library_fingerprint(
+    path: &Path,
+) -> Result<marduk_core::root_identity::Fingerprint, WireError> {
+    marduk_platform::effects::fingerprint_path(path).map_err(|_| WireError::new(Code::StalePlan))
 }
 
 #[cfg(target_os = "linux")]

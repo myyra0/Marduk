@@ -605,6 +605,41 @@ fn restore_leaves_single_link_target() {
 }
 
 #[test]
+#[ignore = "requires TMPDIR on Btrfs"]
+fn hardlink_restore_adds_no_modlist_delta() {
+    let mut fixture = Fixture::new();
+    fixture.setup();
+    let revision = fixture.import_and_order();
+    let preview = fixture.preview(revision);
+    let operation = fixture.apply(&preview);
+    assert_eq!(operation["phase"], json!("completed"));
+
+    let before = allocated(&[&fixture.app, &fixture.game]);
+    let restored = expect_ok(fixture.restore());
+    assert_eq!(restored["operation"]["phase"], json!("completed"));
+    let after = allocated(&[&fixture.app, &fixture.game]);
+    let mod_bytes = BULK_BYTES.len() as u64;
+    let delta = after.saturating_sub(before);
+    println!("restore allocated before={before} after={after} delta={delta} bulk={mod_bytes}");
+    assert!(
+        delta < mod_bytes / 2,
+        "restore must not add a modlist-sized copy (delta {delta}, bulk {mod_bytes})"
+    );
+
+    // The restore step retained the deployed library inode as its pre-image
+    // instead of copying it.
+    let bulk_ordinal = Fixture::ordinal(&preview, BULK);
+    let step_backup = fixture
+        .step_dir(&restored["operation"], bulk_ordinal)
+        .join("step");
+    assert_eq!(
+        identity(&step_backup).1,
+        identity(&library_payload(&fixture.app, BULK)).1,
+        "the restore pre-image is the published library inode"
+    );
+}
+
+#[test]
 #[ignore = "requires a qualified volume and separate cut and recovery processes"]
 fn hardlink_publish_and_detach_process_cuts() {
     use marduk_workspace::Progress;

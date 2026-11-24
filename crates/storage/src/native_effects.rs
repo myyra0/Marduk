@@ -635,6 +635,32 @@ impl NativeEffects {
         at: BackupRef,
         expected: &Fingerprint,
     ) -> Result<(), DeployError> {
+        // A hardlink-session step pre-image is another name of the pre-effect
+        // object, so its link count moves with the target. The copy and the
+        // linked name are both valid backups: the copy compares by bytes and
+        // metadata, the linked name additionally proves the recorded identity
+        // while a second name exists. The canonical count keeps the metadata
+        // comparison exact for a name that just lost its sibling.
+        if self.hardlink() {
+            return match effects::fingerprint_linked_path(&self.backup_path(at)) {
+                Ok(observed) => {
+                    let canonical = canonical_fingerprint(self.mode, observed.clone());
+                    let linked = link_count(&observed.metadata) > 1;
+                    if canonical.len == expected.len
+                        && canonical.sha256 == expected.sha256
+                        && canonical.metadata == expected.metadata
+                        && (!linked || observed.identity == expected.identity)
+                    {
+                        Ok(())
+                    } else {
+                        Err(DeployError::RecoveryConflict)
+                    }
+                }
+                Err(RootError::TargetUnavailable) => Err(DeployError::TargetUnavailable),
+                Err(RootError::UnsupportedTarget(_)) => Err(DeployError::UnsupportedTarget),
+                Err(_) => Err(DeployError::Io),
+            };
+        }
         match effects::fingerprint_path(&self.backup_path(at)) {
             Ok(actual)
                 if actual.len == expected.len
@@ -673,6 +699,28 @@ impl NativeEffects {
             {
                 Ok(fingerprint)
             }
+            Artifact::Regular(_) | Artifact::Unsupported(_) => Err(DeployError::RecoveryConflict),
+            Artifact::Absent | Artifact::Unavailable => Err(DeployError::Io),
+        }
+    }
+
+    /// Retain `source` as a second name at `destination`, then prove the slot
+    /// holds the same object and bytes.
+    ///
+    /// A hardlink-session step pre-image is the object the effect will displace,
+    /// already owned by the operation through the public name. Linking it costs
+    /// no data blocks; `source` and the app-owned backup share the deployment's
+    /// link domain. The slot must be fresh, so an existing name is a conflict
+    /// and never adopted as this operation's work.
+    fn ensure_link(
+        &self,
+        source: &Path,
+        destination: &Path,
+        expected: &Fingerprint,
+    ) -> Result<Fingerprint, DeployError> {
+        effects::link_file(source, destination).map_err(copy_error)?;
+        match linked_artifact(destination) {
+            Artifact::Regular(actual) if actual == *expected => Ok(actual),
             Artifact::Regular(_) | Artifact::Unsupported(_) => Err(DeployError::RecoveryConflict),
             Artifact::Absent | Artifact::Unavailable => Err(DeployError::Io),
         }
@@ -1588,9 +1636,9 @@ impl CopyEffects for NativeEffects {
             PreState::Regular(fingerprint) => {
                 // A hardlink public name may have been edited in place since
                 // it was published. The displaced slot retains those actual
-                // bytes on the exchange; the step pre-image copy records what
-                // is on disk now, and recovery compares against the recorded
-                // object by identity.
+                // bytes on the exchange; the step pre-image records what is on
+                // disk now, and recovery compares against the recorded object
+                // by identity.
                 let actual = if self.hardlink() {
                     match self.observe_expected(&intent.target, fingerprint) {
                         Observation::Regular(actual) => actual,
@@ -1601,13 +1649,24 @@ impl CopyEffects for NativeEffects {
                     fingerprint.clone()
                 };
                 let at = BackupRef::from_record(op, ordinal, direction, BackupSlot::Step);
-                self.ensure_copy(
-                    &target_path,
-                    &self.backup_path(at),
-                    actual.len,
-                    actual.sha256,
-                    Some(&actual.metadata),
-                )?;
+                // A forward hardlink step (deploy or restore) pre-images the
+                // publication or original it displaces. Retain it as a second
+                // name instead of copying it: the pre-image is the object the
+                // operation already owns, and a copy would cost a modlist of
+                // disk on every deploy and restore. An undo step keeps the
+                // byte-exact copy that rollback publishes from.
+                let backup = self.backup_path(at);
+                if self.hardlink() && direction == StepDirection::Forward {
+                    self.ensure_link(&target_path, &backup, &actual)?;
+                } else {
+                    self.ensure_copy(
+                        &target_path,
+                        &backup,
+                        actual.len,
+                        actual.sha256,
+                        Some(&actual.metadata),
+                    )?;
+                }
                 self.validate_backup_inner(at, &actual)?;
                 PreImage {
                     observation: PreState::Regular(actual),
@@ -2293,6 +2352,13 @@ fn canonical_fingerprint(mode: DeploymentMode, mut fingerprint: Fingerprint) -> 
         }
     }
     fingerprint
+}
+
+fn link_count(metadata: &FileMetadata) -> u64 {
+    match metadata {
+        FileMetadata::Linux { nlink, .. } => *nlink,
+        FileMetadata::Windows { links, .. } => u64::from(*links),
+    }
 }
 
 fn same_rename_domain(left: &RootIdentity, right: &RootIdentity) -> bool {

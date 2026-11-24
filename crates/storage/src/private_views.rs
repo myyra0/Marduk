@@ -11,11 +11,14 @@ use std::fs::File;
 use std::path::{Path, PathBuf};
 
 use marduk_core::deployment::DeployError;
-use marduk_core::root_identity::RootIdentity;
+use marduk_core::root_identity::{NativeIdentity, RootIdentity};
 use marduk_platform::{GateError, WriterGate, WriterGuard};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
 
-use crate::operation_journal::{decode_locator, decode_root, encode_locator, encode_root};
+use crate::operation_journal::{
+    decode_identity_blob, decode_locator, decode_root, encode_identity_blob, encode_locator,
+    encode_root,
+};
 
 /// The durable token for the Linux bound-route private view mode.
 pub const MODE: &str = "linux_private_view";
@@ -128,6 +131,17 @@ pub struct ManifestEntry {
     pub mtime_nsec: u32,
 }
 
+/// One reviewed library binding: the overlay row's target, the live library
+/// file's durable identity, its length and SHA-256. Preview records the live
+/// bytes; Apply re-reads them and refuses when any field moved.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LaunchBinding {
+    pub relative: String,
+    pub identity: NativeIdentity,
+    pub len: u64,
+    pub sha256: [u8; 32],
+}
+
 /// The reviewed launch intent a new row records before any view exists.
 #[derive(Clone, Debug)]
 pub struct NewPrivateView {
@@ -150,6 +164,8 @@ pub struct NewPrivateView {
     pub runtime: Option<PathBuf>,
     /// Hex SHA-256 of the loaded runtime DLL, for the Windows route only.
     pub runtime_hash: Option<String>,
+    /// The live library fingerprints reviewed at Preview, in overlay order.
+    pub binding: Vec<LaunchBinding>,
 }
 
 #[derive(Clone, Debug)]
@@ -172,6 +188,7 @@ pub struct PrivateViewRecord {
     pub output_directory: PathBuf,
     pub runtime: Option<PathBuf>,
     pub runtime_hash: Option<String>,
+    pub binding: Vec<LaunchBinding>,
     pub settings: Vec<PrivateViewSettings>,
     pub launch_state: LaunchState,
     pub spawn_state: SpawnState,
@@ -249,10 +266,10 @@ impl PrivateViewStore {
                 "INSERT INTO private_views \
                  (installation_id, location, installation, data, game_key, profile_id, revision, \
                   mode, executable_kind, executable, working_directory, game_root, data_root, \
-                  output_directory, runtime, runtime_hash, launch_state, spawn_state, \
+                  output_directory, runtime, runtime_hash, binding, launch_state, spawn_state, \
                   cleanup_state, manifest, created_at) \
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, \
-                         ?15, ?16, 'prepared', 'previewed', 'pending', ?17, ?18)",
+                         ?15, ?16, ?17, 'prepared', 'previewed', 'pending', ?18, ?19)",
                 params![
                     sql_id(new.installation_id)?,
                     encode_locator(&new.locator).as_slice(),
@@ -270,6 +287,7 @@ impl PrivateViewStore {
                     encode_locator(&new.output_directory).as_slice(),
                     new.runtime.as_deref().map(|path| encode_locator(path)),
                     new.runtime_hash,
+                    encode_bindings(&new.binding),
                     encode_manifest(&[]),
                     timestamp(),
                 ],
@@ -495,7 +513,7 @@ impl PrivateViewStore {
                  revision, executable_kind, executable, working_directory, game_root, data_root, \
                  view_root, output_directory, launch_state, spawn_state, pid, pgid, started_at, \
                  exit_observed, cleanup_state, cleanup_reason, manifest, captured, mode, \
-                 runtime, runtime_hash \
+                 runtime, runtime_hash, binding \
                  FROM private_views WHERE id = ?1",
                 [sql_id(id)?],
                 |row| {
@@ -509,6 +527,7 @@ impl PrivateViewStore {
                     let manifest: Vec<u8> = row.get(23)?;
                     let captured: i64 = row.get(24)?;
                     let runtime: Option<Vec<u8>> = row.get(26)?;
+                    let binding: Option<Vec<u8>> = row.get(28)?;
                     Ok(RawRecord {
                         id,
                         installation_id,
@@ -528,6 +547,7 @@ impl PrivateViewStore {
                         mode: row.get(25)?,
                         runtime,
                         runtime_hash: row.get(27)?,
+                        binding,
                         launch_state,
                         spawn_state,
                         pid,
@@ -596,6 +616,7 @@ struct RawRecord {
     mode: String,
     runtime: Option<Vec<u8>>,
     runtime_hash: Option<String>,
+    binding: Option<Vec<u8>>,
     launch_state: String,
     spawn_state: String,
     pid: Option<i64>,
@@ -648,6 +669,12 @@ impl RawRecord {
                 .map(|blob| decode_locator(&blob).ok_or(DeployError::Io))
                 .transpose()?,
             runtime_hash: self.runtime_hash,
+            binding: match self.binding {
+                Some(blob) => decode_bindings(&blob)?,
+                // A row written before the binding column has no reviewed live
+                // bytes; Apply compares against them and reports `StalePlan`.
+                None => Vec::new(),
+            },
             settings,
             launch_state: LaunchState::parse(&self.launch_state).ok_or(DeployError::Io)?,
             spawn_state: SpawnState::parse(&self.spawn_state).ok_or(DeployError::Io)?,
@@ -698,6 +725,51 @@ fn timestamp() -> String {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|duration| duration.as_secs().to_string())
         .unwrap_or_else(|_| "0".to_owned())
+}
+
+fn encode_bindings(entries: &[LaunchBinding]) -> Vec<u8> {
+    let mut out = Vec::new();
+    out.extend_from_slice(&u32::try_from(entries.len()).unwrap_or(0).to_le_bytes());
+    for entry in entries {
+        out.extend_from_slice(
+            &u32::try_from(entry.relative.len())
+                .unwrap_or(0)
+                .to_le_bytes(),
+        );
+        out.extend_from_slice(entry.relative.as_bytes());
+        let identity = encode_identity_blob(&entry.identity);
+        out.extend_from_slice(&u32::try_from(identity.len()).unwrap_or(0).to_le_bytes());
+        out.extend_from_slice(&identity);
+        out.extend_from_slice(&entry.len.to_le_bytes());
+        out.extend_from_slice(&entry.sha256);
+    }
+    out
+}
+
+fn decode_bindings(blob: &[u8]) -> Result<Vec<LaunchBinding>, DeployError> {
+    let mut cursor = Cursor { bytes: blob };
+    let count = cursor.u32()?;
+    let mut entries = Vec::new();
+    for _ in 0..count {
+        let relative_len = cursor.u32()? as usize;
+        let relative = std::str::from_utf8(cursor.take(relative_len)?)
+            .map_err(|_| DeployError::Io)?
+            .to_owned();
+        let identity_len = cursor.u32()? as usize;
+        let identity = decode_identity_blob(cursor.take(identity_len)?)?;
+        let len = cursor.u64()?;
+        let sha256: [u8; 32] = cursor.take(32)?.try_into().map_err(|_| DeployError::Io)?;
+        entries.push(LaunchBinding {
+            relative,
+            identity,
+            len,
+            sha256,
+        });
+    }
+    if !cursor.bytes.is_empty() {
+        return Err(DeployError::Io);
+    }
+    Ok(entries)
 }
 
 fn encode_manifest(entries: &[ManifestEntry]) -> Vec<u8> {
