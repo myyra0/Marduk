@@ -24,10 +24,12 @@ use std::time::UNIX_EPOCH;
 
 use sha2::{Digest, Sha256};
 use windows_sys::Win32::Foundation::{
-    CloseHandle, FreeLibrary, HMODULE, WAIT_OBJECT_0, WAIT_TIMEOUT,
+    CloseHandle, FreeLibrary, HANDLE, HMODULE, WAIT_OBJECT_0, WAIT_TIMEOUT,
 };
 use windows_sys::Win32::Storage::FileSystem::SYNCHRONIZE;
-use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
+use windows_sys::Win32::System::LibraryLoader::{
+    GetProcAddress, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW,
+};
 use windows_sys::Win32::System::Threading::{
     CREATE_UNICODE_ENVIRONMENT, GetExitCodeProcess, OpenProcess, PROCESS_INFORMATION,
     PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE, STARTUPINFOW, TerminateProcess,
@@ -52,6 +54,30 @@ pub const PROXY_NAME: &str = "usvfs_proxy_x64.exe";
 #[cfg(not(any(target_arch = "x86_64", target_arch = "x86")))]
 pub const PROXY_NAME: &str = "";
 
+/// The four shipped binaries and their reviewed digests
+/// ([ADR 0009](../../../docs/adr/0009-bundle-pinned-usvfs.md)).
+///
+/// The connector trusts these constants, not the adjacent `SHA256SUMS`: that
+/// list ships beside the binaries, so it cannot authenticate them.
+const PINNED_RUNTIME: [(&str, &str); 4] = [
+    (
+        "usvfs_x64.dll",
+        "1736d7ff7ff902fdf5b679094747f44a3dbc9084465281e66e52a16809fe9d21",
+    ),
+    (
+        "usvfs_proxy_x64.exe",
+        "5fa405548933c3f63f741278c07ff6d81f5a81b23bf332502415a8feea34fab9",
+    ),
+    (
+        "usvfs_x86.dll",
+        "47105d7bbe9e718ccdddd0d24e55016f275ac86b340226291e04e2478182aa5e",
+    ),
+    (
+        "usvfs_proxy_x86.exe",
+        "739360b0d8cfd3c91f6619c772d4a5f366bf74abf8c44fb60549d0423175dc69",
+    ),
+];
+
 /// `LINKFLAG_CREATETARGET` from `usvfs.h`: creation, move and copy destinations
 /// under the mapped tree are redirected into the private copy.
 const LINKFLAG_CREATETARGET: u32 = 0x0000_0004;
@@ -71,12 +97,13 @@ const FILE_ATTRIBUTE_READONLY: u32 = 0x0000_0001;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ViewError {
-    /// The artifact directory, the DLL or the cross-architecture proxy is absent.
+    /// The artifact directory or one of the four shipped binaries is absent.
     RuntimeMissing,
-    /// A shipped file does not match `SHA256SUMS`, or the loaded DLL is not the
-    /// recorded one.
+    /// A shipped file does not match the digests fixed in this connector, or
+    /// the loaded DLL is not the recorded one.
     RuntimeMismatch,
-    /// `LoadLibraryW`, a required export, `usvfsCreateVFS` or `ConnectVFS` failed.
+    /// `LoadLibraryExW`, a required export, `usvfsCreateVFS` or `ConnectVFS`
+    /// failed.
     RuntimeUnusable,
     /// A mapping call returned `FALSE`. The session is cleared and never spawned.
     MappingRefused,
@@ -178,8 +205,10 @@ impl RuntimeProof {
 
 /// Verify the shipped artifact and load it once to prove every export resolves.
 ///
-/// A missing file, a hash that differs from `SHA256SUMS`, a missing
-/// cross-architecture proxy or an unresolvable export is a typed refusal.
+/// A missing or altered shipped binary, a missing cross-architecture proxy or
+/// an unresolvable export is a typed refusal. Each of the four binaries is
+/// compared with its reviewed digest in [`PINNED_RUNTIME`]; the adjacent
+/// `SHA256SUMS` is not consulted.
 pub fn probe(directory: &Path) -> Result<RuntimeProof, ViewError> {
     let proof = verify(directory)?;
     let runtime = Runtime::load(&proof, None)?;
@@ -187,27 +216,16 @@ pub fn probe(directory: &Path) -> Result<RuntimeProof, ViewError> {
     Ok(proof)
 }
 
-/// Walk the shipped artifact against `SHA256SUMS`.
+/// Walk the shipped artifact against the digests fixed in this connector.
 fn verify(directory: &Path) -> Result<RuntimeProof, ViewError> {
     if !directory.is_dir() {
         return Err(ViewError::RuntimeMissing);
     }
-    let sums =
-        fs::read_to_string(directory.join("SHA256SUMS")).map_err(|_| ViewError::RuntimeMissing)?;
     let mut dll_hash = None;
-    for line in sums.lines() {
-        let line = line.trim();
-        if line.is_empty() {
-            continue;
-        }
-        let Some((hash, name)) = line.split_once(char::is_whitespace) else {
-            return Err(ViewError::RuntimeMismatch);
-        };
-        let name = name.trim();
-        let path = directory.join(name);
-        let bytes = fs::read(&path).map_err(|_| ViewError::RuntimeMissing)?;
+    for (name, expected) in PINNED_RUNTIME {
+        let bytes = fs::read(directory.join(name)).map_err(|_| ViewError::RuntimeMissing)?;
         let digest = Sha256::digest(&bytes);
-        if hex(digest.as_slice()) != hash.to_ascii_lowercase() {
+        if hex(digest.as_slice()) != expected {
             return Err(ViewError::RuntimeMismatch);
         }
         if name == DLL_NAME {
@@ -216,14 +234,12 @@ fn verify(directory: &Path) -> Result<RuntimeProof, ViewError> {
             dll_hash = Some(sha256);
         }
     }
+    // The controller injects the opposite-architecture proxy for a 32-bit child
+    // in the same directory; it must be present and match for the route to be
+    // qualified.
     let Some(dll_sha256) = dll_hash else {
         return Err(ViewError::RuntimeMissing);
     };
-    // The controller injects the opposite-architecture proxy for a 32-bit child
-    // in the same directory; it must be present for the route to be qualified.
-    if PROXY_NAME.is_empty() || !directory.join(PROXY_NAME).is_file() {
-        return Err(ViewError::RuntimeMissing);
-    }
     Ok(RuntimeProof {
         directory: directory.to_path_buf(),
         dll_sha256,
@@ -260,12 +276,43 @@ type CreateProcess = unsafe extern "system" fn(
 ) -> i32;
 type ProcessList = unsafe extern "system" fn(*mut usize, *mut *mut u32) -> i32;
 type Dump = unsafe extern "system" fn(*mut i8, *mut usize) -> i32;
+type BlacklistExecutable = unsafe extern "system" fn(*const u16);
 
 // The runtime documents that the process-list buffer is released with the C
 // runtime's `free`; the pinned build links the shared CRT (`VCRUNTIME140.dll`,
 // `api-ms-win-crt-heap`), so the process heap owns the allocation.
 unsafe extern "C" {
     fn free(pointer: *mut c_void);
+}
+
+/// Process handles kept for the children this client started.
+///
+/// Windows destroys a process object when its last handle closes, so a later
+/// observation of an exited child can only be `Gone` without a retained handle.
+/// Holding it for the client's lifetime is what makes `observe_process` report
+/// `Exited`, the exit evidence cleanup requires; a restarted client holds no
+/// handle and therefore has no evidence.
+static CHILDREN: std::sync::Mutex<Vec<(u32, isize)>> = std::sync::Mutex::new(Vec::new());
+
+fn retained_child(pid: u32) -> Option<HANDLE> {
+    let children = CHILDREN.lock().unwrap_or_else(|poison| poison.into_inner());
+    children
+        .iter()
+        .find(|(other, _)| *other == pid)
+        .map(|(_, handle)| *handle as HANDLE)
+}
+
+fn retain_child(pid: u32, handle: HANDLE) {
+    let mut children = CHILDREN.lock().unwrap_or_else(|poison| poison.into_inner());
+    children.push((pid, handle as isize));
+}
+
+fn release_child(pid: u32) {
+    let mut children = CHILDREN.lock().unwrap_or_else(|poison| poison.into_inner());
+    if let Some(index) = children.iter().position(|(other, _)| *other == pid) {
+        let (_, handle) = children.remove(index);
+        unsafe { CloseHandle(handle as HANDLE) };
+    }
 }
 
 struct Api {
@@ -287,13 +334,25 @@ struct Api {
     create_process: CreateProcess,
     process_list: ProcessList,
     dump: Dump,
+    blacklist: BlacklistExecutable,
+    clear_blacklist: VoidCall,
 }
 
 impl Api {
     fn load(directory: &Path) -> Result<Api, ViewError> {
-        let path = directory.join(DLL_NAME);
+        // Resolve the controller DLL only from its own directory and system32.
+        // The default search order (current directory, PATH, the application
+        // directory) would let an adjacent replacement be picked up; the digests
+        // were already checked against `PINNED_RUNTIME`.
+        let path = canonical(&directory.join(DLL_NAME)).map_err(|_| ViewError::RuntimeUnusable)?;
         let wide = wide(path.as_os_str());
-        let module = unsafe { LoadLibraryW(wide.as_ptr()) };
+        let module = unsafe {
+            LoadLibraryExW(
+                wide.as_ptr(),
+                std::ptr::null_mut(),
+                LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32,
+            )
+        };
         if module.is_null() {
             return Err(ViewError::RuntimeUnusable);
         }
@@ -313,6 +372,8 @@ impl Api {
                 create_process: symbol(module, b"usvfsCreateProcessHooked\0")?,
                 process_list: symbol(module, b"usvfsGetVFSProcessList2\0")?,
                 dump: symbol(module, b"usvfsCreateVFSDump\0")?,
+                blacklist: symbol(module, b"usvfsBlacklistExecutable\0")?,
+                clear_blacklist: symbol(module, b"usvfsClearExecutableBlacklist\0")?,
             })
         };
         match api {
@@ -411,6 +472,11 @@ impl Runtime {
 
 /// One connected VFS. Disconnecting clears the mappings and releases the
 /// controller's connection; a live child keeps its own connection.
+///
+/// The runtime keeps one process-global context and `usvfsConnectVFS` deletes
+/// the previous one, so a process may hold only one `Session` at a time. The
+/// route opens a session for the spawn and a fresh attached session for each
+/// observation, never both.
 pub struct Session<'a> {
     api: &'a Api,
     failed: bool,
@@ -506,41 +572,13 @@ impl Session<'_> {
         } else {
             CREATE_UNICODE_ENVIRONMENT
         };
-        let startup = STARTUPINFOW {
-            cb: std::mem::size_of::<STARTUPINFOW>() as u32,
-            ..Default::default()
-        };
-        let mut process: PROCESS_INFORMATION = unsafe { std::mem::zeroed() };
-        let spawned = unsafe {
-            (self.api.create_process)(
-                application.as_ptr(),
-                command_line.as_mut_ptr(),
-                std::ptr::null(),
-                std::ptr::null(),
-                0,
-                environment_flags,
-                environment_pointer,
-                directory.as_ptr(),
-                &startup,
-                &mut process,
-            )
-        };
-        if spawned == 0 {
-            // The hook terminates a child whose injection failed and reports
-            // FALSE; an uncertain outcome is never retried.
-            return Err(ViewError::SpawnRefused);
-        }
-        let pid = process.dwProcessId;
-        unsafe {
-            CloseHandle(process.hThread);
-            CloseHandle(process.hProcess);
-        }
-        self.registered(pid)?;
-        // The child owns the shared mapping tree from here; the controller must
-        // not clear it on the way out.
-        self.spawned = true;
-        self.clear_on_drop = false;
-        Ok(pid)
+        self.start(
+            &application,
+            &mut command_line,
+            environment_pointer,
+            environment_flags,
+            &directory,
+        )
     }
 
     /// The runtime's own rendering of the mapping tree, for the proof lane.
@@ -587,6 +625,52 @@ impl Session<'_> {
         let mut command_line: Vec<u16> = OsString::from(command).encode_wide().chain([0]).collect();
         let application = wide(program.as_os_str());
         let directory = wide(canonical(working_directory)?.as_os_str());
+        self.start(
+            &application,
+            &mut command_line,
+            std::ptr::null(),
+            0,
+            &directory,
+        )
+    }
+
+    /// Proof-lane only: make the runtime start the named executable without
+    /// injecting it, so [`Self::spawn`] can be driven into the attach refusal.
+    #[doc(hidden)]
+    pub fn blacklist_proof(&self, executable: &Path) -> Result<(), ViewError> {
+        let executable = canonical(executable)?;
+        let Some(name) = executable.file_name() else {
+            return Err(ViewError::InvalidPath);
+        };
+        let wide = wide(name);
+        unsafe { (self.api.blacklist)(wide.as_ptr()) };
+        Ok(())
+    }
+
+    /// Undo [`Self::blacklist_proof`].
+    #[doc(hidden)]
+    pub fn clear_blacklist_proof(&self) {
+        unsafe { (self.api.clear_blacklist)() };
+    }
+
+    /// Start one hooked child and gate the spawn receipt on the attach proof.
+    ///
+    /// The pinned runtime always creates the child suspended, patches its entry
+    /// point so the injected stub loads the hook library and calls `InitHooks`,
+    /// and resumes it. `InitHooks` registers the pid in the shared process list
+    /// before the original entry point runs. Passing `CREATE_SUSPENDED` here
+    /// would therefore deadlock: the stub cannot run while the thread is
+    /// suspended, so the child could never register. This route instead keeps
+    /// the controller connected until the runtime reports the registration, and
+    /// refuses a child that is never registered (see [`Self::registered`]).
+    fn start(
+        &mut self,
+        application: &[u16],
+        command_line: &mut [u16],
+        environment: *const c_void,
+        environment_flags: u32,
+        directory: &[u16],
+    ) -> Result<u32, ViewError> {
         let startup = STARTUPINFOW {
             cb: std::mem::size_of::<STARTUPINFOW>() as u32,
             ..Default::default()
@@ -599,36 +683,45 @@ impl Session<'_> {
                 std::ptr::null(),
                 std::ptr::null(),
                 0,
-                0,
-                std::ptr::null(),
+                environment_flags,
+                environment,
                 directory.as_ptr(),
                 &startup,
                 &mut process,
             )
         };
         if spawned == 0 {
+            // The hook terminates a child whose injection failed and reports
+            // FALSE; an uncertain outcome is never retried.
             return Err(ViewError::SpawnRefused);
         }
         let pid = process.dwProcessId;
-        unsafe {
-            CloseHandle(process.hThread);
-            CloseHandle(process.hProcess);
+        unsafe { CloseHandle(process.hThread) };
+        // The retained handle is the only way to tell an exited child from a
+        // pid this client never owned, so it is also the exit evidence a later
+        // cleanup needs.
+        retain_child(pid, process.hProcess);
+        if let Err(error) = self.registered(pid) {
+            release_child(pid);
+            return Err(error);
         }
-        self.registered(pid)?;
+        // The child owns the shared mapping tree from here; the controller must
+        // not clear it on the way out.
         self.spawned = true;
         self.clear_on_drop = false;
         Ok(pid)
     }
 
-    /// Wait until the started child is attached to this VFS.
+    /// Wait until the runtime reports the started child as a participant of
+    /// this VFS.
     ///
-    /// The runtime attaches a hooked child asynchronously, after
-    /// `usvfsCreateProcessHooked` has returned, and the controller's connection
-    /// is what keeps the mapping tree alive. The controller therefore waits for
-    /// the child's registration before it drops its own connection; a child
-    /// that has already exited needs no view and is accepted, and one that
-    /// never joins is terminated and refused rather than left running with no
-    /// view.
+    /// Registration is the activation proof: the runtime's injected stub calls
+    /// `InitHooks`, which registers the pid, before the child's original entry
+    /// point runs. The controller's mapping tree must stay alive until then,
+    /// because disconnecting first destroys the tree the child is about to read.
+    /// A child that exits or disappears before registration is refused rather
+    /// than recorded as a launch, and one that never registers while running is
+    /// terminated at the deadline.
     fn registered(&self, pid: u32) -> Result<(), ViewError> {
         let deadline = std::time::Instant::now() + REGISTRATION_TIMEOUT;
         loop {
@@ -639,13 +732,19 @@ impl Session<'_> {
                 return Ok(());
             }
             if observe_process(pid) != ExitObservation::Running {
-                return Ok(());
+                // It never joined the view. Even a dead child is not accepted:
+                // no activation was proven for it.
+                terminate(pid);
+                return Err(ViewError::SpawnRefused);
             }
             if std::time::Instant::now() >= deadline {
                 terminate(pid);
                 return Err(ViewError::SpawnRefused);
             }
-            std::thread::sleep(std::time::Duration::from_millis(10));
+            // Registration takes about 16-25 ms on the reference VM. Poll finely
+            // enough that a short-lived child is observed while it is a
+            // participant instead of after it has unregistered.
+            std::thread::sleep(std::time::Duration::from_millis(2));
         }
     }
 
@@ -680,12 +779,13 @@ impl Drop for Session<'_> {
     }
 }
 
-/// Observe a recorded child without spawning. A missing handle is `Gone`; the
-/// participant count is what blocks cleanup under a still-connected child.
+/// Observe a recorded child without spawning. `participants` is `None` when the
+/// runtime or its process list could not be read: that is an absent proof, not
+/// an empty participant set, so the caller must treat cleanup as uncertain.
 pub struct Observation {
     pub exit: ExitObservation,
     pub exit_code: Option<u32>,
-    pub participants: Vec<u32>,
+    pub participants: Option<Vec<u32>>,
 }
 
 /// A runtime that can no longer be loaded leaves the recorded pid as the only
@@ -693,10 +793,10 @@ pub struct Observation {
 pub fn observe(directory: &Path, instance: &str, pid: u32) -> Observation {
     let participants = match Runtime::open(directory, None) {
         Ok(runtime) => match runtime.connect(instance) {
-            Ok(session) => session.participants().unwrap_or_default(),
-            Err(_) => Vec::new(),
+            Ok(session) => session.participants().ok(),
+            Err(_) => None,
         },
-        Err(_) => Vec::new(),
+        Err(_) => None,
     };
     Observation {
         exit: observe_process(pid),
@@ -720,6 +820,16 @@ fn terminate(pid: u32) {
 }
 
 fn observe_process(pid: u32) -> ExitObservation {
+    // A handle this client kept at spawn proves the exit; no handle (a restart
+    // or a foreign pid) leaves only the gone/not-gone probe below.
+    if let Some(handle) = retained_child(pid) {
+        return match unsafe { WaitForSingleObject(handle, 0) } {
+            WAIT_OBJECT_0 => ExitObservation::Exited,
+            WAIT_TIMEOUT => ExitObservation::Running,
+            // An error is not evidence of exit.
+            _ => ExitObservation::Running,
+        };
+    }
     let handle = unsafe { OpenProcess(SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
     if handle.is_null() {
         return ExitObservation::Gone;
@@ -738,13 +848,19 @@ fn observe_process(pid: u32) -> ExitObservation {
 
 /// The child's exit code, when the process object still exists.
 pub fn exit_code(pid: u32) -> Option<u32> {
-    let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+    let retained = retained_child(pid);
+    let handle = match retained {
+        Some(handle) => handle,
+        None => unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) },
+    };
     if handle.is_null() {
         return None;
     }
     let mut code = 0u32;
     let read = unsafe { GetExitCodeProcess(handle, &mut code) };
-    unsafe { CloseHandle(handle) };
+    if retained.is_none() {
+        unsafe { CloseHandle(handle) };
+    }
     (read != 0).then_some(code)
 }
 

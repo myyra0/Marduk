@@ -759,6 +759,80 @@ fn live_child_blocks_cleanup_after_wrapper_exits() {
     assert!(!fixture.view_root(&launch_id).exists());
 }
 
+/// A pid this process has already reaped: `waitpid` reports `ECHILD` for it,
+/// which is what a restarted client sees for a child another client started.
+fn gone_pid() -> u32 {
+    let mut child = std::process::Command::new("true").spawn().unwrap();
+    let pid = child.id();
+    assert!(child.wait().unwrap().success());
+    pid
+}
+
+/// A process that exited before this client observed it is not permission to
+/// delete the view: there is no recorded exit evidence, so cleanup stays blocked
+/// and the prepared tree is preserved.
+#[test]
+fn cut_before_exit_observation_blocks_cleanup() {
+    let _serial = serial();
+    let mut fixture = Fixture::new();
+    let installation = fixture.setup_steam(&fixture.a.clone());
+    let (revision, _) = fixture.import_and_order();
+    let wrapper = fake_wrapper(&fixture.temp.path().join("bin"), PROBE_OK_NOOP);
+    fixture.workspace.proof_set_view_wrapper(wrapper);
+    let preview = fixture.preview(&installation, revision);
+    let launch_id = preview["launchId"].as_str().unwrap().to_owned();
+    let view_root = fixture.view_root(&launch_id);
+    fs::create_dir_all(view_root.join("root")).unwrap();
+    fs::write(view_root.join("root/sentinel"), b"kept\n").unwrap();
+
+    let pid = gone_pid();
+    let mut store = PrivateViewStore::open(&fixture.app).unwrap();
+    store.mark_prepared(id_of(&launch_id), &[]).unwrap();
+    store.mark_spawning(id_of(&launch_id)).unwrap();
+    store
+        .mark_spawned(id_of(&launch_id), pid, pid, "0")
+        .unwrap();
+    drop(store);
+    drop(fixture.workspace);
+    let mut workspace = Workspace::open(&fixture.app).unwrap();
+
+    let status = expect_ok(
+        workspace.dispatch(
+            serde_json::from_value(
+                json!({ "op": "launch_status", "args": { "launchId": launch_id } }),
+            )
+            .unwrap(),
+        ),
+    );
+    assert_eq!(status["launch"]["state"], json!("exited"), "{status}");
+    assert_eq!(status["cleanup"]["state"], json!("blocked"), "{status}");
+    assert_eq!(
+        status["cleanup"]["reason"],
+        json!("exit_unobserved"),
+        "{status}"
+    );
+    assert!(
+        view_root.join("root/sentinel").is_file(),
+        "an unproven exit never deletes the view"
+    );
+
+    let cleaned = expect_ok(
+        workspace.dispatch(
+            serde_json::from_value(
+                json!({ "op": "launch_cleanup", "args": { "launchId": launch_id } }),
+            )
+            .unwrap(),
+        ),
+    );
+    assert_eq!(cleaned["cleanup"]["state"], json!("blocked"), "{cleaned}");
+    assert_eq!(
+        cleaned["cleanup"]["reason"],
+        json!("exit_unobserved"),
+        "{cleaned}"
+    );
+    assert!(view_root.join("root/sentinel").is_file());
+}
+
 #[test]
 fn uncertain_spawn_is_not_replayed() {
     let _serial = serial();

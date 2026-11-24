@@ -461,7 +461,9 @@ fn failed_hook_or_unsupported_child_does_not_succeed() {
         assert!(!fixture.app.join("views").exists());
     }
 
-    // A runtime whose bytes differ from `SHA256SUMS` is refused before spawn.
+    // A controller DLL that differs from the pinned digest is refused before
+    // spawn. The adjacent `SHA256SUMS` is untouched here, so a swapped file is
+    // refused even though the shipped list names the original bytes.
     {
         let mut fixture = Fixture::named("mismatch");
         let installation = fixture.register();
@@ -479,6 +481,32 @@ fn failed_hook_or_unsupported_child_does_not_succeed() {
         assert_eq!(error["code"], json!("UnsupportedTarget"), "{error}");
         assert!(!fixture.a.game.join("sentinel.txt").exists());
         assert!(!fixture.app.join("views").exists());
+    }
+
+    // Every shipped binary is pinned, not only the controller DLL and not only
+    // the opposite-architecture proxy: an altered same-architecture proxy is
+    // refused too.
+    {
+        let mut fixture = Fixture::named("proxy-tamper");
+        let installation = fixture.register();
+        fixture.install_child();
+        proof_environment(&fixture, "sentinel");
+        let broken = fixture.temp.path().join("tampered-proxy");
+        copy_directory(&artifacts(), &broken);
+        let name = if cfg!(target_arch = "x86_64") {
+            "usvfs_proxy_x64.exe"
+        } else {
+            "usvfs_proxy_x86.exe"
+        };
+        let proxy = broken.join(name);
+        let mut bytes = fs::read(&proxy).unwrap();
+        let last = bytes.len() - 1;
+        bytes[last] ^= 0xff;
+        fs::write(&proxy, &bytes).unwrap();
+        fixture.workspace.set_usvfs_artifacts(broken);
+        let error = expect_error(fixture.preview_envelope(&installation, 0));
+        assert_eq!(error["code"], json!("UnsupportedTarget"), "{error}");
+        assert!(!fixture.a.game.join("sentinel.txt").exists());
     }
 
     // A missing cross-architecture proxy also refuses the route.
@@ -1087,6 +1115,139 @@ fn launch_never_falls_back_to_unvirtualized() {
         assert!(record.runtime_hash.is_some());
     }
     clear_proof_environment();
+}
+
+#[test]
+#[ignore = "requires the packaged USVFS runtime"]
+fn attach_gate_refuses_a_child_the_runtime_never_registers() {
+    let _serial = serial();
+    let fixture = Fixture::new();
+    let scratch = fixture.temp.path().join("gate");
+    let install = scratch.join("install");
+    fs::create_dir_all(install.join("Data")).unwrap();
+    let view = scratch.join("view");
+    fs::create_dir_all(&view).unwrap();
+    let child = install_child(&fixture);
+    proof_environment(&fixture, "sentinel");
+    let runtime = usvfs::Runtime::open(&artifacts(), None).unwrap();
+
+    // The pinned runtime patches the entry point of a suspended child so the
+    // injected stub loads the hook, registers the pid, and only then jumps to
+    // the real entry point. A child the runtime is told not to inject never
+    // registers; the connector must refuse it instead of recording a launch.
+    let mut session = runtime.create("marduk-proof-no-attach").unwrap();
+    session.map_directory(&view, &install.join("Data")).unwrap();
+    session.blacklist_proof(&child).unwrap();
+    let error = session
+        .spawn_proof(&child, &[], &install)
+        .expect_err("a child that never registers is refused");
+    assert_eq!(error, usvfs::ViewError::SpawnRefused);
+    session.clear_blacklist_proof();
+    drop(session);
+
+    // A live child that never registers is terminated at the deadline and
+    // refused, never reported as a successful spawn.
+    let mut session = runtime.create("marduk-proof-live-no-attach").unwrap();
+    session.map_directory(&view, &install.join("Data")).unwrap();
+    session
+        .blacklist_proof(Path::new(r"C:\Windows\System32\ping.exe"))
+        .unwrap();
+    let started = Instant::now();
+    let error = session
+        .spawn_proof(
+            Path::new(r"C:\Windows\System32\ping.exe"),
+            &["-n", "60", "127.0.0.1"],
+            &install,
+        )
+        .expect_err("an unregistered child is never accepted");
+    assert_eq!(error, usvfs::ViewError::SpawnRefused);
+    assert!(
+        started.elapsed() >= Duration::from_secs(9),
+        "the controller waited for the registration deadline before refusing"
+    );
+    session.clear_blacklist_proof();
+    drop(session);
+
+    // A normal child registers, so its very first file write resolves through
+    // the view; the child outlives the registration poll by a second.
+    let mut session = runtime.create("marduk-proof-gated-cmd").unwrap();
+    session.map_directory(&view, &install.join("Data")).unwrap();
+    let pid = session
+        .spawn_proof(
+            Path::new(r"C:\Windows\System32\cmd.exe"),
+            &[
+                "/d",
+                "/s",
+                "/c",
+                "echo fast>Data\\fast.txt&ping -n 2 127.0.0.1 >nul",
+            ],
+            &install,
+        )
+        .unwrap();
+    wait_process(pid);
+    drop(session);
+    assert_eq!(
+        fs::read_to_string(view.join("fast.txt")).unwrap(),
+        "fast\r\n"
+    );
+    assert!(
+        !install.join("Data/fast.txt").exists(),
+        "the clean installation never saw the first write"
+    );
+    clear_proof_environment();
+}
+
+/// A spawned record whose exit was never observed is not permission to delete
+/// the view: the pid is gone, no participants remain, and no exit evidence was
+/// recorded, so cleanup stays blocked and the tree is preserved.
+#[test]
+#[ignore = "requires the packaged USVFS runtime"]
+fn cut_before_exit_observation_blocks_cleanup() {
+    let _serial = serial();
+    let mut fixture = Fixture::new();
+    let installation = fixture.setup_steam(&fixture.a.clone());
+    let (revision, _) = fixture.import_and_order();
+    let launch_id = fixture.preview(&installation, revision)["launchId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let view_root = fixture.view_root(&launch_id);
+    fs::create_dir_all(view_root.join("root")).unwrap();
+    fs::write(view_root.join("root/sentinel"), b"kept\n").unwrap();
+
+    // The durable state a client cut leaves: a spawn receipt, a pid this client
+    // never held a handle for, no recorded exit, and no participants. Reading
+    // the instance the record names proves the empty participant set, so the
+    // only reason to block is the missing exit evidence.
+    let missing = u32::MAX - 1;
+    let mut store = PrivateViewStore::open(&fixture.app).unwrap();
+    store.mark_prepared(id_of(&launch_id), &[]).unwrap();
+    store.mark_spawning(id_of(&launch_id)).unwrap();
+    store
+        .mark_spawned(id_of(&launch_id), missing, missing, "0")
+        .unwrap();
+    drop(store);
+
+    let status = fixture.status(&launch_id);
+    assert_eq!(status["launch"]["state"], json!("exited"), "{status}");
+    assert_eq!(status["cleanup"]["state"], json!("blocked"), "{status}");
+    assert_eq!(
+        status["cleanup"]["reason"],
+        json!("exit_unobserved"),
+        "{status}"
+    );
+    assert!(
+        view_root.join("root/sentinel").is_file(),
+        "an unproven exit never deletes the view"
+    );
+    let cleaned = fixture.cleanup(&launch_id);
+    assert_eq!(cleaned["cleanup"]["state"], json!("blocked"), "{cleaned}");
+    assert_eq!(
+        cleaned["cleanup"]["reason"],
+        json!("exit_unobserved"),
+        "{cleaned}"
+    );
+    assert!(view_root.exists());
 }
 
 #[test]

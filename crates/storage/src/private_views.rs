@@ -374,8 +374,9 @@ impl PrivateViewStore {
         }
     }
 
-    /// A definite refused spawn: no process was created. Unlike an uncertain
-    /// reservation this is not replayable and the empty view may be cleaned.
+    /// A definite refused spawn. The route either never created the child or
+    /// refused it before it was observed in the view, so this is not replayable
+    /// and the prepared view may be cleaned.
     pub fn mark_spawn_refused(&mut self, id: u64) -> Result<(), DeployError> {
         let _guard = self.lock()?;
         self.connection

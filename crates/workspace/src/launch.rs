@@ -333,7 +333,8 @@ impl Workspace {
             .ok_or_else(|| WireError::new(Code::Io))?;
         let definition = game(&record.game_key)?;
         match record.spawn_state {
-            // A refused spawn left no process. A previewed launch never spawned.
+            // A refused spawn left no participating child. A previewed launch
+            // never spawned.
             SpawnState::Failed | SpawnState::Previewed => {
                 if let Err(error) = view::remove_view(&view_root) {
                     self.views
@@ -350,6 +351,15 @@ impl Workspace {
             SpawnState::Spawned => {
                 if record.launch_state != LaunchState::Exited {
                     return Ok(record_dto(&record));
+                }
+                // A missing child is not exit evidence. Deletion needs the
+                // recorded exit and the empty-participant proof that `reconcile`
+                // just obtained; a record without the exit stays blocked.
+                if !record.exit_observed {
+                    self.views
+                        .mark_blocked(id, "exit_unobserved")
+                        .map_err(deploy_error)?;
+                    return Ok(record_dto(&self.record(id)?));
                 }
                 if !record.captured {
                     // Capture reads only the recorded view, manifest and output
@@ -418,6 +428,10 @@ impl Workspace {
     }
 
     /// Reconcile the recorded child and its participants without spawning.
+    ///
+    /// Cleanup becomes `pending` only when this pass has both recorded exit
+    /// evidence and a successful empty-participant proof. A gone pid, an
+    /// unreadable process list or a surviving participant is `blocked`.
     fn reconcile(&mut self, record: &PrivateViewRecord) -> Result<PrivateViewRecord, WireError> {
         if record.cleanup_state == CleanupState::Complete
             || record.spawn_state != SpawnState::Spawned
@@ -428,35 +442,39 @@ impl Workspace {
             }
             return Ok(record.clone());
         }
-        let (exit, alive) = observe_route(self, record)?;
+        let (exit, participants) = observe_route(self, record)?;
         if exit == view::ExitObservation::Running {
-            if record.launch_state != LaunchState::Running {
-                self.views
-                    .record_reconcile(
-                        record.id,
-                        LaunchState::Running,
-                        record.exit_observed,
-                        CleanupState::Pending,
-                        None,
-                    )
-                    .map_err(deploy_error)?;
-                return self.record(record.id);
+            // A child that still runs has not exited, whatever the list says.
+            let (cleanup, reason) = match participants {
+                Participants::Live => (CleanupState::Blocked, Some("live_child")),
+                _ => (CleanupState::Pending, None),
+            };
+            if record.launch_state == LaunchState::Running
+                && record.cleanup_state == cleanup
+                && record.cleanup_reason.as_deref() == reason
+            {
+                return Ok(record.clone());
             }
-            return Ok(record.clone());
+            self.views
+                .record_reconcile(
+                    record.id,
+                    LaunchState::Running,
+                    record.exit_observed,
+                    cleanup,
+                    reason,
+                )
+                .map_err(deploy_error)?;
+            return self.record(record.id);
         }
-        let (cleanup, reason) = if alive {
-            (CleanupState::Blocked, Some("live_child"))
-        } else {
-            (CleanupState::Pending, None)
+        let observed = record.exit_observed || exit == view::ExitObservation::Exited;
+        let (cleanup, reason) = match participants {
+            Participants::Live => (CleanupState::Blocked, Some("live_child")),
+            Participants::Unproven => (CleanupState::Blocked, Some("participants_unproven")),
+            Participants::Empty if !observed => (CleanupState::Blocked, Some("exit_unobserved")),
+            Participants::Empty => (CleanupState::Pending, None),
         };
         self.views
-            .record_reconcile(
-                record.id,
-                LaunchState::Exited,
-                record.exit_observed || exit == view::ExitObservation::Exited,
-                cleanup,
-                reason,
-            )
+            .record_reconcile(record.id, LaunchState::Exited, observed, cleanup, reason)
             .map_err(deploy_error)?;
         self.record(record.id)
     }
@@ -680,31 +698,52 @@ fn spawn_route(
     Ok((pid, pid))
 }
 
+/// What the route could prove about a launch's participants.
+///
+/// `Unproven` is not `Empty`: a runtime or process-group failure is uncertainty,
+/// never permission to delete a view that may still be in use.
+#[cfg(any(target_os = "linux", windows))]
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Participants {
+    Live,
+    Empty,
+    Unproven,
+}
+
 /// Observe the recorded child and whether any hooked participant remains.
 #[cfg(target_os = "linux")]
 fn observe_route(
     _workspace: &Workspace,
     record: &PrivateViewRecord,
-) -> Result<(view::ExitObservation, bool), WireError> {
+) -> Result<(view::ExitObservation, Participants), WireError> {
     let pid = record.pid.ok_or_else(|| WireError::new(Code::Io))?;
     let pgid = record.pgid.ok_or_else(|| WireError::new(Code::Io))?;
     let exit = view::observe_exit(pid).map_err(view_error)?;
-    let alive = view::group_alive(pgid).map_err(view_error)?;
-    Ok((exit, alive))
+    let participants = match view::group_alive(pgid) {
+        Ok(true) => Participants::Live,
+        Ok(false) => Participants::Empty,
+        Err(_) => Participants::Unproven,
+    };
+    Ok((exit, participants))
 }
 
 #[cfg(windows)]
 fn observe_route(
     _workspace: &Workspace,
     record: &PrivateViewRecord,
-) -> Result<(view::ExitObservation, bool), WireError> {
+) -> Result<(view::ExitObservation, Participants), WireError> {
     let pid = record.pid.ok_or_else(|| WireError::new(Code::Io))?;
     let directory = record
         .runtime
         .clone()
         .ok_or_else(super::unsupported_effect)?;
     let observation = view::observe(&directory, &instance_name(record.id), pid);
-    Ok((observation.exit, !observation.participants.is_empty()))
+    let participants = match observation.participants {
+        Some(list) if list.is_empty() => Participants::Empty,
+        Some(_) => Participants::Live,
+        None => Participants::Unproven,
+    };
+    Ok((observation.exit, participants))
 }
 
 #[cfg(windows)]
