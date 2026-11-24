@@ -10,7 +10,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use marduk_core::deployment::{
-    BoundTarget, DeployError, DeploymentInputs, OperationId, PreState, commit_deployment,
+    commit_deployment, BoundTarget, DeployError, DeploymentInputs, OperationId, PreState,
 };
 use marduk_core::ids::{InstalledRevisionId, MemberId, ProfileId, ProfileRevision};
 use marduk_core::profiles::{ProfileMember, ProfileSnapshot};
@@ -23,7 +23,7 @@ use marduk_core::root_identity::{Fingerprint, GameLayout, RootError, RootIdentit
 use marduk_core::targets::{RelativePath, RootRole, TargetFile};
 use marduk_storage::native_effects::{NativeEffects, ProofEvent};
 use marduk_storage::operation_journal::OperationJournal;
-use rusqlite::{Connection, params};
+use rusqlite::{params, Connection};
 use tempfile::TempDir;
 
 const LAYOUT: GameLayout = GameLayout {
@@ -431,16 +431,14 @@ fn restart_after_apply_before_ack_rolls_back_and_never_reapplies() {
     assert_eq!(journal.status(op).unwrap().unwrap().generation, None);
 
     // A second recovery in the resolved state is a no-op, not a replay.
-    assert!(
-        marduk_core::recovery::recover_pending(
-            &mut journal,
-            &mut port,
-            &fixture.installation,
-            &fixture.data,
-        )
-        .unwrap()
-        .is_none()
-    );
+    assert!(marduk_core::recovery::recover_pending(
+        &mut journal,
+        &mut port,
+        &fixture.installation,
+        &fixture.data,
+    )
+    .unwrap()
+    .is_none());
     assert_eq!(fs::read(fixture.target(WINNER)).unwrap(), BASE);
     assert!(!fixture.target(ONLY_A).exists());
 }
@@ -1302,7 +1300,7 @@ fn a_normal_exchange_still_settles_cleanly() {
 
 use std::os::unix::fs::MetadataExt;
 
-use marduk_core::deployment::{DeploymentMode, preview_deployment_mode};
+use marduk_core::deployment::{preview_deployment_mode, DeploymentMode};
 
 fn linked_identity(path: &Path) -> (u64, u64, u64) {
     let metadata = fs::metadata(path).unwrap();
@@ -1316,7 +1314,11 @@ impl Fixture {
     }
 
     fn staged_winner(&self) -> PathBuf {
-        self.app.join("revisions/7/payload/textures/winner.dds")
+        self.library(WINNER)
+    }
+
+    fn library(&self, relative: &str) -> PathBuf {
+        self.app.join("revisions/7/payload").join(relative)
     }
 }
 
@@ -1390,41 +1392,64 @@ fn ino_of(fingerprint: &Fingerprint) -> u64 {
 
 #[test]
 #[ignore = "requires TMPDIR on Btrfs"]
-fn hardlink_publication_links_the_operation_owned_stage() {
+fn hardlink_publication_links_the_library_file() {
     let fixture = Fixture::new();
     drop(fixture.journal());
     let mut port = fixture.hardlink_adapter();
-    let library = marduk_platform::effects::fingerprint_path(&fixture.staged_winner()).unwrap();
+    let library_path = fixture.staged_winner();
+    let only_library = fixture.library(ONLY_A);
+    let only_before = linked_identity(&only_library);
+    let library_before = linked_identity(&library_path);
 
-    // A new file: the public name is a link to the stage inode.
+    // A new file: the public name is the approved library inode and no
+    // operation-owned mod copy exists.
     let target = TargetFile {
         root: RootRole::Data,
         relative: RelativePath::parse(ONLY_A).unwrap(),
     };
     let bound = port.resolve_target(&target).unwrap();
     let step = prepare_forward(&mut port, &bound, 0, ONLY_A, PreState::Absent);
-    let (stage_ref, _) = step.staged.as_ref().unwrap();
+    let (stage_ref, sealed) = step.staged.as_ref().unwrap();
+    assert!(
+        !fixture
+            .effect_dir(step.op, step.ordinal)
+            .join("stage")
+            .exists(),
+        "prepare writes no mod stage copy"
+    );
     let outcome = port.publish_new_absent(&bound, *stage_ref);
     let EffectOutcome::Observed(evidence) = outcome else {
         panic!("expected a linked publication: {outcome:?}");
     };
-    let stage = fixture.effect_dir(step.op, step.ordinal).join("stage");
     let created = fixture.target(ONLY_A);
+    let (created_dev, created_ino, created_links) = linked_identity(&created);
     assert_eq!(
-        linked_identity(&created),
-        (linked_identity(&stage).0, linked_identity(&stage).1, 2)
+        (created_dev, created_ino),
+        (only_before.0, only_before.1),
+        "the public name is the approved library inode"
     );
-    assert_ne!(linked_identity(&created).1, ino_of(&library));
+    assert_eq!(
+        created_links, 2,
+        "the library file and the public name share one inode"
+    );
+    assert_eq!(
+        ino_of(sealed),
+        only_before.1,
+        "the sealed object is the library file"
+    );
+    assert_ne!(
+        only_before.1, library_before.1,
+        "the two library files are distinct inodes"
+    );
     assert_eq!(fs::read(&created).unwrap(), ONLY);
-    assert_eq!(fs::read(&stage).unwrap(), ONLY);
     assert_eq!(
         evidence.stage,
-        Artifact::Regular(step.staged.as_ref().unwrap().1.clone()),
-        "the stage stays as the second link"
+        Artifact::Regular(sealed.clone()),
+        "the sealed library object is what the step reports"
     );
 
     // An existing file: the original moves to the recorded displaced slot and
-    // the public name becomes a second link to the stage inode.
+    // the public name becomes another link to the same library inode.
     let target = TargetFile {
         root: RootRole::Data,
         relative: RelativePath::parse(WINNER).unwrap(),
@@ -1444,41 +1469,52 @@ fn hardlink_publication_links_the_operation_owned_stage() {
     let EffectOutcome::Observed(_) = outcome else {
         panic!("expected a linked exchange: {outcome:?}");
     };
-    let stage = fixture.effect_dir(step.op, step.ordinal).join("stage");
     let winner = fixture.target(WINNER);
+    let (winner_dev, winner_ino, winner_links) = linked_identity(&winner);
+    let (library_dev, library_ino, library_links) = linked_identity(&library_path);
     assert_eq!(
-        (linked_identity(&winner).0, linked_identity(&winner).1),
-        (linked_identity(&stage).0, linked_identity(&stage).1)
+        (winner_dev, winner_ino),
+        (library_dev, library_ino),
+        "the replaced name is the approved library inode"
     );
-    assert_eq!(linked_identity(&winner).2, 2);
+    assert_eq!(
+        (winner_links, library_links),
+        (2, 2),
+        "the replaced target and its library file share one inode"
+    );
     println!(
-        "hardlink primitive witness: target=(dev {}, ino {}, nlink {}) \
-         stage=(dev {}, ino {}, nlink {}) library_ino={}",
-        linked_identity(&winner).0,
-        linked_identity(&winner).1,
-        linked_identity(&winner).2,
-        linked_identity(&stage).0,
-        linked_identity(&stage).1,
-        linked_identity(&stage).2,
-        ino_of(&marduk_platform::effects::fingerprint_path(&fixture.staged_winner()).unwrap())
+        "hardlink direct-link witness: library=(dev {library_dev}, ino {library_ino}, \
+         nlink {library_links}) winner=(dev {winner_dev}, ino {winner_ino}, nlink {winner_links})"
     );
     assert_eq!(fs::read(&winner).unwrap(), POST);
     assert_eq!(
         fs::read(fixture.effect_dir(step.op, step.ordinal).join("displaced")).unwrap(),
         BASE
     );
-    assert_ne!(
-        ino_of(&marduk_platform::effects::fingerprint_path(&fixture.staged_winner()).unwrap()),
-        linked_identity(&winner).1
+    assert!(
+        !fixture
+            .effect_dir(step.op, step.ordinal)
+            .join("stage")
+            .exists(),
+        "no mod stage copy exists for the replaced target"
     );
 }
 
+/// A library file that already carries links from a previous target or a
+/// retained slot is a valid input; the link count is not a fixed shape.
 #[test]
 #[ignore = "requires TMPDIR on Btrfs"]
-fn hardlink_third_alias_is_unsupported_and_preserved() {
+fn hardlink_multi_link_library_is_accepted() {
     let fixture = Fixture::new();
     drop(fixture.journal());
     let mut port = fixture.hardlink_adapter();
+    let library_path = fixture.staged_winner();
+    let second_target = fixture.target("textures/second-target.dds");
+    fs::hard_link(&library_path, &second_target).unwrap();
+    let retained = fixture.temp_path().join("retained-winner.dds");
+    fs::hard_link(&library_path, &retained).unwrap();
+    assert_eq!(linked_identity(&library_path).2, 3);
+
     let target = TargetFile {
         root: RootRole::Data,
         relative: RelativePath::parse(WINNER).unwrap(),
@@ -1492,24 +1528,28 @@ fn hardlink_third_alias_is_unsupported_and_preserved() {
         WINNER,
         PreState::Regular(original.clone()),
     );
-    let (stage_ref, _) = step.staged.as_ref().unwrap();
+    let (stage_ref, sealed) = step.staged.as_ref().unwrap();
+    assert_eq!(
+        ino_of(sealed),
+        linked_identity(&library_path).1,
+        "a three-link library is accepted as the publication object"
+    );
     let outcome =
         port.replace_existing_retain_displaced(&bound, &original, *stage_ref, step.retain);
     assert!(matches!(outcome, EffectOutcome::Observed(_)));
+    assert_eq!(linked_identity(&fixture.target(WINNER)).1, ino_of(sealed));
+    assert_eq!(linked_identity(&library_path).2, 4);
 
-    let extra = fixture.temp_path().join("third-alias.dds");
-    fs::hard_link(fixture.target(WINNER), &extra).unwrap();
+    // A second target of the same library file is not a conflict: the step's
+    // own publication is still credited by identity.
     let evidence = port.inspect_step(&step);
-    assert!(
-        matches!(
-            evidence.target,
-            marduk_core::recovery::Observation::Unavailable(RootError::UnsupportedTarget(_))
-        ),
-        "a third alias is unsupported metadata, not a success: {evidence:?}"
+    assert_eq!(
+        evidence.target,
+        marduk_core::recovery::Observation::Regular(sealed.clone())
     );
-    assert_eq!(fs::read(&extra).unwrap(), POST);
-    assert!(fixture.target(WINNER).exists());
-    assert_eq!(linked_identity(&fixture.target(WINNER)).2, 3);
+    assert_eq!(fs::read(&second_target).unwrap(), POST);
+    assert_eq!(fs::read(&retained).unwrap(), POST);
+    assert_eq!(linked_identity(&library_path).2, 4);
 }
 
 #[test]
@@ -1518,6 +1558,7 @@ fn hardlink_interrupted_exchange_resumes_by_link() {
     let fixture = Fixture::new();
     drop(fixture.journal());
     let mut port = fixture.hardlink_adapter();
+    let library_path = fixture.staged_winner();
     let target = TargetFile {
         root: RootRole::Data,
         relative: RelativePath::parse(WINNER).unwrap(),
@@ -1532,8 +1573,8 @@ fn hardlink_interrupted_exchange_resumes_by_link() {
         PreState::Regular(original.clone()),
     );
     let directory = fixture.effect_dir(step.op, step.ordinal);
-    // The cut shape: the target name moved to the retain slot and the stage
-    // still holds the working inode.
+    // The cut shape: the target name moved to the retain slot, so neither the
+    // retain nor the library link exists at the public name yet.
     fs::rename(fixture.target(WINNER), directory.join("displaced")).unwrap();
     assert!(!fixture.target(WINNER).exists());
 
@@ -1544,19 +1585,22 @@ fn hardlink_interrupted_exchange_resumes_by_link() {
     };
     assert_eq!(fs::read(fixture.target(WINNER)).unwrap(), POST);
     assert_eq!(fs::read(directory.join("displaced")).unwrap(), BASE);
-    assert_eq!(fs::read(directory.join("stage")).unwrap(), POST);
     assert_eq!(
         (
             linked_identity(&fixture.target(WINNER)).0,
             linked_identity(&fixture.target(WINNER)).1
         ),
         (
-            linked_identity(&directory.join("stage")).0,
-            linked_identity(&directory.join("stage")).1
+            linked_identity(&library_path).0,
+            linked_identity(&library_path).1
         ),
-        "the resumed publication is a link to the stage inode, not a rename"
+        "the resumed publication is a link to the library inode, not a rename"
     );
     assert_eq!(linked_identity(&fixture.target(WINNER)).2, 2);
+    assert!(
+        !directory.join("stage").exists(),
+        "resuming writes no mod stage copy"
+    );
 }
 
 #[test]

@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use marduk_workspace::{Envelope, Op, Request, Workspace};
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use tempfile::TempDir;
 use zip_fixture::{ClassicZip, Record};
 
@@ -44,6 +44,16 @@ fn expect_error(envelope: Envelope<Value>) -> Value {
         Envelope::Ok { result, .. } => panic!("unexpected success: {result}"),
         Envelope::Error { error, .. } => serde_json::to_value(error).unwrap(),
     }
+}
+
+/// The one imported library payload for a relative target name.
+fn library_payload(app: &Path, relative: &str) -> PathBuf {
+    let revisions: Vec<PathBuf> = fs::read_dir(app.join("revisions"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .collect();
+    assert_eq!(revisions.len(), 1, "one imported revision");
+    revisions[0].join("payload").join(relative)
 }
 
 fn identity(path: &Path) -> (u64, u64, u64) {
@@ -223,12 +233,7 @@ impl Fixture {
     }
 
     fn staged_winner(&self) -> PathBuf {
-        let revisions: Vec<PathBuf> = fs::read_dir(self.app.join("revisions"))
-            .unwrap()
-            .map(|entry| entry.unwrap().path())
-            .collect();
-        assert_eq!(revisions.len(), 1, "one imported revision");
-        revisions[0].join("payload/textures/winner.dds")
+        library_payload(&self.app, WINNER)
     }
 
     fn marker(&self) -> PathBuf {
@@ -615,20 +620,24 @@ fn hardlink_publish_and_detach_process_cuts() {
                     "op": "deploy_apply",
                     "args": { "planId": "1" },
                 });
+                // Cut on the winner's own publication: its library file gains
+                // its second link when the public name is published, so this
+                // point does not depend on the planned publish order.
+                let library = library_payload(&app, WINNER);
                 let mut seen = 0;
                 let envelope = workspace.dispatch_streaming(
                     serde_json::from_value(plan).unwrap(),
                     |progress: Progress| {
                         if progress.phase == "applying" {
                             seen += 1;
-                            if seen == 3 {
-                                // All three links are published; no finalize.
+                            if fs::metadata(&library).unwrap().nlink() == 2 {
+                                // The winner link is published; no finalize.
                                 std::process::exit(71);
                             }
                         }
                     },
                 );
-                panic!("deploy did not reach the cut: {envelope:?}");
+                panic!("deploy did not reach the cut after {seen} steps: {envelope:?}");
             }
             "restore" => {
                 let request = Request::new(Op::Restore, json!({}));
