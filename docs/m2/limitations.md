@@ -1,0 +1,24 @@
+# M2 limitations and unproven claims
+
+Accepted gaps and evidence still to run. A row here is not a claim of support. Close a row only with
+the named run recorded in `docs/research/`.
+
+| Item | Kind | Impact | Closure |
+|---|---|---|---|
+| Full `plugins.txt`/INI transfer | unimplemented | `--settings full` refuses; only assets deploy | H01 settings packet |
+| Real Skyrim SE launch through the Steam/Proton route | not run | window, mod visibility, settings capture and Steamworks behaviour unproven | one approved installed launch |
+| Actual `SkyrimSE.exe` playback | not run | game start is not claimed from synthetic argv tests | same installed run |
+| Steam client presence/ownership during launch | not run | route refuses when no live client is evidenced; a real launch with the client is unproven | installed row |
+| Windows USVFS installed game/tool/capture | not run | connector is native-tested, the product route against an installed game is not | Windows VM with a real install |
+| Windows package and NTFS settings rows | not run | new settings work must repeat the Windows lane | Windows native run |
+| A01 installed acceptance and visual reference | open | desktop transport is wired but final installed UI is unaccepted | owner-approved reference and installed run |
+| Valve Proton aliases | deferred [D-16](../backlog-deferred.md) | custom `compatibilitytools.d` tools only; aliases refuse | later appinfo resolution |
+| Empty created `Data` parents after preview/Restore | accepted residual, [ADR 0012](../adr/0012-preview-parent-creation.md) | empty directories are not reclaimed | declared out of scope for now |
+| Exact directory topology on Restore | accepted residual | files return; empty directories may remain | not planned |
+| Prefix writes and files outside `Data`/settings | residual | capture never reads the prefix; those writes stay | declared capture boundary |
+| Concurrent Steam launch of the same game | residual | no cross-process lock | limitation; single client owns the catalog |
+| Real power-cut recovery | not run | process cuts are tested; power loss is not | deferred evidence |
+| ext4 and Btrfs cross-subvolume | not run | declared out of the qualified layouts | out of scope |
+| Copy as a deployment mode | retired by ADR 0010 | Copy is never selectable or a fallback | keep retired; internal copy primitives remain |
+| Flatpak and UMU routes | unqualified | refuse rather than fall back | later route qualification |
+| Native game/tool route after the Proton change | not run | the Proton route supersedes the old bare routes for Skyrim | installed row |

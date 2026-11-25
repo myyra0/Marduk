@@ -1,0 +1,49 @@
+# M2 documents
+
+The M2 slice is the Skyrim SE desktop essentials workflow. Start with the
+[status](status.md), then the [open limitations](limitations.md). Packet order and dispatch rules
+live in the [M2 index](../superpowers/plans/2026-11-23-m2-desktop-essentials.md); packet status,
+models and evidence links live in the
+[deployment ledger](../superpowers/plans/2026-11-24-deployment-backends-ledger.md).
+
+## Packet briefs
+
+| Packet | Brief |
+|---|---|
+| B00 | [deployment backends plan](../superpowers/plans/2026-11-24-deployment-backends.md#b00--baseline-and-routing) |
+| G01 | [discovery and registration](../superpowers/plans/m2/g01-discovery.md) |
+| P01 | [editable profiles](../superpowers/plans/m2/p01-profiles.md) |
+| I01 | [local archives and installation](../superpowers/plans/m2/i01-local-install.md) |
+| H01 | [Linux physical Hardlink](../superpowers/plans/m2/h01-hardlink.md) |
+| H01 settings | [settings/plugin oracle](h01-settings.md) |
+| V01 | [Linux private view](../superpowers/plans/m2/v01-linux-view.md), [Steam/Proton route](../superpowers/plans/m2/v01-proton-route.md) |
+| V02 | [Windows USVFS](../superpowers/plans/m2/v02-windows-usvfs.md), [connector](../superpowers/plans/m2/v02-connector.md) |
+| A01 | [desktop acceptance](../superpowers/plans/m2/a01-desktop-acceptance.md) |
+| D01 | [historical copy/settings reference](../superpowers/plans/m2/d01-copy.md) |
+
+## Evidence
+
+| Run | Record |
+|---|---|
+| Deployment baseline and mode routing | [2026-11-24](../research/2026-11-24-deployment-baseline.md) |
+| Hardlink native results | [2026-11-24](../research/2026-11-24-h01-hardlink.md) |
+| M2 native results | [m2-native-results](../research/m2-native-results.md) |
+| Linux private view | [2026-11-24](../research/2026-11-24-v01-linux-view.md) |
+| Windows USVFS | [2026-11-24](../research/2026-11-24-v02-usvfs.md) |
+| Desktop clients and installed rows | [2026-11-24](../research/2026-11-24-a01-clients.md) |
+| Real installed Skyrim hardlink/restore | [2026-11-25](../research/2026-11-25-a01-installed.md) |
+| Settings/plugin transfer | [2026-11-24 h01 settings](h01-settings-evidence.md) |
+
+## Review record
+
+| Review | Result |
+|---|---|
+| I01 archive/install lanes | DeepSeek PASS, Sol PASS |
+| H01 missing-parent correction | Sol PASS; ADR 0012 |
+| A01 transport wiring | independent review of eight findings: all resolved |
+| V01 Steam/Proton risk review | Sol blocked on the cleared session environment; fixed `93a8392`; focused confirmation resolved |
+| V02 connector | native x64/x86 rows accepted; installed rows open |
+| H01 settings | pending frozen oracle |
+
+Reviewers receive the frozen brief, the exact diff and command outcomes. A writer never approves its
+own change. Supporting transcripts stay out of the reviewer brief.

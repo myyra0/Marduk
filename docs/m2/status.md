@@ -1,0 +1,59 @@
+# M2 status
+
+M2 is the Skyrim SE desktop essentials slice: onboarding, editable profiles and mods, local
+install, physical and private-view deployment, and a managed launch. It is not accepted. This
+page records what is delivered, what is open, and where the evidence lives.
+
+## Task list
+
+| Packet | Deliverable | State |
+|---|---|---|
+| B00 | Approval, routing and shared M2 contract | accepted |
+| G01 | Steam discovery and installation registration | implemented; acceptance row pending |
+| P01 | Editable profiles, mod folders and document authority | accepted `ce37672` |
+| I01 | Local archives and installation (ZIP, 7z, TAR) | accepted `9489a6f` |
+| H01 | Linux Hardlink assets, missing-parent correction | accepted `958dd59`; settings/plugins row open |
+| V01 | Linux private view and Steam/Proton managed route | route implemented `93a8392`, synthetic tests and Sol PASS; real installed launch open |
+| V02 | Windows USVFS connector | connector accepted `e318d5b`; installed game/tool/capture rows open |
+| A01 | Desktop transport, CLI and installed acceptance | functional clients wired `77288f1`; installed/visual acceptance open |
+| H01-settings | Full `plugins.txt`/INI transfer, save-back and recovery | next; frozen oracle first |
+| D01 | Historical copy/settings reference | superseded as written; settings section carried by H01 |
+| L01 | Running-game guard | observation guard carried by H01/A01 |
+
+## What is still open
+
+| Item | Kind | Blocks "M2 accepted"? |
+|---|---|---|
+| Full settings/plugin transfer (`--settings full`) | unimplemented | yes |
+| Real installed Skyrim SE launch through the Proton route (window, mods visible, capture) | not run | yes |
+| Actual `SkyrimSE.exe` playback/open row | not run | yes |
+| Windows USVFS installed game/tool/capture rows | not run | yes |
+| Windows package routes and native NTFS evidence for new settings work | not run | yes |
+| A01 installed acceptance and approved visual reference | open | yes |
+| Steam/Proton display, Steamworks, overlay and no-relaunch evidence | not run | yes |
+| Valve Proton alias resolution | deferred, [D-16](../backlog-deferred.md) | no; declared limitation |
+| Empty `Data` parent directories left after preview/Restore | accepted residual, [ADR 0012](../adr/0012-preview-parent-creation.md) | no; declared residual |
+
+No launch is claimed from synthetic argv tests. A green workspace or a static filesystem check is
+not installed evidence.
+
+## Next actions
+
+1. Freeze the H01 settings/plugin oracle: exact `plugins.txt` bytes, enable/order rules, INI
+   save-back, restore retention, missing-master refusal and recovery cuts.
+2. Implement full settings transfer in the existing journal, then run Linux and Windows synthetic
+   and process-cut lanes; independent review.
+3. Run the remaining V02 installed rows and the real Proton/Skyrim launch row.
+4. Finish A01 installed acceptance and the owner visual gate.
+5. Update qualification and inventory only from executed evidence, then run the whole-branch review.
+
+## The documents
+
+| File | What it is for |
+|---|---|
+| [README](README.md) | Index of M2 plans, evidence and review records |
+| [limitations](limitations.md) | Accepted limitations and unproven claims, with closure |
+| [deployment ledger](../superpowers/plans/2026-11-24-deployment-backends-ledger.md) | Packet status, models, evidence links and rulings |
+| [M2 index](../superpowers/plans/2026-11-23-m2-desktop-essentials.md) | Packet order and dispatch constraints |
+| [contracts](../contracts/) | Normative behaviour for deployment, views and recovery |
+| [research](../research/) | Run records and source crosswalks |
