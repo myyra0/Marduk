@@ -1,6 +1,6 @@
 # M2 deployment and managed-launch contract
 
-**Status:** Frozen by B00, 2026-11-24, against [ADR 0010](../adr/0010-deployment-modes.md) and [ADR 0008](../adr/0008-direct-mod-linking.md). This is the typed boundary H01, V01, V02 and A01 share. It extends the [M1 recovery contract](m1-recovery.md); it does not restate its guarantees.
+**Status:** Frozen by B00, 2026-11-24, aligned by P01, 2026-11-25, against [ADR 0010](../adr/0010-deployment-modes.md), [ADR 0008](../adr/0008-direct-mod-linking.md) and [ADR 0011](../adr/0011-m2-file-backed-resolution.md). This is the typed boundary H01, V01, V02 and A01 share. It extends the [M1 recovery contract](m1-recovery.md); it does not restate its guarantees.
 
 ## Modes
 
@@ -18,8 +18,8 @@ Existing `deploy_preview`, `deploy_apply`, `restore`, `recover` and `operation` 
 
 | Request | Addition |
 |---|---|
-| `deploy_preview {atRevision, mode, settings}` | `mode` and `settings` are required for a new plan; the preview echoes both. A plan is bound to the selected installation/data identities exactly as in M1. |
-| `deploy_apply {planId}` | Uses the recorded mode/settings. A reopened plan whose recorded installation/data root no longer matches returns `TargetUnavailable`; a changed profile revision or source fingerprint returns `StalePlan`. No re-resolution and no mode substitution. |
+| `deploy_preview {atRevision, mode, settings}` | `mode` and `settings` are required for a new plan; the preview echoes both. `atRevision` is the scoped profile token. A plan is bound to the selected installation/data identities exactly as in M1, resolves one validated live `mods/<modId>/` inventory, and binds each reviewed winner by mod ID, exact source spelling, identity, length and SHA-256. A preview writes nothing: it resolves the existing destination parent under the verified Data root and refuses a missing parent. |
+| `deploy_apply {planId}` | Uses the recorded mode/settings. A reopened plan whose recorded installation/data root no longer matches returns `TargetUnavailable`; a changed profile token, inventory seal, source identity/length/digest or destination pre-state returns `StalePlan` (or `RecoveryConflict` for a changed destination). Apply re-observes before effects; it never updates the approved intents, re-resolves a winner or substitutes a mode. |
 | `restore {installationId}` | Restores the recorded generation regardless of current selection, as in M1. |
 | `recover {installationId}` | Reconciles the one recorded pending operation for that installation, as in M1. |
 
@@ -42,18 +42,36 @@ Hardlink invariants (frozen for H01):
 
 Private invariants (frozen for V01/V02):
 
-- Prepare from one bound installation/profile snapshot. Mod files are linked or exposed directly, never copied into the view; a write to an existing mod file changes that mod in place, as under the reference ([ADR 0008](../adr/0008-direct-mod-linking.md)). New files are captured to the profile-owned output role. On Linux a shadow keeps its own copy of vanilla files, so a vanilla edit changes only that view and is captured; the clean install is never an effect destination. The logged-in user can still read the view outside the managed process only where the platform route exposes it; the clean install stays the default outside the route.
+- Prepare from one bound installation/profile snapshot. Mod files are linked or exposed directly from `mods/<modId>/`, never copied into the view; a write to an existing mod file changes that mod in place, as under the reference ([ADR 0008](../adr/0008-direct-mod-linking.md)). New files are captured to `profiles/<profileId>/output/`. On Linux a shadow keeps its own copy of vanilla files, so a vanilla edit changes only that view and is captured; the clean install is never an effect destination. The logged-in user can still read the view outside the managed process only where the platform route exposes it; the clean install stays the default outside the route.
 - A recorded mod link is skipped by its prepared identity, not by name: while the view file still carries the recorded `(dev, ino)` the bytes stay in the mod, and a different inode at that path (a temp file renamed over it, or a delete then create) is captured to the output role. Capture replaces an output file only from a completed temporary file in that output directory; a reparse-point destination or parent is refused, not followed.
 - Capture is bound to the recorded launch and launching profile, even if the current selection changes. Capture runs once after observed exit; on a cut it either retains the exact output once or preserves the tree and reports `pending`/`blocked`.
 - `Busy` is returned when a physical plan is pending/active on the same root. A private route does not auto-Restore.
 - A missing wrapper, prerequisite, binding or executable fails before spawn; the plain game is never launched as a substitute.
 
-Stable error outcomes for private routes: `UnsupportedTarget` (unqualified mode/platform/route), `Busy` (physical work on the root), `StalePlan` (changed profile revision, selection or reviewed library fingerprint before prepare), `TargetUnavailable` (missing installation/executable), `InvalidPath`, `RecoveryConflict` (unprovable ownership after a cut), `LaunchFailed` (spawn refused or uncertain) and `Io`. New codes are added only by the owning packet and are listed in its brief.
+Stable error outcomes for private routes: `UnsupportedTarget` (unqualified mode/platform/route), `Busy` (physical work on the root), `StalePlan` (changed scoped profile token, selection or reviewed library fingerprint before prepare), `TargetUnavailable` (missing installation/executable), `InvalidPath`, `RecoveryConflict` (unprovable ownership after a cut), `LaunchFailed` (spawn refused or uncertain) and `Io`. New codes are added only by the owning packet and are listed in its brief.
+
+## Editable profiles and route projections (P01)
+
+| Request | Result / exact mutation |
+|---|---|
+| `list_profiles {installationId}` | `ProfileHeader[]` in ascending ID, including hidden registrations. |
+| `profile_view {profileId}` | `ProfileView {profile, modlistAt, rows}` reread from the documents. Refresh calls it again. |
+| `select_profile {installationId, profileId}` | `ProfileView`; changes that installation's selection only. A profile of another installation is `InvalidRequest`. |
+| `create_profile {installationId, name}` | New empty `ProfileView`; the installation's first profile is its Default. |
+| `copy_profile {profileId, name}` | New `ProfileView`: fresh member IDs, same mod IDs, order and metadata, source INIs and `loadorder.txt`. |
+| `edit_profile {profileId, at, patch}` | `ProfileHeader`; `at` is the `profile.toml` hash. Unlocking is its own request. |
+| `remove_profile {profileId, at}` | `{removedProfileId, selectedProfileId}`; `at` is the `profile.toml` hash. Default, locked and in-use profiles are refused; removing the selected profile selects its installation's Default. |
+| `edit_modlist {profileId, at, edit}` | `ProfileView`; `at` is the `modlist.toml` hash. A locked profile returns `ProfileLocked`; a bad reorder returns `InvalidOrder`. |
+| `order {atRevision, memberIds}` | Retains the mod-only projection. `memberIds` is a complete permutation of the current mod rows by member ID; separators keep their slots and every locked separator's prefix set is unchanged. |
+
+`ProfileHeader.at` and `ProfileView.modlistAt` are the raw 64-character lowercase SHA-256 of the exact document bytes. `status.profile` is the selected profile projection or `null` when unconfigured or unreadable; `profileError` carries the typed reason and display path for the latter, and never blocks Restore, Recover, `operation` or launch cleanup. `activeProfileId` is the profile recorded by the active generation, independent of the current selection. `status.profile.revision` is the scoped token defined by [ADR 0011](../adr/0011-m2-file-backed-resolution.md); it is opaque and never a decimal counter.
+
+Documents are UTF-8 TOML with unknown app fields and malformed or missing registered documents returning `InvalidProfileFile` with the display path. No read rewrites or reseeds a document. `ImportPreview` binds the selected profile, its scoped token and the picker handle; `ImportApply` re-observes the stage, checks that selection and token, and publishes only `modlist.toml` after moving the staged payload to `mods/<modId>`. A cut after the recorded intent is `ImportNotPrepared` on retry. With no selected installation, both import routes return `TargetUnavailable`; with no qualified stage, `StageUnavailable`. Replace, Reinstall, Discard and additional archive decoders belong to the reader packet.
 
 ## Owned paths and isolation
 
 - Physical vanilla pre-images, backups and retained artifacts stay under the operation directory beneath the app-owned `effects/` root, or a checked slot in the target's link domain as the packet proves. A mod publication has no working source copy.
-- Private views live under `app_data/views/<launchId>/` and are recorded in the catalog with their installation/profile/launch identity. Captured new files land in the launching profile's output role; a game or tool that edits an existing mod file changes that mod in place, as under the reference ([ADR 0008](../adr/0008-direct-mod-linking.md)).
+- Private views live under `app_data/views/<launchId>/` and are recorded in the catalog with their installation/profile/launch identity. Captured new files land in `profiles/<profileId>/output/`; a game or tool that edits an existing mod file changes that mod in place, as under the reference ([ADR 0008](../adr/0008-direct-mod-linking.md)).
 - `core` sees only typed intents, identities and outcomes. `platform` owns link/link-domain and view primitives; `storage` owns journal/view records and recovery references; `workspace` composes them for CLI and Tauri.
 
 ## Test commands (frozen)

@@ -1,0 +1,29 @@
+# ADR 0011: File-backed profile resolution cutover
+
+**Date:** 2026-11-25
+
+**Status:** Accepted. Implements [ADR 0007](0007-editable-profiles-and-mod-folders.md) and [ADR 0008](0008-direct-mod-linking.md) for the M2 profile and deployment inputs. Supersedes the SQL membership, revision-counter and `revisions/<id>/payload` lookup described in the M1 contracts for any M2 catalog. The deployment-mode matrix in [ADR 0010](0010-deployment-modes.md) is unchanged.
+
+## Decision
+
+A fresh M2 catalog (schema version 8) is the only catalog this build opens. A previous nonempty layout is refused before configuration: no migration, no reseed, no marker adoption. `crates/storage/migrations/{0001,0002,0004,0005}` describe the fresh layout; `schema.rs` stamps version 8.
+
+`profiles/<profileId>/profile.toml` and `modlist.toml` are the authority for a profile's header and ordered rows. Payload is directly `mods/<modId>/<Data-relative path>`; `revisions/<importId>/{archive,payload/}` is private ZIP staging and import evidence, never a lookup or fallback for installed content. SQLite registers stable identities (`profiles`, `mods`), the per-installation selection, the committed ID high-water marks, import receipts and reviewed plan/journal/view evidence. It mirrors no editable membership, order, name or enabled bit.
+
+A row is `(memberId, modId)`; `memberId` identifies an ordered row and `modId` identifies shared editable payload. Two rows may reference one mod, and their names, notes and enabled flags are independent. Copy allocates fresh row IDs, keeps order and metadata, and shares mod IDs. Remove unlinks membership only. App allocation is a committed high-water mark advanced past the highest row ID in a document it extends or copies; a failed allocation is burned and a removed row ID is not reused. A caller that manually reuses a removed ID is not an app allocation.
+
+`ProfileHeader.at` and `ProfileView.modlistAt` are the lowercase SHA-256 of the exact document bytes. The profile-scoped token exposed as `status.profile.revision`, and accepted as `atRevision`/`revision`/`expectedRevision`, is SHA-256 over the ASCII tag `marduk-profile-revision-v1`, a zero byte, the 8-byte little-endian profile ID and the 32 raw `modlist.toml` digest bytes. Plans, import reservations and private records persist all 32 bytes. The token is opaque to clients. It separates two profiles whose modlists are byte-identical; it is not proof of intervening history, so a byte-identical no-op or a restoration of the same bytes has the same token.
+
+Deploy and launch review one validated live inventory. The inventory walk opens each enabled registered folder with no-follow directory and regular-leaf checks, refuses an unavailable or rebound folder, symlink, reparse point, special object or invalid relative path, and seals the exact set of `(modId, relative path)` it saw. Resolution runs over those manifests via `core::resolve_files`, keyed by `ModId`. Each reviewed winner is bound by mod ID, exact source spelling, native identity, length and SHA-256. Apply re-observes the seal and every recorded source before effects and returns `StalePlan` on any difference; it never updates the approved intents or silently picks a new winner. Existing physical generations keep using their sealed intents and recorded sources for Restore and Recover, even after the modlist or a mod folder changes.
+
+ZIP Append publication is the only import route this packet reconnects. Under the library gate it records a non-replayable publication intent, moves the complete staged payload directory to a freshly allocated `mods/<modId>` without replacement, registers the folder, publishes only `modlist.toml` as the visibility point, and then commits the immutable success receipt. A cut after intent and before receipt is `ImportNotPrepared` on retry, with refresh and a new preview; it is never resumed or inferred. A possibly published folder is kept and is not reclaimed by stage reconciliation. Replace, Reinstall, Discard, additional decoders, Data remapping and the import wire belong to the archive reader packet.
+
+Document writes are one complete sibling document, checked against the caller's `at`, flushed, and published by a checked sibling replacement: on Linux `renameat2(RENAME_EXCHANGE)` with the previous document retained at the exchange name through the directory sync; on Windows one checked `MoveFileExW(MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)` after a flushed retained pre-image, with no `COPY_ALLOWED`. A pre-publication refusal leaves the old document at its name; a post-publication flush or reread failure keeps the previous bytes at the retained name, reports uncertainty and requires a reread. There is no delete-then-rename, cross-document transaction, watcher, automatic restore or payload reclamation.
+
+A preview writes nothing: it resolves the existing destination parent inside the verified Data root and refuses a missing parent, so the reviewed parent identity is the directory the effect will use. The apply then re-resolves the same bound parent and refuses a moved root or changed inventory.
+
+## Consequences
+
+New, removed and hand-edited files are visible on the next preview. A manual edit to a shared mod changes every profile that references it on its next deploy or launch; there is no per-edit history or M1 conversion. Two profiles with identical modlists share a token but not an identity. A catalog written by an earlier layout must be recovered or restored with the build that wrote it.
+
+**Cost if wrong:** the cutover removes SQL as a recovery source for current membership. If a regression loses a document, the previous bytes are only at the retained name a failed write reported; there is no automatic reconstruction. A missing or malformed document refuses edits for that profile and is reported by path, while Restore, Recover and launch cleanup continue from recorded evidence.

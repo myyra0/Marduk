@@ -1,6 +1,8 @@
 # M2-P01 worker brief: editable profiles
 
-**Dispatch gate:** G01 green; planner freezes tests and the TOML dependency pin before dispatch. P01 owns current profile data, not archive readers, public effects, or React. Read the [M2 design](../../specs/2026-11-23-m2-desktop-essentials-design.md).
+**Executed.** The [dated cutover ruling](../../../adr/0011-m2-file-backed-resolution.md) records the delivered authority, tokens, write boundary and publication route.
+
+**Dispatch gate:** G01 green; the [2026-11-25 reconciliation](p01-reconciliation.md) supersedes this brief's blanket refusal of old import/deploy mutations. Planner freezes the wire acceptance tests and the TOML dependency pin before dispatch; the reconciliation authorizes fixture/plumbing migration in the named existing test files while preserving their assertions. P01 owns current profile data, not archive readers, public effects, or React. Read the [M2 design](../../specs/2026-11-23-m2-desktop-essentials-design.md).
 
 ## Files and authority
 
@@ -68,3 +70,8 @@ Each installation starts with a Default on its first profile initialization. For
 - [ ] `ordered_rows_respect_locked_separators`: start `[A, B, S locked, C]`; `[B, A, S, C]` succeeds; `[C, A, S, B]` and a duplicate ID fail unchanged. Batch edits affect submitted rows only.
 - [ ] `copies_inis_as_opaque_files`: baseline `SkyrimPrefs.ini = baseline\n`; New has `baseline\n`; Copy A with `changed\n` has `changed\n`; absent `SkyrimCustom.ini` remains absent. No live writes.
 - [ ] Run `cargo test --locked -p marduk-storage` and `cargo test --locked -p marduk-workspace --test m2_profiles`. `cargo test --locked -p marduk-core --test priority` remains green. Record any planned M1 test replacements in the planner's red run; never remove an unrelated recovery assertion to make P01 pass.
+
+
+## Reconciliation (2026-11-25)
+
+[Dispatch basis and decisions](p01-reconciliation.md). It supersedes the sentence above that routes old import/deploy mutations to `UnsupportedTarget`: the accepted deployment lane already reads membership, so P01 reconnects ZIP Append publication and the retained `order` route to `modlist.toml`. Mod identity is registered independently of installed revisions; payload is `mods/<modId>/<relative>`; deploy and launch review live folders and bind exact reviewed bytes. Existing test assertions stay; fixture and plumbing changes are authorized and are reviewed against the reconciliation table.
