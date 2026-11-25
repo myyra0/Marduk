@@ -339,12 +339,21 @@ fn one_step_apply_before_ack_recovers_once_and_preserves_bytes() {
     )
     .unwrap();
     let at_revision = fixture.token();
+    let profile = expect_ok(
+        fixture
+            .workspace
+            .dispatch(Request::new(Op::Status, json!({}))),
+    )["profile"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
     let prepared = expect_ok(fixture.workspace.dispatch(Request::new(
         Op::ImportPreview,
         json!({
-            "zip": zip.to_str().unwrap(),
-            "name": "One step",
-            "atRevision": at_revision,
+            "archive": zip.to_str().unwrap(),
+            "profileId": profile,
+            "at": at_revision,
+            "target": { "kind": "append", "name": "One step" },
         }),
     )));
     let imported = expect_ok(fixture.workspace.dispatch(Request::new(
@@ -451,12 +460,21 @@ fn hardlink_interrupted_exchange_recovers_through_the_route() {
     )
     .unwrap();
     let at_revision = fixture.token();
+    let profile = expect_ok(
+        fixture
+            .workspace
+            .dispatch(Request::new(Op::Status, json!({}))),
+    )["profile"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
     let prepared = expect_ok(fixture.workspace.dispatch(Request::new(
         Op::ImportPreview,
         json!({
-            "zip": zip.to_str().unwrap(),
-            "name": "Hardlink cut",
-            "atRevision": at_revision,
+            "archive": zip.to_str().unwrap(),
+            "profileId": profile,
+            "at": at_revision,
+            "target": { "kind": "append", "name": "Hardlink cut" },
         }),
     )));
     let imported = expect_ok(fixture.workspace.dispatch(Request::new(

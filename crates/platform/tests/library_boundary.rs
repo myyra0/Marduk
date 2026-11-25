@@ -151,7 +151,7 @@ fn redirect_during_owner_record_is_refused_before_payload_write() {
     assert_eq!(fs::read_dir(&outside).unwrap().count(), 0);
     let revision = real.join("1");
     assert!(revision.is_dir());
-    assert!(!revision.join("archive.zip").exists());
+    assert!(!revision.join("archive").exists());
 }
 
 #[test]
@@ -231,7 +231,7 @@ fn valid_private_root_stages_and_reobserves() {
         fs::metadata(&revision).unwrap().permissions().mode() & 0o777,
         0o700
     );
-    assert!(revision.join("archive.zip").is_file());
+    assert!(revision.join("archive").is_file());
     assert_eq!(
         fs::read(revision.join("payload").join(FILE)).unwrap(),
         BYTES
@@ -291,7 +291,7 @@ fn reobserve_refuses_a_revision_redirected_after_stage_open() {
         "{error:?}"
     );
     assert_eq!(fs::read_dir(&outside).unwrap().count(), 0);
-    assert!(real.join("archive.zip").is_file());
+    assert!(real.join("archive").is_file());
 }
 
 #[test]
@@ -323,6 +323,6 @@ fn reclaim_refuses_a_revision_redirected_after_stage_open() {
         "{error:?}"
     );
     assert_eq!(fs::read_dir(&outside).unwrap().count(), 0);
-    assert!(real.join("archive.zip").is_file());
+    assert!(real.join("archive").is_file());
     assert!(real.join("payload").join(FILE).is_file());
 }

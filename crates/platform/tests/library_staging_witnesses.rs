@@ -176,7 +176,7 @@ fn staged_revision_keeps_real_bytes_private_and_reobserves_after_reopen() {
             assert!(output.status.success(), "icacls must succeed");
         }
     }
-    assert!(revision.join("archive.zip").is_file());
+    assert!(revision.join("archive").is_file());
     assert_eq!(
         fs::read(revision.join("payload").join(FILE)).unwrap(),
         BYTES
@@ -379,5 +379,5 @@ fn reobserve_refuses_a_revision_redirected_while_unbound() {
     let mut stage = NativeStage::open(&root).unwrap();
     assert_refused(stage.reobserve(&guard, receipt.evidence()).unwrap_err());
     assert_eq!(fs::read_dir(&outside).unwrap().count(), 0);
-    assert!(real.join("archive.zip").is_file());
+    assert!(real.join("archive").is_file());
 }

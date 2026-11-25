@@ -176,9 +176,13 @@ impl Fixture {
     }
 
     fn send(&mut self, op: &str, mut args: Value) -> Envelope<Value> {
-        if args.get("atRevision") == Some(&json!("0")) {
+        if args.get("atRevision") == Some(&json!("0")) || args.get("at") == Some(&json!("0")) {
             let token = self.token();
-            args["atRevision"] = json!(token);
+            if args.get("atRevision").is_some() {
+                args["atRevision"] = json!(token);
+            } else {
+                args["at"] = json!(token);
+            }
         }
         self.workspace
             .dispatch(serde_json::from_value(json!({ "op": op, "args": args })).unwrap())
@@ -210,9 +214,18 @@ impl Fixture {
             .bytes,
         )
         .unwrap();
+        let profile = expect_ok(self.send("status", json!({})))["profile"]["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
         let prepared = expect_ok(self.send(
             "import_preview",
-            json!({ "zip": zip.to_str().unwrap(), "name": "View", "atRevision": "0" }),
+            json!({
+                "archive": zip.to_str().unwrap(),
+                "profileId": profile,
+                "at": "0",
+                "target": { "kind": "append", "name": "View" },
+            }),
         ));
         let imported = expect_ok(self.send("import_apply", json!({ "importId": prepared["id"] })));
         let ordered = expect_ok(self.send(

@@ -280,7 +280,12 @@ fn selection_change_keeps_archive_tokens() {
         send(
             workspace,
             "import_preview",
-            json!({ "selectionId": token, "name": "Example", "atRevision": at_revision }),
+            json!({
+                "selectionId": token,
+                "profileId": b_id,
+                "at": at_revision,
+                "target": { "kind": "append", "name": "Example" },
+            }),
         )
     };
     let first = match preview(&mut workspace) {
@@ -291,7 +296,7 @@ fn selection_change_keeps_archive_tokens() {
     // unqualified stage refuses before the handle is consumed, so the handle
     // is still available for another preview.
     let expected = match first {
-        Code::InvalidContainer => Code::InvalidRequest,
+        Code::UnsupportedContainer | Code::InvalidContainer => Code::InvalidRequest,
         Code::StageUnavailable => Code::StageUnavailable,
         other => panic!("unexpected first preview result: {other:?}"),
     };

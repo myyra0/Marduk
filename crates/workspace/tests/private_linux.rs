@@ -169,9 +169,18 @@ impl Fixture {
         )
         .unwrap();
         let at_revision = self.token();
+        let profile = expect_ok(self.send("status", json!({})))["profile"]["id"]
+            .as_str()
+            .expect("status carries the selected profile")
+            .to_owned();
         let prepared = expect_ok(self.send(
             "import_preview",
-            json!({ "zip": zip.to_str().unwrap(), "name": "View", "atRevision": at_revision }),
+            json!({
+                "archive": zip.to_str().unwrap(),
+                "profileId": profile,
+                "at": at_revision,
+                "target": { "kind": "append", "name": "View" },
+            }),
         ));
         let imported = expect_ok(self.send("import_apply", json!({ "importId": prepared["id"] })));
         let ordered = expect_ok(self.send(

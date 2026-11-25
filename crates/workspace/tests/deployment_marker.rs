@@ -43,12 +43,14 @@ fn setup(workspace: &mut Workspace, game: &Path) {
 fn arrange_pair(workspace: &mut Workspace, zip: &Path) -> String {
     let status = expect_ok(workspace.dispatch(Request::new(Op::Status, json!({}))));
     let at_revision = status["profile"]["revision"].as_str().unwrap().to_owned();
+    let profile = status["profile"]["id"].as_str().unwrap().to_owned();
     let prepared = expect_ok(workspace.dispatch(Request::new(
         Op::ImportPreview,
         json!({
-            "zip": zip.to_str().unwrap(),
-            "name": "Marker pair",
-            "atRevision": at_revision,
+            "archive": zip.to_str().unwrap(),
+            "profileId": profile,
+            "at": at_revision,
+            "target": { "kind": "append", "name": "Marker pair" },
         }),
     )));
     let imported = expect_ok(workspace.dispatch(Request::new(

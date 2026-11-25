@@ -13,7 +13,7 @@ mod library_contract {
     use marduk_core::targets::RootRole;
     use sha2::{Digest, Sha256};
 
-    use super::super::{Catalog, ModlistEdit};
+    use super::super::{Catalog, ModlistEdit, identity_mapping};
     use super::zip_fixture::{ClassicZip, Record};
 
     const FILE: &str = "textures/synthetic.dds";
@@ -160,37 +160,29 @@ mod library_contract {
         let root = tmp.path();
         let (mut catalog, profile) = open(root);
         let (a, member, mod_a) = publish_a(&mut catalog, profile);
-        let b = prepare(&mut catalog, profile, ImportTarget::Replace { member }, B).id;
-        assert_ne!(a, b);
-        assert_eq!(state(&catalog, b).0, "prepared");
-        assert_eq!(members(&mut catalog, profile), [(member, mod_a, true)]);
-        assert_payload(root, b, B);
+        let archive = zip(B);
+        let revision = catalog.profile_token(profile).unwrap();
+        assert_eq!(
+            catalog
+                .prepare_reinstall_mapped(
+                    archive.as_slice(),
+                    BeginImport {
+                        profile,
+                        expected_revision: revision,
+                        target: ImportTarget::Replace { member },
+                    },
+                    [0u8; 32],
+                    identity_mapping,
+                )
+                .unwrap_err(),
+            ImportError::StageChanged
+        );
 
-        // This packet publishes ZIP appends only; the prepared Replace is left
-        // as a receipt and the visible modlist is not rewritten.
-        let before = std::fs::read(
-            root.join("profiles")
-                .join(profile.get().to_string())
-                .join("modlist.toml"),
-        )
-        .unwrap();
-        assert_eq!(
-            catalog.publish_import(b).unwrap_err(),
-            ImportError::UnsupportedTarget
-        );
+        // The digest mismatch publishes nothing and preserves the row, the
+        // previous revision's payload and the displaced folder.
         assert_eq!(published(&catalog), [sql_id(a)]);
-        assert_eq!(state(&catalog, b).0, "prepared");
-        assert_eq!(
-            std::fs::read(
-                root.join("profiles")
-                    .join(profile.get().to_string())
-                    .join("modlist.toml"),
-            )
-            .unwrap(),
-            before
-        );
+        assert_eq!(members(&mut catalog, profile), [(member, mod_a, true)]);
         assert_published(root, mod_a, A);
-        let _ = token(&catalog, profile);
     }
 
     #[test]
@@ -346,7 +338,8 @@ mod library_contract {
             members(&mut catalog, profile),
             [(member_a, mod_a, true), (member_b, mod_b, true)]
         );
-        // A prepared Replace changes no row, no order and no shared folder.
+        // Replace republishes only the chosen member's mod identity and keeps
+        // every other row, its order and the displaced folder.
         let c = prepare(
             &mut catalog,
             profile,
@@ -356,18 +349,18 @@ mod library_contract {
         .id;
         assert_ne!(a, c);
         assert_ne!(b, c);
-        assert_eq!(published(&catalog), [sql_id(a), sql_id(b)]);
-        assert_eq!(
-            catalog.publish_import(c).unwrap_err(),
-            ImportError::UnsupportedTarget
-        );
+        let replaced = catalog.publish_import(c).unwrap();
+        assert_eq!(replaced.members.len(), 2);
+        assert_eq!(replaced.members[0].id, member_a);
+        let mod_c = replaced.members[0].mod_id;
+        assert_ne!(mod_c, mod_a);
         assert_eq!(
             members(&mut catalog, profile),
-            [(member_a, mod_a, true), (member_b, mod_b, true)]
+            [(member_a, mod_c, true), (member_b, mod_b, true)]
         );
         assert_published(root, mod_a, A);
         assert_published(root, mod_b, B);
-        assert_payload(root, c, b"C");
+        assert_published(root, mod_c, b"C");
     }
 
     #[test]

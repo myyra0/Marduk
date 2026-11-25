@@ -143,13 +143,18 @@ fn assert_unqualified_stage(workspace: &mut Workspace, temp: &Path) {
         ClassicZip::new(&[Record::file(b"unqualified.txt", b"bytes")]).bytes,
     )
     .unwrap();
+    let profile = ok(workspace, "status", json!({}))["profile"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
     expect_error(
         workspace,
         "import_preview",
         json!({
-            "zip": zip.to_str().unwrap(),
-            "name": "Unqualified",
-            "atRevision": "0000000000000000000000000000000000000000000000000000000000000000",
+            "archive": zip.to_str().unwrap(),
+            "profileId": profile,
+            "at": "0000000000000000000000000000000000000000000000000000000000000000",
+            "target": { "kind": "append", "name": "Unqualified" },
         }),
         Code::StageUnavailable.as_str(),
     );
@@ -1668,9 +1673,10 @@ fn zip_append_publication_is_file_visible_and_not_replayed() {
         workspace,
         "import_preview",
         json!({
-            "zip": zip_path.to_str().unwrap(),
-            "name": "Published",
-            "atRevision": before_token,
+            "archive": zip_path.to_str().unwrap(),
+            "profileId": profile_id,
+            "at": before_token,
+            "target": { "kind": "append", "name": "Published" },
         }),
     );
     let import_id = prepared["id"].as_str().unwrap().to_owned();
@@ -1752,9 +1758,10 @@ fn zip_append_publication_is_file_visible_and_not_replayed() {
         workspace,
         "import_preview",
         json!({
-            "zip": zip_path.to_str().unwrap(),
-            "name": "Stale",
-            "atRevision": before_stale,
+            "archive": zip_path.to_str().unwrap(),
+            "profileId": profile_id,
+            "at": before_stale,
+            "target": { "kind": "append", "name": "Stale" },
         }),
     );
     let stale_id = stale["id"].as_str().unwrap().to_owned();
@@ -1788,9 +1795,10 @@ fn zip_append_publication_is_file_visible_and_not_replayed() {
         workspace,
         "import_preview",
         json!({
-            "zip": zip_path.to_str().unwrap(),
-            "name": "Locked",
-            "atRevision": at_revision,
+            "archive": zip_path.to_str().unwrap(),
+            "profileId": profile_id,
+            "at": at_revision,
+            "target": { "kind": "append", "name": "Locked" },
         }),
     );
     let locked_id = locked_preview["id"].as_str().unwrap().to_owned();
@@ -1820,9 +1828,10 @@ fn zip_append_publication_is_file_visible_and_not_replayed() {
         workspace,
         "import_preview",
         json!({
-            "zip": zip_path.to_str().unwrap(),
-            "name": "Changed",
-            "atRevision": at_revision,
+            "archive": zip_path.to_str().unwrap(),
+            "profileId": profile_id,
+            "at": at_revision,
+            "target": { "kind": "append", "name": "Changed" },
         }),
     );
     let changed_id = changed["id"].as_str().unwrap().to_owned();
@@ -1856,9 +1865,10 @@ fn zip_append_publication_is_file_visible_and_not_replayed() {
         workspace,
         "import_preview",
         json!({
-            "zip": zip_path.to_str().unwrap(),
-            "name": "Cut",
-            "atRevision": at_revision,
+            "archive": zip_path.to_str().unwrap(),
+            "profileId": profile_id,
+            "at": at_revision,
+            "target": { "kind": "append", "name": "Cut" },
         }),
     );
     let cut_id = cut["id"].as_str().unwrap().to_owned();
@@ -1935,9 +1945,10 @@ fn post_intent_failure_is_not_replayed_or_reclaimed() {
         workspace,
         "import_preview",
         json!({
-            "zip": zip_path.to_str().unwrap(),
-            "name": "Intent",
-            "atRevision": at_revision,
+            "archive": zip_path.to_str().unwrap(),
+            "profileId": profile_id,
+            "at": at_revision,
+            "target": { "kind": "append", "name": "Intent" },
         }),
     );
     let import_id = prepared["id"].as_str().unwrap().to_owned();
@@ -2058,9 +2069,10 @@ fn import_apply_refuses_a_profile_selected_after_preview() {
         workspace,
         "import_preview",
         json!({
-            "zip": zip_path.to_str().unwrap(),
-            "name": "Selection",
-            "atRevision": at_revision,
+            "archive": zip_path.to_str().unwrap(),
+            "profileId": a_id,
+            "at": at_revision,
+            "target": { "kind": "append", "name": "Selection" },
         }),
     );
     let import_id = prepared["id"].as_str().unwrap().to_owned();
@@ -2129,9 +2141,10 @@ fn locked_profile_preview_reserves_no_stage() {
         workspace,
         "import_preview",
         json!({
-            "zip": zip_path.to_str().unwrap(),
-            "name": "Locked",
-            "atRevision": revision,
+            "archive": zip_path.to_str().unwrap(),
+            "profileId": profile,
+            "at": revision,
+            "target": { "kind": "append", "name": "Locked" },
         }),
         Code::ProfileLocked.as_str(),
     );
@@ -2256,9 +2269,10 @@ fn baseline_skips_owned_settings_and_reports_malformed_modlist() {
         &mut workspace,
         "import_preview",
         json!({
-            "zip": zip_path.to_str().unwrap(),
-            "name": "Malformed",
-            "atRevision": "0000000000000000000000000000000000000000000000000000000000000000",
+            "archive": zip_path.to_str().unwrap(),
+            "profileId": default_a,
+            "at": "0000000000000000000000000000000000000000000000000000000000000000",
+            "target": { "kind": "append", "name": "Malformed" },
         }),
         Code::InvalidProfileFile.as_str(),
     );

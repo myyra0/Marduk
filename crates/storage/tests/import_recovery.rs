@@ -109,7 +109,7 @@ fn seed_unprovable_writing(root: &Path, id: ImportId, bytes: &[u8]) {
     let directory = revision_dir(root, id);
     private_dir(&directory);
     fs::create_dir_all(directory.join("payload")).unwrap();
-    fs::write(directory.join("archive.zip"), bytes).unwrap();
+    fs::write(directory.join("archive"), bytes).unwrap();
     fs::write(directory.join("payload").join("partial.bin"), bytes).unwrap();
     database(root)
         .execute(
@@ -148,7 +148,7 @@ fn seed_staged_empty_reservation(catalog: &mut Catalog, root: &Path, bytes: &[u8
 
     let directory = revision_dir(root, id);
     fs::remove_dir_all(directory.join("payload")).unwrap();
-    fs::remove_file(directory.join("archive.zip")).unwrap();
+    fs::remove_file(directory.join("archive")).unwrap();
     id
 }
 
@@ -306,7 +306,7 @@ fn owned_abandoned_reservation_is_reclaimed_and_unowned_bytes_are_quarantined() 
 
     let preserved = revision_dir(root, unowned);
     assert!(preserved.exists(), "unproven bytes are never reclaimed");
-    assert!(preserved.join("archive.zip").is_file());
+    assert!(preserved.join("archive").is_file());
     assert_eq!(state_of(root, unowned), "writing");
 
     // A second pass is deterministic: the tombstone is gone, the ambiguous row
@@ -402,11 +402,7 @@ fn committed_and_prepared_imports_are_never_reclaimed() {
     .unwrap();
     for id in [prepared, committed] {
         fs::create_dir_all(revision_dir(root, id).join("payload")).unwrap();
-        fs::write(
-            revision_dir(root, id).join("archive.zip"),
-            b"retained bytes",
-        )
-        .unwrap();
+        fs::write(revision_dir(root, id).join("archive"), b"retained bytes").unwrap();
     }
 
     let report = catalog.reconcile().unwrap();

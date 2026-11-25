@@ -56,9 +56,13 @@ impl Fixture {
     fn send(&mut self, mut request: Value) -> Envelope<Value> {
         // The historical fixtures spell "0" for "the current token"; substitute
         // the live scoped token so the refusal order is unchanged.
-        if request["args"]["atRevision"] == json!("0") {
+        if request["args"]["atRevision"] == json!("0") || request["args"]["at"] == json!("0") {
             let token = self.token();
-            request["args"]["atRevision"] = json!(token);
+            if request["args"].get("atRevision").is_some() {
+                request["args"]["atRevision"] = json!(token);
+            } else {
+                request["args"]["at"] = json!(token);
+            }
         }
         let request: Request = serde_json::from_value(request).unwrap();
         self.dispatch(request)
@@ -74,6 +78,13 @@ impl Fixture {
 
     fn status(&mut self) -> Value {
         expect_ok(self.send(json!({ "op": "status", "args": {} })))
+    }
+
+    fn profile_id(&mut self) -> String {
+        self.status()["profile"]["id"]
+            .as_str()
+            .expect("the fixture has a Default profile")
+            .to_owned()
     }
 
     fn order(&mut self, at_revision: &str, member_ids: &[&str]) -> Envelope<Value> {
@@ -279,8 +290,9 @@ fn import_preview_refuses_an_unreadable_archive_without_a_visible_revision() {
     let mut fixture = Fixture::new();
     fixture.setup();
     let zip = scratch_file(fixture.temp.path(), "import.zip");
+    let profile = fixture.profile_id();
     let expected = if fixture.stage_qualified() {
-        "InvalidContainer"
+        "UnsupportedContainer"
     } else {
         "StageUnavailable"
     };
@@ -288,9 +300,10 @@ fn import_preview_refuses_an_unreadable_archive_without_a_visible_revision() {
     let error = expect_error(fixture.send(json!({
         "op": "import_preview",
         "args": {
-            "zip": zip.to_str().unwrap(),
-            "name": "Example",
-            "atRevision": "0",
+            "archive": zip.to_str().unwrap(),
+            "profileId": profile,
+            "at": "0",
+            "target": { "kind": "append", "name": "Example" },
         },
     })));
     assert_eq!(code(&error), expected);
@@ -320,12 +333,14 @@ fn import_preview_and_apply_round_trip_on_a_qualified_volume() {
     let mut fixture = Fixture::new();
     fixture.setup();
     let zip = fixture.zip("qualified.zip");
+    let profile = fixture.profile_id();
     let request = json!({
         "op": "import_preview",
         "args": {
-            "zip": zip.to_str().unwrap(),
-            "name": "Qualified",
-            "atRevision": "0",
+            "archive": zip.to_str().unwrap(),
+            "profileId": profile,
+            "at": "0",
+            "target": { "kind": "append", "name": "Qualified" },
         },
     });
 
@@ -503,20 +518,22 @@ fn desktop_import_preview_consumes_the_opened_archive_handle() {
         .workspace
         .remember_selection(Purpose::Archive, zip)
         .unwrap();
+    let profile = fixture.profile_id();
 
     let error = expect_error(fixture.send(json!({
         "op": "import_preview",
         "args": {
             "selectionId": id.to_string(),
-            "name": "Example",
-            "atRevision": "0",
+            "profileId": profile,
+            "at": "0",
+            "target": { "kind": "append", "name": "Example" },
         },
     })));
     // A qualified stage consumed the picker and refused the archive bytes; an
     // unqualified stage refused before the handle was taken, so it is still
     // available for another preview.
     let expected = match code(&error) {
-        "InvalidContainer" => "InvalidRequest",
+        "UnsupportedContainer" => "InvalidRequest",
         "StageUnavailable" => "StageUnavailable",
         other => panic!("unexpected first preview result: {other}"),
     };
@@ -524,8 +541,9 @@ fn desktop_import_preview_consumes_the_opened_archive_handle() {
         "op": "import_preview",
         "args": {
             "selectionId": id.to_string(),
-            "name": "Example",
-            "atRevision": "0",
+            "profileId": profile,
+            "at": "0",
+            "target": { "kind": "append", "name": "Example" },
         },
     })));
     assert_eq!(code(&error), expected);

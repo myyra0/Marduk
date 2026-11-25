@@ -214,11 +214,23 @@ impl Fixture {
             .to_owned()
     }
 
+    fn profile_id(&mut self) -> String {
+        let status = expect_ok(self.send(json!({ "op": "status", "args": {} })));
+        status["profile"]["id"]
+            .as_str()
+            .expect("a readable Default profile")
+            .to_owned()
+    }
+
     fn send(&mut self, request: Value) -> Envelope<Value> {
         let mut request = request;
-        if request["args"]["atRevision"] == json!("0") {
+        if request["args"]["atRevision"] == json!("0") || request["args"]["at"] == json!("0") {
             let token = self.token();
-            request["args"]["atRevision"] = json!(token);
+            if request["args"].get("atRevision").is_some() {
+                request["args"]["atRevision"] = json!(token);
+            } else {
+                request["args"]["at"] = json!(token);
+            }
         }
         self.workspace
             .dispatch(serde_json::from_value(request).unwrap())
@@ -260,12 +272,14 @@ impl Fixture {
 
     /// Import one archive at the given profile revision.
     fn import(&mut self, zip: &Path, name: &str, at_revision: &str) -> Value {
+        let profile = self.profile_id();
         let prepared = expect_ok(self.send(json!({
             "op": "import_preview",
             "args": {
-                "zip": zip.to_str().unwrap(),
-                "name": name,
-                "atRevision": at_revision,
+                "archive": zip.to_str().unwrap(),
+                "profileId": profile,
+                "at": at_revision,
+                "target": { "kind": "append", "name": name },
             },
         })));
         expect_ok(self.send(json!({
@@ -292,12 +306,14 @@ impl Fixture {
     /// and the imported snapshot.
     fn import_and_order(&mut self) -> (String, Value) {
         let zip = self.zip();
+        let profile = self.profile_id();
         let prepared = expect_ok(self.send(json!({
             "op": "import_preview",
             "args": {
-                "zip": zip.to_str().unwrap(),
-                "name": "Native pair",
-                "atRevision": "0",
+                "archive": zip.to_str().unwrap(),
+                "profileId": profile,
+                "at": "0",
+                "target": { "kind": "append", "name": "Native pair" },
             },
         })));
         let imported = expect_ok(self.send(json!({

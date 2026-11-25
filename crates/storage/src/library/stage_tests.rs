@@ -155,7 +155,7 @@ fn discard_reports_leftover_and_retries_after_cleanup() {
 
     assert_eq!(catalog.discard_import(id), Err(ImportError::StageChanged));
     assert_eq!(state(&catalog, id), "discarded");
-    assert!(!directory.join("archive.zip").exists());
+    assert!(!directory.join("archive").exists());
     assert!(!payload(root, id).exists());
     assert!(unexpected.exists());
 
@@ -284,7 +284,7 @@ fn discard_preserves_unexpected_empty_directory() {
     assert_eq!(catalog.discard_import(id), Err(ImportError::StageChanged));
     assert_eq!(state(&catalog, id), "discarded");
     assert!(unexpected.is_dir());
-    assert!(!directory.join("archive.zip").exists());
+    assert!(!directory.join("archive").exists());
     assert!(!payload(root, id).exists());
 
     std::fs::remove_dir(&unexpected).unwrap();

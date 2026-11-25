@@ -62,7 +62,7 @@ fn qualified_volume_stages_the_payload_through_the_production_catalog() {
         fs::metadata(&revision).unwrap().permissions().mode() & 0o777,
         0o700
     );
-    assert!(revision.join("archive.zip").is_file());
+    assert!(revision.join("archive").is_file());
     assert_eq!(
         fs::read(revision.join("payload").join(FILE)).unwrap(),
         BYTES

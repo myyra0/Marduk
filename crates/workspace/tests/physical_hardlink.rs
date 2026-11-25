@@ -151,9 +151,18 @@ impl Fixture {
         )
         .unwrap();
         let at_revision = self.token();
+        let profile = self.status()["profile"]["id"]
+            .as_str()
+            .expect("a readable Default profile")
+            .to_owned();
         let prepared = expect_ok(self.send(json!({
             "op": "import_preview",
-            "args": { "zip": zip.to_str().unwrap(), "name": "Hardlink", "atRevision": at_revision },
+            "args": {
+                "archive": zip.to_str().unwrap(),
+                "profileId": profile,
+                "at": at_revision,
+                "target": { "kind": "append", "name": "Hardlink" },
+            },
         })));
         let imported = expect_ok(self.send(json!({
             "op": "import_apply",

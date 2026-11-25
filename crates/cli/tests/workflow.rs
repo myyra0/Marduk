@@ -302,6 +302,10 @@ fn import_availability_matches_the_stage_route() {
         .as_str()
         .unwrap()
         .to_owned();
+    let profile = envelope(&output)["result"]["profile"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
 
     let zip = fixture.temp.path().join("qualified.zip");
     let bytes = ClassicZip::new(&[Record::file(b"synthetic.txt", b"fixture bytes")]).bytes;
@@ -309,11 +313,14 @@ fn import_availability_matches_the_stage_route() {
     let output = fixture.run(&[
         "import",
         "preview",
+        "--archive",
         zip.to_str().unwrap(),
+        "--profile",
+        &profile,
+        "--at",
+        &token,
         "--name",
         "Example",
-        "--at-revision",
-        &token,
         "--json",
     ]);
 
@@ -346,6 +353,10 @@ fn replay_of_a_failed_apply_exits_nonzero_but_the_operation_query_succeeds() {
         .as_str()
         .unwrap()
         .to_owned();
+    let profile = envelope(&setup)["result"]["profile"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
 
     let target = fixture.game.join("Data/winner.dds");
     fs::write(&target, b"base\n").unwrap();
@@ -358,11 +369,14 @@ fn replay_of_a_failed_apply_exits_nonzero_but_the_operation_query_succeeds() {
     let preview = fixture.run(&[
         "import",
         "preview",
+        "--archive",
         zip.to_str().unwrap(),
+        "--profile",
+        &profile,
+        "--at",
+        &token,
         "--name",
         "Example",
-        "--at-revision",
-        &token,
         "--json",
     ]);
     assert_eq!(preview.status.code(), Some(0), "{preview:?}");
@@ -429,6 +443,10 @@ fn blocked_routes_are_typed_unavailable() {
         .as_str()
         .unwrap()
         .to_owned();
+    let profile = status["result"]["profile"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
 
     // A bound installation answers Recover even when no work is pending.
     let output = fixture.run(&["recover", "--installation-id", &installation, "--json"]);
@@ -440,18 +458,24 @@ fn blocked_routes_are_typed_unavailable() {
     let output = fixture.run(&[
         "import",
         "preview",
+        "--archive",
         zip.to_str().unwrap(),
+        "--profile",
+        &profile,
+        "--at",
+        &token,
         "--name",
         "Example",
-        "--at-revision",
-        &token,
         "--json",
     ]);
     assert_eq!(output.status.code(), Some(1));
     let preview_envelope = envelope(&output);
     let preview_code = code(&preview_envelope);
     assert!(
-        matches!(preview_code, "StageUnavailable" | "InvalidContainer"),
+        matches!(
+            preview_code,
+            "StageUnavailable" | "InvalidContainer" | "UnsupportedContainer"
+        ),
         "the archive route reaches admission: {preview_envelope}"
     );
 

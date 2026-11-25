@@ -6,14 +6,15 @@
     "files": [
       {
         "path": "textures/winner.dds",
-        "role": "data"
+        "role": "Data"
       },
       {
         "path": "meshes/only-a.nif",
-        "role": "data"
+        "role": "Data"
       }
     ],
     "id": "9223372036854775702",
+    "mapping": "data",
     "profileId": "1"
   }
 }
