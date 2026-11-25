@@ -15,7 +15,7 @@ page records what is delivered, what is open, and where the evidence lives.
 | H01 | Linux Hardlink assets, missing-parent correction | accepted `958dd59`; settings/plugins row open |
 | V01 | Linux private view and Steam/Proton managed route | route implemented `93a8392`, synthetic tests and Sol PASS; real installed launch open |
 | V02 | Windows USVFS connector | connector accepted `e318d5b`; installed game/tool/capture rows open |
-| A01 | Desktop transport, CLI and installed acceptance | functional clients wired `77288f1`; plugin/full-settings wiring `69631fe`; installed/visual acceptance open |
+| A01 | Desktop transport, CLI and installed acceptance | functional clients wired `77288f1`; plugin/full-settings `69631fe`; installed shell/plugin panel smoke `6256986`; visual reference open |
 | H01-settings | Full `plugins.txt`/INI transfer, save-back and recovery | accepted `5961b28`; Linux/Btrfs/tmpfs executed; Windows deploy/restore + native INI read/profile-write primitives `431969b`; composed capture route not run |
 | D01 | Historical copy/settings reference | superseded as written; settings section carried by H01 |
 | L01 | Running-game guard | observation guard carried by H01/A01 |
@@ -25,14 +25,14 @@ page records what is delivered, what is open, and where the evidence lives.
 | Item | Kind | Blocks "M2 accepted"? |
 |---|---|---|
 | Linux settings on ext4 | not run | no; tmpfs and Btrfs are executed, ext4 is not a qualified layout |
-| A01 plugin view/edit UI wiring | wired `69631fe`; visual/installed row open | no for the functional route; yes for release acceptance |
+| A01 plugin view/edit UI wiring | wired `69631fe`; installed shell/plugin panel smoke `6256986`; visual row open | no for the functional route; yes for release acceptance |
 | Real installed Skyrim SE launch through the Proton route | window rendered and the Steam overlay observed under headless gamescope (installed run at `431969b`, recorded at `44bceb6`); main menu, Steamworks acceptance and no-relaunch remain open | yes |
 | Actual `SkyrimSE.exe` playback/open | game process and 1280x720 window rendered (installed run at `431969b`, recorded at `44bceb6`); Steam overlay observed, main menu not reached | yes for acceptance |
 | Windows USVFS installed game/tool/capture rows | not run | yes |
 | G01 Steam discovery acceptance | implemented; Windows runtime rows not run | yes |
 | Windows composed settings capture/restore | not run | no; native INI read/profile-write is recorded, the composed route is not |
 | Windows packaged settings routes | not run | yes; unpackaged native NTFS deploy/restore is recorded |
-| A01 installed acceptance and approved visual reference | open | yes |
+| A01 visual reference and full installed workflow | open | yes; installed shell/plugin panel smoke is recorded |
 | Steam/Proton display and overlay | observed (installed run at `431969b`, recorded at `44bceb6`); window and persistent Steam overlay rendered, main menu not reached | yes |
 | Steamworks acceptance and no-relaunch evidence | not run | yes |
 | Valve Proton alias resolution | deferred, [D-16](../backlog-deferred.md) | no; declared limitation |
