@@ -254,6 +254,25 @@ describe('desktop workspace', () => {
     expect(calls.some((call) => call.command === 'plugin_edit')).toBe(false);
   });
 
+  it('disables moving the last managed plugin below the managed rows', async () => {
+    const user = userEvent.setup();
+    const { transport, calls } = createStubTransport({
+      async status() {
+        return { ok: true, result: { ...fixtureStatus(), pending: null } };
+      },
+    });
+    render(<DesktopApp api={createTransportApi(transport)} />);
+    await screen.findByRole('option', { name: /Weather overhaul/i });
+    await user.click(screen.getByRole('tab', { name: 'Plugins' }));
+
+    await user.click(await screen.findByText('Two.esp'));
+    const down = screen.getByRole('button', { name: 'Move plugin down' });
+    expect(down).toBeDisabled();
+    await user.click(down);
+
+    expect(calls.some((call) => call.command === 'plugin_edit')).toBe(false);
+  });
+
   it('moves a managed plugin within the managed rows only', async () => {
     const user = userEvent.setup();
     const { transport, calls } = createStubTransport({

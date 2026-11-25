@@ -108,6 +108,8 @@ export interface TransportSession {
     memberIds: readonly Id[],
   ): Promise<SessionResult<SessionState>>;
   reviewDeploy(settings?: ClientDeploySettings): Promise<SessionResult<SessionState>>;
+  /** Drop a held deployment plan without writing anything. */
+  discardDeploy(): void;
   applyDeploy(planId: Id, onProgress?: ProgressHandler): Promise<SessionResult<DeployOutcome>>;
   restore(onProgress?: ProgressHandler): Promise<SessionResult<RestoreOutcome>>;
   recover(): Promise<SessionResult<RecoverOutcome>>;
@@ -596,6 +598,10 @@ export function createTransportSession(
     return { ok: true, value: liveState() };
   }
 
+  function discardDeploy(): void {
+    preview = null;
+  }
+
   async function applyDeploy(
     planId: Id,
     onProgress?: ProgressHandler,
@@ -784,6 +790,7 @@ export function createTransportSession(
     importArchive,
     reorderMembers,
     reviewDeploy,
+    discardDeploy,
     applyDeploy,
     restore,
     recover,

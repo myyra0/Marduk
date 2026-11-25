@@ -8,7 +8,7 @@ import type {
 import { activeProfile, modRows, resolvedConflicts } from './model';
 import type { WorkspaceApi } from './api';
 import { initialWorkspace } from './demo';
-import type { Operation, Preview } from '../transport/wire';
+import type { ClientDeploySettings, Operation, Preview } from '../transport/wire';
 
 const copy = (data: WorkspaceData): WorkspaceData => structuredClone(data);
 
@@ -50,7 +50,10 @@ function nextProfileId(profiles: Profile[]): string {
   return `profile-${n}`;
 }
 
-function demoPreview(data: WorkspaceData): Preview {
+function demoPreview(
+  data: WorkspaceData,
+  settings: ClientDeploySettings,
+): Preview {
   const profile = activeProfile(data);
   const conflicts = new Map(
     resolvedConflicts(data).map((file) => [file.path, file]),
@@ -77,7 +80,7 @@ function demoPreview(data: WorkspaceData): Preview {
       data.installations.find((entry) => entry.id === data.activeInstallationId)?.label ??
       'Demo installation',
     mode: 'linux_hardlink',
-    settings: 'assets_only',
+    settings,
     files,
     blockers: [],
   };
@@ -293,9 +296,9 @@ export function createDemoApi(seed: WorkspaceData = initialWorkspace()): Workspa
       return commit(next);
     },
 
-    async reviewDeploy() {
+    async reviewDeploy(settings = 'assets_only') {
       const next = copy(current);
-      return { preview: demoPreview(next), data: commit(next) };
+      return { preview: demoPreview(next, settings), data: commit(next) };
     },
 
     async applyDeploy(planId) {

@@ -395,6 +395,27 @@ describe('transport workspace API', () => {
     );
   });
 
+  it('drops a downgraded plan so it cannot be applied later', async () => {
+    const plan = { ...fixturePreview(), settings: 'assets_only' as const };
+    const { transport, calls } = createStubTransport({
+      async status() {
+        return { ok: true, result: statusWith({ deployAvailable: true }) };
+      },
+      async deployPreview() {
+        return { ok: true, result: plan };
+      },
+    });
+    const api = createTransportApi(transport);
+
+    await expect(api.reviewDeploy('full')).rejects.toThrow(
+      /assets_only settings for a full request/,
+    );
+    await expect(api.applyDeploy(plan.id ?? '')).rejects.toThrow(
+      /no deployment plan has been reviewed/,
+    );
+    expect(calls.some((call) => call.command === 'deploy_apply')).toBe(false);
+  });
+
   it('applies a real reviewed plan and reports the operation', async () => {
     const plan = {
       ...fixturePreview(),
@@ -475,6 +496,45 @@ describe('transport workspace API', () => {
       'Base textures',
       'Weather overhaul',
     ]);
+  });
+
+  it('explains an unreadable selected profile on the plugin tab', async () => {
+    const { transport, calls } = createStubTransport({
+      async status() {
+        return {
+          ok: true,
+          result: {
+            ...statusWith({}),
+            profile: null,
+            profileError: { code: 'InvalidProfileFile' },
+          },
+        };
+      },
+    });
+    const api = createTransportApi(transport);
+
+    const data = await api.load();
+
+    expect(data.plugins).toEqual([]);
+    expect(data.pluginError).toContain('InvalidProfileFile');
+    expect(calls.some((call) => call.command === 'plugin_view')).toBe(false);
+  });
+
+  it('names a missing profile when no profile error is recorded', async () => {
+    const { transport } = createStubTransport({
+      async status() {
+        return {
+          ok: true,
+          result: { ...statusWith({}), profile: null, profileError: null },
+        };
+      },
+    });
+    const api = createTransportApi(transport);
+
+    const data = await api.load();
+
+    expect(data.plugins).toEqual([]);
+    expect(data.pluginError).toBe('No readable profile is selected.');
   });
 
   it('surfaces a StalePlan plugin edit without retrying it', async () => {

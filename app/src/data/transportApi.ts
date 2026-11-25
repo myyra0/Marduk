@@ -448,6 +448,13 @@ export function createTransportApi(transport: WorkspaceTransport): WorkspaceApi 
             ? error.message
             : 'The plugin view could not be read.';
       }
+    } else {
+      // With no selected profile the plugin tab must say why it is empty, not
+      // claim the profile simply has no rows.
+      pluginError =
+        status.profileError === null
+          ? 'No readable profile is selected.'
+          : describeBlocker(status.profileError);
     }
     return { status, installations, headers, views, pluginView, pluginError };
   }
@@ -732,6 +739,9 @@ export function createTransportApi(transport: WorkspaceTransport): WorkspaceApi 
         );
       }
       if (reviewed.preview.settings !== settings) {
+        // The backend returned a different plan than requested; drop it so a
+        // later apply cannot reach a plan this client refused.
+        session.discardDeploy();
         throw new WorkspaceRequestError(
           'InvalidRequest',
           `The deployment review returned ${reviewed.preview.settings} settings for a ${settings} request; nothing was written.`,
