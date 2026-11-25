@@ -287,7 +287,7 @@ capture/restore route (`capture_settings`, journal save-back) remains **not run*
 
 | Command | Result |
 | --- | --- |
-| `cargo test -p marduk-storage --test settings_windows -- --ignored --test-threads=1` | At `3732c07`: `1 passed; 0 failed`; `EXIT=0` (`finished in 0.08s`). Same assertions as `3f0a00f`, plus the game INI publication publishes the prepared stage identity, differs from the replaced object, vacates the stage at `settings_root/.marduk-settings-game_ini-3/0/forward/stage`, and leaves no `.marduk-settings-` stage under the `D:` game temp root, game directory or `game/Data`. At `3f0a00f`: `1 passed; 0 failed`; `EXIT=0` (`finished in 0.09s`). Deploy and restore of `plugins.txt`. A seeded existing profile INI (`profile-ini\n`) was unchanged by live INI publication; the native read then checked write of the edited live INI (`game-ini\n`) replaced the profile leaf and returned the seeded bytes at the retained path, exercising `publish_document` replace-and-retain rather than the create branch. The live original was restored with the captured profile copy in place, absence capture retained and removed the profile leaf, and the refused proof seam left the live INI, an existing profile copy and the retained sibling byte-identical; a successful retry replaced the profile copy and returned its previous bytes as retained. Settings and app data on `C:`; game fixture on `D:`; stage and retain beside the settings root on `C:`. |
+| `cargo test -p marduk-storage --test settings_windows -- --ignored --test-threads=1` | At `431969b`: `1 passed; 0 failed`; `EXIT=0` (`finished in 0.24s`). Log: `/tmp/opencode/m2-h01-settings-win-431969b.log` (local copy of `C:\marduk\settings-current.log`). Distinct `seeded-profile\n`: a seeded existing profile INI is unchanged by live INI publication; deploy/restore of `plugins.txt` plus the INI read and checked profile-write primitives (replace-and-retain, absence, refused write). Stage identity for both publications: each publishes the prepared stage object itself, differs from the replaced object, and vacates its stage. Proof seam caveat: the refused-capture case uses the proof seam that refuses before any profile write; it does not demonstrate mid-write atomicity, journal `failed` handling or a blocked-Restore path on Windows. Composed capture/restore route (`capture_settings`, journal save-back) remains not run on Windows. Settings and app data on `C:`; game fixture on `D:`; stage and retain beside the settings root on `C:`. |
 
 The run also corrected the witness fixture and exposed one native defect. `write_settings_stage`
 fingerprinted the stage while its writer was still open; Win32 refuses that second open as a sharing
@@ -295,8 +295,9 @@ violation because the fingerprint opens with `FILE_SHARE_READ`. The writer is no
 artifact check. The fixture had used the `C:\` drive root, whose inherited `Authenticated Users`
 modify ACE the copy source-DACL guard correctly refuses to launder into the private effect area;
 settings now live in the user's private temp tree, as real profile settings do. Logs:
-`/tmp/opencode/m2-h01-settings-win-bf0fa8a.log`, `/tmp/opencode/m2-h01-settings-win-3f0a00f.log`
-and `/tmp/opencode/m2-h01-settings-win-3732c07.log` (`1 passed`, `EXIT=0`).
+`/tmp/opencode/m2-h01-settings-win-bf0fa8a.log`, `/tmp/opencode/m2-h01-settings-win-3f0a00f.log`,
+`/tmp/opencode/m2-h01-settings-win-3732c07.log` and `/tmp/opencode/m2-h01-settings-win-431969b.log`
+(`1 passed`, `EXIT=0`).
 
 ### Corrections recorded 2026-11-26
 
