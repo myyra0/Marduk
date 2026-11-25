@@ -218,10 +218,10 @@ fn parse_modlist(bytes: &[u8], path: &Path) -> Result<ModlistDocument, ProfileFi
 }
 
 pub(crate) fn render_modlist(document: &ModlistDocument) -> Vec<u8> {
-    let rows = document
-        .rows
-        .iter()
-        .map(|row| match row {
+    let mut output = String::new();
+    for row in &document.rows {
+        output.push_str("[[rows]]\n");
+        match row {
             Row::Mod {
                 member_id,
                 mod_id,
@@ -230,37 +230,63 @@ pub(crate) fn render_modlist(document: &ModlistDocument) -> Vec<u8> {
                 notes,
                 url,
                 properties,
-            } => RowToml {
-                kind: "mod".to_owned(),
-                member_id: *member_id,
-                mod_id: Some(*mod_id),
-                name: name.clone(),
-                enabled: Some(*enabled),
-                notes: Some(notes.clone()),
-                url: Some(url.clone()),
-                properties: (!properties.is_empty()).then(|| properties.clone()),
-                locked: None,
-            },
+            } => {
+                output.push_str("kind = \"mod\"\n");
+                output.push_str(&format!("member_id = {member_id}\n"));
+                output.push_str(&format!("mod_id = {mod_id}\n"));
+                output.push_str(&format!("name = {}\n", toml_string(name)));
+                output.push_str(&format!("enabled = {enabled}\n"));
+                output.push_str(&format!("notes = {}\n", toml_string(notes)));
+                output.push_str(&format!("url = {}\n", toml_string(url)));
+                if !properties.is_empty() {
+                    // One inline table per row: a nested table would attach to
+                    // the wrong element across repeated `[[rows]]`.
+                    let entries: Vec<String> = properties
+                        .iter()
+                        .map(|(key, value)| {
+                            format!("{} = {}", toml_string(key), toml_string(value))
+                        })
+                        .collect();
+                    output.push_str(&format!("properties = {{ {} }}\n", entries.join(", ")));
+                }
+            }
             Row::Separator {
                 member_id,
                 name,
                 locked,
-            } => RowToml {
-                kind: "separator".to_owned(),
-                member_id: *member_id,
-                mod_id: None,
-                name: name.clone(),
-                enabled: None,
-                notes: None,
-                url: None,
-                properties: None,
-                locked: Some(*locked),
-            },
-        })
-        .collect();
-    toml::to_string(&ModlistToml { rows })
-        .expect("a modlist is representable in TOML")
-        .into_bytes()
+            } => {
+                output.push_str("kind = \"separator\"\n");
+                output.push_str(&format!("member_id = {member_id}\n"));
+                output.push_str(&format!("name = {}\n", toml_string(name)));
+                output.push_str(&format!("locked = {locked}\n"));
+            }
+        }
+        output.push('\n');
+    }
+    output.into_bytes()
+}
+
+/// A quoted TOML basic string with only the escapes the format requires.
+fn toml_string(value: &str) -> String {
+    let mut output = String::with_capacity(value.len() + 2);
+    output.push('"');
+    for character in value.chars() {
+        match character {
+            '\\' => output.push_str("\\\\"),
+            '"' => output.push_str("\\\""),
+            '\u{08}' => output.push_str("\\b"),
+            '\t' => output.push_str("\\t"),
+            '\n' => output.push_str("\\n"),
+            '\u{0c}' => output.push_str("\\f"),
+            '\r' => output.push_str("\\r"),
+            character if (character as u32) < 0x20 || character == '\u{7f}' => {
+                output.push_str(&format!("\\u{:04X}", character as u32));
+            }
+            character => output.push(character),
+        }
+    }
+    output.push('"');
+    output
 }
 
 /// A profile name is display text only. It is never used to derive a path.
@@ -553,6 +579,10 @@ fn nonce() -> u64 {
 mod tests {
     use super::*;
 
+    /// The forced-uncertainty switch is process-wide, so document writers in
+    /// this module take this lock.
+    static DOCUMENT_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     fn temporary_root() -> tempfile::TempDir {
         let temp = tempfile::tempdir().unwrap();
         #[cfg(unix)]
@@ -578,7 +608,50 @@ mod tests {
     }
 
     #[test]
+    fn two_rows_keep_distinct_inline_properties() {
+        let document = ModlistDocument {
+            rows: vec![
+                Row::Mod {
+                    member_id: 1,
+                    mod_id: 10,
+                    name: "First".to_owned(),
+                    enabled: true,
+                    notes: "a\nnote".to_owned(),
+                    url: String::new(),
+                    properties: BTreeMap::from([
+                        ("alpha".to_owned(), "one".to_owned()),
+                        ("quoted key".to_owned(), "two\"three".to_owned()),
+                    ]),
+                },
+                Row::Mod {
+                    member_id: 2,
+                    mod_id: 11,
+                    name: "Second".to_owned(),
+                    enabled: false,
+                    notes: String::new(),
+                    url: "https://example.invalid/x".to_owned(),
+                    properties: BTreeMap::from([("beta".to_owned(), "four".to_owned())]),
+                },
+            ],
+        };
+        let rendered = render_modlist(&document);
+        let text = String::from_utf8(rendered.clone()).unwrap();
+        assert!(
+            text.contains(
+                "properties = { \"alpha\" = \"one\", \"quoted key\" = \"two\\\"three\" }"
+            ),
+            "{text}"
+        );
+        assert_eq!(text.matches("properties =").count(), 2, "{text}");
+        let parsed = parse_modlist(&rendered, Path::new(MODLIST_FILE)).unwrap();
+        assert_eq!(parsed, document);
+    }
+
+    #[test]
     fn documents_round_trip_and_reject_unknown_fields() {
+        let _serial = DOCUMENT_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
         let temp = temporary_root();
         let directory = temp.path().join("7");
         seed(&directory);
@@ -641,6 +714,9 @@ mod tests {
     /// the document that was published before the write.
     #[test]
     fn failed_replacement_preserves_profile_document() {
+        let _serial = DOCUMENT_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
         let temp = temporary_root();
         let directory = temp.path().join("5");
         seed(&directory);

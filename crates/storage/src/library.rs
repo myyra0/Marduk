@@ -134,7 +134,8 @@ pub struct Catalog {
 }
 
 impl Catalog {
-    /// Open the local catalog, creating its root and `revisions/` directory.
+    /// Open the local catalog, creating its root, `profiles/` and `mods/`
+    /// directories.
     ///
     /// Configuration and migration run under the library writer gate. PRAGMAs
     /// are read back from the live connection and a mismatch is an error.
@@ -334,13 +335,12 @@ impl Catalog {
         let _guard = self.lock()?;
         let source = self.registration(source_id)?;
         let source_directory = self.profile_directory(&source)?;
-        let source_profile = read_profile(&source_directory)
+        let _source_profile = read_profile(&source_directory)
             .map_err(profile_error)?
             .value;
         let source_modlist = read_modlist(&source_directory)
             .map_err(profile_error)?
             .value;
-        let _ = source_profile;
 
         let id = allocate(&mut self.connection, "profile", 0)?;
         let mut floor = 0;
@@ -425,9 +425,7 @@ impl Catalog {
         patch: HeaderPatch,
     ) -> Result<ProfileHeaderRecord, ProfileEditError> {
         let _guard = self.lock_edit()?;
-        let registration = self
-            .registration(profile_id)
-            .map_err(|_| ProfileEditError::Storage)?;
+        let registration = self.edit_registration(profile_id)?;
         let directory = self
             .profile_directory(&registration)
             .map_err(|_| ProfileEditError::Storage)?;
@@ -465,9 +463,7 @@ impl Catalog {
         expected_at: &str,
     ) -> Result<(u64, u64), ProfileEditError> {
         let _guard = self.lock_edit()?;
-        let registration = self
-            .registration(profile_id)
-            .map_err(|_| ProfileEditError::Storage)?;
+        let registration = self.edit_registration(profile_id)?;
         if registration.is_default {
             return Err(ProfileEditError::InvalidRequest);
         }
@@ -611,9 +607,7 @@ impl Catalog {
         member_ids: &[MemberId],
     ) -> Result<NamedProfile, ProfileEditError> {
         let _guard = self.lock_edit()?;
-        let registration = self
-            .registration(profile.get())
-            .map_err(|_| ProfileEditError::Storage)?;
+        let registration = self.edit_registration(profile.get())?;
         let directory = self
             .profile_directory(&registration)
             .map_err(|_| ProfileEditError::Storage)?;
@@ -688,9 +682,7 @@ impl Catalog {
         edit: ModlistEdit,
     ) -> Result<ProfileViewRecord, ProfileEditError> {
         let _guard = self.lock_edit()?;
-        let registration = self
-            .registration(profile_id)
-            .map_err(|_| ProfileEditError::Storage)?;
+        let registration = self.edit_registration(profile_id)?;
         let directory = self
             .profile_directory(&registration)
             .map_err(|_| ProfileEditError::Storage)?;
@@ -918,6 +910,15 @@ impl Catalog {
         Ok(registrations)
     }
 
+    /// The edit routes report an unknown or removed profile as a request error,
+    /// never as a storage failure.
+    fn edit_registration(&self, profile_id: u64) -> Result<Registration, ProfileEditError> {
+        self.registration(profile_id).map_err(|error| match error {
+            ImportError::UnknownProfile => ProfileEditError::UnknownProfile,
+            _ => ProfileEditError::Storage,
+        })
+    }
+
     fn registration(&self, profile_id: u64) -> Result<Registration, ImportError> {
         let row = self
             .connection
@@ -936,7 +937,7 @@ impl Catalog {
             )
             .optional()
             .map_err(storage_error)?
-            .ok_or(ImportError::Storage)?;
+            .ok_or(ImportError::UnknownProfile)?;
         Ok(Registration {
             id: u64::try_from(row.0).map_err(|_| ImportError::Storage)?,
             installation_id: u64::try_from(row.1).map_err(|_| ImportError::Storage)?,
@@ -1027,6 +1028,16 @@ impl Catalog {
         // all; report that before token or member refusals.
         if !self.stage.available() {
             return Err(ImportError::StageUnavailable);
+        }
+        // A locked profile refuses before any stage reservation.
+        let registration = self.registration(plan.profile.get())?;
+        let directory = self.profile_directory(&registration)?;
+        if read_profile(&directory)
+            .map_err(profile_error)?
+            .value
+            .locked
+        {
+            return Err(ImportError::ProfileLocked);
         }
         // The editable document is the token authority: a preview and an apply
         // both compare the scoped token, never a SQL counter.
@@ -1189,8 +1200,34 @@ impl Catalog {
         let raw = crate::profile_files::read_checked(&directory.join(MODLIST_FILE))
             .map_err(profile_error)?;
         let result = revision_token(record.profile.get(), &crate::profile_files::sha256(&raw));
-        self.commit_receipt(id, record.profile, mod_id, result)?;
+        self.commit_receipt(id, record.profile, result)?;
         read_result_snapshot(&self.connection, id)
+    }
+
+    /// Recorded display names from the publication receipt, independent of the
+    /// live document the profile may have edited since.
+    pub fn import_result_names(
+        &self,
+        id: ImportId,
+    ) -> Result<BTreeMap<MemberId, String>, ImportError> {
+        let mut statement = self
+            .connection
+            .prepare(
+                "SELECT member_id, display_name FROM import_result_members \
+                 WHERE import_id = ?1 ORDER BY ordinal ASC",
+            )
+            .map_err(storage_error)?;
+        let rows = statement
+            .query_map([sql_import_id(id)?], |row| {
+                Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
+            })
+            .map_err(storage_error)?;
+        let mut names = BTreeMap::new();
+        for row in rows {
+            let (member, name) = row.map_err(storage_error)?;
+            names.insert(MemberId::new(positive_id(member)?), name);
+        }
+        Ok(names)
     }
 
     fn mark_publication_intent(&mut self, id: ImportId, mod_id: u64) -> Result<(), ImportError> {
@@ -1259,7 +1296,6 @@ impl Catalog {
         &mut self,
         id: ImportId,
         profile: ProfileId,
-        mod_id: u64,
         result: [u8; 32],
     ) -> Result<(), ImportError> {
         let registration = self.registration(profile.get())?;
@@ -1296,7 +1332,6 @@ impl Catalog {
         if changed != 1 {
             return Err(ImportError::Storage);
         }
-        let _ = mod_id;
         transaction.commit().map_err(storage_error)
     }
 
@@ -1527,6 +1562,16 @@ impl Catalog {
     /// Journal writes take a separate gate and can run inside this guard.
     pub fn lock(&self) -> Result<WriterGuard, ImportError> {
         self.gate.try_lock().map_err(gate_error)
+    }
+
+    /// The root writer gate for app-owned writes outside the catalog tables.
+    ///
+    /// Baseline capture takes this before the library gate so it composes with
+    /// the deploy adapter's root gate rather than racing it.
+    pub fn root_lock(&self) -> Result<WriterGuard, ImportError> {
+        let gate = WriterGate::open_at(&self.root_handle, crate::schema::ROOT_LOCK_FILE)
+            .map_err(gate_error)?;
+        gate.try_lock().map_err(gate_error)
     }
 
     fn lock_edit(&self) -> Result<WriterGuard, ProfileEditError> {
@@ -2254,7 +2299,10 @@ fn copy_profile_extras(source: &Path, staged: &StagedProfileDir) -> Result<(), P
             .file_name()
             .into_string()
             .map_err(|_| ProfileFileError::Io)?;
-        if matches!(name.as_str(), PROFILE_FILE | MODLIST_FILE | LOADORDER_FILE) {
+        if matches!(name.as_str(), PROFILE_FILE | MODLIST_FILE | LOADORDER_FILE)
+            || name.starts_with('.')
+        {
+            // Document pre-images are never part of a copied profile.
             continue;
         }
         let metadata = std::fs::symlink_metadata(entry.path()).map_err(|_| ProfileFileError::Io)?;

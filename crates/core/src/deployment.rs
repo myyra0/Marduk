@@ -474,6 +474,88 @@ fn replay_terminal(status: &OperationStatus, progress: &mut impl FnMut(StepEvent
     }
 }
 
+/// Validate a reviewed plan without claiming it or writing an effect.
+///
+/// Apply calls this before it publishes the owned marker, so a stale or
+/// refused plan leaves no owned marker in the crash window. The checks are the
+/// same ones [`commit_deployment_with_progress`] repeats under its own gates.
+pub fn preflight_deployment<J: Journal, P: DeploymentInputs>(
+    journal: &mut J,
+    port: &mut P,
+    id: PlanId,
+) -> Result<(), DeployError> {
+    // A recorded claim is a durable answer; do not re-validate it.
+    if journal.claimed(id)?.is_some() {
+        return Ok(());
+    }
+    let plan = journal.plan(id)?.ok_or(DeployError::StalePlan)?;
+    port.use_mode(plan.mode)?;
+    let _root = port.try_root_gate()?;
+    if journal.claimed(id)?.is_some() {
+        return Ok(());
+    }
+    let state = journal.root_state(&plan.data)?;
+    if state.pending.is_some() {
+        return Err(DeployError::Busy);
+    }
+    if state.active.is_some() {
+        return Err(DeployError::ActiveDeployment);
+    }
+    port.verify_root(&plan.installation, &plan.data)?;
+    let _library = port.try_library_gate()?;
+    validate_reviewed_plan(journal, port, &plan)
+}
+
+/// Re-observe the reviewed revision, inventory, destinations and sources.
+fn validate_reviewed_plan<J: Journal, P: DeploymentInputs>(
+    _journal: &mut J,
+    port: &mut P,
+    plan: &DeploymentPlan,
+) -> Result<(), DeployError> {
+    if port.profile_revision(plan.profile)? != plan.revision {
+        return Err(DeployError::StalePlan);
+    }
+    // A positive seal means the plan was reviewed from a live folder inventory.
+    // Re-observe it now: a file added, removed or renamed after review is stale
+    // even when it would not have won a target.
+    if let Some(reviewed) = plan.inventory {
+        match port.reviewed_inventory(plan.profile)? {
+            Some(current) if current == reviewed => {}
+            _ => return Err(DeployError::StalePlan),
+        }
+    }
+
+    // Every destination and source is validated before a private snapshot or a
+    // public mutation. A changed original refuses the whole plan.
+    for intent in &plan.intents {
+        let bound = port
+            .resolve_target(&intent.target.target)
+            .map_err(map_root_error)?;
+        if bound != intent.target {
+            return Err(DeployError::TargetUnavailable);
+        }
+        let observed = match port.observe(&bound) {
+            Observation::Absent => PreState::Absent,
+            Observation::Regular(fingerprint) => PreState::Regular(fingerprint),
+            Observation::Unavailable(error) => return Err(map_root_error(error)),
+        };
+        if observed != intent.original {
+            return Err(DeployError::RecoveryConflict);
+        }
+        let source = port.source(intent.source.mod_id, &intent.source.path)?;
+        if (&source.identity, source.sha256, source.len)
+            != (
+                &intent.source.identity,
+                intent.source.sha256,
+                intent.source.len,
+            )
+        {
+            return Err(DeployError::StalePlan);
+        }
+    }
+    Ok(())
+}
+
 /// Claim and execute a reviewed deployment plan in canonical target order.
 ///
 /// A recorded claim is returned before gates, revisions or effects are touched.
@@ -521,47 +603,7 @@ pub fn commit_deployment_with_progress<J: Journal, P: DeploymentInputs>(
     port.verify_root(&plan.installation, &plan.data)?;
 
     let _library = port.try_library_gate()?;
-    if port.profile_revision(plan.profile)? != plan.revision {
-        return Err(DeployError::StalePlan);
-    }
-    // A positive seal means the plan was reviewed from a live folder inventory.
-    // Re-observe it now: a file added, removed or renamed after review is stale
-    // even when it would not have won a target.
-    if let Some(reviewed) = plan.inventory {
-        match port.reviewed_inventory(plan.profile)? {
-            Some(current) if current == reviewed => {}
-            _ => return Err(DeployError::StalePlan),
-        }
-    }
-
-    // Every destination and source is validated before a private snapshot or a
-    // public mutation. A changed original refuses the whole plan.
-    for intent in &plan.intents {
-        let bound = port
-            .resolve_target(&intent.target.target)
-            .map_err(map_root_error)?;
-        if bound != intent.target {
-            return Err(DeployError::TargetUnavailable);
-        }
-        let observed = match port.observe(&bound) {
-            Observation::Absent => PreState::Absent,
-            Observation::Regular(fingerprint) => PreState::Regular(fingerprint),
-            Observation::Unavailable(error) => return Err(map_root_error(error)),
-        };
-        if observed != intent.original {
-            return Err(DeployError::RecoveryConflict);
-        }
-        let source = port.source(intent.source.mod_id, &intent.source.path)?;
-        if (&source.identity, source.sha256, source.len)
-            != (
-                &intent.source.identity,
-                intent.source.sha256,
-                intent.source.len,
-            )
-        {
-            return Err(DeployError::StalePlan);
-        }
-    }
+    validate_reviewed_plan(journal, port, &plan)?;
 
     let op = journal.claim(Claim::Deploy(plan.clone()))?;
     let mut steps = Vec::with_capacity(plan.intents.len());

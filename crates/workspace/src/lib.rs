@@ -1313,65 +1313,148 @@ impl Workspace {
 
     /// The INIs a new profile starts from: the installation's staged baseline,
     /// captured once from a verified unowned binding.
+    ///
+    /// Capture runs under the root then library gate, stages a complete
+    /// temporary directory and publishes it no-replace. Every registered
+    /// installation that resolves to the same settings directories must be
+    /// unowned, not only the one being configured.
     fn profile_seed(
         &mut self,
         selected: &SelectedInstallation,
     ) -> Result<Vec<(String, Vec<u8>)>, WireError> {
         let game = game(&selected.game_key)?;
+        let baselines_path = self.app_data.join("profiles/baselines");
+        let name = decimal(selected.id);
+        let baseline_path = baselines_path.join(&name);
+        if baseline_path.is_dir() {
+            return Ok(read_baseline(&baseline_path, game.ini_files));
+        }
+        // An unavailable binding is not permission to capture.
+        let binding = match self.reopen(selected) {
+            Ok(binding) => binding,
+            Err(_) => return Ok(Vec::new()),
+        };
+        let Some(steamapps) = selected.steamapps.as_deref() else {
+            return Ok(Vec::new());
+        };
+        let Some(paths) = marduk_platform::steam::settings_paths(
+            steamapps,
+            game.steam_app_id,
+            game.settings_directory,
+        ) else {
+            return Ok(Vec::new());
+        };
+
+        let _root = self.catalog.root_lock().map_err(import_error)?;
+        let _library = self.catalog.lock().map_err(import_error)?;
+        if baseline_path.is_dir() {
+            return Ok(read_baseline(&baseline_path, game.ini_files));
+        }
+        if !matches!(
+            binding
+                .deployment_owner(self.catalog.id())
+                .map_err(deploy_error)?,
+            marduk_platform::DeploymentOwner::Vacant
+        ) || self.baseline_conflict(&paths)?
+        {
+            return Ok(Vec::new());
+        }
         let root = marduk_platform::open_private_directory(&self.app_data).map_err(root_error)?;
         let profiles =
             marduk_platform::open_private_child_directory(&root, "profiles").map_err(root_error)?;
         let baselines = marduk_platform::open_private_child_directory(&profiles, "baselines")
             .map_err(root_error)?;
-        let name = decimal(selected.id);
-        let existing = marduk_platform::open_private_child_directory_existing(&baselines, &name);
-        let baseline_path = self.app_data.join("profiles/baselines").join(&name);
-        if existing.is_err() {
-            // Capture once, and only from a verified binding this catalog does
-            // not already own.
-            let Some(steamapps) = selected.steamapps.as_deref() else {
-                return Ok(Vec::new());
+
+        // Stage one complete directory beside the final name, then publish it
+        // without replacing. A partial capture never becomes the baseline.
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let temp_name = format!(
+            ".{name}.tmp-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        );
+        let temp_path = baselines_path.join(&temp_name);
+        let cleanup = |path: &Path| {
+            let _ = fs::remove_dir_all(path);
+        };
+        let staged = match marduk_platform::open_private_child_directory(&baselines, &temp_name) {
+            Ok(directory) => directory,
+            Err(error) => {
+                cleanup(&temp_path);
+                return Err(root_error(error));
+            }
+        };
+        let mut seeded = Vec::new();
+        for ini in game.ini_files {
+            let source = paths.ini.join(ini);
+            if let Ok(bytes) = fs::read(&source) {
+                if let Err(error) = write_seed(&staged, ini, &bytes) {
+                    cleanup(&temp_path);
+                    return Err(error);
+                }
+                seeded.push(((*ini).to_owned(), bytes));
+            }
+        }
+        if marduk_platform::effects::sync_bound_directory(&staged, &temp_path).is_err() {
+            cleanup(&temp_path);
+            return Err(WireError::new(Code::Io));
+        }
+        drop(staged);
+        if let Err(_error) = marduk_platform::effects::move_noreplace_in(
+            &baselines,
+            &baselines_path,
+            &temp_name,
+            &name,
+        ) {
+            cleanup(&temp_path);
+            return Err(WireError::new(Code::Io));
+        }
+        marduk_platform::effects::sync_bound_directory(&baselines, &baselines_path)
+            .map_err(root_error)?;
+        Ok(seeded)
+    }
+
+    /// Whether another registered installation that resolves to the same
+    /// settings directories already carries an owned or foreign marker.
+    fn baseline_conflict(
+        &mut self,
+        target: &marduk_platform::steam::SettingsPaths,
+    ) -> Result<bool, WireError> {
+        for record in self.journal.installations().map_err(deploy_error)? {
+            let Ok(definition) = game(&record.game_key) else {
+                continue;
+            };
+            let Some(steamapps) = record.steamapps.as_deref() else {
+                continue;
             };
             let Some(paths) = marduk_platform::steam::settings_paths(
                 steamapps,
-                game.steam_app_id,
-                game.settings_directory,
+                definition.steam_app_id,
+                definition.settings_directory,
             ) else {
-                return Ok(Vec::new());
+                continue;
             };
-            let binding = self.reopen(selected)?;
+            if paths.ini != target.ini || paths.plugins != target.plugins {
+                continue;
+            }
+            let Ok(binding) = marduk_platform::reopen_installation(
+                &record.locator,
+                &definition.layout,
+                &record.installation,
+                &record.data,
+            ) else {
+                continue;
+            };
             if !matches!(
                 binding
                     .deployment_owner(self.catalog.id())
                     .map_err(deploy_error)?,
                 marduk_platform::DeploymentOwner::Vacant
             ) {
-                return Ok(Vec::new());
-            }
-            let directory = marduk_platform::open_private_child_directory(&baselines, &name)
-                .map_err(root_error)?;
-            let mut seeded = Vec::new();
-            for ini in game.ini_files {
-                let source = paths.ini.join(ini);
-                if let Ok(bytes) = fs::read(&source) {
-                    write_seed(&directory, &baseline_path, ini, &bytes)?;
-                    seeded.push(((*ini).to_owned(), bytes));
-                }
-            }
-            marduk_platform::effects::sync_bound_directory(
-                &baselines,
-                &self.app_data.join("profiles/baselines"),
-            )
-            .map_err(root_error)?;
-            return Ok(seeded);
-        }
-        let mut seeded = Vec::new();
-        for ini in game.ini_files {
-            if let Ok(bytes) = fs::read(baseline_path.join(ini)) {
-                seeded.push(((*ini).to_owned(), bytes));
+                return Ok(true);
             }
         }
-        Ok(seeded)
+        Ok(false)
     }
 
     /// Create the installation's Default when neither a profile nor a selection
@@ -1558,11 +1641,7 @@ impl Workspace {
         // Publication stays inside the app-owned library: the adapter re-observes
         // the staged bytes before the catalog records visible membership.
         let snapshot = self.catalog.publish_import(id).map_err(import_error)?;
-        let names = self
-            .catalog
-            .named_profile(snapshot.id)
-            .map_err(import_error)?
-            .names;
+        let names = self.catalog.import_result_names(id).map_err(import_error)?;
         Ok(snapshot_dto(NamedProfile { snapshot, names }))
     }
 
@@ -1713,7 +1792,21 @@ impl Workspace {
         if stored.installation != selected.installation || stored.data != selected.data {
             return Err(WireError::new(Code::TargetUnavailable));
         }
+        // The plan belongs to the profile selected at Preview. A selection
+        // change is stale even when the replacement profile is byte-identical.
+        let current = self
+            .catalog
+            .selected_profile(selected.id)
+            .map_err(import_error)?
+            .ok_or_else(|| WireError::new(Code::TargetUnavailable))?;
+        if current != stored.profile.get() {
+            return Err(WireError::new(Code::StalePlan));
+        }
         let mut port = self.native_effects(&selected, stored.mode)?;
+        // Validate the reviewed revision, inventory, targets and sources before
+        // publishing an owned marker: a refused plan must not leave one behind.
+        marduk_core::deployment::preflight_deployment(&mut self.journal, &mut port, plan)
+            .map_err(deploy_error)?;
         if let DeploymentOwner::Foreign(owner) = binding
             .claim_deployment(self.catalog.id(), &self.app_data)
             .map_err(deploy_error)?
@@ -2444,9 +2537,9 @@ fn profile_view_dto(view: marduk_storage::library::ProfileViewRecord) -> Profile
 
 /// Write one captured baseline file inside the checked baseline directory and
 /// flush it before the profile is seeded from it.
-fn write_seed(_directory: &File, path: &Path, name: &str, bytes: &[u8]) -> Result<(), WireError> {
+fn write_seed(directory: &File, name: &str, bytes: &[u8]) -> Result<(), WireError> {
     use std::io::Write as _;
-    let target = path.join(name);
+    let target = marduk_platform::private_child_path(directory, name).map_err(root_error)?;
     let mut file = fs::OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -2457,6 +2550,17 @@ fn write_seed(_directory: &File, path: &Path, name: &str, bytes: &[u8]) -> Resul
     file.flush().map_err(|_| WireError::new(Code::Io))?;
     file.sync_all().map_err(|_| WireError::new(Code::Io))?;
     Ok(())
+}
+
+/// Read the staged baseline INIs an existing profile starts from.
+fn read_baseline(directory: &Path, inis: &[&str]) -> Vec<(String, Vec<u8>)> {
+    let mut seeded = Vec::new();
+    for ini in inis {
+        if let Ok(bytes) = fs::read(directory.join(ini)) {
+            seeded.push(((*ini).to_owned(), bytes));
+        }
+    }
+    seeded
 }
 
 fn snapshot_dto(named: NamedProfile) -> Snapshot {
@@ -2736,6 +2840,7 @@ fn import_error(error: ImportError) -> WireError {
         ImportError::ProfileInUse => WireError::new(Code::ProfileInUse),
         ImportError::UnsupportedTarget => WireError::new(Code::UnsupportedTarget),
         ImportError::InvalidRequest => WireError::new(Code::InvalidRequest),
+        ImportError::UnknownProfile => WireError::new(Code::InvalidRequest),
         ImportError::TargetUnavailable => WireError::new(Code::TargetUnavailable),
         ImportError::InvalidPath => WireError::new(Code::InvalidPath),
         ImportError::Io => WireError::new(Code::Io),
@@ -2765,6 +2870,7 @@ fn edit_error(error: marduk_core::import::ProfileEditError) -> WireError {
         ProfileEditError::ProfileLocked => WireError::new(Code::ProfileLocked),
         ProfileEditError::ProfileInUse => WireError::new(Code::ProfileInUse),
         ProfileEditError::Busy => WireError::new(Code::Busy),
+        ProfileEditError::UnknownProfile => WireError::new(Code::InvalidRequest),
         ProfileEditError::Uncertain {
             path,
             retained_output,

@@ -100,6 +100,8 @@ pub enum ImportError {
     UnsupportedTarget,
     /// The request names an unknown or out-of-scope resource.
     InvalidRequest,
+    /// The requested profile ID is not registered or has been removed.
+    UnknownProfile,
     /// A bound root, registered folder or private view is unavailable or no
     /// longer matches its recorded identity.
     TargetUnavailable,
@@ -119,6 +121,8 @@ pub enum ProfileEditError {
     ProfileLocked,
     ProfileInUse,
     Busy,
+    /// The requested profile ID is not registered or has been removed.
+    UnknownProfile,
     /// The new document was published but could not be confirmed by a reread.
     /// The previous bytes are retained at `retained_output`.
     Uncertain {
