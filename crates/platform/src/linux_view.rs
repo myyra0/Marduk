@@ -454,10 +454,17 @@ pub fn proton_command(plan: &ViewPlan, route: &crate::steam::ProtonRoute) -> Com
     command.arg(&plan.executable);
 
     // The reviewed Steam Play environment: only these values are inherited.
+    // Pressure-vessel/Proton need the user's display, session and audio
+    // endpoints; clearing them produces a running container with no window.
     command.env_clear();
     command.env("PATH", "/usr/local/bin:/usr/bin:/bin");
     if let Some(home) = std::env::var_os("HOME") {
         command.env("HOME", home);
+    }
+    for key in SESSION_ENV {
+        if let Some(value) = std::env::var_os(key) {
+            command.env(key, value);
+        }
     }
     command.env("STEAM_COMPAT_CLIENT_INSTALL_PATH", &route.client_root);
     command.env("STEAM_COMPAT_DATA_PATH", &route.compatdata);
@@ -478,6 +485,18 @@ pub fn proton_command(plan: &ViewPlan, route: &crate::steam::ProtonRoute) -> Com
     command.env("SteamOverlayGameId", &app_id);
     command
 }
+
+/// Desktop/session variables the Steam Linux Runtime and Proton inherit. This
+/// is an allowlist, not the whole manager environment.
+const SESSION_ENV: &[&str] = &[
+    "DISPLAY",
+    "WAYLAND_DISPLAY",
+    "XDG_RUNTIME_DIR",
+    "XAUTHORITY",
+    "DBUS_SESSION_BUS_ADDRESS",
+    "PULSE_SERVER",
+    "PULSE_RUNTIME_PATH",
+];
 
 fn join_paths(paths: &[PathBuf]) -> OsString {
     let mut value = OsString::new();

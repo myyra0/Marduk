@@ -1604,6 +1604,23 @@ fn proton_route_binds_the_view_with_the_reviewed_argv_and_env() {
         !lines.iter().any(|line| line.starts_with("ENV SHLVL=")),
         "only the reviewed environment is passed"
     );
+    for key in [
+        "DISPLAY",
+        "WAYLAND_DISPLAY",
+        "XDG_RUNTIME_DIR",
+        "XAUTHORITY",
+        "DBUS_SESSION_BUS_ADDRESS",
+        "PULSE_SERVER",
+        "PULSE_RUNTIME_PATH",
+    ] {
+        if let Ok(expected) = std::env::var(key) {
+            assert_eq!(
+                env_value(&lines, key),
+                Some(expected.as_str()),
+                "the Proton route forwards {key} for the runtime/display"
+            );
+        }
+    }
 
     // The store round-trips the recorded route for a later apply.
     let record = PrivateViewStore::open(&fixture.app)
