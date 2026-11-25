@@ -281,7 +281,7 @@ violation because the fingerprint opens with `FILE_SHARE_READ`. The writer is no
 artifact check. The fixture had used the `C:\` drive root, whose inherited `Authenticated Users`
 modify ACE the copy source-DACL guard correctly refuses to launder into the private effect area;
 settings now live in the user's private temp tree, as real profile settings do. Log:
-`/tmp/opencode/m2-h01-settings-win.log`.
+`/tmp/opencode/m2-h01-settings-win-0a5c88f.log` (`1 passed`, `EXIT=0`, `finished in 0.03s`).
 
 ### Corrections recorded 2026-11-26
 

@@ -25,12 +25,12 @@ page records what is delivered, what is open, and where the evidence lives.
 | Item | Kind | Blocks "M2 accepted"? |
 |---|---|---|
 | Windows settings capture/save-back | not run | no; deploy/restore row is recorded, capture is not |
-| Non-Btrfs Linux settings deploy/capture/restore | not run | no; declared residual |
+| Linux settings on ext4 | not run | no; tmpfs and Btrfs are executed, ext4 is not a qualified layout |
 | A01 plugin view/edit UI wiring | open | no for backend; yes for the desktop feature |
 | Real installed Skyrim SE launch through the Proton route (window, mods visible, capture) | not run | yes |
 | Actual `SkyrimSE.exe` playback/open row | not run | yes |
 | Windows USVFS installed game/tool/capture rows | not run | yes |
-| Windows package routes and native NTFS evidence for new settings work | not run | yes |
+| Windows packaged settings routes | not run | yes; unpackaged native NTFS deploy/restore is recorded |
 | A01 installed acceptance and approved visual reference | open | yes |
 | Steam/Proton display, Steamworks, overlay and no-relaunch evidence | not run | yes |
 | Valve Proton alias resolution | deferred, [D-16](../backlog-deferred.md) | no; declared limitation |
