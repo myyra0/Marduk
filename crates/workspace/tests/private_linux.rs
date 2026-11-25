@@ -16,8 +16,9 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use marduk_core::recovery::{Claim, Finalize, Journal};
-use marduk_games::skyrim_se::LAYOUT;
+use marduk_games::{GameTarget, skyrim_se::LAYOUT};
 use marduk_platform::linux_view::{self as view, OverlayFile, ViewPlan};
+use marduk_platform::steam::{self, ProtonRoute, SteamProbe};
 use marduk_platform::{DEPLOYMENT_MARKER, DeploymentOwner};
 use marduk_storage::Catalog;
 use marduk_storage::operation_journal::OperationJournal;
@@ -120,7 +121,10 @@ impl Fixture {
         let temp = tempfile::tempdir().unwrap();
         let app = temp.path().join("app");
         let a = steam_game(temp.path(), "a");
-        let workspace = Workspace::open(&app).unwrap();
+        let mut workspace = Workspace::open(&app).unwrap();
+        // These witnesses drive the inert synthetic executable through the
+        // native bound route; the Proton route has its own fixture below.
+        workspace.proof_set_game_target(GameTarget::Native);
         Self {
             temp,
             app,
@@ -525,6 +529,7 @@ fn capture_keeps_a_rename_over_inode() {
         data_name: "Data".to_owned(),
         working_directory: game.clone(),
         executable: game.join(EXE),
+        executable_is_native: true,
         view_root: view_root.clone(),
         output_directory: output.clone(),
         settings: Vec::new(),
@@ -1343,4 +1348,476 @@ fn launch_refuses_a_hand_edited_modlist_after_preview() {
         !fixture.app.join("views").exists() || empty_dir(&fixture.app.join("views")),
         "a stale apply prepares no view"
     );
+}
+
+// --- Steam/Proton route -----------------------------------------------------
+
+const RUNTIME_APP: u32 = 4183110;
+const PROTON_TOOL: &str = "proton-custom";
+const PROTON_OTHER: &str = "proton-other";
+
+struct ProtonRig {
+    clients: Vec<PathBuf>,
+    probe: SteamProbe,
+    tool_dir: PathBuf,
+    runtime: PathBuf,
+    log: PathBuf,
+}
+
+fn write_script(path: &Path, body: &str) {
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, body).unwrap();
+    fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+fn write_custom_tool(root: &Path, name: &str) {
+    let dir = root.join("compatibilitytools.d").join(name);
+    write_script(&dir.join("proton"), "#!/bin/sh\nexit 0\n");
+    fs::write(
+        dir.join("toolmanifest.vdf"),
+        format!(
+            r#""manifest" {{ "version" "2" "commandline" "/proton %verb%" "require_tool_appid" "{RUNTIME_APP}" }}"#
+        ),
+    )
+    .unwrap();
+    fs::write(
+        dir.join("compatibilitytool.vdf"),
+        format!(
+            r#""compatibilitytools" {{ "compat_tools" {{ "{name}" {{ "install_path" "." "from_oslist" "windows" "to_oslist" "linux" }} }} }}"#
+        ),
+    )
+    .unwrap();
+}
+
+fn write_config(client: &Path, name: &str) {
+    fs::create_dir_all(client.join("config")).unwrap();
+    fs::write(
+        client.join("config/config.vdf"),
+        format!(
+            r#""InstallConfigStore" {{ "Software" {{ "Valve" {{ "Steam" {{
+                "apps" {{ "489830" {{ "CompatToolMapping" {{ "0" {{ "name" "{name}" }} }} }} }}
+                "CompatToolMapping" {{ "0" {{ "name" "{name}" }} }}
+            }} }} }} }}"#
+        ),
+    )
+    .unwrap();
+}
+
+fn write_entry(runtime: &Path, log: &Path, extra: &str) {
+    write_script(
+        &runtime.join("_v2-entry-point"),
+        &format!(
+            "#!/bin/sh\n{{\n  printf 'PROG %s\\n' \"$0\"\n  for a in \"$@\"; do printf 'ARG %s\\n' \"$a\"; done\n  printf 'ENV\\n'\n  env | sort\n}} > '{}'\n{extra}\nexit 0\n",
+            log.display()
+        ),
+    );
+}
+
+/// A disposable Steam library with a custom tool, its runtime and live client
+/// evidence. The entry point only records its argv/env unless a case replaces
+/// it; the real game is never started.
+fn proton_rig(fixture: &Fixture, name: &str) -> ProtonRig {
+    let client = fixture.a.client.clone();
+    let library = fixture
+        .a
+        .game
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .to_path_buf();
+    let steamapps = library.join("steamapps");
+    let runtime = steamapps.join("common/SteamLinuxRuntime_4");
+    fs::write(
+        steamapps.join(format!("appmanifest_{RUNTIME_APP}.acf")),
+        format!(r#""AppState" {{ "appid" "{RUNTIME_APP}" "installdir" "SteamLinuxRuntime_4" }}"#),
+    )
+    .unwrap();
+    write_script(&runtime.join(steam::RUNTIME_SANDBOX), "#!/bin/sh\nexit 0\n");
+    write_custom_tool(&client, PROTON_TOOL);
+    write_config(&client, PROTON_TOOL);
+    let tool_dir = client.join("compatibilitytools.d").join(PROTON_TOOL);
+    fs::create_dir_all(tool_dir.join("files/share/fonts")).unwrap();
+    fs::write(
+        steamapps.join("compatdata/489830/config_info"),
+        format!(
+            "Synthetic-1\n/run/host{}/files/share/fonts/\n",
+            tool_dir.display()
+        ),
+    )
+    .unwrap();
+
+    let home = fixture.temp.path().join(format!("proton-home-{name}"));
+    fs::create_dir_all(home.join(".steam")).unwrap();
+    fs::write(home.join(".steam/steam.pid"), b"4242\n").unwrap();
+    assert!(
+        std::process::Command::new("mkfifo")
+            .arg(home.join(".steam/steam.pipe"))
+            .status()
+            .unwrap()
+            .success()
+    );
+    let proc_root = fixture.temp.path().join(format!("proton-proc-{name}"));
+    fs::create_dir_all(proc_root.join("4242")).unwrap();
+    fs::write(proc_root.join("4242/comm"), b"steam\n").unwrap();
+    let log = fixture.temp.path().join(format!("proton-log-{name}.txt"));
+    write_entry(&runtime, &log, "");
+    ProtonRig {
+        clients: vec![client],
+        probe: SteamProbe {
+            home,
+            proc_root,
+            extra_tool_paths: Vec::new(),
+        },
+        tool_dir,
+        runtime,
+        log,
+    }
+}
+
+fn arm_proton(fixture: &mut Fixture, rig: &ProtonRig) {
+    fixture.workspace.proof_set_game_target(GameTarget::Windows);
+    fixture
+        .workspace
+        .proof_set_steam_route_inputs(rig.clients.clone(), rig.probe.clone());
+}
+
+fn log_lines(rig: &ProtonRig) -> Vec<String> {
+    fs::read_to_string(&rig.log)
+        .unwrap()
+        .lines()
+        .map(str::to_owned)
+        .collect()
+}
+
+fn arg_values(lines: &[String]) -> Vec<String> {
+    lines
+        .iter()
+        .filter_map(|line| line.strip_prefix("ARG "))
+        .map(str::to_owned)
+        .collect()
+}
+
+fn env_value<'a>(lines: &'a [String], key: &str) -> Option<&'a str> {
+    let prefix = format!("{key}=");
+    lines.iter().find_map(|line| line.strip_prefix(&prefix))
+}
+
+#[test]
+fn proton_route_binds_the_view_with_the_reviewed_argv_and_env() {
+    let _serial = serial();
+    let mut fixture = Fixture::new();
+    let rig = proton_rig(&fixture, "exact");
+    arm_proton(&mut fixture, &rig);
+    let installation = fixture.setup_steam(&fixture.a.clone());
+    let (revision, _) = fixture.import_and_order();
+    // A Windows image is not a Linux executable; the Proton route must accept
+    // it without the native execute bit.
+    fs::write(fixture.a.game.join(EXE), b"MZ\n").unwrap();
+    fs::set_permissions(fixture.a.game.join(EXE), fs::Permissions::from_mode(0o644)).unwrap();
+    let preview = fixture.preview(&installation, &revision);
+    let launch_id = preview["launchId"].as_str().unwrap().to_owned();
+    let view_root = fixture.view_root(&launch_id);
+    fixture.apply(&launch_id);
+    fixture.wait_state(&launch_id, "exited");
+
+    let lines = log_lines(&rig);
+    let args = arg_values(&lines);
+    let entry = rig.runtime.join(steam::RUNTIME_ENTRY_POINT);
+    let sandbox = rig.runtime.join(steam::RUNTIME_SANDBOX);
+    let game = fixture.a.game.clone();
+    assert_eq!(
+        args,
+        vec![
+            "--verb=waitforexitandrun".to_owned(),
+            "--".to_owned(),
+            sandbox.display().to_string(),
+            "--die-with-parent".to_owned(),
+            "--dev-bind".to_owned(),
+            "/".to_owned(),
+            "/".to_owned(),
+            "--bind".to_owned(),
+            view_root.join("root").display().to_string(),
+            game.display().to_string(),
+            "--bind".to_owned(),
+            view_root
+                .join("settings/PluginSettings")
+                .display()
+                .to_string(),
+            fixture.a.plugin.display().to_string(),
+            "--bind".to_owned(),
+            view_root.join("settings/GameIni").display().to_string(),
+            fixture.a.ini.display().to_string(),
+            "--chdir".to_owned(),
+            game.display().to_string(),
+            "--".to_owned(),
+            rig.tool_dir.join("proton").display().to_string(),
+            "waitforexitandrun".to_owned(),
+            game.join(EXE).display().to_string(),
+        ]
+    );
+    assert_eq!(
+        lines
+            .iter()
+            .find_map(|line| line.strip_prefix("PROG "))
+            .unwrap(),
+        entry.display().to_string()
+    );
+    let steamapps = game.parent().unwrap().parent().unwrap();
+    assert_eq!(
+        env_value(&lines, "STEAM_COMPAT_CLIENT_INSTALL_PATH"),
+        Some(fixture.a.client.display().to_string().as_str())
+    );
+    assert_eq!(
+        env_value(&lines, "STEAM_COMPAT_DATA_PATH"),
+        Some(
+            steamapps
+                .join("compatdata/489830")
+                .display()
+                .to_string()
+                .as_str()
+        )
+    );
+    assert_eq!(
+        env_value(&lines, "STEAM_COMPAT_INSTALL_PATH"),
+        Some(game.display().to_string().as_str())
+    );
+    assert_eq!(env_value(&lines, "STEAM_COMPAT_APP_ID"), Some("489830"));
+    assert_eq!(env_value(&lines, "SteamAppId"), Some("489830"));
+    assert_eq!(env_value(&lines, "SteamGameId"), Some("489830"));
+    assert_eq!(env_value(&lines, "SteamOverlayGameId"), Some("489830"));
+    assert_eq!(
+        env_value(&lines, "STEAM_COMPAT_MOUNTS"),
+        Some(format!("{}:{}", game.display(), view_root.display()).as_str())
+    );
+    assert_eq!(
+        env_value(&lines, "PATH"),
+        Some("/usr/local/bin:/usr/bin:/bin")
+    );
+    assert_eq!(
+        env_value(&lines, "HOME"),
+        std::env::var("HOME").ok().as_deref()
+    );
+    assert!(
+        !lines.iter().any(|line| line.starts_with("ENV SHLVL=")),
+        "only the reviewed environment is passed"
+    );
+
+    // The store round-trips the recorded route for a later apply.
+    let record = PrivateViewStore::open(&fixture.app)
+        .unwrap()
+        .get(id_of(&launch_id))
+        .unwrap()
+        .unwrap();
+    let route = record.steam_route.expect("the Proton route is recorded");
+    assert_eq!(route.tool_dir, rig.tool_dir);
+    assert_eq!(Some(&route), ProtonRoute::decode(&route.encode()).as_ref());
+
+    let cleaned = fixture.wait_cleanup(&launch_id);
+    assert_eq!(cleaned["cleanup"]["state"], json!("complete"));
+}
+
+#[test]
+fn proton_route_refuses_without_a_plain_spawn() {
+    let _serial = serial();
+    // Missing live client evidence.
+    {
+        let mut fixture = Fixture::new();
+        let rig = proton_rig(&fixture, "no-client");
+        fs::remove_file(rig.probe.home.join(".steam/steam.pipe")).unwrap();
+        arm_proton(&mut fixture, &rig);
+        let installation = fixture.setup_steam(&fixture.a.clone());
+        let (revision, _) = fixture.import_and_order();
+        let error = expect_error(fixture.preview_envelope(&installation, &revision));
+        assert_eq!(error["code"], json!("UnsupportedTarget"), "{error}");
+        assert!(!rig.log.exists(), "no process started");
+    }
+    // The declared runtime artifact is missing.
+    {
+        let mut fixture = Fixture::new();
+        let rig = proton_rig(&fixture, "no-runtime");
+        fs::remove_file(rig.runtime.join(steam::RUNTIME_SANDBOX)).unwrap();
+        arm_proton(&mut fixture, &rig);
+        let installation = fixture.setup_steam(&fixture.a.clone());
+        let (revision, _) = fixture.import_and_order();
+        let error = expect_error(fixture.preview_envelope(&installation, &revision));
+        assert_eq!(error["code"], json!("UnsupportedTarget"), "{error}");
+        assert!(!rig.log.exists(), "no process started");
+    }
+    // The tool does not declare the mapped custom name.
+    {
+        let mut fixture = Fixture::new();
+        let rig = proton_rig(&fixture, "no-declaration");
+        fs::write(rig.tool_dir.join("compatibilitytool.vdf"), "").unwrap();
+        arm_proton(&mut fixture, &rig);
+        let installation = fixture.setup_steam(&fixture.a.clone());
+        let (revision, _) = fixture.import_and_order();
+        let error = expect_error(fixture.preview_envelope(&installation, &revision));
+        assert_eq!(error["code"], json!("UnsupportedTarget"), "{error}");
+        assert!(!rig.log.exists(), "no process started");
+    }
+    // The recorded route is rechecked at Apply; a removed sandbox refuses.
+    {
+        let mut fixture = Fixture::new();
+        let rig = proton_rig(&fixture, "apply-recheck");
+        arm_proton(&mut fixture, &rig);
+        let installation = fixture.setup_steam(&fixture.a.clone());
+        let (revision, _) = fixture.import_and_order();
+        let preview = fixture.preview(&installation, &revision);
+        let launch_id = preview["launchId"].as_str().unwrap().to_owned();
+        fs::remove_file(rig.runtime.join(steam::RUNTIME_SANDBOX)).unwrap();
+        let error = expect_error(fixture.send("launch_apply", json!({ "launchId": launch_id })));
+        assert_eq!(error["code"], json!("UnsupportedTarget"), "{error}");
+        assert!(!rig.log.exists(), "no child was started");
+        assert!(!fixture.view_root(&launch_id).join("root").exists());
+        let status = fixture.status(&launch_id);
+        assert_eq!(status["launch"]["state"], json!("prepared"));
+        assert_eq!(status["launch"]["pid"], Value::Null);
+    }
+}
+
+#[test]
+fn recorded_proton_route_wins_over_a_changed_mapping_after_restart() {
+    let _serial = serial();
+    let mut fixture = Fixture::new();
+    let rig = proton_rig(&fixture, "restart");
+    arm_proton(&mut fixture, &rig);
+    let installation = fixture.setup_steam(&fixture.a.clone());
+    let (revision, _) = fixture.import_and_order();
+    write_exe(&fixture.a.game, "exit 0");
+    let preview = fixture.preview(&installation, &revision);
+    let launch_id = preview["launchId"].as_str().unwrap().to_owned();
+
+    // The Steam mapping moves to another declared custom tool before Apply.
+    write_custom_tool(&fixture.a.client, PROTON_OTHER);
+    write_config(&fixture.a.client, PROTON_OTHER);
+
+    let app = fixture.app.clone();
+    drop(fixture.workspace);
+    let mut workspace = Workspace::open(&app).unwrap();
+    workspace.proof_set_game_target(GameTarget::Windows);
+    workspace.proof_set_steam_route_inputs(rig.clients.clone(), rig.probe.clone());
+    let mut fixture = Fixture {
+        temp: fixture.temp,
+        app,
+        workspace,
+        a: fixture.a,
+    };
+    let applied = fixture.apply(&launch_id);
+    assert_eq!(applied["launch"]["state"], json!("running"));
+    fixture.wait_state(&launch_id, "exited");
+    let args = arg_values(&log_lines(&rig));
+    assert_eq!(
+        args[19],
+        rig.tool_dir.join("proton").display().to_string(),
+        "the recorded tool is used, not the changed mapping"
+    );
+    assert!(
+        !args.contains(
+            &fixture
+                .a
+                .client
+                .join("compatibilitytools.d")
+                .join(PROTON_OTHER)
+                .join("proton")
+                .display()
+                .to_string()
+        )
+    );
+    fixture.wait_cleanup(&launch_id);
+}
+
+#[test]
+fn live_child_blocks_cleanup_on_the_proton_entry() {
+    let _serial = serial();
+    let mut fixture = Fixture::new();
+    let rig = proton_rig(&fixture, "live-child");
+    write_entry(&rig.runtime, &rig.log, "sleep 3 &");
+    arm_proton(&mut fixture, &rig);
+    let installation = fixture.setup_steam(&fixture.a.clone());
+    let (revision, _) = fixture.import_and_order();
+    let preview = fixture.preview(&installation, &revision);
+    let launch_id = preview["launchId"].as_str().unwrap().to_owned();
+    fixture.apply(&launch_id);
+    let status = fixture.wait_state(&launch_id, "exited");
+    assert_eq!(status["cleanup"]["state"], json!("blocked"), "{status}");
+    assert_eq!(status["cleanup"]["reason"], json!("live_child"));
+    assert!(fixture.view_root(&launch_id).exists());
+    let cleaned = fixture.wait_cleanup(&launch_id);
+    assert_eq!(cleaned["cleanup"]["state"], json!("complete"));
+    assert!(!fixture.view_root(&launch_id).exists());
+    assert_eq!(
+        fixture.cleanup(&launch_id)["cleanup"]["state"],
+        json!("complete")
+    );
+}
+
+#[test]
+fn uncertain_spawn_is_not_replayed_on_the_proton_entry() {
+    let _serial = serial();
+    let mut fixture = Fixture::new();
+    let rig = proton_rig(&fixture, "uncertain");
+    arm_proton(&mut fixture, &rig);
+    let installation = fixture.setup_steam(&fixture.a.clone());
+    let (revision, _) = fixture.import_and_order();
+    let preview = fixture.preview(&installation, &revision);
+    let launch_id = preview["launchId"].as_str().unwrap().to_owned();
+    fs::create_dir_all(fixture.view_root(&launch_id).join("root")).unwrap();
+    fs::write(
+        fixture.view_root(&launch_id).join("root/sentinel"),
+        b"kept\n",
+    )
+    .unwrap();
+    PrivateViewStore::open(&fixture.app)
+        .unwrap()
+        .mark_spawning(id_of(&launch_id))
+        .unwrap();
+    drop(fixture.workspace);
+    let mut workspace = Workspace::open(&fixture.app).unwrap();
+    workspace.proof_set_game_target(GameTarget::Windows);
+    workspace.proof_set_steam_route_inputs(rig.clients.clone(), rig.probe.clone());
+    let error = expect_error(
+        workspace.dispatch(
+            serde_json::from_value(
+                json!({ "op": "launch_apply", "args": { "launchId": launch_id } }),
+            )
+            .unwrap(),
+        ),
+    );
+    assert_eq!(error["code"], json!("LaunchFailed"), "{error}");
+    assert!(!rig.log.exists(), "the uncertain spawn is never replayed");
+    assert!(
+        fixture
+            .app
+            .join("views")
+            .join(&launch_id)
+            .join("root/sentinel")
+            .is_file()
+    );
+}
+
+/// Installed-row visibility only: discovery reads the real client and library
+/// and starts nothing. The real Skyrim launch stays `not run`.
+#[test]
+#[ignore = "reads the installed Steam row; starts no game"]
+fn real_installed_proton_route_visibility() {
+    let clients = steam::client_roots();
+    let scan = steam::scan_libraries(&clients, 489830);
+    let install = scan
+        .installs
+        .first()
+        .expect("an installed Skyrim SE library");
+    let probe = SteamProbe::current().expect("a current user home");
+    let route = steam::discover_proton_route(&clients, install, 489830, &probe)
+        .expect("a verified custom Steam Play route");
+    println!(
+        "v01 proton visibility: tool={} runtime={} client={}",
+        route.tool_dir.display(),
+        route.runtime_dir.display(),
+        route.client_root.display()
+    );
+    assert!(route.entry_point().is_file());
+    assert!(route.sandbox().is_file());
 }

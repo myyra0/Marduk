@@ -113,6 +113,9 @@ impl Fixture {
         ]);
         self.workspace
             .proof_set_view_wrapper(self.fake_wrapper("probe-ok"));
+        // The synthetic executable is a native script, not a Windows target.
+        self.workspace
+            .proof_set_game_target(marduk_games::GameTarget::Native);
     }
 
     #[cfg(target_os = "linux")]

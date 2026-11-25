@@ -21,6 +21,8 @@ use super::{Code, WireError, Workspace};
 
 #[cfg(target_os = "linux")]
 use marduk_platform::linux_view as view;
+#[cfg(target_os = "linux")]
+use marduk_platform::steam::{self, ProtonRoute, SteamInstall, SteamProbe};
 #[cfg(windows)]
 use marduk_platform::windows_usvfs as view;
 
@@ -41,6 +43,15 @@ use super::{
     Detail, ReasonDto, decimal, deploy_error, game, import_error, parse_id, parse_revision,
     root_error,
 };
+
+/// The explicit launch route for one reviewed intent. A refusal never falls
+/// through to the other variant.
+#[cfg(any(target_os = "linux", windows))]
+enum LaunchRoute {
+    Native,
+    #[cfg(target_os = "linux")]
+    Proton(ProtonRoute),
+}
 
 #[cfg(any(target_os = "linux", windows))]
 pub const MODE: &str = view::MODE;
@@ -172,10 +183,15 @@ impl Workspace {
         // edit is reviewed as it is and a later change is a stale plan.
         let (_, binding) = self.launch_overlay(profile, revision)?;
         let settings = self.launch_settings(&selected, definition)?;
+        let target = self.launch_target(definition);
         let (kind, executable) =
-            resolve_executable(&selected.locator, definition, &args.executable)?;
-        let program = route_program(self)?;
-        let (runtime, runtime_hash) = probe_route(&program)?;
+            resolve_executable(&selected.locator, definition, &args.executable, target)?;
+        let (runtime, runtime_hash, route) = preview_route(self, &selected, definition, target)?;
+        let steam_route = match &route {
+            #[cfg(target_os = "linux")]
+            LaunchRoute::Proton(route) => Some(route.clone()),
+            LaunchRoute::Native => None,
+        };
 
         let output_directory = self
             .app_data
@@ -199,6 +215,7 @@ impl Workspace {
             output_directory: output_directory.clone(),
             runtime,
             runtime_hash,
+            steam_route,
             binding,
         };
         let (launch_id, _view_root, mappings) = self
@@ -290,6 +307,9 @@ impl Workspace {
         if state.pending.is_some() || state.active.is_some() {
             return Err(WireError::new(Code::Busy));
         }
+        // Re-verify the recorded route, not the current Steam mapping. A moved
+        // tool or runtime is a typed refusal before any view is prepared.
+        let route = apply_route(self, &record, definition)?;
         let named = self
             .catalog
             .named_profile(ProfileId::new(record.profile_id))
@@ -324,7 +344,7 @@ impl Workspace {
             .map_err(deploy_error)?;
         // The reservation is durable before the spawn can occur.
         self.views.mark_spawning(id).map_err(deploy_error)?;
-        match spawn_route(self, &record, &plan) {
+        match spawn_route(self, &route, &record, &plan) {
             Ok((pid, pgid)) => {
                 self.views
                     .mark_spawned(id, pid, pgid, &started_at())
@@ -522,6 +542,8 @@ impl Workspace {
             data_name: data_name.to_owned(),
             working_directory: record.working_directory.clone(),
             executable: record.executable.clone(),
+            #[cfg(target_os = "linux")]
+            executable_is_native: record.steam_route.is_none(),
             view_root: record
                 .view_root
                 .clone()
@@ -648,32 +670,92 @@ impl Workspace {
     }
 }
 
-/// The program or artifact directory this route probes.
+/// Resolve the explicit preview route and the runtime artifact it records.
 #[cfg(target_os = "linux")]
-fn route_program(workspace: &Workspace) -> Result<PathBuf, WireError> {
-    Ok(workspace.view_wrapper.clone())
+fn preview_route(
+    workspace: &Workspace,
+    selected: &SelectedInstallation,
+    definition: &marduk_games::GameDefinition,
+    target: marduk_games::GameTarget,
+) -> Result<(Option<PathBuf>, Option<String>, LaunchRoute), WireError> {
+    match target {
+        marduk_games::GameTarget::Native => {
+            view::probe(&workspace.view_wrapper).map_err(view_error)?;
+            Ok((None, None, LaunchRoute::Native))
+        }
+        marduk_games::GameTarget::Windows => {
+            let steamapps = selected.steamapps.as_deref().ok_or_else(|| {
+                unqualified_route("the installation has no verified Steam library")
+            })?;
+            let clients = workspace
+                .steam_clients
+                .clone()
+                .unwrap_or_else(steam::client_roots);
+            let probe = workspace
+                .steam_probe
+                .clone()
+                .or_else(SteamProbe::current)
+                .ok_or_else(|| {
+                    unqualified_route("the current user's Steam evidence is unavailable")
+                })?;
+            let install = SteamInstall {
+                root: selected.locator.clone(),
+                steamapps: steamapps.to_path_buf(),
+            };
+            let route =
+                steam::discover_proton_route(&clients, &install, definition.steam_app_id, &probe)
+                    .map_err(proton_error)?;
+            Ok((None, None, LaunchRoute::Proton(route)))
+        }
+    }
 }
 
 #[cfg(windows)]
-fn route_program(workspace: &Workspace) -> Result<PathBuf, WireError> {
-    workspace
-        .usvfs_artifacts
-        .clone()
-        .ok_or_else(|| unqualified_route("the bundled USVFS runtime directory is not configured"))
-}
-
-/// Prove the route and return the runtime artifact a Windows launch records.
-#[cfg(target_os = "linux")]
-fn probe_route(program: &Path) -> Result<(Option<PathBuf>, Option<String>), WireError> {
-    view::probe(program).map_err(view_error)?;
-    Ok((None, None))
-}
-
-#[cfg(windows)]
-fn probe_route(program: &Path) -> Result<(Option<PathBuf>, Option<String>), WireError> {
-    let proof = view::probe(program).map_err(view_error)?;
+fn preview_route(
+    workspace: &Workspace,
+    _selected: &SelectedInstallation,
+    _definition: &marduk_games::GameDefinition,
+    _target: marduk_games::GameTarget,
+) -> Result<(Option<PathBuf>, Option<String>, LaunchRoute), WireError> {
+    let directory = workspace.usvfs_artifacts.clone().ok_or_else(|| {
+        unqualified_route("the bundled USVFS runtime directory is not configured")
+    })?;
+    let proof = view::probe(&directory).map_err(view_error)?;
     let hash = proof.hash();
-    Ok((Some(proof.directory), Some(hash)))
+    Ok((Some(proof.directory), Some(hash), LaunchRoute::Native))
+}
+
+/// Re-verify the recorded route for this launch.
+#[cfg(target_os = "linux")]
+fn apply_route(
+    workspace: &Workspace,
+    record: &PrivateViewRecord,
+    definition: &marduk_games::GameDefinition,
+) -> Result<LaunchRoute, WireError> {
+    if let Some(route) = &record.steam_route {
+        let probe = workspace
+            .steam_probe
+            .clone()
+            .or_else(SteamProbe::current)
+            .ok_or_else(|| unqualified_route("the current user's Steam evidence is unavailable"))?;
+        steam::verify_proton_route(route, &probe).map_err(proton_error)?;
+        return Ok(LaunchRoute::Proton(route.clone()));
+    }
+    match workspace.launch_target(definition) {
+        marduk_games::GameTarget::Native => Ok(LaunchRoute::Native),
+        marduk_games::GameTarget::Windows => Err(unqualified_route(
+            "the recorded launch has no Steam/Proton route",
+        )),
+    }
+}
+
+#[cfg(windows)]
+fn apply_route(
+    _workspace: &Workspace,
+    _record: &PrivateViewRecord,
+    _definition: &marduk_games::GameDefinition,
+) -> Result<LaunchRoute, WireError> {
+    Ok(LaunchRoute::Native)
 }
 
 /// Map the prepared view and start the reviewed child. No route falls back to a
@@ -681,16 +763,21 @@ fn probe_route(program: &Path) -> Result<(Option<PathBuf>, Option<String>), Wire
 #[cfg(target_os = "linux")]
 fn spawn_route(
     workspace: &Workspace,
+    route: &LaunchRoute,
     _record: &PrivateViewRecord,
     plan: &view::ViewPlan,
 ) -> Result<(u32, u32), WireError> {
-    let command = view::command(&workspace.view_wrapper, plan);
+    let command = match route {
+        LaunchRoute::Native => view::command(&workspace.view_wrapper, plan),
+        LaunchRoute::Proton(route) => view::proton_command(plan, route),
+    };
     view::spawn(command).map_err(view_error)
 }
 
 #[cfg(windows)]
 fn spawn_route(
     workspace: &Workspace,
+    _route: &LaunchRoute,
     record: &PrivateViewRecord,
     plan: &view::ViewPlan,
 ) -> Result<(u32, u32), WireError> {
@@ -805,6 +892,7 @@ fn resolve_executable(
     locator: &Path,
     definition: &marduk_games::GameDefinition,
     executable: &LaunchExecutableArg,
+    target: marduk_games::GameTarget,
 ) -> Result<(String, PathBuf), WireError> {
     use std::os::unix::fs::PermissionsExt;
 
@@ -816,7 +904,10 @@ fn resolve_executable(
             let path = locator.join(definition.executable);
             let metadata = std::fs::symlink_metadata(&path)
                 .map_err(|_| WireError::new(Code::TargetUnavailable))?;
-            if !metadata.file_type().is_file() || metadata.permissions().mode() & 0o111 == 0 {
+            let executable_bit = target == marduk_games::GameTarget::Native;
+            if !metadata.file_type().is_file()
+                || (executable_bit && metadata.permissions().mode() & 0o111 == 0)
+            {
                 return Err(WireError::new(Code::TargetUnavailable));
             }
             Ok(("game".to_owned(), path))
@@ -831,6 +922,7 @@ fn resolve_executable(
     locator: &Path,
     definition: &marduk_games::GameDefinition,
     executable: &LaunchExecutableArg,
+    _target: marduk_games::GameTarget,
 ) -> Result<(String, PathBuf), WireError> {
     match executable.kind.as_str() {
         "game" => {
@@ -852,6 +944,13 @@ fn resolve_executable(
 
 fn tool_role_unsupported() -> WireError {
     unqualified_route("tool executable roles are not implemented")
+}
+
+/// Every missing Steam/Proton prerequisite is the same typed refusal. The route
+/// never chooses another tool and never starts the game without the container.
+#[cfg(target_os = "linux")]
+fn proton_error(error: steam::ProtonError) -> WireError {
+    unqualified_route(error.reason())
 }
 
 /// A typed route refusal that names the mode and the unmet requirement. A

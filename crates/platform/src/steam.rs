@@ -334,18 +334,25 @@ fn library_paths(document: &VdfValue) -> Vec<PathBuf> {
 
 fn object_field<'a>(value: &'a VdfValue, name: &str) -> Option<&'a Vec<(String, VdfValue)>> {
     match value {
-        VdfValue::Object(fields) => fields.iter().find_map(|(key, value)| {
-            if key == name {
-                match value {
-                    VdfValue::Object(fields) => Some(fields),
-                    VdfValue::String(_) => None,
-                }
-            } else {
-                None
-            }
-        }),
+        VdfValue::Object(fields) => object_field_in(fields, name),
         VdfValue::String(_) => None,
     }
+}
+
+fn object_field_in<'a>(
+    fields: &'a [(String, VdfValue)],
+    name: &str,
+) -> Option<&'a Vec<(String, VdfValue)>> {
+    fields.iter().find_map(|(key, value)| {
+        if key == name {
+            match value {
+                VdfValue::Object(fields) => Some(fields),
+                VdfValue::String(_) => None,
+            }
+        } else {
+            None
+        }
+    })
 }
 
 fn string_field<'a>(fields: &'a [(String, VdfValue)], name: &str) -> Option<&'a str> {
@@ -546,4 +553,558 @@ fn deduplicate(paths: Vec<PathBuf>) -> Vec<PathBuf> {
         push_unique(&mut output, &mut seen, path);
     }
     output
+}
+
+/// The Steam Linux Runtime entry point and the nested sandbox it starts.
+pub const RUNTIME_ENTRY_POINT: &str = "_v2-entry-point";
+pub const RUNTIME_SANDBOX: &str = "pressure-vessel/libexec/steam-runtime-tools-0/srt-bwrap";
+
+/// A fully resolved custom Steam Play tool and its runtime.
+///
+/// Every path is an observed prerequisite, not a guess. The route is recorded
+/// at Preview and re-verified from this record at Apply; a changed Steam
+/// mapping is not consulted again.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProtonRoute {
+    pub app_id: u32,
+    pub tool_name: String,
+    pub client_root: PathBuf,
+    pub steamapps: PathBuf,
+    pub compatdata: PathBuf,
+    pub game_root: PathBuf,
+    pub tool_dir: PathBuf,
+    pub runtime_dir: PathBuf,
+    pub library_paths: Vec<PathBuf>,
+    pub tool_paths: Vec<PathBuf>,
+}
+
+impl ProtonRoute {
+    pub fn entry_point(&self) -> PathBuf {
+        self.runtime_dir.join(RUNTIME_ENTRY_POINT)
+    }
+
+    pub fn sandbox(&self) -> PathBuf {
+        self.runtime_dir.join(RUNTIME_SANDBOX)
+    }
+
+    pub fn proton(&self) -> PathBuf {
+        self.tool_dir.join("proton")
+    }
+
+    /// Encode this route for the durable launch record.
+    pub fn encode(&self) -> Vec<u8> {
+        let mut out = b"MRPR1".to_vec();
+        out.extend_from_slice(&self.app_id.to_le_bytes());
+        encode_string(&mut out, &self.tool_name);
+        for path in [
+            &self.client_root,
+            &self.steamapps,
+            &self.compatdata,
+            &self.game_root,
+            &self.tool_dir,
+            &self.runtime_dir,
+        ] {
+            encode_string(&mut out, &path.to_string_lossy());
+        }
+        encode_paths(&mut out, &self.library_paths);
+        encode_paths(&mut out, &self.tool_paths);
+        out
+    }
+
+    /// Decode a recorded route. An unreadable record is a typed refusal at the
+    /// caller, never a reason to re-discover a different tool.
+    pub fn decode(bytes: &[u8]) -> Option<Self> {
+        let mut cursor = ByteCursor { bytes };
+        if cursor.take(5)? != b"MRPR1" {
+            return None;
+        }
+        let app_id = u32::from_le_bytes(cursor.take(4)?.try_into().ok()?);
+        let tool_name = cursor.string()?;
+        let client_root = PathBuf::from(cursor.string()?);
+        let steamapps = PathBuf::from(cursor.string()?);
+        let compatdata = PathBuf::from(cursor.string()?);
+        let game_root = PathBuf::from(cursor.string()?);
+        let tool_dir = PathBuf::from(cursor.string()?);
+        let runtime_dir = PathBuf::from(cursor.string()?);
+        let library_paths = cursor.paths()?;
+        let tool_paths = cursor.paths()?;
+        if !cursor.bytes.is_empty() {
+            return None;
+        }
+        Some(Self {
+            app_id,
+            tool_name,
+            client_root,
+            steamapps,
+            compatdata,
+            game_root,
+            tool_dir,
+            runtime_dir,
+            library_paths,
+            tool_paths,
+        })
+    }
+}
+
+fn encode_string(out: &mut Vec<u8>, value: &str) {
+    out.extend_from_slice(&(value.len() as u32).to_le_bytes());
+    out.extend_from_slice(value.as_bytes());
+}
+
+fn encode_paths(out: &mut Vec<u8>, paths: &[PathBuf]) {
+    out.extend_from_slice(&(paths.len() as u32).to_le_bytes());
+    for path in paths {
+        encode_string(out, &path.to_string_lossy());
+    }
+}
+
+struct ByteCursor<'a> {
+    bytes: &'a [u8],
+}
+
+impl<'a> ByteCursor<'a> {
+    fn take(&mut self, len: usize) -> Option<&'a [u8]> {
+        if self.bytes.len() < len {
+            return None;
+        }
+        let (taken, rest) = self.bytes.split_at(len);
+        self.bytes = rest;
+        Some(taken)
+    }
+
+    fn string(&mut self) -> Option<String> {
+        let len = u32::from_le_bytes(self.take(4)?.try_into().ok()?) as usize;
+        String::from_utf8(self.take(len)?.to_vec()).ok()
+    }
+
+    fn paths(&mut self) -> Option<Vec<PathBuf>> {
+        let count = u32::from_le_bytes(self.take(4)?.try_into().ok()?) as usize;
+        let mut paths = Vec::new();
+        for _ in 0..count {
+            paths.push(PathBuf::from(self.string()?));
+        }
+        Some(paths)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProtonError {
+    /// The compatibility prefix has not been created.
+    PrefixUnavailable,
+    /// No Steam client root owns this library.
+    ClientUnavailable,
+    /// More than one distinct Steam client root claims this library.
+    ClientAmbiguous,
+    /// The live client evidence (pid, comm and pipe) is absent or stale.
+    ClientNotRunning,
+    /// The Steam configuration names no compatibility tool for this app.
+    MappingUnavailable,
+    /// `config_info` exists but names no usable custom tool.
+    ConfigInfoUnusable,
+    /// The named custom tool could not be found.
+    ToolUnavailable,
+    /// The tool directory does not declare the mapped compat-tool name.
+    ToolNotDeclared,
+    /// The required Steam Linux Runtime is missing or incomplete.
+    RuntimeUnavailable,
+    /// The tool manifest does not declare a usable runtime app id.
+    InvalidToolManifest,
+}
+
+impl ProtonError {
+    pub fn reason(self) -> &'static str {
+        match self {
+            Self::PrefixUnavailable => "the Steam compatibility prefix is missing",
+            Self::ClientUnavailable => "no Steam client root owns this library",
+            Self::ClientAmbiguous => "more than one Steam client root owns this library",
+            Self::ClientNotRunning => "the Steam client is not running",
+            Self::MappingUnavailable => "Steam names no compatibility tool for this app",
+            Self::ConfigInfoUnusable => "the recorded compatibility tool path is unusable",
+            Self::ToolUnavailable => "the named compatibility tool is missing",
+            Self::ToolNotDeclared => "the compatibility tool does not declare the mapped name",
+            Self::RuntimeUnavailable => "the required Steam Linux Runtime is missing",
+            Self::InvalidToolManifest => "the compatibility tool manifest is invalid",
+        }
+    }
+}
+
+/// Explicit inputs for Steam discovery. Production reads the current user's
+/// home and process table; the proof lane substitutes disposable evidence.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SteamProbe {
+    pub home: PathBuf,
+    pub proc_root: PathBuf,
+    pub extra_tool_paths: Vec<PathBuf>,
+}
+
+impl SteamProbe {
+    pub fn current() -> Option<Self> {
+        let home = std::env::var_os("HOME")
+            .map(PathBuf::from)
+            .filter(|path| path.is_absolute())?;
+        Some(Self {
+            home,
+            proc_root: PathBuf::from("/proc"),
+            extra_tool_paths: std::env::var_os("STEAM_EXTRA_COMPAT_TOOLS_PATHS")
+                .map(|value| std::env::split_paths(&value).collect())
+                .unwrap_or_default(),
+        })
+    }
+}
+
+/// Resolve one custom Steam Play tool and runtime for a registered library.
+///
+/// The order is fixed: prefix, owning client, configured mapping, custom tool,
+/// runtime, live client evidence. A missing observation is a typed refusal;
+/// another tool or a plain launch is never substituted.
+#[cfg(target_os = "linux")]
+pub fn discover_proton_route(
+    client_roots: &[PathBuf],
+    install: &SteamInstall,
+    app_id: u32,
+    probe: &SteamProbe,
+) -> Result<ProtonRoute, ProtonError> {
+    if !install.root.is_dir() {
+        return Err(ProtonError::ToolUnavailable);
+    }
+    let compatdata = install
+        .steamapps
+        .join("compatdata")
+        .join(app_id.to_string());
+    if !compatdata.join("pfx").is_dir() {
+        return Err(ProtonError::PrefixUnavailable);
+    }
+    let client_root = owning_client_root(client_roots, &install.steamapps)?;
+    let tool_name = mapped_tool_name(&client_root, app_id)?;
+    let libraries = library_roots(&client_root);
+    let tool_dir = match config_info_tool(&compatdata, &tool_name)? {
+        Some(tool) => tool,
+        None => custom_tool(
+            &tool_name,
+            &client_root,
+            &libraries,
+            &probe.extra_tool_paths,
+        )?,
+    };
+    let runtime_dir = runtime_dir(&client_root, &tool_dir, &libraries)?;
+    let mut library_paths = libraries.clone();
+    push_unique_path(&mut library_paths, &client_root);
+    // The environment lists the directories that hold compatibility tools.
+    let mut tool_paths = Vec::new();
+    for library in &library_paths {
+        push_existing(&mut tool_paths, &library.join("compatibilitytools.d"));
+    }
+    for extra in &probe.extra_tool_paths {
+        push_existing(&mut tool_paths, extra);
+    }
+    if let Some(parent) = tool_dir.parent() {
+        push_existing(&mut tool_paths, parent);
+    }
+    let route = ProtonRoute {
+        app_id,
+        tool_name,
+        client_root,
+        steamapps: install.steamapps.clone(),
+        compatdata,
+        game_root: install.root.clone(),
+        tool_dir,
+        runtime_dir,
+        library_paths,
+        tool_paths,
+    };
+    client_running(&route, probe)?;
+    Ok(route)
+}
+
+/// Re-verify every recorded prerequisite without consulting the current Steam
+/// mapping. A moved or removed artifact is a refusal, not a fallback.
+#[cfg(target_os = "linux")]
+pub fn verify_proton_route(route: &ProtonRoute, probe: &SteamProbe) -> Result<(), ProtonError> {
+    if !route.compatdata.join("pfx").is_dir() || !route.game_root.is_dir() {
+        return Err(ProtonError::PrefixUnavailable);
+    }
+    if !is_tool_dir(&route.tool_dir) || !declares_tool(&route.tool_dir, &route.tool_name) {
+        return Err(ProtonError::ToolNotDeclared);
+    }
+    if !is_executable(&route.entry_point()) || !is_executable(&route.sandbox()) {
+        return Err(ProtonError::RuntimeUnavailable);
+    }
+    client_running(route, probe)
+}
+
+#[cfg(target_os = "linux")]
+fn owning_client_root(client_roots: &[PathBuf], steamapps: &Path) -> Result<PathBuf, ProtonError> {
+    let mut owning: Vec<PathBuf> = Vec::new();
+    for root in client_roots {
+        let root = absolute(root);
+        if !owns_library(&root, steamapps) {
+            continue;
+        }
+        let identity = fs::canonicalize(&root).unwrap_or_else(|_| root.clone());
+        if !owning
+            .iter()
+            .any(|known| fs::canonicalize(known).unwrap_or_else(|_| known.clone()) == identity)
+        {
+            owning.push(root);
+        }
+    }
+    match owning.len() {
+        0 => Err(ProtonError::ClientUnavailable),
+        1 => Ok(owning.remove(0)),
+        _ => Err(ProtonError::ClientAmbiguous),
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn owns_library(client_root: &Path, steamapps: &Path) -> bool {
+    if client_root.join("steamapps") == steamapps {
+        return true;
+    }
+    let vdf = client_root.join("steamapps/libraryfolders.vdf");
+    match read_vdf(&vdf) {
+        Ok(document) => library_paths(&document)
+            .into_iter()
+            .any(|library| library.join("steamapps") == steamapps),
+        Err(_) => false,
+    }
+}
+
+/// Every Steam library root under one client, including the client's own.
+#[cfg(target_os = "linux")]
+fn library_roots(client_root: &Path) -> Vec<PathBuf> {
+    let mut roots = vec![client_root.to_path_buf()];
+    let vdf = client_root.join("steamapps/libraryfolders.vdf");
+    if let Ok(document) = read_vdf(&vdf) {
+        for library in library_paths(&document) {
+            if library.is_absolute() {
+                push_unique_path(&mut roots, &library);
+            }
+        }
+    }
+    roots
+}
+
+#[cfg(target_os = "linux")]
+fn mapped_tool_name(client_root: &Path, app_id: u32) -> Result<String, ProtonError> {
+    let document = read_vdf(&client_root.join("config/config.vdf"))
+        .map_err(|_| ProtonError::MappingUnavailable)?;
+    let steam = object_field(&document, "InstallConfigStore")
+        .and_then(|software| object_field_in(software, "Software"))
+        .and_then(|valve| object_field_in(valve, "Valve"))
+        .and_then(|steam| object_field_in(steam, "Steam"))
+        .ok_or(ProtonError::MappingUnavailable)?;
+    let app = app_id.to_string();
+    let per_app = object_field_in(steam, "apps")
+        .and_then(|apps| object_field_in(apps, &app))
+        .and_then(|entry| object_field_in(entry, "CompatToolMapping"))
+        .and_then(|mapping| mapping_name(mapping, "0"))
+        .or_else(|| {
+            object_field_in(steam, "CompatToolMapping")
+                .and_then(|mapping| object_field_in(mapping, &app))
+                .and_then(|entry| object_field_in(entry, "CompatToolMapping"))
+                .and_then(|mapping| mapping_name(mapping, "0"))
+        });
+    let name = per_app
+        .or_else(|| {
+            object_field_in(steam, "CompatToolMapping")
+                .and_then(|mapping| mapping_name(mapping, "0"))
+        })
+        .ok_or(ProtonError::MappingUnavailable)?;
+    if name.is_empty() {
+        return Err(ProtonError::MappingUnavailable);
+    }
+    Ok(name)
+}
+
+#[cfg(target_os = "linux")]
+fn mapping_name(fields: &[(String, VdfValue)], key: &str) -> Option<String> {
+    let entry = object_field_in(fields, key)?;
+    string_field(entry, "name").map(str::to_owned)
+}
+
+#[cfg(target_os = "linux")]
+fn config_info_tool(compatdata: &Path, tool_name: &str) -> Result<Option<PathBuf>, ProtonError> {
+    let path = compatdata.join("config_info");
+    let metadata = match fs::metadata(&path) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(_) => return Err(ProtonError::ConfigInfoUnusable),
+    };
+    if !metadata.is_file() || metadata.len() > MAX_INPUT {
+        return Err(ProtonError::ConfigInfoUnusable);
+    }
+    let text = fs::read_to_string(&path).map_err(|_| ProtonError::ConfigInfoUnusable)?;
+    for line in text.lines() {
+        let line = line.trim();
+        if line.is_empty() || !line.starts_with('/') {
+            continue;
+        }
+        let mut spellings = vec![PathBuf::from(line)];
+        if let Some(stripped) = line.strip_prefix("/run/host") {
+            if !stripped.is_empty() {
+                spellings.push(PathBuf::from(stripped));
+            }
+        }
+        for spelling in spellings {
+            for ancestor in spelling.ancestors() {
+                if is_custom_tool_dir(ancestor)
+                    && is_tool_dir(ancestor)
+                    && declares_tool(ancestor, tool_name)
+                {
+                    return Ok(Some(ancestor.to_path_buf()));
+                }
+            }
+        }
+    }
+    Err(ProtonError::ConfigInfoUnusable)
+}
+
+#[cfg(target_os = "linux")]
+fn custom_tool(
+    tool_name: &str,
+    client_root: &Path,
+    libraries: &[PathBuf],
+    extra: &[PathBuf],
+) -> Result<PathBuf, ProtonError> {
+    let mut roots: Vec<PathBuf> = Vec::new();
+    push_unique_path(&mut roots, &client_root.join("compatibilitytools.d"));
+    for library in libraries {
+        push_unique_path(&mut roots, &library.join("compatibilitytools.d"));
+    }
+    for path in extra {
+        push_unique_path(&mut roots, path);
+    }
+    let mut found = Vec::new();
+    for root in roots {
+        let candidate = root.join(tool_name);
+        if is_tool_dir(&candidate) && declares_tool(&candidate, tool_name) {
+            found.push(candidate);
+        }
+    }
+    match found.len() {
+        0 => Err(ProtonError::ToolUnavailable),
+        1 => Ok(found.remove(0)),
+        _ => Err(ProtonError::ToolUnavailable),
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn runtime_dir(
+    client_root: &Path,
+    tool_dir: &Path,
+    libraries: &[PathBuf],
+) -> Result<PathBuf, ProtonError> {
+    let manifest = read_vdf(&tool_dir.join("toolmanifest.vdf"))
+        .map_err(|_| ProtonError::InvalidToolManifest)?;
+    let manifest = object_field(&manifest, "manifest").ok_or(ProtonError::InvalidToolManifest)?;
+    let runtime_id = string_field(manifest, "require_tool_appid")
+        .and_then(|value| value.parse::<u32>().ok())
+        .ok_or(ProtonError::InvalidToolManifest)?;
+    let mut roots = vec![client_root.to_path_buf()];
+    for library in libraries {
+        push_unique_path(&mut roots, library);
+    }
+    let mut found = Vec::new();
+    for root in roots {
+        let steamapps = root.join("steamapps");
+        let manifest = steamapps.join(format!("appmanifest_{runtime_id}.acf"));
+        let Ok(installdir) = read_manifest(&manifest, runtime_id) else {
+            continue;
+        };
+        let candidate = steamapps.join("common").join(installdir);
+        if is_executable(&candidate.join(RUNTIME_ENTRY_POINT))
+            && is_executable(&candidate.join(RUNTIME_SANDBOX))
+        {
+            push_unique_path(&mut found, &candidate);
+        }
+    }
+    match found.len() {
+        0 => Err(ProtonError::RuntimeUnavailable),
+        1 => Ok(found.remove(0)),
+        _ => Err(ProtonError::RuntimeUnavailable),
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn client_running(route: &ProtonRoute, probe: &SteamProbe) -> Result<(), ProtonError> {
+    let candidates = [
+        (
+            probe.home.join(".steam/steam.pid"),
+            probe.home.join(".steam/steam.pipe"),
+        ),
+        (
+            route.client_root.join("steam.pid"),
+            route.client_root.join("steam.pipe"),
+        ),
+    ];
+    let Some((pid_file, pipe)) = candidates
+        .iter()
+        .find(|(pid_file, _)| fs::metadata(pid_file).is_ok())
+    else {
+        return Err(ProtonError::ClientNotRunning);
+    };
+    let Ok(text) = fs::read_to_string(pid_file) else {
+        return Err(ProtonError::ClientNotRunning);
+    };
+    let Ok(pid) = text.trim().parse::<u32>() else {
+        return Err(ProtonError::ClientNotRunning);
+    };
+    if pid == 0 {
+        return Err(ProtonError::ClientNotRunning);
+    }
+    let Ok(comm) = fs::read_to_string(probe.proc_root.join(pid.to_string()).join("comm")) else {
+        return Err(ProtonError::ClientNotRunning);
+    };
+    if comm.trim() != "steam" {
+        return Err(ProtonError::ClientNotRunning);
+    }
+    use std::os::unix::fs::FileTypeExt;
+    match fs::symlink_metadata(pipe) {
+        Ok(metadata) if metadata.file_type().is_fifo() => Ok(()),
+        _ => Err(ProtonError::ClientNotRunning),
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn is_tool_dir(dir: &Path) -> bool {
+    is_executable(&dir.join("proton")) && dir.join("toolmanifest.vdf").is_file()
+}
+
+#[cfg(target_os = "linux")]
+fn is_custom_tool_dir(dir: &Path) -> bool {
+    dir.components()
+        .any(|component| component.as_os_str() == "compatibilitytools.d")
+}
+
+#[cfg(target_os = "linux")]
+fn declares_tool(dir: &Path, tool_name: &str) -> bool {
+    let Ok(document) = read_vdf(&dir.join("compatibilitytool.vdf")) else {
+        return false;
+    };
+    object_field(&document, "compatibilitytools")
+        .and_then(|tools| object_field_in(tools, "compat_tools"))
+        .is_some_and(|tools| object_field_in(tools, tool_name).is_some())
+}
+
+#[cfg(target_os = "linux")]
+fn is_executable(path: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    match fs::symlink_metadata(path) {
+        Ok(metadata) => metadata.is_file() && metadata.permissions().mode() & 0o111 != 0,
+        Err(_) => false,
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn push_unique_path(paths: &mut Vec<PathBuf>, path: &Path) {
+    if !paths.iter().any(|known| known == path) {
+        paths.push(path.to_path_buf());
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn push_existing(paths: &mut Vec<PathBuf>, path: &Path) {
+    if path.is_dir() {
+        push_unique_path(paths, path);
+    }
 }

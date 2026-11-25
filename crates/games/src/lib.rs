@@ -4,6 +4,19 @@ pub mod skyrim_se;
 
 use marduk_core::root_identity::GameLayout;
 
+/// How the reviewed game executable runs.
+///
+/// The route is chosen from this value, never guessed from the executable name:
+/// a Windows target needs an explicitly resolved Steam/Proton route, and a
+/// missing prerequisite is a typed refusal rather than a native launch.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GameTarget {
+    /// The executable runs on this operating system directly.
+    Native,
+    /// A Windows executable that Steam Play runs through a compatibility tool.
+    Windows,
+}
+
 /// One statically registered game.
 #[derive(Clone, Copy, Debug)]
 pub struct GameDefinition {
@@ -11,6 +24,8 @@ pub struct GameDefinition {
     pub display_name: &'static str,
     pub layout: GameLayout,
     pub steam_app_id: u32,
+    /// How the reviewed executable runs.
+    pub target: GameTarget,
     /// The reviewed game executable, relative to the installation root.
     pub executable: &'static str,
     /// Directory name under the platform settings roots.
@@ -24,6 +39,7 @@ const SKYRIM_SE: GameDefinition = GameDefinition {
     display_name: "Skyrim Special Edition",
     layout: skyrim_se::LAYOUT,
     steam_app_id: 489830,
+    target: GameTarget::Windows,
     executable: "SkyrimSE.exe",
     settings_directory: "Skyrim Special Edition",
     plugin_file: "plugins.txt",

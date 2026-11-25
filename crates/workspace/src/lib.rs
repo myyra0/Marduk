@@ -38,7 +38,7 @@ use marduk_core::import::{
 use marduk_core::recovery::{BackupRef, BackupSlot, Journal, StepDirection};
 use marduk_core::root_identity::{NativeIdentity, RootError, RootIdentity, UnsupportedReason};
 use marduk_core::targets::RelativePath;
-use marduk_games::{DEFAULT_GAME_KEY, GameDefinition, definition};
+use marduk_games::{DEFAULT_GAME_KEY, GameDefinition, GameTarget, definition};
 use marduk_platform::{DeploymentOwner, InstallationBinding};
 use marduk_storage::Catalog;
 use marduk_storage::library::{QuarantineReason, ReconcileReport};
@@ -810,6 +810,11 @@ pub struct Workspace {
     usvfs_artifacts: Option<PathBuf>,
     /// Settings roles the proof lane supplies instead of the live user profile.
     settings_roles: Option<Vec<(String, PathBuf)>>,
+    /// The launch target the proof lane selects instead of the game definition.
+    game_target: Option<GameTarget>,
+    /// Explicit Steam client roots and evidence for the proof lane.
+    steam_clients: Option<Vec<PathBuf>>,
+    steam_probe: Option<marduk_platform::steam::SteamProbe>,
     selections: SelectionStore,
     reconciliation: Reconciliation,
 }
@@ -839,6 +844,9 @@ impl Workspace {
             view_wrapper: PathBuf::from(default_view_wrapper()),
             usvfs_artifacts: None,
             settings_roles: None,
+            game_target: None,
+            steam_clients: None,
+            steam_probe: None,
             selections: SelectionStore::new(),
             reconciliation,
         })
@@ -2290,6 +2298,31 @@ impl Workspace {
     #[doc(hidden)]
     pub fn proof_set_settings_roles(&mut self, roles: Vec<(String, PathBuf)>) {
         self.settings_roles = Some(roles);
+    }
+
+    /// Select the launch target for a synthetic fixture. Production always uses
+    /// the game definition; the proof lane keeps the native route covered with
+    /// an inert executable.
+    #[doc(hidden)]
+    pub fn proof_set_game_target(&mut self, target: GameTarget) {
+        self.game_target = Some(target);
+    }
+
+    /// Supply disposable Steam client roots and client evidence for a synthetic
+    /// Steam/Proton route. No client request can reach this.
+    #[doc(hidden)]
+    pub fn proof_set_steam_route_inputs(
+        &mut self,
+        client_roots: Vec<PathBuf>,
+        probe: marduk_platform::steam::SteamProbe,
+    ) {
+        self.steam_clients = Some(client_roots);
+        self.steam_probe = Some(probe);
+    }
+
+    /// The launch target for this definition, including the proof override.
+    pub(crate) fn launch_target(&self, definition: &GameDefinition) -> GameTarget {
+        self.game_target.unwrap_or(definition.target)
     }
 
     fn operation(&mut self, args: OperationArgs) -> Result<Operation, WireError> {

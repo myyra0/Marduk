@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 
 use marduk_core::deployment::DeployError;
 use marduk_core::root_identity::{NativeIdentity, RootIdentity};
+use marduk_platform::steam::ProtonRoute;
 use marduk_platform::{GateError, WriterGate, WriterGuard};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
 
@@ -168,6 +169,9 @@ pub struct NewPrivateView {
     pub runtime: Option<PathBuf>,
     /// Hex SHA-256 of the loaded runtime DLL, for the Windows route only.
     pub runtime_hash: Option<String>,
+    /// The reviewed Steam Play route for a Windows executable target. A native
+    /// Linux launch records `None`; the USVFS route uses `runtime` instead.
+    pub steam_route: Option<ProtonRoute>,
     /// The live library fingerprints reviewed at Preview, in overlay order.
     pub binding: Vec<LaunchBinding>,
 }
@@ -192,6 +196,7 @@ pub struct PrivateViewRecord {
     pub output_directory: PathBuf,
     pub runtime: Option<PathBuf>,
     pub runtime_hash: Option<String>,
+    pub steam_route: Option<ProtonRoute>,
     pub binding: Vec<LaunchBinding>,
     pub settings: Vec<PrivateViewSettings>,
     pub launch_state: LaunchState,
@@ -270,10 +275,10 @@ impl PrivateViewStore {
                 "INSERT INTO private_views \
                  (installation_id, location, installation, data, game_key, profile_id, revision, \
                   mode, executable_kind, executable, working_directory, game_root, data_root, \
-                  output_directory, runtime, runtime_hash, binding, launch_state, spawn_state, \
-                  cleanup_state, manifest, created_at) \
+                  output_directory, runtime, runtime_hash, steam_route, binding, launch_state, \
+                  spawn_state, cleanup_state, manifest, created_at) \
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, \
-                         ?15, ?16, ?17, 'prepared', 'previewed', 'pending', ?18, ?19)",
+                         ?15, ?16, ?17, ?18, 'prepared', 'previewed', 'pending', ?19, ?20)",
                 params![
                     sql_id(new.installation_id)?,
                     encode_locator(&new.locator).as_slice(),
@@ -291,6 +296,7 @@ impl PrivateViewStore {
                     encode_locator(&new.output_directory).as_slice(),
                     new.runtime.as_deref().map(|path| encode_locator(path)),
                     new.runtime_hash,
+                    new.steam_route.as_ref().map(ProtonRoute::encode),
                     encode_bindings(&new.binding),
                     encode_manifest(&[]),
                     timestamp(),
@@ -517,7 +523,7 @@ impl PrivateViewStore {
                  revision, executable_kind, executable, working_directory, game_root, data_root, \
                  view_root, output_directory, launch_state, spawn_state, pid, pgid, started_at, \
                  exit_observed, cleanup_state, cleanup_reason, manifest, captured, mode, \
-                 runtime, runtime_hash, binding \
+                 runtime, runtime_hash, binding, steam_route \
                  FROM private_views WHERE id = ?1",
                 [sql_id(id)?],
                 |row| {
@@ -532,6 +538,7 @@ impl PrivateViewStore {
                     let captured: i64 = row.get(24)?;
                     let runtime: Option<Vec<u8>> = row.get(26)?;
                     let binding: Option<Vec<u8>> = row.get(28)?;
+                    let steam_route: Option<Vec<u8>> = row.get(29)?;
                     Ok(RawRecord {
                         id,
                         installation_id,
@@ -551,6 +558,7 @@ impl PrivateViewStore {
                         mode: row.get(25)?,
                         runtime,
                         runtime_hash: row.get(27)?,
+                        steam_route,
                         binding,
                         launch_state,
                         spawn_state,
@@ -620,6 +628,7 @@ struct RawRecord {
     mode: String,
     runtime: Option<Vec<u8>>,
     runtime_hash: Option<String>,
+    steam_route: Option<Vec<u8>>,
     binding: Option<Vec<u8>>,
     launch_state: String,
     spawn_state: String,
@@ -673,6 +682,10 @@ impl RawRecord {
                 .map(|blob| decode_locator(&blob).ok_or(DeployError::Io))
                 .transpose()?,
             runtime_hash: self.runtime_hash,
+            steam_route: match self.steam_route {
+                Some(blob) => Some(ProtonRoute::decode(&blob).ok_or(DeployError::Io)?),
+                None => None,
+            },
             binding: match self.binding {
                 Some(blob) => decode_bindings(&blob)?,
                 // A row written before the binding column has no reviewed live

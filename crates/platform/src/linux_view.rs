@@ -117,6 +117,10 @@ pub struct ViewPlan {
     pub data_name: String,
     pub working_directory: PathBuf,
     pub executable: PathBuf,
+    /// A native route executes this file directly and needs the execute bit; a
+    /// Proton route hands a Windows image to the compatibility tool, where the
+    /// Linux execute bit is not part of the requirement.
+    pub executable_is_native: bool,
     pub view_root: PathBuf,
     pub output_directory: PathBuf,
     pub settings: Vec<SettingsBinding>,
@@ -205,7 +209,9 @@ pub fn prepare(plan: &ViewPlan) -> Result<Vec<ManifestEntry>, ViewError> {
     }
     let executable =
         fs::symlink_metadata(&plan.executable).map_err(|_| ViewError::MissingExecutable)?;
-    if !executable.file_type().is_file() || executable.permissions().mode() & 0o111 == 0 {
+    if !executable.file_type().is_file()
+        || (plan.executable_is_native && executable.permissions().mode() & 0o111 == 0)
+    {
         return Err(ViewError::MissingExecutable);
     }
 
@@ -417,6 +423,71 @@ pub fn command(program: &Path, plan: &ViewPlan) -> Command {
     }
     command.arg(&plan.executable);
     command
+}
+
+/// Build the Steam Linux Runtime command for a Windows game.
+///
+/// The private view is bound by the runtime's own `srt-bwrap`, inside the
+/// container, so the game sees its canonical root. No prefix directory is
+/// bound and no shell is involved. Missing prerequisites are refused during
+/// discovery, not repaired here.
+pub fn proton_command(plan: &ViewPlan, route: &crate::steam::ProtonRoute) -> Command {
+    let mut command = Command::new(route.entry_point());
+    command.arg("--verb=waitforexitandrun").arg("--");
+    command.arg(route.sandbox());
+    command.arg("--die-with-parent");
+    command.arg("--dev-bind").arg("/").arg("/");
+    command
+        .arg("--bind")
+        .arg(plan.view_root.join("root"))
+        .arg(&plan.game_root);
+    for setting in &plan.settings {
+        command
+            .arg("--bind")
+            .arg(&setting.view)
+            .arg(&setting.source);
+    }
+    command.arg("--chdir").arg(&plan.working_directory);
+    command.arg("--");
+    command.arg(route.proton());
+    command.arg("waitforexitandrun");
+    command.arg(&plan.executable);
+
+    // The reviewed Steam Play environment: only these values are inherited.
+    command.env_clear();
+    command.env("PATH", "/usr/local/bin:/usr/bin:/bin");
+    if let Some(home) = std::env::var_os("HOME") {
+        command.env("HOME", home);
+    }
+    command.env("STEAM_COMPAT_CLIENT_INSTALL_PATH", &route.client_root);
+    command.env("STEAM_COMPAT_DATA_PATH", &route.compatdata);
+    command.env("STEAM_COMPAT_INSTALL_PATH", &route.game_root);
+    command.env(
+        "STEAM_COMPAT_LIBRARY_PATHS",
+        join_paths(&route.library_paths),
+    );
+    command.env("STEAM_COMPAT_TOOL_PATHS", join_paths(&route.tool_paths));
+    command.env(
+        "STEAM_COMPAT_MOUNTS",
+        format!("{}:{}", plan.game_root.display(), plan.view_root.display()),
+    );
+    let app_id = route.app_id.to_string();
+    command.env("STEAM_COMPAT_APP_ID", &app_id);
+    command.env("SteamAppId", &app_id);
+    command.env("SteamGameId", &app_id);
+    command.env("SteamOverlayGameId", &app_id);
+    command
+}
+
+fn join_paths(paths: &[PathBuf]) -> OsString {
+    let mut value = OsString::new();
+    for (index, path) in paths.iter().enumerate() {
+        if index > 0 {
+            value.push(":");
+        }
+        value.push(path);
+    }
+    value
 }
 
 /// Spawn the wrapper in its own process group. The caller has already written
@@ -850,6 +921,100 @@ mod tests {
             Path::new("/game/Data"),
             Path::new("/etc/passwd")
         ));
+    }
+
+    #[test]
+    fn proton_command_binds_the_view_inside_the_runtime_without_a_shell() {
+        let plan = ViewPlan {
+            game_root: PathBuf::from("/games/Skyrim"),
+            data_name: "Data".to_owned(),
+            working_directory: PathBuf::from("/games/Skyrim"),
+            executable: PathBuf::from("/games/Skyrim/SkyrimSE.exe"),
+            executable_is_native: false,
+            view_root: PathBuf::from("/app/views/7"),
+            output_directory: PathBuf::from("/app/output"),
+            settings: vec![SettingsBinding {
+                role: "GameIni".to_owned(),
+                source: PathBuf::from("/steam/ini"),
+                view: PathBuf::from("/app/views/7/settings/GameIni"),
+            }],
+            overlay: Vec::new(),
+        };
+        let route = crate::steam::ProtonRoute {
+            app_id: 489830,
+            tool_name: "proton-custom".to_owned(),
+            client_root: PathBuf::from("/home/u/.local/share/Steam"),
+            steamapps: PathBuf::from("/lib/steamapps"),
+            compatdata: PathBuf::from("/lib/steamapps/compatdata/489830"),
+            game_root: PathBuf::from("/games/Skyrim"),
+            tool_dir: PathBuf::from("/usr/share/steam/compatibilitytools.d/proton-custom"),
+            runtime_dir: PathBuf::from("/lib/steamapps/common/SteamLinuxRuntime_4"),
+            library_paths: vec![PathBuf::from("/lib")],
+            tool_paths: vec![PathBuf::from("/usr/share/steam/compatibilitytools.d")],
+        };
+        let command = proton_command(&plan, &route);
+        let args: Vec<_> = command
+            .get_args()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            args,
+            vec![
+                "--verb=waitforexitandrun",
+                "--",
+                "/lib/steamapps/common/SteamLinuxRuntime_4/pressure-vessel/libexec/steam-runtime-tools-0/srt-bwrap",
+                "--die-with-parent",
+                "--dev-bind",
+                "/",
+                "/",
+                "--bind",
+                "/app/views/7/root",
+                "/games/Skyrim",
+                "--bind",
+                "/app/views/7/settings/GameIni",
+                "/steam/ini",
+                "--chdir",
+                "/games/Skyrim",
+                "--",
+                "/usr/share/steam/compatibilitytools.d/proton-custom/proton",
+                "waitforexitandrun",
+                "/games/Skyrim/SkyrimSE.exe",
+            ]
+        );
+        assert_eq!(
+            command.get_program().to_string_lossy(),
+            "/lib/steamapps/common/SteamLinuxRuntime_4/_v2-entry-point"
+        );
+        let env: Vec<_> = command
+            .get_envs()
+            .map(|(key, value)| {
+                (
+                    key.to_string_lossy().into_owned(),
+                    value.map(|value| value.to_string_lossy().into_owned()),
+                )
+            })
+            .collect();
+        assert!(env.contains(&(
+            "STEAM_COMPAT_DATA_PATH".to_owned(),
+            Some("/lib/steamapps/compatdata/489830".to_owned())
+        )));
+        assert!(env.contains(&(
+            "STEAM_COMPAT_LIBRARY_PATHS".to_owned(),
+            Some("/lib".to_owned())
+        )));
+        assert!(env.contains(&(
+            "STEAM_COMPAT_MOUNTS".to_owned(),
+            Some("/games/Skyrim:/app/views/7".to_owned())
+        )));
+        assert!(env.contains(&("SteamOverlayGameId".to_owned(), Some("489830".to_owned()))));
+        assert!(env.contains(&(
+            "PATH".to_owned(),
+            Some("/usr/local/bin:/usr/bin:/bin".to_owned())
+        )));
+        assert!(
+            !args.iter().any(|arg| arg == "/bin/sh" || arg == "-c"),
+            "the route never constructs a shell command"
+        );
     }
 
     #[test]
