@@ -746,9 +746,10 @@ fn cli_play_refuses_wait_and_no_wait_together() {
     ]);
     assert_eq!(output.status.code(), Some(2));
     assert_eq!(code(&envelope(&output)), "InvalidRequest");
+    // clap rejects the pair before the workspace opens, so no catalog exists.
     assert!(
-        !fixture.app_root().join("views").exists(),
-        "a refused CLI play prepares no view"
+        !fixture.app_root().exists(),
+        "a refused CLI play opens no workspace"
     );
 }
 

@@ -74,7 +74,7 @@ enum Command {
         /// Stay alive until the managed child exits, then clean up and print the
         /// final launch record. This is the default; the flag is accepted for
         /// compatibility.
-        #[arg(long)]
+        #[arg(long, conflicts_with = "no_wait")]
         wait: bool,
         /// Return after apply instead of waiting for the child; leave cleanup
         /// to a later `launch status`/`launch cleanup`.
@@ -254,10 +254,8 @@ fn run(cli: Cli) -> i32 {
         no_wait,
     } = cli.command
     {
-        let wait = match play_wait(wait, no_wait) {
-            Ok(wait) => wait,
-            Err(error) => return report(Envelope::error(error), json_output, None),
-        };
+        // clap rejects --wait with --no-wait before the workspace opens.
+        let wait = wait || !no_wait;
         return play(
             &mut workspace,
             json_output,
@@ -279,14 +277,11 @@ fn run(cli: Cli) -> i32 {
 /// in-process observes the exit and cleanup can remove the view. `--no-wait`
 /// returns after apply and leaves cleanup to a later `launch status`/`launch
 /// cleanup`.
-fn play_wait(wait: bool, no_wait: bool) -> Result<bool, WireError> {
-    if wait && no_wait {
-        return Err(WireError::with_message(
-            Code::InvalidRequest,
-            "play cannot combine --wait and --no-wait",
-        ));
-    }
-    Ok(!no_wait)
+///
+/// `capture_failed` is terminal storage state: the child already exited and the
+/// capture no longer retries on its own, so polling past it would never end.
+fn launch_state_is_terminal(state: Option<&str>) -> bool {
+    matches!(state, Some("exited" | "failed" | "capture_failed"))
 }
 
 /// `play` is the convenient two-step route: review the managed intent, then
@@ -334,10 +329,11 @@ fn play(
             json!({ "launchId": launch_id }),
         ));
         match &status {
-            Envelope::Ok { result } => match result["launch"]["state"].as_str() {
-                Some("exited" | "failed") => break,
-                _ => continue,
-            },
+            Envelope::Ok { result } => {
+                if launch_state_is_terminal(result["launch"]["state"].as_str()) {
+                    break;
+                }
+            }
             Envelope::Error { .. } => return report(status, json_output, Some(Op::LaunchStatus)),
         }
     }
@@ -733,7 +729,7 @@ mod tests {
     }
 
     #[test]
-    fn play_waits_by_default_and_accepts_compatibility_flags() {
+    fn play_waits_by_default_and_rejects_conflicting_flags() {
         let cli = Cli::try_parse_from([
             "marduk",
             "play",
@@ -751,7 +747,6 @@ mod tests {
                 ..
             }
         ));
-        assert!(play_wait(false, false).expect("default waits"));
 
         let cli = Cli::try_parse_from([
             "marduk",
@@ -771,7 +766,6 @@ mod tests {
                 ..
             }
         ));
-        assert!(play_wait(true, false).expect("--wait waits"));
 
         let cli = Cli::try_parse_from([
             "marduk",
@@ -791,10 +785,21 @@ mod tests {
                 ..
             }
         ));
-        assert!(!play_wait(false, true).expect("--no-wait returns after apply"));
 
-        let error = play_wait(true, true).expect_err("both flags are refused");
-        assert_eq!(error.code, Code::InvalidRequest);
+        let error = match Cli::try_parse_from([
+            "marduk",
+            "play",
+            "--installation-id",
+            "1",
+            "--at-revision",
+            "0",
+            "--wait",
+            "--no-wait",
+        ]) {
+            Ok(_) => panic!("both flags must be refused at parse time"),
+            Err(error) => error,
+        };
+        assert_eq!(error.kind(), clap::error::ErrorKind::ArgumentConflict);
 
         let help = match Cli::try_parse_from(["marduk", "play", "--help"]) {
             Ok(_) => panic!("--help is not a runnable command"),
@@ -805,6 +810,17 @@ mod tests {
         assert!(help.contains("--no-wait"), "{help}");
         assert!(help.contains("--wait"), "{help}");
         assert!(help.contains("default"), "{help}");
+    }
+
+    #[test]
+    fn play_polling_stops_only_on_terminal_launch_states() {
+        for state in ["exited", "failed", "capture_failed"] {
+            assert!(launch_state_is_terminal(Some(state)), "{state}");
+        }
+        for state in ["prepared", "running", "spawning", "unknown"] {
+            assert!(!launch_state_is_terminal(Some(state)), "{state}");
+        }
+        assert!(!launch_state_is_terminal(None), "no state");
     }
 
     #[test]
