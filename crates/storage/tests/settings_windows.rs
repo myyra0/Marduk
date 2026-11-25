@@ -3,7 +3,9 @@
 //! Creates disposable settings, app data and game trees; it never reads or
 //! writes a real Skyrim settings directory. Settings and app data are
 //! disposable directories in the user's temp area on `C:`; the game fixture is
-//! on `D:`. Run with `--ignored` on a Windows host that has a `D:` volume.
+//! on `D:`. Publication moves the staged object intact into the target name;
+//! no bytes cross volumes. Run with `--ignored` on a Windows host that has a
+//! `D:` volume.
 //!
 //! The settings tree deliberately does not live at the `C:\` root: that
 //! directory inherits an `Authenticated Users` modify grant, which the copy
@@ -56,10 +58,15 @@ fn settings_windows_two_volumes() {
     let app = tempfile::tempdir().expect("writable C: temp");
     let game_root = tempfile::tempdir_in(r"D:\").expect("a D: volume");
     let settings_path = settings_root.path().to_string_lossy().to_ascii_lowercase();
+    let app_path = app.path().to_string_lossy().to_ascii_lowercase();
     let game_path = game_root.path().to_string_lossy().to_ascii_lowercase();
     assert!(
         settings_path.starts_with("c:"),
         "settings must be on C:, got {settings_path}"
+    );
+    assert!(
+        app_path.starts_with("c:"),
+        "app data must be on C:, got {app_path}"
     );
     assert!(
         game_path.starts_with("d:"),
@@ -142,23 +149,41 @@ fn settings_windows_two_volumes() {
         .unwrap();
 
     // The operation-owned stage sits beside the settings root on C:, never in
-    // the game tree on D:, so publication is a same-volume namespace move.
+    // the game tree on D:, so publication is a same-volume move of the staged
+    // object into the target name.
     let slot = format!(
         ".marduk-settings-{}-{}",
         RootRole::PluginSettings.as_str(),
         op.get()
     );
+    let stage_path = settings_root
+        .path()
+        .join(&slot)
+        .join("0")
+        .join("forward")
+        .join("stage");
+    assert!(stage_path.is_file(), "the settings stage must exist on C:");
     assert!(
         entries(settings_root.path()).contains(&slot),
         "the settings stage must be beside the settings root on C:"
     );
-    assert!(
-        entries(game_root.path())
-            .iter()
-            .all(|name| !name.starts_with(".marduk-settings-")),
-        "no settings stage may be created on the game volume"
-    );
+    let data = game.join("Data");
+    for directory in [game_root.path(), game.as_path(), data.as_path()] {
+        assert!(
+            entries(directory)
+                .iter()
+                .all(|name| !name.starts_with(".marduk-settings-")),
+            "no settings stage may be created on the game volume ({})",
+            directory.display()
+        );
+    }
 
+    let staged = step
+        .staged
+        .as_ref()
+        .expect("the prepared settings step has a stage")
+        .1
+        .clone();
     let outcome = port.replace_existing_retain_displaced(
         &bound,
         &pre,
@@ -168,17 +193,25 @@ fn settings_windows_two_volumes() {
     assert!(matches!(outcome, EffectOutcome::Observed(_)), "{outcome:?}");
     assert_eq!(fs::read(plugins.join("plugins.txt")).unwrap(), payload);
 
-    // Copy-only publication replaces the object instead of moving the source.
+    // Publication moves the stage object intact into the target name.
     let published = match port.observe(&bound) {
         Observation::Regular(fingerprint) => fingerprint,
         other => panic!("expected the published plugins.txt: {other:?}"),
     };
+    assert_eq!(
+        published.identity, staged.identity,
+        "publication must publish the prepared stage object itself"
+    );
+    assert!(
+        !stage_path.exists(),
+        "publication must vacate the stage, not copy out of it"
+    );
     assert_ne!(
         published.identity, pre.identity,
-        "copy-only publication must create a new object"
+        "publication must differ from the object it replaced"
     );
 
-    // Restore the original bytes across the same volume boundary.
+    // Restore the original bytes with the stage beside the settings root.
     let restore = port
         .prepare(
             OperationId::try_from_u64(2).unwrap(),
@@ -193,6 +226,12 @@ fn settings_windows_two_volumes() {
             None,
         )
         .unwrap();
+    let restore_staged = restore
+        .staged
+        .as_ref()
+        .expect("the prepared restore step has a stage")
+        .1
+        .clone();
     let restored = port.replace_existing_retain_displaced(
         &bound,
         &published,
@@ -211,8 +250,12 @@ fn settings_windows_two_volumes() {
         Observation::Regular(fingerprint) => fingerprint,
         other => panic!("expected the restored plugins.txt: {other:?}"),
     };
+    assert_eq!(
+        restored_pre.identity, restore_staged.identity,
+        "restore must publish the prepared restore stage object itself"
+    );
     assert_ne!(
         restored_pre.identity, published.identity,
-        "restore must publish a copied object, not move the game-side one"
+        "restore must differ from the object it replaced"
     );
 }

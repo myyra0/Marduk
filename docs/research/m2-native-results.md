@@ -267,11 +267,12 @@ Run on Linux Btrfs under the named scratch `/home/parth/.cache/marduk-h01-settin
 Recorded 2026-11-26 at `4b5ba33` on `win10-ltsc` (native NTFS). Settings and app data were
 disposable `tempfile` trees in the user's temp area on `C:`; the game fixture was a disposable temp
 tree on `D:`, a 2 GiB NTFS VHD labelled `MardukD`. No real Skyrim install, `plugins.txt` or settings
-directory was read or written. Source synced with `git archive HEAD`.
+directory was read or written. Source synced with `git archive HEAD`. Only settings deploy and restore
+were executed; Windows capture/save-back was not run.
 
 | Command | Result |
 | --- | --- |
-| `cargo test -p marduk-storage --test settings_windows -- --ignored --test-threads=1` | `test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.04s`; `DONE_EXIT=0`. Copy-only deployment and restore of `plugins.txt` across `C:`/`D:`, with the settings parent identity, distinct settings and game volume serials, the operation slot only beside the settings root on `C:`, and a new object identity for both publications. |
+| `cargo test -p marduk-storage --test settings_windows -- --ignored --test-threads=1` | `test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.04s`; `DONE_EXIT=0`. Deploy and restore of `plugins.txt` with settings and app data on `C:` and the game fixture on `D:`; stage and retain beside the settings root on `C:`, and each published object differs from the object it replaced. |
 
 The run also corrected the witness fixture and exposed one native defect. `write_settings_stage`
 fingerprinted the stage while its writer was still open; Win32 refuses that second open as a sharing
@@ -314,5 +315,5 @@ two-volume evidence.
 | `cargo check --workspace --all-targets --locked` | `EXIT=0`; the Windows-only `native_deployment` and `settings_windows` targets compile. |
 | `cargo test --workspace --locked --no-fail-fast` | `EXIT=0`; no suite failed. `client_modes` 3 passed; `settings_windows_two_volumes` ignored (no `D:`); `m2_settings` reports 0 tests because that workspace suite is Linux-only. |
 
-Windows settings deploy/capture/restore on two volumes was not run at `5961b28`; it was executed
-later at `4b5ba33` (see the H01 row above). This compile/runtime lane is not evidence for that row.
+Windows settings deploy + restore were executed later at `4b5ba33` (see the H01 row above);
+Windows capture/save-back remains not run. This compile/runtime lane is not evidence for that row.
