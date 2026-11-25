@@ -196,9 +196,9 @@ rows remain `not run`.
 
 ## I01 — local archives and installation
 
-Recorded 2026-11-25 at `f329045` for the Rust crates (the earlier `805b060` run was superseded by
-the review fixes; `1943a9c` changes only the desktop transport/Tauri arguments). Every run used
-`tempfile` scratch trees; no real game or live settings directory was written.
+Recorded 2026-11-25 at `dc6c8a2` for the Rust crates (earlier `805b060` and `f329045` runs were
+superseded by the review fixes; `1943a9c` changes only the desktop transport/Tauri arguments). Every
+run used `tempfile` scratch trees; no real game or live settings directory was written.
 
 ### Linux (recorded)
 
@@ -232,9 +232,8 @@ debug+incremental workspace target, so the lane used `CARGO_INCREMENTAL=0` and
 | `cargo test -p marduk-workspace --test private_windows -- --ignored --test-threads=1` | 11 passed (USVFS runtime) |
 | `cargo test -p marduk-workspace --test native_deployment -- --ignored --test-threads=1` | 5 passed (Copy proof lane) |
 
-Logs: `/tmp/opencode/final-i01-win.log`, `/tmp/opencode/final-i01-pw.log`,
-`/tmp/opencode/final-i01-nd.log`; the first full-workspace attempt on this tree is
-`/tmp/opencode/i01-win.log`.
+Logs: `/tmp/opencode/last-i01-win.log`, `/tmp/opencode/last-i01-pw.log`,
+`/tmp/opencode/last-i01-nd.log`; Linux: `/tmp/opencode/i01-final2-workspace.log`.
 
 ### Not run
 
