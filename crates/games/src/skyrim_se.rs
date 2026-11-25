@@ -6,6 +6,9 @@
 use marduk_core::root_identity::GameLayout;
 use marduk_core::targets::RelativePath;
 
+mod plugins;
+pub use plugins::*;
+
 pub const LAYOUT: GameLayout = GameLayout {
     data: "Data",
     markers: &["SkyrimSELauncher.exe", "SkyrimSE.exe"],

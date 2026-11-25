@@ -106,7 +106,7 @@ fn open_fixture(dir: &TempDir) -> OperationJournal {
 fn intent() -> FileIntent {
     FileIntent {
         target: bound(),
-        source: source(),
+        payload: marduk_core::deployment::IntentPayload::Library(source()),
         original: PreState::Regular(original_fp()),
     }
 }
@@ -269,6 +269,7 @@ fn restore_seals_and_reads_the_generation_deploy_original() {
             installation: root(1),
             data: root(2),
             generation,
+            settings: None,
         })
         .unwrap();
     let step = restore_step(restore, original);
@@ -312,6 +313,7 @@ fn restore_seal_rejects_a_ref_owned_by_the_restore_operation() {
             installation: root(1),
             data: root(2),
             generation,
+            settings: None,
         })
         .unwrap();
     let wrong = BackupRef::from_record(restore, 0, StepDirection::Forward, BackupSlot::Original);
@@ -425,6 +427,7 @@ fn zero_step_deploy_and_restore_release_the_lease() {
             installation: root(1),
             data: root(2),
             generation,
+            settings: None,
         })
         .unwrap();
     journal.seal(restore, Vec::new()).unwrap();
@@ -458,6 +461,7 @@ fn seal_guards_pre_state_and_restore_bindings() {
             installation: root(1),
             data: root(2),
             generation,
+            settings: None,
         })
         .unwrap();
     let mut wrong_ordinal = restore_step(restore, original);

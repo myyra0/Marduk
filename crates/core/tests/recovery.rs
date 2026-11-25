@@ -399,6 +399,7 @@ impl CopyEffects for Effects {
         ordinal: u32,
         direction: StepDirection,
         intent: &StepSpec,
+        _settings: Option<&[u8]>,
     ) -> Result<PreparedStep, DeployError> {
         self.prepares += 1;
         assert!(self.root_gate.get());
@@ -430,6 +431,9 @@ impl CopyEffects for Effects {
         };
         let staged_file = match &spec.output {
             StepOutput::Absent => None,
+            StepOutput::Settings(_) => {
+                return Err(DeployError::UnsupportedTarget);
+            }
             StepOutput::Source(source) => {
                 let got = self.source(source.mod_id, &source.path)?;
                 assert_eq!((source.sha256, source.len), (got.sha256, got.len));
@@ -648,13 +652,15 @@ impl Journal for Ledger {
         Ok(())
     }
 
-    fn save_plan(
+    fn save_plan_full(
         &mut self,
         profile: ProfileId,
         revision: ProfileRevision,
         inventory: Option<[u8; 32]>,
         installation: RootIdentity,
         data: RootIdentity,
+        _settings_roots: Option<marduk_core::deployment::SettingsRoots>,
+        _settings_seal: Option<[u8; 32]>,
         mode: DeploymentMode,
         settings: marduk_core::deployment::DeploymentSettings,
         intents: Vec<FileIntent>,
@@ -667,6 +673,8 @@ impl Journal for Ledger {
             inventory,
             installation,
             data,
+            settings_roots: _settings_roots,
+            settings_seal: _settings_seal,
             mode,
             settings,
             intents,
@@ -720,6 +728,7 @@ impl Journal for Ledger {
                 installation,
                 data,
                 generation,
+                settings: _,
             } => {
                 assert_eq!((installation, data), (root(1, 1), root(1, 2)));
                 assert_eq!(self.visible.active, Some(generation));
@@ -909,6 +918,14 @@ impl Journal for Ledger {
             id,
             deploy,
             mode: DeploymentMode::Copy,
+            profile: self
+                .visible
+                .plans
+                .values()
+                .next()
+                .map(|plan| plan.profile)
+                .unwrap_or(ProfileId::new(1)),
+            settings: None,
             steps: self.visible.steps[&deploy].clone(),
         })
     }
@@ -994,7 +1011,7 @@ impl Fixture {
                 .collect::<Vec<_>>(),
             [CREATED, WINNER]
         );
-        assert_eq!(plan.intents[1].source.mod_id, ModId::new(2));
+        assert_eq!(plan.intents[1].source().unwrap().mod_id, ModId::new(2));
         assert!(matches!(plan.intents[0].original, PreState::Absent));
         assert!(
             matches!(&plan.intents[1].original, PreState::Regular(f) if *f == File::new(BASE, 10).fingerprint)

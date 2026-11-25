@@ -151,6 +151,7 @@ fn prove(game: &Path, library: &Path, substitute: &Path, old_game: &Path) {
                 pre: PreState::Regular(deployed),
                 output: StepOutput::Original(forward.spec.original.backup.unwrap()),
             },
+            None,
         )
         .unwrap();
     let before = calls.get();

@@ -105,7 +105,7 @@ fn plan(journal: &mut OperationJournal) -> DeploymentPlan {
             marduk_core::deployment::DeploymentSettings::AssetsOnly,
             vec![FileIntent {
                 target: target(),
-                source: source(),
+                payload: marduk_core::deployment::IntentPayload::Library(source()),
                 original: PreState::Absent,
             }],
         )
@@ -203,7 +203,7 @@ fn plan_persists_the_reviewed_settings_choice() {
             DeploymentSettings::Full,
             vec![FileIntent {
                 target: target(),
-                source: source(),
+                payload: marduk_core::deployment::IntentPayload::Library(source()),
                 original: PreState::Absent,
             }],
         )

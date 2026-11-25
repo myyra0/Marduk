@@ -397,6 +397,16 @@ pub(crate) fn write_profile(
     )
 }
 
+/// Write `loadorder.txt` as one complete document through the checked sibling
+/// replacement, retaining the previous bytes until the reread confirms.
+pub(crate) fn write_loadorder(
+    directory: &Path,
+    expected_at: &str,
+    bytes: &[u8],
+) -> Result<String, ProfileFileError> {
+    write_document(directory, LOADORDER_FILE, expected_at, bytes)
+}
+
 /// Write `modlist.toml` as one complete document.
 pub(crate) fn write_modlist(
     directory: &Path,
@@ -474,7 +484,7 @@ fn write_document(
     Ok(sha256_hex(bytes))
 }
 
-fn write_checked_sibling(path: &Path, bytes: &[u8]) -> Result<(), ProfileFileError> {
+pub(crate) fn write_checked_sibling(path: &Path, bytes: &[u8]) -> Result<(), ProfileFileError> {
     let mut file = OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -570,7 +580,7 @@ pub(crate) fn directory_identity(path: &Path) -> Result<Vec<u8>, ProfileFileErro
     Ok(crate::operation_journal::encode_root(&identity))
 }
 
-fn nonce() -> u64 {
+pub(crate) fn nonce() -> u64 {
     let mut bytes = [0u8; 8];
     getrandom::fill(&mut bytes).expect("the operating system supplies randomness");
     u64::from_le_bytes(bytes)

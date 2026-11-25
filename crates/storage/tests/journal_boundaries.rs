@@ -371,6 +371,7 @@ fn restore_seal_requires_the_committed_managed_identity() {
             installation: root(1),
             data: root(2),
             generation,
+            settings: None,
         })
         .unwrap();
     let mut step = prepared(restore);

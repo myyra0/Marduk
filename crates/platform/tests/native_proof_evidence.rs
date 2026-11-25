@@ -117,6 +117,7 @@ fn prepare(port: &mut ProofSession, name: &str) -> PreparedStep {
             pre,
             output: StepOutput::Source(source),
         },
+        None,
     )
     .unwrap()
 }
@@ -141,6 +142,7 @@ fn prepare_detach(port: &mut ProofSession, name: &str) -> PreparedStep {
             pre,
             output: StepOutput::Absent,
         },
+        None,
     )
     .unwrap()
 }

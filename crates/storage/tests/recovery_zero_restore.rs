@@ -102,6 +102,7 @@ impl CopyEffects for NoEffects {
         _: u32,
         _: StepDirection,
         _: &StepSpec,
+        _: Option<&[u8]>,
     ) -> Result<PreparedStep, DeployError> {
         panic!("prepared an effect for a zero-step restore")
     }
@@ -169,6 +170,7 @@ fn blocked_zero_step_restore_resolves_and_releases_the_lease() {
             installation: root(1),
             data: root(2),
             generation,
+            settings: None,
         })
         .unwrap();
     journal.seal(restore, Vec::new()).unwrap();

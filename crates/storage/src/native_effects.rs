@@ -15,12 +15,13 @@
 
 use std::collections::BTreeMap;
 use std::fs::{self, File};
-use std::io;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use marduk_core::deployment::{
-    BoundTarget, DeployError, DeploymentInputs, DeploymentMode, OperationId, PreState, SourceRef,
+    BoundTarget, DeployError, DeploymentInputs, DeploymentMode, OperationId, PreState,
+    SettingsRead, SettingsRoots, SourceRef,
 };
 use marduk_core::ids::{ModId, ProfileId, ProfileRevision};
 use marduk_core::recovery::{
@@ -32,7 +33,7 @@ use marduk_core::root_identity::{
     FileMetadata, Fingerprint, GameLayout, NativeIdentity, RootError, RootIdentity,
     TargetObservation, UnsupportedReason,
 };
-use marduk_core::targets::{RelativePath, TargetFile};
+use marduk_core::targets::{RelativePath, RootRole, TargetFile};
 use marduk_platform::effects;
 use marduk_platform::{GateError, InstallationBinding, WriterGate, WriterGuard};
 use rusqlite::{Connection, OpenFlags};
@@ -81,6 +82,25 @@ pub struct NativeEffects {
     sources: BTreeMap<(u64, u32, StepDirection), PathBuf>,
     proof_events: Option<Vec<ProofEvent>>,
     proof_after_prepare: Option<fn(StepDirection)>,
+    /// The reviewed settings directories this session may write. `None` is an
+    /// assets-only session and refuses every settings effect.
+    settings_paths: Option<marduk_platform::steam::SettingsPaths>,
+    settings: Option<marduk_platform::settings::SettingsBinding>,
+    /// The root role of each prepared/inspected step, so operation-owned slots
+    /// and backups resolve beside the right root after restart.
+    roles: BTreeMap<(u64, u32, StepDirection), RootRole>,
+    /// Test seam: the next live capture refuses like a failed flush.
+    proof_fail_capture: bool,
+    /// Test seam: run just before a public effect.
+    proof_before_effect: Option<fn()>,
+}
+
+/// One resolved public target a native effect names.
+struct EffectTarget {
+    directory: File,
+    path: PathBuf,
+    parent_identity: RootIdentity,
+    leaf: String,
 }
 
 impl std::fmt::Debug for NativeEffects {
@@ -112,6 +132,17 @@ impl NativeEffects {
         layout: GameLayout,
         mode: DeploymentMode,
     ) -> Result<Self, DeployError> {
+        Self::open_with_mode_and_settings(app_data, locator, layout, mode, None)
+    }
+
+    /// Bind a session that may also write the verified settings roles.
+    pub fn open_with_mode_and_settings(
+        app_data: &Path,
+        locator: &Path,
+        layout: GameLayout,
+        mode: DeploymentMode,
+        settings_paths: Option<marduk_platform::steam::SettingsPaths>,
+    ) -> Result<Self, DeployError> {
         if mode == DeploymentMode::LinuxHardlink && cfg!(not(target_os = "linux")) {
             return Err(DeployError::UnsupportedTarget);
         }
@@ -119,7 +150,7 @@ impl NativeEffects {
             return Err(DeployError::UnsupportedTarget);
         }
         let binding = marduk_platform::bind_installation(locator, &layout).map_err(map_root)?;
-        Self::bind(app_data, locator, layout, binding, mode)
+        Self::bind(app_data, locator, layout, binding, mode, settings_paths)
     }
 
     fn bind(
@@ -128,6 +159,7 @@ impl NativeEffects {
         layout: GameLayout,
         binding: InstallationBinding,
         mode: DeploymentMode,
+        settings_paths: Option<marduk_platform::steam::SettingsPaths>,
     ) -> Result<Self, DeployError> {
         let root_handle =
             marduk_platform::open_private_directory(app_data).map_err(|_| DeployError::Io)?;
@@ -164,7 +196,24 @@ impl NativeEffects {
             sources: BTreeMap::new(),
             proof_events: None,
             proof_after_prepare: None,
+            settings_paths,
+            settings: None,
+            roles: BTreeMap::new(),
+            proof_fail_capture: false,
+            proof_before_effect: None,
         })
+    }
+
+    /// Test seam for a failed capture write.
+    #[doc(hidden)]
+    pub fn proof_fail_next_capture(&mut self) {
+        self.proof_fail_capture = true;
+    }
+
+    /// Test seam that runs immediately before a public effect.
+    #[doc(hidden)]
+    pub fn proof_before_effect(&mut self, hook: fn()) {
+        self.proof_before_effect = Some(hook);
     }
 
     /// Start recording [`ProofEvent`]s. Only tests call this.
@@ -243,10 +292,162 @@ impl NativeEffects {
         Ok((path, handle))
     }
 
+    fn role_of(&self, op: u64, ordinal: u32, direction: StepDirection) -> RootRole {
+        self.roles
+            .get(&(op, ordinal, direction))
+            .copied()
+            .unwrap_or(RootRole::Data)
+    }
+
+    fn remember_role(&mut self, step: &PreparedStep) {
+        self.roles.insert(
+            (step.op.get(), step.ordinal, step.direction),
+            step.spec.target.target.root,
+        );
+    }
+
+    fn settings_root(&self, role: RootRole) -> Option<&Path> {
+        let paths = self.settings_paths.as_ref()?;
+        match role {
+            RootRole::PluginSettings => Some(&paths.plugins),
+            RootRole::GameIni => Some(&paths.ini),
+            RootRole::Data => None,
+        }
+    }
+
+    /// Operation-owned slot beside the settings root. It lives in the root's
+    /// parent so a publication is a same-volume namespace move, never a
+    /// cross-volume copy and never an entry inside the game's settings folder.
+    fn settings_op_dir(
+        &self,
+        role: RootRole,
+        op: u64,
+        ordinal: u32,
+        direction: StepDirection,
+    ) -> Option<PathBuf> {
+        let root = self.settings_root(role)?;
+        let parent = root.parent()?;
+        Some(
+            parent
+                .join(format!(".marduk-settings-{}-{}", role.as_str(), op))
+                .join(ordinal.to_string())
+                .join(match direction {
+                    StepDirection::Forward => "forward",
+                    StepDirection::Undo => "undo",
+                }),
+        )
+    }
+
+    fn settings_stage_path(
+        &self,
+        role: RootRole,
+        op: u64,
+        ordinal: u32,
+        direction: StepDirection,
+    ) -> Option<PathBuf> {
+        Some(
+            self.settings_op_dir(role, op, ordinal, direction)?
+                .join("stage"),
+        )
+    }
+
+    /// Create the operation-owned settings slot directory beside the recorded
+    /// root. Each component is a real directory; an existing link is refused.
+    fn ensure_settings_operation_dir(
+        &self,
+        role: RootRole,
+        op: u64,
+        ordinal: u32,
+        direction: StepDirection,
+    ) -> Result<(PathBuf, File), DeployError> {
+        let binding = self
+            .settings
+            .as_ref()
+            .ok_or(DeployError::UnsupportedTarget)?;
+        binding.verify().map_err(map_root)?;
+        let directory = self
+            .settings_op_dir(role, op, ordinal, direction)
+            .ok_or(DeployError::TargetUnavailable)?;
+        let op_base = directory
+            .parent()
+            .and_then(Path::parent)
+            .ok_or(DeployError::TargetUnavailable)?;
+        for component in [
+            op_base.to_path_buf(),
+            op_base.join(ordinal.to_string()),
+            directory.clone(),
+        ] {
+            match fs::symlink_metadata(&component) {
+                Ok(metadata) if metadata.is_dir() && !metadata.file_type().is_symlink() => {}
+                Ok(_) => return Err(DeployError::RecoveryConflict),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                    fs::create_dir(&component).map_err(|_| DeployError::Io)?;
+                }
+                Err(_) => return Err(DeployError::Io),
+            }
+        }
+        let handle = effects::open_directory(&directory).map_err(map_root)?;
+        Ok((directory, handle))
+    }
+
+    fn sync_settings_chain(&self, directory: &Path) -> Result<(), DeployError> {
+        let mut current = Some(directory);
+        let mut levels = 0;
+        while let Some(path) = current {
+            if effects::directory_identity(path).is_ok() {
+                effects::sync_directory(path).map_err(map_root)?;
+            }
+            levels += 1;
+            if levels >= 4 {
+                break;
+            }
+            current = path.parent();
+        }
+        Ok(())
+    }
+
+    fn write_settings_stage(
+        &self,
+        path: &Path,
+        bytes: &[u8],
+        digest: &marduk_core::deployment::SettingsDigest,
+    ) -> Result<Fingerprint, DeployError> {
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(path)
+            .map_err(|error| {
+                if error.kind() == io::ErrorKind::AlreadyExists {
+                    DeployError::RecoveryConflict
+                } else {
+                    DeployError::Io
+                }
+            })?;
+        if file.write_all(bytes).is_err() || file.flush().is_err() || file.sync_all().is_err() {
+            let _ = fs::remove_file(path);
+            return Err(DeployError::Io);
+        }
+        match artifact(path) {
+            Artifact::Regular(fingerprint)
+                if fingerprint.len == digest.len && fingerprint.sha256 == digest.sha256 =>
+            {
+                Ok(fingerprint)
+            }
+            Artifact::Regular(_) | Artifact::Unsupported(_) => Err(DeployError::RecoveryConflict),
+            Artifact::Absent | Artifact::Unavailable => Err(DeployError::Io),
+        }
+    }
+
     fn stage_path(&self, at: StageRef) -> PathBuf {
         let key = (at.operation().get(), at.ordinal(), at.direction());
         if let Some(source) = self.sources.get(&key) {
             return source.clone();
+        }
+        let role = self.role_of(key.0, key.1, key.2);
+        if role.is_settings() {
+            if let Some(path) = self.settings_stage_path(role, key.0, key.1, key.2) {
+                return path;
+            }
         }
         self.op_dir(at.operation().get(), at.ordinal(), at.direction())
             .join("stage")
@@ -316,7 +517,13 @@ impl NativeEffects {
     }
 
     fn backup_path(&self, at: BackupRef) -> PathBuf {
-        let directory = self.op_dir(at.operation().get(), at.ordinal(), at.direction());
+        let role = self.role_of(at.operation().get(), at.ordinal(), at.direction());
+        let directory = if role.is_settings() {
+            self.settings_op_dir(role, at.operation().get(), at.ordinal(), at.direction())
+                .unwrap_or_else(|| self.op_dir(at.operation().get(), at.ordinal(), at.direction()))
+        } else {
+            self.op_dir(at.operation().get(), at.ordinal(), at.direction())
+        };
         match at.slot() {
             BackupSlot::Original => directory.join("original"),
             BackupSlot::Step => directory.join("step"),
@@ -463,7 +670,64 @@ impl NativeEffects {
     }
 
     fn observe_bound(&self, target: &BoundTarget) -> Observation {
+        if target.target.root.is_settings() {
+            return self.observe_settings(target);
+        }
         self.observe_resolved(target)
+    }
+
+    fn observe_settings(&self, target: &BoundTarget) -> Observation {
+        let Some(binding) = self.settings.as_ref() else {
+            return Observation::Unavailable(RootError::UnsupportedTarget(
+                UnsupportedReason::Configuration,
+            ));
+        };
+        let resolved = match binding.resolve_leaf(target.target.root, &target.target.relative) {
+            Ok(resolved) => resolved,
+            Err(error) => return Observation::Unavailable(error),
+        };
+        match fs::symlink_metadata(&resolved.path) {
+            Ok(metadata) if metadata.file_type().is_symlink() => Observation::Unavailable(
+                RootError::UnsupportedTarget(UnsupportedReason::ObjectKind),
+            ),
+            Ok(_) => match effects::fingerprint_path(&resolved.path) {
+                Ok(fingerprint) => Observation::Regular(fingerprint),
+                Err(RootError::UnsupportedTarget(reason)) => {
+                    Observation::Unavailable(RootError::UnsupportedTarget(reason))
+                }
+                Err(_) => Observation::Unavailable(RootError::Io),
+            },
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Observation::Absent,
+            Err(_) => Observation::Unavailable(RootError::Io),
+        }
+    }
+
+    /// The directory, pathname, parent identity and spelling a public effect
+    /// names. Settings leaves resolve inside their verified root; Data leaves
+    /// use the installation binding exactly as before.
+    fn effect_target(&self, target: &BoundTarget) -> Result<EffectTarget, RootError> {
+        if target.target.root.is_settings() {
+            let binding = self.settings.as_ref().ok_or(RootError::UnsupportedTarget(
+                UnsupportedReason::Configuration,
+            ))?;
+            let resolved = binding.resolve_leaf(target.target.root, &target.target.relative)?;
+            let root = self
+                .settings_root(target.target.root)
+                .ok_or(RootError::TargetUnavailable)?;
+            return Ok(EffectTarget {
+                directory: effects::open_directory(root)?,
+                path: resolved.path,
+                parent_identity: resolved.parent,
+                leaf: resolved.leaf,
+            });
+        }
+        let resolved = self.resolved(target)?;
+        Ok(EffectTarget {
+            directory: resolved.parent_dir()?,
+            path: Self::effect_path(&resolved, target),
+            parent_identity: resolved.parent_identity().clone(),
+            leaf: target.leaf.clone(),
+        })
     }
 
     /// Observe a target that the caller expects to hold `expected`. The
@@ -472,6 +736,9 @@ impl NativeEffects {
     /// recorded publication through its working link.
     fn observe_expected(&self, target: &BoundTarget, expected: &Fingerprint) -> Observation {
         let _ = expected;
+        if target.target.root.is_settings() {
+            return self.observe_bound(target);
+        }
         if self.hardlink() {
             self.observe_linked_resolved(target)
         } else {
@@ -484,6 +751,10 @@ impl NativeEffects {
     /// the staged inode may carry the step's own stage as its second link; the
     /// pre-image is authorized by its recorded identity.
     fn observe_step_into(&mut self, step: &PreparedStep) -> Observation {
+        self.remember_role(step);
+        if step.spec.target.target.root.is_settings() {
+            return self.observe_bound(&step.spec.target);
+        }
         self.remember_source(step);
         let staged = step.staged.as_ref().map(|(_, fingerprint)| fingerprint);
         let pre = match &step.spec.pre {
@@ -527,26 +798,33 @@ impl NativeEffects {
         staged: Option<&Fingerprint>,
         expected: Option<&Fingerprint>,
     ) -> Evidence {
-        let directory = self.op_dir(op.get(), ordinal, direction);
+        let role = target.target.root;
+        let linked = self.hardlink() && !role.is_settings();
+        let directory = if role.is_settings() {
+            self.settings_op_dir(role, op.get(), ordinal, direction)
+                .unwrap_or_else(|| self.op_dir(op.get(), ordinal, direction))
+        } else {
+            self.op_dir(op.get(), ordinal, direction)
+        };
         let stage_path = self.stage_path(StageRef::from_record(op, ordinal, direction));
-        let stage_observation = if self.hardlink() {
+        let stage_observation = if linked {
             linked_artifact(&stage_path)
         } else {
             artifact(&stage_path)
         };
-        let displaced = if self.hardlink() {
+        let displaced = if linked {
             linked_artifact(&directory.join("displaced"))
         } else {
             artifact(&directory.join("displaced"))
         };
-        let (stage, retained) = if self.hardlink() {
+        let (stage, retained) = if linked {
             (stage_observation, displaced)
         } else if exchange {
             exchange_slots(stage_observation, displaced, staged, expected)
         } else {
             (stage_observation, displaced)
         };
-        let target = if self.hardlink() {
+        let target = if linked {
             let observed = self.observe_linked_resolved(target);
             // A published inode is credited only while the stage still names
             // the same inode with exactly two links. A pre-effect observation
@@ -604,7 +882,8 @@ impl NativeEffects {
         // metadata, the linked name additionally proves the recorded identity
         // while a second name exists. The canonical count keeps the metadata
         // comparison exact for a name that just lost its sibling.
-        if self.hardlink() {
+        let role = self.role_of(at.operation().get(), at.ordinal(), at.direction());
+        if self.hardlink() && !role.is_settings() {
             return match effects::fingerprint_linked_path(&self.backup_path(at)) {
                 Ok(observed) => {
                     let canonical = canonical_fingerprint(self.mode, observed.clone());
@@ -698,7 +977,7 @@ impl NativeEffects {
         let Some(staged_fingerprint) = self.staged.get(&key).cloned() else {
             return EffectOutcome::Unavailable(RootError::TargetUnavailable);
         };
-        if self.hardlink() {
+        if self.hardlink() && !target.target.root.is_settings() {
             return self.publish_absent_linked(target, staged, staged_fingerprint);
         }
         let stage_path = self.stage_path(staged);
@@ -723,19 +1002,16 @@ impl NativeEffects {
             ));
         }
 
-        let (target_directory, leaf, target_parent_identity, target_path) =
-            match self.resolved(target) {
-                Ok(resolved) => (
-                    match resolved.parent_dir() {
-                        Ok(directory) => directory,
-                        Err(error) => return EffectOutcome::Unavailable(error),
-                    },
-                    target.leaf.clone(),
-                    resolved.parent_identity().clone(),
-                    Self::effect_path(&resolved, target),
-                ),
-                Err(error) => return EffectOutcome::Unavailable(error),
-            };
+        let layout = match self.effect_target(target) {
+            Ok(layout) => layout,
+            Err(error) => return EffectOutcome::Unavailable(error),
+        };
+        let EffectTarget {
+            directory: target_directory,
+            path: target_path,
+            parent_identity: target_parent_identity,
+            leaf,
+        } = layout;
         let observed_after = self.observe_bound(target);
         if observed_after != Observation::Absent
             || artifact(&stage_path) != Artifact::Regular(staged_fingerprint.clone())
@@ -771,6 +1047,9 @@ impl NativeEffects {
                 Err(error) => return EffectOutcome::Unavailable(error),
             };
 
+        if let Some(hook) = self.proof_before_effect {
+            hook();
+        }
         self.trace(ProofEvent::PublicEffect);
         let result = effects::publish(
             &stage_dir,
@@ -863,19 +1142,16 @@ impl NativeEffects {
             ));
         }
 
-        let (target_directory, leaf, target_parent_identity, target_path) =
-            match self.resolved(target) {
-                Ok(resolved) => (
-                    match resolved.parent_dir() {
-                        Ok(directory) => directory,
-                        Err(error) => return EffectOutcome::Unavailable(error),
-                    },
-                    target.leaf.clone(),
-                    resolved.parent_identity().clone(),
-                    Self::effect_path(&resolved, target),
-                ),
-                Err(error) => return EffectOutcome::Unavailable(error),
-            };
+        let layout = match self.effect_target(target) {
+            Ok(layout) => layout,
+            Err(error) => return EffectOutcome::Unavailable(error),
+        };
+        let EffectTarget {
+            directory: target_directory,
+            path: target_path,
+            parent_identity: target_parent_identity,
+            leaf,
+        } = layout;
         if self.observe_bound(target) != Observation::Absent
             || linked_artifact(&stage_path) != Artifact::Regular(staged_fingerprint.clone())
         {
@@ -910,6 +1186,9 @@ impl NativeEffects {
                 UnsupportedReason::Metadata,
             ));
         };
+        if let Some(hook) = self.proof_before_effect {
+            hook();
+        }
         self.trace(ProofEvent::PublicEffect);
         let result = effects::link_publish(
             &stage_dir,
@@ -1011,19 +1290,16 @@ impl NativeEffects {
                 Some(expected),
             ));
         }
-        let (target_directory, leaf, target_parent_identity, target_path) =
-            match self.resolved(target) {
-                Ok(resolved) => (
-                    match resolved.parent_dir() {
-                        Ok(directory) => directory,
-                        Err(error) => return EffectOutcome::Unavailable(error),
-                    },
-                    target.leaf.clone(),
-                    resolved.parent_identity().clone(),
-                    Self::effect_path(&resolved, target),
-                ),
-                Err(error) => return EffectOutcome::Unavailable(error),
-            };
+        let layout = match self.effect_target(target) {
+            Ok(layout) => layout,
+            Err(error) => return EffectOutcome::Unavailable(error),
+        };
+        let EffectTarget {
+            directory: target_directory,
+            path: target_path,
+            parent_identity: target_parent_identity,
+            leaf,
+        } = layout;
         let resuming = self.observe_bound(target) == Observation::Absent
             && linked_artifact(&stage_path) == Artifact::Regular(staged_fingerprint.clone())
             && linked_artifact(&retain_path) == Artifact::Regular(expected.clone());
@@ -1073,6 +1349,9 @@ impl NativeEffects {
         let Ok(retain_dir) = effects::open_directory(retain_directory) else {
             return EffectOutcome::Unavailable(RootError::TargetUnavailable);
         };
+        if let Some(hook) = self.proof_before_effect {
+            hook();
+        }
         self.trace(ProofEvent::PublicEffect);
         let result = effects::link_replace(
             &stage_dir,
@@ -1150,7 +1429,7 @@ impl NativeEffects {
         let Some(staged_fingerprint) = self.staged.get(&key).cloned() else {
             return EffectOutcome::Unavailable(RootError::TargetUnavailable);
         };
-        if self.hardlink() {
+        if self.hardlink() && !target.target.root.is_settings() {
             return self.exchange_target_linked(
                 target,
                 expected,
@@ -1199,19 +1478,16 @@ impl NativeEffects {
             ));
         }
 
-        let (target_directory, leaf, target_parent_identity, target_path) =
-            match self.resolved(target) {
-                Ok(resolved) => (
-                    match resolved.parent_dir() {
-                        Ok(directory) => directory,
-                        Err(error) => return EffectOutcome::Unavailable(error),
-                    },
-                    target.leaf.clone(),
-                    resolved.parent_identity().clone(),
-                    Self::effect_path(&resolved, target),
-                ),
-                Err(error) => return EffectOutcome::Unavailable(error),
-            };
+        let layout = match self.effect_target(target) {
+            Ok(layout) => layout,
+            Err(error) => return EffectOutcome::Unavailable(error),
+        };
+        let EffectTarget {
+            directory: target_directory,
+            path: target_path,
+            parent_identity: target_parent_identity,
+            leaf,
+        } = layout;
         // A cut after the first rename leaves the target absent, the staged
         // bytes still in the stage slot and the displaced original in the
         // canonical intermediate. That exact shape is resumed, not treated as a
@@ -1252,6 +1528,9 @@ impl NativeEffects {
                 Ok(directory) => directory,
                 Err(error) => return EffectOutcome::Unavailable(error),
             };
+        if let Some(hook) = self.proof_before_effect {
+            hook();
+        }
         self.trace(ProofEvent::PublicEffect);
         let result = effects::replace(
             &stage_dir,
@@ -1347,19 +1626,16 @@ impl NativeEffects {
             ));
         }
 
-        let (target_directory, leaf, target_parent_identity, target_path) =
-            match self.resolved(target) {
-                Ok(resolved) => (
-                    match resolved.parent_dir() {
-                        Ok(directory) => directory,
-                        Err(error) => return EffectOutcome::Unavailable(error),
-                    },
-                    target.leaf.clone(),
-                    resolved.parent_identity().clone(),
-                    Self::effect_path(&resolved, target),
-                ),
-                Err(error) => return EffectOutcome::Unavailable(error),
-            };
+        let layout = match self.effect_target(target) {
+            Ok(layout) => layout,
+            Err(error) => return EffectOutcome::Unavailable(error),
+        };
+        let EffectTarget {
+            directory: target_directory,
+            path: target_path,
+            parent_identity: target_parent_identity,
+            leaf,
+        } = layout;
         let expected_observed = match self.observe_expected(target, expected) {
             Observation::Regular(actual) => {
                 actual == *expected || (self.hardlink() && actual.identity == expected.identity)
@@ -1394,6 +1670,9 @@ impl NativeEffects {
                 Err(error) => return EffectOutcome::Unavailable(error),
             };
 
+        if let Some(hook) = self.proof_before_effect {
+            hook();
+        }
         self.trace(ProofEvent::PublicEffect);
         let result = effects::detach(
             &target_dir,
@@ -1466,6 +1745,22 @@ impl NativeEffects {
     }
 
     fn sync_effect(&mut self, step: &PreparedStep) -> Result<(), RootError> {
+        let role = step.spec.target.target.root;
+        if role.is_settings() {
+            if let Some(directory) =
+                self.settings_op_dir(role, step.op.get(), step.ordinal, step.direction)
+            {
+                let _ = effects::sync_directory(&directory);
+                if let Some(base) = directory.parent().and_then(Path::parent) {
+                    let _ = effects::sync_directory(base);
+                }
+            }
+            let root = self
+                .settings_root(role)
+                .ok_or(RootError::TargetUnavailable)?;
+            effects::sync_directory(root)?;
+            return Ok(());
+        }
         let directory = self.op_dir(step.op.get(), step.ordinal, step.direction);
         // No post-effect file flush. Retained bytes (the displaced original)
         // were stable before this effect and were never opened for write, so a
@@ -1527,12 +1822,20 @@ impl CopyEffects for NativeEffects {
         ordinal: u32,
         direction: StepDirection,
         intent: &StepSpec,
+        settings_bytes: Option<&[u8]>,
     ) -> Result<PreparedStep, DeployError> {
-        let (directory_path, directory) =
-            self.bind_operation_directory(op.get(), ordinal, direction)?;
+        let role = intent.target.target.root;
+        self.roles.insert((op.get(), ordinal, direction), role);
+        let settings = role.is_settings();
+        let (directory_path, directory) = if settings {
+            self.ensure_settings_operation_dir(role, op.get(), ordinal, direction)?
+        } else {
+            self.bind_operation_directory(op.get(), ordinal, direction)?
+        };
 
-        let resolved = self.resolved(&intent.target).map_err(map_root)?;
-        let observed = if self.hardlink() {
+        let observed = if settings {
+            self.observe_bound(&intent.target)
+        } else if self.hardlink() {
             match &intent.pre {
                 PreState::Regular(fingerprint) => {
                     self.observe_expected(&intent.target, fingerprint)
@@ -1540,6 +1843,7 @@ impl CopyEffects for NativeEffects {
                 PreState::Absent => self.observe_bound(&intent.target),
             }
         } else {
+            let resolved = self.resolved(&intent.target).map_err(map_root)?;
             match marduk_platform::observe_target(&resolved) {
                 Ok(observation) => match observation {
                     TargetObservation::Absent => Observation::Absent,
@@ -1557,7 +1861,8 @@ impl CopyEffects for NativeEffects {
             Observation::Unavailable(error) => return Err(map_root(error)),
         };
         let pre_ok = pre == intent.pre
-            || (self.hardlink()
+            || (!settings
+                && self.hardlink()
                 && match (&pre, &intent.pre) {
                     (PreState::Regular(actual), PreState::Regular(recorded)) => {
                         actual.identity == recorded.identity
@@ -1567,7 +1872,7 @@ impl CopyEffects for NativeEffects {
         if !pre_ok {
             return Err(DeployError::RecoveryConflict);
         }
-        let target_path = resolved.public_path();
+        let target_path = self.effect_target(&intent.target).map_err(map_root)?.path;
         self.quarantine_unrecorded_slots(&directory_path, &directory, op, ordinal, direction)?;
 
         let mut spec = intent.clone();
@@ -1597,12 +1902,7 @@ impl CopyEffects for NativeEffects {
                 backup: None,
             },
             PreState::Regular(fingerprint) => {
-                // A hardlink public name may have been edited in place since
-                // it was published. The displaced slot retains those actual
-                // bytes on the exchange; the step pre-image records what is on
-                // disk now, and recovery compares against the recorded object
-                // by identity.
-                let actual = if self.hardlink() {
+                let actual = if !settings && self.hardlink() {
                     match self.observe_expected(&intent.target, fingerprint) {
                         Observation::Regular(actual) => actual,
                         Observation::Unavailable(error) => return Err(map_root(error)),
@@ -1612,14 +1912,8 @@ impl CopyEffects for NativeEffects {
                     fingerprint.clone()
                 };
                 let at = BackupRef::from_record(op, ordinal, direction, BackupSlot::Step);
-                // A forward hardlink step (deploy or restore) pre-images the
-                // publication or original it displaces. Retain it as a second
-                // name instead of copying it: the pre-image is the object the
-                // operation already owns, and a copy would cost a modlist of
-                // disk on every deploy and restore. An undo step keeps the
-                // byte-exact copy that rollback publishes from.
                 let backup = self.backup_path(at);
-                if self.hardlink() && direction == StepDirection::Forward {
+                if !settings && self.hardlink() && direction == StepDirection::Forward {
                     self.ensure_link(&target_path, &backup, &actual)?;
                 } else {
                     self.ensure_copy(
@@ -1640,12 +1934,21 @@ impl CopyEffects for NativeEffects {
 
         let staged = match &intent.output {
             StepOutput::Absent => None,
+            StepOutput::Settings(digest) => {
+                if !settings {
+                    return Err(DeployError::UnsupportedTarget);
+                }
+                let bytes = settings_bytes.ok_or(DeployError::UnsupportedTarget)?;
+                let stage_path = self.stage_path(StageRef::from_record(op, ordinal, direction));
+                let fingerprint = self.write_settings_stage(&stage_path, bytes, digest)?;
+                Some(fingerprint)
+            }
             StepOutput::Source(source) => {
+                if settings {
+                    return Err(DeployError::UnsupportedTarget);
+                }
                 let source_path = self.source_path(source.mod_id, &source.path)?;
                 if self.hardlink() {
-                    // The approved library file is the publication object. It
-                    // is not copied into an operation stage; a second target or
-                    // a retained link may already raise its link count.
                     let observed = effects::fingerprint_linked_path(&source_path)
                         .map_err(|_| DeployError::StalePlan)?;
                     if observed.len != source.len || observed.sha256 != source.sha256 {
@@ -1688,7 +1991,7 @@ impl CopyEffects for NativeEffects {
             }
         };
 
-        let displaced = self.op_dir(op.get(), ordinal, direction).join("displaced");
+        let displaced = directory_path.join("displaced");
         if artifact(&displaced) != Artifact::Absent {
             return Err(DeployError::RecoveryConflict);
         }
@@ -1699,10 +2002,9 @@ impl CopyEffects for NativeEffects {
                 .ok_or(DeployError::Io)?
                 .to_path_buf();
             let target_parent = self
-                .resolved(&intent.target)
+                .effect_target(&intent.target)
                 .map_err(map_root)?
-                .parent_identity()
-                .clone();
+                .parent_identity;
             let stage_parent = effects::directory_identity(&stage_directory).map_err(map_root)?;
             if !same_rename_domain(&stage_parent, &target_parent) {
                 return Err(DeployError::UnsupportedTarget);
@@ -1710,11 +2012,16 @@ impl CopyEffects for NativeEffects {
         }
 
         let retain = BackupRef::from_record(op, ordinal, direction, BackupSlot::Displaced);
+        let mode = if settings {
+            DeploymentMode::Copy
+        } else {
+            self.mode
+        };
         let prepared = PreparedStep {
             op,
             ordinal,
             direction,
-            mode: self.mode,
+            mode,
             spec,
             step_pre,
             staged: staged
@@ -1726,12 +2033,15 @@ impl CopyEffects for NativeEffects {
                 .insert((op.get(), ordinal, direction), fingerprint.clone());
         }
         // The stage and backups must be durable before the caller may publish.
-        // The operation chain is synced here, not only after the public rename.
-        self.sync_directory_chain(&self.op_dir(op.get(), ordinal, direction))
-            .map_err(|error| match error {
-                RootError::UnsupportedTarget(_) => DeployError::UnsupportedTarget,
-                _ => DeployError::Io,
-            })?;
+        if settings {
+            self.sync_settings_chain(&directory_path)?;
+        } else {
+            self.sync_directory_chain(&directory_path)
+                .map_err(|error| match error {
+                    RootError::UnsupportedTarget(_) => DeployError::UnsupportedTarget,
+                    _ => DeployError::Io,
+                })?;
+        }
         if let Some(hook) = self.proof_after_prepare {
             hook(direction);
         }
@@ -1790,6 +2100,9 @@ impl CopyEffects for NativeEffects {
         }
         let stage = self.stage_path(step.staged.as_ref().unwrap().0);
         let displaced = self.backup_path(step.retain);
+        if let Some(hook) = self.proof_before_effect {
+            hook();
+        }
         self.trace(ProofEvent::PublicEffect);
         let result = match action {
             InterruptedExchange::Complete => {
@@ -1862,6 +2175,9 @@ impl CopyEffects for NativeEffects {
                 UnsupportedReason::Metadata,
             ));
         };
+        if let Some(hook) = self.proof_before_effect {
+            hook();
+        }
         self.trace(ProofEvent::PublicEffect);
         let result = match action {
             InterruptedExchange::Complete => effects::link_publish(
@@ -1906,6 +2222,7 @@ impl CopyEffects for NativeEffects {
     }
 
     fn inspect_step(&mut self, step: &PreparedStep) -> Evidence {
+        self.remember_role(step);
         // Cache the sealed fingerprint on every inspection. Recovery calls this
         // immediately before execute/execute_undo, so a reopened adapter can
         // still classify an exchange without having prepared the step itself.
@@ -1935,7 +2252,7 @@ impl CopyEffects for NativeEffects {
         evidence: &Evidence,
     ) -> Option<Artifact> {
         let (at, sealed) = step.staged.as_ref()?;
-        if self.hardlink() {
+        if self.hardlink() && !step.spec.target.target.root.is_settings() {
             // The stage is the recorded working source and stays in place. It
             // is only an obstruction when it holds another inode; an unreadable
             // slot proves nothing and an absent stage fails the post-state.
@@ -1994,6 +2311,39 @@ impl CopyEffects for NativeEffects {
         expected: &Fingerprint,
     ) -> Result<(), DeployError> {
         self.validate_backup_inner(at, expected)
+    }
+
+    fn validate_backup_for(
+        &mut self,
+        target: &BoundTarget,
+        at: BackupRef,
+        expected: &Fingerprint,
+    ) -> Result<(), DeployError> {
+        self.roles.insert(
+            (at.operation().get(), at.ordinal(), at.direction()),
+            target.target.root,
+        );
+        self.validate_backup_inner(at, expected)
+    }
+
+    fn retained_location(&mut self, step: &PreparedStep, at: BackupRef) -> Option<PathBuf> {
+        self.remember_role(step);
+        let displaced = self.backup_path(at);
+        if at.slot() == BackupSlot::Displaced {
+            let stage = self.stage_path(StageRef::from_record(
+                at.operation(),
+                at.ordinal(),
+                at.direction(),
+            ));
+            if fs::symlink_metadata(&displaced).is_ok() {
+                return Some(displaced);
+            }
+            if fs::symlink_metadata(&stage).is_ok() {
+                return Some(stage);
+            }
+            return None;
+        }
+        fs::symlink_metadata(&displaced).ok().map(|_| displaced)
     }
 }
 
@@ -2068,6 +2418,129 @@ impl DeploymentInputs for NativeEffects {
             parent: resolved.parent_identity().clone(),
             leaf: resolved.leaf().to_owned(),
         })
+    }
+
+    fn verify_settings(&mut self, roots: &SettingsRoots) -> Result<(), DeployError> {
+        let paths = self
+            .settings_paths
+            .as_ref()
+            .ok_or(DeployError::UnsupportedTarget)?;
+        let binding = marduk_platform::settings::bind_settings(&paths.plugins, &paths.ini)
+            .map_err(map_root)?;
+        if binding.identities().0 != &roots.plugins || binding.identities().1 != &roots.ini {
+            return Err(DeployError::TargetUnavailable);
+        }
+        self.settings = Some(binding);
+        Ok(())
+    }
+
+    fn read_settings(&mut self, role: RootRole, leaf: &str) -> Result<SettingsRead, DeployError> {
+        let binding = self
+            .settings
+            .as_ref()
+            .ok_or(DeployError::UnsupportedTarget)?;
+        let relative = RelativePath::parse(leaf).map_err(|_| DeployError::InvalidPath)?;
+        let resolved = binding.resolve_leaf(role, &relative).map_err(map_root)?;
+        match fs::symlink_metadata(&resolved.path) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(SettingsRead::Absent),
+            Err(_) => Err(DeployError::Io),
+            Ok(metadata) if metadata.file_type().is_symlink() => {
+                Err(DeployError::UnsupportedTarget)
+            }
+            Ok(_) => {
+                let mut file =
+                    marduk_platform::open_private_file(&resolved.path).map_err(map_root)?;
+                let mut bytes = Vec::new();
+                std::io::Read::read_to_end(&mut file, &mut bytes).map_err(|_| DeployError::Io)?;
+                let fingerprint = effects::fingerprint_path(&resolved.path).map_err(map_root)?;
+                if fingerprint.len != bytes.len() as u64 {
+                    return Err(DeployError::Io);
+                }
+                Ok(SettingsRead::Regular { fingerprint, bytes })
+            }
+        }
+    }
+
+    fn write_profile_setting(
+        &mut self,
+        profile: ProfileId,
+        _role: RootRole,
+        leaf: &str,
+        bytes: Option<&[u8]>,
+    ) -> Result<Option<String>, DeployError> {
+        if self.proof_fail_capture {
+            self.proof_fail_capture = false;
+            return Err(DeployError::Io);
+        }
+        if leaf.is_empty() || leaf.contains('/') || leaf.contains('\\') {
+            return Err(DeployError::InvalidPath);
+        }
+        let root = marduk_platform::open_private_directory(&self.library).map_err(map_root)?;
+        let profiles = marduk_platform::open_private_child_directory_existing(&root, "profiles")
+            .map_err(map_root)?;
+        let directory = marduk_platform::open_private_child_directory_existing(
+            &profiles,
+            &profile.get().to_string(),
+        )
+        .map_err(map_root)?;
+        let directory_path = self
+            .library
+            .join("profiles")
+            .join(profile.get().to_string());
+        let target = directory_path.join(leaf);
+        let nonce = crate::profile_files::nonce();
+        match bytes {
+            Some(bytes) => {
+                let temp = format!(".{leaf}.{nonce}.tmp");
+                let retain = format!(".{leaf}.{nonce}.old");
+                let temp_path = directory_path.join(&temp);
+                crate::profile_files::write_checked_sibling(&temp_path, bytes)
+                    .map_err(|_| DeployError::Io)?;
+                let existing = fs::symlink_metadata(&target).is_ok();
+                let retained = if existing {
+                    let (published, retained) = effects::publish_document(
+                        &directory,
+                        &directory_path,
+                        leaf,
+                        &temp,
+                        &retain,
+                    )
+                    .map_err(|_| DeployError::Io)?;
+                    let confirmed = marduk_platform::open_private_file(&target)
+                        .ok()
+                        .and_then(|mut file| {
+                            let mut read = Vec::new();
+                            std::io::Read::read_to_end(&mut file, &mut read).ok()?;
+                            Some(read == bytes)
+                        })
+                        .unwrap_or(false);
+                    if published == effects::DocumentPublish::Uncertain || !confirmed {
+                        return Err(DeployError::Io);
+                    }
+                    Some(directory_path.join(retained))
+                } else {
+                    effects::publish(&directory, &temp, &directory, leaf, &temp_path, &target)
+                        .map_err(|_| DeployError::Io)?;
+                    effects::sync_bound_directory(&directory, &directory_path).map_err(map_root)?;
+                    None
+                };
+                Ok(retained.map(|path| path.display().to_string()))
+            }
+            None => match fs::symlink_metadata(&target) {
+                Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+                Err(_) => Err(DeployError::Io),
+                Ok(metadata) if !metadata.is_file() || metadata.file_type().is_symlink() => {
+                    Err(DeployError::Io)
+                }
+                Ok(_) => {
+                    let retain = format!(".{leaf}.{nonce}.old");
+                    effects::move_noreplace_in(&directory, &directory_path, leaf, &retain)
+                        .map_err(|_| DeployError::Io)?;
+                    effects::sync_bound_directory(&directory, &directory_path).map_err(map_root)?;
+                    Ok(Some(directory_path.join(retain).display().to_string()))
+                }
+            },
+        }
     }
 
     fn profile_revision(&mut self, profile: ProfileId) -> Result<ProfileRevision, DeployError> {

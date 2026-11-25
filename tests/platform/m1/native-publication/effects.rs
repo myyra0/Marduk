@@ -141,6 +141,7 @@ fn prepare(port: &mut ProofSession, name: &str, op: u64, detach: bool) -> Prepar
                 pre,
                 output,
             },
+            None,
         )
         .unwrap();
     assert_eq!(step.retain.slot(), BackupSlot::Displaced);

@@ -16,7 +16,7 @@ pub(crate) const ROOT_LOCK_FILE: &str = "root.lock";
 /// Cross-client lease for private-launch records. It never blocks a physical
 /// deployment lease; the two record kinds own different work.
 pub(crate) const VIEW_LOCK_FILE: &str = "views.lock";
-pub(crate) const MIGRATION_VERSION: i64 = 9;
+pub(crate) const MIGRATION_VERSION: i64 = 10;
 
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 const SCHEMA_V1: &str = include_str!("../migrations/0001_library.sql");
@@ -31,6 +31,7 @@ const SCHEMA_V7: &str = include_str!("../migrations/0007_plan_settings.sql");
 /// earlier layout.
 const SCHEMA_V8: &str = "-- fresh M2 file-backed layout (no migration statement)";
 const SCHEMA_V9: &str = include_str!("../migrations/0008_steam_route.sql");
+const SCHEMA_V10: &str = include_str!("../migrations/0009_settings_roles.sql");
 /// Additive recovery records that are re-applied on every open. The script
 /// must stay idempotent (`IF NOT EXISTS`, guarded copies) because it is not
 /// version-gated; the schema version stays at 2.
@@ -65,8 +66,9 @@ pub(crate) fn prepare(connection: &mut Connection) -> Result<[u8; 16], SchemaErr
 
 /// Whether this file is a catalog this build may own.
 ///
-/// `user_version` 0 with no user objects is a new catalog. Version 9 is this
-/// layout. Everything else is a previous layout and is refused untouched.
+/// `user_version` 0 with no user objects is a new catalog. Version 10 is this
+/// layout. Everything else, including a version-9 catalog, is a previous layout
+/// and is refused untouched.
 fn admit_layout(connection: &Connection) -> Result<(), SchemaError> {
     let version = user_version(connection)?;
     if version == MIGRATION_VERSION {
@@ -180,6 +182,11 @@ fn migrate(connection: &Connection) -> Result<(), SchemaError> {
     if version < 9 {
         connection.execute_batch(SCHEMA_V9)?;
         connection.pragma_update(None, "user_version", 9)?;
+    }
+
+    if version < 10 {
+        connection.execute_batch(SCHEMA_V10)?;
+        connection.pragma_update(None, "user_version", 10)?;
     }
 
     if user_version(connection)? != MIGRATION_VERSION {

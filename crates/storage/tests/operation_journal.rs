@@ -102,7 +102,7 @@ fn plan(journal: &mut OperationJournal) -> DeploymentPlan {
             marduk_core::deployment::DeploymentSettings::AssetsOnly,
             vec![FileIntent {
                 target: target(),
-                source: source(),
+                payload: marduk_core::deployment::IntentPayload::Library(source()),
                 original: PreState::Absent,
             }],
         )
@@ -165,7 +165,7 @@ fn migrates_v1_catalog_in_place_and_reopens() {
     let dir = fixture_v1();
     drop(open_fixture(&dir));
     let check = Connection::open(dir.path().join(DB)).unwrap();
-    assert_eq!(scalar(&check, "PRAGMA user_version"), 9);
+    assert_eq!(scalar(&check, "PRAGMA user_version"), 10);
     assert_eq!(
         scalar(&check, "SELECT count(*) FROM profiles WHERE removed = 0"),
         1
@@ -387,6 +387,7 @@ impl CopyEffects for NeverApply {
         _: u32,
         _: StepDirection,
         _: &StepSpec,
+        _: Option<&[u8]>,
     ) -> Result<PreparedStep, DeployError> {
         panic!("prepared a new effect on replay")
     }

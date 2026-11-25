@@ -12,7 +12,7 @@ use crate::recovery::{
 };
 use crate::resolve::{ResolveError, ResolvedInputs, resolve_files};
 use crate::root_identity::{Fingerprint, RootError, RootIdentity};
-use crate::targets::{RelativePath, TargetFile};
+use crate::targets::{RelativePath, RootRole, TargetFile};
 
 macro_rules! checked_id {
     ($name:ident) => {
@@ -103,6 +103,66 @@ impl Default for DeploymentSettings {
     }
 }
 
+/// The two verified settings directory identities a `full` plan writes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SettingsRoots {
+    pub plugins: RootIdentity,
+    pub ini: RootIdentity,
+}
+
+/// The settings roots and deployed profile recorded with a generation and a
+/// restore operation.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SettingsRecord {
+    pub roots: SettingsRoots,
+    pub profile: ProfileId,
+}
+
+/// One reviewed profile settings file. The bytes are the reviewed payload that
+/// Apply publishes without re-deriving it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SettingsFile {
+    pub role: RootRole,
+    pub relative: RelativePath,
+    pub sha256: [u8; 32],
+    pub len: u64,
+    pub bytes: Vec<u8>,
+}
+
+/// Everything Preview reviewed for the settings roles.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SettingsInputs {
+    pub roots: SettingsRoots,
+    /// Files in deployment order: `PluginSettings` then `GameIni`, each by path.
+    pub files: Vec<SettingsFile>,
+    /// Digest of the reviewed source inputs (profile INIs, `loadorder.txt`, ccc
+    /// and the root identities). Apply rechecks it instead of re-deriving the
+    /// generated payload.
+    pub seal: [u8; 32],
+}
+
+/// The content identity of one generated settings payload.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SettingsDigest {
+    pub sha256: [u8; 32],
+    pub len: u64,
+}
+
+/// One reviewed settings payload and its exact content identity.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SettingsPayload {
+    pub bytes: Vec<u8>,
+    pub sha256: [u8; 32],
+    pub len: u64,
+}
+
+/// The reviewed publication source of one intent.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum IntentPayload {
+    Library(SourceRef),
+    Settings(SettingsPayload),
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DeploymentPlan {
     pub id: PlanId,
@@ -112,6 +172,10 @@ pub struct DeploymentPlan {
     pub inventory: Option<[u8; 32]>,
     pub installation: RootIdentity,
     pub data: RootIdentity,
+    /// Verified settings roots for a `Full` plan; `None` for `AssetsOnly`.
+    pub settings_roots: Option<SettingsRoots>,
+    /// Digest of the reviewed settings inputs; `None` for `AssetsOnly`.
+    pub settings_seal: Option<[u8; 32]>,
     pub mode: DeploymentMode,
     pub settings: DeploymentSettings,
     pub intents: Vec<FileIntent>,
@@ -197,14 +261,30 @@ pub enum PreState {
 #[derive(Clone, Debug)]
 pub struct FileIntent {
     pub target: BoundTarget,
-    pub source: SourceRef,
+    pub payload: IntentPayload,
     pub original: PreState,
+}
+
+impl FileIntent {
+    pub fn source(&self) -> Option<&SourceRef> {
+        match &self.payload {
+            IntentPayload::Library(source) => Some(source),
+            IntentPayload::Settings(_) => None,
+        }
+    }
+
+    pub fn settings_bytes(&self) -> Option<&[u8]> {
+        match &self.payload {
+            IntentPayload::Settings(payload) => Some(&payload.bytes),
+            IntentPayload::Library(_) => None,
+        }
+    }
 }
 
 impl PartialEq for FileIntent {
     fn eq(&self, other: &Self) -> bool {
         self.target == other.target
-            && self.source == other.source
+            && self.payload == other.payload
             && self.original == other.original
     }
 }
@@ -241,6 +321,11 @@ pub enum DeployError {
     Io,
     UnknownOperation,
     NoActiveDeployment,
+    /// Duplicate or conflicting load order, a cycle, a late master, or a
+    /// non-permutation plugin edit.
+    InvalidOrder,
+    /// An enabled plugin needs an absent or explicitly disabled master.
+    MissingPrerequisite,
 }
 
 impl DeployError {
@@ -256,6 +341,8 @@ impl DeployError {
             Self::Io => "io",
             Self::UnknownOperation => "unknown_operation",
             Self::NoActiveDeployment => "no_active_deployment",
+            Self::InvalidOrder => "invalid_order",
+            Self::MissingPrerequisite => "missing_prerequisite",
         }
     }
 }
@@ -309,12 +396,44 @@ pub trait DeploymentInputs: CopyEffects {
         Ok(None)
     }
     fn source(&mut self, mod_id: ModId, path: &RelativePath) -> Result<SourceRef, DeployError>;
+    /// Verify both settings roots by native identity. Synthetic ports that never
+    /// write settings accept the recorded roots.
+    fn verify_settings(&mut self, _roots: &SettingsRoots) -> Result<(), DeployError> {
+        Ok(())
+    }
+    /// Read one live settings leaf for save-back. A synthetic port has no live
+    /// settings and refuses.
+    fn read_settings(&mut self, _role: RootRole, _leaf: &str) -> Result<SettingsRead, DeployError> {
+        Err(DeployError::UnsupportedTarget)
+    }
+    /// Durably write one live settings leaf into the deployed profile. `None`
+    /// records absence. The checked sibling replacement retains the previous
+    /// profile copy.
+    fn write_profile_setting(
+        &mut self,
+        _profile: ProfileId,
+        _role: RootRole,
+        _leaf: &str,
+        _bytes: Option<&[u8]>,
+    ) -> Result<Option<String>, DeployError> {
+        Err(DeployError::UnsupportedTarget)
+    }
     /// Adopt the recorded mode for this call's effects. A different live mode
     /// is a typed refusal, never a substitution from one publication method to
     /// another. Synthetic ports have one mode and accept the recorded value.
     fn use_mode(&mut self, _mode: DeploymentMode) -> Result<(), DeployError> {
         Ok(())
     }
+}
+
+/// One live settings leaf observed for save-back.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SettingsRead {
+    Absent,
+    Regular {
+        fingerprint: Fingerprint,
+        bytes: Vec<u8>,
+    },
 }
 
 pub(crate) fn map_root_error(error: RootError) -> DeployError {
@@ -378,8 +497,45 @@ pub fn preview_deployment_mode<J: Journal, P: DeploymentInputs>(
     mode: DeploymentMode,
     settings: DeploymentSettings,
 ) -> Result<DeploymentPlan, DeployError> {
+    preview_deployment_with_settings(
+        journal,
+        port,
+        profile,
+        inputs,
+        installation,
+        data,
+        mode,
+        settings,
+        None,
+    )
+}
+
+/// Preview one plan, including the verified settings roles for `Full`.
+///
+/// `settings` is required for a `Full` plan and refused without it: there is no
+/// assets-only substitution. `AssetsOnly` never records a settings intent even
+/// when inputs are supplied.
+#[allow(clippy::too_many_arguments)]
+pub fn preview_deployment_with_settings<J: Journal, P: DeploymentInputs>(
+    journal: &mut J,
+    port: &mut P,
+    profile: &ProfileSnapshot,
+    inputs: &ResolvedInputs,
+    installation: &RootIdentity,
+    data: &RootIdentity,
+    mode: DeploymentMode,
+    settings: DeploymentSettings,
+    settings_inputs: Option<SettingsInputs>,
+) -> Result<DeploymentPlan, DeployError> {
     port.use_mode(mode)?;
     port.verify_root(installation, data)?;
+    let reviewed_settings = if settings == DeploymentSettings::Full {
+        let reviewed = settings_inputs.ok_or(DeployError::UnsupportedTarget)?;
+        port.verify_settings(&reviewed.roots)?;
+        Some(reviewed)
+    } else {
+        None
+    };
     if port.profile_revision(profile.id)? != profile.revision {
         return Err(DeployError::StalePlan);
     }
@@ -412,17 +568,53 @@ pub fn preview_deployment_mode<J: Journal, P: DeploymentInputs>(
         };
         intents.push(FileIntent {
             target: bound,
-            source,
+            payload: IntentPayload::Library(source),
             original,
         });
     }
 
-    journal.save_plan(
+    let (settings_roots, settings_seal) = match reviewed_settings {
+        Some(reviewed) => {
+            let mut files = reviewed.files;
+            files
+                .sort_by_key(|file| (file.role.canonical_key(), file.relative.as_str().to_owned()));
+            for file in files {
+                if file.bytes.len() as u64 != file.len {
+                    return Err(DeployError::UnsupportedTarget);
+                }
+                let target = TargetFile {
+                    root: file.role,
+                    relative: file.relative,
+                };
+                let bound = port.resolve_target(&target).map_err(map_root_error)?;
+                let original = match port.observe(&bound) {
+                    Observation::Absent => PreState::Absent,
+                    Observation::Regular(fingerprint) => PreState::Regular(fingerprint),
+                    Observation::Unavailable(error) => return Err(map_root_error(error)),
+                };
+                intents.push(FileIntent {
+                    target: bound,
+                    payload: IntentPayload::Settings(SettingsPayload {
+                        bytes: file.bytes,
+                        sha256: file.sha256,
+                        len: file.len,
+                    }),
+                    original,
+                });
+            }
+            (Some(reviewed.roots), Some(reviewed.seal))
+        }
+        None => (None, None),
+    };
+
+    journal.save_plan_full(
         profile.id,
         profile.revision,
         inputs.inventory,
         installation.clone(),
         data.clone(),
+        settings_roots,
+        settings_seal,
         mode,
         settings,
         intents,
@@ -525,6 +717,9 @@ fn validate_reviewed_plan<J: Journal, P: DeploymentInputs>(
         }
     }
 
+    if let Some(roots) = &plan.settings_roots {
+        port.verify_settings(roots)?;
+    }
     // Every destination and source is validated before a private snapshot or a
     // public mutation. A changed original refuses the whole plan.
     for intent in &plan.intents {
@@ -542,15 +737,21 @@ fn validate_reviewed_plan<J: Journal, P: DeploymentInputs>(
         if observed != intent.original {
             return Err(DeployError::RecoveryConflict);
         }
-        let source = port.source(intent.source.mod_id, &intent.source.path)?;
-        if (&source.identity, source.sha256, source.len)
-            != (
-                &intent.source.identity,
-                intent.source.sha256,
-                intent.source.len,
-            )
-        {
-            return Err(DeployError::StalePlan);
+        match &intent.payload {
+            IntentPayload::Library(reviewed) => {
+                let source = port.source(reviewed.mod_id, &reviewed.path)?;
+                if (&source.identity, source.sha256, source.len)
+                    != (&reviewed.identity, reviewed.sha256, reviewed.len)
+                {
+                    return Err(DeployError::StalePlan);
+                }
+            }
+            IntentPayload::Settings(payload) => {
+                // The payload is the reviewed bytes stored with the plan. Apply
+                // never re-derives it; the settings seal and the record protect
+                // these bytes.
+                let _ = payload;
+            }
         }
     }
     Ok(())
@@ -609,6 +810,13 @@ pub fn commit_deployment_with_progress<J: Journal, P: DeploymentInputs>(
     let mut steps = Vec::with_capacity(plan.intents.len());
     for (ordinal, intent) in plan.intents.iter().enumerate() {
         let ordinal = u32::try_from(ordinal).map_err(|_| DeployError::Io)?;
+        let output = match &intent.payload {
+            IntentPayload::Library(source) => StepOutput::Source(source.clone()),
+            IntentPayload::Settings(payload) => StepOutput::Settings(SettingsDigest {
+                sha256: payload.sha256,
+                len: payload.len,
+            }),
+        };
         let spec = StepSpec {
             target: intent.target.clone(),
             original: PreImage {
@@ -616,9 +824,15 @@ pub fn commit_deployment_with_progress<J: Journal, P: DeploymentInputs>(
                 backup: None,
             },
             pre: intent.original.clone(),
-            output: StepOutput::Source(intent.source.clone()),
+            output,
         };
-        match port.prepare(op, ordinal, StepDirection::Forward, &spec) {
+        match port.prepare(
+            op,
+            ordinal,
+            StepDirection::Forward,
+            &spec,
+            intent.settings_bytes(),
+        ) {
             Ok(step) => steps.push(step),
             Err(error) => {
                 let _ = journal.finish(op, Finalize::Cancelled);
@@ -719,18 +933,21 @@ pub fn restore_with_progress<J: Journal, P: DeploymentInputs>(
     let generation = state.active.ok_or(DeployError::NoActiveDeployment)?;
     let record = journal.generation(generation)?;
     port.use_mode(record.mode)?;
+    if let Some(settings) = &record.settings {
+        port.verify_settings(&settings.roots)?;
+    }
 
     let _library = port.try_library_gate()?;
 
     // Build every reverse step and validate originals and current managed
-    // identities before claiming or touching a destination.
+    // identities before claiming or touching a destination. Settings leaves are
+    // tolerant: the observed live state is the step pre-image so an edited live
+    // file is displaced and retained rather than refused.
     let mut specs = Vec::with_capacity(record.steps.len());
     for row in record.steps.iter().rev() {
         let forward = &row.prepared;
         let managed = expected_post_state(forward);
-        let PreState::Regular(managed_fingerprint) = &managed else {
-            return Err(DeployError::RecoveryConflict);
-        };
+        let settings = forward.spec.target.target.root.is_settings();
         let bound = port
             .resolve_target(&forward.spec.target.target)
             .map_err(map_root_error)?;
@@ -742,23 +959,31 @@ pub fn restore_with_progress<J: Journal, P: DeploymentInputs>(
             Observation::Regular(fingerprint) => PreState::Regular(fingerprint),
             Observation::Unavailable(error) => return Err(map_root_error(error)),
         };
-        if !restore_pre_matches(forward, &observed) {
-            return Err(DeployError::RecoveryConflict);
-        }
+        let pre = if settings {
+            observed
+        } else {
+            if !restore_pre_matches(forward, &observed) {
+                return Err(DeployError::RecoveryConflict);
+            }
+            let PreState::Regular(managed_fingerprint) = &managed else {
+                return Err(DeployError::RecoveryConflict);
+            };
+            PreState::Regular(managed_fingerprint.clone())
+        };
 
         let original = forward.spec.original.clone();
         let output = match &original.observation {
             PreState::Absent => StepOutput::Absent,
             PreState::Regular(fingerprint) => {
                 let at = original.backup.ok_or(DeployError::RecoveryConflict)?;
-                port.validate_backup(at, fingerprint)?;
+                port.validate_backup_for(&forward.spec.target, at, fingerprint)?;
                 StepOutput::Original(at)
             }
         };
         specs.push(StepSpec {
             target: forward.spec.target.clone(),
             original,
-            pre: PreState::Regular(managed_fingerprint.clone()),
+            pre,
             output,
         });
     }
@@ -767,11 +992,18 @@ pub fn restore_with_progress<J: Journal, P: DeploymentInputs>(
         installation: installation.clone(),
         data: data.clone(),
         generation,
+        settings: record.settings.clone(),
     })?;
 
     let mut steps = Vec::with_capacity(specs.len());
     for (spec, row) in specs.into_iter().zip(record.steps.iter().rev()) {
-        match port.prepare(op, row.prepared.ordinal, StepDirection::Forward, &spec) {
+        match port.prepare(
+            op,
+            row.prepared.ordinal,
+            StepDirection::Forward,
+            &spec,
+            None,
+        ) {
             Ok(step) => steps.push(step),
             Err(error) => {
                 let _ = journal.finish(op, Finalize::Cancelled);
@@ -789,6 +1021,19 @@ pub fn restore_with_progress<J: Journal, P: DeploymentInputs>(
     journal.set_phase(op, Phase::Prepared, Phase::Restoring)?;
     drop(_library);
 
+    // Save back every touched live INI before the first live restore write. A
+    // failed capture leaves the game bytes live and a blocked pending operation
+    // that `recover` retries.
+    if let Some(settings) = &record.settings {
+        let prepared: Vec<_> = steps.iter().map(|step| step.clone()).collect();
+        if let Err(error) =
+            crate::recovery::capture_settings(journal, port, op, settings, &prepared)
+        {
+            journal.block(op, Some(DeployError::Io))?;
+            return Err(error);
+        }
+    }
+
     for (completed, step) in steps.iter().enumerate() {
         journal.record_step(
             op,
@@ -797,9 +1042,33 @@ pub fn restore_with_progress<J: Journal, P: DeploymentInputs>(
             StepPhase::Attempting,
             None,
         )?;
-        inspect_effect_ready(journal, port, op, step)?;
+        let evidence = inspect_effect_ready(journal, port, op, step)?;
+        if step.spec.pre == PreState::Absent
+            && matches!(step.spec.output, StepOutput::Absent)
+            && matches!(step.staged, None)
+            && crate::recovery::matches_post(step, &evidence)
+        {
+            // The recorded original is absence and the live leaf is already
+            // absent: the settings restore step is skipped after proving the
+            // settled state.
+            journal.record_step(
+                op,
+                step.ordinal,
+                StepPhase::Attempting,
+                StepPhase::Applied,
+                Some(evidence),
+            )?;
+            progress(StepEvent::at(
+                op,
+                Phase::Restoring,
+                completed as u64 + 1,
+                steps.len() as u64,
+            ));
+            continue;
+        }
         let outcome = execute(port, step)?;
         settle_forward(journal, port, op, step, outcome)?;
+        if step.spec.target.target.root.is_settings() {}
         progress(StepEvent::at(
             op,
             Phase::Restoring,
@@ -860,7 +1129,7 @@ fn inspect_effect_ready<J: Journal, P: CopyEffects>(
     port: &mut P,
     op: OperationId,
     step: &PreparedStep,
-) -> Result<(), DeployError> {
+) -> Result<Evidence, DeployError> {
     let evidence = crate::recovery::inspect_checked(journal, port, step)?;
     if let Some(error) = crate::recovery::target_error(&evidence) {
         journal.block(op, Some(error))?;
@@ -870,7 +1139,7 @@ fn inspect_effect_ready<J: Journal, P: CopyEffects>(
         journal.block(op, Some(error))?;
         return Err(error);
     }
-    Ok(())
+    Ok(evidence)
 }
 
 fn validate_prepared<J: Journal, P: CopyEffects>(
@@ -905,10 +1174,16 @@ pub(crate) fn execute<P: CopyEffects>(
     step: &PreparedStep,
 ) -> Result<EffectOutcome, DeployError> {
     let outcome = match (&step.spec.pre, &step.spec.output, step.staged.as_ref()) {
-        (PreState::Absent, StepOutput::Source(_), Some((stage, _))) => {
-            port.publish_new_absent(&step.spec.target, *stage)
-        }
-        (PreState::Regular(expected), StepOutput::Source(_), Some((stage, _))) => {
+        (
+            PreState::Absent,
+            StepOutput::Source(_) | StepOutput::Settings(_) | StepOutput::Original(_),
+            Some((stage, _)),
+        ) => port.publish_new_absent(&step.spec.target, *stage),
+        (
+            PreState::Regular(expected),
+            StepOutput::Source(_) | StepOutput::Settings(_),
+            Some((stage, _)),
+        ) => {
             port.replace_existing_retain_displaced(&step.spec.target, expected, *stage, step.retain)
         }
         (PreState::Regular(expected), StepOutput::Original(_), Some((stage, _))) => {

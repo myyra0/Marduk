@@ -305,6 +305,7 @@ fn concurrent_edit_during_apply_conflicts_and_preserves_external_bytes() {
                 pre: PreState::Regular(original.clone()),
                 output: StepOutput::Source(source),
             },
+            None,
         )
         .unwrap();
 
@@ -355,7 +356,10 @@ fn payload_changed_after_import_is_refused_at_preview_and_apply() {
         .unwrap();
     let mut hasher = Sha256::new();
     hasher.update(b"edited\n");
-    assert_eq!(winner.source.sha256, <[u8; 32]>::from(hasher.finalize()));
+    assert_eq!(
+        winner.source().unwrap().sha256,
+        <[u8; 32]>::from(hasher.finalize())
+    );
 
     // A second change before apply no longer matches the reviewed binding, so
     // apply refuses before claiming or staging anything.
@@ -400,8 +404,9 @@ fn publish_winner_before_ack(fixture: &Fixture) -> PreparedStep {
                         backup: None,
                     },
                     pre: intent.original.clone(),
-                    output: StepOutput::Source(intent.source.clone()),
+                    output: StepOutput::Source(intent.source().unwrap().clone()),
                 },
+                None,
             )
             .unwrap(),
         );
@@ -634,8 +639,9 @@ fn restart_after_record_undo_uses_the_sealed_stage_fingerprint() {
                         backup: None,
                     },
                     pre: intent.original.clone(),
-                    output: StepOutput::Source(intent.source.clone()),
+                    output: StepOutput::Source(intent.source().unwrap().clone()),
                 },
+                None,
             )
             .unwrap(),
         );
@@ -680,6 +686,7 @@ fn restart_after_record_undo_uses_the_sealed_stage_fingerprint() {
             forward.ordinal,
             StepDirection::Undo,
             &undo_spec(forward),
+            None,
         )
         .unwrap();
     journal
@@ -742,6 +749,7 @@ fn restart_mid_restore_continues_in_reverse_order() {
             installation: fixture.installation.clone(),
             data: fixture.data.clone(),
             generation,
+            settings: None,
         })
         .unwrap();
     let mut steps = Vec::new();
@@ -752,6 +760,7 @@ fn restart_mid_restore_continues_in_reverse_order() {
                 row.prepared.ordinal,
                 StepDirection::Forward,
                 &restore_spec(&row.prepared),
+                None,
             )
             .unwrap(),
         );
@@ -841,6 +850,7 @@ fn unreadable_private_slot_is_unavailable_not_absent() {
                 pre: PreState::Absent,
                 output: StepOutput::Source(source),
             },
+            None,
         )
         .unwrap();
 
@@ -885,8 +895,9 @@ fn prepared_private_artifacts_are_durable_and_unpublished() {
                         backup: None,
                     },
                     pre: intent.original.clone(),
-                    output: StepOutput::Source(intent.source.clone()),
+                    output: StepOutput::Source(intent.source().unwrap().clone()),
                 },
+                None,
             )
             .unwrap(),
         );
@@ -1084,6 +1095,7 @@ fn restore_time_external_edit_conflicts_and_preserves_external_bytes() {
             installation: fixture.installation.clone(),
             data: fixture.data.clone(),
             generation,
+            settings: None,
         })
         .unwrap();
     let mut steps = Vec::new();
@@ -1094,6 +1106,7 @@ fn restore_time_external_edit_conflicts_and_preserves_external_bytes() {
                 row.prepared.ordinal,
                 StepDirection::Forward,
                 &restore_spec(&row.prepared),
+                None,
             )
             .unwrap(),
         );
@@ -1209,6 +1222,7 @@ fn run_exchange(fixture: &Fixture) -> (NativeEffects, PreparedStep, Fingerprint,
                 pre: PreState::Regular(expected.clone()),
                 output: StepOutput::Source(source),
             },
+            None,
         )
         .unwrap();
     let staged = step.staged.as_ref().expect("exchange stages new bytes").0;
@@ -1388,6 +1402,7 @@ fn prepare_forward(
             pre,
             output: StepOutput::Source(source),
         },
+        None,
     )
     .unwrap()
 }
@@ -1723,6 +1738,7 @@ fn hardlink_cross_domain_refuses_before_publication() {
                 pre: PreState::Regular(original),
                 output: StepOutput::Source(source),
             },
+            None,
         )
         .unwrap_err();
     assert_eq!(
@@ -1736,4 +1752,323 @@ fn hardlink_cross_domain_refuses_before_publication() {
     );
     assert!(!game.join("Data/textures/a-only.dds").exists());
     drop(journal);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "requires TMPDIR on Btrfs"]
+fn settings_same_volume_btrfs_roundtrip() {
+    use marduk_core::deployment::{SettingsDigest, SettingsRoots};
+    use marduk_core::ids::ProfileId;
+    use marduk_core::targets::RootRole;
+    use sha2::{Digest, Sha256};
+
+    fn digest(bytes: &[u8]) -> SettingsDigest {
+        let mut hasher = Sha256::new();
+        hasher.update(bytes);
+        SettingsDigest {
+            sha256: hasher.finalize().into(),
+            len: bytes.len() as u64,
+        }
+    }
+
+    let temp = tempfile::tempdir().unwrap();
+    assert!(
+        marduk_platform::effects::volume_qualified(temp.path()),
+        "this witness needs a qualified volume"
+    );
+    let app = temp.path().join("app");
+    let game = temp.path().join("Skyrim Special Edition");
+    let plugins = temp.path().join("settings/PluginSettings");
+    let ini = temp.path().join("settings/GameIni");
+    fs::create_dir_all(game.join("Data")).unwrap();
+    fs::write(game.join("SkyrimSE.exe"), b"").unwrap();
+    fs::create_dir_all(&plugins).unwrap();
+    fs::create_dir_all(&ini).unwrap();
+    fs::create_dir_all(app.join("profiles/1")).unwrap();
+    fs::write(app.join("profiles/1/profile.toml"), b"name = \"Fixture\"\n").unwrap();
+    fs::write(plugins.join("plugins.txt"), b"original\n").unwrap();
+    fs::write(ini.join("Skyrim.ini"), b"original-ini\n").unwrap();
+
+    let paths = marduk_platform::steam::SettingsPaths {
+        plugins: plugins.clone(),
+        ini: ini.clone(),
+    };
+    let binding = marduk_platform::settings::bind_settings(&paths.plugins, &paths.ini).unwrap();
+    let roots = SettingsRoots {
+        plugins: binding.identities().0.clone(),
+        ini: binding.identities().1.clone(),
+    };
+    let mut port = NativeEffects::open_with_mode_and_settings(
+        &app,
+        &game,
+        LAYOUT,
+        DeploymentMode::LinuxHardlink,
+        Some(paths),
+    )
+    .unwrap();
+    port.verify_settings(&roots).unwrap();
+
+    let op = OperationId::try_from_u64(1).unwrap();
+    let plugin_target = TargetFile {
+        root: RootRole::PluginSettings,
+        relative: RelativePath::parse("plugins.txt").unwrap(),
+    };
+    let plugin_bound = port.resolve_target(&plugin_target).unwrap();
+    let plugin_pre = match port.observe(&plugin_bound) {
+        marduk_core::recovery::Observation::Regular(fingerprint) => fingerprint,
+        other => panic!("expected a live plugins.txt: {other:?}"),
+    };
+    let plugin_payload = b"*A.esp\nB.esp\n";
+    let plugin_step = port
+        .prepare(
+            op,
+            0,
+            StepDirection::Forward,
+            &StepSpec {
+                target: plugin_bound.clone(),
+                original: PreImage {
+                    observation: PreState::Regular(plugin_pre.clone()),
+                    backup: None,
+                },
+                pre: PreState::Regular(plugin_pre.clone()),
+                output: StepOutput::Settings(digest(plugin_payload)),
+            },
+            Some(plugin_payload),
+        )
+        .unwrap();
+    let plugin_outcome = port.replace_existing_retain_displaced(
+        &plugin_bound,
+        &plugin_pre,
+        plugin_step.staged.as_ref().unwrap().0,
+        plugin_step.retain,
+    );
+    assert!(
+        matches!(plugin_outcome, EffectOutcome::Observed(_)),
+        "{plugin_outcome:?}"
+    );
+    assert_eq!(
+        fs::read(plugins.join("plugins.txt")).unwrap(),
+        plugin_payload
+    );
+
+    let ini_target = TargetFile {
+        root: RootRole::GameIni,
+        relative: RelativePath::parse("Skyrim.ini").unwrap(),
+    };
+    let ini_bound = port.resolve_target(&ini_target).unwrap();
+    let ini_pre = match port.observe(&ini_bound) {
+        marduk_core::recovery::Observation::Regular(fingerprint) => fingerprint,
+        other => panic!("expected a live Skyrim.ini: {other:?}"),
+    };
+    let ini_payload = b"profile-ini\n";
+    let ini_step = port
+        .prepare(
+            op,
+            1,
+            StepDirection::Forward,
+            &StepSpec {
+                target: ini_bound.clone(),
+                original: PreImage {
+                    observation: PreState::Regular(ini_pre.clone()),
+                    backup: None,
+                },
+                pre: PreState::Regular(ini_pre.clone()),
+                output: StepOutput::Settings(digest(ini_payload)),
+            },
+            Some(ini_payload),
+        )
+        .unwrap();
+    let ini_outcome = port.replace_existing_retain_displaced(
+        &ini_bound,
+        &ini_pre,
+        ini_step.staged.as_ref().unwrap().0,
+        ini_step.retain,
+    );
+    assert!(
+        matches!(ini_outcome, EffectOutcome::Observed(_)),
+        "{ini_outcome:?}"
+    );
+    assert_eq!(fs::read(ini.join("Skyrim.ini")).unwrap(), ini_payload);
+
+    // The live state wins: save the edited game INI into the deployed profile.
+    fs::write(ini.join("Skyrim.ini"), b"game-ini\n").unwrap();
+    let captured = match port.read_settings(RootRole::GameIni, "Skyrim.ini").unwrap() {
+        marduk_core::deployment::SettingsRead::Regular { bytes, .. } => bytes,
+        other => panic!("expected a live INI: {other:?}"),
+    };
+    assert_eq!(captured, b"game-ini\n");
+    port.write_profile_setting(
+        ProfileId::new(1),
+        RootRole::GameIni,
+        "Skyrim.ini",
+        Some(&captured),
+    )
+    .unwrap();
+    assert_eq!(
+        fs::read(app.join("profiles/1/Skyrim.ini")).unwrap(),
+        b"game-ini\n"
+    );
+
+    // Restore the original INI bytes and retain the edited live file.
+    let restore_op = OperationId::try_from_u64(2).unwrap();
+    let observed = match port.observe(&ini_bound) {
+        marduk_core::recovery::Observation::Regular(fingerprint) => fingerprint,
+        other => panic!("expected the edited live INI: {other:?}"),
+    };
+    let original = ini_step.spec.original.clone();
+    let restore_step = port
+        .prepare(
+            restore_op,
+            1,
+            StepDirection::Forward,
+            &StepSpec {
+                target: ini_bound.clone(),
+                original,
+                pre: PreState::Regular(observed.clone()),
+                output: StepOutput::Original(ini_step.spec.original.backup.unwrap()),
+            },
+            None,
+        )
+        .unwrap();
+    let restored = port.replace_existing_retain_displaced(
+        &ini_bound,
+        &observed,
+        restore_step.staged.as_ref().unwrap().0,
+        restore_step.retain,
+    );
+    assert!(
+        matches!(restored, EffectOutcome::Observed(_)),
+        "{restored:?}"
+    );
+    assert_eq!(fs::read(ini.join("Skyrim.ini")).unwrap(), b"original-ini\n");
+    let retained = fs::read(
+        port.retained_location(&restore_step, restore_step.retain)
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(retained, b"game-ini\n");
+
+    // The edited plugin file is retained whole and the profile copy is absent.
+    fs::write(plugins.join("plugins.txt"), b"edited-plugins\n").unwrap();
+    let plugin_observed = match port.observe(&plugin_bound) {
+        marduk_core::recovery::Observation::Regular(fingerprint) => fingerprint,
+        other => panic!("expected the edited live plugins.txt: {other:?}"),
+    };
+    let plugin_restore = port
+        .prepare(
+            restore_op,
+            0,
+            StepDirection::Forward,
+            &StepSpec {
+                target: plugin_bound.clone(),
+                original: plugin_step.spec.original.clone(),
+                pre: PreState::Regular(plugin_observed.clone()),
+                output: StepOutput::Original(plugin_step.spec.original.backup.unwrap()),
+            },
+            None,
+        )
+        .unwrap();
+    let plugin_restored = port.replace_existing_retain_displaced(
+        &plugin_bound,
+        &plugin_observed,
+        plugin_restore.staged.as_ref().unwrap().0,
+        plugin_restore.retain,
+    );
+    assert!(
+        matches!(plugin_restored, EffectOutcome::Observed(_)),
+        "{plugin_restored:?}"
+    );
+    assert_eq!(
+        fs::read(plugins.join("plugins.txt")).unwrap(),
+        b"original\n"
+    );
+    let retained_plugins = fs::read(
+        port.retained_location(&plugin_restore, plugin_restore.retain)
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(retained_plugins, b"edited-plugins\n");
+}
+
+#[cfg(windows)]
+#[test]
+#[ignore = "requires a Windows host with settings on C: and the game on D:"]
+fn settings_windows_two_volumes() {
+    use marduk_core::deployment::{SettingsDigest, SettingsRoots};
+    use marduk_core::targets::RootRole;
+    use sha2::{Digest, Sha256};
+
+    let plugins = PathBuf::from(r"C:\Users\admin\AppData\Local\Skyrim Special Edition");
+    let ini = PathBuf::from(r"C:\Users\admin\Documents\My Games\Skyrim Special Edition");
+    let game = PathBuf::from(r"D:\SteamLibrary\steamapps\common\Skyrim Special Edition");
+    if !plugins.is_dir() || !ini.is_dir() || !game.is_dir() {
+        panic!("this witness needs the two-volume fixture");
+    }
+    let app = tempfile::tempdir().unwrap();
+    fs::create_dir_all(app.path().join("profiles/1")).unwrap();
+    let paths = marduk_platform::steam::SettingsPaths {
+        plugins: plugins.clone(),
+        ini: ini.clone(),
+    };
+    let binding = marduk_platform::settings::bind_settings(&paths.plugins, &paths.ini).unwrap();
+    let roots = SettingsRoots {
+        plugins: binding.identities().0.clone(),
+        ini: binding.identities().1.clone(),
+    };
+    let mut port = NativeEffects::open_with_mode_and_settings(
+        app.path(),
+        &game,
+        LAYOUT,
+        DeploymentMode::LinuxHardlink,
+        Some(paths),
+    )
+    .unwrap();
+    port.verify_settings(&roots).unwrap();
+    fs::write(plugins.join("plugins.txt"), b"original\n").unwrap();
+    let target = TargetFile {
+        root: RootRole::PluginSettings,
+        relative: RelativePath::parse("plugins.txt").unwrap(),
+    };
+    let bound = port.resolve_target(&target).unwrap();
+    let pre = match port.observe(&bound) {
+        marduk_core::recovery::Observation::Regular(fingerprint) => fingerprint,
+        other => panic!("expected a live plugins.txt: {other:?}"),
+    };
+    let payload = b"*A.esp\n";
+    let mut hasher = Sha256::new();
+    hasher.update(payload);
+    let step = port
+        .prepare(
+            OperationId::try_from_u64(1).unwrap(),
+            0,
+            StepDirection::Forward,
+            &StepSpec {
+                target: bound.clone(),
+                original: PreImage {
+                    observation: PreState::Regular(pre.clone()),
+                    backup: None,
+                },
+                pre: PreState::Regular(pre.clone()),
+                output: StepOutput::Settings(SettingsDigest {
+                    sha256: hasher.finalize().into(),
+                    len: payload.len() as u64,
+                }),
+            },
+            Some(payload),
+        )
+        .unwrap();
+    let outcome = port.replace_existing_retain_displaced(
+        &bound,
+        &pre,
+        step.staged.as_ref().unwrap().0,
+        step.retain,
+    );
+    assert!(matches!(outcome, EffectOutcome::Observed(_)), "{outcome:?}");
+    assert_eq!(fs::read(plugins.join("plugins.txt")).unwrap(), payload);
+    assert_eq!(
+        std::env::var("SystemDrive").ok().as_deref(),
+        Some("C:"),
+        "the fixture names C: settings and D: game explicitly"
+    );
 }

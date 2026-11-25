@@ -245,3 +245,23 @@ Recorded residual: `tar` 0.4.46 decodes PAX/GNU long-name extension bodies befor
 metadata cap. Those bytes are not bounded by `max_total_bytes`, `max_archive_bytes` or the XZ
 dictionary ceiling; only process memory and the decompressor's own output bound a crafted body.
 Replacing that decode needs a parser/design ruling.
+
+## M2-H01 settings/plugin transfer
+
+Run on Linux Btrfs under the named scratch `/home/parth/.cache/marduk-h01-settings` (`TMPDIR`).
+The oracle is `docs/superpowers/plans/m2/h01-settings.md`; this section records only executed rows.
+
+| Command | Result |
+| --- | --- |
+| `TMPDIR=/home/parth/.cache/marduk-h01-settings cargo test --locked -p marduk-storage --test native_effects settings_same_volume_btrfs_roundtrip -- --ignored --test-threads=1` | `test result: ok. 1 passed; 0 failed` (25 filtered out). Real Btrfs copy-only settings deploy, save-back into the profile, restore of the original bytes, and retention of the exact edited plugin file. |
+| `TMPDIR=/home/parth/.cache/marduk-h01-settings cargo test --locked -p marduk-workspace --test m2_settings -- --test-threads=1` | `test result: ok. 24 passed; 0 failed` |
+| `TMPDIR=/home/parth/.cache/marduk-h01-settings cargo test --locked --workspace` | all suites `test result: ok` |
+| `cargo test --locked -p marduk-core -p marduk-platform -p marduk-storage` | all suites `test result: ok` |
+| `cargo fmt --all --check` | exit 0 |
+| `git diff --check` | exit 0 |
+
+### Not run
+
+`settings_windows_two_volumes` (settings on `C:`, game on `D:`) is **not run**. It stays an
+explicit evidence row until executed on the Windows VM. No real Skyrim SE install or settings
+directory was read or written; the Btrfs run used synthetic roots and a synthetic profile.

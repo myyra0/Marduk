@@ -687,6 +687,7 @@ impl CopyEffects for ProofSession {
         ordinal: u32,
         direction: StepDirection,
         intent: &StepSpec,
+        _settings: Option<&[u8]>,
     ) -> Result<PreparedStep, DeployError> {
         let key = key(op, ordinal, direction);
         if self.records.contains_key(&key) {
@@ -742,6 +743,7 @@ impl CopyEffects for ProofSession {
 
         let staged = match &intent.output {
             StepOutput::Absent => None,
+            StepOutput::Settings(_) => return Err(DeployError::UnsupportedTarget),
             StepOutput::Source(source) => {
                 let source_path = self.source_path(source.mod_id, &source.path);
                 let source_observed =

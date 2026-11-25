@@ -75,8 +75,10 @@ impl CopyEffects for StageChangedAfterPreflight<'_> {
         ordinal: u32,
         direction: StepDirection,
         intent: &StepSpec,
+        _settings: Option<&[u8]>,
     ) -> Result<PreparedStep, DeployError> {
-        self.inner.prepare(op, ordinal, direction, intent)
+        self.inner
+            .prepare(op, ordinal, direction, intent, _settings)
     }
 
     fn publish_new_absent(&mut self, target: &BoundTarget, staged: StageRef) -> EffectOutcome {

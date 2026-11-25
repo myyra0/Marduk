@@ -11,13 +11,15 @@ use std::path::{Path, PathBuf};
 
 use marduk_core::deployment::{
     BoundTarget, DeployError, DeploymentMode, DeploymentPlan, DeploymentSettings, FileIntent,
-    GenerationId, OperationId, OperationKind, OperationStatus, Phase, PlanId, PreState, SourceRef,
+    GenerationId, IntentPayload, OperationId, OperationKind, OperationStatus, Phase, PlanId,
+    PreState, SettingsDigest, SettingsPayload, SettingsRecord, SettingsRoots, SourceRef,
 };
 use marduk_core::ids::{ProfileId, ProfileRevision};
 use marduk_core::recovery::{
-    Artifact, BackupRef, BackupSlot, Claim, Evidence, Finalize, GenerationRecord, Journal,
-    Observation, PreImage, PreparedStep, RootState, StageRef, StepDirection, StepOutput, StepPhase,
-    StepRecord, StepSpec, matches_post, matches_pre, matches_step_state,
+    Artifact, BackupRef, BackupSlot, CapturePhase, CaptureRecord, CaptureSource, Claim, Evidence,
+    Finalize, GenerationRecord, Journal, Observation, PreImage, PreparedStep, RootState, StageRef,
+    StepDirection, StepOutput, StepPhase, StepRecord, StepSpec, matches_post, matches_pre,
+    matches_step_state,
 };
 use marduk_core::root_identity::{
     FileMetadata, Fingerprint, NativeIdentity, RootError, RootIdentity, UnsupportedReason,
@@ -460,13 +462,16 @@ impl Journal for OperationJournal {
         Ok(())
     }
 
-    fn save_plan(
+    #[allow(clippy::too_many_arguments)]
+    fn save_plan_full(
         &mut self,
         profile: ProfileId,
         revision: ProfileRevision,
         inventory: Option<[u8; 32]>,
         installation: RootIdentity,
         data: RootIdentity,
+        settings_roots: Option<SettingsRoots>,
+        settings_seal: Option<[u8; 32]>,
         mode: DeploymentMode,
         settings: DeploymentSettings,
         intents: Vec<FileIntent>,
@@ -474,14 +479,19 @@ impl Journal for OperationJournal {
         let _guard = self.lock()?;
         let installation_blob = encode_root(&installation);
         let data_blob = encode_root(&data);
+        let plugins_root = settings_roots
+            .as_ref()
+            .map(|roots| encode_root(&roots.plugins));
+        let ini_root = settings_roots.as_ref().map(|roots| encode_root(&roots.ini));
 
         let transaction = self.immediate()?;
         let installation_id = ensure_installation(&transaction, &installation_blob, &data_blob)?;
         transaction
             .execute(
                 "INSERT INTO deployment_plans \
-                 (installation_id, profile_id, revision, inventory, installation, data, mode, settings) \
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                 (installation_id, profile_id, revision, inventory, installation, data, mode, settings, \
+                  plugins_root, ini_root, settings_seal) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
                 params![
                     installation_id,
                     sql_id(profile.get())?,
@@ -490,7 +500,10 @@ impl Journal for OperationJournal {
                     installation_blob.as_slice(),
                     data_blob.as_slice(),
                     mode.as_str(),
-                    settings.as_str()
+                    settings.as_str(),
+                    plugins_root.as_deref(),
+                    ini_root.as_deref(),
+                    settings_seal.as_ref().map(|value| value.as_slice())
                 ],
             )
             .map_err(|_| DeployError::Io)?;
@@ -503,6 +516,8 @@ impl Journal for OperationJournal {
             inventory,
             installation,
             data,
+            settings_roots,
+            settings_seal,
             mode,
             settings,
             intents,
@@ -533,6 +548,133 @@ impl Journal for OperationJournal {
         load_operation(&read, op)?
             .map(|row| row.mode)
             .ok_or(DeployError::UnknownOperation)
+    }
+
+    fn operation_settings(
+        &mut self,
+        op: OperationId,
+    ) -> Result<Option<SettingsRecord>, DeployError> {
+        let read = self.connection.transaction().map_err(|_| DeployError::Io)?;
+        let row = load_operation(&read, op)?.ok_or(DeployError::UnknownOperation)?;
+        let (Some(plugins), Some(ini)) = (row.plugins_root, row.ini_root) else {
+            return Ok(None);
+        };
+        let plan_id = match row.kind {
+            OperationKind::Deploy => row.plan_id,
+            OperationKind::Restore => {
+                let generation = row.from_generation.ok_or(DeployError::Io)?;
+                read.query_row(
+                    "SELECT o.plan_id FROM generations g JOIN operations o ON o.id = g.deploy_op \
+                     WHERE g.id = ?1",
+                    [generation],
+                    |row| row.get::<_, Option<i64>>(0),
+                )
+                .optional()
+                .map_err(|_| DeployError::Io)?
+                .flatten()
+            }
+        }
+        .ok_or(DeployError::Io)?;
+        let profile: i64 = read
+            .query_row(
+                "SELECT profile_id FROM deployment_plans WHERE id = ?1",
+                [plan_id],
+                |row| row.get(0),
+            )
+            .map_err(|_| DeployError::Io)?;
+        Ok(Some(SettingsRecord {
+            roots: SettingsRoots {
+                plugins: decode_root(&plugins)?,
+                ini: decode_root(&ini)?,
+            },
+            profile: ProfileId::new(nonnegative(profile)?),
+        }))
+    }
+
+    fn record_capture(
+        &mut self,
+        op: OperationId,
+        capture: CaptureRecord,
+    ) -> Result<(), DeployError> {
+        let _guard = self.lock()?;
+        let transaction = self.immediate()?;
+        let op_value = sql_id(op.get())?;
+        load_operation(&transaction, op)?.ok_or(DeployError::UnknownOperation)?;
+        let (sha, len, identity) = match &capture.source {
+            Some(source) => (
+                Some(source.sha256.as_slice()),
+                Some(sql_nonnegative(source.len)?),
+                Some(encode_root(&source.identity)),
+            ),
+            None => (None, None, None),
+        };
+        transaction
+            .execute(
+                "INSERT INTO operation_captures \
+                 (operation_id, role, leaf, phase, source_sha256, source_len, source_identity, retained) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8) \
+                 ON CONFLICT (operation_id, role, leaf) DO UPDATE SET \
+                     phase = excluded.phase, source_sha256 = excluded.source_sha256, \
+                     source_len = excluded.source_len, source_identity = excluded.source_identity, \
+                     retained = excluded.retained",
+                params![
+                    op_value,
+                    capture.role.as_str(),
+                    capture.leaf,
+                    capture.phase.as_str(),
+                    sha,
+                    len,
+                    identity.as_deref(),
+                    capture.retained
+                ],
+            )
+            .map_err(|_| DeployError::Io)?;
+        transaction.commit().map_err(|_| DeployError::Io)
+    }
+
+    fn captures(&mut self, op: OperationId) -> Result<Vec<CaptureRecord>, DeployError> {
+        let read = self.connection.transaction().map_err(|_| DeployError::Io)?;
+        let mut statement = read
+            .prepare(
+                "SELECT role, leaf, phase, source_sha256, source_len, source_identity, retained \
+                 FROM operation_captures WHERE operation_id = ?1 ORDER BY role, leaf",
+            )
+            .map_err(|_| DeployError::Io)?;
+        let rows = statement
+            .query_map([sql_id(op.get())?], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, Option<Vec<u8>>>(3)?,
+                    row.get::<_, Option<i64>>(4)?,
+                    row.get::<_, Option<Vec<u8>>>(5)?,
+                    row.get::<_, Option<String>>(6)?,
+                ))
+            })
+            .map_err(|_| DeployError::Io)?;
+        let mut captures = Vec::new();
+        for row in rows {
+            let (role, leaf, phase, sha_blob, len, identity, retained) =
+                row.map_err(|_| DeployError::Io)?;
+            let source = match (sha_blob, len, identity) {
+                (Some(sha_blob), Some(len), Some(identity)) => Some(CaptureSource {
+                    identity: decode_root(&identity)?,
+                    sha256: sha(&sha_blob)?,
+                    len: nonnegative(len)?,
+                }),
+                (None, None, None) => None,
+                _ => return Err(DeployError::Io),
+            };
+            captures.push(CaptureRecord {
+                role: RootRole::from_token(&role).ok_or(DeployError::Io)?,
+                leaf,
+                phase: CapturePhase::parse(&phase).ok_or(DeployError::Io)?,
+                source,
+                retained,
+            });
+        }
+        Ok(captures)
     }
 
     fn claimed(&mut self, id: PlanId) -> Result<Option<OperationStatus>, DeployError> {
@@ -599,69 +741,144 @@ impl Journal for OperationJournal {
         let _guard = self.lock()?;
         let transaction = self.immediate()?;
 
-        let (installation_blob, data_blob, installation_id, kind, plan_id, from_generation, mode) =
-            match &claim {
-                Claim::Deploy(plan) => {
-                    let plan_value = sql_id(plan.id.get())?;
-                    if let Some(op) = operation_for_plan(&transaction, plan_value)? {
-                        read_status(&transaction, op)?;
-                        return Ok(op);
-                    }
-                    if read_plan(&transaction, plan.id)?.as_ref() != Some(plan) {
-                        return Err(DeployError::StalePlan);
-                    }
-                    (
-                        encode_root(&plan.installation),
-                        encode_root(&plan.data),
-                        ensure_installation(
-                            &transaction,
-                            &encode_root(&plan.installation),
-                            &encode_root(&plan.data),
-                        )?,
-                        "deploy",
-                        Some(plan_value),
-                        None,
-                        plan.mode,
-                    )
+        let (
+            installation_blob,
+            data_blob,
+            installation_id,
+            kind,
+            plan_id,
+            from_generation,
+            mode,
+            plugins_root,
+            ini_root,
+        ) = match &claim {
+            Claim::Deploy(plan) => {
+                let plan_value = sql_id(plan.id.get())?;
+                if let Some(op) = operation_for_plan(&transaction, plan_value)? {
+                    read_status(&transaction, op)?;
+                    return Ok(op);
                 }
-                Claim::Restore {
-                    installation,
-                    data,
-                    generation,
-                } => {
-                    let generation_value = sql_id(generation.get())?;
-                    let stored: Option<(Vec<u8>, Vec<u8>, String)> = transaction
-                        .query_row(
-                            "SELECT g.data, g.installation, o.mode FROM generations g \
-                             JOIN operations o ON o.id = g.deploy_op WHERE g.id = ?1",
-                            [generation_value],
-                            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-                        )
-                        .optional()
-                        .map_err(|_| DeployError::Io)?;
-                    let Some((stored_data, stored_installation, stored_mode)) = stored else {
-                        return Err(DeployError::UnknownOperation);
-                    };
-                    if stored_data != encode_root(data)
-                        || stored_installation != encode_root(installation)
-                    {
-                        return Err(DeployError::TargetUnavailable);
-                    }
-                    (
-                        encode_root(installation),
-                        encode_root(data),
-                        ensure_installation(
-                            &transaction,
-                            &encode_root(installation),
-                            &encode_root(data),
-                        )?,
-                        "restore",
-                        None,
-                        Some(generation_value),
-                        parse_mode(&stored_mode)?,
-                    )
+                if read_plan(&transaction, plan.id)?.as_ref() != Some(plan) {
+                    return Err(DeployError::StalePlan);
                 }
-            };
+                (
+                    encode_root(&plan.installation),
+                    encode_root(&plan.data),
+                    ensure_installation(
+                        &transaction,
+                        &encode_root(&plan.installation),
+                        &encode_root(&plan.data),
+                    )?,
+                    "deploy",
+                    Some(plan_value),
+                    None,
+                    plan.mode,
+                    plan.settings_roots
+                        .as_ref()
+                        .map(|roots| encode_root(&roots.plugins)),
+                    plan.settings_roots
+                        .as_ref()
+                        .map(|roots| encode_root(&roots.ini)),
+                )
+            }
+            Claim::Restore {
+                installation,
+                data,
+                generation,
+                settings,
+            } => {
+                let generation_value = sql_id(generation.get())?;
+                let stored: Option<(
+                    Vec<u8>,
+                    Vec<u8>,
+                    String,
+                    Option<Vec<u8>>,
+                    Option<Vec<u8>>,
+                    i64,
+                )> = transaction
+                    .query_row(
+                        "SELECT g.data, g.installation, o.mode, g.plugins_root, g.ini_root, \
+                                    o.plan_id \
+                             FROM generations g JOIN operations o ON o.id = g.deploy_op \
+                             WHERE g.id = ?1",
+                        [generation_value],
+                        |row| {
+                            Ok((
+                                row.get(0)?,
+                                row.get(1)?,
+                                row.get(2)?,
+                                row.get(3)?,
+                                row.get(4)?,
+                                row.get(5)?,
+                            ))
+                        },
+                    )
+                    .optional()
+                    .map_err(|_| DeployError::Io)?;
+                let Some((
+                    stored_data,
+                    stored_installation,
+                    stored_mode,
+                    stored_plugins,
+                    stored_ini,
+                    deploy_plan,
+                )) = stored
+                else {
+                    return Err(DeployError::UnknownOperation);
+                };
+                if stored_data != encode_root(data)
+                    || stored_installation != encode_root(installation)
+                {
+                    return Err(DeployError::TargetUnavailable);
+                }
+                let stored_settings = match (stored_plugins.clone(), stored_ini.clone()) {
+                    (Some(plugins), Some(ini)) => Some(SettingsRoots {
+                        plugins: decode_root(&plugins)?,
+                        ini: decode_root(&ini)?,
+                    }),
+                    (None, None) => None,
+                    _ => return Err(DeployError::Io),
+                };
+                if stored_settings != settings.as_ref().map(|settings| settings.roots.clone()) {
+                    return Err(DeployError::StalePlan);
+                }
+                let record = match stored_settings.clone() {
+                    Some(roots) => Some(SettingsRecord {
+                        roots,
+                        profile: ProfileId::new(nonnegative(
+                            transaction
+                                .query_row(
+                                    "SELECT profile_id FROM deployment_plans WHERE id = ?1",
+                                    [deploy_plan],
+                                    |row| row.get(0),
+                                )
+                                .map_err(|_| DeployError::Io)?,
+                        )?),
+                    }),
+                    None => None,
+                };
+                if settings.as_ref() != record.as_ref() {
+                    return Err(DeployError::StalePlan);
+                }
+                let plugins_root = stored_plugins;
+                let ini_root = stored_ini;
+                (
+                    encode_root(installation),
+                    encode_root(data),
+                    ensure_installation(
+                        &transaction,
+                        &encode_root(installation),
+                        &encode_root(data),
+                    )?,
+                    "restore",
+                    None,
+                    Some(generation_value),
+                    parse_mode(&stored_mode)?,
+                    plugins_root,
+                    ini_root,
+                )
+            }
+        };
 
         let lease = load_or_create_lease(&transaction, &data_blob, &installation_blob)?;
         if lease.installation != installation_blob {
@@ -698,8 +915,9 @@ impl Journal for OperationJournal {
         transaction
             .execute(
                 "INSERT INTO operations \
-                 (plan_id, installation_id, installation, data, kind, phase, from_generation, mode) \
-                 VALUES (?1, ?2, ?3, ?4, ?5, 'preparing', ?6, ?7)",
+                 (plan_id, installation_id, installation, data, kind, phase, from_generation, \
+                  mode, plugins_root, ini_root) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, 'preparing', ?6, ?7, ?8, ?9)",
                 params![
                     plan_id,
                     installation_id,
@@ -707,7 +925,9 @@ impl Journal for OperationJournal {
                     data_blob.as_slice(),
                     kind,
                     from_generation,
-                    mode.as_str()
+                    mode.as_str(),
+                    plugins_root.as_deref(),
+                    ini_root.as_deref()
                 ],
             )
             .map_err(|_| DeployError::Io)?;
@@ -744,9 +964,14 @@ impl Journal for OperationJournal {
         let op_value = sql_id(op.get())?;
 
         for step in &steps {
+            let expected_mode = if step.spec.target.target.root.is_settings() {
+                DeploymentMode::Copy
+            } else {
+                row.mode
+            };
             if step.op != op
                 || step.direction != StepDirection::Forward
-                || step.mode != row.mode
+                || step.mode != expected_mode
                 || (step.spec.pre != step.step_pre.observation
                     && !(step.mode == DeploymentMode::LinuxHardlink
                         && same_identity(&step.spec.pre, &step.step_pre.observation)))
@@ -842,13 +1067,28 @@ impl Journal for OperationJournal {
         let transaction = self.immediate()?;
         let operation = load_operation(&transaction, op)?.ok_or(DeployError::UnknownOperation)?;
         let op_value = sql_id(op.get())?;
-        let (phase, pre, stage, undo): (String, Vec<u8>, Option<Vec<u8>>, Option<Vec<u8>>) =
-            transaction.query_row(
-                "SELECT phase, step_pre_observation, stage_fingerprint, undo FROM operation_steps
-                 WHERE operation_id = ?1 AND ordinal = ?2",
+        let (phase, pre, stage, undo, target): (
+            String,
+            Vec<u8>,
+            Option<Vec<u8>>,
+            Option<Vec<u8>>,
+            Vec<u8>,
+        ) = transaction
+            .query_row(
+                "SELECT phase, step_pre_observation, stage_fingerprint, undo, target \
+                 FROM operation_steps WHERE operation_id = ?1 AND ordinal = ?2",
                 params![op_value, ordinal],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
-            ).map_err(|_| DeployError::Io)?;
+                |row| {
+                    Ok((
+                        row.get(0)?,
+                        row.get(1)?,
+                        row.get(2)?,
+                        row.get(3)?,
+                        row.get(4)?,
+                    ))
+                },
+            )
+            .map_err(|_| DeployError::Io)?;
         if parse_step_phase(&phase)? != from
             || !pending_is(&transaction, &operation.data, op)?
             || read_displacement(&transaction, op)?.is_some()
@@ -857,6 +1097,12 @@ impl Journal for OperationJournal {
         }
         let pre = decode_pre_state(&pre)?;
         let stage = stage.as_deref().map(decode_fingerprint).transpose()?;
+        let target = decode_bound(&target)?;
+        let mode = if target.target.root.is_settings() {
+            DeploymentMode::Copy
+        } else {
+            operation.mode
+        };
         // A restore step starts from the managed publication and may have been
         // edited in place; a rollback of a forward deploy step (no undo) starts
         // from that step's unmanaged original and is compared exactly.
@@ -868,12 +1114,12 @@ impl Journal for OperationJournal {
                 &pre,
                 stage.as_ref(),
                 false,
-                operation.mode,
+                mode,
                 pre_is_publication,
                 evidence,
             ),
             (Phase::Applying | Phase::Restoring, Attempting, Applied, Some(evidence)) => {
-                matches_step_state(&pre, stage.as_ref(), true, operation.mode, false, evidence)
+                matches_step_state(&pre, stage.as_ref(), true, mode, false, evidence)
             }
             (Phase::RollingBack, Attempting | Applied, UndoAttempting, None) => undo.is_some(),
             (Phase::RollingBack, UndoAttempting, Undone, Some(evidence)) => undo
@@ -884,14 +1130,7 @@ impl Journal for OperationJournal {
                 .is_some_and(|undo| matches_post(undo, evidence)),
             (Phase::RollingBack, Ready | Attempting, Undone, Some(evidence)) => {
                 undo.is_none()
-                    && matches_step_state(
-                        &pre,
-                        stage.as_ref(),
-                        false,
-                        operation.mode,
-                        false,
-                        evidence,
-                    )
+                    && matches_step_state(&pre, stage.as_ref(), false, mode, false, evidence)
             }
             _ => false,
         };
@@ -1078,9 +1317,16 @@ impl Journal for OperationJournal {
                 }
                 transaction
                     .execute(
-                        "INSERT INTO generations (deploy_op, data, installation) \
-                         VALUES (?1, ?2, ?3)",
-                        params![op_value, row.data.as_slice(), row.installation.as_slice()],
+                        "INSERT INTO generations \
+                         (deploy_op, data, installation, plugins_root, ini_root) \
+                         VALUES (?1, ?2, ?3, ?4, ?5)",
+                        params![
+                            op_value,
+                            row.data.as_slice(),
+                            row.installation.as_slice(),
+                            row.plugins_root.as_deref(),
+                            row.ini_root.as_deref()
+                        ],
                     )
                     .map_err(|_| DeployError::Io)?;
                 let generation_value = transaction.last_insert_rowid();
@@ -1190,15 +1436,24 @@ impl Journal for OperationJournal {
     fn generation(&mut self, id: GenerationId) -> Result<GenerationRecord, DeployError> {
         let generation_value = sql_id(id.get())?;
         let read = self.connection.transaction().map_err(|_| DeployError::Io)?;
-        let row: Option<(i64, Vec<u8>, Vec<u8>)> = read
+        let row: Option<(i64, Vec<u8>, Vec<u8>, Option<Vec<u8>>, Option<Vec<u8>>)> = read
             .query_row(
-                "SELECT deploy_op, data, installation FROM generations WHERE id = ?1",
+                "SELECT deploy_op, data, installation, plugins_root, ini_root \
+                 FROM generations WHERE id = ?1",
                 [generation_value],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                |row| {
+                    Ok((
+                        row.get(0)?,
+                        row.get(1)?,
+                        row.get(2)?,
+                        row.get(3)?,
+                        row.get(4)?,
+                    ))
+                },
             )
             .optional()
             .map_err(|_| DeployError::Io)?;
-        let Some((deploy, data, installation)) = row else {
+        let Some((deploy, data, installation, plugins_root, ini_root)) = row else {
             return Err(DeployError::UnknownOperation);
         };
         let deploy = OperationId::try_from_u64(row_id(deploy)?)?;
@@ -1207,17 +1462,40 @@ impl Journal for OperationJournal {
         if operation.data != data
             || operation.installation != installation
             || operation.result_generation != Some(generation_value)
+            || operation.plugins_root != plugins_root
+            || operation.ini_root != ini_root
         {
             return Err(DeployError::Io);
         }
         if operation.kind != OperationKind::Deploy || operation.phase != Phase::Completed {
             return Err(DeployError::Io);
         }
+        let plan_id = operation.plan_id.ok_or(DeployError::Io)?;
+        let profile: i64 = read
+            .query_row(
+                "SELECT profile_id FROM deployment_plans WHERE id = ?1",
+                [plan_id],
+                |row| row.get(0),
+            )
+            .map_err(|_| DeployError::Io)?;
+        let settings = match (plugins_root, ini_root) {
+            (Some(plugins), Some(ini)) => Some(SettingsRecord {
+                roots: SettingsRoots {
+                    plugins: decode_root(&plugins)?,
+                    ini: decode_root(&ini)?,
+                },
+                profile: ProfileId::new(nonnegative(profile)?),
+            }),
+            (None, None) => None,
+            _ => return Err(DeployError::Io),
+        };
 
         Ok(GenerationRecord {
             id,
             deploy,
             mode: operation.mode,
+            profile: ProfileId::new(nonnegative(profile)?),
+            settings,
             steps: read_steps(&read, deploy)?,
         })
     }
@@ -1345,6 +1623,8 @@ struct OperationRow {
     data: Vec<u8>,
     plan_id: Option<i64>,
     mode: DeploymentMode,
+    plugins_root: Option<Vec<u8>>,
+    ini_root: Option<Vec<u8>>,
 }
 
 fn load_operation(
@@ -1361,10 +1641,13 @@ fn load_operation(
         Vec<u8>,
         Option<i64>,
         String,
+        Option<Vec<u8>>,
+        Option<Vec<u8>>,
     )> = connection
         .query_row(
             "SELECT kind, phase, from_generation, result_generation, blocker, \
-                  installation, data, plan_id, mode FROM operations WHERE id = ?1",
+                  installation, data, plan_id, mode, plugins_root, ini_root \
+             FROM operations WHERE id = ?1",
             [sql_id(op.get())?],
             |row| {
                 Ok((
@@ -1377,6 +1660,8 @@ fn load_operation(
                     row.get(6)?,
                     row.get(7)?,
                     row.get(8)?,
+                    row.get(9)?,
+                    row.get(10)?,
                 ))
             },
         )
@@ -1392,6 +1677,8 @@ fn load_operation(
         data,
         plan_id,
         mode,
+        plugins_root,
+        ini_root,
     )) = row
     else {
         return Ok(None);
@@ -1426,6 +1713,8 @@ fn load_operation(
         data,
         plan_id,
         mode: parse_mode(&mode)?,
+        plugins_root,
+        ini_root,
     }))
 }
 
@@ -1645,7 +1934,7 @@ fn read_steps(connection: &Connection, op: OperationId) -> Result<Vec<StepRecord
         }
         let output = decode_output(&output)?;
         match (&kind, &original_observation, &output) {
-            (OperationKind::Deploy, _, StepOutput::Source(_)) => {}
+            (OperationKind::Deploy, _, StepOutput::Source(_) | StepOutput::Settings(_)) => {}
             (OperationKind::Restore, PreState::Absent, StepOutput::Absent) => {}
             (OperationKind::Restore, PreState::Regular(_), StepOutput::Original(at))
                 if Some(*at) == expected_original => {}
@@ -1656,7 +1945,11 @@ fn read_steps(connection: &Connection, op: OperationId) -> Result<Vec<StepRecord
             op,
             ordinal,
             direction: StepDirection::Forward,
-            mode: operation.mode,
+            mode: if target.target.root.is_settings() {
+                DeploymentMode::Copy
+            } else {
+                operation.mode
+            },
             spec: StepSpec {
                 target,
                 original: PreImage {
@@ -1678,21 +1971,29 @@ fn read_steps(connection: &Connection, op: OperationId) -> Result<Vec<StepRecord
         }
         if let Some(approved) = &approved {
             let intent = approved.get(ordinal as usize).ok_or(DeployError::Io)?;
+            let output = match &intent.payload {
+                IntentPayload::Library(source) => StepOutput::Source(source.clone()),
+                IntentPayload::Settings(payload) => StepOutput::Settings(SettingsDigest {
+                    sha256: payload.sha256,
+                    len: payload.len,
+                }),
+            };
             if prepared.spec.target != intent.target
                 || prepared.spec.original.observation != intent.original
                 || prepared.spec.pre != intent.original
-                || prepared.spec.output != StepOutput::Source(intent.source.clone())
+                || prepared.spec.output != output
             {
                 return Err(DeployError::Io);
             }
-        } else if bindings
-            .as_ref()
-            .and_then(|bindings| bindings.get(&ordinal))
-            .is_none_or(|binding| {
-                binding.managed != prepared.spec.pre
-                    && !(operation.mode == DeploymentMode::LinuxHardlink
-                        && same_identity(&binding.managed, &prepared.spec.pre))
-            })
+        } else if !prepared.spec.target.target.root.is_settings()
+            && bindings
+                .as_ref()
+                .and_then(|bindings| bindings.get(&ordinal))
+                .is_none_or(|binding| {
+                    binding.managed != prepared.spec.pre
+                        && !(operation.mode == DeploymentMode::LinuxHardlink
+                            && same_identity(&binding.managed, &prepared.spec.pre))
+                })
         {
             return Err(DeployError::Io);
         }
@@ -1821,6 +2122,9 @@ fn stage_matches_output(step: &PreparedStep, original: &PreState) -> bool {
         (StepOutput::Source(source), Some((_, fp)), _) => {
             fp.len == source.len && fp.sha256 == source.sha256
         }
+        (StepOutput::Settings(digest), Some((_, fp)), _) => {
+            fp.len == digest.len && fp.sha256 == digest.sha256
+        }
         (StepOutput::Original(_), Some((_, fp)), PreState::Regular(original)) => {
             fp.len == original.len
                 && fp.sha256 == original.sha256
@@ -1832,10 +2136,11 @@ fn stage_matches_output(step: &PreparedStep, original: &PreState) -> bool {
 
 fn plan_digest(plan: &DeploymentPlan) -> [u8; 32] {
     let mut digest = Sha256::new();
-    digest.update(b"marduk-plan-v3");
+    digest.update(b"marduk-plan-v4");
     digest.update(plan.profile.get().to_le_bytes());
     digest.update(plan.revision.as_bytes());
     digest.update(plan.mode.as_str().as_bytes());
+    digest.update(plan.settings.as_str().as_bytes());
     match &plan.inventory {
         Some(inventory) => {
             digest.update([1]);
@@ -1843,11 +2148,37 @@ fn plan_digest(plan: &DeploymentPlan) -> [u8; 32] {
         }
         None => digest.update([0]),
     }
+    match &plan.settings_roots {
+        Some(roots) => {
+            digest.update([1]);
+            hash_record(&mut digest, &encode_root(&roots.plugins));
+            hash_record(&mut digest, &encode_root(&roots.ini));
+        }
+        None => digest.update([0]),
+    }
+    match &plan.settings_seal {
+        Some(seal) => {
+            digest.update([1]);
+            digest.update(seal);
+        }
+        None => digest.update([0]),
+    }
     hash_record(&mut digest, &encode_root(&plan.installation));
     hash_record(&mut digest, &encode_root(&plan.data));
     for intent in &plan.intents {
         hash_record(&mut digest, &encode_bound(&intent.target));
-        hash_record(&mut digest, &encode_source(&intent.source));
+        match &intent.payload {
+            IntentPayload::Library(source) => {
+                digest.update([0]);
+                hash_record(&mut digest, &encode_source(source));
+            }
+            IntentPayload::Settings(payload) => {
+                digest.update([1]);
+                hash_record(&mut digest, &payload.bytes);
+                digest.update(payload.sha256);
+                digest.update(payload.len.to_le_bytes());
+            }
+        }
         hash_record(&mut digest, &encode_pre_state(&intent.original));
     }
     digest.finalize().into()
@@ -2190,9 +2521,13 @@ fn read_plan(connection: &Connection, id: PlanId) -> Result<Option<DeploymentPla
         Vec<u8>,
         String,
         String,
+        Option<Vec<u8>>,
+        Option<Vec<u8>>,
+        Option<Vec<u8>>,
     )> = connection
         .query_row(
-            "SELECT profile_id, revision, inventory, installation, data, mode, settings \
+            "SELECT profile_id, revision, inventory, installation, data, mode, settings, \
+                    plugins_root, ini_root, settings_seal \
              FROM deployment_plans WHERE id = ?1",
             [key],
             |row| {
@@ -2204,16 +2539,42 @@ fn read_plan(connection: &Connection, id: PlanId) -> Result<Option<DeploymentPla
                     row.get(4)?,
                     row.get(5)?,
                     row.get(6)?,
+                    row.get(7)?,
+                    row.get(8)?,
+                    row.get(9)?,
                 ))
             },
         )
         .optional()
         .map_err(|_| DeployError::Io)?;
-    let Some((profile, revision, inventory, installation, data, mode, settings)) = row else {
+    let Some((
+        profile,
+        revision,
+        inventory,
+        installation,
+        data,
+        mode,
+        settings,
+        plugins_root,
+        ini_root,
+        settings_seal,
+    )) = row
+    else {
         return Ok(None);
     };
     let revision: [u8; 32] = revision.try_into().map_err(|_| DeployError::Io)?;
     let inventory: Option<[u8; 32]> = inventory
+        .map(|value| value.try_into().map_err(|_| DeployError::Io))
+        .transpose()?;
+    let settings_roots = match (plugins_root, ini_root) {
+        (Some(plugins), Some(ini)) => Some(SettingsRoots {
+            plugins: decode_root(&plugins)?,
+            ini: decode_root(&ini)?,
+        }),
+        (None, None) => None,
+        _ => return Err(DeployError::Io),
+    };
+    let settings_seal = settings_seal
         .map(|value| value.try_into().map_err(|_| DeployError::Io))
         .transpose()?;
     let plan = DeploymentPlan {
@@ -2223,6 +2584,8 @@ fn read_plan(connection: &Connection, id: PlanId) -> Result<Option<DeploymentPla
         inventory,
         installation: decode_root(&installation)?,
         data: decode_root(&data)?,
+        settings_roots,
+        settings_seal,
         mode: parse_mode(&mode)?,
         settings: parse_settings(&settings)?,
         intents: read_intents(connection, key)?,
@@ -2245,7 +2608,8 @@ fn read_intents(connection: &Connection, plan: i64) -> Result<Vec<FileIntent>, D
         let mut statement = connection
             .prepare(
                 "SELECT role, path, parent, leaf, source_id, source_path, source_identity, \
-                 source_sha, source_len, original, ordinal FROM plan_intents WHERE plan_id = ?1 ORDER BY ordinal ASC",
+                 source_sha, source_len, payload, original, ordinal FROM plan_intents \
+                 WHERE plan_id = ?1 ORDER BY ordinal ASC",
             )
             .map_err(|_| DeployError::Io)?;
         let rows = statement
@@ -2255,13 +2619,14 @@ fn read_intents(connection: &Connection, plan: i64) -> Result<Vec<FileIntent>, D
                     row.get::<_, String>(1)?,
                     row.get::<_, Vec<u8>>(2)?,
                     row.get::<_, String>(3)?,
-                    row.get::<_, i64>(4)?,
-                    row.get::<_, String>(5)?,
-                    row.get::<_, Vec<u8>>(6)?,
-                    row.get::<_, Vec<u8>>(7)?,
-                    row.get::<_, i64>(8)?,
-                    row.get::<_, Vec<u8>>(9)?,
-                    row.get::<_, i64>(10)?,
+                    row.get::<_, Option<i64>>(4)?,
+                    row.get::<_, Option<String>>(5)?,
+                    row.get::<_, Option<Vec<u8>>>(6)?,
+                    row.get::<_, Option<Vec<u8>>>(7)?,
+                    row.get::<_, Option<i64>>(8)?,
+                    row.get::<_, Option<Vec<u8>>>(9)?,
+                    row.get::<_, Vec<u8>>(10)?,
+                    row.get::<_, i64>(11)?,
                 ))
             })
             .map_err(|_| DeployError::Io)?;
@@ -2280,29 +2645,48 @@ fn read_intents(connection: &Connection, plan: i64) -> Result<Vec<FileIntent>, D
         source_identity,
         source_sha,
         source_len,
+        payload,
         original,
         ordinal,
     ) in rows
     {
-        if role != "data" || usize::try_from(ordinal).ok() != Some(intents.len()) {
+        let role = RootRole::from_token(&role).ok_or(DeployError::Io)?;
+        if usize::try_from(ordinal).ok() != Some(intents.len()) {
             return Err(DeployError::Io);
         }
+        let payload = match role {
+            RootRole::Data => {
+                let sha_blob = source_sha.ok_or(DeployError::Io)?;
+                IntentPayload::Library(SourceRef {
+                    mod_id: marduk_core::ids::ModId::new(positive(
+                        source_id.ok_or(DeployError::Io)?,
+                    )?),
+                    path: RelativePath::parse(source_path.as_deref().ok_or(DeployError::Io)?)
+                        .map_err(|_| DeployError::Io)?,
+                    identity: decode_root(source_identity.as_deref().ok_or(DeployError::Io)?)?,
+                    sha256: sha(&sha_blob)?,
+                    len: nonnegative(source_len.ok_or(DeployError::Io)?)?,
+                })
+            }
+            RootRole::PluginSettings | RootRole::GameIni => {
+                let bytes = payload.ok_or(DeployError::Io)?;
+                let len = bytes.len() as u64;
+                let mut digest = Sha256::new();
+                digest.update(&bytes);
+                let sha256: [u8; 32] = digest.finalize().into();
+                IntentPayload::Settings(SettingsPayload { bytes, sha256, len })
+            }
+        };
         intents.push(FileIntent {
             target: BoundTarget {
                 target: TargetFile {
-                    root: RootRole::Data,
+                    root: role,
                     relative: RelativePath::parse(&path).map_err(|_| DeployError::Io)?,
                 },
                 parent: decode_root(&parent)?,
                 leaf,
             },
-            source: SourceRef {
-                mod_id: marduk_core::ids::ModId::new(positive(source_id)?),
-                path: RelativePath::parse(&source_path).map_err(|_| DeployError::Io)?,
-                identity: decode_root(&source_identity)?,
-                sha256: sha(&source_sha)?,
-                len: nonnegative(source_len)?,
-            },
+            payload,
             original: decode_pre_state(&original)?,
         });
     }
@@ -2315,23 +2699,43 @@ fn write_intent(
     ordinal: i64,
     intent: &FileIntent,
 ) -> Result<(), DeployError> {
+    let (role, source, payload) = match &intent.payload {
+        IntentPayload::Library(source) => (
+            "data",
+            Some((
+                sql_id(source.mod_id.get())?,
+                source.path.as_str(),
+                encode_root(&source.identity),
+                source.sha256,
+                sql_nonnegative(source.len)?,
+            )),
+            None,
+        ),
+        IntentPayload::Settings(payload) => (
+            intent.target.target.root.as_str(),
+            None,
+            Some(payload.bytes.as_slice()),
+        ),
+    };
     connection
         .execute(
             "INSERT INTO plan_intents \
              (plan_id, ordinal, role, path, parent, leaf, source_id, source_path, \
-              source_identity, source_sha, source_len, original) \
-             VALUES (?1, ?2, 'data', ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+              source_identity, source_sha, source_len, payload, original) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
             params![
                 plan,
                 ordinal,
+                role,
                 intent.target.target.relative.as_str(),
                 encode_root(&intent.target.parent),
                 intent.target.leaf,
-                sql_id(intent.source.mod_id.get())?,
-                intent.source.path.as_str(),
-                encode_root(&intent.source.identity),
-                intent.source.sha256.as_slice(),
-                sql_nonnegative(intent.source.len)?,
+                source.as_ref().map(|source| source.0),
+                source.as_ref().map(|source| source.1),
+                source.as_ref().map(|source| source.2.as_slice()),
+                source.as_ref().map(|source| source.3.as_slice()),
+                source.as_ref().map(|source| source.4),
+                payload,
                 encode_pre_state(&intent.original)
             ],
         )
@@ -2773,6 +3177,8 @@ fn encode_bound(target: &BoundTarget) -> Vec<u8> {
     let mut out = Vec::new();
     out.push(match target.target.root {
         RootRole::Data => 0,
+        RootRole::PluginSettings => 1,
+        RootRole::GameIni => 2,
     });
     put_string(&mut out, target.target.relative.as_str());
     put_blob(&mut out, &encode_root(&target.parent));
@@ -2784,6 +3190,8 @@ fn decode_bound(blob: &[u8]) -> Result<BoundTarget, DeployError> {
     let mut reader = Reader::new(blob);
     let root = match reader.u8()? {
         0 => RootRole::Data,
+        1 => RootRole::PluginSettings,
+        2 => RootRole::GameIni,
         _ => return Err(DeployError::Io),
     };
     let relative = RelativePath::parse(reader.string()?).map_err(|_| DeployError::Io)?;
@@ -2810,6 +3218,11 @@ fn encode_output(output: &StepOutput) -> Vec<u8> {
             put_blob(&mut out, &encode_backup(*at));
         }
         StepOutput::Absent => out.push(2),
+        StepOutput::Settings(digest) => {
+            out.push(3);
+            out.extend_from_slice(&digest.sha256);
+            out.extend_from_slice(&digest.len.to_le_bytes());
+        }
     }
     out
 }
@@ -2820,6 +3233,10 @@ fn decode_output(blob: &[u8]) -> Result<StepOutput, DeployError> {
         0 => StepOutput::Source(reader.source()?),
         1 => StepOutput::Original(reader.backup()?),
         2 => StepOutput::Absent,
+        3 => StepOutput::Settings(SettingsDigest {
+            sha256: reader.array()?,
+            len: reader.u64()?,
+        }),
         _ => return Err(DeployError::Io),
     };
     reader.finish()?;

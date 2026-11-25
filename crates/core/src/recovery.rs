@@ -6,10 +6,11 @@
 
 use crate::deployment::{
     BoundTarget, DeployError, DeploymentPlan, FileIntent, GenerationId, OperationId, OperationKind,
-    OperationStatus, Phase, PlanId, PreState,
+    OperationStatus, Phase, PlanId, PreState, SettingsDigest, SettingsRecord, SettingsRoots,
 };
 use crate::ids::{ProfileId, ProfileRevision};
 use crate::root_identity::{Fingerprint, RootError, RootIdentity, UnsupportedReason};
+use crate::targets::RootRole;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum StepDirection {
@@ -108,6 +109,9 @@ pub enum StepOutput {
     Source(crate::deployment::SourceRef),
     Original(BackupRef),
     Absent,
+    /// A reviewed settings payload. The operation-owned stage holds the exact
+    /// bytes; this only records their content identity.
+    Settings(SettingsDigest),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -242,6 +246,7 @@ pub trait CopyEffects {
         ordinal: u32,
         direction: StepDirection,
         intent: &StepSpec,
+        settings: Option<&[u8]>,
     ) -> Result<PreparedStep, DeployError>;
     fn publish_new_absent(&mut self, target: &BoundTarget, staged: StageRef) -> EffectOutcome;
     fn replace_existing_retain_displaced(
@@ -283,6 +288,28 @@ pub trait CopyEffects {
     /// Verify a durable pre-image without creating a stage or touching a target.
     fn validate_backup(&mut self, at: BackupRef, expected: &Fingerprint)
     -> Result<(), DeployError>;
+    /// Verify a pre-image with the target context that selects a settings slot
+    /// instead of an installation-owned one. Ports without settings roles keep
+    /// the generic check.
+    fn validate_backup_for(
+        &mut self,
+        _target: &BoundTarget,
+        at: BackupRef,
+        expected: &Fingerprint,
+    ) -> Result<(), DeployError> {
+        self.validate_backup(at, expected)
+    }
+    /// The operation-owned location of one retained artifact, when the adapter
+    /// can name it. Status exposes it with the target role and spelling so an
+    /// operator can recover the exact bytes. It is evidence, never a
+    /// publication destination.
+    fn retained_location(
+        &mut self,
+        _step: &PreparedStep,
+        _at: BackupRef,
+    ) -> Option<std::path::PathBuf> {
+        None
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -298,6 +325,10 @@ pub struct GenerationRecord {
     pub id: GenerationId,
     pub deploy: OperationId,
     pub mode: crate::deployment::DeploymentMode,
+    /// The profile the generation was deployed from.
+    pub profile: ProfileId,
+    /// Verified settings roots recorded with the generation, if any.
+    pub settings: Option<SettingsRecord>,
     pub steps: Vec<StepRecord>,
 }
 
@@ -314,7 +345,57 @@ pub enum Claim {
         installation: RootIdentity,
         data: RootIdentity,
         generation: GenerationId,
+        settings: Option<SettingsRecord>,
     },
+}
+
+/// One durably recorded save-back attempt for a settings leaf.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CapturePhase {
+    Attempting,
+    Done,
+    Absent,
+    Failed,
+}
+
+impl CapturePhase {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Attempting => "attempting",
+            Self::Done => "done",
+            Self::Absent => "absent",
+            Self::Failed => "failed",
+        }
+    }
+
+    pub fn parse(token: &str) -> Option<Self> {
+        match token {
+            "attempting" => Some(Self::Attempting),
+            "done" => Some(Self::Done),
+            "absent" => Some(Self::Absent),
+            "failed" => Some(Self::Failed),
+            _ => None,
+        }
+    }
+}
+
+/// The native identity and digest of one captured live leaf.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CaptureSource {
+    pub identity: RootIdentity,
+    pub sha256: [u8; 32],
+    pub len: u64,
+}
+
+/// The live state one capture saved into the deployed profile.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CaptureRecord {
+    pub role: RootRole,
+    pub leaf: String,
+    pub phase: CapturePhase,
+    pub source: Option<CaptureSource>,
+    /// The retained previous profile copy, when a write replaced one.
+    pub retained: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -330,6 +411,9 @@ pub enum Finalize {
 pub trait Journal {
     fn reopen(&mut self) -> Result<(), DeployError>;
 
+    /// Save an assets-only plan. This is the compatibility form for callers
+    /// that predate the settings roles; it records no settings roots.
+    #[allow(clippy::too_many_arguments)]
     fn save_plan(
         &mut self,
         profile: ProfileId,
@@ -340,9 +424,65 @@ pub trait Journal {
         mode: crate::deployment::DeploymentMode,
         settings: crate::deployment::DeploymentSettings,
         intents: Vec<FileIntent>,
+    ) -> Result<DeploymentPlan, DeployError> {
+        self.save_plan_full(
+            profile,
+            revision,
+            inventory,
+            installation,
+            data,
+            None,
+            None,
+            mode,
+            settings,
+            intents,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn save_plan_full(
+        &mut self,
+        profile: ProfileId,
+        revision: ProfileRevision,
+        inventory: Option<[u8; 32]>,
+        installation: RootIdentity,
+        data: RootIdentity,
+        settings_roots: Option<SettingsRoots>,
+        settings_seal: Option<[u8; 32]>,
+        mode: crate::deployment::DeploymentMode,
+        settings: crate::deployment::DeploymentSettings,
+        intents: Vec<FileIntent>,
     ) -> Result<DeploymentPlan, DeployError>;
 
     fn plan(&mut self, id: PlanId) -> Result<Option<DeploymentPlan>, DeployError>;
+
+    /// The settings roots and deployed profile recorded for one operation.
+    fn operation_settings(
+        &mut self,
+        _op: OperationId,
+    ) -> Result<Option<SettingsRecord>, DeployError> {
+        Ok(None)
+    }
+
+    /// Whether one operation was recorded with verified settings roles.
+    fn has_settings(&mut self, op: OperationId) -> Result<bool, DeployError> {
+        Ok(self.operation_settings(op)?.is_some())
+    }
+
+    /// Record or replace one save-back attempt. The primary key is
+    /// `(operation, role, leaf)`, so a retry updates exactly one row.
+    fn record_capture(
+        &mut self,
+        _op: OperationId,
+        _capture: CaptureRecord,
+    ) -> Result<(), DeployError> {
+        Ok(())
+    }
+
+    /// Every recorded save-back attempt for one operation.
+    fn captures(&mut self, _op: OperationId) -> Result<Vec<CaptureRecord>, DeployError> {
+        Ok(Vec::new())
+    }
 
     /// The publication mode recorded for one operation. Recovery reopens this
     /// instead of inferring the mode from live files.
@@ -469,6 +609,12 @@ pub fn recover_pending<J: Journal, P: crate::deployment::DeploymentInputs>(
     }
 
     let status = journal.status(op)?.ok_or(DeployError::UnknownOperation)?;
+    if let Some(settings) = journal.operation_settings(op)? {
+        if let Err(error) = port.verify_settings(&settings.roots) {
+            journal.block(op, Some(error))?;
+            return journal.status(op);
+        }
+    }
     port.use_mode(journal.operation_mode(op)?)?;
     // Classify every sealed row before any effect. A failed target read still
     // requires both private slots to be inspected, so hidden evidence cannot
@@ -857,7 +1003,110 @@ fn resume_undo<J: Journal, P: CopyEffects>(
     )
 }
 
-fn recover_restore<J: Journal, P: CopyEffects>(
+/// Save back every touched live INI into the deployed profile before the first
+/// live restore write.
+///
+/// The live state wins: a present live file is written whole, a deleted live
+/// file records absence, and the previous profile copy is retained by the
+/// checked sibling replacement. A recorded `done`/`absent` capture is never
+/// repeated. A leaf whose live state still equals the recorded original has
+/// nothing to save and is skipped.
+pub(crate) fn capture_settings<J: Journal, P: crate::deployment::DeploymentInputs>(
+    journal: &mut J,
+    port: &mut P,
+    op: OperationId,
+    settings: &SettingsRecord,
+    steps: &[PreparedStep],
+) -> Result<(), DeployError> {
+    let existing = journal.captures(op)?;
+    for step in steps {
+        if step.spec.target.target.root != RootRole::GameIni {
+            continue;
+        }
+        let leaf = step.spec.target.target.relative.as_str();
+        if existing.iter().any(|capture| {
+            capture.role == RootRole::GameIni
+                && capture.leaf == leaf
+                && matches!(capture.phase, CapturePhase::Done | CapturePhase::Absent)
+        }) {
+            continue;
+        }
+        let read = match port.read_settings(RootRole::GameIni, leaf) {
+            Ok(read) => read,
+            Err(_) => {
+                journal.record_capture(
+                    op,
+                    CaptureRecord {
+                        role: RootRole::GameIni,
+                        leaf: leaf.to_owned(),
+                        phase: CapturePhase::Failed,
+                        source: None,
+                        retained: None,
+                    },
+                )?;
+                return Err(DeployError::Io);
+            }
+        };
+        journal.record_capture(
+            op,
+            CaptureRecord {
+                role: RootRole::GameIni,
+                leaf: leaf.to_owned(),
+                phase: CapturePhase::Attempting,
+                source: None,
+                retained: None,
+            },
+        )?;
+        let (phase, source, bytes, retained) = match &read {
+            crate::deployment::SettingsRead::Absent => (CapturePhase::Absent, None, None, None),
+            crate::deployment::SettingsRead::Regular { fingerprint, bytes } => (
+                CapturePhase::Done,
+                Some(CaptureSource {
+                    identity: RootIdentity::from_adapter_evidence(fingerprint.identity.clone()),
+                    sha256: fingerprint.sha256,
+                    len: fingerprint.len,
+                }),
+                Some(bytes.clone()),
+                None,
+            ),
+        };
+        match port.write_profile_setting(
+            settings.profile,
+            RootRole::GameIni,
+            leaf,
+            bytes.as_deref(),
+        ) {
+            Ok(retained_copy) => {
+                journal.record_capture(
+                    op,
+                    CaptureRecord {
+                        role: RootRole::GameIni,
+                        leaf: leaf.to_owned(),
+                        phase,
+                        source,
+                        retained: retained.or(retained_copy),
+                    },
+                )?;
+            }
+            Err(_) => {
+                journal.record_capture(
+                    op,
+                    CaptureRecord {
+                        role: RootRole::GameIni,
+                        leaf: leaf.to_owned(),
+                        phase: CapturePhase::Failed,
+                        source: None,
+                        retained: None,
+                    },
+                )?;
+                return Err(DeployError::Io);
+            }
+        }
+    }
+    Ok(())
+}
+
+fn recover_restore<J: Journal, P: crate::deployment::DeploymentInputs>(
     journal: &mut J,
     port: &mut P,
     op: OperationId,
@@ -877,6 +1126,18 @@ fn recover_restore<J: Journal, P: CopyEffects>(
         }
         Phase::Restoring => {}
         _ => return Ok(Some(status)),
+    }
+    // Every touched live INI is saved into the deployed profile before any live
+    // restore write. A retry reuses a recorded `done`/`absent` capture and never
+    // repeats it from a restored original.
+    if let Some(settings) = journal.operation_settings(op)? {
+        port.verify_settings(&settings.roots)?;
+        let prepared: Vec<_> = rows.iter().map(|row| row.prepared.clone()).collect();
+        if let Err(error) =
+            crate::recovery::capture_settings(journal, port, op, &settings, &prepared)
+        {
+            return blocked(journal, op, error);
+        }
     }
     // A row that cannot continue is typed before the first reverse effect, so
     // a readable earlier row cannot mutate ahead of a later conflict.
@@ -1091,10 +1352,14 @@ pub(crate) fn target_error(evidence: &Evidence) -> Option<DeployError> {
     }
 }
 
-fn check_backup<P: CopyEffects>(port: &mut P, image: &PreImage) -> Result<(), DeployError> {
+fn check_backup<P: CopyEffects>(
+    port: &mut P,
+    target: &BoundTarget,
+    image: &PreImage,
+) -> Result<(), DeployError> {
     match (&image.observation, image.backup) {
         (PreState::Absent, None) => Ok(()),
-        (PreState::Regular(expected), Some(at)) => port.validate_backup(at, expected),
+        (PreState::Regular(expected), Some(at)) => port.validate_backup_for(target, at, expected),
         _ => Err(DeployError::RecoveryConflict),
     }
 }
@@ -1118,8 +1383,8 @@ fn check_recoverable_pre<P: CopyEffects>(
     {
         return Err(observation_error(&evidence.target));
     }
-    check_backup(port, &step.spec.original)?;
-    check_backup(port, &step.step_pre)
+    check_backup(port, &step.spec.target, &step.spec.original)?;
+    check_backup(port, &step.spec.target, &step.step_pre)
 }
 
 pub fn matches_interrupted_exchange(step: &PreparedStep, evidence: &Evidence) -> bool {
@@ -1245,8 +1510,8 @@ pub(crate) fn check_post<P: CopyEffects>(
     if !matches_post(step, evidence) {
         return Err(observation_error(&evidence.target));
     }
-    check_backup(port, &step.spec.original)?;
-    check_backup(port, &step.step_pre)
+    check_backup(port, &step.spec.target, &step.spec.original)?;
+    check_backup(port, &step.spec.target, &step.step_pre)
 }
 
 fn check_forward_slots<J: Journal, P: CopyEffects>(
@@ -1278,8 +1543,8 @@ fn classify_forward_state<P: CopyEffects>(
     if matches!(evidence.target, Observation::Unavailable(_)) || !stage_ok || !retained_ok {
         return Err(observation_error(&evidence.target));
     }
-    check_backup(port, &forward.spec.original)?;
-    check_backup(port, &forward.step_pre)
+    check_backup(port, &forward.spec.target, &forward.spec.original)?;
+    check_backup(port, &forward.spec.target, &forward.step_pre)
 }
 
 fn barrier<J: Journal, P: CopyEffects>(
@@ -1326,7 +1591,7 @@ fn prepare_undo<P: CopyEffects>(
             let PreState::Regular(expected) = &forward.step_pre.observation else {
                 return Err(DeployError::RecoveryConflict);
             };
-            port.validate_backup(at, expected)?;
+            port.validate_backup_for(&forward.spec.target, at, expected)?;
             StepOutput::Original(at)
         }
     };
@@ -1340,5 +1605,6 @@ fn prepare_undo<P: CopyEffects>(
             pre: observed.clone(),
             output,
         },
+        None,
     )
 }

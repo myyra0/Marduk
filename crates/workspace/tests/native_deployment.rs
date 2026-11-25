@@ -594,6 +594,7 @@ fn windows_exchange_process_cut() {
                     installation: selected.installation,
                     data: selected.data,
                     generation,
+                    settings: None,
                 })
                 .unwrap();
             let specs = record
@@ -645,7 +646,7 @@ fn windows_exchange_process_cut() {
         let steps: Vec<_> = specs
             .iter()
             .map(|(ordinal, spec)| {
-                port.prepare(op, *ordinal, StepDirection::Forward, spec)
+                port.prepare(op, *ordinal, StepDirection::Forward, spec, None)
                     .unwrap()
             })
             .collect();
@@ -1109,6 +1110,7 @@ fn dispatch_replays_a_claimed_plan_after_the_installation_root_is_gone() {
             installation,
             data,
             generation,
+            settings: None,
         })
         .unwrap();
 
@@ -1205,6 +1207,7 @@ fn unqualified_root_answers_a_claimed_plan_and_pending_restore() {
             installation,
             data,
             generation,
+            settings: None,
         })
         .unwrap();
     let _real = fixture.make_root_unqualified();

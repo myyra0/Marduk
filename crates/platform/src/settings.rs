@@ -1,0 +1,160 @@
+//! Verified settings directory binding.
+//!
+//! The two settings roots are opened once, by native identity, and every leaf
+//! resolution is confined to the recorded root. One ordinary spelling is
+//! accepted; two case-insensitive aliases are refused instead of resolved by
+//! directory order. Nothing is created and no parent is synthesized.
+
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+
+use marduk_core::root_identity::RootIdentity;
+use marduk_core::targets::{RelativePath, RootRole};
+
+use crate::effects;
+
+/// One verified pair of settings directories for a selected installation.
+#[derive(Clone, Debug)]
+pub struct SettingsBinding {
+    plugins_path: PathBuf,
+    ini_path: PathBuf,
+    plugins: RootIdentity,
+    ini: RootIdentity,
+}
+
+/// One resolved settings leaf. `leaf` is the spelling that exists, or the
+/// planned spelling when the leaf is absent.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ResolvedSetting {
+    pub root: RootRole,
+    pub relative: RelativePath,
+    pub leaf: String,
+    pub path: PathBuf,
+    pub parent: RootIdentity,
+}
+
+impl SettingsBinding {
+    pub fn identities(&self) -> (&RootIdentity, &RootIdentity) {
+        (&self.plugins, &self.ini)
+    }
+
+    pub fn path(&self, role: RootRole) -> Option<&Path> {
+        match role {
+            RootRole::PluginSettings => Some(&self.plugins_path),
+            RootRole::GameIni => Some(&self.ini_path),
+            RootRole::Data => None,
+        }
+    }
+
+    /// Re-prove both recorded roots against their live directories.
+    pub fn verify(&self) -> Result<(), crate::RootError> {
+        verify_root(&self.plugins_path, &self.plugins)?;
+        verify_root(&self.ini_path, &self.ini)
+    }
+
+    /// Resolve one leaf confined to the recorded root. A missing leaf is
+    /// returned under its planned spelling; a redirected or ambiguous one is a
+    /// typed refusal.
+    pub fn resolve_leaf(
+        &self,
+        role: RootRole,
+        relative: &RelativePath,
+    ) -> Result<ResolvedSetting, crate::RootError> {
+        let root_path = self.path(role).ok_or(crate::RootError::UnsupportedTarget(
+            marduk_core::root_identity::UnsupportedReason::Configuration,
+        ))?;
+        let spelling = relative.as_str();
+        if spelling.contains('/') || spelling.is_empty() {
+            return Err(crate::RootError::UnsupportedTarget(
+                marduk_core::root_identity::UnsupportedReason::Configuration,
+            ));
+        }
+        self.verify()?;
+        let leaf = existing_spelling(root_path, spelling)?;
+        let path = root_path.join(&leaf);
+        Ok(ResolvedSetting {
+            root: role,
+            relative: relative.clone(),
+            leaf,
+            path,
+            parent: match role {
+                RootRole::PluginSettings => self.plugins.clone(),
+                RootRole::GameIni => self.ini.clone(),
+                RootRole::Data => {
+                    return Err(crate::RootError::UnsupportedTarget(
+                        marduk_core::root_identity::UnsupportedReason::Configuration,
+                    ));
+                }
+            },
+        })
+    }
+}
+
+/// Bind both settings directories, refusing a missing, linked or unreadable
+/// one. Nothing is created.
+pub fn bind_settings(plugins: &Path, ini: &Path) -> Result<SettingsBinding, crate::RootError> {
+    let plugins = ordinary_absolute(plugins)?;
+    let ini = ordinary_absolute(ini)?;
+    let plugins_identity = effects::directory_identity(&plugins)?;
+    let ini_identity = effects::directory_identity(&ini)?;
+    Ok(SettingsBinding {
+        plugins_path: plugins,
+        ini_path: ini,
+        plugins: plugins_identity,
+        ini: ini_identity,
+    })
+}
+
+fn ordinary_absolute(path: &Path) -> Result<PathBuf, crate::RootError> {
+    let absolute = std::path::absolute(path).map_err(|_| crate::RootError::TargetUnavailable)?;
+    if absolute.components().any(|component| {
+        !matches!(
+            component,
+            std::path::Component::Normal(_) | std::path::Component::RootDir
+        )
+    }) {
+        return Err(crate::RootError::UnsupportedTarget(
+            marduk_core::root_identity::UnsupportedReason::Configuration,
+        ));
+    }
+    Ok(absolute)
+}
+
+fn verify_root(path: &Path, expected: &RootIdentity) -> Result<(), crate::RootError> {
+    let actual = effects::directory_identity(path)?;
+    if &actual != expected {
+        return Err(crate::RootError::TargetUnavailable);
+    }
+    Ok(())
+}
+
+/// One ordinary spelling for `name` under `directory`.
+///
+/// An exact entry wins. When the requested spelling does not exist, a unique
+/// case-insensitive match is used; two matches are ambiguous and refused. A
+/// leaf with no entry keeps the planned spelling.
+fn existing_spelling(directory: &Path, name: &str) -> Result<String, crate::RootError> {
+    let exact = directory.join(name);
+    match fs::symlink_metadata(&exact) {
+        Ok(_) => return Ok(name.to_owned()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(_) => return Err(crate::RootError::TargetUnavailable),
+    }
+    let mut found = None;
+    let entries = fs::read_dir(directory).map_err(|_| crate::RootError::TargetUnavailable)?;
+    for entry in entries {
+        let entry = entry.map_err(|_| crate::RootError::TargetUnavailable)?;
+        let candidate = entry.file_name();
+        let Some(candidate) = candidate.to_str() else {
+            continue;
+        };
+        if candidate.eq_ignore_ascii_case(name) {
+            if found.is_some() {
+                return Err(crate::RootError::AmbiguousName);
+            }
+            found = Some(candidate.to_owned());
+        }
+    }
+    Ok(found.unwrap_or_else(|| name.to_owned()))
+}

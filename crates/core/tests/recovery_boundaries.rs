@@ -19,7 +19,7 @@ fn replace_undo_published_without_ack_is_not_repeated() {
     };
     let undo = f
         .effects
-        .prepare(op, forward.ordinal, StepDirection::Undo, &spec)
+        .prepare(op, forward.ordinal, StepDirection::Undo, &spec, None)
         .unwrap();
     f.journal
         .record_undo(op, forward.ordinal, undo.clone())
@@ -130,6 +130,7 @@ impl CopyEffects for EditAfterDetach<'_> {
         _: u32,
         _: StepDirection,
         _: &StepSpec,
+        _: Option<&[u8]>,
     ) -> Result<PreparedStep, DeployError> {
         unreachable!()
     }

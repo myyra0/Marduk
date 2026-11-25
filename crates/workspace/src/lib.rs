@@ -9,6 +9,7 @@
 //! reachable because a crash can leave recorded pending work that must be
 //! reconciled.
 
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::fs;
 use std::fs::File;
@@ -26,8 +27,9 @@ pub use selection::{Purpose, Selection, SelectionId};
 use selection::{SelectionStore, Source};
 
 use marduk_core::deployment::{
-    DeployError, DeploymentMode, OperationId, OperationKind, OperationStatus, Phase, PlanId,
-    PreState, StepEvent,
+    DeployError, DeploymentMode, DeploymentSettings, IntentPayload, OperationId, OperationKind,
+    OperationStatus, Phase, PlanId, PreState, SettingsFile, SettingsInputs, SettingsRoots,
+    StepEvent,
 };
 use marduk_core::ids::{MemberId, ProfileId, ProfileRevision};
 use marduk_core::import::NamedProfile;
@@ -35,9 +37,11 @@ use marduk_core::import::{
     ArchiveError, BeginImport, ImportError, ImportId, ImportMapping, ImportTarget, LimitKind,
     PreparedImport,
 };
-use marduk_core::recovery::{BackupRef, BackupSlot, Journal, StepDirection};
+use marduk_core::profiles::ProfileSnapshot;
+use marduk_core::recovery::{BackupRef, BackupSlot, CopyEffects, Journal, StepDirection};
 use marduk_core::root_identity::{NativeIdentity, RootError, RootIdentity, UnsupportedReason};
-use marduk_core::targets::RelativePath;
+use marduk_core::targets::{RelativePath, RootRole};
+use marduk_games::skyrim_se;
 use marduk_games::{DEFAULT_GAME_KEY, GameDefinition, GameTarget, definition};
 use marduk_platform::{DeploymentOwner, InstallationBinding};
 use marduk_storage::Catalog;
@@ -49,6 +53,7 @@ use marduk_storage::private_views::PrivateViewStore;
 use serde::ser::SerializeMap;
 use serde::{Deserialize, Serialize, Serializer};
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 
 /// Bundle identifier that fixes the desktop and CLI data root.
 ///
@@ -63,10 +68,10 @@ pub const LINUX_HARDLINK: &str = "linux_hardlink";
 pub const LINUX_PRIVATE_VIEW: &str = "linux_private_view";
 /// The managed-launch route on Windows.
 pub const WINDOWS_USVFS: &str = "windows_usvfs";
-/// The only settings choice a current client may request.
+/// The default settings choice: no settings role is written.
 pub const ASSETS_ONLY: &str = "assets_only";
-/// The settings choice that writes the verified plugin/INI roles. No qualified
-/// route implements it yet, so the client boundary refuses it.
+/// The settings choice that writes the verified plugin/INI roles. It requires
+/// verified settings roots and never falls back to assets-only.
 pub const FULL_SETTINGS: &str = "full";
 
 /// The platform whose supported mode matrix a client should show.
@@ -139,13 +144,13 @@ pub fn physical_mode() -> Result<&'static str, WireError> {
 
 /// Normalize the client settings choice.
 ///
-/// Only `assets_only` is implemented. `full` is refused here, before a plan or
-/// any write, because the qualified settings route (plugins/INI transfer is a
-/// separate open row) does not exist. It is never converted to assets-only.
+/// Both contract choices are named; omission and an unknown token are
+/// `InvalidRequest`. `full` is resolved against verified settings roots later,
+/// before a plan exists, and is never converted to assets-only.
 pub fn deploy_settings(token: &str) -> Result<&'static str, WireError> {
     match token {
         ASSETS_ONLY => Ok(ASSETS_ONLY),
-        FULL_SETTINGS => Err(full_settings_unsupported()),
+        FULL_SETTINGS => Ok(FULL_SETTINGS),
         _ => Err(WireError::new(Code::InvalidRequest)),
     }
 }
@@ -208,6 +213,8 @@ pub enum Op {
     EditProfile,
     RemoveProfile,
     EditModlist,
+    PluginView,
+    PluginEdit,
     DeployPreview,
     DeployApply,
     Restore,
@@ -283,6 +290,7 @@ pub enum Code {
     InvalidRequest,
     InvalidName,
     InvalidOrder,
+    MissingPrerequisite,
     StalePlan,
     MemberNotFound,
     Busy,
@@ -321,6 +329,7 @@ impl Code {
             Self::InvalidRequest => "InvalidRequest",
             Self::InvalidName => "InvalidName",
             Self::InvalidOrder => "InvalidOrder",
+            Self::MissingPrerequisite => "MissingPrerequisite",
             Self::StalePlan => "StalePlan",
             Self::MemberNotFound => "MemberNotFound",
             Self::Busy => "Busy",
@@ -550,6 +559,12 @@ pub struct Operation {
     pub generation_id: Option<String>,
     pub blocker: Option<Blocker>,
     pub retained: Vec<Retained>,
+    /// Retained bytes with their role and operation-owned location.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub retained_files: Vec<RetainedFile>,
+    /// Recorded INI save-back attempts for a settings restore.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub captures: Vec<CaptureView>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -623,9 +638,23 @@ pub struct Target {
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
+#[serde(rename_all = "snake_case")]
 pub enum Role {
     Data,
+    #[serde(rename = "plugin_settings")]
+    PluginSettings,
+    #[serde(rename = "game_ini")]
+    GameIni,
+}
+
+impl Role {
+    fn of(role: marduk_core::targets::RootRole) -> Self {
+        match role {
+            marduk_core::targets::RootRole::Data => Self::Data,
+            marduk_core::targets::RootRole::PluginSettings => Self::PluginSettings,
+            marduk_core::targets::RootRole::GameIni => Self::GameIni,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -721,7 +750,71 @@ pub struct Preview {
     pub mode: String,
     pub settings: String,
     pub files: Vec<PreviewFile>,
+    /// The reviewed `plugins.txt` role for a `full` plan.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub plugins: Option<PreviewSetting>,
+    /// Reviewed INI roles in deployment order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ini: Vec<PreviewSetting>,
+    /// Live comments and implicit plugin lines that were dropped.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ignored_live_entries: Vec<String>,
     pub blockers: Vec<Blocker>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PreviewSetting {
+    pub role: Role,
+    pub path: String,
+    pub sha256: String,
+    pub len: u64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginEntry {
+    pub name: String,
+    pub enabled: bool,
+    pub implicit: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginLive {
+    pub absent: bool,
+    pub entries: Vec<PluginEntry>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginView {
+    /// Lowercase SHA-256 of the exact `loadorder.txt` bytes.
+    pub at: String,
+    pub profile: Vec<PluginEntry>,
+    pub live: PluginLive,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RetainedFile {
+    pub operation_id: String,
+    pub ordinal: u32,
+    pub direction: Direction,
+    pub slot: Slot,
+    pub role: Role,
+    /// Absolute operation-owned location of the exact retained bytes.
+    pub path: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CaptureView {
+    pub role: Role,
+    pub path: String,
+    pub phase: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub retained: Option<String>,
 }
 
 /// Restore outcome shape. Phase B must produce both variants and cover their
@@ -810,6 +903,12 @@ pub struct Workspace {
     usvfs_artifacts: Option<PathBuf>,
     /// Settings roles the proof lane supplies instead of the live user profile.
     settings_roles: Option<Vec<(String, PathBuf)>>,
+    /// Per-registration settings directories for synthetic witnesses.
+    proof_settings: BTreeMap<u64, marduk_platform::steam::SettingsPaths>,
+    /// Proof seam: fail the next live save-back.
+    proof_capture_failure: std::sync::atomic::AtomicBool,
+    /// Proof seam: run immediately before a public effect.
+    proof_before_effect: Option<fn()>,
     /// The launch target the proof lane selects instead of the game definition.
     game_target: Option<GameTarget>,
     /// Explicit Steam client roots and evidence for the proof lane.
@@ -844,6 +943,9 @@ impl Workspace {
             view_wrapper: PathBuf::from(default_view_wrapper()),
             usvfs_artifacts: None,
             settings_roles: None,
+            proof_settings: BTreeMap::new(),
+            proof_capture_failure: std::sync::atomic::AtomicBool::new(false),
+            proof_before_effect: None,
             game_target: None,
             steam_clients: None,
             steam_probe: None,
@@ -1008,6 +1110,22 @@ impl Workspace {
                 let args: EditModlistArgs = decode(request.args)?;
                 let profile = parse_id(&args.profile_id)?;
                 Ok(json(self.edit_modlist(profile, &args.at, args.edit)?)?)
+            }
+            Op::PluginView => {
+                let args: PluginViewArgs = decode(request.args)?;
+                Ok(json(self.plugin_view(
+                    parse_id(&args.installation_id)?,
+                    parse_id(&args.profile_id)?,
+                )?)?)
+            }
+            Op::PluginEdit => {
+                let args: PluginEditArgs = decode(request.args)?;
+                Ok(json(self.plugin_edit(
+                    parse_id(&args.installation_id)?,
+                    parse_id(&args.profile_id)?,
+                    &args.at,
+                    &args.entries,
+                )?)?)
             }
             Op::DeployPreview => {
                 let args: DeployPreviewArgs = decode(request.args)?;
@@ -1789,6 +1907,521 @@ impl Workspace {
         Ok(snapshot_dto(named))
     }
 
+    /// The verified settings directories for one registration, preferring the
+    /// proof lane's explicit pair over the live Steam route.
+    fn settings_paths_for(
+        &self,
+        installation_id: u64,
+        steamapps: Option<&Path>,
+        game: &GameDefinition,
+    ) -> Option<marduk_platform::steam::SettingsPaths> {
+        if let Some(paths) = self.proof_settings.get(&installation_id) {
+            return Some(paths.clone());
+        }
+        if let Some(roles) = &self.settings_roles {
+            let plugins = roles
+                .iter()
+                .find(|(name, _)| name == "PluginSettings")
+                .map(|(_, path)| path.clone());
+            let ini = roles
+                .iter()
+                .find(|(name, _)| name == "GameIni")
+                .map(|(_, path)| path.clone());
+            if let (Some(plugins), Some(ini)) = (plugins, ini) {
+                return Some(marduk_platform::steam::SettingsPaths { plugins, ini });
+            }
+        }
+        steamapps.and_then(|steamapps| {
+            marduk_platform::steam::settings_paths(
+                steamapps,
+                game.steam_app_id,
+                game.settings_directory,
+            )
+        })
+    }
+
+    fn selected_settings_paths(
+        &self,
+        selected: &SelectedInstallation,
+        game: &GameDefinition,
+    ) -> Result<marduk_platform::steam::SettingsPaths, WireError> {
+        self.settings_paths_for(selected.id, selected.steamapps.as_deref(), game)
+            .ok_or_else(full_settings_unsupported)
+    }
+
+    /// The label of another registration that resolves to either settings
+    /// directory identity. A `full` route refuses before any write.
+    fn settings_shared_label(
+        &mut self,
+        selected: &SelectedInstallation,
+        paths: &marduk_platform::steam::SettingsPaths,
+    ) -> Result<Option<String>, WireError> {
+        let plugins = match marduk_platform::effects::directory_identity(&paths.plugins) {
+            Ok(identity) => identity,
+            Err(_) => return Ok(None),
+        };
+        let ini = match marduk_platform::effects::directory_identity(&paths.ini) {
+            Ok(identity) => identity,
+            Err(_) => return Ok(None),
+        };
+        for record in self.journal.installations().map_err(deploy_error)? {
+            if record.id == selected.id {
+                continue;
+            }
+            let Ok(definition) = game(&record.game_key) else {
+                continue;
+            };
+            let Some(other) =
+                self.settings_paths_for(record.id, record.steamapps.as_deref(), definition)
+            else {
+                continue;
+            };
+            let other_plugins = marduk_platform::effects::directory_identity(&other.plugins).ok();
+            let other_ini = marduk_platform::effects::directory_identity(&other.ini).ok();
+            if other_plugins.as_ref() == Some(&plugins) || other_ini.as_ref() == Some(&ini) {
+                return Ok(Some(label(&record.locator)));
+            }
+        }
+        Ok(None)
+    }
+
+    fn settings_refusal(label: String) -> WireError {
+        WireError::with_message(
+            Code::Busy,
+            format!("settings are owned by another registration: {label}"),
+        )
+    }
+
+    /// Read the raw reviewed settings inputs and seal them.
+    ///
+    /// The seal covers the profile `loadorder.txt`, the profile INIs, the ccc
+    /// file and the reviewed inventory. Apply rechecks exactly these inputs; it
+    /// never re-derives the generated `plugins.txt` payload.
+    fn settings_current_seal(
+        &mut self,
+        selected: &SelectedInstallation,
+        game: &GameDefinition,
+        profile: ProfileId,
+        inventory: Option<[u8; 32]>,
+    ) -> Result<[u8; 32], WireError> {
+        let directory = self
+            .catalog
+            .profile_path_for(profile.get())
+            .map_err(import_error)?;
+        let loadorder = self
+            .catalog
+            .read_loadorder(profile.get())
+            .map_err(import_error)?;
+        let mut digest = Sha256::new();
+        digest.update(b"marduk-settings-seal-v1");
+        digest.update(profile.get().to_le_bytes());
+        digest.update(loadorder);
+        let ccc = selected.locator.join("Skyrim.ccc");
+        match fs::read(&ccc) {
+            Ok(bytes) => {
+                digest.update([1]);
+                digest.update(bytes);
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => digest.update([0]),
+            Err(_) => return Err(WireError::new(Code::Io)),
+        }
+        for ini in game.ini_files {
+            digest.update(ini.as_bytes());
+            match fs::read(directory.join(ini)) {
+                Ok(bytes) => {
+                    digest.update([1]);
+                    digest.update(bytes);
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => digest.update([0]),
+                Err(_) => return Err(WireError::new(Code::Io)),
+            }
+        }
+        match inventory {
+            Some(inventory) => {
+                digest.update([1]);
+                digest.update(inventory);
+            }
+            None => digest.update([0]),
+        }
+        Ok(digest.finalize().into())
+    }
+
+    /// Compute the reviewed settings payloads and reviewed seal for one plan.
+    fn reviewed_settings(
+        &mut self,
+        selected: &SelectedInstallation,
+        game: &GameDefinition,
+        profile: ProfileId,
+        snapshot: &ProfileSnapshot,
+        inputs: &marduk_core::resolve::ResolvedInputs,
+    ) -> Result<(SettingsInputs, Vec<String>), WireError> {
+        let paths = self.selected_settings_paths(selected, game)?;
+        if let Some(label) = self.settings_shared_label(selected, &paths)? {
+            return Err(Self::settings_refusal(label));
+        }
+        let binding = marduk_platform::settings::bind_settings(&paths.plugins, &paths.ini)
+            .map_err(|_| full_settings_unsupported())?;
+        let roots = SettingsRoots {
+            plugins: binding.identities().0.clone(),
+            ini: binding.identities().1.clone(),
+        };
+        let loadorder_bytes = self
+            .catalog
+            .read_loadorder(profile.get())
+            .map_err(import_error)?;
+        let loadorder = skyrim_se::parse_loadorder(&loadorder_bytes).map_err(plugin_error)?;
+        let ccc = match fs::read(selected.locator.join("Skyrim.ccc")) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+            Err(_) => return Err(WireError::new(Code::Io)),
+        };
+        let implicit = skyrim_se::implicit_plugins(&ccc).map_err(plugin_error)?;
+
+        let resolved = marduk_core::resolve::resolve_files(snapshot, inputs)
+            .map_err(|_| WireError::new(Code::StalePlan))?;
+        let mut winners: BTreeMap<String, u64> = BTreeMap::new();
+        for entry in &resolved.entries {
+            if entry.target.root != RootRole::Data || entry.target.relative.as_str().contains('/') {
+                continue;
+            }
+            if !is_plugin_name(entry.target.relative.as_str()) {
+                continue;
+            }
+            if let Some(candidate) = entry.candidates.last() {
+                winners.insert(
+                    entry.target.relative.as_str().to_ascii_lowercase(),
+                    candidate.mod_id.get(),
+                );
+            }
+        }
+        let mut managed = Vec::new();
+        let mut seen = std::collections::BTreeSet::new();
+        for member in snapshot.members.iter().filter(|member| member.enabled) {
+            let Some(manifest) = inputs.manifests.get(&member.mod_id) else {
+                continue;
+            };
+            for target in manifest {
+                if target.root != RootRole::Data || target.relative.as_str().contains('/') {
+                    continue;
+                }
+                let name = target.relative.as_str();
+                if !is_plugin_name(name) {
+                    continue;
+                }
+                let key = name.to_ascii_lowercase();
+                if winners.get(&key) != Some(&member.mod_id.get()) || !seen.insert(key) {
+                    continue;
+                }
+                let path = self.mod_plugin_path(member.mod_id, &target.relative)?;
+                let bytes = fs::read(&path).map_err(|_| {
+                    WireError::with_message(
+                        Code::UnsupportedTarget,
+                        format!("the reviewed plugin {name} could not be read"),
+                    )
+                })?;
+                let facts = skyrim_se::read_plugin_facts(&bytes).map_err(|_| {
+                    WireError::with_message(
+                        Code::UnsupportedTarget,
+                        format!("the reviewed plugin {name} has no readable TES4 header"),
+                    )
+                })?;
+                managed.push(skyrim_se::ManagedPlugin {
+                    name: name.to_owned(),
+                    facts,
+                });
+            }
+        }
+
+        let live_path = binding
+            .resolve_leaf(
+                RootRole::PluginSettings,
+                &RelativePath::parse(game.plugin_file).unwrap(),
+            )
+            .map_err(root_error)?
+            .path;
+        let live = match fs::read(&live_path) {
+            Ok(bytes) => skyrim_se::parse_plugins_txt(&bytes).map_err(plugin_error)?,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => skyrim_se::LivePlugins {
+                entries: Vec::new(),
+                ignored: Vec::new(),
+            },
+            Err(_) => return Err(WireError::new(Code::Io)),
+        };
+        let generated = skyrim_se::generate_plugins_txt(&loadorder, &managed, &live, &implicit)
+            .map_err(plugin_error)?;
+
+        let mut files = Vec::new();
+        files.push(settings_file(
+            RootRole::PluginSettings,
+            game.plugin_file,
+            generated.bytes,
+        ));
+        let directory = self
+            .catalog
+            .profile_path_for(profile.get())
+            .map_err(import_error)?;
+        for ini in game.ini_files {
+            match fs::read(directory.join(ini)) {
+                Ok(bytes) => files.push(settings_file(RootRole::GameIni, ini, bytes)),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(_) => return Err(WireError::new(Code::Io)),
+            }
+        }
+        let seal = self.settings_current_seal(selected, game, profile, inputs.inventory)?;
+        Ok((
+            SettingsInputs { roots, files, seal },
+            generated.ignored_live,
+        ))
+    }
+
+    fn mod_plugin_path(
+        &self,
+        mod_id: marduk_core::ids::ModId,
+        relative: &RelativePath,
+    ) -> Result<PathBuf, WireError> {
+        let mut path = self.app_data.join("mods").join(mod_id.get().to_string());
+        for component in relative.as_str().split('/') {
+            path = resolve_component(&path, component).map_err(|_| {
+                WireError::with_message(
+                    Code::UnsupportedTarget,
+                    format!("the reviewed plugin {relative:?} is unavailable"),
+                )
+            })?;
+        }
+        Ok(path)
+    }
+
+    /// The profile plugin rows and `at` token. It reads only the profile
+    /// loadorder and the reviewed inventory; the live file is not consulted.
+    fn plugin_rows(
+        &mut self,
+        selected: &SelectedInstallation,
+        profile_id: u64,
+    ) -> Result<(String, Vec<PluginEntry>), WireError> {
+        let game = game(&selected.game_key)?;
+        let profile = ProfileId::new(profile_id);
+        let snapshot = self
+            .catalog
+            .named_profile(profile)
+            .map_err(import_error)?
+            .snapshot;
+        let inputs = self
+            .catalog
+            .deployment_inputs(profile)
+            .map_err(import_error)?;
+        let loadorder_bytes = self
+            .catalog
+            .read_loadorder(profile_id)
+            .map_err(import_error)?;
+        let loadorder = skyrim_se::parse_loadorder(&loadorder_bytes).map_err(plugin_error)?;
+        let ccc = match fs::read(selected.locator.join("Skyrim.ccc")) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+            Err(_) => return Err(WireError::new(Code::Io)),
+        };
+        let implicit = skyrim_se::implicit_plugins(&ccc).map_err(plugin_error)?;
+        let managed = self.managed_plugins(game, &snapshot, &inputs)?;
+        let rows =
+            skyrim_se::effective_plugins(&loadorder, &managed, &implicit).map_err(plugin_error)?;
+        Ok((
+            sha256_hex(&loadorder_bytes),
+            rows.into_iter()
+                .map(|row| PluginEntry {
+                    name: row.name,
+                    enabled: row.enabled,
+                    implicit: row.implicit,
+                })
+                .collect(),
+        ))
+    }
+
+    fn plugin_view(
+        &mut self,
+        installation_id: u64,
+        profile_id: u64,
+    ) -> Result<PluginView, WireError> {
+        let selected = self.installation(installation_id)?;
+        let view = self
+            .catalog
+            .profile_view(profile_id)
+            .map_err(import_error)?;
+        if view.header.installation_id != installation_id {
+            return Err(WireError::new(Code::InvalidRequest));
+        }
+        let game = game(&selected.game_key)?;
+        let (at, profile) = self.plugin_rows(&selected, profile_id)?;
+        let paths = self.selected_settings_paths(&selected, game)?;
+        let binding = marduk_platform::settings::bind_settings(&paths.plugins, &paths.ini)
+            .map_err(root_error)?;
+        let live_path = binding
+            .resolve_leaf(
+                RootRole::PluginSettings,
+                &RelativePath::parse(game.plugin_file).unwrap(),
+            )
+            .map_err(root_error)?
+            .path;
+        let live = match fs::read(&live_path) {
+            Ok(bytes) => {
+                let parsed = skyrim_se::parse_plugins_txt(&bytes).map_err(plugin_error)?;
+                PluginLive {
+                    absent: false,
+                    entries: parsed
+                        .entries
+                        .into_iter()
+                        .map(|entry| PluginEntry {
+                            name: entry.name,
+                            enabled: entry.enabled,
+                            implicit: false,
+                        })
+                        .collect(),
+                }
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => PluginLive {
+                absent: true,
+                entries: Vec::new(),
+            },
+            Err(_) => return Err(WireError::new(Code::Io)),
+        };
+        Ok(PluginView { at, profile, live })
+    }
+
+    fn plugin_edit(
+        &mut self,
+        installation_id: u64,
+        profile_id: u64,
+        at: &str,
+        entries: &[PluginEntryArgs],
+    ) -> Result<PluginView, WireError> {
+        let selected = self.installation(installation_id)?;
+        let view = self
+            .catalog
+            .profile_view(profile_id)
+            .map_err(import_error)?;
+        if view.header.installation_id != installation_id {
+            return Err(WireError::new(Code::InvalidRequest));
+        }
+        let game = game(&selected.game_key)?;
+        let profile = ProfileId::new(profile_id);
+        let (current_at, current_rows) = self.plugin_rows(&selected, profile_id)?;
+        if current_at != at {
+            return Err(WireError::new(Code::StalePlan));
+        }
+        let current = PluginView {
+            at: current_at,
+            profile: current_rows,
+            live: PluginLive {
+                absent: true,
+                entries: Vec::new(),
+            },
+        };
+        let current_inputs = self
+            .catalog
+            .deployment_inputs(profile)
+            .map_err(import_error)?;
+        let snapshot = self
+            .catalog
+            .named_profile(profile)
+            .map_err(import_error)?
+            .snapshot;
+        let implicit_names: std::collections::BTreeSet<String> = current
+            .profile
+            .iter()
+            .filter(|row| row.implicit)
+            .map(|row| row.name.to_ascii_lowercase())
+            .collect();
+        let expected: std::collections::BTreeSet<String> = current
+            .profile
+            .iter()
+            .filter(|row| !row.implicit)
+            .map(|row| row.name.to_ascii_lowercase())
+            .collect();
+        let mut seen = std::collections::BTreeSet::new();
+        let mut ordered = Vec::with_capacity(entries.len());
+        for entry in entries {
+            let key = entry.name.to_ascii_lowercase();
+            if implicit_names.contains(&key) || !seen.insert(key.clone()) {
+                return Err(WireError::new(Code::InvalidOrder));
+            }
+            ordered.push(skyrim_se::LoadOrderEntry {
+                name: entry.name.clone(),
+                enabled: entry.enabled,
+            });
+        }
+        if seen != expected {
+            return Err(WireError::new(Code::InvalidOrder));
+        }
+        let _ = (&game, &snapshot, &current_inputs);
+        let bytes = skyrim_se::render_loadorder(&ordered);
+        self.catalog
+            .write_loadorder(profile_id, at, &bytes)
+            .map_err(edit_error)?;
+        self.plugin_view(installation_id, profile_id)
+    }
+
+    fn managed_plugins(
+        &self,
+        game: &GameDefinition,
+        snapshot: &ProfileSnapshot,
+        inputs: &marduk_core::resolve::ResolvedInputs,
+    ) -> Result<Vec<skyrim_se::ManagedPlugin>, WireError> {
+        let _ = game;
+        let resolved = marduk_core::resolve::resolve_files(snapshot, inputs)
+            .map_err(|_| WireError::new(Code::StalePlan))?;
+        let mut winners: BTreeMap<String, u64> = BTreeMap::new();
+        for entry in &resolved.entries {
+            if entry.target.root != RootRole::Data || entry.target.relative.as_str().contains('/') {
+                continue;
+            }
+            if !is_plugin_name(entry.target.relative.as_str()) {
+                continue;
+            }
+            if let Some(candidate) = entry.candidates.last() {
+                winners.insert(
+                    entry.target.relative.as_str().to_ascii_lowercase(),
+                    candidate.mod_id.get(),
+                );
+            }
+        }
+        let mut managed = Vec::new();
+        let mut seen = std::collections::BTreeSet::new();
+        for member in snapshot.members.iter().filter(|member| member.enabled) {
+            let Some(manifest) = inputs.manifests.get(&member.mod_id) else {
+                continue;
+            };
+            for target in manifest {
+                if target.root != RootRole::Data || target.relative.as_str().contains('/') {
+                    continue;
+                }
+                let name = target.relative.as_str();
+                if !is_plugin_name(name) {
+                    continue;
+                }
+                let key = name.to_ascii_lowercase();
+                if winners.get(&key) != Some(&member.mod_id.get()) || !seen.insert(key) {
+                    continue;
+                }
+                let path = self.mod_plugin_path(member.mod_id, &target.relative)?;
+                let bytes = fs::read(&path).map_err(|_| {
+                    WireError::with_message(
+                        Code::UnsupportedTarget,
+                        format!("the reviewed plugin {name} could not be read"),
+                    )
+                })?;
+                let facts = skyrim_se::read_plugin_facts(&bytes).map_err(|_| {
+                    WireError::with_message(
+                        Code::UnsupportedTarget,
+                        format!("the reviewed plugin {name} has no readable TES4 header"),
+                    )
+                })?;
+                managed.push(skyrim_se::ManagedPlugin {
+                    name: name.to_owned(),
+                    facts,
+                });
+            }
+        }
+        Ok(managed)
+    }
+
     fn deploy_preview(
         &mut self,
         revision: ProfileRevision,
@@ -1816,7 +2449,15 @@ impl Workspace {
         settings: &'static str,
     ) -> Result<Preview, WireError> {
         self.require_native_effects(&selected, binding)?;
-        let mut port = self.native_effects(&selected, mode)?;
+        let requested =
+            DeploymentSettings::parse(settings).ok_or_else(full_settings_unsupported)?;
+        let game = game(&selected.game_key)?;
+        let settings_paths = if requested == DeploymentSettings::Full {
+            Some(self.selected_settings_paths(&selected, game)?)
+        } else {
+            None
+        };
+        let mut port = self.native_effects(&selected, mode, settings_paths)?;
         let profile = self.current_profile()?;
         let named = self.catalog.named_profile(profile).map_err(import_error)?;
         if named.snapshot.revision != revision {
@@ -1826,7 +2467,14 @@ impl Workspace {
             .catalog
             .deployment_inputs(profile)
             .map_err(import_error)?;
-        let plan = marduk_core::deployment::preview_deployment_mode(
+        let (settings_inputs, ignored_live_entries) = if requested == DeploymentSettings::Full {
+            let (reviewed, ignored) =
+                self.reviewed_settings(&selected, game, profile, &named.snapshot, &inputs)?;
+            (Some(reviewed), ignored)
+        } else {
+            (None, Vec::new())
+        };
+        let plan = marduk_core::deployment::preview_deployment_with_settings(
             &mut self.journal,
             &mut port,
             &named.snapshot,
@@ -1834,8 +2482,8 @@ impl Workspace {
             &selected.installation,
             &selected.data,
             mode,
-            marduk_core::deployment::DeploymentSettings::parse(settings)
-                .ok_or_else(full_settings_unsupported)?,
+            requested,
+            settings_inputs,
         )
         .map_err(deploy_error)?;
         // Rebuild the candidate list from the same resolver inputs. The plan
@@ -1847,7 +2495,11 @@ impl Workspace {
         let files = plan
             .intents
             .iter()
+            .filter(|intent| intent.target.target.root == RootRole::Data)
             .map(|intent| {
+                let source = intent
+                    .source()
+                    .ok_or_else(|| WireError::new(Code::StalePlan))?;
                 let entry = resolved
                     .entries
                     .iter()
@@ -1859,7 +2511,7 @@ impl Workspace {
                     .candidates
                     .last()
                     .ok_or_else(|| WireError::new(Code::StalePlan))?;
-                if winner.mod_id != intent.source.mod_id {
+                if winner.mod_id != source.mod_id {
                     return Err(WireError::new(Code::StalePlan));
                 }
                 Ok(PreviewFile {
@@ -1877,6 +2529,24 @@ impl Workspace {
                 })
             })
             .collect::<Result<Vec<_>, WireError>>()?;
+        let mut plugins = None;
+        let mut ini = Vec::new();
+        for intent in &plan.intents {
+            let IntentPayload::Settings(payload) = &intent.payload else {
+                continue;
+            };
+            let setting = PreviewSetting {
+                role: Role::of(intent.target.target.root),
+                path: intent.target.target.relative.as_str().to_owned(),
+                sha256: hex(&payload.sha256),
+                len: payload.len,
+            };
+            match intent.target.target.root {
+                RootRole::PluginSettings => plugins = Some(setting),
+                RootRole::GameIni => ini.push(setting),
+                RootRole::Data => {}
+            }
+        }
         Ok(Preview {
             id: Some(decimal(plan.id.get())),
             profile_id: decimal(plan.profile.get()),
@@ -1886,6 +2556,9 @@ impl Workspace {
             mode: plan.mode.as_str().to_owned(),
             settings: plan.settings.as_str().to_owned(),
             files,
+            plugins,
+            ini,
+            ignored_live_entries,
             blockers: Vec::new(),
         })
     }
@@ -1931,7 +2604,27 @@ impl Workspace {
         if current != stored.profile.get() {
             return Err(WireError::new(Code::StalePlan));
         }
-        let mut port = self.native_effects(&selected, stored.mode)?;
+        let game = game(&selected.game_key)?;
+        let settings_paths = if stored.settings == DeploymentSettings::Full {
+            let paths = self.selected_settings_paths(&selected, game)?;
+            if let Some(label) = self.settings_shared_label(&selected, &paths)? {
+                return Err(Self::settings_refusal(label));
+            }
+            let inputs = self
+                .catalog
+                .deployment_inputs(stored.profile)
+                .map_err(import_error)?;
+            let seal =
+                self.settings_current_seal(&selected, game, stored.profile, stored.inventory)?;
+            if stored.settings_roots.is_none() || stored.settings_seal != Some(seal) {
+                return Err(WireError::new(Code::StalePlan));
+            }
+            let _ = inputs;
+            Some(paths)
+        } else {
+            None
+        };
+        let mut port = self.native_effects(&selected, stored.mode, settings_paths)?;
         // Validate the reviewed revision, inventory, targets and sources before
         // publishing an owned marker: a refused plan must not leave one behind.
         marduk_core::deployment::preflight_deployment(&mut self.journal, &mut port, plan)
@@ -1951,7 +2644,7 @@ impl Workspace {
         );
         self.clear_marker_if_idle(&binding, &selected)?;
         let status = committed.map_err(deploy_error)?;
-        Ok(operation(status))
+        Ok(self.operation_with_reports(status, &mut port))
     }
 
     fn restore_generation(&mut self) -> Result<RestoreResult, WireError> {
@@ -2016,12 +2709,14 @@ impl Workspace {
         let binding = binding?;
         self.require_native_effects(&selected, &binding)?;
         let generation = state.active.expect("an active generation was checked");
-        let mode = self
-            .journal
-            .generation(generation)
-            .map_err(deploy_error)?
-            .mode;
-        let mut port = self.native_effects(&selected, mode)?;
+        let record = self.journal.generation(generation).map_err(deploy_error)?;
+        let game = game(&selected.game_key)?;
+        let settings_paths = if record.settings.is_some() {
+            Some(self.selected_settings_paths(&selected, game)?)
+        } else {
+            None
+        };
+        let mut port = self.native_effects(&selected, record.mode, settings_paths)?;
         match marduk_core::deployment::restore_with_progress(
             &mut self.journal,
             &mut port,
@@ -2039,7 +2734,7 @@ impl Workspace {
                     feed.emit(StepEvent::terminal(&status).expect("completed restore"));
                 }
                 Ok(RestoreResult::Operation {
-                    operation: operation(status),
+                    operation: self.operation_with_reports(status, &mut port),
                 })
             }
             Err(DeployError::NoActiveDeployment) => Ok(RestoreResult::NoActiveDeployment {
@@ -2182,10 +2877,27 @@ impl Workspace {
         &self,
         selected: &SelectedInstallation,
         mode: DeploymentMode,
+        settings: Option<marduk_platform::steam::SettingsPaths>,
     ) -> Result<NativeEffects, WireError> {
         let game = game(&selected.game_key)?;
-        NativeEffects::open_with_mode(&self.app_data, &selected.locator, game.layout, mode)
-            .map_err(deploy_error)
+        let mut port = NativeEffects::open_with_mode_and_settings(
+            &self.app_data,
+            &selected.locator,
+            game.layout,
+            mode,
+            settings,
+        )
+        .map_err(deploy_error)?;
+        if self
+            .proof_capture_failure
+            .swap(false, std::sync::atomic::Ordering::SeqCst)
+        {
+            port.proof_fail_next_capture();
+        }
+        if let Some(hook) = self.proof_before_effect {
+            port.proof_before_effect(hook);
+        }
+        Ok(port)
     }
 
     /// Proof-lane preview that bypasses the client availability gate.
@@ -2245,11 +2957,20 @@ impl Workspace {
             return Ok(None);
         }
         self.require_native_effects(&selected, &binding)?;
-        let mode = self
+        let pending = state.pending.expect("a pending operation was checked");
+        let mode = self.journal.operation_mode(pending).map_err(deploy_error)?;
+        let game = game(&selected.game_key)?;
+        let settings_paths = if self
             .journal
-            .operation_mode(state.pending.expect("a pending operation was checked"))
-            .map_err(deploy_error)?;
-        let mut port = self.native_effects(&selected, mode)?;
+            .operation_settings(pending)
+            .map_err(deploy_error)?
+            .is_some()
+        {
+            Some(self.selected_settings_paths(&selected, game)?)
+        } else {
+            None
+        };
+        let mut port = self.native_effects(&selected, mode, settings_paths)?;
         let recovered = marduk_core::recovery::recover_pending(
             &mut self.journal,
             &mut port,
@@ -2264,7 +2985,7 @@ impl Workspace {
                 if matches!(owner, DeploymentOwner::Owned(_)) {
                     self.clear_marker_if_idle(&binding, &selected)?;
                 }
-                Ok(status.map(operation))
+                Ok(status.map(|status| self.operation_with_reports(status, &mut port)))
             }
             Err(error) => Err(deploy_error(error)),
         }
@@ -2300,6 +3021,33 @@ impl Workspace {
         self.settings_roles = Some(roles);
     }
 
+    /// Supply verified settings directories for one synthetic registration.
+    #[doc(hidden)]
+    pub fn proof_set_settings_paths(
+        &mut self,
+        installation_id: u64,
+        plugins: PathBuf,
+        ini: PathBuf,
+    ) {
+        self.proof_settings.insert(
+            installation_id,
+            marduk_platform::steam::SettingsPaths { plugins, ini },
+        );
+    }
+
+    /// Fail the next live save-back once.
+    #[doc(hidden)]
+    pub fn proof_fail_next_capture(&mut self) {
+        self.proof_capture_failure
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// Run a hook immediately before a public effect.
+    #[doc(hidden)]
+    pub fn proof_set_before_effect(&mut self, hook: fn()) {
+        self.proof_before_effect = Some(hook);
+    }
+
     /// Select the launch target for a synthetic fixture. Production always uses
     /// the game definition; the proof lane keeps the native route covered with
     /// an inert executable.
@@ -2325,13 +3073,80 @@ impl Workspace {
         self.game_target.unwrap_or(definition.target)
     }
 
+    /// Build the client operation DTO plus the operation-owned locations of
+    /// retained settings bytes and recorded save-back attempts.
+    fn operation_with_reports(
+        &mut self,
+        status: OperationStatus,
+        port: &mut NativeEffects,
+    ) -> Operation {
+        let id = status.id;
+        let mut dto = operation(status.clone());
+        let Ok(steps) = self.journal.steps(id) else {
+            return dto;
+        };
+        for retained in &status.retained {
+            let row = steps
+                .iter()
+                .find(|row| row.prepared.ordinal == retained.ordinal());
+            let Some(row) = row else {
+                continue;
+            };
+            let step = match retained.direction() {
+                StepDirection::Forward => &row.prepared,
+                StepDirection::Undo => match &row.undo {
+                    Some(undo) => undo,
+                    None => continue,
+                },
+            };
+            let Some(path) = port.retained_location(step, *retained) else {
+                continue;
+            };
+            dto.retained_files.push(RetainedFile {
+                operation_id: decimal(id.get()),
+                ordinal: retained.ordinal(),
+                direction: match retained.direction() {
+                    StepDirection::Forward => Direction::Forward,
+                    StepDirection::Undo => Direction::Undo,
+                },
+                slot: match retained.slot() {
+                    BackupSlot::Original => Slot::Original,
+                    BackupSlot::Step => Slot::Step,
+                    BackupSlot::Displaced => Slot::Displaced,
+                    BackupSlot::AlternateDisplaced => Slot::Alternate,
+                    BackupSlot::StageDisplaced => Slot::Stage,
+                },
+                role: Role::of(step.spec.target.target.root),
+                path: path.display().to_string(),
+            });
+        }
+        dto.captures = self.capture_views(id);
+        dto
+    }
+
+    fn capture_views(&mut self, id: OperationId) -> Vec<CaptureView> {
+        self.journal
+            .captures(id)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|capture| CaptureView {
+                role: Role::of(capture.role),
+                path: capture.leaf,
+                phase: capture.phase.as_str().to_owned(),
+                retained: capture.retained,
+            })
+            .collect()
+    }
+
     fn operation(&mut self, args: OperationArgs) -> Result<Operation, WireError> {
         let id = marduk_core::deployment::OperationId::try_from_u64(parse_id(&args.operation_id)?)
             .map_err(|_| WireError::new(Code::InvalidRequest))?;
         let status = Journal::status(&mut self.journal, id)
             .map_err(deploy_error)?
             .ok_or_else(|| WireError::new(Code::UnknownOperation))?;
-        Ok(operation(status))
+        let mut dto = operation(status);
+        dto.captures = self.capture_views(id);
+        Ok(dto)
     }
 }
 
@@ -2536,6 +3351,29 @@ struct EditModlistArgs {
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct PluginViewArgs {
+    installation_id: String,
+    profile_id: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct PluginEntryArgs {
+    name: String,
+    enabled: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct PluginEditArgs {
+    installation_id: String,
+    profile_id: String,
+    at: String,
+    entries: Vec<PluginEntryArgs>,
+}
+
+#[derive(Deserialize)]
 #[serde(
     tag = "kind",
     rename_all = "snake_case",
@@ -2652,6 +3490,72 @@ fn json<T: Serialize>(value: T) -> Result<Value, WireError> {
 
 fn decimal(value: u64) -> String {
     value.to_string()
+}
+
+fn is_plugin_name(name: &str) -> bool {
+    name.rsplit_once('.')
+        .map(|(_, extension)| {
+            extension.eq_ignore_ascii_case("esp")
+                || extension.eq_ignore_ascii_case("esm")
+                || extension.eq_ignore_ascii_case("esl")
+        })
+        .unwrap_or(false)
+        && !name.contains('/')
+}
+
+fn settings_file(role: RootRole, name: &str, bytes: Vec<u8>) -> SettingsFile {
+    SettingsFile {
+        role,
+        relative: RelativePath::parse(name)
+            .expect("a game settings name is one ordinary component"),
+        sha256: sha256(&bytes),
+        len: bytes.len() as u64,
+        bytes,
+    }
+}
+
+fn sha256(bytes: &[u8]) -> [u8; 32] {
+    let mut digest = Sha256::new();
+    digest.update(bytes);
+    digest.finalize().into()
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    hex(&sha256(bytes))
+}
+
+fn plugin_error(error: skyrim_se::PluginError) -> WireError {
+    match error {
+        skyrim_se::PluginError::InvalidOrder => WireError::new(Code::InvalidOrder),
+        skyrim_se::PluginError::MissingPrerequisite => WireError::new(Code::MissingPrerequisite),
+        skyrim_se::PluginError::UnsupportedTarget => WireError::new(Code::UnsupportedTarget),
+    }
+}
+
+/// Resolve one installed component by its exact spelling or a unique
+/// case-insensitive match. Two aliases are refused.
+fn resolve_component(directory: &Path, component: &str) -> Result<PathBuf, ()> {
+    let exact = directory.join(component);
+    match fs::symlink_metadata(&exact) {
+        Ok(_) => return Ok(exact),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(_) => return Err(()),
+    }
+    let mut found = None;
+    for entry in fs::read_dir(directory).map_err(|_| ())? {
+        let entry = entry.map_err(|_| ())?;
+        let name = entry.file_name();
+        if name
+            .to_str()
+            .is_some_and(|name| name.eq_ignore_ascii_case(component))
+        {
+            if found.is_some() {
+                return Err(());
+            }
+            found = Some(name);
+        }
+    }
+    found.map(|name| directory.join(name)).ok_or(())
 }
 
 fn parse_revision(value: &str) -> Result<ProfileRevision, WireError> {
@@ -2871,6 +3775,8 @@ fn operation(status: OperationStatus) -> Operation {
             }
         }),
         retained: status.retained.into_iter().filter_map(retained).collect(),
+        retained_files: Vec::new(),
+        captures: Vec::new(),
     }
 }
 
@@ -2992,7 +3898,7 @@ fn full_settings_unsupported() -> WireError {
             reason: ReasonDto::Configuration,
         }),
         message: Some(
-            "full settings transfer is not implemented; the qualified plugins.txt/INI settings route is required (D01/H01), so request assets_only"
+            "full settings transfer requires a verified plugins.txt/INI settings route; register the installation from Steam or request assets_only explicitly"
                 .to_owned(),
         ),
     }
@@ -3114,6 +4020,8 @@ fn deploy_error(error: DeployError) -> WireError {
         DeployError::TargetUnavailable => WireError::new(Code::TargetUnavailable),
         DeployError::UnsupportedTarget => WireError::new(Code::UnsupportedTarget),
         DeployError::InvalidPath => WireError::new(Code::InvalidPath),
+        DeployError::InvalidOrder => WireError::new(Code::InvalidOrder),
+        DeployError::MissingPrerequisite => WireError::new(Code::MissingPrerequisite),
         DeployError::RecoveryConflict => WireError::new(Code::RecoveryConflict),
         DeployError::UnknownOperation => WireError::new(Code::UnknownOperation),
         DeployError::NoActiveDeployment => WireError::new(Code::NoActiveDeployment),
@@ -3584,6 +4492,8 @@ mod wire_fixture {
                     slot: Slot::Alternate,
                 },
             ],
+            retained_files: Vec::new(),
+            captures: Vec::new(),
         }
     }
 
@@ -3640,6 +4550,8 @@ mod wire_fixture {
                     direction: Direction::Forward,
                     slot: Slot::Original,
                 }],
+                retained_files: Vec::new(),
+                captures: Vec::new(),
             }),
             active_generation_id: Some("9223372036854775804".to_owned()),
             deployment: Some(DeploymentInfo {
@@ -3857,6 +4769,9 @@ mod wire_fixture {
                 candidates: vec![LARGE_C.to_owned(), LARGE_E.to_owned()],
                 needs_backup: true,
             }],
+            plugins: None,
+            ini: Vec::new(),
+            ignored_live_entries: Vec::new(),
             blockers: vec![
                 WireError::with_detail(
                     Code::InvalidPath,

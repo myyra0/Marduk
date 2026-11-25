@@ -167,3 +167,39 @@ fn previous_catalog_is_refused_without_modification() {
     assert_eq!(after_marker, MARKER);
     assert_eq!(after_revision, revision);
 }
+
+#[test]
+fn version_nine_catalog_is_refused_without_modification() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("catalog");
+    fs::create_dir(&root).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    let path = root.join("catalog.sqlite3");
+    let connection = Connection::open(&path).unwrap();
+    connection
+        .execute_batch(
+            "CREATE TABLE previous_layout_marker (
+                 singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+                 body BLOB NOT NULL
+             ) STRICT;
+             INSERT INTO previous_layout_marker VALUES (1, x'7639');",
+        )
+        .unwrap();
+    connection.pragma_update(None, "user_version", 9).unwrap();
+    drop(connection);
+    let before = fs::read(&path).unwrap();
+    assert!(
+        Catalog::open(&root).is_err(),
+        "a version 9 catalog is refused"
+    );
+    assert_eq!(fs::read(&path).unwrap(), before);
+    let check = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+    let version: i64 = check
+        .pragma_query_value(None, "user_version", |row| row.get(0))
+        .unwrap();
+    assert_eq!(version, 9);
+}

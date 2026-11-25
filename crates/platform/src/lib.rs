@@ -66,6 +66,7 @@ pub use deployment_marker::{DEPLOYMENT_MARKER, DeploymentOwner};
 pub mod library_stage;
 #[doc(hidden)]
 pub mod native_proof;
+pub mod settings;
 pub mod steam;
 
 /// Open an application-owned directory without following a final link or

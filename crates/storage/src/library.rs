@@ -585,6 +585,40 @@ impl Catalog {
         Ok(live_inputs(&self.root, &self.root_handle, &self.connection, profile)?.1)
     }
 
+    /// The verified directory of one registered profile.
+    pub fn profile_path_for(&mut self, profile_id: u64) -> Result<PathBuf, ImportError> {
+        let registration = self.registration(profile_id)?;
+        self.profile_directory(&registration)
+    }
+
+    /// The exact bytes of the profile's `loadorder.txt`.
+    pub fn read_loadorder(&mut self, profile_id: u64) -> Result<Vec<u8>, ImportError> {
+        let directory = self.profile_path_for(profile_id)?;
+        crate::profile_files::read_checked(&directory.join(LOADORDER_FILE)).map_err(profile_error)
+    }
+
+    /// Publish a complete `loadorder.txt`, checking the profile lock and the
+    /// caller's exact byte token. It never touches the live game file.
+    pub fn write_loadorder(
+        &mut self,
+        profile_id: u64,
+        expected_at: &str,
+        bytes: &[u8],
+    ) -> Result<(), ProfileEditError> {
+        let _guard = self.lock_edit()?;
+        let registration = self.edit_registration(profile_id)?;
+        let directory = self
+            .profile_directory(&registration)
+            .map_err(|_| ProfileEditError::Storage)?;
+        let profile = read_profile(&directory).map_err(edit_file_error)?;
+        if profile.value.locked {
+            return Err(ProfileEditError::ProfileLocked);
+        }
+        crate::profile_files::write_loadorder(&directory, expected_at, bytes)
+            .map_err(edit_file_error)?;
+        Ok(())
+    }
+
     /// The scoped token of the profile's current `modlist.toml`.
     pub fn profile_token(&self, profile: ProfileId) -> Result<ProfileRevision, ImportError> {
         let registration = self.registration(profile.get())?;

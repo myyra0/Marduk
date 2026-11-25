@@ -319,6 +319,7 @@ impl CopyEffects for MemEffects {
         ordinal: u32,
         direction: StepDirection,
         intent: &StepSpec,
+        _settings: Option<&[u8]>,
     ) -> Result<PreparedStep, DeployError> {
         let path = intent.target.target.relative.as_str();
         let current = match (&intent.pre, self.public.get(path)) {
@@ -348,6 +349,7 @@ impl CopyEffects for MemEffects {
         };
         let output = match &spec.output {
             StepOutput::Absent => None,
+            StepOutput::Settings(_) => return Err(DeployError::UnsupportedTarget),
             StepOutput::Source(source) => Some(MemFile {
                 bytes: self
                     .sources
@@ -468,7 +470,7 @@ impl CopyEffects for MemEffects {
 fn intent() -> FileIntent {
     FileIntent {
         target: bound(),
-        source: source_ref(),
+        payload: marduk_core::deployment::IntentPayload::Library(source_ref()),
         original: PreState::Regular(fingerprint(BASE, 10)),
     }
 }
@@ -713,6 +715,7 @@ fn recovery_reexecutes_a_reverted_applied_restore_step() {
             installation: root(1),
             data: root(2),
             generation,
+            settings: None,
         })
         .unwrap();
     let step = PreparedStep {

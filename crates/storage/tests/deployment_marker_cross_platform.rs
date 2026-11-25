@@ -324,7 +324,7 @@ fn unrecorded_slots_are_quarantined_but_recorded_slots_refuse_prepare() {
             marduk_core::deployment::DeploymentSettings::AssetsOnly,
             vec![FileIntent {
                 target: bound.clone(),
-                source: source.clone(),
+                payload: marduk_core::deployment::IntentPayload::Library(source.clone()),
                 original: PreState::Regular(expected.clone()),
             }],
         )
@@ -340,9 +340,12 @@ fn unrecorded_slots_are_quarantined_but_recorded_slots_refuse_prepare() {
         output: StepOutput::Source(source),
     };
     let directory = fixture.effect_dir(op, 0);
-    port.prepare(op, 0, StepDirection::Forward, &spec).unwrap();
+    port.prepare(op, 0, StepDirection::Forward, &spec, None)
+        .unwrap();
     fs::write(directory.join("stage.quarantine-0"), b"older evidence").unwrap();
-    let prepared = port.prepare(op, 0, StepDirection::Forward, &spec).unwrap();
+    let prepared = port
+        .prepare(op, 0, StepDirection::Forward, &spec, None)
+        .unwrap();
     assert_eq!(
         fs::read(directory.join("stage.quarantine-0")).unwrap(),
         b"older evidence"
@@ -359,7 +362,7 @@ fn unrecorded_slots_are_quarantined_but_recorded_slots_refuse_prepare() {
     assert_eq!(fs::read(directory.join("stage")).unwrap(), POST);
     journal.seal(op, vec![prepared]).unwrap();
     assert_eq!(
-        port.prepare(op, 0, StepDirection::Forward, &spec)
+        port.prepare(op, 0, StepDirection::Forward, &spec, None)
             .unwrap_err(),
         DeployError::RecoveryConflict
     );

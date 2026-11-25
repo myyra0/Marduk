@@ -388,7 +388,10 @@ fn one_step_apply_before_ack_recovers_once_and_preserves_bytes() {
         port.verify_root(&plan.installation, &plan.data).unwrap();
         let intent = plan.intents[0].clone();
         let source = port
-            .source(intent.source.mod_id, &intent.source.path)
+            .source(
+                intent.source().unwrap().mod_id,
+                &intent.source().unwrap().path,
+            )
             .unwrap();
         let spec = StepSpec {
             target: intent.target.clone(),
@@ -399,7 +402,9 @@ fn one_step_apply_before_ack_recovers_once_and_preserves_bytes() {
             pre: intent.original.clone(),
             output: StepOutput::Source(source),
         };
-        let step = port.prepare(op, 0, StepDirection::Forward, &spec).unwrap();
+        let step = port
+            .prepare(op, 0, StepDirection::Forward, &spec, None)
+            .unwrap();
         journal.seal(op, vec![step.clone()]).unwrap();
         journal
             .set_phase(op, Phase::Prepared, Phase::Applying)
@@ -526,8 +531,9 @@ fn hardlink_interrupted_exchange_recovers_through_the_route() {
                             backup: None,
                         },
                         pre: intent.original.clone(),
-                        output: StepOutput::Source(intent.source.clone()),
+                        output: StepOutput::Source(intent.source().unwrap().clone()),
                     },
+                    None,
                 )
                 .unwrap(),
             );

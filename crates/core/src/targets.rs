@@ -7,13 +7,41 @@
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RootRole {
     Data,
+    /// The verified directory holding `plugins.txt`.
+    PluginSettings,
+    /// The verified directory holding the game INIs.
+    GameIni,
 }
 
 impl RootRole {
+    /// The durable token stored with a plan intent and operation step.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Data => "data",
+            Self::PluginSettings => "plugin_settings",
+            Self::GameIni => "game_ini",
+        }
+    }
+
+    pub fn from_token(token: &str) -> Option<Self> {
+        match token {
+            "data" => Some(Self::Data),
+            "plugin_settings" => Some(Self::PluginSettings),
+            "game_ini" => Some(Self::GameIni),
+            _ => None,
+        }
+    }
+
+    pub fn is_settings(self) -> bool {
+        !matches!(self, Self::Data)
+    }
+
     /// Canonical sort identity; keeps ordering out of the public role type.
     pub(crate) fn canonical_key(self) -> u8 {
         match self {
             Self::Data => 0,
+            Self::PluginSettings => 1,
+            Self::GameIni => 2,
         }
     }
 }
