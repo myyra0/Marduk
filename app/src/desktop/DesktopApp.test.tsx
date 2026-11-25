@@ -4,7 +4,12 @@ import { describe, expect, it } from 'vitest';
 
 import { createDemoApi } from '../data/demoApi';
 import { createTransportApi } from '../data/transportApi';
-import { createStubTransport, fixturePreview, fixtureStatus } from '../test/fixtureTransport';
+import {
+  createStubTransport,
+  fixturePluginView,
+  fixturePreview,
+  fixtureStatus,
+} from '../test/fixtureTransport';
 import { DesktopApp } from './DesktopApp';
 
 async function renderWorkspace() {
@@ -204,6 +209,128 @@ describe('desktop workspace', () => {
         { name: 'Two.esp', enabled: true },
       ],
     });
+  });
+
+  it('refreshes the plugin projection from the workspace', async () => {
+    const user = userEvent.setup();
+    const { transport, calls } = createStubTransport({
+      async status() {
+        return { ok: true, result: { ...fixtureStatus(), pending: null } };
+      },
+    });
+    render(<DesktopApp api={createTransportApi(transport)} />);
+    await screen.findByRole('option', { name: /Weather overhaul/i });
+    await user.click(screen.getByRole('tab', { name: 'Plugins' }));
+    await screen.findByText('One.esp');
+
+    const before = calls.filter((call) => call.command === 'plugin_view').length;
+    await user.click(screen.getByRole('button', { name: 'Refresh plugins' }));
+
+    await waitFor(() =>
+      expect(
+        calls.filter((call) => call.command === 'plugin_view').length,
+      ).toBeGreaterThan(before),
+    );
+  });
+
+  it('disables moving the first managed plugin above the implicit rows', async () => {
+    const user = userEvent.setup();
+    const { transport, calls } = createStubTransport({
+      async status() {
+        return { ok: true, result: { ...fixtureStatus(), pending: null } };
+      },
+    });
+    render(<DesktopApp api={createTransportApi(transport)} />);
+    await screen.findByRole('option', { name: /Weather overhaul/i });
+    await user.click(screen.getByRole('tab', { name: 'Plugins' }));
+
+    const up = screen.getByRole('button', { name: 'Move plugin up' });
+    expect(up).toBeDisabled();
+
+    await user.click(await screen.findByText('One.esp'));
+    expect(up).toBeDisabled();
+    await user.click(up);
+
+    expect(calls.some((call) => call.command === 'plugin_edit')).toBe(false);
+  });
+
+  it('moves a managed plugin within the managed rows only', async () => {
+    const user = userEvent.setup();
+    const { transport, calls } = createStubTransport({
+      async status() {
+        return { ok: true, result: { ...fixtureStatus(), pending: null } };
+      },
+    });
+    render(<DesktopApp api={createTransportApi(transport)} />);
+    await screen.findByRole('option', { name: /Weather overhaul/i });
+    await user.click(screen.getByRole('tab', { name: 'Plugins' }));
+
+    await user.click(await screen.findByText('Two.esp'));
+    await user.click(screen.getByRole('button', { name: 'Move plugin up' }));
+
+    await waitFor(() =>
+      expect(calls.some((call) => call.command === 'plugin_edit')).toBe(true),
+    );
+    const edit = calls.find((call) => call.command === 'plugin_edit');
+    expect(edit?.args).toMatchObject({
+      entries: [
+        { name: 'Two.esp', enabled: false },
+        { name: 'One.esp', enabled: true },
+      ],
+    });
+  });
+
+  it('hides the master-warning count when the backend has no source', async () => {
+    const user = userEvent.setup();
+    const { transport } = createStubTransport({
+      async status() {
+        return { ok: true, result: { ...fixtureStatus(), pending: null } };
+      },
+    });
+    render(<DesktopApp api={createTransportApi(transport)} />);
+    await screen.findByRole('option', { name: /Weather overhaul/i });
+    await user.click(screen.getByRole('tab', { name: 'Plugins' }));
+
+    expect(await screen.findByText('4 shown')).toBeInTheDocument();
+    expect(screen.queryByText('Missing master')).not.toBeInTheDocument();
+  });
+
+  it('renders Live: absent when the live plugin file is missing', async () => {
+    const user = userEvent.setup();
+    const view = fixturePluginView();
+    const { transport } = createStubTransport({
+      async status() {
+        return { ok: true, result: { ...fixtureStatus(), pending: null } };
+      },
+      async pluginView() {
+        return { ok: true, result: { ...view, live: { absent: true, entries: [] } } };
+      },
+    });
+    render(<DesktopApp api={createTransportApi(transport)} />);
+    await screen.findByRole('option', { name: /Weather overhaul/i });
+    await user.click(screen.getByRole('tab', { name: 'Plugins' }));
+
+    expect((await screen.findAllByText('Live: absent')).length).toBeGreaterThan(0);
+  });
+
+  it('shows the plugin-view refusal as the tab empty state', async () => {
+    const user = userEvent.setup();
+    const { transport } = createStubTransport({
+      async status() {
+        return { ok: true, result: { ...fixtureStatus(), pending: null } };
+      },
+      async pluginView() {
+        return { ok: false, error: { code: 'TargetUnavailable' } };
+      },
+    });
+    render(<DesktopApp api={createTransportApi(transport)} />);
+    await screen.findByRole('option', { name: /Weather overhaul/i });
+    await user.click(screen.getByRole('tab', { name: 'Plugins' }));
+
+    expect(
+      await screen.findByRole('heading', { name: 'Plugins unavailable' }),
+    ).toBeInTheDocument();
+    expect(screen.getByText('TargetUnavailable')).toBeInTheDocument();
   });
 
   it('reviews with full settings when the deployment setting is enabled', async () => {

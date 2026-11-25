@@ -227,6 +227,8 @@ export type WorkspaceData = {
   downloadsPath: string;
   cachePath: string;
   plugins: Plugin[];
+  /** Why the plugin projection is unavailable, or null when it was read. */
+  pluginError: string | null;
   archives: Archive[];
   saves: SaveGroup[];
   tools: Tool[];

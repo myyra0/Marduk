@@ -197,32 +197,40 @@ function PluginsPanel({ data }: { data: WorkspaceData }) {
   const [selectedId, setSelectedId] = useState<string | null>(data.plugins[0]?.id ?? null);
   const selected = data.plugins.find((plugin) => plugin.id === selectedId) ?? data.plugins[0];
   const warnings = data.plugins.filter((plugin) => plugin.missingMaster !== null).length;
+  // No backend source supplies master checks yet; keep the warning UI behind a
+  // real value rather than showing a count that can never move.
+  const warningsKnown = data.plugins.some((plugin) => plugin.missingMaster !== null);
   const warningPlugin =
     selected?.missingMaster != null
       ? selected
       : data.plugins.find((plugin) => plugin.missingMaster !== null);
+  const managed = data.plugins.filter((plugin) => !plugin.implicit);
+  const managedIndex =
+    selected === undefined || selected.implicit
+      ? -1
+      : managed.findIndex((plugin) => plugin.id === selected.id);
+  const canMove = (delta: number) => {
+    const target = managedIndex + delta;
+    return managedIndex >= 0 && target >= 0 && target < managed.length;
+  };
 
   function move(delta: number) {
-    if (selected === undefined || selected.implicit) {
+    if (!canMove(delta)) {
       return;
     }
-    const index = data.plugins.findIndex((plugin) => plugin.id === selected.id);
-    const target = index + delta;
-    if (index < 0 || target < 0 || target >= data.plugins.length) {
-      return;
-    }
-    const ids = data.plugins.map((plugin) => plugin.id);
-    const moved = ids[index];
+    // Only managed rows move; implicit rows are the game's and keep their
+    // place in the display and in every `plugin_edit` request.
+    const ids = managed.map((plugin) => plugin.id);
+    const target = managedIndex + delta;
+    const moved = ids[managedIndex];
     const displaced = ids[target];
     if (moved === undefined || displaced === undefined) {
       return;
     }
-    ids[index] = displaced;
+    ids[managedIndex] = displaced;
     ids[target] = moved;
     void mutate(() => api.reorderPlugins(ids));
   }
-
-  const reorderDisabled = selected === undefined || selected.implicit;
 
   return (
     <div className="stack stack--16">
@@ -230,15 +238,28 @@ function PluginsPanel({ data }: { data: WorkspaceData }) {
         <div>
           <h2>Plugins</h2>
           <p className="caption">
-            {data.plugins.length} shown, {warnings} warning
+            {data.plugins.length} shown
+            {warningsKnown
+              ? `, ${warnings} warning${warnings === 1 ? '' : 's'}`
+              : ''}
           </p>
         </div>
         <div className="row" style={{ gap: 2 }}>
           <button
             type="button"
             className="btn btn--icon btn--ghost"
+            aria-label="Refresh plugins"
+            onClick={() => {
+              void mutate(() => api.load());
+            }}
+          >
+            <Icon name="refresh" size={12} />
+          </button>
+          <button
+            type="button"
+            className="btn btn--icon btn--ghost"
             aria-label="Move plugin up"
-            disabled={reorderDisabled}
+            disabled={!canMove(-1)}
             onClick={() => move(-1)}
           >
             <Icon name="arrow-up" size={12} />
@@ -247,7 +268,7 @@ function PluginsPanel({ data }: { data: WorkspaceData }) {
             type="button"
             className="btn btn--icon btn--ghost"
             aria-label="Move plugin down"
-            disabled={reorderDisabled}
+            disabled={!canMove(1)}
             onClick={() => move(1)}
           >
             <Icon name="arrow-down" size={12} />
@@ -255,64 +276,71 @@ function PluginsPanel({ data }: { data: WorkspaceData }) {
         </div>
       </div>
 
-      <div className="plugin-table" role="table" aria-label="Plugins">
-        <div className="plugin-head" role="row">
-          <span role="columnheader"> </span>
-          <span role="columnheader">Order</span>
-          <span role="columnheader">Plugin</span>
-          <span role="columnheader">Origin</span>
+      {data.plugins.length === 0 ? (
+        <div className="empty">
+          <h3>{data.pluginError === null ? 'No plugins' : 'Plugins unavailable'}</h3>
+          <p>{data.pluginError ?? 'The selected profile has no plugin rows.'}</p>
         </div>
-        <div className="plugin-rows">
-          {data.plugins.map((plugin, index) => (
-            <div
-              key={plugin.id}
-              role="row"
-              className={
-                plugin.id === selected?.id
-                  ? 'plugin-row plugin-row--selected'
-                  : plugin.enabled
-                    ? 'plugin-row'
-                    : 'plugin-row plugin-row--disabled'
-              }
-              onClick={() => setSelectedId(plugin.id)}
-            >
-              <button
-                type="button"
-                role="checkbox"
-                aria-checked={plugin.enabled}
-                aria-label={`${plugin.enabled ? 'Disable' : 'Enable'} ${plugin.name}`}
-                className="checkbox"
-                disabled={plugin.implicit}
-                onClick={(event) => {
-                  event.stopPropagation();
-                  void mutate(() => api.setPluginEnabled(plugin.id, !plugin.enabled));
-                }}
+      ) : (
+        <div className="plugin-table" role="table" aria-label="Plugins">
+          <div className="plugin-head" role="row">
+            <span role="columnheader"> </span>
+            <span role="columnheader">Order</span>
+            <span role="columnheader">Plugin</span>
+            <span role="columnheader">Origin</span>
+          </div>
+          <div className="plugin-rows">
+            {data.plugins.map((plugin, index) => (
+              <div
+                key={plugin.id}
+                role="row"
+                className={
+                  plugin.id === selected?.id
+                    ? 'plugin-row plugin-row--selected'
+                    : plugin.enabled
+                      ? 'plugin-row'
+                      : 'plugin-row plugin-row--disabled'
+                }
+                onClick={() => setSelectedId(plugin.id)}
               >
-                {plugin.enabled && <Icon name="check" size={10} strokeWidth={2.4} />}
-              </button>
-              <span className="mono" style={{ color: 'var(--faint)' }}>
-                {String(index).padStart(2, '0')}
-              </span>
-              <span className="plugin-row__name truncate" title={plugin.name}>
-                {plugin.name}
-              </span>
-              <span className="plugin-row__origin">
-                <span className="caption truncate">{plugin.origin}</span>
-                <span className="caption">
-                  {plugin.liveEnabled === null
-                    ? 'Live: absent'
-                    : plugin.liveEnabled
-                      ? 'Live: on'
-                      : 'Live: off'}
+                <button
+                  type="button"
+                  role="checkbox"
+                  aria-checked={plugin.enabled}
+                  aria-label={`${plugin.enabled ? 'Disable' : 'Enable'} ${plugin.name}`}
+                  className="checkbox"
+                  disabled={plugin.implicit}
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    void mutate(() => api.setPluginEnabled(plugin.id, !plugin.enabled));
+                  }}
+                >
+                  {plugin.enabled && <Icon name="check" size={10} strokeWidth={2.4} />}
+                </button>
+                <span className="mono" style={{ color: 'var(--faint)' }}>
+                  {String(index).padStart(2, '0')}
                 </span>
-                {plugin.missingMaster !== null && (
-                  <Icon name="warning" size={11} style={{ color: 'var(--warning)', flex: 'none' }} />
-                )}
-              </span>
-            </div>
-          ))}
+                <span className="plugin-row__name truncate" title={plugin.name}>
+                  {plugin.name}
+                </span>
+                <span className="plugin-row__origin">
+                  <span className="caption truncate">{plugin.origin}</span>
+                  <span className="caption">
+                    {plugin.liveEnabled === null
+                      ? 'Live: absent'
+                      : plugin.liveEnabled
+                        ? 'Live: on'
+                        : 'Live: off'}
+                  </span>
+                  {plugin.missingMaster !== null && (
+                    <Icon name="warning" size={11} style={{ color: 'var(--warning)', flex: 'none' }} />
+                  )}
+                </span>
+              </div>
+            ))}
+          </div>
         </div>
-      </div>
+      )}
 
       {warningPlugin?.missingMaster != null && (
         <div className="missing-master">

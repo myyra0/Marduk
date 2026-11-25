@@ -119,6 +119,7 @@ export type ProjectionInput = {
   headers: ProfileHeader[];
   views: ReadonlyMap<string, ProfileView>;
   pluginView: PluginView | null;
+  pluginError: string | null;
   collapsed: ReadonlySet<string>;
   settings: Settings;
   preview: Preview | null;
@@ -131,6 +132,7 @@ type Mapping = {
   headers: ProfileHeader[];
   views: Map<string, ProfileView>;
   pluginView: PluginView | null;
+  pluginError: string | null;
 };
 
 function monogram(label: string): string {
@@ -264,8 +266,17 @@ function recoveryFrom(
 
 /** Project one authoritative read into the product shell's view model. */
 export function projectWorkspace(input: ProjectionInput): WorkspaceData {
-  const { status, headers, views, pluginView, collapsed, settings, preview, recoveryMessage } =
-    input;
+  const {
+    status,
+    headers,
+    views,
+    pluginView,
+    pluginError,
+    collapsed,
+    settings,
+    preview,
+    recoveryMessage,
+  } = input;
   const selectedId =
     status.profile?.id ?? headers.find((header) => header.isDefault)?.id ?? headers[0]?.id;
   const selectedView = selectedId === undefined ? undefined : views.get(selectedId);
@@ -342,6 +353,7 @@ export function projectWorkspace(input: ProjectionInput): WorkspaceData {
     downloadsPath: '',
     cachePath: '',
     plugins: pluginsFrom(pluginView),
+    pluginError,
     archives: [],
     saves: [],
     tools: [],
@@ -417,20 +429,27 @@ export function createTransportApi(transport: WorkspaceTransport): WorkspaceApi 
       }
     }
     // Plugin rows are an additional projection: an unavailable settings route
-    // or a failed read degrades to no rows instead of failing the workspace.
+    // or a failed read degrades to no rows and a visible reason instead of
+    // failing the workspace.
     let pluginView: PluginView | null = null;
+    let pluginError: string | null = null;
     const selectedProfileId = status.profile?.id;
     if (installationId !== undefined && selectedProfileId !== undefined) {
       try {
         const outcome = await transport.pluginView(installationId, selectedProfileId);
         if (outcome.ok) {
           pluginView = outcome.result;
+        } else {
+          pluginError = describeBlocker(outcome.error);
         }
-      } catch {
-        pluginView = null;
+      } catch (error) {
+        pluginError =
+          error instanceof Error && error.message.length > 0
+            ? error.message
+            : 'The plugin view could not be read.';
       }
     }
-    return { status, installations, headers, views, pluginView };
+    return { status, installations, headers, views, pluginView, pluginError };
   }
 
   async function renderState(state: SessionState): Promise<WorkspaceData> {
@@ -712,6 +731,12 @@ export function createTransportApi(transport: WorkspaceTransport): WorkspaceApi 
           'The deployment review issued no plan.',
         );
       }
+      if (reviewed.preview.settings !== settings) {
+        throw new WorkspaceRequestError(
+          'InvalidRequest',
+          `The deployment review returned ${reviewed.preview.settings} settings for a ${settings} request; nothing was written.`,
+        );
+      }
       return {
         preview: reviewed.preview,
         data: await renderState(reviewed),
@@ -890,6 +915,12 @@ export function createTransportApi(transport: WorkspaceTransport): WorkspaceApi 
       const managed = view.profile.filter((entry) => !entry.implicit);
       const byName = new Map(managed.map((entry) => [entry.name, entry]));
       const requested = [...new Set(orderedIds)].filter((name) => byName.has(name));
+      if (requested.length === 0) {
+        throw new WorkspaceRequestError(
+          'InvalidRequest',
+          'The plugin order names only implicit rows; at least one managed plugin is required.',
+        );
+      }
       for (const entry of managed) {
         if (!requested.includes(entry.name)) {
           requested.push(entry.name);

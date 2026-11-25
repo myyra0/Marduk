@@ -96,7 +96,8 @@ export type PhysicalMode = (typeof PHYSICAL_MODES)[number];
  */
 export const DEPLOY_SETTINGS = ['assets_only', 'full'] as const;
 export type DeploySettings = (typeof DEPLOY_SETTINGS)[number];
-export const CLIENT_DEPLOY_SETTINGS = ['assets_only', 'full'] as const;
+/** The client requests the same vocabulary the wire accepts. */
+export const CLIENT_DEPLOY_SETTINGS: typeof DEPLOY_SETTINGS = DEPLOY_SETTINGS;
 export type ClientDeploySettings = (typeof CLIENT_DEPLOY_SETTINGS)[number];
 
 /** The managed-launch route for the platform. */

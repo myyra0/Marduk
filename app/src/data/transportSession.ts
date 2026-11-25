@@ -261,6 +261,7 @@ export function toDisplayState(
     downloadsPath: '',
     cachePath: '',
     plugins: [],
+    pluginError: null,
     archives: [],
     saves: [],
     tools: [],

@@ -639,6 +639,7 @@ export function initialWorkspace(): WorkspaceData {
     downloadsPath: '~/.local/share/marduk/downloads',
     cachePath: '~/.cache/marduk',
     plugins: PLUGINS.map((plugin) => ({ ...plugin })),
+    pluginError: null,
     archives: ARCHIVES.map((archive) => ({ ...archive })),
     saves: SAVES.map((save) => ({ ...save })),
     tools: TOOLS.map((tool) => ({ ...tool })),

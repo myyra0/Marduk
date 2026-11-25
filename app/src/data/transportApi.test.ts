@@ -379,6 +379,22 @@ describe('transport workspace API', () => {
     expect(calls.some((call) => call.command === 'deploy_apply')).toBe(false);
   });
 
+  it('refuses a reviewed plan whose settings were downgraded', async () => {
+    const { transport } = createStubTransport({
+      async status() {
+        return { ok: true, result: statusWith({ deployAvailable: true }) };
+      },
+      async deployPreview() {
+        return { ok: true, result: { ...fixturePreview(), settings: 'assets_only' } };
+      },
+    });
+    const api = createTransportApi(transport);
+
+    await expect(api.reviewDeploy('full')).rejects.toThrow(
+      /assets_only settings for a full request/,
+    );
+  });
+
   it('applies a real reviewed plan and reports the operation', async () => {
     const plan = {
       ...fixturePreview(),
@@ -435,11 +451,85 @@ describe('transport workspace API', () => {
     const data = await api.load();
 
     expect(data.plugins).toEqual([]);
+    expect(data.pluginError).toBe('TargetUnavailable');
     expect(data.profiles).toHaveLength(2);
     expect(data.library.map((mod) => mod.name)).toEqual([
       'Base textures',
       'Weather overhaul',
     ]);
+  });
+
+  it('keeps a thrown plugin-view fault as the empty-state reason', async () => {
+    const { transport } = createStubTransport({
+      async pluginView() {
+        throw new Error('plugin settings route failed');
+      },
+    });
+    const api = createTransportApi(transport);
+
+    const data = await api.load();
+
+    expect(data.plugins).toEqual([]);
+    expect(data.pluginError).toContain('plugin settings route failed');
+    expect(data.library.map((mod) => mod.name)).toEqual([
+      'Base textures',
+      'Weather overhaul',
+    ]);
+  });
+
+  it('surfaces a StalePlan plugin edit without retrying it', async () => {
+    const { transport, calls } = createStubTransport();
+    transport.pluginEdit = async (installationId, profileId, at, entries) => {
+      calls.push({
+        command: 'plugin_edit',
+        args: { installationId, profileId, at, entries: [...entries] },
+      });
+      return { ok: false, error: { code: 'StalePlan' } };
+    };
+    const api = createTransportApi(transport);
+    await api.load();
+
+    await expect(api.setPluginEnabled('Two.esp', true)).rejects.toThrow(/StalePlan/);
+    expect(calls.filter((call) => call.command === 'plugin_edit')).toHaveLength(1);
+  });
+
+  it('refuses an implicit-only plugin toggle before any edit', async () => {
+    const { transport, calls } = createStubTransport();
+    const api = createTransportApi(transport);
+    await api.load();
+
+    await expect(api.setPluginEnabled('Skyrim.esm', false)).rejects.toThrow(/implicit/i);
+    expect(calls.some((call) => call.command === 'plugin_edit')).toBe(false);
+  });
+
+  it('refuses an implicit-only plugin order before any edit', async () => {
+    const { transport, calls } = createStubTransport();
+    const api = createTransportApi(transport);
+    await api.load();
+
+    await expect(
+      api.reorderPlugins(['Skyrim.esm', 'Update.esm']),
+    ).rejects.toThrow(/implicit/i);
+    expect(calls.some((call) => call.command === 'plugin_edit')).toBe(false);
+  });
+
+  it('appends managed rows omitted from a partial plugin order', async () => {
+    const { transport, calls } = createStubTransport();
+    const api = createTransportApi(transport);
+    await api.load();
+
+    await api.reorderPlugins(['Two.esp']);
+
+    const edit = calls.find((call) => call.command === 'plugin_edit');
+    expect(edit?.args).toEqual({
+      installationId: '9007199254740993',
+      profileId: defaultProfileId,
+      at: fixturePluginView().at,
+      entries: [
+        { name: 'Two.esp', enabled: false },
+        { name: 'One.esp', enabled: true },
+      ],
+    });
   });
 
   it('toggles one plugin with the complete non-implicit set and reloads', async () => {
