@@ -282,9 +282,10 @@ fn settings_windows_two_volumes() {
         other => panic!("expected a live Skyrim.ini: {other:?}"),
     };
     let ini_payload = b"profile-ini\n";
+    let ini_op = OperationId::try_from_u64(3).unwrap();
     let ini_step = port
         .prepare(
-            OperationId::try_from_u64(3).unwrap(),
+            ini_op,
             0,
             StepDirection::Forward,
             &StepSpec {
@@ -302,6 +303,36 @@ fn settings_windows_two_volumes() {
             Some(ini_payload),
         )
         .unwrap();
+    let ini_staged = ini_step
+        .staged
+        .as_ref()
+        .expect("the prepared game INI step has a stage")
+        .1
+        .clone();
+    let ini_stage_slot = format!(
+        ".marduk-settings-{}-{}",
+        RootRole::GameIni.as_str(),
+        ini_op.get()
+    );
+    let ini_stage_path = settings_root
+        .path()
+        .join(&ini_stage_slot)
+        .join("0")
+        .join("forward")
+        .join("stage");
+    assert!(
+        ini_stage_path.is_file(),
+        "the game INI stage must exist on C: before publication"
+    );
+    for directory in [game_root.path(), game.as_path(), data.as_path()] {
+        assert!(
+            entries(directory)
+                .iter()
+                .all(|name| !name.starts_with(".marduk-settings-")),
+            "no settings stage may be created on the game volume ({})",
+            directory.display()
+        );
+    }
     let ini_outcome = port.replace_existing_retain_displaced(
         &ini_bound,
         &ini_pre,
@@ -313,6 +344,34 @@ fn settings_windows_two_volumes() {
         "{ini_outcome:?}"
     );
     assert_eq!(fs::read(ini.join("Skyrim.ini")).unwrap(), ini_payload);
+
+    // Publication of the game INI moves the prepared stage object itself into
+    // the target name and leaves no stage behind on either volume.
+    let ini_published = match port.observe(&ini_bound) {
+        Observation::Regular(fingerprint) => fingerprint,
+        other => panic!("expected the published Skyrim.ini: {other:?}"),
+    };
+    assert_eq!(
+        ini_published.identity, ini_staged.identity,
+        "publication must publish the prepared game INI stage object itself"
+    );
+    assert_ne!(
+        ini_published.identity, ini_pre.identity,
+        "game INI publication must differ from the object it replaced"
+    );
+    assert!(
+        !ini_stage_path.exists(),
+        "game INI publication must vacate the stage, not copy out of it"
+    );
+    for directory in [game_root.path(), game.as_path(), data.as_path()] {
+        assert!(
+            entries(directory)
+                .iter()
+                .all(|name| !name.starts_with(".marduk-settings-")),
+            "no settings stage may be created on the game volume ({})",
+            directory.display()
+        );
+    }
 
     assert_eq!(
         fs::read(&profile_ini).unwrap(),
