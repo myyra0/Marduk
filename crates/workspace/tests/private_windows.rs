@@ -472,9 +472,10 @@ fn failed_hook_or_unsupported_child_does_not_succeed() {
     {
         let mut fixture = Fixture::with_artifacts("unbound", None);
         let installation = fixture.register();
+        let revision = fixture.token();
         fixture.install_child();
         proof_environment(&fixture, "sentinel");
-        let error = expect_error(fixture.preview_envelope(&installation, 0));
+        let error = expect_error(fixture.preview_envelope(&installation, &revision));
         assert_eq!(error["code"], json!("UnsupportedTarget"), "{error}");
         assert!(!fixture.a.game.join("sentinel.txt").exists());
         assert!(!fixture.app.join("views").exists());
@@ -486,6 +487,7 @@ fn failed_hook_or_unsupported_child_does_not_succeed() {
     {
         let mut fixture = Fixture::named("mismatch");
         let installation = fixture.register();
+        let revision = fixture.token();
         fixture.install_child();
         proof_environment(&fixture, "sentinel");
         let broken = fixture.temp.path().join("broken-runtime");
@@ -496,7 +498,7 @@ fn failed_hook_or_unsupported_child_does_not_succeed() {
         bytes[last] ^= 0xff;
         fs::write(&dll, &bytes).unwrap();
         fixture.workspace.set_usvfs_artifacts(broken);
-        let error = expect_error(fixture.preview_envelope(&installation, 0));
+        let error = expect_error(fixture.preview_envelope(&installation, &revision));
         assert_eq!(error["code"], json!("UnsupportedTarget"), "{error}");
         assert!(!fixture.a.game.join("sentinel.txt").exists());
         assert!(!fixture.app.join("views").exists());
@@ -508,6 +510,7 @@ fn failed_hook_or_unsupported_child_does_not_succeed() {
     {
         let mut fixture = Fixture::named("proxy-tamper");
         let installation = fixture.register();
+        let revision = fixture.token();
         fixture.install_child();
         proof_environment(&fixture, "sentinel");
         let broken = fixture.temp.path().join("tampered-proxy");
@@ -523,7 +526,7 @@ fn failed_hook_or_unsupported_child_does_not_succeed() {
         bytes[last] ^= 0xff;
         fs::write(&proxy, &bytes).unwrap();
         fixture.workspace.set_usvfs_artifacts(broken);
-        let error = expect_error(fixture.preview_envelope(&installation, 0));
+        let error = expect_error(fixture.preview_envelope(&installation, &revision));
         assert_eq!(error["code"], json!("UnsupportedTarget"), "{error}");
         assert!(!fixture.a.game.join("sentinel.txt").exists());
     }
@@ -532,13 +535,14 @@ fn failed_hook_or_unsupported_child_does_not_succeed() {
     {
         let mut fixture = Fixture::named("proxy");
         let installation = fixture.register();
+        let revision = fixture.token();
         fixture.install_child();
         proof_environment(&fixture, "sentinel");
         let missing = fixture.temp.path().join("missing-proxy");
         copy_directory(&artifacts(), &missing);
         fs::remove_file(missing.join(usvfs::PROXY_NAME)).unwrap();
         fixture.workspace.set_usvfs_artifacts(missing);
-        let error = expect_error(fixture.preview_envelope(&installation, 0));
+        let error = expect_error(fixture.preview_envelope(&installation, &revision));
         assert_eq!(error["code"], json!("UnsupportedTarget"), "{error}");
         assert!(!fixture.a.game.join("sentinel.txt").exists());
     }
@@ -548,9 +552,10 @@ fn failed_hook_or_unsupported_child_does_not_succeed() {
     {
         let mut fixture = Fixture::named("no-exe");
         let installation = fixture.register();
+        let revision = fixture.token();
         fixture.install_child();
         proof_environment(&fixture, "sentinel");
-        let preview = fixture.preview(&installation, 0);
+        let preview = fixture.preview(&installation, &revision);
         let launch_id = preview["launchId"].as_str().unwrap().to_owned();
         fs::remove_file(fixture.a.game.join(EXE)).unwrap();
         let error = expect_error(fixture.send("launch_apply", json!({ "launchId": launch_id })));
@@ -971,7 +976,7 @@ fn view_capture_uses_launching_profile_after_restart() {
     let (revision, _) = fixture.import_and_order();
     fixture.install_child();
     proof_environment(&fixture, "identity");
-    let preview = fixture.preview(&a, revision);
+    let preview = fixture.preview(&a, &revision);
     let launch_id = preview["launchId"].as_str().unwrap().to_owned();
     let output = preview["outputDirectory"].as_str().unwrap().to_owned();
     assert_eq!(preview["profileId"], json!("1"));
@@ -1041,7 +1046,12 @@ fn view_capture_uses_launching_profile_after_restart() {
         .unwrap();
     assert_eq!(record.installation_id.to_string(), a);
     assert_eq!(record.profile_id, 1);
-    assert_eq!(record.revision, revision);
+    assert_eq!(
+        record.revision,
+        *marduk_core::ids::ProfileRevision::parse_hex(&revision)
+            .expect("status exposes the scoped token")
+            .as_bytes()
+    );
     assert_eq!(record.mode, "windows_usvfs");
 
     // Reopening again must not duplicate or re-run capture.
@@ -1287,9 +1297,10 @@ fn launch_never_falls_back_to_unvirtualized() {
     // and the command is never built.
     {
         let (mut fixture, installation) = named_fixture("blocked-view");
+        let revision = fixture.token();
         fixture.install_child();
         proof_environment(&fixture, "sentinel");
-        let launch_id = fixture.preview(&installation, 0)["launchId"]
+        let launch_id = fixture.preview(&installation, &revision)["launchId"]
             .as_str()
             .unwrap()
             .to_owned();
