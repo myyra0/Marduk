@@ -21,7 +21,7 @@ Phase B fixes the Tauri bundle identifier to `com.marduk.desktop`, and the deskt
 
 | Operation | CLI proposal | Request and authoritative result |
 |---|---|---|
-| Choose installation | `marduk setup --game-dir <dir>` | Bind the selected installation, return its stable `InstallationId` and availability; initialize or return the sole M1 profile. No game writes. |
+| Choose installation | `marduk setup --game-dir <dir>`; optional `--steam-library <steamapps>` | Bind the selected installation, return its stable `InstallationId` and availability; initialize or return the sole M1 profile. No game writes. A named library is recorded only after its manifest names a game root with the identity of the bound installation; otherwise setup returns `TargetUnavailable`, registers nothing and never infers a library. |
 | Read workspace | `marduk status` | Return bound target label, profile ID/revision, member IDs/order, availability, pending/active operation status and the startup import reconciliation. On restart load this before enabling Apply/Restore. |
 | Preview and publish import | `marduk import preview <zip> --name <name> --at-revision <revision>`; `marduk import apply <import-id>` | Bind selected ZIP/label to the exact profile revision. Preview returns the durable prepared ID and content summary. Apply returns the resulting revision and snapshot; it can't silently switch profile. |
 | Reorder | `marduk order --at-revision <revision> <member-ids>…` | Submit each current membership ID exactly once in intended low-to-high order. Reject duplicates, omissions and stale revisions. Never use visible row index as identity. |

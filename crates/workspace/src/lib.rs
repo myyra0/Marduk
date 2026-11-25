@@ -4098,7 +4098,7 @@ fn verify_steam_library(
     let root_identity = marduk_platform::effects::directory_identity(&install.root)
         .map_err(|_| WireError::new(Code::TargetUnavailable))?;
     if root_identity != *installation {
-        return Err(WireError::new(Code::UnsupportedTarget));
+        return Err(WireError::new(Code::TargetUnavailable));
     }
     Ok(install.steamapps)
 }

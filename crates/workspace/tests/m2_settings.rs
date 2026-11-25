@@ -688,6 +688,40 @@ fn impossible_order_refuses_without_writes() {
 }
 
 #[test]
+fn unreadable_plugin_header_refuses_full_preview_without_a_plan() {
+    let mut oversized_header = b"TES4".to_vec();
+    oversized_header.extend_from_slice(&((16 * 1024 * 1024u32) + 1).to_le_bytes());
+    oversized_header.extend_from_slice(&[0u8; 16]);
+    for (label, plugin_bytes) in [
+        ("corrupt TES4", b"BROKEN".to_vec()),
+        ("declared body above 16 MiB", oversized_header),
+    ] {
+        // The plugin is synthetic; no game install or live settings file is read
+        // beyond the fixture's own allowed roots.
+        let mut fixture = Fixture::new();
+        fixture.import_plugins(&[("Broken.esp".to_owned(), plugin_bytes)]);
+        fixture.write_loadorder("*Broken.esp\n");
+        let before_plugins = fs::read(fixture.live_plugins()).unwrap();
+        let before_ini = fs::read(fixture.live_ini("Skyrim.ini")).unwrap_or_default();
+        let error = expect_error(fixture.preview_full());
+        assert_eq!(code(&error), "UnsupportedTarget", "{label}: {error}");
+        assert!(
+            fixture.pending_operation().is_none(),
+            "{label} publishes no plan"
+        );
+        assert_eq!(fs::read(fixture.live_plugins()).unwrap(), before_plugins);
+        assert_eq!(
+            fs::read(fixture.live_ini("Skyrim.ini")).unwrap_or_default(),
+            before_ini
+        );
+        assert!(
+            !fixture.app.join("effects/ops").exists(),
+            "{label} creates no effects"
+        );
+    }
+}
+
+#[test]
 fn cp1252_names_and_unencodable_refusal() {
     // The live pre-image is CP1252; an unrelated name keeps its exact encoding.
     let mut fixture = Fixture::new();
@@ -1576,14 +1610,23 @@ fn settings_deploy_cut_after_data_before_settings() {
 #[test]
 fn settings_restore_cut_after_capture_and_one_write() {
     let mut fixture = Fixture::new();
-    fixture.write_loadorder("");
-    fixture.import_plugins(&[("textures/data.dds".to_owned(), b"data\n".to_vec())]);
-    fixture.write_live_plugins(b"");
+    let original_plugins = b"# original list\n*Live.esp\n";
+    fixture.write_loadorder("*Managed.esp\n");
+    fixture.import_plugins(&[
+        ("Managed.esp".to_owned(), plugin(0, &[])),
+        ("textures/data.dds".to_owned(), b"data\n".to_vec()),
+    ]);
+    fixture.write_live_plugins(original_plugins);
     fixture.write_profile(fixture.profile_id, "Skyrim.ini", b"profile-one\n");
     fixture.write_profile(fixture.profile_id, "SkyrimPrefs.ini", b"profile-two\n");
     fixture.write_live_ini("Skyrim.ini", b"original-one\n");
     fixture.write_live_ini("SkyrimPrefs.ini", b"original-two\n");
     fixture.deploy_full();
+    let deployed_plugins = fs::read(fixture.live_plugins()).unwrap();
+    assert!(
+        String::from_utf8_lossy(&deployed_plugins).contains("*Managed.esp"),
+        "the deploy wrote a non-empty list before the cut: {deployed_plugins:?}"
+    );
     fixture.write_live_ini("Skyrim.ini", b"game-one\n");
     fixture.write_live_ini("SkyrimPrefs.ini", b"game-two\n");
     RESTORE_EFFECTS.store(0, Ordering::SeqCst);
@@ -1593,7 +1636,7 @@ fn settings_restore_cut_after_capture_and_one_write() {
     let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| fixture.restore()));
     assert_eq!(
         fs::read(fixture.live_plugins()).unwrap(),
-        b"",
+        original_plugins,
         "the plugins.txt restore effect completed before the cut"
     );
     assert_eq!(

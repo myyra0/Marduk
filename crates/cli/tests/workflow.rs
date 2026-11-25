@@ -748,10 +748,10 @@ fn seed_prefix_settings(steamapps: &Path) {
 }
 
 fn assert_typed_refusal(value: &Value) {
-    let code = code(value);
-    assert!(
-        code == "TargetUnavailable" || code == "UnsupportedTarget",
-        "expected a typed library refusal, got {code}: {value}"
+    assert_eq!(
+        code(value),
+        "TargetUnavailable",
+        "expected the one library-refusal code: {value}"
     );
 }
 
