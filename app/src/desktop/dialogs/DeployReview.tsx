@@ -20,13 +20,14 @@ export function DeployReview({
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const profile = activeProfile(data);
+  const deploySettings = data.settings.deploySettingsFiles ? 'full' : 'assets_only';
 
   useEffect(() => {
     let live = true;
     setReview(null);
     setError(null);
     api
-      .reviewDeploy()
+      .reviewDeploy(deploySettings)
       .then((next) => {
         if (live) setReview(next);
       })
@@ -40,7 +41,7 @@ export function DeployReview({
     return () => {
       live = false;
     };
-  }, [api]);
+  }, [api, deploySettings]);
 
   async function apply() {
     if (review === null || busy) {

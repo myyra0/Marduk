@@ -1,0 +1,36 @@
+{
+  "ok": true,
+  "result": {
+    "blockers": [],
+    "files": [
+      {
+        "candidates": ["9007199254740997"],
+        "needsBackup": false,
+        "target": { "path": "textures/winner.dds", "role": "data" },
+        "winner": "9007199254740997"
+      }
+    ],
+    "id": "9223372036854775704",
+    "installationId": "9007199254740993",
+    "label": "Skyrim Special Edition",
+    "mode": "linux_hardlink",
+    "plugins": {
+      "role": "plugin_settings",
+      "path": "/home/user/.local/share/Skyrim Special Edition/plugins.txt",
+      "sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+      "len": 42
+    },
+    "ini": [
+      {
+        "role": "game_ini",
+        "path": "/home/user/.local/share/Skyrim Special Edition/Skyrim.ini",
+        "sha256": "2222222222222222222222222222222222222222222222222222222222222222",
+        "len": 842
+      }
+    ],
+    "ignoredLiveEntries": ["# manual"],
+    "profileId": "1",
+    "revision": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+    "settings": "full"
+  }
+}

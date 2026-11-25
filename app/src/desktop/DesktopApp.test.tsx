@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest';
 
 import { createDemoApi } from '../data/demoApi';
 import { createTransportApi } from '../data/transportApi';
-import { createStubTransport, fixtureStatus } from '../test/fixtureTransport';
+import { createStubTransport, fixturePreview, fixtureStatus } from '../test/fixtureTransport';
 import { DesktopApp } from './DesktopApp';
 
 async function renderWorkspace() {
@@ -171,6 +171,82 @@ describe('desktop workspace', () => {
     const dialog = await screen.findByRole('dialog', { name: /SkyUI information/i });
     expect(within(dialog).getByRole('tab', { name: 'Nexus' })).toBeInTheDocument();
     expect(within(dialog).getByText('Nexus Mods, mod 12604')).toBeInTheDocument();
+  });
+
+  it('renders transport plugin rows and toggles through plugin_edit', async () => {
+    const user = userEvent.setup();
+    const { transport, calls } = createStubTransport({
+      async status() {
+        return { ok: true, result: { ...fixtureStatus(), pending: null } };
+      },
+    });
+    render(<DesktopApp api={createTransportApi(transport)} />);
+    await screen.findByRole('option', { name: /Weather overhaul/i });
+
+    await user.click(screen.getByRole('tab', { name: 'Plugins' }));
+
+    expect(await screen.findByText('One.esp')).toBeInTheDocument();
+    expect(screen.getAllByText('Live: on').length).toBeGreaterThan(0);
+    const implicitToggle = screen.getByRole('checkbox', { name: /Disable Skyrim.esm/i });
+    expect(implicitToggle).toBeDisabled();
+
+    await user.click(screen.getByRole('checkbox', { name: /Enable Two.esp/i }));
+
+    await waitFor(() =>
+      expect(calls.some((call) => call.command === 'plugin_edit')).toBe(true),
+    );
+    const edit = calls.find((call) => call.command === 'plugin_edit');
+    expect(edit?.args).toMatchObject({
+      installationId: '9007199254740993',
+      profileId: '9007199254740995',
+      entries: [
+        { name: 'One.esp', enabled: true },
+        { name: 'Two.esp', enabled: true },
+      ],
+    });
+  });
+
+  it('reviews with full settings when the deployment setting is enabled', async () => {
+    const user = userEvent.setup();
+    const status = fixtureStatus();
+    const stub = createStubTransport({
+      async status() {
+        return {
+          ok: true,
+          result: {
+            ...status,
+            pending: null,
+            availability: { ...status.availability, deploy: { available: true } },
+          },
+        };
+      },
+    });
+    stub.transport.deployPreview = async (atRevision, mode, settings) => {
+      stub.calls.push({ command: 'deploy_preview', args: { atRevision, mode, settings } });
+      return { ok: true, result: { ...fixturePreview(), settings } };
+    };
+    render(<DesktopApp api={createTransportApi(stub.transport)} />);
+    await screen.findByRole('option', { name: /Weather overhaul/i });
+
+    await user.click(screen.getByRole('button', { name: 'Settings' }));
+    await user.click(screen.getByRole('tab', { name: 'Deployment' }));
+    await user.click(
+      screen.getByRole('checkbox', { name: /Deploy settings files/i }),
+    );
+    await user.click(screen.getByRole('button', { name: 'Close' }));
+
+    await user.click(screen.getByRole('button', { name: 'Tools' }));
+    await user.click(screen.getByRole('menuitem', { name: /Deploy/ }));
+
+    expect(await screen.findByRole('dialog', { name: 'Review deployment' })).toBeInTheDocument();
+    await waitFor(() =>
+      expect(
+        stub.calls.find(
+          (call) => call.command === 'deploy_preview' && call.args?.settings === 'full',
+        ),
+      ).toBeDefined(),
+    );
+    expect(await screen.findByText(/full/)).toBeInTheDocument();
   });
 
   it('renders transport data and performs a real enabled-bit edit', async () => {

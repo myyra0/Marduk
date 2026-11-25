@@ -97,6 +97,8 @@ describe('desktop capability surface', () => {
       'order',
       'pick_installation',
       'pick_zip',
+      'plugin_edit',
+      'plugin_view',
       'profile_view',
       'recover',
       'reinstall_preview',

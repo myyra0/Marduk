@@ -14,6 +14,7 @@ import type {
   Installation,
   ModDefinition,
   PendingRecovery,
+  Plugin,
   Profile,
   ProfileEntry,
   Settings,
@@ -33,6 +34,7 @@ import type {
   Envelope,
   HeaderPatch,
   ListedInstallation,
+  PluginView,
   Preview,
   ProfileHeader,
   ProfileView,
@@ -116,6 +118,7 @@ export type ProjectionInput = {
   installations: ListedInstallation[];
   headers: ProfileHeader[];
   views: ReadonlyMap<string, ProfileView>;
+  pluginView: PluginView | null;
   collapsed: ReadonlySet<string>;
   settings: Settings;
   preview: Preview | null;
@@ -127,6 +130,7 @@ type Mapping = {
   installations: ListedInstallation[];
   headers: ProfileHeader[];
   views: Map<string, ProfileView>;
+  pluginView: PluginView | null;
 };
 
 function monogram(label: string): string {
@@ -228,6 +232,25 @@ function libraryFromSnapshot(status: WorkspaceStatus): ModDefinition[] {
   }));
 }
 
+function pluginsFrom(view: PluginView | null): Plugin[] {
+  if (view === null) {
+    return [];
+  }
+  const live = new Map(
+    view.live.entries.map((entry) => [entry.name.toLowerCase(), entry.enabled]),
+  );
+  return view.profile.map((entry) => ({
+    id: entry.name,
+    name: entry.name,
+    enabled: entry.enabled,
+    origin: entry.implicit ? 'Implicit' : '',
+    missingMaster: null,
+    implicit: entry.implicit,
+    // A missing live file or entry is unknown, never a fabricated "off".
+    liveEnabled: view.live.absent ? null : (live.get(entry.name.toLowerCase()) ?? null),
+  }));
+}
+
 function recoveryFrom(
   status: WorkspaceStatus,
   message: string | null,
@@ -241,7 +264,7 @@ function recoveryFrom(
 
 /** Project one authoritative read into the product shell's view model. */
 export function projectWorkspace(input: ProjectionInput): WorkspaceData {
-  const { status, headers, views, collapsed, settings, preview, recoveryMessage } =
+  const { status, headers, views, pluginView, collapsed, settings, preview, recoveryMessage } =
     input;
   const selectedId =
     status.profile?.id ?? headers.find((header) => header.isDefault)?.id ?? headers[0]?.id;
@@ -318,7 +341,7 @@ export function projectWorkspace(input: ProjectionInput): WorkspaceData {
     libraryPath: '',
     downloadsPath: '',
     cachePath: '',
-    plugins: [],
+    plugins: pluginsFrom(pluginView),
     archives: [],
     saves: [],
     tools: [],
@@ -393,7 +416,21 @@ export function createTransportApi(transport: WorkspaceTransport): WorkspaceApi 
         views.set(result.value.profileId, result.value.view.result);
       }
     }
-    return { status, installations, headers, views };
+    // Plugin rows are an additional projection: an unavailable settings route
+    // or a failed read degrades to no rows instead of failing the workspace.
+    let pluginView: PluginView | null = null;
+    const selectedProfileId = status.profile?.id;
+    if (installationId !== undefined && selectedProfileId !== undefined) {
+      try {
+        const outcome = await transport.pluginView(installationId, selectedProfileId);
+        if (outcome.ok) {
+          pluginView = outcome.result;
+        }
+      } catch {
+        pluginView = null;
+      }
+    }
+    return { status, installations, headers, views, pluginView };
   }
 
   async function renderState(state: SessionState): Promise<WorkspaceData> {
@@ -444,6 +481,29 @@ export function createTransportApi(transport: WorkspaceTransport): WorkspaceApi 
     }
     const view = resultOf(await transport.profileView(profile.id), 'read profile');
     return { status, view };
+  }
+
+  async function currentPlugins(): Promise<{
+    installationId: string;
+    profileId: string;
+    view: PluginView;
+  }> {
+    const status = unwrapSession(await session.status(), 'status').status;
+    if (status.installation === null || status.profile === null) {
+      throw new WorkspaceRequestError(
+        status.profileError?.code ?? 'TargetUnavailable',
+        'No readable installation and profile are selected.',
+      );
+    }
+    const view = resultOf(
+      await transport.pluginView(status.installation.id, status.profile.id),
+      'read plugins',
+    );
+    return {
+      installationId: status.installation.id,
+      profileId: status.profile.id,
+      view,
+    };
   }
 
   return {
@@ -641,8 +701,11 @@ export function createTransportApi(transport: WorkspaceTransport): WorkspaceApi 
       return load();
     },
 
-    async reviewDeploy() {
-      const reviewed = unwrapSession(await session.reviewDeploy(), 'review deployment');
+    async reviewDeploy(settings = 'assets_only') {
+      const reviewed = unwrapSession(
+        await session.reviewDeploy(settings),
+        'review deployment',
+      );
       if (reviewed.preview === null || reviewed.preview.id === null) {
         throw new WorkspaceRequestError(
           'InvalidRequest',
@@ -792,12 +855,55 @@ export function createTransportApi(transport: WorkspaceTransport): WorkspaceApi 
       return unsupported('Tools');
     },
 
-    async setPluginEnabled(_id, _enabled) {
-      return unsupported('Plugins');
+    async setPluginEnabled(id, enabled) {
+      const { installationId, profileId, view } = await currentPlugins();
+      const row = view.profile.find((entry) => entry.name === id);
+      if (row === undefined) {
+        throw new WorkspaceRequestError(
+          'InvalidRequest',
+          `${id} is not in the selected profile's plugin order.`,
+        );
+      }
+      if (row.implicit) {
+        throw new WorkspaceRequestError(
+          'InvalidRequest',
+          `${id} is an implicit plugin and cannot be toggled.`,
+        );
+      }
+      // The backend needs the complete non-implicit set at the exact order
+      // token; only this row changes.
+      const entries = view.profile
+        .filter((entry) => !entry.implicit)
+        .map((entry) => ({
+          name: entry.name,
+          enabled: entry.name === id ? enabled : entry.enabled,
+        }));
+      resultOf(
+        await transport.pluginEdit(installationId, profileId, view.at, entries),
+        'edit plugin',
+      );
+      return load();
     },
 
-    async reorderPlugins(_orderedIds) {
-      return unsupported('Plugins');
+    async reorderPlugins(orderedIds) {
+      const { installationId, profileId, view } = await currentPlugins();
+      const managed = view.profile.filter((entry) => !entry.implicit);
+      const byName = new Map(managed.map((entry) => [entry.name, entry]));
+      const requested = [...new Set(orderedIds)].filter((name) => byName.has(name));
+      for (const entry of managed) {
+        if (!requested.includes(entry.name)) {
+          requested.push(entry.name);
+        }
+      }
+      const entries = requested.map((name) => ({
+        name,
+        enabled: byName.get(name)?.enabled ?? false,
+      }));
+      resultOf(
+        await transport.pluginEdit(installationId, profileId, view.at, entries),
+        'reorder plugins',
+      );
+      return load();
     },
 
     async setArchiveEnabled(_id, _enabled) {

@@ -308,6 +308,39 @@ describe('transport session', () => {
     expect(stub.calls.some((call) => call.command === 'deploy_preview')).toBe(false);
   });
 
+  it('sends the selected deploy settings without falling back', async () => {
+    const status = statusWith();
+    const stub = withStatus(status);
+    const requested: string[] = [];
+    stub.transport.deployPreview = async (atRevision, mode, settings) => {
+      requested.push(settings);
+      stub.calls.push({ command: 'deploy_preview', args: { atRevision, mode, settings } });
+      return { ok: true, result: currentPreview(status) };
+    };
+    const session = createTransportSession(stub.transport);
+
+    await session.reviewDeploy();
+    await session.reviewDeploy('full');
+
+    expect(requested).toEqual(['assets_only', 'full']);
+  });
+
+  it('surfaces a full settings refusal without retrying as assets_only', async () => {
+    const stub = withStatus(statusWith());
+    const requested: string[] = [];
+    stub.transport.deployPreview = async (_atRevision, _mode, settings) => {
+      requested.push(settings);
+      return { ok: false, error: { code: 'UnsupportedTarget' } };
+    };
+    const result = await createTransportSession(stub.transport).reviewDeploy('full');
+
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.failure.kind).toBe('rejected');
+    }
+    expect(requested).toEqual(['full']);
+  });
+
   it('reviews and applies the current plan, then reloads status', async () => {
     const status = statusWith();
     const stub = withStatus(status);

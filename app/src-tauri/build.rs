@@ -24,6 +24,8 @@ fn main() {
             "edit_profile",
             "remove_profile",
             "edit_modlist",
+            "plugin_view",
+            "plugin_edit",
             "deploy_preview",
             "deploy_apply",
             "restore",

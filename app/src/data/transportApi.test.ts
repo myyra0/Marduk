@@ -5,6 +5,7 @@ import type { WorkspaceStatus } from '../transport/wire';
 import {
   createStubTransport,
   fixtureOperation,
+  fixturePluginView,
   fixturePreview,
   fixtureProfileView,
   fixtureProfileViewTesting,
@@ -104,7 +105,28 @@ describe('transport workspace API', () => {
     expect(data.providers).toEqual([]);
     expect(data.archives).toEqual([]);
     expect(data.saves).toEqual([]);
-    expect(data.plugins).toEqual([]);
+    expect(data.plugins.map((plugin) => plugin.name)).toEqual([
+      'Skyrim.esm',
+      'Update.esm',
+      'One.esp',
+      'Two.esp',
+    ]);
+    expect(data.plugins[0]).toMatchObject({
+      implicit: true,
+      enabled: true,
+      liveEnabled: true,
+      origin: 'Implicit',
+    });
+    expect(data.plugins[2]).toMatchObject({
+      implicit: false,
+      enabled: true,
+      liveEnabled: true,
+    });
+    expect(data.plugins[3]).toMatchObject({
+      implicit: false,
+      enabled: false,
+      liveEnabled: false,
+    });
   });
 
   it('settles recorded pending work once during load', async () => {
@@ -402,13 +424,86 @@ describe('transport workspace API', () => {
     expect(data.physicalMode).toBe('linux_hardlink');
   });
 
+  it('degrades an unavailable plugin view to no rows without failing the load', async () => {
+    const { transport } = createStubTransport({
+      async pluginView() {
+        return { ok: false, error: { code: 'TargetUnavailable' } };
+      },
+    });
+    const api = createTransportApi(transport);
+
+    const data = await api.load();
+
+    expect(data.plugins).toEqual([]);
+    expect(data.profiles).toHaveLength(2);
+    expect(data.library.map((mod) => mod.name)).toEqual([
+      'Base textures',
+      'Weather overhaul',
+    ]);
+  });
+
+  it('toggles one plugin with the complete non-implicit set and reloads', async () => {
+    const { transport, calls } = createStubTransport();
+    const api = createTransportApi(transport);
+    await api.load();
+
+    const data = await api.setPluginEnabled('Two.esp', true);
+
+    const edit = calls.find((call) => call.command === 'plugin_edit');
+    expect(edit?.args).toEqual({
+      installationId: '9007199254740993',
+      profileId: defaultProfileId,
+      at: fixturePluginView().at,
+      entries: [
+        { name: 'One.esp', enabled: true },
+        { name: 'Two.esp', enabled: true },
+      ],
+    });
+    expect(JSON.stringify(edit?.args)).not.toContain('Skyrim.esm');
+    expect(JSON.stringify(edit?.args)).not.toContain('Update.esm');
+    expect(data.plugins.find((plugin) => plugin.name === 'Two.esp')?.enabled).toBe(true);
+    expect(calls.at(-1)?.command).toBe('plugin_view');
+  });
+
+  it('reorders only the non-implicit rows and reloads', async () => {
+    const { transport, calls } = createStubTransport();
+    const api = createTransportApi(transport);
+    await api.load();
+
+    const data = await api.reorderPlugins([
+      'Two.esp',
+      'Skyrim.esm',
+      'Update.esm',
+      'One.esp',
+    ]);
+
+    const edit = calls.find((call) => call.command === 'plugin_edit');
+    expect(edit?.args).toEqual({
+      installationId: '9007199254740993',
+      profileId: defaultProfileId,
+      at: fixturePluginView().at,
+      entries: [
+        { name: 'Two.esp', enabled: false },
+        { name: 'One.esp', enabled: true },
+      ],
+    });
+    expect(data.plugins.map((plugin) => plugin.name)).toEqual([
+      'Skyrim.esm',
+      'Update.esm',
+      'Two.esp',
+      'One.esp',
+    ]);
+    expect(calls.at(-1)?.command).toBe('plugin_view');
+  });
+
   it('refuses an unsupported domain instead of succeeding in memory', async () => {
     const { transport, calls } = createStubTransport();
     const api = createTransportApi(transport);
 
-    await expect(api.setPluginEnabled('1', true)).rejects.toThrow(/Plugins/);
     await expect(api.installDownload('1')).rejects.toThrow(/Downloads/);
     await expect(api.keepCaptured()).rejects.toThrow(/Captured files/);
+    await expect(api.setArchiveEnabled('1', true)).rejects.toThrow(/Archives/);
+    await expect(api.runTool('1')).rejects.toThrow(/Tools/);
     expect(calls).toEqual([]);
   });
 

@@ -18,6 +18,7 @@ import {
 } from '../transport/client';
 import type {
   Availability,
+  ClientDeploySettings,
   Code,
   Envelope,
   Id,
@@ -106,7 +107,7 @@ export interface TransportSession {
     atRevision: Revision,
     memberIds: readonly Id[],
   ): Promise<SessionResult<SessionState>>;
-  reviewDeploy(): Promise<SessionResult<SessionState>>;
+  reviewDeploy(settings?: ClientDeploySettings): Promise<SessionResult<SessionState>>;
   applyDeploy(planId: Id, onProgress?: ProgressHandler): Promise<SessionResult<DeployOutcome>>;
   restore(onProgress?: ProgressHandler): Promise<SessionResult<RestoreOutcome>>;
   recover(): Promise<SessionResult<RecoverOutcome>>;
@@ -558,7 +559,9 @@ export function createTransportSession(
     return refreshStatus();
   }
 
-  async function reviewDeploy(): Promise<SessionResult<SessionState>> {
+  async function reviewDeploy(
+    settings: ClientDeploySettings = 'assets_only',
+  ): Promise<SessionResult<SessionState>> {
     const ready = await ensureStatus();
     if (!ready.ok) {
       return ready;
@@ -576,13 +579,14 @@ export function createTransportSession(
         'no physical deployment mode is offered on this platform',
       );
     }
-    // Only the assessed settings route a client may request is sent.
+    // The selected settings choice is sent as-is; a `full` refusal is surfaced
+    // and never retried as `assets_only`.
     if (status.profile === null) {
       return unavailable('deploy', status.profileError, 'no readable profile is selected');
     }
     preview = null;
     const reviewed = await call(() =>
-      transport.deployPreview(status.profile!.revision, physical, 'assets_only'),
+      transport.deployPreview(status.profile!.revision, physical, settings),
     );
     if (!reviewed.ok) {
       return commandFailure(reviewed);

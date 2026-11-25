@@ -91,13 +91,12 @@ export const PHYSICAL_MODES = ['linux_hardlink'] as const;
 export type PhysicalMode = (typeof PHYSICAL_MODES)[number];
 
 /**
- * A plan's settings choice. `full` is part of the wire vocabulary but no client
- * can request it: the qualified settings route is not implemented, so sending
- * it is a refusal rather than an assets-only conversion.
+ * A plan's settings choice. `full` requires verified settings roots; the
+ * workspace refusal is surfaced, never retried as `assets_only`.
  */
 export const DEPLOY_SETTINGS = ['assets_only', 'full'] as const;
 export type DeploySettings = (typeof DEPLOY_SETTINGS)[number];
-export const CLIENT_DEPLOY_SETTINGS = ['assets_only'] as const;
+export const CLIENT_DEPLOY_SETTINGS = ['assets_only', 'full'] as const;
 export type ClientDeploySettings = (typeof CLIENT_DEPLOY_SETTINGS)[number];
 
 /** The managed-launch route for the platform. */
@@ -252,6 +251,18 @@ export type PreviewFile = {
   needsBackup: boolean;
 };
 
+export const PREVIEW_ROLES = ['data', 'plugin_settings', 'game_ini'] as const;
+
+export type PreviewRole = (typeof PREVIEW_ROLES)[number];
+
+/** One settings role a `full` deployment plan writes. */
+export type PreviewSetting = {
+  role: PreviewRole;
+  path: string;
+  sha256: string;
+  len: number;
+};
+
 export type Preview = {
   id: Id | null;
   profileId: Id;
@@ -261,8 +272,39 @@ export type Preview = {
   mode: PhysicalMode;
   settings: DeploySettings;
   files: PreviewFile[];
+  /** The reviewed `plugins.txt` role for a `full` plan. */
+  plugins?: PreviewSetting;
+  /** Reviewed INI roles in deployment order. */
+  ini?: PreviewSetting[];
+  /** Live comments and implicit plugin lines a `full` plan drops. */
+  ignoredLiveEntries?: string[];
   blockers: Blocker[];
 };
+
+/**
+ * One plugin row from `plugin_view`. `implicit` rows are owned by the game or
+ * an injected master list: they are shown but never sent to `plugin_edit`.
+ */
+export type PluginEntry = {
+  name: string;
+  enabled: boolean;
+  implicit: boolean;
+};
+
+export type PluginLive = {
+  absent: boolean;
+  entries: PluginEntry[];
+};
+
+export type PluginView = {
+  /** Lowercase SHA-256 of the exact `loadorder.txt` bytes. */
+  at: Revision;
+  profile: PluginEntry[];
+  live: PluginLive;
+};
+
+/** One plugin row a `plugin_edit` request may carry. */
+export type PluginEditEntry = { name: string; enabled: boolean };
 
 export type RestoreResult =
   | { outcome: 'operation'; operation: Operation }
@@ -800,12 +842,29 @@ export function parsePrepared(value: unknown, field = 'prepared'): Prepared {
   };
 }
 
+function parsePreviewSetting(value: unknown, field: string): PreviewSetting {
+  const setting = record(value, field);
+  const sha = text(setting.sha256, `${field}.sha256`);
+  if (!/^[0-9a-f]{64}$/.test(sha)) {
+    throw new WireFormatError(`${field}.sha256: expected lowercase hex`);
+  }
+  return {
+    role: oneOf(setting.role, PREVIEW_ROLES, `${field}.role`),
+    path: text(setting.path, `${field}.path`),
+    sha256: sha,
+    len: integer(setting.len, `${field}.len`),
+  };
+}
+
 export function parsePreview(value: unknown, field = 'preview'): Preview {
   const preview = record(value, field);
   if (!('id' in preview)) {
     throw new WireFormatError(`${field}.id: missing`);
   }
   const id = preview.id;
+  const plugins = preview.plugins;
+  const ini = preview.ini;
+  const ignoredLiveEntries = preview.ignoredLiveEntries;
   return {
     id: id === null || id === undefined ? null : parseId(id, `${field}.id`),
     profileId: parseId(preview.profileId, `${field}.profileId`),
@@ -826,9 +885,52 @@ export function parsePreview(value: unknown, field = 'preview'): Preview {
         needsBackup: bool(file.needsBackup, `${fileField}.needsBackup`),
       };
     }),
+    ...(plugins === null || plugins === undefined
+      ? {}
+      : { plugins: parsePreviewSetting(plugins, `${field}.plugins`) }),
+    ...(ini === null || ini === undefined
+      ? {}
+      : {
+          ini: list(ini, `${field}.ini`).map((setting, index) =>
+            parsePreviewSetting(setting, `${field}.ini[${index}]`),
+          ),
+        }),
+    ...(ignoredLiveEntries === null || ignoredLiveEntries === undefined
+      ? {}
+      : {
+          ignoredLiveEntries: list(ignoredLiveEntries, `${field}.ignoredLiveEntries`).map(
+            (entry, index) => text(entry, `${field}.ignoredLiveEntries[${index}]`),
+          ),
+        }),
     blockers: list(preview.blockers, `${field}.blockers`).map((blocker, index) =>
       parseWireError(blocker, `${field}.blockers[${index}]`),
     ),
+  };
+}
+
+function parsePluginEntry(value: unknown, field: string): PluginEntry {
+  const entry = record(value, field);
+  return {
+    name: text(entry.name, `${field}.name`),
+    enabled: bool(entry.enabled, `${field}.enabled`),
+    implicit: bool(entry.implicit, `${field}.implicit`),
+  };
+}
+
+export function parsePluginView(value: unknown, field = 'pluginView'): PluginView {
+  const view = record(value, field);
+  const live = record(view.live, `${field}.live`);
+  return {
+    at: parseRevision(view.at, `${field}.at`),
+    profile: list(view.profile, `${field}.profile`).map((entry, index) =>
+      parsePluginEntry(entry, `${field}.profile[${index}]`),
+    ),
+    live: {
+      absent: bool(live.absent, `${field}.live.absent`),
+      entries: list(live.entries, `${field}.live.entries`).map((entry, index) =>
+        parsePluginEntry(entry, `${field}.live.entries[${index}]`),
+      ),
+    },
   };
 }
 

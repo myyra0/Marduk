@@ -10,6 +10,7 @@ import launchDiscardFixture from '../transport/fixtures/launch-discard.json';
 import launchIntentFixture from '../transport/fixtures/launch-intent.json';
 import launchRecordFixture from '../transport/fixtures/launch-record.json';
 import preparedFixture from '../transport/fixtures/prepared.json';
+import pluginViewFixture from '../transport/fixtures/plugin-view.json';
 import previewFixture from '../transport/fixtures/preview.json';
 import profileHeadersFixture from '../transport/fixtures/profile-headers.json';
 import profileViewFixture from '../transport/fixtures/profile-view.json';
@@ -28,6 +29,7 @@ import {
   parseListedInstallation,
   parseOperation,
   parsePrepared,
+  parsePluginView,
   parsePreview,
   parseProfileHeader,
   parseProfileView,
@@ -46,6 +48,8 @@ import {
   type Operation,
   type Discarded,
   type ImportTarget,
+  type PluginEditEntry,
+  type PluginView,
   type Prepared,
   type Preview,
   type ProfileHeader,
@@ -97,6 +101,8 @@ export const fixtureInstallationScan = (): InstallationScan =>
   fixtureResult(installationScanFixture, parseInstallationScan);
 export const fixturePrepared = (): Prepared => fixtureResult(preparedFixture, parsePrepared);
 export const fixturePreview = (): Preview => fixtureResult(previewFixture, parsePreview);
+export const fixturePluginView = (): PluginView =>
+  fixtureResult(pluginViewFixture, parsePluginView);
 export const fixtureOperation = (): Operation => fixtureResult(operationFixture, parseOperation);
 export const fixtureRestore = (): RestoreResult =>
   fixtureResult(restoreFixture, parseRestoreResult);
@@ -201,6 +207,7 @@ export function createStubTransport(overrides: Partial<WorkspaceTransport> = {})
 } {
   const calls: RecordedCall[] = [];
   let currentHeaders = fixtureProfileHeaders();
+  let currentPluginView = fixturePluginView();
   const currentViews = new Map<string, ProfileView>([
     [currentHeaders[0]!.id, fixtureProfileView()],
     [currentHeaders[1]!.id, fixtureProfileViewTesting()],
@@ -295,6 +302,42 @@ export function createStubTransport(overrides: Partial<WorkspaceTransport> = {})
       const view = applyEdit(currentViews.get(profileId) ?? fallbackView(), edit);
       currentViews.set(profileId, view);
       return { ok: true, result: view };
+    },
+    async pluginView(installationId, profileId) {
+      record('plugin_view', { installationId, profileId });
+      return { ok: true, result: currentPluginView };
+    },
+    async pluginEdit(installationId, profileId, at, entries: readonly PluginEditEntry[]) {
+      record('plugin_edit', { installationId, profileId, at, entries: [...entries] });
+      const enabledByName = new Map(entries.map((entry) => [entry.name, entry.enabled]));
+      const managed = new Map(
+        currentPluginView.profile
+          .filter((entry) => !entry.implicit)
+          .map((entry) => [entry.name, entry]),
+      );
+      const ordered = entries
+        .map((entry) => managed.get(entry.name))
+        .filter((entry): entry is PluginView['profile'][number] => entry !== undefined)
+        .map((entry) => ({ ...entry, enabled: enabledByName.get(entry.name) ?? entry.enabled }));
+      const profile: PluginView['profile'] = [];
+      let next = 0;
+      for (const row of currentPluginView.profile) {
+        if (row.implicit) {
+          profile.push(row);
+        } else if (next < ordered.length) {
+          profile.push(ordered[next]!);
+          next += 1;
+        }
+      }
+      for (; next < ordered.length; next += 1) {
+        profile.push(ordered[next]!);
+      }
+      currentPluginView = {
+        ...currentPluginView,
+        at: 'eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee',
+        profile,
+      };
+      return { ok: true, result: currentPluginView };
     },
     async importPreview(selectionId, profileId, atRevision, target: ImportTarget) {
       record('import_preview', { selectionId, profileId, atRevision, target });

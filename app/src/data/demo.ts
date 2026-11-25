@@ -321,23 +321,25 @@ const PROFILES: Profile[] = [
 ];
 
 const PLUGINS: Plugin[] = [
-  { id: 'skyrim.esm', name: 'Skyrim.esm', enabled: true, origin: 'Game', missingMaster: null },
-  { id: 'update.esm', name: 'Update.esm', enabled: true, origin: 'Game', missingMaster: null },
-  { id: 'dawnguard.esm', name: 'Dawnguard.esm', enabled: true, origin: 'Game', missingMaster: null },
-  { id: 'hearthfires.esm', name: 'HearthFires.esm', enabled: true, origin: 'Game', missingMaster: null },
-  { id: 'dragonborn.esm', name: 'Dragonborn.esm', enabled: true, origin: 'Game', missingMaster: null },
-  { id: 'ussep.esp', name: 'Unofficial Skyrim Special Edition Patch.esp', enabled: true, origin: 'USSEP', missingMaster: null },
-  { id: 'skyui_se.esp', name: 'SkyUI_SE.esp', enabled: true, origin: 'SkyUI', missingMaster: null },
-  { id: 'smim.esp', name: 'SMIM-SE-Merged-All.esp', enabled: true, origin: 'SMIM', missingMaster: null },
-  { id: 'ordinator.esp', name: 'Ordinator - Perks of Skyrim.esp', enabled: true, origin: 'Ordinator', missingMaster: null },
-  { id: 'wintersun.esp', name: 'Wintersun - Faiths of Skyrim.esp', enabled: true, origin: 'Wintersun', missingMaster: null },
-  { id: 'rdo.esp', name: 'Relationship Dialogue Overhaul.esp', enabled: true, origin: 'RDO', missingMaster: null },
+  { id: 'skyrim.esm', name: 'Skyrim.esm', enabled: true, origin: 'Game', missingMaster: null, implicit: true, liveEnabled: true },
+  { id: 'update.esm', name: 'Update.esm', enabled: true, origin: 'Game', missingMaster: null, implicit: true, liveEnabled: true },
+  { id: 'dawnguard.esm', name: 'Dawnguard.esm', enabled: true, origin: 'Game', missingMaster: null, implicit: true, liveEnabled: true },
+  { id: 'hearthfires.esm', name: 'HearthFires.esm', enabled: true, origin: 'Game', missingMaster: null, implicit: true, liveEnabled: true },
+  { id: 'dragonborn.esm', name: 'Dragonborn.esm', enabled: true, origin: 'Game', missingMaster: null, implicit: true, liveEnabled: true },
+  { id: 'ussep.esp', name: 'Unofficial Skyrim Special Edition Patch.esp', enabled: true, origin: 'USSEP', missingMaster: null, implicit: false, liveEnabled: true },
+  { id: 'skyui_se.esp', name: 'SkyUI_SE.esp', enabled: true, origin: 'SkyUI', missingMaster: null, implicit: false, liveEnabled: true },
+  { id: 'smim.esp', name: 'SMIM-SE-Merged-All.esp', enabled: true, origin: 'SMIM', missingMaster: null, implicit: false, liveEnabled: true },
+  { id: 'ordinator.esp', name: 'Ordinator - Perks of Skyrim.esp', enabled: true, origin: 'Ordinator', missingMaster: null, implicit: false, liveEnabled: true },
+  { id: 'wintersun.esp', name: 'Wintersun - Faiths of Skyrim.esp', enabled: true, origin: 'Wintersun', missingMaster: null, implicit: false, liveEnabled: true },
+  { id: 'rdo.esp', name: 'Relationship Dialogue Overhaul.esp', enabled: true, origin: 'RDO', missingMaster: null, implicit: false, liveEnabled: true },
   {
     id: 'rdo-patch.esp',
     name: 'RDO - Compatibility Patch.esp',
     enabled: true,
     origin: 'RDO Patch',
     missingMaster: 'Patch_Resources.esm',
+    implicit: false,
+    liveEnabled: true,
   },
 ];
 

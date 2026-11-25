@@ -67,6 +67,8 @@ pub fn run() {
             commands::edit_profile,
             commands::remove_profile,
             commands::edit_modlist,
+            commands::plugin_view,
+            commands::plugin_edit,
             commands::deploy_preview,
             commands::deploy_apply,
             commands::restore,

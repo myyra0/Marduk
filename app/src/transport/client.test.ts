@@ -6,7 +6,9 @@ import installationScanFixture from './fixtures/installation-scan.json';
 import installationsFixture from './fixtures/installations.json';
 import operationFixture from './fixtures/operation.json';
 import preparedFixture from './fixtures/prepared.json';
+import pluginViewFixture from './fixtures/plugin-view.json';
 import previewFixture from './fixtures/preview.json';
+import previewFullFixture from './fixtures/preview-full.json';
 import profileHeadersFixture from './fixtures/profile-headers.json';
 import profileViewFixture from './fixtures/profile-view.json';
 import progressFixture from './fixtures/progress.json';
@@ -146,6 +148,30 @@ describe('Tauri transport', () => {
     });
   });
 
+  it('maps plugin view and edit to their exact arguments', async () => {
+    const at = 'cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc';
+    const invoke = invokeReturning(pluginViewFixture);
+    const transport = createTauriTransport(invoke);
+    const entries = [
+      { name: 'One.esp', enabled: true },
+      { name: 'Two.esp', enabled: true },
+    ];
+
+    await transport.pluginView('9007199254740993', '9007199254740995');
+    await transport.pluginEdit('9007199254740993', '9007199254740995', at, entries);
+
+    expect(invoke).toHaveBeenNthCalledWith(1, 'plugin_view', {
+      installationId: '9007199254740993',
+      profileId: '9007199254740995',
+    });
+    expect(invoke).toHaveBeenNthCalledWith(2, 'plugin_edit', {
+      installationId: '9007199254740993',
+      profileId: '9007199254740995',
+      at,
+      entries,
+    });
+  });
+
   it('passes only typed IDs and revisions for reorder', async () => {
     const invoke = invokeReturning(snapshotFixture);
     const transport = createTauriTransport(invoke);
@@ -278,14 +304,24 @@ describe('Tauri transport', () => {
     expect(Object.keys(restoreArgs)).toEqual(['installationId', 'onProgress']);
   });
 
-  it('refuses full settings before invoking the command', async () => {
-    const invoke = invokeReturning(previewFixture);
+  it('lets full reach the command and refuses an unknown token before IPC', async () => {
+    const invoke = invokeReturning(previewFullFixture);
     const transport = createTauriTransport(invoke);
+    const revision =
+      '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
+
+    await transport.deployPreview(revision, 'linux_hardlink', 'full');
+
+    expect(invoke).toHaveBeenCalledWith('deploy_preview', {
+      atRevision: revision,
+      mode: 'linux_hardlink',
+      settings: 'full',
+    });
 
     await expect(
-      transport.deployPreview('1', 'linux_hardlink', 'full' as never),
+      transport.deployPreview(revision, 'linux_hardlink', 'everything' as never),
     ).rejects.toMatchObject({ kind: 'invalid-request' });
-    expect(invoke).not.toHaveBeenCalled();
+    expect(invoke).toHaveBeenCalledTimes(1);
   });
 
   it('recovers the requested installation and accepts an operation or null', async () => {

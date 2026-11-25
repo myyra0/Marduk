@@ -7,7 +7,9 @@ import installationScanFixture from './fixtures/installation-scan.json';
 import installationsFixture from './fixtures/installations.json';
 import operationFixture from './fixtures/operation.json';
 import preparedFixture from './fixtures/prepared.json';
+import pluginViewFixture from './fixtures/plugin-view.json';
 import previewFixture from './fixtures/preview.json';
+import previewFullFixture from './fixtures/preview-full.json';
 import profileHeadersFixture from './fixtures/profile-headers.json';
 import profileViewFixture from './fixtures/profile-view.json';
 import progressFixture from './fixtures/progress.json';
@@ -20,6 +22,7 @@ import {
   parseListedInstallation,
   parseOperation,
   parsePrepared,
+  parsePluginView,
   parsePreview,
   parseProfileHeader,
   parseProfileView,
@@ -78,6 +81,51 @@ describe('Rust-generated wire fixtures', () => {
       ok: true,
       result: { outcome: 'noActiveDeployment', code: 'NoActiveDeployment' },
     });
+  });
+
+  it('parses a plugin view and refuses a malformed one', () => {
+    const view = parseEnvelope(pluginViewFixture, parsePluginView);
+    expect(view.ok && view.result.at).toBe(
+      'cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc',
+    );
+    expect(view.ok && view.result.profile.map((entry) => entry.name)).toEqual([
+      'Skyrim.esm',
+      'Update.esm',
+      'One.esp',
+      'Two.esp',
+    ]);
+    expect(view.ok && view.result.profile[0]?.implicit).toBe(true);
+    expect(view.ok && view.result.live.absent).toBe(false);
+    expect(view.ok && view.result.live.entries[3]?.enabled).toBe(false);
+
+    const shortHash = draft(pluginViewFixture, (value) => {
+      value.result.at = 'abc';
+    });
+    expect(() => parseEnvelope(shortHash, parsePluginView)).toThrow(WireFormatError);
+
+    const nonBoolean = draft(pluginViewFixture, (value) => {
+      value.result.profile[0].enabled = 'yes';
+    });
+    expect(() => parseEnvelope(nonBoolean, parsePluginView)).toThrow(WireFormatError);
+  });
+
+  it('parses full preview settings and still accepts the old preview shape', () => {
+    const full = parseEnvelope(previewFullFixture, parsePreview);
+    expect(full.ok && full.result.settings).toBe('full');
+    expect(full.ok && full.result.plugins).toMatchObject({
+      role: 'plugin_settings',
+      len: 42,
+    });
+    expect(full.ok && full.result.ini?.map((entry) => entry.role)).toEqual([
+      'game_ini',
+    ]);
+    expect(full.ok && full.result.ignoredLiveEntries).toEqual(['# manual']);
+
+    const old = parseEnvelope(previewFixture, parsePreview);
+    expect(old.ok && old.result.settings).toBe('assets_only');
+    expect(old.ok && old.result.plugins).toBeUndefined();
+    expect(old.ok && old.result.ini).toBeUndefined();
+    expect(old.ok && old.result.ignoredLiveEntries).toBeUndefined();
   });
 
   it('parses installation and profile workspace DTOs', () => {

@@ -67,13 +67,21 @@ describe('deployment mode client surface', () => {
       settings: 'assets_only',
     });
 
-    // Full settings has no qualified route; the transport refuses before IPC.
+    // Full settings is a requestable choice; a qualified-route refusal comes
+    // from the backend and is never retried as assets_only.
     const fullInvoke = vi.fn<InvokeFn>(async () => previewFixture);
     const fullTransport = createTauriTransport(fullInvoke);
-    await expect(
-      fullTransport.deployPreview('0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef', 'linux_hardlink', 'full' as never),
-    ).rejects.toMatchObject({ kind: 'invalid-request' });
-    expect(fullInvoke).not.toHaveBeenCalled();
+    await fullTransport.deployPreview(
+      '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
+      'linux_hardlink',
+      'full',
+    );
+    expect(fullInvoke).toHaveBeenCalledTimes(1);
+    expect(fullInvoke).toHaveBeenCalledWith('deploy_preview', {
+      atRevision: '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
+      mode: 'linux_hardlink',
+      settings: 'full',
+    });
   });
 
   it('windows_hardlink_is_not_offered', () => {

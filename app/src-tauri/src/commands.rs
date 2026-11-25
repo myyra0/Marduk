@@ -4,9 +4,9 @@ use std::sync::mpsc;
 
 use marduk_workspace::{
     Code, Envelope, InstallationScan, LaunchDiscard, LaunchIntent, LaunchRecord,
-    ListedInstallation, Op, Operation, Prepared, Preview, ProfileHeader, ProfileView, Progress,
-    Purpose, RemovedProfile, Request, RestoreResult, SelectionId, Snapshot, WireError, Workspace,
-    WorkspaceStatus,
+    ListedInstallation, Op, Operation, PluginView, Prepared, Preview, ProfileHeader, ProfileView,
+    Progress, Purpose, RemovedProfile, Request, RestoreResult, SelectionId, Snapshot, WireError,
+    Workspace, WorkspaceStatus,
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -257,6 +257,37 @@ pub fn edit_modlist(
     state.dispatch(Request::new(
         Op::EditModlist,
         json!({ "profileId": profile_id, "at": at, "edit": edit }),
+    ))
+}
+
+#[tauri::command(async)]
+pub fn plugin_view(
+    installation_id: String,
+    profile_id: String,
+    state: State<'_, DesktopState>,
+) -> Envelope<PluginView> {
+    state.dispatch(Request::new(
+        Op::PluginView,
+        json!({ "installationId": installation_id, "profileId": profile_id }),
+    ))
+}
+
+#[tauri::command(async)]
+pub fn plugin_edit(
+    installation_id: String,
+    profile_id: String,
+    at: String,
+    entries: Vec<serde_json::Value>,
+    state: State<'_, DesktopState>,
+) -> Envelope<PluginView> {
+    state.dispatch(Request::new(
+        Op::PluginEdit,
+        json!({
+            "installationId": installation_id,
+            "profileId": profile_id,
+            "at": at,
+            "entries": entries,
+        }),
     ))
 }
 

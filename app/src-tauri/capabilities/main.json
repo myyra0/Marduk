@@ -25,6 +25,8 @@
     "allow-edit-profile",
     "allow-remove-profile",
     "allow-edit-modlist",
+    "allow-plugin-view",
+    "allow-plugin-edit",
     "allow-deploy-preview",
     "allow-deploy-apply",
     "allow-restore",

@@ -203,7 +203,7 @@ function PluginsPanel({ data }: { data: WorkspaceData }) {
       : data.plugins.find((plugin) => plugin.missingMaster !== null);
 
   function move(delta: number) {
-    if (selected === undefined) {
+    if (selected === undefined || selected.implicit) {
       return;
     }
     const index = data.plugins.findIndex((plugin) => plugin.id === selected.id);
@@ -222,6 +222,8 @@ function PluginsPanel({ data }: { data: WorkspaceData }) {
     void mutate(() => api.reorderPlugins(ids));
   }
 
+  const reorderDisabled = selected === undefined || selected.implicit;
+
   return (
     <div className="stack stack--16">
       <div className="row row--between">
@@ -236,6 +238,7 @@ function PluginsPanel({ data }: { data: WorkspaceData }) {
             type="button"
             className="btn btn--icon btn--ghost"
             aria-label="Move plugin up"
+            disabled={reorderDisabled}
             onClick={() => move(-1)}
           >
             <Icon name="arrow-up" size={12} />
@@ -244,6 +247,7 @@ function PluginsPanel({ data }: { data: WorkspaceData }) {
             type="button"
             className="btn btn--icon btn--ghost"
             aria-label="Move plugin down"
+            disabled={reorderDisabled}
             onClick={() => move(1)}
           >
             <Icon name="arrow-down" size={12} />
@@ -278,6 +282,7 @@ function PluginsPanel({ data }: { data: WorkspaceData }) {
                 aria-checked={plugin.enabled}
                 aria-label={`${plugin.enabled ? 'Disable' : 'Enable'} ${plugin.name}`}
                 className="checkbox"
+                disabled={plugin.implicit}
                 onClick={(event) => {
                   event.stopPropagation();
                   void mutate(() => api.setPluginEnabled(plugin.id, !plugin.enabled));
@@ -293,6 +298,13 @@ function PluginsPanel({ data }: { data: WorkspaceData }) {
               </span>
               <span className="plugin-row__origin">
                 <span className="caption truncate">{plugin.origin}</span>
+                <span className="caption">
+                  {plugin.liveEnabled === null
+                    ? 'Live: absent'
+                    : plugin.liveEnabled
+                      ? 'Live: on'
+                      : 'Live: off'}
+                </span>
                 {plugin.missingMaster !== null && (
                   <Icon name="warning" size={11} style={{ color: 'var(--warning)', flex: 'none' }} />
                 )}
@@ -324,15 +336,17 @@ function PluginsPanel({ data }: { data: WorkspaceData }) {
             >
               Disable plugin
             </button>
-            <button
-              type="button"
-              className="btn btn--sm"
-              onClick={() =>
-                toast(`Mod folder: ${data.libraryPath}/${warningPlugin.origin}`)
-              }
-            >
-              Open mod folder
-            </button>
+            {data.libraryPath !== '' && (
+              <button
+                type="button"
+                className="btn btn--sm"
+                onClick={() =>
+                  toast(`Mod folder: ${data.libraryPath}/${warningPlugin.origin}`)
+                }
+              >
+                Open mod folder
+              </button>
+            )}
           </div>
         </div>
       )}

@@ -1,4 +1,4 @@
-import type { Operation, Preview } from '../transport/wire';
+import type { ClientDeploySettings, Operation, Preview } from '../transport/wire';
 import type {
   DownloadStatus,
   Settings,
@@ -29,7 +29,7 @@ export interface WorkspaceApi {
   removeMods(ids: string[]): Promise<WorkspaceData>;
   createProfile(name: string, cloneFrom?: string): Promise<WorkspaceData>;
   deleteProfile(profileId: string): Promise<WorkspaceData>;
-  reviewDeploy(): Promise<DeployReview>;
+  reviewDeploy(settings?: ClientDeploySettings): Promise<DeployReview>;
   applyDeploy(planId: string): Promise<DeployApplied>;
   deploy(profileId: string): Promise<WorkspaceData>;
   restore(): Promise<WorkspaceData>;

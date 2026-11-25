@@ -1,0 +1,21 @@
+{
+  "ok": true,
+  "result": {
+    "at": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+    "profile": [
+      { "name": "Skyrim.esm", "enabled": true, "implicit": true },
+      { "name": "Update.esm", "enabled": true, "implicit": true },
+      { "name": "One.esp", "enabled": true, "implicit": false },
+      { "name": "Two.esp", "enabled": false, "implicit": false }
+    ],
+    "live": {
+      "absent": false,
+      "entries": [
+        { "name": "Skyrim.esm", "enabled": true, "implicit": false },
+        { "name": "Update.esm", "enabled": true, "implicit": false },
+        { "name": "One.esp", "enabled": true, "implicit": false },
+        { "name": "Two.esp", "enabled": false, "implicit": false }
+      ]
+    }
+  }
+}

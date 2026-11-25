@@ -112,6 +112,10 @@ export type Plugin = {
   enabled: boolean;
   origin: string;
   missingMaster: string | null;
+  /** Implicit rows are shown but never reordered or toggled. */
+  implicit: boolean;
+  /** The live `plugins.txt` bit, or null when the live entry is unavailable. */
+  liveEnabled: boolean | null;
 };
 
 export type Archive = {

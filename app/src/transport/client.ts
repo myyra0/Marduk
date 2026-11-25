@@ -18,6 +18,7 @@ import {
   parseListedInstallation,
   parseOperation,
   parseDiscarded,
+  parsePluginView,
   parsePrepared,
   parsePreview,
   parseProfileHeader,
@@ -44,6 +45,8 @@ import {
   type PhysicalMode,
   type Discarded,
   type ImportTarget,
+  type PluginEditEntry,
+  type PluginView,
   type Prepared,
   type Preview,
   type ProfileHeader,
@@ -80,6 +83,8 @@ export const COMMANDS = [
   'edit_profile',
   'remove_profile',
   'edit_modlist',
+  'plugin_view',
+  'plugin_edit',
   'deploy_preview',
   'deploy_apply',
   'restore',
@@ -157,6 +162,15 @@ export interface WorkspaceTransport {
     at: Revision,
     edit: ModlistEdit,
   ): Promise<Envelope<ProfileView>>;
+  /** Read the profile plugin order and the live `plugins.txt` projection. */
+  pluginView(installationId: Id, profileId: Id): Promise<Envelope<PluginView>>;
+  /** Replace the complete non-implicit plugin set at the exact `at` token. */
+  pluginEdit(
+    installationId: Id,
+    profileId: Id,
+    at: Revision,
+    entries: readonly PluginEditEntry[],
+  ): Promise<Envelope<PluginView>>;
   /** Physical review requires the installation's one supported mode. */
   deployPreview(
     atRevision: Revision,
@@ -218,14 +232,15 @@ function progressChannel(
 }
 
 /**
- * Refuse a settings choice the client cannot request, before any IPC call.
- * `full` is never silently converted to `assets_only`.
+ * Refuse a settings choice outside the client vocabulary, before any IPC call.
+ * Both named choices are requestable; `full` is never converted to
+ * `assets_only`.
  */
 function requireClientSettings(settings: ClientDeploySettings): ClientDeploySettings {
   if (!(CLIENT_DEPLOY_SETTINGS as readonly string[]).includes(settings)) {
     throw new TransportFault(
       'invalid-request',
-      'deploy_preview: full settings transfer is not implemented; request assets_only',
+      'deploy_preview: unknown settings choice; request assets_only or full',
     );
   }
   return settings;
@@ -299,6 +314,14 @@ export function createTauriTransport(
       request('remove_profile', { profileId, at }, parseRemovedProfile),
     editModlist: (profileId, at, edit) =>
       request('edit_modlist', { profileId, at, edit }, parseProfileView),
+    pluginView: (installationId, profileId) =>
+      request('plugin_view', { installationId, profileId }, parsePluginView),
+    pluginEdit: (installationId, profileId, at, entries) =>
+      request(
+        'plugin_edit',
+        { installationId, profileId, at, entries: [...entries] },
+        parsePluginView,
+      ),
     deployPreview: async (atRevision, mode, settings) =>
       request(
         'deploy_preview',
