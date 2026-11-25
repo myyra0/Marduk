@@ -106,6 +106,36 @@ describe('workspace shell', () => {
     expect(screen.queryByRole('button', { name: /Preview ZIP/ })).not.toBeInTheDocument();
   });
 
+  it('keeps Restore enabled when the selected profile is unreadable', async () => {
+    const user = userEvent.setup();
+    const base = statusWithEffects();
+    const status: WorkspaceStatus = {
+      ...base,
+      profile: null,
+      profileError: {
+        code: 'InvalidProfileFile',
+        message: '/tmp/app/profiles/1/modlist.toml',
+      },
+      availability: { ...base.availability, import: { available: true } },
+    };
+    const restore = vi.fn(async () => ({ ok: true as const, result: fixtureRestore() }));
+    const { transport } = createStubTransport({
+      status: async () => ({ ok: true, result: status }),
+      restore,
+    });
+    render(<App transport={transport} />);
+    await screen.findByText(/revision InvalidProfileFile/);
+
+    const restoreButton = screen.getByRole('button', { name: /Restore deployment/ });
+    expect(restoreButton).toBeEnabled();
+    await user.click(restoreButton);
+    expect(restore).toHaveBeenCalledTimes(1);
+
+    expect(screen.getByRole('button', { name: /Preview ZIP/ })).toBeDisabled();
+    expect(screen.getByRole('button', { name: /Review deployment/ })).toBeDisabled();
+    expect(screen.getByRole('button', { name: /Review managed launch/ })).toBeDisabled();
+  });
+
   it('shows quarantined imports from the one startup reconciliation', async () => {
     const status = fixtureStatus();
     await renderReady({

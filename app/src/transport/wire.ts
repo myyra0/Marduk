@@ -35,7 +35,11 @@ export const CODES = [
   'RecoveryConflict',
   'UnknownOperation',
   'NoActiveDeployment',
+  'LaunchFailed',
   'Io',
+  'InvalidProfileFile',
+  'ProfileLocked',
+  'ProfileInUse',
 ] as const;
 
 export type Code = (typeof CODES)[number];
