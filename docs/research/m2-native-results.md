@@ -319,3 +319,14 @@ two-volume evidence.
 
 Windows settings deploy + restore were executed later at `0a5c88f` (see the H01 row above);
 Windows capture/save-back remains not run. This compile/runtime lane is not evidence for that row.
+
+### Windows compile and runtime at `af8e7e4`
+
+Recorded 2026-11-26 on `win10-ltsc` (native NTFS, no Skyrim install and no `D:` volume). Source
+synced with `git archive HEAD`; `CARGO_INCREMENTAL=0` and `CARGO_PROFILE_DEV_DEBUG=0` as before.
+Log: `C:\marduk\final-suite.log` (local copy `/tmp/opencode/final-suite.log`).
+
+| Command | Result |
+| --- | --- |
+| `cargo check --workspace --all-targets --locked` | `EXIT=0`; Windows-only `native_deployment` and `settings_windows` targets compile. |
+| `cargo test --workspace --locked --no-fail-fast` | `EXIT=0`; no suite failed. `settings_windows_two_volumes` ignored (no `D:`); `m2_settings` reports 0 tests (Linux-only suite). |
