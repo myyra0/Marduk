@@ -249,8 +249,8 @@ Replacing that decode needs a parser/design ruling.
 ## M2-H01 settings/plugin transfer
 
 Run on Linux Btrfs under the named scratch `/home/parth/.cache/marduk-h01-settings` (`TMPDIR`) at
-`5961b28`. The oracle is `docs/superpowers/plans/m2/h01-settings.md`; this section records only
-executed rows.
+`5961b28`; the Windows two-volume row below was recorded at `4b5ba33`. The oracle is
+`docs/superpowers/plans/m2/h01-settings.md`; this section records only executed rows.
 
 | Command | Result |
 | --- | --- |
@@ -262,11 +262,24 @@ executed rows.
 | `cargo fmt --all --check` | exit 0 |
 | `git diff --check` | exit 0 |
 
-### Not run
+### Windows two-volume settings (recorded)
 
-`settings_windows_two_volumes` (settings on `C:`, game on `D:`) is **not run**. It stays an
-explicit evidence row until executed on the Windows VM. No real Skyrim SE install or settings
-directory was read or written; the Btrfs run used synthetic roots and a synthetic profile.
+Recorded 2026-11-26 at `4b5ba33` on `win10-ltsc` (native NTFS). Settings and app data were
+disposable `tempfile` trees in the user's temp area on `C:`; the game fixture was a disposable temp
+tree on `D:`, a 2 GiB NTFS VHD labelled `MardukD`. No real Skyrim install, `plugins.txt` or settings
+directory was read or written. Source synced with `git archive HEAD`.
+
+| Command | Result |
+| --- | --- |
+| `cargo test -p marduk-storage --test settings_windows -- --ignored --test-threads=1` | `test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.04s`; `DONE_EXIT=0`. Copy-only deployment and restore of `plugins.txt` across `C:`/`D:`, with the settings parent identity, distinct settings and game volume serials, the operation slot only beside the settings root on `C:`, and a new object identity for both publications. |
+
+The run also corrected the witness fixture and exposed one native defect. `write_settings_stage`
+fingerprinted the stage while its writer was still open; Win32 refuses that second open as a sharing
+violation because the fingerprint opens with `FILE_SHARE_READ`. The writer is now dropped before the
+artifact check. The fixture had used the `C:\` drive root, whose inherited `Authenticated Users`
+modify ACE the copy source-DACL guard correctly refuses to launder into the private effect area;
+settings now live in the user's private temp tree, as real profile settings do. Log:
+`/tmp/opencode/m2-h01-settings-win.log`.
 
 ### Corrections recorded 2026-11-26
 
@@ -301,5 +314,5 @@ two-volume evidence.
 | `cargo check --workspace --all-targets --locked` | `EXIT=0`; the Windows-only `native_deployment` and `settings_windows` targets compile. |
 | `cargo test --workspace --locked --no-fail-fast` | `EXIT=0`; no suite failed. `client_modes` 3 passed; `settings_windows_two_volumes` ignored (no `D:`); `m2_settings` reports 0 tests because that workspace suite is Linux-only. |
 
-Windows settings deploy/capture/restore on two volumes remains **not run**. A compile or unused
-test binary is not native evidence for that row.
+Windows settings deploy/capture/restore on two volumes was not run at `5961b28`; it was executed
+later at `4b5ba33` (see the H01 row above). This compile/runtime lane is not evidence for that row.
