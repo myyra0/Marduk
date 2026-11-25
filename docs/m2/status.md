@@ -44,8 +44,7 @@ not installed evidence.
 1. Run the remaining V02 installed rows and the real Proton/Skyrim launch row.
 2. Wire the completed `plugin_view`/`plugin_edit` and full-settings route into A01, then finish
    installed acceptance and the owner visual gate.
-3. Run the Windows settings two-volume row when a two-volume fixture exists; record it as `not run`
-   until then.
+3. Run the Windows settings capture/save-back row; it remains `not run`.
 4. Update qualification and inventory only from executed evidence, then run the whole-branch review.
 
 ## The documents

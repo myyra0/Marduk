@@ -197,7 +197,7 @@ New `crates/workspace/tests/m2_settings.rs`; native cases appended to
 | `settings_recover_is_noop_when_settled` | After terminal work, `recover` is `null` and mutates nothing. |
 | `settings_copy_not_link_in_hardlink_mode` | Deployed settings inode differs from the profile/stage inode; a live edit does not change the profile file. |
 | Native ignored `settings_same_volume_btrfs_roundtrip` | Real Btrfs full Deploy/Restore with capture and retained edited file; exact bytes. |
-| Native ignored `settings_windows_two_volumes` | Windows C: settings and D: game: copy publication/restore across volumes, no cross-volume rename; `not run` is an explicit evidence row until executed. |
+| Native ignored `settings_windows_two_volumes` | Windows C: settings/app data and D: game: deploy/restore with the stage and retain beside the settings root, the published object is the prepared stage identity, and the stage is vacated; recorded `0a5c88f`. Windows capture/save-back remains `not run`. |
 
 ## Byte fixtures
 
