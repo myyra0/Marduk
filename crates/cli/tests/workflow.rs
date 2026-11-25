@@ -703,6 +703,26 @@ fn cli_managed_launch_apply_is_a_typed_route_refusal() {
     }
 }
 
+#[test]
+fn cli_play_wait_without_a_selection_refuses_typed() {
+    let fixture = Fixture::new();
+    let output = fixture.run(&[
+        "play",
+        "--installation-id",
+        "1",
+        "--at-revision",
+        ZERO_TOKEN,
+        "--wait",
+        "--json",
+    ]);
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(code(&envelope(&output)), "TargetUnavailable");
+    assert!(
+        !fixture.app_root().join("views").exists(),
+        "a refused CLI play --wait prepares no view"
+    );
+}
+
 fn fake_game(root: &Path) -> PathBuf {
     fs::create_dir_all(root.join("Data")).unwrap();
     fs::write(root.join("SkyrimSE.exe"), b"fixture\n").unwrap();

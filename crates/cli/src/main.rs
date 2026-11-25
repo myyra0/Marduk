@@ -6,6 +6,7 @@
 use std::ffi::OsString;
 use std::path::PathBuf;
 use std::process;
+use std::time::Duration;
 
 use clap::{Parser, Subcommand};
 use marduk_workspace::{
@@ -70,6 +71,10 @@ enum Command {
         /// Executable role: `game` or `tool`.
         #[arg(long, default_value = "game")]
         executable: String,
+        /// Stay alive until the managed child exits, then clean up and print the
+        /// final launch record.
+        #[arg(long)]
+        wait: bool,
     },
     /// Prepare or publish an archive import.
     Import {
@@ -240,6 +245,7 @@ fn run(cli: Cli) -> i32 {
         installation_id,
         at_revision,
         executable,
+        wait,
     } = cli.command
     {
         return play(
@@ -248,6 +254,7 @@ fn run(cli: Cli) -> i32 {
             installation_id,
             at_revision,
             executable,
+            wait,
         );
     }
     let request = match request(cli.command) {
@@ -260,12 +267,17 @@ fn run(cli: Cli) -> i32 {
 
 /// `play` is the convenient two-step route: review the managed intent, then
 /// apply that exact launch ID. A refusal at either step is final.
+///
+/// With `--wait` this process stays the child's parent, so polling in-process
+/// observes the exit and cleanup can remove the view. The default returns after
+/// apply and leaves cleanup to a later `launch status`/`launch cleanup`.
 fn play(
     workspace: &mut Workspace,
     json_output: bool,
     installation_id: String,
     at_revision: String,
     executable: String,
+    wait: bool,
 ) -> i32 {
     let preview = workspace.dispatch(Request::new(
         Op::LaunchPreview,
@@ -288,13 +300,34 @@ fn play(
         },
         Envelope::Error { .. } => return report(preview, json_output, Some(Op::LaunchPreview)),
     };
+    let applied = workspace.dispatch(Request::new(
+        Op::LaunchApply,
+        json!({ "launchId": launch_id }),
+    ));
+    if !wait || !matches!(applied, Envelope::Ok { .. }) {
+        return report(applied, json_output, Some(Op::LaunchApply));
+    }
+    loop {
+        std::thread::sleep(Duration::from_millis(250));
+        let status = workspace.dispatch(Request::new(
+            Op::LaunchStatus,
+            json!({ "launchId": launch_id }),
+        ));
+        match &status {
+            Envelope::Ok { result } => match result["launch"]["state"].as_str() {
+                Some("exited" | "failed") => break,
+                _ => continue,
+            },
+            Envelope::Error { .. } => return report(status, json_output, Some(Op::LaunchStatus)),
+        }
+    }
     report(
         workspace.dispatch(Request::new(
-            Op::LaunchApply,
+            Op::LaunchCleanup,
             json!({ "launchId": launch_id }),
         )),
         json_output,
-        Some(Op::LaunchApply),
+        Some(Op::LaunchCleanup),
     )
 }
 
@@ -502,13 +535,20 @@ fn emit(envelope: &Envelope<Value>) {
 
 /// A blocked operation is an `Ok` envelope whose recorded operation carries a
 /// non-null `blocker`; it exits 1 like a typed refusal because the work did not
-/// settle. Apply also fails when the recorded deployment ended unsuccessfully.
+/// settle. Apply also fails when the recorded deployment ended unsuccessfully,
+/// and launch cleanup fails when the record stays blocked or the launch failed.
 fn exit_code(envelope: &Envelope<Value>, op: Option<Op>) -> i32 {
     match envelope {
         Envelope::Ok { result, .. } => {
             if is_blocked(result)
                 || (op == Some(Op::DeployApply)
                     && matches!(result["phase"].as_str(), Some("cancelled" | "rolled_back")))
+                || (op == Some(Op::LaunchCleanup)
+                    && (result["cleanup"]["state"].as_str() == Some("blocked")
+                        || matches!(
+                            result["launch"]["state"].as_str(),
+                            Some("failed" | "capture_failed")
+                        )))
             {
                 1
             } else {
@@ -672,6 +712,77 @@ mod tests {
             Some(std::ffi::OsStr::new(marduk_workspace::APP_IDENTIFIER))
         );
         assert_eq!(root, app_data_root().unwrap());
+    }
+
+    #[test]
+    fn play_wait_is_optional_and_documented() {
+        let cli = Cli::try_parse_from([
+            "marduk",
+            "play",
+            "--installation-id",
+            "1",
+            "--at-revision",
+            "0",
+        ])
+        .expect("play without --wait parses");
+        assert!(matches!(cli.command, Command::Play { wait: false, .. }));
+
+        let cli = Cli::try_parse_from([
+            "marduk",
+            "play",
+            "--installation-id",
+            "1",
+            "--at-revision",
+            "0",
+            "--wait",
+        ])
+        .expect("play --wait parses");
+        assert!(matches!(cli.command, Command::Play { wait: true, .. }));
+
+        let help = match Cli::try_parse_from(["marduk", "play", "--help"]) {
+            Ok(_) => panic!("--help is not a runnable command"),
+            Err(error) => error,
+        };
+        assert_eq!(help.kind(), clap::error::ErrorKind::DisplayHelp);
+        assert!(help.to_string().contains("--wait"), "{help}");
+    }
+
+    #[test]
+    fn blocked_launch_cleanup_exits_nonzero() {
+        let record = |launch: &str, cleanup: &str, reason: Option<&str>| -> Envelope<Value> {
+            let mut result = json!({
+                "launchId": "5",
+                "launch": { "state": launch },
+                "cleanup": { "state": cleanup },
+                "outputDirectory": "/tmp",
+            });
+            if let Some(reason) = reason {
+                result["cleanup"]["reason"] = json!(reason);
+            }
+            Envelope::Ok { result }
+        };
+        assert_eq!(
+            exit_code(
+                &record("exited", "blocked", Some("exit_unobserved")),
+                Some(Op::LaunchCleanup)
+            ),
+            1
+        );
+        assert_eq!(
+            exit_code(&record("exited", "complete", None), Some(Op::LaunchCleanup)),
+            0
+        );
+        assert_eq!(
+            exit_code(&record("failed", "complete", None), Some(Op::LaunchCleanup)),
+            1
+        );
+        assert_eq!(
+            exit_code(
+                &record("capture_failed", "pending", None),
+                Some(Op::LaunchCleanup)
+            ),
+            1
+        );
     }
 
     #[test]
