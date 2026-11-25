@@ -299,6 +299,8 @@ fn each_supported_container_imports_the_same_payload() {
         "payload.tar",
         "payload.tar.gz",
         "payload-multigzip.tar.gz",
+        "payload-dot.tar.gz",
+        "payload-pax-global.tar.gz",
         "payload.tar.bz2",
         "payload.tar.xz",
     ] {
@@ -331,6 +333,61 @@ fn each_supported_container_imports_the_same_payload() {
         before_game,
         "imports write no game file"
     );
+}
+
+#[test]
+fn wire_mapping_reports_the_reviewed_layout_and_refusals() {
+    let mut fixture = Fixture::new();
+    if !import_available(&mut fixture.workspace) {
+        return;
+    }
+
+    for (name, expected) in [
+        ("fomod.zip", Code::UnsupportedInstaller.as_str()),
+        ("competing.zip", Code::InvalidPath.as_str()),
+    ] {
+        let archive = fixture.fixture(name);
+        let profile = fixture.profile.clone();
+        let at = fixture.token();
+        let error = err(
+            &mut fixture.workspace,
+            "import_preview",
+            json!({
+                "archive": archive.to_str().unwrap(),
+                "profileId": profile,
+                "at": at,
+                "target": { "kind": "append", "name": name },
+            }),
+        );
+        assert_eq!(code(&error), expected, "{name}");
+    }
+
+    for (name, mapping) in [
+        ("wrapper-data.zip", "wrapper_data"),
+        ("plain-data.zip", "none"),
+    ] {
+        let archive = fixture.fixture(name);
+        let prepared = preview_append(&mut fixture, &archive, name);
+        assert_eq!(prepared["mapping"], json!(mapping), "{name}");
+        assert_eq!(
+            prepared["files"],
+            json!([{ "role": "data", "path": "textures/sub/a.dds" }]),
+            "{name}"
+        );
+        let snapshot = apply(&mut fixture, &prepared);
+        let mod_id = mod_id(snapshot["members"].as_array().unwrap().last().unwrap());
+        assert_eq!(
+            read(
+                &fixture
+                    .app
+                    .join("mods")
+                    .join(mod_id)
+                    .join("textures/sub/a.dds")
+            ),
+            b"a\n",
+            "{name}"
+        );
+    }
 }
 
 #[test]
@@ -387,6 +444,7 @@ fn failed_entry_cannot_publish_replacement() {
         ("duplicate.zip", Some("DuplicateRawName")),
         ("duplicate.tar", Some("DuplicateRawName")),
         ("symlink.tar", Some("UnsupportedEntry")),
+        ("payload-symlink.7z", Some("UnsupportedEntry")),
         ("payload-unsupported.7z", Some("UnsupportedEntry")),
         ("truncated.7z", None),
         ("truncated.tar.gz", None),
@@ -706,6 +764,84 @@ fn replace_and_reinstall_are_bound_to_exact_member() {
         }),
     );
     assert_eq!(code(&error), Code::MemberNotFound.as_str());
+}
+
+#[test]
+fn reinstall_uses_the_import_that_wrote_the_mod() {
+    let mut fixture = Fixture::new();
+    if !import_available(&mut fixture.workspace) {
+        return;
+    }
+    let first = fixture.temp.path().join("source.zip");
+    fs::write(
+        &first,
+        ClassicZip::new(&[Record::file(b"textures/source.dds", b"source\n")]).bytes,
+    )
+    .unwrap();
+    append_apply(&mut fixture, &first, "Source");
+    let original = fixture.view();
+    let original_row = &original["rows"][0];
+    let original_member = member_id(original_row);
+    let original_mod = mod_id(original_row);
+
+    let profile = fixture.profile.clone();
+    let copied = ok(
+        &mut fixture.workspace,
+        "copy_profile",
+        json!({ "profileId": profile, "name": "Copy" }),
+    );
+    let copy = copied["profile"]["id"].as_str().unwrap().to_owned();
+    ok(
+        &mut fixture.workspace,
+        "select_profile",
+        json!({ "installationId": fixture.installation, "profileId": copy }),
+    );
+    let copied_view = profile_view(&mut fixture.workspace, &copy);
+    assert_eq!(mod_id(&copied_view["rows"][0]), original_mod);
+    let copied_member = member_id(&copied_view["rows"][0]);
+    assert_ne!(copied_member, original_member);
+    fixture.profile = copy;
+
+    // A later import in the copy snapshots the shared member; it did not write
+    // those bytes and its archive must not become the reinstall source.
+    let other = fixture.temp.path().join("other.zip");
+    fs::write(
+        &other,
+        ClassicZip::new(&[Record::file(b"textures/other.dds", b"other\n")]).bytes,
+    )
+    .unwrap();
+    append_apply(&mut fixture, &other, "Other");
+    let profile = fixture.profile.clone();
+    let at = fixture.token();
+    let error = err(
+        &mut fixture.workspace,
+        "reinstall_preview",
+        json!({
+            "archive": other.to_str().unwrap(),
+            "profileId": profile,
+            "at": at,
+            "memberId": copied_member,
+        }),
+    );
+    assert_eq!(code(&error), Code::StageChanged.as_str());
+
+    let prepared = preview_reinstall(&mut fixture, &first, &copied_member);
+    apply(&mut fixture, &prepared);
+    let view = fixture.view();
+    assert_eq!(member_id(&view["rows"][0]), copied_member);
+    assert_eq!(view["rows"][0]["enabled"], json!(true));
+    let reinstalled = mod_id(&view["rows"][0]);
+    assert_ne!(reinstalled, original_mod);
+    assert_eq!(
+        read(
+            &fixture
+                .app
+                .join("mods")
+                .join(&reinstalled)
+                .join("textures/source.dds")
+        ),
+        b"source\n"
+    );
 }
 
 /// A cut after the document publication but before the success receipt is not

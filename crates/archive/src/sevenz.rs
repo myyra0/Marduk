@@ -84,8 +84,25 @@ pub(crate) fn admit<R: Read + Seek>(
     let mut total = 0u64;
     let mut metadata = 0u64;
     for (index, file) in archive.files.iter().enumerate() {
+        let admitted_index = entries.len();
         if file.is_anti_item || (file.is_directory && file.has_stream) {
-            return Err(ArchiveError::UnsupportedEntry { index });
+            return Err(ArchiveError::UnsupportedEntry {
+                index: admitted_index,
+            });
+        }
+        if file.has_windows_attributes {
+            let unix_type = (file.windows_attributes >> 16) & 0o170000;
+            let reparse = file.windows_attributes & 0x400 != 0;
+            let has_stream = file.has_stream;
+            if reparse
+                || !matches!(unix_type, 0 | 0o100000 | 0o040000)
+                || (unix_type == 0o040000 && has_stream)
+                || (unix_type == 0o100000 && file.is_directory)
+            {
+                return Err(ArchiveError::UnsupportedEntry {
+                    index: admitted_index,
+                });
+            }
         }
         let spelling = normalize_separators(file.name.trim_end_matches('/'));
         if spelling.is_empty() {

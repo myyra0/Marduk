@@ -1189,9 +1189,9 @@ impl Catalog {
         member: MemberId,
     ) -> Result<[u8; 32], ImportError> {
         // The digest belongs to the import that produced the member's current
-        // payload, not to a later receipt that merely snapshotted it. Receipts
-        // record every member at commit, so match both the member and its
-        // current modId and take the oldest import that wrote those bytes.
+        // payload (`imports.mod_id`), not to a profile-local receipt that merely
+        // snapshotted the row. A copied profile shares the modId without owning
+        // the import, and only the writer's archive may reinstall those bytes.
         let registration = self.registration(profile.get())?;
         let directory = self.profile_directory(&registration)?;
         let modlist = read_modlist(&directory).map_err(profile_error)?;
@@ -1209,16 +1209,10 @@ impl Catalog {
         let digest: Option<Vec<u8>> = self
             .connection
             .query_row(
-                "SELECT imports.archive_sha FROM imports \
-                 JOIN import_result_members ON import_result_members.import_id = imports.id \
-                 WHERE imports.profile_id = ?1 AND import_result_members.member_id = ?2 \
-                   AND import_result_members.mod_id = ?3 AND imports.state = 'committed' \
-                 ORDER BY imports.id ASC LIMIT 1",
-                params![
-                    sql_profile_id(profile)?,
-                    sql_member_id(member)?,
-                    sql_id(mod_id)?
-                ],
+                "SELECT archive_sha FROM imports \
+                 WHERE mod_id = ?1 AND state = 'committed' \
+                 ORDER BY id ASC LIMIT 1",
+                [sql_id(mod_id)?],
                 |row| row.get(0),
             )
             .optional()

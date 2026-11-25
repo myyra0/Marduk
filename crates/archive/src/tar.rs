@@ -93,6 +93,9 @@ impl<R: Read + Seek> TarState<R> {
             {
                 let mut entry = entry.map_err(|error| tar_error(error, ordinal))?;
                 let kind = entry.header().entry_type();
+                if kind == EntryType::XGlobalHeader {
+                    continue;
+                }
                 if kind == EntryType::Directory {
                     ordinal += 1;
                     continue;
@@ -141,14 +144,19 @@ fn parse(
     {
         let entry = entry.map_err(|error| tar_error(error, ordinal))?;
         let kind = entry.header().entry_type();
+        if kind == EntryType::XGlobalHeader {
+            continue;
+        }
         let raw = entry.path_bytes().as_ref().to_vec();
-        let normalized = String::from_utf8(normalize_bytes(&raw))
-            .map_err(|_| ArchiveError::UnsafeName { index: ordinal })?;
+        let spelling = normalize_tar_name(&raw, ordinal)?;
         let (spelling, is_dir) = match kind {
-            EntryType::Directory => (normalized.trim_end_matches('/').to_owned(), true),
-            EntryType::Regular => (normalized, false),
+            EntryType::Directory => (spelling, true),
+            EntryType::Regular => (spelling, false),
             _ => return Err(ArchiveError::UnsupportedEntry { index: ordinal }),
         };
+        if is_dir && spelling.is_empty() {
+            continue;
+        }
         let path = RelativePath::parse(&spelling)
             .map_err(|_| ArchiveError::UnsafeName { index: ordinal })?;
         let mut raw_norm = spelling.as_bytes().to_vec();
@@ -173,10 +181,9 @@ fn parse(
             is_dir,
         });
         if !is_dir {
-            let len = entry
-                .header()
-                .size()
-                .map_err(|_| ArchiveError::InvalidContainer)?;
+            // PAX can override the ustar size; the entry's size is the value
+            // the stream will actually produce.
+            let len = entry.size();
             if len > limits.max_file_bytes {
                 return Err(ArchiveError::LimitExceeded {
                     kind: LimitKind::FileBytes,
@@ -212,14 +219,22 @@ fn parse(
 }
 
 fn normalize_entry_name(raw: &[u8], index: usize) -> Result<String, ArchiveError> {
-    let name = std::str::from_utf8(raw).map_err(|_| ArchiveError::UnsafeName { index })?;
-    Ok(normalize_separators(name.trim_end_matches('/')))
+    normalize_tar_name(raw, index)
 }
 
-fn normalize_bytes(raw: &[u8]) -> Vec<u8> {
-    raw.iter()
-        .map(|byte| if *byte == b'\\' { b'/' } else { *byte })
-        .collect()
+/// TAR tools commonly root an archive at `.` (`tar -cf mod.tar .`), spelling
+/// entries `./Data/...`. Strip repeated leading `./` components before the
+/// portable path rules; the rest of the name is unchanged.
+fn normalize_tar_name(raw: &[u8], index: usize) -> Result<String, ArchiveError> {
+    let name = std::str::from_utf8(raw).map_err(|_| ArchiveError::UnsafeName { index })?;
+    let mut name = normalize_separators(name.trim_end_matches('/'));
+    while let Some(rest) = name.strip_prefix("./") {
+        name = rest.to_owned();
+    }
+    if name == "." {
+        name.clear();
+    }
+    Ok(name)
 }
 
 pub(crate) fn with_decoder<T>(

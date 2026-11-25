@@ -84,9 +84,18 @@ them removed product widening rather than requiring it:
 - Reinstall is also witnessed for a member created by Append, so the digest owner is the import that
   wrote the member's current modId, not a later receipt that merely snapshotted it.
 
+An independent review then added the missing ordinary cases: a `.`-rooted TAR, a PAX global
+header, a 7z symlink, wire-level FOMOD/competing/wrapper/plain mapping, and reinstall through a copied
+profile. Those additions are assertions, not relaxations.
+
 Final frozen hashes: `crates/archive/tests/m2_archive.rs`
-`0b0cbe0fa9266f33c7efd511e1fad1a22da723be1d43bb3b382613ddf9def30b`;
+`558dd13cd42ef7929ef247e748c5174351d112074e46b2d86a6324e24edf3ed1`;
 `crates/workspace/tests/m2_install.rs`
-`166eb7e00bdeff8478b1445800b63a65055362fd34aa646cca12170bfce13d59`;
+`6200bfe918791ed1fec87ab815835f9bd8939541f255632103532ab3715e214d`;
 `crates/workspace/tests/m2_profiles.rs`
 `460c4c7b6bbce057cc76552b4171b17a7d9a189d23ebec0d31a709d001fe87a4` (wire-fields migration only).
+
+Recorded residual: `tar` 0.4.46 decodes PAX/GNU long-name extension bodies before this packet's
+admitted-entry metadata cap. The decoded stream is still bounded by the archive/total limits and the
+XZ decoder ceiling, but a single crafted extension body can allocate up to those bytes. Replacing that
+decode needs a parser/design ruling, not a per-entry patch.

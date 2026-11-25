@@ -51,6 +51,8 @@ fn each_supported_container_streams_same_payload() {
         ("payload.tar", ArchiveFormat::Tar),
         ("payload.tar.gz", ArchiveFormat::TarGz),
         ("payload-multigzip.tar.gz", ArchiveFormat::TarGz),
+        ("payload-dot.tar.gz", ArchiveFormat::TarGz),
+        ("payload-pax-global.tar.gz", ArchiveFormat::TarGz),
         ("payload.tar.bz2", ArchiveFormat::TarBz2),
         ("payload.tar.xz", ArchiveFormat::TarXz),
     ];
