@@ -34,8 +34,10 @@ older frontend.
 ## Screenshots
 
 - `/tmp/opencode/marduk-a01-shell/shots/shell.png` — initial shell, 1280×800.
-- `/tmp/opencode/marduk-a01-shell/shots/plugins.png` — after clicking the
-  Plugins tab, 1280×800.
+- [`2026-11-26-a01-plugins.png`](2026-11-26-a01-plugins.png) — after clicking the
+  Plugins tab, 1280×800 (raw capture `/tmp/opencode/marduk-a01-shell/shots/plugins.png`).
+
+![Plugins panel showing 80 plugins from the real installation](2026-11-26-a01-plugins.png)
 
 The initial capture shows the `Skyrim Special Edition` installation label, the
 `Default` profile with `Not deployed`, the Mods/main pane with its empty-state

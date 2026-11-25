@@ -26,14 +26,14 @@ page records what is delivered, what is open, and where the evidence lives.
 |---|---|---|
 | Linux settings on ext4 | not run | no; tmpfs and Btrfs are executed, ext4 is not a qualified layout |
 | A01 plugin view/edit UI wiring | wired `69631fe`; visual/installed row open | no for the functional route; yes for release acceptance |
-| Real installed Skyrim SE launch through the Proton route | window rendered and the Steam overlay observed under headless gamescope at `44bceb6`; main menu, Steamworks acceptance and no-relaunch remain open | yes |
-| Actual `SkyrimSE.exe` playback/open | game process and 1280x720 window rendered at `44bceb6`; Steam overlay observed, main menu not reached | yes for acceptance |
+| Real installed Skyrim SE launch through the Proton route | window rendered and the Steam overlay observed under headless gamescope (installed run at `431969b`, recorded at `44bceb6`); main menu, Steamworks acceptance and no-relaunch remain open | yes |
+| Actual `SkyrimSE.exe` playback/open | game process and 1280x720 window rendered (installed run at `431969b`, recorded at `44bceb6`); Steam overlay observed, main menu not reached | yes for acceptance |
 | Windows USVFS installed game/tool/capture rows | not run | yes |
 | G01 Steam discovery acceptance | implemented; Windows runtime rows not run | yes |
 | Windows composed settings capture/restore | not run | no; native INI read/profile-write is recorded, the composed route is not |
 | Windows packaged settings routes | not run | yes; unpackaged native NTFS deploy/restore is recorded |
 | A01 installed acceptance and approved visual reference | open | yes |
-| Steam/Proton display and overlay | observed at `44bceb6`; window and persistent Steam overlay rendered, main menu not reached | yes |
+| Steam/Proton display and overlay | observed (installed run at `431969b`, recorded at `44bceb6`); window and persistent Steam overlay rendered, main menu not reached | yes |
 | Steamworks acceptance and no-relaunch evidence | not run | yes |
 | Valve Proton alias resolution | deferred, [D-16](../backlog-deferred.md) | no; declared limitation |
 | Empty `Data` parent directories left after preview/Restore | accepted residual, [ADR 0012](../adr/0012-preview-parent-creation.md) | no; declared residual |

@@ -879,7 +879,8 @@ fn setup_with_relative_steam_library_resolves_and_registers() {
     assert_eq!(rows[0]["selected"], json!(true));
     assert_eq!(rows[0]["settings"]["available"], json!(true));
 
-    // The durable locator is absolute: a different working directory still resolves.
+    // The durable locator is absolute: a different working directory still resolves
+    // and still projects the settings route from the recorded row.
     let elsewhere = fixture.temp.path().join("elsewhere");
     fs::create_dir_all(&elsewhere).unwrap();
     let output = fixture.run_at(&elsewhere, &["status", "--json"]);
@@ -888,6 +889,14 @@ fn setup_with_relative_steam_library_resolves_and_registers() {
         envelope(&output)["result"]["availability"]["target"]["available"],
         json!(true)
     );
+    let output = fixture.run_at(&elsewhere, &["installations", "--json"]);
+    assert_eq!(output.status.code(), Some(0));
+    let rows = envelope(&output)["result"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["settings"]["available"], json!(true));
 }
 
 #[test]

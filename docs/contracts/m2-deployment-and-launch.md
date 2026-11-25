@@ -70,7 +70,7 @@ Documents are UTF-8 TOML with unknown app fields and malformed or missing regist
 
 ## Settings and plugin projection (H01)
 
-A registration has a settings route only when it carries a Steam `steamapps` library whose manifest was verified against the bound game root at `setup --steam-library` ([M1 CLI contract](m1-clients.md)); no route is inferred from the working directory or a neighbouring library. A registration without that verified library has no `full` route.
+A registration has a settings route only when it carries a Steam `steamapps` library from a scan candidate or `--steam-library`, verified against the bound game root ([M1 rule](m1-clients.md#shared-operations-not-separate-engines)); no route is inferred from the working directory or a neighbouring library. A registration without that verified library has no `full` route.
 
 | Request | Shape / exact behavior |
 |---|---|

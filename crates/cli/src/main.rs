@@ -556,7 +556,9 @@ fn emit(envelope: &Envelope<Value>) {
 /// A blocked operation is an `Ok` envelope whose recorded operation carries a
 /// non-null `blocker`; it exits 1 like a typed refusal because the work did not
 /// settle. Apply also fails when the recorded deployment ended unsuccessfully,
-/// and launch cleanup fails when the record stays blocked or the launch failed.
+/// and launch cleanup fails when the record stays blocked. A discarded launch
+/// may leave a terminal `failed`/`capture_failed` launch state behind, so that
+/// state alone does not fail a cleanup whose cleanup state settled.
 fn exit_code(envelope: &Envelope<Value>, op: Option<Op>) -> i32 {
     match envelope {
         Envelope::Ok { result, .. } => {
@@ -564,11 +566,7 @@ fn exit_code(envelope: &Envelope<Value>, op: Option<Op>) -> i32 {
                 || (op == Some(Op::DeployApply)
                     && matches!(result["phase"].as_str(), Some("cancelled" | "rolled_back")))
                 || (op == Some(Op::LaunchCleanup)
-                    && (result["cleanup"]["state"].as_str() == Some("blocked")
-                        || matches!(
-                            result["launch"]["state"].as_str(),
-                            Some("failed" | "capture_failed")
-                        )))
+                    && result["cleanup"]["state"].as_str() == Some("blocked"))
             {
                 1
             } else {
@@ -834,16 +832,18 @@ mod tests {
             exit_code(&record("exited", "complete", None), Some(Op::LaunchCleanup)),
             0
         );
+        // A discarded launch keeps a terminal failure state; the cleanup
+        // settled, so the command succeeded.
         assert_eq!(
             exit_code(&record("failed", "complete", None), Some(Op::LaunchCleanup)),
-            1
+            0
         );
         assert_eq!(
             exit_code(
-                &record("capture_failed", "pending", None),
+                &record("capture_failed", "complete", None),
                 Some(Op::LaunchCleanup)
             ),
-            1
+            0
         );
     }
 

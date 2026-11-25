@@ -436,7 +436,7 @@ real game root still has 34 `Data` files, no new files, and
 
 ## Fourth attempt at 431969b: headless gamescope renders a window, no menu
 
-Attempted at `431969b` (current HEAD; it contains the `5a6ad96` `--wait` route
+Attempted at `431969b` (then HEAD; it contains the `5a6ad96` `--wait` route
 and later documentation/steam changes) on the same host and install. A real
 1280×720 `SkyrimSE.exe` window was created and rendered, but the visible frame
 never advanced past the Skyrim logo and a persistent Steam “Thanks for buying”
@@ -484,9 +484,10 @@ WM_CLASS = "steam_app_489830", "steam_app_489830"
 _NET_WM_PID = 390184
 ```
 
-The screenshot of that window is 1280×720:
+The screenshot of that window is 1280×720 ([`2026-11-26-skyrim-window.png`](2026-11-26-skyrim-window.png);
+raw capture `/tmp/opencode/m2-launch4-session/menu-win-033823.png`):
 
-`/tmp/opencode/m2-launch4-session/menu-win-033823.png`
+![Skyrim window with the persistent Steam overlay at 1280×720](2026-11-26-skyrim-window.png)
 
 It shows the Skyrim logo on the right and a persistent Steam “Thanks for
 buying Skyr…” panel at the bottom right. The left side, where the main-menu

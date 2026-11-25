@@ -191,8 +191,10 @@ file can be created. The witness above is why the frozen suite requires an admis
 
 Fixtures under `crates/archive/tests/fixtures/m2/` were produced by 7-Zip 26.06, GNU tar, gzip,
 bzip2, xz 5.8.4 and Python 3.14's `zipfile`/`tarfile`; no fixture was written by the reader under
-test. Tool output and platform rows are records, not availability claims: real Skyrim/Steam/Proton
-rows remain `not run`.
+test. Tool output and platform rows are records, not availability claims: within this
+archive/reader packet the real Skyrim/Steam/Proton rows remain `not run`. The later installed
+Proton launch (window rendered, main menu not reached) is recorded in
+[`2026-11-26-real-launch.md`](2026-11-26-real-launch.md).
 
 ## I01 — local archives and installation
 
@@ -238,8 +240,11 @@ Logs: `/tmp/opencode/accept-i01-win.log`, `/tmp/opencode/accept-i01-pw.log`,
 ### Not run
 
 Real Skyrim SE, Steam/Proton/UMU/Flatpak launch, a real installed mod import into a game tree, and
-installed package acceptance remain `not run`. No availability row moves from these synthetic runs.
-Same-privilege races, power-cut behaviour and pid-reuse states remain outside the guarantee.
+installed package acceptance remain `not run` in this I01 lane. The later installed Proton launch
+(window rendered, main menu not reached) is recorded in
+[`2026-11-26-real-launch.md`](2026-11-26-real-launch.md). No availability row moves from these
+synthetic runs. Same-privilege races, power-cut behaviour and pid-reuse states remain outside the
+guarantee.
 
 Recorded residual: `tar` 0.4.46 decodes PAX/GNU long-name extension bodies before the admitted-entry
 metadata cap. Those bytes are not bounded by `max_total_bytes`, `max_archive_bytes` or the XZ
@@ -251,9 +256,10 @@ Replacing that decode needs a parser/design ruling.
 Run on Linux Btrfs under the named scratch `/home/parth/.cache/marduk-h01-settings` (`TMPDIR`) at
 `5961b28`; the CLI, `m2_settings`, workspace and crate rows were re-recorded at `c079445`, and the
 remaining rows below are the `5961b28` record. The Windows two-volume row below was re-executed at `bf0fa8a` and `3f0a00f` for the
-Windows INI read and checked profile-write primitives, and at `3732c07` for the game INI publication
-stage assertions. Those are primitives, not the composed capture/restore route: that route remains
-`not run` on Windows. The oracle is
+Windows INI read and checked profile-write primitives, at `3732c07` for the game INI publication
+stage assertions, and most recently at `431969b` with the distinct seeded-profile case from
+`1af60b8` (that run is the row below). Those are primitives, not the composed capture/restore
+route: that route remains `not run` on Windows. The oracle is
 `docs/superpowers/plans/m2/h01-settings.md`; this section records only executed rows.
 
 | Command | Result |
@@ -271,8 +277,9 @@ stage assertions. Those are primitives, not the composed capture/restore route: 
 
 Recorded 2026-11-26 on `win10-ltsc` (native NTFS); first at `4b5ba33`, then re-executed at
 `0a5c88f` with the stronger stage-identity assertions, at `bf0fa8a` and `3f0a00f` with the
-Windows INI read and checked profile-write primitives, and at `3732c07` with the game INI
-publication stage assertions. Settings and app data were
+Windows INI read and checked profile-write primitives, at `3732c07` with the game INI
+publication stage assertions, and at `431969b` with the distinct seeded-profile case (the row
+below records that latest run). Settings and app data were
 disposable `tempfile` trees in the user's temp area on `C:`; the game fixture was a disposable temp
 tree on `D:`, a 2 GiB NTFS VHD labelled `MardukD`. No real Skyrim install, `plugins.txt` or settings
 directory was read or written. Source synced with `git archive` of the tested tree. Settings deploy
@@ -334,8 +341,9 @@ two-volume evidence.
 
 Windows settings deploy/restore and the Windows INI read plus checked profile-write primitives were
 executed later at `bf0fa8a`, with the profile replace-and-retain assertions strengthened at
-`3f0a00f` and both settings publications' stage assertions at `3732c07` (see the H01 row above). The
-composed capture/restore route remains `not run` on Windows.
+`3f0a00f` and both settings publications' stage assertions at `3732c07`, re-run with the distinct
+seeded-profile case at `431969b` (see the H01 row above). The composed capture/restore route
+remains `not run` on Windows.
 This compile/runtime lane is not evidence for that row.
 
 ### Windows compile and runtime at `af8e7e4`
