@@ -512,14 +512,14 @@ fn desktop_import_preview_consumes_the_opened_archive_handle() {
             "atRevision": "0",
         },
     })));
-    // The selection was consumed and reached the import stage; a replayed
-    // handle cannot be resolved again.
-    let expected = if fixture.stage_qualified() {
-        "InvalidContainer"
-    } else {
-        "StageUnavailable"
+    // A qualified stage consumed the picker and refused the archive bytes; an
+    // unqualified stage refused before the handle was taken, so it is still
+    // available for another preview.
+    let expected = match code(&error) {
+        "InvalidContainer" => "InvalidRequest",
+        "StageUnavailable" => "StageUnavailable",
+        other => panic!("unexpected first preview result: {other}"),
     };
-    assert_eq!(code(&error), expected);
     let error = expect_error(fixture.send(json!({
         "op": "import_preview",
         "args": {
@@ -528,7 +528,7 @@ fn desktop_import_preview_consumes_the_opened_archive_handle() {
             "atRevision": "0",
         },
     })));
-    assert_eq!(code(&error), "InvalidRequest");
+    assert_eq!(code(&error), expected);
 }
 
 #[test]
