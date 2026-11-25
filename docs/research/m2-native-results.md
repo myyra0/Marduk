@@ -249,7 +249,8 @@ Replacing that decode needs a parser/design ruling.
 ## M2-H01 settings/plugin transfer
 
 Run on Linux Btrfs under the named scratch `/home/parth/.cache/marduk-h01-settings` (`TMPDIR`) at
-`5961b28`; the Windows two-volume row below was re-executed at `bf0fa8a` and `3f0a00f` for the
+`5961b28`; the CLI, `m2_settings`, workspace and crate rows were re-recorded at `c079445`, and the
+remaining rows below are the `5961b28` record. The Windows two-volume row below was re-executed at `bf0fa8a` and `3f0a00f` for the
 Windows INI read and checked profile-write primitives, and at `3732c07` for the game INI publication
 stage assertions. Those are primitives, not the composed capture/restore route: that route remains
 `not run` on Windows. The oracle is
@@ -259,11 +260,12 @@ stage assertions. Those are primitives, not the composed capture/restore route: 
 | --- | --- |
 | `TMPDIR=/home/parth/.cache/marduk-h01-settings cargo test --locked -p marduk-storage --test native_effects settings_same_volume_btrfs_roundtrip -- --ignored --test-threads=1` | `test result: ok. 1 passed; 0 failed` (25 filtered out). Real Btrfs copy-only settings deploy, save-back into the profile, restore of the original bytes, and retention of the exact edited plugin file. |
 | Same command with `TMPDIR=/tmp` (tmpfs) | `1 passed; 0 failed`. Non-Btrfs Linux settings copy/restore on tmpfs; same bytes and retention assertions. |
-| `TMPDIR=/home/parth/.cache/marduk-h01-settings cargo test --locked -p marduk-workspace --test m2_settings` | `test result: ok. 34 passed; 0 failed` at `5961b28` |
-| `TMPDIR=/home/parth/.cache/marduk-h01-settings cargo test --locked --workspace` | all suites `test result: ok` |
-| `cargo test --locked -p marduk-core -p marduk-platform -p marduk-storage` | all suites `test result: ok` |
-| `cargo fmt --all --check` | exit 0 |
-| `git diff --check` | exit 0 |
+| `TMPDIR=/home/parth/.cache/marduk-h01-settings cargo test --locked -p marduk-workspace --test m2_settings -- --test-threads=16` | `test result: ok. 35 passed; 0 failed` at `c079445`, five consecutive runs |
+| `cargo test --locked -p marduk-cli --test workflow` | `test result: ok. 18 passed; 0 failed` at `c079445` |
+| `TMPDIR=/home/parth/.cache/marduk-h01-settings cargo test --locked --workspace` | all suites `test result: ok`, exit 0 at `c079445` |
+| `cargo test --locked -p marduk-core -p marduk-platform -p marduk-storage` | all suites `test result: ok` at `c079445` |
+| `cargo fmt --all --check` | exit 0 at `c079445` |
+| `git diff --check` | exit 0 at `c079445` |
 
 ### Windows two-volume settings (recorded)
 
