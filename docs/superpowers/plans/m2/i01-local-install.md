@@ -93,7 +93,7 @@ assertion at the wire, and replaced a quadratic `./` normalization with one slic
 PAX long-path witness.
 
 Final frozen hashes: `crates/archive/tests/m2_archive.rs`
-`40aeae75047efee7acbd4bc42b887914f669f10376878af096066dbc8265110d`;
+`26f2fac7604b29766d8e7c053fcfec593b46b4ba2321bfddd7df9f8fdb39ac43`;
 `crates/workspace/tests/m2_install.rs`
 `5a0ab0fdba4cb45877c43257f5522672075a6b8b6b4e7d20765d8fffcf4c18da`;
 `crates/workspace/tests/m2_profiles.rs`

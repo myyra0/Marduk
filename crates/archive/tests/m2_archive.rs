@@ -95,6 +95,10 @@ fn failed_entry_cannot_publish_replacement() {
             Some(ArchiveError::UnsupportedEntry { index: 0 }),
         ),
         (
+            "payload-symlink.7z",
+            Some(ArchiveError::UnsupportedEntry { index: 0 }),
+        ),
+        (
             "payload-unsupported.7z",
             Some(ArchiveError::UnsupportedEntry { index: 0 }),
         ),
