@@ -3,19 +3,19 @@
   "result": {
     "candidates": [
       {
-        "selectionId": "9007199254741015",
-        "gameKey": "skyrimse",
-        "label": "Skyrim Special Edition"
+        "gameKey": "skyrim_se",
+        "label": "Skyrim Special Edition",
+        "selectionId": "9007199254741015"
       }
     ],
     "issues": [
       {
-        "label": "/games/library",
-        "kind": "unreadable"
+        "kind": "unreadable",
+        "label": "/games/library"
       },
       {
-        "label": "/games/secondary",
-        "kind": "invalid_metadata"
+        "kind": "invalid_metadata",
+        "label": "/games/secondary"
       }
     ]
   }

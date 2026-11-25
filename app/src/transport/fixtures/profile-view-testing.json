@@ -1,0 +1,32 @@
+{
+  "ok": true,
+  "result": {
+    "modlistAt": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+    "profile": {
+      "at": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+      "hidden": false,
+      "id": "9007199254741011",
+      "installationId": "9007199254740993",
+      "isDefault": false,
+      "locked": false,
+      "name": "Testing"
+    },
+    "rows": [
+      {
+        "enabled": true,
+        "kind": "mod",
+        "memberId": "9007199254741017",
+        "modId": "9007199254741019",
+        "name": "Testing texture pack",
+        "notes": "Only in Testing.",
+        "url": ""
+      },
+      {
+        "kind": "separator",
+        "locked": false,
+        "memberId": "9007199254741021",
+        "name": "Test fixtures"
+      }
+    ]
+  }
+}

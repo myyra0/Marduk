@@ -1,8 +1,12 @@
+import type { Operation, Preview } from '../transport/wire';
 import type {
   DownloadStatus,
   Settings,
   WorkspaceData,
 } from './model';
+
+export type DeployReview = { preview: Preview; data: WorkspaceData };
+export type DeployApplied = { operation: Operation; data: WorkspaceData };
 
 /**
  * Every mutation the shell performs. Returned data is the authoritative state
@@ -25,10 +29,14 @@ export interface WorkspaceApi {
   removeMods(ids: string[]): Promise<WorkspaceData>;
   createProfile(name: string, cloneFrom?: string): Promise<WorkspaceData>;
   deleteProfile(profileId: string): Promise<WorkspaceData>;
+  reviewDeploy(): Promise<DeployReview>;
+  applyDeploy(planId: string): Promise<DeployApplied>;
   deploy(profileId: string): Promise<WorkspaceData>;
   restore(): Promise<WorkspaceData>;
+  recover(): Promise<WorkspaceData>;
+  launch(): Promise<WorkspaceData>;
   saveSettings(settings: Settings): Promise<WorkspaceData>;
-  addMod(name: string, archiveName?: string): Promise<WorkspaceData>;
+  addMod(name: string, source?: 'archive'): Promise<WorkspaceData>;
   installDownload(id: string): Promise<WorkspaceData>;
   installCollection(id: string): Promise<WorkspaceData>;
   setDownloadStatus(id: string, status: DownloadStatus): Promise<WorkspaceData>;

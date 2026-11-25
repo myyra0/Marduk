@@ -117,7 +117,7 @@ export interface TransportSession {
   launchDiscard(launchId: Id): Promise<SessionResult<LaunchDiscard>>;
 }
 
-const DEFAULT_SETTINGS: Settings = {
+export const DEFAULT_SETTINGS: Settings = {
   theme: 'dark',
   accent: 'amber',
   density: 'comfortable',
@@ -128,7 +128,6 @@ const DEFAULT_SETTINGS: Settings = {
   showStatusBar: true,
   deploySettingsFiles: false,
   warnMissingMasters: true,
-  deployMethod: 'hardlink',
   restoreSettingsFiles: false,
   confirmRestore: true,
   retainOriginals: '7',
@@ -200,7 +199,7 @@ function installationFrom(status: WorkspaceStatus): Installation | null {
   };
 }
 
-function pendingRecoveryFrom(status: WorkspaceStatus): PendingRecovery | null {
+export function pendingRecoveryFrom(status: WorkspaceStatus): PendingRecovery | null {
   const pending = status.pending;
   if (pending === null) {
     return null;
@@ -221,7 +220,7 @@ function pendingRecoveryFrom(status: WorkspaceStatus): PendingRecovery | null {
   };
 }
 
-function conflictsFrom(preview: Preview | null | undefined): ConflictFile[] {
+export function conflictsFrom(preview: Preview | null | undefined): ConflictFile[] {
   if (preview === null || preview === undefined) {
     return [];
   }
@@ -255,6 +254,8 @@ export function toDisplayState(
     activeProfileId: status.profile?.id ?? '',
     installations: installation === null ? [] : [installation],
     activeInstallationId: installation?.id ?? '',
+    physicalMode: status.modes.physical,
+    managedMode: status.modes.managed,
     libraryPath: '',
     downloadsPath: '',
     cachePath: '',
@@ -269,13 +270,7 @@ export function toDisplayState(
     capturedFiles: [],
     dataEntries: [],
     pendingRecovery: pendingRecoveryFrom(status),
-    settings: {
-      ...DEFAULT_SETTINGS,
-      // linux_hardlink is the only physical mode the client may request. When
-      // none is offered, the view model's other value is copy; it is not a
-      // capability this client asks the backend for.
-      deployMethod: status.modes.physical === 'linux_hardlink' ? 'hardlink' : 'copy',
-    },
+    settings: DEFAULT_SETTINGS,
     lastDeployedAt: status.activeGenerationId,
   };
 }

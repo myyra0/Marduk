@@ -5,10 +5,15 @@ import type {
   SeparatorEntry,
   WorkspaceData,
 } from './model';
+import { activeProfile, modRows, resolvedConflicts } from './model';
 import type { WorkspaceApi } from './api';
 import { initialWorkspace } from './demo';
+import type { Operation, Preview } from '../transport/wire';
 
 const copy = (data: WorkspaceData): WorkspaceData => structuredClone(data);
+
+const DEMO_REVISION =
+  'dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd';
 
 function now(): string {
   return 'just now';
@@ -43,6 +48,50 @@ function nextProfileId(profiles: Profile[]): string {
     n += 1;
   }
   return `profile-${n}`;
+}
+
+function demoPreview(data: WorkspaceData): Preview {
+  const profile = activeProfile(data);
+  const conflicts = new Map(
+    resolvedConflicts(data).map((file) => [file.path, file]),
+  );
+  const files = modRows(data)
+    .filter((row) => row.enabled)
+    .flatMap((row) =>
+      row.mod.files.map((path) => {
+        const conflict = conflicts.get(path);
+        return {
+          target: { role: 'data' as const, path },
+          winner: conflict?.winnerId ?? row.mod.id,
+          candidates: conflict?.candidates ?? [row.mod.id],
+          needsBackup: conflict !== undefined,
+        };
+      }),
+    );
+  return {
+    id: 'demo-plan',
+    profileId: profile?.id ?? '',
+    revision: DEMO_REVISION,
+    installationId: data.activeInstallationId,
+    label:
+      data.installations.find((entry) => entry.id === data.activeInstallationId)?.label ??
+      'Demo installation',
+    mode: 'linux_hardlink',
+    settings: 'assets_only',
+    files,
+    blockers: [],
+  };
+}
+
+function completedDeploy(): Operation {
+  return {
+    id: 'demo-operation',
+    kind: 'deploy',
+    phase: 'completed',
+    generationId: 'demo-generation',
+    blocker: null,
+    retained: [],
+  };
 }
 
 /** In-memory implementation used until the native client is wired. */
@@ -244,6 +293,28 @@ export function createDemoApi(seed: WorkspaceData = initialWorkspace()): Workspa
       return commit(next);
     },
 
+    async reviewDeploy() {
+      const next = copy(current);
+      return { preview: demoPreview(next), data: commit(next) };
+    },
+
+    async applyDeploy(planId) {
+      const next = copy(current);
+      if (planId !== 'demo-plan') {
+        throw new Error('Review the deployment before applying it.');
+      }
+      const profile = activeProfile(next);
+      if (profile === undefined) {
+        throw new Error('No active profile to deploy.');
+      }
+      for (const entry of next.profiles) {
+        entry.deployedAt = entry.id === profile.id ? now() : null;
+      }
+      next.lastDeployedAt = now();
+      next.pendingRecovery = null;
+      return { operation: completedDeploy(), data: commit(next) };
+    },
+
     async deploy(profileId) {
       const next = copy(current);
       for (const profile of next.profiles) {
@@ -253,6 +324,16 @@ export function createDemoApi(seed: WorkspaceData = initialWorkspace()): Workspa
       next.lastDeployedAt = now();
       next.pendingRecovery = null;
       return commit(next);
+    },
+
+    async recover() {
+      const next = copy(current);
+      next.pendingRecovery = null;
+      return commit(next);
+    },
+
+    async launch() {
+      return commit(copy(current));
     },
 
     async restore() {
@@ -270,7 +351,7 @@ export function createDemoApi(seed: WorkspaceData = initialWorkspace()): Workspa
       return commit(next);
     },
 
-    async addMod(name, archiveName) {
+    async addMod(name, source) {
       const next = copy(current);
       const id = nextId('imported', next);
       const startsEnabled = !current.settings.importNewModsDisabled;
@@ -279,7 +360,7 @@ export function createDemoApi(seed: WorkspaceData = initialWorkspace()): Workspa
         name: name.trim(),
         version: '1.0',
         category: 'Uncategorized',
-        source: archiveName === undefined ? 'Created in Marduk' : `Imported archive: ${archiveName}`,
+        source: source === 'archive' ? 'Imported archive' : 'Created in Marduk',
         author: 'Unknown',
         installedAt: now(),
         size: '—',

@@ -1,13 +1,9 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 
+import { describeBlocker } from '../../format';
+import type { DeployApplied, DeployReview as DeployReviewData } from '../../data/api';
+import { activeProfile, type WorkspaceData } from '../../data/model';
 import { useWorkspace } from '../../data/WorkspaceProvider';
-import {
-  activeProfile,
-  deployPlan,
-  modLabel,
-  modRows,
-  type WorkspaceData,
-} from '../../data/model';
 import { Modal } from '../../ui/Modal';
 
 export function DeployReview({
@@ -20,31 +16,79 @@ export function DeployReview({
   onDeployed: (next: WorkspaceData) => void;
 }) {
   const { api, mutate, toast } = useWorkspace();
+  const [review, setReview] = useState<DeployReviewData | null>(null);
+  const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const profile = activeProfile(data);
-  const plan = deployPlan(data);
-  const rows = modRows(data);
-  const enabled = rows.filter((row) => row.enabled);
-  const disabled = rows.filter((row) => !row.enabled);
-  const previous = data.profiles.find((entry) => entry.deployedAt !== null && entry.id !== profile?.id);
+
+  useEffect(() => {
+    let live = true;
+    setReview(null);
+    setError(null);
+    api
+      .reviewDeploy()
+      .then((next) => {
+        if (live) setReview(next);
+      })
+      .catch((failure: unknown) => {
+        if (live) {
+          setError(
+            failure instanceof Error ? failure.message : 'The deployment review failed.',
+          );
+        }
+      });
+    return () => {
+      live = false;
+    };
+  }, [api]);
 
   async function apply() {
-    if (profile === undefined || busy) {
+    if (review === null || busy) {
+      return;
+    }
+    const planId = review.preview.id;
+    if (planId === null) {
       return;
     }
     setBusy(true);
-    const next = await mutate(() => api.deploy(profile.id));
+    const result: { current: DeployApplied | null } = { current: null };
+    const next = await mutate(async () => {
+      result.current = await api.applyDeploy(planId);
+      return result.current.data;
+    });
     setBusy(false);
-    if (next !== null) {
-      toast(`Deployed ${profile.name}. ${plan.filesAdded} files written.`);
-      onDeployed(next);
+    const applied = result.current;
+    if (next === null || applied === null) {
+      return;
     }
+    const operation = applied.operation;
+    if (operation.blocker !== null) {
+      toast(`Deployment blocked: ${describeBlocker(operation.blocker)}`, 'error');
+      return;
+    }
+    if (operation.phase === 'completed') {
+      toast(`Deployed ${profile?.name ?? 'the profile'}. ${review.preview.files.length} files written.`);
+    } else {
+      toast(`Deployment ${operation.phase}.`);
+    }
+    onDeployed(next);
   }
+
+  const preview = review?.preview ?? null;
+  const conflicts =
+    preview === null
+      ? []
+      : preview.files.filter((file) => file.candidates.length > 1);
+  const enabled = preview?.files.length ?? 0;
 
   return (
     <Modal
       title="Review deployment"
-      subtitle={`${enabled.length} mods, ${plan.filesAdded} files. Showing ${plan.conflicts.length} conflict winners.`}
+      subtitle={
+        preview === null
+          ? 'Reading the effective deployment plan…'
+          : `${enabled} files, ${conflicts.length} conflict winners.`
+      }
       onClose={onClose}
       label="Review deployment"
       footer={
@@ -56,7 +100,7 @@ export function DeployReview({
             type="button"
             className="btn btn--primary"
             onClick={() => void apply()}
-            disabled={busy || plan.blockers.length > 0}
+            disabled={busy || preview === null || preview.blockers.length > 0}
           >
             {busy ? 'Applying…' : 'Apply deployment'}
           </button>
@@ -64,75 +108,75 @@ export function DeployReview({
       }
     >
       <div className="deploy-review">
-        <dl className="deploy-counts">
-          <div>
-            <dt>Will add</dt>
-            <dd>{plan.filesAdded} files</dd>
+        {error !== null ? (
+          <div className="callout">
+            <strong style={{ color: 'var(--error)' }}>Review failed</strong>
+            <p style={{ marginTop: 4 }}>{error}</p>
           </div>
-          <div>
-            <dt>Will replace</dt>
-            <dd>{plan.filesReplaced} files</dd>
-          </div>
-          <div>
-            <dt>Will retain originals</dt>
-            <dd>{plan.originalsRetained} files</dd>
-          </div>
-        </dl>
-        <p className="caption">
-          Nothing is written to the game until you apply.
-          {disabled.length > 0 && ` ${disabled.length} disabled mods are skipped.`}
-          {previous !== undefined && ` The current deployment (${previous.name}) is replaced.`}
-        </p>
-
-        <hr className="sep" />
-
-        <section className="stack" style={{ gap: 8 }}>
-          <h3>Conflicts</h3>
-          {plan.conflicts.length === 0 ? (
-            <p className="caption">No overlapping files.</p>
-          ) : (
-            <div className="deploy-conflicts">
-              {plan.conflicts.map((conflict) => (
-                <div key={conflict.path} className="row row--between">
-                  <code className="truncate">{conflict.path}</code>
-                  <span className="caption">{modLabel(data, conflict.winnerId)} wins</span>
-                </div>
-              ))}
-            </div>
-          )}
-        </section>
-
-        <hr className="sep" />
-
-        <section className="stack" style={{ gap: 8 }}>
-          <h3>Blockers</h3>
-          {plan.blockers.length === 0 ? (
-            <p className="caption row" style={{ gap: 6 }}>
-              <span className="dot dot--success" />
-              None. Deployment can proceed.
+        ) : preview === null ? (
+          <p className="caption">Reviewing the selected profile against the installation.</p>
+        ) : (
+          <>
+            <dl className="deploy-counts">
+              <div>
+                <dt>Will write</dt>
+                <dd>{preview.files.length} files</dd>
+              </div>
+              <div>
+                <dt>Will replace</dt>
+                <dd>{conflicts.length} files</dd>
+              </div>
+              <div>
+                <dt>Plan</dt>
+                <dd className="mono">#{preview.id ?? '—'}</dd>
+              </div>
+            </dl>
+            <p className="caption">
+              Nothing is written to the game until you apply. {preview.label} · {preview.mode} ·{' '}
+              {preview.settings}.
             </p>
-          ) : (
-            <ul className="bullets">
-              {plan.blockers.map((blocker) => (
-                <li key={blocker}>{blocker}</li>
-              ))}
-            </ul>
-          )}
-          {data.settings.warnMissingMasters && plan.warnings.length > 0 && (
-            <div className="callout">
-              <strong style={{ color: 'var(--warning)' }}>Warnings</strong>
-              <ul className="bullets" style={{ marginTop: 4 }}>
-                {plan.warnings.map((warning) => (
-                  <li key={warning}>{warning}</li>
-                ))}
-              </ul>
-            </div>
-          )}
-          <p className="caption">
-            If deployment is interrupted, Marduk checks on restart and shows you how to fix it
-            before anything else is written.
-          </p>
-        </section>
+
+            <hr className="sep" />
+
+            <section className="stack" style={{ gap: 8 }}>
+              <h3>Conflicts</h3>
+              {conflicts.length === 0 ? (
+                <p className="caption">No overlapping files.</p>
+              ) : (
+                <div className="deploy-conflicts">
+                  {conflicts.map((conflict) => (
+                    <div key={conflict.target.path} className="row row--between">
+                      <code className="truncate">{conflict.target.path}</code>
+                      <span className="caption">{conflict.winner} wins</span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </section>
+
+            <hr className="sep" />
+
+            <section className="stack" style={{ gap: 8 }}>
+              <h3>Blockers</h3>
+              {preview.blockers.length === 0 ? (
+                <p className="caption row" style={{ gap: 6 }}>
+                  <span className="dot dot--success" />
+                  None. Deployment can proceed.
+                </p>
+              ) : (
+                <ul className="bullets">
+                  {preview.blockers.map((blocker, index) => (
+                    <li key={`${blocker.code}-${index}`}>{describeBlocker(blocker)}</li>
+                  ))}
+                </ul>
+              )}
+              <p className="caption">
+                If deployment is interrupted, Marduk checks on restart and shows you how to fix it
+                before anything else is written.
+              </p>
+            </section>
+          </>
+        )}
       </div>
     </Modal>
   );

@@ -21,7 +21,6 @@ export type Settings = {
   showStatusBar: boolean;
   deploySettingsFiles: boolean;
   warnMissingMasters: boolean;
-  deployMethod: 'copy' | 'hardlink';
   restoreSettingsFiles: boolean;
   confirmRestore: boolean;
   retainOriginals: '7' | '30' | '90' | 'forever';
@@ -216,6 +215,10 @@ export type WorkspaceData = {
   activeProfileId: string;
   installations: Installation[];
   activeInstallationId: string;
+  /** The one physical mode this installation offers, or null. */
+  physicalMode: 'linux_hardlink' | null;
+  /** The managed launch mode this platform offers, or null. */
+  managedMode: 'linux_private_view' | 'windows_usvfs' | null;
   libraryPath: string;
   downloadsPath: string;
   cachePath: string;

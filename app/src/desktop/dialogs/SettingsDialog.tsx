@@ -226,22 +226,14 @@ export function SettingsDialog({
               </Fieldset>
 
               <Fieldset legend="Method">
-                <div className="settings-row">
-                  <label className="settings-row__label" htmlFor="deploy-method">
-                    Current method
-                  </label>
-                  <select
-                    id="deploy-method"
-                    className="select"
-                    value={draft.deployMethod}
-                    onChange={(event) =>
-                      update('deployMethod', event.target.value as Settings['deployMethod'])
-                    }
-                  >
-                    <option value="copy">Copy</option>
-                    <option value="hardlink">Hard links</option>
-                  </select>
-                </div>
+                {data.physicalMode === null ? (
+                  <p className="caption">No physical deployment mode is offered on this platform.</p>
+                ) : (
+                  <div className="settings-row">
+                    <span className="settings-row__label">Current method</span>
+                    <span>Hard links</span>
+                  </div>
+                )}
               </Fieldset>
 
               <Fieldset legend="Restore">

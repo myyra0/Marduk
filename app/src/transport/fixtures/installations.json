@@ -2,30 +2,30 @@
   "ok": true,
   "result": [
     {
+      "gameKey": "skyrim_se",
       "id": "9007199254740993",
-      "gameKey": "skyrimse",
       "label": "Skyrim Special Edition",
       "selected": true,
-      "target": {
+      "settings": {
         "available": true
       },
-      "settings": {
+      "target": {
         "available": true
       }
     },
     {
+      "gameKey": "skyrim_se",
       "id": "9007199254741009",
-      "gameKey": "skyrimse",
       "label": "Skyrim SE (second library)",
       "selected": false,
+      "settings": {
+        "available": true
+      },
       "target": {
         "available": false,
         "blocker": {
           "code": "TargetUnavailable"
         }
-      },
-      "settings": {
-        "available": true
       }
     }
   ]

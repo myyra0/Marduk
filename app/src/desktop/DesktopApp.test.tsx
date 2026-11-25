@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest';
 
 import { createDemoApi } from '../data/demoApi';
 import { createTransportApi } from '../data/transportApi';
-import { createStubTransport } from '../test/fixtureTransport';
+import { createStubTransport, fixtureStatus } from '../test/fixtureTransport';
 import { DesktopApp } from './DesktopApp';
 
 async function renderWorkspace() {
@@ -85,7 +85,9 @@ describe('desktop workspace', () => {
     await user.click(screen.getByRole('menuitem', { name: /Deploy/ }));
     expect(screen.getByRole('dialog', { name: 'Review deployment' })).toBeInTheDocument();
 
-    await user.click(screen.getByRole('button', { name: /Apply deployment/i }));
+    const apply = screen.getByRole('button', { name: /Apply deployment/i });
+    await waitFor(() => expect(apply).toBeEnabled());
+    await user.click(apply);
 
     expect(await screen.findByText(/Deployed Default/i)).toBeInTheDocument();
     expect(screen.queryByRole('dialog', { name: 'Review deployment' })).not.toBeInTheDocument();
@@ -173,7 +175,11 @@ describe('desktop workspace', () => {
 
   it('renders transport data and performs a real enabled-bit edit', async () => {
     const user = userEvent.setup();
-    const { transport, calls } = createStubTransport();
+    const { transport, calls } = createStubTransport({
+      async status() {
+        return { ok: true, result: { ...fixtureStatus(), pending: null } };
+      },
+    });
     render(<DesktopApp api={createTransportApi(transport)} />);
 
     const row = await screen.findByRole('option', { name: /Weather overhaul/i });

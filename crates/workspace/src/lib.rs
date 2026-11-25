@@ -3437,12 +3437,33 @@ mod wire_fixture {
     const LARGE_D: &str = "9007199254740999";
     const LARGE_E: &str = "9007199254741001";
     const LARGE_F: &str = "9007199254741003";
+    const LARGE_G: &str = "9007199254741009";
+    const LARGE_H: &str = "9007199254741011";
+    const LARGE_I: &str = "9007199254741013";
+    const LARGE_J: &str = "9007199254741015";
+    const LARGE_K: &str = "9007199254741017";
+    const LARGE_L: &str = "9007199254741019";
+    const LARGE_M: &str = "9007199254741021";
+    const DEFAULT_AT: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    const DEFAULT_MODLIST_AT: &str =
+        "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+    const TESTING_AT: &str = "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc";
+    const TESTING_MODLIST_AT: &str =
+        "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee";
     const REVISION: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 
     fn fixtures() -> Vec<(&'static str, Value)> {
         vec![
             ("status.json", ok(status_fixture())),
             ("snapshot.json", ok(snapshot_fixture())),
+            ("installation-scan.json", ok(installation_scan_fixture())),
+            ("installations.json", ok(installations_fixture())),
+            ("profile-headers.json", ok(profile_headers_fixture())),
+            ("profile-view.json", ok(profile_view_fixture())),
+            (
+                "profile-view-testing.json",
+                ok(profile_view_testing_fixture()),
+            ),
             ("operation.json", ok(operation_fixture())),
             ("prepared.json", ok(prepared_fixture())),
             ("preview.json", ok(preview_fixture())),
@@ -3599,6 +3620,160 @@ mod wire_fixture {
                 }],
                 quarantined_count: 1,
             },
+        }
+    }
+
+    fn installation_scan_fixture() -> InstallationScan {
+        InstallationScan {
+            candidates: vec![InstallationCandidate {
+                selection_id: LARGE_J.to_owned(),
+                game_key: "skyrim_se".to_owned(),
+                label: "Skyrim Special Edition".to_owned(),
+            }],
+            issues: vec![
+                InstallationIssue {
+                    label: "/games/library".to_owned(),
+                    kind: ScanIssueKind::Unreadable,
+                },
+                InstallationIssue {
+                    label: "/games/secondary".to_owned(),
+                    kind: ScanIssueKind::InvalidMetadata,
+                },
+            ],
+        }
+    }
+
+    fn installations_fixture() -> Vec<ListedInstallation> {
+        vec![
+            ListedInstallation {
+                id: LARGE_A.to_owned(),
+                game_key: "skyrim_se".to_owned(),
+                label: "Skyrim Special Edition".to_owned(),
+                selected: true,
+                target: Availability {
+                    available: true,
+                    blocker: None,
+                },
+                settings: Availability {
+                    available: true,
+                    blocker: None,
+                },
+            },
+            ListedInstallation {
+                id: LARGE_G.to_owned(),
+                game_key: "skyrim_se".to_owned(),
+                label: "Skyrim SE (second library)".to_owned(),
+                selected: false,
+                target: Availability {
+                    available: false,
+                    blocker: Some(WireError::new(Code::TargetUnavailable)),
+                },
+                settings: Availability {
+                    available: true,
+                    blocker: None,
+                },
+            },
+        ]
+    }
+
+    fn default_profile_header() -> ProfileHeader {
+        ProfileHeader {
+            id: LARGE_B.to_owned(),
+            installation_id: LARGE_A.to_owned(),
+            name: "Default".to_owned(),
+            hidden: false,
+            locked: false,
+            is_default: true,
+            at: DEFAULT_AT.to_owned(),
+        }
+    }
+
+    fn testing_profile_header() -> ProfileHeader {
+        ProfileHeader {
+            id: LARGE_H.to_owned(),
+            installation_id: LARGE_A.to_owned(),
+            name: "Testing".to_owned(),
+            hidden: false,
+            locked: false,
+            is_default: false,
+            at: TESTING_AT.to_owned(),
+        }
+    }
+
+    fn profile_headers_fixture() -> Vec<ProfileHeader> {
+        vec![default_profile_header(), testing_profile_header()]
+    }
+
+    fn profile_view_fixture() -> ProfileView {
+        ProfileView {
+            profile: default_profile_header(),
+            modlist_at: DEFAULT_MODLIST_AT.to_owned(),
+            rows: vec![
+                ProfileRow {
+                    kind: ProfileRowKind::Mod,
+                    member_id: LARGE_C.to_owned(),
+                    mod_id: Some(LARGE_D.to_owned()),
+                    name: "Base textures".to_owned(),
+                    enabled: Some(true),
+                    notes: Some("Installed from a reviewed archive.".to_owned()),
+                    url: Some(String::new()),
+                    properties: Some(std::collections::BTreeMap::new()),
+                    locked: None,
+                },
+                ProfileRow {
+                    kind: ProfileRowKind::Separator,
+                    member_id: LARGE_I.to_owned(),
+                    mod_id: None,
+                    name: "Interface".to_owned(),
+                    enabled: None,
+                    notes: None,
+                    url: None,
+                    properties: None,
+                    locked: Some(false),
+                },
+                ProfileRow {
+                    kind: ProfileRowKind::Mod,
+                    member_id: LARGE_E.to_owned(),
+                    mod_id: Some(LARGE_F.to_owned()),
+                    name: "Weather overhaul".to_owned(),
+                    enabled: Some(false),
+                    notes: Some(String::new()),
+                    url: Some(String::new()),
+                    properties: None,
+                    locked: None,
+                },
+            ],
+        }
+    }
+
+    fn profile_view_testing_fixture() -> ProfileView {
+        ProfileView {
+            profile: testing_profile_header(),
+            modlist_at: TESTING_MODLIST_AT.to_owned(),
+            rows: vec![
+                ProfileRow {
+                    kind: ProfileRowKind::Mod,
+                    member_id: LARGE_K.to_owned(),
+                    mod_id: Some(LARGE_L.to_owned()),
+                    name: "Testing texture pack".to_owned(),
+                    enabled: Some(true),
+                    notes: Some("Only in Testing.".to_owned()),
+                    url: Some(String::new()),
+                    properties: None,
+                    locked: None,
+                },
+                ProfileRow {
+                    kind: ProfileRowKind::Separator,
+                    member_id: LARGE_M.to_owned(),
+                    mod_id: None,
+                    name: "Test fixtures".to_owned(),
+                    enabled: None,
+                    notes: None,
+                    url: None,
+                    properties: None,
+                    locked: Some(false),
+                },
+            ],
         }
     }
 

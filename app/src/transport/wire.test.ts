@@ -96,7 +96,7 @@ describe('Rust-generated wire fixtures', () => {
     });
     expect(installations.ok && installations.result[0]).toMatchObject({
       id: '9007199254740993',
-      gameKey: 'skyrimse',
+      gameKey: 'skyrim_se',
       selected: true,
     });
     expect(installations.ok && installations.result[1]?.target.available).toBe(false);

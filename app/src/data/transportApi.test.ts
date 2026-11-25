@@ -1,14 +1,53 @@
 import { describe, expect, it } from 'vitest';
 
 import { createTransportApi } from './transportApi';
-import { createStubTransport, fixtureProfileView, fixtureStatus } from '../test/fixtureTransport';
+import type { WorkspaceStatus } from '../transport/wire';
+import {
+  createStubTransport,
+  fixtureOperation,
+  fixturePreview,
+  fixtureProfileView,
+  fixtureProfileViewTesting,
+  fixtureStatus,
+} from '../test/fixtureTransport';
 
 const statusRevision =
   '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
+const defaultProfileId = '9007199254740995';
+const testingProfileId = '9007199254741011';
+const defaultMemberId = '9007199254741001';
+
+function statusWith(overrides: {
+  importAvailable?: boolean;
+  deployAvailable?: boolean;
+  restoreAvailable?: boolean;
+}): WorkspaceStatus {
+  const status = fixtureStatus();
+  return {
+    ...status,
+    pending: null,
+    availability: {
+      ...status.availability,
+      import: overrides.importAvailable
+        ? { available: true }
+        : status.availability.import,
+      deploy: overrides.deployAvailable
+        ? { available: true }
+        : status.availability.deploy,
+      restore: overrides.restoreAvailable
+        ? { available: true }
+        : status.availability.restore,
+    },
+  };
+}
 
 describe('transport workspace API', () => {
   it('projects real installations, profiles and members from the transport', async () => {
-    const { transport } = createStubTransport();
+    const { transport, calls } = createStubTransport({
+      async status() {
+        return { ok: true, result: statusWith({}) };
+      },
+    });
     const api = createTransportApi(transport);
 
     const data = await api.load();
@@ -19,31 +58,43 @@ describe('transport workspace API', () => {
       id: '9007199254740993',
       label: 'Skyrim Special Edition',
       path: '',
-      source: 'skyrimse',
+      source: 'skyrim_se',
       version: '',
     });
 
-    expect(data.activeProfileId).toBe('9007199254740995');
+    expect(data.activeProfileId).toBe(defaultProfileId);
     expect(data.profiles.map((profile) => profile.name)).toEqual(['Default', 'Testing']);
     expect(data.profiles[0]).toMatchObject({
-      id: '9007199254740995',
-      deployedAt: fixtureStatus().activeGenerationId,
+      id: defaultProfileId,
+      deployedAt: statusWith({}).activeGenerationId,
     });
     expect(data.profiles[0]?.entries.map((entry) => entry.kind)).toEqual([
       'mod',
       'separator',
       'mod',
     ]);
+    expect(data.profiles[1]?.entries.map((entry) => entry.kind)).toEqual([
+      'mod',
+      'separator',
+    ]);
+    expect(data.profiles[1]?.entries[0]).toEqual({
+      kind: 'mod',
+      modId: '9007199254741017',
+      enabled: true,
+      pinned: false,
+    });
 
     expect(data.library.map((mod) => mod.name)).toEqual([
       'Base textures',
       'Weather overhaul',
     ]);
     expect(data.library[0]?.notes).toBe('Installed from a reviewed archive.');
-    expect(data.settings.deployMethod).toBe('hardlink');
-    expect(data.pendingRecovery?.operationId).toBe(
-      fixtureStatus().pending?.id,
-    );
+    expect(data.physicalMode).toBe('linux_hardlink');
+    expect(data.managedMode).toBe('linux_private_view');
+
+    // With no pending work there is no recovery call to reconcile.
+    expect(calls.some((call) => call.command === 'recover')).toBe(false);
+    expect(data.pendingRecovery).toBeNull();
 
     // M3+ domains have no workspace data yet and are never fabricated.
     expect(data.downloads).toEqual([]);
@@ -56,24 +107,154 @@ describe('transport workspace API', () => {
     expect(data.plugins).toEqual([]);
   });
 
+  it('settles recorded pending work once during load', async () => {
+    let pending = true;
+    let recoveries = 0;
+    const { transport } = createStubTransport({
+      async status() {
+        const status = fixtureStatus();
+        return { ok: true, result: pending ? status : { ...status, pending: null } };
+      },
+      async recover() {
+        recoveries += 1;
+        pending = false;
+        return { ok: true, result: null };
+      },
+    });
+    const api = createTransportApi(transport);
+
+    const first = await api.load();
+    const second = await api.load();
+
+    expect(recoveries).toBe(1);
+    expect(first.pendingRecovery).toBeNull();
+    expect(second.pendingRecovery).toBeNull();
+  });
+
+  it('keeps a blocked recovery visible with its typed reason', async () => {
+    const blocked = fixtureStatus();
+    const { transport } = createStubTransport({
+      async recover() {
+        return {
+          ok: true,
+          result: {
+            ...fixtureOperation(),
+            kind: 'deploy',
+            phase: 'applying',
+            blocker: { code: 'RecoveryConflict' },
+          },
+        };
+      },
+    });
+    const api = createTransportApi(transport);
+
+    const data = await api.load();
+
+    expect(data.pendingRecovery?.operationId).toBe(blocked.pending?.id);
+    expect(data.pendingRecovery?.blocker).toContain('RecoveryConflict');
+  });
+
+  it('creates an empty mod without opening the archive picker', async () => {
+    const { transport, calls } = createStubTransport();
+    const api = createTransportApi(transport);
+
+    await api.addMod('New mod');
+
+    expect(calls.some((call) => call.command === 'pick_zip')).toBe(false);
+    const edit = calls.find((call) => call.command === 'edit_modlist');
+    expect(edit?.args).toEqual({
+      profileId: defaultProfileId,
+      at: fixtureProfileView().modlistAt,
+      edit: { kind: 'create_empty', name: 'New mod' },
+    });
+  });
+
+  it('imports an archive through the picker and append preview', async () => {
+    const { transport, calls } = createStubTransport({
+      async status() {
+        return { ok: true, result: statusWith({ importAvailable: true }) };
+      },
+    });
+    const api = createTransportApi(transport);
+
+    await api.addMod('Imported mod', 'archive');
+
+    expect(calls.map((call) => call.command)).toContain('pick_zip');
+    const preview = calls.find((call) => call.command === 'import_preview');
+    expect(preview?.args).toEqual({
+      selectionId: '2',
+      profileId: defaultProfileId,
+      atRevision: statusRevision,
+      target: { kind: 'append', name: 'Imported mod' },
+    });
+    expect(calls.map((call) => call.command)).toContain('import_apply');
+  });
+
   it('edits enabled bits with the fresh modlist token, not the status token', async () => {
     const { transport, calls } = createStubTransport();
     const api = createTransportApi(transport);
 
-    const data = await api.updateMods(['9007199254741001'], { enabled: true });
+    const data = await api.updateMods([defaultMemberId], { enabled: true });
 
     expect(data.library[1]?.name).toBe('Weather overhaul');
     const edit = calls.find((call) => call.command === 'edit_modlist');
     expect(edit?.args).toEqual({
-      profileId: '9007199254740995',
+      profileId: defaultProfileId,
       at: fixtureProfileView().modlistAt,
       edit: {
         kind: 'set_enabled',
-        memberIds: ['9007199254741001'],
+        memberIds: [defaultMemberId],
         enabled: true,
       },
     });
     expect(edit?.args?.at).not.toBe(statusRevision);
+  });
+
+  it('renames and annotates one member with a fresh token per edit', async () => {
+    const { transport, calls } = createStubTransport();
+    const api = createTransportApi(transport);
+
+    await api.updateMods([defaultMemberId], { name: 'Renamed' });
+    await api.updateMods([defaultMemberId], { notes: 'New note' });
+
+    const edits = calls.filter((call) => call.command === 'edit_modlist');
+    expect(edits).toHaveLength(2);
+    expect(edits[0]?.args).toMatchObject({
+      at: fixtureProfileView().modlistAt,
+      edit: {
+        kind: 'set_member',
+        memberId: defaultMemberId,
+        patch: { name: 'Renamed' },
+      },
+    });
+    expect(edits[1]?.args).toMatchObject({
+      edit: {
+        kind: 'set_member',
+        memberId: defaultMemberId,
+        patch: { notes: 'New note' },
+      },
+    });
+    expect(edits[1]?.args?.at).not.toBe(edits[0]?.args?.at);
+  });
+
+  it('creates, renames and removes separators through modlist edits', async () => {
+    const { transport, calls } = createStubTransport();
+    const api = createTransportApi(transport);
+
+    await api.createSeparator('Load order');
+    await api.renameSeparator('9007199254741013', 'Renamed separator');
+    await api.removeSeparator('9007199254741013');
+
+    const edits = calls.filter((call) => call.command === 'edit_modlist');
+    expect(edits.map((call) => call.args?.edit)).toEqual([
+      { kind: 'add_separator', name: 'Load order' },
+      {
+        kind: 'set_separator',
+        memberId: '9007199254741013',
+        patch: { name: 'Renamed separator' },
+      },
+      { kind: 'remove_separator', memberId: '9007199254741013' },
+    ]);
   });
 
   it('sends a reorder with the scoped status revision and member IDs', async () => {
@@ -85,13 +266,140 @@ describe('transport workspace API', () => {
       '9007199254741013',
     ];
 
-    await api.reorderEntries('9007199254740995', memberIds);
+    await api.reorderEntries(defaultProfileId, memberIds);
 
     const order = calls.find((call) => call.command === 'order');
     expect(order?.args).toEqual({
       atRevision: statusRevision,
       memberIds,
     });
+  });
+
+  it('uses the profile header token to delete a profile', async () => {
+    const { transport, calls } = createStubTransport();
+    const api = createTransportApi(transport);
+
+    await api.deleteProfile(testingProfileId);
+
+    const remove = calls.find((call) => call.command === 'remove_profile');
+    expect(remove?.args).toEqual({
+      profileId: testingProfileId,
+      at: fixtureProfileViewTesting().profile.at,
+    });
+  });
+
+  it('creates, copies and selects profiles through their own commands', async () => {
+    const { transport, calls } = createStubTransport();
+    const api = createTransportApi(transport);
+
+    await api.createProfile('Fresh');
+    await api.createProfile('Default copy', defaultProfileId);
+    await api.selectProfile(testingProfileId);
+
+    expect(calls.find((call) => call.command === 'create_profile')?.args).toEqual({
+      installationId: '9007199254740993',
+      name: 'Fresh',
+    });
+    expect(calls.find((call) => call.command === 'copy_profile')?.args).toEqual({
+      profileId: defaultProfileId,
+      name: 'Default copy',
+    });
+    expect(calls.find((call) => call.command === 'select_profile')?.args).toEqual({
+      installationId: '9007199254740993',
+      profileId: testingProfileId,
+    });
+  });
+
+  it('renames and selects the setup profile by its document token', async () => {
+    const { transport, calls } = createStubTransport();
+    const api = createTransportApi(transport);
+
+    await api.finishSetup('9007199254740993', 'Main');
+
+    const rename = calls.find((call) => call.command === 'edit_profile');
+    expect(rename?.args).toEqual({
+      profileId: defaultProfileId,
+      at: fixtureProfileView().profile.at,
+      patch: { name: 'Main' },
+    });
+    expect(calls.find((call) => call.command === 'select_profile')?.args).toEqual({
+      installationId: '9007199254740993',
+      profileId: defaultProfileId,
+    });
+  });
+
+  it('reviews the real plan, switches profile, and refuses a blocked apply', async () => {
+    const withBlocker = {
+      ...fixturePreview(),
+      profileId: defaultProfileId,
+      revision: statusRevision,
+      blockers: [{ code: 'TargetUnavailable' as const }],
+    };
+    const { transport, calls } = createStubTransport({
+      async status() {
+        return { ok: true, result: statusWith({ deployAvailable: true }) };
+      },
+      async deployPreview() {
+        return { ok: true, result: withBlocker };
+      },
+    });
+    const api = createTransportApi(transport);
+
+    const review = await api.reviewDeploy();
+    expect(review.preview.blockers).toHaveLength(1);
+    expect(review.preview.id).toBe(withBlocker.id);
+
+    await expect(api.deploy(testingProfileId)).rejects.toThrow(/blockers/);
+    expect(calls.find((call) => call.command === 'select_profile')?.args).toEqual({
+      installationId: '9007199254740993',
+      profileId: testingProfileId,
+    });
+    expect(calls.some((call) => call.command === 'deploy_apply')).toBe(false);
+  });
+
+  it('applies a real reviewed plan and reports the operation', async () => {
+    const plan = {
+      ...fixturePreview(),
+      profileId: defaultProfileId,
+      revision: statusRevision,
+      blockers: [],
+    };
+    const { transport, calls } = createStubTransport({
+      async status() {
+        return { ok: true, result: statusWith({ deployAvailable: true }) };
+      },
+      async deployPreview() {
+        return { ok: true, result: plan };
+      },
+    });
+    const api = createTransportApi(transport);
+
+    const review = await api.reviewDeploy();
+    const applied = await api.applyDeploy(review.preview.id ?? '');
+
+    expect(applied.operation.phase).toBe('completed');
+    expect(calls.find((call) => call.command === 'deploy_apply')?.args).toEqual({
+      planId: plan.id,
+    });
+  });
+
+  it('restores through the session without a physical fallback', async () => {
+    let restoreInstallation: string | null = null;
+    const { transport } = createStubTransport({
+      async status() {
+        return { ok: true, result: statusWith({ restoreAvailable: true }) };
+      },
+      async restore(installationId) {
+        restoreInstallation = installationId;
+        return { ok: true, result: { outcome: 'operation', operation: fixtureOperation() } };
+      },
+    });
+    const api = createTransportApi(transport);
+
+    const data = await api.restore();
+
+    expect(restoreInstallation).toBe('9007199254740993');
+    expect(data.physicalMode).toBe('linux_hardlink');
   });
 
   it('refuses an unsupported domain instead of succeeding in memory', async () => {

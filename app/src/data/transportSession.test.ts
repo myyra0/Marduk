@@ -99,7 +99,8 @@ describe('toDisplayState', () => {
       target: status.installation?.label,
     });
     expect(data.pendingRecovery?.blocker).toContain('RecoveryConflict');
-    expect(data.settings.deployMethod).toBe('hardlink');
+    expect(data.physicalMode).toBe('linux_hardlink');
+    expect(data.managedMode).toBe('linux_private_view');
     expect(data.lastDeployedAt).toBe(status.activeGenerationId);
   });
 

@@ -1,14 +1,14 @@
 /**
  * Product-shell adapter over the typed desktop transport.
  *
- * Each call reads the authoritative workspace status, performs one approved
- * operation and re-reads status before returning the view model. Domains that
- * the workspace does not own yet stay empty; a mutation for one of them is a
- * visible refusal instead of an in-memory success.
+ * Installation, profile and member projection lives here. Status, import,
+ * deploy, restore, recovery and managed launch are delegated to the one
+ * transport session so the shell and the harness share the same invalidation
+ * and reconciliation rules.
  */
 
 import { describeBlocker } from '../format';
-import type { WorkspaceApi } from './api';
+import type { DeployApplied, DeployReview, WorkspaceApi } from './api';
 import type {
   DownloadStatus,
   Installation,
@@ -19,42 +19,25 @@ import type {
   Settings,
   WorkspaceData,
 } from './model';
+import {
+  conflictsFrom,
+  createTransportSession,
+  DEFAULT_SETTINGS,
+  pendingRecoveryFrom,
+  type SessionFailure,
+  type SessionResult,
+  type SessionState,
+} from './transportSession';
 import type { WorkspaceTransport } from '../transport/client';
 import type {
   Envelope,
   HeaderPatch,
   ListedInstallation,
+  Preview,
   ProfileHeader,
   ProfileView,
   WorkspaceStatus,
 } from '../transport/wire';
-
-const DEFAULT_SETTINGS: Settings = {
-  theme: 'dark',
-  accent: 'amber',
-  density: 'comfortable',
-  interfaceScale: 100,
-  showPlay: true,
-  showDeploymentState: true,
-  compactButtons: false,
-  showStatusBar: true,
-  deploySettingsFiles: false,
-  warnMissingMasters: true,
-  deployMethod: 'hardlink',
-  restoreSettingsFiles: false,
-  confirmRestore: true,
-  retainOriginals: '7',
-  clearArchiveAfterInstall: false,
-  importNewModsDisabled: false,
-  defaultInstallName: 'mod-name',
-  maxConcurrentDownloads: 4,
-  speedLimit: 'unlimited',
-  nexusServer: 'automatic',
-  useNxm: false,
-  maxExtractions: 2,
-  cpuThreads: 'half',
-  lowPriorityExtractions: false,
-};
 
 /** A typed refusal that carries the stable workspace code when there is one. */
 export class WorkspaceRequestError extends Error {
@@ -77,6 +60,50 @@ function resultOf<T>(envelope: Envelope<T>, action: string): T {
   );
 }
 
+export function describeSessionFailure(failure: SessionFailure): string {
+  switch (failure.kind) {
+    case 'unavailable':
+      return failure.blocker === null
+        ? failure.detail
+        : `${failure.detail}: ${describeBlocker(failure.blocker)}`;
+    case 'cancelled':
+      return `${failure.selection} selection was cancelled`;
+    case 'invalidated':
+      return failure.code === null
+        ? 'the reviewed state changed; review again'
+        : `${failure.code}; review again`;
+    case 'rejected':
+      return describeBlocker(failure.error);
+    case 'busy':
+      return 'another operation is already pending';
+    case 'invalid-request':
+      return failure.detail;
+    case 'fault':
+      return failure.message;
+  }
+}
+
+function unwrapSession<T>(result: SessionResult<T>, action: string): T {
+  if (result.ok) {
+    return result.value;
+  }
+  const failure = result.failure;
+  const code =
+    failure.kind === 'unavailable'
+      ? (failure.blocker?.code ?? null)
+      : failure.kind === 'invalidated'
+        ? failure.code
+        : failure.kind === 'rejected'
+          ? failure.error.code
+          : failure.kind === 'busy'
+            ? 'Busy'
+            : null;
+  throw new WorkspaceRequestError(
+    code,
+    `${action}: ${describeSessionFailure(failure)}`,
+  );
+}
+
 function unsupported(domain: string): never {
   throw new WorkspaceRequestError(
     null,
@@ -91,6 +118,15 @@ export type ProjectionInput = {
   views: ReadonlyMap<string, ProfileView>;
   collapsed: ReadonlySet<string>;
   settings: Settings;
+  preview: Preview | null;
+  recoveryMessage: string | null;
+};
+
+type Mapping = {
+  status: WorkspaceStatus;
+  installations: ListedInstallation[];
+  headers: ProfileHeader[];
+  views: Map<string, ProfileView>;
 };
 
 function monogram(label: string): string {
@@ -192,37 +228,21 @@ function libraryFromSnapshot(status: WorkspaceStatus): ModDefinition[] {
   }));
 }
 
-function pendingRecoveryFrom(status: WorkspaceStatus): PendingRecovery | null {
-  const pending = status.pending;
-  if (pending === null) {
-    return null;
+function recoveryFrom(
+  status: WorkspaceStatus,
+  message: string | null,
+): PendingRecovery | null {
+  const pending = pendingRecoveryFrom(status);
+  if (pending !== null && message !== null) {
+    return { ...pending, blocker: message };
   }
-  return {
-    operationId: pending.id,
-    kind: pending.kind,
-    phase: pending.phase,
-    progress:
-      pending.retained.length === 0
-        ? pending.phase
-        : `${pending.retained.length} retained ${
-            pending.retained.length === 1 ? 'entry' : 'entries'
-          }`,
-    target: status.installation?.label ?? '',
-    started: '',
-    blocker: pending.blocker === null ? '' : describeBlocker(pending.blocker),
-  };
-}
-
-function projectedSettings(settings: Settings, status: WorkspaceStatus): Settings {
-  // Only the assessed physical mode is offered. Copy is never a substitute.
-  return status.modes.physical === 'linux_hardlink'
-    ? { ...settings, deployMethod: 'hardlink' }
-    : settings;
+  return pending;
 }
 
 /** Project one authoritative read into the product shell's view model. */
 export function projectWorkspace(input: ProjectionInput): WorkspaceData {
-  const { status, headers, views, collapsed, settings } = input;
+  const { status, headers, views, collapsed, settings, preview, recoveryMessage } =
+    input;
   const selectedId =
     status.profile?.id ?? headers.find((header) => header.isDefault)?.id ?? headers[0]?.id;
   const selectedView = selectedId === undefined ? undefined : views.get(selectedId);
@@ -287,12 +307,13 @@ export function projectWorkspace(input: ProjectionInput): WorkspaceData {
       selectedView !== undefined
         ? libraryFromView(selectedView)
         : libraryFromSnapshot(status),
-    // Conflicts are produced by a deployment review, not by status.
-    conflicts: [],
+    conflicts: conflictsFrom(preview),
     profiles,
     activeProfileId,
     installations,
     activeInstallationId,
+    physicalMode: status.modes.physical,
+    managedMode: status.modes.managed,
     // Library, download and cache roots are not renderer-visible values.
     libraryPath: '',
     downloadsPath: '',
@@ -307,26 +328,38 @@ export function projectWorkspace(input: ProjectionInput): WorkspaceData {
     providers: [],
     capturedFiles: [],
     dataEntries: [],
-    pendingRecovery: pendingRecoveryFrom(status),
-    settings: projectedSettings(settings, status),
+    pendingRecovery: recoveryFrom(status, recoveryMessage),
+    settings,
     lastDeployedAt: status.activeGenerationId,
   };
 }
 
 export function createTransportApi(transport: WorkspaceTransport): WorkspaceApi {
+  const session = createTransportSession(transport);
   let settings: Settings = { ...DEFAULT_SETTINGS };
   let collapsed = new Set<string>();
-  let lastSnapshot: ProjectionInput | null = null;
-  let last: WorkspaceData | null = null;
+  let recoveryAttempted: string | null = null;
+  let recoveryMessage: string | null = null;
+  let lastMapping: Mapping | null = null;
+  let lastPreview: Preview | null = null;
 
-  function project(input: ProjectionInput): WorkspaceData {
-    lastSnapshot = input;
-    last = projectWorkspace(input);
-    return last;
+  function render(
+    mapping: Mapping,
+    preview: Preview | null,
+    message: string | null = recoveryMessage,
+  ): WorkspaceData {
+    lastMapping = mapping;
+    lastPreview = preview;
+    return projectWorkspace({
+      ...mapping,
+      collapsed,
+      settings,
+      preview,
+      recoveryMessage: message,
+    });
   }
 
-  async function readSnapshot(): Promise<ProjectionInput> {
-    const status = resultOf(await transport.status(), 'status');
+  async function readMapping(status: WorkspaceStatus): Promise<Mapping> {
     const installations = resultOf(
       await transport.listInstallations(),
       'list installations',
@@ -360,19 +393,46 @@ export function createTransportApi(transport: WorkspaceTransport): WorkspaceApi 
         views.set(result.value.profileId, result.value.view.result);
       }
     }
+    return { status, installations, headers, views };
+  }
 
-    return { status, installations, headers, views, collapsed, settings };
+  async function renderState(state: SessionState): Promise<WorkspaceData> {
+    return render(await readMapping(state.status), state.preview);
   }
 
   async function load(): Promise<WorkspaceData> {
-    return project(await readSnapshot());
+    let state = unwrapSession(await session.status(), 'status');
+    const pendingId = state.status.pending?.id ?? null;
+    if (pendingId === null) {
+      recoveryMessage = null;
+    } else if (
+      state.status.installation !== null &&
+      pendingId !== recoveryAttempted
+    ) {
+      recoveryAttempted = pendingId;
+      const outcome = await session.recover();
+      if (outcome.ok) {
+        recoveryMessage =
+          outcome.value.recovered?.blocker === undefined ||
+          outcome.value.recovered?.blocker === null
+            ? null
+            : describeBlocker(outcome.value.recovered.blocker);
+      } else {
+        recoveryMessage = describeSessionFailure(outcome.failure);
+      }
+      state = unwrapSession(await session.status(), 'status');
+      if (state.status.pending === null) {
+        recoveryMessage = null;
+      }
+    }
+    return renderState(state);
   }
 
-  async function currentProfileView(): Promise<{
+  async function currentView(): Promise<{
     status: WorkspaceStatus;
     view: ProfileView;
   }> {
-    const status = resultOf(await transport.status(), 'status');
+    const status = unwrapSession(await session.status(), 'status').status;
     const profile = status.profile;
     if (profile === null) {
       throw new WorkspaceRequestError(
@@ -382,10 +442,7 @@ export function createTransportApi(transport: WorkspaceTransport): WorkspaceApi 
           : `No readable profile is selected: ${describeBlocker(status.profileError)}`,
       );
     }
-    const view = resultOf(
-      await transport.profileView(profile.id),
-      'read profile',
-    );
+    const view = resultOf(await transport.profileView(profile.id), 'read profile');
     return { status, view };
   }
 
@@ -401,7 +458,7 @@ export function createTransportApi(transport: WorkspaceTransport): WorkspaceApi 
     },
 
     async selectProfile(profileId) {
-      const status = resultOf(await transport.status(), 'status');
+      const status = unwrapSession(await session.status(), 'status').status;
       const installation = status.installation;
       if (installation === null) {
         throw new WorkspaceRequestError('TargetUnavailable', 'No installation is bound.');
@@ -423,7 +480,7 @@ export function createTransportApi(transport: WorkspaceTransport): WorkspaceApi 
       if (patch.enabled === undefined && patch.name === undefined && patch.notes === undefined) {
         return load();
       }
-      const { status, view } = await currentProfileView();
+      const { status, view } = await currentView();
       if (status.profile === null) {
         return load();
       }
@@ -460,7 +517,7 @@ export function createTransportApi(transport: WorkspaceTransport): WorkspaceApi 
     },
 
     async reorderEntries(profileId, orderedEntryIds) {
-      const status = resultOf(await transport.status(), 'status');
+      const status = unwrapSession(await session.status(), 'status').status;
       if (status.profile === null) {
         throw new WorkspaceRequestError(
           status.profileError?.code ?? 'TargetUnavailable',
@@ -473,15 +530,15 @@ export function createTransportApi(transport: WorkspaceTransport): WorkspaceApi 
           'Reorder only applies to the selected profile; select it first.',
         );
       }
-      resultOf(
-        await transport.order(status.profile.revision, orderedEntryIds),
+      const next = unwrapSession(
+        await session.reorderMembers(status.profile.revision, orderedEntryIds),
         'reorder',
       );
-      return load();
+      return renderState(next);
     },
 
     async createSeparator(name) {
-      const { status, view } = await currentProfileView();
+      const { status, view } = await currentView();
       if (status.profile === null) {
         return load();
       }
@@ -496,7 +553,7 @@ export function createTransportApi(transport: WorkspaceTransport): WorkspaceApi 
     },
 
     async renameSeparator(separatorId, name) {
-      const { status, view } = await currentProfileView();
+      const { status, view } = await currentView();
       if (status.profile === null) {
         return load();
       }
@@ -512,7 +569,7 @@ export function createTransportApi(transport: WorkspaceTransport): WorkspaceApi 
     },
 
     async removeSeparator(separatorId) {
-      const { status, view } = await currentProfileView();
+      const { status, view } = await currentView();
       if (status.profile === null) {
         return load();
       }
@@ -534,14 +591,14 @@ export function createTransportApi(transport: WorkspaceTransport): WorkspaceApi 
         next.delete(separatorId);
       }
       collapsed = next;
-      if (lastSnapshot === null) {
+      if (lastMapping === null) {
         return load();
       }
-      return project({ ...lastSnapshot, collapsed });
+      return render(lastMapping, lastPreview);
     },
 
     async removeMods(ids) {
-      const { status, view } = await currentProfileView();
+      const { status, view } = await currentView();
       if (status.profile === null) {
         return load();
       }
@@ -556,7 +613,7 @@ export function createTransportApi(transport: WorkspaceTransport): WorkspaceApi 
     },
 
     async createProfile(name, cloneFrom) {
-      const status = resultOf(await transport.status(), 'status');
+      const status = unwrapSession(await session.status(), 'status').status;
       const installation = status.installation;
       if (installation === null) {
         throw new WorkspaceRequestError('TargetUnavailable', 'No installation is bound.');
@@ -584,8 +641,32 @@ export function createTransportApi(transport: WorkspaceTransport): WorkspaceApi 
       return load();
     },
 
+    async reviewDeploy() {
+      const reviewed = unwrapSession(await session.reviewDeploy(), 'review deployment');
+      if (reviewed.preview === null || reviewed.preview.id === null) {
+        throw new WorkspaceRequestError(
+          'InvalidRequest',
+          'The deployment review issued no plan.',
+        );
+      }
+      return {
+        preview: reviewed.preview,
+        data: await renderState(reviewed),
+      } satisfies DeployReview;
+    },
+
+    async applyDeploy(planId) {
+      const applied = unwrapSession(
+        await session.applyDeploy(planId),
+        'apply deployment',
+      );
+      const data =
+        applied.state === null ? await load() : await renderState(applied.state);
+      return { operation: applied.operation, data } satisfies DeployApplied;
+    },
+
     async deploy(profileId) {
-      let status = resultOf(await transport.status(), 'status');
+      let status = unwrapSession(await session.status(), 'status').status;
       if (status.profile === null) {
         throw new WorkspaceRequestError(
           status.profileError?.code ?? 'TargetUnavailable',
@@ -601,138 +682,98 @@ export function createTransportApi(transport: WorkspaceTransport): WorkspaceApi 
           await transport.selectProfile(installation.id, profileId),
           'select profile',
         );
-        status = resultOf(await transport.status(), 'status');
-        if (status.profile === null) {
-          throw new WorkspaceRequestError(
-            status.profileError?.code ?? 'TargetUnavailable',
-            'No readable profile is selected.',
-          );
-        }
+        status = unwrapSession(await session.status(), 'status').status;
       }
-      const physical = status.modes.physical;
-      if (physical === null) {
-        throw new WorkspaceRequestError(
-          'UnsupportedTarget',
-          'No physical deployment mode is available on this platform.',
-        );
-      }
-      const availability = status.availability.deploy;
-      if (!availability.available) {
-        throw new WorkspaceRequestError(
-          availability.blocker.code,
-          `deploy: ${describeBlocker(availability.blocker)}`,
-        );
-      }
-      if (status.pending !== null) {
-        throw new WorkspaceRequestError('Busy', 'An operation is already pending.');
-      }
-      const preview = resultOf(
-        await transport.deployPreview(status.profile.revision, physical, 'assets_only'),
-        'deploy preview',
+      const reviewed = unwrapSession(
+        await session.reviewDeploy(),
+        'review deployment',
       );
-      if (preview.id === null) {
+      if (reviewed.preview?.id === null || reviewed.preview?.id === undefined) {
         throw new WorkspaceRequestError(
           'InvalidRequest',
           'The deployment review issued no plan; nothing was written.',
         );
       }
-      if (preview.blockers.length > 0) {
-        const first = preview.blockers[0];
-        throw new WorkspaceRequestError(
-          first?.code ?? 'Busy',
-          `deploy: ${preview.blockers.map(describeBlocker).join('; ')}`,
-        );
-      }
-      const operation = resultOf(
-        await transport.deployApply(preview.id),
-        'deploy apply',
+      const applied = unwrapSession(
+        await session.applyDeploy(reviewed.preview.id),
+        'apply deployment',
       );
-      if (operation.blocker !== null) {
+      if (applied.operation.blocker !== null) {
         throw new WorkspaceRequestError(
-          operation.blocker.code,
-          `deploy: ${describeBlocker(operation.blocker)}`,
+          applied.operation.blocker.code,
+          `deploy: ${describeBlocker(applied.operation.blocker)}`,
         );
       }
-      if (operation.phase === 'cancelled' || operation.phase === 'rolled_back') {
-        throw new WorkspaceRequestError(
-          null,
-          `Deployment ${operation.phase}; the previous state was restored.`,
-        );
-      }
-      return load();
+      return applied.state === null ? load() : renderState(applied.state);
     },
 
     async restore() {
-      const status = resultOf(await transport.status(), 'status');
-      const installation = status.installation;
-      if (installation === null) {
-        throw new WorkspaceRequestError('TargetUnavailable', 'No installation is bound.');
-      }
-      const availability = status.availability.restore;
-      if (!availability.available) {
+      const restored = unwrapSession(await session.restore(), 'restore');
+      if (
+        restored.restore.outcome === 'operation' &&
+        restored.restore.operation.blocker !== null
+      ) {
         throw new WorkspaceRequestError(
-          availability.blocker.code,
-          `restore: ${describeBlocker(availability.blocker)}`,
+          restored.restore.operation.blocker.code,
+          `restore: ${describeBlocker(restored.restore.operation.blocker)}`,
         );
       }
-      if (status.pending !== null) {
-        throw new WorkspaceRequestError('Busy', 'An operation is already pending.');
+      return restored.state === null ? load() : renderState(restored.state);
+    },
+
+    async recover() {
+      const outcome = await session.recover();
+      if (outcome.ok) {
+        const recovered = outcome.value.recovered;
+        recoveryMessage =
+          recovered === null || recovered.blocker === null
+            ? null
+            : describeBlocker(recovered.blocker);
+      } else {
+        recoveryMessage = describeSessionFailure(outcome.failure);
       }
-      const restored = resultOf(
-        await transport.restore(installation.id),
-        'restore',
-      );
-      if (restored.outcome === 'operation' && restored.operation.blocker !== null) {
-        throw new WorkspaceRequestError(
-          restored.operation.blocker.code,
-          `restore: ${describeBlocker(restored.operation.blocker)}`,
-        );
-      }
-      return load();
+      const state = unwrapSession(await session.status(), 'status');
+      recoveryAttempted = state.status.pending?.id ?? null;
+      return renderState(state);
+    },
+
+    async launch() {
+      const launched = unwrapSession(await session.launch(), 'launch');
+      return launched.state === null ? load() : renderState(launched.state);
     },
 
     async saveSettings(next) {
       settings = { ...next };
-      if (lastSnapshot === null) {
+      if (lastMapping === null) {
         return load();
       }
-      return project({ ...lastSnapshot, settings });
+      return render(lastMapping, lastPreview);
     },
 
-    async addMod(name, _archiveName) {
-      const status = resultOf(await transport.status(), 'status');
-      if (status.profile === null) {
-        throw new WorkspaceRequestError(
-          status.profileError?.code ?? 'TargetUnavailable',
-          'No readable profile is selected.',
-        );
-      }
-      const availability = status.availability.import;
-      if (!availability.available) {
-        throw new WorkspaceRequestError(
-          availability.blocker.code,
-          `import: ${describeBlocker(availability.blocker)}`,
-        );
-      }
+    async addMod(name, source) {
       const trimmed = name.trim();
       if (trimmed === '') {
         throw new WorkspaceRequestError('InvalidName', 'A mod name is required.');
       }
-      const picked = resultOf(await transport.pickZip(), 'pick archive');
-      if (picked === null) {
-        throw new WorkspaceRequestError(null, 'Archive selection was cancelled.');
+      if (source !== 'archive') {
+        const { status, view } = await currentView();
+        if (status.profile === null) {
+          return load();
+        }
+        resultOf(
+          await transport.editModlist(status.profile.id, view.modlistAt, {
+            kind: 'create_empty',
+            name: trimmed,
+          }),
+          'create empty mod',
+        );
+        return load();
       }
-      const prepared = resultOf(
-        await transport.importPreview(
-          picked.selectionId,
-          status.profile.id,
-          status.profile.revision,
-          { kind: 'append', name: trimmed },
-        ),
-        'import preview',
+      const imported = unwrapSession(
+        await session.importArchive(trimmed),
+        'import archive',
       );
-      resultOf(await transport.importApply(prepared.id), 'import apply');
-      return load();
+      return renderState(imported);
     },
 
     async installDownload(_id) {
@@ -772,28 +813,22 @@ export function createTransportApi(transport: WorkspaceTransport): WorkspaceApi 
     },
 
     async addInstallation(_label, _path) {
-      const picked = resultOf(
-        await transport.pickInstallation(),
-        'pick installation',
-      );
-      if (picked === null) {
-        throw new WorkspaceRequestError(null, 'Installation selection was cancelled.');
-      }
-      resultOf(await transport.setup(picked.selectionId), 'setup');
-      return load();
+      const bound = unwrapSession(await session.bindInstallation(), 'bind installation');
+      return renderState(bound);
     },
 
     async finishSetup(installationId, profileName) {
-      let snapshot = await readSnapshot();
-      if (snapshot.status.installation?.id !== installationId) {
+      let state = unwrapSession(await session.status(), 'status');
+      if (state.status.installation?.id !== installationId) {
         resultOf(
           await transport.selectInstallation(installationId),
           'select installation',
         );
-        snapshot = await readSnapshot();
+        state = unwrapSession(await session.status(), 'status');
       }
-      const headers = snapshot.headers;
-      const selectedId = snapshot.status.profile?.id;
+      let mapping = await readMapping(state.status);
+      const headers = mapping.headers;
+      const selectedId = state.status.profile?.id;
       const target =
         headers.find((header) => header.id === selectedId) ??
         headers.find((header) => header.isDefault) ??
@@ -820,7 +855,9 @@ export function createTransportApi(transport: WorkspaceTransport): WorkspaceApi 
           'select profile',
         );
       }
-      return load();
+      state = unwrapSession(await session.status(), 'status');
+      mapping = await readMapping(state.status);
+      return render(mapping, state.preview);
     },
   };
 }

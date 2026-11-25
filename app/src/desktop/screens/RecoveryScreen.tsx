@@ -18,11 +18,11 @@ export function RecoveryScreen({
       <div className="recovery">
         <div className="row" style={{ gap: 8, alignItems: 'center' }}>
           <span className="dot dot--warning" style={{ width: 8, height: 8 }} />
-          <h1>{recovery.blocker}</h1>
+          <h1>{recovery.blocker || 'Recovery required'}</h1>
         </div>
         <p className="caption" style={{ color: 'var(--muted)', fontSize: 13, lineHeight: '18px' }}>
-          Recovery stopped because Marduk couldn’t access the game folder. Reconnect the drive or
-          return the folder to its original location, then retry.
+          Recovery stopped before it could settle the recorded operation. Confirm the installation
+          is reachable, then retry.
         </p>
 
         <dl className="kv recovery__kv">

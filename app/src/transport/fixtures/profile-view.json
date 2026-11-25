@@ -1,39 +1,39 @@
 {
   "ok": true,
   "result": {
+    "modlistAt": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
     "profile": {
+      "at": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "hidden": false,
       "id": "9007199254740995",
       "installationId": "9007199254740993",
-      "name": "Default",
-      "hidden": false,
-      "locked": false,
       "isDefault": true,
-      "at": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      "locked": false,
+      "name": "Default"
     },
-    "modlistAt": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
     "rows": [
       {
+        "enabled": true,
         "kind": "mod",
         "memberId": "9007199254740997",
         "modId": "9007199254740999",
         "name": "Base textures",
-        "enabled": true,
         "notes": "Installed from a reviewed archive.",
-        "url": "",
-        "properties": {}
+        "properties": {},
+        "url": ""
       },
       {
         "kind": "separator",
+        "locked": false,
         "memberId": "9007199254741013",
-        "name": "Interface",
-        "locked": false
+        "name": "Interface"
       },
       {
+        "enabled": false,
         "kind": "mod",
         "memberId": "9007199254741001",
         "modId": "9007199254741003",
         "name": "Weather overhaul",
-        "enabled": false,
         "notes": "",
         "url": ""
       }

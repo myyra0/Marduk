@@ -22,6 +22,7 @@ import { DownloadsScreen } from './screens/DownloadsScreen';
 import { OnboardingScreen } from './screens/OnboardingScreen';
 import { OverwriteScreen } from './screens/OverwriteScreen';
 import { ProfilesScreen } from './screens/ProfilesScreen';
+import { RecoveryScreen } from './screens/RecoveryScreen';
 
 type ContextState = { id: string; x: number; y: number } | null;
 
@@ -134,12 +135,24 @@ function DesktopShell() {
   }, []);
 
   const play = useCallback(() => {
-    if (profile === undefined || profile.deployedAt === null) {
-      toast(`Deploy ${profile?.name ?? 'the active profile'} before launching.`, 'error');
+    if (profile === undefined) {
+      toast('No active profile is selected.', 'error');
       return;
     }
-    toast(`Prepared a launch for ${profile.name}. The desktop shell starts the game.`);
-  }, [profile, toast]);
+    if (data?.managedMode != null) {
+      void mutate(() => api.launch()).then((next) => {
+        if (next !== null) {
+          toast(`Starting ${profile.name}.`);
+        }
+      });
+      return;
+    }
+    if (profile.deployedAt === null) {
+      toast(`Deploy ${profile.name} before launching.`, 'error');
+      return;
+    }
+    toast(`Prepared a launch for ${profile.name}. Managed launch is unavailable on this platform.`);
+  }, [api, data?.managedMode, mutate, profile, toast]);
 
   const restore = useCallback(() => {
     if (data !== null && !data.settings.confirmRestore) {
@@ -237,6 +250,18 @@ function DesktopShell() {
         data={data}
         onClose={() => setView('workspace')}
         onFinished={() => setView('workspace')}
+      />
+    );
+  }
+
+  if (data.pendingRecovery !== null) {
+    return (
+      <RecoveryScreen
+        recovery={data.pendingRecovery}
+        preview={false}
+        onRetry={() => {
+          void mutate(() => api.recover());
+        }}
       />
     );
   }

@@ -13,6 +13,7 @@ import preparedFixture from '../transport/fixtures/prepared.json';
 import previewFixture from '../transport/fixtures/preview.json';
 import profileHeadersFixture from '../transport/fixtures/profile-headers.json';
 import profileViewFixture from '../transport/fixtures/profile-view.json';
+import profileViewTestingFixture from '../transport/fixtures/profile-view-testing.json';
 import progressFixture from '../transport/fixtures/progress.json';
 import restoreFixture from '../transport/fixtures/restore-no-active.json';
 import snapshotFixture from '../transport/fixtures/snapshot.json';
@@ -90,6 +91,8 @@ export const fixtureProfileHeaders = (): ProfileHeader[] =>
   fixtureArray(profileHeadersFixture, parseProfileHeader);
 export const fixtureProfileView = (): ProfileView =>
   fixtureResult(profileViewFixture, parseProfileView);
+export const fixtureProfileViewTesting = (): ProfileView =>
+  fixtureResult(profileViewTestingFixture, parseProfileView);
 export const fixtureInstallationScan = (): InstallationScan =>
   fixtureResult(installationScanFixture, parseInstallationScan);
 export const fixturePrepared = (): Prepared => fixtureResult(preparedFixture, parsePrepared);
@@ -197,8 +200,17 @@ export function createStubTransport(overrides: Partial<WorkspaceTransport> = {})
   calls: RecordedCall[];
 } {
   const calls: RecordedCall[] = [];
-  let currentView = fixtureProfileView();
   let currentHeaders = fixtureProfileHeaders();
+  const currentViews = new Map<string, ProfileView>([
+    [currentHeaders[0]!.id, fixtureProfileView()],
+    [currentHeaders[1]!.id, fixtureProfileViewTesting()],
+  ]);
+  function currentStatus(): WorkspaceStatus {
+    return fixtureStatus();
+  }
+  function fallbackView(): ProfileView {
+    return currentViews.get(currentHeaders[0]?.id ?? '') ?? fixtureProfileView();
+  }
   function record(command: Command, args?: Record<string, unknown>) {
     calls.push(args === undefined ? { command } : { command, args });
   }
@@ -214,11 +226,11 @@ export function createStubTransport(overrides: Partial<WorkspaceTransport> = {})
     },
     async setup(selectionId) {
       record('setup', { selectionId });
-      return { ok: true, result: fixtureStatus() };
+      return { ok: true, result: currentStatus() };
     },
     async status() {
       record('status');
-      return { ok: true, result: fixtureStatus() };
+      return { ok: true, result: currentStatus() };
     },
     async scanInstallations() {
       record('scan_installations');
@@ -230,7 +242,7 @@ export function createStubTransport(overrides: Partial<WorkspaceTransport> = {})
     },
     async selectInstallation(installationId) {
       record('select_installation', { installationId });
-      return { ok: true, result: fixtureStatus() };
+      return { ok: true, result: currentStatus() };
     },
     async listProfiles(installationId) {
       record('list_profiles', { installationId });
@@ -238,33 +250,38 @@ export function createStubTransport(overrides: Partial<WorkspaceTransport> = {})
     },
     async profileView(profileId) {
       record('profile_view', { profileId });
-      return { ok: true, result: currentView };
+      return { ok: true, result: currentViews.get(profileId) ?? fallbackView() };
     },
     async selectProfile(installationId, profileId) {
       record('select_profile', { installationId, profileId });
-      return { ok: true, result: currentView };
+      return { ok: true, result: currentViews.get(profileId) ?? fallbackView() };
     },
     async createProfile(installationId, name) {
       record('create_profile', { installationId, name });
-      return { ok: true, result: { ...currentView, profile: { ...currentView.profile, name } } };
+      return {
+        ok: true,
+        result: { ...fallbackView(), profile: { ...fallbackView().profile, name } },
+      };
     },
     async copyProfile(profileId, name) {
       record('copy_profile', { profileId, name });
-      return { ok: true, result: { ...currentView, profile: { ...currentView.profile, name } } };
+      const source = currentViews.get(profileId) ?? fallbackView();
+      return { ok: true, result: { ...source, profile: { ...source.profile, name } } };
     },
     async editProfile(profileId, at, patch: HeaderPatch) {
       record('edit_profile', { profileId, at, patch });
       currentHeaders = currentHeaders.map((header) =>
         header.id === profileId ? { ...header, ...patch } : header,
       );
-      return {
-        ok: true,
-        result: { ...currentView.profile, ...patch },
-      };
+      const view = currentViews.get(profileId) ?? fallbackView();
+      const next = { ...view, profile: { ...view.profile, ...patch } };
+      currentViews.set(profileId, next);
+      return { ok: true, result: next.profile };
     },
     async removeProfile(profileId, at) {
       record('remove_profile', { profileId, at });
       currentHeaders = currentHeaders.filter((header) => header.id !== profileId);
+      currentViews.delete(profileId);
       return {
         ok: true,
         result: {
@@ -275,8 +292,9 @@ export function createStubTransport(overrides: Partial<WorkspaceTransport> = {})
     },
     async editModlist(profileId, at, edit) {
       record('edit_modlist', { profileId, at, edit });
-      currentView = applyEdit(currentView, edit);
-      return { ok: true, result: currentView };
+      const view = applyEdit(currentViews.get(profileId) ?? fallbackView(), edit);
+      currentViews.set(profileId, view);
+      return { ok: true, result: view };
     },
     async importPreview(selectionId, profileId, atRevision, target: ImportTarget) {
       record('import_preview', { selectionId, profileId, atRevision, target });
