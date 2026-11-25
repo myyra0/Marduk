@@ -282,3 +282,18 @@ These are oracle corrections and their ordinary-use reason; they are not runtime
 - **Seal bytes:** the settings seal is computed once from the exact bytes that build the payload,
   so Apply cannot accept a seal for different bytes. The case-variant settings leaf refusal also
   counts an exact entry plus a variant as ambiguous (`InvalidPath`).
+
+### Windows compile and runtime at `5961b28`
+
+Recorded 2026-11-26 on `win10-ltsc` (native NTFS, no Skyrim install and no `D:` volume). Source
+synced with `git archive HEAD`; `CARGO_INCREMENTAL=0` and `CARGO_PROFILE_DEV_DEBUG=0` as before.
+This is Windows compile/runtime evidence for the shared code and tests; it is not settings
+two-volume evidence.
+
+| Command | Result |
+| --- | --- |
+| `cargo check --workspace --all-targets --locked` | `EXIT=0`; the Windows-only `native_deployment` and `settings_windows` targets compile. |
+| `cargo test --workspace --locked --no-fail-fast` | `EXIT=0`; no suite failed. `client_modes` 3 passed; `settings_windows_two_volumes` ignored (no `D:`); `m2_settings` reports 0 tests because that workspace suite is Linux-only. |
+
+Windows settings deploy/capture/restore on two volumes remains **not run**. A compile or unused
+test binary is not native evidence for that row.
