@@ -1,6 +1,26 @@
 # M2-I01 worker brief: local install
 
+**Status:** dispatched 2026-11-25. Reader gate recorded in
+[M2 native results](../../../research/m2-native-results.md#i01-reader-gate).
+
 **Dispatch gate:** P01 accepted. The planner records pinned versions/features, Linux/Windows build results, license compatibility, and the 7z memory-bound witness before dispatch. Candidate readers are `sevenz-rust2`, `tar`, the existing `flate2`, and maintained Rust bzip2/xz decoders. A failed reader gate stops only its dependent work; the worker does not pick a replacement or silently drop a required format. No RAR, shell extractor, fallback chain, or FOMOD/BAIN engine.
+
+**Frozen acceptance tests:** `crates/archive/tests/m2_archive.rs`, the mapping and wire cases in
+`crates/workspace/tests/m2_install.rs`, and the checked-in fixtures under
+`crates/archive/tests/fixtures/m2/`. These files are frozen; a needed correction stops the packet
+and is returned to the planner. Existing files (including `crates/workspace/tests/m2_profiles.rs`,
+`crates/workspace/tests/workflow.rs`, CLI tests, and app fixtures) may be migrated only where the
+wire field names or the `archive` snapshot name change, preserving their assertions.
+
+**Wire ruling (2026-11-25):** keep the existing result field names `id` and `expectedRevision`
+(the brief's `importId`/bound token already round-trip there); add `mapping` with the stable values
+`none`, `data`, `wrapper`, `wrapper_data`. Preview request fields are `archive` or `selectionId`,
+`profileId`, `at`, and `target: {kind:"append", name} | {kind:"replace", memberId}`; reinstall uses
+`{archive|selectionId, profileId, at, memberId}`. Add `import_discard` → `{discarded:true}` and the
+stable codes `UnsupportedInstaller` and `LimitKind::DecoderMemory`. The CLI exposes `--archive`,
+`--profile`, `--at`, `--name`/`--replace-member`, `reinstall`, and `discard`; no path may stand in
+for a desktop selection handle.
+
 
 ## Files and reader interface
 

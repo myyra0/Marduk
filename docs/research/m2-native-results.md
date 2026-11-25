@@ -151,3 +151,45 @@ active-physical cases do not build there) and `windows_catalog_staging` 1/1. Fin
 Real Skyrim SE, Steam/Proton/UMU/Flatpak launch, installed package acceptance, and the full settings
 transfer remain `not run`. No support row or availability claim moves from P01. Same-privilege
 races, power-cut behaviour and pid-reuse states remain outside the guarantee as recorded in ADR 0011.
+
+## I01 reader gate
+
+Recorded 2026-11-25 before dispatching the local-install packet.
+
+| Crate | Pin | Features | License | `rust-version` |
+| --- | --- | --- | --- | --- |
+| `sevenz-rust2` | `=0.25.0` | `default-features = false` (LZMA/LZMA2, BCJ; no AES/PPMd/BZip2/Deflate/compress) | Apache-2.0 | 1.93 |
+| `tar` | `=0.4.46` | `default-features = false` | MIT OR Apache-2.0 | 1.63 |
+| `bzip2` | `=0.6.1` | default (`libbz2-rs-sys` 0.2.7) | MIT OR Apache-2.0; `libbz2-rs-sys` is bzip2-1.0.6 | 1.82 |
+| `lzma-rust2` | `=0.25.0` | `std`, `xz` | Apache-2.0 | 1.85 |
+| `flate2` | `=1.1.11` | `rust_backend` (existing crate version in the lock) | MIT OR Apache-2.0 | 1.67 |
+
+All are compatible with GPL-3.0-only. `bzip2`'s default backend is the Rust `libbz2-rs-sys`, so no
+C toolchain is needed on either platform. `sevenz-rust2`'s `lzma-rust2` dependency unifies with the
+direct pin; `lzma-rust2` also exposes `lzma2_get_memory_usage` and
+`lzma_get_memory_usage_by_props`, so the preflight ceiling uses the pinned decoder's own numbers.
+
+Build evidence:
+
+| Platform | Command | Result |
+| --- | --- | --- |
+| Linux, rustc 1.100.0 | throwaway `reader-gate` crate with the exact pins, `cargo build` | `BUILD_EXIT=0` |
+| Windows 10 NTFS VM, rustc toolchain, native MSVC | same crate, `cargo build --locked` | `BUILD_EXIT=0` |
+
+Memory witness (`payload-bigmem.7z`, a 600 MiB zero file compressed with `-m0=lzma2:d=512m`;
+independent 7-Zip 26.06 fixture, 91,965 bytes):
+
+| Platform | Limit | Result |
+| --- | --- | --- |
+| Linux | 262,144 KiB | `MaxMemLimited { max_kb: 262144, actaul_kb: 524392 }` before the first payload byte |
+| Windows | 262,144 KiB | same refusal |
+
+`ArchiveReader::new_with_memory_limit` reads only headers, so the ceiling is checked again by this
+packet's admission preflight against the pinned coders and dictionaries before any staged payload
+file can be created. The witness above is why the frozen suite requires an admission-time
+`LimitExceeded { kind: DecoderMemory }`, not a mid-stream decoder error.
+
+Fixtures under `crates/archive/tests/fixtures/m2/` were produced by 7-Zip 26.06, GNU tar, gzip,
+bzip2, xz 5.8.4 and Python 3.14's `zipfile`/`tarfile`; no fixture was written by the reader under
+test. Tool output and platform rows are records, not availability claims: real Skyrim/Steam/Proton
+rows remain `not run`.

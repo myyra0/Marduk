@@ -7,6 +7,11 @@ publish = false
 [dependencies]
 marduk-core = { path = "../core" }
 zip = { version = "=9.8.1", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+sevenz-rust2 = { version = "=0.25.0", default-features = false }
+tar = { version = "=0.4.46", default-features = false }
+flate2 = { version = "=1.1.11", default-features = false, features = ["rust_backend"] }
+bzip2 = "=0.6.1"
+lzma-rust2 = { version = "=0.25.0", default-features = false, features = ["std", "xz"] }
 
 [dev-dependencies]
 tempfile = "=3.27.0"
