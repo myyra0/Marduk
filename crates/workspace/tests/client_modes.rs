@@ -58,7 +58,25 @@ impl Fixture {
         }
     }
 
-    fn send(&mut self, op: &str, args: Value) -> Envelope<Value> {
+    /// The current scoped profile token, read from status.
+    fn token(&mut self) -> String {
+        let status = self
+            .workspace
+            .dispatch(serde_json::from_value(json!({ "op": "status", "args": {} })).unwrap());
+        let status = expect_ok(status);
+        status["profile"]["revision"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned()
+    }
+
+    fn send(&mut self, op: &str, mut args: Value) -> Envelope<Value> {
+        // The historical fixtures spell "0" for "the current token"; substitute
+        // the live scoped token so they exercise the same refusal order.
+        if args.get("atRevision") == Some(&json!("0")) {
+            let token = self.token();
+            args["atRevision"] = json!(token);
+        }
         self.workspace
             .dispatch(serde_json::from_value(json!({ "op": op, "args": args })).unwrap())
     }
@@ -133,6 +151,7 @@ fn serial() -> std::sync::MutexGuard<'static, ()> {
 fn copy_is_not_selectable_or_a_fallback() {
     let mut fixture = Fixture::new();
     fixture.setup();
+    let before = fixture.token();
 
     // A mode is required; omission is an invalid request, not Copy.
     let error = expect_error(fixture.send("deploy_preview", json!({ "atRevision": "0" })));
@@ -177,7 +196,7 @@ fn copy_is_not_selectable_or_a_fallback() {
     }
     assert_eq!(
         status["profile"]["revision"],
-        json!("0"),
+        json!(before),
         "a refused mode consumed no revision"
     );
 }
@@ -201,6 +220,7 @@ fn windows_hardlink_is_not_offered() {
 
     // Both Windows-specific tokens are refused by the physical dispatcher.
     let mut fixture = Fixture::new();
+    fixture.setup();
     for refused in ["windows_hardlink", "windows_usvfs"] {
         let error = expect_error(fixture.send(
             "deploy_preview",
@@ -340,7 +360,8 @@ fn restore_stays_reachable_for_active_state() {
         let plan = journal
             .save_plan(
                 ProfileId::new(1),
-                ProfileRevision::new(0),
+                ProfileRevision::from_u64(0),
+                None,
                 selected.installation,
                 selected.data,
                 marduk_core::deployment::DeploymentMode::LinuxHardlink,
@@ -390,6 +411,7 @@ fn restore_stays_reachable_for_active_state() {
 fn full_settings_is_refused_not_downgraded() {
     let mut fixture = Fixture::new();
     fixture.setup();
+    let before = fixture.token();
 
     // `full` is part of the contract vocabulary but no qualified settings route
     // is implemented; it must not become an assets-only plan.
@@ -412,7 +434,7 @@ fn full_settings_is_refused_not_downgraded() {
 
     assert!(!fixture.app.join("effects/ops").exists());
     assert!(fixture.views_empty());
-    assert_eq!(fixture.status()["profile"]["revision"], json!("0"));
+    assert_eq!(fixture.status()["profile"]["revision"], json!(before));
 }
 
 #[test]
@@ -437,7 +459,8 @@ fn restore_and_recover_route_by_requested_installation() {
         let plan = journal
             .save_plan(
                 ProfileId::new(1),
-                ProfileRevision::new(0),
+                ProfileRevision::from_u64(0),
+                None,
                 record.installation,
                 record.data,
                 marduk_core::deployment::DeploymentMode::LinuxHardlink,
@@ -501,7 +524,8 @@ fn restore_and_recover_route_by_requested_installation() {
         let plan = journal
             .save_plan(
                 ProfileId::new(1),
-                ProfileRevision::new(0),
+                ProfileRevision::from_u64(0),
+                None,
                 record.installation,
                 record.data,
                 marduk_core::deployment::DeploymentMode::LinuxHardlink,

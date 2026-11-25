@@ -40,7 +40,7 @@ fn setup(workspace: &mut Workspace, game: &Path) {
     )));
 }
 
-fn arrange_pair(workspace: &mut Workspace, zip: &Path) -> u64 {
+fn arrange_pair(workspace: &mut Workspace, zip: &Path) -> String {
     let status = expect_ok(workspace.dispatch(Request::new(Op::Status, json!({}))));
     let at_revision = status["profile"]["revision"].as_str().unwrap().to_owned();
     let prepared = expect_ok(workspace.dispatch(Request::new(
@@ -68,13 +68,13 @@ fn arrange_pair(workspace: &mut Workspace, zip: &Path) -> u64 {
             "memberIds": members,
         }),
     )));
-    ordered["revision"].as_str().unwrap().parse().unwrap()
+    ordered["revision"].as_str().unwrap().to_owned()
 }
 
 fn review_plan(workspace: &mut Workspace, zip: &Path) -> PlanId {
     let revision = arrange_pair(workspace, zip);
     let preview = workspace
-        .proof_preview_deployment(ProfileRevision::new(revision))
+        .proof_preview_deployment(ProfileRevision::parse_hex(&revision).expect("status token"))
         .unwrap();
     PlanId::try_from_u64(preview.id.as_ref().unwrap().parse().unwrap()).unwrap()
 }
@@ -183,7 +183,7 @@ fn a_foreign_marker_refuses_preview_deploy_restore_and_recover_without_a_write()
     let revision = arrange_pair(&mut fixture.workspace_b, &fixture.zip);
     let refused = fixture
         .workspace_b
-        .proof_preview_deployment(ProfileRevision::new(revision))
+        .proof_preview_deployment(ProfileRevision::parse_hex(&revision).expect("status token"))
         .expect_err("a foreign marker refuses the preview");
     assert_eq!(refused.code, Code::ActiveDeployment);
     assert_owner_named(&refused, &fixture.app_a);
@@ -417,12 +417,18 @@ fn failed_marker_clear_after_restore_blocks_until_cleanup_can_retry() {
         move || drop(held)
     };
     let mut progress = Vec::new();
-    let Envelope::Error { error } = fixture
-        .workspace_a
-        .dispatch_streaming(Request::new(Op::Restore, json!({})), |event| {
-            progress.push(event.phase)
-        })
-    else {
+    let installation = expect_ok(
+        fixture
+            .workspace_a
+            .dispatch(Request::new(Op::Status, json!({}))),
+    )["installation"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let Envelope::Error { error } = fixture.workspace_a.dispatch_streaming(
+        Request::new(Op::Restore, json!({ "installationId": installation })),
+        |event| progress.push(event.phase),
+    ) else {
         unblock();
         panic!("a completed restore with a blocked marker must report an error");
     };

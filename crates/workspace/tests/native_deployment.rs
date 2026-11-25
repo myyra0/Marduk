@@ -206,7 +206,20 @@ impl Fixture {
         }
     }
 
+    fn token(&mut self) -> String {
+        let status = expect_ok(self.send(json!({ "op": "status", "args": {} })));
+        status["profile"]["revision"]
+            .as_str()
+            .expect("a readable Default profile")
+            .to_owned()
+    }
+
     fn send(&mut self, request: Value) -> Envelope<Value> {
+        let mut request = request;
+        if request["args"]["atRevision"] == json!("0") {
+            let token = self.token();
+            request["args"]["atRevision"] = json!(token);
+        }
         self.workspace
             .dispatch(serde_json::from_value(request).unwrap())
     }
@@ -268,7 +281,7 @@ impl Fixture {
         let (revision, _) = self.import_and_order();
         let preview = self
             .workspace
-            .proof_preview_deployment(ProfileRevision::new(revision))
+            .proof_preview_deployment(ProfileRevision::parse_hex(&revision).expect("status token"))
             .unwrap();
         let plan = PlanId::try_from_u64(preview.id.as_ref().unwrap().parse().unwrap()).unwrap();
         let operation = self.workspace.proof_apply_deployment(plan).unwrap();
@@ -277,7 +290,7 @@ impl Fixture {
 
     /// Import the native pair and order its member, returning the new revision
     /// and the imported snapshot.
-    fn import_and_order(&mut self) -> (u64, Value) {
+    fn import_and_order(&mut self) -> (String, Value) {
         let zip = self.zip();
         let prepared = expect_ok(self.send(json!({
             "op": "import_preview",
@@ -298,18 +311,19 @@ impl Fixture {
                 "memberIds": [imported["members"][0]["id"].as_str().unwrap()],
             },
         })));
-        let revision: u64 = ordered["revision"].as_str().unwrap().parse().unwrap();
+        let revision = ordered["revision"].as_str().unwrap().to_owned();
         (revision, imported)
     }
 
-    /// The single imported revision's payload for `textures/winner.dds`.
+    /// The single registered mod folder's payload for `textures/winner.dds`.
     fn staged_winner(&self) -> PathBuf {
-        let revisions: Vec<PathBuf> = fs::read_dir(self.app.join("revisions"))
+        let mods: Vec<PathBuf> = fs::read_dir(self.app.join("mods"))
             .unwrap()
             .map(|entry| entry.unwrap().path())
+            .filter(|path| path.is_dir())
             .collect();
-        assert_eq!(revisions.len(), 1, "one imported revision");
-        revisions[0].join("payload/textures/winner.dds")
+        assert_eq!(mods.len(), 1, "one registered mod folder");
+        mods[0].join("textures/winner.dds")
     }
 
     /// Replace the app-data root with a link the effect probe refuses. Open
@@ -402,7 +416,7 @@ fn undo_prepare_process_cut() {
     let (revision, _) = fixture.import_and_order();
     let reviewed = fixture
         .workspace
-        .proof_preview_deployment(ProfileRevision::new(revision))
+        .proof_preview_deployment(ProfileRevision::parse_hex(&revision).expect("status token"))
         .unwrap();
     assert_eq!(reviewed.id.as_deref(), Some("1"));
     let child = |mode| {
@@ -547,7 +561,9 @@ fn windows_exchange_process_cut() {
             let (revision, _) = fixture.import_and_order();
             let preview = fixture
                 .workspace
-                .proof_preview_deployment(ProfileRevision::new(revision))
+                .proof_preview_deployment(
+                    ProfileRevision::parse_hex(&revision).expect("status token"),
+                )
                 .unwrap();
             Some(PlanId::try_from_u64(preview.id.unwrap().parse().unwrap()).unwrap())
         };
@@ -771,7 +787,7 @@ fn qualified_native_round_trip_retains_backups_and_restores_the_original_tree() 
 
     let preview = fixture
         .workspace
-        .proof_preview_deployment(ProfileRevision::new(revision))
+        .proof_preview_deployment(ProfileRevision::parse_hex(&revision).expect("status token"))
         .unwrap();
     assert_eq!(preview.files.len(), 2);
     let plan = PlanId::try_from_u64(preview.id.as_ref().unwrap().parse().unwrap()).unwrap();
@@ -1012,7 +1028,7 @@ fn visible_xattr_on_an_original_is_refused_before_any_write() {
     let (revision, _) = fixture.import_and_order();
     let error = fixture
         .workspace
-        .proof_preview_deployment(ProfileRevision::new(revision))
+        .proof_preview_deployment(ProfileRevision::parse_hex(&revision).expect("status token"))
         .expect_err("a visible xattr on the original is outside the admitted metadata set");
     assert_eq!(error.code, Code::UnsupportedTarget);
     // The composed API does not carry the platform `Metadata` reason through
@@ -1416,10 +1432,10 @@ fn mixed_case_archive_target_merges_with_the_existing_spelling() {
             "memberIds": member_ids,
         },
     })));
-    let revision: u64 = ordered["revision"].as_str().unwrap().parse().unwrap();
+    let revision = ordered["revision"].as_str().unwrap().to_owned();
     let preview = fixture
         .workspace
-        .proof_preview_deployment(ProfileRevision::new(revision))
+        .proof_preview_deployment(ProfileRevision::parse_hex(&revision).expect("status token"))
         .unwrap();
     assert_eq!(preview.files.len(), 2, "case aliases are one target");
     let winner = preview
@@ -1479,7 +1495,7 @@ fn read_only_original_deploys_and_restores() {
     let (revision, _) = fixture.import_and_order();
     let preview = fixture
         .workspace
-        .proof_preview_deployment(ProfileRevision::new(revision))
+        .proof_preview_deployment(ProfileRevision::parse_hex(&revision).expect("status token"))
         .unwrap();
     assert_eq!(preview.files.len(), 2);
     let plan = PlanId::try_from_u64(preview.id.as_ref().unwrap().parse().unwrap()).unwrap();

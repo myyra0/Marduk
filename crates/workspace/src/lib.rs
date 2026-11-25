@@ -10,6 +10,7 @@
 //! reconciled.
 
 use std::fmt::Write as _;
+use std::fs;
 use std::fs::File;
 use std::path::{Path, PathBuf};
 
@@ -177,11 +178,6 @@ pub fn app_data_root() -> Result<PathBuf, WireError> {
         .ok_or_else(|| WireError::new(Code::Storage))
 }
 
-/// The single M1 profile. Setup returns or initializes it.
-fn profile() -> ProfileId {
-    ProfileId::new(1)
-}
-
 /// Resolve a persisted game key. An unknown key is a typed refusal, never a
 /// substitution with the default game.
 fn game(key: &str) -> Result<&'static GameDefinition, WireError> {
@@ -200,6 +196,14 @@ pub enum Op {
     ImportPreview,
     ImportApply,
     Order,
+    ListProfiles,
+    ProfileView,
+    SelectProfile,
+    CreateProfile,
+    CopyProfile,
+    EditProfile,
+    RemoveProfile,
+    EditModlist,
     DeployPreview,
     DeployApply,
     Restore,
@@ -301,6 +305,9 @@ pub enum Code {
     NoActiveDeployment,
     LaunchFailed,
     Io,
+    InvalidProfileFile,
+    ProfileLocked,
+    ProfileInUse,
 }
 
 impl Code {
@@ -335,6 +342,9 @@ impl Code {
             Self::NoActiveDeployment => "NoActiveDeployment",
             Self::LaunchFailed => "LaunchFailed",
             Self::Io => "Io",
+            Self::InvalidProfileFile => "InvalidProfileFile",
+            Self::ProfileLocked => "ProfileLocked",
+            Self::ProfileInUse => "ProfileInUse",
         }
     }
 }
@@ -419,7 +429,7 @@ pub type Blocker = WireError;
 #[serde(rename_all = "camelCase")]
 pub struct Member {
     pub id: String,
-    pub installed_id: String,
+    pub mod_id: String,
     pub enabled: bool,
     pub display_name: String,
 }
@@ -577,7 +587,16 @@ pub struct DeploymentInfo {
 #[serde(rename_all = "camelCase")]
 pub struct WorkspaceStatus {
     pub installation: Option<Installation>,
-    pub profile: Snapshot,
+    /// The selected profile's mod projection, or `null` when the installation is
+    /// unconfigured or the selected profile is unreadable (`profileError`).
+    pub profile: Option<Snapshot>,
+    /// Why the selected profile could not be read. It never blocks Restore,
+    /// Recover, operation reads or launch cleanup.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub profile_error: Option<WireError>,
+    /// The profile the active generation was deployed from, independent of the
+    /// current selection.
+    pub active_profile_id: Option<String>,
     pub availability: AvailabilitySet,
     /// The supported mode matrix for this platform. Clients show this instead
     /// of a method picker; Copy never appears here.
@@ -600,6 +619,60 @@ pub struct Target {
 #[serde(rename_all = "lowercase")]
 pub enum Role {
     Data,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProfileHeader {
+    pub id: String,
+    pub installation_id: String,
+    pub name: String,
+    pub hidden: bool,
+    pub locked: bool,
+    pub is_default: bool,
+    pub at: String,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProfileRowKind {
+    Mod,
+    Separator,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProfileRow {
+    pub kind: ProfileRowKind,
+    pub member_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mod_id: Option<String>,
+    pub name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub notes: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub properties: Option<std::collections::BTreeMap<String, String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub locked: Option<bool>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProfileView {
+    pub profile: ProfileHeader,
+    pub modlist_at: String,
+    pub rows: Vec<ProfileRow>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RemovedProfile {
+    pub removed_profile_id: String,
+    pub selected_profile_id: String,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -861,6 +934,47 @@ impl Workspace {
                 let args: OrderArgs = decode(request.args)?;
                 Ok(json(self.order(args)?)?)
             }
+            Op::ListProfiles => {
+                let args: InstallationArgs = decode(request.args)?;
+                let installation = parse_id(&args.installation_id)?;
+                Ok(json(self.list_profiles(installation)?)?)
+            }
+            Op::ProfileView => {
+                let args: ProfileArgs = decode(request.args)?;
+                let profile = parse_id(&args.profile_id)?;
+                Ok(json(self.profile_result(profile)?)?)
+            }
+            Op::SelectProfile => {
+                let args: SelectProfileArgs = decode(request.args)?;
+                let installation = parse_id(&args.installation_id)?;
+                let profile = parse_id(&args.profile_id)?;
+                Ok(json(self.select_profile(installation, profile)?)?)
+            }
+            Op::CreateProfile => {
+                let args: CreateProfileArgs = decode(request.args)?;
+                let installation = parse_id(&args.installation_id)?;
+                Ok(json(self.create_profile(installation, &args.name)?)?)
+            }
+            Op::CopyProfile => {
+                let args: CopyProfileArgs = decode(request.args)?;
+                let profile = parse_id(&args.profile_id)?;
+                Ok(json(self.copy_profile(profile, &args.name)?)?)
+            }
+            Op::EditProfile => {
+                let args: EditProfileArgs = decode(request.args)?;
+                let profile = parse_id(&args.profile_id)?;
+                Ok(json(self.edit_profile(profile, &args.at, args.patch)?)?)
+            }
+            Op::RemoveProfile => {
+                let args: RemoveProfileArgs = decode(request.args)?;
+                let profile = parse_id(&args.profile_id)?;
+                Ok(json(self.remove_profile(profile, &args.at)?)?)
+            }
+            Op::EditModlist => {
+                let args: EditModlistArgs = decode(request.args)?;
+                let profile = parse_id(&args.profile_id)?;
+                Ok(json(self.edit_modlist(profile, &args.at, args.edit)?)?)
+            }
             Op::DeployPreview => {
                 let args: DeployPreviewArgs = decode(request.args)?;
                 let revision = parse_revision(&args.at_revision)?;
@@ -954,6 +1068,7 @@ impl Workspace {
             )
             .map_err(deploy_error)?;
         self.selection_changed(previous.as_ref(), &selected);
+        self.ensure_default_profile(&selected)?;
         Ok(selected)
     }
 
@@ -1097,6 +1212,186 @@ impl Workspace {
         }
     }
 
+    /// The selected profile of the selected installation.
+    fn current_profile(&mut self) -> Result<ProfileId, WireError> {
+        let selected = self.selected_pair()?;
+        let profile = self
+            .catalog
+            .selected_profile(selected.id)
+            .map_err(import_error)?
+            .ok_or_else(|| WireError::new(Code::InvalidRequest))?;
+        Ok(ProfileId::new(profile))
+    }
+
+    fn list_profiles(&mut self, installation: u64) -> Result<Vec<ProfileHeader>, WireError> {
+        let headers = self
+            .catalog
+            .profile_headers(installation)
+            .map_err(import_error)?;
+        Ok(headers.into_iter().map(profile_header_dto).collect())
+    }
+
+    fn profile_result(&mut self, profile: u64) -> Result<ProfileView, WireError> {
+        let view = self.catalog.profile_view(profile).map_err(import_error)?;
+        Ok(profile_view_dto(view))
+    }
+
+    fn select_profile(
+        &mut self,
+        installation: u64,
+        profile: u64,
+    ) -> Result<ProfileView, WireError> {
+        let view = self
+            .catalog
+            .select_profile(installation, profile)
+            .map_err(import_error)?;
+        Ok(profile_view_dto(view))
+    }
+
+    fn create_profile(&mut self, installation: u64, name: &str) -> Result<ProfileView, WireError> {
+        let selected = self.installation(installation)?;
+        let inis = self.profile_seed(&selected)?;
+        let view = self
+            .catalog
+            .create_profile(installation, name, &inis)
+            .map_err(import_error)?;
+        Ok(profile_view_dto(view))
+    }
+
+    fn copy_profile(&mut self, profile: u64, name: &str) -> Result<ProfileView, WireError> {
+        let view = self
+            .catalog
+            .copy_profile(profile, name)
+            .map_err(import_error)?;
+        Ok(profile_view_dto(view))
+    }
+
+    fn edit_profile(
+        &mut self,
+        profile: u64,
+        at: &str,
+        patch: HeaderPatchArgs,
+    ) -> Result<ProfileHeader, WireError> {
+        let header = self
+            .catalog
+            .edit_profile(
+                profile,
+                at,
+                marduk_storage::library::HeaderPatch {
+                    name: patch.name,
+                    hidden: patch.hidden,
+                    locked: patch.locked,
+                },
+            )
+            .map_err(edit_error)?;
+        Ok(profile_header_dto(header))
+    }
+
+    fn remove_profile(&mut self, profile: u64, at: &str) -> Result<RemovedProfile, WireError> {
+        let (removed, selected) = self
+            .catalog
+            .remove_profile(profile, at)
+            .map_err(edit_error)?;
+        Ok(RemovedProfile {
+            removed_profile_id: decimal(removed),
+            selected_profile_id: decimal(selected),
+        })
+    }
+
+    fn edit_modlist(
+        &mut self,
+        profile: u64,
+        at: &str,
+        edit: EditArgs,
+    ) -> Result<ProfileView, WireError> {
+        let view = self
+            .catalog
+            .edit_modlist(profile, at, edit.into_edit()?)
+            .map_err(edit_error)?;
+        Ok(profile_view_dto(view))
+    }
+
+    /// The INIs a new profile starts from: the installation's staged baseline,
+    /// captured once from a verified unowned binding.
+    fn profile_seed(
+        &mut self,
+        selected: &SelectedInstallation,
+    ) -> Result<Vec<(String, Vec<u8>)>, WireError> {
+        let game = game(&selected.game_key)?;
+        let root = marduk_platform::open_private_directory(&self.app_data).map_err(root_error)?;
+        let profiles =
+            marduk_platform::open_private_child_directory(&root, "profiles").map_err(root_error)?;
+        let baselines = marduk_platform::open_private_child_directory(&profiles, "baselines")
+            .map_err(root_error)?;
+        let name = decimal(selected.id);
+        let existing = marduk_platform::open_private_child_directory_existing(&baselines, &name);
+        let baseline_path = self.app_data.join("profiles/baselines").join(&name);
+        if existing.is_err() {
+            // Capture once, and only from a verified binding this catalog does
+            // not already own.
+            let Some(steamapps) = selected.steamapps.as_deref() else {
+                return Ok(Vec::new());
+            };
+            let Some(paths) = marduk_platform::steam::settings_paths(
+                steamapps,
+                game.steam_app_id,
+                game.settings_directory,
+            ) else {
+                return Ok(Vec::new());
+            };
+            let binding = self.reopen(selected)?;
+            if !matches!(
+                binding
+                    .deployment_owner(self.catalog.id())
+                    .map_err(deploy_error)?,
+                marduk_platform::DeploymentOwner::Vacant
+            ) {
+                return Ok(Vec::new());
+            }
+            let directory = marduk_platform::open_private_child_directory(&baselines, &name)
+                .map_err(root_error)?;
+            let mut seeded = Vec::new();
+            for ini in game.ini_files {
+                let source = paths.ini.join(ini);
+                if let Ok(bytes) = fs::read(&source) {
+                    write_seed(&directory, &baseline_path, ini, &bytes)?;
+                    seeded.push(((*ini).to_owned(), bytes));
+                }
+            }
+            marduk_platform::effects::sync_bound_directory(
+                &baselines,
+                &self.app_data.join("profiles/baselines"),
+            )
+            .map_err(root_error)?;
+            return Ok(seeded);
+        }
+        let mut seeded = Vec::new();
+        for ini in game.ini_files {
+            if let Ok(bytes) = fs::read(baseline_path.join(ini)) {
+                seeded.push(((*ini).to_owned(), bytes));
+            }
+        }
+        Ok(seeded)
+    }
+
+    /// Create the installation's Default when neither a profile nor a selection
+    /// exists yet. A failure leaves the installation registered.
+    fn ensure_default_profile(&mut self, selected: &SelectedInstallation) -> Result<(), WireError> {
+        if self
+            .catalog
+            .selected_profile(selected.id)
+            .map_err(import_error)?
+            .is_some()
+        {
+            return Ok(());
+        }
+        let inis = self.profile_seed(selected)?;
+        self.catalog
+            .create_profile(selected.id, "Default", &inis)
+            .map_err(import_error)?;
+        Ok(())
+    }
+
     fn status(&mut self) -> Result<WorkspaceStatus, WireError> {
         let selected = self.journal.selected_installation().map_err(deploy_error)?;
         self.status_from(selected)
@@ -1106,10 +1401,11 @@ impl Workspace {
         &mut self,
         selected: Option<SelectedInstallation>,
     ) -> Result<WorkspaceStatus, WireError> {
-        let named = self
-            .catalog
-            .named_profile(profile())
-            .map_err(import_error)?;
+        // The selected profile is a projection over editable documents. A bad
+        // document never blocks status, Restore, Recover or operation reads.
+        let mut profile = None;
+        let mut profile_error = None;
+        let mut active_profile_id = None;
 
         let mut installation = None;
         let mut target = Availability {
@@ -1156,6 +1452,38 @@ impl Workspace {
             });
             active_generation_id = active_generation.map(decimal);
             pending = pending_status.map(operation);
+            active_profile_id = self
+                .journal
+                .active_profile(&selected.data)
+                .map_err(deploy_error)?
+                .map(|profile| decimal(profile.get()));
+            match self.catalog.selected_profile(id).map_err(import_error)? {
+                Some(selected_profile) => {
+                    match self.catalog.named_profile(ProfileId::new(selected_profile)) {
+                        Ok(named) => profile = Some(snapshot_dto(named)),
+                        Err(error) => {
+                            let mut error = import_error(error);
+                            if error.code == Code::InvalidProfileFile {
+                                // Name the profile's header document so a client
+                                // can offer "open profile document" even when the
+                                // failing sibling is the modlist.
+                                let header = self
+                                    .app_data
+                                    .join("profiles")
+                                    .join(decimal(selected_profile))
+                                    .join("profile.toml");
+                                let detail = error.message.take().unwrap_or_default();
+                                error.message = Some(format!(
+                                    "{}: the profile is unreadable ({detail})",
+                                    header.display()
+                                ));
+                            }
+                            profile_error = Some(error);
+                        }
+                    }
+                }
+                None => {}
+            }
         }
 
         let import = if self.catalog.stage_available() {
@@ -1172,7 +1500,9 @@ impl Workspace {
 
         Ok(WorkspaceStatus {
             installation,
-            profile: snapshot_dto(named),
+            profile,
+            profile_error,
+            active_profile_id,
             availability: AvailabilitySet {
                 target,
                 import,
@@ -1194,6 +1524,7 @@ impl Workspace {
         at_revision: String,
     ) -> Result<Prepared, WireError> {
         let revision = parse_revision(&at_revision)?;
+        let profile = self.current_profile()?;
         let input = match selection {
             Selection::CliPath(path) => File::open(&path).map_err(|_| WireError::new(Code::Io))?,
             Selection::Desktop(id) => match self.selections.take(id, Purpose::Archive)? {
@@ -1202,7 +1533,7 @@ impl Workspace {
             },
         };
         let plan = BeginImport {
-            profile: profile(),
+            profile,
             expected_revision: revision,
             target: ImportTarget::Append { display_name: name },
         };
@@ -1221,7 +1552,7 @@ impl Workspace {
         let snapshot = self.catalog.publish_import(id).map_err(import_error)?;
         let names = self
             .catalog
-            .named_profile(profile())
+            .named_profile(snapshot.id)
             .map_err(import_error)?
             .names;
         Ok(snapshot_dto(NamedProfile { snapshot, names }))
@@ -1234,9 +1565,10 @@ impl Workspace {
             .iter()
             .map(|value| parse_id(value).map(MemberId::new))
             .collect::<Result<Vec<_>, _>>()?;
+        let profile = self.current_profile()?;
         let named = self
             .catalog
-            .reorder_named(profile(), revision, &members)
+            .order(profile, revision, &members)
             .map_err(edit_error)?;
         Ok(snapshot_dto(named))
     }
@@ -1269,16 +1601,14 @@ impl Workspace {
     ) -> Result<Preview, WireError> {
         self.require_native_effects(&selected, binding)?;
         let mut port = self.native_effects(&selected, mode)?;
-        let named = self
-            .catalog
-            .named_profile(profile())
-            .map_err(import_error)?;
+        let profile = self.current_profile()?;
+        let named = self.catalog.named_profile(profile).map_err(import_error)?;
         if named.snapshot.revision != revision {
             return Err(WireError::new(Code::StalePlan));
         }
         let inputs = self
             .catalog
-            .resolved_inputs(profile())
+            .deployment_inputs(profile)
             .map_err(import_error)?;
         let plan = marduk_core::deployment::preview_deployment_mode(
             &mut self.journal,
@@ -1313,7 +1643,7 @@ impl Workspace {
                     .candidates
                     .last()
                     .ok_or_else(|| WireError::new(Code::StalePlan))?;
-                if winner.installed != intent.source.installed {
+                if winner.mod_id != intent.source.mod_id {
                     return Err(WireError::new(Code::StalePlan));
                 }
                 Ok(PreviewFile {
@@ -1334,7 +1664,7 @@ impl Workspace {
         Ok(Preview {
             id: Some(decimal(plan.id.get())),
             profile_id: decimal(plan.profile.get()),
-            revision: decimal(plan.revision.get()),
+            revision: plan.revision.to_hex(),
             installation_id: decimal(selected.id),
             label: label(&selected.locator),
             mode: plan.mode.as_str().to_owned(),
@@ -1844,6 +2174,174 @@ struct OperationArgs {
     operation_id: String,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ProfileArgs {
+    profile_id: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct SelectProfileArgs {
+    installation_id: String,
+    profile_id: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct CreateProfileArgs {
+    installation_id: String,
+    name: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct CopyProfileArgs {
+    profile_id: String,
+    name: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct EditProfileArgs {
+    profile_id: String,
+    at: String,
+    patch: HeaderPatchArgs,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct HeaderPatchArgs {
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    hidden: Option<bool>,
+    #[serde(default)]
+    locked: Option<bool>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct RemoveProfileArgs {
+    profile_id: String,
+    at: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct EditModlistArgs {
+    profile_id: String,
+    at: String,
+    edit: EditArgs,
+}
+
+#[derive(Deserialize)]
+#[serde(
+    tag = "kind",
+    rename_all = "snake_case",
+    rename_all_fields = "camelCase"
+)]
+enum EditArgs {
+    SetMember {
+        member_id: String,
+        patch: RowPatchArgs,
+    },
+    SetEnabled {
+        member_ids: Vec<String>,
+        enabled: bool,
+    },
+    Remove {
+        member_ids: Vec<String>,
+    },
+    CreateEmpty {
+        name: String,
+    },
+    AddSeparator {
+        name: String,
+    },
+    SetSeparator {
+        member_id: String,
+        patch: SeparatorPatchArgs,
+    },
+    RemoveSeparator {
+        member_id: String,
+    },
+    Reorder {
+        member_ids: Vec<String>,
+    },
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct RowPatchArgs {
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    enabled: Option<bool>,
+    #[serde(default)]
+    notes: Option<String>,
+    #[serde(default)]
+    url: Option<String>,
+    #[serde(default)]
+    properties: Option<std::collections::BTreeMap<String, String>>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct SeparatorPatchArgs {
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    locked: Option<bool>,
+}
+
+impl EditArgs {
+    fn into_edit(self) -> Result<marduk_storage::library::ModlistEdit, WireError> {
+        use marduk_storage::library::{ModlistEdit, RowPatch, SeparatorPatch};
+        Ok(match self {
+            Self::SetMember { member_id, patch } => ModlistEdit::SetMember {
+                member_id: parse_id(&member_id)?,
+                patch: RowPatch {
+                    name: patch.name,
+                    enabled: patch.enabled,
+                    notes: patch.notes,
+                    url: patch.url,
+                    properties: patch.properties,
+                },
+            },
+            Self::SetEnabled {
+                member_ids,
+                enabled,
+            } => ModlistEdit::SetEnabled {
+                member_ids: parse_ids(&member_ids)?,
+                enabled,
+            },
+            Self::Remove { member_ids } => ModlistEdit::Remove {
+                member_ids: parse_ids(&member_ids)?,
+            },
+            Self::CreateEmpty { name } => ModlistEdit::CreateEmpty { name },
+            Self::AddSeparator { name } => ModlistEdit::AddSeparator { name },
+            Self::SetSeparator { member_id, patch } => ModlistEdit::SetSeparator {
+                member_id: parse_id(&member_id)?,
+                patch: SeparatorPatch {
+                    name: patch.name,
+                    locked: patch.locked,
+                },
+            },
+            Self::RemoveSeparator { member_id } => ModlistEdit::RemoveSeparator {
+                member_id: parse_id(&member_id)?,
+            },
+            Self::Reorder { member_ids } => ModlistEdit::Reorder {
+                member_ids: parse_ids(&member_ids)?,
+            },
+        })
+    }
+}
+
+fn parse_ids(values: &[String]) -> Result<Vec<u64>, WireError> {
+    values.iter().map(|value| parse_id(value)).collect()
+}
+
 fn decode<T: serde::de::DeserializeOwned>(args: Value) -> Result<T, WireError> {
     serde_json::from_value(args).map_err(|_| WireError::new(Code::InvalidRequest))
 }
@@ -1857,7 +2355,7 @@ fn decimal(value: u64) -> String {
 }
 
 fn parse_revision(value: &str) -> Result<ProfileRevision, WireError> {
-    parse_decimal(value, true).map(ProfileRevision::new)
+    ProfileRevision::parse_hex(value).ok_or_else(|| WireError::new(Code::InvalidRequest))
 }
 
 fn parse_id(value: &str) -> Result<u64, WireError> {
@@ -1889,6 +2387,71 @@ fn label(locator: &Path) -> String {
         .to_owned()
 }
 
+fn profile_header_dto(header: marduk_storage::library::ProfileHeaderRecord) -> ProfileHeader {
+    ProfileHeader {
+        id: decimal(header.id),
+        installation_id: decimal(header.installation_id),
+        name: header.name,
+        hidden: header.hidden,
+        locked: header.locked,
+        is_default: header.is_default,
+        at: header.at,
+    }
+}
+
+fn profile_view_dto(view: marduk_storage::library::ProfileViewRecord) -> ProfileView {
+    ProfileView {
+        profile: profile_header_dto(view.header),
+        modlist_at: view.modlist_at,
+        rows: view
+            .rows
+            .into_iter()
+            .map(|row| match row.kind {
+                marduk_storage::library::ProfileRowKind::Mod => ProfileRow {
+                    kind: ProfileRowKind::Mod,
+                    member_id: decimal(row.member_id),
+                    mod_id: row.mod_id.map(decimal),
+                    name: row.name,
+                    enabled: Some(row.enabled),
+                    notes: Some(row.notes),
+                    url: Some(row.url),
+                    properties: (!row.properties.is_empty()).then_some(row.properties),
+                    locked: None,
+                },
+                marduk_storage::library::ProfileRowKind::Separator => ProfileRow {
+                    kind: ProfileRowKind::Separator,
+                    member_id: decimal(row.member_id),
+                    mod_id: None,
+                    name: row.name,
+                    enabled: None,
+                    notes: None,
+                    url: None,
+                    properties: None,
+                    locked: Some(row.locked),
+                },
+            })
+            .collect(),
+    }
+}
+
+/// Write one captured baseline file inside the checked baseline directory and
+/// flush it before the profile is seeded from it.
+fn write_seed(directory: &File, path: &Path, name: &str, bytes: &[u8]) -> Result<(), WireError> {
+    use std::io::Write as _;
+    use std::os::fd::AsRawFd;
+    let _ = directory.as_raw_fd();
+    let target = path.join(name);
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&target)
+        .map_err(|_| WireError::new(Code::Io))?;
+    file.write_all(bytes)
+        .map_err(|_| WireError::new(Code::Io))?;
+    file.sync_all().map_err(|_| WireError::new(Code::Io))?;
+    Ok(())
+}
+
 fn snapshot_dto(named: NamedProfile) -> Snapshot {
     let NamedProfile { snapshot, names } = named;
     let members = snapshot
@@ -1901,7 +2464,7 @@ fn snapshot_dto(named: NamedProfile) -> Snapshot {
                 .unwrap_or_else(|| decimal(member.id.get()));
             Member {
                 id: decimal(member.id.get()),
-                installed_id: decimal(member.installed.get()),
+                mod_id: decimal(member.mod_id.get()),
                 enabled: member.enabled,
                 display_name,
             }
@@ -1909,7 +2472,7 @@ fn snapshot_dto(named: NamedProfile) -> Snapshot {
         .collect();
     Snapshot {
         id: decimal(snapshot.id.get()),
-        revision: decimal(snapshot.revision.get()),
+        revision: snapshot.revision.to_hex(),
         members,
     }
 }
@@ -1918,7 +2481,7 @@ fn prepared_dto(prepared: PreparedImport) -> Prepared {
     Prepared {
         id: decimal(prepared.id.get()),
         profile_id: decimal(prepared.profile.get()),
-        expected_revision: decimal(prepared.expected_revision.get()),
+        expected_revision: prepared.expected_revision.to_hex(),
         archive_sha256: hex(&prepared.archive_sha256),
         files: prepared
             .files
@@ -2162,6 +2725,22 @@ fn import_error(error: ImportError) -> WireError {
         ImportError::ImportNotPrepared => WireError::new(Code::ImportNotPrepared),
         ImportError::StageChanged => WireError::new(Code::StageChanged),
         ImportError::StageUnavailable => WireError::new(Code::StageUnavailable),
+        ImportError::ProfileLocked => WireError::new(Code::ProfileLocked),
+        ImportError::ProfileInUse => WireError::new(Code::ProfileInUse),
+        ImportError::UnsupportedTarget => WireError::new(Code::UnsupportedTarget),
+        ImportError::InvalidRequest => WireError::new(Code::InvalidRequest),
+        ImportError::InvalidProfileFile { path } => {
+            WireError::with_message(Code::InvalidProfileFile, path)
+        }
+        ImportError::ProfileUncertain {
+            path,
+            retained_output,
+        } => WireError::with_message(
+            Code::Io,
+            format!(
+                "{path}: the new document could not be confirmed; the previous bytes are retained at {retained_output}"
+            ),
+        ),
         ImportError::Archive(error) => archive_error(error),
         ImportError::Storage => WireError::new(Code::Storage),
     }
@@ -2172,6 +2751,9 @@ fn edit_error(error: marduk_core::import::ProfileEditError) -> WireError {
     match error {
         ProfileEditError::StalePlan => WireError::new(Code::StalePlan),
         ProfileEditError::InvalidOrder => WireError::new(Code::InvalidOrder),
+        ProfileEditError::InvalidRequest => WireError::new(Code::InvalidRequest),
+        ProfileEditError::ProfileLocked => WireError::new(Code::ProfileLocked),
+        ProfileEditError::ProfileInUse => WireError::new(Code::ProfileInUse),
         ProfileEditError::Busy => WireError::new(Code::Busy),
         ProfileEditError::Storage => WireError::new(Code::Storage),
     }
@@ -2540,7 +3122,7 @@ mod wire_fixture {
     const LARGE_D: &str = "9007199254740999";
     const LARGE_E: &str = "9007199254741001";
     const LARGE_F: &str = "9007199254741003";
-    const REVISION: &str = "9223372036854775807";
+    const REVISION: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 
     fn fixtures() -> Vec<(&'static str, Value)> {
         vec![
@@ -2598,13 +3180,13 @@ mod wire_fixture {
             members: vec![
                 Member {
                     id: LARGE_C.to_owned(),
-                    installed_id: LARGE_D.to_owned(),
+                    mod_id: LARGE_D.to_owned(),
                     enabled: true,
                     display_name: "Base textures".to_owned(),
                 },
                 Member {
                     id: LARGE_E.to_owned(),
-                    installed_id: LARGE_F.to_owned(),
+                    mod_id: LARGE_F.to_owned(),
                     enabled: false,
                     display_name: "Weather overhaul".to_owned(),
                 },
@@ -2642,7 +3224,9 @@ mod wire_fixture {
                 id: LARGE_A.to_owned(),
                 label: "Skyrim Special Edition".to_owned(),
             }),
-            profile: snapshot_fixture(),
+            profile: Some(snapshot_fixture()),
+            profile_error: None,
+            active_profile_id: Some(LARGE_B.to_owned()),
             modes: ModeMatrix {
                 physical: Some(LINUX_HARDLINK.to_owned()),
                 managed: Some(LINUX_PRIVATE_VIEW.to_owned()),
@@ -2707,7 +3291,7 @@ mod wire_fixture {
         Prepared {
             id: "9223372036854775702".to_owned(),
             profile_id: "1".to_owned(),
-            expected_revision: "42".to_owned(),
+            expected_revision: REVISION.to_owned(),
             archive_sha256: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
                 .to_owned(),
             files: vec![
@@ -2735,7 +3319,7 @@ mod wire_fixture {
         Preview {
             id: Some("9223372036854775703".to_owned()),
             profile_id: "1".to_owned(),
-            revision: "42".to_owned(),
+            revision: REVISION.to_owned(),
             installation_id: LARGE_A.to_owned(),
             label: "Skyrim Special Edition".to_owned(),
             mode: LINUX_HARDLINK.to_owned(),
@@ -2804,10 +3388,10 @@ mod wire_fixture {
             .iter()
             .map(|member| member.id.as_str())
             .collect();
-        let installed: std::collections::BTreeSet<&str> = snapshot
+        let mods: std::collections::BTreeSet<&str> = snapshot
             .members
             .iter()
-            .map(|member| member.installed_id.as_str())
+            .map(|member| member.mod_id.as_str())
             .collect();
         for file in &preview.files {
             assert!(
@@ -2821,8 +3405,8 @@ mod wire_fixture {
                     "{candidate} is not a member id"
                 );
                 assert!(
-                    !installed.contains(candidate.as_str()),
-                    "{candidate} is an installed revision id"
+                    !mods.contains(candidate.as_str()),
+                    "{candidate} is a mod id, not a member id"
                 );
             }
         }
@@ -2833,8 +3417,9 @@ mod wire_fixture {
         let result = |value: Value| value["result"].clone();
 
         let status: WorkspaceStatus = serde_json::from_value(result(ok(status_fixture()))).unwrap();
-        assert_eq!(status.profile.revision, REVISION);
-        assert_eq!(status.profile.members[0].id, LARGE_C);
+        let profile = status.profile.as_ref().unwrap();
+        assert_eq!(profile.revision, REVISION.to_owned());
+        assert_eq!(profile.members[0].id, LARGE_C);
         assert_eq!(status.pending.unwrap().retained[0].ordinal, 2);
 
         let _: Snapshot = serde_json::from_value(result(ok(snapshot_fixture()))).unwrap();

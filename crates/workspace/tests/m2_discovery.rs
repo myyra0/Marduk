@@ -272,11 +272,15 @@ fn selection_change_keeps_archive_tokens() {
         .expect("B is registered");
     assert_eq!(selected["selected"], true, "B is the selected registration");
 
+    let at_revision = ok(&mut workspace, "status", json!({}))["profile"]["revision"]
+        .as_str()
+        .expect("B has a Default profile")
+        .to_owned();
     let preview = |workspace: &mut Workspace| {
         send(
             workspace,
             "import_preview",
-            json!({ "selectionId": token, "name": "Example", "atRevision": "0" }),
+            json!({ "selectionId": token, "name": "Example", "atRevision": at_revision }),
         )
     };
     match preview(&mut workspace) {

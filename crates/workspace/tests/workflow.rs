@@ -45,7 +45,21 @@ impl Fixture {
         self.workspace.dispatch(request)
     }
 
-    fn send(&mut self, request: Value) -> Envelope<Value> {
+    fn token(&mut self) -> String {
+        let status = expect_ok(self.send(json!({ "op": "status", "args": {} })));
+        status["profile"]["revision"]
+            .as_str()
+            .expect("the fixture has a Default profile")
+            .to_owned()
+    }
+
+    fn send(&mut self, mut request: Value) -> Envelope<Value> {
+        // The historical fixtures spell "0" for "the current token"; substitute
+        // the live scoped token so the refusal order is unchanged.
+        if request["args"]["atRevision"] == json!("0") {
+            let token = self.token();
+            request["args"]["atRevision"] = json!(token);
+        }
         let request: Request = serde_json::from_value(request).unwrap();
         self.dispatch(request)
     }
@@ -127,7 +141,11 @@ fn setup_status_and_restart_share_the_authoritative_state() {
         json!("Skyrim Special Edition")
     );
     assert!(status["installation"]["id"].is_string());
-    assert_eq!(status["profile"]["revision"], json!("0"));
+    assert_eq!(
+        status["profile"]["revision"].as_str().map(str::len),
+        Some(64),
+        "status carries the 64-hex scoped token"
+    );
     assert_eq!(status["profile"]["id"], json!("1"));
     assert_eq!(status["profile"]["members"], json!([]));
     assert_eq!(status["availability"]["target"]["available"], json!(true));
@@ -180,7 +198,10 @@ fn setup_status_and_restart_share_the_authoritative_state() {
         status["installation"]["label"],
         json!("Skyrim Special Edition")
     );
-    assert_eq!(status["profile"]["revision"], json!("0"));
+    assert_eq!(
+        status["profile"]["revision"].as_str().map(str::len),
+        Some(64)
+    );
 }
 
 #[test]
@@ -188,19 +209,20 @@ fn empty_order_increments_the_profile_revision_once() {
     let mut fixture = Fixture::new();
     fixture.setup();
 
-    let snapshot = expect_ok(fixture.order("0", &[]));
-    assert_eq!(snapshot["revision"], json!("1"));
+    let before = fixture.token();
+    let snapshot = expect_ok(fixture.order(&before, &[]));
+    assert_eq!(snapshot["revision"], json!(before));
     assert_eq!(snapshot["members"], json!([]));
 
     let status = fixture.status();
-    assert_eq!(status["profile"]["revision"], json!("1"));
+    assert_eq!(status["profile"]["revision"], json!(before));
     assert_eq!(fixture.revision_files(), 0);
 
-    // Another client composition sees the committed revision, not a cached
+    // Another client composition sees the same document token, not a cached
     // sequence of its own.
     let mut other = fixture.reopen();
     let status = expect_ok(other.dispatch(Request::new(Op::Status, json!({}))));
-    assert_eq!(status["profile"]["revision"], json!("1"));
+    assert_eq!(status["profile"]["revision"], json!(before));
     assert_eq!(
         status["installation"]["label"],
         json!("Skyrim Special Edition")
@@ -211,11 +233,45 @@ fn empty_order_increments_the_profile_revision_once() {
 fn stale_order_is_refused_without_a_second_increment() {
     let mut fixture = Fixture::new();
     fixture.setup();
-    assert_eq!(expect_ok(fixture.order("0", &[]))["revision"], json!("1"));
+    let before = fixture.token();
+    let profile = fixture.status()["profile"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let view = expect_ok(fixture.send(json!({
+        "op": "profile_view",
+        "args": { "profileId": profile },
+    })));
+    expect_ok(fixture.send(json!({
+        "op": "edit_modlist",
+        "args": {
+            "profileId": profile,
+            "at": view["modlistAt"],
+            "edit": { "kind": "add_separator", "name": "Intervening" },
+        },
+    })));
+    let bytes = fs::read(
+        fixture
+            .app
+            .join("profiles")
+            .join(&profile)
+            .join("modlist.toml"),
+    )
+    .unwrap();
 
-    let error = expect_error(fixture.order("0", &[]));
+    let error = expect_error(fixture.order(&before, &[]));
     assert_eq!(code(&error), "StalePlan");
-    assert_eq!(fixture.status()["profile"]["revision"], json!("1"));
+    assert_eq!(
+        fs::read(
+            fixture
+                .app
+                .join("profiles")
+                .join(&profile)
+                .join("modlist.toml")
+        )
+        .unwrap(),
+        bytes
+    );
 }
 
 #[test]
@@ -238,7 +294,8 @@ fn import_preview_refuses_an_unreadable_archive_without_a_visible_revision() {
         },
     })));
     assert_eq!(code(&error), expected);
-    assert_eq!(fixture.status()["profile"]["revision"], json!("0"));
+    let token = fixture.token();
+    assert_eq!(fixture.status()["profile"]["revision"], json!(token));
     assert_eq!(fixture.status()["profile"]["members"], json!([]));
     if !fixture.stage_qualified() {
         assert_eq!(fixture.revision_files(), 0);
@@ -284,11 +341,12 @@ fn import_preview_and_apply_round_trip_on_a_qualified_volume() {
     assert_eq!(prepared["files"][0]["path"], json!("synthetic.txt"));
     assert_eq!(fixture.status()["profile"]["members"], json!([]));
 
+    let before = fixture.token();
     let snapshot = expect_ok(fixture.send(json!({
         "op": "import_apply",
         "args": { "importId": prepared["id"] },
     })));
-    assert_eq!(snapshot["revision"], json!("1"));
+    assert_ne!(snapshot["revision"], json!(before));
     assert_eq!(snapshot["members"][0]["displayName"], json!("Qualified"));
 
     // A replayed apply returns the recorded result without a second revision.
@@ -362,6 +420,7 @@ fn moved_installation_reports_target_unavailable_on_status_and_deploy() {
 fn unqualified_app_volume_still_reports_unsupported_target_with_its_reason() {
     let mut fixture = Fixture::new();
     fixture.setup();
+    let at_revision = fixture.token();
 
     // Keep the recorded installation intact and point only the app root at a
     // volume the probe cannot qualify. Open handles keep the catalog and
@@ -383,7 +442,7 @@ fn unqualified_app_volume_still_reports_unsupported_target_with_its_reason() {
 
     let error = expect_error(fixture.send(json!({
         "op": "deploy_preview",
-        "args": { "atRevision": "0", "mode": "linux_hardlink", "settings": "assets_only" },
+        "args": { "atRevision": at_revision, "mode": "linux_hardlink", "settings": "assets_only" },
     })));
     assert_eq!(code(&error), "UnsupportedTarget");
     assert_eq!(error["detail"]["reason"], json!("Configuration"));
@@ -509,14 +568,15 @@ fn invalid_requests_are_refused_without_writes() {
 
     // The M1 profile has no members, so any supplied membership list cannot be
     // the exact permutation; duplicates must not advance the revision.
-    let error = expect_error(fixture.order("0", &["1", "1"]));
+    let before = fixture.token();
+    let error = expect_error(fixture.order(&before, &["1", "1"]));
     assert_eq!(code(&error), "InvalidOrder");
-    assert_eq!(fixture.status()["profile"]["revision"], json!("0"));
+    assert_eq!(fixture.status()["profile"]["revision"], json!(before));
 
     let error = expect_error(fixture.send(json!({ "op": "status", "args": { "path": "/" } })));
     assert_eq!(code(&error), "InvalidRequest");
 
-    assert_eq!(fixture.status()["profile"]["revision"], json!("0"));
+    assert_eq!(fixture.status()["profile"]["revision"], json!(before));
     assert_eq!(fixture.revision_files(), 0);
 }
 
@@ -545,7 +605,7 @@ fn ids_and_revisions_serialize_as_exact_decimal_strings() {
         revision: large_revision.to_owned(),
         members: vec![Member {
             id: large_id.to_owned(),
-            installed_id: large_revision.to_owned(),
+            mod_id: large_revision.to_owned(),
             enabled: true,
             display_name: "Big".to_owned(),
         }],
@@ -555,17 +615,19 @@ fn ids_and_revisions_serialize_as_exact_decimal_strings() {
     assert_eq!(value["id"], json!(large_id));
     assert_eq!(value["revision"], json!(large_revision));
     assert_eq!(value["members"][0]["id"], json!(large_id));
-    assert_eq!(value["members"][0]["installedId"], json!(large_revision));
+    assert_eq!(value["members"][0]["modId"], json!(large_revision));
     assert!(value["id"].is_string());
     assert!(value["revision"].is_string());
 
     let status = serde_json::to_value(WorkspaceStatus {
         installation: None,
-        profile: Snapshot {
+        profile: Some(Snapshot {
             id: "1".to_owned(),
             revision: large_revision.to_owned(),
             members: Vec::new(),
-        },
+        }),
+        profile_error: None,
+        active_profile_id: None,
         availability: marduk_workspace::AvailabilitySet {
             target: marduk_workspace::Availability {
                 available: true,

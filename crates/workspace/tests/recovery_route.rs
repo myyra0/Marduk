@@ -49,6 +49,16 @@ struct Fixture {
 }
 
 impl Fixture {
+    fn token(&mut self) -> String {
+        let status = expect_ok(self.workspace.dispatch(Request::new(Op::Status, json!({}))));
+        status["profile"]["revision"]
+            .as_str()
+            .expect("a readable Default profile")
+            .to_owned()
+    }
+}
+
+impl Fixture {
     fn new() -> Self {
         let temp = tempfile::tempdir().unwrap();
         let app = temp.path().join("app");
@@ -92,7 +102,8 @@ impl Fixture {
         let plan = journal
             .save_plan(
                 ProfileId::new(1),
-                ProfileRevision::new(0),
+                ProfileRevision::from_u64(0),
+                None,
                 selected.installation,
                 selected.data,
                 marduk_core::deployment::DeploymentMode::Copy,
@@ -169,6 +180,14 @@ fn moved_installation_is_target_unavailable() {
 fn nothing_pending_but_a_foreign_marker_refuses_and_names_the_owner() {
     let mut fixture = Fixture::new();
     fixture.setup();
+    let at_revision = expect_ok(
+        fixture
+            .workspace
+            .dispatch(Request::new(Op::Status, json!({}))),
+    )["profile"]["revision"]
+        .as_str()
+        .expect("the fixture has a Default profile")
+        .to_owned();
     let owner = fixture.temp.path().join("other-catalog");
     fixture.claim_marker(&owner);
     let marker = fs::read(fixture.marker()).unwrap();
@@ -190,7 +209,7 @@ fn nothing_pending_but_a_foreign_marker_refuses_and_names_the_owner() {
     );
     let preview = expect_error(fixture.workspace.dispatch(Request::new(
         Op::DeployPreview,
-        json!({ "atRevision": "0", "mode": "linux_hardlink", "settings": "assets_only" }),
+        json!({ "atRevision": at_revision, "mode": "linux_hardlink", "settings": "assets_only" }),
     )));
     assert_eq!(preview["code"], json!("ActiveDeployment"));
 
@@ -319,12 +338,13 @@ fn one_step_apply_before_ack_recovers_once_and_preserves_bytes() {
         ClassicZip::new(&[Record::file(b"textures/winner.dds", b"b\n")]).bytes,
     )
     .unwrap();
+    let at_revision = fixture.token();
     let prepared = expect_ok(fixture.workspace.dispatch(Request::new(
         Op::ImportPreview,
         json!({
             "zip": zip.to_str().unwrap(),
             "name": "One step",
-            "atRevision": "0",
+            "atRevision": at_revision,
         }),
     )));
     let imported = expect_ok(fixture.workspace.dispatch(Request::new(
@@ -338,10 +358,10 @@ fn one_step_apply_before_ack_recovers_once_and_preserves_bytes() {
             "memberIds": [imported["members"][0]["id"].as_str().unwrap()],
         }),
     )));
-    let revision: u64 = ordered["revision"].as_str().unwrap().parse().unwrap();
+    let revision = ordered["revision"].as_str().unwrap().to_owned();
     let preview = fixture
         .workspace
-        .proof_preview_deployment(ProfileRevision::new(revision))
+        .proof_preview_deployment(ProfileRevision::parse_hex(&revision).expect("status token"))
         .unwrap();
     assert_eq!(preview.files.len(), 1, "the cut witness needs one step");
     let plan_id = PlanId::try_from_u64(preview.id.as_ref().unwrap().parse().unwrap()).unwrap();
@@ -359,7 +379,7 @@ fn one_step_apply_before_ack_recovers_once_and_preserves_bytes() {
         port.verify_root(&plan.installation, &plan.data).unwrap();
         let intent = plan.intents[0].clone();
         let source = port
-            .source(intent.source.installed, &intent.source.path)
+            .source(intent.source.mod_id, &intent.source.path)
             .unwrap();
         let spec = StepSpec {
             target: intent.target.clone(),
@@ -430,12 +450,13 @@ fn hardlink_interrupted_exchange_recovers_through_the_route() {
         ClassicZip::new(&[Record::file(b"textures/winner.dds", b"b\n")]).bytes,
     )
     .unwrap();
+    let at_revision = fixture.token();
     let prepared = expect_ok(fixture.workspace.dispatch(Request::new(
         Op::ImportPreview,
         json!({
             "zip": zip.to_str().unwrap(),
             "name": "Hardlink cut",
-            "atRevision": "0",
+            "atRevision": at_revision,
         }),
     )));
     let imported = expect_ok(fixture.workspace.dispatch(Request::new(
@@ -449,10 +470,10 @@ fn hardlink_interrupted_exchange_recovers_through_the_route() {
             "memberIds": [imported["members"][0]["id"].as_str().unwrap()],
         }),
     )));
-    let revision: u64 = ordered["revision"].as_str().unwrap().parse().unwrap();
+    let revision = ordered["revision"].as_str().unwrap().to_owned();
     let preview = expect_ok(fixture.workspace.dispatch(Request::new(
         Op::DeployPreview,
-        json!({ "atRevision": revision.to_string(), "mode": "linux_hardlink", "settings": "assets_only" }),
+        json!({ "atRevision": revision, "mode": "linux_hardlink", "settings": "assets_only" }),
     )));
     let plan_id = PlanId::try_from_u64(preview["id"].as_str().unwrap().parse().unwrap()).unwrap();
     let before = fixture.game_bytes();

@@ -26,6 +26,7 @@ use marduk_platform::windows_usvfs as view;
 
 #[cfg(any(target_os = "linux", windows))]
 use {
+    marduk_core::ids::ProfileId,
     marduk_core::ids::ProfileRevision,
     marduk_core::recovery::Journal,
     marduk_core::resolve::resolve_files,
@@ -38,7 +39,7 @@ use {
 #[cfg(any(target_os = "linux", windows))]
 use super::{
     Detail, ReasonDto, decimal, deploy_error, game, import_error, parse_id, parse_revision,
-    profile, root_error,
+    root_error,
 };
 
 #[cfg(any(target_os = "linux", windows))]
@@ -162,31 +163,33 @@ impl Workspace {
         if state.pending.is_some() || state.active.is_some() {
             return Err(WireError::new(Code::Busy));
         }
-        let named = self
-            .catalog
-            .named_profile(profile())
-            .map_err(import_error)?;
+        let profile = self.current_profile()?;
+        let named = self.catalog.named_profile(profile).map_err(import_error)?;
         if named.snapshot.revision != revision {
             return Err(WireError::new(Code::StalePlan));
         }
         // Bind every winner's live library bytes now, so an approved in-game
         // edit is reviewed as it is and a later change is a stale plan.
-        let (_, binding) = self.launch_overlay(revision)?;
+        let (_, binding) = self.launch_overlay(profile, revision)?;
         let settings = self.launch_settings(&selected, definition)?;
         let (kind, executable) =
             resolve_executable(&selected.locator, definition, &args.executable)?;
         let program = route_program(self)?;
         let (runtime, runtime_hash) = probe_route(&program)?;
 
-        let output_directory = self.app_data.join("runtime").join(decimal(profile().get()));
+        let output_directory = self
+            .app_data
+            .join("profiles")
+            .join(decimal(profile.get()))
+            .join("output");
         let record = NewPrivateView {
             installation_id: selected.id,
             locator: selected.locator.clone(),
             installation: selected.installation.clone(),
             data: selected.data.clone(),
             game_key: selected.game_key.clone(),
-            profile_id: profile().get(),
-            revision: revision.get(),
+            profile_id: profile.get(),
+            revision: *revision.as_bytes(),
             mode: MODE.to_owned(),
             executable_kind: kind,
             executable: executable.clone(),
@@ -223,8 +226,8 @@ impl Workspace {
                 })
                 .collect(),
             output_directory: display(&output_directory),
-            profile_id: decimal(profile().get()),
-            revision: decimal(revision.get()),
+            profile_id: decimal(profile.get()),
+            revision: revision.to_hex(),
         })
     }
 
@@ -279,14 +282,17 @@ impl Workspace {
         }
         let named = self
             .catalog
-            .named_profile(profile())
+            .named_profile(ProfileId::new(record.profile_id))
             .map_err(import_error)?;
         if named.snapshot.id.get() != record.profile_id
-            || named.snapshot.revision.get() != record.revision
+            || *named.snapshot.revision.as_bytes() != record.revision
         {
             return Err(WireError::new(Code::StalePlan));
         }
-        let (overlay, binding) = self.launch_overlay(ProfileRevision::new(record.revision))?;
+        let (overlay, binding) = self.launch_overlay(
+            ProfileId::new(record.profile_id),
+            ProfileRevision::from_bytes(record.revision),
+        )?;
         if binding != record.binding {
             return Err(WireError::new(Code::StalePlan));
         }
@@ -533,18 +539,16 @@ impl Workspace {
     /// name the same object rather than the import-time digest.
     fn launch_overlay(
         &mut self,
+        profile: ProfileId,
         revision: ProfileRevision,
     ) -> Result<(Vec<view::OverlayFile>, Vec<LaunchBinding>), WireError> {
-        let named = self
-            .catalog
-            .named_profile(profile())
-            .map_err(import_error)?;
+        let named = self.catalog.named_profile(profile).map_err(import_error)?;
         if named.snapshot.revision != revision {
             return Err(WireError::new(Code::StalePlan));
         }
         let inputs = self
             .catalog
-            .resolved_inputs(profile())
+            .deployment_inputs(profile)
             .map_err(import_error)?;
         let resolved =
             resolve_files(&named.snapshot, &inputs).map_err(|_| WireError::new(Code::StalePlan))?;
@@ -555,11 +559,7 @@ impl Workspace {
                 .candidates
                 .last()
                 .ok_or_else(|| WireError::new(Code::StalePlan))?;
-            let source = payload_path(
-                &self.app_data,
-                winner.installed.get(),
-                &winner.input.relative,
-            );
+            let source = payload_path(&self.app_data, winner.mod_id.get(), &winner.input.relative);
             let live = live_library_fingerprint(&source)?;
             let relative = entry.target.relative.as_str().to_owned();
             overlay.push(view::OverlayFile {
@@ -858,13 +858,10 @@ fn unqualified_route(requirement: &str) -> WireError {
 
 fn payload_path(
     app_data: &Path,
-    installed: u64,
+    mod_id: u64,
     relative: &marduk_core::targets::RelativePath,
 ) -> PathBuf {
-    let mut path = app_data
-        .join("revisions")
-        .join(installed.to_string())
-        .join("payload");
+    let mut path = app_data.join("mods").join(mod_id.to_string());
     for component in relative.as_str().split('/') {
         path.push(component);
     }

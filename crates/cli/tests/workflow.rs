@@ -11,6 +11,8 @@
 #[path = "../../archive/tests/fixtures/mod.rs"]
 mod zip_fixture;
 
+const ZERO_TOKEN: &str = "0000000000000000000000000000000000000000000000000000000000000000";
+
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -108,7 +110,12 @@ fn setup_status_and_empty_order_workflow() {
         value["result"]["installation"]["label"],
         json!("Skyrim Special Edition")
     );
-    assert_eq!(value["result"]["profile"]["revision"], json!("0"));
+    assert_eq!(
+        value["result"]["profile"]["revision"]
+            .as_str()
+            .map(str::len),
+        Some(64)
+    );
     assert_eq!(
         value["result"]["availability"]["target"]["available"],
         json!(true)
@@ -123,7 +130,12 @@ fn setup_status_and_empty_order_workflow() {
     let output = fixture.run(&["status", "--json"]);
     assert_eq!(output.status.code(), Some(0));
     let value = envelope(&output);
-    assert_eq!(value["result"]["profile"]["revision"], json!("0"));
+    assert_eq!(
+        value["result"]["profile"]["revision"]
+            .as_str()
+            .map(str::len),
+        Some(64)
+    );
     // Availability follows the volume class the fixture landed on.
     let deploy = &value["result"]["availability"]["deploy"];
     if deploy["available"] == json!(true) {
@@ -147,11 +159,19 @@ fn setup_status_and_empty_order_workflow() {
     );
     assert_eq!(envelope(&output)["result"], Value::Null);
 
-    let output = fixture.run(&["order", "--at-revision", "0", "--json"]);
+    // The current token is accepted as a byte-identical no-op: the document
+    // bytes and the token do not change.
+    let token = envelope(&fixture.run(&["status", "--json"]))["result"]["profile"]["revision"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let output = fixture.run(&["order", "--at-revision", &token, "--json"]);
     assert_eq!(output.status.code(), Some(0));
-    assert_eq!(envelope(&output)["result"]["revision"], json!("1"));
+    assert_eq!(envelope(&output)["result"]["revision"], json!(token));
 
-    let output = fixture.run(&["order", "--at-revision", "0", "--json"]);
+    // A token that does not name the current document is stale and rewrites
+    // nothing.
+    let output = fixture.run(&["order", "--at-revision", ZERO_TOKEN, "--json"]);
     assert_eq!(output.status.code(), Some(1));
     assert_eq!(code(&envelope(&output)), "StalePlan");
 }
@@ -178,7 +198,12 @@ fn setup_leaves_the_game_tree_unchanged_and_writes_no_revision() {
 
     let output = fixture.run(&["status", "--json"]);
     let value = envelope(&output);
-    assert_eq!(value["result"]["profile"]["revision"], json!("0"));
+    assert_eq!(
+        value["result"]["profile"]["revision"]
+            .as_str()
+            .map(str::len),
+        Some(64)
+    );
     assert_eq!(value["result"]["pending"], Value::Null);
     assert_eq!(value["result"]["activeGenerationId"], Value::Null);
 }
@@ -237,12 +262,13 @@ fn human_mode_keeps_the_stable_code_and_serialized_detail() {
     );
     let setup: Value = serde_json::from_slice(&output.stdout).unwrap();
     let installation_id = setup["installation"]["id"].as_str().unwrap().to_owned();
+    let token = setup["profile"]["revision"].as_str().unwrap().to_owned();
 
     let output = fixture.run(&["recover", "--installation-id", &installation_id]);
     assert_eq!(output.status.code(), Some(0));
     assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "null");
 
-    let output = fixture.run(&["deploy", "preview", "--at-revision", "0"]);
+    let output = fixture.run(&["deploy", "preview", "--at-revision", &token]);
     if output.status.code() == Some(1) {
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert!(stderr.contains("UnsupportedTarget"), "stderr: {stderr}");
@@ -257,7 +283,7 @@ fn human_mode_keeps_the_stable_code_and_serialized_detail() {
         );
     }
 
-    let output = fixture.run(&["order", "--at-revision", "0", "1"]);
+    let output = fixture.run(&["order", "--at-revision", &token, "1"]);
     assert_eq!(output.status.code(), Some(1));
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert_eq!(stderr.trim(), "InvalidOrder");
@@ -271,6 +297,10 @@ fn import_availability_matches_the_stage_route() {
     let available = envelope(&output)["result"]["availability"]["import"]["available"]
         .as_bool()
         .unwrap();
+    let token = envelope(&output)["result"]["profile"]["revision"]
+        .as_str()
+        .unwrap()
+        .to_owned();
 
     let zip = fixture.temp.path().join("qualified.zip");
     let bytes = ClassicZip::new(&[Record::file(b"synthetic.txt", b"fixture bytes")]).bytes;
@@ -282,7 +312,7 @@ fn import_availability_matches_the_stage_route() {
         "--name",
         "Example",
         "--at-revision",
-        "0",
+        &token,
         "--json",
     ]);
 
@@ -311,6 +341,10 @@ fn replay_of_a_failed_apply_exits_nonzero_but_the_operation_query_succeeds() {
     if envelope(&setup)["result"]["availability"]["deploy"]["available"] != true {
         return;
     }
+    let token = envelope(&setup)["result"]["profile"]["revision"]
+        .as_str()
+        .unwrap()
+        .to_owned();
 
     let target = fixture.game.join("Data/winner.dds");
     fs::write(&target, b"base\n").unwrap();
@@ -327,7 +361,7 @@ fn replay_of_a_failed_apply_exits_nonzero_but_the_operation_query_succeeds() {
         "--name",
         "Example",
         "--at-revision",
-        "0",
+        &token,
         "--json",
     ]);
     assert_eq!(preview.status.code(), Some(0), "{preview:?}");
@@ -396,31 +430,22 @@ fn blocked_routes_are_typed_unavailable() {
         "--name",
         "Example",
         "--at-revision",
-        "0",
+        ZERO_TOKEN,
         "--json",
     ]);
     assert_eq!(output.status.code(), Some(1));
-    // An unqualified volume refuses before any write; a qualified one reaches
-    // admission and rejects the container. Both are typed refusals.
+    // No installation is bound, so the archive route refuses the target before
+    // a stage or an admission decision.
     let preview_envelope = envelope(&output);
     let preview_code = code(&preview_envelope);
-    assert!(
-        preview_code == "StageUnavailable" || preview_code == "InvalidContainer",
-        "unexpected preview refusal: {preview_code}"
-    );
+    assert_eq!(preview_code, "TargetUnavailable");
 
     let output = fixture.run(&["import", "apply", "1", "--json"]);
     assert_eq!(output.status.code(), Some(1));
-    // Unqualified volume: preview StageUnavailable, then apply -> UnknownImport.
-    // Qualified volume: preview InvalidContainer, then apply -> ImportNotPrepared.
-    if preview_code == "StageUnavailable" {
-        assert_eq!(code(&envelope(&output)), "UnknownImport");
-    } else {
-        assert_eq!(code(&envelope(&output)), "ImportNotPrepared");
-    }
+    assert_eq!(code(&envelope(&output)), "UnknownImport");
 
     for arguments in [
-        vec!["deploy", "preview", "--at-revision", "0", "--json"],
+        vec!["deploy", "preview", "--at-revision", ZERO_TOKEN, "--json"],
         vec!["deploy", "apply", "1", "--json"],
         vec!["restore", "--installation-id", "1", "--json"],
     ] {
@@ -474,17 +499,14 @@ fn id_and_revision_syntax_stops_at_the_signed_boundary() {
     let output = fixture.run(&["setup", "--game-dir", fixture.game_dir(), "--json"]);
     assert_eq!(output.status.code(), Some(0));
 
-    // i64::MAX is a valid revision string but stale, so it is parsed exactly.
-    let output = fixture.run(&["order", "--at-revision", "9223372036854775807", "--json"]);
-    assert_eq!(output.status.code(), Some(1));
-    assert_eq!(code(&envelope(&output)), "StalePlan");
-
+    // A revision is a 64-character lowercase hex token, not a decimal sequence.
     for arguments in [
+        vec!["order", "--at-revision", "9223372036854775807", "--json"],
         vec!["order", "--at-revision", "9223372036854775808", "--json"],
         vec![
             "order",
             "--at-revision",
-            "0",
+            ZERO_TOKEN,
             "9223372036854775808",
             "--json",
         ],
@@ -556,7 +578,7 @@ fn cli_managed_launch_apply_is_a_typed_route_refusal() {
             "--installation-id",
             "1",
             "--at-revision",
-            "0",
+            ZERO_TOKEN,
             "--json",
         ],
         vec!["launch", "status", "1", "--json"],

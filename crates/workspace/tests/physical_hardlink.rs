@@ -46,14 +46,15 @@ fn expect_error(envelope: Envelope<Value>) -> Value {
     }
 }
 
-/// The one imported library payload for a relative target name.
+/// The one registered mod folder's payload for a relative target name.
 fn library_payload(app: &Path, relative: &str) -> PathBuf {
-    let revisions: Vec<PathBuf> = fs::read_dir(app.join("revisions"))
+    let mods: Vec<PathBuf> = fs::read_dir(app.join("mods"))
         .unwrap()
         .map(|entry| entry.unwrap().path())
+        .filter(|path| path.is_dir())
         .collect();
-    assert_eq!(revisions.len(), 1, "one imported revision");
-    revisions[0].join("payload").join(relative)
+    assert_eq!(mods.len(), 1, "one registered mod folder");
+    mods[0].join(relative)
 }
 
 fn identity(path: &Path) -> (u64, u64, u64) {
@@ -128,8 +129,15 @@ impl Fixture {
         })))
     }
 
-    /// Import one pair and order its single member, returning the revision.
-    fn import_and_order(&mut self) -> u64 {
+    fn token(&mut self) -> String {
+        self.status()["profile"]["revision"]
+            .as_str()
+            .expect("a readable Default profile")
+            .to_owned()
+    }
+
+    /// Import one pair and order its single member, returning the token.
+    fn import_and_order(&mut self) -> String {
         let zip = self.temp.path().join("hardlink.zip");
         fs::write(
             &zip,
@@ -142,9 +150,10 @@ impl Fixture {
             .bytes,
         )
         .unwrap();
+        let at_revision = self.token();
         let prepared = expect_ok(self.send(json!({
             "op": "import_preview",
-            "args": { "zip": zip.to_str().unwrap(), "name": "Hardlink", "atRevision": "0" },
+            "args": { "zip": zip.to_str().unwrap(), "name": "Hardlink", "atRevision": at_revision },
         })));
         let imported = expect_ok(self.send(json!({
             "op": "import_apply",
@@ -157,13 +166,13 @@ impl Fixture {
                 "memberIds": [imported["members"][0]["id"].as_str().unwrap()],
             },
         })));
-        ordered["revision"].as_str().unwrap().parse().unwrap()
+        ordered["revision"].as_str().unwrap().to_owned()
     }
 
-    fn preview(&mut self, revision: u64) -> Value {
+    fn preview(&mut self, revision: &str) -> Value {
         expect_ok(self.send(json!({
             "op": "deploy_preview",
-            "args": { "atRevision": revision.to_string(), "mode": MODE, "settings": "assets_only" },
+            "args": { "atRevision": revision, "mode": MODE, "settings": "assets_only" },
         })))
     }
 
@@ -177,7 +186,7 @@ impl Fixture {
     fn deploy_with_preview(&mut self) -> (Value, Value) {
         self.setup();
         let revision = self.import_and_order();
-        let preview = self.preview(revision);
+        let preview = self.preview(&revision);
         let operation = self.apply(&preview);
         (preview, operation)
     }
@@ -291,7 +300,7 @@ fn hardlink_links_library_file() {
     fixture.setup();
     let revision = fixture.import_and_order();
     fixture.share_library_inode();
-    let preview = fixture.preview(revision);
+    let preview = fixture.preview(&revision);
     let operation = fixture.apply(&preview);
     assert_eq!(operation["phase"], json!("completed"));
 
@@ -353,7 +362,7 @@ fn hardlink_deploy_adds_no_modlist_delta() {
     let revision = fixture.import_and_order();
     fixture.share_library_inode();
     let before = allocated(&[&fixture.app, &fixture.game]);
-    let preview = fixture.preview(revision);
+    let preview = fixture.preview(&revision);
     let operation = fixture.apply(&preview);
     assert_eq!(operation["phase"], json!("completed"));
     let after = allocated(&[&fixture.app, &fixture.game]);
@@ -401,7 +410,7 @@ fn different_link_domain_refuses_without_fallback() {
 
     let error = expect_error(fixture.send(json!({
         "op": "deploy_preview",
-        "args": { "atRevision": revision.to_string(), "mode": MODE },
+        "args": { "atRevision": revision, "mode": MODE, "settings": "assets_only" },
     })));
     assert_eq!(
         error["code"],
@@ -428,7 +437,7 @@ fn hardlink_io_failure_does_not_commit() {
     let mut fixture = Fixture::new();
     fixture.setup();
     let revision = fixture.import_and_order();
-    let preview = fixture.preview(revision);
+    let preview = fixture.preview(&revision);
     let parents = [fixture.game.join("Data/textures")];
     for parent in &parents {
         fs::set_permissions(parent, fs::Permissions::from_mode(0o500)).unwrap();
@@ -534,7 +543,7 @@ fn pre_existing_two_link_original_refuses() {
     let revision = fixture.import_and_order();
     let error = expect_error(fixture.send(json!({
         "op": "deploy_preview",
-        "args": { "atRevision": revision.to_string(), "mode": MODE },
+        "args": { "atRevision": revision, "mode": MODE, "settings": "assets_only" },
     })));
     assert!(
         matches!(
@@ -555,7 +564,7 @@ fn pre_existing_two_link_original_refuses() {
     // A reviewed plan is re-observed under the lease: an alias that appears
     // after the preview still refuses before any publication or displacement.
     fs::remove_file(&extra).unwrap();
-    let preview = fixture.preview(revision);
+    let preview = fixture.preview(&revision);
     fs::hard_link(fixture.target(WINNER), &extra).unwrap();
     let error = expect_error(fixture.send(json!({
         "op": "deploy_apply",
@@ -580,7 +589,7 @@ fn restore_leaves_single_link_target() {
     let mut fixture = Fixture::new();
     fixture.setup();
     let revision = fixture.import_and_order();
-    let preview = fixture.preview(revision);
+    let preview = fixture.preview(&revision);
     let operation = fixture.apply(&preview);
     assert_eq!(operation["phase"], json!("completed"));
     assert_eq!(
@@ -607,7 +616,7 @@ fn restore_leaves_single_link_target() {
     );
 
     // A following deploy must not be refused by the restored link count.
-    let preview = fixture.preview(revision);
+    let preview = fixture.preview(&revision);
     let operation = fixture.apply(&preview);
     assert_eq!(operation["phase"], json!("completed"));
     assert_eq!(fixture.game_bytes(), POST);
@@ -619,7 +628,7 @@ fn hardlink_restore_adds_no_modlist_delta() {
     let mut fixture = Fixture::new();
     fixture.setup();
     let revision = fixture.import_and_order();
-    let preview = fixture.preview(revision);
+    let preview = fixture.preview(&revision);
     let operation = fixture.apply(&preview);
     assert_eq!(operation["phase"], json!("completed"));
 
@@ -717,7 +726,7 @@ fn hardlink_publish_and_detach_process_cuts() {
     let mut fixture = Fixture::new();
     fixture.setup();
     let revision = fixture.import_and_order();
-    let preview = fixture.preview(revision);
+    let preview = fixture.preview(&revision);
     assert_eq!(preview["id"], json!("1"));
     let app = fixture.app.clone();
     let child = move |role: &str| {
@@ -758,7 +767,7 @@ fn hardlink_publish_and_detach_process_cuts() {
 
     // Publish a complete generation, then cut the restore after its first
     // reverse detach. Recovery completes the remaining work.
-    let preview = fixture.preview(revision);
+    let preview = fixture.preview(&revision);
     let operation = fixture.apply(&preview);
     assert_eq!(operation["phase"], json!("completed"));
     assert_eq!(child("restore").code(), Some(72), "the restore child cut");
@@ -788,7 +797,7 @@ fn restore_keeps_edited_mod_bytes() {
     let (revision, preview) = {
         fixture.setup();
         let revision = fixture.import_and_order();
-        let preview = fixture.preview(revision);
+        let preview = fixture.preview(&revision);
         let operation = fixture.apply(&preview);
         assert_eq!(operation["phase"], json!("completed"));
         (revision, preview)
@@ -843,7 +852,7 @@ fn restore_keeps_edited_mod_bytes() {
     assert_eq!(second["outcome"], json!("noActiveDeployment"));
     assert_eq!(fixture.game_bytes(), BASE);
     assert_eq!(fs::read(fixture.staged_winner()).unwrap(), EDIT);
-    let preview = fixture.preview(revision);
+    let preview = fixture.preview(&revision);
     let operation = fixture.apply(&preview);
     assert_eq!(operation["phase"], json!("completed"));
     assert_eq!(fs::read(fixture.staged_winner()).unwrap(), EDIT);
@@ -886,4 +895,135 @@ fn restore_twice_is_noop() {
         sentinel
     );
     assert_eq!(fixture.status()["activeGenerationId"], Value::Null);
+}
+
+/// The editable modlist and the live mod folder are the deployment input: a row
+/// created through the wire deploys the bytes added by hand, and a recorded
+/// generation still restores after the documents change.
+#[test]
+#[ignore = "requires TMPDIR on Btrfs or tmpfs"]
+fn editable_membership_and_live_folder_define_hardlink_preview() {
+    let mut fixture = Fixture::new();
+    fixture.setup();
+    let token = fixture.token();
+    let profile = fixture.status()["profile"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let current = expect_ok(fixture.send(json!({
+        "op": "profile_view",
+        "args": { "profileId": profile },
+    })));
+    let view = expect_ok(fixture.send(json!({
+        "op": "edit_modlist",
+        "args": {
+            "profileId": profile,
+            "at": current["modlistAt"],
+            "edit": { "kind": "create_empty", "name": "Live" },
+        },
+    })));
+    let _ = token;
+    let row = &view["rows"][0];
+    let member = row["memberId"].as_str().unwrap().to_owned();
+    let mod_id = row["modId"].as_str().unwrap().to_owned();
+    let directory = fixture.app.join("mods").join(&mod_id);
+    fs::create_dir_all(directory.join("textures")).unwrap();
+    fs::write(directory.join("textures/winner.dds"), POST).unwrap();
+
+    expect_ok(fixture.send(json!({
+        "op": "edit_modlist",
+        "args": {
+            "profileId": profile,
+            "at": view["modlistAt"],
+            "edit": { "kind": "set_enabled", "memberIds": [member], "enabled": true },
+        },
+    })));
+    let token = fixture.token();
+    let preview = fixture.preview(&token);
+    let operation = fixture.apply(&preview);
+    assert_eq!(operation["phase"], json!("completed"));
+    let (_, library_ino, _) = identity(&directory.join("textures/winner.dds"));
+    assert_eq!(
+        identity(&fixture.target(WINNER)).1,
+        library_ino,
+        "the public name links the live mod file"
+    );
+
+    // Hand edits after deployment keep the recorded generation restorable.
+    let view = expect_ok(fixture.send(json!({
+        "op": "profile_view",
+        "args": { "profileId": profile },
+    })));
+    let renamed = expect_ok(fixture.send(json!({
+        "op": "edit_modlist",
+        "args": {
+            "profileId": profile,
+            "at": view["modlistAt"],
+            "edit": { "kind": "set_member", "memberId": member, "patch": { "name": "Renamed" } },
+        },
+    })));
+    expect_ok(fixture.send(json!({
+        "op": "edit_modlist",
+        "args": {
+            "profileId": profile,
+            "at": renamed["modlistAt"],
+            "edit": { "kind": "remove", "memberIds": [member] },
+        },
+    })));
+    let restored = expect_ok(fixture.restore());
+    assert_eq!(restored["operation"]["phase"], json!("completed"));
+    assert_eq!(
+        fs::read(fixture.target(WINNER)).unwrap(),
+        BASE,
+        "restore publishes the recorded original bytes"
+    );
+    assert!(!fixture.target(ONLY_A).exists());
+}
+
+/// A reviewed live inventory and winner are re-observed at apply; any change is
+/// stale with no claim, marker, effect directory or game write.
+#[test]
+#[ignore = "requires TMPDIR on Btrfs or tmpfs"]
+fn edited_inputs_refuse_reviewed_hardlink_plan() {
+    let mut fixture = Fixture::new();
+    fixture.setup();
+    let token = fixture.import_and_order();
+    let preview = fixture.preview(&token);
+    let before = fixture.game_bytes();
+    let game = fixture.game.clone();
+
+    // A new file under an reviewed parent changes the inventory seal.
+    let directory = fixture
+        .app
+        .join("mods")
+        .read_dir()
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path()
+        .join("textures");
+    fs::write(directory.join("unreviewed.dds"), b"new\n").unwrap();
+    let error = expect_error(fixture.send(json!({
+        "op": "deploy_apply",
+        "args": { "planId": preview["id"] },
+    })));
+    assert_eq!(error["code"], json!("StalePlan"), "{error}");
+    assert_eq!(fixture.game_bytes(), before);
+    assert!(!fixture.game.join("effects/ops").exists());
+    assert!(!fixture.marker().exists());
+
+    // A fresh review sees it, and an in-place edit of the winner is then stale.
+    let token = fixture.token();
+    let preview = fixture.preview(&token);
+    let winner = directory.join("winner.dds");
+    fs::write(&winner, EDIT).unwrap();
+    let error = expect_error(fixture.send(json!({
+        "op": "deploy_apply",
+        "args": { "planId": preview["id"] },
+    })));
+    assert_eq!(error["code"], json!("StalePlan"), "{error}");
+    assert_eq!(fixture.game_bytes(), before);
+    assert!(!game.join("effects/ops").exists());
+    assert!(!fixture.marker().exists());
 }

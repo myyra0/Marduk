@@ -149,7 +149,15 @@ impl Fixture {
         status["installation"]["id"].as_str().unwrap().to_owned()
     }
 
-    fn import_and_order(&mut self) -> (u64, u64) {
+    fn token(&mut self) -> String {
+        let status = expect_ok(self.send("status", json!({})));
+        status["profile"]["revision"]
+            .as_str()
+            .expect("status carries the scoped profile token")
+            .to_owned()
+    }
+
+    fn import_and_order(&mut self) -> (String, u64) {
         let zip = self.temp.path().join("view.zip");
         fs::write(
             &zip,
@@ -160,9 +168,10 @@ impl Fixture {
             .bytes,
         )
         .unwrap();
+        let at_revision = self.token();
         let prepared = expect_ok(self.send(
             "import_preview",
-            json!({ "zip": zip.to_str().unwrap(), "name": "View", "atRevision": "0" }),
+            json!({ "zip": zip.to_str().unwrap(), "name": "View", "atRevision": at_revision }),
         ));
         let imported = expect_ok(self.send("import_apply", json!({ "importId": prepared["id"] })));
         let ordered = expect_ok(self.send(
@@ -172,8 +181,8 @@ impl Fixture {
                 "memberIds": [imported["members"][0]["id"].as_str().unwrap()],
             }),
         ));
-        let revision = ordered["revision"].as_str().unwrap().parse().unwrap();
-        let installed = imported["members"][0]["installedId"]
+        let revision = ordered["revision"].as_str().unwrap().to_owned();
+        let installed = imported["members"][0]["modId"]
             .as_str()
             .unwrap()
             .parse()
@@ -181,23 +190,23 @@ impl Fixture {
         (revision, installed)
     }
 
-    fn preview(&mut self, installation_id: &str, revision: u64) -> Value {
+    fn preview(&mut self, installation_id: &str, revision: &str) -> Value {
         expect_ok(self.send(
             "launch_preview",
             json!({
                 "installationId": installation_id,
-                "atRevision": revision.to_string(),
+                "atRevision": revision,
                 "executable": { "kind": "game" },
             }),
         ))
     }
 
-    fn preview_envelope(&mut self, installation_id: &str, revision: u64) -> Envelope<Value> {
+    fn preview_envelope(&mut self, installation_id: &str, revision: &str) -> Envelope<Value> {
         self.send(
             "launch_preview",
             json!({
                 "installationId": installation_id,
-                "atRevision": revision.to_string(),
+                "atRevision": revision,
                 "executable": { "kind": "game" },
             }),
         )
@@ -248,7 +257,11 @@ impl Fixture {
     }
 
     fn output(&self, relative: &str) -> PathBuf {
-        self.app.join("runtime").join("1").join(relative)
+        self.app
+            .join("profiles")
+            .join("1")
+            .join("output")
+            .join(relative)
     }
 
     fn target(&self, relative: &str) -> PathBuf {
@@ -286,7 +299,8 @@ fn pending_deploy(app: &Path) -> u64 {
     let plan = journal
         .save_plan(
             marduk_core::ids::ProfileId::new(1),
-            marduk_core::ids::ProfileRevision::new(0),
+            marduk_core::ids::ProfileRevision::from_u64(0),
+            None,
             selected.installation,
             selected.data,
             marduk_core::deployment::DeploymentMode::Copy,
@@ -334,7 +348,7 @@ fn bound_view_sees_winners_outside_stays_vanilla() {
             ini.display()
         ),
     );
-    let preview = fixture.preview(&installation, revision);
+    let preview = fixture.preview(&installation, &revision);
     let launch_id = preview["launchId"].as_str().unwrap().to_owned();
     let started = std::time::Instant::now();
     let applied = fixture.apply(&launch_id);
@@ -347,7 +361,7 @@ fn bound_view_sees_winners_outside_stays_vanilla() {
 
     // A second reviewed launch after cleanup measures preparation with the
     // reference bytes still in the page cache.
-    let preview = fixture.preview(&installation, revision);
+    let preview = fixture.preview(&installation, &revision);
     let warm_id = preview["launchId"].as_str().unwrap().to_owned();
     let started = std::time::Instant::now();
     fixture.apply(&warm_id);
@@ -389,9 +403,9 @@ fn view_writes_follow_reference_policy() {
     let ini = fixture.a.ini.clone();
     let payload = fixture
         .app
-        .join("revisions")
+        .join("mods")
         .join(installed.to_string())
-        .join("payload/textures/winner.dds");
+        .join("textures/winner.dds");
     let library = fs::metadata(&payload).unwrap();
     let library_identity = format!("{}:{}", library.dev(), library.ino());
     write_exe(
@@ -406,7 +420,7 @@ fn view_writes_follow_reference_policy() {
             ini.display()
         ),
     );
-    let preview = fixture.preview(&installation, revision);
+    let preview = fixture.preview(&installation, &revision);
     let launch_id = preview["launchId"].as_str().unwrap().to_owned();
     fixture.apply(&launch_id);
     fixture.wait_state(&launch_id, "exited");
@@ -561,7 +575,7 @@ fn failed_route_never_starts_plain_game() {
         fixture
             .workspace
             .proof_set_view_wrapper(fixture.temp.path().join("no-such-bwrap"));
-        let error = expect_error(fixture.preview_envelope(&installation, revision));
+        let error = expect_error(fixture.preview_envelope(&installation, &revision));
         assert_eq!(error["code"], json!("UnsupportedTarget"), "{error}");
         assert!(!ran.exists(), "no process started without a wrapper");
         assert!(!fixture.app.join("views").exists() || empty_dir(&fixture.app.join("views")));
@@ -581,7 +595,7 @@ fn failed_route_never_starts_plain_game() {
             "printf '  --foo\\n'; exit 0",
         );
         fixture.workspace.proof_set_view_wrapper(wrapper);
-        let error = expect_error(fixture.preview_envelope(&installation, revision));
+        let error = expect_error(fixture.preview_envelope(&installation, &revision));
         assert_eq!(error["code"], json!("UnsupportedTarget"), "{error}");
         assert!(!ran.exists(), "no process started without bind support");
     }
@@ -600,7 +614,7 @@ fn failed_route_never_starts_plain_game() {
             "case \"$*\" in *--help*) printf '  --bind\\n  --dev-bind\\n'; exit 0;; *) exit 1;; esac",
         );
         fixture.workspace.proof_set_view_wrapper(wrapper);
-        let error = expect_error(fixture.preview_envelope(&installation, revision));
+        let error = expect_error(fixture.preview_envelope(&installation, &revision));
         assert_eq!(error["code"], json!("UnsupportedTarget"), "{error}");
         assert!(
             !ran.exists(),
@@ -616,7 +630,7 @@ fn failed_route_never_starts_plain_game() {
         let wrapper = fake_wrapper(&fixture.temp.path().join("bin"), PROBE_OK_NOOP);
         fixture.workspace.proof_set_view_wrapper(wrapper);
         fs::remove_file(fixture.a.game.join(EXE)).unwrap();
-        let error = expect_error(fixture.preview_envelope(&installation, revision));
+        let error = expect_error(fixture.preview_envelope(&installation, &revision));
         assert_eq!(error["code"], json!("TargetUnavailable"), "{error}");
         assert!(!ran.exists());
     }
@@ -641,13 +655,14 @@ fn failed_route_never_starts_plain_game() {
         let installation = status["installation"]["id"].as_str().unwrap().to_owned();
         let wrapper = fake_wrapper(&temp.path().join("bin"), PROBE_OK_NOOP);
         workspace.proof_set_view_wrapper(wrapper);
+        let at_revision = status["profile"]["revision"].as_str().unwrap().to_owned();
         let error = expect_error(
             workspace.dispatch(
                 serde_json::from_value(json!({
                     "op": "launch_preview",
                     "args": {
                         "installationId": installation,
-                        "atRevision": "0",
+                        "atRevision": at_revision,
                         "executable": { "kind": "game" },
                     },
                 }))
@@ -680,12 +695,12 @@ fn launch_binds_the_live_library_bytes() {
     fixture.workspace.proof_set_view_wrapper(wrapper);
     let payload = fixture
         .app
-        .join("revisions")
+        .join("mods")
         .join(installed.to_string())
-        .join("payload/textures/winner.dds");
+        .join("textures/winner.dds");
     fs::write(&payload, b"edited\n").unwrap();
 
-    let preview = fixture.preview(&installation, revision);
+    let preview = fixture.preview(&installation, &revision);
     let launch_id = preview["launchId"].as_str().unwrap().to_owned();
     fixture.apply(&launch_id);
     assert_eq!(
@@ -712,11 +727,11 @@ fn launch_refuses_a_library_change_after_preview() {
     fixture.workspace.proof_set_view_wrapper(wrapper);
     let payload = fixture
         .app
-        .join("revisions")
+        .join("mods")
         .join(installed.to_string())
-        .join("payload/textures/winner.dds");
+        .join("textures/winner.dds");
 
-    let preview = fixture.preview(&installation, revision);
+    let preview = fixture.preview(&installation, &revision);
     let launch_id = preview["launchId"].as_str().unwrap().to_owned();
     fs::write(&payload, b"changed-after-preview\n").unwrap();
     let error = expect_error(fixture.send("launch_apply", json!({ "launchId": launch_id })));
@@ -737,7 +752,7 @@ fn launch_refuses_a_selection_change_after_preview() {
     let (revision, _) = fixture.import_and_order();
     let wrapper = fake_wrapper(&fixture.temp.path().join("bin"), PROBE_OK_NOOP);
     fixture.workspace.proof_set_view_wrapper(wrapper);
-    let preview = fixture.preview(&installation, revision);
+    let preview = fixture.preview(&installation, &revision);
     let launch_id = preview["launchId"].as_str().unwrap().to_owned();
 
     let b = steam_game(fixture.temp.path(), "b");
@@ -765,7 +780,7 @@ fn view_capture_uses_launching_profile_after_restart() {
     let a = fixture.setup_steam(&fixture.a.clone());
     let (revision, _) = fixture.import_and_order();
     write_exe(&fixture.a.game, "printf 'A\\n' > Data/identity.txt");
-    let preview = fixture.preview(&a, revision);
+    let preview = fixture.preview(&a, &revision);
     let launch_id = preview["launchId"].as_str().unwrap().to_owned();
     let output = preview["outputDirectory"].as_str().unwrap().to_owned();
     assert_eq!(preview["profileId"], json!("1"));
@@ -774,28 +789,32 @@ fn view_capture_uses_launching_profile_after_restart() {
 
     // Cut before capture: drop the workspace and reopen from the catalog.
     let app = fixture.app.clone();
-    let temp = fixture.temp.path().to_path_buf();
     drop(fixture.workspace);
     let mut workspace = Workspace::open(&app).unwrap();
-    let b = steam_game(&temp, "b2");
-    let b_scan = workspace
-        .proof_scan_installations(std::slice::from_ref(&b.client))
-        .unwrap();
-    let b_selection = b_scan.candidates[0].selection_id.clone();
-    let selected = expect_ok(
+    // A second profile on the same installation and the new P01 wire: the
+    // capture must still land in the launching profile's output directory.
+    let second = expect_ok(
         workspace.dispatch(
             serde_json::from_value(json!({
-                "op": "setup",
-                "args": { "selectionId": b_selection },
+                "op": "create_profile",
+                "args": { "installationId": a, "name": "Second" },
             }))
             .unwrap(),
         ),
     );
-    assert_ne!(
-        selected["installation"]["id"],
-        json!(a),
-        "selection moved to B"
+    let second_id = second["profile"]["id"].as_str().unwrap().to_owned();
+    assert_ne!(second_id, "1");
+    let selected = expect_ok(
+        workspace.dispatch(
+            serde_json::from_value(json!({
+                "op": "select_profile",
+                "args": { "installationId": a, "profileId": second_id },
+            }))
+            .unwrap(),
+        ),
     );
+    assert_eq!(selected["profile"]["id"], json!(second_id));
+    assert_eq!(selected["profile"]["installationId"], json!(a));
 
     // The reopened client is this test's service for the frozen assertions.
     let status = expect_ok(
@@ -807,13 +826,22 @@ fn view_capture_uses_launching_profile_after_restart() {
         ),
     );
     assert_eq!(status["launch"]["state"], json!("exited"));
-    assert_eq!(std::path::Path::new(&output), app.join("runtime/1"));
+    assert_eq!(
+        std::path::Path::new(&output),
+        app.join("profiles").join("1").join("output")
+    );
     let cleaned = wait_cleanup(&mut workspace, &launch_id);
     assert_eq!(cleaned["cleanup"]["state"], json!("complete"));
     assert_eq!(
-        fs::read(app.join("runtime/1/Data/identity.txt")).unwrap(),
+        fs::read(app.join("profiles/1/output/Data/identity.txt")).unwrap(),
         b"A\n",
         "capture is bound to the launching profile, not the current selection"
+    );
+    assert!(
+        fs::read_dir(app.join("profiles").join(&second_id).join("output"))
+            .map(|mut entries| entries.next().is_none())
+            .unwrap_or(true),
+        "the newly selected profile's output stays empty"
     );
     let record = PrivateViewStore::open(&app)
         .unwrap()
@@ -822,7 +850,12 @@ fn view_capture_uses_launching_profile_after_restart() {
         .unwrap();
     assert_eq!(record.installation_id.to_string(), a);
     assert_eq!(record.profile_id, 1);
-    assert_eq!(record.revision, revision);
+    assert_eq!(
+        record.revision,
+        *marduk_core::ids::ProfileRevision::parse_hex(&revision)
+            .expect("status exposes the scoped token")
+            .as_bytes()
+    );
 
     // Reopening again must not duplicate or re-run capture.
     drop(workspace);
@@ -830,7 +863,7 @@ fn view_capture_uses_launching_profile_after_restart() {
     let cleaned = wait_cleanup(&mut workspace, &launch_id);
     assert_eq!(cleaned["cleanup"]["state"], json!("complete"));
     assert_eq!(
-        fs::read(app.join("runtime/1/Data/identity.txt")).unwrap(),
+        fs::read(app.join("profiles/1/output/Data/identity.txt")).unwrap(),
         b"A\n"
     );
 }
@@ -895,7 +928,7 @@ fn live_child_blocks_cleanup_after_wrapper_exits() {
     let installation = fixture.setup_steam(&fixture.a.clone());
     let (revision, _) = fixture.import_and_order();
     write_exe(&fixture.a.game, "sleep 3 &\nexit 0");
-    let preview = fixture.preview(&installation, revision);
+    let preview = fixture.preview(&installation, &revision);
     let launch_id = preview["launchId"].as_str().unwrap().to_owned();
     fixture.apply(&launch_id);
     let status = fixture.wait_state(&launch_id, "exited");
@@ -941,7 +974,7 @@ fn cut_before_exit_observation_blocks_cleanup() {
     let (revision, _) = fixture.import_and_order();
     let wrapper = fake_wrapper(&fixture.temp.path().join("bin"), PROBE_OK_NOOP);
     fixture.workspace.proof_set_view_wrapper(wrapper);
-    let preview = fixture.preview(&installation, revision);
+    let preview = fixture.preview(&installation, &revision);
     let launch_id = preview["launchId"].as_str().unwrap().to_owned();
     let view_root = fixture.view_root(&launch_id);
     fs::create_dir_all(view_root.join("root")).unwrap();
@@ -1008,7 +1041,7 @@ fn uncertain_spawn_is_not_replayed() {
     );
     let wrapper = fake_wrapper(&fixture.temp.path().join("bin"), PROBE_OK_NOOP);
     fixture.workspace.proof_set_view_wrapper(wrapper);
-    let preview = fixture.preview(&installation, revision);
+    let preview = fixture.preview(&installation, &revision);
     let launch_id = preview["launchId"].as_str().unwrap().to_owned();
 
     // The crash window: the prepared view and the durable reservation exist,
@@ -1070,11 +1103,11 @@ fn private_launch_refuses_physical_root() {
     fixture.workspace.proof_set_view_wrapper(wrapper);
 
     let pending = pending_deploy(&fixture.app);
-    let error = expect_error(fixture.preview_envelope(&installation, revision));
+    let error = expect_error(fixture.preview_envelope(&installation, &revision));
     assert_eq!(error["code"], json!("Busy"), "{error}");
     cancel_pending(&fixture.app, pending);
 
-    let preview = fixture.preview(&installation, revision);
+    let preview = fixture.preview(&installation, &revision);
     let launch_id = preview["launchId"].as_str().unwrap().to_owned();
     let pending = pending_deploy(&fixture.app);
     let error = expect_error(fixture.send("launch_apply", json!({ "launchId": launch_id })));
@@ -1116,7 +1149,7 @@ fn private_launch_refuses_foreign_marker() {
     let winner_bytes = fs::read(fixture.target("Data/textures/winner.dds")).unwrap();
 
     // A foreign marker refuses the review before any view is recorded.
-    let error = expect_error(fixture.preview_envelope(&installation, revision));
+    let error = expect_error(fixture.preview_envelope(&installation, &revision));
     assert_eq!(error["code"], json!("ActiveDeployment"), "{error}");
     assert!(
         error["message"]
@@ -1134,7 +1167,7 @@ fn private_launch_refuses_foreign_marker() {
     // A marker that appears after the review refuses the apply, before any
     // preparation or spawn.
     fs::remove_file(&marker).unwrap();
-    let preview = fixture.preview(&installation, revision);
+    let preview = fixture.preview(&installation, &revision);
     let launch_id = preview["launchId"].as_str().unwrap().to_owned();
     foreign_claim(&fixture);
     let error = expect_error(fixture.send("launch_apply", json!({ "launchId": launch_id })));
@@ -1180,14 +1213,14 @@ fn launch_never_falls_back_to_unvirtualized() {
         );
         let wrapper = fake_wrapper(&fixture.temp.path().join("bin"), PROBE_OK_NOOP);
         fixture.workspace.proof_set_view_wrapper(wrapper);
-        let preview = fixture.preview(&installation, revision);
+        let preview = fixture.preview(&installation, &revision);
         let launch_id = preview["launchId"].as_str().unwrap().to_owned();
         fs::remove_file(
             fixture
                 .app
-                .join("revisions")
+                .join("mods")
                 .join(installed.to_string())
-                .join("payload/textures/winner.dds"),
+                .join("textures/winner.dds"),
         )
         .unwrap();
         let error = expect_error(fixture.send("launch_apply", json!({ "launchId": launch_id })));
@@ -1216,7 +1249,7 @@ fn launch_never_falls_back_to_unvirtualized() {
         );
         let wrapper = fake_wrapper(&fixture.temp.path().join("bin"), PROBE_OK_BIND_FAILS);
         fixture.workspace.proof_set_view_wrapper(wrapper);
-        let preview = fixture.preview(&installation, revision);
+        let preview = fixture.preview(&installation, &revision);
         let launch_id = preview["launchId"].as_str().unwrap().to_owned();
         fixture.apply(&launch_id);
         fixture.wait_state(&launch_id, "exited");
@@ -1231,5 +1264,34 @@ fn launch_codes_are_stable_strings() {
     assert_eq!(
         serde_json::to_value(Code::LaunchFailed).unwrap(),
         json!("LaunchFailed")
+    );
+}
+
+/// A hand edit of the selected profile's modlist after review is a stale
+/// launch, not a view of rows the client never saw.
+#[test]
+#[ignore = "requires a working bwrap route and a qualified scratch volume"]
+fn launch_refuses_a_hand_edited_modlist_after_preview() {
+    let _serial = serial();
+    let mut fixture = Fixture::new();
+    let installation = fixture.setup_steam(&fixture.a.clone());
+    let (revision, _) = fixture.import_and_order();
+    let wrapper = fake_wrapper(&fixture.temp.path().join("bin"), PROBE_OK_NOOP);
+    fixture.workspace.proof_set_view_wrapper(wrapper);
+    let preview = fixture.preview(&installation, &revision);
+    let launch_id = preview["launchId"].as_str().unwrap().to_owned();
+
+    let document = fixture.app.join("profiles/1/modlist.toml");
+    let mut bytes = fs::read(&document).unwrap();
+    bytes.extend_from_slice(
+        b"[[rows]]\nkind = \"separator\"\nmember_id = 9001\nname = \"Hand\"\nlocked = false\n",
+    );
+    fs::write(&document, bytes).unwrap();
+
+    let error = expect_error(fixture.send("launch_apply", json!({ "launchId": launch_id })));
+    assert_eq!(error["code"], json!("StalePlan"), "{error}");
+    assert!(
+        !fixture.app.join("views").exists() || empty_dir(&fixture.app.join("views")),
+        "a stale apply prepares no view"
     );
 }

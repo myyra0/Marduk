@@ -167,7 +167,19 @@ impl Fixture {
         install_child(self);
     }
 
-    fn send(&mut self, op: &str, args: Value) -> Envelope<Value> {
+    fn token(&mut self) -> String {
+        let status = expect_ok(self.send("status", json!({})));
+        status["profile"]["revision"]
+            .as_str()
+            .expect("a readable Default profile")
+            .to_owned()
+    }
+
+    fn send(&mut self, op: &str, mut args: Value) -> Envelope<Value> {
+        if args.get("atRevision") == Some(&json!("0")) {
+            let token = self.token();
+            args["atRevision"] = json!(token);
+        }
         self.workspace
             .dispatch(serde_json::from_value(json!({ "op": op, "args": args })).unwrap())
     }
@@ -187,7 +199,7 @@ impl Fixture {
         status["installation"]["id"].as_str().unwrap().to_owned()
     }
 
-    fn import_and_order(&mut self) -> (u64, u64) {
+    fn import_and_order(&mut self) -> (String, u64) {
         let zip = self.temp.path().join("view.zip");
         fs::write(
             &zip,
@@ -210,8 +222,8 @@ impl Fixture {
                 "memberIds": [imported["members"][0]["id"].as_str().unwrap()],
             }),
         ));
-        let revision = ordered["revision"].as_str().unwrap().parse().unwrap();
-        let installed = imported["members"][0]["installedId"]
+        let revision = ordered["revision"].as_str().unwrap().to_owned();
+        let installed = imported["members"][0]["modId"]
             .as_str()
             .unwrap()
             .parse()
@@ -219,16 +231,16 @@ impl Fixture {
         (revision, installed)
     }
 
-    fn preview(&mut self, installation_id: &str, revision: u64) -> Value {
+    fn preview(&mut self, installation_id: &str, revision: &str) -> Value {
         expect_ok(self.preview_envelope(installation_id, revision))
     }
 
-    fn preview_envelope(&mut self, installation_id: &str, revision: u64) -> Envelope<Value> {
+    fn preview_envelope(&mut self, installation_id: &str, revision: &str) -> Envelope<Value> {
         self.send(
             "launch_preview",
             json!({
                 "installationId": installation_id,
-                "atRevision": revision.to_string(),
+                "atRevision": revision,
                 "executable": { "kind": "game" },
             }),
         )
@@ -279,7 +291,11 @@ impl Fixture {
     }
 
     fn output(&self, relative: &str) -> PathBuf {
-        self.app.join("runtime").join("1").join(relative)
+        self.app
+            .join("profiles")
+            .join("1")
+            .join("output")
+            .join(relative)
     }
 
     fn target(&self, relative: &str) -> PathBuf {
@@ -352,7 +368,8 @@ fn pending_deploy(app: &Path) -> u64 {
     let plan = journal
         .save_plan(
             marduk_core::ids::ProfileId::new(1),
-            marduk_core::ids::ProfileRevision::new(0),
+            marduk_core::ids::ProfileRevision::from_u64(0),
+            None,
             selected.installation,
             selected.data,
             marduk_core::deployment::DeploymentMode::Copy,
@@ -573,17 +590,13 @@ fn view_edit_changes_mod_and_captures_new_files() {
     proof_environment(&fixture, "direct");
     let plugin = fixture.roles.plugin.clone();
     let ini = fixture.roles.ini.clone();
-    let payload = fixture
-        .app
-        .join("revisions")
-        .join(installed.to_string())
-        .join("payload");
+    let payload = fixture.app.join("mods").join(installed.to_string());
     let winner = payload.join("textures/winner.dds");
     let mod_only = payload.join("textures/mod-only.dds");
     assert_eq!(fs::read(&winner).unwrap(), POST);
     assert_eq!(fs::read(&mod_only).unwrap(), ONLY);
 
-    let preview = fixture.preview(&installation, revision);
+    let preview = fixture.preview(&installation, &revision);
     let launch_id = preview["launchId"].as_str().unwrap().to_owned();
     assert_eq!(preview["mode"], json!("windows_usvfs"));
     assert_eq!(preview["profileId"], json!("1"));
@@ -967,29 +980,33 @@ fn view_capture_uses_launching_profile_after_restart() {
 
     // Cut before capture: drop the workspace and reopen from the catalog.
     let app = fixture.app.clone();
-    let temp = fixture.temp.path().to_path_buf();
     drop(fixture.workspace);
     let mut workspace = Workspace::open(&app).unwrap();
     workspace.set_usvfs_artifacts(artifacts());
-    let (b, _roles) = steam_game(&temp, "b2");
-    let b_scan = workspace
-        .proof_scan_installations(std::slice::from_ref(&b.client))
-        .unwrap();
-    let b_selection = b_scan.candidates[0].selection_id.clone();
-    let selected = expect_ok(
+    // A second profile on the same installation and the new P01 wire: the
+    // capture must still land in the launching profile's output directory.
+    let second = expect_ok(
         workspace.dispatch(
             serde_json::from_value(json!({
-                "op": "setup",
-                "args": { "selectionId": b_selection },
+                "op": "create_profile",
+                "args": { "installationId": a, "name": "Second" },
             }))
             .unwrap(),
         ),
     );
-    assert_ne!(
-        selected["installation"]["id"],
-        json!(a),
-        "selection moved to B"
+    let second_id = second["profile"]["id"].as_str().unwrap().to_owned();
+    assert_ne!(second_id, "1");
+    let selected = expect_ok(
+        workspace.dispatch(
+            serde_json::from_value(json!({
+                "op": "select_profile",
+                "args": { "installationId": a, "profileId": second_id },
+            }))
+            .unwrap(),
+        ),
     );
+    assert_eq!(selected["profile"]["id"], json!(second_id));
+    assert_eq!(selected["profile"]["installationId"], json!(a));
 
     let status = expect_ok(
         workspace.dispatch(
@@ -1000,13 +1017,22 @@ fn view_capture_uses_launching_profile_after_restart() {
         ),
     );
     assert_eq!(status["launch"]["state"], json!("exited"));
-    assert_eq!(Path::new(&output), app.join("runtime/1"));
+    assert_eq!(
+        Path::new(&output),
+        app.join("profiles").join("1").join("output")
+    );
     let cleaned = wait_cleanup(&mut workspace, &launch_id);
     assert_eq!(cleaned["cleanup"]["state"], json!("complete"));
     assert_eq!(
-        fs::read(app.join("runtime/1/Data/identity.txt")).unwrap(),
+        fs::read(app.join("profiles/1/output/Data/identity.txt")).unwrap(),
         b"A\n",
         "capture is bound to the launching profile, not the current selection"
+    );
+    assert!(
+        fs::read_dir(app.join("profiles").join(&second_id).join("output"))
+            .map(|mut entries| entries.next().is_none())
+            .unwrap_or(true),
+        "the newly selected profile's output stays empty"
     );
     let record = PrivateViewStore::open(&app)
         .unwrap()
@@ -1025,7 +1051,7 @@ fn view_capture_uses_launching_profile_after_restart() {
     let cleaned = wait_cleanup(&mut workspace, &launch_id);
     assert_eq!(cleaned["cleanup"]["state"], json!("complete"));
     assert_eq!(
-        fs::read(app.join("runtime/1/Data/identity.txt")).unwrap(),
+        fs::read(app.join("profiles/1/output/Data/identity.txt")).unwrap(),
         b"A\n"
     );
     clear_proof_environment();
@@ -1058,7 +1084,7 @@ fn uncertain_spawn_is_not_replayed() {
     let (revision, _) = fixture.import_and_order();
     fixture.install_child();
     proof_environment(&fixture, "sentinel");
-    let launch_id = fixture.preview(&installation, revision)["launchId"]
+    let launch_id = fixture.preview(&installation, &revision)["launchId"]
         .as_str()
         .unwrap()
         .to_owned();
@@ -1128,11 +1154,11 @@ fn private_launch_refuses_physical_root() {
     proof_environment(&fixture, "sentinel");
 
     let pending = pending_deploy(&fixture.app);
-    let error = expect_error(fixture.preview_envelope(&installation, revision));
+    let error = expect_error(fixture.preview_envelope(&installation, &revision));
     assert_eq!(error["code"], json!("Busy"), "{error}");
     cancel_pending(&fixture.app, pending);
 
-    let preview = fixture.preview(&installation, revision);
+    let preview = fixture.preview(&installation, &revision);
     let launch_id = preview["launchId"].as_str().unwrap().to_owned();
     let pending = pending_deploy(&fixture.app);
     let error = expect_error(fixture.send("launch_apply", json!({ "launchId": launch_id })));
@@ -1172,7 +1198,7 @@ fn private_launch_refuses_foreign_marker() {
         .claim_deployment(catalog.id(), &foreign)
         .unwrap();
     assert_eq!(owner, DeploymentOwner::Owned(foreign.clone()));
-    let error = expect_error(fixture.preview_envelope(&installation, revision));
+    let error = expect_error(fixture.preview_envelope(&installation, &revision));
     assert_eq!(error["code"], json!("ActiveDeployment"), "{error}");
     assert!(
         error["message"]
@@ -1199,16 +1225,16 @@ fn launch_never_falls_back_to_unvirtualized() {
         let (revision, installed) = fixture.import_and_order();
         fixture.install_child();
         proof_environment(&fixture, "sentinel");
-        let launch_id = fixture.preview(&installation, revision)["launchId"]
+        let launch_id = fixture.preview(&installation, &revision)["launchId"]
             .as_str()
             .unwrap()
             .to_owned();
         fs::remove_file(
             fixture
                 .app
-                .join("revisions")
+                .join("mods")
                 .join(installed.to_string())
-                .join("payload/textures/winner.dds"),
+                .join("textures/winner.dds"),
         )
         .unwrap();
         let error = expect_error(fixture.send("launch_apply", json!({ "launchId": launch_id })));
@@ -1340,7 +1366,7 @@ fn cut_before_exit_observation_blocks_cleanup() {
     let mut fixture = Fixture::new();
     let installation = fixture.setup_steam(&fixture.a.clone());
     let (revision, _) = fixture.import_and_order();
-    let launch_id = fixture.preview(&installation, revision)["launchId"]
+    let launch_id = fixture.preview(&installation, &revision)["launchId"]
         .as_str()
         .unwrap()
         .to_owned();
