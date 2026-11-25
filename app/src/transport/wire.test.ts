@@ -3,18 +3,26 @@ import { describe, expect, it } from 'vitest';
 import errorInvalidPath from './fixtures/error-invalid-path.json';
 import errorLimit from './fixtures/error-limit.json';
 import errorStalePlan from './fixtures/error-stale-plan.json';
+import installationScanFixture from './fixtures/installation-scan.json';
+import installationsFixture from './fixtures/installations.json';
 import operationFixture from './fixtures/operation.json';
 import preparedFixture from './fixtures/prepared.json';
 import previewFixture from './fixtures/preview.json';
+import profileHeadersFixture from './fixtures/profile-headers.json';
+import profileViewFixture from './fixtures/profile-view.json';
 import progressFixture from './fixtures/progress.json';
 import restoreFixture from './fixtures/restore-no-active.json';
 import snapshotFixture from './fixtures/snapshot.json';
 import statusFixture from './fixtures/status.json';
 import {
   parseEnvelope,
+  parseInstallationScan,
+  parseListedInstallation,
   parseOperation,
   parsePrepared,
   parsePreview,
+  parseProfileHeader,
+  parseProfileView,
   parseProgress,
   parseRestoreResult,
   parseSnapshot,
@@ -70,6 +78,62 @@ describe('Rust-generated wire fixtures', () => {
       ok: true,
       result: { outcome: 'noActiveDeployment', code: 'NoActiveDeployment' },
     });
+  });
+
+  it('parses installation and profile workspace DTOs', () => {
+    const scan = parseEnvelope(installationScanFixture, parseInstallationScan);
+    expect(scan.ok && scan.result.candidates[0]?.selectionId).toBe('9007199254741015');
+    expect(scan.ok && scan.result.issues.map((issue) => issue.kind)).toEqual([
+      'unreadable',
+      'invalid_metadata',
+    ]);
+
+    const installations = parseEnvelope(installationsFixture, (value, field) => {
+      expect(Array.isArray(value)).toBe(true);
+      return (value as unknown[]).map((entry, index) =>
+        parseListedInstallation(entry, `${field}[${index}]`),
+      );
+    });
+    expect(installations.ok && installations.result[0]).toMatchObject({
+      id: '9007199254740993',
+      gameKey: 'skyrimse',
+      selected: true,
+    });
+    expect(installations.ok && installations.result[1]?.target.available).toBe(false);
+
+    const headers = parseEnvelope(profileHeadersFixture, (value, field) =>
+      (value as unknown[]).map((entry, index) =>
+        parseProfileHeader(entry, `${field}[${index}]`),
+      ),
+    );
+    expect(headers.ok && headers.result[0]?.at).toBe(
+      'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+    );
+
+    const view = parseEnvelope(profileViewFixture, parseProfileView);
+    expect(view.ok && view.result.modlistAt).toBe(
+      'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',
+    );
+    expect(view.ok && view.result.rows.map((row) => row.kind)).toEqual([
+      'mod',
+      'separator',
+      'mod',
+    ]);
+    expect(view.ok && view.result.rows[0]?.notes).toBe(
+      'Installed from a reviewed archive.',
+    );
+  });
+
+  it('refuses a profile view whose modlist token is not the scoped shape', () => {
+    const broken = draft(profileViewFixture, (value) => {
+      value.result.modlistAt = 'short';
+    });
+    expect(() => parseEnvelope(broken, parseProfileView)).toThrow(WireFormatError);
+
+    const unknownRow = draft(profileViewFixture, (value) => {
+      value.result.rows[0].kind = 'folder';
+    });
+    expect(() => parseEnvelope(unknownRow, parseProfileView)).toThrow(WireFormatError);
   });
 
   it('parses a reported stage displacement without relabeling the slot', () => {

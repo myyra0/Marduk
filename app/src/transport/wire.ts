@@ -273,6 +273,96 @@ export type Recover = Operation | null;
 
 export type Selection = { selectionId: Id; label: string };
 
+export const SCAN_ISSUE_KINDS = ['unreadable', 'invalid_metadata'] as const;
+
+export type ScanIssueKind = (typeof SCAN_ISSUE_KINDS)[number];
+
+/** One Steam installation a scan may select. The handle stays opaque. */
+export type InstallationCandidate = {
+  selectionId: Id;
+  gameKey: string;
+  label: string;
+};
+
+export type InstallationIssue = { label: string; kind: ScanIssueKind };
+
+export type InstallationScan = {
+  candidates: InstallationCandidate[];
+  issues: InstallationIssue[];
+};
+
+/** One registration in the ordered list. `settings` is not write authority. */
+export type ListedInstallation = {
+  id: Id;
+  gameKey: string;
+  label: string;
+  selected: boolean;
+  target: Availability;
+  settings: Availability;
+};
+
+export type ProfileHeader = {
+  id: Id;
+  installationId: Id;
+  name: string;
+  hidden: boolean;
+  locked: boolean;
+  isDefault: boolean;
+  /** The profile document token required for header edits. */
+  at: Revision;
+};
+
+export const PROFILE_ROW_KINDS = ['mod', 'separator'] as const;
+
+export type ProfileRowKind = (typeof PROFILE_ROW_KINDS)[number];
+
+export type ProfileRow = {
+  kind: ProfileRowKind;
+  memberId: Id;
+  modId?: Id;
+  name: string;
+  enabled?: boolean;
+  notes?: string;
+  url?: string;
+  properties?: Record<string, string>;
+  locked?: boolean;
+};
+
+export type ProfileView = {
+  profile: ProfileHeader;
+  /** The exact modlist token required for `edit_modlist`. */
+  modlistAt: Revision;
+  rows: ProfileRow[];
+};
+
+export type RemovedProfile = {
+  removedProfileId: Id;
+  selectedProfileId: Id;
+};
+
+export type HeaderPatch = { name?: string; hidden?: boolean; locked?: boolean };
+
+export type RowPatch = {
+  name?: string;
+  enabled?: boolean;
+  notes?: string;
+  url?: string;
+  properties?: Record<string, string>;
+};
+
+export type SeparatorPatch = { name?: string; locked?: boolean };
+
+/** Tagged `edit_modlist` request. Field names match the Rust camelCase args. */
+export type ModlistEdit =
+  | { kind: 'set_member'; memberId: Id; patch: RowPatch }
+  | { kind: 'set_enabled'; memberIds: Id[]; enabled: boolean }
+  | { kind: 'remove'; memberIds: Id[] }
+  | { kind: 'create_empty'; name: string }
+  | { kind: 'add_separator'; name: string }
+  | { kind: 'set_separator'; memberId: Id; patch: SeparatorPatch }
+  | { kind: 'remove_separator'; memberId: Id }
+  | { kind: 'reorder'; memberIds: Id[] };
+
 /**
  * Ordered progress hint on the per-operation channel. It is keyed by operation
  * and monotonic sequence, and is never authoritative state.
@@ -864,5 +954,124 @@ export function parseSelection(value: unknown, field = 'selection'): Selection |
   return {
     selectionId: parseId(selection.selectionId, `${field}.selectionId`),
     label: text(selection.label, `${field}.label`),
+  };
+}
+
+function optionalText(value: unknown, field: string): string | undefined {
+  return value === undefined || value === null ? undefined : text(value, field);
+}
+
+function optionalId(value: unknown, field: string): Id | undefined {
+  return value === undefined || value === null ? undefined : parseId(value, field);
+}
+
+function optionalBoolean(value: unknown, field: string): boolean | undefined {
+  return value === undefined || value === null ? undefined : bool(value, field);
+}
+
+export function parseInstallationCandidate(
+  value: unknown,
+  field = 'candidate',
+): InstallationCandidate {
+  const candidate = record(value, field);
+  return {
+    selectionId: parseId(candidate.selectionId, `${field}.selectionId`),
+    gameKey: text(candidate.gameKey, `${field}.gameKey`),
+    label: text(candidate.label, `${field}.label`),
+  };
+}
+
+export function parseInstallationScan(value: unknown, field = 'scan'): InstallationScan {
+  const scan = record(value, field);
+  return {
+    candidates: list(scan.candidates, `${field}.candidates`).map((candidate, index) =>
+      parseInstallationCandidate(candidate, `${field}.candidates[${index}]`),
+    ),
+    issues: list(scan.issues, `${field}.issues`).map((entry, index) => {
+      const issueField = `${field}.issues[${index}]`;
+      const issue = record(entry, issueField);
+      return {
+        label: text(issue.label, `${issueField}.label`),
+        kind: oneOf(issue.kind, SCAN_ISSUE_KINDS, `${issueField}.kind`),
+      };
+    }),
+  };
+}
+
+export function parseListedInstallation(
+  value: unknown,
+  field = 'installation',
+): ListedInstallation {
+  const installation = record(value, field);
+  return {
+    id: parseId(installation.id, `${field}.id`),
+    gameKey: text(installation.gameKey, `${field}.gameKey`),
+    label: text(installation.label, `${field}.label`),
+    selected: bool(installation.selected, `${field}.selected`),
+    target: parseAvailability(installation.target, `${field}.target`),
+    settings: parseAvailability(installation.settings, `${field}.settings`),
+  };
+}
+
+export function parseProfileHeader(value: unknown, field = 'profile'): ProfileHeader {
+  const profile = record(value, field);
+  return {
+    id: parseId(profile.id, `${field}.id`),
+    installationId: parseId(profile.installationId, `${field}.installationId`),
+    name: text(profile.name, `${field}.name`),
+    hidden: bool(profile.hidden, `${field}.hidden`),
+    locked: bool(profile.locked, `${field}.locked`),
+    isDefault: bool(profile.isDefault, `${field}.isDefault`),
+    at: parseRevision(profile.at, `${field}.at`),
+  };
+}
+
+export function parseProfileRow(value: unknown, field = 'row'): ProfileRow {
+  const row = record(value, field);
+  const modId = optionalId(row.modId, `${field}.modId`);
+  const enabled = optionalBoolean(row.enabled, `${field}.enabled`);
+  const notes = optionalText(row.notes, `${field}.notes`);
+  const url = optionalText(row.url, `${field}.url`);
+  const locked = optionalBoolean(row.locked, `${field}.locked`);
+  return {
+    kind: oneOf(row.kind, PROFILE_ROW_KINDS, `${field}.kind`),
+    memberId: parseId(row.memberId, `${field}.memberId`),
+    ...(modId === undefined ? {} : { modId }),
+    name: text(row.name, `${field}.name`),
+    ...(enabled === undefined ? {} : { enabled }),
+    ...(notes === undefined ? {} : { notes }),
+    ...(url === undefined ? {} : { url }),
+    ...(row.properties === undefined || row.properties === null
+      ? {}
+      : { properties: parseProperties(row.properties, `${field}.properties`) }),
+    ...(locked === undefined ? {} : { locked }),
+  };
+}
+
+function parseProperties(value: unknown, field: string): Record<string, string> {
+  const properties = record(value, field);
+  const parsed: Record<string, string> = {};
+  for (const [key, entry] of Object.entries(properties)) {
+    parsed[key] = text(entry, `${field}.${key}`);
+  }
+  return parsed;
+}
+
+export function parseProfileView(value: unknown, field = 'profileView'): ProfileView {
+  const view = record(value, field);
+  return {
+    profile: parseProfileHeader(view.profile, `${field}.profile`),
+    modlistAt: parseRevision(view.modlistAt, `${field}.modlistAt`),
+    rows: list(view.rows, `${field}.rows`).map((row, index) =>
+      parseProfileRow(row, `${field}.rows[${index}]`),
+    ),
+  };
+}
+
+export function parseRemovedProfile(value: unknown, field = 'removedProfile'): RemovedProfile {
+  const removed = record(value, field);
+  return {
+    removedProfileId: parseId(removed.removedProfileId, `${field}.removedProfileId`),
+    selectedProfileId: parseId(removed.selectedProfileId, `${field}.selectedProfileId`),
   };
 }

@@ -77,8 +77,12 @@ const config = readJson<{
 describe('desktop capability surface', () => {
   it('exposes exactly the frozen command set everywhere', () => {
     expect(tsCommands).toEqual([
+      'copy_profile',
+      'create_profile',
       'deploy_apply',
       'deploy_preview',
+      'edit_modlist',
+      'edit_profile',
       'import_apply',
       'import_discard',
       'import_preview',
@@ -87,13 +91,20 @@ describe('desktop capability surface', () => {
       'launch_discard',
       'launch_preview',
       'launch_status',
+      'list_installations',
+      'list_profiles',
       'operation',
       'order',
       'pick_installation',
       'pick_zip',
+      'profile_view',
       'recover',
       'reinstall_preview',
+      'remove_profile',
       'restore',
+      'scan_installations',
+      'select_installation',
+      'select_profile',
       'setup',
       'status',
     ]);
@@ -176,7 +187,13 @@ describe('desktop capability surface', () => {
   });
 
   it('never lets product modules import test fixtures', () => {
-    for (const file of ['src/App.tsx', 'src/main.tsx', 'src/transport/client.ts', 'src/transport/wire.ts']) {
+    for (const file of [
+      'src/App.tsx',
+      'src/main.tsx',
+      'src/data/transportApi.ts',
+      'src/transport/client.ts',
+      'src/transport/wire.ts',
+    ]) {
       expect(read(file), file).not.toMatch(/fixtures\/|fixtureTransport|test\/setup/);
     }
   });

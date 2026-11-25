@@ -1,0 +1,22 @@
+{
+  "ok": true,
+  "result": {
+    "candidates": [
+      {
+        "selectionId": "9007199254741015",
+        "gameKey": "skyrimse",
+        "label": "Skyrim Special Edition"
+      }
+    ],
+    "issues": [
+      {
+        "label": "/games/library",
+        "kind": "unreadable"
+      },
+      {
+        "label": "/games/secondary",
+        "kind": "invalid_metadata"
+      }
+    ]
+  }
+}

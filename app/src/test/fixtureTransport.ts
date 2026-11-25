@@ -3,12 +3,16 @@
  * fixture can never grant mutation authority or produce a success in the app.
  */
 
+import installationScanFixture from '../transport/fixtures/installation-scan.json';
+import installationsFixture from '../transport/fixtures/installations.json';
 import operationFixture from '../transport/fixtures/operation.json';
 import launchDiscardFixture from '../transport/fixtures/launch-discard.json';
 import launchIntentFixture from '../transport/fixtures/launch-intent.json';
 import launchRecordFixture from '../transport/fixtures/launch-record.json';
 import preparedFixture from '../transport/fixtures/prepared.json';
 import previewFixture from '../transport/fixtures/preview.json';
+import profileHeadersFixture from '../transport/fixtures/profile-headers.json';
+import profileViewFixture from '../transport/fixtures/profile-view.json';
 import progressFixture from '../transport/fixtures/progress.json';
 import restoreFixture from '../transport/fixtures/restore-no-active.json';
 import snapshotFixture from '../transport/fixtures/snapshot.json';
@@ -16,26 +20,37 @@ import statusFixture from '../transport/fixtures/status.json';
 import type { Command, WorkspaceTransport } from '../transport/client';
 import {
   parseEnvelope,
+  parseInstallationScan,
   parseLaunchDiscard,
   parseLaunchIntent,
   parseLaunchRecord,
+  parseListedInstallation,
   parseOperation,
   parsePrepared,
   parsePreview,
+  parseProfileHeader,
+  parseProfileView,
   parseProgress,
   parseRestoreResult,
   parseSnapshot,
   parseWorkspaceStatus,
+  type HeaderPatch,
+  type InstallationScan,
+  type ModlistEdit,
   type LaunchDiscard,
   type LaunchIntent,
   type LaunchRecord,
+  type ListedInstallation,
   type Member,
   type Operation,
   type Discarded,
   type ImportTarget,
   type Prepared,
   type Preview,
+  type ProfileHeader,
+  type ProfileView,
   type Progress,
+  type RemovedProfile,
   type RestoreResult,
   type Snapshot,
   type WorkspaceStatus,
@@ -54,9 +69,29 @@ function fixtureResult<T>(
   return envelope.result;
 }
 
+function fixtureArray<T>(
+  raw: unknown,
+  parse: (value: unknown, field: string) => T,
+): T[] {
+  return fixtureResult(raw, (value, field) => {
+    if (!Array.isArray(value)) {
+      throw new Error(`${field}: expected array`);
+    }
+    return value.map((entry, index) => parse(entry, `${field}[${index}]`));
+  });
+}
+
 export const fixtureStatus = (): WorkspaceStatus =>
   fixtureResult(statusFixture, parseWorkspaceStatus);
 export const fixtureSnapshot = (): Snapshot => fixtureResult(snapshotFixture, parseSnapshot);
+export const fixtureInstallations = (): ListedInstallation[] =>
+  fixtureArray(installationsFixture, parseListedInstallation);
+export const fixtureProfileHeaders = (): ProfileHeader[] =>
+  fixtureArray(profileHeadersFixture, parseProfileHeader);
+export const fixtureProfileView = (): ProfileView =>
+  fixtureResult(profileViewFixture, parseProfileView);
+export const fixtureInstallationScan = (): InstallationScan =>
+  fixtureResult(installationScanFixture, parseInstallationScan);
 export const fixturePrepared = (): Prepared => fixtureResult(preparedFixture, parsePrepared);
 export const fixturePreview = (): Preview => fixtureResult(previewFixture, parsePreview);
 export const fixtureOperation = (): Operation => fixtureResult(operationFixture, parseOperation);
@@ -78,11 +113,92 @@ function reordered(members: Member[], memberIds: readonly string[]): Member[] {
   return ordered.length === members.length ? ordered : members;
 }
 
+function nextMemberId(view: ProfileView): string {
+  let max = 0n;
+  for (const row of view.rows) {
+    const value = BigInt(row.memberId);
+    if (value > max) {
+      max = value;
+    }
+  }
+  return (max + 1n).toString();
+}
+
+/** Apply one tagged edit the way the workspace would, for stub sequencing. */
+function applyEdit(view: ProfileView, edit: ModlistEdit): ProfileView {
+  let rows = view.rows.map((row) => ({ ...row }));
+  switch (edit.kind) {
+    case 'set_member':
+      rows = rows.map((row) =>
+        row.memberId === edit.memberId ? { ...row, ...edit.patch } : row,
+      );
+      break;
+    case 'set_enabled': {
+      const ids = new Set(edit.memberIds);
+      rows = rows.map((row) =>
+        ids.has(row.memberId) && row.kind === 'mod'
+          ? { ...row, enabled: edit.enabled }
+          : row,
+      );
+      break;
+    }
+    case 'remove': {
+      const ids = new Set(edit.memberIds);
+      rows = rows.filter((row) => !ids.has(row.memberId));
+      break;
+    }
+    case 'create_empty': {
+      const id = nextMemberId(view);
+      rows.push({
+        kind: 'mod',
+        memberId: id,
+        modId: id,
+        name: edit.name,
+        enabled: true,
+        notes: '',
+        url: '',
+      });
+      break;
+    }
+    case 'add_separator':
+      rows.push({
+        kind: 'separator',
+        memberId: nextMemberId(view),
+        name: edit.name,
+        locked: false,
+      });
+      break;
+    case 'set_separator':
+      rows = rows.map((row) =>
+        row.memberId === edit.memberId ? { ...row, ...edit.patch } : row,
+      );
+      break;
+    case 'remove_separator':
+      rows = rows.filter((row) => row.memberId !== edit.memberId);
+      break;
+    case 'reorder': {
+      const byId = new Map(rows.map((row) => [row.memberId, row]));
+      const ordered = edit.memberIds
+        .map((id) => byId.get(id))
+        .filter((row): row is ProfileView['rows'][number] => row !== undefined);
+      rows = ordered.length === rows.length ? ordered : rows;
+      break;
+    }
+  }
+  return {
+    ...view,
+    modlistAt: 'dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd',
+    rows,
+  };
+}
+
 export function createStubTransport(overrides: Partial<WorkspaceTransport> = {}): {
   transport: WorkspaceTransport;
   calls: RecordedCall[];
 } {
   const calls: RecordedCall[] = [];
+  let currentView = fixtureProfileView();
+  let currentHeaders = fixtureProfileHeaders();
   function record(command: Command, args?: Record<string, unknown>) {
     calls.push(args === undefined ? { command } : { command, args });
   }
@@ -103,6 +219,64 @@ export function createStubTransport(overrides: Partial<WorkspaceTransport> = {})
     async status() {
       record('status');
       return { ok: true, result: fixtureStatus() };
+    },
+    async scanInstallations() {
+      record('scan_installations');
+      return { ok: true, result: fixtureInstallationScan() };
+    },
+    async listInstallations() {
+      record('list_installations');
+      return { ok: true, result: fixtureInstallations() };
+    },
+    async selectInstallation(installationId) {
+      record('select_installation', { installationId });
+      return { ok: true, result: fixtureStatus() };
+    },
+    async listProfiles(installationId) {
+      record('list_profiles', { installationId });
+      return { ok: true, result: currentHeaders };
+    },
+    async profileView(profileId) {
+      record('profile_view', { profileId });
+      return { ok: true, result: currentView };
+    },
+    async selectProfile(installationId, profileId) {
+      record('select_profile', { installationId, profileId });
+      return { ok: true, result: currentView };
+    },
+    async createProfile(installationId, name) {
+      record('create_profile', { installationId, name });
+      return { ok: true, result: { ...currentView, profile: { ...currentView.profile, name } } };
+    },
+    async copyProfile(profileId, name) {
+      record('copy_profile', { profileId, name });
+      return { ok: true, result: { ...currentView, profile: { ...currentView.profile, name } } };
+    },
+    async editProfile(profileId, at, patch: HeaderPatch) {
+      record('edit_profile', { profileId, at, patch });
+      currentHeaders = currentHeaders.map((header) =>
+        header.id === profileId ? { ...header, ...patch } : header,
+      );
+      return {
+        ok: true,
+        result: { ...currentView.profile, ...patch },
+      };
+    },
+    async removeProfile(profileId, at) {
+      record('remove_profile', { profileId, at });
+      currentHeaders = currentHeaders.filter((header) => header.id !== profileId);
+      return {
+        ok: true,
+        result: {
+          removedProfileId: profileId,
+          selectedProfileId: currentHeaders[0]?.id ?? profileId,
+        } satisfies RemovedProfile,
+      };
+    },
+    async editModlist(profileId, at, edit) {
+      record('edit_modlist', { profileId, at, edit });
+      currentView = applyEdit(currentView, edit);
+      return { ok: true, result: currentView };
     },
     async importPreview(selectionId, profileId, atRevision, target: ImportTarget) {
       record('import_preview', { selectionId, profileId, atRevision, target });

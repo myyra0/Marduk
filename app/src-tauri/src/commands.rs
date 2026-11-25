@@ -3,8 +3,9 @@ use std::sync::Mutex;
 use std::sync::mpsc;
 
 use marduk_workspace::{
-    Code, Envelope, LaunchDiscard, LaunchIntent, LaunchRecord, Op, Operation, Prepared, Preview,
-    Progress, Purpose, Request, RestoreResult, SelectionId, Snapshot, WireError, Workspace,
+    Code, Envelope, InstallationScan, LaunchDiscard, LaunchIntent, LaunchRecord,
+    ListedInstallation, Op, Operation, Prepared, Preview, ProfileHeader, ProfileView, Progress,
+    Purpose, RemovedProfile, Request, RestoreResult, SelectionId, Snapshot, WireError, Workspace,
     WorkspaceStatus,
 };
 use serde::Serialize;
@@ -136,6 +137,127 @@ pub fn setup(selection_id: String, state: State<'_, DesktopState>) -> Envelope<W
 #[tauri::command(async)]
 pub fn status(state: State<'_, DesktopState>) -> Envelope<WorkspaceStatus> {
     state.dispatch(Request::new(Op::Status, json!({})))
+}
+
+/// Read Steam's observations and mint one-use handles for the candidates.
+/// Nothing is registered or selected.
+#[tauri::command(async)]
+pub fn scan_installations(state: State<'_, DesktopState>) -> Envelope<InstallationScan> {
+    state.dispatch(Request::new(Op::ScanInstallations, json!({})))
+}
+
+#[tauri::command(async)]
+pub fn list_installations(
+    state: State<'_, DesktopState>,
+) -> Envelope<Vec<ListedInstallation>> {
+    state.dispatch(Request::new(Op::ListInstallations, json!({})))
+}
+
+#[tauri::command(async)]
+pub fn select_installation(
+    installation_id: String,
+    state: State<'_, DesktopState>,
+) -> Envelope<WorkspaceStatus> {
+    state.dispatch(Request::new(
+        Op::SelectInstallation,
+        json!({ "installationId": installation_id }),
+    ))
+}
+
+#[tauri::command(async)]
+pub fn list_profiles(
+    installation_id: String,
+    state: State<'_, DesktopState>,
+) -> Envelope<Vec<ProfileHeader>> {
+    state.dispatch(Request::new(
+        Op::ListProfiles,
+        json!({ "installationId": installation_id }),
+    ))
+}
+
+#[tauri::command(async)]
+pub fn profile_view(
+    profile_id: String,
+    state: State<'_, DesktopState>,
+) -> Envelope<ProfileView> {
+    state.dispatch(Request::new(
+        Op::ProfileView,
+        json!({ "profileId": profile_id }),
+    ))
+}
+
+#[tauri::command(async)]
+pub fn select_profile(
+    installation_id: String,
+    profile_id: String,
+    state: State<'_, DesktopState>,
+) -> Envelope<ProfileView> {
+    state.dispatch(Request::new(
+        Op::SelectProfile,
+        json!({ "installationId": installation_id, "profileId": profile_id }),
+    ))
+}
+
+#[tauri::command(async)]
+pub fn create_profile(
+    installation_id: String,
+    name: String,
+    state: State<'_, DesktopState>,
+) -> Envelope<ProfileView> {
+    state.dispatch(Request::new(
+        Op::CreateProfile,
+        json!({ "installationId": installation_id, "name": name }),
+    ))
+}
+
+#[tauri::command(async)]
+pub fn copy_profile(
+    profile_id: String,
+    name: String,
+    state: State<'_, DesktopState>,
+) -> Envelope<ProfileView> {
+    state.dispatch(Request::new(
+        Op::CopyProfile,
+        json!({ "profileId": profile_id, "name": name }),
+    ))
+}
+
+#[tauri::command(async)]
+pub fn edit_profile(
+    profile_id: String,
+    at: String,
+    patch: serde_json::Value,
+    state: State<'_, DesktopState>,
+) -> Envelope<ProfileHeader> {
+    state.dispatch(Request::new(
+        Op::EditProfile,
+        json!({ "profileId": profile_id, "at": at, "patch": patch }),
+    ))
+}
+
+#[tauri::command(async)]
+pub fn remove_profile(
+    profile_id: String,
+    at: String,
+    state: State<'_, DesktopState>,
+) -> Envelope<RemovedProfile> {
+    state.dispatch(Request::new(
+        Op::RemoveProfile,
+        json!({ "profileId": profile_id, "at": at }),
+    ))
+}
+
+#[tauri::command(async)]
+pub fn edit_modlist(
+    profile_id: String,
+    at: String,
+    edit: serde_json::Value,
+    state: State<'_, DesktopState>,
+) -> Envelope<ProfileView> {
+    state.dispatch(Request::new(
+        Op::EditModlist,
+        json!({ "profileId": profile_id, "at": at, "edit": edit }),
+    ))
 }
 
 #[tauri::command(async)]
@@ -458,6 +580,52 @@ mod tests {
         match envelope {
             Envelope::Error { error } => assert_eq!(error.code, Code::TargetUnavailable),
             Envelope::Ok { .. } => panic!("recover must not simulate a clean unbound root"),
+        }
+    }
+
+    #[test]
+    fn list_installations_on_an_empty_catalog_is_empty() {
+        let (_dir, state) = state();
+        let envelope: Envelope<Vec<ListedInstallation>> =
+            state.dispatch(Request::new(Op::ListInstallations, json!({})));
+        match envelope {
+            Envelope::Ok { result } => assert!(result.is_empty()),
+            Envelope::Error { error } => panic!("list failed: {}", error.code.as_str()),
+        }
+    }
+
+    #[test]
+    fn unknown_installation_and_profile_ids_are_typed_refusals() {
+        let (_dir, state) = state();
+        let selected: Envelope<WorkspaceStatus> = state.dispatch(Request::new(
+            Op::SelectInstallation,
+            json!({ "installationId": "1" }),
+        ));
+        match selected {
+            Envelope::Error { error } => assert_eq!(error.code, Code::InvalidRequest),
+            Envelope::Ok { .. } => panic!("an unknown installation must not be selected"),
+        }
+
+        let profile: Envelope<ProfileView> = state.dispatch(Request::new(
+            Op::ProfileView,
+            json!({ "profileId": "1" }),
+        ));
+        match profile {
+            Envelope::Error { error } => assert_eq!(error.code, Code::InvalidRequest),
+            Envelope::Ok { .. } => panic!("an unknown profile must not be read"),
+        }
+
+        let edit: Envelope<ProfileView> = state.dispatch(Request::new(
+            Op::EditModlist,
+            json!({
+                "profileId": "1",
+                "at": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+                "edit": { "kind": "set_enabled", "memberIds": ["2"], "enabled": true },
+            }),
+        ));
+        match edit {
+            Envelope::Error { error } => assert_eq!(error.code, Code::InvalidRequest),
+            Envelope::Ok { .. } => panic!("an unknown profile must not be edited"),
         }
     }
 }

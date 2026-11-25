@@ -2,9 +2,13 @@ import type { Channel } from '@tauri-apps/api/core';
 import { describe, expect, it, vi } from 'vitest';
 
 import errorStalePlan from './fixtures/error-stale-plan.json';
+import installationScanFixture from './fixtures/installation-scan.json';
+import installationsFixture from './fixtures/installations.json';
 import operationFixture from './fixtures/operation.json';
 import preparedFixture from './fixtures/prepared.json';
 import previewFixture from './fixtures/preview.json';
+import profileHeadersFixture from './fixtures/profile-headers.json';
+import profileViewFixture from './fixtures/profile-view.json';
 import progressFixture from './fixtures/progress.json';
 import restoreFixture from './fixtures/restore-no-active.json';
 import snapshotFixture from './fixtures/snapshot.json';
@@ -48,6 +52,98 @@ describe('Tauri transport', () => {
       expect(envelope.result.profile!.revision).toBe('0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef');
       expect(envelope.result.profile!.members[0].id).toBe('9007199254740997');
     }
+  });
+
+  it('maps installation and profile commands to their exact DTO arguments', async () => {
+    const at = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+    const revision = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
+    const invoke = vi.fn<InvokeFn>(async (command) => {
+      switch (command) {
+        case 'scan_installations':
+          return installationScanFixture;
+        case 'list_installations':
+          return installationsFixture;
+        case 'list_profiles':
+          return profileHeadersFixture;
+        case 'profile_view':
+        case 'select_profile':
+        case 'create_profile':
+        case 'copy_profile':
+        case 'edit_modlist':
+          return profileViewFixture;
+        case 'edit_profile':
+          return { ok: true, result: profileHeadersFixture.result[0] };
+        case 'remove_profile':
+          return {
+            ok: true,
+            result: {
+              removedProfileId: '9007199254741011',
+              selectedProfileId: '9007199254740995',
+            },
+          };
+        default:
+          return statusFixture;
+      }
+    });
+    const transport = createTauriTransport(invoke);
+
+    await transport.scanInstallations();
+    await transport.listInstallations();
+    await transport.selectInstallation('9007199254740993');
+    await transport.listProfiles('9007199254740993');
+    await transport.profileView('9007199254740995');
+    await transport.selectProfile('9007199254740993', '9007199254740995');
+    await transport.createProfile('9007199254740993', 'Testing');
+    await transport.copyProfile('9007199254740995', 'Testing copy');
+    await transport.editProfile('9007199254740995', at, { name: 'Renamed' });
+    await transport.removeProfile('9007199254741011', at);
+    await transport.editModlist('9007199254740995', revision, {
+      kind: 'set_enabled',
+      memberIds: ['9007199254740997'],
+      enabled: false,
+    });
+
+    expect(invoke).toHaveBeenNthCalledWith(1, 'scan_installations');
+    expect(invoke).toHaveBeenNthCalledWith(2, 'list_installations');
+    expect(invoke).toHaveBeenNthCalledWith(3, 'select_installation', {
+      installationId: '9007199254740993',
+    });
+    expect(invoke).toHaveBeenNthCalledWith(4, 'list_profiles', {
+      installationId: '9007199254740993',
+    });
+    expect(invoke).toHaveBeenNthCalledWith(5, 'profile_view', {
+      profileId: '9007199254740995',
+    });
+    expect(invoke).toHaveBeenNthCalledWith(6, 'select_profile', {
+      installationId: '9007199254740993',
+      profileId: '9007199254740995',
+    });
+    expect(invoke).toHaveBeenNthCalledWith(7, 'create_profile', {
+      installationId: '9007199254740993',
+      name: 'Testing',
+    });
+    expect(invoke).toHaveBeenNthCalledWith(8, 'copy_profile', {
+      profileId: '9007199254740995',
+      name: 'Testing copy',
+    });
+    expect(invoke).toHaveBeenNthCalledWith(9, 'edit_profile', {
+      profileId: '9007199254740995',
+      at,
+      patch: { name: 'Renamed' },
+    });
+    expect(invoke).toHaveBeenNthCalledWith(10, 'remove_profile', {
+      profileId: '9007199254741011',
+      at,
+    });
+    expect(invoke).toHaveBeenNthCalledWith(11, 'edit_modlist', {
+      profileId: '9007199254740995',
+      at: revision,
+      edit: {
+        kind: 'set_enabled',
+        memberIds: ['9007199254740997'],
+        enabled: false,
+      },
+    });
   });
 
   it('passes only typed IDs and revisions for reorder', async () => {

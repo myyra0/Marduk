@@ -11,33 +11,46 @@ import { Channel, invoke as tauriInvoke } from '@tauri-apps/api/core';
 import {
   CLIENT_DEPLOY_SETTINGS,
   parseEnvelope,
+  parseInstallationScan,
   parseLaunchDiscard,
   parseLaunchIntent,
   parseLaunchRecord,
+  parseListedInstallation,
   parseOperation,
   parseDiscarded,
   parsePrepared,
   parsePreview,
+  parseProfileHeader,
+  parseProfileView,
   parseProgress,
   parseRecover,
+  parseRemovedProfile,
   parseRestoreResult,
   parseSelection,
   parseSnapshot,
   parseWorkspaceStatus,
+  WireFormatError,
   type ClientDeploySettings,
   type Envelope,
+  type HeaderPatch,
   type Id,
+  type InstallationScan,
+  type ListedInstallation,
   type LaunchDiscard,
   type LaunchIntent,
   type LaunchRecord,
+  type ModlistEdit,
   type Operation,
   type PhysicalMode,
   type Discarded,
   type ImportTarget,
   type Prepared,
   type Preview,
+  type ProfileHeader,
+  type ProfileView,
   type Progress,
   type Recover,
+  type RemovedProfile,
   type RestoreResult,
   type Revision,
   type Selection,
@@ -51,11 +64,22 @@ export const COMMANDS = [
   'pick_zip',
   'setup',
   'status',
+  'scan_installations',
+  'list_installations',
+  'select_installation',
   'import_preview',
   'import_apply',
   'import_discard',
   'reinstall_preview',
   'order',
+  'list_profiles',
+  'profile_view',
+  'select_profile',
+  'create_profile',
+  'copy_profile',
+  'edit_profile',
+  'remove_profile',
+  'edit_modlist',
   'deploy_preview',
   'deploy_apply',
   'restore',
@@ -98,6 +122,10 @@ export interface WorkspaceTransport {
   pickZip(): Promise<Envelope<Selection | null>>;
   setup(selectionId: Id): Promise<Envelope<WorkspaceStatus>>;
   status(): Promise<Envelope<WorkspaceStatus>>;
+  /** Read-only Steam scan; candidates carry one-use picker handles. */
+  scanInstallations(): Promise<Envelope<InstallationScan>>;
+  listInstallations(): Promise<Envelope<ListedInstallation[]>>;
+  selectInstallation(installationId: Id): Promise<Envelope<WorkspaceStatus>>;
   importPreview(
     selectionId: Id,
     profileId: Id,
@@ -113,6 +141,22 @@ export interface WorkspaceTransport {
   importApply(importId: Id): Promise<Envelope<Snapshot>>;
   importDiscard(importId: Id): Promise<Envelope<Discarded>>;
   order(atRevision: Revision, memberIds: readonly Id[]): Promise<Envelope<Snapshot>>;
+  listProfiles(installationId: Id): Promise<Envelope<ProfileHeader[]>>;
+  profileView(profileId: Id): Promise<Envelope<ProfileView>>;
+  selectProfile(installationId: Id, profileId: Id): Promise<Envelope<ProfileView>>;
+  createProfile(installationId: Id, name: string): Promise<Envelope<ProfileView>>;
+  copyProfile(profileId: Id, name: string): Promise<Envelope<ProfileView>>;
+  editProfile(
+    profileId: Id,
+    at: Revision,
+    patch: HeaderPatch,
+  ): Promise<Envelope<ProfileHeader>>;
+  removeProfile(profileId: Id, at: Revision): Promise<Envelope<RemovedProfile>>;
+  editModlist(
+    profileId: Id,
+    at: Revision,
+    edit: ModlistEdit,
+  ): Promise<Envelope<ProfileView>>;
   /** Physical review requires the installation's one supported mode. */
   deployPreview(
     atRevision: Revision,
@@ -145,6 +189,13 @@ export interface WorkspaceTransport {
 }
 
 export type ChannelFactory = <T>() => Channel<T>;
+
+function array(value: unknown, field: string): unknown[] {
+  if (!Array.isArray(value)) {
+    throw new WireFormatError(`${field}: expected array`);
+  }
+  return value;
+}
 
 const defaultChannel: ChannelFactory = <T>() => new Channel<T>();
 
@@ -207,6 +258,15 @@ export function createTauriTransport(
     pickZip: () => request('pick_zip', undefined, parseSelection),
     setup: (selectionId) => request('setup', { selectionId }, parseWorkspaceStatus),
     status: () => request('status', undefined, parseWorkspaceStatus),
+    scanInstallations: () => request('scan_installations', undefined, parseInstallationScan),
+    listInstallations: () =>
+      request('list_installations', undefined, (value, field) =>
+        array(value, field).map((entry, index) =>
+          parseListedInstallation(entry, `${field}[${index}]`),
+        ),
+      ),
+    selectInstallation: (installationId) =>
+      request('select_installation', { installationId }, parseWorkspaceStatus),
     importPreview: (selectionId, profileId, atRevision, target) =>
       request('import_preview', { selectionId, profileId, atRevision, target }, parsePrepared),
     reinstallPreview: (selectionId, profileId, atRevision, memberId) =>
@@ -220,6 +280,25 @@ export function createTauriTransport(
       request('import_discard', { importId }, parseDiscarded),
     order: (atRevision, memberIds) =>
       request('order', { atRevision, memberIds: [...memberIds] }, parseSnapshot),
+    listProfiles: (installationId) =>
+      request('list_profiles', { installationId }, (value, field) =>
+        array(value, field).map((entry, index) =>
+          parseProfileHeader(entry, `${field}[${index}]`),
+        ),
+      ),
+    profileView: (profileId) => request('profile_view', { profileId }, parseProfileView),
+    selectProfile: (installationId, profileId) =>
+      request('select_profile', { installationId, profileId }, parseProfileView),
+    createProfile: (installationId, name) =>
+      request('create_profile', { installationId, name }, parseProfileView),
+    copyProfile: (profileId, name) =>
+      request('copy_profile', { profileId, name }, parseProfileView),
+    editProfile: (profileId, at, patch) =>
+      request('edit_profile', { profileId, at, patch }, parseProfileHeader),
+    removeProfile: (profileId, at) =>
+      request('remove_profile', { profileId, at }, parseRemovedProfile),
+    editModlist: (profileId, at, edit) =>
+      request('edit_modlist', { profileId, at, edit }, parseProfileView),
     deployPreview: async (atRevision, mode, settings) =>
       request(
         'deploy_preview',
