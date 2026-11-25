@@ -317,8 +317,8 @@ two-volume evidence.
 | `cargo check --workspace --all-targets --locked` | `EXIT=0`; the Windows-only `native_deployment` and `settings_windows` targets compile. |
 | `cargo test --workspace --locked --no-fail-fast` | `EXIT=0`; no suite failed. `client_modes` 3 passed; `settings_windows_two_volumes` ignored (no `D:`); `m2_settings` reports 0 tests because that workspace suite is Linux-only. |
 
-Windows settings deploy + restore were executed later at `0a5c88f` (see the H01 row above);
-Windows capture/save-back remains not run. This compile/runtime lane is not evidence for that row.
+Windows settings deploy/restore and INI capture/save-back were executed later at `bf0fa8a` (see the
+H01 row above). This compile/runtime lane is not evidence for that row.
 
 ### Windows compile and runtime at `af8e7e4`
 
