@@ -40,6 +40,7 @@ export const CODES = [
   'InvalidProfileFile',
   'ProfileLocked',
   'ProfileInUse',
+  'UnsupportedInstaller',
 ] as const;
 
 export type Code = (typeof CODES)[number];
@@ -50,6 +51,7 @@ export const LIMIT_KINDS = [
   'Entries',
   'FileBytes',
   'TotalBytes',
+  'DecoderMemory',
 ] as const;
 
 export type LimitKind = (typeof LIMIT_KINDS)[number];
