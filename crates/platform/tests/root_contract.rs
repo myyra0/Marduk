@@ -486,6 +486,10 @@ fn creating_resolver_adds_missing_parents_under_the_data_root() {
             Ok(TargetObservation::Absent)
         ));
         assert!(install.join("Data/brandnew/deep").is_dir());
+        let created_parent = target.parent_identity().clone();
+        let existing =
+            resolve_existing_parent(&binding, &relative("brandnew/deep/new.dds")).unwrap();
+        assert_eq!(existing.parent_identity(), &created_parent);
     }
     assert!(matches!(
         fs::symlink_metadata(install.join("Data/brandnew/deep")).unwrap().file_type(),

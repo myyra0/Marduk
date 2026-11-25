@@ -1101,6 +1101,14 @@ fn deploy_creates_missing_parent_directories_and_restore_removes_the_file() {
     assert!(!fixture.target("brandnew").exists());
 
     let preview = fixture.preview(&revision);
+    assert!(
+        fixture.target("brandnew/deep").is_dir(),
+        "the reviewed preview creates the missing empty parent"
+    );
+    assert!(
+        !fixture.target(relative).exists(),
+        "preview publishes no file"
+    );
     assert_eq!(
         preview["files"],
         json!([{ "target": { "role": "data", "path": relative }, "winner": imported["members"][0]["id"], "candidates": [imported["members"][0]["id"]], "needsBackup": false }])

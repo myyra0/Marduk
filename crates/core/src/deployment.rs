@@ -342,7 +342,7 @@ fn map_resolve_error(error: ResolveError) -> DeployError {
 /// Validate the exact snapshot, roots, sources and destinations, then persist a
 /// plan. No file is written and no operation is claimed; the adapter may create
 /// missing empty destination directories so the reviewed parent identity is the
-/// directory the effect will use ([ADR 0011](../../../docs/adr/0011-m2-file-backed-resolution.md)).
+/// directory the effect will use ([ADR 0012](../../../docs/adr/0012-preview-parent-creation.md)).
 ///
 /// This M1 entry point records [`DeploymentMode::Copy`]. The explicit-mode
 /// boundary is [`preview_deployment_mode`].

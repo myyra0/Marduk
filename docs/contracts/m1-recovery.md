@@ -4,7 +4,7 @@
 
 ## Keep the first slice small
 
-One existing `Data` root, one physical deployment generation, copy only. A first deployment may add files inside existing parent directories and replace regular files; it does not create target directories. If a parent is missing, the reviewed plan refuses before writes. Directory creation/cleanup and applying a second generation without restoring first belong to M2-D01, not to the instructions for Beam implementing M1. No extra roots, link creation, elevated privileges, game-specific post-effects or automatic “try a different filesystem” fallback.
+One existing `Data` root, one physical deployment generation, copy only. A first deployment may add files inside existing parent directories and replace regular files; it does not create target directories. If a parent is missing, the reviewed plan refuses before writes. Directory creation/cleanup and applying a second generation without restoring first belong to M2-D01, not to the instructions for Beam implementing M1. **M2 amendment:** the shipped Linux physical adapter (hardlink and internal copy) creates missing empty parents per [ADR 0012](../adr/0012-preview-parent-creation.md); the M1 oracle below remains the fault-model contract for the copy-only slice, not the M2 physical route. No extra roots, link creation, elevated privileges, game-specific post-effects or automatic “try a different filesystem” fallback.
 
 This is simpler than trying to define one journal for every link, overlay and game operation before proving any of them. The core sees checked intents and outcomes, not native API names. Expanding the presented mode or roots later still uses these ownership, durability and conflict rules.
 
@@ -137,6 +137,6 @@ Use `Data/textures/winner.dds = base\n`, `Data/untouched.txt = keep\n` and optio
 | `restart_preserves_external_edit_and_backup` | An external `edit\n` at the target is not replaced; original `base\n` remains recoverable, repeat observes `RecoveryConflict`, and no write is attempted on that target on retry. |
 | `wrong_volume_waits` | On a valid-looking path to a different root, recover reports `TargetUnavailable` without reading/writing that root; restore evidence remains retained. |
 | `unknown_external_file_is_not_removed` | External file at a recorded absent/then-managed path cannot be unlinked by matching a pathname or a new file with the same bytes. Preserve it and block automatic resolution. |
-| `missing_parent_is_refused_before_effects` | Only existing parents are in M1. Reject the whole plan without creating earlier unrelated planned files or directories. |
+| `missing_parent_is_refused_before_effects` | M1 copy-only model: only existing parents; reject the whole plan without creating earlier unrelated planned files or directories. The M2 Linux physical adapter amends this per ADR 0012; this row is not its native oracle. |
 
 `cargo test -p marduk-core --test recovery` is the logical/fault-model check. R03 independently verifies native effects and storage namespace persistence; R04 cuts real child processes and performs the approved VM power-off runs on named ext4, Btrfs and native NTFS configurations. Neither a fake model nor another configuration can satisfy those gates. Keep unfinished evidence visible rather than lowering the recovery requirement.
