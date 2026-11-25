@@ -159,6 +159,12 @@ Use only these models. Select the exact configured ID and high effort for each d
 - Convergence is monotonic: each round reduces surface area or it does not happen. Never relocate complexity and call it a fix.
 - When the owner has accepted an issue or a scope, a reviewer may check that the code and docs match the ruling, but may not re-open the ruling without new evidence of ordinary-use harm.
 
+## Change scope
+
+- Do not overengineer, but do not confuse that with "minimal". Fix every real, reachable defect completely and correctly; a smaller partial fix is worse than a slightly larger correct one.
+- Do not build for cases that cannot happen in ordinary use or after a crash at a point a normal operation reaches. That excludes speculative abstractions, future-proof interfaces, extra configuration, test-only hooks, and machinery for same-privilege races, planted files, pid/reuse collisions or power-loss-only states. Record such a case once as a residual.
+- A fix that introduces a new abstraction or configuration must name the ordinary-use requirement that needs it; otherwise reuse existing code or remove the feature.
+
 ## Docs (sources of truth; update, don't duplicate)
 
 `GLOSSARY.md` (terms), `docs/PLAN.md` (roadmap), `docs/inventory.md` (parity and evidence), `docs/architecture.md` (design and gates),
