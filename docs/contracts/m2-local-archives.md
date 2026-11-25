@@ -1,6 +1,6 @@
 # M2-I01: local archive admission and install
 
-**Status:** Historical reader/variant proposal. The [M2 design](../superpowers/specs/2026-11-23-m2-desktop-essentials-design.md#archives) owns M2 format scope. Do not qualify the exploratory matrix below for M2. [M1-C02](m1-zip-library.md) owns baseline ZIP safety.
+**Status:** Implemented by M2-I01 at `9489a6f`; the [packet brief](../superpowers/plans/m2/i01-local-install.md) and [run evidence](../research/m2-native-results.md#i01--local-archives-and-installation) own the delivered variants and acceptance. The exploratory matrix below remains historical; unlisted variants are not qualified by it. [M1-C02](m1-zip-library.md) owns baseline ZIP safety.
 
 ## Freeze one reader per qualified variant
 

@@ -1,7 +1,8 @@
 # M2-I01 worker brief: local install
 
-**Status:** dispatched 2026-11-25. Reader gate recorded in
-[M2 native results](../../../research/m2-native-results.md#i01-reader-gate).
+**Status:** Accepted 2026-11-25 (`9489a6f`). Reader gate recorded in
+[M2 native results](../../../research/m2-native-results.md#i01-reader-gate); final runs in
+[the I01 section](../../../research/m2-native-results.md#i01--local-archives-and-installation).
 
 **Dispatch gate:** P01 accepted. The planner records pinned versions/features, Linux/Windows build results, license compatibility, and the 7z memory-bound witness before dispatch. Candidate readers are `sevenz-rust2`, `tar`, the existing `flate2`, and maintained Rust bzip2/xz decoders. A failed reader gate stops only its dependent work; the worker does not pick a replacement or silently drop a required format. No RAR, shell extractor, fallback chain, or FOMOD/BAIN engine.
 
