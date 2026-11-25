@@ -110,7 +110,9 @@ fn ordinary_absolute(path: &Path) -> Result<PathBuf, crate::RootError> {
     if absolute.components().any(|component| {
         !matches!(
             component,
-            std::path::Component::Normal(_) | std::path::Component::RootDir
+            std::path::Component::Prefix(_)
+                | std::path::Component::Normal(_)
+                | std::path::Component::RootDir
         )
     }) {
         return Err(crate::RootError::UnsupportedTarget(
