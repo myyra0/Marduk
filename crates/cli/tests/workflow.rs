@@ -526,6 +526,22 @@ fn id_and_revision_syntax_stops_at_the_signed_boundary() {
     let fixture = Fixture::new();
     let output = fixture.run(&["setup", "--game-dir", fixture.game_dir(), "--json"]);
     assert_eq!(output.status.code(), Some(0));
+    let token = envelope(&output)["result"]["profile"]["revision"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    // A valid token with an in-range ID parses the ID and refuses the incomplete
+    // permutation, proving the large positive value was not rejected as syntax.
+    let output = fixture.run(&[
+        "order",
+        "--at-revision",
+        &token,
+        "9223372036854775807",
+        "--json",
+    ]);
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(code(&envelope(&output)), "InvalidOrder");
 
     // A revision is a 64-character lowercase hex token, not a decimal sequence.
     for arguments in [

@@ -361,8 +361,10 @@ describe('workspace shell', () => {
     const base = statusWithImport();
     const later: WorkspaceStatus = {
       ...base,
-      profile: { ...base.profile!, revision: '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef' },
+      profile: { ...base.profile!, revision: 'fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210' },
     };
+    expect(later.profile!.revision).toHaveLength(64);
+    expect(later.profile!.revision).not.toBe(base.profile!.revision);
     let advanced = false;
     const status = vi.fn<WorkspaceTransport['status']>(async () => ({
       ok: true,
@@ -382,7 +384,7 @@ describe('workspace shell', () => {
     await user.click(screen.getByRole('button', { name: /Preview ZIP/ }));
     await user.click(await screen.findByRole('button', { name: /Apply import/ }));
 
-    expect(await screen.findByText(/revision 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef/)).toBeInTheDocument();
+    expect(await screen.findByText(/revision fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210/)).toBeInTheDocument();
     expect(status.mock.calls.length).toBeGreaterThan(1);
   });
 

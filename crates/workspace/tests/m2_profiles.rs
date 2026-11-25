@@ -13,6 +13,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use marduk_workspace::{Code, Envelope, Request, Workspace};
+use rusqlite::Connection;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tempfile::TempDir;
@@ -1988,4 +1989,235 @@ fn post_intent_failure_is_not_replayed_or_reclaimed() {
         "a possibly published folder is kept, never reclaimed"
     );
     assert_eq!(read(&moved_dir.join("synthetic.txt")), b"fixture bytes");
+}
+
+fn imports_count(app: &Path) -> i64 {
+    Connection::open(app.join("catalog.sqlite3"))
+        .unwrap()
+        .query_row("SELECT count(*) FROM imports", [], |row| row.get(0))
+        .unwrap()
+}
+
+#[test]
+fn import_apply_refuses_a_profile_selected_after_preview() {
+    let mut fixture = Fixture::new();
+    let installation = setup(&mut fixture);
+    let workspace = &mut fixture.workspace;
+    let a = create_profile(workspace, &installation, "A");
+    let a_id = a["profile"]["id"].as_str().unwrap().to_owned();
+    ok(
+        workspace,
+        "select_profile",
+        json!({ "installationId": installation, "profileId": a_id }),
+    );
+    let zip_path = fixture.temp.path().join("selection.zip");
+    fs::write(
+        &zip_path,
+        ClassicZip::new(&[Record::file(b"selection.txt", b"bytes")]).bytes,
+    )
+    .unwrap();
+    let at_revision = token(workspace);
+    let prepared = ok(
+        workspace,
+        "import_preview",
+        json!({
+            "zip": zip_path.to_str().unwrap(),
+            "name": "Selection",
+            "atRevision": at_revision,
+        }),
+    );
+    let import_id = prepared["id"].as_str().unwrap().to_owned();
+    let before_modlist = read(&profile_file(&fixture.app, &a_id, "modlist.toml"));
+    let before_mods: Vec<String> = fs::read_dir(fixture.app.join("mods"))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+
+    let b = create_profile(workspace, &installation, "B");
+    let b_id = b["profile"]["id"].as_str().unwrap().to_owned();
+    ok(
+        workspace,
+        "select_profile",
+        json!({ "installationId": installation, "profileId": b_id }),
+    );
+    expect_error(
+        workspace,
+        "import_apply",
+        json!({ "importId": import_id }),
+        Code::StalePlan.as_str(),
+    );
+    assert_eq!(
+        read(&profile_file(&fixture.app, &a_id, "modlist.toml")),
+        before_modlist
+    );
+    let after_mods: Vec<String> = fs::read_dir(fixture.app.join("mods"))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(after_mods.len(), before_mods.len(), "no mod folder moved");
+}
+
+#[test]
+fn locked_profile_preview_reserves_no_stage() {
+    let mut fixture = Fixture::new();
+    let installation = setup(&mut fixture);
+    let workspace = &mut fixture.workspace;
+    let headers = ok(
+        workspace,
+        "list_profiles",
+        json!({ "installationId": installation }),
+    );
+    let profile = headers[0]["id"].as_str().unwrap().to_owned();
+    let revision = token(workspace);
+    ok(
+        workspace,
+        "edit_profile",
+        json!({
+            "profileId": profile,
+            "at": headers[0]["at"],
+            "patch": { "locked": true },
+        }),
+    );
+    let zip_path = fixture.temp.path().join("locked.zip");
+    fs::write(
+        &zip_path,
+        ClassicZip::new(&[Record::file(b"locked.txt", b"bytes")]).bytes,
+    )
+    .unwrap();
+    expect_error(
+        workspace,
+        "import_preview",
+        json!({
+            "zip": zip_path.to_str().unwrap(),
+            "name": "Locked",
+            "atRevision": revision,
+        }),
+        Code::ProfileLocked.as_str(),
+    );
+    assert_eq!(imports_count(&fixture.app), 0, "no import row was reserved");
+    assert_eq!(
+        fs::read_dir(fixture.app.join("revisions"))
+            .map(|entries| entries.count())
+            .unwrap_or(0),
+        0,
+        "no stage directory was created"
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn baseline_skips_owned_settings_and_reports_malformed_modlist() {
+    let temp = tempfile::tempdir().unwrap();
+    let app = temp.path().join("app");
+    let mut workspace = Workspace::open(&app).unwrap();
+    let catalog_id = marduk_storage::Catalog::open(&app).unwrap().id();
+
+    let (client_a, library_a) = steam_tree(temp.path(), "a");
+    let game_a = library_a.join("steamapps/common").join(TITLE);
+    seed_ini(&library_a, "SkyrimPrefs.ini", b"baseline\n");
+    let binding_a =
+        marduk_platform::bind_installation(&game_a, &marduk_games::skyrim_se::LAYOUT).unwrap();
+    assert_eq!(
+        binding_a.claim_deployment(catalog_id, &app).unwrap(),
+        marduk_platform::DeploymentOwner::Owned(app.clone())
+    );
+    let installation_a = setup_steam(&mut workspace, &client_a);
+    let default_a = ok(
+        &mut workspace,
+        "list_profiles",
+        json!({ "installationId": installation_a }),
+    )[0]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let baseline_a = app.join("profiles/baselines").join(&installation_a);
+    assert!(!baseline_a.is_dir(), "an owned target captures no baseline");
+
+    // A second installation whose steamapps spelling aliases A's resolves to the
+    // same settings directory identities even though the paths differ.
+    let game_b = temp.path().join("Skyrim Second");
+    fs::create_dir_all(game_b.join("Data")).unwrap();
+    fs::write(game_b.join("SkyrimSE.exe"), b"fixture\n").unwrap();
+    let binding_b =
+        marduk_platform::bind_installation(&game_b, &marduk_games::skyrim_se::LAYOUT).unwrap();
+    let (installation_b, data_b) = binding_b.identities();
+    let installation_b = installation_b.clone();
+    let data_b = data_b.clone();
+    let steamapps_alias = library_a.join("steamapps/.");
+    marduk_storage::operation_journal::OperationJournal::open(&app)
+        .unwrap()
+        .select_verified_game_installation(
+            &game_b,
+            "skyrim_se",
+            Some(&steamapps_alias),
+            &installation_b,
+            &data_b,
+        )
+        .unwrap();
+
+    binding_a.clear_deployment(catalog_id).unwrap();
+    assert_eq!(
+        binding_b.claim_deployment(catalog_id, &app).unwrap(),
+        marduk_platform::DeploymentOwner::Owned(app.clone())
+    );
+    let blocked = create_profile(&mut workspace, &installation_a, "Blocked");
+    let blocked_id = blocked["profile"]["id"].as_str().unwrap().to_owned();
+    assert!(
+        !baseline_a.is_dir(),
+        "an owned aliasing installation also blocks capture"
+    );
+    assert!(
+        !app.join("profiles")
+            .join(&blocked_id)
+            .join("SkyrimPrefs.ini")
+            .exists(),
+        "a blocked capture seeds no INI"
+    );
+
+    binding_b.clear_deployment(catalog_id).unwrap();
+    ok(
+        &mut workspace,
+        "select_installation",
+        json!({ "installationId": installation_a }),
+    );
+    let captured = create_profile(&mut workspace, &installation_a, "Captured");
+    let captured_id = captured["profile"]["id"].as_str().unwrap().to_owned();
+    assert_eq!(
+        read(&baseline_a.join("SkyrimPrefs.ini")),
+        b"baseline\n",
+        "a released marker allows the capture"
+    );
+    assert_eq!(
+        read(
+            &app.join("profiles")
+                .join(&captured_id)
+                .join("SkyrimPrefs.ini")
+        ),
+        b"baseline\n"
+    );
+
+    // A malformed modlist is reported by path before a preview consumes a picker
+    // handle or reserves a stage.
+    let modlist = app.join("profiles").join(&default_a).join("modlist.toml");
+    fs::write(&modlist, b"rows = [\n").unwrap();
+    let zip_path = temp.path().join("malformed.zip");
+    fs::write(
+        &zip_path,
+        ClassicZip::new(&[Record::file(b"malformed.txt", b"bytes")]).bytes,
+    )
+    .unwrap();
+    let error = expect_error(
+        &mut workspace,
+        "import_preview",
+        json!({
+            "zip": zip_path.to_str().unwrap(),
+            "name": "Malformed",
+            "atRevision": "0000000000000000000000000000000000000000000000000000000000000000",
+        }),
+        Code::InvalidProfileFile.as_str(),
+    );
+    assert!(
+        message(&error).contains(modlist.to_str().unwrap()),
+        "the refusal names the malformed document: {error}"
+    );
 }

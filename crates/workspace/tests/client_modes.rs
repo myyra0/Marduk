@@ -305,8 +305,37 @@ fn managed_launch_uses_selected_profile_without_physical_deploy() {
     // Select and edit a non-Default profile: the launch must record that exact
     // profile and token rather than a default or an empty order.
     let before = status["profile"]["revision"].as_str().unwrap().to_owned();
-    let (profile, revision) = select_edited_profile(&mut fixture, &installation);
+    let (profile, _) = select_edited_profile(&mut fixture, &installation);
     assert_ne!(profile, "1");
+    // The reviewed profile carries a real mod row and payload, so the launch
+    // overlay must include that file rather than only document metadata.
+    let current = expect_ok(fixture.send("profile_view", json!({ "profileId": profile })));
+    let view = expect_ok(fixture.send(
+        "edit_modlist",
+        json!({
+            "profileId": profile,
+            "at": current["modlistAt"],
+            "edit": { "kind": "create_empty", "name": "Live" },
+        }),
+    ));
+    let row = view["rows"].as_array().unwrap().last().unwrap();
+    let member = row["memberId"].as_str().unwrap().to_owned();
+    let mod_id = row["modId"].as_str().unwrap().to_owned();
+    let payload = fixture.app.join("mods").join(&mod_id).join("textures");
+    fs::create_dir_all(&payload).unwrap();
+    fs::write(payload.join("launched.dds"), b"launched").unwrap();
+    expect_ok(fixture.send(
+        "edit_modlist",
+        json!({
+            "profileId": profile,
+            "at": view["modlistAt"],
+            "edit": { "kind": "set_enabled", "memberIds": [member], "enabled": true },
+        }),
+    ));
+    let revision = fixture.status()["profile"]["revision"]
+        .as_str()
+        .unwrap()
+        .to_owned();
     assert_ne!(revision, before, "the edited document changes the token");
     fixture.arm_managed_route();
     fixture.write_exe("exit 0");
@@ -327,6 +356,18 @@ fn managed_launch_uses_selected_profile_without_physical_deploy() {
 
     let applied = expect_ok(fixture.send("launch_apply", json!({ "launchId": launch_id })));
     assert!(applied["launchId"].is_string());
+    assert_eq!(
+        fs::read(
+            fixture
+                .app
+                .join("views")
+                .join(&launch_id)
+                .join("root/Data/textures/launched.dds")
+        )
+        .unwrap(),
+        b"launched",
+        "the reviewed profile's mod file is in the prepared view"
+    );
     assert!(
         applied["launch"]["state"].is_string(),
         "launch state is reported"
