@@ -255,6 +255,7 @@ executed rows.
 | Command | Result |
 | --- | --- |
 | `TMPDIR=/home/parth/.cache/marduk-h01-settings cargo test --locked -p marduk-storage --test native_effects settings_same_volume_btrfs_roundtrip -- --ignored --test-threads=1` | `test result: ok. 1 passed; 0 failed` (25 filtered out). Real Btrfs copy-only settings deploy, save-back into the profile, restore of the original bytes, and retention of the exact edited plugin file. |
+| Same command with `TMPDIR=/tmp` (tmpfs) | `1 passed; 0 failed`. Non-Btrfs Linux settings copy/restore on tmpfs; same bytes and retention assertions. |
 | `TMPDIR=/home/parth/.cache/marduk-h01-settings cargo test --locked -p marduk-workspace --test m2_settings` | `test result: ok. 34 passed; 0 failed` at `5961b28` |
 | `TMPDIR=/home/parth/.cache/marduk-h01-settings cargo test --locked --workspace` | all suites `test result: ok` |
 | `cargo test --locked -p marduk-core -p marduk-platform -p marduk-storage` | all suites `test result: ok` |
