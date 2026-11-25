@@ -1,6 +1,6 @@
 # M2-A01 worker brief: retire Copy, expose modes and managed launch
 
-**Status:** Blocked on H01 and V01 acceptance, G01/P01/I01 acceptance, and the owner-supplied visual gate. Model: `opencode-go/deepseek-v4.1-flash#high` for transport/workflow; final visual work only after the design gate.
+**Status:** G01/P01/I01 are accepted; H01 is accepted. Blocked on V01 acceptance, the installed real-game rows, and the owner-supplied visual gate. Model: `opencode-go/deepseek-v4.1-flash#high` for transport/workflow; final visual work only after the design gate.
 
 **Read first:** [plan](2026-11-24-deployment-backends.md#a01--retirement-clients-and-installed-acceptance), [managed-launch contract](../../contracts/m2-deployment-and-launch.md), [ADR 0010](../../adr/0010-deployment-modes.md).
 
