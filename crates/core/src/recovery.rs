@@ -1143,7 +1143,13 @@ fn recover_restore<J: Journal, P: crate::deployment::DeploymentInputs>(
         return blocked(journal, op, error);
     }
 
-    for scan in scans.iter().rev() {
+    // Recovery resumes in the same order the forward Restore uses: settings
+    // roles first, then Data, and reverse publication order within a role.
+    let mut ordered: Vec<&ScannedRow> = scans.iter().rev().collect();
+    ordered.sort_by_key(|scan| {
+        crate::deployment::restore_role_rank(scan.row.prepared.spec.target.target.root)
+    });
+    for scan in ordered {
         let step = &scan.row.prepared;
         let row = &scan.row;
         let result = (|| {

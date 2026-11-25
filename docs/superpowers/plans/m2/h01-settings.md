@@ -83,7 +83,7 @@ replacement (no save-back), automatic pruning/hoisting, and the audit wizard's `
 9. Publish through the journaled checked copy replacement, never a temp-then-rename in the game
    directory. Displaced live bytes are retained and reported.
 
-> **Correction 2026-11-25 (step 5):** A plugin still listed in `loadorder.txt` but no longer managed
+> **Correction 2026-11-26 (step 5):** A plugin still listed in `loadorder.txt` but no longer managed
 > (its mod was disabled or removed) is profile-controlled. Preserving its live line would silently
 > re-enable it, so the live line is dropped. Truly unrelated live entries keep their order, spelling
 > and bit. The view and edit route is lenient: missing-master, late-master and cycle enforcement

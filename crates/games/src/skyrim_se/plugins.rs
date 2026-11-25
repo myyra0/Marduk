@@ -484,26 +484,41 @@ pub fn effective_plugins(
             continue;
         }
         if is_master(plugin) {
-            masters.push(*plugin);
+            masters.push((*plugin).clone());
         } else {
-            non_masters.push(*plugin);
+            non_masters.push((*plugin).clone());
         }
     }
+    // Unlisted managed plugins are shown in the same dependency order the
+    // generator uses, so saving a view unchanged cannot freeze an inventory
+    // order that Preview would then refuse.
+    let mut new_masters = Vec::new();
+    let mut new_non_masters = Vec::new();
     for plugin in managed {
         let key = plugin.name.to_ascii_lowercase();
         if implicit_keys.contains(&key) || !placed.insert(key) {
             continue;
         }
         if is_master(plugin) {
-            masters.push(plugin);
+            new_masters.push(plugin);
         } else {
-            non_masters.push(plugin);
+            new_non_masters.push(plugin);
         }
     }
+    let new_masters = topological(&new_masters)
+        .unwrap_or_else(|_| new_masters.iter().map(|plugin| (*plugin).clone()).collect());
+    let new_non_masters = topological(&new_non_masters).unwrap_or_else(|_| {
+        new_non_masters
+            .iter()
+            .map(|plugin| (*plugin).clone())
+            .collect()
+    });
+    masters.extend(new_masters);
+    non_masters.extend(new_non_masters);
     for plugin in masters.into_iter().chain(non_masters) {
         rows.push(EffectivePlugin {
             name: plugin.name.clone(),
-            enabled: enabled(plugin),
+            enabled: enabled(&plugin),
             implicit: false,
         });
     }

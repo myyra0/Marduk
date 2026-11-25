@@ -636,7 +636,7 @@ fn windows_exchange_process_cut() {
                                 backup: None,
                             },
                             pre: intent.original,
-                            output: StepOutput::Source(intent.source),
+                            output: StepOutput::Source(intent.source().unwrap().clone()),
                         },
                     )
                 })

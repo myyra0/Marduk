@@ -1593,3 +1593,53 @@ fn settings_recover_is_noop_when_settled() {
     assert_eq!(recovered, Value::Null);
     assert_eq!(fs::read(fixture.live_plugins()).unwrap(), before);
 }
+
+#[test]
+fn plugin_view_orders_new_dependencies_before_dependents() {
+    let mut fixture = Fixture::new();
+    // Inventory order puts the dependent first; the view must still offer a
+    // dependency-safe order so saving it unchanged does not wedge Preview.
+    fixture.import_plugins(&[
+        ("Dependent.esp".to_owned(), plugin(0, &["NewMaster.esm"])),
+        ("NewMaster.esm".to_owned(), plugin(0, &[])),
+    ]);
+    fixture.write_loadorder("");
+    let view = expect_ok(fixture.send(
+        "plugin_view",
+        json!({
+            "installationId": fixture.installation_id.to_string(),
+            "profileId": fixture.profile_id.to_string(),
+        }),
+    ));
+    let names: Vec<&str> = view["profile"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|row| row["implicit"] == json!(false))
+        .map(|row| row["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, vec!["NewMaster.esm", "Dependent.esp"]);
+
+    let entries: Vec<Value> = view["profile"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|row| row["implicit"] == json!(false))
+        .map(|row| json!({ "name": row["name"], "enabled": row["enabled"] }))
+        .collect();
+    expect_ok(fixture.send(
+        "plugin_edit",
+        json!({
+            "installationId": fixture.installation_id.to_string(),
+            "profileId": fixture.profile_id.to_string(),
+            "at": view["at"],
+            "entries": entries,
+        }),
+    ));
+    let preview = expect_ok(fixture.preview_full());
+    expect_ok(fixture.apply(&preview));
+    assert_eq!(
+        fs::read_to_string(fixture.live_plugins()).unwrap(),
+        "*NewMaster.esm\n*Dependent.esp\n"
+    );
+}

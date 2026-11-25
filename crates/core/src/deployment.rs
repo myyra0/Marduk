@@ -459,7 +459,7 @@ fn map_resolve_error(error: ResolveError) -> DeployError {
 }
 
 /// Restore executes `plugins.txt` first, then game INIs, then Data last.
-fn restore_role_rank(role: RootRole) -> u8 {
+pub(crate) fn restore_role_rank(role: RootRole) -> u8 {
     match role {
         RootRole::PluginSettings => 0,
         RootRole::GameIni => 1,
