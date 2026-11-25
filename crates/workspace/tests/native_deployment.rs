@@ -627,6 +627,7 @@ fn windows_exchange_process_cut() {
                 .into_iter()
                 .enumerate()
                 .map(|(ordinal, intent)| {
+                    let source = intent.source().unwrap().clone();
                     (
                         ordinal as u32,
                         StepSpec {
@@ -636,7 +637,7 @@ fn windows_exchange_process_cut() {
                                 backup: None,
                             },
                             pre: intent.original,
-                            output: StepOutput::Source(intent.source().unwrap().clone()),
+                            output: StepOutput::Source(source),
                         },
                     )
                 })
