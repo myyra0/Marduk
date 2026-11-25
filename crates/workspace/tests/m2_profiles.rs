@@ -944,6 +944,87 @@ fn profile_lifecycle_is_local_to_installation() {
     );
     assert_eq!(renamed["name"], json!("A renamed"));
 
+    // An unused profile on the same installation is removable and the selected
+    // profile is reported unchanged.
+    let unused = create_profile(workspace, &installation_a, "Unused");
+    let unused_id = unused["profile"]["id"].as_str().unwrap().to_owned();
+    let removed = ok(
+        workspace,
+        "remove_profile",
+        json!({ "profileId": unused_id, "at": unused["profile"]["at"] }),
+    );
+    assert_eq!(removed["removedProfileId"], json!(unused_id));
+    assert_eq!(removed["selectedProfileId"], json!(a));
+
+    // A profile with no active generation is removable; selection moves to the
+    // installation's Default.
+    let game_before = tree(&fixture.game);
+    let at = header_at(workspace, &a);
+    let removed = ok(
+        workspace,
+        "remove_profile",
+        json!({ "profileId": a, "at": at }),
+    );
+    assert_eq!(removed["removedProfileId"], json!(a));
+    assert_eq!(removed["selectedProfileId"], json!(default_a));
+    let status = ok(workspace, "status", json!({}));
+    assert_eq!(status["profile"]["id"], json!(default_a));
+    assert_eq!(status["activeGenerationId"], Value::Null);
+    assert_eq!(tree(&fixture.game), game_before);
+
+    // Only installation A changed: B still selects its own profile.
+    let headers_a = ok(
+        workspace,
+        "list_profiles",
+        json!({ "installationId": installation_a }),
+    );
+    assert!(
+        headers_a
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|header| header["id"] != json!(a))
+    );
+    let headers_a = ok(
+        workspace,
+        "list_profiles",
+        json!({ "installationId": installation_a }),
+    );
+    assert_eq!(headers_a[0]["id"], json!(default_a));
+    assert_eq!(headers_a[0]["isDefault"], json!(true));
+    assert_eq!(headers_a.as_array().unwrap().len(), 1);
+    ok(
+        workspace,
+        "select_installation",
+        json!({ "installationId": installation_b }),
+    );
+    assert_eq!(
+        ok(workspace, "status", json!({}))["profile"]["id"],
+        json!(b)
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn removing_an_active_profile_is_refused() {
+    let mut fixture = Fixture::new();
+    let installation_a = setup(&mut fixture);
+    let workspace = &mut fixture.workspace;
+    let headers = ok(
+        workspace,
+        "list_profiles",
+        json!({ "installationId": installation_a }),
+    );
+    let default_a = headers[0]["id"].as_str().unwrap().to_owned();
+
+    let profile_a = create_profile(workspace, &installation_a, "A");
+    let a = profile_a["profile"]["id"].as_str().unwrap().to_owned();
+    ok(
+        workspace,
+        "select_profile",
+        json!({ "installationId": installation_a, "profileId": a }),
+    );
+
     // Deploy A from a hand-populated empty mod, then removal is refused while
     // the recorded generation is active.
     let (member, mod_id) = create_empty(workspace, &a, "Live");
@@ -1018,18 +1099,6 @@ fn profile_lifecycle_is_local_to_installation() {
     );
     assert!(!fixture.game.join("Data/textures/winner.dds").exists());
 
-    // An unused profile on the same installation is removable and the selected
-    // profile is reported unchanged.
-    let unused = create_profile(workspace, &installation_a, "Unused");
-    let unused_id = unused["profile"]["id"].as_str().unwrap().to_owned();
-    let removed = ok(
-        workspace,
-        "remove_profile",
-        json!({ "profileId": unused_id, "at": unused["profile"]["at"] }),
-    );
-    assert_eq!(removed["removedProfileId"], json!(unused_id));
-    assert_eq!(removed["selectedProfileId"], json!(a));
-
     // A SQL-only preview does not block removal, but its plan never retargets
     // the Default that selection moves to.
     let at_revision = token(workspace);
@@ -1066,37 +1135,6 @@ fn profile_lifecycle_is_local_to_installation() {
     assert_eq!(
         ok(workspace, "status", json!({}))["activeGenerationId"],
         Value::Null
-    );
-
-    // Only installation A changed: B still selects its own profile.
-    let headers_a = ok(
-        workspace,
-        "list_profiles",
-        json!({ "installationId": installation_a }),
-    );
-    assert!(
-        headers_a
-            .as_array()
-            .unwrap()
-            .iter()
-            .all(|header| header["id"] != json!(a))
-    );
-    let headers_a = ok(
-        workspace,
-        "list_profiles",
-        json!({ "installationId": installation_a }),
-    );
-    assert_eq!(headers_a[0]["id"], json!(default_a));
-    assert_eq!(headers_a[0]["isDefault"], json!(true));
-    assert_eq!(headers_a.as_array().unwrap().len(), 1);
-    ok(
-        workspace,
-        "select_installation",
-        json!({ "installationId": installation_b }),
-    );
-    assert_eq!(
-        ok(workspace, "status", json!({}))["profile"]["id"],
-        json!(b)
     );
 }
 

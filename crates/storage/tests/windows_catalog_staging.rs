@@ -13,7 +13,7 @@ mod zip_fixture;
 use std::fs;
 use std::path::Path;
 
-use marduk_core::ids::{ProfileId, ProfileRevision};
+use marduk_core::ids::ProfileId;
 use marduk_core::import::{BeginImport, ImportId, ImportTarget};
 use marduk_storage::Catalog;
 use zip_fixture::{ClassicZip, Record};
@@ -25,10 +25,10 @@ fn zip() -> Vec<u8> {
     ClassicZip::new(&[Record::file(FILE.as_bytes(), BYTES)]).bytes
 }
 
-fn append() -> BeginImport {
+fn append(profile: ProfileId, expected_revision: marduk_core::ids::ProfileRevision) -> BeginImport {
     BeginImport {
-        profile: ProfileId::new(1),
-        expected_revision: ProfileRevision::from_u64(0),
+        profile,
+        expected_revision,
         target: ImportTarget::Append {
             display_name: "NTFS".into(),
         },
@@ -48,9 +48,15 @@ fn windows_catalog_stages_a_payload_beside_its_root_pin() {
         catalog.stage_available(),
         "the record must qualify NTFS import for this witness"
     );
+    catalog.proof_seed_installation();
+    let view = catalog.create_profile(1, "Default", &[]).unwrap();
+    let profile = ProfileId::new(view.header.id);
+    let expected_revision = catalog.profile_token(profile).unwrap();
 
-    let prepared = catalog.prepare_import(zip().as_slice(), append()).unwrap();
-    assert_eq!(prepared.profile, ProfileId::new(1));
+    let prepared = catalog
+        .prepare_import(zip().as_slice(), append(profile, expected_revision))
+        .unwrap();
+    assert_eq!(prepared.profile, profile);
     assert_eq!(prepared.files.len(), 1);
     assert_eq!(prepared.files[0].relative.as_str(), FILE);
 
