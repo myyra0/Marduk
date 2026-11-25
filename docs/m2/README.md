@@ -15,7 +15,7 @@ models and evidence links live in the
 | P01 | [editable profiles](../superpowers/plans/m2/p01-profiles.md) |
 | I01 | [local archives and installation](../superpowers/plans/m2/i01-local-install.md) |
 | H01 | [Linux physical Hardlink](../superpowers/plans/m2/h01-hardlink.md) |
-| H01 settings | [settings/plugin oracle](h01-settings.md) |
+| H01 settings | [settings/plugin oracle](../superpowers/plans/m2/h01-settings.md) |
 | V01 | [Linux private view](../superpowers/plans/m2/v01-linux-view.md), [Steam/Proton route](../superpowers/plans/m2/v01-proton-route.md) |
 | V02 | [Windows USVFS](../superpowers/plans/m2/v02-windows-usvfs.md), [connector](../superpowers/plans/m2/v02-connector.md) |
 | A01 | [desktop acceptance](../superpowers/plans/m2/a01-desktop-acceptance.md) |
@@ -32,7 +32,7 @@ models and evidence links live in the
 | Windows USVFS | [2026-11-24](../research/2026-11-24-v02-usvfs.md) |
 | Desktop clients and installed rows | [2026-11-24](../research/2026-11-24-a01-clients.md) |
 | Real installed Skyrim hardlink/restore | [2026-11-25](../research/2026-11-25-a01-installed.md) |
-| Settings/plugin transfer | [2026-11-24 h01 settings](h01-settings-evidence.md) |
+| Settings/plugin transfer | [m2-native-results](../research/m2-native-results.md) once run |
 
 ## Review record
 

@@ -16,7 +16,7 @@ page records what is delivered, what is open, and where the evidence lives.
 | V01 | Linux private view and Steam/Proton managed route | route implemented `93a8392`, synthetic tests and Sol PASS; real installed launch open |
 | V02 | Windows USVFS connector | connector accepted `e318d5b`; installed game/tool/capture rows open |
 | A01 | Desktop transport, CLI and installed acceptance | functional clients wired `77288f1`; installed/visual acceptance open |
-| H01-settings | Full `plugins.txt`/INI transfer, save-back and recovery | next; frozen oracle first |
+| H01-settings | Full `plugins.txt`/INI transfer, save-back and recovery | oracle frozen; implementation next |
 | D01 | Historical copy/settings reference | superseded as written; settings section carried by H01 |
 | L01 | Running-game guard | observation guard carried by H01/A01 |
 
