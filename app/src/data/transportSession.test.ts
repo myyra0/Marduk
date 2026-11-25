@@ -46,8 +46,8 @@ function currentPreview(status: WorkspaceStatus): Preview {
   const preview = fixturePreview();
   return {
     ...preview,
-    profileId: status.profile.id,
-    revision: status.profile.revision,
+    profileId: status.profile!.id,
+    revision: status.profile!.revision,
     installationId: status.installation?.id ?? preview.installationId,
     blockers: [],
   };
@@ -57,7 +57,7 @@ describe('toDisplayState', () => {
   it('projects only the fields the status carries', () => {
     const status = fixtureStatus();
     const data = toDisplayState(status);
-    const memberIds = status.profile.members.map((member) => member.id);
+    const memberIds = status.profile!.members.map((member) => member.id);
 
     expect(data.library.map((mod) => mod.id)).toEqual(memberIds);
     expect(data.library.map((mod) => mod.name)).toEqual(['Base textures', 'Weather overhaul']);
@@ -70,7 +70,7 @@ describe('toDisplayState', () => {
     }
 
     expect(data.profiles).toHaveLength(1);
-    expect(data.activeProfileId).toBe(status.profile.id);
+    expect(data.activeProfileId).toBe(status.profile!.id);
     expect(data.profiles[0]?.entries).toEqual([
       { kind: 'mod', modId: memberIds[0], enabled: true, pinned: false },
       { kind: 'mod', modId: memberIds[1], enabled: false, pinned: false },
@@ -142,7 +142,7 @@ describe('transport session', () => {
 
     expect(result.ok).toBe(true);
     if (!result.ok) return;
-    expect(result.value.status.profile.id).toBe(fixtureStatus().profile.id);
+    expect(result.value.status.profile!.id).toBe(fixtureStatus().profile!.id);
     expect(result.value.preview).toBeNull();
     expect(result.value.prepared).toBeNull();
     expect(stub.calls).toEqual([{ command: 'status' }]);
@@ -196,7 +196,7 @@ describe('transport session', () => {
       args: {
         selectionId: '2',
         name: 'Textures',
-        atRevision: status.profile.revision,
+        atRevision: status.profile!.revision,
       },
     });
     expect(stub.calls[3]).toEqual({
@@ -266,16 +266,16 @@ describe('transport session', () => {
   it('sends the exact member permutation and reloads status', async () => {
     const status = fixtureStatus();
     const stub = createStubTransport();
-    const permuted = status.profile.members.map((member) => member.id).reverse();
+    const permuted = status.profile!.members.map((member) => member.id).reverse();
     const result = await createTransportSession(stub.transport).reorderMembers(
-      status.profile.revision,
+      status.profile!.revision,
       permuted,
     );
 
     expect(result.ok).toBe(true);
     expect(stub.calls).toContainEqual({
       command: 'order',
-      args: { atRevision: status.profile.revision, memberIds: permuted },
+      args: { atRevision: status.profile!.revision, memberIds: permuted },
     });
     expect(stub.calls.at(-1)?.command).toBe('status');
   });
@@ -486,7 +486,7 @@ describe('transport session', () => {
     const reviewCall = stub.calls.find((call) => call.command === 'launch_preview');
     expect(reviewCall?.args).toMatchObject({
       installationId: status.installation?.id,
-      atRevision: status.profile.revision,
+      atRevision: status.profile!.revision,
       executable: 'game',
     });
     expect(stub.calls.at(-1)?.command).toBe('status');

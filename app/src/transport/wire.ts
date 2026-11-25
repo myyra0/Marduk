@@ -122,7 +122,7 @@ export function parseModeMatrix(value: unknown, field = 'modes'): ModeMatrix {
 
 export type Member = {
   id: Id;
-  installedId: Id;
+  modId: Id;
   enabled: boolean;
   displayName: string;
 };
@@ -208,7 +208,10 @@ export type DeploymentInfo = { owner: string };
 
 export type WorkspaceStatus = {
   installation: Installation | null;
-  profile: Snapshot;
+  /** The selected profile, or `null` when unconfigured or unreadable. */
+  profile: Snapshot | null;
+  profileError: WireError | null;
+  activeProfileId: Id | null;
   availability: AvailabilitySet;
   modes: ModeMatrix;
   pending: Operation | null;
@@ -401,8 +404,13 @@ export function parseId(value: unknown, field = 'id'): Id {
   return parseDecimal(value, field, false);
 }
 
+/** The profile-scoped token: exactly 64 lowercase hex characters. */
 export function parseRevision(value: unknown, field = 'revision'): Revision {
-  return parseDecimal(value, field, true);
+  const raw = text(value, field);
+  if (!/^[0-9a-f]{64}$/.test(raw)) {
+    throw new WireFormatError(`${field}: expected a 64-character hex token`);
+  }
+  return raw;
 }
 
 export function parseCode(value: unknown, field = 'code'): Code {
@@ -475,7 +483,7 @@ export function parseMember(value: unknown, field = 'member'): Member {
   const member = record(value, field);
   return {
     id: parseId(member.id, `${field}.id`),
-    installedId: parseId(member.installedId, `${field}.installedId`),
+    modId: parseId(member.modId, `${field}.modId`),
     enabled: bool(member.enabled, `${field}.enabled`),
     displayName: text(member.displayName, `${field}.displayName`),
   };
@@ -579,6 +587,8 @@ export function parseWorkspaceStatus(value: unknown, field = 'status'): Workspac
   const status = record(value, field);
   for (const key of [
     'installation',
+    'profile',
+    'activeProfileId',
     'modes',
     'pending',
     'activeGenerationId',
@@ -607,7 +617,18 @@ export function parseWorkspaceStatus(value: unknown, field = 'status'): Workspac
             id: parseId(installed.id, `${field}.installation.id`),
             label: text(installed.label, `${field}.installation.label`),
           },
-    profile: parseSnapshot(status.profile, `${field}.profile`),
+    profile:
+      status.profile === null || status.profile === undefined
+        ? null
+        : parseSnapshot(status.profile, `${field}.profile`),
+    profileError:
+      status.profileError === null || status.profileError === undefined
+        ? null
+        : parseWireError(record(status.profileError, `${field}.profileError`)),
+    activeProfileId:
+      status.activeProfileId === null || status.activeProfileId === undefined
+        ? null
+        : parseId(status.activeProfileId, `${field}.activeProfileId`),
     availability: {
       target: parseAvailability(availability.target, `${field}.availability.target`),
       import: parseAvailability(availability.import, `${field}.availability.import`),

@@ -36,7 +36,7 @@ import {
 async function renderReady(overrides: Partial<WorkspaceTransport> = {}) {
   const { transport, calls } = createStubTransport(overrides);
   render(<App transport={transport} />);
-  await screen.findByText(/revision 9223372036854775807/);
+  await screen.findByText(/revision 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef/);
   return { calls };
 }
 
@@ -64,16 +64,16 @@ function statusWithEffects(): WorkspaceStatus {
 function preparedFor(status: WorkspaceStatus): Prepared {
   return {
     ...fixturePrepared(),
-    profileId: status.profile.id,
-    expectedRevision: status.profile.revision,
+    profileId: status.profile!.id,
+    expectedRevision: status.profile!.revision,
   };
 }
 
 function reviewFor(status: WorkspaceStatus, overrides: Partial<Preview> = {}): Preview {
   return {
     ...fixturePreview(),
-    profileId: status.profile.id,
-    revision: status.profile.revision,
+    profileId: status.profile!.id,
+    revision: status.profile!.revision,
     installationId: status.installation?.id ?? fixturePreview().installationId,
     blockers: [],
     ...overrides,
@@ -240,11 +240,11 @@ describe('workspace shell', () => {
     });
     const orderCall = calls.find((call) => call.command === 'order');
     expect(orderCall?.args).toEqual({
-      atRevision: '9223372036854775807',
+      atRevision: '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
       memberIds: ['9007199254741001', '9007199254740997'],
     });
     await waitFor(() => {
-      expect(screen.getByText(/revision 43/)).toBeInTheDocument();
+      expect(screen.getByText(/revision ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff/)).toBeInTheDocument();
     });
     // The selected row kept its ID and moved with the member, not the index.
     expect(list).toHaveAttribute('aria-activedescendant', 'member-9007199254740997');
@@ -306,7 +306,7 @@ describe('workspace shell', () => {
     await user.click(screen.getByRole('button', { name: /Preview ZIP/ }));
 
     expect(await screen.findByText(new RegExp(prepared.id))).toBeInTheDocument();
-    expect(importPreview).toHaveBeenCalledWith('2', 'Textures', status.profile.revision);
+    expect(importPreview).toHaveBeenCalledWith('2', 'Textures', status.profile!.revision);
     expect(screen.getByRole('button', { name: /Apply import/ })).toBeEnabled();
   });
 
@@ -327,7 +327,7 @@ describe('workspace shell', () => {
     screen.getByRole('listbox').focus();
     await user.keyboard('{Alt>}{ArrowDown}{/Alt}');
 
-    await screen.findByText(/revision 43/);
+    await screen.findByText(/revision ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff/);
     await waitFor(() => {
       expect(screen.queryByRole('button', { name: /Apply import/ })).not.toBeInTheDocument();
     });
@@ -361,7 +361,7 @@ describe('workspace shell', () => {
     const base = statusWithImport();
     const later: WorkspaceStatus = {
       ...base,
-      profile: { ...base.profile, revision: '99' },
+      profile: { ...base.profile!, revision: '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef' },
     };
     let advanced = false;
     const status = vi.fn<WorkspaceTransport['status']>(async () => ({
@@ -382,7 +382,7 @@ describe('workspace shell', () => {
     await user.click(screen.getByRole('button', { name: /Preview ZIP/ }));
     await user.click(await screen.findByRole('button', { name: /Apply import/ }));
 
-    expect(await screen.findByText(/revision 99/)).toBeInTheDocument();
+    expect(await screen.findByText(/revision 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef/)).toBeInTheDocument();
     expect(status.mock.calls.length).toBeGreaterThan(1);
   });
 
@@ -440,7 +440,7 @@ describe('workspace shell', () => {
     expect(deployApply).not.toHaveBeenCalled();
     expect(restore).not.toHaveBeenCalled();
     expect(mutations(calls)).toEqual([]);
-    expect(deployPreview).toHaveBeenCalledWith('9223372036854775807', 'linux_hardlink', 'assets_only');
+    expect(deployPreview).toHaveBeenCalledWith('0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef', 'linux_hardlink', 'assets_only');
   });
 
   it('managed_launch_uses_selected_profile_without_physical_deploy', async () => {
@@ -463,7 +463,7 @@ describe('workspace shell', () => {
     expect(await screen.findByText(/Reviewed launch/)).toBeInTheDocument();
     expect(launchPreview).toHaveBeenCalledWith(
       status.installation?.id,
-      status.profile.revision,
+      status.profile!.revision,
       'game',
     );
 
@@ -757,14 +757,14 @@ describe('workspace shell', () => {
     screen.getByRole('listbox').focus();
     await user.keyboard('{Alt>}{ArrowDown}{/Alt}');
 
-    await screen.findByText(/revision 43/);
+    await screen.findByText(/revision ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff/);
     await waitFor(() => {
       expect(screen.queryByRole('button', { name: /Apply deployment/ })).not.toBeInTheDocument();
     });
 
     await user.click(screen.getByRole('button', { name: /Review deployment/ }));
     await waitFor(() => {
-      expect(deployPreview).toHaveBeenLastCalledWith('43', 'linux_hardlink', 'assets_only');
+      expect(deployPreview).toHaveBeenLastCalledWith('ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff', 'linux_hardlink', 'assets_only');
     });
     expect(calls.filter((call) => call.command === 'deploy_apply')).toEqual([]);
   });

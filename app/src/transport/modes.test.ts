@@ -54,7 +54,7 @@ describe('deployment mode client surface', () => {
     );
     const transport = createTauriTransport(invoke);
     const envelope = await transport.deployPreview(
-      '9223372036854775807',
+      '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
       'linux_hardlink',
       'assets_only',
     );
@@ -62,7 +62,7 @@ describe('deployment mode client surface', () => {
     expect(envelope.ok).toBe(false);
     expect(invoke).toHaveBeenCalledTimes(1);
     expect(invoke).toHaveBeenCalledWith('deploy_preview', {
-      atRevision: '9223372036854775807',
+      atRevision: '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
       mode: 'linux_hardlink',
       settings: 'assets_only',
     });
@@ -71,7 +71,7 @@ describe('deployment mode client surface', () => {
     const fullInvoke = vi.fn<InvokeFn>(async () => previewFixture);
     const fullTransport = createTauriTransport(fullInvoke);
     await expect(
-      fullTransport.deployPreview('9223372036854775807', 'linux_hardlink', 'full' as never),
+      fullTransport.deployPreview('0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef', 'linux_hardlink', 'full' as never),
     ).rejects.toMatchObject({ kind: 'invalid-request' });
     expect(fullInvoke).not.toHaveBeenCalled();
   });
@@ -108,7 +108,7 @@ describe('deployment mode client surface', () => {
     const transport = createTauriTransport(invoke);
     const envelope = await transport.launchPreview(
       '9007199254740993',
-      '9223372036854775807',
+      '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
       'game',
     );
 
@@ -121,7 +121,7 @@ describe('deployment mode client surface', () => {
     expect(invoke).toHaveBeenCalledTimes(1);
     expect(invoke).toHaveBeenCalledWith('launch_preview', {
       installationId: '9007199254740993',
-      atRevision: '9223372036854775807',
+      atRevision: '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
       executableKind: 'game',
       executableId: undefined,
     });
@@ -143,12 +143,12 @@ describe('deployment mode client surface', () => {
 
     const intentEnvelope = await transport.launchPreview(
       '9007199254740993',
-      '9223372036854775807',
+      '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
       'game',
     );
     expect(intentEnvelope.ok).toBe(true);
     if (intentEnvelope.ok) {
-      expect(intentEnvelope.result.revision).toBe('9223372036854775807');
+      expect(intentEnvelope.result.revision).toBe('0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef');
       expect(intentEnvelope.result.profileId).toBe('1');
       expect(intentEnvelope.result.mode).toBe('linux_private_view');
     }
@@ -162,7 +162,7 @@ describe('deployment mode client surface', () => {
 
     expect(invoke).toHaveBeenCalledWith('launch_preview', {
       installationId: '9007199254740993',
-      atRevision: '9223372036854775807',
+      atRevision: '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
       executableKind: 'game',
       executableId: undefined,
     });

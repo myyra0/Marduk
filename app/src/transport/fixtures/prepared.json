@@ -2,7 +2,7 @@
   "ok": true,
   "result": {
     "archiveSha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
-    "expectedRevision": "42",
+    "expectedRevision": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
     "files": [
       {
         "path": "textures/winner.dds",

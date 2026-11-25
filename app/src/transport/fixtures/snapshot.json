@@ -7,15 +7,15 @@
         "displayName": "Base textures",
         "enabled": true,
         "id": "9007199254740997",
-        "installedId": "9007199254740999"
+        "modId": "9007199254740999"
       },
       {
         "displayName": "Weather overhaul",
         "enabled": false,
         "id": "9007199254741001",
-        "installedId": "9007199254741003"
+        "modId": "9007199254741003"
       }
     ],
-    "revision": "9223372036854775807"
+    "revision": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
   }
 }

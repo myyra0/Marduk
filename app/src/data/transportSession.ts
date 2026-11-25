@@ -145,7 +145,7 @@ const DEFAULT_SETTINGS: Settings = {
 };
 
 function libraryFrom(status: WorkspaceStatus): ModDefinition[] {
-  return status.profile.members.map((member) => ({
+  return (status.profile?.members ?? []).map((member) => ({
     id: member.id,
     name: member.displayName,
     version: '',
@@ -160,7 +160,10 @@ function libraryFrom(status: WorkspaceStatus): ModDefinition[] {
   }));
 }
 
-function profileFrom(status: WorkspaceStatus): Profile {
+function profileFrom(status: WorkspaceStatus): Profile | null {
+  if (status.profile === null) {
+    return null;
+  }
   const entries: ProfileEntry[] = status.profile.members.map((member) => ({
     kind: 'mod',
     modId: member.id,
@@ -240,11 +243,12 @@ export function toDisplayState(
   preview?: Preview | null,
 ): WorkspaceData {
   const installation = installationFrom(status);
+  const profile = profileFrom(status);
   return {
     library: libraryFrom(status),
     conflicts: conflictsFrom(preview),
-    profiles: [profileFrom(status)],
-    activeProfileId: status.profile.id,
+    profiles: profile === null ? [] : [profile],
+    activeProfileId: status.activeProfileId ?? profile?.id ?? '',
     installations: installation === null ? [] : [installation],
     activeInstallationId: installation?.id ?? '',
     libraryPath: '',
@@ -339,6 +343,11 @@ export function createTransportSession(
 
   function acceptStatus(next: WorkspaceStatus): void {
     current = next;
+    if (next.profile === null) {
+      preview = null;
+      prepared = null;
+      return;
+    }
     if (preview !== null && !previewIsCurrent(next)) {
       preview = null;
     }
@@ -354,6 +363,7 @@ export function createTransportSession(
   function previewIsCurrent(status: WorkspaceStatus): boolean {
     return (
       preview !== null &&
+      status.profile !== null &&
       preview.profileId === status.profile.id &&
       preview.revision === status.profile.revision &&
       preview.installationId === status.installation?.id
@@ -508,8 +518,11 @@ export function createTransportSession(
     if (selection === null) {
       return { ok: false, failure: { kind: 'cancelled', selection: 'archive' } };
     }
+    if (status.profile === null) {
+      return unavailable('import', status.profileError, 'no readable profile is selected');
+    }
     const previewed = await call(() =>
-      transport.importPreview(selection.selectionId, trimmed, status.profile.revision),
+      transport.importPreview(selection.selectionId, trimmed, status.profile!.revision),
     );
     if (!previewed.ok) {
       return commandFailure(previewed);
@@ -560,9 +573,12 @@ export function createTransportSession(
       );
     }
     // Only the assessed settings route a client may request is sent.
+    if (status.profile === null) {
+      return unavailable('deploy', status.profileError, 'no readable profile is selected');
+    }
     preview = null;
     const reviewed = await call(() =>
-      transport.deployPreview(status.profile.revision, physical, 'assets_only'),
+      transport.deployPreview(status.profile!.revision, physical, 'assets_only'),
     );
     if (!reviewed.ok) {
       return commandFailure(reviewed);
@@ -711,10 +727,13 @@ export function createTransportSession(
     if (status.modes.managed === null) {
       return unavailable('launch', null, 'no managed launch mode is offered on this platform');
     }
+    if (status.profile === null) {
+      return unavailable('launch', status.profileError, 'no readable profile is selected');
+    }
     const reviewed = await call(() =>
       transport.launchPreview(
         installation.id,
-        status.profile.revision,
+        status.profile!.revision,
         launchExecutable.kind,
         launchExecutable.id,
       ),

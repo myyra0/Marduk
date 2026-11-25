@@ -288,7 +288,7 @@ export function App({ transport }: Props) {
   const ready = state.kind === 'ready' ? state : null;
   const status = ready?.status ?? null;
   const statusStale = ready?.stale ?? false;
-  const blocked = busy || statusStale;
+  const blocked = busy || statusStale || status?.profile === null;
   const deployAvailable = status?.availability.deploy.available === true;
   const restoreAvailable = status?.availability.restore.available === true;
   const physicalMode = status?.modes.physical ?? null;
@@ -312,8 +312,8 @@ export function App({ transport }: Props) {
     );
   }
 
-  const profileId = status?.profile.id;
-  const profileRevision = status?.profile.revision;
+  const profileId = status?.profile?.id;
+  const profileRevision = status?.profile?.revision;
   const installationId = status?.installation?.id;
   useEffect(() => {
     setPrepared((current) => {
@@ -335,14 +335,14 @@ export function App({ transport }: Props) {
   const preparedIsCurrent =
     prepared !== null &&
     status !== null &&
-    prepared.profileId === status.profile.id &&
-    prepared.expectedRevision === status.profile.revision;
+    prepared.profileId === status.profile?.id &&
+    prepared.expectedRevision === status.profile?.revision;
 
   const reviewIsCurrent =
     review !== null &&
     status !== null &&
-    review.profileId === status.profile.id &&
-    review.revision === status.profile.revision &&
+    review.profileId === status.profile?.id &&
+    review.revision === status.profile?.revision &&
     review.installationId === status.installation?.id;
 
   const canApplyDeployment =
@@ -405,7 +405,7 @@ export function App({ transport }: Props) {
         return transport.importPreview(
           picked.result.selectionId,
           importName.trim(),
-          current.profile.revision,
+          current.profile?.revision ?? '',
         );
       },
       {
@@ -418,8 +418,8 @@ export function App({ transport }: Props) {
   async function applyImport() {
     if (prepared === null || status === null) return;
     if (
-      prepared.profileId !== status.profile.id ||
-      prepared.expectedRevision !== status.profile.revision
+      prepared.profileId !== status.profile?.id ||
+      prepared.expectedRevision !== status.profile?.revision
     ) {
       setPrepared(null);
       setNotice('The profile changed; preview the archive again before applying.');
@@ -448,7 +448,7 @@ export function App({ transport }: Props) {
 
   async function reorder(memberIds: Id[]) {
     if (status === null) return;
-    const revision: Revision = status.profile.revision;
+    const revision: Revision = status.profile?.revision ?? '';
     await perform(() => transport.order(revision, memberIds), { apply: applySnapshot });
   }
 
@@ -464,7 +464,7 @@ export function App({ transport }: Props) {
       return;
     }
     await perform(
-      () => transport.deployPreview(status.profile.revision, physicalMode, 'assets_only'),
+      () => transport.deployPreview(status.profile?.revision ?? '', physicalMode, 'assets_only'),
       {
         apply: (next) => setReview(next),
         reject: setReviewError,
@@ -561,7 +561,7 @@ export function App({ transport }: Props) {
       () =>
         transport.launchPreview(
           status.installation!.id,
-          status.profile.revision,
+          status.profile?.revision ?? '',
           'game',
         ),
       {
@@ -742,12 +742,16 @@ export function App({ transport }: Props) {
 
           <section className="panel">
             <div className="panel__row">
-              <h2>Profile {status.profile.id}</h2>
-              <code className="muted">revision {status.profile.revision}</code>
+              <h2>
+                Profile {status.profile?.id ?? 'unavailable'}
+              </h2>
+              <code className="muted">
+                revision {status.profile?.revision ?? status.profileError?.code ?? 'unavailable'}
+              </code>
             </div>
             <ModList
-              members={status.profile.members}
-              disabled={blocked}
+              members={status.profile?.members ?? []}
+              disabled={blocked || status.profile === null}
               onReorder={(ids) => void reorder(ids)}
             />
           </section>

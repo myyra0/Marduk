@@ -45,8 +45,8 @@ describe('Tauri transport', () => {
     expect(invoke).toHaveBeenCalledWith('status');
     expect(envelope.ok).toBe(true);
     if (envelope.ok) {
-      expect(envelope.result.profile.revision).toBe('9223372036854775807');
-      expect(envelope.result.profile.members[0].id).toBe('9007199254740997');
+      expect(envelope.result.profile!.revision).toBe('0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef');
+      expect(envelope.result.profile!.members[0].id).toBe('9007199254740997');
     }
   });
 
@@ -55,10 +55,10 @@ describe('Tauri transport', () => {
     const transport = createTauriTransport(invoke);
     const ids = ['9007199254741001', '9007199254740997'];
 
-    await transport.order('9223372036854775807', ids);
+    await transport.order('0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef', ids);
 
     expect(invoke).toHaveBeenCalledWith('order', {
-      atRevision: '9223372036854775807',
+      atRevision: '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
       memberIds: ids,
     });
   });
@@ -70,13 +70,13 @@ describe('Tauri transport', () => {
     const transport = createTauriTransport(invoke);
 
     await transport.setup('7');
-    await transport.importPreview('8', 'Textures', '9223372036854775807');
+    await transport.importPreview('8', 'Textures', '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef');
 
     expect(invoke).toHaveBeenNthCalledWith(1, 'setup', { selectionId: '7' });
     expect(invoke).toHaveBeenNthCalledWith(2, 'import_preview', {
       selectionId: '8',
       name: 'Textures',
-      atRevision: '9223372036854775807',
+      atRevision: '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
     });
     const setupArgs = invoke.mock.calls[0][1] as Record<string, unknown>;
     expect(Object.keys(setupArgs)).toEqual(['selectionId']);
@@ -116,7 +116,7 @@ describe('Tauri transport', () => {
     );
 
     await transport.importApply('9223372036854775702');
-    await transport.deployPreview('9223372036854775807', 'linux_hardlink', 'assets_only');
+    await transport.deployPreview('0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef', 'linux_hardlink', 'assets_only');
     await transport.deployApply('9223372036854775700');
     await transport.operation('9223372036854775801');
     await transport.restore('9007199254740993');
@@ -125,7 +125,7 @@ describe('Tauri transport', () => {
       importId: '9223372036854775702',
     });
     expect(invoke).toHaveBeenNthCalledWith(2, 'deploy_preview', {
-      atRevision: '9223372036854775807',
+      atRevision: '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
       mode: 'linux_hardlink',
       settings: 'assets_only',
     });
@@ -214,7 +214,7 @@ describe('Tauri transport', () => {
         ...(statusFixture as any).result,
         profile: {
           ...(statusFixture as any).result.profile,
-          revision: 9223372036854775807,
+          revision: '01',
         },
       },
     };

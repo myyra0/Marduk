@@ -379,8 +379,11 @@ mod tests {
             Envelope::Ok { result } => result,
             Envelope::Error { error } => panic!("status failed: {}", error.code.as_str()),
         };
-        assert_eq!(status.profile.id, "1");
-        assert_eq!(status.profile.revision, "0");
+        // Unconfigured, so no profile projection is offered and the reason is
+        // typed instead of a seeded SQL profile.
+        assert!(status.profile.is_none());
+        assert!(status.active_profile_id.is_none());
+        assert!(status.profile_error.is_none());
         assert!(status.installation.is_none());
     }
 

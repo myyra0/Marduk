@@ -37,9 +37,9 @@ describe('Rust-generated wire fixtures', () => {
     if (!envelope.ok) return;
 
     const status = envelope.result;
-    expect(status.profile.revision).toBe('9223372036854775807');
-    expect(status.profile.members[0].id).toBe('9007199254740997');
-    expect(BigInt(status.profile.members[0].id)).toBeGreaterThan(MAX_SAFE);
+    expect(status.profile!.revision).toBe('0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef');
+    expect(status.profile!.members[0].id).toBe('9007199254740997');
+    expect(BigInt(status.profile!.members[0].id)).toBeGreaterThan(MAX_SAFE);
     expect(status.installation?.id).toBe('9007199254740993');
     expect(status.activeGenerationId).toBe('9223372036854775804');
     expect(status.deployment?.owner).toBe(
@@ -48,8 +48,8 @@ describe('Rust-generated wire fixtures', () => {
 
     // A JSON round trip must not turn the decimal text into a number.
     const roundTripped = JSON.parse(JSON.stringify(status)) as typeof status;
-    expect(roundTripped.profile.revision).toBe('9223372036854775807');
-    expect(typeof roundTripped.profile.members[0].id).toBe('string');
+    expect(roundTripped.profile!.revision).toBe('0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef');
+    expect(typeof roundTripped.profile!.members[0].id).toBe('string');
   });
 
   it('parses every success DTO shape', () => {
@@ -156,9 +156,9 @@ describe('Rust-generated wire fixtures', () => {
         parseWorkspaceStatus,
       ],
       [
-        'missing installedId',
+        'missing modId',
         draft(statusFixture, (value) => {
-          delete value.result.profile.members[0].installedId;
+          delete value.result.profile.members[0].modId;
         }),
         parseWorkspaceStatus,
       ],

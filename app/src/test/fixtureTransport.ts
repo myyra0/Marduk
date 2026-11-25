@@ -115,7 +115,7 @@ export function createStubTransport(overrides: Partial<WorkspaceTransport> = {})
       const snapshot = fixtureSnapshot();
       return {
         ok: true,
-        result: { ...snapshot, revision: '43', members: reordered(snapshot.members, memberIds) },
+        result: { ...snapshot, revision: 'ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff', members: reordered(snapshot.members, memberIds) },
       };
     },
     async deployPreview(atRevision, mode, settings) {
