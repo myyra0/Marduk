@@ -429,7 +429,7 @@ impl Catalog {
         let directory = self
             .profile_directory(&registration)
             .map_err(|_| ProfileEditError::Storage)?;
-        let mut current = read_profile(&directory).map_err(|_| ProfileEditError::Storage)?;
+        let mut current = read_profile(&directory).map_err(edit_file_error)?;
         if current.at != expected_at {
             return Err(ProfileEditError::StalePlan);
         }
@@ -451,7 +451,7 @@ impl Catalog {
             current.value.locked = locked;
         }
         write_profile(&directory, &current.at, &current.value).map_err(edit_file_error)?;
-        let document = read_profile(&directory).map_err(|_| ProfileEditError::Storage)?;
+        let document = read_profile(&directory).map_err(edit_file_error)?;
         Ok(header_record(&registration, &document))
     }
 
@@ -470,7 +470,7 @@ impl Catalog {
         let directory = self
             .profile_directory(&registration)
             .map_err(|_| ProfileEditError::Storage)?;
-        let current = read_profile(&directory).map_err(|_| ProfileEditError::Storage)?;
+        let current = read_profile(&directory).map_err(edit_file_error)?;
         if current.at != expected_at {
             return Err(ProfileEditError::StalePlan);
         }
@@ -611,13 +611,13 @@ impl Catalog {
         let directory = self
             .profile_directory(&registration)
             .map_err(|_| ProfileEditError::Storage)?;
-        let profile_document = read_profile(&directory).map_err(|_| ProfileEditError::Storage)?;
+        let profile_document = read_profile(&directory).map_err(edit_file_error)?;
         if profile_document.value.locked {
             return Err(ProfileEditError::ProfileLocked);
         }
-        let current = read_modlist(&directory).map_err(|_| ProfileEditError::Storage)?;
+        let current = read_modlist(&directory).map_err(edit_file_error)?;
         let raw = crate::profile_files::read_checked(&directory.join(MODLIST_FILE))
-            .map_err(|_| ProfileEditError::Storage)?;
+            .map_err(edit_file_error)?;
         let token = revision_token(profile.get(), &crate::profile_files::sha256(&raw));
         if ProfileRevision::from_bytes(token) != expected {
             return Err(ProfileEditError::StalePlan);
@@ -661,9 +661,9 @@ impl Catalog {
             ));
         }
         write_modlist(&directory, &current.at, &reordered).map_err(edit_file_error)?;
-        let written = read_modlist(&directory).map_err(|_| ProfileEditError::Storage)?;
+        let written = read_modlist(&directory).map_err(edit_file_error)?;
         let raw = crate::profile_files::read_checked(&directory.join(MODLIST_FILE))
-            .map_err(|_| ProfileEditError::Storage)?;
+            .map_err(edit_file_error)?;
         Ok(named_profile(
             profile,
             ProfileRevision::from_bytes(revision_token(
@@ -686,11 +686,11 @@ impl Catalog {
         let directory = self
             .profile_directory(&registration)
             .map_err(|_| ProfileEditError::Storage)?;
-        let profile = read_profile(&directory).map_err(|_| ProfileEditError::Storage)?;
+        let profile = read_profile(&directory).map_err(edit_file_error)?;
         if profile.value.locked {
             return Err(ProfileEditError::ProfileLocked);
         }
-        let current = read_modlist(&directory).map_err(|_| ProfileEditError::Storage)?;
+        let current = read_modlist(&directory).map_err(edit_file_error)?;
         if current.at != expected_at {
             return Err(ProfileEditError::StalePlan);
         }
@@ -820,8 +820,8 @@ impl Catalog {
         }
 
         write_modlist(&directory, &current.at, &next).map_err(edit_file_error)?;
-        let document = read_profile(&directory).map_err(|_| ProfileEditError::Storage)?;
-        let modlist = read_modlist(&directory).map_err(|_| ProfileEditError::Storage)?;
+        let document = read_profile(&directory).map_err(edit_file_error)?;
+        let modlist = read_modlist(&directory).map_err(edit_file_error)?;
         Ok(view_record(&registration, &document, &modlist))
     }
 
@@ -1039,6 +1039,8 @@ impl Catalog {
         {
             return Err(ImportError::ProfileLocked);
         }
+        // Both editable documents must be readable before a stage is reserved.
+        read_modlist(&directory).map_err(profile_error)?;
         // The editable document is the token authority: a preview and an apply
         // both compare the scoped token, never a SQL counter.
         let token = self.profile_token(plan.profile)?;
@@ -1138,8 +1140,7 @@ impl Catalog {
         }
         if self
             .profile_view(record.profile.get())
-            .map(|view| view.header.locked)
-            .map_err(|_| ImportError::Storage)?
+            .map(|view| view.header.locked)?
         {
             return Err(ImportError::ProfileLocked);
         }
@@ -2345,6 +2346,9 @@ fn mod_folder_error(error: ModFolderError) -> ImportError {
 /// bytes. Other document failures stay `Storage`.
 fn edit_file_error(error: ProfileFileError) -> ProfileEditError {
     match error {
+        ProfileFileError::InvalidProfileFile { path } => ProfileEditError::InvalidProfileFile {
+            path: path.display().to_string(),
+        },
         ProfileFileError::Uncertain {
             path,
             retained_output,
@@ -3174,8 +3178,8 @@ pub(crate) fn live_inputs(
             .ok_or(ImportError::Storage)?;
         registered.push((*mod_id, identity));
     }
-    let inventory = crate::mod_folders::read_inventory(root_handle, root, &registered)
-        .map_err(mod_folder_error)?;
+    let inventory =
+        crate::mod_folders::read_inventory(root_handle, &registered).map_err(mod_folder_error)?;
     let ModInventory { manifests, seal } = inventory;
     Ok((
         named_profile(

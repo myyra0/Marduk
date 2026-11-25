@@ -288,7 +288,10 @@ export function App({ transport }: Props) {
   const ready = state.kind === 'ready' ? state : null;
   const status = ready?.status ?? null;
   const statusStale = ready?.stale ?? false;
-  const blocked = busy || statusStale || status?.profile === null;
+  const blocked = busy || statusStale;
+  // Profile edits, import, deploy and launch review need a readable profile;
+  // Restore, Recover and operation reads do not.
+  const profileBlocked = blocked || status?.profile === null;
   const deployAvailable = status?.availability.deploy.available === true;
   const restoreAvailable = status?.availability.restore.available === true;
   const physicalMode = status?.modes.physical ?? null;
@@ -346,7 +349,7 @@ export function App({ transport }: Props) {
     review.installationId === status.installation?.id;
 
   const canApplyDeployment =
-    !blocked &&
+    !profileBlocked &&
     review !== null &&
     reviewIsCurrent &&
     review.id !== null &&
@@ -383,6 +386,10 @@ export function App({ transport }: Props) {
 
   async function previewImport(current: WorkspaceStatus) {
     if (current.availability.import.available !== true) {
+      return;
+    }
+    if (current.profile === null) {
+      setNotice('The selected profile is unreadable; fix it before importing.');
       return;
     }
     if (importName.trim().length === 0) {
@@ -447,13 +454,13 @@ export function App({ transport }: Props) {
   }
 
   async function reorder(memberIds: Id[]) {
-    if (status === null) return;
+    if (status === null || status.profile === null) return;
     const revision: Revision = status.profile?.revision ?? '';
     await perform(() => transport.order(revision, memberIds), { apply: applySnapshot });
   }
 
   async function reviewDeployment() {
-    if (status === null) return;
+    if (status === null || status.profile === null) return;
     setReview(null);
     setReviewError(null);
     setReviewInvalidated(false);
@@ -549,7 +556,7 @@ export function App({ transport }: Props) {
   }
 
   async function reviewManagedLaunch() {
-    if (status === null || status.installation === null) return;
+    if (status === null || status.installation === null || status.profile === null) return;
     setLaunchIntent(null);
     setLaunchRecord(null);
     setLaunchError(null);
@@ -751,7 +758,7 @@ export function App({ transport }: Props) {
             </div>
             <ModList
               members={status.profile?.members ?? []}
-              disabled={blocked || status.profile === null}
+              disabled={profileBlocked}
               onReorder={(ids) => void reorder(ids)}
             />
           </section>
@@ -766,13 +773,13 @@ export function App({ transport }: Props) {
                     <input
                       value={importName}
                       onChange={(event) => setImportName(event.target.value)}
-                      disabled={blocked}
+                      disabled={profileBlocked}
                     />
                   </label>
                   <button
                     type="button"
                     onClick={() => void previewImport(status)}
-                    disabled={blocked}
+                    disabled={profileBlocked}
                   >
                     Preview ZIP…
                   </button>
@@ -793,7 +800,7 @@ export function App({ transport }: Props) {
                     <button
                       type="button"
                       onClick={() => void applyImport()}
-                      disabled={blocked || !preparedIsCurrent}
+                      disabled={profileBlocked || !preparedIsCurrent}
                     >
                       Apply import
                     </button>
@@ -814,7 +821,7 @@ export function App({ transport }: Props) {
               <button
                 type="button"
                 onClick={() => void reviewDeployment()}
-                disabled={blocked}
+                disabled={profileBlocked}
               >
                 Review deployment
               </button>
@@ -935,7 +942,7 @@ export function App({ transport }: Props) {
               <button
                 type="button"
                 onClick={() => void reviewManagedLaunch()}
-                disabled={blocked || managedMode === null || status.installation === null}
+                disabled={profileBlocked || managedMode === null || status.installation === null}
               >
                 Review managed launch
               </button>
@@ -991,14 +998,14 @@ export function App({ transport }: Props) {
                   <button
                     type="button"
                     onClick={() => void applyManagedLaunch()}
-                    disabled={blocked || launchRecord !== null}
+                    disabled={profileBlocked || launchRecord !== null}
                   >
                     Start managed launch
                   </button>
                   <button
                     type="button"
                     onClick={() => void discardManagedLaunch()}
-                    disabled={blocked || launchRecord !== null}
+                    disabled={profileBlocked || launchRecord !== null}
                   >
                     Discard reviewed launch
                   </button>

@@ -123,6 +123,11 @@ pub enum ProfileEditError {
     Busy,
     /// The requested profile ID is not registered or has been removed.
     UnknownProfile,
+    /// A registered profile document is missing or malformed. The display path
+    /// names the document to look at.
+    InvalidProfileFile {
+        path: String,
+    },
     /// The new document was published but could not be confirmed by a reread.
     /// The previous bytes are retained at `retained_output`.
     Uncertain {

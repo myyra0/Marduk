@@ -170,14 +170,18 @@ function profileFrom(status: WorkspaceStatus): Profile | null {
     enabled: member.enabled,
     pinned: false,
   }));
+  const deployed =
+    status.activeGenerationId !== null &&
+    status.activeProfileId !== null &&
+    status.profile.id === status.activeProfileId;
   return {
     id: status.profile.id,
     // The wire snapshot carries no profile name; its stable ID is the only label.
     name: status.profile.id,
     entries,
-    // Only this catalog's active generation means its profile is deployed; a
-    // marker owned by another catalog is not this profile's deployment.
-    deployedAt: status.activeGenerationId,
+    // Only the recorded active profile is labelled deployed; a selected B is
+    // not the profile A's generation was built from.
+    deployedAt: deployed ? status.activeGenerationId : null,
   };
 }
 
@@ -248,7 +252,7 @@ export function toDisplayState(
     library: libraryFrom(status),
     conflicts: conflictsFrom(preview),
     profiles: profile === null ? [] : [profile],
-    activeProfileId: status.activeProfileId ?? '',
+    activeProfileId: status.profile?.id ?? '',
     installations: installation === null ? [] : [installation],
     activeInstallationId: installation?.id ?? '',
     libraryPath: '',

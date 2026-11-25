@@ -426,6 +426,7 @@ dependencies = [
  "marduk-games",
  "marduk-platform",
  "marduk-storage",
+ "rusqlite",
  "serde",
  "serde_json",
  "sha2",

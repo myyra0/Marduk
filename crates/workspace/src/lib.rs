@@ -1350,12 +1350,19 @@ impl Workspace {
         if baseline_path.is_dir() {
             return Ok(read_baseline(&baseline_path, game.ini_files));
         }
+        let Ok(ini_identity) = marduk_platform::effects::directory_identity(&paths.ini) else {
+            return Ok(Vec::new());
+        };
+        let Ok(plugins_identity) = marduk_platform::effects::directory_identity(&paths.plugins)
+        else {
+            return Ok(Vec::new());
+        };
         if !matches!(
             binding
                 .deployment_owner(self.catalog.id())
                 .map_err(deploy_error)?,
             marduk_platform::DeploymentOwner::Vacant
-        ) || self.baseline_conflict(&paths)?
+        ) || self.baseline_conflict(&ini_identity, &plugins_identity)?
         {
             return Ok(Vec::new());
         }
@@ -1368,20 +1375,36 @@ impl Workspace {
         // Stage one complete directory beside the final name, then publish it
         // without replacing. A partial capture never becomes the baseline.
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-        let temp_name = format!(
-            ".{name}.tmp-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-        );
-        let temp_path = baselines_path.join(&temp_name);
         let cleanup = |path: &Path| {
             let _ = fs::remove_dir_all(path);
         };
-        let staged = match marduk_platform::open_private_child_directory(&baselines, &temp_name) {
-            Ok(directory) => directory,
-            Err(error) => {
-                cleanup(&temp_path);
-                return Err(root_error(error));
+        // Create a fresh staging directory: an old temp is never reopened and
+        // published as an empty or stale baseline.
+        let mut attempt = 0;
+        let (temp_name, temp_path, staged) = loop {
+            attempt += 1;
+            let candidate = format!(
+                ".{name}.tmp-{}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            );
+            let path = baselines_path.join(&candidate);
+            match fs::create_dir(&path) {
+                Ok(()) => {
+                    match marduk_platform::open_private_child_directory_existing(
+                        &baselines, &candidate,
+                    ) {
+                        Ok(directory) => break (candidate, path, directory),
+                        Err(_) => {
+                            cleanup(&path);
+                            return Err(WireError::new(Code::Io));
+                        }
+                    }
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists && attempt < 8 => {
+                    continue;
+                }
+                Err(_) => return Err(WireError::new(Code::Io)),
             }
         };
         let mut seeded = Vec::new();
@@ -1418,7 +1441,8 @@ impl Workspace {
     /// settings directories already carries an owned or foreign marker.
     fn baseline_conflict(
         &mut self,
-        target: &marduk_platform::steam::SettingsPaths,
+        target_ini: &marduk_core::root_identity::RootIdentity,
+        target_plugins: &marduk_core::root_identity::RootIdentity,
     ) -> Result<bool, WireError> {
         for record in self.journal.installations().map_err(deploy_error)? {
             let Ok(definition) = game(&record.game_key) else {
@@ -1434,7 +1458,14 @@ impl Workspace {
             ) else {
                 continue;
             };
-            if paths.ini != target.ini || paths.plugins != target.plugins {
+            let Ok(ini_identity) = marduk_platform::effects::directory_identity(&paths.ini) else {
+                continue;
+            };
+            let Ok(plugins_identity) = marduk_platform::effects::directory_identity(&paths.plugins)
+            else {
+                continue;
+            };
+            if ini_identity != *target_ini || plugins_identity != *target_plugins {
                 continue;
             }
             let Ok(binding) = marduk_platform::reopen_installation(
@@ -1612,6 +1643,16 @@ impl Workspace {
         // refused preview leaves the selected file available.
         if !self.catalog.stage_available() {
             return Err(WireError::new(Code::StageUnavailable));
+        }
+        // Lock and both documents are validated before consuming the handle.
+        if self
+            .catalog
+            .profile_view(profile.get())
+            .map_err(import_error)?
+            .header
+            .locked
+        {
+            return Err(WireError::new(Code::ProfileLocked));
         }
         if self.catalog.profile_token(profile).map_err(import_error)? != revision {
             return Err(WireError::new(Code::StalePlan));
@@ -2871,6 +2912,9 @@ fn edit_error(error: marduk_core::import::ProfileEditError) -> WireError {
         ProfileEditError::ProfileInUse => WireError::new(Code::ProfileInUse),
         ProfileEditError::Busy => WireError::new(Code::Busy),
         ProfileEditError::UnknownProfile => WireError::new(Code::InvalidRequest),
+        ProfileEditError::InvalidProfileFile { path } => {
+            WireError::with_message(Code::InvalidProfileFile, path)
+        }
         ProfileEditError::Uncertain {
             path,
             retained_output,

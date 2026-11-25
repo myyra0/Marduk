@@ -467,7 +467,8 @@ fn write_document(
             retained_output: retained_path,
         });
     }
-    // The old pre-image must not accumulate after a confirmed write.
+    // This write discards only its own retained pre-image. An earlier uncertain
+    // write's pre-image stays until manual removal (ADR 0011).
     effects::discard_document_retain(&directory_handle, directory, retained)
         .map_err(|_| ProfileFileError::Io)?;
     Ok(sha256_hex(bytes))
@@ -780,7 +781,7 @@ mod tests {
         assert_eq!(read_checked(&retained_output).unwrap(), before);
 
         // A later write still works, so a retained pre-image does not wedge the
-        // document.
+        // document. The earlier uncertain pre-image deliberately remains.
         let current = sha256_hex(&read_checked(&directory.join(PROFILE_FILE)).unwrap());
         write_profile(&directory, &current, &ProfileDocument::default()).unwrap();
     }

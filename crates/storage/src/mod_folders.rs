@@ -40,27 +40,24 @@ pub(crate) struct ModInventory {
 /// Read every enabled registered folder.
 pub(crate) fn read_inventory(
     root_handle: &File,
-    root: &Path,
     registered: &[(u64, Vec<u8>)],
 ) -> Result<ModInventory, ModFolderError> {
-    let _ = root;
     let mut manifests = BTreeMap::new();
     if !registered.is_empty() {
-        let mods = marduk_platform::open_private_child_directory_existing(root_handle, MODS_DIR)
+        // The handle proves `mods/` exists and is a no-follow directory. The
+        // inventory walk below is path-based after each folder's recorded
+        // identity is re-proved.
+        let _mods = marduk_platform::open_private_child_directory_existing(root_handle, MODS_DIR)
             .map_err(|_| ModFolderError::Unavailable)?;
         let mods_path = marduk_platform::private_child_path(root_handle, MODS_DIR)
             .map_err(|_| ModFolderError::Unavailable)?;
         for (id, identity) in registered {
-            let directory =
-                marduk_platform::open_private_child_directory_existing(&mods, &id.to_string())
-                    .map_err(|_| ModFolderError::Unavailable)?;
             let path = mods_path.join(id.to_string());
             verify_registered(&path, identity)?;
             let mut files = Vec::new();
             walk(&path, &mut Vec::new(), &mut files)?;
             files.sort_by(|left, right| left.relative.as_str().cmp(right.relative.as_str()));
             manifests.insert(ModId::new(*id), files);
-            let _ = directory;
         }
     }
     let seal = seal(&manifests);
@@ -165,7 +162,7 @@ mod tests {
             &marduk_platform::effects::directory_identity(&directory).unwrap(),
         );
 
-        let inventory = read_inventory(&handle, root, &[(4, identity.clone())]).unwrap();
+        let inventory = read_inventory(&handle, &[(4, identity.clone())]).unwrap();
         assert_eq!(
             inventory.manifests[&ModId::new(4)][0].relative.as_str(),
             "textures/a.dds"
@@ -173,7 +170,7 @@ mod tests {
 
         // A missing registered folder is unavailable, not empty.
         assert_eq!(
-            read_inventory(&handle, root, &[(9, identity.clone())]).unwrap_err(),
+            read_inventory(&handle, &[(9, identity.clone())]).unwrap_err(),
             ModFolderError::Unavailable
         );
 
@@ -181,7 +178,7 @@ mod tests {
         fs::rename(&directory, root.join(MODS_DIR).join("4-old")).unwrap();
         fs::create_dir(&directory).unwrap();
         assert_eq!(
-            read_inventory(&handle, root, &[(4, identity.clone())]).unwrap_err(),
+            read_inventory(&handle, &[(4, identity.clone())]).unwrap_err(),
             ModFolderError::Rebound
         );
 
@@ -197,7 +194,7 @@ mod tests {
             &marduk_platform::effects::directory_identity(&fresh).unwrap(),
         );
         assert_eq!(
-            read_inventory(&handle, root, &[(5, fresh_identity)]).unwrap_err(),
+            read_inventory(&handle, &[(5, fresh_identity)]).unwrap_err(),
             ModFolderError::Rebound
         );
     }
@@ -221,7 +218,7 @@ mod tests {
         // Two distinct spellings that fold to one target are admitted by the
         // walk and refused by resolution; the inventory does not silently drop
         // either.
-        let inventory = read_inventory(&handle, root, &[(6, identity)]).unwrap();
+        let inventory = read_inventory(&handle, &[(6, identity)]).unwrap();
         assert_eq!(inventory.manifests[&ModId::new(6)].len(), 2);
     }
 }
