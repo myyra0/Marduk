@@ -379,14 +379,25 @@ fn committed_and_prepared_imports_are_never_reclaimed() {
     db.execute(
         "INSERT INTO imports \
          (id, profile_id, expected_revision, target, display_name, state, owner, archive_sha, \
-          result_revision) \
-         VALUES (?1, 1, zeroblob(32), 'append', 'Committed', 'committed', x'01', ?2, zeroblob(32))",
-        params![sql_id(committed), sha.as_slice()],
+          mod_id, result_revision) \
+         VALUES (?1, 1, zeroblob(32), 'append', 'Committed', 'committed', x'01', ?2, ?3, zeroblob(32))",
+        params![
+            sql_id(committed),
+            sha.as_slice(),
+            i64::try_from(committed.get()).unwrap()
+        ],
     )
     .unwrap();
+    fs::create_dir_all(root.join("mods").join(committed.get().to_string())).unwrap();
+    let identity = marduk_storage::operation_journal::encode_root(
+        &marduk_platform::effects::directory_identity(
+            &root.join("mods").join(committed.get().to_string()),
+        )
+        .unwrap(),
+    );
     db.execute(
-        "INSERT INTO installed_revisions (id) VALUES (?1)",
-        [sql_id(committed)],
+        "INSERT INTO mods (id, directory_identity) VALUES (?1, ?2)",
+        params![i64::try_from(committed.get()).unwrap(), identity.as_slice()],
     )
     .unwrap();
     for id in [prepared, committed] {

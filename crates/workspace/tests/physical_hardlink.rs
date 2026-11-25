@@ -905,7 +905,6 @@ fn restore_twice_is_noop() {
 fn editable_membership_and_live_folder_define_hardlink_preview() {
     let mut fixture = Fixture::new();
     fixture.setup();
-    let token = fixture.token();
     let profile = fixture.status()["profile"]["id"]
         .as_str()
         .unwrap()
@@ -922,7 +921,6 @@ fn editable_membership_and_live_folder_define_hardlink_preview() {
             "edit": { "kind": "create_empty", "name": "Live" },
         },
     })));
-    let _ = token;
     let row = &view["rows"][0];
     let member = row["memberId"].as_str().unwrap().to_owned();
     let mod_id = row["modId"].as_str().unwrap().to_owned();

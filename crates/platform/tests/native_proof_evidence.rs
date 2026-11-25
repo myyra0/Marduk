@@ -45,7 +45,7 @@ impl Fixture<'_> {
     fn create(&self) {
         fs::create_dir_all(self.game.join("Data/textures")).unwrap();
         fs::create_dir_all(self.game.join("outside")).unwrap();
-        fs::create_dir_all(self.library.join("revisions/1/payload")).unwrap();
+        fs::create_dir_all(self.library.join("mods/1")).unwrap();
         fs::write(self.game.join("fixture.marker"), b"inert").unwrap();
         fs::write(self.target(WINNER), BASE).unwrap();
         fs::write(self.source(), MOD).unwrap();
@@ -56,7 +56,7 @@ impl Fixture<'_> {
     }
 
     fn source(&self) -> PathBuf {
-        self.library.join("revisions/1/payload").join(SOURCE)
+        self.library.join("mods/1").join(SOURCE)
     }
 
     fn session(&self, hook: impl FnMut(Checkpoint) -> Fault + 'static) -> ProofSession {

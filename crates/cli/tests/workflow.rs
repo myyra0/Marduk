@@ -110,12 +110,11 @@ fn setup_status_and_empty_order_workflow() {
         value["result"]["installation"]["label"],
         json!("Skyrim Special Edition")
     );
-    assert_eq!(
-        value["result"]["profile"]["revision"]
-            .as_str()
-            .map(str::len),
-        Some(64)
-    );
+    let setup_revision = value["result"]["profile"]["revision"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_eq!(setup_revision.len(), 64);
     assert_eq!(
         value["result"]["availability"]["target"]["available"],
         json!(true)
@@ -131,10 +130,9 @@ fn setup_status_and_empty_order_workflow() {
     assert_eq!(output.status.code(), Some(0));
     let value = envelope(&output);
     assert_eq!(
-        value["result"]["profile"]["revision"]
-            .as_str()
-            .map(str::len),
-        Some(64)
+        value["result"]["profile"]["revision"],
+        json!(setup_revision),
+        "status reports the exact persisted token"
     );
     // Availability follows the volume class the fixture landed on.
     let deploy = &value["result"]["availability"]["deploy"];
@@ -188,6 +186,10 @@ fn setup_leaves_the_game_tree_unchanged_and_writes_no_revision() {
         "stderr: {}",
         String::from_utf8_lossy(&output.stderr)
     );
+    let setup_token = envelope(&output)["result"]["profile"]["revision"]
+        .as_str()
+        .unwrap()
+        .to_owned();
     assert_eq!(tree(&fixture.game), before);
     assert_eq!(
         fs::read_dir(fixture.app_root().join("revisions"))
@@ -199,10 +201,9 @@ fn setup_leaves_the_game_tree_unchanged_and_writes_no_revision() {
     let output = fixture.run(&["status", "--json"]);
     let value = envelope(&output);
     assert_eq!(
-        value["result"]["profile"]["revision"]
-            .as_str()
-            .map(str::len),
-        Some(64)
+        value["result"]["profile"]["revision"],
+        json!(setup_token),
+        "the status token is the persisted one"
     );
     assert_eq!(value["result"]["pending"], Value::Null);
     assert_eq!(value["result"]["activeGenerationId"], Value::Null);
@@ -417,12 +418,25 @@ fn blocked_routes_are_typed_unavailable() {
     let zip = fixture.temp.path().join("import.zip");
     fs::write(&zip, b"not a zip").unwrap();
 
-    // Reconciliation without a bound installation refuses; it never answers
-    // `null` as though the root were clean.
-    let output = fixture.run(&["recover", "--installation-id", "1", "--json"]);
-    assert_eq!(output.status.code(), Some(1));
-    assert_eq!(code(&envelope(&output)), "TargetUnavailable");
+    let output = fixture.run(&["setup", "--game-dir", fixture.game_dir(), "--json"]);
+    assert_eq!(output.status.code(), Some(0));
+    let status = envelope(&output);
+    let installation = status["result"]["installation"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let token = status["result"]["profile"]["revision"]
+        .as_str()
+        .unwrap()
+        .to_owned();
 
+    // A bound installation answers Recover even when no work is pending.
+    let output = fixture.run(&["recover", "--installation-id", &installation, "--json"]);
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(envelope(&output)["result"], Value::Null);
+
+    // The archive route reaches admission: an unqualified stage refuses first,
+    // and where staging is available the bytes themselves are refused.
     let output = fixture.run(&[
         "import",
         "preview",
@@ -430,33 +444,47 @@ fn blocked_routes_are_typed_unavailable() {
         "--name",
         "Example",
         "--at-revision",
-        ZERO_TOKEN,
+        &token,
         "--json",
     ]);
     assert_eq!(output.status.code(), Some(1));
-    // No installation is bound, so the archive route refuses the target before
-    // a stage or an admission decision.
     let preview_envelope = envelope(&output);
     let preview_code = code(&preview_envelope);
-    assert_eq!(preview_code, "TargetUnavailable");
+    assert!(
+        matches!(preview_code, "StageUnavailable" | "InvalidContainer"),
+        "the archive route reaches admission: {preview_envelope}"
+    );
 
-    let output = fixture.run(&["import", "apply", "1", "--json"]);
+    let output = fixture.run(&["import", "apply", "999", "--json"]);
     assert_eq!(output.status.code(), Some(1));
     assert_eq!(code(&envelope(&output)), "UnknownImport");
 
-    for arguments in [
-        vec!["deploy", "preview", "--at-revision", ZERO_TOKEN, "--json"],
-        vec!["deploy", "apply", "1", "--json"],
-        vec!["restore", "--installation-id", "1", "--json"],
-    ] {
-        let output = fixture.run(&arguments);
+    // A new physical plan is admitted only where the volume is qualified; an
+    // unqualified root names the missing capability, never an empty success.
+    let output = fixture.run(&["deploy", "preview", "--at-revision", &token, "--json"]);
+    if status["result"]["availability"]["deploy"]["available"] == json!(true) {
+        assert_eq!(output.status.code(), Some(0));
+        assert!(
+            envelope(&output)["result"]["id"].is_string(),
+            "a qualified root returns a reviewed plan"
+        );
+    } else {
         assert_eq!(output.status.code(), Some(1));
-        let value = envelope(&output);
-        // No installation is bound, so a new effect has no target to refuse by
-        // configuration; the typed answer is the missing pair.
-        assert_eq!(code(&value), "TargetUnavailable");
-        assert!(value["error"]["detail"].is_null());
+        assert_eq!(code(&envelope(&output)), "UnsupportedTarget");
     }
+
+    let output = fixture.run(&["deploy", "apply", "999", "--json"]);
+    assert_eq!(output.status.code(), Some(1));
+    let value = envelope(&output);
+    assert_eq!(code(&value), "StalePlan");
+
+    // With no recorded generation, Restore is a clean no-work answer.
+    let output = fixture.run(&["restore", "--installation-id", &installation, "--json"]);
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(
+        envelope(&output)["result"]["outcome"],
+        json!("noActiveDeployment")
+    );
 
     let output = fixture.run(&["operation", "1", "--json"]);
     assert_eq!(output.status.code(), Some(1));

@@ -147,6 +147,34 @@ fn serial() -> std::sync::MutexGuard<'static, ()> {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
+/// Create a non-Default profile, change its modlist document and select it.
+/// Returns the profile ID and the exact scoped token the edit produced.
+fn select_edited_profile(fixture: &mut Fixture, installation: &str) -> (String, String) {
+    let created = expect_ok(fixture.send(
+        "create_profile",
+        json!({ "installationId": installation, "name": "Selected" }),
+    ));
+    let profile = created["profile"]["id"].as_str().unwrap().to_owned();
+    let edited = expect_ok(fixture.send(
+        "edit_modlist",
+        json!({
+            "profileId": profile,
+            "at": created["modlistAt"],
+            "edit": { "kind": "add_separator", "name": "Owned" },
+        }),
+    ));
+    assert_eq!(edited["profile"]["id"], json!(profile));
+    expect_ok(fixture.send(
+        "select_profile",
+        json!({ "installationId": installation, "profileId": profile }),
+    ));
+    let status = fixture.status();
+    (
+        status["profile"]["id"].as_str().unwrap().to_owned(),
+        status["profile"]["revision"].as_str().unwrap().to_owned(),
+    )
+}
+
 #[test]
 fn copy_is_not_selectable_or_a_fallback() {
     let mut fixture = Fixture::new();
@@ -274,11 +302,12 @@ fn managed_launch_uses_selected_profile_without_physical_deploy() {
     let mut fixture = Fixture::new();
     let status = fixture.setup();
     let installation = status["installation"]["id"].as_str().unwrap().to_owned();
-    // Move the profile off revision 0 so the launch must record the selected
-    // revision rather than a default.
-    let ordered = expect_ok(fixture.send("order", json!({ "atRevision": "0", "memberIds": [] })));
-    let revision = ordered["revision"].as_str().unwrap().to_owned();
-    assert_ne!(revision, "0");
+    // Select and edit a non-Default profile: the launch must record that exact
+    // profile and token rather than a default or an empty order.
+    let before = status["profile"]["revision"].as_str().unwrap().to_owned();
+    let (profile, revision) = select_edited_profile(&mut fixture, &installation);
+    assert_ne!(profile, "1");
+    assert_ne!(revision, before, "the edited document changes the token");
     fixture.arm_managed_route();
     fixture.write_exe("exit 0");
 
@@ -293,7 +322,7 @@ fn managed_launch_uses_selected_profile_without_physical_deploy() {
     let launch_id = intent["launchId"].as_str().unwrap().to_owned();
     assert_eq!(intent["mode"], json!(LINUX_PRIVATE_VIEW));
     assert_eq!(intent["revision"], json!(revision));
-    assert_eq!(intent["profileId"], json!("1"));
+    assert_eq!(intent["profileId"], json!(profile));
     assert_eq!(intent["executable"]["kind"], json!("game"));
 
     let applied = expect_ok(fixture.send("launch_apply", json!({ "launchId": launch_id })));
@@ -331,13 +360,14 @@ fn restore_stays_reachable_for_active_state() {
     let mut fixture = Fixture::new();
     let status = fixture.setup();
     let installation = status["installation"]["id"].as_str().unwrap().to_owned();
+    let (profile, revision) = select_edited_profile(&mut fixture, &installation);
     fixture.arm_managed_route();
     fixture.write_exe("exit 0");
     let intent = expect_ok(fixture.send(
         "launch_preview",
         json!({
             "installationId": installation,
-            "atRevision": "0",
+            "atRevision": revision,
             "executable": { "kind": "game" },
         }),
     ));
@@ -359,8 +389,8 @@ fn restore_stays_reachable_for_active_state() {
         let selected = journal.selected_installation().unwrap().unwrap();
         let plan = journal
             .save_plan(
-                ProfileId::new(1),
-                ProfileRevision::from_u64(0),
+                ProfileId::new(profile.parse().unwrap()),
+                ProfileRevision::parse_hex(&revision).expect("the edited token"),
                 None,
                 selected.installation,
                 selected.data,
@@ -379,6 +409,19 @@ fn restore_stays_reachable_for_active_state() {
             .unwrap();
         assert!(committed.generation.is_some());
     }
+
+    // The physical generation belongs to the edited profile. Selecting another
+    // profile on the same installation must not redirect Restore.
+    let observer = expect_ok(fixture.send(
+        "create_profile",
+        json!({ "installationId": installation, "name": "Observer" }),
+    ));
+    let observer = observer["profile"]["id"].as_str().unwrap().to_owned();
+    expect_ok(fixture.send(
+        "select_profile",
+        json!({ "installationId": installation, "profileId": observer }),
+    ));
+    assert_ne!(fixture.status()["profile"]["id"], json!(profile));
 
     let status = fixture.status();
     assert!(status["activeGenerationId"].is_string());
@@ -443,6 +486,7 @@ fn restore_and_recover_route_by_requested_installation() {
     let mut fixture = Fixture::new();
     let status = fixture.setup();
     let first = status["installation"]["id"].as_str().unwrap().to_owned();
+    let (profile, revision) = select_edited_profile(&mut fixture, &first);
 
     // Record an active generation and a later pending operation while the first
     // installation is selected; Claim requires the selected record.
@@ -458,8 +502,8 @@ fn restore_and_recover_route_by_requested_installation() {
             .expect("the first installation row");
         let plan = journal
             .save_plan(
-                ProfileId::new(1),
-                ProfileRevision::from_u64(0),
+                ProfileId::new(profile.parse().unwrap()),
+                ProfileRevision::parse_hex(&revision).expect("the edited token"),
                 None,
                 record.installation,
                 record.data,
@@ -511,6 +555,7 @@ fn restore_and_recover_route_by_requested_installation() {
     let mut fixture = Fixture::new();
     let status = fixture.setup();
     let first = status["installation"]["id"].as_str().unwrap().to_owned();
+    let (profile, revision) = select_edited_profile(&mut fixture, &first);
     {
         use marduk_core::deployment::Phase;
         use marduk_core::ids::{ProfileId, ProfileRevision};
@@ -523,8 +568,8 @@ fn restore_and_recover_route_by_requested_installation() {
             .expect("the first installation row");
         let plan = journal
             .save_plan(
-                ProfileId::new(1),
-                ProfileRevision::from_u64(0),
+                ProfileId::new(profile.parse().unwrap()),
+                ProfileRevision::parse_hex(&revision).expect("the edited token"),
                 None,
                 record.installation,
                 record.data,

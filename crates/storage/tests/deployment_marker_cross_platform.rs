@@ -17,7 +17,7 @@ use marduk_platform::{
 use marduk_storage::Catalog;
 use marduk_storage::native_effects::NativeEffects;
 use marduk_storage::operation_journal::OperationJournal;
-use rusqlite::{Connection, params};
+use rusqlite::Connection;
 use tempfile::TempDir;
 
 const BASE: &[u8] = b"base\n";
@@ -99,44 +99,38 @@ impl Fixture {
     }
 }
 
-/// The journal's plan intents reference `revision_files`; these tests build the
-/// payload directly, so record the same rows the catalog would publish.
+/// The plan's reviewed source is `mods/7`; register that folder and one
+/// committed receipt that names it. Marker and replay assertions do not need
+/// any retired revision tables.
 fn seed_revision_files(app: &Path) {
+    {
+        let mut catalog = Catalog::open(app).unwrap();
+        catalog.proof_seed_installation();
+        if catalog.selected_profile(1).unwrap().is_none() {
+            catalog.create_profile(1, "Default", &[]).unwrap();
+        }
+    }
     let connection = Connection::open(app.join("catalog.sqlite3")).unwrap();
     connection
         .execute_batch("PRAGMA foreign_keys = ON;")
         .unwrap();
+    let identity = marduk_storage::operation_journal::encode_root(
+        &marduk_platform::effects::directory_identity(&app.join("mods/7")).unwrap(),
+    );
+    connection
+        .execute(
+            "INSERT OR IGNORE INTO mods (id, directory_identity) VALUES (7, ?1)",
+            [identity.as_slice()],
+        )
+        .unwrap();
     connection
         .execute(
             "INSERT OR IGNORE INTO imports
-             (id, profile_id, expected_revision, target, display_name, state, owner, archive_sha, result_revision)
-             VALUES (7, 1, 0, 'append', 'fixture', 'committed', x'01', zeroblob(32), 1)",
+             (id, profile_id, expected_revision, target, display_name, state, owner, archive_sha, mod_id, result_revision)
+             VALUES (7, 1, zeroblob(32), 'append', 'fixture', 'committed', x'01', zeroblob(32), 7, zeroblob(32))",
             [],
         )
         .unwrap();
-    connection
-        .execute(
-            "INSERT OR IGNORE INTO installed_revisions (id) VALUES (7)",
-            [],
-        )
-        .unwrap();
-    for (ordinal, relative) in [ONLY_A, WINNER].iter().enumerate() {
-        let fingerprint =
-            marduk_platform::effects::fingerprint_path(&app.join("mods/7").join(relative)).unwrap();
-        connection
-            .execute(
-                "INSERT OR IGNORE INTO revision_files
-                 (revision_id, ordinal, role, path, len, sha)
-                 VALUES (7, ?1, 'data', ?2, ?3, ?4)",
-                params![
-                    i64::try_from(ordinal).unwrap(),
-                    relative,
-                    i64::try_from(fingerprint.len).unwrap(),
-                    fingerprint.sha256.as_slice()
-                ],
-            )
-            .unwrap();
-    }
 }
 
 #[test]

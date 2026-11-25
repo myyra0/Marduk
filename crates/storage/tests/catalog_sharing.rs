@@ -24,8 +24,11 @@ fn revision(catalog: &mut Catalog) -> marduk_core::ids::ProfileRevision {
 
 fn seed(catalog: &mut Catalog) -> marduk_core::ids::ProfileId {
     catalog.proof_seed_installation();
+    if let Some(selected) = catalog.selected_profile(1).unwrap() {
+        return ProfileId::new(selected);
+    }
     let view = catalog.create_profile(1, "Default", &[]).unwrap();
-    marduk_core::ids::ProfileId::new(view.header.id)
+    ProfileId::new(view.header.id)
 }
 
 #[test]
@@ -34,7 +37,7 @@ fn catalog_and_journal_share_one_schema() {
 
     let mut catalog = Catalog::open(dir.path()).unwrap();
     seed(&mut catalog);
-    let first = revision(&mut catalog);
+    let first_token = revision(&mut catalog);
     drop(catalog);
 
     let mut journal = OperationJournal::open(dir.path()).unwrap();
@@ -45,8 +48,15 @@ fn catalog_and_journal_share_one_schema() {
     drop(journal);
 
     let mut catalog = Catalog::open(dir.path()).unwrap();
-    seed(&mut catalog);
-    let first = revision(&mut catalog);
+    let profile = seed(&mut catalog);
+    assert_eq!(
+        revision(&mut catalog),
+        first_token,
+        "the reopened catalog keeps one profile with its exact token"
+    );
+    let headers = catalog.profile_headers(1).unwrap();
+    assert_eq!(headers.len(), 1, "seeding is idempotent");
+    assert_eq!(headers[0].id, profile.get());
     drop(catalog);
 
     let mut journal = OperationJournal::open(dir.path()).unwrap();
