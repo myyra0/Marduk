@@ -99,3 +99,53 @@ Still `not run` on Windows: the registry `SteamPath` value and `FOLDERID_LocalAp
 `SteamPath`), so `client_roots()` and `settings_paths()` were not exercised against a real Windows
 Steam client. Those rows stay open and require a Windows host or VM with Steam installed. No
 Windows result above authorizes a game write; D01/L01 still own that proof.
+
+## P01 — file-backed profiles and mod folders
+
+Recorded 2026-11-25 at commit `806b22f` (P01 implementation + fix rounds). Every run used
+`tempfile` scratch trees; no real game or live settings directory was written. The exact command,
+suite and named case are recorded below; availability rows do not move from these synthetic runs.
+
+### Linux (recorded)
+
+Host checkout on Btrfs; qualified scratch `TMPDIR=/home/parth/.cache/marduk-p01-btrfs`.
+
+| Command | Result |
+| --- | --- |
+| `cargo test --locked --workspace` | all suites `test result: ok`, 0 failed |
+| `cargo test --locked -p marduk-storage --test native_effects -- --ignored --test-threads=1` | 25 passed, 0 failed |
+| `cargo test --locked -p marduk-workspace --test physical_hardlink -- --ignored --test-threads=1` | 13 passed, 0 failed |
+| `cargo test --locked -p marduk-workspace --test private_linux -- --ignored --test-threads=1` | 5 passed, 0 failed, real `bwrap`/user-namespace route |
+| `cargo test --locked -p marduk-workspace --test native_deployment -- --ignored --test-threads=1` | 11 passed, 0 failed |
+| `cargo test --locked -p marduk-workspace --test recovery_route -- --ignored --test-threads=1` | 2 passed, 0 failed |
+| `cargo test --locked -p marduk-workspace --test deployment_marker -- --ignored --test-threads=1` | 9 passed, 0 failed |
+
+Named P01 witnesses in the non-ignored suites: `profile_edits_persist_without_sql_mirroring`,
+`copies_keep_shared_mods_but_independent_rows`, `profile_lifecycle_is_local_to_installation`,
+`ordered_rows_respect_locked_separators`, `copies_inis_as_opaque_files`,
+`zip_append_publication_is_file_visible_and_not_replayed`,
+`post_intent_failure_is_not_replayed_or_reclaimed`, `previous_catalog_is_refused_without_modification`,
+`launch_refuses_a_profile_selection_change_after_preview`,
+`editable_membership_and_live_folder_define_hardlink_preview`,
+`edited_inputs_refuse_reviewed_hardlink_plan`, `two_rows_keep_distinct_inline_properties`.
+
+### Windows (recorded)
+
+`win10-ltsc` VM, Windows 10, native NTFS, SSH as `admin`; source synced with `git archive HEAD`
+at `806b22f` after removing `C:\marduk\crates` and the resource tree.
+
+| Command | Result |
+| --- | --- |
+| `cargo test --workspace --locked --no-fail-fast` | `EXIT=0`, 64 suites, 0 failed |
+| `cargo test -p marduk-workspace --test private_windows -- --ignored --test-threads=1` | 11 passed, 0 failed (USVFS runtime; x64 managed, x86 child) |
+| `cargo test -p marduk-workspace --test native_deployment -- --ignored --test-threads=1` | 5 passed, 0 failed (Copy proof lane) |
+
+The full Windows workspace ran `m2_profiles` 5/5 (the Linux-only settings, permission-cut and
+active-physical cases do not build there) and `windows_catalog_staging` 1/1. Logs:
+`/tmp/opencode/p01-win-polish.log`, `/tmp/opencode/p01n-win.log`, `/tmp/opencode/p01n-dep.log`.
+
+### Not run
+
+Real Skyrim SE, Steam/Proton/UMU/Flatpak launch, installed package acceptance, and the full settings
+transfer remain `not run`. No support row or availability claim moves from P01. Same-privilege
+races, power-cut behaviour and pid-reuse states remain outside the guarantee as recorded in ADR 0011.
