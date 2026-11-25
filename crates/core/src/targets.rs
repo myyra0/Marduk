@@ -24,7 +24,7 @@ pub struct TargetFile {
     pub relative: RelativePath,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RelativePath(String);
 
 impl RelativePath {

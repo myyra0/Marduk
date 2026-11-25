@@ -5,13 +5,15 @@
 //! that proof is `ZipArchive` constructed and its public metadata cross-checked
 //! against the bounded descriptors.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::io::{self, Read, Seek, SeekFrom, Write};
 
 use marduk_core::import::{ArchiveError, LimitKind};
 use marduk_core::targets::RelativePath;
 use zip::result::ZipError;
 use zip::{CompressionMethod, ZipArchive};
+
+use crate::names::{NamedEntry, validate_conflicts, validate_duplicate_names};
 
 #[derive(Clone, Copy, Debug)]
 pub struct ZipLimits {
@@ -87,8 +89,7 @@ pub fn admit_zip<R: Read + Seek>(
     verify_local_extents(&mut input, &records, end.directory_offset)?;
 
     validate_names(&mut records)?;
-    validate_duplicate_names(&records)?;
-    validate_conflicts(&records)?;
+    validate_names_and_conflicts(&records)?;
     validate_metadata(&records)?;
     validate_expansion(&records, &limits)?;
 
@@ -165,6 +166,28 @@ impl<R: Read + Seek> AdmittedZip<R> {
             return Err(ArchiveError::CorruptEntry { index });
         }
         Ok(written)
+    }
+
+    /// Expose each admitted entry as a reader in admitted order. The remainder
+    /// is drained and the exact declared length is validated before success.
+    pub(crate) fn stream_entries<F>(&mut self, mut visit: F) -> Result<(), ArchiveError>
+    where
+        F: FnMut(usize, &mut dyn Read) -> Result<(), ArchiveError>,
+    {
+        for index in 0..self.entries.len() {
+            let (central_index, declared_len) = (
+                self.central_indices[index],
+                self.entries[index].uncompressed_len,
+            );
+            let mut file = self
+                .reader
+                .by_index(central_index)
+                .map_err(|error| entry_open_error(error, index))?;
+            let mut counting = crate::CountingReader::new(&mut file);
+            visit(index, &mut counting)?;
+            crate::drain_and_check(&mut counting, declared_len, index)?;
+        }
+        Ok(())
     }
 }
 
@@ -519,106 +542,28 @@ fn validate_names(records: &mut [Record]) -> Result<(), ArchiveError> {
 }
 
 /// Validation pass 2a: an exact raw-name duplicate is never a last-wins entry.
-fn validate_duplicate_names(records: &[Record]) -> Result<(), ArchiveError> {
-    let mut seen: HashSet<&[u8]> = HashSet::with_capacity(records.len());
-    for record in records {
-        if !seen.insert(record.raw_name.as_slice()) {
-            return Err(ArchiveError::DuplicateRawName);
-        }
-    }
-    Ok(())
+/// The shared validator also applies to 7z and TAR.
+fn validate_names_and_conflicts(records: &[Record]) -> Result<(), ArchiveError> {
+    validate_duplicate_names(records)?;
+    validate_conflicts(records)
 }
 
-/// Validation pass 2b: ASCII-folded equivalence, mixed parent spellings and
-/// file/directory overlaps. Conflicts report the earliest earlier witness.
-///
-/// Claims live in a trie so a deep name stores each component once instead of
-/// cloning every prefix. A directory-sized name budget therefore bounds the
-/// claim map, not the number of prefixes times their length.
-fn validate_conflicts(records: &[Record]) -> Result<(), ArchiveError> {
-    struct Claim {
-        spelling: String,
-        first: usize,
-        is_dir: bool,
+impl NamedEntry for Record {
+    fn entry_index(&self) -> usize {
+        self.index
     }
 
-    struct Node {
-        children: HashMap<Box<[u8]>, usize>,
-        claim: Claim,
+    fn entry_raw_name(&self) -> &[u8] {
+        &self.raw_name
     }
 
-    fn fold(folded: &mut Vec<u8>, component: &str) {
-        folded.clear();
-        folded.extend(component.bytes().map(|byte| byte.to_ascii_lowercase()));
+    fn entry_spelling(&self) -> &str {
+        &self.spelling
     }
 
-    /// Claim one folded component below `parent`. The caller reuses `folded`
-    /// so a lookup allocates nothing; only a new node stores its key once.
-    fn claim(
-        nodes: &mut Vec<Node>,
-        parent: usize,
-        component: &str,
-        folded: &mut Vec<u8>,
-        index: usize,
-        is_dir: bool,
-    ) -> Result<usize, ArchiveError> {
-        fold(folded, component);
-        if let Some(&child) = nodes[parent].children.get(folded.as_slice()) {
-            let existing = &nodes[child].claim;
-            if existing.is_dir != is_dir || existing.spelling != component {
-                return Err(ArchiveError::ConflictingNames {
-                    first: existing.first,
-                    second: index,
-                });
-            }
-            return Ok(child);
-        }
-
-        let child = nodes.len();
-        nodes.push(Node {
-            children: HashMap::new(),
-            claim: Claim {
-                spelling: component.to_owned(),
-                first: index,
-                is_dir,
-            },
-        });
-        nodes[parent]
-            .children
-            .insert(folded.as_slice().into(), child);
-        Ok(child)
+    fn entry_is_dir(&self) -> bool {
+        self.is_dir
     }
-
-    let mut nodes = Vec::with_capacity(records.len());
-    nodes.push(Node {
-        children: HashMap::new(),
-        claim: Claim {
-            spelling: String::new(),
-            first: 0,
-            is_dir: true,
-        },
-    });
-
-    let mut folded = Vec::new();
-    for record in records {
-        let mut parent = 0;
-        let mut components = record.spelling.split('/').peekable();
-        while let Some(component) = components.next() {
-            let is_dir = components.peek().is_some() || record.is_dir;
-            let child = claim(
-                &mut nodes,
-                parent,
-                component,
-                &mut folded,
-                record.index,
-                is_dir,
-            )?;
-            if components.peek().is_some() {
-                parent = child;
-            }
-        }
-    }
-    Ok(())
 }
 
 /// Validation pass 3: encryption, special modes, marker consistency and methods.
@@ -781,6 +726,16 @@ fn read_error(error: io::Error, index: usize) -> ArchiveError {
         io::ErrorKind::UnexpectedEof | io::ErrorKind::InvalidData => {
             ArchiveError::CorruptEntry { index }
         }
+        _ => ArchiveError::Io,
+    }
+}
+
+/// TAR header/data failures. A truncated header is an invalid container; data
+/// that ends early or fails the decoder is a corrupt entry at its ordinal.
+pub(crate) fn tar_error(error: io::Error, index: usize) -> ArchiveError {
+    match error.kind() {
+        io::ErrorKind::InvalidData => ArchiveError::CorruptEntry { index },
+        io::ErrorKind::UnexpectedEof => ArchiveError::CorruptEntry { index },
         _ => ArchiveError::Io,
     }
 }

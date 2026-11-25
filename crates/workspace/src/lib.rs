@@ -32,10 +32,12 @@ use marduk_core::deployment::{
 use marduk_core::ids::{MemberId, ProfileId, ProfileRevision};
 use marduk_core::import::NamedProfile;
 use marduk_core::import::{
-    ArchiveError, BeginImport, ImportError, ImportId, ImportTarget, LimitKind, PreparedImport,
+    ArchiveError, BeginImport, ImportError, ImportId, ImportMapping, ImportTarget, LimitKind,
+    PreparedImport,
 };
 use marduk_core::recovery::{BackupRef, BackupSlot, Journal, StepDirection};
 use marduk_core::root_identity::{NativeIdentity, RootError, RootIdentity, UnsupportedReason};
+use marduk_core::targets::RelativePath;
 use marduk_games::{DEFAULT_GAME_KEY, GameDefinition, definition};
 use marduk_platform::{DeploymentOwner, InstallationBinding};
 use marduk_storage::Catalog;
@@ -195,6 +197,8 @@ pub enum Op {
     SelectInstallation,
     ImportPreview,
     ImportApply,
+    ReinstallPreview,
+    ImportDiscard,
     Order,
     ListProfiles,
     ProfileView,
@@ -297,6 +301,7 @@ pub enum Code {
     CorruptEntry,
     MissingEntry,
     InvalidPath,
+    UnsupportedInstaller,
     TargetUnavailable,
     UnsupportedTarget,
     ActiveDeployment,
@@ -334,6 +339,7 @@ impl Code {
             Self::CorruptEntry => "CorruptEntry",
             Self::MissingEntry => "MissingEntry",
             Self::InvalidPath => "InvalidPath",
+            Self::UnsupportedInstaller => "UnsupportedInstaller",
             Self::TargetUnavailable => "TargetUnavailable",
             Self::UnsupportedTarget => "UnsupportedTarget",
             Self::ActiveDeployment => "ActiveDeployment",
@@ -372,6 +378,7 @@ pub enum LimitKindDto {
     Entries,
     FileBytes,
     TotalBytes,
+    DecoderMemory,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -616,7 +623,7 @@ pub struct Target {
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
+#[serde(rename_all = "PascalCase")]
 pub enum Role {
     Data,
 }
@@ -648,6 +655,7 @@ pub struct ProfileRow {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mod_id: Option<String>,
     pub name: String,
+    pub display_name: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub enabled: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -677,12 +685,19 @@ pub struct RemovedProfile {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct Discarded {
+    pub discarded: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Prepared {
     pub id: String,
     pub profile_id: String,
     pub expected_revision: String,
     pub archive_sha256: String,
     pub files: Vec<Target>,
+    pub mapping: String,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -922,13 +937,25 @@ impl Workspace {
                 let args: ImportPreviewArgs = decode(request.args)?;
                 Ok(json(self.import_preview(
                     args.selection()?,
-                    args.name,
-                    args.at_revision,
+                    args.profile_id,
+                    args.at,
+                    args.target.into_target()?,
                 )?)?)
             }
             Op::ImportApply => {
                 let args: ImportApplyArgs = decode(request.args)?;
                 Ok(json(self.import_apply(args)?)?)
+            }
+            Op::ReinstallPreview => {
+                let args: ReinstallPreviewArgs = decode(request.args)?;
+                Ok(json(self.reinstall_preview(args)?)?)
+            }
+            Op::ImportDiscard => {
+                let args: ImportApplyArgs = decode(request.args)?;
+                let id = ImportId::try_from_u64(parse_id(&args.import_id)?)
+                    .map_err(|_| WireError::new(Code::InvalidRequest))?;
+                self.catalog.discard_import(id).map_err(import_error)?;
+                Ok(json(Discarded { discarded: true })?)
             }
             Op::Order => {
                 let args: OrderArgs = decode(request.args)?;
@@ -1634,11 +1661,12 @@ impl Workspace {
     fn import_preview(
         &mut self,
         selection: Selection,
-        name: String,
+        profile_id: String,
         at_revision: String,
+        target: ImportTarget,
     ) -> Result<Prepared, WireError> {
         let revision = parse_revision(&at_revision)?;
-        let profile = self.current_profile()?;
+        let profile = ProfileId::new(parse_id(&profile_id)?);
         // Validate the token and stage before consuming the picker handle, so a
         // refused preview leaves the selected file available.
         if !self.catalog.stage_available() {
@@ -1667,11 +1695,56 @@ impl Workspace {
         let plan = BeginImport {
             profile,
             expected_revision: revision,
-            target: ImportTarget::Append { display_name: name },
+            target,
         };
         let prepared = self
             .catalog
-            .prepare_import(input, plan)
+            .prepare_import_mapped(input, plan, map_import)
+            .map_err(import_error)?;
+        Ok(prepared_dto(prepared))
+    }
+
+    fn reinstall_preview(&mut self, args: ReinstallPreviewArgs) -> Result<Prepared, WireError> {
+        let revision = parse_revision(&args.at)?;
+        let profile = ProfileId::new(parse_id(&args.profile_id)?);
+        let member = MemberId::new(parse_id(&args.member_id)?);
+        if !self.catalog.stage_available() {
+            return Err(WireError::new(Code::StageUnavailable));
+        }
+        if self
+            .catalog
+            .profile_view(profile.get())
+            .map_err(import_error)?
+            .header
+            .locked
+        {
+            return Err(WireError::new(Code::ProfileLocked));
+        }
+        if self.catalog.profile_token(profile).map_err(import_error)? != revision {
+            return Err(WireError::new(Code::StalePlan));
+        }
+        self.catalog
+            .ensure_member(profile, member.get())
+            .map_err(import_error)?;
+        let expected = self
+            .catalog
+            .member_import_digest(profile, member)
+            .map_err(import_error)?;
+        let input = match args.selection()? {
+            Selection::CliPath(path) => File::open(&path).map_err(|_| WireError::new(Code::Io))?,
+            Selection::Desktop(id) => match self.selections.take(id, Purpose::Archive)? {
+                Source::Archive(file) => file,
+                Source::Installation(_) => return Err(WireError::new(Code::InvalidRequest)),
+            },
+        };
+        let plan = BeginImport {
+            profile,
+            expected_revision: revision,
+            target: ImportTarget::Replace { member },
+        };
+        let prepared = self
+            .catalog
+            .prepare_reinstall_mapped(input, plan, expected, map_import)
             .map_err(import_error)?;
         Ok(prepared_dto(prepared))
     }
@@ -2257,16 +2330,61 @@ struct SelectInstallationArgs {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct ImportPreviewArgs {
     #[serde(default)]
-    zip: Option<String>,
+    archive: Option<String>,
     #[serde(default)]
     selection_id: Option<String>,
-    name: String,
-    at_revision: String,
+    profile_id: String,
+    at: String,
+    target: ImportTargetArgs,
 }
 
 impl ImportPreviewArgs {
     fn selection(&self) -> Result<Selection, WireError> {
-        match (&self.zip, &self.selection_id) {
+        match (&self.archive, &self.selection_id) {
+            (Some(path), None) if !path.is_empty() => Ok(Selection::CliPath(PathBuf::from(path))),
+            (None, Some(id)) => Ok(Selection::Desktop(SelectionId::parse(id)?)),
+            _ => Err(WireError::new(Code::InvalidRequest)),
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(
+    tag = "kind",
+    rename_all = "snake_case",
+    rename_all_fields = "camelCase"
+)]
+enum ImportTargetArgs {
+    Append { name: String },
+    Replace { member_id: String },
+}
+
+impl ImportTargetArgs {
+    fn into_target(self) -> Result<ImportTarget, WireError> {
+        match self {
+            Self::Append { name } => Ok(ImportTarget::Append { display_name: name }),
+            Self::Replace { member_id } => Ok(ImportTarget::Replace {
+                member: MemberId::new(parse_id(&member_id)?),
+            }),
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ReinstallPreviewArgs {
+    #[serde(default)]
+    archive: Option<String>,
+    #[serde(default)]
+    selection_id: Option<String>,
+    profile_id: String,
+    at: String,
+    member_id: String,
+}
+
+impl ReinstallPreviewArgs {
+    fn selection(&self) -> Result<Selection, WireError> {
+        match (&self.archive, &self.selection_id) {
             (Some(path), None) if !path.is_empty() => Ok(Selection::CliPath(PathBuf::from(path))),
             (None, Some(id)) => Ok(Selection::Desktop(SelectionId::parse(id)?)),
             _ => Err(WireError::new(Code::InvalidRequest)),
@@ -2553,7 +2671,8 @@ fn profile_view_dto(view: marduk_storage::library::ProfileViewRecord) -> Profile
                     kind: ProfileRowKind::Mod,
                     member_id: decimal(row.member_id),
                     mod_id: row.mod_id.map(decimal),
-                    name: row.name,
+                    name: row.name.clone(),
+                    display_name: row.name,
                     enabled: Some(row.enabled),
                     notes: Some(row.notes),
                     url: Some(row.url),
@@ -2564,7 +2683,8 @@ fn profile_view_dto(view: marduk_storage::library::ProfileViewRecord) -> Profile
                     kind: ProfileRowKind::Separator,
                     member_id: decimal(row.member_id),
                     mod_id: None,
-                    name: row.name,
+                    name: row.name.clone(),
+                    display_name: row.name,
                     enabled: None,
                     notes: None,
                     url: None,
@@ -2643,6 +2763,25 @@ fn prepared_dto(prepared: PreparedImport) -> Prepared {
                 path: file.relative.as_str().to_owned(),
             })
             .collect(),
+        mapping: prepared.mapping,
+    }
+}
+
+/// The game-owned layout rules, expressed as the adapter-neutral mapping the
+/// staging seam consumes.
+fn map_import(entries: &[RelativePath]) -> Result<ImportMapping, ImportError> {
+    use marduk_games::skyrim_se::LayoutError;
+    match marduk_games::skyrim_se::map_layout(entries) {
+        Ok(layout) => {
+            let mut files = layout.files;
+            files.sort_by_key(|file| file.source);
+            Ok(ImportMapping {
+                label: layout.mapping.as_str().to_owned(),
+                targets: files.into_iter().map(|file| file.target).collect(),
+            })
+        }
+        Err(LayoutError::InvalidPath) => Err(ImportError::InvalidPath),
+        Err(LayoutError::UnsupportedInstaller) => Err(ImportError::UnsupportedInstaller),
     }
 }
 
@@ -2884,6 +3023,7 @@ fn import_error(error: ImportError) -> WireError {
         ImportError::UnknownProfile => WireError::new(Code::InvalidRequest),
         ImportError::TargetUnavailable => WireError::new(Code::TargetUnavailable),
         ImportError::InvalidPath => WireError::new(Code::InvalidPath),
+        ImportError::UnsupportedInstaller => WireError::new(Code::UnsupportedInstaller),
         ImportError::Io => WireError::new(Code::Io),
         ImportError::InvalidProfileFile { path } => {
             WireError::with_message(Code::InvalidProfileFile, path)
@@ -3006,6 +3146,7 @@ fn archive_error(error: ArchiveError) -> WireError {
                     LimitKind::Entries => LimitKindDto::Entries,
                     LimitKind::FileBytes => LimitKindDto::FileBytes,
                     LimitKind::TotalBytes => LimitKindDto::TotalBytes,
+                    LimitKind::DecoderMemory => LimitKindDto::DecoderMemory,
                 },
             },
         ),
@@ -3473,6 +3614,7 @@ mod wire_fixture {
                     path: "meshes/only-a.nif".to_owned(),
                 },
             ],
+            mapping: "data".to_owned(),
         }
     }
 

@@ -74,16 +74,36 @@ enum Command {
 
 #[derive(Subcommand)]
 enum ImportCommand {
-    /// Validate a ZIP against the current profile revision.
+    /// Validate an archive against the current profile revision.
     Preview {
-        zip: PathBuf,
-        #[arg(long)]
-        name: String,
+        #[arg(long, value_name = "PATH")]
+        archive: PathBuf,
+        #[arg(long, value_name = "ID")]
+        profile: String,
         #[arg(long, value_name = "REVISION")]
-        at_revision: String,
+        at: String,
+        /// Append a new member with this display name.
+        #[arg(long, conflicts_with = "replace_member")]
+        name: Option<String>,
+        /// Replace this existing member.
+        #[arg(long, value_name = "MEMBER-ID", conflicts_with = "name")]
+        replace_member: Option<String>,
+    },
+    /// Reinstall an existing member from a matching source archive.
+    Reinstall {
+        #[arg(long, value_name = "PATH")]
+        archive: PathBuf,
+        #[arg(long, value_name = "ID")]
+        profile: String,
+        #[arg(long, value_name = "REVISION")]
+        at: String,
+        #[arg(long, value_name = "MEMBER-ID")]
+        member: String,
     },
     /// Publish a prepared import by its durable ID.
     Apply { import_id: String },
+    /// Abandon an unreleased prepared import.
+    Discard { import_id: String },
 }
 
 #[derive(Subcommand)]
@@ -194,19 +214,48 @@ fn request(command: Command) -> Result<Request, WireError> {
         Command::Status => (Op::Status, json!({})),
         Command::Import { command } => match command {
             ImportCommand::Preview {
-                zip,
+                archive,
+                profile,
+                at,
                 name,
-                at_revision,
+                replace_member,
+            } => {
+                let target = match (name, replace_member) {
+                    (Some(name), None) => json!({ "kind": "append", "name": name }),
+                    (None, Some(member)) => {
+                        json!({ "kind": "replace", "memberId": member })
+                    }
+                    _ => return Err(WireError::new(Code::InvalidRequest)),
+                };
+                (
+                    Op::ImportPreview,
+                    json!({
+                        "archive": path(&archive)?,
+                        "profileId": profile,
+                        "at": at,
+                        "target": target,
+                    }),
+                )
+            }
+            ImportCommand::Reinstall {
+                archive,
+                profile,
+                at,
+                member,
             } => (
-                Op::ImportPreview,
+                Op::ReinstallPreview,
                 json!({
-                    "zip": path(&zip)?,
-                    "name": name,
-                    "atRevision": at_revision,
+                    "archive": path(&archive)?,
+                    "profileId": profile,
+                    "at": at,
+                    "memberId": member,
                 }),
             ),
             ImportCommand::Apply { import_id } => {
                 (Op::ImportApply, json!({ "importId": import_id }))
+            }
+            ImportCommand::Discard { import_id } => {
+                (Op::ImportDiscard, json!({ "importId": import_id }))
             }
         },
         Command::Order {

@@ -19,12 +19,12 @@ use std::fs::OpenOptions;
 use std::io::Write as _;
 
 #[cfg(test)]
-use marduk_archive::{M1_ZIP_LIMITS, admit_zip};
+use marduk_archive::{M1_ZIP_LIMITS, admit_archive};
 use marduk_core::ids::{InstalledRevisionId, MemberId, ModId, ProfileId, ProfileRevision};
 #[cfg(test)]
 use marduk_core::import::ArchiveError;
 use marduk_core::import::{
-    BeginImport, ImportError, ImportId, ImportTarget, NamedProfile, PreparedImport,
+    BeginImport, ImportError, ImportId, ImportMapping, ImportTarget, NamedProfile, PreparedImport,
     ProfileEditError,
 };
 use marduk_core::import::{ImportAllocation, PayloadFile, StageEvidence};
@@ -61,7 +61,7 @@ mod stage_tests;
 const REVISIONS_DIR: &str = "revisions";
 const PAYLOAD_DIR: &str = "payload";
 #[cfg(test)]
-const ARCHIVE_FILE: &str = "archive.zip";
+const ARCHIVE_FILE: &str = "archive";
 
 /// Typed result of [`Catalog::reconcile`], shaped for display rather than for
 /// control flow. `prepared` keeps the historical meaning: the prepared imports
@@ -691,7 +691,10 @@ impl Catalog {
             return Err(ProfileEditError::ProfileLocked);
         }
         let current = read_modlist(&directory).map_err(edit_file_error)?;
-        if current.at != expected_at {
+        // The M2 import/membership wire may present the profile header token as
+        // the document token. Accept either exact current token; any other
+        // value remains stale.
+        if current.at != expected_at && profile.at != expected_at {
             return Err(ProfileEditError::StalePlan);
         }
         let mut next = current.value.clone();
@@ -1016,6 +1019,47 @@ impl Catalog {
         input: impl Read,
         plan: BeginImport,
     ) -> Result<PreparedImport, ImportError> {
+        self.prepare_import_mapped(input, plan, identity_mapping)
+    }
+
+    /// Prepare an import with the caller's format-neutral layout mapper. The
+    /// mapper runs after admission and returns one target per admitted source.
+    pub fn prepare_import_mapped<M>(
+        &mut self,
+        input: impl Read,
+        plan: BeginImport,
+        map: M,
+    ) -> Result<PreparedImport, ImportError>
+    where
+        M: FnMut(&[RelativePath]) -> Result<ImportMapping, ImportError>,
+    {
+        self.prepare_mapped(input, plan, None, map)
+    }
+
+    /// Prepare a reinstall bound to the member's latest committed source digest.
+    pub fn prepare_reinstall_mapped<M>(
+        &mut self,
+        input: impl Read,
+        plan: BeginImport,
+        expected_archive_sha256: [u8; 32],
+        map: M,
+    ) -> Result<PreparedImport, ImportError>
+    where
+        M: FnMut(&[RelativePath]) -> Result<ImportMapping, ImportError>,
+    {
+        self.prepare_mapped(input, plan, Some(expected_archive_sha256), map)
+    }
+
+    fn prepare_mapped<M>(
+        &mut self,
+        input: impl Read,
+        plan: BeginImport,
+        expected_archive_sha256: Option<[u8; 32]>,
+        map: M,
+    ) -> Result<PreparedImport, ImportError>
+    where
+        M: FnMut(&[RelativePath]) -> Result<ImportMapping, ImportError>,
+    {
         let target = match plan.target {
             ImportTarget::Append { display_name } => ImportTarget::Append {
                 display_name: validate_label(&display_name)?,
@@ -1053,7 +1097,7 @@ impl Catalog {
         let expected = *token.as_bytes();
         let mut input = input;
 
-        match &mut self.stage {
+        let prepared = match &mut self.stage {
             StageAdapter::Unavailable(stage) => stage.prepare(),
             StageAdapter::Native(stage) => {
                 let id = reserve_import(&mut self.connection, plan.profile, expected, &target)?;
@@ -1062,21 +1106,23 @@ impl Catalog {
                     revision: marduk_core::ids::InstalledRevisionId::new(id.get()),
                 };
                 let connection = &mut self.connection;
-                let receipt = stage.stage(&_guard, allocation, &mut input, &mut |owner| {
-                    let owner = crate::operation_journal::encode_root(owner);
-                    let changed = connection
-                        .execute(
-                            "UPDATE imports SET owner = ?1 \
-                             WHERE id = ?2 AND state = 'writing'",
-                            params![owner.as_slice(), sql_import_id(id)?],
-                        )
-                        .map_err(storage_error)?;
-                    if changed != 1 {
-                        return Err(ImportError::Storage);
-                    }
-                    Ok(())
-                })?;
+                let receipt =
+                    stage.stage_mapped(&_guard, allocation, &mut input, map, &mut |owner| {
+                        let owner = crate::operation_journal::encode_root(owner);
+                        let changed = connection
+                            .execute(
+                                "UPDATE imports SET owner = ?1 \
+                                 WHERE id = ?2 AND state = 'writing'",
+                                params![owner.as_slice(), sql_import_id(id)?],
+                            )
+                            .map_err(storage_error)?;
+                        if changed != 1 {
+                            return Err(ImportError::Storage);
+                        }
+                        Ok(())
+                    })?;
                 let evidence = receipt.evidence();
+                let mapping = receipt.mapping().to_owned();
                 persist_stage(
                     &mut self.connection,
                     id,
@@ -1094,6 +1140,7 @@ impl Catalog {
                         .iter()
                         .map(|file| file.target.clone())
                         .collect(),
+                    mapping,
                 })
             }
             #[cfg(test)]
@@ -1104,8 +1151,61 @@ impl Catalog {
                 plan.profile,
                 plan.expected_revision,
                 target,
+                map,
             ),
+        }?;
+
+        if let Some(expected) = expected_archive_sha256 {
+            if prepared.archive_sha256 != expected {
+                self.abandon_prepared(&_guard, prepared.id)?;
+                return Err(ImportError::StageChanged);
+            }
         }
+        Ok(prepared)
+    }
+
+    /// Remove a stage whose source digest no longer matches the reinstall
+    /// binding, and tombstone its row so a stray apply cannot publish it.
+    fn abandon_prepared(&mut self, guard: &WriterGuard, id: ImportId) -> Result<(), ImportError> {
+        let record = load_import(&self.connection, id)?;
+        let stage = StageRecord {
+            id,
+            archive_sha256: record.archive_sha256,
+            owner: record.owner.clone(),
+            files: stored_files(&self.connection, id)?,
+        };
+        let _ = self.stage.reclaim(guard, &self.root, &stage);
+        self.connection
+            .execute(
+                "UPDATE imports SET state = 'discarded' \
+                 WHERE id = ?1 AND state = 'prepared'",
+                [sql_import_id(id)?],
+            )
+            .map_err(storage_error)?;
+        Ok(())
+    }
+
+    /// The archive digest recorded by the member's latest committed import.
+    pub fn member_import_digest(
+        &self,
+        profile: ProfileId,
+        member: MemberId,
+    ) -> Result<[u8; 32], ImportError> {
+        let digest: Option<Vec<u8>> = self
+            .connection
+            .query_row(
+                "SELECT archive_sha FROM imports \
+                 WHERE profile_id = ?1 AND member_id = ?2 AND state = 'committed' \
+                 ORDER BY id DESC LIMIT 1",
+                params![sql_profile_id(profile)?, sql_member_id(member)?],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(storage_error)?;
+        digest
+            .ok_or(ImportError::StageChanged)?
+            .try_into()
+            .map_err(|_| ImportError::StageChanged)
     }
 
     /// Publish a prepared ZIP append.
@@ -1144,10 +1244,7 @@ impl Catalog {
         {
             return Err(ImportError::ProfileLocked);
         }
-        let ImportTarget::Append { display_name } = record.target.clone() else {
-            // Replace, Reinstall and Discard belong to the archive reader packet.
-            return Err(ImportError::UnsupportedTarget);
-        };
+        let target = record.target.clone();
         let registration = self.registration(record.profile.get())?;
         // Apply belongs to the profile selected when the import was previewed.
         // A moved selection is a stale plan, refused before an ID is burned or
@@ -1178,24 +1275,35 @@ impl Catalog {
 
         // The visibility point: one complete `modlist.toml` write.
         let current = read_modlist(&directory).map_err(profile_error)?;
-        let floor = current
-            .value
-            .rows
-            .iter()
-            .map(Row::member_id)
-            .max()
-            .unwrap_or(0);
-        let member_id = allocate(&mut self.connection, "member", floor)?;
         let mut next = current.value.clone();
-        next.rows.push(Row::Mod {
-            member_id,
-            mod_id,
-            name: display_name.clone(),
-            enabled: true,
-            notes: String::new(),
-            url: String::new(),
-            properties: BTreeMap::new(),
-        });
+        match target {
+            ImportTarget::Append { display_name } => {
+                let floor = next.rows.iter().map(Row::member_id).max().unwrap_or(0);
+                let member_id = allocate(&mut self.connection, "member", floor)?;
+                next.rows.push(Row::Mod {
+                    member_id,
+                    mod_id,
+                    name: display_name,
+                    enabled: true,
+                    notes: String::new(),
+                    url: String::new(),
+                    properties: BTreeMap::new(),
+                });
+            }
+            ImportTarget::Replace { member } => {
+                let row = next
+                    .rows
+                    .iter_mut()
+                    .find(|row| row.member_id() == member.get())
+                    .ok_or(ImportError::MemberNotFound)?;
+                match row {
+                    Row::Mod {
+                        mod_id: existing, ..
+                    } => *existing = mod_id,
+                    Row::Separator { .. } => return Err(ImportError::InvalidRequest),
+                }
+            }
+        }
         write_modlist(&directory, &current.at, &next).map_err(profile_error)?;
 
         let raw = crate::profile_files::read_checked(&directory.join(MODLIST_FILE))
@@ -1341,15 +1449,15 @@ impl Catalog {
         let registration = self.registration(profile.get())?;
         let directory = self.profile_directory(&registration)?;
         let modlist = read_modlist(&directory).map_err(profile_error)?;
-        if modlist
+        match modlist
             .value
             .rows
             .iter()
-            .any(|row| row.member_id() == member_id && !row.is_separator())
+            .find(|row| row.member_id() == member_id)
         {
-            Ok(())
-        } else {
-            Err(ImportError::MemberNotFound)
+            Some(Row::Mod { .. }) => Ok(()),
+            Some(Row::Separator { .. }) => Err(ImportError::InvalidRequest),
+            None => Err(ImportError::MemberNotFound),
         }
     }
 
@@ -1748,6 +1856,7 @@ impl FixtureStage {
         profile: ProfileId,
         expected_revision: ProfileRevision,
         target: ImportTarget,
+        mut map: impl FnMut(&[RelativePath]) -> Result<ImportMapping, ImportError>,
     ) -> Result<PreparedImport, ImportError> {
         let id = reserve_import(connection, profile, *expected_revision.as_bytes(), &target)?;
         let directory = revision_dir(root, id);
@@ -1773,15 +1882,21 @@ impl FixtureStage {
 
         let archive = File::open(directory.join(ARCHIVE_FILE))
             .map_err(|_| ImportError::Archive(ArchiveError::Io))?;
-        let mut admitted = admit_zip(archive, M1_ZIP_LIMITS).map_err(ImportError::Archive)?;
+        let mut admitted = admit_archive(archive, M1_ZIP_LIMITS).map_err(ImportError::Archive)?;
+        let sources = admitted
+            .entries()
+            .iter()
+            .map(|entry| entry.path.clone())
+            .collect::<Vec<_>>();
+        let mapping = map(&sources)?;
+        if mapping.targets.len() != sources.len() {
+            return Err(ImportError::InvalidPath);
+        }
+        let mapping_label = mapping.label.clone();
 
-        let mut payload_files = Vec::with_capacity(admitted.entries().len());
-        for index in 0..admitted.entries().len() {
-            let (relative, declared_len) = {
-                let entry = &admitted.entries()[index];
-                (entry.path.clone(), entry.uncompressed_len)
-            };
-
+        let mut payload_files = Vec::with_capacity(sources.len());
+        let mut writers = Vec::with_capacity(sources.len());
+        for relative in &mapping.targets {
             let path = payload_file(&directory, relative.as_str());
             if let Some(parent) = path.parent() {
                 fs::create_dir_all(parent).map_err(|_| ImportError::Storage)?;
@@ -1791,23 +1906,42 @@ impl FixtureStage {
                 .create_new(true)
                 .open(&path)
                 .map_err(|_| ImportError::Storage)?;
-            let mut writer = HashingWriter::new(file);
-            let written = admitted
-                .copy_entry(index, &mut writer)
-                .map_err(ImportError::Archive)?;
-            if written != declared_len {
+            writers.push(Some(HashingWriter::new(file)));
+        }
+        let mut buffer = [0u8; 64 * 1024];
+        admitted
+            .stream_entries(|index, reader| {
+                let writer = writers
+                    .get_mut(index)
+                    .and_then(Option::as_mut)
+                    .ok_or(ArchiveError::MissingEntry { index })?;
+                loop {
+                    let read = reader.read(&mut buffer).map_err(|_| ArchiveError::Io)?;
+                    if read == 0 {
+                        break;
+                    }
+                    writer
+                        .write_all(&buffer[..read])
+                        .map_err(|_| ArchiveError::Io)?;
+                }
+                Ok(())
+            })
+            .map_err(ImportError::Archive)?;
+
+        for (relative, writer) in mapping.targets.into_iter().zip(writers) {
+            let Some(mut writer) = writer else {
                 return Err(ImportError::StageChanged);
-            }
+            };
             writer.flush().map_err(|_| ImportError::Storage)?;
             let (sha256, file) = writer.finish();
+            let len = file.metadata().map_err(|_| ImportError::Storage)?.len();
             file.sync_all().map_err(|_| ImportError::Storage)?;
-
             payload_files.push(PayloadFile {
                 target: TargetFile {
                     root: RootRole::Data,
                     relative,
                 },
-                len: written,
+                len,
                 sha256,
             });
         }
@@ -1855,6 +1989,7 @@ impl FixtureStage {
             expected_revision,
             archive_sha256: evidence.archive_sha256,
             files: evidence.files.into_iter().map(|file| file.target).collect(),
+            mapping: mapping_label,
         })
     }
 
@@ -1925,6 +2060,13 @@ fn verified_owner(stage: &StageRecord) -> Result<&[u8; 32], ImportError> {
         return Err(ImportError::StageChanged);
     }
     Ok(archive_sha256)
+}
+
+fn identity_mapping(entries: &[RelativePath]) -> Result<ImportMapping, ImportError> {
+    Ok(ImportMapping {
+        label: "none".to_owned(),
+        targets: entries.to_vec(),
+    })
 }
 
 fn validate_label(raw: &str) -> Result<String, ImportError> {
@@ -2623,7 +2765,7 @@ fn verify_files(
     // The private snapshot is still a bounded, admissible container, not just
     // bytes with a matching digest.
     let archive = File::open(&archive_path).map_err(|_| ImportError::StageChanged)?;
-    admit_zip(archive, M1_ZIP_LIMITS).map_err(|_| ImportError::StageChanged)?;
+    admit_archive(archive, M1_ZIP_LIMITS).map_err(|_| ImportError::StageChanged)?;
 
     let payload_root = directory.join(PAYLOAD_DIR);
     let entries = fs::read_dir(directory).map_err(|_| ImportError::StageChanged)?;

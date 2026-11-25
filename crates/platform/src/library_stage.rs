@@ -27,27 +27,33 @@ use std::fs::File;
 use std::io::{self, Read, Write};
 use std::path::Path;
 
-use marduk_archive::{M1_ZIP_LIMITS, admit_zip};
+use marduk_archive::{M1_ZIP_LIMITS, admit_archive};
 use marduk_core::import::{
-    ArchiveError, ImportAllocation, ImportError, ImportId, LimitKind, PayloadFile, StageEvidence,
+    ArchiveError, ImportAllocation, ImportError, ImportId, ImportMapping, LimitKind, PayloadFile,
+    StageEvidence,
 };
 use marduk_core::root_identity::{RootError, RootIdentity};
-use marduk_core::targets::{RootRole, TargetFile};
+use marduk_core::targets::{RelativePath, RootRole, TargetFile};
 use sha2::{Digest, Sha256};
 
 use crate::WriterGuard;
 
-const ARCHIVE_FILE: &str = "archive.zip";
+const ARCHIVE_FILE: &str = "archive";
 const PAYLOAD_DIR: &str = "payload";
 
 /// Opaque qualified issuance. Only [`NativeStage`] can build one.
 pub struct NativeReceipt {
     evidence: StageEvidence,
+    mapping: String,
 }
 
 impl NativeReceipt {
     pub fn evidence(&self) -> &StageEvidence {
         &self.evidence
+    }
+
+    pub fn mapping(&self) -> &str {
+        &self.mapping
     }
 }
 
@@ -73,9 +79,23 @@ impl NativeStage {
     /// durable evidence. The live writer guard is the caller's library lease.
     pub fn stage(
         &mut self,
+        guard: &WriterGuard,
+        allocation: ImportAllocation,
+        input: &mut dyn Read,
+        record_owner: &mut dyn FnMut(&RootIdentity) -> Result<(), ImportError>,
+    ) -> Result<NativeReceipt, ImportError> {
+        self.stage_mapped(guard, allocation, input, identity_mapping, record_owner)
+    }
+
+    /// Stage with a caller-supplied layout mapper. The mapper sees admitted
+    /// entries only; it returns one selected label and one Data-relative target
+    /// per source index.
+    pub fn stage_mapped(
+        &mut self,
         _guard: &WriterGuard,
         allocation: ImportAllocation,
         input: &mut dyn Read,
+        map: impl FnMut(&[RelativePath]) -> Result<ImportMapping, ImportError>,
         record_owner: &mut dyn FnMut(&RootIdentity) -> Result<(), ImportError>,
     ) -> Result<NativeReceipt, ImportError> {
         let name = allocation.id.get().to_string();
@@ -94,7 +114,7 @@ impl NativeStage {
         // Every byte below is written relative to the revision handle opened
         // above; a racing path swap cannot redirect the archive or payload.
         let archive_sha256 = copy_archive(&revision, input)?;
-        let files = extract(&revision)?;
+        let (mapping, files) = extract(&revision, map)?;
         let evidence = StageEvidence {
             allocation,
             archive_sha256,
@@ -114,7 +134,7 @@ impl NativeStage {
         self.tree
             .reverify_revision(&name, &revision)
             .map_err(fsops::stage_error)?;
-        Ok(NativeReceipt { evidence })
+        Ok(NativeReceipt { evidence, mapping })
     }
 
     /// Re-open the exact owned revision directory and re-verify the archive and
@@ -311,20 +331,36 @@ fn copy_archive(
     Ok(hasher.finalize().into())
 }
 
-fn extract(revision: &fsops::StagedDirectory) -> Result<Vec<PayloadFile>, ImportError> {
+fn identity_mapping(entries: &[RelativePath]) -> Result<ImportMapping, ImportError> {
+    Ok(ImportMapping {
+        label: "none".to_owned(),
+        targets: entries.to_vec(),
+    })
+}
+
+fn extract(
+    revision: &fsops::StagedDirectory,
+    mut map: impl FnMut(&[RelativePath]) -> Result<ImportMapping, ImportError>,
+) -> Result<(String, Vec<PayloadFile>), ImportError> {
     let file = revision
         .open_relative_file(&[ARCHIVE_FILE])
         .map_err(|_| ImportError::StageUnavailable)?;
-    let mut admitted = admit_zip(file, M1_ZIP_LIMITS).map_err(ImportError::Archive)?;
+    let mut admitted = admit_archive(file, M1_ZIP_LIMITS).map_err(ImportError::Archive)?;
 
-    let mut files = Vec::with_capacity(admitted.entries().len());
-    for index in 0..admitted.entries().len() {
-        let (relative, declared_len) = {
-            let entry = &admitted.entries()[index];
-            (entry.path.clone(), entry.uncompressed_len)
-        };
+    let sources = admitted
+        .entries()
+        .iter()
+        .map(|entry| entry.path.clone())
+        .collect::<Vec<_>>();
+    let mapping = map(&sources)?;
+    if mapping.targets.len() != sources.len() {
+        return Err(ImportError::InvalidPath);
+    }
+
+    let mut writers = Vec::with_capacity(sources.len());
+    for target in &mapping.targets {
         let file = revision
-            .create_private_file(&payload_components(relative.as_str()))
+            .create_private_file(&payload_components(target.as_str()))
             .map_err(|error| {
                 // A duplicate path is a proved shape conflict. A refused or
                 // exhausted filesystem leaves the stage unverified, not changed.
@@ -334,25 +370,48 @@ fn extract(revision: &fsops::StagedDirectory) -> Result<Vec<PayloadFile>, Import
                     ImportError::StageUnavailable
                 }
             })?;
-        let mut writer = HashingFile::new(file);
-        let written = admitted
-            .copy_entry(index, &mut writer)
-            .map_err(ImportError::Archive)?;
-        if written != declared_len {
-            return Err(ImportError::StageChanged);
+        writers.push(Some(HashingFile::new(file)));
+    }
+
+    let mut buffer = [0u8; 64 * 1024];
+    let result = admitted.stream_entries(|index, reader| {
+        let writer = writers
+            .get_mut(index)
+            .and_then(Option::as_mut)
+            .ok_or(ArchiveError::MissingEntry { index })?;
+        loop {
+            let read = reader.read(&mut buffer).map_err(|_| ArchiveError::Io)?;
+            if read == 0 {
+                break;
+            }
+            writer
+                .write_all(&buffer[..read])
+                .map_err(|_| ArchiveError::Io)?;
         }
+        Ok(())
+    });
+    result.map_err(ImportError::Archive)?;
+
+    let mut files = Vec::with_capacity(sources.len());
+    for (target, writer) in mapping.targets.into_iter().zip(writers) {
+        let Some(writer) = writer else {
+            return Err(ImportError::StageChanged);
+        };
         let (sha256, file) = writer.finish();
         file.sync_all().map_err(|_| ImportError::Storage)?;
         files.push(PayloadFile {
             target: TargetFile {
                 root: RootRole::Data,
-                relative,
+                relative: target,
             },
-            len: written,
+            len: file
+                .metadata()
+                .map_err(|_| ImportError::StageUnavailable)?
+                .len(),
             sha256,
         });
     }
-    Ok(files)
+    Ok((mapping.label, files))
 }
 
 fn flush(revision: &fsops::StagedDirectory, evidence: &StageEvidence) -> Result<(), ImportError> {
@@ -407,7 +466,7 @@ fn verify_tree(
         .map_err(|_| ImportError::StageUnavailable)?;
     // A read failure is not an admission shape error: the snapshot stays
     // unverified rather than proved changed.
-    admit_zip(archive_file, M1_ZIP_LIMITS).map_err(|error| match error {
+    admit_archive(archive_file, M1_ZIP_LIMITS).map_err(|error| match error {
         ArchiveError::Io => ImportError::StageUnavailable,
         _ => ImportError::StageChanged,
     })?;

@@ -1,0 +1,307 @@
+//! 7z admission, decoder preflight and a single ordered stream pass.
+
+use std::collections::HashMap;
+use std::io::{self, Read, Seek};
+
+use lzma_rust2::{lzma_get_memory_usage_by_props, lzma2_get_memory_usage};
+use marduk_core::import::{ArchiveError, LimitKind};
+use marduk_core::targets::RelativePath;
+use sevenz_rust2::{ArchiveReader, EncoderMethod, Error, Password};
+
+use crate::names::{
+    NamedEntry, normalize_separators, validate_conflicts, validate_duplicate_names,
+};
+use crate::{CountingReader, SEVENZ_MEMORY_LIMIT_KB, ZipEntry, ZipLimits, drain_and_check};
+
+pub(crate) struct SevenZState<R: Read + Seek> {
+    reader: ArchiveReader<R>,
+    by_name: HashMap<String, usize>,
+    streamed: Vec<bool>,
+}
+
+struct PendingName {
+    index: usize,
+    raw: Vec<u8>,
+    spelling: String,
+    is_dir: bool,
+}
+
+impl NamedEntry for PendingName {
+    fn entry_index(&self) -> usize {
+        self.index
+    }
+
+    fn entry_raw_name(&self) -> &[u8] {
+        &self.raw
+    }
+
+    fn entry_spelling(&self) -> &str {
+        &self.spelling
+    }
+
+    fn entry_is_dir(&self) -> bool {
+        self.is_dir
+    }
+}
+
+pub(crate) fn admit<R: Read + Seek>(
+    input: R,
+    limits: &ZipLimits,
+) -> Result<(SevenZState<R>, Vec<ZipEntry>), ArchiveError> {
+    let reader =
+        ArchiveReader::new_with_memory_limit(input, Password::empty(), SEVENZ_MEMORY_LIMIT_KB)
+            .map_err(admission_error)?;
+    let archive = reader.archive();
+    if archive.files.len() > limits.max_entries {
+        return Err(ArchiveError::LimitExceeded {
+            kind: LimitKind::Entries,
+        });
+    }
+
+    let mut names = Vec::with_capacity(archive.files.len());
+    let mut entries = Vec::new();
+    let mut streamed = Vec::new();
+    let mut total = 0u64;
+    let mut metadata = 0u64;
+    for (index, file) in archive.files.iter().enumerate() {
+        if file.is_anti_item || (file.is_directory && file.has_stream) {
+            return Err(ArchiveError::UnsupportedEntry { index });
+        }
+        let spelling = normalize_separators(file.name.trim_end_matches('/'));
+        if spelling.is_empty() {
+            return Err(ArchiveError::UnsafeName { index });
+        }
+        let path =
+            RelativePath::parse(&spelling).map_err(|_| ArchiveError::UnsafeName { index })?;
+        let mut raw = spelling.as_bytes().to_vec();
+        if file.is_directory {
+            raw.push(b'/');
+        }
+        metadata = metadata
+            .checked_add(raw.len() as u64)
+            .ok_or(ArchiveError::LimitExceeded {
+                kind: LimitKind::DirectoryBytes,
+            })?;
+        if metadata > limits.max_directory_bytes {
+            return Err(ArchiveError::LimitExceeded {
+                kind: LimitKind::DirectoryBytes,
+            });
+        }
+        names.push(PendingName {
+            index,
+            raw,
+            spelling,
+            is_dir: file.is_directory,
+        });
+        if !file.is_directory {
+            if file.size > limits.max_file_bytes {
+                return Err(ArchiveError::LimitExceeded {
+                    kind: LimitKind::FileBytes,
+                });
+            }
+            total = total
+                .checked_add(file.size)
+                .ok_or(ArchiveError::LimitExceeded {
+                    kind: LimitKind::TotalBytes,
+                })?;
+            if total > limits.max_total_bytes {
+                return Err(ArchiveError::LimitExceeded {
+                    kind: LimitKind::TotalBytes,
+                });
+            }
+            streamed.push(file.has_stream);
+            entries.push(ZipEntry {
+                path,
+                uncompressed_len: file.size,
+            });
+        }
+    }
+    validate_duplicate_names(&names)?;
+    validate_conflicts(&names)?;
+    preflight(archive)?;
+
+    let mut by_name = HashMap::with_capacity(entries.len());
+    for (index, entry) in entries.iter().enumerate() {
+        if streamed[index] {
+            by_name.insert(entry.path.as_str().to_owned(), index);
+        }
+    }
+    Ok((
+        SevenZState {
+            reader,
+            by_name,
+            streamed,
+        },
+        entries,
+    ))
+}
+
+/// Reject every coder the pinned decoder cannot run and every LZMA/LZMA2
+/// dictionary over the staging ceiling before any payload byte is written.
+fn preflight(archive: &sevenz_rust2::Archive) -> Result<(), ArchiveError> {
+    for (block_index, block) in archive.blocks.iter().enumerate() {
+        // Report the block's first file in admitted order (directories are
+        // metadata and do not occupy an admitted index).
+        let first_file = archive
+            .stream_map
+            .file_block_index
+            .iter()
+            .enumerate()
+            .find_map(|(file, block)| (*block == Some(block_index)).then_some(file))
+            .unwrap_or(0);
+        let index = archive.files[..first_file]
+            .iter()
+            .filter(|file| !file.is_directory)
+            .count();
+        for coder in &block.coders {
+            let id = coder.encoder_method_id();
+            match id {
+                EncoderMethod::ID_COPY
+                | EncoderMethod::ID_BCJ_X86
+                | EncoderMethod::ID_BCJ_PPC
+                | EncoderMethod::ID_BCJ_IA64
+                | EncoderMethod::ID_BCJ_ARM
+                | EncoderMethod::ID_BCJ_ARM64
+                | EncoderMethod::ID_BCJ_ARM_THUMB
+                | EncoderMethod::ID_BCJ_SPARC
+                | EncoderMethod::ID_BCJ_RISCV
+                | EncoderMethod::ID_BCJ2
+                | EncoderMethod::ID_DELTA => {}
+                EncoderMethod::ID_LZMA => {
+                    let properties = coder.properties();
+                    if properties.len() < 5 {
+                        return Err(ArchiveError::InvalidContainer);
+                    }
+                    let dictionary = u32::from_le_bytes([
+                        properties[1],
+                        properties[2],
+                        properties[3],
+                        properties[4],
+                    ]);
+                    let memory = lzma_get_memory_usage_by_props(dictionary, properties[0])
+                        .map_err(|_| ArchiveError::InvalidContainer)?;
+                    if memory as usize > SEVENZ_MEMORY_LIMIT_KB {
+                        return Err(ArchiveError::LimitExceeded {
+                            kind: LimitKind::DecoderMemory,
+                        });
+                    }
+                }
+                EncoderMethod::ID_LZMA2 => {
+                    let Some(property) = coder.properties().first().copied() else {
+                        return Err(ArchiveError::InvalidContainer);
+                    };
+                    if property > 40 {
+                        return Err(ArchiveError::InvalidContainer);
+                    }
+                    let dictionary = if property == 40 {
+                        u32::MAX
+                    } else {
+                        (2 | (u32::from(property) & 1)) << (u32::from(property) / 2 + 11)
+                    };
+                    let memory = lzma2_get_memory_usage(dictionary);
+                    if memory as usize > SEVENZ_MEMORY_LIMIT_KB {
+                        return Err(ArchiveError::LimitExceeded {
+                            kind: LimitKind::DecoderMemory,
+                        });
+                    }
+                }
+                _ => return Err(ArchiveError::UnsupportedEntry { index }),
+            }
+        }
+    }
+    Ok(())
+}
+
+impl<R: Read + Seek> SevenZState<R> {
+    pub(crate) fn stream_entries<F>(
+        &mut self,
+        entries: &[ZipEntry],
+        mut visit: F,
+    ) -> Result<(), ArchiveError>
+    where
+        F: FnMut(usize, &mut dyn Read) -> Result<(), ArchiveError>,
+    {
+        let SevenZState {
+            reader,
+            by_name,
+            streamed,
+        } = self;
+        let mut seen = vec![false; entries.len()];
+        let mut captured = None;
+        let mut current = 0usize;
+        let result = reader.for_each_entries(|entry, reader| {
+            if entry.is_directory || !entry.has_stream {
+                return Ok(true);
+            }
+            let name = normalize_separators(entry.name.trim_end_matches('/'));
+            let Some(&index) = by_name.get(&name) else {
+                captured = Some(ArchiveError::CorruptEntry { index: current });
+                return Err(stop());
+            };
+            current = index;
+            seen[index] = true;
+            let declared = entries[index].uncompressed_len;
+            let mut counting = CountingReader::new(reader);
+            if let Err(error) = visit(index, &mut counting) {
+                captured = Some(error);
+                return Err(stop());
+            }
+            if let Err(error) = drain_and_check(&mut counting, declared, index) {
+                captured = Some(error);
+                return Err(stop());
+            }
+            Ok(true)
+        });
+        if let Some(error) = captured {
+            return Err(error);
+        }
+        result.map_err(|error| stream_error(error, current))?;
+        if streamed
+            .iter()
+            .enumerate()
+            .any(|(index, streamed)| *streamed && !seen[index])
+        {
+            return Err(ArchiveError::CorruptEntry { index: 0 });
+        }
+        Ok(())
+    }
+}
+
+fn stop() -> Error {
+    Error::from(io::Error::other("entry refused"))
+}
+
+fn admission_error(error: Error) -> ArchiveError {
+    match error {
+        Error::MaxMemLimited { .. } => ArchiveError::LimitExceeded {
+            kind: LimitKind::DecoderMemory,
+        },
+        Error::Io(inner, _) if inner.kind() == io::ErrorKind::UnexpectedEof => {
+            ArchiveError::InvalidContainer
+        }
+        Error::Io(..) => ArchiveError::Io,
+        Error::UnsupportedVersion { .. }
+        | Error::Unsupported(_)
+        | Error::UnsupportedCompressionMethod(_)
+        | Error::ExternalUnsupported => ArchiveError::UnsupportedContainer,
+        _ => ArchiveError::InvalidContainer,
+    }
+}
+
+fn stream_error(error: Error, index: usize) -> ArchiveError {
+    match error {
+        Error::MaxMemLimited { .. } => ArchiveError::LimitExceeded {
+            kind: LimitKind::DecoderMemory,
+        },
+        Error::Io(inner, _) => match inner.kind() {
+            io::ErrorKind::UnexpectedEof | io::ErrorKind::InvalidData => {
+                ArchiveError::CorruptEntry { index }
+            }
+            _ => ArchiveError::Io,
+        },
+        Error::Unsupported(_) | Error::UnsupportedCompressionMethod(_) => {
+            ArchiveError::UnsupportedEntry { index }
+        }
+        _ => ArchiveError::CorruptEntry { index },
+    }
+}

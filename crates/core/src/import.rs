@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use crate::ids::{InstalledRevisionId, MemberId, ProfileId, ProfileRevision};
 use crate::profiles::ProfileSnapshot;
 use crate::root_identity::RootIdentity;
-use crate::targets::TargetFile;
+use crate::targets::{RelativePath, TargetFile};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LimitKind {
@@ -14,6 +14,7 @@ pub enum LimitKind {
     Entries,
     FileBytes,
     TotalBytes,
+    DecoderMemory,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -68,6 +69,16 @@ pub struct PreparedImport {
     pub expected_revision: ProfileRevision,
     pub archive_sha256: [u8; 32],
     pub files: Vec<TargetFile>,
+    /// Adapter-neutral mapping label selected for this archive.
+    pub mapping: String,
+}
+
+/// One selected archive mapping: a stable label plus the Data-relative target
+/// for each admitted source index.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ImportMapping {
+    pub label: String,
+    pub targets: Vec<RelativePath>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -107,6 +118,9 @@ pub enum ImportError {
     TargetUnavailable,
     /// A reviewed path cannot be represented as a portable target path.
     InvalidPath,
+    /// The archive is a supported container but installs through an
+    /// unsupported installer layout.
+    UnsupportedInstaller,
     /// A checked native operation failed.
     Io,
     Archive(ArchiveError),
