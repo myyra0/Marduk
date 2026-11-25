@@ -32,7 +32,7 @@ models and evidence links live in the
 | Windows USVFS | [2026-11-24](../research/2026-11-24-v02-usvfs.md) |
 | Desktop clients and installed rows | [2026-11-24](../research/2026-11-24-a01-clients.md) |
 | Real installed Skyrim hardlink/restore | [2026-11-25](../research/2026-11-25-a01-installed.md) |
-| Settings/plugin transfer | [m2-native-results](../research/m2-native-results.md) once run |
+| Settings/plugin transfer | [M2-H01 settings/plugin transfer](../research/m2-native-results.md#m2-h01-settingsplugin-transfer) |
 
 ## Review record
 

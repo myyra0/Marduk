@@ -68,6 +68,17 @@ Stable error outcomes for private routes: `UnsupportedTarget` (unqualified mode/
 
 Documents are UTF-8 TOML with unknown app fields and malformed or missing registered documents returning `InvalidProfileFile` with the display path. No read rewrites or reseeds a document. `ImportPreview` binds the selected profile, its scoped token and the picker handle; `ImportApply` re-observes the stage, checks that selection and token, and publishes only `modlist.toml` after moving the staged payload to `mods/<modId>`. A cut after the recorded intent is `ImportNotPrepared` on retry. With no selected installation, both import routes return `TargetUnavailable`; with no qualified stage, `StageUnavailable`. Replace, Reinstall, Discard and additional archive decoders belong to the reader packet.
 
+## Settings and plugin projection (H01)
+
+| Request | Shape / exact behavior |
+|---|---|
+| `plugin_view {installationId, profileId}` | `{at, profile: [{name, enabled, implicit}], live: {absent, entries: [...]}}`. `at` is the lowercase SHA-256 of the exact `profiles/<profileId>/loadorder.txt`; `profile` lists implicit rows first, then the managed effective order, then loadorder-only names. Reads only; a missing live `plugins.txt` is `absent: true`. |
+| `plugin_edit {installationId, profileId, at, entries}` | Rewrites only `loadorder.txt` through the checked sibling replacement and returns the new `plugin_view`. `entries` must be a complete order-preserving permutation of every non-implicit name; implicit, duplicate, missing or extra names are `InvalidOrder`, a stale `at` is `StalePlan`, and a locked profile is `ProfileLocked`. The live file is untouched. |
+
+Settings refusals: `UnsupportedTarget` at Preview for a missing, moved, linked or multi-spelling settings root, invalid ccc, unreadable or oversized plugin header, or non-CP1252 name; `TargetUnavailable` at Apply/Restore/Recover when a recorded settings root no longer resolves; `InvalidOrder` and `MissingPrerequisite` from plugin generation; `StalePlan` for a changed profile token, selection, inventory seal or reviewed settings input; and `Busy` when another registration resolves to either the same plugin directory identity or the same INI directory identity. `Busy` is checked at Preview and again at Apply before any write. Assets-only is an explicit alternative, never a substitution.
+
+`full` deploy writes Data, then `plugins.txt`, then the reviewed INIs. Apply uses the recorded roots, reviewed bytes and seal. Restore saves every touched live INI (bytes or absence) into the deployed profile before the first live restore write, then restores `plugins.txt`, the INIs and Data. A recorded `done`/`absent` capture is never repeated from restored originals: recovery after a cut reuses it, so the profile keeps the pre-restore live state. The frozen oracle for these cases is [h01-settings](../superpowers/plans/m2/h01-settings.md).
+
 ## Owned paths and isolation
 
 - Physical vanilla pre-images, backups and retained artifacts stay under the operation directory beneath the app-owned `effects/` root, or a checked slot in the target's link domain as the packet proves. A mod publication has no working source copy.

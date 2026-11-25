@@ -1,7 +1,8 @@
 # M2-H01 settings/plugin transfer: frozen oracle
 
-**Status:** ready for implementation. Sol-authored oracle, source-checked against legacy
-`08fe1a481`, libloadorder `c9ea87f`, MO2 `4ba22f0` and the repo contracts. Worker:
+**Status:** implemented and accepted at `5961b28`; the residuals below remain, including the
+composed Windows capture/restore route that is still `not run`. Sol-authored oracle, source-checked
+against legacy `08fe1a481`, libloadorder `c9ea87f`, MO2 `4ba22f0` and the repo contracts. Worker:
 `opencode-go/deepseek-v4.1-flash#high`; independent risk review by Sol.
 
 **Scope:** physical `linux_hardlink` Deploy/Restore with `settings: full`. Adds the reviewed
@@ -193,7 +194,7 @@ New `crates/workspace/tests/m2_settings.rs`; native cases appended to
 | `restore_keeps_edited_plugins_as_one_file` | Edit live after Deploy; Restore returns originals and reports retained exact edited bytes with role `plugin_settings`; no merge/truncation. |
 | `restore_plugin_byte_change_after_observation_is_retained` | Change live after observation before effect → `RecoveryConflict`, new edit and original retained. |
 | `settings_deploy_cut_after_data_before_settings` | Kill after Data publication before settings: reopen → Deploy `rolled_back`, Data/settings originals, no generation, no captures. |
-| `settings_restore_cut_after_capture_and_one_write` | Kill after save-back and one live write: reopen → Restore `completed`, remaining steps finish, one capture per touched INI, Data unchanged, repeat recover no-op. |
+| `settings_restore_cut_after_capture_and_one_write` | Kill before the third restore effect (plugin and one INI already written): reopen → Restore `completed`, remaining steps finish, one capture per touched INI, Data unchanged, repeat recover no-op. |
 | `settings_recover_is_noop_when_settled` | After terminal work, `recover` is `null` and mutates nothing. |
 | `settings_copy_not_link_in_hardlink_mode` | Deployed settings inode differs from the profile/stage inode; a live edit does not change the profile file. |
 | Native ignored `settings_same_volume_btrfs_roundtrip` | Real Btrfs full Deploy/Restore with capture and retained edited file; exact bytes. |

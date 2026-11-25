@@ -1070,13 +1070,19 @@ fn restore_copies_live_ini_then_returns_original() {
     fixture.write_live_ini("SkyrimPrefs.ini", b"untouched\n");
     let deployed_profile = fixture.profile_id;
     fixture.deploy_full();
+    let other = fixture.create_profile("B");
+    fixture.select_profile(other);
     fixture.write_live_ini("Skyrim.ini", b"game\n");
     let restored = expect_ok(fixture.restore());
     assert_eq!(restored["operation"]["phase"], json!("completed"));
     assert_eq!(
         fs::read(fixture.profile_dir(deployed_profile).join("Skyrim.ini")).unwrap(),
         b"game\n",
-        "the live state wins in the deployed profile"
+        "the live state wins in the deployed profile, not the current selection"
+    );
+    assert!(
+        !fixture.profile_dir(other).join("Skyrim.ini").exists(),
+        "the currently selected profile is not the capture destination"
     );
     assert_eq!(
         fs::read(fixture.live_ini("Skyrim.ini")).unwrap(),
@@ -1119,8 +1125,8 @@ fn panic_second_settings_cut_effect() {
     }
 }
 
-fn panic_second_restore_effect() {
-    if RESTORE_EFFECTS.fetch_add(1, Ordering::SeqCst) == 1 {
+fn panic_third_restore_effect() {
+    if RESTORE_EFFECTS.fetch_add(1, Ordering::SeqCst) == 2 {
         panic!("proof restore cut");
     }
 }
@@ -1168,6 +1174,8 @@ fn settings_shared_root_refuses_second_full() {
     let mut fixture = Fixture::new();
     fixture.write_loadorder("");
     fixture.write_live_plugins(b"");
+    let a = fixture.installation_id;
+    let a_profile = fixture.profile_id;
     let plugins_a = fixture.settings.join("PluginSettings");
     let shared_ini = fixture._temp_dir().join("shared-ini");
     let distinct_plugins = fixture._temp_dir().join("b-plugins");
@@ -1234,6 +1242,47 @@ fn settings_shared_root_refuses_second_full() {
         b"b-profile\n",
         "the live INI was captured into B's profile"
     );
+
+    // Apply-side sharing: A has a valid full preview on distinct roots; a
+    // registration added afterwards may share A's plugin directory, but Apply
+    // refuses before any effect or live write.
+    expect_ok(fixture.send(
+        "select_installation",
+        json!({ "installationId": a.to_string() }),
+    ));
+    fixture.profile_id = a_profile;
+    let preview = expect_ok(fixture.preview_full());
+    let c_ini = fixture._temp_dir().join("c-ini");
+    fs::create_dir_all(&c_ini).unwrap();
+    fixture.add_installation("Skyrim Shared C", &plugins_a, &c_ini);
+    expect_ok(fixture.send(
+        "select_installation",
+        json!({ "installationId": a.to_string() }),
+    ));
+    fixture.profile_id = a_profile;
+    let effects_before = effect_names(&fixture.app);
+    let live_before = fs::read(fixture.live_plugins()).unwrap();
+    let error = expect_error(fixture.apply(&preview));
+    assert_eq!(code(&error), "Busy", "{error}");
+    assert_eq!(fs::read(fixture.live_plugins()).unwrap(), live_before);
+    assert_eq!(
+        effect_names(&fixture.app),
+        effects_before,
+        "Apply wrote no effect"
+    );
+    assert!(fixture.pending_operation().is_none());
+}
+
+fn effect_names(app: &Path) -> Vec<std::ffi::OsString> {
+    let mut names: Vec<_> = fs::read_dir(app.join("effects"))
+        .map(|entries| {
+            entries
+                .map(|entry| entry.unwrap().file_name())
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    names.sort();
+    names
 }
 
 #[test]
@@ -1540,8 +1589,23 @@ fn settings_restore_cut_after_capture_and_one_write() {
     RESTORE_EFFECTS.store(0, Ordering::SeqCst);
     fixture
         .workspace
-        .proof_set_before_effect(panic_second_restore_effect);
+        .proof_set_before_effect(panic_third_restore_effect);
     let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| fixture.restore()));
+    assert_eq!(
+        fs::read(fixture.live_plugins()).unwrap(),
+        b"",
+        "the plugins.txt restore effect completed before the cut"
+    );
+    assert_eq!(
+        fs::read(fixture.live_ini("SkyrimPrefs.ini")).unwrap(),
+        b"original-two\n",
+        "the first INI restore effect completed before the cut"
+    );
+    assert_eq!(
+        fs::read(fixture.live_ini("Skyrim.ini")).unwrap(),
+        b"game-one\n",
+        "the cut fires before the second INI restore effect"
+    );
     let pending = fixture
         .pending_operation()
         .expect("a cut leaves pending work");
@@ -1571,6 +1635,15 @@ fn settings_restore_cut_after_capture_and_one_write() {
         b"game-two\n"
     );
     let operation = fixture.operation(&op_id);
+    let captures = operation["captures"].as_array().unwrap();
+    assert_eq!(
+        captures.len(),
+        2,
+        "one capture per touched INI: {operation}"
+    );
+    for capture in captures {
+        assert_eq!(capture["phase"], json!("done"), "{operation}");
+    }
     let mut names: Vec<&str> = operation["captures"]
         .as_array()
         .unwrap()

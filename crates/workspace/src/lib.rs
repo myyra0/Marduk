@@ -13,6 +13,7 @@ use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::fs;
 use std::fs::File;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
 mod launch;
@@ -925,6 +926,32 @@ pub struct Workspace {
     steam_probe: Option<marduk_platform::steam::SteamProbe>,
     selections: SelectionStore,
     reconciliation: Reconciliation,
+}
+
+/// Upper bound on the TES4 record body read from a managed plugin.
+///
+/// Managed plugin facts are the header flags and `MAST` subrecords. A declared
+/// body above this bound is refused instead of read.
+const MAX_PLUGIN_RECORD_BYTES: u64 = 16 * 1024 * 1024;
+
+/// Read the TES4 header and its declared record body, nothing after it.
+fn read_plugin_header<R: Read>(mut reader: R) -> Result<Vec<u8>, ()> {
+    let mut header = [0u8; 24];
+    reader.read_exact(&mut header).map_err(|_| ())?;
+    if &header[..4] != b"TES4" {
+        return Err(());
+    }
+    let size = u32::from_le_bytes([header[4], header[5], header[6], header[7]]) as u64;
+    if size > MAX_PLUGIN_RECORD_BYTES {
+        return Err(());
+    }
+    let mut bytes = Vec::with_capacity((24 + size) as usize);
+    bytes.extend_from_slice(&header);
+    reader.take(size).read_to_end(&mut bytes).map_err(|_| ())?;
+    if bytes.len() as u64 != 24 + size {
+        return Err(());
+    }
+    Ok(bytes)
 }
 
 impl Workspace {
@@ -2361,10 +2388,16 @@ impl Workspace {
                     continue;
                 }
                 let path = self.mod_plugin_path(member.mod_id, &target.relative)?;
-                let bytes = fs::read(&path).map_err(|_| {
+                let file = File::open(&path).map_err(|_| {
                     WireError::with_message(
                         Code::UnsupportedTarget,
                         format!("the reviewed plugin {name} could not be read"),
+                    )
+                })?;
+                let bytes = read_plugin_header(file).map_err(|_| {
+                    WireError::with_message(
+                        Code::UnsupportedTarget,
+                        format!("the reviewed plugin {name} has no readable TES4 header"),
                     )
                 })?;
                 let facts = skyrim_se::read_plugin_facts(&bytes).map_err(|_| {
@@ -4353,6 +4386,67 @@ mod tests {
                 .join(APP_IDENTIFIER)
                 .join("m2")
         );
+    }
+
+    /// A reader that refuses to deliver a byte past a declared record body.
+    struct BoundedReader<'a> {
+        data: &'a [u8],
+        position: usize,
+        limit: usize,
+    }
+
+    impl std::io::Read for BoundedReader<'_> {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            if self.position >= self.limit {
+                if self.position < self.data.len() {
+                    return Err(std::io::Error::other("read past the declared record body"));
+                }
+                return Ok(0);
+            }
+            let end = self.limit.min(self.position + buf.len());
+            let len = end - self.position;
+            buf[..len].copy_from_slice(&self.data[self.position..end]);
+            self.position = end;
+            Ok(len)
+        }
+    }
+
+    #[test]
+    fn plugin_header_read_stops_at_the_declared_record_body() {
+        let mut body = Vec::new();
+        body.extend_from_slice(b"MAST");
+        body.extend_from_slice(&(5u16).to_le_bytes());
+        body.extend_from_slice(b"Base\0");
+        let mut plugin = b"TES4".to_vec();
+        plugin.extend_from_slice(&(body.len() as u32).to_le_bytes());
+        plugin.extend_from_slice(&0x201u32.to_le_bytes());
+        plugin.extend_from_slice(&0u32.to_le_bytes());
+        plugin.extend_from_slice(&[0u8; 8]);
+        plugin.extend_from_slice(&body);
+        let declared = plugin.len();
+        // A large trailing payload after the declared record must not be read.
+        plugin.extend_from_slice(&vec![0xAA; 1024 * 1024]);
+
+        let header = read_plugin_header(BoundedReader {
+            data: &plugin,
+            position: 0,
+            limit: declared,
+        })
+        .expect("the declared header is read");
+        assert_eq!(header.len(), declared);
+        let facts = skyrim_se::read_plugin_facts(&header).expect("the header parses");
+        assert!(facts.master);
+        assert!(facts.esl);
+        assert_eq!(facts.masters, ["Base"]);
+
+        let mut oversized = b"TES4".to_vec();
+        oversized.extend_from_slice(&((MAX_PLUGIN_RECORD_BYTES + 1) as u32).to_le_bytes());
+        oversized.extend_from_slice(&[0u8; 16]);
+        assert!(read_plugin_header(std::io::Cursor::new(oversized)).is_err());
+        assert!(read_plugin_header(std::io::Cursor::new(b"TES4".to_vec())).is_err());
+        let mut wrong_magic = b"TES3".to_vec();
+        wrong_magic.extend_from_slice(&[0u8; 20]);
+        assert!(read_plugin_header(std::io::Cursor::new(wrong_magic)).is_err());
     }
 }
 
