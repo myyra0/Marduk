@@ -17,7 +17,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use tempfile::TempDir;
 use zip_fixture::{ClassicZip, Record};
 
@@ -791,6 +791,53 @@ fn setup_with_steam_library_records_verified_settings_route() {
     assert!(
         help.contains("verified steam metadata for the managed proton route"),
         "help: {help}"
+    );
+}
+
+#[test]
+fn setup_with_relative_steam_library_resolves_and_registers() {
+    let fixture = Fixture::new();
+    let library = fixture.temp.path().join("library");
+    let steamapps = synthetic_library(&library, "Skyrim Special Edition");
+    let game = steamapps.join("common/Skyrim Special Edition");
+    seed_prefix_settings(&steamapps);
+
+    let relative_game = game.strip_prefix(fixture.temp.path()).unwrap();
+    let relative_library = steamapps.strip_prefix(fixture.temp.path()).unwrap();
+    let output = fixture.run_at(
+        fixture.temp.path(),
+        &[
+            "setup",
+            "--game-dir",
+            relative_game.to_str().unwrap(),
+            "--steam-library",
+            relative_library.to_str().unwrap(),
+            "--json",
+        ],
+    );
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "stdout: {}, stderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let value = envelope(&output);
+    assert_eq!(value["ok"], json!(true));
+
+    let rows = installation_rows(&fixture);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["selected"], json!(true));
+    assert_eq!(rows[0]["settings"]["available"], json!(true));
+
+    // The durable locator is absolute: a different working directory still resolves.
+    let elsewhere = fixture.temp.path().join("elsewhere");
+    fs::create_dir_all(&elsewhere).unwrap();
+    let output = fixture.run_at(&elsewhere, &["status", "--json"]);
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(
+        envelope(&output)["result"]["availability"]["target"]["available"],
+        json!(true)
     );
 }
 

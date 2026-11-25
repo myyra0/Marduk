@@ -4072,12 +4072,14 @@ fn verify_steam_library(
     installation: &RootIdentity,
     game: &GameDefinition,
 ) -> Result<PathBuf, WireError> {
+    // Absolutize a relative spelling before any identity or scan check, the
+    // same way the game path is resolved. A missing/mismatched manifest still
+    // refuses below, and nothing is registered on refusal.
+    let steamapps =
+        std::path::absolute(steamapps).map_err(|_| WireError::new(Code::InvalidPath))?;
     // `directory_identity` opens every component without following a link, so a
     // redirected library or missing directory is refused here.
-    if !steamapps.is_absolute() {
-        return Err(WireError::new(Code::TargetUnavailable));
-    }
-    let library_identity = marduk_platform::effects::directory_identity(steamapps)
+    let library_identity = marduk_platform::effects::directory_identity(&steamapps)
         .map_err(|_| WireError::new(Code::TargetUnavailable))?;
     let parent = steamapps
         .parent()
