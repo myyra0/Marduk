@@ -19,8 +19,10 @@ use std::fs;
 use std::path::Path;
 
 use marduk_core::deployment::{
-    DeploymentInputs, DeploymentMode, OperationId, PreState, SettingsDigest, SettingsRoots,
+    DeploymentInputs, DeploymentMode, OperationId, PreState, SettingsDigest, SettingsRead,
+    SettingsRoots,
 };
+use marduk_core::ids::ProfileId;
 use marduk_core::recovery::{
     CopyEffects, EffectOutcome, Observation, PreImage, StepDirection, StepOutput, StepSpec,
 };
@@ -258,4 +260,164 @@ fn settings_windows_two_volumes() {
         restored_pre.identity, published.identity,
         "restore must differ from the object it replaced"
     );
+
+    // Game INI publication on the same tree: the profile bytes are staged on
+    // C: and published over the live file, exactly as a deploy would.
+    fs::write(ini.join("Skyrim.ini"), b"original-ini\n").unwrap();
+    let ini_target = TargetFile {
+        root: RootRole::GameIni,
+        relative: RelativePath::parse("Skyrim.ini").unwrap(),
+    };
+    let ini_bound = port.resolve_target(&ini_target).unwrap();
+    assert_eq!(
+        &ini_bound.parent,
+        binding.identities().1,
+        "the game INI leaf binds to the settings root"
+    );
+    let ini_pre = match port.observe(&ini_bound) {
+        Observation::Regular(fingerprint) => fingerprint,
+        other => panic!("expected a live Skyrim.ini: {other:?}"),
+    };
+    let ini_payload = b"profile-ini\n";
+    let ini_step = port
+        .prepare(
+            OperationId::try_from_u64(3).unwrap(),
+            0,
+            StepDirection::Forward,
+            &StepSpec {
+                target: ini_bound.clone(),
+                original: PreImage {
+                    observation: PreState::Regular(ini_pre.clone()),
+                    backup: None,
+                },
+                pre: PreState::Regular(ini_pre.clone()),
+                output: StepOutput::Settings(SettingsDigest {
+                    sha256: Sha256::digest(ini_payload).into(),
+                    len: ini_payload.len() as u64,
+                }),
+            },
+            Some(ini_payload),
+        )
+        .unwrap();
+    let ini_outcome = port.replace_existing_retain_displaced(
+        &ini_bound,
+        &ini_pre,
+        ini_step.staged.as_ref().unwrap().0,
+        ini_step.retain,
+    );
+    assert!(
+        matches!(ini_outcome, EffectOutcome::Observed(_)),
+        "{ini_outcome:?}"
+    );
+    assert_eq!(fs::read(ini.join("Skyrim.ini")).unwrap(), ini_payload);
+
+    let profile_ini = app.path().join("profiles/1/Skyrim.ini");
+    assert!(
+        !profile_ini.exists(),
+        "publishing a live INI must not write the profile before a capture"
+    );
+
+    // The game edits the live INI; only an explicit read then write records it.
+    fs::write(ini.join("Skyrim.ini"), b"game-ini\n").unwrap();
+    let captured = match port.read_settings(RootRole::GameIni, "Skyrim.ini").unwrap() {
+        SettingsRead::Regular { bytes, .. } => bytes,
+        other => panic!("expected a live Skyrim.ini: {other:?}"),
+    };
+    assert_eq!(captured, b"game-ini\n");
+    assert!(
+        !profile_ini.exists(),
+        "reading a live INI must not write the profile by itself"
+    );
+    port.write_profile_setting(
+        ProfileId::new(1),
+        RootRole::GameIni,
+        "Skyrim.ini",
+        Some(&captured),
+    )
+    .unwrap();
+    assert_eq!(
+        fs::read(&profile_ini).unwrap(),
+        b"game-ini\n",
+        "the profile must record the live game bytes"
+    );
+
+    // The captured profile bytes do not block restoring the live original.
+    let edited_ini = match port.observe(&ini_bound) {
+        Observation::Regular(fingerprint) => fingerprint,
+        other => panic!("expected the edited live Skyrim.ini: {other:?}"),
+    };
+    let ini_restore = port
+        .prepare(
+            OperationId::try_from_u64(4).unwrap(),
+            0,
+            StepDirection::Forward,
+            &StepSpec {
+                target: ini_bound.clone(),
+                original: ini_step.spec.original.clone(),
+                pre: PreState::Regular(edited_ini.clone()),
+                output: StepOutput::Original(ini_step.spec.original.backup.unwrap()),
+            },
+            None,
+        )
+        .unwrap();
+    let ini_restored = port.replace_existing_retain_displaced(
+        &ini_bound,
+        &edited_ini,
+        ini_restore.staged.as_ref().unwrap().0,
+        ini_restore.retain,
+    );
+    assert!(
+        matches!(ini_restored, EffectOutcome::Observed(_)),
+        "{ini_restored:?}"
+    );
+    assert_eq!(fs::read(ini.join("Skyrim.ini")).unwrap(), b"original-ini\n");
+    assert_eq!(fs::read(&profile_ini).unwrap(), b"game-ini\n");
+
+    // A deleted live INI records absence: the profile copy is retained by the
+    // checked sibling replacement and no profile leaf remains.
+    fs::remove_file(ini.join("Skyrim.ini")).unwrap();
+    let absent = port.read_settings(RootRole::GameIni, "Skyrim.ini").unwrap();
+    assert_eq!(absent, SettingsRead::Absent);
+    let retained = port
+        .write_profile_setting(ProfileId::new(1), RootRole::GameIni, "Skyrim.ini", None)
+        .unwrap()
+        .expect("the previous profile copy is retained");
+    assert!(
+        !profile_ini.exists(),
+        "a deleted live INI must record absence into the profile"
+    );
+    assert_eq!(fs::read(retained).unwrap(), b"game-ini\n");
+    assert!(!ini.join("Skyrim.ini").exists());
+
+    // A refused capture write neither touches the live INI nor creates a
+    // profile copy; a later read and write recovers.
+    fs::write(ini.join("Skyrim.ini"), b"after-fail\n").unwrap();
+    let after_fail = match port.read_settings(RootRole::GameIni, "Skyrim.ini").unwrap() {
+        SettingsRead::Regular { bytes, .. } => bytes,
+        other => panic!("expected a live Skyrim.ini: {other:?}"),
+    };
+    port.proof_fail_next_capture();
+    let refused = port.write_profile_setting(
+        ProfileId::new(1),
+        RootRole::GameIni,
+        "Skyrim.ini",
+        Some(&after_fail),
+    );
+    assert!(
+        refused.is_err(),
+        "the proof seam must refuse the capture write"
+    );
+    assert_eq!(fs::read(ini.join("Skyrim.ini")).unwrap(), b"after-fail\n");
+    assert!(
+        !profile_ini.exists(),
+        "a refused capture write must not create a profile copy"
+    );
+    port.write_profile_setting(
+        ProfileId::new(1),
+        RootRole::GameIni,
+        "Skyrim.ini",
+        Some(&after_fail),
+    )
+    .unwrap();
+    assert_eq!(fs::read(&profile_ini).unwrap(), b"after-fail\n");
 }
