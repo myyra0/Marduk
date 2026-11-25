@@ -551,6 +551,7 @@ fn settings_missing_root_at_restore_is_unavailable_without_writes() {
 
 #[test]
 fn settings_missing_root_at_recover_is_unavailable_without_writes() {
+    let _hooks = lock_cut_hooks();
     let mut fixture = Fixture::new();
     fixture.write_loadorder("");
     fixture.write_live_plugins(b"");
@@ -1089,6 +1090,17 @@ fn restore_copies_live_ini_then_returns_original() {
     assert_eq!(second["outcome"], json!("noActiveDeployment"));
 }
 
+/// Tests that share the process-global cut counters must not overlap, or one
+/// test's reset makes another test's cut land on the wrong effect.
+static CUT_HOOKS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn lock_cut_hooks() -> std::sync::MutexGuard<'static, ()> {
+    // A cut panics while the guard is held, so the mutex is routinely poisoned.
+    CUT_HOOKS
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner())
+}
+
 static CUT_EFFECTS: AtomicUsize = AtomicUsize::new(0);
 static SETTINGS_CUT_EFFECTS: AtomicUsize = AtomicUsize::new(0);
 static RESTORE_EFFECTS: AtomicUsize = AtomicUsize::new(0);
@@ -1253,6 +1265,7 @@ fn settings_roots_survive_one_installation_moved() {
 
 #[test]
 fn apply_uses_recorded_settings_identities() {
+    let _hooks = lock_cut_hooks();
     // Apply re-proves the recorded settings identities. Moving the INI root
     // after Preview is `TargetUnavailable`, and the replacement is untouched.
     let mut fixture = Fixture::new();
@@ -1477,6 +1490,7 @@ fn restore_plugin_byte_change_after_observation_is_retained() {
 
 #[test]
 fn settings_deploy_cut_after_data_before_settings() {
+    let _hooks = lock_cut_hooks();
     let mut fixture = Fixture::new();
     fixture.write_loadorder("");
     fixture.write_live_plugins(b"");
