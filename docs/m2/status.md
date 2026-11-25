@@ -16,7 +16,7 @@ page records what is delivered, what is open, and where the evidence lives.
 | V01 | Linux private view and Steam/Proton managed route | route implemented `93a8392`, synthetic tests and Sol PASS; real installed launch open |
 | V02 | Windows USVFS connector | connector accepted `e318d5b`; installed game/tool/capture rows open |
 | A01 | Desktop transport, CLI and installed acceptance | functional clients wired `77288f1`; installed/visual acceptance open |
-| H01-settings | Full `plugins.txt`/INI transfer, save-back and recovery | oracle frozen; implementation next |
+| H01-settings | Full `plugins.txt`/INI transfer, save-back and recovery | accepted `5961b28`; Linux/Btrfs executed, Windows compile/runtime green, Windows two-volume row `not run` |
 | D01 | Historical copy/settings reference | superseded as written; settings section carried by H01 |
 | L01 | Running-game guard | observation guard carried by H01/A01 |
 
@@ -24,7 +24,9 @@ page records what is delivered, what is open, and where the evidence lives.
 
 | Item | Kind | Blocks "M2 accepted"? |
 |---|---|---|
-| Full settings/plugin transfer (`--settings full`) | unimplemented | yes |
+| Windows settings two-volume native row | not run | no; explicit residual for H01 |
+| Non-Btrfs Linux settings deploy/capture/restore | not run | no; declared residual |
+| A01 plugin view/edit UI wiring | open | no for backend; yes for the desktop feature |
 | Real installed Skyrim SE launch through the Proton route (window, mods visible, capture) | not run | yes |
 | Actual `SkyrimSE.exe` playback/open row | not run | yes |
 | Windows USVFS installed game/tool/capture rows | not run | yes |
@@ -39,13 +41,12 @@ not installed evidence.
 
 ## Next actions
 
-1. Freeze the H01 settings/plugin oracle: exact `plugins.txt` bytes, enable/order rules, INI
-   save-back, restore retention, missing-master refusal and recovery cuts.
-2. Implement full settings transfer in the existing journal, then run Linux and Windows synthetic
-   and process-cut lanes; independent review.
-3. Run the remaining V02 installed rows and the real Proton/Skyrim launch row.
-4. Finish A01 installed acceptance and the owner visual gate.
-5. Update qualification and inventory only from executed evidence, then run the whole-branch review.
+1. Run the remaining V02 installed rows and the real Proton/Skyrim launch row.
+2. Wire the completed `plugin_view`/`plugin_edit` and full-settings route into A01, then finish
+   installed acceptance and the owner visual gate.
+3. Run the Windows settings two-volume row when a two-volume fixture exists; record it as `not run`
+   until then.
+4. Update qualification and inventory only from executed evidence, then run the whole-branch review.
 
 ## The documents
 

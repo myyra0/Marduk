@@ -43,7 +43,7 @@ models and evidence links live in the
 | A01 transport wiring | independent review of eight findings: all resolved |
 | V01 Steam/Proton risk review | Sol blocked on the cleared session environment; fixed `93a8392`; focused confirmation resolved |
 | V02 connector | native x64/x86 rows accepted; installed rows open |
-| H01 settings | pending frozen oracle |
+| H01 settings | DeepSeek PASS; Sol risk PASS at `1254631`; Windows `--all-targets` compile and workspace tests `EXIT=0` at `5961b28`; two-volume native row `not run` |
 
 Reviewers receive the frozen brief, the exact diff and command outcomes. A writer never approves its
 own change. Supporting transcripts stay out of the reviewer brief.
