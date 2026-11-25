@@ -36,7 +36,7 @@
 - [x] [I01 — local archives and installation](m2/i01-local-install.md). Accepted 2026-11-25 (`9489a6f`); ZIP, 7z and plain/gzip/bzip2/xz TAR with Append/Replace/Reinstall/Discard.
 - [ ] [B00 — approval, baseline and routing](2026-11-24-deployment-backends.md#b00--baseline-and-routing). Not a worker packet; the controller runs it.
 - [x] [H01 — Linux physical Hardlink](m2/h01-hardlink.md). Accepted 2026-11-24; supersedes D01's copy effects and carries its settings behavior. Settings/Steam/P01 rows remain open.
-- [ ] [V01 — Linux private view](m2/v01-linux-view.md). Implemented `6573c60`; synthetic bound route green. The actual Skyrim/Proton route, tool registry and Flatpak rows remain open, so the mode is not release-qualified yet.
+- [ ] [V01 — Linux private view](m2/v01-linux-view.md). Implemented `6573c60`; Steam/Proton route `93a8392` with frozen synthetic tests and Sol PASS. Real installed launch, tool registry and Flatpak rows remain open.
 - [ ] [V02 — Windows USVFS](m2/v02-windows-usvfs.md).
 - [ ] [D01 — copy and Skyrim settings](m2/d01-copy.md). **Superseded as written**; its [settings section](m2/d01-copy.md#skyrim-settings) is carried by H01. Do not dispatch its copy effects.
 - [ ] [L01 — Steam Play and running guard](m2/l01-steam.md). Its observation guard is carried into H01/A01; no direct modded Steam route on Windows in this slice.
