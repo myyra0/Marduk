@@ -8,7 +8,7 @@ Owner-approved plan [6b1658c](../superpowers/plans/2026-11-24-deployment-backend
 | H01 | Accepted `8d8ff32`; **direct-link correction accepted `7a611dd`**; **missing-parent correction `958dd59`** (14/14 `physical_hardlink`, real Skyrim deploy/restore row) | B00; G01; P01 accepted; I01 accepted | `opencode-go/deepseek-v4.1-flash#high` | [H01 evidence](2026-11-24-h01-hardlink.md) |
 | V01 | Implemented `6573c60`; **direct-link correction accepted `8ca06d1`** (4 native, `view_writes_follow_reference_policy`) | H01 correction | `opencode-go/deepseek-v4.1-flash#high` | [V01 evidence](2026-11-24-v01-linux-view.md) |
 | V02 | **Direct-route connector accepted `e318d5b`**; 8/8 native x64/x86, full Windows workspace, Linux workspace. Real Skyrim/Steam/installed package open | B00; V01 | `opencode-go/deepseek-v4.1-flash#high` | [USVFS evidence](2026-11-24-v02-usvfs.md), [connector brief](../superpowers/plans/m2/v02-connector.md) |
-| A01 | Implemented (packet commit); 5/5 frozen client cases on Linux, 2/2 applicable on Windows; installed acceptance open | H01, V01, V02; P01 accepted; I01 accepted; visual gate | `opencode-go/deepseek-v4.1-flash#high` | [A01 evidence](2026-11-24-a01-clients.md), [A01 brief](../superpowers/plans/m2/a01-retirement.md) |
+| A01 | Functional harness/CLI/import controls implemented; 5/5 frozen client cases on Linux, 2/2 applicable on Windows; product shell still demo; installed acceptance open | H01, V01, V02; P01 accepted; I01 accepted; visual gate | `opencode-go/deepseek-v4.1-flash#high` | [A01 evidence](2026-11-24-a01-clients.md), [A01 brief](../superpowers/plans/m2/a01-retirement.md) |
 
 ## Rulings
 
