@@ -208,7 +208,7 @@ Qualified Btrfs scratch `TMPDIR=/home/parth/.cache/marduk-p01-btrfs`.
 | --- | --- |
 | `cargo test --locked --workspace` | 66 suites `test result: ok`, 0 failed |
 | `cargo test --locked -p marduk-archive --test m2_archive` | 5 passed (`each_supported_container_streams_same_payload`, `sevenz_empty_file_is_admitted_and_streamed`, `sevenz_decoder_memory_ceiling_refuses_before_payload`, `failed_entry_cannot_publish_replacement`, `admission_is_not_driven_by_the_file_suffix`) |
-| `cargo test --locked -p marduk-workspace --test m2_install` | 6 passed (`mapping_preserves_internal_layout`, `each_supported_container_imports_the_same_payload`, `sevenz_empty_member_is_published`, `failed_entry_cannot_publish_replacement`, `replace_and_reinstall_are_bound_to_exact_member`, `cut_after_document_publication_is_not_replayed`) |
+| `cargo test --locked -p marduk-workspace --test m2_install` | 8 passed (`mapping_preserves_internal_layout`, `wire_mapping_reports_the_reviewed_layout_and_refusals`, `each_supported_container_imports_the_same_payload`, `sevenz_empty_member_is_published`, `failed_entry_cannot_publish_replacement`, `replace_and_reinstall_are_bound_to_exact_member`, `reinstall_uses_the_import_that_wrote_the_mod`, `cut_after_document_publication_is_not_replayed`) |
 | `cargo test --locked -p marduk-platform --test library_staging_witnesses` | 8 passed |
 | `cargo test --locked -p marduk-cli --test workflow` | 11 passed |
 | `cargo test --locked -p marduk-workspace --test physical_hardlink -- --ignored --test-threads=1` | 13 passed |
@@ -228,14 +228,21 @@ debug+incremental workspace target, so the lane used `CARGO_INCREMENTAL=0` and
 | --- | --- |
 | `cargo test --workspace --locked --no-fail-fast` | `EXIT=0`, 66 suites, 0 failed |
 | `cargo test -p marduk-archive --test m2_archive` (inside the workspace run) | 5 passed |
-| `cargo test -p marduk-workspace --test m2_install` (inside the workspace run) | 6 passed |
+| `cargo test -p marduk-workspace --test m2_install` (inside the workspace run) | 8 passed |
 | `cargo test -p marduk-workspace --test private_windows -- --ignored --test-threads=1` | 11 passed (USVFS runtime) |
 | `cargo test -p marduk-workspace --test native_deployment -- --ignored --test-threads=1` | 5 passed (Copy proof lane) |
 
-Logs: `/tmp/opencode/i01-win.log`, `/tmp/opencode/i01-pw.log`, `/tmp/opencode/i01-nd.log`.
+Logs: `/tmp/opencode/final-i01-win.log`, `/tmp/opencode/final-i01-pw.log`,
+`/tmp/opencode/final-i01-nd.log`; the first full-workspace attempt on this tree is
+`/tmp/opencode/i01-win.log`.
 
 ### Not run
 
 Real Skyrim SE, Steam/Proton/UMU/Flatpak launch, a real installed mod import into a game tree, and
 installed package acceptance remain `not run`. No availability row moves from these synthetic runs.
 Same-privilege races, power-cut behaviour and pid-reuse states remain outside the guarantee.
+
+Recorded residual: `tar` 0.4.46 decodes PAX/GNU long-name extension bodies before the admitted-entry
+metadata cap. The decoded stream remains bounded by the archive/total limits and the XZ decoder
+ceiling, but a single crafted extension body can allocate up to those bytes; replacing that decode
+needs a parser/design ruling.
