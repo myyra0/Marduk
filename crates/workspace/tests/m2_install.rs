@@ -13,10 +13,10 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use marduk_core::targets::RelativePath;
-use marduk_games::skyrim_se::{map_layout, LayoutMapping};
+use marduk_games::skyrim_se::{LayoutMapping, map_layout};
 use marduk_workspace::{Code, Envelope, Request, Workspace};
 use rusqlite::Connection;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use tempfile::TempDir;
 use zip_fixture::{ClassicZip, Record};
 
@@ -298,6 +298,7 @@ fn each_supported_container_imports_the_same_payload() {
         "payload-disguised.zip",
         "payload.tar",
         "payload.tar.gz",
+        "payload-multigzip.tar.gz",
         "payload.tar.bz2",
         "payload.tar.xz",
     ] {
@@ -306,7 +307,7 @@ fn each_supported_container_imports_the_same_payload() {
         assert_eq!(prepared["mapping"], json!("data"), "{name}");
         assert_eq!(
             prepared["files"],
-            json!([{ "role": "Data", "path": "textures/winner.dds" }]),
+            json!([{ "role": "data", "path": "textures/winner.dds" }]),
             "{name}"
         );
         let snapshot = apply(&mut fixture, &prepared);
@@ -330,6 +331,28 @@ fn each_supported_container_imports_the_same_payload() {
         before_game,
         "imports write no game file"
     );
+}
+
+#[test]
+fn sevenz_empty_member_is_published() {
+    let mut fixture = Fixture::new();
+    if !import_available(&mut fixture.workspace) {
+        return;
+    }
+    let archive = fixture.fixture("payload-empty.7z");
+    let prepared = preview_append(&mut fixture, &archive, "Empty");
+    assert_eq!(
+        prepared["files"],
+        json!([
+            { "role": "data", "path": "textures/empty.dds" },
+            { "role": "data", "path": "textures/winner.dds" }
+        ])
+    );
+    let snapshot = apply(&mut fixture, &prepared);
+    let mod_id = mod_id(snapshot["members"].as_array().unwrap().last().unwrap());
+    let root = fixture.app.join("mods").join(mod_id);
+    assert_eq!(read(&root.join("textures/empty.dds")), b"");
+    assert_eq!(read(&root.join("textures/winner.dds")), b"mod\n");
 }
 
 #[test]
@@ -448,8 +471,8 @@ fn replace_and_reinstall_are_bound_to_exact_member() {
     assert_eq!(rows(&view).len(), 2);
     let first_row = &view["rows"][0];
     let second_row = &view["rows"][1];
-    assert_eq!(first_row["displayName"], json!("Same"));
-    assert_eq!(second_row["displayName"], json!("Same"));
+    assert_eq!(first_row["name"], json!("Same"));
+    assert_eq!(second_row["name"], json!("Same"));
     let first_member = member_id(first_row);
     let second_member = member_id(second_row);
     assert_ne!(first_member, second_member);
@@ -458,7 +481,7 @@ fn replace_and_reinstall_are_bound_to_exact_member() {
 
     // Disable the second member; replace must preserve that and the row index.
     let profile = fixture.profile.clone();
-    let at = profile_view(&mut fixture.workspace, &profile)["profile"]["at"].clone();
+    let at = profile_view(&mut fixture.workspace, &profile)["modlistAt"].clone();
     ok(
         &mut fixture.workspace,
         "edit_modlist",
@@ -503,7 +526,7 @@ fn replace_and_reinstall_are_bound_to_exact_member() {
         replaced_mod, second_mod,
         "only the chosen member changes modId"
     );
-    assert_eq!(view["rows"][1]["displayName"], json!("Same"));
+    assert_eq!(view["rows"][1]["name"], json!("Same"));
     assert_eq!(view["rows"][1]["enabled"], json!(false));
     assert_eq!(
         read(
@@ -590,6 +613,27 @@ fn replace_and_reinstall_are_bound_to_exact_member() {
         b"replacement\n"
     );
 
+    // A member created by Append also has a recorded source digest to reinstall.
+    let reinstalled_first = preview_reinstall(&mut fixture, &first, &first_member);
+    apply(&mut fixture, &reinstalled_first);
+    let view = fixture.view();
+    assert_eq!(rows(&view).len(), 2);
+    assert_eq!(member_id(&view["rows"][0]), first_member);
+    assert_eq!(view["rows"][0]["name"], json!("Same"));
+    assert_eq!(view["rows"][0]["enabled"], json!(true));
+    let reinstalled_first_mod = mod_id(&view["rows"][0]);
+    assert_ne!(reinstalled_first_mod, first_mod);
+    assert_eq!(
+        read(
+            &fixture
+                .app
+                .join("mods")
+                .join(&reinstalled_first_mod)
+                .join("textures/first.dds")
+        ),
+        b"first\n"
+    );
+
     // Discard abandons the stage, not the chosen source or the membership.
     let cancel = fixture.temp.path().join("cancel.zip");
     fs::write(
@@ -617,7 +661,7 @@ fn replace_and_reinstall_are_bound_to_exact_member() {
 
     // Replace targeting a separator or an unknown member is refused.
     let profile = fixture.profile.clone();
-    let at = profile_view(&mut fixture.workspace, &profile)["profile"]["at"].clone();
+    let at = profile_view(&mut fixture.workspace, &profile)["modlistAt"].clone();
     let added = ok(
         &mut fixture.workspace,
         "edit_modlist",

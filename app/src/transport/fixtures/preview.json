@@ -21,7 +21,7 @@
         "needsBackup": true,
         "target": {
           "path": "textures/winner.dds",
-          "role": "Data"
+          "role": "data"
         },
         "winner": "9007199254741001"
       }

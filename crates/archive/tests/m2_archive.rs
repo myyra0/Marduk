@@ -9,7 +9,7 @@ use std::fs::File;
 use std::io::Read;
 use std::path::PathBuf;
 
-use marduk_archive::{admit_archive, ArchiveError, ArchiveFormat, LimitKind, M1_ZIP_LIMITS};
+use marduk_archive::{ArchiveError, ArchiveFormat, LimitKind, M1_ZIP_LIMITS, admit_archive};
 
 fn fixture(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -50,6 +50,7 @@ fn each_supported_container_streams_same_payload() {
         ("payload-disguised.zip", ArchiveFormat::SevenZ),
         ("payload.tar", ArchiveFormat::Tar),
         ("payload.tar.gz", ArchiveFormat::TarGz),
+        ("payload-multigzip.tar.gz", ArchiveFormat::TarGz),
         ("payload.tar.bz2", ArchiveFormat::TarBz2),
         ("payload.tar.xz", ArchiveFormat::TarXz),
     ];
@@ -124,6 +125,33 @@ fn failed_entry_cannot_publish_replacement() {
             }
         }
     }
+}
+
+/// A 7z zero-length member has no stream. It must still reach the visitor so an
+/// empty payload file is published rather than silently dropped.
+#[test]
+fn sevenz_empty_file_is_admitted_and_streamed() {
+    let mut archive = admit("payload-empty.7z").unwrap();
+    assert_eq!(
+        archive
+            .entries()
+            .iter()
+            .map(|entry| (entry.path.as_str(), entry.uncompressed_len))
+            .collect::<Vec<_>>(),
+        [
+            ("Data/textures/empty.dds", 0),
+            ("Data/textures/winner.dds", 4)
+        ]
+    );
+    let Streamed { seen, result } = stream(archive);
+    assert_eq!(result, Ok(()));
+    let mut seen = seen;
+    seen.sort_by_key(|(index, _)| *index);
+    assert_eq!(
+        seen,
+        [(0, Vec::new()), (1, b"mod\n".to_vec())],
+        "the empty member is visited with its admitted index"
+    );
 }
 
 #[test]

@@ -691,10 +691,7 @@ impl Catalog {
             return Err(ProfileEditError::ProfileLocked);
         }
         let current = read_modlist(&directory).map_err(edit_file_error)?;
-        // The M2 import/membership wire may present the profile header token as
-        // the document token. Accept either exact current token; any other
-        // value remains stale.
-        if current.at != expected_at && profile.at != expected_at {
+        if current.at != expected_at {
             return Err(ProfileEditError::StalePlan);
         }
         let mut next = current.value.clone();
@@ -1191,13 +1188,37 @@ impl Catalog {
         profile: ProfileId,
         member: MemberId,
     ) -> Result<[u8; 32], ImportError> {
+        // The digest belongs to the import that produced the member's current
+        // payload, not to a later receipt that merely snapshotted it. Receipts
+        // record every member at commit, so match both the member and its
+        // current modId and take the oldest import that wrote those bytes.
+        let registration = self.registration(profile.get())?;
+        let directory = self.profile_directory(&registration)?;
+        let modlist = read_modlist(&directory).map_err(profile_error)?;
+        let mod_id = modlist
+            .value
+            .rows
+            .iter()
+            .find_map(|row| match row {
+                Row::Mod {
+                    member_id, mod_id, ..
+                } if *member_id == member.get() => Some(*mod_id),
+                _ => None,
+            })
+            .ok_or(ImportError::InvalidRequest)?;
         let digest: Option<Vec<u8>> = self
             .connection
             .query_row(
-                "SELECT archive_sha FROM imports \
-                 WHERE profile_id = ?1 AND member_id = ?2 AND state = 'committed' \
-                 ORDER BY id DESC LIMIT 1",
-                params![sql_profile_id(profile)?, sql_member_id(member)?],
+                "SELECT imports.archive_sha FROM imports \
+                 JOIN import_result_members ON import_result_members.import_id = imports.id \
+                 WHERE imports.profile_id = ?1 AND import_result_members.member_id = ?2 \
+                   AND import_result_members.mod_id = ?3 AND imports.state = 'committed' \
+                 ORDER BY imports.id ASC LIMIT 1",
+                params![
+                    sql_profile_id(profile)?,
+                    sql_member_id(member)?,
+                    sql_id(mod_id)?
+                ],
                 |row| row.get(0),
             )
             .optional()

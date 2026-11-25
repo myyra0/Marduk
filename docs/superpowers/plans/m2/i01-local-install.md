@@ -67,3 +67,26 @@ Publish protected staged payload to the new registered mod folder first; update 
 - [ ] `mapping_preserves_internal_layout`: `Wrapper/Data/textures/sub/a.dds` becomes `textures/sub/a.dds`; `textures/sub/a.dds` remains unchanged. `Data/textures/a.dds` plus `textures/a.dds` is refused; FOMOD is reported rather than applied.
 - [ ] `replace_and_reinstall_are_bound_to_exact_member`: two equal display names, distinct members; replace only the chosen second ID, persist its position and enabled state, reject same-name/same-size archive with different digest. Cancel leaves source and membership intact. A cut after document publication and one before it never repeats or undoes an already visible install.
 - [ ] Run on Linux and Windows: `cargo test --locked -p marduk-archive`, `cargo test --locked -p marduk-workspace --test m2_install`, and `cargo test --locked -p marduk-platform --test library_staging_witnesses`. Record installed bytes and supported variant results; a header match is not evidence of import.
+
+## Frozen-test corrections (2026-11-25, planner)
+
+The initial freeze had four oracle mistakes that the first implementation correctly exposed; correcting
+them removed product widening rather than requiring it:
+
+- `edit_modlist` is bound to the `modlist.toml` token (`ProfileView.modlistAt`), not `profile.at`;
+  the frozen install test now passes `modlistAt`. The product no longer accepts two document tokens.
+- Profile rows carry `name`; only snapshot members carry `displayName`. The test now asserts the
+  documented field and no duplicate row field was added to the wire.
+- `Role` remains lowercase (`"data"`); the test and app fixtures assert that spelling.
+- A 7z zero-length member has no stream and the reader reports it after streamed members. The test
+  asserts the admitted index/bytes, not callback order, and now covers an empty member. A
+  multi-member gzip fixture was added; both gzip and bzip2 use their multi-stream decoders.
+- Reinstall is also witnessed for a member created by Append, so the digest owner is the import that
+  wrote the member's current modId, not a later receipt that merely snapshotted it.
+
+Final frozen hashes: `crates/archive/tests/m2_archive.rs`
+`0b0cbe0fa9266f33c7efd511e1fad1a22da723be1d43bb3b382613ddf9def30b`;
+`crates/workspace/tests/m2_install.rs`
+`166eb7e00bdeff8478b1445800b63a65055362fd34aa646cca12170bfce13d59`;
+`crates/workspace/tests/m2_profiles.rs`
+`460c4c7b6bbce057cc76552b4171b17a7d9a189d23ebec0d31a709d001fe87a4` (wire-fields migration only).

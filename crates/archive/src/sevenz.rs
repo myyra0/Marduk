@@ -1,7 +1,7 @@
 //! 7z admission, decoder preflight and a single ordered stream pass.
 
 use std::collections::HashMap;
-use std::io::{self, Read, Seek};
+use std::io::{self, Read, Seek, SeekFrom};
 
 use lzma_rust2::{lzma_get_memory_usage_by_props, lzma2_get_memory_usage};
 use marduk_core::import::{ArchiveError, LimitKind};
@@ -16,7 +16,6 @@ use crate::{CountingReader, SEVENZ_MEMORY_LIMIT_KB, ZipEntry, ZipLimits, drain_a
 pub(crate) struct SevenZState<R: Read + Seek> {
     reader: ArchiveReader<R>,
     by_name: HashMap<String, usize>,
-    streamed: Vec<bool>,
 }
 
 struct PendingName {
@@ -45,9 +44,31 @@ impl NamedEntry for PendingName {
 }
 
 pub(crate) fn admit<R: Read + Seek>(
-    input: R,
+    mut input: R,
     limits: &ZipLimits,
 ) -> Result<(SevenZState<R>, Vec<ZipEntry>), ArchiveError> {
+    // The start header names the next-header size before the decoder allocates
+    // it. Apply the 16 MiB metadata bound the other containers use; the 256 MiB
+    // ceiling below is for decoder dictionaries, not header bytes.
+    let mut start = [0u8; 32];
+    input
+        .seek(SeekFrom::Start(0))
+        .map_err(|_| ArchiveError::Io)?;
+    input
+        .read_exact(&mut start)
+        .map_err(|_| ArchiveError::InvalidContainer)?;
+    let next_header_size = u64::from_le_bytes([
+        start[20], start[21], start[22], start[23], start[24], start[25], start[26], start[27],
+    ]);
+    if next_header_size > limits.max_directory_bytes {
+        return Err(ArchiveError::LimitExceeded {
+            kind: LimitKind::DirectoryBytes,
+        });
+    }
+    input
+        .seek(SeekFrom::Start(0))
+        .map_err(|_| ArchiveError::Io)?;
+
     let reader =
         ArchiveReader::new_with_memory_limit(input, Password::empty(), SEVENZ_MEMORY_LIMIT_KB)
             .map_err(admission_error)?;
@@ -60,7 +81,6 @@ pub(crate) fn admit<R: Read + Seek>(
 
     let mut names = Vec::with_capacity(archive.files.len());
     let mut entries = Vec::new();
-    let mut streamed = Vec::new();
     let mut total = 0u64;
     let mut metadata = 0u64;
     for (index, file) in archive.files.iter().enumerate() {
@@ -109,7 +129,6 @@ pub(crate) fn admit<R: Read + Seek>(
                     kind: LimitKind::TotalBytes,
                 });
             }
-            streamed.push(file.has_stream);
             entries.push(ZipEntry {
                 path,
                 uncompressed_len: file.size,
@@ -120,20 +139,12 @@ pub(crate) fn admit<R: Read + Seek>(
     validate_conflicts(&names)?;
     preflight(archive)?;
 
-    let mut by_name = HashMap::with_capacity(entries.len());
-    for (index, entry) in entries.iter().enumerate() {
-        if streamed[index] {
-            by_name.insert(entry.path.as_str().to_owned(), index);
-        }
-    }
-    Ok((
-        SevenZState {
-            reader,
-            by_name,
-            streamed,
-        },
-        entries,
-    ))
+    let by_name = entries
+        .iter()
+        .enumerate()
+        .map(|(index, entry)| (entry.path.as_str().to_owned(), index))
+        .collect();
+    Ok((SevenZState { reader, by_name }, entries))
 }
 
 /// Reject every coder the pinned decoder cannot run and every LZMA/LZMA2
@@ -221,16 +232,12 @@ impl<R: Read + Seek> SevenZState<R> {
     where
         F: FnMut(usize, &mut dyn Read) -> Result<(), ArchiveError>,
     {
-        let SevenZState {
-            reader,
-            by_name,
-            streamed,
-        } = self;
+        let SevenZState { reader, by_name } = self;
         let mut seen = vec![false; entries.len()];
         let mut captured = None;
         let mut current = 0usize;
         let result = reader.for_each_entries(|entry, reader| {
-            if entry.is_directory || !entry.has_stream {
+            if entry.is_directory {
                 return Ok(true);
             }
             let name = normalize_separators(entry.name.trim_end_matches('/'));
@@ -239,8 +246,26 @@ impl<R: Read + Seek> SevenZState<R> {
                 return Err(stop());
             };
             current = index;
+            if seen[index] {
+                captured = Some(ArchiveError::DuplicateRawName);
+                return Err(stop());
+            }
             seen[index] = true;
             let declared = entries[index].uncompressed_len;
+            if !entry.has_stream {
+                // 7z may omit a stream for a zero-length file. The admitted
+                // entry still receives a visitor so an empty payload file is
+                // published, exactly like an empty ZIP/TAR member.
+                if declared != 0 {
+                    captured = Some(ArchiveError::CorruptEntry { index });
+                    return Err(stop());
+                }
+                if let Err(error) = visit(index, &mut io::empty()) {
+                    captured = Some(error);
+                    return Err(stop());
+                }
+                return Ok(true);
+            }
             let mut counting = CountingReader::new(reader);
             if let Err(error) = visit(index, &mut counting) {
                 captured = Some(error);
@@ -256,11 +281,7 @@ impl<R: Read + Seek> SevenZState<R> {
             return Err(error);
         }
         result.map_err(|error| stream_error(error, current))?;
-        if streamed
-            .iter()
-            .enumerate()
-            .any(|(index, streamed)| *streamed && !seen[index])
-        {
+        if seen.iter().any(|seen| !seen) {
             return Err(ArchiveError::CorruptEntry { index: 0 });
         }
         Ok(())

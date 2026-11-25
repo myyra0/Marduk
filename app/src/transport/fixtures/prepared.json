@@ -6,11 +6,11 @@
     "files": [
       {
         "path": "textures/winner.dds",
-        "role": "Data"
+        "role": "data"
       },
       {
         "path": "meshes/only-a.nif",
-        "role": "Data"
+        "role": "data"
       }
     ],
     "id": "9223372036854775702",

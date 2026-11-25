@@ -70,13 +70,19 @@ describe('Tauri transport', () => {
     const transport = createTauriTransport(invoke);
 
     await transport.setup('7');
-    await transport.importPreview('8', 'Textures', '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef');
+    await transport.importPreview(
+      '8',
+      '1',
+      '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
+      'Textures',
+    );
 
     expect(invoke).toHaveBeenNthCalledWith(1, 'setup', { selectionId: '7' });
     expect(invoke).toHaveBeenNthCalledWith(2, 'import_preview', {
       selectionId: '8',
-      name: 'Textures',
+      profileId: '1',
       atRevision: '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
+      name: 'Textures',
     });
     const setupArgs = invoke.mock.calls[0][1] as Record<string, unknown>;
     expect(Object.keys(setupArgs)).toEqual(['selectionId']);

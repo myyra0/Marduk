@@ -102,8 +102,8 @@ export function createStubTransport(overrides: Partial<WorkspaceTransport> = {})
       record('status');
       return { ok: true, result: fixtureStatus() };
     },
-    async importPreview(selectionId, name, atRevision) {
-      record('import_preview', { selectionId, name, atRevision });
+    async importPreview(selectionId, profileId, atRevision, name) {
+      record('import_preview', { selectionId, profileId, atRevision, name });
       return { ok: true, result: fixturePrepared() };
     },
     async importApply(importId) {

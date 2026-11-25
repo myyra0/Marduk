@@ -336,7 +336,12 @@ describe('workspace shell', () => {
     await user.click(screen.getByRole('button', { name: /Preview ZIP/ }));
 
     expect(await screen.findByText(new RegExp(prepared.id))).toBeInTheDocument();
-    expect(importPreview).toHaveBeenCalledWith('2', 'Textures', status.profile!.revision);
+    expect(importPreview).toHaveBeenCalledWith(
+      '2',
+      status.profile!.id,
+      status.profile!.revision,
+      'Textures',
+    );
     expect(screen.getByRole('button', { name: /Apply import/ })).toBeEnabled();
   });
 

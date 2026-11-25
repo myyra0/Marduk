@@ -623,7 +623,7 @@ pub struct Target {
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
-#[serde(rename_all = "PascalCase")]
+#[serde(rename_all = "lowercase")]
 pub enum Role {
     Data,
 }
@@ -655,7 +655,6 @@ pub struct ProfileRow {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mod_id: Option<String>,
     pub name: String,
-    pub display_name: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub enabled: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1667,6 +1666,11 @@ impl Workspace {
     ) -> Result<Prepared, WireError> {
         let revision = parse_revision(&at_revision)?;
         let profile = ProfileId::new(parse_id(&profile_id)?);
+        // The preview binds the profile the client is looking at; an import for
+        // another installation's selection could never be applied.
+        if self.current_profile()? != profile {
+            return Err(WireError::new(Code::StalePlan));
+        }
         // Validate the token and stage before consuming the picker handle, so a
         // refused preview leaves the selected file available.
         if !self.catalog.stage_available() {
@@ -1708,6 +1712,9 @@ impl Workspace {
         let revision = parse_revision(&args.at)?;
         let profile = ProfileId::new(parse_id(&args.profile_id)?);
         let member = MemberId::new(parse_id(&args.member_id)?);
+        if self.current_profile()? != profile {
+            return Err(WireError::new(Code::StalePlan));
+        }
         if !self.catalog.stage_available() {
             return Err(WireError::new(Code::StageUnavailable));
         }
@@ -2671,8 +2678,7 @@ fn profile_view_dto(view: marduk_storage::library::ProfileViewRecord) -> Profile
                     kind: ProfileRowKind::Mod,
                     member_id: decimal(row.member_id),
                     mod_id: row.mod_id.map(decimal),
-                    name: row.name.clone(),
-                    display_name: row.name,
+                    name: row.name,
                     enabled: Some(row.enabled),
                     notes: Some(row.notes),
                     url: Some(row.url),
@@ -2683,8 +2689,7 @@ fn profile_view_dto(view: marduk_storage::library::ProfileViewRecord) -> Profile
                     kind: ProfileRowKind::Separator,
                     member_id: decimal(row.member_id),
                     mod_id: None,
-                    name: row.name.clone(),
-                    display_name: row.name,
+                    name: row.name,
                     enabled: None,
                     notes: None,
                     url: None,

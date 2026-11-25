@@ -409,10 +409,16 @@ export function App({ transport }: Props) {
           setNotice('Archive selection cancelled.');
           return null;
         }
+        const profile = current.profile;
+        if (profile === null) {
+          setNotice('Select a readable profile before previewing an archive.');
+          return null;
+        }
         return transport.importPreview(
           picked.result.selectionId,
+          profile.id,
+          profile.revision,
           importName.trim(),
-          current.profile?.revision ?? '',
         );
       },
       {

@@ -95,8 +95,9 @@ export interface WorkspaceTransport {
   status(): Promise<Envelope<WorkspaceStatus>>;
   importPreview(
     selectionId: Id,
-    name: string,
+    profileId: Id,
     atRevision: Revision,
+    name: string,
   ): Promise<Envelope<Prepared>>;
   importApply(importId: Id): Promise<Envelope<Snapshot>>;
   order(atRevision: Revision, memberIds: readonly Id[]): Promise<Envelope<Snapshot>>;
@@ -194,8 +195,8 @@ export function createTauriTransport(
     pickZip: () => request('pick_zip', undefined, parseSelection),
     setup: (selectionId) => request('setup', { selectionId }, parseWorkspaceStatus),
     status: () => request('status', undefined, parseWorkspaceStatus),
-    importPreview: (selectionId, name, atRevision) =>
-      request('import_preview', { selectionId, name, atRevision }, parsePrepared),
+    importPreview: (selectionId, profileId, atRevision, name) =>
+      request('import_preview', { selectionId, profileId, atRevision, name }, parsePrepared),
     importApply: (importId) => request('import_apply', { importId }, parseSnapshot),
     order: (atRevision, memberIds) =>
       request('order', { atRevision, memberIds: [...memberIds] }, parseSnapshot),

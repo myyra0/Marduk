@@ -195,8 +195,9 @@ describe('transport session', () => {
       command: 'import_preview',
       args: {
         selectionId: '2',
-        name: 'Textures',
+        profileId: status.profile!.id,
         atRevision: status.profile!.revision,
+        name: 'Textures',
       },
     });
     expect(stub.calls[3]).toEqual({

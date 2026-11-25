@@ -3,8 +3,8 @@
 use std::collections::HashMap;
 use std::io::{self, Read, Seek, SeekFrom};
 
-use bzip2::read::BzDecoder;
-use flate2::read::GzDecoder;
+use bzip2::read::MultiBzDecoder;
+use flate2::read::MultiGzDecoder;
 use lzma_rust2::XzReader;
 use marduk_core::import::{ArchiveError, LimitKind};
 use marduk_core::targets::RelativePath;
@@ -230,11 +230,11 @@ pub(crate) fn with_decoder<T>(
     match kind {
         TarKind::Plain => operation(source),
         TarKind::Gzip => {
-            let mut decoder = GzDecoder::new(source);
+            let mut decoder = MultiGzDecoder::new(source);
             operation(&mut decoder)
         }
         TarKind::Bzip2 => {
-            let mut decoder = BzDecoder::new(source);
+            let mut decoder = MultiBzDecoder::new(source);
             operation(&mut decoder)
         }
         TarKind::Xz => {

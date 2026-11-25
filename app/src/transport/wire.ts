@@ -226,12 +226,15 @@ export type WorkspaceStatus = {
 
 export type Target = { role: 'data'; path: string };
 
+export type Mapping = 'none' | 'data' | 'wrapper' | 'wrapper_data';
+
 export type Prepared = {
   id: Id;
   profileId: Id;
   expectedRevision: Revision;
   archiveSha256: string;
   files: Target[];
+  mapping: Mapping;
 };
 
 export type PreviewFile = {
@@ -682,6 +685,11 @@ export function parsePrepared(value: unknown, field = 'prepared'): Prepared {
     archiveSha256: sha,
     files: list(prepared.files, `${field}.files`).map((target, index) =>
       parseTarget(target, `${field}.files[${index}]`),
+    ),
+    mapping: oneOf(
+      prepared.mapping,
+      ['none', 'data', 'wrapper', 'wrapper_data'] as const,
+      `${field}.mapping`,
     ),
   };
 }

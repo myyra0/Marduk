@@ -526,7 +526,12 @@ export function createTransportSession(
       return unavailable('import', status.profileError, 'no readable profile is selected');
     }
     const previewed = await call(() =>
-      transport.importPreview(selection.selectionId, trimmed, status.profile!.revision),
+      transport.importPreview(
+        selection.selectionId,
+        status.profile!.id,
+        status.profile!.revision,
+        trimmed,
+      ),
     );
     if (!previewed.ok) {
       return commandFailure(previewed);

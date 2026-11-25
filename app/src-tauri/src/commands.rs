@@ -141,13 +141,19 @@ pub fn status(state: State<'_, DesktopState>) -> Envelope<WorkspaceStatus> {
 #[tauri::command(async)]
 pub fn import_preview(
     selection_id: String,
-    name: String,
+    profile_id: String,
     at_revision: String,
+    name: String,
     state: State<'_, DesktopState>,
 ) -> Envelope<Prepared> {
     state.dispatch(Request::new(
         Op::ImportPreview,
-        json!({ "selectionId": selection_id, "name": name, "atRevision": at_revision }),
+        json!({
+            "selectionId": selection_id,
+            "profileId": profile_id,
+            "at": at_revision,
+            "target": { "kind": "append", "name": name },
+        }),
     ))
 }
 
