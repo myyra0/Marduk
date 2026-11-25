@@ -5,10 +5,10 @@ Owner-approved plan [6b1658c](../superpowers/plans/2026-11-24-deployment-backend
 | Packet | Status | Predecessors | Model | Evidence |
 |---|---|---|---|---|
 | B00 | Accepted `136cbc5` | Owner approval | Controller | [baseline](2026-11-24-deployment-baseline.md), [ADR 0010](../adr/0010-deployment-modes.md), [contract](../contracts/m2-deployment-and-launch.md) |
-| H01 | Accepted `8d8ff32`; **direct-link correction accepted `7a611dd`** (10/10 frozen, 25 storage native) | B00; G01 code; P01/I01 open | `opencode-go/deepseek-v4.1-flash#high` | [H01 evidence](2026-11-24-h01-hardlink.md) |
+| H01 | Accepted `8d8ff32`; **direct-link correction accepted `7a611dd`** (10/10 frozen, 25 storage native) | B00; G01; P01 accepted; I01 open | `opencode-go/deepseek-v4.1-flash#high` | [H01 evidence](2026-11-24-h01-hardlink.md) |
 | V01 | Implemented `6573c60`; **direct-link correction accepted `8ca06d1`** (4 native, `view_writes_follow_reference_policy`) | H01 correction | `opencode-go/deepseek-v4.1-flash#high` | [V01 evidence](2026-11-24-v01-linux-view.md) |
 | V02 | **Direct-route connector accepted `e318d5b`**; 8/8 native x64/x86, full Windows workspace, Linux workspace. Real Skyrim/Steam/installed package open | B00; V01 | `opencode-go/deepseek-v4.1-flash#high` | [USVFS evidence](2026-11-24-v02-usvfs.md), [connector brief](../superpowers/plans/m2/v02-connector.md) |
-| A01 | Implemented (packet commit); 5/5 frozen client cases on Linux, 2/2 applicable on Windows; installed acceptance open | H01, V01, V02; G01/P01/I01; visual gate | `opencode-go/deepseek-v4.1-flash#high` | [A01 evidence](2026-11-24-a01-clients.md), [A01 brief](../superpowers/plans/m2/a01-retirement.md) |
+| A01 | Implemented (packet commit); 5/5 frozen client cases on Linux, 2/2 applicable on Windows; installed acceptance open | H01, V01, V02; P01 accepted; I01 open; visual gate | `opencode-go/deepseek-v4.1-flash#high` | [A01 evidence](2026-11-24-a01-clients.md), [A01 brief](../superpowers/plans/m2/a01-retirement.md) |
 
 ## Rulings
 
@@ -22,7 +22,7 @@ Owner-approved plan [6b1658c](../superpowers/plans/2026-11-24-deployment-backend
 
 ## Open inputs and residuals
 
-- P01 (editable profile folders) and I01 (archive installation) are not accepted in this checkout, so H01's settings/Steam rows, V01's profile output role (currently `app_data/runtime/<profileId>/`) and A01's installed acceptance remain open. This is recorded, not claimed.
+- P01 (editable profile folders) is accepted at `ce37672`; I01 (archive installation) is not accepted in this checkout. H01's settings/Steam rows, the installed real-game rows and A01's installed acceptance remain open. The private-view output role is now `profiles/<profileId>/output`; recorded V01 research rows remain historical evidence. This is recorded, not claimed.
 - A01's managed Play panel is functional only; the owner visual gate and every installed row (real Skyrim SE, Steam/Proton, Windows USVFS package) remain open in [A01 evidence](../../research/2026-11-24-a01-clients.md).
 - No real Skyrim SE installation, Steam/Proton launch or Flatpak route was exercised.
 - The Windows VM ran `cargo test --workspace --locked` at `8d8ff32` with `TEST_EXIT_0`. This is a VM run, not the MSVC CI matrix row; ignored native-effect cases and a Windows hardlink route do not exist.

@@ -1,5 +1,7 @@
 # M2-P01 worker brief: editable profiles
 
+**Status:** Accepted 2026-11-25 (`ce37672`); evidence in [M2 native results](../../../research/m2-native-results.md#p01--file-backed-profiles-and-mod-folders).
+
 **Executed.** The [dated cutover ruling](../../../adr/0011-m2-file-backed-resolution.md) records the delivered authority, tokens, write boundary and publication route.
 
 **Dispatch gate:** G01 green; the [2026-11-25 reconciliation](p01-reconciliation.md) supersedes this brief's blanket refusal of old import/deploy mutations. Planner freezes the wire acceptance tests and the TOML dependency pin before dispatch; the reconciliation authorizes fixture/plumbing migration in the named existing test files while preserving their assertions. P01 owns current profile data, not archive readers, public effects, or React. Read the [M2 design](../../specs/2026-11-23-m2-desktop-essentials-design.md).
@@ -64,12 +66,12 @@ Each installation starts with a Default on its first profile initialization. For
 
 ## Tests and verification
 
-- [ ] `profile_edits_persist_without_sql_mirroring`: create A, hand-edit its name, toggle a mod in `modlist.toml`, refresh, and reopen. The returned values match disk; SQL supplies the same IDs. A stale `at` sees `StalePlan`; a malformed document survives intact with its path in the error.
-- [ ] `copies_keep_shared_mods_but_independent_rows`: order `[A enabled, B disabled]`; copy preserving order and enabled bits with new IDs. Rename, toggle and remove in the copy; original unchanged. Deleting that membership leaves payload bytes intact. Creating an empty mod publishes an empty directory.
-- [ ] `profile_lifecycle_is_local_to_installation`: two Default profiles and independent selections. Default cannot be hidden or removed. Hiding selected A does not switch it; lock denies an edit but permits separate unlock. Removing active/pending A is refused without recovery or file writes. Removal of selected unused A selects its own Default, not the second installation.
-- [ ] `ordered_rows_respect_locked_separators`: start `[A, B, S locked, C]`; `[B, A, S, C]` succeeds; `[C, A, S, B]` and a duplicate ID fail unchanged. Batch edits affect submitted rows only.
-- [ ] `copies_inis_as_opaque_files`: baseline `SkyrimPrefs.ini = baseline\n`; New has `baseline\n`; Copy A with `changed\n` has `changed\n`; absent `SkyrimCustom.ini` remains absent. No live writes.
-- [ ] Run `cargo test --locked -p marduk-storage` and `cargo test --locked -p marduk-workspace --test m2_profiles`. `cargo test --locked -p marduk-core --test priority` remains green. Record any planned M1 test replacements in the planner's red run; never remove an unrelated recovery assertion to make P01 pass.
+- [x] `profile_edits_persist_without_sql_mirroring`: create A, hand-edit its name, toggle a mod in `modlist.toml`, refresh, and reopen. The returned values match disk; SQL supplies the same IDs. A stale `at` sees `StalePlan`; a malformed document survives intact with its path in the error.
+- [x] `copies_keep_shared_mods_but_independent_rows`: order `[A enabled, B disabled]`; copy preserving order and enabled bits with new IDs. Rename, toggle and remove in the copy; original unchanged. Deleting that membership leaves payload bytes intact. Creating an empty mod publishes an empty directory.
+- [x] `profile_lifecycle_is_local_to_installation`: two Default profiles and independent selections. Default cannot be hidden or removed. Hiding selected A does not switch it; lock denies an edit but permits separate unlock. Removing active/pending A is refused without recovery or file writes. Removal of selected unused A selects its own Default, not the second installation.
+- [x] `ordered_rows_respect_locked_separators`: start `[A, B, S locked, C]`; `[B, A, S, C]` succeeds; `[C, A, S, B]` and a duplicate ID fail unchanged. Batch edits affect submitted rows only.
+- [x] `copies_inis_as_opaque_files`: baseline `SkyrimPrefs.ini = baseline\n`; New has `baseline\n`; Copy A with `changed\n` has `changed\n`; absent `SkyrimCustom.ini` remains absent. No live writes.
+- [x] Run `cargo test --locked -p marduk-storage` and `cargo test --locked -p marduk-workspace --test m2_profiles`. `cargo test --locked -p marduk-core --test priority` remains green. Record any planned M1 test replacements in the planner's red run; never remove an unrelated recovery assertion to make P01 pass.
 
 
 ## Reconciliation (2026-11-25)

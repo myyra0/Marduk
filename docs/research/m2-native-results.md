@@ -102,7 +102,8 @@ Windows result above authorizes a game write; D01/L01 still own that proof.
 
 ## P01 — file-backed profiles and mod folders
 
-Recorded 2026-11-25 at commit `806b22f` (P01 implementation + fix rounds). Every run used
+Recorded 2026-11-25 at commit `806b22f` (P01 implementation + fix rounds). Acceptance is
+`ce37672`; later commits are test/doc-only and do not change the exercised product. Every run used
 `tempfile` scratch trees; no real game or live settings directory was written. The exact command,
 suite and named case are recorded below; availability rows do not move from these synthetic runs.
 
@@ -141,8 +142,9 @@ at `806b22f` after removing `C:\marduk\crates` and the resource tree.
 | `cargo test -p marduk-workspace --test native_deployment -- --ignored --test-threads=1` | 5 passed, 0 failed (Copy proof lane) |
 
 The full Windows workspace ran `m2_profiles` 5/5 (the Linux-only settings, permission-cut and
-active-physical cases do not build there) and `windows_catalog_staging` 1/1. Logs:
-`/tmp/opencode/p01-win-polish.log`, `/tmp/opencode/p01n-win.log`, `/tmp/opencode/p01n-dep.log`.
+active-physical cases do not build there) and `windows_catalog_staging` 1/1. Final acceptance full-workspace rerun at `ce37672`: `EXIT=0`, 64 suites, 0 failed
+(`/tmp/opencode/p01-win-accept2.log`). Native logs: `/tmp/opencode/p01-win-polish.log`,
+`/tmp/opencode/p01n-win.log`, `/tmp/opencode/p01n-dep.log`.
 
 ### Not run
 
