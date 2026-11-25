@@ -243,22 +243,22 @@ pub enum DocumentPublish {
 }
 
 /// Publish `temp` over `name` inside an already-verified directory, retaining
-/// the previous document at `retain` until the caller's reread confirms.
+/// the previous document until the caller's reread confirms.
 ///
+/// Returns the outcome and the spelling that actually holds the previous bytes:
 /// Linux exchanges the two names with `renameat2(RENAME_EXCHANGE)` and syncs the
-/// directory, so the old document is never deleted before the new one is
-/// visible. Windows performs one `MoveFileExW(MOVEFILE_REPLACE_EXISTING |
-/// MOVEFILE_WRITE_THROUGH)` after writing a flushed pre-image to `retain`; there
-/// is no `MOVEFILE_COPY_ALLOWED`, no writable-attribute change and no multi-step
-/// game-file exchange.
+/// directory, so the old document is at `temp`; Windows performs one
+/// `MoveFileExW(MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)` after
+/// writing a flushed pre-image to `retain`. There is no `MOVEFILE_COPY_ALLOWED`,
+/// no writable-attribute change and no multi-step game-file exchange.
 #[allow(unused_variables)]
-pub fn publish_document(
+pub fn publish_document<'a>(
     directory: &File,
     directory_path: &std::path::Path,
     name: &str,
-    temp: &str,
-    retain: &str,
-) -> Result<DocumentPublish, RootError> {
+    temp: &'a str,
+    retain: &'a str,
+) -> Result<(DocumentPublish, &'a str), RootError> {
     #[cfg(target_os = "linux")]
     {
         crate::native::renameat2(directory, temp, directory, name, libc::RENAME_EXCHANGE)
@@ -266,8 +266,8 @@ pub fn publish_document(
         // The exchange put the previous document at `temp`; its bytes are the
         // retained pre-image until the caller confirms the new one.
         match directory.sync_all() {
-            Ok(()) => Ok(DocumentPublish::Published),
-            Err(_) => Ok(DocumentPublish::Uncertain),
+            Ok(()) => Ok((DocumentPublish::Published, temp)),
+            Err(_) => Ok((DocumentPublish::Uncertain, temp)),
         }
     }
     #[cfg(windows)]
@@ -284,14 +284,19 @@ pub fn publish_document(
         // Keep a flushed copy of the document about to be displaced. If this
         // fails nothing has moved and the old document is still published.
         if std::fs::symlink_metadata(&target).is_ok() {
-            let previous = std::fs::read(&target).map_err(|_| RootError::Io)?;
-            let mut keeper = std::fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&retain_path)
-                .map_err(|_| RootError::Io)?;
-            keeper.write_all(&previous).map_err(|_| RootError::Io)?;
-            keeper.sync_all().map_err(|_| RootError::Io)?;
+            let keep = (|| -> std::io::Result<()> {
+                let previous = std::fs::read(&target)?;
+                let mut keeper = std::fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(&retain_path)?;
+                keeper.write_all(&previous)?;
+                keeper.sync_all()
+            })();
+            if keep.is_err() {
+                let _ = std::fs::remove_file(&retain_path);
+                return Err(RootError::Io);
+            }
         }
         let from = wide(&temp_path);
         let to = wide(&target);
@@ -305,11 +310,11 @@ pub fn publish_document(
         {
             let _ = unsafe { GetLastError() };
             // The retained pre-image stays; the caller reports and rereads.
-            return Ok(DocumentPublish::Uncertain);
+            return Ok((DocumentPublish::Uncertain, retain));
         }
         match sync_directory(directory_path) {
-            Ok(()) => Ok(DocumentPublish::Published),
-            Err(_) => Ok(DocumentPublish::Uncertain),
+            Ok(()) => Ok((DocumentPublish::Published, retain)),
+            Err(_) => Ok((DocumentPublish::Uncertain, retain)),
         }
     }
 }
@@ -328,14 +333,23 @@ pub fn discard_document_retain(
         let _ = directory_path;
         let name = CString::new(retain).map_err(|_| RootError::Io)?;
         if unsafe { libc::unlinkat(directory.as_raw_fd(), name.as_ptr(), 0) } != 0 {
-            return Err(RootError::Io);
+            let error = std::io::Error::last_os_error();
+            // A document created fresh has no retained pre-image.
+            if error.kind() != std::io::ErrorKind::NotFound {
+                return Err(RootError::Io);
+            }
         }
         directory.sync_all().map_err(|_| RootError::Io)
     }
     #[cfg(windows)]
     {
         let _ = directory;
-        std::fs::remove_file(directory_path.join(retain)).map_err(|_| RootError::Io)?;
+        // A document created fresh has no retained pre-image.
+        match std::fs::remove_file(directory_path.join(retain)) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => return Err(RootError::Io),
+        }
         sync_directory(directory_path)
     }
 }

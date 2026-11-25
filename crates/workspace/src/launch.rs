@@ -259,6 +259,16 @@ impl Workspace {
         if selected.id != record.installation_id {
             return Err(WireError::new(Code::StalePlan));
         }
+        // The reviewed profile is the one selected at Preview. A byte-identical
+        // copy is still a different profile, so a selection change is stale.
+        let current = self
+            .catalog
+            .selected_profile(record.installation_id)
+            .map_err(import_error)?
+            .ok_or_else(|| WireError::new(Code::TargetUnavailable))?;
+        if current != record.profile_id {
+            return Err(WireError::new(Code::StalePlan));
+        }
 
         let definition = game(&record.game_key)?;
         let binding = marduk_platform::reopen_installation(

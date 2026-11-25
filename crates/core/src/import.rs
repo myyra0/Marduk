@@ -100,11 +100,18 @@ pub enum ImportError {
     UnsupportedTarget,
     /// The request names an unknown or out-of-scope resource.
     InvalidRequest,
+    /// A bound root, registered folder or private view is unavailable or no
+    /// longer matches its recorded identity.
+    TargetUnavailable,
+    /// A reviewed path cannot be represented as a portable target path.
+    InvalidPath,
+    /// A checked native operation failed.
+    Io,
     Archive(ArchiveError),
     Storage,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ProfileEditError {
     StalePlan,
     InvalidOrder,
@@ -112,6 +119,12 @@ pub enum ProfileEditError {
     ProfileLocked,
     ProfileInUse,
     Busy,
+    /// The new document was published but could not be confirmed by a reread.
+    /// The previous bytes are retained at `retained_output`.
+    Uncertain {
+        path: String,
+        retained_output: String,
+    },
     Storage,
 }
 

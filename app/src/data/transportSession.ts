@@ -248,7 +248,7 @@ export function toDisplayState(
     library: libraryFrom(status),
     conflicts: conflictsFrom(preview),
     profiles: profile === null ? [] : [profile],
-    activeProfileId: status.activeProfileId ?? profile?.id ?? '',
+    activeProfileId: status.activeProfileId ?? '',
     installations: installation === null ? [] : [installation],
     activeInstallationId: installation?.id ?? '',
     libraryPath: '',

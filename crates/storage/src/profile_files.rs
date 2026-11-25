@@ -423,9 +423,11 @@ fn write_document(
                 return Err(ProfileFileError::Io);
             }
         };
+    let (published, retained) = published;
+    let retained_path = directory.join(retained);
 
     // Reread the published name. A failure here keeps the previous bytes at the
-    // retained name and reports uncertainty; nothing is rolled back.
+    // retained spelling and reports uncertainty; nothing is rolled back.
     let confirmed = read_checked(&path)
         .map(|published_bytes| published_bytes == bytes)
         .unwrap_or(false);
@@ -435,11 +437,13 @@ fn write_document(
 
     if published == effects::DocumentPublish::Uncertain || !confirmed {
         return Err(ProfileFileError::Uncertain {
-            path: directory.join(&retain),
-            retained_output: directory.join(&retain),
+            path: path.clone(),
+            retained_output: retained_path,
         });
     }
-    let _ = effects::discard_document_retain(&directory_handle, directory, &retain);
+    // The old pre-image must not accumulate after a confirmed write.
+    effects::discard_document_retain(&directory_handle, directory, retained)
+        .map_err(|_| ProfileFileError::Io)?;
     Ok(sha256_hex(bytes))
 }
 
@@ -668,22 +672,36 @@ mod tests {
             );
         }
 
+        // A successful write leaves no temporary sibling behind.
+        let leftovers: Vec<String> = fs::read_dir(&directory)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|name| name.ends_with(".tmp") || name.ends_with(".old"))
+            .collect();
+        assert!(
+            leftovers.is_empty(),
+            "temporary siblings remain: {leftovers:?}"
+        );
+
         // Post-publication uncertainty: the bytes are published, the reread is
         // forced to disagree, and the previous document is reported at the
-        // retained name.
+        // retained spelling.
         FORCE_UNCERTAIN_READBACK.store(true, std::sync::atomic::Ordering::SeqCst);
         let error = write_profile(&directory, &at, &next).unwrap_err();
         FORCE_UNCERTAIN_READBACK.store(false, std::sync::atomic::Ordering::SeqCst);
-        let ProfileFileError::Uncertain { path, .. } = error else {
+        let ProfileFileError::Uncertain {
+            path,
+            retained_output,
+        } = error
+        else {
             panic!("the uncertain outcome must name the retained document");
         };
+        assert_eq!(path, directory.join(PROFILE_FILE));
         assert_eq!(
             read_checked(&directory.join(PROFILE_FILE)).unwrap(),
             render_profile(&next)
         );
-        if path.exists() {
-            assert_eq!(read_checked(&path).unwrap(), before);
-        }
+        assert_eq!(read_checked(&retained_output).unwrap(), before);
 
         // A later write still works, so a retained pre-image does not wedge the
         // document.

@@ -452,8 +452,7 @@ impl Catalog {
         if let Some(locked) = patch.locked {
             current.value.locked = locked;
         }
-        write_profile(&directory, &current.at, &current.value)
-            .map_err(|_| ProfileEditError::Storage)?;
+        write_profile(&directory, &current.at, &current.value).map_err(edit_file_error)?;
         let document = read_profile(&directory).map_err(|_| ProfileEditError::Storage)?;
         Ok(header_record(&registration, &document))
     }
@@ -667,8 +666,7 @@ impl Catalog {
                 &current.value,
             ));
         }
-        write_modlist(&directory, &current.at, &reordered)
-            .map_err(|_| ProfileEditError::Storage)?;
+        write_modlist(&directory, &current.at, &reordered).map_err(edit_file_error)?;
         let written = read_modlist(&directory).map_err(|_| ProfileEditError::Storage)?;
         let raw = crate::profile_files::read_checked(&directory.join(MODLIST_FILE))
             .map_err(|_| ProfileEditError::Storage)?;
@@ -829,7 +827,7 @@ impl Catalog {
             }
         }
 
-        write_modlist(&directory, &current.at, &next).map_err(|_| ProfileEditError::Storage)?;
+        write_modlist(&directory, &current.at, &next).map_err(edit_file_error)?;
         let document = read_profile(&directory).map_err(|_| ProfileEditError::Storage)?;
         let modlist = read_modlist(&directory).map_err(|_| ProfileEditError::Storage)?;
         Ok(view_record(&registration, &document, &modlist))
@@ -1139,6 +1137,12 @@ impl Catalog {
             return Err(ImportError::UnsupportedTarget);
         };
         let registration = self.registration(record.profile.get())?;
+        // Apply belongs to the profile selected when the import was previewed.
+        // A moved selection is a stale plan, refused before an ID is burned or
+        // the staged folder moves.
+        if self.selected_profile(registration.installation_id)? != Some(record.profile.get()) {
+            return Err(ImportError::StalePlan);
+        }
         let directory = self.profile_directory(&registration)?;
 
         // A non-replayable intent before the move: a later attempt for this ID
@@ -2281,8 +2285,27 @@ fn profile_error(error: ProfileFileError) -> ImportError {
 }
 
 fn mod_folder_error(error: ModFolderError) -> ImportError {
-    let _ = error;
-    ImportError::Storage
+    match error {
+        ModFolderError::Unavailable | ModFolderError::Rebound => ImportError::TargetUnavailable,
+        ModFolderError::InvalidPath => ImportError::InvalidPath,
+        ModFolderError::Io => ImportError::Io,
+    }
+}
+
+/// A document write reports the same uncertainty on the edit routes as it does
+/// on import: the published path plus the spelling that retains the previous
+/// bytes. Other document failures stay `Storage`.
+fn edit_file_error(error: ProfileFileError) -> ProfileEditError {
+    match error {
+        ProfileFileError::Uncertain {
+            path,
+            retained_output,
+        } => ProfileEditError::Uncertain {
+            path: path.display().to_string(),
+            retained_output: retained_output.display().to_string(),
+        },
+        _ => ProfileEditError::Storage,
+    }
 }
 
 /// Allocate the next positive identity and burn it in the same commit.

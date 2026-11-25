@@ -1525,6 +1525,14 @@ impl Workspace {
     ) -> Result<Prepared, WireError> {
         let revision = parse_revision(&at_revision)?;
         let profile = self.current_profile()?;
+        // Validate the token and stage before consuming the picker handle, so a
+        // refused preview leaves the selected file available.
+        if !self.catalog.stage_available() {
+            return Err(WireError::new(Code::StageUnavailable));
+        }
+        if self.catalog.profile_token(profile).map_err(import_error)? != revision {
+            return Err(WireError::new(Code::StalePlan));
+        }
         let input = match selection {
             Selection::CliPath(path) => File::open(&path).map_err(|_| WireError::new(Code::Io))?,
             Selection::Desktop(id) => match self.selections.take(id, Purpose::Archive)? {
@@ -2436,10 +2444,8 @@ fn profile_view_dto(view: marduk_storage::library::ProfileViewRecord) -> Profile
 
 /// Write one captured baseline file inside the checked baseline directory and
 /// flush it before the profile is seeded from it.
-fn write_seed(directory: &File, path: &Path, name: &str, bytes: &[u8]) -> Result<(), WireError> {
+fn write_seed(_directory: &File, path: &Path, name: &str, bytes: &[u8]) -> Result<(), WireError> {
     use std::io::Write as _;
-    use std::os::fd::AsRawFd;
-    let _ = directory.as_raw_fd();
     let target = path.join(name);
     let mut file = fs::OpenOptions::new()
         .write(true)
@@ -2448,6 +2454,7 @@ fn write_seed(directory: &File, path: &Path, name: &str, bytes: &[u8]) -> Result
         .map_err(|_| WireError::new(Code::Io))?;
     file.write_all(bytes)
         .map_err(|_| WireError::new(Code::Io))?;
+    file.flush().map_err(|_| WireError::new(Code::Io))?;
     file.sync_all().map_err(|_| WireError::new(Code::Io))?;
     Ok(())
 }
@@ -2729,6 +2736,9 @@ fn import_error(error: ImportError) -> WireError {
         ImportError::ProfileInUse => WireError::new(Code::ProfileInUse),
         ImportError::UnsupportedTarget => WireError::new(Code::UnsupportedTarget),
         ImportError::InvalidRequest => WireError::new(Code::InvalidRequest),
+        ImportError::TargetUnavailable => WireError::new(Code::TargetUnavailable),
+        ImportError::InvalidPath => WireError::new(Code::InvalidPath),
+        ImportError::Io => WireError::new(Code::Io),
         ImportError::InvalidProfileFile { path } => {
             WireError::with_message(Code::InvalidProfileFile, path)
         }
@@ -2755,6 +2765,15 @@ fn edit_error(error: marduk_core::import::ProfileEditError) -> WireError {
         ProfileEditError::ProfileLocked => WireError::new(Code::ProfileLocked),
         ProfileEditError::ProfileInUse => WireError::new(Code::ProfileInUse),
         ProfileEditError::Busy => WireError::new(Code::Busy),
+        ProfileEditError::Uncertain {
+            path,
+            retained_output,
+        } => WireError::with_message(
+            Code::Io,
+            format!(
+                "{path}: the new document could not be confirmed; the previous bytes are retained at {retained_output}"
+            ),
+        ),
         ProfileEditError::Storage => WireError::new(Code::Storage),
     }
 }
