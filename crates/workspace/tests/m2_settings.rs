@@ -1643,3 +1643,30 @@ fn plugin_view_orders_new_dependencies_before_dependents() {
         "*NewMaster.esm\n*Dependent.esp\n"
     );
 }
+
+#[test]
+fn plugin_view_orders_same_group_dependencies() {
+    let mut fixture = Fixture::new();
+    // Both are non-masters; inventory order puts the patch first. The view must
+    // still offer the dependency-safe order so an unchanged save is valid.
+    fixture.import_plugins(&[
+        ("Patch.esp".to_owned(), plugin(0, &["Base.esp"])),
+        ("Base.esp".to_owned(), plugin(0, &[])),
+    ]);
+    fixture.write_loadorder("");
+    let view = expect_ok(fixture.send(
+        "plugin_view",
+        json!({
+            "installationId": fixture.installation_id.to_string(),
+            "profileId": fixture.profile_id.to_string(),
+        }),
+    ));
+    let names: Vec<&str> = view["profile"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|row| row["implicit"] == json!(false))
+        .map(|row| row["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, vec!["Base.esp", "Patch.esp"]);
+}

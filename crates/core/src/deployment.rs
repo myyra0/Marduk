@@ -252,6 +252,22 @@ impl PartialEq for BoundTarget {
 
 impl Eq for BoundTarget {}
 
+/// Whether two bound settings targets name the same reviewed object.
+///
+/// A settings root is proved separately by `DeploymentInputs::verify_settings`,
+/// so its recorded parent identity is not part of the leaf binding. This keeps
+/// a catalog written before the settings-parent binding was corrected usable
+/// for Restore; Data targets still require the full parent identity.
+pub fn same_bound_target(left: &BoundTarget, right: &BoundTarget) -> bool {
+    if left.target.root.is_settings() {
+        left.target.root == right.target.root
+            && left.target.relative == right.target.relative
+            && left.leaf == right.leaf
+    } else {
+        left == right
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PreState {
     Absent,
@@ -735,7 +751,7 @@ fn validate_reviewed_plan<J: Journal, P: DeploymentInputs>(
         let bound = port
             .resolve_target(&intent.target.target)
             .map_err(map_root_error)?;
-        if bound != intent.target {
+        if !same_bound_target(&bound, &intent.target) {
             return Err(DeployError::TargetUnavailable);
         }
         let observed = match port.observe(&bound) {
@@ -961,7 +977,7 @@ pub fn restore_with_progress<J: Journal, P: DeploymentInputs>(
         let bound = port
             .resolve_target(&forward.spec.target.target)
             .map_err(map_root_error)?;
-        if bound != forward.spec.target {
+        if !same_bound_target(&bound, &forward.spec.target) {
             return Err(DeployError::TargetUnavailable);
         }
         let observed = match port.observe_step(forward) {

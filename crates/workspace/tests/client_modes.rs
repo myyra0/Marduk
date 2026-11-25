@@ -524,31 +524,35 @@ fn full_settings_requires_verified_roots_and_never_downgrades() {
     assert_eq!(fixture.status()["profile"]["revision"], json!(before));
 
     // With verified settings roles bound, `full` creates a full plan and writes
-    // the reviewed settings payload.
-    fixture.arm_managed_route();
-    let plugins = fixture.temp.path().join("settings/PluginSettings");
-    let ini = fixture.temp.path().join("settings/GameIni");
-    fs::write(plugins.join("plugins.txt"), b"# manual\n*Other.esp\n").unwrap();
-    fs::write(ini.join("Skyrim.ini"), b"live\n").unwrap();
+    // the reviewed settings payload. The physical route exists only on Linux;
+    // Windows has no physical mode to exercise this branch.
+    #[cfg(target_os = "linux")]
+    {
+        fixture.arm_managed_route();
+        let plugins = fixture.temp.path().join("settings/PluginSettings");
+        let ini = fixture.temp.path().join("settings/GameIni");
+        fs::write(plugins.join("plugins.txt"), b"# manual\n*Other.esp\n").unwrap();
+        fs::write(ini.join("Skyrim.ini"), b"live\n").unwrap();
 
-    let preview = expect_ok(fixture.send(
-        "deploy_preview",
-        json!({ "atRevision": "0", "mode": "linux_hardlink", "settings": "full" }),
-    ));
-    assert_eq!(preview["settings"], json!("full"));
-    assert_eq!(preview["plugins"]["role"], json!("plugin_settings"));
-    assert_eq!(
-        fs::read(plugins.join("plugins.txt")).unwrap(),
-        b"# manual\n*Other.esp\n",
-        "a preview writes no live setting"
-    );
-    let operation = expect_ok(fixture.send("deploy_apply", json!({ "planId": preview["id"] })));
-    assert_eq!(operation["phase"], json!("completed"));
-    assert_eq!(
-        fs::read(plugins.join("plugins.txt")).unwrap(),
-        b"*Other.esp\n",
-        "the reviewed plugins.txt payload is written"
-    );
+        let preview = expect_ok(fixture.send(
+            "deploy_preview",
+            json!({ "atRevision": "0", "mode": "linux_hardlink", "settings": "full" }),
+        ));
+        assert_eq!(preview["settings"], json!("full"));
+        assert_eq!(preview["plugins"]["role"], json!("plugin_settings"));
+        assert_eq!(
+            fs::read(plugins.join("plugins.txt")).unwrap(),
+            b"# manual\n*Other.esp\n",
+            "a preview writes no live setting"
+        );
+        let operation = expect_ok(fixture.send("deploy_apply", json!({ "planId": preview["id"] })));
+        assert_eq!(operation["phase"], json!("completed"));
+        assert_eq!(
+            fs::read(plugins.join("plugins.txt")).unwrap(),
+            b"*Other.esp\n",
+            "the reviewed plugins.txt payload is written"
+        );
+    }
 }
 
 #[test]

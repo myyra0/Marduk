@@ -1978,7 +1978,7 @@ fn read_steps(connection: &Connection, op: OperationId) -> Result<Vec<StepRecord
                     len: payload.len,
                 }),
             };
-            if prepared.spec.target != intent.target
+            if !marduk_core::deployment::same_bound_target(&prepared.spec.target, &intent.target)
                 || prepared.spec.original.observation != intent.original
                 || prepared.spec.pre != intent.original
                 || prepared.spec.output != output
@@ -2473,7 +2473,7 @@ fn validate_undo(forward: &PreparedStep, undo: &PreparedStep) -> Result<(), Depl
         || undo.ordinal != forward.ordinal
         || undo.direction != StepDirection::Undo
         || undo.mode != forward.mode
-        || undo.spec.target != forward.spec.target
+        || !marduk_core::deployment::same_bound_target(&undo.spec.target, &forward.spec.target)
         || undo.spec.pre != expected_post
         || !stage_matches_output(undo, &forward.spec.pre)
         || !valid_pre_image(&undo.spec.original)
