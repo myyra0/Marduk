@@ -41,4 +41,4 @@
 - [ ] [V02 — Windows USVFS](m2/v02-windows-usvfs.md).
 - [ ] [D01 — copy and Skyrim settings](m2/d01-copy.md). **Superseded as written**; its [settings section](m2/d01-copy.md#skyrim-settings) is carried by H01. Do not dispatch its copy effects.
 - [ ] [L01 — Steam Play and running guard](m2/l01-steam.md). Its observation guard is carried into H01/A01; no direct modded Steam route on Windows in this slice.
-- [ ] [A01 — desktop and installed acceptance](m2/a01-desktop-acceptance.md). Functional harness/CLI/import controls and real desktop transport implemented; real hardlink row recorded; actual game, VFS game/tool, Windows USVFS installed and visual rows open.
+- [ ] [A01 — desktop and installed acceptance](m2/a01-desktop-acceptance.md). Functional harness/CLI/import controls, real desktop transport, plugin view/edit and full-settings wiring implemented (`69631fe`); real hardlink row recorded; actual game, VFS game/tool, Windows USVFS installed and visual rows open.
