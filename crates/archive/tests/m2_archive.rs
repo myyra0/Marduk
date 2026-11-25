@@ -131,6 +131,20 @@ fn failed_entry_cannot_publish_replacement() {
 
 /// A 7z zero-length member has no stream. It must still reach the visitor so an
 /// empty payload file is published rather than silently dropped.
+/// A PAX long path with many leading `./` components must be normalized in one
+/// pass, not by copying the suffix per prefix.
+#[test]
+fn deep_dot_rooted_path_is_linear_and_admitted() {
+    let mut archive = admit("payload-deep-dot.tar.gz").unwrap();
+    assert_eq!(
+        archive.entries()[0].path.as_str(),
+        "Data/textures/winner.dds"
+    );
+    let Streamed { seen, result } = stream(archive);
+    assert_eq!(result, Ok(()));
+    assert_eq!(seen, [(0, b"mod\n".to_vec())]);
+}
+
 #[test]
 fn sevenz_empty_file_is_admitted_and_streamed() {
     let mut archive = admit("payload-empty.7z").unwrap();

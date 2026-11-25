@@ -228,8 +228,10 @@ fn normalize_entry_name(raw: &[u8], index: usize) -> Result<String, ArchiveError
 fn normalize_tar_name(raw: &[u8], index: usize) -> Result<String, ArchiveError> {
     let name = std::str::from_utf8(raw).map_err(|_| ArchiveError::UnsafeName { index })?;
     let mut name = normalize_separators(name.trim_end_matches('/'));
-    while let Some(rest) = name.strip_prefix("./") {
-        name = rest.to_owned();
+    if name.starts_with("./") {
+        // One slice pass; re-copying the suffix per prefix is quadratic on a
+        // crafted long name.
+        name = name.trim_start_matches("./").to_owned();
     }
     if name == "." {
         name.clear();

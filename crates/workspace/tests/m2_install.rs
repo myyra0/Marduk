@@ -476,6 +476,13 @@ fn failed_entry_cannot_publish_replacement() {
                 "the decoder ceiling is reported, not generic corruption"
             );
         }
+        if name == "payload-symlink.7z" {
+            assert_eq!(
+                error["detail"],
+                json!({ "index": 0 }),
+                "the first admitted 7z file is the special entry"
+            );
+        }
         assert_eq!(
             fixture.modlist(),
             before_modlist,

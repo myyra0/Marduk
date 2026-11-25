@@ -196,9 +196,9 @@ rows remain `not run`.
 
 ## I01 — local archives and installation
 
-Recorded 2026-11-25 at `805b060` for the Rust crates (the later `1943a9c` changes only the desktop
-transport/Tauri arguments). Every run used `tempfile` scratch trees; no real game or live settings
-directory was written.
+Recorded 2026-11-25 at `f329045` for the Rust crates (the earlier `805b060` run was superseded by
+the review fixes; `1943a9c` changes only the desktop transport/Tauri arguments). Every run used
+`tempfile` scratch trees; no real game or live settings directory was written.
 
 ### Linux (recorded)
 
@@ -207,7 +207,7 @@ Qualified Btrfs scratch `TMPDIR=/home/parth/.cache/marduk-p01-btrfs`.
 | Command | Result |
 | --- | --- |
 | `cargo test --locked --workspace` | 66 suites `test result: ok`, 0 failed |
-| `cargo test --locked -p marduk-archive --test m2_archive` | 5 passed (`each_supported_container_streams_same_payload`, `sevenz_empty_file_is_admitted_and_streamed`, `sevenz_decoder_memory_ceiling_refuses_before_payload`, `failed_entry_cannot_publish_replacement`, `admission_is_not_driven_by_the_file_suffix`) |
+| `cargo test --locked -p marduk-archive --test m2_archive` | 6 passed (`each_supported_container_streams_same_payload`, `sevenz_empty_file_is_admitted_and_streamed`, `deep_dot_rooted_path_is_linear_and_admitted`, `sevenz_decoder_memory_ceiling_refuses_before_payload`, `failed_entry_cannot_publish_replacement`, `admission_is_not_driven_by_the_file_suffix`) |
 | `cargo test --locked -p marduk-workspace --test m2_install` | 8 passed (`mapping_preserves_internal_layout`, `wire_mapping_reports_the_reviewed_layout_and_refusals`, `each_supported_container_imports_the_same_payload`, `sevenz_empty_member_is_published`, `failed_entry_cannot_publish_replacement`, `replace_and_reinstall_are_bound_to_exact_member`, `reinstall_uses_the_import_that_wrote_the_mod`, `cut_after_document_publication_is_not_replayed`) |
 | `cargo test --locked -p marduk-platform --test library_staging_witnesses` | 8 passed |
 | `cargo test --locked -p marduk-cli --test workflow` | 11 passed |
@@ -227,7 +227,7 @@ debug+incremental workspace target, so the lane used `CARGO_INCREMENTAL=0` and
 | Command | Result |
 | --- | --- |
 | `cargo test --workspace --locked --no-fail-fast` | `EXIT=0`, 66 suites, 0 failed |
-| `cargo test -p marduk-archive --test m2_archive` (inside the workspace run) | 5 passed |
+| `cargo test -p marduk-archive --test m2_archive` (inside the workspace run) | 6 passed |
 | `cargo test -p marduk-workspace --test m2_install` (inside the workspace run) | 8 passed |
 | `cargo test -p marduk-workspace --test private_windows -- --ignored --test-threads=1` | 11 passed (USVFS runtime) |
 | `cargo test -p marduk-workspace --test native_deployment -- --ignored --test-threads=1` | 5 passed (Copy proof lane) |
@@ -243,6 +243,6 @@ installed package acceptance remain `not run`. No availability row moves from th
 Same-privilege races, power-cut behaviour and pid-reuse states remain outside the guarantee.
 
 Recorded residual: `tar` 0.4.46 decodes PAX/GNU long-name extension bodies before the admitted-entry
-metadata cap. The decoded stream remains bounded by the archive/total limits and the XZ decoder
-ceiling, but a single crafted extension body can allocate up to those bytes; replacing that decode
-needs a parser/design ruling.
+metadata cap. Those bytes are not bounded by `max_total_bytes`, `max_archive_bytes` or the XZ
+dictionary ceiling; only process memory and the decompressor's own output bound a crafted body.
+Replacing that decode needs a parser/design ruling.

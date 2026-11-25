@@ -88,10 +88,14 @@ An independent review then added the missing ordinary cases: a `.`-rooted TAR, a
 header, a 7z symlink, wire-level FOMOD/competing/wrapper/plain mapping, and reinstall through a copied
 profile. Those additions are assertions, not relaxations.
 
+The fix-confirmation review then added the 7z-symlink row to the archive matrix and an exact index
+assertion at the wire, and replaced a quadratic `./` normalization with one slice pass plus a
+PAX long-path witness.
+
 Final frozen hashes: `crates/archive/tests/m2_archive.rs`
-`558dd13cd42ef7929ef247e748c5174351d112074e46b2d86a6324e24edf3ed1`;
+`40aeae75047efee7acbd4bc42b887914f669f10376878af096066dbc8265110d`;
 `crates/workspace/tests/m2_install.rs`
-`6200bfe918791ed1fec87ab815835f9bd8939541f255632103532ab3715e214d`;
+`5a0ab0fdba4cb45877c43257f5522672075a6b8b6b4e7d20765d8fffcf4c18da`;
 `crates/workspace/tests/m2_profiles.rs`
 `460c4c7b6bbce057cc76552b4171b17a7d9a189d23ebec0d31a709d001fe87a4` (wire-fields migration only).
 
