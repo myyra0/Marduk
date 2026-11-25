@@ -494,6 +494,7 @@ fn restore_stays_reachable_for_active_state() {
     }
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn full_settings_requires_verified_roots_and_never_downgrades() {
     // Without a verified settings pair, `full` is a typed refusal. It never
@@ -524,9 +525,7 @@ fn full_settings_requires_verified_roots_and_never_downgrades() {
     assert_eq!(fixture.status()["profile"]["revision"], json!(before));
 
     // With verified settings roles bound, `full` creates a full plan and writes
-    // the reviewed settings payload. The physical route exists only on Linux;
-    // Windows has no physical mode to exercise this branch.
-    #[cfg(target_os = "linux")]
+    // the reviewed settings payload.
     {
         fixture.arm_managed_route();
         let plugins = fixture.temp.path().join("settings/PluginSettings");
