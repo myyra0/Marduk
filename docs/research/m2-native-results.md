@@ -193,3 +193,49 @@ Fixtures under `crates/archive/tests/fixtures/m2/` were produced by 7-Zip 26.06,
 bzip2, xz 5.8.4 and Python 3.14's `zipfile`/`tarfile`; no fixture was written by the reader under
 test. Tool output and platform rows are records, not availability claims: real Skyrim/Steam/Proton
 rows remain `not run`.
+
+## I01 — local archives and installation
+
+Recorded 2026-11-25 at `805b060` for the Rust crates (the later `1943a9c` changes only the desktop
+transport/Tauri arguments). Every run used `tempfile` scratch trees; no real game or live settings
+directory was written.
+
+### Linux (recorded)
+
+Qualified Btrfs scratch `TMPDIR=/home/parth/.cache/marduk-p01-btrfs`.
+
+| Command | Result |
+| --- | --- |
+| `cargo test --locked --workspace` | 66 suites `test result: ok`, 0 failed |
+| `cargo test --locked -p marduk-archive --test m2_archive` | 5 passed (`each_supported_container_streams_same_payload`, `sevenz_empty_file_is_admitted_and_streamed`, `sevenz_decoder_memory_ceiling_refuses_before_payload`, `failed_entry_cannot_publish_replacement`, `admission_is_not_driven_by_the_file_suffix`) |
+| `cargo test --locked -p marduk-workspace --test m2_install` | 6 passed (`mapping_preserves_internal_layout`, `each_supported_container_imports_the_same_payload`, `sevenz_empty_member_is_published`, `failed_entry_cannot_publish_replacement`, `replace_and_reinstall_are_bound_to_exact_member`, `cut_after_document_publication_is_not_replayed`) |
+| `cargo test --locked -p marduk-platform --test library_staging_witnesses` | 8 passed |
+| `cargo test --locked -p marduk-cli --test workflow` | 11 passed |
+| `cargo test --locked -p marduk-workspace --test physical_hardlink -- --ignored --test-threads=1` | 13 passed |
+| `cargo test --locked -p marduk-workspace --test private_linux -- --ignored --test-threads=1` | 5 passed (real `bwrap`) |
+| `cargo test --locked -p marduk-workspace --test native_deployment -- --ignored --test-threads=1` | 11 passed |
+| `cargo test --locked -p marduk-workspace --test deployment_marker -- --ignored --test-threads=1` | 9 passed |
+| `cargo test --locked -p marduk-workspace --test recovery_route -- --ignored --test-threads=1` | 2 passed |
+
+### Windows (recorded)
+
+`win10-ltsc` VM, native NTFS, SSH as `admin`; source synced with `git archive HEAD` after removing
+`C:\marduk\crates` and the resource tree. The VM's 54 GiB system disk had no room for a fresh
+debug+incremental workspace target, so the lane used `CARGO_INCREMENTAL=0` and
+`CARGO_PROFILE_DEV_DEBUG=0`; neither changes test behavior or native APIs.
+
+| Command | Result |
+| --- | --- |
+| `cargo test --workspace --locked --no-fail-fast` | `EXIT=0`, 66 suites, 0 failed |
+| `cargo test -p marduk-archive --test m2_archive` (inside the workspace run) | 5 passed |
+| `cargo test -p marduk-workspace --test m2_install` (inside the workspace run) | 6 passed |
+| `cargo test -p marduk-workspace --test private_windows -- --ignored --test-threads=1` | 11 passed (USVFS runtime) |
+| `cargo test -p marduk-workspace --test native_deployment -- --ignored --test-threads=1` | 5 passed (Copy proof lane) |
+
+Logs: `/tmp/opencode/i01-win.log`, `/tmp/opencode/i01-pw.log`, `/tmp/opencode/i01-nd.log`.
+
+### Not run
+
+Real Skyrim SE, Steam/Proton/UMU/Flatpak launch, a real installed mod import into a game tree, and
+installed package acceptance remain `not run`. No availability row moves from these synthetic runs.
+Same-privilege races, power-cut behaviour and pid-reuse states remain outside the guarantee.
