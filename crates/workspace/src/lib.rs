@@ -1056,7 +1056,8 @@ impl Workspace {
         match request.op {
             Op::Setup => {
                 let args: SetupArgs = decode(request.args)?;
-                let selected = self.setup(args.selection()?)?;
+                let (selection, steam_library) = args.selection()?;
+                let selected = self.setup(selection, steam_library.as_deref())?;
                 Ok(json(self.status_from(Some(selected))?)?)
             }
             Op::Status => {
@@ -1213,7 +1214,11 @@ impl Workspace {
         }
     }
 
-    fn setup(&mut self, selection: Selection) -> Result<SelectedInstallation, WireError> {
+    fn setup(
+        &mut self,
+        selection: Selection,
+        steam_library: Option<&Path>,
+    ) -> Result<SelectedInstallation, WireError> {
         let (path, picked) = match selection {
             Selection::CliPath(path) => (path, None),
             Selection::Desktop(id) => match self.selections.take(id, Purpose::Installation)? {
@@ -1233,7 +1238,6 @@ impl Workspace {
             || DEFAULT_GAME_KEY.to_owned(),
             |picked| picked.game_key.clone(),
         );
-        let steamapps = picked.as_ref().and_then(|picked| picked.steamapps.clone());
         let game = game(&game_key)?;
         let binding =
             marduk_platform::bind_installation(&selection, &game.layout).map_err(root_error)?;
@@ -1244,6 +1248,11 @@ impl Workspace {
         {
             return Err(WireError::new(Code::TargetUnavailable));
         }
+        let steamapps = match (picked.as_ref(), steam_library) {
+            (Some(picked), _) => picked.steamapps.clone(),
+            (None, Some(library)) => Some(verify_steam_library(library, installation, game)?),
+            (None, None) => None,
+        };
         let previous = self.journal.selected_installation().map_err(deploy_error)?;
         let selected = self
             .journal
@@ -3147,13 +3156,27 @@ struct SetupArgs {
     game_dir: Option<String>,
     #[serde(default)]
     selection_id: Option<String>,
+    #[serde(default)]
+    steam_library: Option<String>,
 }
 
 impl SetupArgs {
-    fn selection(&self) -> Result<Selection, WireError> {
+    fn selection(&self) -> Result<(Selection, Option<PathBuf>), WireError> {
+        let steam_library = match &self.steam_library {
+            Some(path) if path.is_empty() => return Err(WireError::new(Code::InvalidRequest)),
+            Some(path) => Some(PathBuf::from(path)),
+            None => None,
+        };
         match (&self.game_dir, &self.selection_id) {
-            (Some(path), None) if !path.is_empty() => Ok(Selection::CliPath(PathBuf::from(path))),
-            (None, Some(id)) => Ok(Selection::Desktop(SelectionId::parse(id)?)),
+            (Some(path), None) if !path.is_empty() => {
+                Ok((Selection::CliPath(PathBuf::from(path)), steam_library))
+            }
+            // The desktop route already carries a verified library on its
+            // one-use handle; a second explicit library is refused rather than
+            // merged.
+            (None, Some(id)) if steam_library.is_none() => {
+                Ok((Selection::Desktop(SelectionId::parse(id)?), None))
+            }
             _ => Err(WireError::new(Code::InvalidRequest)),
         }
     }
@@ -4037,6 +4060,45 @@ fn edit_error(error: marduk_core::import::ProfileEditError) -> WireError {
         ),
         ProfileEditError::Storage => WireError::new(Code::Storage),
     }
+}
+
+/// Verify a user-named `steamapps` directory against the bound game root.
+///
+/// The library must already exist as an ordinary absolute directory. Its
+/// manifest must name a game root with the same identity as the bound
+/// installation, so a stale or unrelated library cannot be recorded.
+fn verify_steam_library(
+    steamapps: &Path,
+    installation: &RootIdentity,
+    game: &GameDefinition,
+) -> Result<PathBuf, WireError> {
+    // `directory_identity` opens every component without following a link, so a
+    // redirected library or missing directory is refused here.
+    if !steamapps.is_absolute() {
+        return Err(WireError::new(Code::TargetUnavailable));
+    }
+    let library_identity = marduk_platform::effects::directory_identity(steamapps)
+        .map_err(|_| WireError::new(Code::TargetUnavailable))?;
+    let parent = steamapps
+        .parent()
+        .ok_or_else(|| WireError::new(Code::TargetUnavailable))?;
+    // The verified Steam reader owns manifest parsing. The parent is the client
+    // root whose `steamapps` child is the user-named library.
+    let scan = marduk_platform::steam::scan_libraries(&[parent.to_path_buf()], game.steam_app_id);
+    let install = scan
+        .installs
+        .into_iter()
+        .find(|install| {
+            marduk_platform::effects::directory_identity(&install.steamapps)
+                .is_ok_and(|identity| identity == library_identity)
+        })
+        .ok_or_else(|| WireError::new(Code::TargetUnavailable))?;
+    let root_identity = marduk_platform::effects::directory_identity(&install.root)
+        .map_err(|_| WireError::new(Code::TargetUnavailable))?;
+    if root_identity != *installation {
+        return Err(WireError::new(Code::UnsupportedTarget));
+    }
+    Ok(install.steamapps)
 }
 
 fn deploy_error(error: DeployError) -> WireError {

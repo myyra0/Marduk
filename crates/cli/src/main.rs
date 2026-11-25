@@ -33,6 +33,10 @@ enum Command {
     Setup {
         #[arg(long, value_name = "DIR")]
         game_dir: PathBuf,
+        /// The `steamapps` directory that owns the game. It carries verified
+        /// Steam metadata for the managed Proton route.
+        #[arg(long, value_name = "STEAMAPPS")]
+        steam_library: Option<PathBuf>,
     },
     /// Read the authoritative workspace status.
     Status,
@@ -296,7 +300,16 @@ fn play(
 
 fn request(command: Command) -> Result<Request, WireError> {
     let (op, args) = match command {
-        Command::Setup { game_dir } => (Op::Setup, json!({ "gameDir": path(&game_dir)? })),
+        Command::Setup {
+            game_dir,
+            steam_library,
+        } => {
+            let mut args = json!({ "gameDir": path(&game_dir)? });
+            if let Some(library) = &steam_library {
+                args["steamLibrary"] = json!(path(library)?);
+            }
+            (Op::Setup, args)
+        }
         Command::Status => (Op::Status, json!({})),
         Command::Scan => (Op::ScanInstallations, json!({})),
         Command::Installations => (Op::ListInstallations, json!({})),

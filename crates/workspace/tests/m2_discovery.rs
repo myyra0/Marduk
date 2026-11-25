@@ -230,6 +230,35 @@ fn settings_use_only_the_verified_steam_library() {
 }
 
 #[test]
+fn setup_args_require_one_identity_and_library_only_with_a_path() {
+    let temp = tempfile::tempdir().unwrap();
+    let library = temp.path().join("library");
+    let game = steam_game(&library);
+    let steamapps = library.join("steamapps");
+    let mut workspace = Workspace::open(&temp.path().join("app")).unwrap();
+
+    for args in [
+        json!({}),
+        json!({ "gameDir": game, "selectionId": "1" }),
+        json!({ "selectionId": "1", "steamLibrary": steamapps }),
+        json!({ "steamLibrary": steamapps }),
+        json!({ "gameDir": game, "steamLibrary": "" }),
+    ] {
+        match send(&mut workspace, "setup", args.clone()) {
+            Envelope::Error { error } => assert_eq!(
+                error.code,
+                Code::InvalidRequest,
+                "arguments: {args}, got {error:?}"
+            ),
+            Envelope::Ok { result } => {
+                panic!("invalid setup arguments were accepted: {args} -> {result}")
+            }
+        }
+    }
+    assert_eq!(list(&mut workspace), json!([]));
+}
+
+#[test]
 fn unknown_installation_selection_is_invalid_request() {
     let temp = tempfile::tempdir().unwrap();
     let mut workspace = Workspace::open(&temp.path().join("app")).unwrap();

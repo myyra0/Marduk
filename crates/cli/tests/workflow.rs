@@ -702,3 +702,227 @@ fn cli_managed_launch_apply_is_a_typed_route_refusal() {
         assert_ne!(code(&envelope(&output)), "InvalidRequest", "{arguments:?}");
     }
 }
+
+fn fake_game(root: &Path) -> PathBuf {
+    fs::create_dir_all(root.join("Data")).unwrap();
+    fs::write(root.join("SkyrimSE.exe"), b"fixture\n").unwrap();
+    root.to_path_buf()
+}
+
+/// A synthetic Steam library whose manifest names `installdir` under `common`.
+fn synthetic_library(library: &Path, installdir: &str) -> PathBuf {
+    let steamapps = library.join("steamapps");
+    fake_game(&steamapps.join("common").join(installdir));
+    fs::write(
+        steamapps.join("appmanifest_489830.acf"),
+        format!(r#""AppState" {{ "appid" "489830" "installdir" "{installdir}" }}"#),
+    )
+    .unwrap();
+    steamapps
+}
+
+fn seed_prefix_settings(steamapps: &Path) {
+    let user = steamapps.join("compatdata/489830/pfx/drive_c/users/steamuser");
+    fs::create_dir_all(user.join("AppData/Local/Skyrim Special Edition")).unwrap();
+    fs::create_dir_all(user.join("Documents/My Games/Skyrim Special Edition")).unwrap();
+}
+
+fn assert_typed_refusal(value: &Value) {
+    let code = code(value);
+    assert!(
+        code == "TargetUnavailable" || code == "UnsupportedTarget",
+        "expected a typed library refusal, got {code}: {value}"
+    );
+}
+
+fn installation_rows(fixture: &Fixture) -> Vec<Value> {
+    let output = fixture.run(&["installations", "--json"]);
+    assert_eq!(output.status.code(), Some(0));
+    let value = envelope(&output);
+    value["result"].as_array().cloned().unwrap_or_default()
+}
+
+#[test]
+fn setup_with_steam_library_records_verified_settings_route() {
+    let fixture = Fixture::new();
+    let library = fixture.temp.path().join("library");
+    let steamapps = synthetic_library(&library, "Skyrim Special Edition");
+    let game = steamapps.join("common/Skyrim Special Edition");
+    seed_prefix_settings(&steamapps);
+
+    let output = fixture.run(&[
+        "setup",
+        "--game-dir",
+        game.to_str().unwrap(),
+        "--steam-library",
+        steamapps.to_str().unwrap(),
+        "--json",
+    ]);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "stdout: {}, stderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let value = envelope(&output);
+    assert_eq!(value["ok"], json!(true));
+
+    let rows = installation_rows(&fixture);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["selected"], json!(true));
+    assert_eq!(
+        rows[0]["settings"]["available"],
+        json!(true),
+        "the recorded library resolves the synthetic prefix settings: {rows:?}"
+    );
+
+    let output = fixture.run(&["status", "--json"]);
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(
+        envelope(&output)["result"]["availability"]["target"]["available"],
+        json!(true)
+    );
+
+    // The help text names the managed Proton route the library feeds.
+    let output = fixture.run(&["setup", "--help"]);
+    assert_eq!(output.status.code(), Some(0));
+    let help = String::from_utf8_lossy(&output.stdout).to_ascii_lowercase();
+    assert!(
+        help.contains("verified steam metadata for the managed proton route"),
+        "help: {help}"
+    );
+}
+
+#[test]
+fn setup_refuses_a_library_that_does_not_own_the_game() {
+    let fixture = Fixture::new();
+    let manual_game = fake_game(&fixture.temp.path().join("manual copy"));
+
+    // Same title in the manifest but the game root is a different directory.
+    let library = fixture.temp.path().join("stale");
+    let steamapps = synthetic_library(&library, "Skyrim Special Edition");
+    let output = fixture.run(&[
+        "setup",
+        "--game-dir",
+        manual_game.to_str().unwrap(),
+        "--steam-library",
+        steamapps.to_str().unwrap(),
+        "--json",
+    ]);
+    assert_eq!(output.status.code(), Some(1));
+    assert_typed_refusal(&envelope(&output));
+    assert!(installation_rows(&fixture).is_empty());
+
+    // A different installdir names a game root that is not the bound one.
+    let library = fixture.temp.path().join("wrong-installdir");
+    let steamapps = synthetic_library(&library, "Other Game");
+    let output = fixture.run(&[
+        "setup",
+        "--game-dir",
+        manual_game.to_str().unwrap(),
+        "--steam-library",
+        steamapps.to_str().unwrap(),
+        "--json",
+    ]);
+    assert_eq!(output.status.code(), Some(1));
+    assert_typed_refusal(&envelope(&output));
+    assert!(installation_rows(&fixture).is_empty());
+
+    // A library with no manifest for the game is unavailable.
+    let library = fixture.temp.path().join("no-manifest");
+    let steamapps = library.join("steamapps");
+    let game = fake_game(&steamapps.join("common").join("Skyrim Special Edition"));
+    let output = fixture.run(&[
+        "setup",
+        "--game-dir",
+        game.to_str().unwrap(),
+        "--steam-library",
+        steamapps.to_str().unwrap(),
+        "--json",
+    ]);
+    assert_eq!(output.status.code(), Some(1));
+    assert_typed_refusal(&envelope(&output));
+    assert!(installation_rows(&fixture).is_empty());
+
+    // A malformed manifest for the game is unavailable.
+    let library = fixture.temp.path().join("malformed-manifest");
+    let steamapps = library.join("steamapps");
+    let game = fake_game(&steamapps.join("common").join("Skyrim Special Edition"));
+    fs::write(
+        steamapps.join("appmanifest_489830.acf"),
+        b"\"AppState\" { \"appid\" \"489830\" ",
+    )
+    .unwrap();
+    let output = fixture.run(&[
+        "setup",
+        "--game-dir",
+        game.to_str().unwrap(),
+        "--steam-library",
+        steamapps.to_str().unwrap(),
+        "--json",
+    ]);
+    assert_eq!(output.status.code(), Some(1));
+    assert_typed_refusal(&envelope(&output));
+    assert!(installation_rows(&fixture).is_empty());
+
+    // A missing library path is unavailable.
+    let output = fixture.run(&[
+        "setup",
+        "--game-dir",
+        game.to_str().unwrap(),
+        "--steam-library",
+        fixture
+            .temp
+            .path()
+            .join("missing/steamapps")
+            .to_str()
+            .unwrap(),
+        "--json",
+    ]);
+    assert_eq!(output.status.code(), Some(1));
+    assert_typed_refusal(&envelope(&output));
+    assert!(installation_rows(&fixture).is_empty());
+}
+
+#[test]
+fn setup_without_a_library_does_not_infer_one() {
+    let fixture = Fixture::new();
+    let library = fixture.temp.path().join("library");
+    let steamapps = synthetic_library(&library, "Skyrim Special Edition");
+    seed_prefix_settings(&steamapps);
+    let game = steamapps.join("common/Skyrim Special Edition");
+
+    let output = fixture.run(&["setup", "--game-dir", game.to_str().unwrap(), "--json"]);
+    assert_eq!(output.status.code(), Some(0));
+    let rows = installation_rows(&fixture);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(
+        rows[0]["settings"]["available"],
+        json!(false),
+        "a path-only setup stores no library, even beside a populated one"
+    );
+}
+
+#[test]
+fn setup_library_requires_a_game_dir() {
+    let fixture = Fixture::new();
+    let library = fixture.temp.path().join("library");
+    let steamapps = synthetic_library(&library, "Skyrim Special Edition");
+
+    // Neither identity.
+    let output = fixture.run(&["setup", "--json"]);
+    assert_eq!(output.status.code(), Some(2));
+    assert_eq!(code(&envelope(&output)), "InvalidRequest");
+
+    // A library alone is not an identity.
+    let output = fixture.run(&[
+        "setup",
+        "--steam-library",
+        steamapps.to_str().unwrap(),
+        "--json",
+    ]);
+    assert_eq!(output.status.code(), Some(2));
+    assert_eq!(code(&envelope(&output)), "InvalidRequest");
+    assert!(installation_rows(&fixture).is_empty());
+}
