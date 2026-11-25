@@ -424,9 +424,13 @@ impl NativeEffects {
                 }
             })?;
         if file.write_all(bytes).is_err() || file.flush().is_err() || file.sync_all().is_err() {
+            drop(file);
             let _ = fs::remove_file(path);
             return Err(DeployError::Io);
         }
+        // Windows fingerprints with `FILE_SHARE_READ`; the open write handle
+        // would deny that second open as a sharing violation.
+        drop(file);
         match artifact(path) {
             Artifact::Regular(fingerprint)
                 if fingerprint.len == digest.len && fingerprint.sha256 == digest.sha256 =>

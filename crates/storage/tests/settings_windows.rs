@@ -1,13 +1,20 @@
 //! Windows two-volume settings witness.
 //!
-//! Creates disposable settings and game trees on `C:` and `D:`; it never reads
-//! or writes a real Skyrim settings directory. Run with `--ignored` on a
-//! Windows host that has a `D:` volume. The row stays `not run` until that run
-//! is recorded.
+//! Creates disposable settings, app data and game trees; it never reads or
+//! writes a real Skyrim settings directory. Settings and app data are
+//! disposable directories in the user's temp area on `C:`; the game fixture is
+//! on `D:`. Run with `--ignored` on a Windows host that has a `D:` volume.
+//!
+//! The settings tree deliberately does not live at the `C:\` root: that
+//! directory inherits an `Authenticated Users` modify grant, which the copy
+//! source-DACL guard refuses to launder into the private effect area. Real
+//! settings live under the user profile, whose inherited grants are the same
+//! user, SYSTEM and Administrators baseline that `%TEMP%` has.
 
 #![cfg(windows)]
 
 use std::fs;
+use std::path::Path;
 
 use marduk_core::deployment::{
     DeploymentInputs, DeploymentMode, OperationId, PreState, SettingsDigest, SettingsRoots,
@@ -15,7 +22,7 @@ use marduk_core::deployment::{
 use marduk_core::recovery::{
     CopyEffects, EffectOutcome, Observation, PreImage, StepDirection, StepOutput, StepSpec,
 };
-use marduk_core::root_identity::GameLayout;
+use marduk_core::root_identity::{GameLayout, NativeIdentity, RootIdentity};
 use marduk_core::targets::{RelativePath, RootRole, TargetFile};
 use marduk_storage::native_effects::NativeEffects;
 use sha2::{Digest, Sha256};
@@ -25,12 +32,28 @@ const LAYOUT: GameLayout = GameLayout {
     markers: &["SkyrimSE.exe"],
 };
 
+fn volume_serial(identity: &RootIdentity) -> u64 {
+    match identity.evidence() {
+        NativeIdentity::Windows { volume_serial, .. } => *volume_serial,
+        other => panic!("expected a Windows volume identity: {other:?}"),
+    }
+}
+
+fn entries(path: &Path) -> Vec<String> {
+    fs::read_dir(path)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect()
+}
+
 #[test]
 #[ignore = "requires a Windows host with a D: volume"]
 fn settings_windows_two_volumes() {
-    // Settings (and the app) stay on C:; the game fixture is on D:. Both are
-    // disposable temp trees, never the host's real settings.
-    let settings_root = tempfile::tempdir_in(r"C:\").expect("writable C: temp");
+    // Settings and app data stay on C: (the user's temp area, not the drive
+    // root); the game fixture is on D:. Both are disposable temp trees, never
+    // the host's real settings.
+    let settings_root = tempfile::tempdir().expect("writable C: temp");
+    let app = tempfile::tempdir().expect("writable C: temp");
     let game_root = tempfile::tempdir_in(r"D:\").expect("a D: volume");
     let settings_path = settings_root.path().to_string_lossy().to_ascii_lowercase();
     let game_path = game_root.path().to_string_lossy().to_ascii_lowercase();
@@ -43,7 +66,6 @@ fn settings_windows_two_volumes() {
         "the game fixture must be on D:, got {game_path}"
     );
 
-    let app = tempfile::tempdir_in(r"C:\").expect("writable C: temp");
     let game = game_root.path().join("Skyrim Special Edition");
     let plugins = settings_root.path().join("PluginSettings");
     let ini = settings_root.path().join("GameIni");
@@ -59,6 +81,13 @@ fn settings_windows_two_volumes() {
         ini: ini.clone(),
     };
     let binding = marduk_platform::settings::bind_settings(&paths.plugins, &paths.ini).unwrap();
+    let settings_volume = volume_serial(binding.identities().0);
+    let game_volume = volume_serial(&marduk_platform::effects::directory_identity(&game).unwrap());
+    assert_ne!(
+        settings_volume, game_volume,
+        "the settings and game fixtures must sit on different volumes"
+    );
+
     let roots = SettingsRoots {
         plugins: binding.identities().0.clone(),
         ini: binding.identities().1.clone(),
@@ -111,6 +140,25 @@ fn settings_windows_two_volumes() {
             Some(payload),
         )
         .unwrap();
+
+    // The operation-owned stage sits beside the settings root on C:, never in
+    // the game tree on D:, so publication is a same-volume namespace move.
+    let slot = format!(
+        ".marduk-settings-{}-{}",
+        RootRole::PluginSettings.as_str(),
+        op.get()
+    );
+    assert!(
+        entries(settings_root.path()).contains(&slot),
+        "the settings stage must be beside the settings root on C:"
+    );
+    assert!(
+        entries(game_root.path())
+            .iter()
+            .all(|name| !name.starts_with(".marduk-settings-")),
+        "no settings stage may be created on the game volume"
+    );
+
     let outcome = port.replace_existing_retain_displaced(
         &bound,
         &pre,
@@ -120,11 +168,17 @@ fn settings_windows_two_volumes() {
     assert!(matches!(outcome, EffectOutcome::Observed(_)), "{outcome:?}");
     assert_eq!(fs::read(plugins.join("plugins.txt")).unwrap(), payload);
 
-    // Restore the original bytes across the same volume boundary.
-    let observed = match port.observe(&bound) {
+    // Copy-only publication replaces the object instead of moving the source.
+    let published = match port.observe(&bound) {
         Observation::Regular(fingerprint) => fingerprint,
         other => panic!("expected the published plugins.txt: {other:?}"),
     };
+    assert_ne!(
+        published.identity, pre.identity,
+        "copy-only publication must create a new object"
+    );
+
+    // Restore the original bytes across the same volume boundary.
     let restore = port
         .prepare(
             OperationId::try_from_u64(2).unwrap(),
@@ -133,7 +187,7 @@ fn settings_windows_two_volumes() {
             &StepSpec {
                 target: bound.clone(),
                 original: step.spec.original.clone(),
-                pre: PreState::Regular(observed.clone()),
+                pre: PreState::Regular(published.clone()),
                 output: StepOutput::Original(step.spec.original.backup.unwrap()),
             },
             None,
@@ -141,7 +195,7 @@ fn settings_windows_two_volumes() {
         .unwrap();
     let restored = port.replace_existing_retain_displaced(
         &bound,
-        &observed,
+        &published,
         restore.staged.as_ref().unwrap().0,
         restore.retain,
     );
@@ -152,5 +206,13 @@ fn settings_windows_two_volumes() {
     assert_eq!(
         fs::read(plugins.join("plugins.txt")).unwrap(),
         b"original\n"
+    );
+    let restored_pre = match port.observe(&bound) {
+        Observation::Regular(fingerprint) => fingerprint,
+        other => panic!("expected the restored plugins.txt: {other:?}"),
+    };
+    assert_ne!(
+        restored_pre.identity, published.identity,
+        "restore must publish a copied object, not move the game-side one"
     );
 }
