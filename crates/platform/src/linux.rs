@@ -419,7 +419,7 @@ fn bind_pair(location: &Path, layout: &GameLayout) -> Result<Binding, RootError>
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum MissingParent {
+enum MissingParentPolicy {
     Refuse,
     Create,
 }
@@ -428,7 +428,7 @@ pub(crate) fn resolve_existing_parent<'a>(
     binding: &'a Binding,
     path: &RelativePath,
 ) -> Result<ResolvedTarget<'a>, RootError> {
-    resolve_parent(binding, path, MissingParent::Refuse)
+    resolve_parent(binding, path, MissingParentPolicy::Refuse)
 }
 
 /// Resolve a target, creating missing empty parent directories beneath the
@@ -438,13 +438,13 @@ pub(crate) fn resolve_or_create_parent<'a>(
     binding: &'a Binding,
     path: &RelativePath,
 ) -> Result<ResolvedTarget<'a>, RootError> {
-    resolve_parent(binding, path, MissingParent::Create)
+    resolve_parent(binding, path, MissingParentPolicy::Create)
 }
 
 fn resolve_parent<'a>(
     binding: &'a Binding,
     path: &RelativePath,
-    missing: MissingParent,
+    missing: MissingParentPolicy,
 ) -> Result<ResolvedTarget<'a>, RootError> {
     let mut components: Vec<&str> = path.as_str().split('/').collect();
     let leaf_planned = components.pop().expect("validated path has a component");
@@ -457,7 +457,7 @@ fn resolve_parent<'a>(
         let parent = parents.parent();
         let name = match single_match(parent, component) {
             Ok(name) => name,
-            Err(RootError::MissingParent) if missing == MissingParent::Create => {
+            Err(RootError::MissingParent) if missing == MissingParentPolicy::Create => {
                 let name = CString::new(component).map_err(|_| RootError::Io)?;
                 let made = unsafe { libc::mkdirat(parent.as_raw_fd(), name.as_ptr(), 0o755) };
                 if made != 0 {
