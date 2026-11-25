@@ -197,7 +197,7 @@ describe('transport session', () => {
         selectionId: '2',
         profileId: status.profile!.id,
         atRevision: status.profile!.revision,
-        name: 'Textures',
+        target: { kind: 'append', name: 'Textures' },
       },
     });
     expect(stub.calls[3]).toEqual({

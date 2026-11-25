@@ -74,7 +74,7 @@ describe('Tauri transport', () => {
       '8',
       '1',
       '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
-      'Textures',
+      { kind: 'append', name: 'Textures' },
     );
 
     expect(invoke).toHaveBeenNthCalledWith(1, 'setup', { selectionId: '7' });
@@ -82,10 +82,44 @@ describe('Tauri transport', () => {
       selectionId: '8',
       profileId: '1',
       atRevision: '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
-      name: 'Textures',
+      target: { kind: 'append', name: 'Textures' },
     });
     const setupArgs = invoke.mock.calls[0][1] as Record<string, unknown>;
     expect(Object.keys(setupArgs)).toEqual(['selectionId']);
+  });
+
+  it('sends replacement, reinstall and discard without a path', async () => {
+    const invoke = vi.fn<InvokeFn>(async (command) => {
+      if (command === 'import_discard') {
+        return { ok: true, result: { discarded: true } };
+      }
+      return preparedFixture;
+    });
+    const transport = createTauriTransport(invoke);
+    const revision = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
+
+    await transport.importPreview('8', '1', revision, {
+      kind: 'replace',
+      memberId: '9007199254740997',
+    });
+    await transport.reinstallPreview('8', '1', revision, '9007199254740997');
+    await transport.importDiscard('9223372036854775702');
+
+    expect(invoke).toHaveBeenNthCalledWith(1, 'import_preview', {
+      selectionId: '8',
+      profileId: '1',
+      atRevision: revision,
+      target: { kind: 'replace', memberId: '9007199254740997' },
+    });
+    expect(invoke).toHaveBeenNthCalledWith(2, 'reinstall_preview', {
+      selectionId: '8',
+      profileId: '1',
+      atRevision: revision,
+      memberId: '9007199254740997',
+    });
+    expect(invoke).toHaveBeenNthCalledWith(3, 'import_discard', {
+      importId: '9223372036854775702',
+    });
   });
 
   it('passes no arguments to the picker commands', async () => {

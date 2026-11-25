@@ -10,6 +10,8 @@ fn main() {
             "status",
             "import_preview",
             "import_apply",
+            "import_discard",
+            "reinstall_preview",
             "order",
             "deploy_preview",
             "deploy_apply",

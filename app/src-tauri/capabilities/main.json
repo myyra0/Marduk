@@ -11,6 +11,8 @@
     "allow-status",
     "allow-import-preview",
     "allow-import-apply",
+    "allow-import-discard",
+    "allow-reinstall-preview",
     "allow-order",
     "allow-deploy-preview",
     "allow-deploy-apply",

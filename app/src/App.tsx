@@ -13,6 +13,7 @@ import type {
   Availability,
   Envelope,
   Id,
+  ImportTarget,
   LaunchIntent,
   LaunchRecord,
   Operation,
@@ -45,6 +46,10 @@ export function App({ transport }: Props) {
   const [busy, setBusy] = useState(false);
   const [prepared, setPrepared] = useState<Prepared | null>(null);
   const [importName, setImportName] = useState('');
+  const [importAction, setImportAction] = useState<'append' | 'replace' | 'reinstall'>(
+    'append',
+  );
+  const [importMember, setImportMember] = useState('');
   const [review, setReview] = useState<Preview | null>(null);
   const [reviewError, setReviewError] = useState<WireError | null>(null);
   const [reviewInvalidated, setReviewInvalidated] = useState(false);
@@ -392,8 +397,12 @@ export function App({ transport }: Props) {
       setNotice('The selected profile is unreadable; fix it before importing.');
       return;
     }
-    if (importName.trim().length === 0) {
+    if (importAction === 'append' && importName.trim().length === 0) {
       setNotice('Enter a mod name before previewing an archive.');
+      return;
+    }
+    if (importAction !== 'append' && importMember.length === 0) {
+      setNotice('Choose an existing member before previewing the archive.');
       return;
     }
     setPrepared(null);
@@ -414,16 +423,41 @@ export function App({ transport }: Props) {
           setNotice('Select a readable profile before previewing an archive.');
           return null;
         }
+        if (importAction === 'reinstall') {
+          return transport.reinstallPreview(
+            picked.result.selectionId,
+            profile.id,
+            profile.revision,
+            importMember,
+          );
+        }
+        const target: ImportTarget =
+          importAction === 'append'
+            ? { kind: 'append', name: importName.trim() }
+            : { kind: 'replace', memberId: importMember };
         return transport.importPreview(
           picked.result.selectionId,
           profile.id,
           profile.revision,
-          importName.trim(),
+          target,
         );
       },
       {
         apply: (preview) => setPrepared(preview),
         rejectNotice: (error) => describeBlocker(error),
+      },
+    );
+  }
+
+  async function discardImport() {
+    if (prepared === null) return;
+    await perform(
+      () => transport.importDiscard(prepared.id),
+      {
+        apply: () => {
+          setPrepared(null);
+          setNotice('Prepared import discarded; the source archive is unchanged.');
+        },
       },
     );
   }
@@ -775,26 +809,63 @@ export function App({ transport }: Props) {
               <>
                 <div className="panel__row">
                   <label className="field">
-                    <span>Mod name</span>
-                    <input
-                      value={importName}
-                      onChange={(event) => setImportName(event.target.value)}
+                    <span>Action</span>
+                    <select
+                      className="select"
+                      value={importAction}
+                      onChange={(event) => setImportAction(event.target.value as typeof importAction)}
                       disabled={profileBlocked}
-                    />
+                    >
+                      <option value="append">New mod</option>
+                      <option value="replace">Replace member</option>
+                      <option value="reinstall">Reinstall member</option>
+                    </select>
                   </label>
+                  {importAction === 'append' ? (
+                    <label className="field">
+                      <span>Mod name</span>
+                      <input
+                        value={importName}
+                        onChange={(event) => setImportName(event.target.value)}
+                        disabled={profileBlocked}
+                      />
+                    </label>
+                  ) : (
+                    <label className="field">
+                      <span>Member</span>
+                      <select
+                        className="select"
+                        value={importMember}
+                        onChange={(event) => setImportMember(event.target.value)}
+                        disabled={profileBlocked}
+                      >
+                        <option value="">Choose a member…</option>
+                        {(status.profile?.members ?? []).map((member) => (
+                          <option key={member.id} value={member.id}>
+                            {member.displayName} (member {member.id})
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  )}
                   <button
                     type="button"
                     onClick={() => void previewImport(status)}
                     disabled={profileBlocked}
                   >
-                    Preview ZIP…
+                    {importAction === 'append'
+                      ? 'Preview ZIP…'
+                      : importAction === 'replace'
+                        ? 'Replace with ZIP…'
+                        : 'Reinstall with ZIP…'}
                   </button>
                 </div>
                 {prepared !== null && (
                   <div className="prepared">
                     <p>
                       Prepared import <code>{prepared.id}</code> for revision{' '}
-                      <code>{prepared.expectedRevision}</code>
+                      <code>{prepared.expectedRevision}</code>; mapping{' '}
+                      <code>{prepared.mapping}</code>
                     </p>
                     <ul>
                       {prepared.files.map((target) => (
@@ -803,13 +874,18 @@ export function App({ transport }: Props) {
                         </li>
                       ))}
                     </ul>
-                    <button
-                      type="button"
-                      onClick={() => void applyImport()}
-                      disabled={profileBlocked || !preparedIsCurrent}
-                    >
-                      Apply import
-                    </button>
+                    <div className="panel__row">
+                      <button
+                        type="button"
+                        onClick={() => void applyImport()}
+                        disabled={profileBlocked || !preparedIsCurrent}
+                      >
+                        Apply import
+                      </button>
+                      <button type="button" onClick={() => void discardImport()} disabled={busy}>
+                        Discard import
+                      </button>
+                    </div>
                   </div>
                 )}
               </>

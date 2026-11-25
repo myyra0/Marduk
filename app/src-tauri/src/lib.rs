@@ -53,6 +53,8 @@ pub fn run() {
             commands::status,
             commands::import_preview,
             commands::import_apply,
+            commands::import_discard,
+            commands::reinstall_preview,
             commands::order,
             commands::deploy_preview,
             commands::deploy_apply,

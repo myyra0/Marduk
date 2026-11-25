@@ -530,7 +530,7 @@ export function createTransportSession(
         selection.selectionId,
         status.profile!.id,
         status.profile!.revision,
-        trimmed,
+        { kind: 'append', name: trimmed },
       ),
     );
     if (!previewed.ok) {

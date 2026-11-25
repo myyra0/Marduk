@@ -143,7 +143,7 @@ pub fn import_preview(
     selection_id: String,
     profile_id: String,
     at_revision: String,
-    name: String,
+    target: serde_json::Value,
     state: State<'_, DesktopState>,
 ) -> Envelope<Prepared> {
     state.dispatch(Request::new(
@@ -152,8 +152,38 @@ pub fn import_preview(
             "selectionId": selection_id,
             "profileId": profile_id,
             "at": at_revision,
-            "target": { "kind": "append", "name": name },
+            "target": target,
         }),
+    ))
+}
+
+#[tauri::command(async)]
+pub fn reinstall_preview(
+    selection_id: String,
+    profile_id: String,
+    at_revision: String,
+    member_id: String,
+    state: State<'_, DesktopState>,
+) -> Envelope<Prepared> {
+    state.dispatch(Request::new(
+        Op::ReinstallPreview,
+        json!({
+            "selectionId": selection_id,
+            "profileId": profile_id,
+            "at": at_revision,
+            "memberId": member_id,
+        }),
+    ))
+}
+
+#[tauri::command(async)]
+pub fn import_discard(
+    import_id: String,
+    state: State<'_, DesktopState>,
+) -> Envelope<marduk_workspace::Discarded> {
+    state.dispatch(Request::new(
+        Op::ImportDiscard,
+        json!({ "importId": import_id }),
     ))
 }
 

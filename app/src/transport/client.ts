@@ -15,6 +15,7 @@ import {
   parseLaunchIntent,
   parseLaunchRecord,
   parseOperation,
+  parseDiscarded,
   parsePrepared,
   parsePreview,
   parseProgress,
@@ -31,6 +32,8 @@ import {
   type LaunchRecord,
   type Operation,
   type PhysicalMode,
+  type Discarded,
+  type ImportTarget,
   type Prepared,
   type Preview,
   type Progress,
@@ -50,6 +53,8 @@ export const COMMANDS = [
   'status',
   'import_preview',
   'import_apply',
+  'import_discard',
+  'reinstall_preview',
   'order',
   'deploy_preview',
   'deploy_apply',
@@ -97,9 +102,16 @@ export interface WorkspaceTransport {
     selectionId: Id,
     profileId: Id,
     atRevision: Revision,
-    name: string,
+    target: ImportTarget,
+  ): Promise<Envelope<Prepared>>;
+  reinstallPreview(
+    selectionId: Id,
+    profileId: Id,
+    atRevision: Revision,
+    memberId: Id,
   ): Promise<Envelope<Prepared>>;
   importApply(importId: Id): Promise<Envelope<Snapshot>>;
+  importDiscard(importId: Id): Promise<Envelope<Discarded>>;
   order(atRevision: Revision, memberIds: readonly Id[]): Promise<Envelope<Snapshot>>;
   /** Physical review requires the installation's one supported mode. */
   deployPreview(
@@ -195,9 +207,17 @@ export function createTauriTransport(
     pickZip: () => request('pick_zip', undefined, parseSelection),
     setup: (selectionId) => request('setup', { selectionId }, parseWorkspaceStatus),
     status: () => request('status', undefined, parseWorkspaceStatus),
-    importPreview: (selectionId, profileId, atRevision, name) =>
-      request('import_preview', { selectionId, profileId, atRevision, name }, parsePrepared),
+    importPreview: (selectionId, profileId, atRevision, target) =>
+      request('import_preview', { selectionId, profileId, atRevision, target }, parsePrepared),
+    reinstallPreview: (selectionId, profileId, atRevision, memberId) =>
+      request(
+        'reinstall_preview',
+        { selectionId, profileId, atRevision, memberId },
+        parsePrepared,
+      ),
     importApply: (importId) => request('import_apply', { importId }, parseSnapshot),
+    importDiscard: (importId) =>
+      request('import_discard', { importId }, parseDiscarded),
     order: (atRevision, memberIds) =>
       request('order', { atRevision, memberIds: [...memberIds] }, parseSnapshot),
     deployPreview: async (atRevision, mode, settings) =>

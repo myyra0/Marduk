@@ -31,6 +31,8 @@ import {
   type LaunchRecord,
   type Member,
   type Operation,
+  type Discarded,
+  type ImportTarget,
   type Prepared,
   type Preview,
   type Progress,
@@ -102,13 +104,21 @@ export function createStubTransport(overrides: Partial<WorkspaceTransport> = {})
       record('status');
       return { ok: true, result: fixtureStatus() };
     },
-    async importPreview(selectionId, profileId, atRevision, name) {
-      record('import_preview', { selectionId, profileId, atRevision, name });
+    async importPreview(selectionId, profileId, atRevision, target: ImportTarget) {
+      record('import_preview', { selectionId, profileId, atRevision, target });
+      return { ok: true, result: fixturePrepared() };
+    },
+    async reinstallPreview(selectionId, profileId, atRevision, memberId) {
+      record('reinstall_preview', { selectionId, profileId, atRevision, memberId });
       return { ok: true, result: fixturePrepared() };
     },
     async importApply(importId) {
       record('import_apply', { importId });
       return { ok: true, result: fixtureSnapshot() };
+    },
+    async importDiscard(importId) {
+      record('import_discard', { importId });
+      return { ok: true, result: { discarded: true as const } satisfies Discarded };
     },
     async order(atRevision, memberIds) {
       record('order', { atRevision, memberIds: [...memberIds] });

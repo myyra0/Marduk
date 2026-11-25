@@ -340,9 +340,66 @@ describe('workspace shell', () => {
       '2',
       status.profile!.id,
       status.profile!.revision,
-      'Textures',
+      { kind: 'append', name: 'Textures' },
     );
     expect(screen.getByRole('button', { name: /Apply import/ })).toBeEnabled();
+  });
+
+  it('previews a replacement bound to the chosen member', async () => {
+    const user = userEvent.setup();
+    const status = statusWithImport();
+    const prepared = preparedFor(status);
+    const importPreview = vi.fn(async () => ({ ok: true as const, result: prepared }));
+    await renderReady({
+      status: async () => ({ ok: true, result: status }),
+      importPreview,
+    });
+
+    await user.selectOptions(screen.getByLabelText('Action'), 'replace');
+    await user.selectOptions(screen.getByLabelText('Member'), '9007199254741001');
+    await user.click(screen.getByRole('button', { name: /Replace with ZIP/ }));
+
+    expect(importPreview).toHaveBeenCalledWith(
+      '2',
+      status.profile!.id,
+      status.profile!.revision,
+      { kind: 'replace', memberId: '9007199254741001' },
+    );
+    expect(await screen.findByText(/mapping/)).toBeInTheDocument();
+  });
+
+  it('previews a reinstall and discards it without touching the source', async () => {
+    const user = userEvent.setup();
+    const status = statusWithImport();
+    const prepared = preparedFor(status);
+    const reinstallPreview = vi.fn(async () => ({ ok: true as const, result: prepared }));
+    const importDiscard = vi.fn(async () => ({
+      ok: true as const,
+      result: { discarded: true as const },
+    }));
+    const importApply = vi.fn(async () => ({ ok: true as const, result: fixtureSnapshot() }));
+    await renderReady({
+      status: async () => ({ ok: true, result: status }),
+      reinstallPreview,
+      importDiscard,
+      importApply,
+    });
+
+    await user.selectOptions(screen.getByLabelText('Action'), 'reinstall');
+    await user.selectOptions(screen.getByLabelText('Member'), '9007199254740997');
+    await user.click(screen.getByRole('button', { name: /Reinstall with ZIP/ }));
+
+    expect(reinstallPreview).toHaveBeenCalledWith(
+      '2',
+      status.profile!.id,
+      status.profile!.revision,
+      '9007199254740997',
+    );
+    await user.click(await screen.findByRole('button', { name: /Discard import/ }));
+
+    expect(importDiscard).toHaveBeenCalledWith(prepared.id);
+    expect(importApply).not.toHaveBeenCalled();
+    expect(screen.queryByRole('button', { name: /Apply import/ })).not.toBeInTheDocument();
   });
 
   it('drops a prepared import when a reorder changes the profile revision', async () => {

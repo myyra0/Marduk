@@ -230,6 +230,12 @@ export type Target = { role: 'data'; path: string };
 
 export type Mapping = 'none' | 'data' | 'wrapper' | 'wrapper_data';
 
+export type ImportTarget =
+  | { kind: 'append'; name: string }
+  | { kind: 'replace'; memberId: Id };
+
+export type Discarded = { discarded: true };
+
 export type Prepared = {
   id: Id;
   profileId: Id;
@@ -672,6 +678,14 @@ export function parseTarget(value: unknown, field = 'target'): Target {
     role: oneOf(target.role, ['data'] as const, `${field}.role`),
     path: text(target.path, `${field}.path`),
   };
+}
+
+export function parseDiscarded(value: unknown, field = 'discarded'): Discarded {
+  const discarded = record(value, field);
+  if (discarded.discarded !== true) {
+    throw new WireFormatError(`${field}.discarded: expected true`);
+  }
+  return { discarded: true };
 }
 
 export function parsePrepared(value: unknown, field = 'prepared'): Prepared {
