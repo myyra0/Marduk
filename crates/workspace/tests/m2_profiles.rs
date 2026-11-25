@@ -205,29 +205,10 @@ fn mod_at<'a>(view: &'a Value, member: &str) -> &'a Value {
         .unwrap_or_else(|| panic!("row {member} is not in {view}"))
 }
 
-/// `(dev, ino)` on Unix and `(volume, file index)` on Windows, so a copy or a
-/// hand edit cannot silently replace the registered directory.
-fn directory_identity(path: &Path) -> (u64, u64) {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        let metadata = fs::metadata(path).unwrap();
-        (metadata.dev(), metadata.ino())
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt;
-        let metadata = fs::metadata(path).unwrap();
-        (
-            metadata.volume_serial_number().unwrap_or_default().into(),
-            metadata.file_index().unwrap(),
-        )
-    }
-    #[cfg(not(any(unix, windows)))]
-    {
-        let _ = path;
-        (0, 0)
-    }
+/// A stable native identity, so a copy or a hand edit cannot silently replace
+/// the registered directory.
+fn directory_identity(path: &Path) -> marduk_core::root_identity::RootIdentity {
+    marduk_platform::effects::directory_identity(path).expect("an identity for a real directory")
 }
 
 /// Paths and exact bytes below `root`, so a refused request can be shown to
