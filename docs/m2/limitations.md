@@ -5,7 +5,6 @@ the named run recorded in `docs/research/`.
 
 | Item | Kind | Impact | Closure |
 |---|---|---|---|
-| Windows settings capture/save-back | not run | deploy/restore with C: settings and D: game is recorded; Windows save-back is not | executable capture row |
 | Real Skyrim SE launch through the Steam/Proton route | not run | window, mod visibility, settings capture and Steamworks behaviour unproven | one approved installed launch |
 | Actual `SkyrimSE.exe` playback | not run | game start is not claimed from synthetic argv tests | same installed run |
 | Steam client presence/ownership during launch | not run | route refuses when no live client is evidenced; a real launch with the client is unproven | installed row |

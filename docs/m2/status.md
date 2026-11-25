@@ -16,7 +16,7 @@ page records what is delivered, what is open, and where the evidence lives.
 | V01 | Linux private view and Steam/Proton managed route | route implemented `93a8392`, synthetic tests and Sol PASS; real installed launch open |
 | V02 | Windows USVFS connector | connector accepted `e318d5b`; installed game/tool/capture rows open |
 | A01 | Desktop transport, CLI and installed acceptance | functional clients wired `77288f1`; plugin/full-settings wiring `69631fe`; installed/visual acceptance open |
-| H01-settings | Full `plugins.txt`/INI transfer, save-back and recovery | accepted `5961b28`; Linux/Btrfs/tmpfs executed; Windows deploy/restore row `0a5c88f`; Windows capture not run |
+| H01-settings | Full `plugins.txt`/INI transfer, save-back and recovery | accepted `5961b28`; Linux/Btrfs/tmpfs executed; Windows deploy/restore+capture `bf0fa8a` |
 | D01 | Historical copy/settings reference | superseded as written; settings section carried by H01 |
 | L01 | Running-game guard | observation guard carried by H01/A01 |
 
@@ -24,7 +24,6 @@ page records what is delivered, what is open, and where the evidence lives.
 
 | Item | Kind | Blocks "M2 accepted"? |
 |---|---|---|
-| Windows settings capture/save-back | not run | no; deploy/restore row is recorded, capture is not |
 | Linux settings on ext4 | not run | no; tmpfs and Btrfs are executed, ext4 is not a qualified layout |
 | A01 plugin view/edit UI wiring | wired `69631fe`; visual/installed row open | no for the functional route; yes for release acceptance |
 | Real installed Skyrim SE launch through the Proton route (window, mods visible, capture) | not run | yes |
@@ -43,8 +42,7 @@ not installed evidence.
 
 1. Run the remaining V02 installed rows and the real Proton/Skyrim launch row.
 2. Finish A01 installed acceptance and the owner visual gate; the plugin/full-settings route is wired.
-3. Run the Windows settings capture/save-back row; it remains `not run`.
-4. Update qualification and inventory only from executed evidence, then run the whole-branch review.
+3. Update qualification and inventory only from executed evidence, then run the whole-branch review.
 
 ## The documents
 
