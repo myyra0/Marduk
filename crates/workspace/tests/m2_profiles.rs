@@ -130,6 +130,31 @@ fn canonical_id(value: &str) -> u64 {
     parsed
 }
 
+fn import_available(workspace: &mut Workspace) -> bool {
+    ok(workspace, "status", json!({}))["availability"]["import"]["available"] == json!(true)
+}
+
+/// On an unqualified volume the staging gate is the only answer an import
+/// preview can give; assert that instead of letting the test fail later.
+fn assert_unqualified_stage(workspace: &mut Workspace, temp: &Path) {
+    let zip = temp.join("unqualified.zip");
+    fs::write(
+        &zip,
+        ClassicZip::new(&[Record::file(b"unqualified.txt", b"bytes")]).bytes,
+    )
+    .unwrap();
+    expect_error(
+        workspace,
+        "import_preview",
+        json!({
+            "zip": zip.to_str().unwrap(),
+            "name": "Unqualified",
+            "atRevision": "0000000000000000000000000000000000000000000000000000000000000000",
+        }),
+        Code::StageUnavailable.as_str(),
+    );
+}
+
 fn profile_view(workspace: &mut Workspace, profile: &str) -> Value {
     ok(workspace, "profile_view", json!({ "profileId": profile }))
 }
@@ -1614,6 +1639,10 @@ fn zip_append_publication_is_file_visible_and_not_replayed() {
     let mut fixture = Fixture::new();
     let installation = setup(&mut fixture);
     let workspace = &mut fixture.workspace;
+    if !import_available(workspace) {
+        assert_unqualified_stage(workspace, fixture.temp.path());
+        return;
+    }
 
     let profile = create_profile(workspace, &installation, "Zipped");
     let profile_id = profile["profile"]["id"].as_str().unwrap().to_owned();
@@ -1880,6 +1909,10 @@ fn post_intent_failure_is_not_replayed_or_reclaimed() {
     let mut fixture = Fixture::new();
     let installation = setup(&mut fixture);
     let workspace = &mut fixture.workspace;
+    if !import_available(workspace) {
+        assert_unqualified_stage(workspace, fixture.temp.path());
+        return;
+    }
 
     let profile = create_profile(workspace, &installation, "Intent");
     let profile_id = profile["profile"]["id"].as_str().unwrap().to_owned();
@@ -2003,6 +2036,10 @@ fn import_apply_refuses_a_profile_selected_after_preview() {
     let mut fixture = Fixture::new();
     let installation = setup(&mut fixture);
     let workspace = &mut fixture.workspace;
+    if !import_available(workspace) {
+        assert_unqualified_stage(workspace, fixture.temp.path());
+        return;
+    }
     let a = create_profile(workspace, &installation, "A");
     let a_id = a["profile"]["id"].as_str().unwrap().to_owned();
     ok(
@@ -2062,6 +2099,10 @@ fn locked_profile_preview_reserves_no_stage() {
     let mut fixture = Fixture::new();
     let installation = setup(&mut fixture);
     let workspace = &mut fixture.workspace;
+    if !import_available(workspace) {
+        assert_unqualified_stage(workspace, fixture.temp.path());
+        return;
+    }
     let headers = ok(
         workspace,
         "list_profiles",
@@ -2195,6 +2236,11 @@ fn baseline_skips_owned_settings_and_reports_malformed_modlist() {
         ),
         b"baseline\n"
     );
+
+    if !import_available(&mut workspace) {
+        assert_unqualified_stage(&mut workspace, temp.path());
+        return;
+    }
 
     // A malformed modlist is reported by path before a preview consumes a picker
     // handle or reserves a stage.

@@ -789,12 +789,10 @@ fn launch_refuses_a_profile_selection_change_after_preview() {
     let launch_id = preview["launchId"].as_str().unwrap().to_owned();
     assert_eq!(preview["profileId"], json!("1"));
 
-    // A byte-identical copy is still a different profile: selecting it after
-    // Preview is a stale launch.
-    let copied = expect_ok(fixture.send(
-        "copy_profile",
-        json!({ "profileId": "1", "name": "Byte-identical" }),
-    ));
+    // A copy shares mod IDs but allocates fresh member IDs. It is still a
+    // different profile: selecting it after Preview is a stale launch.
+    let copied =
+        expect_ok(fixture.send("copy_profile", json!({ "profileId": "1", "name": "Copy" })));
     let copy_id = copied["profile"]["id"].as_str().unwrap().to_owned();
     assert_ne!(copy_id, "1");
     expect_ok(fixture.send(

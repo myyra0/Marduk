@@ -283,15 +283,20 @@ fn selection_change_keeps_archive_tokens() {
             json!({ "selectionId": token, "name": "Example", "atRevision": at_revision }),
         )
     };
-    match preview(&mut workspace) {
-        Envelope::Error { error } => assert!(
-            matches!(error.code, Code::InvalidContainer | Code::StageUnavailable),
-            "a retained archive handle reached the import stage as {error:?}"
-        ),
+    let first = match preview(&mut workspace) {
+        Envelope::Error { error } => error.code,
         Envelope::Ok { result } => panic!("an invalid archive was admitted: {result}"),
-    }
+    };
+    // A qualified stage consumed the picker and refuses the replay; an
+    // unqualified stage refuses before the handle is consumed, so the handle
+    // is still available for another preview.
+    let expected = match first {
+        Code::InvalidContainer => Code::InvalidRequest,
+        Code::StageUnavailable => Code::StageUnavailable,
+        other => panic!("unexpected first preview result: {other:?}"),
+    };
     match preview(&mut workspace) {
-        Envelope::Error { error } => assert_eq!(error.code, Code::InvalidRequest),
+        Envelope::Error { error } => assert_eq!(error.code, expected),
         Envelope::Ok { result } => panic!("a consumed archive handle was replayed: {result}"),
     }
 }

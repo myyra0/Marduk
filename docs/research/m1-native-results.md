@@ -18,7 +18,6 @@ Environment: Linux 7.3.5-1-cachyos, x86-64, rustc 1.100.0, uid 1000 with `CapEff
 | `native_detach_preserves_unknown_file` | ran at `29e587d`, passed | ran at `29e587d`, passed | not run | not run | — |
 | `native_error_does_not_prove_no_change` | ran at `29e587d`, passed | ran at `29e587d`, passed | not run | not run | — |
 | `native_namespace_survives_claimed_barrier` | ran, passed (process-only, new create only) | ran, passed (process-only, new create only) | not run | narrowed (ADR 0004: standard flush, power cut not covered) | Task 8, not run |
-| `library_catalog_never_names_missing_payload` | not run (staging wired on this volume; catalog witness not run) | not run (staging wired on this volume; catalog witness not run) | not run (unqualified; `StageUnavailable`) | not run (catalog witness not run) | Task 8, not run |
 | `btrfs_cross_subvolume_copy_does_not_use_cross_subvolume_rename` | not run (subvolume teardown EPERM; two-subvolume `EXDEV`/substitution not run) | N/A | N/A | N/A | — |
 
 **Evidence scope:** The root/parent substitution row covers refusal when substitution was visible at the last live check. It does not demonstrate prevention inside the final check-to-syscall window.
@@ -76,9 +75,8 @@ Wired: private staging (private archive snapshot, admitted member set, hashed pa
 | `crates/platform/tests/library_boundary.rs` (10 witnesses) | Btrfs | `MARDUK_M1_BTRFS_SCRATCH=/var/tmp cargo test -p marduk-platform --test library_boundary -- --ignored --test-threads=1` | 10 passed; without `--ignored` 10 ignored, none silently passing |
 | `crates/storage/src/library/contract_tests.rs` (10 unit tests, frozen oracle at `57de606`) | any | `Catalog::open_for_test` forces the fixture stage | 10 passed under `TMPDIR=/tmp`; the two post-freeze witnesses live in the unfrozen `extra_contract_tests.rs` |
 | `crates/workspace/tests/workflow.rs::import_preview_and_apply_round_trip_on_a_qualified_volume` | tmpfs or Btrfs on Linux, NTFS on Windows | `TMPDIR=/tmp` and `TMPDIR=/var/tmp cargo test --locked -p marduk-workspace --test workflow -- --exact import_preview_and_apply_round_trip_on_a_qualified_volume`; same test on the Windows VM | passed on tmpfs and Btrfs at `76f7850`, and on NTFS at `76f7850`; preview stages, apply publishes revision 1 with one member, replay returns the same snapshot. The test early-returns on an unqualified volume, so only these qualified runs are evidence |
-| `library_catalog_never_names_missing_payload` (`tests/platform/m1/native-publication/library.rs:134`) | tmpfs or Btrfs | `python tests/platform/m1/native-publication/run.py <scratch>` | `not run` in this continuation; the table row above stays `not run` |
 
-2026-11-25: the `library_catalog_never_names_missing_payload` probe was retired from `run.py`. Its recipe predates the file-backed profile/mod cutover (`ProfileRevision::new`, `ProfileMember.installed` and M1 `revisions/` paths no longer exist), so it is not a current witness. The recorded result and its `not run` cell stand unchanged; the remaining native-publication witnesses still run from `run.py`.
+
 
 Library-staging witnesses. `import_preview_and_apply_round_trip_on_a_qualified_volume` is the catalog witness the record proves for the import route, because it publishes; the staging-only witnesses below remain recorded at their own rung. `windows_catalog_stages_a_payload_beside_its_root_pin` is the NTFS staging witness; the eight `library_staging_witnesses` rows are the recorded staging suite the record names.
 

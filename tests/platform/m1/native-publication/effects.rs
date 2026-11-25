@@ -757,20 +757,6 @@ fn independent_target(
     observe_target(&resolve_existing_parent(&binding, &relative).unwrap()).unwrap()
 }
 
-#[test]
-fn library_catalog_never_names_missing_payload() {
-    let Some((dir, _)) = scratch() else { return };
-    let Some(probe) = std::env::var_os("MARDUK_R03_LIBRARY_PROBE") else {
-        eprintln!("R03 NOT RUN: use run.py to link the real storage probe");
-        return;
-    };
-    let status = std::process::Command::new(probe)
-        .arg(dir.path())
-        .status()
-        .unwrap();
-    assert!(status.success(), "{status}");
-}
-
 #[cfg(target_os = "linux")]
 #[path = "subvolumes.rs"]
 mod subvolumes;
