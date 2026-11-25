@@ -277,8 +277,8 @@ directory was read or written. Source synced with `git archive` of the tested tr
 and restore, the native INI read, and the checked profile-write primitives (replace-and-retain,
 absence, and a refused write) were executed. Both settings publications are checked by identity and
 stage location, not bytes alone: each publishes the prepared stage object itself, differs from the
-object it replaced, and leaves no `.marduk-settings-` stage beside the settings root or anywhere
-under the `D:` game temp root, game directory or `game/Data`. The refused-capture case uses the
+object it replaced, and vacates its stage file; no `.marduk-settings-` slot is created under the
+`D:` game temp root, game directory or `game/Data` (the slot directory may remain by design). The refused-capture case uses the
 existing proof seam that refuses **before** any profile write; it does not demonstrate mid-write
 atomicity, journal `failed` handling or a blocked-Restore path on Windows. The composed
 capture/restore route (`capture_settings`, journal save-back) remains **not run** on Windows.
@@ -294,8 +294,7 @@ artifact check. The fixture had used the `C:\` drive root, whose inherited `Auth
 modify ACE the copy source-DACL guard correctly refuses to launder into the private effect area;
 settings now live in the user's private temp tree, as real profile settings do. Logs:
 `/tmp/opencode/m2-h01-settings-win-bf0fa8a.log`, `/tmp/opencode/m2-h01-settings-win-3f0a00f.log`
-and `/tmp/opencode/m2-h01-settings-win-3732c07.log` (`1 passed`, `EXIT=0`, `finished in
-0.13s`).
+and `/tmp/opencode/m2-h01-settings-win-3732c07.log` (`1 passed`, `EXIT=0`).
 
 ### Corrections recorded 2026-11-26
 

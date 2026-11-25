@@ -265,7 +265,7 @@ fn settings_windows_two_volumes() {
     // C: and published over the live file, exactly as a deploy would. The seed
     // stands in for an existing profile copy, which publication must not touch.
     let profile_ini = app.path().join("profiles/1/Skyrim.ini");
-    fs::write(&profile_ini, b"profile-ini\n").unwrap();
+    fs::write(&profile_ini, b"seeded-profile\n").unwrap();
     fs::write(ini.join("Skyrim.ini"), b"original-ini\n").unwrap();
     let ini_target = TargetFile {
         root: RootRole::GameIni,
@@ -375,7 +375,7 @@ fn settings_windows_two_volumes() {
 
     assert_eq!(
         fs::read(&profile_ini).unwrap(),
-        b"profile-ini\n",
+        b"seeded-profile\n",
         "publishing a live INI must not write the profile before a capture"
     );
 
@@ -388,7 +388,7 @@ fn settings_windows_two_volumes() {
     assert_eq!(captured, b"game-ini\n");
     assert_eq!(
         fs::read(&profile_ini).unwrap(),
-        b"profile-ini\n",
+        b"seeded-profile\n",
         "reading a live INI must not write the profile by itself"
     );
     let captured_retained = port
@@ -407,7 +407,7 @@ fn settings_windows_two_volumes() {
     );
     assert_eq!(
         fs::read(&captured_retained).unwrap(),
-        b"profile-ini\n",
+        b"seeded-profile\n",
         "the replaced profile copy must be retained byte-identical"
     );
 
