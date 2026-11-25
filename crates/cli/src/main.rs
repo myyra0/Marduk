@@ -278,8 +278,9 @@ fn run(cli: Cli) -> i32 {
 /// returns after apply and leaves cleanup to a later `launch status`/`launch
 /// cleanup`.
 ///
-/// `capture_failed` is terminal storage state: the child already exited and the
-/// capture no longer retries on its own, so polling past it would never end.
+/// `capture_failed` is a terminal launch state for the wait decision. Status
+/// reconciliation may normalize it to `exited` on the next poll; the arm keeps
+/// the wait bounded if a terminal record is observed directly.
 fn launch_state_is_terminal(state: Option<&str>) -> bool {
     matches!(state, Some("exited" | "failed" | "capture_failed"))
 }
