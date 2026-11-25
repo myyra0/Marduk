@@ -294,7 +294,7 @@ artifact check. The fixture had used the `C:\` drive root, whose inherited `Auth
 modify ACE the copy source-DACL guard correctly refuses to launder into the private effect area;
 settings now live in the user's private temp tree, as real profile settings do. Logs:
 `/tmp/opencode/m2-h01-settings-win-bf0fa8a.log`, `/tmp/opencode/m2-h01-settings-win-3f0a00f.log`
-and `/tmp/opencode/m2-h01-settings-win-3f5ec82.log` (`1 passed`, `EXIT=0`, `finished in
+and `/tmp/opencode/m2-h01-settings-win-3732c07.log` (`1 passed`, `EXIT=0`, `finished in
 0.13s`).
 
 ### Corrections recorded 2026-11-26
