@@ -13,7 +13,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use marduk_workspace::{Code, Envelope, Request, Workspace};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tempfile::TempDir;
 use zip_fixture::{ClassicZip, Record};
@@ -1093,11 +1093,13 @@ fn profile_lifecycle_is_local_to_installation() {
         "list_profiles",
         json!({ "installationId": installation_a }),
     );
-    assert!(headers_a
-        .as_array()
-        .unwrap()
-        .iter()
-        .all(|header| header["id"] != json!(a)));
+    assert!(
+        headers_a
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|header| header["id"] != json!(a))
+    );
     let headers_a = ok(
         workspace,
         "list_profiles",
@@ -1486,11 +1488,12 @@ fn copies_inis_as_opaque_files() {
         .join(&installation_one)
         .join("SkyrimPrefs.ini");
     assert_eq!(read(&baseline_one), b"baseline\n");
-    assert!(!app
-        .join("profiles/baselines")
-        .join(&installation_one)
-        .join("Skyrim.ini")
-        .exists());
+    assert!(
+        !app.join("profiles/baselines")
+            .join(&installation_one)
+            .join("Skyrim.ini")
+            .exists()
+    );
 
     let new = create_profile(&mut workspace, &installation_one, "New");
     let new_id = new["profile"]["id"].as_str().unwrap().to_owned();
@@ -1498,11 +1501,12 @@ fn copies_inis_as_opaque_files() {
         read(&app.join("profiles").join(&new_id).join("SkyrimPrefs.ini")),
         b"baseline\n"
     );
-    assert!(!app
-        .join("profiles")
-        .join(&new_id)
-        .join("SkyrimCustom.ini")
-        .exists());
+    assert!(
+        !app.join("profiles")
+            .join(&new_id)
+            .join("SkyrimCustom.ini")
+            .exists()
+    );
 
     // A hand-changed profile INI is opaque text: Copy takes the source bytes,
     // not the baseline and not the live file.
@@ -1626,10 +1630,12 @@ fn zip_append_publication_is_file_visible_and_not_replayed() {
         json!("synthetic.txt"),
         "preview names the staged payload"
     );
-    assert!(profile_view(workspace, &profile_id)["rows"]
-        .as_array()
-        .unwrap()
-        .is_empty());
+    assert!(
+        profile_view(workspace, &profile_id)["rows"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
     assert_eq!(read(&profile_root.join("modlist.toml")), before_modlist);
     assert_eq!(token(workspace), before_token);
     assert_eq!(tree(&fixture.game), before_game);
