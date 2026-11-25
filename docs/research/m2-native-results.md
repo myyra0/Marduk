@@ -248,13 +248,14 @@ Replacing that decode needs a parser/design ruling.
 
 ## M2-H01 settings/plugin transfer
 
-Run on Linux Btrfs under the named scratch `/home/parth/.cache/marduk-h01-settings` (`TMPDIR`).
-The oracle is `docs/superpowers/plans/m2/h01-settings.md`; this section records only executed rows.
+Run on Linux Btrfs under the named scratch `/home/parth/.cache/marduk-h01-settings` (`TMPDIR`) at
+`5961b28`. The oracle is `docs/superpowers/plans/m2/h01-settings.md`; this section records only
+executed rows.
 
 | Command | Result |
 | --- | --- |
 | `TMPDIR=/home/parth/.cache/marduk-h01-settings cargo test --locked -p marduk-storage --test native_effects settings_same_volume_btrfs_roundtrip -- --ignored --test-threads=1` | `test result: ok. 1 passed; 0 failed` (25 filtered out). Real Btrfs copy-only settings deploy, save-back into the profile, restore of the original bytes, and retention of the exact edited plugin file. |
-| `TMPDIR=/home/parth/.cache/marduk-h01-settings cargo test --locked -p marduk-workspace --test m2_settings -- --test-threads=1` | `test result: ok. 32 passed; 0 failed` |
+| `TMPDIR=/home/parth/.cache/marduk-h01-settings cargo test --locked -p marduk-workspace --test m2_settings` | `test result: ok. 34 passed; 0 failed` at `5961b28` |
 | `TMPDIR=/home/parth/.cache/marduk-h01-settings cargo test --locked --workspace` | all suites `test result: ok` |
 | `cargo test --locked -p marduk-core -p marduk-platform -p marduk-storage` | all suites `test result: ok` |
 | `cargo fmt --all --check` | exit 0 |
@@ -266,7 +267,7 @@ The oracle is `docs/superpowers/plans/m2/h01-settings.md`; this section records 
 explicit evidence row until executed on the Windows VM. No real Skyrim SE install or settings
 directory was read or written; the Btrfs run used synthetic roots and a synthetic profile.
 
-### Corrections recorded 2026-11-25
+### Corrections recorded 2026-11-26
 
 These are oracle corrections and their ordinary-use reason; they are not runtime evidence rows.
 
@@ -277,6 +278,10 @@ These are oracle corrections and their ordinary-use reason; they are not runtime
 - **View leniency:** `plugin_view`/`plugin_edit` use a lenient effective order. Missing-master,
   late-master and cycle enforcement stays in generation (Preview/Deploy); otherwise a broken
   profile could not be viewed or repaired.
+- **Settings parent binding:** a settings `BoundTarget` is compared by role, relative path and leaf;
+  its recorded parent is not the leaf binding because `verify_settings` proves the directory identity
+  separately. This keeps a v10 catalog written before the binding correction restorable. Data still
+  requires exact parent equality.
 - **Recorded settings roots:** Preview reports a missing settings route as `UnsupportedTarget`;
   Apply, Restore and Recover report `TargetUnavailable` for an already-recorded full plan.
 - **Seal bytes:** the settings seal is computed once from the exact bytes that build the payload,
