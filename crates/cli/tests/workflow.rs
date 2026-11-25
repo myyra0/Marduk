@@ -291,6 +291,45 @@ fn human_mode_keeps_the_stable_code_and_serialized_detail() {
 }
 
 #[test]
+fn installation_and_profile_lists_bind_the_same_selection() {
+    let fixture = Fixture::new();
+    let setup = fixture.run(&["setup", "--game-dir", fixture.game_dir(), "--json"]);
+    assert_eq!(setup.status.code(), Some(0));
+    let setup = envelope(&setup);
+    let installation = setup["result"]["installation"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let profile = setup["result"]["profile"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    let installations = fixture.run(&["installations", "--json"]);
+    assert_eq!(installations.status.code(), Some(0));
+    let installations = envelope(&installations);
+    assert_eq!(installations["result"][0]["id"], json!(installation));
+    assert_eq!(installations["result"][0]["selected"], json!(true));
+
+    let profiles = fixture.run(&["profiles", "--installation-id", &installation, "--json"]);
+    assert_eq!(profiles.status.code(), Some(0));
+    let profiles = envelope(&profiles);
+    assert_eq!(profiles["result"][0]["id"], json!(profile));
+
+    let selected = fixture.run(&[
+        "select-profile",
+        "--installation-id",
+        &installation,
+        "--profile-id",
+        &profile,
+        "--json",
+    ]);
+    assert_eq!(selected.status.code(), Some(0));
+    let status = fixture.run(&["status", "--json"]);
+    assert_eq!(envelope(&status)["result"]["profile"]["id"], json!(profile));
+}
+
+#[test]
 fn import_availability_matches_the_stage_route() {
     let fixture = Fixture::new();
     let output = fixture.run(&["setup", "--game-dir", fixture.game_dir(), "--json"]);

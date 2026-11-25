@@ -36,6 +36,37 @@ enum Command {
     },
     /// Read the authoritative workspace status.
     Status,
+    /// Discover Steam library installations.
+    Scan,
+    /// List registered installations without changing selection.
+    Installations,
+    /// Select one registered installation for this workspace.
+    SelectInstallation {
+        #[arg(long, value_name = "ID")]
+        installation_id: String,
+    },
+    /// List profiles registered for an installation.
+    Profiles {
+        #[arg(long, value_name = "ID")]
+        installation_id: String,
+    },
+    /// Select one profile for an installation.
+    SelectProfile {
+        #[arg(long, value_name = "ID")]
+        installation_id: String,
+        #[arg(long, value_name = "ID")]
+        profile_id: String,
+    },
+    /// Review and start the managed route for the selected profile.
+    Play {
+        #[arg(long, value_name = "ID")]
+        installation_id: String,
+        #[arg(long, value_name = "REVISION")]
+        at_revision: String,
+        /// Executable role: `game` or `tool`.
+        #[arg(long, default_value = "game")]
+        executable: String,
+    },
     /// Prepare or publish an archive import.
     Import {
         #[command(subcommand)]
@@ -177,41 +208,119 @@ fn resolved_app_data() -> Result<std::path::PathBuf, WireError> {
 }
 
 fn run(cli: Cli) -> i32 {
+    let json_output = cli.json;
     let app_data = match resolved_app_data() {
         Ok(path) => path,
-        Err(error) => return report(Envelope::error(error), cli.json, None),
+        Err(error) => return report(Envelope::error(error), json_output, None),
     };
     let _instance = match marduk_platform::acquire_instance_guard(&app_data) {
         Ok(guard) => guard,
         Err(marduk_platform::GateError::Busy) => {
             let error =
                 WireError::with_message(Code::Busy, "another Marduk client is using this catalog");
-            return report(Envelope::error(error), cli.json, None);
+            return report(Envelope::error(error), json_output, None);
         }
         Err(error) => {
             let error = WireError::with_message(
                 Code::Storage,
                 format!("could not take the Marduk instance gate: {error}"),
             );
-            return report(Envelope::error(error), cli.json, None);
+            return report(Envelope::error(error), json_output, None);
         }
-    };
-    let request = match request(cli.command) {
-        Ok(request) => request,
-        Err(error) => return report(Envelope::error(error), cli.json, None),
     };
     let mut workspace = match Workspace::open(&app_data) {
         Ok(workspace) => workspace,
-        Err(error) => return report(Envelope::error(error), cli.json, None),
+        Err(error) => return report(Envelope::error(error), json_output, None),
+    };
+    if let Command::Play {
+        installation_id,
+        at_revision,
+        executable,
+    } = cli.command
+    {
+        return play(
+            &mut workspace,
+            json_output,
+            installation_id,
+            at_revision,
+            executable,
+        );
+    }
+    let request = match request(cli.command) {
+        Ok(request) => request,
+        Err(error) => return report(Envelope::error(error), json_output, None),
     };
     let op = request.op;
-    report(workspace.dispatch(request), cli.json, Some(op))
+    report(workspace.dispatch(request), json_output, Some(op))
+}
+
+/// `play` is the convenient two-step route: review the managed intent, then
+/// apply that exact launch ID. A refusal at either step is final.
+fn play(
+    workspace: &mut Workspace,
+    json_output: bool,
+    installation_id: String,
+    at_revision: String,
+    executable: String,
+) -> i32 {
+    let preview = workspace.dispatch(Request::new(
+        Op::LaunchPreview,
+        json!({
+            "installationId": installation_id,
+            "atRevision": at_revision,
+            "executable": { "kind": executable },
+        }),
+    ));
+    let launch_id = match &preview {
+        Envelope::Ok { result } => match result.get("launchId").and_then(Value::as_str) {
+            Some(id) => id.to_owned(),
+            None => {
+                let error = WireError::with_message(
+                    Code::InvalidRequest,
+                    "launch_preview returned no launchId",
+                );
+                return report(Envelope::error(error), json_output, Some(Op::LaunchPreview));
+            }
+        },
+        Envelope::Error { .. } => return report(preview, json_output, Some(Op::LaunchPreview)),
+    };
+    report(
+        workspace.dispatch(Request::new(
+            Op::LaunchApply,
+            json!({ "launchId": launch_id }),
+        )),
+        json_output,
+        Some(Op::LaunchApply),
+    )
 }
 
 fn request(command: Command) -> Result<Request, WireError> {
     let (op, args) = match command {
         Command::Setup { game_dir } => (Op::Setup, json!({ "gameDir": path(&game_dir)? })),
         Command::Status => (Op::Status, json!({})),
+        Command::Scan => (Op::ScanInstallations, json!({})),
+        Command::Installations => (Op::ListInstallations, json!({})),
+        Command::SelectInstallation { installation_id } => (
+            Op::SelectInstallation,
+            json!({ "installationId": installation_id }),
+        ),
+        Command::Profiles { installation_id } => (
+            Op::ListProfiles,
+            json!({ "installationId": installation_id }),
+        ),
+        Command::SelectProfile {
+            installation_id,
+            profile_id,
+        } => (
+            Op::SelectProfile,
+            json!({ "installationId": installation_id, "profileId": profile_id }),
+        ),
+        Command::Play { .. } => {
+            return Err(WireError::with_message(
+                Code::InvalidRequest,
+                "play is dispatched directly",
+            ));
+        }
         Command::Import { command } => match command {
             ImportCommand::Preview {
                 archive,
