@@ -1057,6 +1057,39 @@ fn view_capture_uses_launching_profile_after_restart() {
     clear_proof_environment();
 }
 
+#[test]
+#[ignore = "requires the packaged USVFS runtime"]
+fn launch_refuses_a_profile_selection_change_after_preview() {
+    let _serial = serial();
+    let mut fixture = Fixture::new();
+    let a = fixture.setup_steam(&fixture.a.clone());
+    let (revision, _) = fixture.import_and_order();
+    fixture.workspace.set_usvfs_artifacts(artifacts());
+    let preview = fixture.preview(&a, &revision);
+    let launch_id = preview["launchId"].as_str().unwrap().to_owned();
+    assert_eq!(preview["profileId"], json!("1"));
+
+    // A byte-identical copy is still a different profile: selecting it after
+    // Preview is a stale launch.
+    let copied = expect_ok(fixture.send(
+        "copy_profile",
+        json!({ "profileId": "1", "name": "Byte-identical" }),
+    ));
+    let copy_id = copied["profile"]["id"].as_str().unwrap().to_owned();
+    assert_ne!(copy_id, "1");
+    expect_ok(fixture.send(
+        "select_profile",
+        json!({ "installationId": a, "profileId": copy_id }),
+    ));
+
+    let error = expect_error(fixture.send("launch_apply", json!({ "launchId": launch_id })));
+    assert_eq!(error["code"], json!("StalePlan"), "{error}");
+    assert!(
+        !fixture.view_root(&launch_id).exists(),
+        "the reviewed profile's view was not prepared"
+    );
+}
+
 fn wait_cleanup(workspace: &mut Workspace, launch_id: &str) -> Value {
     for _ in 0..400 {
         let status = expect_ok(

@@ -773,6 +773,48 @@ fn launch_refuses_a_selection_change_after_preview() {
 }
 
 #[test]
+fn launch_refuses_a_profile_selection_change_after_preview() {
+    let _serial = serial();
+    let mut fixture = Fixture::new();
+    let installation = fixture.setup_steam(&fixture.a.clone());
+    let (revision, _) = fixture.import_and_order();
+    let ran = fixture.temp.path().join("ran-profile-change.txt");
+    write_exe(
+        &fixture.a.game,
+        &format!("printf ran >> '{}'", ran.display()),
+    );
+    let wrapper = fake_wrapper(&fixture.temp.path().join("bin"), PROBE_OK_NOOP);
+    fixture.workspace.proof_set_view_wrapper(wrapper);
+    let preview = fixture.preview(&installation, &revision);
+    let launch_id = preview["launchId"].as_str().unwrap().to_owned();
+    assert_eq!(preview["profileId"], json!("1"));
+
+    // A byte-identical copy is still a different profile: selecting it after
+    // Preview is a stale launch.
+    let copied = expect_ok(fixture.send(
+        "copy_profile",
+        json!({ "profileId": "1", "name": "Byte-identical" }),
+    ));
+    let copy_id = copied["profile"]["id"].as_str().unwrap().to_owned();
+    assert_ne!(copy_id, "1");
+    expect_ok(fixture.send(
+        "select_profile",
+        json!({ "installationId": installation, "profileId": copy_id }),
+    ));
+
+    let error = expect_error(fixture.send("launch_apply", json!({ "launchId": launch_id })));
+    assert_eq!(error["code"], json!("StalePlan"), "{error}");
+    assert!(
+        !ran.exists(),
+        "no process started after the selection moved"
+    );
+    assert!(
+        !fixture.view_root(&launch_id).exists(),
+        "the reviewed profile's view was not prepared"
+    );
+}
+
+#[test]
 #[ignore = "requires bwrap and working user namespaces"]
 fn view_capture_uses_launching_profile_after_restart() {
     let _serial = serial();

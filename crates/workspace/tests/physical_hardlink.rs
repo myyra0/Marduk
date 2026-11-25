@@ -1026,4 +1026,26 @@ fn edited_inputs_refuse_reviewed_hardlink_plan() {
     assert_eq!(fixture.game_bytes(), before);
     assert!(!game.join("effects/ops").exists());
     assert!(!fixture.marker().exists());
+
+    // Identical bytes at a different inode are a different reviewed source.
+    let token = fixture.token();
+    let preview = fixture.preview(&token);
+    let reviewed = fs::read(&winner).unwrap();
+    let swap = directory.join("winner.swap");
+    fs::write(&swap, &reviewed).unwrap();
+    fs::rename(&swap, &winner).unwrap();
+    let error = expect_error(fixture.send(json!({
+        "op": "deploy_apply",
+        "args": { "planId": preview["id"] },
+    })));
+    assert_eq!(error["code"], json!("StalePlan"), "{error}");
+    assert_eq!(fixture.game_bytes(), before);
+    assert!(
+        !game.join("effects/ops").exists(),
+        "a different inode claims no effect"
+    );
+    assert!(!fixture.marker().exists());
+    let status = fixture.status();
+    assert_eq!(status["pending"], Value::Null);
+    assert_eq!(status["activeGenerationId"], Value::Null);
 }

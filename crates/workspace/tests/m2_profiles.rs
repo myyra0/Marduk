@@ -1848,3 +1848,125 @@ fn zip_append_publication_is_file_visible_and_not_replayed() {
     assert!(mod_dir(&fixture.app, &mod_id).is_dir());
     assert_eq!(read(&payload), b"fixture bytes");
 }
+
+/// A recorded publication intent is never resumed. The staged payload moves to
+/// its fresh mod folder before the visibility write; refusing that write leaves
+/// `ImportNotPrepared`, keeps the folder, and no reopen or recover reclaims it.
+#[cfg(unix)]
+#[test]
+fn post_intent_failure_is_not_replayed_or_reclaimed() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let mut fixture = Fixture::new();
+    let installation = setup(&mut fixture);
+    let workspace = &mut fixture.workspace;
+
+    let profile = create_profile(workspace, &installation, "Intent");
+    let profile_id = profile["profile"]["id"].as_str().unwrap().to_owned();
+    let profile_root = fixture.app.join("profiles").join(&profile_id);
+    ok(
+        workspace,
+        "select_profile",
+        json!({ "installationId": installation, "profileId": profile_id }),
+    );
+
+    let zip_path = fixture.temp.path().join("intent.zip");
+    fs::write(
+        &zip_path,
+        ClassicZip::new(&[Record::file(b"synthetic.txt", b"fixture bytes")]).bytes,
+    )
+    .unwrap();
+    let before_modlist = read(&profile_root.join("modlist.toml"));
+    let at_revision = token(workspace);
+    let prepared = ok(
+        workspace,
+        "import_preview",
+        json!({
+            "zip": zip_path.to_str().unwrap(),
+            "name": "Intent",
+            "atRevision": at_revision,
+        }),
+    );
+    let import_id = prepared["id"].as_str().unwrap().to_owned();
+    let mods_before: Vec<String> = fs::read_dir(fixture.app.join("mods"))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+
+    // Deny the visibility write after the payload has moved and the intent is
+    // recorded, so the failure lands post-intent.
+    fs::set_permissions(&profile_root, fs::Permissions::from_mode(0o500)).unwrap();
+    let error = err(workspace, "import_apply", json!({ "importId": import_id }));
+    fs::set_permissions(&profile_root, fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(
+        error["code"].is_string(),
+        "a post-intent refusal is typed: {error}"
+    );
+    assert_eq!(read(&profile_root.join("modlist.toml")), before_modlist);
+    assert!(
+        profile_view(workspace, &profile_id)["rows"]
+            .as_array()
+            .unwrap()
+            .is_empty(),
+        "the failed apply adds no row"
+    );
+    let mut mods_after: Vec<String> = fs::read_dir(fixture.app.join("mods"))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    mods_after.sort();
+    let mut mods_before = mods_before;
+    mods_before.sort();
+    assert_eq!(
+        mods_after.len(),
+        mods_before.len() + 1,
+        "the payload moved to one fresh mod folder"
+    );
+    let moved: Vec<String> = mods_after
+        .iter()
+        .filter(|name| !mods_before.contains(name))
+        .cloned()
+        .collect();
+    assert_eq!(moved.len(), 1);
+    let moved_dir = mod_dir(&fixture.app, &moved[0]);
+    assert_eq!(read(&moved_dir.join("synthetic.txt")), b"fixture bytes");
+
+    // The intent is not resumed: a retry reports ImportNotPrepared and writes
+    // nothing.
+    expect_error(
+        workspace,
+        "import_apply",
+        json!({ "importId": import_id }),
+        Code::ImportNotPrepared.as_str(),
+    );
+    assert_eq!(read(&profile_root.join("modlist.toml")), before_modlist);
+    assert!(
+        profile_view(workspace, &profile_id)["rows"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+
+    // Reopen and recover neither add a row nor reclaim the possibly published
+    // folder.
+    let mut reopened = fixture.reopen();
+    assert!(
+        profile_view(&mut reopened, &profile_id)["rows"]
+            .as_array()
+            .unwrap()
+            .is_empty(),
+        "reopen adds no row"
+    );
+    let recovered = ok(
+        &mut reopened,
+        "recover",
+        json!({ "installationId": installation }),
+    );
+    assert_eq!(recovered, Value::Null);
+    assert_eq!(read(&profile_root.join("modlist.toml")), before_modlist);
+    assert!(
+        moved_dir.is_dir(),
+        "a possibly published folder is kept, never reclaimed"
+    );
+    assert_eq!(read(&moved_dir.join("synthetic.txt")), b"fixture bytes");
+}
