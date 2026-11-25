@@ -249,7 +249,7 @@ Replacing that decode needs a parser/design ruling.
 ## M2-H01 settings/plugin transfer
 
 Run on Linux Btrfs under the named scratch `/home/parth/.cache/marduk-h01-settings` (`TMPDIR`) at
-`5961b28`; the Windows two-volume row below was recorded at `4b5ba33`. The oracle is
+`5961b28`; the Windows two-volume deploy/restore row below was re-executed at `0a5c88f`. The oracle is
 `docs/superpowers/plans/m2/h01-settings.md`; this section records only executed rows.
 
 | Command | Result |
@@ -264,15 +264,16 @@ Run on Linux Btrfs under the named scratch `/home/parth/.cache/marduk-h01-settin
 
 ### Windows two-volume settings (recorded)
 
-Recorded 2026-11-26 at `4b5ba33` on `win10-ltsc` (native NTFS). Settings and app data were
-disposable `tempfile` trees in the user's temp area on `C:`; the game fixture was a disposable temp
-tree on `D:`, a 2 GiB NTFS VHD labelled `MardukD`. No real Skyrim install, `plugins.txt` or settings
-directory was read or written. Source synced with `git archive HEAD`. Only settings deploy and restore
-were executed; Windows capture/save-back was not run.
+Recorded 2026-11-26 on `win10-ltsc` (native NTFS); first at `4b5ba33`, then re-executed at
+`0a5c88f` with the stronger stage-identity assertions. Settings and app data were disposable
+`tempfile` trees in the user's temp area on `C:`; the game fixture was a disposable temp tree on
+`D:`, a 2 GiB NTFS VHD labelled `MardukD`. No real Skyrim install, `plugins.txt` or settings
+directory was read or written. Source synced with `git archive HEAD`. Only settings deploy and
+restore were executed; Windows capture/save-back was not run.
 
 | Command | Result |
 | --- | --- |
-| `cargo test -p marduk-storage --test settings_windows -- --ignored --test-threads=1` | `test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.04s`; `DONE_EXIT=0`. Deploy and restore of `plugins.txt` with settings and app data on `C:` and the game fixture on `D:`; stage and retain beside the settings root on `C:`, and each published object differs from the object it replaced. |
+| `cargo test -p marduk-storage --test settings_windows -- --ignored --test-threads=1` | At `0a5c88f`: `1 passed; 0 failed`; `EXIT=0` (`finished in 0.03s`). Deploy and restore of `plugins.txt` with settings and app data on `C:` and the game fixture on `D:`; stage and retain beside the settings root on `C:`, the published object is the prepared stage identity, and each publication differs from the object it replaced. |
 
 The run also corrected the witness fixture and exposed one native defect. `write_settings_stage`
 fingerprinted the stage while its writer was still open; Win32 refuses that second open as a sharing
@@ -315,5 +316,5 @@ two-volume evidence.
 | `cargo check --workspace --all-targets --locked` | `EXIT=0`; the Windows-only `native_deployment` and `settings_windows` targets compile. |
 | `cargo test --workspace --locked --no-fail-fast` | `EXIT=0`; no suite failed. `client_modes` 3 passed; `settings_windows_two_volumes` ignored (no `D:`); `m2_settings` reports 0 tests because that workspace suite is Linux-only. |
 
-Windows settings deploy + restore were executed later at `4b5ba33` (see the H01 row above);
+Windows settings deploy + restore were executed later at `0a5c88f` (see the H01 row above);
 Windows capture/save-back remains not run. This compile/runtime lane is not evidence for that row.

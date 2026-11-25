@@ -16,7 +16,7 @@ page records what is delivered, what is open, and where the evidence lives.
 | V01 | Linux private view and Steam/Proton managed route | route implemented `93a8392`, synthetic tests and Sol PASS; real installed launch open |
 | V02 | Windows USVFS connector | connector accepted `e318d5b`; installed game/tool/capture rows open |
 | A01 | Desktop transport, CLI and installed acceptance | functional clients wired `77288f1`; installed/visual acceptance open |
-| H01-settings | Full `plugins.txt`/INI transfer, save-back and recovery | accepted `5961b28`; Linux/Btrfs executed, Windows compile/runtime green, Windows two-volume row `not run` |
+| H01-settings | Full `plugins.txt`/INI transfer, save-back and recovery | accepted `5961b28`; Linux/Btrfs/tmpfs executed; Windows deploy/restore row `0a5c88f`; Windows capture not run |
 | D01 | Historical copy/settings reference | superseded as written; settings section carried by H01 |
 | L01 | Running-game guard | observation guard carried by H01/A01 |
 
@@ -24,7 +24,7 @@ page records what is delivered, what is open, and where the evidence lives.
 
 | Item | Kind | Blocks "M2 accepted"? |
 |---|---|---|
-| Windows settings two-volume native row | not run | no; explicit residual for H01 |
+| Windows settings capture/save-back | not run | no; deploy/restore row is recorded, capture is not |
 | Non-Btrfs Linux settings deploy/capture/restore | not run | no; declared residual |
 | A01 plugin view/edit UI wiring | open | no for backend; yes for the desktop feature |
 | Real installed Skyrim SE launch through the Proton route (window, mods visible, capture) | not run | yes |

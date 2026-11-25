@@ -5,12 +5,12 @@ the named run recorded in `docs/research/`.
 
 | Item | Kind | Impact | Closure |
 |---|---|---|---|
-| Windows settings two-volume native row | not run | settings copy/restore across C:/D: is unproven; workspace behavior is Linux-physical only | executable Windows two-volume row |
+| Windows settings capture/save-back | not run | deploy/restore with C: settings and D: game is recorded; Windows save-back is not | executable capture row |
 | Real Skyrim SE launch through the Steam/Proton route | not run | window, mod visibility, settings capture and Steamworks behaviour unproven | one approved installed launch |
 | Actual `SkyrimSE.exe` playback | not run | game start is not claimed from synthetic argv tests | same installed run |
 | Steam client presence/ownership during launch | not run | route refuses when no live client is evidenced; a real launch with the client is unproven | installed row |
 | Windows USVFS installed game/tool/capture | not run | connector is native-tested, the product route against an installed game is not | Windows VM with a real install |
-| Windows package and NTFS settings rows | not run | Windows compile/runtime is green, native settings two-volume is not | Windows native run |
+| Windows packaged settings rows | not run | unpackaged Windows deploy/restore is recorded; installed-package settings remain unproven | packaged Windows run |
 | Linux settings on ext4 | not run | tmpfs and Btrfs copy/restore are executed; ext4 is not a qualified layout | out of scope unless ext4 becomes supported |
 | A01 installed acceptance and visual reference | open | desktop transport is wired but final installed UI is unaccepted | owner-approved reference and installed run |
 | Valve Proton aliases | deferred [D-16](../backlog-deferred.md) | custom `compatibilitytools.d` tools only; aliases refuse | later appinfo resolution |
