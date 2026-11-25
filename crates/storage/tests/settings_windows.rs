@@ -262,7 +262,10 @@ fn settings_windows_two_volumes() {
     );
 
     // Game INI publication on the same tree: the profile bytes are staged on
-    // C: and published over the live file, exactly as a deploy would.
+    // C: and published over the live file, exactly as a deploy would. The seed
+    // stands in for an existing profile copy, which publication must not touch.
+    let profile_ini = app.path().join("profiles/1/Skyrim.ini");
+    fs::write(&profile_ini, b"profile-ini\n").unwrap();
     fs::write(ini.join("Skyrim.ini"), b"original-ini\n").unwrap();
     let ini_target = TargetFile {
         root: RootRole::GameIni,
@@ -311,9 +314,9 @@ fn settings_windows_two_volumes() {
     );
     assert_eq!(fs::read(ini.join("Skyrim.ini")).unwrap(), ini_payload);
 
-    let profile_ini = app.path().join("profiles/1/Skyrim.ini");
-    assert!(
-        !profile_ini.exists(),
+    assert_eq!(
+        fs::read(&profile_ini).unwrap(),
+        b"profile-ini\n",
         "publishing a live INI must not write the profile before a capture"
     );
 
@@ -324,21 +327,29 @@ fn settings_windows_two_volumes() {
         other => panic!("expected a live Skyrim.ini: {other:?}"),
     };
     assert_eq!(captured, b"game-ini\n");
-    assert!(
-        !profile_ini.exists(),
+    assert_eq!(
+        fs::read(&profile_ini).unwrap(),
+        b"profile-ini\n",
         "reading a live INI must not write the profile by itself"
     );
-    port.write_profile_setting(
-        ProfileId::new(1),
-        RootRole::GameIni,
-        "Skyrim.ini",
-        Some(&captured),
-    )
-    .unwrap();
+    let captured_retained = port
+        .write_profile_setting(
+            ProfileId::new(1),
+            RootRole::GameIni,
+            "Skyrim.ini",
+            Some(&captured),
+        )
+        .unwrap()
+        .expect("the existing profile copy is replaced and retained");
     assert_eq!(
         fs::read(&profile_ini).unwrap(),
         b"game-ini\n",
         "the profile must record the live game bytes"
+    );
+    assert_eq!(
+        fs::read(&captured_retained).unwrap(),
+        b"profile-ini\n",
+        "the replaced profile copy must be retained byte-identical"
     );
 
     // The captured profile bytes do not block restoring the live original.
@@ -386,12 +397,13 @@ fn settings_windows_two_volumes() {
         !profile_ini.exists(),
         "a deleted live INI must record absence into the profile"
     );
-    assert_eq!(fs::read(retained).unwrap(), b"game-ini\n");
+    assert_eq!(fs::read(&retained).unwrap(), b"game-ini\n");
     assert!(!ini.join("Skyrim.ini").exists());
 
-    // A refused capture write neither touches the live INI nor creates a
-    // profile copy; a later read and write recovers.
+    // A refused capture write leaves an existing profile copy and the retained
+    // sibling byte-identical; a later read and write recovers.
     fs::write(ini.join("Skyrim.ini"), b"after-fail\n").unwrap();
+    fs::write(&profile_ini, b"seeded-profile\n").unwrap();
     let after_fail = match port.read_settings(RootRole::GameIni, "Skyrim.ini").unwrap() {
         SettingsRead::Regular { bytes, .. } => bytes,
         other => panic!("expected a live Skyrim.ini: {other:?}"),
@@ -408,16 +420,29 @@ fn settings_windows_two_volumes() {
         "the proof seam must refuse the capture write"
     );
     assert_eq!(fs::read(ini.join("Skyrim.ini")).unwrap(), b"after-fail\n");
-    assert!(
-        !profile_ini.exists(),
-        "a refused capture write must not create a profile copy"
+    assert_eq!(
+        fs::read(&profile_ini).unwrap(),
+        b"seeded-profile\n",
+        "a refused capture write must not change the profile copy"
     );
-    port.write_profile_setting(
-        ProfileId::new(1),
-        RootRole::GameIni,
-        "Skyrim.ini",
-        Some(&after_fail),
-    )
-    .unwrap();
+    assert_eq!(
+        fs::read(&retained).unwrap(),
+        b"game-ini\n",
+        "a refused capture write must not change the retained sibling"
+    );
+    let replaced = port
+        .write_profile_setting(
+            ProfileId::new(1),
+            RootRole::GameIni,
+            "Skyrim.ini",
+            Some(&after_fail),
+        )
+        .unwrap()
+        .expect("the profile copy is replaced and retained");
     assert_eq!(fs::read(&profile_ini).unwrap(), b"after-fail\n");
+    assert_eq!(
+        fs::read(&replaced).unwrap(),
+        b"seeded-profile\n",
+        "the replaced profile copy must be retained byte-identical"
+    );
 }
