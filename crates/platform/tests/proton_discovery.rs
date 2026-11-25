@@ -191,9 +191,52 @@ fn container_config_info_resolves_the_declared_custom_tool() {
     );
     assert!(route.entry_point().is_file());
     assert!(route.sandbox().is_file());
-    assert!(route.library_paths.contains(&layout.library));
-    assert!(route.library_paths.contains(&layout.client));
+    assert!(
+        route
+            .library_paths
+            .contains(&layout.library.join("steamapps"))
+    );
+    assert!(
+        route
+            .library_paths
+            .contains(&layout.client.join("steamapps"))
+    );
     assert_eq!(ProtonRoute::decode(&route.encode()), Some(route));
+}
+
+#[test]
+fn library_paths_are_existing_steamapps_directories() {
+    let layout = Layout::new();
+    let extra = layout.temp.path().join("extra-library");
+    fs::create_dir_all(extra.join("steamapps")).unwrap();
+    let empty = layout.temp.path().join("empty-library");
+    fs::create_dir_all(&empty).unwrap();
+    fs::write(
+        layout.client.join("steamapps/libraryfolders.vdf"),
+        format!(
+            r#""libraryfolders" {{ "0" {{ "path" "{}" }} "1" {{ "path" "{}" }} "2" {{ "path" "{}" }} }}"#,
+            layout.library.display(),
+            extra.display(),
+            empty.display()
+        ),
+    )
+    .unwrap();
+
+    let route = layout.discover().expect("the extra library is discovered");
+    assert_eq!(
+        route.library_paths,
+        vec![
+            layout.client.join("steamapps"),
+            layout.library.join("steamapps"),
+            extra.join("steamapps"),
+        ],
+        "Proton requires `steamapps` directories and a missing one is not listed"
+    );
+    assert_eq!(
+        route.tool_paths,
+        vec![layout.client.join("compatibilitytools.d")],
+        "tool discovery still walks the library roots"
+    );
 }
 
 #[test]

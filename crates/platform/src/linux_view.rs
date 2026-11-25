@@ -968,7 +968,7 @@ mod tests {
             game_root: PathBuf::from("/games/Skyrim"),
             tool_dir: PathBuf::from("/usr/share/steam/compatibilitytools.d/proton-custom"),
             runtime_dir: PathBuf::from("/lib/steamapps/common/SteamLinuxRuntime_4"),
-            library_paths: vec![PathBuf::from("/lib")],
+            library_paths: vec![PathBuf::from("/lib/steamapps")],
             tool_paths: vec![PathBuf::from("/usr/share/steam/compatibilitytools.d")],
         };
         let command = proton_command(&plan, &route);
@@ -1019,7 +1019,7 @@ mod tests {
         )));
         assert!(env.contains(&(
             "STEAM_COMPAT_LIBRARY_PATHS".to_owned(),
-            Some("/lib".to_owned())
+            Some("/lib/steamapps".to_owned())
         )));
         assert!(env.contains(&(
             "STEAM_COMPAT_MOUNTS".to_owned(),

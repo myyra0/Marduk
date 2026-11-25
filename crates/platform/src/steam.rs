@@ -803,12 +803,18 @@ pub fn discover_proton_route(
         )?,
     };
     let runtime_dir = runtime_dir(&client_root, &tool_dir, &libraries)?;
-    let mut library_paths = libraries.clone();
-    push_unique_path(&mut library_paths, &client_root);
+    // Proton validates the basename of every library path as `steamapps` and
+    // launch-options searches `<path>/common`, so the environment lists the
+    // existing `steamapps` directories, not the library roots.
+    let mut library_paths = Vec::new();
+    for root in &libraries {
+        push_existing(&mut library_paths, &absolute(&root.join("steamapps")));
+    }
+    push_existing(&mut library_paths, &absolute(&install.steamapps));
     // The environment lists the directories that hold compatibility tools.
     let mut tool_paths = Vec::new();
-    for library in &library_paths {
-        push_existing(&mut tool_paths, &library.join("compatibilitytools.d"));
+    for root in &libraries {
+        push_existing(&mut tool_paths, &root.join("compatibilitytools.d"));
     }
     for extra in &probe.extra_tool_paths {
         push_existing(&mut tool_paths, extra);
