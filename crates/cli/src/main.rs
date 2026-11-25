@@ -72,9 +72,14 @@ enum Command {
         #[arg(long, default_value = "game")]
         executable: String,
         /// Stay alive until the managed child exits, then clean up and print the
-        /// final launch record.
+        /// final launch record. This is the default; the flag is accepted for
+        /// compatibility.
         #[arg(long)]
         wait: bool,
+        /// Return after apply instead of waiting for the child; leave cleanup
+        /// to a later `launch status`/`launch cleanup`.
+        #[arg(long)]
+        no_wait: bool,
     },
     /// Prepare or publish an archive import.
     Import {
@@ -246,8 +251,13 @@ fn run(cli: Cli) -> i32 {
         at_revision,
         executable,
         wait,
+        no_wait,
     } = cli.command
     {
+        let wait = match play_wait(wait, no_wait) {
+            Ok(wait) => wait,
+            Err(error) => return report(Envelope::error(error), json_output, None),
+        };
         return play(
             &mut workspace,
             json_output,
@@ -265,12 +275,22 @@ fn run(cli: Cli) -> i32 {
     report(workspace.dispatch(request), json_output, Some(op))
 }
 
+/// `play` waits by default: the process stays the child's parent, so polling
+/// in-process observes the exit and cleanup can remove the view. `--no-wait`
+/// returns after apply and leaves cleanup to a later `launch status`/`launch
+/// cleanup`.
+fn play_wait(wait: bool, no_wait: bool) -> Result<bool, WireError> {
+    if wait && no_wait {
+        return Err(WireError::with_message(
+            Code::InvalidRequest,
+            "play cannot combine --wait and --no-wait",
+        ));
+    }
+    Ok(!no_wait)
+}
+
 /// `play` is the convenient two-step route: review the managed intent, then
 /// apply that exact launch ID. A refusal at either step is final.
-///
-/// With `--wait` this process stays the child's parent, so polling in-process
-/// observes the exit and cleanup can remove the view. The default returns after
-/// apply and leaves cleanup to a later `launch status`/`launch cleanup`.
 fn play(
     workspace: &mut Workspace,
     json_output: bool,
@@ -466,7 +486,7 @@ fn request(command: Command) -> Result<Request, WireError> {
                         reason: ReasonDto::Configuration,
                     }),
                     message: Some(
-                        "managed launch apply requires the desktop lifecycle owner; the CLI cannot keep the child, view and cleanup record alive after it exits. Use launch preview, status, cleanup or discard, or start Play from the desktop app."
+                        "managed launch apply needs a lifecycle owner that outlives this command; the CLI cannot keep the child, view and cleanup record alive after it exits. Use `marduk play` (add --no-wait to return after apply) or start Play from the desktop app; otherwise use launch preview, status, cleanup or discard."
                             .to_owned(),
                     ),
                 });
@@ -679,8 +699,8 @@ mod tests {
             assert_eq!(request.args, json!({ "launchId": "5" }));
         }
 
-        // The CLI cannot own a managed child after it exits, so apply is a typed
-        // route refusal and never reaches a spawn.
+        // Raw apply has no lifecycle owner after the CLI exits; `play` supplies
+        // one, so apply points there and stays a typed refusal.
         let error = request(Command::Launch {
             command: LaunchCommand::Apply {
                 launch_id: "5".to_owned(),
@@ -699,7 +719,7 @@ mod tests {
                 .message
                 .as_deref()
                 .unwrap_or_default()
-                .contains("desktop lifecycle owner")
+                .contains("marduk play")
         );
         assert_eq!(exit_code(&Envelope::error(error), Some(Op::LaunchApply)), 1);
     }
@@ -715,7 +735,7 @@ mod tests {
     }
 
     #[test]
-    fn play_wait_is_optional_and_documented() {
+    fn play_waits_by_default_and_accepts_compatibility_flags() {
         let cli = Cli::try_parse_from([
             "marduk",
             "play",
@@ -724,8 +744,16 @@ mod tests {
             "--at-revision",
             "0",
         ])
-        .expect("play without --wait parses");
-        assert!(matches!(cli.command, Command::Play { wait: false, .. }));
+        .expect("play without flags parses");
+        assert!(matches!(
+            cli.command,
+            Command::Play {
+                wait: false,
+                no_wait: false,
+                ..
+            }
+        ));
+        assert!(play_wait(false, false).expect("default waits"));
 
         let cli = Cli::try_parse_from([
             "marduk",
@@ -737,14 +765,48 @@ mod tests {
             "--wait",
         ])
         .expect("play --wait parses");
-        assert!(matches!(cli.command, Command::Play { wait: true, .. }));
+        assert!(matches!(
+            cli.command,
+            Command::Play {
+                wait: true,
+                no_wait: false,
+                ..
+            }
+        ));
+        assert!(play_wait(true, false).expect("--wait waits"));
+
+        let cli = Cli::try_parse_from([
+            "marduk",
+            "play",
+            "--installation-id",
+            "1",
+            "--at-revision",
+            "0",
+            "--no-wait",
+        ])
+        .expect("play --no-wait parses");
+        assert!(matches!(
+            cli.command,
+            Command::Play {
+                wait: false,
+                no_wait: true,
+                ..
+            }
+        ));
+        assert!(!play_wait(false, true).expect("--no-wait returns after apply"));
+
+        let error = play_wait(true, true).expect_err("both flags are refused");
+        assert_eq!(error.code, Code::InvalidRequest);
 
         let help = match Cli::try_parse_from(["marduk", "play", "--help"]) {
             Ok(_) => panic!("--help is not a runnable command"),
             Err(error) => error,
         };
         assert_eq!(help.kind(), clap::error::ErrorKind::DisplayHelp);
-        assert!(help.to_string().contains("--wait"), "{help}");
+        let help = help.to_string();
+        assert!(help.contains("--no-wait"), "{help}");
+        assert!(help.contains("--wait"), "{help}");
+        assert!(help.contains("default"), "{help}");
     }
 
     #[test]

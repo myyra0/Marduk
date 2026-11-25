@@ -670,7 +670,8 @@ fn cli_managed_launch_apply_is_a_typed_route_refusal() {
     assert_eq!(code(&value), "UnsupportedTarget");
     assert_eq!(value["error"]["detail"]["reason"], json!("Configuration"));
     let message = value["error"]["message"].as_str().unwrap_or_default();
-    assert!(message.contains("desktop lifecycle owner"), "{message}");
+    assert!(message.contains("marduk play"), "{message}");
+    assert!(message.contains("desktop"), "{message}");
     assert!(
         !fixture.app_root().join("views").exists(),
         "a refused CLI apply prepares no view"
@@ -706,6 +707,33 @@ fn cli_managed_launch_apply_is_a_typed_route_refusal() {
 #[test]
 fn cli_play_wait_without_a_selection_refuses_typed() {
     let fixture = Fixture::new();
+    for flag in [vec![], vec!["--wait"], vec!["--no-wait"]] {
+        let mut arguments = vec![
+            "play",
+            "--installation-id",
+            "1",
+            "--at-revision",
+            ZERO_TOKEN,
+            "--json",
+        ];
+        arguments.extend(flag.iter().copied());
+        let output = fixture.run(&arguments);
+        assert_eq!(output.status.code(), Some(1), "{arguments:?}");
+        assert_eq!(
+            code(&envelope(&output)),
+            "TargetUnavailable",
+            "{arguments:?}"
+        );
+        assert!(
+            !fixture.app_root().join("views").exists(),
+            "a refused CLI play {flag:?} prepares no view"
+        );
+    }
+}
+
+#[test]
+fn cli_play_refuses_wait_and_no_wait_together() {
+    let fixture = Fixture::new();
     let output = fixture.run(&[
         "play",
         "--installation-id",
@@ -713,13 +741,14 @@ fn cli_play_wait_without_a_selection_refuses_typed() {
         "--at-revision",
         ZERO_TOKEN,
         "--wait",
+        "--no-wait",
         "--json",
     ]);
-    assert_eq!(output.status.code(), Some(1));
-    assert_eq!(code(&envelope(&output)), "TargetUnavailable");
+    assert_eq!(output.status.code(), Some(2));
+    assert_eq!(code(&envelope(&output)), "InvalidRequest");
     assert!(
         !fixture.app_root().join("views").exists(),
-        "a refused CLI play --wait prepares no view"
+        "a refused CLI play prepares no view"
     );
 }
 
