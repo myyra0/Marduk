@@ -464,6 +464,73 @@ pub(crate) fn resolve_existing_parent<'a>(
     Ok(target)
 }
 
+/// Resolve a target, creating missing empty parent directories beneath the
+/// verified data root. The reviewed parent identity is the directory the
+/// effect will use; a preview may therefore leave empty directories behind.
+pub(crate) fn resolve_or_create_parent<'a>(
+    binding: &'a Binding,
+    path: &RelativePath,
+) -> Result<ResolvedTarget<'a>, RootError> {
+    let mut components: Vec<&str> = path.as_str().split('/').collect();
+    let leaf_planned = components.pop().expect("validated path has a component");
+
+    let mut parents =
+        DirectoryChain::new(binding.data.file.try_clone().map_err(|_| RootError::Io)?);
+    let mut parent_identity = binding.data.identity.clone();
+
+    for component in components {
+        let parent = parents.parent();
+        let name = match single_match(parent, component) {
+            Ok(name) => name,
+            Err(RootError::MissingParent) => {
+                let name = CString::new(component).map_err(|_| RootError::Io)?;
+                let made = unsafe { libc::mkdirat(parent.as_raw_fd(), name.as_ptr(), 0o755) };
+                if made != 0 {
+                    let error = io::Error::last_os_error();
+                    if error.raw_os_error() != Some(libc::EEXIST) {
+                        return Err(match error.raw_os_error() {
+                            Some(libc::ENOENT) | Some(libc::ENOTDIR) => RootError::MissingParent,
+                            Some(libc::ELOOP) | Some(libc::EXDEV) => RootError::OutsideBoundary,
+                            _ => RootError::Io,
+                        });
+                    }
+                }
+                single_match(parent, component)?
+            }
+            Err(error) => return Err(error),
+        };
+        reject_link(parent, &name)?;
+        let opened = open_component(parent, &name)?;
+        let stx = statx_fd(&opened)?;
+        if stx.stx_mode as u32 & libc::S_IFMT != libc::S_IFDIR {
+            return Err(RootError::UnsupportedTarget(UnsupportedReason::ObjectKind));
+        }
+        ensure_within(&binding.data, &opened, &stx)?;
+
+        parent_identity = RootIdentity::from_adapter_evidence(identity_from(&opened, &stx)?);
+        parents.children.push((name.into(), opened));
+    }
+
+    let parent = parents.parent();
+    let leaf = match leaf_matches(parent, leaf_planned)? {
+        Some(name) => {
+            reject_link(parent, &name)?;
+            name
+        }
+        None => leaf_planned.to_owned(),
+    };
+
+    let target = ResolvedTarget {
+        parents,
+        parent_identity,
+        leaf,
+        logical_leaf: leaf_planned.to_owned(),
+        binding,
+    };
+    target.check_chain()?;
+    Ok(target)
+}
+
 pub(crate) fn observe_target(target: &ResolvedTarget<'_>) -> Result<TargetObservation, RootError> {
     observe_target_with_alias(target, false)
 }

@@ -457,3 +457,55 @@ fn unapproved_nested_btrfs_subvolume_is_refused() {
     drop(binding);
     assert!(subvolumes.cleanup(), "failed to clean up Btrfs scratch");
 }
+
+/// Physical deployment may add a directory the vanilla install does not have.
+/// Only the explicit creating resolver does so; the review-only resolver keeps
+/// its MissingParent refusal.
+#[cfg(target_os = "linux")]
+#[test]
+fn creating_resolver_adds_missing_parents_under_the_data_root() {
+    let scratch = scratch();
+    let install = scratch.path().join("game");
+    layout_at(&install);
+    let before = entries(scratch.path());
+
+    {
+        let binding = bind_installation(&install, &LAYOUT).unwrap();
+        assert!(matches!(
+            resolve_existing_parent(&binding, &relative("brandnew/deep/new.dds")),
+            Err(RootError::MissingParent)
+        ));
+        assert_eq!(entries(scratch.path()), before, "review wrote nothing");
+
+        let target =
+            marduk_platform::resolve_or_create_parent(&binding, &relative("brandnew/deep/new.dds"))
+                .unwrap();
+        assert_eq!(target.leaf(), "new.dds");
+        assert!(matches!(
+            observe_target(&target),
+            Ok(TargetObservation::Absent)
+        ));
+        assert!(install.join("Data/brandnew/deep").is_dir());
+    }
+    assert!(matches!(
+        fs::symlink_metadata(install.join("Data/brandnew/deep")).unwrap().file_type(),
+        file_type if file_type.is_dir()
+    ));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn creating_resolver_refuses_a_linked_parent_without_writing_outside() {
+    let scratch = scratch();
+    let install = scratch.path().join("game");
+    layout_at(&install);
+    let outside = scratch.path().join("outside");
+    fs::create_dir(&outside).unwrap();
+    std::os::unix::fs::symlink(&outside, install.join("Data/brandnew")).unwrap();
+    let binding = bind_installation(&install, &LAYOUT).unwrap();
+    assert!(matches!(
+        marduk_platform::resolve_or_create_parent(&binding, &relative("brandnew/deep/new.dds")),
+        Err(RootError::OutsideBoundary)
+    ));
+    assert!(!outside.join("deep").exists());
+}

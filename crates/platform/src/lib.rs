@@ -283,6 +283,17 @@ pub fn resolve_existing_parent<'a>(
     native::resolve_existing_parent(&binding.inner, path).map(|inner| ResolvedTarget { inner })
 }
 
+/// Resolve a target, creating missing empty parent directories beneath the
+/// verified data root. Used by physical deployment so a mod may add a directory
+/// the vanilla install does not contain.
+#[cfg(target_os = "linux")]
+pub fn resolve_or_create_parent<'a>(
+    binding: &'a InstallationBinding,
+    path: &RelativePath,
+) -> Result<ResolvedTarget<'a>, RootError> {
+    native::resolve_or_create_parent(&binding.inner, path).map(|inner| ResolvedTarget { inner })
+}
+
 /// Observe the resolved leaf without following links. `Absent` only ever means
 /// an already-authorized parent has no matching target.
 pub fn observe_target(target: &ResolvedTarget<'_>) -> Result<TargetObservation, RootError> {

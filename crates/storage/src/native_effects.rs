@@ -2059,6 +2059,9 @@ impl DeploymentInputs for NativeEffects {
 
     fn resolve_target(&mut self, target: &TargetFile) -> Result<BoundTarget, RootError> {
         self.binding.verify()?;
+        #[cfg(target_os = "linux")]
+        let resolved = marduk_platform::resolve_or_create_parent(&self.binding, &target.relative)?;
+        #[cfg(not(target_os = "linux"))]
         let resolved = marduk_platform::resolve_existing_parent(&self.binding, &target.relative)?;
         Ok(BoundTarget {
             target: target.clone(),

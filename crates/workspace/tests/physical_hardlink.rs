@@ -1056,3 +1056,74 @@ fn edited_inputs_refuse_reviewed_hardlink_plan() {
     assert_eq!(status["pending"], Value::Null);
     assert_eq!(status["activeGenerationId"], Value::Null);
 }
+
+/// A mod may add a top-level directory the vanilla install does not contain.
+/// The reviewed plan names the created parent; apply publishes the file and
+/// Restore removes it. Empty created directories remain (recorded residual).
+#[test]
+#[ignore = "requires TMPDIR on Btrfs"]
+fn deploy_creates_missing_parent_directories_and_restore_removes_the_file() {
+    let mut fixture = Fixture::new();
+    fixture.setup();
+    let relative = "brandnew/deep/new.dds";
+    let zip = fixture.temp.path().join("new-parent.zip");
+    fs::write(
+        &zip,
+        ClassicZip::new(&[Record::file(relative.as_bytes(), b"new\n")]).bytes,
+    )
+    .unwrap();
+    let at_revision = fixture.token();
+    let profile = fixture.status()["profile"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let prepared = expect_ok(fixture.send(json!({
+        "op": "import_preview",
+        "args": {
+            "archive": zip.to_str().unwrap(),
+            "profileId": profile,
+            "at": at_revision,
+            "target": { "kind": "append", "name": "NewParent" },
+        },
+    })));
+    let imported = expect_ok(fixture.send(json!({
+        "op": "import_apply",
+        "args": { "importId": prepared["id"] },
+    })));
+    let ordered = expect_ok(fixture.send(json!({
+        "op": "order",
+        "args": {
+            "atRevision": imported["revision"],
+            "memberIds": [imported["members"][0]["id"].as_str().unwrap()],
+        },
+    })));
+    let revision = ordered["revision"].as_str().unwrap().to_owned();
+    assert!(!fixture.target("brandnew").exists());
+
+    let preview = fixture.preview(&revision);
+    assert_eq!(
+        preview["files"],
+        json!([{ "target": { "role": "data", "path": relative }, "winner": imported["members"][0]["id"], "candidates": [imported["members"][0]["id"]], "needsBackup": false }])
+    );
+    fixture.apply(&preview);
+
+    let published = fixture.target(relative);
+    assert_eq!(fs::read(&published).unwrap(), b"new\n");
+    let source = library_payload(&fixture.app, relative);
+    assert_eq!(identity(&published), identity(&source));
+    assert_eq!(
+        fs::read(fixture.target("textures/untouched.txt")).unwrap(),
+        b"keep\n"
+    );
+
+    expect_ok(fixture.restore());
+    assert!(!published.exists());
+    assert_eq!(
+        fs::read(fixture.target("textures/untouched.txt")).unwrap(),
+        b"keep\n"
+    );
+    assert!(
+        fixture.target("brandnew/deep").is_dir(),
+        "empty parent remains"
+    );
+}
