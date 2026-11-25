@@ -18,8 +18,7 @@ use windows_sys::Win32::Storage::FileSystem::{
 use windows_sys::Win32::System::IO::OVERLAPPED;
 
 use crate::GateError;
-use marduk_core::qualification::{Capability, Os, Route, VolumeClass, available};
-use marduk_core::root_identity::RootError;
+use marduk_core::qualification::{Capability, Os, Route, available};
 
 /// Stable lock object for one application-owned root.
 #[derive(Debug)]
@@ -1644,6 +1643,19 @@ mod root {
         open_selection(path, true).map(|mut chain| chain.pop().expect("pinned root").file)
     }
 
+    /// Open an existing regular file read-only without following a reparse
+    /// point. A directory or reparse point is refused before any read.
+    pub(crate) fn open_private_file(path: &Path) -> Result<File, RootError> {
+        let text = path.to_str().ok_or(RootError::TargetUnavailable)?;
+        let file = open_path_shared(text, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE)
+            .map_err(|_| RootError::TargetUnavailable)?;
+        let metadata = file.metadata().map_err(|_| RootError::Io)?;
+        if !metadata.is_file() {
+            return Err(RootError::TargetUnavailable);
+        }
+        Ok(file)
+    }
+
     pub(crate) fn open_private_child_directory(
         parent: &File,
         name: &str,
@@ -1652,6 +1664,20 @@ mod root {
             return Err(RootError::TargetUnavailable);
         }
         open_private_directory(Path::new(&join(&final_path(parent)?, name)))
+    }
+
+    /// Open an existing child directory without creating it, so a read of a
+    /// missing registration is a refusal rather than a `CreateDirectory`.
+    pub(crate) fn open_private_child_directory_existing(
+        parent: &File,
+        name: &str,
+    ) -> Result<File, RootError> {
+        if !ordinary_component(name) {
+            return Err(RootError::TargetUnavailable);
+        }
+        let path = join(&final_path(parent)?, name);
+        open_path_shared(&path, DIRECTORY_ACCESS, PIN_SHARE)
+            .map_err(|_| RootError::TargetUnavailable)
     }
 
     pub(crate) fn private_child_path(parent: &File, name: &str) -> Result<PathBuf, RootError> {
@@ -2846,9 +2872,9 @@ mod root {
 pub(crate) use root::{
     Binding, PrivateFile, ResolvedTarget, StagedDirectory, StagingTree, bind_installation,
     directory_identity, fingerprint_path, observe_target, open_or_create_private_file,
-    open_private_child_directory, open_private_directory, private_child_path, reopen_installation,
-    resolve_existing_parent, staged_entry_is_private, staging_volume_qualified,
-    verify_private_directory, volume_class,
+    open_private_child_directory, open_private_child_directory_existing, open_private_directory,
+    open_private_file, private_child_path, reopen_installation, resolve_existing_parent,
+    staged_entry_is_private, staging_volume_qualified, verify_private_directory, volume_class,
 };
 
 /// Product library import on Windows is answered by the record: it needs the

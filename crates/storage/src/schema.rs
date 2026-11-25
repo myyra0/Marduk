@@ -16,7 +16,7 @@ pub(crate) const ROOT_LOCK_FILE: &str = "root.lock";
 /// Cross-client lease for private-launch records. It never blocks a physical
 /// deployment lease; the two record kinds own different work.
 pub(crate) const VIEW_LOCK_FILE: &str = "views.lock";
-pub(crate) const MIGRATION_VERSION: i64 = 7;
+pub(crate) const MIGRATION_VERSION: i64 = 8;
 
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 const SCHEMA_V1: &str = include_str!("../migrations/0001_library.sql");
@@ -26,6 +26,10 @@ const SCHEMA_V4: &str = include_str!("../migrations/0004_private_views.sql");
 const SCHEMA_V5: &str = include_str!("../migrations/0005_usvfs_mode.sql");
 const SCHEMA_V6: &str = include_str!("../migrations/0006_launch_binding.sql");
 const SCHEMA_V7: &str = include_str!("../migrations/0007_plan_settings.sql");
+/// No statement: version 8 is the fresh M2 layout built by scripts 1 through 7.
+/// It records that the catalog was created for editable profile documents and
+/// direct mod folders, and it has no conversion from an earlier layout.
+const SCHEMA_V8: &str = "-- fresh M2 file-backed layout (no migration statement)";
 /// Additive recovery records that are re-applied on every open. The script
 /// must stay idempotent (`IF NOT EXISTS`, guarded copies) because it is not
 /// version-gated; the schema version stays at 2.
@@ -39,21 +43,46 @@ impl From<rusqlite::Error> for SchemaError {
     }
 }
 
-/// Configure, migrate to the current schema, seed the profile row and read the
-/// PRAGMAs back from the live connection.
+/// Configure, migrate to the current schema and read the PRAGMAs back from the
+/// live connection.
+///
+/// Only an empty catalog or a catalog already written by this layout is
+/// accepted. A previous layout is refused before configuration, so the refused
+/// file and its directory are left byte-for-byte as they were: no WAL switch, no
+/// shared-memory sidecar, no migration.
 pub(crate) fn prepare(connection: &mut Connection) -> Result<[u8; 16], SchemaError> {
+    admit_layout(connection)?;
     configure(connection)?;
     let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
     migrate(&transaction)?;
     transaction.execute_batch(RECOVERY_PROOFS)?;
-    transaction.execute(
-        "INSERT INTO profiles (id, revision) VALUES (1, 0) ON CONFLICT (id) DO NOTHING",
-        [],
-    )?;
     let id = catalog_id(&transaction)?;
     transaction.commit()?;
     verify_pragmas(connection)?;
     Ok(id)
+}
+
+/// Whether this file is a catalog this build may own.
+///
+/// `user_version` 0 with no user objects is a new catalog. Version 8 is this
+/// layout. Everything else is a previous layout and is refused untouched.
+fn admit_layout(connection: &Connection) -> Result<(), SchemaError> {
+    let version = user_version(connection)?;
+    if version == MIGRATION_VERSION {
+        return Ok(());
+    }
+    if version != 0 {
+        return Err(SchemaError);
+    }
+    let objects: i64 = connection.query_row(
+        "SELECT count(*) FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%'",
+        [],
+        |row| row.get(0),
+    )?;
+    if objects != 0 {
+        return Err(SchemaError);
+    }
+    Ok(())
 }
 
 fn catalog_id(transaction: &Connection) -> Result<[u8; 16], SchemaError> {
@@ -140,6 +169,11 @@ fn migrate(connection: &Connection) -> Result<(), SchemaError> {
     if version < 7 {
         connection.execute_batch(SCHEMA_V7)?;
         connection.pragma_update(None, "user_version", 7)?;
+    }
+
+    if version < 8 {
+        connection.execute_batch(SCHEMA_V8)?;
+        connection.pragma_update(None, "user_version", 8)?;
     }
 
     if user_version(connection)? != MIGRATION_VERSION {

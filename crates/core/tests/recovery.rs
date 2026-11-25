@@ -4,7 +4,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind, panic_any, resume_unwind};
 use std::rc::Rc;
 
 use marduk_core::deployment::*;
-use marduk_core::ids::{InstalledRevisionId, MemberId, ProfileId, ProfileRevision};
+use marduk_core::ids::{InstalledRevisionId, MemberId, ModId, ProfileId, ProfileRevision};
 use marduk_core::profiles::{ProfileMember, ProfileSnapshot};
 use marduk_core::recovery::*;
 use marduk_core::resolve::ResolvedInputs;
@@ -123,7 +123,7 @@ enum Mutation {
 struct Effects {
     visible: Namespace,
     durable: Namespace,
-    sources: BTreeMap<(InstalledRevisionId, String), &'static [u8]>,
+    sources: BTreeMap<(ModId, String), &'static [u8]>,
     volume: u8,
     extra_parent_exists: bool,
     revision: ProfileRevision,
@@ -156,15 +156,15 @@ impl Effects {
             durable: visible.clone(),
             visible,
             sources: BTreeMap::from([
-                ((InstalledRevisionId::new(1), CREATED.into()), ONLY_A),
-                ((InstalledRevisionId::new(1), WINNER.into()), A),
-                ((InstalledRevisionId::new(1), MISSING.into()), A),
-                ((InstalledRevisionId::new(2), WINNER.into()), B),
-                ((InstalledRevisionId::new(2), MISSING.into()), B),
+                ((ModId::new(1), CREATED.into()), ONLY_A),
+                ((ModId::new(1), WINNER.into()), A),
+                ((ModId::new(1), MISSING.into()), A),
+                ((ModId::new(2), WINNER.into()), B),
+                ((ModId::new(2), MISSING.into()), B),
             ]),
             volume: 1,
             extra_parent_exists: false,
-            revision: ProfileRevision::new(7),
+            revision: ProfileRevision::from_u64(7),
             next_ino: 100,
             root_gate: Rc::default(),
             reads: 0,
@@ -355,18 +355,15 @@ impl DeploymentInputs for Effects {
         Ok(self.revision)
     }
 
-    fn source(
-        &mut self,
-        installed: InstalledRevisionId,
-        path: &RelativePath,
-    ) -> Result<SourceRef, DeployError> {
+    fn source(&mut self, mod_id: ModId, path: &RelativePath) -> Result<SourceRef, DeployError> {
         let bytes = *self
             .sources
-            .get(&(installed, path.as_str().into()))
+            .get(&(mod_id, path.as_str().into()))
             .ok_or(DeployError::StalePlan)?;
         Ok(SourceRef {
-            installed,
+            mod_id,
             path: path.clone(),
+            identity: marduk_core::deployment::synthetic_source_identity(),
             sha256: digest(bytes),
             len: bytes.len() as u64,
         })
@@ -434,10 +431,10 @@ impl CopyEffects for Effects {
         let staged_file = match &spec.output {
             StepOutput::Absent => None,
             StepOutput::Source(source) => {
-                let got = self.source(source.installed, &source.path)?;
+                let got = self.source(source.mod_id, &source.path)?;
                 assert_eq!((source.sha256, source.len), (got.sha256, got.len));
                 Some(File::new(
-                    self.sources[&(source.installed, source.path.as_str().into())],
+                    self.sources[&(source.mod_id, source.path.as_str().into())],
                     0,
                 ))
             }
@@ -655,6 +652,7 @@ impl Journal for Ledger {
         &mut self,
         profile: ProfileId,
         revision: ProfileRevision,
+        inventory: Option<[u8; 32]>,
         installation: RootIdentity,
         data: RootIdentity,
         mode: DeploymentMode,
@@ -666,6 +664,7 @@ impl Journal for Ledger {
             id,
             profile,
             revision,
+            inventory,
             installation,
             data,
             mode,
@@ -951,28 +950,26 @@ impl Fixture {
             effects: Effects::new(),
             profile: ProfileSnapshot {
                 id: ProfileId::new(1),
-                revision: ProfileRevision::new(7),
+                revision: ProfileRevision::from_u64(7),
                 members: vec![
                     ProfileMember {
                         id: MemberId::new(1),
-                        installed: InstalledRevisionId::new(1),
+                        mod_id: ModId::new(1),
                         enabled: true,
                     },
                     ProfileMember {
                         id: MemberId::new(2),
-                        installed: InstalledRevisionId::new(2),
+                        mod_id: ModId::new(2),
                         enabled: true,
                     },
                 ],
             },
             inputs: ResolvedInputs {
                 manifests: BTreeMap::from([
-                    (
-                        InstalledRevisionId::new(1),
-                        vec![target(winner), target(CREATED)],
-                    ),
-                    (InstalledRevisionId::new(2), vec![target(winner)]),
+                    (ModId::new(1), vec![target(winner), target(CREATED)]),
+                    (ModId::new(2), vec![target(winner)]),
                 ]),
+                inventory: None,
             },
         }
     }
@@ -997,10 +994,7 @@ impl Fixture {
                 .collect::<Vec<_>>(),
             [CREATED, WINNER]
         );
-        assert_eq!(
-            plan.intents[1].source.installed,
-            InstalledRevisionId::new(2)
-        );
+        assert_eq!(plan.intents[1].source.mod_id, ModId::new(2));
         assert!(matches!(plan.intents[0].original, PreState::Absent));
         assert!(
             matches!(&plan.intents[1].original, PreState::Regular(f) if *f == File::new(BASE, 10).fingerprint)
@@ -1133,17 +1127,11 @@ impl Fixture {
             assert_eq!(ns.public[OUTSIDE], File::new(b"user\n", 12));
         }
         assert_eq!(
-            self.effects.sources[&(InstalledRevisionId::new(1), CREATED.into())],
+            self.effects.sources[&(ModId::new(1), CREATED.into())],
             ONLY_A
         );
-        assert_eq!(
-            self.effects.sources[&(InstalledRevisionId::new(1), WINNER.into())],
-            A
-        );
-        assert_eq!(
-            self.effects.sources[&(InstalledRevisionId::new(2), WINNER.into())],
-            B
-        );
+        assert_eq!(self.effects.sources[&(ModId::new(1), WINNER.into())], A);
+        assert_eq!(self.effects.sources[&(ModId::new(2), WINNER.into())], B);
     }
 
     fn mutations(&self, expected: &[(Mutation, &str)]) {
@@ -1278,7 +1266,7 @@ fn cut_after_publish_before_ack() {
         &[(CREATED, StepPhase::Undone), (WINNER, StepPhase::Undone)],
     );
     // Replaying even a stale, now-unavailable plan returns the terminal claim.
-    f.effects.revision = ProfileRevision::new(8);
+    f.effects.revision = ProfileRevision::from_u64(8);
     f.effects.volume = 2;
     let status = f.commit(plan).unwrap();
     assert_eq!(
@@ -1399,7 +1387,7 @@ fn committed_before_reply_does_not_reapply() {
     f.original_backup(committed.id);
     f.files(Some(ONLY_A), B);
     f.boot(); // caller never saw the response; retry across a restart
-    f.effects.revision = ProfileRevision::new(8);
+    f.effects.revision = ProfileRevision::from_u64(8);
     f.effects.volume = 2;
     let replay = f.commit(plan).unwrap();
     assert_eq!(
@@ -1418,7 +1406,7 @@ fn restore_twice_is_noop() {
     let mut f = Fixture::new(WINNER);
     let deploy = f.deploy();
     let original = f.original_backup(deploy.id);
-    f.effects.revision = ProfileRevision::new(8);
+    f.effects.revision = ProfileRevision::from_u64(8);
     let restore = f.cut_restore();
     f.root_state(Some(restore), deploy.generation);
     f.steps(

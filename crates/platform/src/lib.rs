@@ -104,6 +104,22 @@ pub fn open_private_child_directory(
     native::open_private_child_directory(parent, name)
 }
 
+/// Open an existing application-owned regular file without following a link.
+pub fn open_private_file(path: &Path) -> Result<std::fs::File, RootError> {
+    native::open_private_file(path)
+}
+
+/// Open an existing application-owned child directory without creating it.
+///
+/// A read path uses this so a missing registered directory is a typed refusal
+/// rather than a silent creation under the catalog.
+pub fn open_private_child_directory_existing(
+    parent: &std::fs::File,
+    name: &str,
+) -> Result<std::fs::File, RootError> {
+    native::open_private_child_directory_existing(parent, name)
+}
+
 /// Open or create a chain of application-owned child directories beneath a
 /// pinned parent, refusing a link at any component.
 ///

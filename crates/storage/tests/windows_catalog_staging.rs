@@ -28,7 +28,7 @@ fn zip() -> Vec<u8> {
 fn append() -> BeginImport {
     BeginImport {
         profile: ProfileId::new(1),
-        expected_revision: ProfileRevision::new(0),
+        expected_revision: ProfileRevision::from_u64(0),
         target: ImportTarget::Append {
             display_name: "NTFS".into(),
         },

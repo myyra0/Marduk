@@ -115,11 +115,7 @@ impl DeploymentInputs for EditAfterDetach<'_> {
     fn profile_revision(&mut self, _: ProfileId) -> Result<ProfileRevision, DeployError> {
         unreachable!()
     }
-    fn source(
-        &mut self,
-        _: InstalledRevisionId,
-        _: &RelativePath,
-    ) -> Result<SourceRef, DeployError> {
+    fn source(&mut self, _: ModId, _: &RelativePath) -> Result<SourceRef, DeployError> {
         unreachable!()
     }
 }

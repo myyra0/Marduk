@@ -15,7 +15,7 @@ CREATE TABLE private_views_v5 (
     data BLOB NOT NULL,
     game_key TEXT NOT NULL,
     profile_id INTEGER NOT NULL REFERENCES profiles (id),
-    revision INTEGER NOT NULL CHECK (revision >= 0),
+    revision BLOB NOT NULL CHECK (length(revision) = 32),
     mode TEXT NOT NULL CHECK (mode IN ('linux_private_view', 'windows_usvfs')),
     executable_kind TEXT NOT NULL CHECK (executable_kind IN ('game', 'tool')),
     executable BLOB NOT NULL,

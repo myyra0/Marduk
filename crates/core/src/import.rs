@@ -80,6 +80,26 @@ pub enum ImportError {
     ImportNotPrepared,
     StageChanged,
     StageUnavailable,
+    /// The bound profile's app lock refuses an edit or publication.
+    ProfileLocked,
+    /// A recorded operation, active generation or unresolved private launch
+    /// still names the profile.
+    ProfileInUse,
+    /// A registered profile document is missing, malformed or carries an
+    /// unknown field. The display path names the document to look at.
+    InvalidProfileFile {
+        path: String,
+    },
+    /// The new document was published but could not be confirmed by a reread.
+    /// The previous bytes are retained at `retained_output`.
+    ProfileUncertain {
+        path: String,
+        retained_output: String,
+    },
+    /// The requested mutation has no current implementation.
+    UnsupportedTarget,
+    /// The request names an unknown or out-of-scope resource.
+    InvalidRequest,
     Archive(ArchiveError),
     Storage,
 }
@@ -88,6 +108,9 @@ pub enum ImportError {
 pub enum ProfileEditError {
     StalePlan,
     InvalidOrder,
+    InvalidRequest,
+    ProfileLocked,
+    ProfileInUse,
     Busy,
     Storage,
 }

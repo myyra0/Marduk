@@ -155,7 +155,7 @@ pub struct NewPrivateView {
     pub data: RootIdentity,
     pub game_key: String,
     pub profile_id: u64,
-    pub revision: u64,
+    pub revision: [u8; 32],
     /// The route this launch is bound to: `linux_private_view` or `windows_usvfs`.
     pub mode: String,
     pub executable_kind: String,
@@ -181,7 +181,7 @@ pub struct PrivateViewRecord {
     pub data: RootIdentity,
     pub game_key: String,
     pub profile_id: u64,
-    pub revision: u64,
+    pub revision: [u8; 32],
     pub executable_kind: String,
     pub executable: PathBuf,
     pub working_directory: PathBuf,
@@ -281,7 +281,7 @@ impl PrivateViewStore {
                     encode_root(&new.data).as_slice(),
                     new.game_key,
                     sql_id(new.profile_id)?,
-                    sql_nonnegative(new.revision)?,
+                    new.revision.as_slice(),
                     new.mode,
                     new.executable_kind,
                     encode_locator(&new.executable).as_slice(),
@@ -609,7 +609,7 @@ struct RawRecord {
     data: Vec<u8>,
     game_key: String,
     profile_id: i64,
-    revision: i64,
+    revision: Vec<u8>,
     executable_kind: String,
     executable: Vec<u8>,
     working_directory: Vec<u8>,
@@ -656,7 +656,7 @@ impl RawRecord {
             data: decode_root(&self.data)?,
             game_key: self.game_key,
             profile_id: positive(self.profile_id)?,
-            revision: nonnegative(self.revision)?,
+            revision: self.revision.try_into().map_err(|_| DeployError::Io)?,
             executable_kind: self.executable_kind,
             executable: decode_locator(&self.executable).ok_or(DeployError::Io)?,
             working_directory: decode_locator(&self.working_directory).ok_or(DeployError::Io)?,
@@ -708,20 +708,12 @@ fn sql_id(value: u64) -> Result<i64, DeployError> {
     Ok(value as i64)
 }
 
-fn sql_nonnegative(value: u64) -> Result<i64, DeployError> {
-    i64::try_from(value).map_err(|_| DeployError::Io)
-}
-
 fn positive(value: i64) -> Result<u64, DeployError> {
     let value = u64::try_from(value).map_err(|_| DeployError::Io)?;
     if value == 0 {
         return Err(DeployError::Io);
     }
     Ok(value)
-}
-
-fn nonnegative(value: i64) -> Result<u64, DeployError> {
-    u64::try_from(value).map_err(|_| DeployError::Io)
 }
 
 fn timestamp() -> String {

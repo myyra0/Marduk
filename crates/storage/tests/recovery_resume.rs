@@ -6,7 +6,7 @@ use std::path::Path;
 use std::rc::Rc;
 
 use marduk_core::deployment::*;
-use marduk_core::ids::{InstalledRevisionId, ProfileId, ProfileRevision};
+use marduk_core::ids::{InstalledRevisionId, ModId, ProfileId, ProfileRevision};
 use marduk_core::recovery::*;
 use marduk_core::root_identity::{
     FileMetadata, Fingerprint, NativeIdentity, RootError, RootIdentity,
@@ -61,7 +61,8 @@ fn bound() -> BoundTarget {
 
 fn source_ref() -> SourceRef {
     SourceRef {
-        installed: InstalledRevisionId::new(1),
+        mod_id: ModId::new(1),
+        identity: marduk_core::deployment::synthetic_source_identity(),
         path: RelativePath::parse(FILE).unwrap(),
         sha256: Sha256::digest(POST).into(),
         len: POST.len() as u64,
@@ -70,25 +71,15 @@ fn source_ref() -> SourceRef {
 
 fn fixture_v1() -> TempDir {
     let dir = tempfile::tempdir().unwrap();
+    {
+        let mut catalog = marduk_storage::Catalog::open(dir.path()).unwrap();
+        catalog.proof_seed_installation();
+        catalog.create_profile(1, "Fixture", &[]).unwrap();
+    }
     let db = Connection::open(dir.path().join("catalog.sqlite3")).unwrap();
-    db.execute_batch(include_str!("../migrations/0001_library.sql"))
-        .unwrap();
-    db.execute_batch(
-        "PRAGMA foreign_keys = ON;
-         PRAGMA user_version = 1;
-         INSERT INTO profiles (id, revision) VALUES (1, 7);
-         INSERT INTO imports
-             (id, profile_id, expected_revision, target, display_name, state, owner, archive_sha, result_revision)
-             VALUES (1, 1, 6, 'append', 'fixture', 'committed', x'01', zeroblob(32), 7);
-         INSERT INTO installed_revisions (id) VALUES (1);
-         INSERT INTO members (id, profile_id, ordinal, installed_id, enabled, display_name)
-             VALUES (1, 1, 0, 1, 1, 'fixture');",
-    )
-    .unwrap();
     db.execute(
-        "INSERT INTO revision_files (revision_id, ordinal, role, path, len, sha)
-         VALUES (1, 0, 'data', ?1, ?2, ?3)",
-        rusqlite::params![FILE, POST.len() as i64, Sha256::digest(POST).as_slice()],
+        "INSERT INTO mods (id, directory_identity) VALUES (1, x'01')",
+        [],
     )
     .unwrap();
     dir
@@ -121,7 +112,7 @@ struct MemEffects {
     backups: BTreeMap<BackupRef, MemFile>,
     receipts: BTreeMap<BackupRef, MemFile>,
     prepared: BTreeMap<(OperationId, u32, StepDirection), PreparedStep>,
-    sources: BTreeMap<(InstalledRevisionId, String), Vec<u8>>,
+    sources: BTreeMap<(ModId, String), Vec<u8>>,
     next_ino: u8,
     revision: ProfileRevision,
     fault: Option<Fault>,
@@ -145,12 +136,9 @@ impl MemEffects {
             backups: BTreeMap::new(),
             receipts: BTreeMap::new(),
             prepared: BTreeMap::new(),
-            sources: BTreeMap::from([(
-                (InstalledRevisionId::new(1), FILE.to_owned()),
-                POST.to_vec(),
-            )]),
+            sources: BTreeMap::from([((ModId::new(1), FILE.to_owned()), POST.to_vec())]),
             next_ino: 100,
-            revision: ProfileRevision::new(7),
+            revision: ProfileRevision::from_u64(7),
             fault: None,
             mutations: 0,
             root_gate: Rc::default(),
@@ -305,18 +293,15 @@ impl DeploymentInputs for MemEffects {
         Ok(self.revision)
     }
 
-    fn source(
-        &mut self,
-        installed: InstalledRevisionId,
-        path: &RelativePath,
-    ) -> Result<SourceRef, DeployError> {
+    fn source(&mut self, mod_id: ModId, path: &RelativePath) -> Result<SourceRef, DeployError> {
         let bytes = self
             .sources
-            .get(&(installed, path.as_str().to_owned()))
+            .get(&(mod_id, path.as_str().to_owned()))
             .ok_or(DeployError::StalePlan)?;
         Ok(SourceRef {
-            installed,
+            mod_id,
             path: path.clone(),
+            identity: marduk_core::deployment::synthetic_source_identity(),
             sha256: Sha256::digest(bytes).into(),
             len: bytes.len() as u64,
         })
@@ -366,7 +351,7 @@ impl CopyEffects for MemEffects {
             StepOutput::Source(source) => Some(MemFile {
                 bytes: self
                     .sources
-                    .get(&(source.installed, source.path.as_str().to_owned()))
+                    .get(&(source.mod_id, source.path.as_str().to_owned()))
                     .ok_or(DeployError::StalePlan)?
                     .clone(),
                 fingerprint: fingerprint(POST, 0),
@@ -492,7 +477,8 @@ fn save_plan(journal: &mut OperationJournal) -> DeploymentPlan {
     journal
         .save_plan(
             ProfileId::new(1),
-            ProfileRevision::new(7),
+            ProfileRevision::from_u64(7),
+            None,
             root(1),
             root(2),
             marduk_core::deployment::DeploymentMode::Copy,
@@ -873,7 +859,8 @@ fn interrupted_zero_step_deploy_rolls_back_and_releases_the_lease() {
     let empty = journal
         .save_plan(
             ProfileId::new(1),
-            ProfileRevision::new(7),
+            ProfileRevision::from_u64(7),
+            None,
             root(1),
             root(2),
             marduk_core::deployment::DeploymentMode::Copy,

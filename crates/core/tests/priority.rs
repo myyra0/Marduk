@@ -1,5 +1,5 @@
 use marduk_core::{
-    ids::{InstalledRevisionId, MemberId, ProfileId, ProfileRevision},
+    ids::{MemberId, ModId, ProfileId, ProfileRevision},
     profiles::{ProfileMember, ProfileSnapshot},
     resolve::{ResolveError, ResolvedEntry, ResolvedFiles, ResolvedInputs, resolve_files},
     targets::{PathError, PathViolation, RelativePath, RootRole, TargetFile},
@@ -16,7 +16,7 @@ const Z_LAST: &str = "Textures/Z-last.dds";
 fn member(id: u64, installed: u64, enabled: bool) -> ProfileMember {
     ProfileMember {
         id: MemberId::new(id),
-        installed: InstalledRevisionId::new(installed),
+        mod_id: ModId::new(installed),
         enabled,
     }
 }
@@ -24,7 +24,7 @@ fn member(id: u64, installed: u64, enabled: bool) -> ProfileMember {
 fn profile(members: Vec<ProfileMember>) -> ProfileSnapshot {
     ProfileSnapshot {
         id: ProfileId::new(3),
-        revision: ProfileRevision::new(13),
+        revision: ProfileRevision::from_u64(13),
         members,
     }
 }
@@ -41,9 +41,10 @@ fn inputs(manifests: &[(u64, &[&str])]) -> ResolvedInputs {
                         relative: RelativePath::parse(path).expect("valid fixture path"),
                     })
                     .collect();
-                (InstalledRevisionId::new(installed), targets)
+                (ModId::new(installed), targets)
             })
             .collect(),
+        inventory: None,
     }
 }
 
@@ -57,7 +58,7 @@ fn assert_entry(entry: &ResolvedEntry, target: &str, candidates: &[(u64, u64, &s
     let actual: Vec<_> = entry
         .candidates
         .iter()
-        .map(|c| (c.member.get(), c.installed.get(), data_path(&c.input)))
+        .map(|c| (c.member.get(), c.mod_id.get(), data_path(&c.input)))
         .collect();
     assert_eq!(actual.as_slice(), candidates, "candidates for {target}");
 }
@@ -141,14 +142,14 @@ fn same_mod_alias_is_invalid_but_overlap_is_allowed() {
             "{error:?}"
         );
         let ResolveError::AliasedEntries {
-            installed,
+            mod_id,
             first,
             second,
         } = error
         else {
             unreachable!();
         };
-        assert_eq!(installed.get(), A_REV);
+        assert_eq!(mod_id.get(), A_REV);
         assert_eq!(data_path(&first), CAPITALIZED);
         assert_eq!(data_path(&second), second_path);
     }

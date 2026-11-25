@@ -1,6 +1,6 @@
 //! Ordered profile membership snapshot. The vector is low to high priority.
 
-use crate::ids::{InstalledRevisionId, MemberId, ProfileId, ProfileRevision};
+use crate::ids::{MemberId, ModId, ProfileId, ProfileRevision};
 
 #[derive(Clone, Debug)]
 pub struct ProfileSnapshot {
@@ -12,6 +12,7 @@ pub struct ProfileSnapshot {
 #[derive(Clone, Debug)]
 pub struct ProfileMember {
     pub id: MemberId,
-    pub installed: InstalledRevisionId,
+    /// The shared editable folder this row deploys from.
+    pub mod_id: ModId,
     pub enabled: bool,
 }

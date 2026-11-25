@@ -1,8 +1,10 @@
-//! SQLite-backed immutable library catalog.
+//! SQLite-backed catalog for registrations, selections, import receipts and
+//! publication results.
 //!
-//! One local catalog owns profiles, installed revisions, staged imports and
-//! recorded publication results. Payload bytes stay under `revisions/<id>/`;
-//! the catalog changes visibility, never payload paths.
+//! Current profile state lives in `profiles/<id>/{profile.toml,modlist.toml}`
+//! and payload lives directly in `mods/<id>/`. This catalog registers the
+//! stable identities, owns the import protocol and records immutable evidence;
+//! it never mirrors editable membership, order, names or enabled bits.
 
 use std::collections::{BTreeMap, BTreeSet};
 #[cfg(test)]
@@ -18,7 +20,7 @@ use std::io::Write as _;
 
 #[cfg(test)]
 use marduk_archive::{M1_ZIP_LIMITS, admit_zip};
-use marduk_core::ids::{InstalledRevisionId, MemberId, ProfileId, ProfileRevision};
+use marduk_core::ids::{InstalledRevisionId, MemberId, ModId, ProfileId, ProfileRevision};
 #[cfg(test)]
 use marduk_core::import::ArchiveError;
 use marduk_core::import::{
@@ -34,11 +36,16 @@ use marduk_core::targets::RelativePath;
 use marduk_core::targets::{RootRole, TargetFile};
 use marduk_platform::library_stage::NativeStage;
 use marduk_platform::{GateError, WriterGate, WriterGuard};
-use rusqlite::{
-    Connection, OpenFlags, OptionalExtension, Transaction, TransactionBehavior, params,
-};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
 #[cfg(test)]
 use sha2::{Digest, Sha256};
+
+use crate::mod_folders::{MODS_DIR, ModFolderError, ModInventory};
+use crate::profile_files::{
+    Document, LOADORDER_FILE, MODLIST_FILE, ModlistDocument, PROFILE_FILE, PROFILES_DIR,
+    ProfileDocument, ProfileFileError, Row, StagedProfileDir, read_modlist, read_profile,
+    revision_token, validate_name, write_modlist, write_profile,
+};
 
 #[cfg(test)]
 mod boundary_tests;
@@ -52,7 +59,6 @@ mod manifest_tests;
 mod stage_tests;
 
 const REVISIONS_DIR: &str = "revisions";
-#[cfg(test)]
 const PAYLOAD_DIR: &str = "payload";
 #[cfg(test)]
 const ARCHIVE_FILE: &str = "archive.zip";
@@ -119,7 +125,7 @@ pub struct Catalog {
     root: PathBuf,
     id: [u8; 16],
     /// Pins the verified app-owned directory for this catalog's lifetime.
-    _root_handle: File,
+    root_handle: File,
     /// Pins the catalog leaf so a later reopen cannot substitute it.
     _catalog: marduk_platform::PrivateFile,
     connection: Connection,
@@ -135,11 +141,9 @@ impl Catalog {
     pub fn open(root: &Path) -> Result<Self, ImportError> {
         // Prove the app-owned root before creating anything beneath it. The
         // handle refuses a final symlink/junction, so a redirect cannot turn a
-        // later `revisions/`, lock or SQLite write into a game-tree write.
+        // later `profiles/`, `mods/`, lock or SQLite write into a game-tree write.
         let root_handle =
             marduk_platform::open_private_directory(root).map_err(|_| ImportError::Storage)?;
-        marduk_platform::open_private_child_directory(&root_handle, REVISIONS_DIR)
-            .map_err(|_| ImportError::Storage)?;
 
         let gate =
             WriterGate::open_at(&root_handle, crate::schema::LOCK_FILE).map_err(gate_error)?;
@@ -163,16 +167,25 @@ impl Catalog {
         // The SQLite pathname cannot consume the descriptor, so re-prove that
         // it still names the pinned directory after the open.
         verify_root_path(root, &root_handle).map_err(|_| ImportError::Storage)?;
+        // A previous layout is refused here, before any directory is created or
+        // the connection is configured. The refused tree keeps its bytes.
         let id = crate::schema::prepare(&mut connection).map_err(|_| ImportError::Storage)?;
         catalog
             .verify(&root_handle)
             .map_err(|_| ImportError::Storage)?;
         verify_root_path(root, &root_handle).map_err(|_| ImportError::Storage)?;
 
+        // Private staging, editable profile documents and direct mod folders are
+        // app-owned siblings under the same pinned root.
+        for directory in [REVISIONS_DIR, PROFILES_DIR, MODS_DIR] {
+            marduk_platform::open_private_child_directory(&root_handle, directory)
+                .map_err(|_| ImportError::Storage)?;
+        }
+
         Ok(Self {
             root: root.to_path_buf(),
             id,
-            _root_handle: root_handle,
+            root_handle,
             _catalog: catalog,
             connection,
             gate,
@@ -207,99 +220,796 @@ impl Catalog {
         self.stage.available()
     }
 
-    /// Read the profile snapshot and its display names in one transaction.
+    /// The profile snapshot and display names from the editable documents.
     pub fn named_profile(&mut self, profile: ProfileId) -> Result<NamedProfile, ImportError> {
-        let transaction = self.connection.transaction().map_err(storage_error)?;
-        let snapshot = read_snapshot(&transaction, profile)?;
-        let names = read_names(&transaction, profile)?;
-        transaction.commit().map_err(storage_error)?;
-        Ok(NamedProfile { snapshot, names })
+        let registration = self.registration(profile.get())?;
+        let directory = self.profile_directory(&registration)?;
+        let (_, modlist, _, digest) =
+            crate::profile_files::read_members(&directory).map_err(profile_error)?;
+        Ok(named_profile(
+            profile,
+            ProfileRevision::from_bytes(revision_token(profile.get(), &digest)),
+            &modlist,
+        ))
     }
 
     pub fn snapshot(&mut self, profile: ProfileId) -> Result<ProfileSnapshot, ImportError> {
         Ok(self.named_profile(profile)?.snapshot)
     }
 
-    /// Load the installed-revision manifests for one profile, in the shape the
-    /// deployment resolver consumes. Membership is read from the same
-    /// transaction as the files. A revision with no recorded files yields an
-    /// empty manifest; a revision absent from the catalog is omitted, so the
-    /// resolver reports `MissingManifest` for it.
-    pub fn resolved_inputs(&mut self, profile: ProfileId) -> Result<ResolvedInputs, ImportError> {
-        let transaction = self.connection.transaction().map_err(storage_error)?;
-        let snapshot = read_snapshot(&transaction, profile)?;
-        let mut manifests = BTreeMap::new();
-        for member in snapshot.members {
-            if manifests.contains_key(&member.installed) {
-                continue;
-            }
-            let revision =
-                i64::try_from(member.installed.get()).map_err(|_| ImportError::Storage)?;
-            let exists: Option<i64> = transaction
-                .query_row(
-                    "SELECT 1 FROM installed_revisions WHERE id = ?1",
-                    [revision],
-                    |row| row.get(0),
-                )
-                .optional()
-                .map_err(storage_error)?;
-            // An unknown revision has no manifest at all, which the resolver
-            // reports as `MissingManifest`. A published revision with no rows
-            // is an empty manifest, not a missing one.
-            if exists.is_none() {
-                continue;
-            }
-            let paths = {
-                let mut statement = transaction
-                    .prepare(
-                        "SELECT path FROM revision_files \
-                         WHERE revision_id = ?1 AND role = 'data' ORDER BY ordinal ASC",
-                    )
-                    .map_err(storage_error)?;
-                let rows = statement
-                    .query_map([revision], |row| row.get::<_, String>(0))
-                    .map_err(storage_error)?;
-                rows.collect::<Result<Vec<_>, _>>().map_err(storage_error)?
-            };
-            let mut files = Vec::with_capacity(paths.len());
-            for path in paths {
-                let relative = RelativePath::parse(&path).map_err(|_| ImportError::Storage)?;
-                files.push(TargetFile {
-                    root: RootRole::Data,
-                    relative,
-                });
-            }
-            manifests.insert(member.installed, files);
+    /// Registered profiles of one installation, ascending ID, hidden included.
+    pub fn profile_headers(
+        &mut self,
+        installation_id: u64,
+    ) -> Result<Vec<ProfileHeaderRecord>, ImportError> {
+        let mut headers = Vec::new();
+        for registration in self.registrations(installation_id)? {
+            let directory = self.profile_directory(&registration)?;
+            let document = read_profile(&directory).map_err(profile_error)?;
+            headers.push(header_record(&registration, &document));
         }
-        transaction.commit().map_err(storage_error)?;
-        Ok(ResolvedInputs { manifests })
+        Ok(headers)
     }
 
-    /// The catalogued length and digest of one installed payload entry. The
-    /// private-view overlay verifies the copied bytes against this record
-    /// before a launch; the live payload is never trusted on its own.
-    pub fn recorded_source(
+    pub fn profile_view(&mut self, profile_id: u64) -> Result<ProfileViewRecord, ImportError> {
+        let registration = self.registration(profile_id)?;
+        let directory = self.profile_directory(&registration)?;
+        let profile = read_profile(&directory).map_err(profile_error)?;
+        let modlist = read_modlist(&directory).map_err(profile_error)?;
+        Ok(view_record(&registration, &profile, &modlist))
+    }
+
+    /// Create an empty profile directory with the supplied opaque INIs and
+    /// register it. The installation's first profile is its Default and becomes
+    /// the selection.
+    pub fn create_profile(
         &mut self,
-        installed: InstalledRevisionId,
-        path: &RelativePath,
-    ) -> Result<Option<(u64, [u8; 32])>, ImportError> {
-        let revision = i64::try_from(installed.get()).map_err(|_| ImportError::Storage)?;
-        let row: Option<(i64, Vec<u8>)> = self
+        installation_id: u64,
+        name: &str,
+        inis: &[(String, Vec<u8>)],
+    ) -> Result<ProfileViewRecord, ImportError> {
+        validate_name(name).map_err(|_| ImportError::InvalidName)?;
+        let _guard = self.lock()?;
+        let default = self.installations_without_profile(installation_id)?;
+        let id = allocate(&mut self.connection, "profile", 0)?;
+
+        let staged =
+            StagedProfileDir::new(&self.root, &self.root_handle, id).map_err(profile_error)?;
+        let document = ProfileDocument {
+            name: name.trim().to_owned(),
+            hidden: false,
+            locked: false,
+        };
+        staged
+            .write(
+                PROFILE_FILE,
+                &crate::profile_files::render_profile(&document),
+            )
+            .map_err(profile_error)?;
+        staged
+            .write(
+                MODLIST_FILE,
+                &crate::profile_files::render_modlist(&ModlistDocument::default()),
+            )
+            .map_err(profile_error)?;
+        staged.write(LOADORDER_FILE, b"").map_err(profile_error)?;
+        for (ini, bytes) in inis {
+            staged.write(ini, bytes).map_err(profile_error)?;
+        }
+        let directory = staged.publish(id).map_err(profile_error)?;
+        let identity =
+            crate::profile_files::directory_identity(&directory).map_err(profile_error)?;
+
+        let transaction = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(storage_error)?;
+        transaction
+            .execute(
+                "INSERT INTO profiles (id, installation_id, directory_identity, is_default, removed) \
+                 VALUES (?1, ?2, ?3, ?4, 0)",
+                params![sql_id(id)?, sql_id(installation_id)?, identity, i64::from(default)],
+            )
+            .map_err(storage_error)?;
+        if default {
+            transaction
+                .execute(
+                    "INSERT INTO profile_selections (installation_id, profile_id) VALUES (?1, ?2)",
+                    params![sql_id(installation_id)?, sql_id(id)?],
+                )
+                .map_err(storage_error)?;
+        }
+        transaction.commit().map_err(storage_error)?;
+        self.profile_view(id)
+    }
+
+    /// Create a new profile from an existing one: fresh row IDs, the same mod
+    /// IDs, order and metadata, and the source's own INI bytes.
+    pub fn copy_profile(
+        &mut self,
+        source_id: u64,
+        name: &str,
+    ) -> Result<ProfileViewRecord, ImportError> {
+        validate_name(name).map_err(|_| ImportError::InvalidName)?;
+        let _guard = self.lock()?;
+        let source = self.registration(source_id)?;
+        let source_directory = self.profile_directory(&source)?;
+        let source_profile = read_profile(&source_directory)
+            .map_err(profile_error)?
+            .value;
+        let source_modlist = read_modlist(&source_directory)
+            .map_err(profile_error)?
+            .value;
+        let _ = source_profile;
+
+        let id = allocate(&mut self.connection, "profile", 0)?;
+        let mut floor = 0;
+        for row in &source_modlist.rows {
+            floor = floor.max(row.member_id());
+        }
+        let mut rows = Vec::with_capacity(source_modlist.rows.len());
+        for row in source_modlist.rows {
+            let member_id = allocate(&mut self.connection, "member", floor)?;
+            floor = floor.max(member_id);
+            rows.push(match row {
+                Row::Mod {
+                    mod_id,
+                    name,
+                    enabled,
+                    notes,
+                    url,
+                    properties,
+                    ..
+                } => Row::Mod {
+                    member_id,
+                    mod_id,
+                    name,
+                    enabled,
+                    notes,
+                    url,
+                    properties,
+                },
+                Row::Separator { name, locked, .. } => Row::Separator {
+                    member_id,
+                    name,
+                    locked,
+                },
+            });
+        }
+
+        let staged =
+            StagedProfileDir::new(&self.root, &self.root_handle, id).map_err(profile_error)?;
+        let document = ProfileDocument {
+            name: name.trim().to_owned(),
+            hidden: false,
+            locked: false,
+        };
+        staged
+            .write(
+                PROFILE_FILE,
+                &crate::profile_files::render_profile(&document),
+            )
+            .map_err(profile_error)?;
+        staged
+            .write(
+                MODLIST_FILE,
+                &crate::profile_files::render_modlist(&ModlistDocument { rows }),
+            )
+            .map_err(profile_error)?;
+        copy_profile_extras(&source_directory, &staged).map_err(profile_error)?;
+        let directory = staged.publish(id).map_err(profile_error)?;
+        let identity =
+            crate::profile_files::directory_identity(&directory).map_err(profile_error)?;
+
+        let transaction = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(storage_error)?;
+        transaction
+            .execute(
+                "INSERT INTO profiles (id, installation_id, directory_identity, is_default, removed) \
+                 VALUES (?1, ?2, ?3, 0, 0)",
+                params![sql_id(id)?, sql_id(source.installation_id)?, identity],
+            )
+            .map_err(storage_error)?;
+        transaction.commit().map_err(storage_error)?;
+        self.profile_view(id)
+    }
+
+    /// Apply one header patch. Unlocking is its own request: a locked profile
+    /// accepts only `locked = false` alone.
+    pub fn edit_profile(
+        &mut self,
+        profile_id: u64,
+        expected_at: &str,
+        patch: HeaderPatch,
+    ) -> Result<ProfileHeaderRecord, ProfileEditError> {
+        let _guard = self.lock_edit()?;
+        let registration = self
+            .registration(profile_id)
+            .map_err(|_| ProfileEditError::Storage)?;
+        let directory = self
+            .profile_directory(&registration)
+            .map_err(|_| ProfileEditError::Storage)?;
+        let mut current = read_profile(&directory).map_err(|_| ProfileEditError::Storage)?;
+        if current.at != expected_at {
+            return Err(ProfileEditError::StalePlan);
+        }
+        if registration.is_default && patch.hidden == Some(true) {
+            return Err(ProfileEditError::InvalidRequest);
+        }
+        let unlocking = current.value.locked && patch.locked == Some(false);
+        if current.value.locked && !(unlocking && patch.name.is_none() && patch.hidden.is_none()) {
+            return Err(ProfileEditError::ProfileLocked);
+        }
+        if let Some(name) = &patch.name {
+            validate_name(name).map_err(|_| ProfileEditError::InvalidRequest)?;
+            current.value.name = name.trim().to_owned();
+        }
+        if let Some(hidden) = patch.hidden {
+            current.value.hidden = hidden;
+        }
+        if let Some(locked) = patch.locked {
+            current.value.locked = locked;
+        }
+        write_profile(&directory, &current.at, &current.value)
+            .map_err(|_| ProfileEditError::Storage)?;
+        let document = read_profile(&directory).map_err(|_| ProfileEditError::Storage)?;
+        Ok(header_record(&registration, &document))
+    }
+
+    /// Remove a non-default, unused profile. The registration is kept so journal
+    /// references resolve; the directory and payload are never reclaimed.
+    pub fn remove_profile(
+        &mut self,
+        profile_id: u64,
+        expected_at: &str,
+    ) -> Result<(u64, u64), ProfileEditError> {
+        let _guard = self.lock_edit()?;
+        let registration = self
+            .registration(profile_id)
+            .map_err(|_| ProfileEditError::Storage)?;
+        if registration.is_default {
+            return Err(ProfileEditError::InvalidRequest);
+        }
+        let directory = self
+            .profile_directory(&registration)
+            .map_err(|_| ProfileEditError::Storage)?;
+        let current = read_profile(&directory).map_err(|_| ProfileEditError::Storage)?;
+        if current.at != expected_at {
+            return Err(ProfileEditError::StalePlan);
+        }
+        if current.value.locked {
+            return Err(ProfileEditError::ProfileLocked);
+        }
+        if self
+            .profile_referenced(profile_id)
+            .map_err(|_| ProfileEditError::Storage)?
+        {
+            return Err(ProfileEditError::ProfileInUse);
+        }
+
+        let installation =
+            sql_id(registration.installation_id).map_err(|_| ProfileEditError::Storage)?;
+        let transaction = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|_| ProfileEditError::Storage)?;
+        let selected: Option<i64> = transaction
+            .query_row(
+                "SELECT profile_id FROM profile_selections WHERE installation_id = ?1",
+                [installation],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|_| ProfileEditError::Storage)?;
+        let mut selected_after = selected
+            .and_then(|value| u64::try_from(value).ok())
+            .unwrap_or(profile_id);
+        if selected_after == profile_id {
+            let default: i64 = transaction
+                .query_row(
+                    "SELECT id FROM profiles WHERE installation_id = ?1 AND is_default = 1 \
+                     AND removed = 0",
+                    [installation],
+                    |row| row.get(0),
+                )
+                .map_err(|_| ProfileEditError::Storage)?;
+            transaction
+                .execute(
+                    "UPDATE profile_selections SET profile_id = ?1 WHERE installation_id = ?2",
+                    params![default, installation],
+                )
+                .map_err(|_| ProfileEditError::Storage)?;
+            selected_after = u64::try_from(default).map_err(|_| ProfileEditError::Storage)?;
+        }
+        transaction
+            .execute(
+                "UPDATE profiles SET removed = 1 WHERE id = ?1 AND removed = 0",
+                [sql_id(profile_id).map_err(|_| ProfileEditError::Storage)?],
+            )
+            .map_err(|_| ProfileEditError::Storage)?;
+        transaction
+            .commit()
+            .map_err(|_| ProfileEditError::Storage)?;
+        Ok((profile_id, selected_after))
+    }
+
+    pub fn select_profile(
+        &mut self,
+        installation_id: u64,
+        profile_id: u64,
+    ) -> Result<ProfileViewRecord, ImportError> {
+        let _guard = self.lock()?;
+        let registration = self.registration(profile_id)?;
+        if registration.installation_id != installation_id {
+            return Err(ImportError::InvalidRequest);
+        }
+        self.connection
+            .execute(
+                "INSERT INTO profile_selections (installation_id, profile_id) VALUES (?1, ?2) \
+                 ON CONFLICT (installation_id) DO UPDATE SET profile_id = excluded.profile_id",
+                params![sql_id(installation_id)?, sql_id(profile_id)?],
+            )
+            .map_err(storage_error)?;
+        self.profile_view(profile_id)
+    }
+
+    /// The installation's selected profile, or its Default when no selection row
+    /// exists yet.
+    pub fn selected_profile(&self, installation_id: u64) -> Result<Option<u64>, ImportError> {
+        let selected: Option<i64> = self
             .connection
             .query_row(
-                "SELECT len, sha FROM revision_files \
-                 WHERE revision_id = ?1 AND role = 'data' AND path = ?2",
-                params![revision, path.as_str()],
-                |row| Ok((row.get(0)?, row.get(1)?)),
+                "SELECT profile_id FROM profile_selections WHERE installation_id = ?1",
+                [sql_id(installation_id)?],
+                |row| row.get(0),
             )
             .optional()
             .map_err(storage_error)?;
-        let Some((len, sha)) = row else {
-            return Ok(None);
-        };
-        let len = u64::try_from(len).map_err(|_| ImportError::Storage)?;
-        let sha = sha.try_into().map_err(|_| ImportError::Storage)?;
-        Ok(Some((len, sha)))
+        if let Some(value) = selected {
+            return u64::try_from(value)
+                .map(Some)
+                .map_err(|_| ImportError::Storage);
+        }
+        let default: Option<i64> = self
+            .connection
+            .query_row(
+                "SELECT id FROM profiles WHERE installation_id = ?1 AND is_default = 1 \
+                 AND removed = 0",
+                [sql_id(installation_id)?],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(storage_error)?;
+        Ok(default.and_then(|value| u64::try_from(value).ok()))
+    }
+
+    /// Every enabled registered mod folder plus the sealed inventory digest.
+    pub fn deployment_inputs(&mut self, profile: ProfileId) -> Result<ResolvedInputs, ImportError> {
+        Ok(live_inputs(&self.root, &self.root_handle, &self.connection, profile)?.1)
+    }
+
+    /// The scoped token of the profile's current `modlist.toml`.
+    pub fn profile_token(&self, profile: ProfileId) -> Result<ProfileRevision, ImportError> {
+        let registration = self.registration(profile.get())?;
+        let directory = self.profile_directory(&registration)?;
+        let raw = crate::profile_files::read_checked(&directory.join(MODLIST_FILE))
+            .map_err(profile_error)?;
+        Ok(ProfileRevision::from_bytes(revision_token(
+            profile.get(),
+            &crate::profile_files::sha256(&raw),
+        )))
+    }
+
+    /// The retained `order` route over file-backed membership: a complete
+    /// permutation of the current mod rows, with every separator left in its
+    /// slot and every locked separator's prefix unchanged.
+    pub fn order(
+        &mut self,
+        profile: ProfileId,
+        expected: ProfileRevision,
+        member_ids: &[MemberId],
+    ) -> Result<NamedProfile, ProfileEditError> {
+        let _guard = self.lock_edit()?;
+        let registration = self
+            .registration(profile.get())
+            .map_err(|_| ProfileEditError::Storage)?;
+        let directory = self
+            .profile_directory(&registration)
+            .map_err(|_| ProfileEditError::Storage)?;
+        let profile_document = read_profile(&directory).map_err(|_| ProfileEditError::Storage)?;
+        if profile_document.value.locked {
+            return Err(ProfileEditError::ProfileLocked);
+        }
+        let current = read_modlist(&directory).map_err(|_| ProfileEditError::Storage)?;
+        let raw = crate::profile_files::read_checked(&directory.join(MODLIST_FILE))
+            .map_err(|_| ProfileEditError::Storage)?;
+        let token = revision_token(profile.get(), &crate::profile_files::sha256(&raw));
+        if ProfileRevision::from_bytes(token) != expected {
+            return Err(ProfileEditError::StalePlan);
+        }
+
+        let mut reordered = current.value.clone();
+        let mod_slots: Vec<usize> = reordered
+            .rows
+            .iter()
+            .enumerate()
+            .filter(|(_, row)| !row.is_separator())
+            .map(|(index, _)| index)
+            .collect();
+        if mod_slots.len() != member_ids.len() {
+            return Err(ProfileEditError::InvalidOrder);
+        }
+        let names: BTreeMap<u64, Row> = reordered
+            .rows
+            .iter()
+            .filter(|row| !row.is_separator())
+            .map(|row| (row.member_id(), row.clone()))
+            .collect();
+        let mut seen = BTreeSet::new();
+        for member in member_ids {
+            if !seen.insert(member.get()) || !names.contains_key(&member.get()) {
+                return Err(ProfileEditError::InvalidOrder);
+            }
+        }
+        for (slot, member) in mod_slots.iter().zip(member_ids) {
+            reordered.rows[*slot] = names[&member.get()].clone();
+        }
+        if !locked_prefixes_preserved(&current.value, &reordered) {
+            return Err(ProfileEditError::InvalidOrder);
+        }
+        if reordered == current.value {
+            // A byte-identical no-op is not a write and keeps the token.
+            return Ok(named_profile(
+                profile,
+                ProfileRevision::from_bytes(token),
+                &current.value,
+            ));
+        }
+        write_modlist(&directory, &current.at, &reordered)
+            .map_err(|_| ProfileEditError::Storage)?;
+        let written = read_modlist(&directory).map_err(|_| ProfileEditError::Storage)?;
+        let raw = crate::profile_files::read_checked(&directory.join(MODLIST_FILE))
+            .map_err(|_| ProfileEditError::Storage)?;
+        Ok(named_profile(
+            profile,
+            ProfileRevision::from_bytes(revision_token(
+                profile.get(),
+                &crate::profile_files::sha256(&raw),
+            )),
+            &written.value,
+        ))
+    }
+
+    /// Apply one tagged modlist edit and return the reread view.
+    pub fn edit_modlist(
+        &mut self,
+        profile_id: u64,
+        expected_at: &str,
+        edit: ModlistEdit,
+    ) -> Result<ProfileViewRecord, ProfileEditError> {
+        let _guard = self.lock_edit()?;
+        let registration = self
+            .registration(profile_id)
+            .map_err(|_| ProfileEditError::Storage)?;
+        let directory = self
+            .profile_directory(&registration)
+            .map_err(|_| ProfileEditError::Storage)?;
+        let profile = read_profile(&directory).map_err(|_| ProfileEditError::Storage)?;
+        if profile.value.locked {
+            return Err(ProfileEditError::ProfileLocked);
+        }
+        let current = read_modlist(&directory).map_err(|_| ProfileEditError::Storage)?;
+        if current.at != expected_at {
+            return Err(ProfileEditError::StalePlan);
+        }
+        let mut next = current.value.clone();
+        let floor = next.rows.iter().map(Row::member_id).max().unwrap_or(0);
+
+        match edit {
+            ModlistEdit::SetMember { member_id, patch } => {
+                let index = mod_index(&next, member_id)?;
+                let Row::Mod {
+                    name,
+                    enabled,
+                    notes,
+                    url,
+                    properties,
+                    ..
+                } = &mut next.rows[index]
+                else {
+                    return Err(ProfileEditError::InvalidRequest);
+                };
+                if let Some(value) = patch.name {
+                    validate_name(&value).map_err(|_| ProfileEditError::InvalidRequest)?;
+                    *name = value.trim().to_owned();
+                }
+                if let Some(value) = patch.enabled {
+                    *enabled = value;
+                }
+                if let Some(value) = patch.notes {
+                    *notes = value;
+                }
+                if let Some(value) = patch.url {
+                    *url = value;
+                }
+                if let Some(value) = patch.properties {
+                    *properties = value;
+                }
+            }
+            ModlistEdit::SetEnabled {
+                member_ids,
+                enabled,
+            } => {
+                for index in mod_indices(&next, &member_ids)? {
+                    if let Row::Mod { enabled: flag, .. } = &mut next.rows[index] {
+                        *flag = enabled;
+                    }
+                }
+            }
+            ModlistEdit::Remove { member_ids } => {
+                let indices = mod_indices(&next, &member_ids)?;
+                let mut kept = Vec::with_capacity(next.rows.len() - indices.len());
+                for (index, row) in std::mem::take(&mut next.rows).into_iter().enumerate() {
+                    if !indices.contains(&index) {
+                        kept.push(row);
+                    }
+                }
+                next.rows = kept;
+            }
+            ModlistEdit::CreateEmpty { name } => {
+                validate_name(&name).map_err(|_| ProfileEditError::InvalidRequest)?;
+                let member_id = allocate(&mut self.connection, "member", floor)
+                    .map_err(|_| ProfileEditError::Storage)?;
+                let mod_id = allocate(&mut self.connection, "mod", 0)
+                    .map_err(|_| ProfileEditError::Storage)?;
+                self.create_mod_folder(mod_id)
+                    .map_err(|_| ProfileEditError::Storage)?;
+                next.rows.push(Row::Mod {
+                    member_id,
+                    mod_id,
+                    name: name.trim().to_owned(),
+                    enabled: true,
+                    notes: String::new(),
+                    url: String::new(),
+                    properties: BTreeMap::new(),
+                });
+            }
+            ModlistEdit::AddSeparator { name } => {
+                validate_name(&name).map_err(|_| ProfileEditError::InvalidRequest)?;
+                let member_id = allocate(&mut self.connection, "member", floor)
+                    .map_err(|_| ProfileEditError::Storage)?;
+                next.rows.push(Row::Separator {
+                    member_id,
+                    name: name.trim().to_owned(),
+                    locked: false,
+                });
+            }
+            ModlistEdit::SetSeparator { member_id, patch } => {
+                let index = separator_index(&next, member_id)?;
+                let Row::Separator { name, locked, .. } = &mut next.rows[index] else {
+                    return Err(ProfileEditError::InvalidRequest);
+                };
+                if let Some(value) = patch.name {
+                    validate_name(&value).map_err(|_| ProfileEditError::InvalidRequest)?;
+                    *name = value.trim().to_owned();
+                }
+                if let Some(value) = patch.locked {
+                    *locked = value;
+                }
+            }
+            ModlistEdit::RemoveSeparator { member_id } => {
+                let index = separator_index(&next, member_id)?;
+                next.rows.remove(index);
+            }
+            ModlistEdit::Reorder { member_ids } => {
+                if member_ids.len() != next.rows.len() {
+                    return Err(ProfileEditError::InvalidOrder);
+                }
+                let by_id: BTreeMap<u64, Row> = next
+                    .rows
+                    .iter()
+                    .map(|row| (row.member_id(), row.clone()))
+                    .collect();
+                let mut seen = BTreeSet::new();
+                let mut rows = Vec::with_capacity(member_ids.len());
+                for member in &member_ids {
+                    if !seen.insert(*member) {
+                        return Err(ProfileEditError::InvalidOrder);
+                    }
+                    let row = by_id.get(member).ok_or(ProfileEditError::InvalidOrder)?;
+                    rows.push(row.clone());
+                }
+                let reordered = ModlistDocument { rows };
+                if !locked_prefixes_preserved(&next, &reordered) {
+                    return Err(ProfileEditError::InvalidOrder);
+                }
+                next = reordered;
+            }
+        }
+
+        write_modlist(&directory, &current.at, &next).map_err(|_| ProfileEditError::Storage)?;
+        let document = read_profile(&directory).map_err(|_| ProfileEditError::Storage)?;
+        let modlist = read_modlist(&directory).map_err(|_| ProfileEditError::Storage)?;
+        Ok(view_record(&registration, &document, &modlist))
+    }
+
+    /// Whether a recorded operation, active generation or unresolved private
+    /// launch still names this profile.
+    fn profile_referenced(&self, profile_id: u64) -> Result<bool, ImportError> {
+        let value = sql_id(profile_id)?;
+        let pending: Option<i64> = self
+            .connection
+            .query_row(
+                "SELECT 1 FROM operations AS op \
+                 LEFT JOIN deployment_plans AS plan ON plan.id = op.plan_id \
+                 LEFT JOIN generations AS gen ON gen.id = op.from_generation \
+                 LEFT JOIN operations AS deploy ON deploy.id = gen.deploy_op \
+                 LEFT JOIN deployment_plans AS deploy_plan ON deploy_plan.id = deploy.plan_id \
+                 WHERE op.phase NOT IN ('completed', 'rolled_back', 'cancelled') \
+                   AND (plan.profile_id = ?1 OR deploy_plan.profile_id = ?1) \
+                 LIMIT 1",
+                [value],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(storage_error)?;
+        if pending.is_some() {
+            return Ok(true);
+        }
+        let active: Option<i64> = self
+            .connection
+            .query_row(
+                "SELECT 1 FROM root_leases AS lease \
+                 JOIN generations AS gen ON gen.id = lease.active_generation \
+                 JOIN operations AS deploy ON deploy.id = gen.deploy_op \
+                 JOIN deployment_plans AS plan ON plan.id = deploy.plan_id \
+                 WHERE plan.profile_id = ?1 LIMIT 1",
+                [value],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(storage_error)?;
+        if active.is_some() {
+            return Ok(true);
+        }
+        let private: Option<i64> = self
+            .connection
+            .query_row(
+                "SELECT 1 FROM private_views WHERE profile_id = ?1 \
+                 AND spawn_state IN ('previewed', 'spawning', 'spawned') \
+                 AND cleanup_state != 'complete' LIMIT 1",
+                [value],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(storage_error)?;
+        Ok(private.is_some())
+    }
+
+    fn registrations(&self, installation_id: u64) -> Result<Vec<Registration>, ImportError> {
+        let mut statement = self
+            .connection
+            .prepare(
+                "SELECT id, installation_id, directory_identity, is_default \
+                 FROM profiles WHERE installation_id = ?1 AND removed = 0 ORDER BY id ASC",
+            )
+            .map_err(storage_error)?;
+        let rows = statement
+            .query_map([sql_id(installation_id)?], |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, i64>(1)?,
+                    row.get::<_, Vec<u8>>(2)?,
+                    row.get::<_, i64>(3)?,
+                ))
+            })
+            .map_err(storage_error)?;
+        let mut registrations = Vec::new();
+        for row in rows {
+            let (id, installation_id, identity, is_default) = row.map_err(storage_error)?;
+            registrations.push(Registration {
+                id: u64::try_from(id).map_err(|_| ImportError::Storage)?,
+                installation_id: u64::try_from(installation_id)
+                    .map_err(|_| ImportError::Storage)?,
+                directory_identity: identity,
+                is_default: is_default == 1,
+            });
+        }
+        Ok(registrations)
+    }
+
+    fn registration(&self, profile_id: u64) -> Result<Registration, ImportError> {
+        let row = self
+            .connection
+            .query_row(
+                "SELECT id, installation_id, directory_identity, is_default \
+                 FROM profiles WHERE id = ?1 AND removed = 0",
+                [sql_id(profile_id)?],
+                |row| {
+                    Ok((
+                        row.get::<_, i64>(0)?,
+                        row.get::<_, i64>(1)?,
+                        row.get::<_, Vec<u8>>(2)?,
+                        row.get::<_, i64>(3)?,
+                    ))
+                },
+            )
+            .optional()
+            .map_err(storage_error)?
+            .ok_or(ImportError::Storage)?;
+        Ok(Registration {
+            id: u64::try_from(row.0).map_err(|_| ImportError::Storage)?,
+            installation_id: u64::try_from(row.1).map_err(|_| ImportError::Storage)?,
+            directory_identity: row.2,
+            is_default: row.3 == 1,
+        })
+    }
+
+    fn profile_directory(&self, registration: &Registration) -> Result<PathBuf, ImportError> {
+        let profiles =
+            marduk_platform::open_private_child_directory_existing(&self.root_handle, PROFILES_DIR)
+                .map_err(|_| ImportError::Storage)?;
+        let id = registration.id.to_string();
+        marduk_platform::open_private_child_directory_existing(&profiles, &id)
+            .map_err(|_| ImportError::Storage)?;
+        let path = crate::profile_files::profile_path(&self.root, registration.id);
+        let expected = crate::operation_journal::decode_root(&registration.directory_identity)
+            .map_err(|_| ImportError::Storage)?;
+        let actual = marduk_platform::effects::directory_identity(&path)
+            .map_err(|_| ImportError::Storage)?;
+        if actual != expected {
+            return Err(ImportError::Storage);
+        }
+        Ok(path)
+    }
+
+    fn installations_without_profile(&self, installation_id: u64) -> Result<bool, ImportError> {
+        let exists: Option<i64> = self
+            .connection
+            .query_row(
+                "SELECT 1 FROM installations WHERE id = ?1",
+                [sql_id(installation_id)?],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(storage_error)?;
+        if exists.is_none() {
+            return Err(ImportError::Storage);
+        }
+        let profiles: Option<i64> = self
+            .connection
+            .query_row(
+                "SELECT 1 FROM profiles WHERE installation_id = ?1 AND removed = 0 LIMIT 1",
+                [sql_id(installation_id)?],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(storage_error)?;
+        Ok(profiles.is_none())
+    }
+
+    /// Publish an empty registered mod folder under a fresh ID.
+    fn create_mod_folder(&mut self, mod_id: u64) -> Result<(), ImportError> {
+        let mods = marduk_platform::open_private_child_directory(&self.root_handle, MODS_DIR)
+            .map_err(|_| ImportError::Storage)?;
+        let name = mod_id.to_string();
+        let path = self.root.join(MODS_DIR).join(&name);
+        if std::fs::symlink_metadata(&path).is_ok() {
+            return Err(ImportError::Storage);
+        }
+        std::fs::create_dir(&path).map_err(|_| ImportError::Storage)?;
+        marduk_platform::effects::sync_bound_directory(&mods, &self.root.join(MODS_DIR))
+            .map_err(|_| ImportError::Storage)?;
+        let identity = crate::profile_files::directory_identity(&path).map_err(profile_error)?;
+        self.connection
+            .execute(
+                "INSERT INTO mods (id, directory_identity) VALUES (?1, ?2)",
+                params![sql_id(mod_id)?, identity],
+            )
+            .map_err(storage_error)?;
+        Ok(())
     }
 
     pub fn prepare_import(
@@ -315,20 +1025,30 @@ impl Catalog {
         };
 
         let _guard = self.lock()?;
+        // No qualified private stage means no preview can bind an archive at
+        // all; report that before token or member refusals.
+        if !self.stage.available() {
+            return Err(ImportError::StageUnavailable);
+        }
+        // The editable document is the token authority: a preview and an apply
+        // both compare the scoped token, never a SQL counter.
+        let token = self.profile_token(plan.profile)?;
+        if token != plan.expected_revision {
+            return Err(ImportError::StalePlan);
+        }
+        if let ImportTarget::Replace { member } = &target {
+            self.ensure_member(plan.profile, member.get())?;
+        }
+        let expected = *token.as_bytes();
         let mut input = input;
 
         match &mut self.stage {
             StageAdapter::Unavailable(stage) => stage.prepare(),
             StageAdapter::Native(stage) => {
-                let id = reserve_import(
-                    &mut self.connection,
-                    plan.profile,
-                    plan.expected_revision,
-                    &target,
-                )?;
+                let id = reserve_import(&mut self.connection, plan.profile, expected, &target)?;
                 let allocation = ImportAllocation {
                     id,
-                    revision: InstalledRevisionId::new(id.get()),
+                    revision: marduk_core::ids::InstalledRevisionId::new(id.get()),
                 };
                 let connection = &mut self.connection;
                 let receipt = stage.stage(&_guard, allocation, &mut input, &mut |owner| {
@@ -377,6 +1097,12 @@ impl Catalog {
         }
     }
 
+    /// Publish a prepared ZIP append.
+    ///
+    /// The payload directory moves to a freshly allocated `mods/<modId>` before
+    /// the row becomes visible, and only `modlist.toml` is the visibility point.
+    /// A cut after the recorded intent and before the success receipt is
+    /// `ImportNotPrepared` on retry: it is never resumed or inferred.
     pub fn publish_import(&mut self, id: ImportId) -> Result<ProfileSnapshot, ImportError> {
         let _guard = self.lock()?;
         let record = load_import(&self.connection, id)?;
@@ -386,7 +1112,7 @@ impl Catalog {
         if record.state == ImportState::Committed {
             return read_result_snapshot(&self.connection, id);
         }
-        if record.state != ImportState::Prepared {
+        if record.state != ImportState::Prepared || record.publication == Publication::Intended {
             return Err(ImportError::ImportNotPrepared);
         }
 
@@ -398,27 +1124,192 @@ impl Catalog {
         };
         self.stage.reobserve(&_guard, &self.root, &stage)?;
 
-        let revision = read_profile_revision(&self.connection, record.profile)?;
-        if revision.get() != record.expected_revision.get() {
+        if self.profile_token(record.profile)? != record.expected_revision {
             return Err(ImportError::StalePlan);
         }
-        if let ImportTarget::Replace { member } = record.target {
-            ensure_member(&self.connection, record.profile, member)?;
+        if self
+            .profile_view(record.profile.get())
+            .map(|view| view.header.locked)
+            .map_err(|_| ImportError::Storage)?
+        {
+            return Err(ImportError::ProfileLocked);
         }
+        let ImportTarget::Append { display_name } = record.target.clone() else {
+            // Replace, Reinstall and Discard belong to the archive reader packet.
+            return Err(ImportError::UnsupportedTarget);
+        };
+        let registration = self.registration(record.profile.get())?;
+        let directory = self.profile_directory(&registration)?;
 
-        match self.commit_publication(&record) {
-            Ok(()) => read_result_snapshot(&self.connection, id),
-            Err(error) => {
-                // An ambiguous SQL outcome is inspected before reporting: if the
-                // commit landed, the recorded result is authoritative.
-                if load_import(&self.connection, id)
-                    .is_ok_and(|record| record.state == ImportState::Committed)
-                {
-                    read_result_snapshot(&self.connection, id)
-                } else {
-                    Err(error)
-                }
+        // A non-replayable intent before the move: a later attempt for this ID
+        // reports `ImportNotPrepared` instead of adopting the moved folder.
+        let mod_id = allocate(&mut self.connection, "mod", 0)?;
+        self.mark_publication_intent(id, mod_id)?;
+
+        self.move_stage_payload(id, mod_id)?;
+        let identity = match crate::profile_files::directory_identity(
+            &self.root.join(MODS_DIR).join(mod_id.to_string()),
+        ) {
+            Ok(identity) => identity,
+            Err(_) => return Err(ImportError::Storage),
+        };
+        self.connection
+            .execute(
+                "INSERT INTO mods (id, directory_identity) VALUES (?1, ?2)",
+                params![sql_id(mod_id)?, identity],
+            )
+            .map_err(storage_error)?;
+
+        // The visibility point: one complete `modlist.toml` write.
+        let current = read_modlist(&directory).map_err(profile_error)?;
+        let floor = current
+            .value
+            .rows
+            .iter()
+            .map(Row::member_id)
+            .max()
+            .unwrap_or(0);
+        let member_id = allocate(&mut self.connection, "member", floor)?;
+        let mut next = current.value.clone();
+        next.rows.push(Row::Mod {
+            member_id,
+            mod_id,
+            name: display_name.clone(),
+            enabled: true,
+            notes: String::new(),
+            url: String::new(),
+            properties: BTreeMap::new(),
+        });
+        write_modlist(&directory, &current.at, &next).map_err(profile_error)?;
+
+        let raw = crate::profile_files::read_checked(&directory.join(MODLIST_FILE))
+            .map_err(profile_error)?;
+        let result = revision_token(record.profile.get(), &crate::profile_files::sha256(&raw));
+        self.commit_receipt(id, record.profile, mod_id, result)?;
+        read_result_snapshot(&self.connection, id)
+    }
+
+    fn mark_publication_intent(&mut self, id: ImportId, mod_id: u64) -> Result<(), ImportError> {
+        let changed = self
+            .connection
+            .execute(
+                "UPDATE imports SET publication = 'intended', mod_id = ?1 \
+                 WHERE id = ?2 AND state = 'prepared' AND publication = 'none'",
+                params![sql_id(mod_id)?, sql_import_id(id)?],
+            )
+            .map_err(storage_error)?;
+        if changed != 1 {
+            return Err(ImportError::ImportNotPrepared);
+        }
+        Ok(())
+    }
+
+    /// Move the complete staged payload directory to its new mod name without
+    /// replacing an existing one, then verify the moved bytes against the
+    /// staged receipt.
+    fn move_stage_payload(&mut self, id: ImportId, mod_id: u64) -> Result<(), ImportError> {
+        let revisions_path = self.root.join(REVISIONS_DIR);
+        let mods_path = self.root.join(MODS_DIR);
+        let revisions = marduk_platform::open_private_child_directory_existing(
+            &self.root_handle,
+            REVISIONS_DIR,
+        )
+        .map_err(|_| ImportError::StageUnavailable)?;
+        let mods = marduk_platform::open_private_child_directory(&self.root_handle, MODS_DIR)
+            .map_err(|_| ImportError::Storage)?;
+        let import_name = id.get().to_string();
+        let revision =
+            marduk_platform::open_private_child_directory_existing(&revisions, &import_name)
+                .map_err(|_| ImportError::StageUnavailable)?;
+        let payload =
+            marduk_platform::open_private_child_directory_existing(&revision, PAYLOAD_DIR)
+                .map_err(|_| ImportError::StageUnavailable)?;
+        drop(payload);
+        let destination = mods_path.join(mod_id.to_string());
+        if std::fs::symlink_metadata(&destination).is_ok() {
+            return Err(ImportError::Storage);
+        }
+        marduk_platform::effects::move_directory_noreplace(
+            &revision,
+            PAYLOAD_DIR,
+            &mods,
+            &mod_id.to_string(),
+            &revisions_path.join(&import_name).join(PAYLOAD_DIR),
+            &destination,
+        )
+        .map_err(|_| ImportError::Storage)?;
+        marduk_platform::effects::sync_bound_directory(&mods, &mods_path)
+            .map_err(|_| ImportError::Storage)?;
+
+        for file in stored_files(&self.connection, id)? {
+            let path = crate::mod_folders::source_path(&self.root, mod_id, file.path.as_str());
+            let bytes = std::fs::read(&path).map_err(|_| ImportError::StageChanged)?;
+            if bytes.len() as u64 != file.len || crate::profile_files::sha256(&bytes) != file.sha {
+                return Err(ImportError::StageChanged);
             }
+        }
+        Ok(())
+    }
+
+    fn commit_receipt(
+        &mut self,
+        id: ImportId,
+        profile: ProfileId,
+        mod_id: u64,
+        result: [u8; 32],
+    ) -> Result<(), ImportError> {
+        let registration = self.registration(profile.get())?;
+        let directory = self.profile_directory(&registration)?;
+        let modlist = read_modlist(&directory).map_err(profile_error)?;
+        let transaction = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(storage_error)?;
+        for (ordinal, row) in modlist.value.rows.iter().filter_map(mod_member).enumerate() {
+            transaction
+                .execute(
+                    "INSERT INTO import_result_members \
+                     (import_id, ordinal, member_id, mod_id, enabled, display_name) \
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                    params![
+                        sql_import_id(id)?,
+                        i64::try_from(ordinal).map_err(|_| ImportError::Storage)?,
+                        sql_id(row.member_id)?,
+                        sql_id(row.mod_id)?,
+                        i64::from(row.enabled),
+                        row.name,
+                    ],
+                )
+                .map_err(storage_error)?;
+        }
+        let changed = transaction
+            .execute(
+                "UPDATE imports SET state = 'committed', result_revision = ?1 \
+                 WHERE id = ?2 AND state = 'prepared' AND publication = 'intended'",
+                params![result.as_slice(), sql_import_id(id)?],
+            )
+            .map_err(storage_error)?;
+        if changed != 1 {
+            return Err(ImportError::Storage);
+        }
+        let _ = mod_id;
+        transaction.commit().map_err(storage_error)
+    }
+
+    /// Whether one row's mod identity is registered, for a preview target.
+    pub fn ensure_member(&self, profile: ProfileId, member_id: u64) -> Result<(), ImportError> {
+        let registration = self.registration(profile.get())?;
+        let directory = self.profile_directory(&registration)?;
+        let modlist = read_modlist(&directory).map_err(profile_error)?;
+        if modlist
+            .value
+            .rows
+            .iter()
+            .any(|row| row.member_id() == member_id && !row.is_separator())
+        {
+            Ok(())
+        } else {
+            Err(ImportError::MemberNotFound)
         }
     }
 
@@ -628,127 +1519,6 @@ impl Catalog {
         }
     }
 
-    pub fn reorder(
-        &mut self,
-        profile: ProfileId,
-        expected: ProfileRevision,
-        order: &[MemberId],
-    ) -> Result<ProfileSnapshot, ProfileEditError> {
-        Ok(self.reorder_named(profile, expected, order)?.snapshot)
-    }
-
-    /// Reorder and return the snapshot with its display names from the same
-    /// transaction, so callers never need a second read for the result.
-    pub fn reorder_named(
-        &mut self,
-        profile: ProfileId,
-        expected: ProfileRevision,
-        order: &[MemberId],
-    ) -> Result<NamedProfile, ProfileEditError> {
-        let _guard = self.lock_edit()?;
-        let profile_value = sql_profile_id(profile).map_err(|_| ProfileEditError::Storage)?;
-        let expected_value =
-            nonnegative_sql(expected.get()).map_err(|_| ProfileEditError::Storage)?;
-
-        let transaction = self
-            .connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(edit_storage)?;
-
-        let revision: Option<i64> = transaction
-            .query_row(
-                "SELECT revision FROM profiles WHERE id = ?1",
-                [profile_value],
-                |row| row.get(0),
-            )
-            .optional()
-            .map_err(edit_storage)?;
-        if revision != Some(expected_value) {
-            return Err(match revision {
-                Some(_) => ProfileEditError::StalePlan,
-                None => ProfileEditError::Storage,
-            });
-        }
-
-        let members =
-            read_member_rows(&transaction, profile_value).map_err(|_| ProfileEditError::Storage)?;
-        validate_permutation(&members, order)?;
-
-        let next = expected
-            .get()
-            .checked_add(1)
-            .ok_or(ProfileEditError::Storage)?;
-        let next_value = nonnegative_sql(next).map_err(|_| ProfileEditError::Storage)?;
-
-        if !members.is_empty() {
-            // Move every ordinal into a disjoint temporary range so the unique
-            // `(profile_id, ordinal)` constraint never sees a transient clash.
-            let offset = members
-                .iter()
-                .map(|member| member.ordinal)
-                .max()
-                .and_then(|ordinal| ordinal.checked_add(1))
-                .ok_or(ProfileEditError::Storage)?;
-            transaction
-                .execute(
-                    "UPDATE members SET ordinal = ordinal + ?1 WHERE profile_id = ?2",
-                    params![offset, profile_value],
-                )
-                .map_err(edit_storage)?;
-        }
-
-        for (ordinal, member) in order.iter().enumerate() {
-            let ordinal_value = i64::try_from(ordinal).map_err(|_| ProfileEditError::Storage)?;
-            let member_value =
-                i64::try_from(member.get()).map_err(|_| ProfileEditError::InvalidOrder)?;
-            transaction
-                .execute(
-                    "UPDATE members SET ordinal = ?1 WHERE id = ?2 AND profile_id = ?3",
-                    params![ordinal_value, member_value, profile_value],
-                )
-                .map_err(edit_storage)?;
-        }
-
-        let changed = transaction
-            .execute(
-                "UPDATE profiles SET revision = ?1 WHERE id = ?2 AND revision = ?3",
-                params![next_value, profile_value, expected_value],
-            )
-            .map_err(edit_storage)?;
-        if changed != 1 {
-            return Err(ProfileEditError::StalePlan);
-        }
-        let names = read_names(&transaction, profile).map_err(|_| ProfileEditError::Storage)?;
-        transaction.commit().map_err(edit_storage)?;
-
-        let by_id: BTreeMap<u64, &MemberRow> = members
-            .iter()
-            .map(|member| (member.id.get(), member))
-            .collect();
-        let reordered = order
-            .iter()
-            .map(|member| {
-                let row = by_id
-                    .get(&member.get())
-                    .expect("permutation was validated above");
-                ProfileMember {
-                    id: *member,
-                    installed: row.installed,
-                    enabled: row.enabled,
-                }
-            })
-            .collect();
-
-        Ok(NamedProfile {
-            snapshot: ProfileSnapshot {
-                id: profile,
-                revision: ProfileRevision::new(next),
-                members: reordered,
-            },
-            names,
-        })
-    }
-
     /// Pin library revision and source files during deployment validation.
     /// Journal writes take a separate gate and can run inside this guard.
     pub fn lock(&self) -> Result<WriterGuard, ImportError> {
@@ -762,96 +1532,18 @@ impl Catalog {
         })
     }
 
-    fn commit_publication(&mut self, record: &ImportRecord) -> Result<(), ImportError> {
-        let import_value = sql_import_id(record.id)?;
-        let profile_value = sql_profile_id(record.profile)?;
-        let expected_value = nonnegative_sql(record.expected_revision.get())?;
-        let next = record
-            .expected_revision
-            .get()
-            .checked_add(1)
-            .ok_or(ImportError::Storage)?;
-        let next_value = nonnegative_sql(next)?;
-
-        let transaction = self
-            .connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(storage_error)?;
-
-        transaction
+    /// Proof-lane installation row so a witness can register profiles without a
+    /// real game tree. No client request reaches this.
+    #[doc(hidden)]
+    pub fn proof_seed_installation(&mut self) {
+        self.connection
             .execute(
-                "INSERT INTO installed_revisions (id) VALUES (?1)",
-                [import_value],
+                "INSERT OR IGNORE INTO installations \
+                 (id, selected, location, installation, data, game_key) \
+                 VALUES (1, 1, x'00', x'00', x'00', 'skyrim_se')",
+                [],
             )
-            .map_err(storage_error)?;
-        transaction
-            .execute(
-                "INSERT INTO revision_files (revision_id, ordinal, role, path, len, sha) \
-                 SELECT import_id, ordinal, role, path, len, sha FROM staged_files \
-                 WHERE import_id = ?1",
-                [import_value],
-            )
-            .map_err(storage_error)?;
-
-        match &record.target {
-            ImportTarget::Append { display_name } => {
-                let ordinal = next_ordinal(&transaction, profile_value)?;
-                transaction
-                    .execute(
-                        "INSERT INTO members \
-                         (profile_id, ordinal, installed_id, enabled, display_name) \
-                         VALUES (?1, ?2, ?3, 1, ?4)",
-                        params![profile_value, ordinal, import_value, display_name],
-                    )
-                    .map_err(storage_error)?;
-            }
-            ImportTarget::Replace { member } => {
-                let member_value = sql_member_id(*member)?;
-                let changed = transaction
-                    .execute(
-                        "UPDATE members SET installed_id = ?1 \
-                         WHERE id = ?2 AND profile_id = ?3",
-                        params![import_value, member_value, profile_value],
-                    )
-                    .map_err(storage_error)?;
-                if changed != 1 {
-                    return Err(ImportError::MemberNotFound);
-                }
-            }
-        }
-
-        transaction
-            .execute(
-                "INSERT INTO import_result_members \
-                 (import_id, ordinal, member_id, installed_id, enabled, display_name) \
-                 SELECT ?1, ordinal, id, installed_id, enabled, display_name \
-                 FROM members WHERE profile_id = ?2",
-                params![import_value, profile_value],
-            )
-            .map_err(storage_error)?;
-
-        let changed = transaction
-            .execute(
-                "UPDATE profiles SET revision = ?1 WHERE id = ?2 AND revision = ?3",
-                params![next_value, profile_value, expected_value],
-            )
-            .map_err(storage_error)?;
-        if changed != 1 {
-            return Err(ImportError::StalePlan);
-        }
-
-        let changed = transaction
-            .execute(
-                "UPDATE imports SET state = 'committed', result_revision = ?1 \
-                 WHERE id = ?2 AND state = 'prepared'",
-                params![next_value, import_value],
-            )
-            .map_err(storage_error)?;
-        if changed != 1 {
-            return Err(ImportError::Storage);
-        }
-
-        transaction.commit().map_err(storage_error)
+            .unwrap();
     }
 
     /// Test-only constructor used by the frozen library contract oracle.
@@ -1007,7 +1699,7 @@ impl FixtureStage {
         expected_revision: ProfileRevision,
         target: ImportTarget,
     ) -> Result<PreparedImport, ImportError> {
-        let id = reserve_import(connection, profile, expected_revision, &target)?;
+        let id = reserve_import(connection, profile, *expected_revision.as_bytes(), &target)?;
         let directory = revision_dir(root, id);
         fs::create_dir(&directory).map_err(|_| ImportError::Storage)?;
 
@@ -1196,11 +1888,10 @@ fn validate_label(raw: &str) -> Result<String, ImportError> {
 fn reserve_import(
     connection: &mut Connection,
     profile: ProfileId,
-    expected_revision: ProfileRevision,
+    expected_revision: [u8; 32],
     target: &ImportTarget,
 ) -> Result<ImportId, ImportError> {
     let profile_value = sql_profile_id(profile)?;
-    let expected_value = nonnegative_sql(expected_revision.get())?;
     let (kind, display_name, member_id) = match target {
         ImportTarget::Append { display_name } => ("append", Some(display_name.as_str()), None),
         ImportTarget::Replace { member } => ("replace", None, Some(sql_member_id(*member)?)),
@@ -1210,31 +1901,16 @@ fn reserve_import(
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(storage_error)?;
 
-    let revision: Option<i64> = transaction
+    let registered: Option<i64> = transaction
         .query_row(
-            "SELECT revision FROM profiles WHERE id = ?1",
+            "SELECT 1 FROM profiles WHERE id = ?1 AND removed = 0",
             [profile_value],
             |row| row.get(0),
         )
         .optional()
         .map_err(storage_error)?;
-    let revision = revision.ok_or(ImportError::Storage)?;
-    if revision != expected_value {
-        return Err(ImportError::StalePlan);
-    }
-
-    if let Some(member_value) = member_id {
-        let exists: Option<i64> = transaction
-            .query_row(
-                "SELECT 1 FROM members WHERE id = ?1 AND profile_id = ?2",
-                params![member_value, profile_value],
-                |row| row.get(0),
-            )
-            .optional()
-            .map_err(storage_error)?;
-        if exists.is_none() {
-            return Err(ImportError::MemberNotFound);
-        }
+    if registered.is_none() {
+        return Err(ImportError::Storage);
     }
 
     // The reserved id is the ownership authority for `revisions/<id>`. The
@@ -1246,7 +1922,13 @@ fn reserve_import(
             "INSERT INTO imports \
              (profile_id, expected_revision, target, display_name, member_id, state) \
              VALUES (?1, ?2, ?3, ?4, ?5, 'writing')",
-            params![profile_value, expected_value, kind, display_name, member_id],
+            params![
+                profile_value,
+                expected_revision.as_slice(),
+                kind,
+                display_name,
+                member_id
+            ],
         )
         .map_err(storage_error)?;
 
@@ -1369,134 +2051,279 @@ fn persist_stage(
     transaction.commit().map_err(storage_error)
 }
 
-fn read_snapshot(
-    transaction: &Transaction<'_>,
+/// Build the resolver snapshot from a parsed modlist.
+fn named_profile(
     profile: ProfileId,
-) -> Result<ProfileSnapshot, ImportError> {
-    let profile_value = sql_profile_id(profile)?;
-    let revision: Option<i64> = transaction
-        .query_row(
-            "SELECT revision FROM profiles WHERE id = ?1",
-            [profile_value],
-            |row| row.get(0),
-        )
-        .optional()
-        .map_err(storage_error)?;
-    let revision = revision.ok_or(ImportError::Storage)?;
-
-    let rows = {
-        let mut statement = transaction
-            .prepare(
-                "SELECT id, installed_id, enabled FROM members \
-                 WHERE profile_id = ?1 ORDER BY ordinal ASC",
-            )
-            .map_err(storage_error)?;
-        let rows = statement
-            .query_map([profile_value], |row| {
-                Ok((
-                    row.get::<_, i64>(0)?,
-                    row.get::<_, i64>(1)?,
-                    row.get::<_, i64>(2)?,
-                ))
-            })
-            .map_err(storage_error)?;
-        rows.collect::<Result<Vec<_>, _>>().map_err(storage_error)?
-    };
-
-    let mut members = Vec::with_capacity(rows.len());
-    for (id, installed, enabled) in rows {
-        members.push(ProfileMember {
-            id: MemberId::new(positive_id(id)?),
-            installed: InstalledRevisionId::new(positive_id(installed)?),
-            enabled: enabled_flag(enabled)?,
-        });
-    }
-
-    Ok(ProfileSnapshot {
-        id: profile,
-        revision: ProfileRevision::new(nonnegative_value(revision)?),
-        members,
-    })
-}
-
-fn read_names(
-    transaction: &Transaction<'_>,
-    profile: ProfileId,
-) -> Result<BTreeMap<MemberId, String>, ImportError> {
-    let profile_value = sql_profile_id(profile)?;
-    let rows = {
-        let mut statement = transaction
-            .prepare("SELECT id, display_name FROM members WHERE profile_id = ?1")
-            .map_err(storage_error)?;
-        let rows = statement
-            .query_map([profile_value], |row| {
-                Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
-            })
-            .map_err(storage_error)?;
-        rows.collect::<Result<Vec<_>, _>>().map_err(storage_error)?
-    };
-
+    revision: ProfileRevision,
+    modlist: &ModlistDocument,
+) -> NamedProfile {
+    let mut members = Vec::new();
     let mut names = BTreeMap::new();
-    for (id, name) in rows {
-        names.insert(MemberId::new(positive_id(id)?), name);
+    for row in &modlist.rows {
+        if let Row::Mod {
+            member_id,
+            mod_id,
+            name,
+            enabled,
+            ..
+        } = row
+        {
+            let member = MemberId::new(*member_id);
+            members.push(ProfileMember {
+                id: member,
+                mod_id: ModId::new(*mod_id),
+                enabled: *enabled,
+            });
+            names.insert(member, name.clone());
+        }
     }
-    Ok(names)
+    NamedProfile {
+        snapshot: ProfileSnapshot {
+            id: profile,
+            revision,
+            members,
+        },
+        names,
+    }
 }
 
-pub(crate) fn read_profile_revision(
-    connection: &Connection,
-    profile: ProfileId,
-) -> Result<ProfileRevision, ImportError> {
-    let profile_value = sql_profile_id(profile)?;
-    let revision: Option<i64> = connection
-        .query_row(
-            "SELECT revision FROM profiles WHERE id = ?1",
-            [profile_value],
-            |row| row.get(0),
-        )
-        .optional()
-        .map_err(storage_error)?;
-    let revision = revision.ok_or(ImportError::Storage)?;
-    Ok(ProfileRevision::new(nonnegative_value(revision)?))
+fn header_record(
+    registration: &Registration,
+    profile: &Document<ProfileDocument>,
+) -> ProfileHeaderRecord {
+    ProfileHeaderRecord {
+        id: registration.id,
+        installation_id: registration.installation_id,
+        name: profile.value.name.clone(),
+        hidden: profile.value.hidden,
+        locked: profile.value.locked,
+        is_default: registration.is_default,
+        at: profile.at.clone(),
+    }
 }
 
-fn ensure_member(
-    connection: &Connection,
-    profile: ProfileId,
-    member: MemberId,
-) -> Result<(), ImportError> {
-    let profile_value = sql_profile_id(profile)?;
-    let member_value = sql_member_id(member)?;
-    let exists: Option<i64> = connection
-        .query_row(
-            "SELECT 1 FROM members WHERE id = ?1 AND profile_id = ?2",
-            params![member_value, profile_value],
-            |row| row.get(0),
-        )
-        .optional()
-        .map_err(storage_error)?;
-    if exists.is_none() {
-        return Err(ImportError::MemberNotFound);
+fn view_record(
+    registration: &Registration,
+    profile: &Document<ProfileDocument>,
+    modlist: &Document<ModlistDocument>,
+) -> ProfileViewRecord {
+    ProfileViewRecord {
+        header: header_record(registration, profile),
+        modlist_at: modlist.at.clone(),
+        rows: modlist
+            .value
+            .rows
+            .iter()
+            .map(|row| match row {
+                Row::Mod {
+                    member_id,
+                    mod_id,
+                    name,
+                    enabled,
+                    notes,
+                    url,
+                    properties,
+                } => ProfileRowRecord {
+                    member_id: *member_id,
+                    mod_id: Some(*mod_id),
+                    kind: ProfileRowKind::Mod,
+                    name: name.clone(),
+                    enabled: *enabled,
+                    notes: notes.clone(),
+                    url: url.clone(),
+                    properties: properties.clone(),
+                    locked: false,
+                },
+                Row::Separator {
+                    member_id,
+                    name,
+                    locked,
+                } => ProfileRowRecord {
+                    member_id: *member_id,
+                    mod_id: None,
+                    kind: ProfileRowKind::Separator,
+                    name: name.clone(),
+                    enabled: false,
+                    notes: String::new(),
+                    url: String::new(),
+                    properties: BTreeMap::new(),
+                    locked: *locked,
+                },
+            })
+            .collect(),
     }
+}
+
+fn mod_member(row: &Row) -> Option<ModMember<'_>> {
+    match row {
+        Row::Mod {
+            member_id,
+            mod_id,
+            name,
+            enabled,
+            ..
+        } => Some(ModMember {
+            member_id: *member_id,
+            mod_id: *mod_id,
+            name,
+            enabled: *enabled,
+        }),
+        Row::Separator { .. } => None,
+    }
+}
+
+struct ModMember<'a> {
+    member_id: u64,
+    mod_id: u64,
+    name: &'a str,
+    enabled: bool,
+}
+
+/// Index of one mod row, or `InvalidRequest` for a missing row or separator.
+fn mod_index(modlist: &ModlistDocument, member_id: u64) -> Result<usize, ProfileEditError> {
+    modlist
+        .rows
+        .iter()
+        .position(|row| row.member_id() == member_id && !row.is_separator())
+        .ok_or(ProfileEditError::InvalidRequest)
+}
+
+/// Indices of the named mod rows, rejecting duplicates and any separator.
+fn mod_indices(
+    modlist: &ModlistDocument,
+    member_ids: &[u64],
+) -> Result<Vec<usize>, ProfileEditError> {
+    let mut seen = BTreeSet::new();
+    let mut indices = Vec::with_capacity(member_ids.len());
+    for member in member_ids {
+        if !seen.insert(*member) {
+            return Err(ProfileEditError::InvalidRequest);
+        }
+        indices.push(mod_index(modlist, *member)?);
+    }
+    Ok(indices)
+}
+
+fn separator_index(modlist: &ModlistDocument, member_id: u64) -> Result<usize, ProfileEditError> {
+    modlist
+        .rows
+        .iter()
+        .position(|row| row.member_id() == member_id && row.is_separator())
+        .ok_or(ProfileEditError::InvalidRequest)
+}
+
+/// Every locked separator keeps its index and the set of row IDs before it.
+fn locked_prefixes_preserved(before: &ModlistDocument, after: &ModlistDocument) -> bool {
+    if before.rows.len() != after.rows.len() {
+        return false;
+    }
+    for (index, row) in before.rows.iter().enumerate() {
+        let Row::Separator { locked: true, .. } = row else {
+            continue;
+        };
+        if after.rows[index].member_id() != row.member_id() {
+            return false;
+        }
+        let prefix = |document: &ModlistDocument| {
+            document.rows[..index]
+                .iter()
+                .map(Row::member_id)
+                .collect::<BTreeSet<_>>()
+        };
+        if prefix(before) != prefix(after) {
+            return false;
+        }
+    }
+    true
+}
+
+/// Copy every opaque file a profile owns except the three editable documents and
+/// the private capture directory.
+fn copy_profile_extras(source: &Path, staged: &StagedProfileDir) -> Result<(), ProfileFileError> {
+    let mut entries: Vec<_> = std::fs::read_dir(source)
+        .map_err(|_| ProfileFileError::Io)?
+        .map(|entry| entry.map_err(|_| ProfileFileError::Io))
+        .collect::<Result<_, _>>()?;
+    entries.sort_by_key(|entry| entry.file_name());
+    for entry in entries {
+        let name = entry
+            .file_name()
+            .into_string()
+            .map_err(|_| ProfileFileError::Io)?;
+        if matches!(name.as_str(), PROFILE_FILE | MODLIST_FILE | LOADORDER_FILE) {
+            continue;
+        }
+        let metadata = std::fs::symlink_metadata(entry.path()).map_err(|_| ProfileFileError::Io)?;
+        if !metadata.is_file() {
+            // The private capture directory is not copied.
+            continue;
+        }
+        staged.copy(&name, &entry.path())?;
+    }
+    staged.copy(LOADORDER_FILE, &source.join(LOADORDER_FILE))?;
     Ok(())
 }
 
-fn next_ordinal(transaction: &Transaction<'_>, profile: i64) -> Result<i64, ImportError> {
-    let maximum: Option<i64> = transaction
+fn profile_error(error: ProfileFileError) -> ImportError {
+    match error {
+        ProfileFileError::InvalidProfileFile { path } => ImportError::InvalidProfileFile {
+            path: path.display().to_string(),
+        },
+        ProfileFileError::Uncertain {
+            path,
+            retained_output,
+        } => ImportError::ProfileUncertain {
+            path: path.display().to_string(),
+            retained_output: retained_output.display().to_string(),
+        },
+        ProfileFileError::Stale | ProfileFileError::Io => ImportError::Storage,
+    }
+}
+
+fn mod_folder_error(error: ModFolderError) -> ImportError {
+    let _ = error;
+    ImportError::Storage
+}
+
+/// Allocate the next positive identity and burn it in the same commit.
+fn allocate(
+    connection: &mut Connection,
+    name: &'static str,
+    floor: u64,
+) -> Result<u64, ImportError> {
+    let transaction = connection
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(storage_error)?;
+    let current: i64 = transaction
         .query_row(
-            "SELECT MAX(ordinal) FROM members WHERE profile_id = ?1",
-            [profile],
+            "SELECT high_water FROM id_allocator WHERE name = ?1",
+            [name],
             |row| row.get(0),
         )
         .map_err(storage_error)?;
-    let ordinal = match maximum {
-        Some(value) => value.checked_add(1).ok_or(ImportError::Storage)?,
-        None => 0,
-    };
-    if ordinal < 0 {
+    let current = u64::try_from(current).map_err(|_| ImportError::Storage)?;
+    let next = current
+        .max(floor)
+        .checked_add(1)
+        .ok_or(ImportError::Storage)?;
+    if next > i64::MAX as u64 {
         return Err(ImportError::Storage);
     }
-    Ok(ordinal)
+    transaction
+        .execute(
+            "UPDATE id_allocator SET high_water = ?1 WHERE name = ?2",
+            params![i64::try_from(next).map_err(|_| ImportError::Storage)?, name],
+        )
+        .map_err(storage_error)?;
+    transaction.commit().map_err(storage_error)?;
+    Ok(next)
+}
+
+fn sql_id(value: u64) -> Result<i64, ImportError> {
+    if value == 0 || value > i64::MAX as u64 {
+        return Err(ImportError::Storage);
+    }
+    Ok(value as i64)
 }
 
 fn read_result_snapshot(
@@ -1504,7 +2331,7 @@ fn read_result_snapshot(
     id: ImportId,
 ) -> Result<ProfileSnapshot, ImportError> {
     let import_value = sql_import_id(id)?;
-    let row: Option<(i64, Option<i64>)> = connection
+    let row: Option<(i64, Option<Vec<u8>>)> = connection
         .query_row(
             "SELECT profile_id, result_revision FROM imports WHERE id = ?1",
             [import_value],
@@ -1513,12 +2340,15 @@ fn read_result_snapshot(
         .optional()
         .map_err(storage_error)?;
     let (profile_value, result_revision) = row.ok_or(ImportError::UnknownImport)?;
-    let result_revision = result_revision.ok_or(ImportError::Storage)?;
+    let result_revision: [u8; 32] = result_revision
+        .ok_or(ImportError::Storage)?
+        .try_into()
+        .map_err(|_| ImportError::Storage)?;
 
     let rows = {
         let mut statement = connection
             .prepare(
-                "SELECT member_id, installed_id, enabled FROM import_result_members \
+                "SELECT member_id, mod_id, enabled FROM import_result_members \
                  WHERE import_id = ?1 ORDER BY ordinal ASC",
             )
             .map_err(storage_error)?;
@@ -1535,17 +2365,17 @@ fn read_result_snapshot(
     };
 
     let mut members = Vec::with_capacity(rows.len());
-    for (member, installed, enabled) in rows {
+    for (member, mod_id, enabled) in rows {
         members.push(ProfileMember {
             id: MemberId::new(positive_id(member)?),
-            installed: InstalledRevisionId::new(positive_id(installed)?),
+            mod_id: ModId::new(positive_id(mod_id)?),
             enabled: enabled_flag(enabled)?,
         });
     }
 
     Ok(ProfileSnapshot {
         id: ProfileId::new(positive_id(profile_value)?),
-        revision: ProfileRevision::new(nonnegative_value(result_revision)?),
+        revision: ProfileRevision::from_bytes(result_revision),
         members,
     })
 }
@@ -1570,12 +2400,19 @@ impl ImportState {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Publication {
+    None,
+    Intended,
+}
+
 struct ImportRecord {
     id: ImportId,
     profile: ProfileId,
     expected_revision: ProfileRevision,
     target: ImportTarget,
     state: ImportState,
+    publication: Publication,
     owner: Option<Vec<u8>>,
     archive_sha256: Option<[u8; 32]>,
 }
@@ -1585,18 +2422,19 @@ fn load_import(connection: &Connection, id: ImportId) -> Result<ImportRecord, Im
     let row = connection
         .query_row(
             "SELECT profile_id, expected_revision, target, display_name, member_id, \
-             state, owner, archive_sha FROM imports WHERE id = ?1",
+             state, publication, owner, archive_sha FROM imports WHERE id = ?1",
             [import_value],
             |row| {
                 Ok((
                     row.get::<_, i64>(0)?,
-                    row.get::<_, i64>(1)?,
+                    row.get::<_, Vec<u8>>(1)?,
                     row.get::<_, String>(2)?,
                     row.get::<_, Option<String>>(3)?,
                     row.get::<_, Option<i64>>(4)?,
                     row.get::<_, String>(5)?,
-                    row.get::<_, Option<Vec<u8>>>(6)?,
+                    row.get::<_, String>(6)?,
                     row.get::<_, Option<Vec<u8>>>(7)?,
+                    row.get::<_, Option<Vec<u8>>>(8)?,
                 ))
             },
         )
@@ -1604,8 +2442,17 @@ fn load_import(connection: &Connection, id: ImportId) -> Result<ImportRecord, Im
         .map_err(storage_error)?
         .ok_or(ImportError::UnknownImport)?;
 
-    let (profile, expected_revision, target, display_name, member_id, state, owner, archive_sha) =
-        row;
+    let (
+        profile,
+        expected_revision,
+        target,
+        display_name,
+        member_id,
+        state,
+        publication,
+        owner,
+        archive_sha,
+    ) = row;
     let target = match target.as_str() {
         "append" => ImportTarget::Append {
             display_name: display_name.ok_or(ImportError::Storage)?,
@@ -1619,13 +2466,22 @@ fn load_import(connection: &Connection, id: ImportId) -> Result<ImportRecord, Im
         Some(bytes) => Some(sha_from_blob(bytes)?),
         None => None,
     };
+    let expected_revision: [u8; 32] = expected_revision
+        .try_into()
+        .map_err(|_| ImportError::Storage)?;
+    let publication = match publication.as_str() {
+        "none" => Publication::None,
+        "intended" => Publication::Intended,
+        _ => return Err(ImportError::Storage),
+    };
 
     Ok(ImportRecord {
         id,
         profile: ProfileId::new(positive_id(profile)?),
-        expected_revision: ProfileRevision::new(nonnegative_value(expected_revision)?),
+        expected_revision: ProfileRevision::from_bytes(expected_revision),
         target,
         state: ImportState::parse(&state)?,
+        publication,
         owner,
         archive_sha256,
     })
@@ -1786,7 +2642,7 @@ fn is_published(connection: &Connection, id: ImportId) -> Result<bool, ImportErr
     let import_value = sql_import_id(id)?;
     let found: Option<i64> = connection
         .query_row(
-            "SELECT 1 FROM installed_revisions WHERE id = ?1",
+            "SELECT 1 FROM imports WHERE id = ?1 AND state = 'committed'",
             [import_value],
             |row| row.get(0),
         )
@@ -1947,73 +2803,7 @@ fn sync_directory(_directory: &Path) -> Result<(), ImportError> {
     Ok(())
 }
 
-fn validate_permutation(members: &[MemberRow], order: &[MemberId]) -> Result<(), ProfileEditError> {
-    if order.len() != members.len() {
-        return Err(ProfileEditError::InvalidOrder);
-    }
-    let known = members
-        .iter()
-        .map(|member| member.id.get())
-        .collect::<BTreeSet<_>>();
-    let mut seen = BTreeSet::new();
-    for member in order {
-        let value = member.get();
-        if value == 0 || !known.contains(&value) || !seen.insert(value) {
-            return Err(ProfileEditError::InvalidOrder);
-        }
-    }
-    if seen.len() != members.len() {
-        return Err(ProfileEditError::InvalidOrder);
-    }
-    Ok(())
-}
-
-struct MemberRow {
-    id: MemberId,
-    installed: InstalledRevisionId,
-    enabled: bool,
-    ordinal: i64,
-}
-
-fn read_member_rows(
-    transaction: &Transaction<'_>,
-    profile: i64,
-) -> Result<Vec<MemberRow>, ImportError> {
-    let rows = {
-        let mut statement = transaction
-            .prepare(
-                "SELECT id, installed_id, enabled, ordinal FROM members \
-                 WHERE profile_id = ?1 ORDER BY ordinal ASC",
-            )
-            .map_err(storage_error)?;
-        let rows = statement
-            .query_map([profile], |row| {
-                Ok((
-                    row.get::<_, i64>(0)?,
-                    row.get::<_, i64>(1)?,
-                    row.get::<_, i64>(2)?,
-                    row.get::<_, i64>(3)?,
-                ))
-            })
-            .map_err(storage_error)?;
-        rows.collect::<Result<Vec<_>, _>>().map_err(storage_error)?
-    };
-
-    let mut members = Vec::with_capacity(rows.len());
-    for (id, installed, enabled, ordinal) in rows {
-        if ordinal < 0 {
-            return Err(ImportError::Storage);
-        }
-        members.push(MemberRow {
-            id: MemberId::new(positive_id(id)?),
-            installed: InstalledRevisionId::new(positive_id(installed)?),
-            enabled: enabled_flag(enabled)?,
-            ordinal,
-        });
-    }
-    Ok(members)
-}
-
+#[cfg(test)]
 #[cfg(test)]
 fn revision_dir(root: &Path, id: ImportId) -> PathBuf {
     root.join(REVISIONS_DIR).join(id.get().to_string())
@@ -2137,10 +2927,194 @@ fn gate_error(error: GateError) -> ImportError {
     }
 }
 
-fn edit_storage(_error: rusqlite::Error) -> ProfileEditError {
-    ProfileEditError::Storage
-}
-
 fn storage_error(_error: rusqlite::Error) -> ImportError {
     ImportError::Storage
+}
+
+/// One registered profile. The identity is the checked directory that was
+/// published, so a substituted directory is refused instead of adopted.
+#[derive(Clone, Debug)]
+struct Registration {
+    id: u64,
+    installation_id: u64,
+    directory_identity: Vec<u8>,
+    is_default: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProfileHeaderRecord {
+    pub id: u64,
+    pub installation_id: u64,
+    pub name: String,
+    pub hidden: bool,
+    pub locked: bool,
+    pub is_default: bool,
+    pub at: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProfileRowKind {
+    Mod,
+    Separator,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProfileRowRecord {
+    pub member_id: u64,
+    pub mod_id: Option<u64>,
+    pub kind: ProfileRowKind,
+    pub name: String,
+    pub enabled: bool,
+    pub notes: String,
+    pub url: String,
+    pub properties: BTreeMap<String, String>,
+    pub locked: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProfileViewRecord {
+    pub header: ProfileHeaderRecord,
+    pub modlist_at: String,
+    pub rows: Vec<ProfileRowRecord>,
+}
+
+/// A header patch. `None` means the field was not supplied.
+#[derive(Clone, Debug, Default)]
+pub struct HeaderPatch {
+    pub name: Option<String>,
+    pub hidden: Option<bool>,
+    pub locked: Option<bool>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct RowPatch {
+    pub name: Option<String>,
+    pub enabled: Option<bool>,
+    pub notes: Option<String>,
+    pub url: Option<String>,
+    pub properties: Option<BTreeMap<String, String>>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct SeparatorPatch {
+    pub name: Option<String>,
+    pub locked: Option<bool>,
+}
+
+/// One tagged modlist mutation. The wire decides the variant; storage applies
+/// it to a complete document.
+#[derive(Clone, Debug)]
+pub enum ModlistEdit {
+    SetMember {
+        member_id: u64,
+        patch: RowPatch,
+    },
+    SetEnabled {
+        member_ids: Vec<u64>,
+        enabled: bool,
+    },
+    Remove {
+        member_ids: Vec<u64>,
+    },
+    CreateEmpty {
+        name: String,
+    },
+    AddSeparator {
+        name: String,
+    },
+    SetSeparator {
+        member_id: u64,
+        patch: SeparatorPatch,
+    },
+    RemoveSeparator {
+        member_id: u64,
+    },
+    Reorder {
+        member_ids: Vec<u64>,
+    },
+}
+
+/// One validated file-backed snapshot: the enabled mod rows, their live
+/// inventory and the reviewed seal.
+pub(crate) fn live_inputs(
+    root: &Path,
+    root_handle: &File,
+    connection: &Connection,
+    profile: ProfileId,
+) -> Result<(NamedProfile, ResolvedInputs), ImportError> {
+    let row = connection
+        .query_row(
+            "SELECT id, installation_id, directory_identity, is_default \
+             FROM profiles WHERE id = ?1 AND removed = 0",
+            [sql_id(profile.get())?],
+            |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, i64>(1)?,
+                    row.get::<_, Vec<u8>>(2)?,
+                    row.get::<_, i64>(3)?,
+                ))
+            },
+        )
+        .optional()
+        .map_err(storage_error)?
+        .ok_or(ImportError::Storage)?;
+    let registration = Registration {
+        id: u64::try_from(row.0).map_err(|_| ImportError::Storage)?,
+        installation_id: u64::try_from(row.1).map_err(|_| ImportError::Storage)?,
+        directory_identity: row.2,
+        is_default: row.3 == 1,
+    };
+    let profiles_handle =
+        marduk_platform::open_private_child_directory_existing(root_handle, PROFILES_DIR)
+            .map_err(|_| ImportError::Storage)?;
+    let id = registration.id.to_string();
+    marduk_platform::open_private_child_directory_existing(&profiles_handle, &id)
+        .map_err(|_| ImportError::Storage)?;
+    let directory = crate::profile_files::profile_path(root, registration.id);
+    let expected = crate::operation_journal::decode_root(&registration.directory_identity)
+        .map_err(|_| ImportError::Storage)?;
+    let actual = marduk_platform::effects::directory_identity(&directory)
+        .map_err(|_| ImportError::Storage)?;
+    if actual != expected {
+        return Err(ImportError::Storage);
+    }
+    let (_, modlist, _, digest) =
+        crate::profile_files::read_members(&directory).map_err(profile_error)?;
+    let mut registered = Vec::new();
+    for row in &modlist.rows {
+        let Row::Mod {
+            mod_id, enabled, ..
+        } = row
+        else {
+            continue;
+        };
+        if !enabled {
+            continue;
+        }
+        let identity: Vec<u8> = connection
+            .query_row(
+                "SELECT directory_identity FROM mods WHERE id = ?1",
+                [sql_id(*mod_id)?],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(storage_error)?
+            .ok_or(ImportError::Storage)?;
+        registered.push((*mod_id, identity));
+    }
+    let inventory = crate::mod_folders::read_inventory(root_handle, root, &registered)
+        .map_err(mod_folder_error)?;
+    let ModInventory { manifests, seal } = inventory;
+    Ok((
+        named_profile(
+            profile,
+            ProfileRevision::from_bytes(revision_token(profile.get(), &digest)),
+            &modlist,
+        ),
+        ResolvedInputs {
+            manifests,
+            inventory: Some(seal),
+        },
+    ))
 }

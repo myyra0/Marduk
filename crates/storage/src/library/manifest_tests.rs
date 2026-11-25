@@ -1,15 +1,11 @@
-//! Regression for distinguishing an unknown revision from a published revision
-//! with no manifest rows. Kept out of the frozen `contract_tests.rs` oracle.
+//! Regression for distinguishing an unknown mod from a registered mod with no
+//! files. Kept out of the frozen `contract_tests.rs` oracle.
 
-#[allow(dead_code)]
-#[path = "../../../archive/tests/fixtures/mod.rs"]
-mod zip_fixture;
+use std::fs;
 
-use marduk_core::ids::{InstalledRevisionId, ProfileId, ProfileRevision};
-use marduk_core::import::{BeginImport, ImportTarget};
+use marduk_core::ids::{ModId, ProfileId};
 
 use super::Catalog;
-use zip_fixture::{ClassicZip, Record};
 
 const FILE: &str = "textures/synthetic.dds";
 const A: &[u8] = b"published bytes";
@@ -18,61 +14,56 @@ const A: &[u8] = b"published bytes";
 fn resolved_inputs_distinguishes_unknown_from_empty_revisions() {
     let tmp = tempfile::tempdir().unwrap();
     let mut catalog = Catalog::open_for_test(tmp.path()).unwrap();
-    let archive = ClassicZip::new(&[Record::file(FILE.as_bytes(), A)]).bytes;
-    let prepared = catalog
-        .prepare_import(
-            archive.as_slice(),
-            BeginImport {
-                profile: ProfileId::new(1),
-                expected_revision: ProfileRevision::new(0),
-                target: ImportTarget::Append {
-                    display_name: "A".to_owned(),
-                },
+    catalog.proof_seed_installation();
+    let view = catalog.create_profile(1, "Default", &[]).unwrap();
+    let profile = ProfileId::new(view.header.id);
+    let at = view.modlist_at.clone();
+    let view = catalog
+        .edit_modlist(
+            profile.get(),
+            &at,
+            super::ModlistEdit::CreateEmpty {
+                name: "A".to_owned(),
             },
         )
         .unwrap();
-    let a = prepared.id;
-    catalog.publish_import(a).unwrap();
-    let installed = InstalledRevisionId::new(a.get());
-    let inputs = catalog.resolved_inputs(ProfileId::new(1)).unwrap();
+    let mod_id = ModId::new(view.rows[0].mod_id.unwrap());
+    let at = view.modlist_at.clone();
+    // An empty registered folder is an empty manifest, not a missing one.
+    let inputs = catalog.deployment_inputs(profile).unwrap();
+    assert_eq!(inputs.manifests.get(&mod_id).map(Vec::len), Some(0));
+
+    fs::create_dir_all(
+        tmp.path()
+            .join("mods")
+            .join(mod_id.get().to_string())
+            .join("textures"),
+    )
+    .unwrap();
+    fs::write(
+        tmp.path()
+            .join("mods")
+            .join(mod_id.get().to_string())
+            .join(FILE),
+        A,
+    )
+    .unwrap();
+    let inputs = catalog.deployment_inputs(profile).unwrap();
     assert_eq!(
-        inputs.manifests.get(&installed).map(Vec::len),
+        inputs.manifests.get(&mod_id).map(Vec::len),
         Some(1),
-        "a published revision with rows has a manifest"
+        "a registered folder with files has a manifest"
     );
 
+    // An enabled row that names an unregistered mod is refused, never an empty
+    // successful scan.
     catalog
         .connection
         .execute(
-            "DELETE FROM revision_files WHERE revision_id = ?1",
-            [i64::try_from(a.get()).unwrap()],
+            "DELETE FROM mods WHERE id = ?1",
+            [i64::try_from(mod_id.get()).unwrap()],
         )
         .unwrap();
-    let inputs = catalog.resolved_inputs(ProfileId::new(1)).unwrap();
-    assert_eq!(
-        inputs.manifests.get(&installed).map(Vec::len),
-        Some(0),
-        "a published revision with no rows is an empty manifest"
-    );
-
-    catalog
-        .connection
-        .execute("PRAGMA foreign_keys = OFF", [])
-        .unwrap();
-    catalog
-        .connection
-        .execute(
-            "DELETE FROM installed_revisions WHERE id = ?1",
-            [i64::try_from(a.get()).unwrap()],
-        )
-        .unwrap();
-    catalog
-        .connection
-        .execute("PRAGMA foreign_keys = ON", [])
-        .unwrap();
-    let inputs = catalog.resolved_inputs(ProfileId::new(1)).unwrap();
-    assert!(
-        inputs.manifests.get(&installed).is_none(),
-        "an unknown revision has no manifest at all"
-    );
+    assert!(catalog.deployment_inputs(profile).is_err());
+    let _ = at;
 }

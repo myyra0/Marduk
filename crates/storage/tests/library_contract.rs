@@ -15,10 +15,10 @@ fn zip() -> Vec<u8> {
     ClassicZip::new(&[Record::file(b"synthetic.txt", b"private fixture bytes")]).bytes
 }
 
-fn append() -> BeginImport {
+fn append(catalog: &Catalog) -> BeginImport {
     BeginImport {
         profile: ProfileId::new(1),
-        expected_revision: ProfileRevision::new(0),
+        expected_revision: catalog.profile_token(ProfileId::new(1)).unwrap(),
         target: ImportTarget::Append {
             display_name: "Fixture".into(),
         },
@@ -28,18 +28,28 @@ fn append() -> BeginImport {
 fn assert_initial(catalog: &mut Catalog) {
     let named = catalog.named_profile(ProfileId::new(1)).unwrap();
     assert_eq!(named.snapshot.id.get(), 1);
-    assert_eq!(named.snapshot.revision.get(), 0);
+    assert_eq!(
+        named.snapshot.revision,
+        catalog.profile_token(ProfileId::new(1)).unwrap()
+    );
     assert!(named.snapshot.members.is_empty());
     assert!(named.names.is_empty());
 }
 
 fn open(root: &Path) -> Catalog {
-    Catalog::open(root).expect("open real SQLite catalog")
+    let mut catalog = Catalog::open(root).expect("open real SQLite catalog");
+    catalog.proof_seed_installation();
+    catalog.create_profile(1, "Fixture", &[]).unwrap();
+    catalog
 }
 
 #[test]
 fn fresh_catalog_seeds_only_the_initial_profile() {
     let tmp = tempfile::tempdir().unwrap();
+    let mut bare = Catalog::open(tmp.path()).unwrap();
+    assert_eq!(bare.selected_profile(1).unwrap(), None);
+    assert!(bare.profile_headers(1).unwrap().is_empty());
+    drop(bare);
     let mut catalog = open(tmp.path());
     assert_initial(&mut catalog);
     assert!(tmp.path().join("catalog.sqlite3").is_file());
@@ -52,7 +62,7 @@ fn production_stage_follows_the_qualified_volume() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
     let mut catalog = open(root);
-    let staged = catalog.prepare_import(zip().as_slice(), append());
+    let staged = catalog.prepare_import(zip().as_slice(), append(&catalog));
 
     if marduk_platform::library_volume_qualified(root) {
         let prepared = staged.expect("a qualified volume stages the archive");
@@ -118,7 +128,7 @@ fn second_catalog_observes_the_active_writer_gate() {
     let unknown = ImportId::try_from_u64(1).unwrap();
     assert_eq!(
         second
-            .prepare_import(zip().as_slice(), append())
+            .prepare_import(zip().as_slice(), append(&second))
             .unwrap_err(),
         ImportError::Busy
     );
@@ -130,14 +140,14 @@ fn second_catalog_observes_the_active_writer_gate() {
     assert_eq!(second.reconcile().unwrap_err(), ImportError::Busy);
     assert_eq!(
         second
-            .reorder(ProfileId::new(1), ProfileRevision::new(0), &[])
+            .order(ProfileId::new(1), ProfileRevision::from_u64(0), &[])
             .unwrap_err(),
         ProfileEditError::Busy
     );
     drop(guard);
     assert_initial(&mut first);
     assert_initial(&mut second);
-    let staged = second.prepare_import(zip().as_slice(), append());
+    let staged = second.prepare_import(zip().as_slice(), append(&second));
     if marduk_platform::library_volume_qualified(root) {
         assert!(staged.is_ok(), "a qualified volume must stage");
     } else {

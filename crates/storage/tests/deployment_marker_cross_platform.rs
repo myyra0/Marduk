@@ -4,7 +4,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use marduk_core::deployment::{DeployError, DeploymentInputs, FileIntent, OperationId, PreState};
-use marduk_core::ids::{InstalledRevisionId, ProfileId, ProfileRevision};
+use marduk_core::ids::{ModId, ProfileId, ProfileRevision};
 use marduk_core::recovery::{
     Claim, CopyEffects, Journal, PreImage, StepDirection, StepOutput, StepSpec,
 };
@@ -55,7 +55,7 @@ impl Fixture {
         let data = data.clone();
         drop(binding);
 
-        let payload = app.join("revisions/7/payload/textures");
+        let payload = app.join("mods/7/textures");
         fs::create_dir_all(&payload).unwrap();
         fs::write(payload.join("winner.dds"), POST).unwrap();
         fs::write(payload.join("a-only.dds"), ONLY).unwrap();
@@ -121,10 +121,8 @@ fn seed_revision_files(app: &Path) {
         )
         .unwrap();
     for (ordinal, relative) in [ONLY_A, WINNER].iter().enumerate() {
-        let fingerprint = marduk_platform::effects::fingerprint_path(
-            &app.join("revisions/7/payload").join(relative),
-        )
-        .unwrap();
+        let fingerprint =
+            marduk_platform::effects::fingerprint_path(&app.join("mods/7").join(relative)).unwrap();
         connection
             .execute(
                 "INSERT OR IGNORE INTO revision_files
@@ -320,11 +318,12 @@ fn unrecorded_slots_are_quarantined_but_recorded_slots_refuse_prepare() {
         marduk_core::recovery::Observation::Regular(fingerprint) => fingerprint,
         other => panic!("expected a regular original: {other:?}"),
     };
-    let source = port.source(InstalledRevisionId::new(7), &winner).unwrap();
+    let source = port.source(ModId::new(7), &winner).unwrap();
     let plan = journal
         .save_plan(
             ProfileId::new(1),
-            ProfileRevision::new(0),
+            ProfileRevision::from_u64(0),
+            None,
             fixture.installation.clone(),
             fixture.data.clone(),
             marduk_core::deployment::DeploymentMode::Copy,

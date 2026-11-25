@@ -1427,6 +1427,26 @@ pub(crate) fn open_private_child_directory(parent: &File, name: &str) -> Result<
     open_or_create_directory(parent, OsStr::new(name))
 }
 
+/// Open an existing application-owned child directory without creating it.
+///
+/// Reads use this so a missing registered profile or mod directory is a typed
+/// refusal instead of a silent `mkdir` under the catalog.
+pub(crate) fn open_private_child_directory_existing(
+    parent: &File,
+    name: &str,
+) -> Result<File, RootError> {
+    if !ordinary_component(name) {
+        return Err(RootError::TargetUnavailable);
+    }
+    openat2(
+        parent.as_raw_fd(),
+        OsStr::new(name),
+        DIRECTORY_FLAGS,
+        libc::RESOLVE_BENEATH | libc::RESOLVE_NO_MAGICLINKS | libc::RESOLVE_NO_SYMLINKS,
+    )
+    .map_err(|_| RootError::TargetUnavailable)
+}
+
 pub(crate) fn private_child_path(parent: &File, name: &str) -> Result<PathBuf, RootError> {
     if !ordinary_component(name) {
         return Err(RootError::TargetUnavailable);
@@ -1584,6 +1604,15 @@ pub(crate) fn open_file(path: &Path) -> Result<File, RootError> {
         path,
         (libc::O_RDONLY | libc::O_CLOEXEC | libc::O_NOFOLLOW) as u64,
     )?;
+    Ok(file)
+}
+
+pub(crate) fn open_private_file(path: &Path) -> Result<File, RootError> {
+    let file = open_file(path)?;
+    let stx = statx_fd(&file)?;
+    if stx.stx_mode as u32 & libc::S_IFMT != libc::S_IFREG {
+        return Err(RootError::TargetUnavailable);
+    }
     Ok(file)
 }
 

@@ -59,12 +59,8 @@ impl DeploymentInputs for StageChangedAfterPreflight<'_> {
         self.inner.profile_revision(profile)
     }
 
-    fn source(
-        &mut self,
-        installed: InstalledRevisionId,
-        path: &RelativePath,
-    ) -> Result<SourceRef, DeployError> {
-        self.inner.source(installed, path)
+    fn source(&mut self, mod_id: ModId, path: &RelativePath) -> Result<SourceRef, DeployError> {
+        self.inner.source(mod_id, path)
     }
 }
 

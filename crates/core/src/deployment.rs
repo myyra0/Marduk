@@ -4,7 +4,7 @@
 //! native read, gate and effect is supplied by [`DeploymentInputs`]; this module
 //! never names a syscall or a filesystem path.
 
-use crate::ids::{InstalledRevisionId, ProfileId, ProfileRevision};
+use crate::ids::{ModId, ProfileId, ProfileRevision};
 use crate::profiles::ProfileSnapshot;
 use crate::recovery::{
     BackupRef, BarrierOutcome, Claim, CopyEffects, EffectOutcome, Evidence, Finalize, Journal,
@@ -108,6 +108,8 @@ pub struct DeploymentPlan {
     pub id: PlanId,
     pub profile: ProfileId,
     pub revision: ProfileRevision,
+    /// Seal of the reviewed live inventory; a synthetic port leaves it unset.
+    pub inventory: Option<[u8; 32]>,
     pub installation: RootIdentity,
     pub data: RootIdentity,
     pub mode: DeploymentMode,
@@ -115,18 +117,49 @@ pub struct DeploymentPlan {
     pub intents: Vec<FileIntent>,
 }
 
+/// One reviewed winner: the registered mod folder, the exact source spelling,
+/// and the live bytes' identity, length and digest observed at review.
 #[derive(Clone, Debug)]
 pub struct SourceRef {
-    pub installed: InstalledRevisionId,
+    pub mod_id: ModId,
     pub path: RelativePath,
+    pub identity: RootIdentity,
     pub sha256: [u8; 32],
     pub len: u64,
 }
 
+/// A zero file identity for synthetic ports that have no live file to observe.
+pub fn synthetic_source_identity() -> crate::root_identity::RootIdentity {
+    crate::root_identity::RootIdentity::from_adapter_evidence(
+        crate::root_identity::NativeIdentity::Linux {
+            fs_magic: 0,
+            fs_id: [0; 16],
+            tree_id: None,
+            ino: 0,
+            birth: (0, 0),
+        },
+    )
+}
+
+impl SourceRef {
+    /// A synthetic fixture binding with no live file identity. Production
+    /// adapters supply the observed identity; only test ports use this.
+    pub fn synthetic(mod_id: ModId, path: RelativePath, sha256: [u8; 32], len: u64) -> Self {
+        Self {
+            mod_id,
+            path,
+            identity: synthetic_source_identity(),
+            sha256,
+            len,
+        }
+    }
+}
+
 impl PartialEq for SourceRef {
     fn eq(&self, other: &Self) -> bool {
-        self.installed == other.installed
+        self.mod_id == other.mod_id
             && self.path.as_str() == other.path.as_str()
+            && self.identity == other.identity
             && self.sha256 == other.sha256
             && self.len == other.len
     }
@@ -270,11 +303,12 @@ pub trait DeploymentInputs: CopyEffects {
     }
     fn resolve_target(&mut self, target: &TargetFile) -> Result<BoundTarget, RootError>;
     fn profile_revision(&mut self, profile: ProfileId) -> Result<ProfileRevision, DeployError>;
-    fn source(
-        &mut self,
-        installed: InstalledRevisionId,
-        path: &RelativePath,
-    ) -> Result<SourceRef, DeployError>;
+    /// Seal of the live inventory the port would resolve now, or `None` for a
+    /// synthetic port that has no live folder reader.
+    fn reviewed_inventory(&mut self, _profile: ProfileId) -> Result<Option<[u8; 32]>, DeployError> {
+        Ok(None)
+    }
+    fn source(&mut self, mod_id: ModId, path: &RelativePath) -> Result<SourceRef, DeployError>;
     /// Adopt the recorded mode for this call's effects. A different live mode
     /// is a typed refusal, never a substitution from one publication method to
     /// another. Synthetic ports have one mode and accept the recorded value.
@@ -306,7 +340,9 @@ fn map_resolve_error(error: ResolveError) -> DeployError {
 }
 
 /// Validate the exact snapshot, roots, sources and destinations, then persist a
-/// plan. No game directory is written and no operation is claimed.
+/// plan. No file is written and no operation is claimed; the adapter may create
+/// missing empty destination directories so the reviewed parent identity is the
+/// directory the effect will use ([ADR 0011](../../../docs/adr/0011-m2-file-backed-resolution.md)).
 ///
 /// This M1 entry point records [`DeploymentMode::Copy`]. The explicit-mode
 /// boundary is [`preview_deployment_mode`].
@@ -366,9 +402,9 @@ pub fn preview_deployment_mode<J: Journal, P: DeploymentInputs>(
         let winner = entry.candidates.last().ok_or(DeployError::StalePlan)?;
         let bound = port.resolve_target(&entry.target).map_err(map_root_error)?;
         // The merged target spelling is authoritative for both the destination
-        // and the source lookup; the installed payload may store the same
-        // canonical entry under an archive-provided spelling.
-        let source = port.source(winner.installed, &entry.target.relative)?;
+        // and the source lookup; a mod folder may store the same canonical entry
+        // under its own spelling.
+        let source = port.source(winner.mod_id, &entry.target.relative)?;
         let original = match port.observe(&bound) {
             Observation::Absent => PreState::Absent,
             Observation::Regular(fingerprint) => PreState::Regular(fingerprint),
@@ -384,6 +420,7 @@ pub fn preview_deployment_mode<J: Journal, P: DeploymentInputs>(
     journal.save_plan(
         profile.id,
         profile.revision,
+        inputs.inventory,
         installation.clone(),
         data.clone(),
         mode,
@@ -487,6 +524,15 @@ pub fn commit_deployment_with_progress<J: Journal, P: DeploymentInputs>(
     if port.profile_revision(plan.profile)? != plan.revision {
         return Err(DeployError::StalePlan);
     }
+    // A positive seal means the plan was reviewed from a live folder inventory.
+    // Re-observe it now: a file added, removed or renamed after review is stale
+    // even when it would not have won a target.
+    if let Some(reviewed) = plan.inventory {
+        match port.reviewed_inventory(plan.profile)? {
+            Some(current) if current == reviewed => {}
+            _ => return Err(DeployError::StalePlan),
+        }
+    }
 
     // Every destination and source is validated before a private snapshot or a
     // public mutation. A changed original refuses the whole plan.
@@ -505,8 +551,14 @@ pub fn commit_deployment_with_progress<J: Journal, P: DeploymentInputs>(
         if observed != intent.original {
             return Err(DeployError::RecoveryConflict);
         }
-        let source = port.source(intent.source.installed, &intent.source.path)?;
-        if (source.sha256, source.len) != (intent.source.sha256, intent.source.len) {
+        let source = port.source(intent.source.mod_id, &intent.source.path)?;
+        if (&source.identity, source.sha256, source.len)
+            != (
+                &intent.source.identity,
+                intent.source.sha256,
+                intent.source.len,
+            )
+        {
             return Err(DeployError::StalePlan);
         }
     }

@@ -6,11 +6,10 @@ fn editing_only_the_revision_does_not_refresh_an_approved_plan() {
     let mut journal = open_fixture(&dir);
     let mut reviewed = plan(&mut journal);
     let db = Connection::open(dir.path().join(DB)).unwrap();
-    db.execute("UPDATE profiles SET revision = 8", []).unwrap();
-    db.execute("UPDATE deployment_plans SET revision = 8", [])
+    db.execute("UPDATE deployment_plans SET revision = randomblob(32)", [])
         .unwrap();
     assert!(journal.plan(reviewed.id).is_err());
-    reviewed.revision = ProfileRevision::new(8);
+    reviewed.revision = ProfileRevision::from_u64(8);
     assert!(journal.claim(Claim::Deploy(reviewed)).is_err());
     root_state(&mut journal, None, None);
 }
@@ -20,7 +19,7 @@ fn seal_rejects_header_changed_after_claim() {
     let (dir, mut journal, op) = claimed_fixture();
     Connection::open(dir.path().join(DB))
         .unwrap()
-        .execute("UPDATE deployment_plans SET revision = 8", [])
+        .execute("UPDATE deployment_plans SET revision = zeroblob(32)", [])
         .unwrap();
     assert!(journal.seal(op, vec![prepared(op)]).is_err());
     root_state(&mut journal, Some(op), None);
@@ -156,7 +155,7 @@ fn catalog_writer_guard_can_enclose_journal_writes() {
     );
     assert_eq!(
         catalog.snapshot(ProfileId::new(1)).unwrap().revision,
-        ProfileRevision::new(7)
+        catalog.profile_token(ProfileId::new(1)).unwrap()
     );
 }
 

@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 use marduk_core::deployment::{
     BoundTarget, DeployError, DeploymentInputs, OperationId, PreState, SourceRef,
 };
-use marduk_core::ids::{InstalledRevisionId, ProfileId, ProfileRevision};
+use marduk_core::ids::{ModId, ProfileId, ProfileRevision};
 use marduk_core::recovery::{
     Artifact, BackupRef, BackupSlot, BarrierOutcome, CopyEffects, EffectOutcome, Evidence,
     Observation, PreImage, PreparedStep, StageRef, StepDirection, StepOutput, StepSpec,
@@ -181,12 +181,8 @@ impl ProofSession {
         path
     }
 
-    fn source_path(&self, installed: InstalledRevisionId, relative: &RelativePath) -> PathBuf {
-        let mut path = self
-            .library
-            .join("revisions")
-            .join(installed.get().to_string())
-            .join("payload");
+    fn source_path(&self, mod_id: ModId, relative: &RelativePath) -> PathBuf {
+        let mut path = self.library.join("mods").join(mod_id.get().to_string());
         for component in relative.as_str().split('/') {
             path.push(component);
         }
@@ -747,7 +743,7 @@ impl CopyEffects for ProofSession {
         let staged = match &intent.output {
             StepOutput::Absent => None,
             StepOutput::Source(source) => {
-                let source_path = self.source_path(source.installed, &source.path);
+                let source_path = self.source_path(source.mod_id, &source.path);
                 let source_observed =
                     fingerprint_path(&source_path).map_err(|_| DeployError::StalePlan)?;
                 if source_observed.len != source.len || source_observed.sha256 != source.sha256 {
@@ -975,15 +971,11 @@ impl DeploymentInputs for ProofSession {
     }
 
     fn profile_revision(&mut self, _profile: ProfileId) -> Result<ProfileRevision, DeployError> {
-        Ok(ProfileRevision::new(1))
+        Ok(ProfileRevision::from_bytes([1; 32]))
     }
 
-    fn source(
-        &mut self,
-        installed: InstalledRevisionId,
-        path: &RelativePath,
-    ) -> Result<SourceRef, DeployError> {
-        let source_path = self.source_path(installed, path);
+    fn source(&mut self, mod_id: ModId, path: &RelativePath) -> Result<SourceRef, DeployError> {
+        let source_path = self.source_path(mod_id, path);
         let fingerprint = fingerprint_path(&source_path).map_err(|error| match error {
             RootError::TargetUnavailable => DeployError::StalePlan,
             RootError::UnsupportedTarget(_) => DeployError::UnsupportedTarget,
@@ -991,8 +983,11 @@ impl DeploymentInputs for ProofSession {
             _ => DeployError::InvalidPath,
         })?;
         Ok(SourceRef {
-            installed,
+            mod_id,
             path: path.clone(),
+            identity: marduk_core::root_identity::RootIdentity::from_adapter_evidence(
+                fingerprint.identity,
+            ),
             sha256: fingerprint.sha256,
             len: fingerprint.len,
         })

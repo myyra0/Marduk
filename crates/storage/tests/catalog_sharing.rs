@@ -17,8 +17,15 @@ fn root(id: u8) -> RootIdentity {
     })
 }
 
-fn revision(catalog: &mut Catalog) -> u64 {
-    catalog.snapshot(ProfileId::new(1)).unwrap().revision.get()
+fn revision(catalog: &mut Catalog) -> marduk_core::ids::ProfileRevision {
+    let selected = catalog.selected_profile(1).unwrap().unwrap();
+    catalog.snapshot(ProfileId::new(selected)).unwrap().revision
+}
+
+fn seed(catalog: &mut Catalog) -> marduk_core::ids::ProfileId {
+    catalog.proof_seed_installation();
+    let view = catalog.create_profile(1, "Default", &[]).unwrap();
+    marduk_core::ids::ProfileId::new(view.header.id)
 }
 
 #[test]
@@ -26,7 +33,8 @@ fn catalog_and_journal_share_one_schema() {
     let dir: TempDir = tempfile::tempdir().unwrap();
 
     let mut catalog = Catalog::open(dir.path()).unwrap();
-    assert_eq!(revision(&mut catalog), 0);
+    seed(&mut catalog);
+    let first = revision(&mut catalog);
     drop(catalog);
 
     let mut journal = OperationJournal::open(dir.path()).unwrap();
@@ -37,7 +45,8 @@ fn catalog_and_journal_share_one_schema() {
     drop(journal);
 
     let mut catalog = Catalog::open(dir.path()).unwrap();
-    assert_eq!(revision(&mut catalog), 0);
+    seed(&mut catalog);
+    let first = revision(&mut catalog);
     drop(catalog);
 
     let mut journal = OperationJournal::open(dir.path()).unwrap();
@@ -47,7 +56,7 @@ fn catalog_and_journal_share_one_schema() {
     let version: i64 = db
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .unwrap();
-    assert_eq!(version, 7);
+    assert_eq!(version, 8);
 }
 
 #[cfg(windows)]

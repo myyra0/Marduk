@@ -13,7 +13,7 @@ use marduk_core::deployment::{
     BoundTarget, DeployError, DeploymentMode, DeploymentPlan, DeploymentSettings, FileIntent,
     GenerationId, OperationId, OperationKind, OperationStatus, Phase, PlanId, PreState, SourceRef,
 };
-use marduk_core::ids::{InstalledRevisionId, ProfileId, ProfileRevision};
+use marduk_core::ids::{ProfileId, ProfileRevision};
 use marduk_core::recovery::{
     Artifact, BackupRef, BackupSlot, Claim, Evidence, Finalize, GenerationRecord, Journal,
     Observation, PreImage, PreparedStep, RootState, StageRef, StepDirection, StepOutput, StepPhase,
@@ -408,6 +408,33 @@ impl OperationJournal {
         let steps = read_steps(&read, op)?;
         owned_displacements(&read, op, &steps)
     }
+
+    /// The profile an active generation was deployed from, read from the
+    /// recorded plan rather than the live selection.
+    pub fn active_profile(
+        &mut self,
+        data: &RootIdentity,
+    ) -> Result<Option<ProfileId>, DeployError> {
+        let blob = encode_root(data);
+        let row: Option<i64> = self
+            .connection
+            .query_row(
+                "SELECT plan.profile_id FROM root_leases AS lease \
+                 JOIN generations AS gen ON gen.id = lease.active_generation \
+                 JOIN operations AS deploy ON deploy.id = gen.deploy_op \
+                 JOIN deployment_plans AS plan ON plan.id = deploy.plan_id \
+                 WHERE lease.data = ?1",
+                [blob.as_slice()],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|_| DeployError::Io)?;
+        row.map(|value| {
+            let value = u64::try_from(value).map_err(|_| DeployError::Io)?;
+            Ok(ProfileId::new(value))
+        })
+        .transpose()
+    }
 }
 
 impl Journal for OperationJournal {
@@ -437,6 +464,7 @@ impl Journal for OperationJournal {
         &mut self,
         profile: ProfileId,
         revision: ProfileRevision,
+        inventory: Option<[u8; 32]>,
         installation: RootIdentity,
         data: RootIdentity,
         mode: DeploymentMode,
@@ -452,12 +480,13 @@ impl Journal for OperationJournal {
         transaction
             .execute(
                 "INSERT INTO deployment_plans \
-                 (installation_id, profile_id, revision, installation, data, mode, settings) \
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                 (installation_id, profile_id, revision, inventory, installation, data, mode, settings) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
                 params![
                     installation_id,
                     sql_id(profile.get())?,
-                    sql_nonnegative(revision.get())?,
+                    revision.as_bytes().as_slice(),
+                    inventory.as_ref().map(|value| value.as_slice()),
                     installation_blob.as_slice(),
                     data_blob.as_slice(),
                     mode.as_str(),
@@ -471,6 +500,7 @@ impl Journal for OperationJournal {
             id,
             profile,
             revision,
+            inventory,
             installation,
             data,
             mode,
@@ -1804,8 +1834,15 @@ fn plan_digest(plan: &DeploymentPlan) -> [u8; 32] {
     let mut digest = Sha256::new();
     digest.update(b"marduk-plan-v3");
     digest.update(plan.profile.get().to_le_bytes());
-    digest.update(plan.revision.get().to_le_bytes());
+    digest.update(plan.revision.as_bytes());
     digest.update(plan.mode.as_str().as_bytes());
+    match &plan.inventory {
+        Some(inventory) => {
+            digest.update([1]);
+            digest.update(inventory);
+        }
+        None => digest.update([0]),
+    }
     hash_record(&mut digest, &encode_root(&plan.installation));
     hash_record(&mut digest, &encode_root(&plan.data));
     for intent in &plan.intents {
@@ -2145,9 +2182,17 @@ fn validate_undo(forward: &PreparedStep, undo: &PreparedStep) -> Result<(), Depl
 
 fn read_plan(connection: &Connection, id: PlanId) -> Result<Option<DeploymentPlan>, DeployError> {
     let key = sql_id(id.get())?;
-    let row: Option<(i64, i64, Vec<u8>, Vec<u8>, String, String)> = connection
+    let row: Option<(
+        i64,
+        Vec<u8>,
+        Option<Vec<u8>>,
+        Vec<u8>,
+        Vec<u8>,
+        String,
+        String,
+    )> = connection
         .query_row(
-            "SELECT profile_id, revision, installation, data, mode, settings \
+            "SELECT profile_id, revision, inventory, installation, data, mode, settings \
              FROM deployment_plans WHERE id = ?1",
             [key],
             |row| {
@@ -2158,18 +2203,24 @@ fn read_plan(connection: &Connection, id: PlanId) -> Result<Option<DeploymentPla
                     row.get(3)?,
                     row.get(4)?,
                     row.get(5)?,
+                    row.get(6)?,
                 ))
             },
         )
         .optional()
         .map_err(|_| DeployError::Io)?;
-    let Some((profile, revision, installation, data, mode, settings)) = row else {
+    let Some((profile, revision, inventory, installation, data, mode, settings)) = row else {
         return Ok(None);
     };
+    let revision: [u8; 32] = revision.try_into().map_err(|_| DeployError::Io)?;
+    let inventory: Option<[u8; 32]> = inventory
+        .map(|value| value.try_into().map_err(|_| DeployError::Io))
+        .transpose()?;
     let plan = DeploymentPlan {
         id,
         profile: ProfileId::new(nonnegative(profile)?),
-        revision: ProfileRevision::new(nonnegative(revision)?),
+        revision: ProfileRevision::from_bytes(revision),
+        inventory,
         installation: decode_root(&installation)?,
         data: decode_root(&data)?,
         mode: parse_mode(&mode)?,
@@ -2193,8 +2244,8 @@ fn read_intents(connection: &Connection, plan: i64) -> Result<Vec<FileIntent>, D
     let rows = {
         let mut statement = connection
             .prepare(
-                "SELECT role, path, parent, leaf, source_id, source_path, source_sha, \
-                 source_len, original, ordinal FROM plan_intents WHERE plan_id = ?1 ORDER BY ordinal ASC",
+                "SELECT role, path, parent, leaf, source_id, source_path, source_identity, \
+                 source_sha, source_len, original, ordinal FROM plan_intents WHERE plan_id = ?1 ORDER BY ordinal ASC",
             )
             .map_err(|_| DeployError::Io)?;
         let rows = statement
@@ -2207,9 +2258,10 @@ fn read_intents(connection: &Connection, plan: i64) -> Result<Vec<FileIntent>, D
                     row.get::<_, i64>(4)?,
                     row.get::<_, String>(5)?,
                     row.get::<_, Vec<u8>>(6)?,
-                    row.get::<_, i64>(7)?,
-                    row.get::<_, Vec<u8>>(8)?,
-                    row.get::<_, i64>(9)?,
+                    row.get::<_, Vec<u8>>(7)?,
+                    row.get::<_, i64>(8)?,
+                    row.get::<_, Vec<u8>>(9)?,
+                    row.get::<_, i64>(10)?,
                 ))
             })
             .map_err(|_| DeployError::Io)?;
@@ -2225,6 +2277,7 @@ fn read_intents(connection: &Connection, plan: i64) -> Result<Vec<FileIntent>, D
         leaf,
         source_id,
         source_path,
+        source_identity,
         source_sha,
         source_len,
         original,
@@ -2244,8 +2297,9 @@ fn read_intents(connection: &Connection, plan: i64) -> Result<Vec<FileIntent>, D
                 leaf,
             },
             source: SourceRef {
-                installed: InstalledRevisionId::new(positive(source_id)?),
+                mod_id: marduk_core::ids::ModId::new(positive(source_id)?),
                 path: RelativePath::parse(&source_path).map_err(|_| DeployError::Io)?,
+                identity: decode_root(&source_identity)?,
                 sha256: sha(&source_sha)?,
                 len: nonnegative(source_len)?,
             },
@@ -2265,16 +2319,17 @@ fn write_intent(
         .execute(
             "INSERT INTO plan_intents \
              (plan_id, ordinal, role, path, parent, leaf, source_id, source_path, \
-              source_sha, source_len, original) \
-             VALUES (?1, ?2, 'data', ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+              source_identity, source_sha, source_len, original) \
+             VALUES (?1, ?2, 'data', ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
             params![
                 plan,
                 ordinal,
                 intent.target.target.relative.as_str(),
                 encode_root(&intent.target.parent),
                 intent.target.leaf,
-                sql_id(intent.source.installed.get())?,
+                sql_id(intent.source.mod_id.get())?,
                 intent.source.path.as_str(),
+                encode_root(&intent.source.identity),
                 intent.source.sha256.as_slice(),
                 sql_nonnegative(intent.source.len)?,
                 encode_pre_state(&intent.original)
@@ -2532,7 +2587,7 @@ pub(crate) fn decode_locator(location: &[u8]) -> Option<PathBuf> {
 // short read, unknown tag or trailing bytes. The first tag is the identity
 // domain (Linux or Windows); there is no separate format version and no
 // installed base to migrate.
-pub(crate) fn encode_root(root: &RootIdentity) -> Vec<u8> {
+pub fn encode_root(root: &RootIdentity) -> Vec<u8> {
     let mut out = Vec::new();
     encode_identity(&mut out, root.evidence());
     out
@@ -2773,8 +2828,9 @@ fn decode_output(blob: &[u8]) -> Result<StepOutput, DeployError> {
 
 fn encode_source(source: &SourceRef) -> Vec<u8> {
     let mut out = Vec::new();
-    out.extend_from_slice(&source.installed.get().to_le_bytes());
+    out.extend_from_slice(&source.mod_id.get().to_le_bytes());
     put_string(&mut out, source.path.as_str());
+    put_blob(&mut out, &encode_root(&source.identity));
     out.extend_from_slice(&source.sha256);
     out.extend_from_slice(&source.len.to_le_bytes());
     out
@@ -3131,9 +3187,13 @@ impl<'a> Reader<'a> {
     fn source(&mut self) -> Result<SourceRef, DeployError> {
         let blob = self.sized()?;
         let mut reader = Reader::new(blob);
+        let mod_id = marduk_core::ids::ModId::new(reader.u64()?);
+        let path = RelativePath::parse(reader.string()?).map_err(|_| DeployError::Io)?;
+        let identity = decode_root(reader.sized()?)?;
         let source = SourceRef {
-            installed: InstalledRevisionId::new(reader.u64()?),
-            path: RelativePath::parse(reader.string()?).map_err(|_| DeployError::Io)?,
+            mod_id,
+            path,
+            identity,
             sha256: reader.array()?,
             len: reader.u64()?,
         };

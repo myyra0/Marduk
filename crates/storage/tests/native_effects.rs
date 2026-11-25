@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use marduk_core::deployment::{
     BoundTarget, DeployError, DeploymentInputs, OperationId, PreState, commit_deployment,
 };
-use marduk_core::ids::{InstalledRevisionId, MemberId, ProfileId, ProfileRevision};
+use marduk_core::ids::{InstalledRevisionId, MemberId, ModId, ProfileId, ProfileRevision};
 use marduk_core::profiles::{ProfileMember, ProfileSnapshot};
 use marduk_core::recovery::{
     Artifact, BackupSlot, BarrierOutcome, Claim, CopyEffects, EffectOutcome, Evidence, Journal,
@@ -24,6 +24,7 @@ use marduk_core::targets::{RelativePath, RootRole, TargetFile};
 use marduk_storage::native_effects::{NativeEffects, ProofEvent};
 use marduk_storage::operation_journal::OperationJournal;
 use rusqlite::{Connection, params};
+use sha2::{Digest, Sha256};
 use tempfile::TempDir;
 
 const LAYOUT: GameLayout = GameLayout {
@@ -66,7 +67,7 @@ impl Fixture {
         let data = data.clone();
         drop(binding);
 
-        let payload = app.join("revisions/7/payload/textures");
+        let payload = app.join("mods/7/textures");
         fs::create_dir_all(&payload).unwrap();
         fs::write(payload.join("winner.dds"), POST).unwrap();
         fs::write(payload.join("a-only.dds"), ONLY).unwrap();
@@ -110,13 +111,33 @@ impl Fixture {
     }
 }
 
+/// The exact modlist document the fixture writes, so the reviewed token and the
+/// registered bytes agree.
+fn fixture_modlist() -> Vec<u8> {
+    format!(
+        "[[rows]]\nkind = \"mod\"\nmember_id = 1\nmod_id = 7\nname = \"Fixture\"\n\
+         enabled = true\nnotes = \"\"\nurl = \"\"\n"
+    )
+    .into_bytes()
+}
+
+fn fixture_token() -> ProfileRevision {
+    use sha2::{Digest, Sha256};
+    let mut hasher = Sha256::new();
+    hasher.update(b"marduk-profile-revision-v1");
+    hasher.update([0u8]);
+    hasher.update(1u64.to_le_bytes());
+    hasher.update(Sha256::digest(fixture_modlist()));
+    ProfileRevision::from_bytes(hasher.finalize().into())
+}
+
 fn profile() -> ProfileSnapshot {
     ProfileSnapshot {
         id: ProfileId::new(1),
-        revision: ProfileRevision::new(0),
+        revision: fixture_token(),
         members: vec![ProfileMember {
             id: MemberId::new(1),
-            installed: InstalledRevisionId::new(7),
+            mod_id: ModId::new(7),
             enabled: true,
         }],
     }
@@ -125,7 +146,7 @@ fn profile() -> ProfileSnapshot {
 fn inputs() -> ResolvedInputs {
     let mut manifests = std::collections::BTreeMap::new();
     manifests.insert(
-        InstalledRevisionId::new(7),
+        ModId::new(7),
         vec![
             TargetFile {
                 root: RootRole::Data,
@@ -137,7 +158,10 @@ fn inputs() -> ResolvedInputs {
             },
         ],
     );
-    ResolvedInputs { manifests }
+    ResolvedInputs {
+        manifests,
+        inventory: None,
+    }
 }
 
 fn locator_bytes(path: &Path) -> Vec<u8> {
@@ -147,8 +171,9 @@ fn locator_bytes(path: &Path) -> Vec<u8> {
     bytes
 }
 
-/// The journal's plan intents reference `revision_files`; this test builds the
-/// payload directly, so record the same rows the catalog would publish.
+/// Register the fixture's shared mod folder and the SQL rows the journal and
+/// import receipt need. The payload is the folder `mods/7`, not a private
+/// revision.
 fn seed_revision_files(app: &Path) {
     let connection = Connection::open(app.join("catalog.sqlite3")).unwrap();
     connection
@@ -156,37 +181,53 @@ fn seed_revision_files(app: &Path) {
         .unwrap();
     connection
         .execute(
-            "INSERT OR IGNORE INTO imports
-             (id, profile_id, expected_revision, target, display_name, state, owner, archive_sha, result_revision)
-             VALUES (7, 1, 0, 'append', 'fixture', 'committed', x'01', zeroblob(32), 1)",
+            "INSERT OR IGNORE INTO installations
+             (id, selected, location, installation, data, game_key)
+             VALUES (1, 1, x'00', x'00', x'00', 'skyrim_se')",
             [],
+        )
+        .unwrap();
+    let profile_dir = app.join("profiles/1");
+    fs::create_dir_all(&profile_dir).unwrap();
+    if app.join("profiles/1/profile.toml").exists() == false {
+        fs::write(
+            profile_dir.join("profile.toml"),
+            b"name = \"Fixture\"\nhidden = false\nlocked = false\n",
+        )
+        .unwrap();
+        fs::write(profile_dir.join("modlist.toml"), fixture_modlist()).unwrap();
+        fs::write(profile_dir.join("loadorder.txt"), b"").unwrap();
+    }
+    let profile_identity = marduk_storage::operation_journal::encode_root(
+        &marduk_platform::effects::directory_identity(&profile_dir).unwrap(),
+    );
+    connection
+        .execute(
+            "INSERT OR IGNORE INTO profiles
+             (id, installation_id, directory_identity, is_default, removed)
+             VALUES (1, 1, ?1, 1, 0)",
+            params![profile_identity],
         )
         .unwrap();
     connection
         .execute(
-            "INSERT OR IGNORE INTO installed_revisions (id) VALUES (7)",
+            "INSERT OR IGNORE INTO imports
+             (id, profile_id, expected_revision, target, display_name, state, publication,
+              owner, archive_sha, mod_id, result_revision)
+             VALUES (7, 1, zeroblob(32), 'append', 'fixture', 'committed', 'intended',
+                     x'01', zeroblob(32), 7, zeroblob(32))",
             [],
         )
         .unwrap();
-    for (ordinal, relative) in [ONLY_A, WINNER].iter().enumerate() {
-        let fingerprint = marduk_platform::effects::fingerprint_path(
-            &app.join("revisions/7/payload").join(relative),
+    let identity = marduk_storage::operation_journal::encode_root(
+        &marduk_platform::effects::directory_identity(&app.join("mods/7")).unwrap(),
+    );
+    connection
+        .execute(
+            "INSERT OR IGNORE INTO mods (id, directory_identity) VALUES (7, ?1)",
+            params![identity],
         )
         .unwrap();
-        connection
-            .execute(
-                "INSERT OR IGNORE INTO revision_files
-                 (revision_id, ordinal, role, path, len, sha)
-                 VALUES (7, ?1, 'data', ?2, ?3, ?4)",
-                params![
-                    i64::try_from(ordinal).unwrap(),
-                    relative,
-                    i64::try_from(fingerprint.len).unwrap(),
-                    fingerprint.sha256.as_slice()
-                ],
-            )
-            .unwrap();
-    }
 }
 
 #[test]
@@ -247,10 +288,7 @@ fn concurrent_edit_during_apply_conflicts_and_preserves_external_bytes() {
         other => panic!("expected a regular original: {other:?}"),
     };
     let source = port
-        .source(
-            InstalledRevisionId::new(7),
-            &RelativePath::parse(WINNER).unwrap(),
-        )
+        .source(ModId::new(7), &RelativePath::parse(WINNER).unwrap())
         .unwrap();
     let op = OperationId::try_from_u64(1).unwrap();
     let step = port
@@ -293,29 +331,12 @@ fn payload_changed_after_import_is_refused_at_preview_and_apply() {
     let fixture = Fixture::new();
     let mut journal = fixture.journal();
     let mut port = fixture.adapter();
-    let payload = fixture.app.join("revisions/7/payload").join(WINNER);
+    let payload = fixture.app.join("mods/7").join(WINNER);
     let ops = fixture.app.join("effects/ops");
 
-    // The catalog recorded the imported digest; the live payload no longer
-    // matches it. Preview must trust the recorded row, not the live bytes.
-    fs::write(&payload, b"tampered\n").unwrap();
-    let error = marduk_core::deployment::preview_deployment(
-        &mut journal,
-        &mut port,
-        &profile(),
-        &inputs(),
-        &fixture.installation,
-        &fixture.data,
-    )
-    .unwrap_err();
-    assert_eq!(error, DeployError::StalePlan);
-    assert_eq!(fs::read(fixture.target(WINNER)).unwrap(), BASE);
-    assert!(!ops.exists(), "preview created an operation directory");
-
-    // Restore the catalogued bytes, preview cleanly, then change the payload
-    // before apply. The reviewed plan still carries the catalogued digest, so
-    // apply refuses before claiming or staging anything.
-    fs::write(&payload, POST).unwrap();
+    // The editable mod folder is authoritative: a hand edit is the next
+    // reviewed input, and the preview binds the live bytes.
+    fs::write(&payload, b"edited\n").unwrap();
     let plan = marduk_core::deployment::preview_deployment(
         &mut journal,
         &mut port,
@@ -325,12 +346,30 @@ fn payload_changed_after_import_is_refused_at_preview_and_apply() {
         &fixture.data,
     )
     .unwrap();
-    fs::write(&payload, b"late-change\n").unwrap();
-    let error = commit_deployment(&mut journal, &mut port, plan.id, || false).unwrap_err();
-    assert_eq!(error, DeployError::StalePlan);
     assert_eq!(fs::read(fixture.target(WINNER)).unwrap(), BASE);
-    assert!(journal.claimed(plan.id).unwrap().is_none());
-    assert!(!ops.exists(), "apply created an operation directory");
+    assert!(!ops.exists(), "preview created an operation directory");
+    let winner = plan
+        .intents
+        .iter()
+        .find(|intent| intent.target.target.relative.as_str() == WINNER)
+        .unwrap();
+    let mut hasher = Sha256::new();
+    hasher.update(b"edited\n");
+    assert_eq!(winner.source.sha256, <[u8; 32]>::from(hasher.finalize()));
+
+    // A second change before apply no longer matches the reviewed binding, so
+    // apply refuses before claiming or staging anything.
+    fs::write(&payload, b"changed-again\n").unwrap();
+    assert_eq!(
+        marduk_core::deployment::commit_deployment(&mut journal, &mut port, plan.id, || false,)
+            .unwrap_err(),
+        DeployError::StalePlan
+    );
+    assert_eq!(fs::read(fixture.target(WINNER)).unwrap(), BASE);
+    assert!(
+        !ops.exists(),
+        "a stale apply created an operation directory"
+    );
 }
 
 fn publish_winner_before_ack(fixture: &Fixture) -> PreparedStep {
@@ -504,17 +543,13 @@ fn foreign_stage_displacement_is_reported_and_stays_latched_after_reopen() {
 
 fn inputs_three() -> ResolvedInputs {
     let mut inputs = inputs();
-    inputs
-        .manifests
-        .get_mut(&InstalledRevisionId::new(7))
-        .unwrap()
-        .insert(
-            0,
-            TargetFile {
-                root: RootRole::Data,
-                relative: RelativePath::parse("textures/second.dds").unwrap(),
-            },
-        );
+    inputs.manifests.get_mut(&ModId::new(7)).unwrap().insert(
+        0,
+        TargetFile {
+            root: RootRole::Data,
+            relative: RelativePath::parse("textures/second.dds").unwrap(),
+        },
+    );
     inputs
 }
 
@@ -678,31 +713,9 @@ fn restart_after_record_undo_uses_the_sealed_stage_fingerprint() {
 fn restart_mid_restore_continues_in_reverse_order() {
     let fixture = Fixture::new();
     fs::write(fixture.target("second.dds"), b"second\n").unwrap();
-    fs::create_dir_all(fixture.app.join("revisions/7/payload/textures")).unwrap();
-    fs::write(
-        fixture.app.join("revisions/7/payload/textures/second.dds"),
-        b"second\n",
-    )
-    .unwrap();
+    fs::create_dir_all(fixture.app.join("mods/7/textures")).unwrap();
+    fs::write(fixture.app.join("mods/7/textures/second.dds"), b"second\n").unwrap();
     let mut journal = fixture.journal();
-    {
-        let connection = Connection::open(fixture.app.join("catalog.sqlite3")).unwrap();
-        let fingerprint = marduk_platform::effects::fingerprint_path(
-            &fixture.app.join("revisions/7/payload/textures/second.dds"),
-        )
-        .unwrap();
-        connection
-            .execute(
-                "INSERT OR IGNORE INTO revision_files
-                 (revision_id, ordinal, role, path, len, sha)
-                 VALUES (7, 2, 'data', 'textures/second.dds', ?1, ?2)",
-                params![
-                    i64::try_from(fingerprint.len).unwrap(),
-                    fingerprint.sha256.as_slice()
-                ],
-            )
-            .unwrap();
-    }
     let mut port = fixture.adapter();
     let plan = marduk_core::deployment::preview_deployment(
         &mut journal,
@@ -811,10 +824,7 @@ fn unreadable_private_slot_is_unavailable_not_absent() {
         marduk_core::recovery::Observation::Absent
     );
     let source = port
-        .source(
-            InstalledRevisionId::new(7),
-            &RelativePath::parse(ONLY_A).unwrap(),
-        )
+        .source(ModId::new(7), &RelativePath::parse(ONLY_A).unwrap())
         .unwrap();
     let op = OperationId::try_from_u64(1).unwrap();
     let step = port
@@ -1184,7 +1194,7 @@ fn run_exchange(fixture: &Fixture) -> (NativeEffects, PreparedStep, Fingerprint,
         })
         .unwrap();
     let expected = marduk_platform::effects::fingerprint_path(&fixture.target(WINNER)).unwrap();
-    let source = port.source(InstalledRevisionId::new(7), &relative).unwrap();
+    let source = port.source(ModId::new(7), &relative).unwrap();
     let step = port
         .prepare(
             OperationId::try_from_u64(1).unwrap(),
@@ -1320,7 +1330,7 @@ impl Fixture {
     }
 
     fn library(&self, relative: &str) -> PathBuf {
-        self.app.join("revisions/7/payload").join(relative)
+        self.app.join("mods/7").join(relative)
     }
 }
 
@@ -1363,10 +1373,7 @@ fn prepare_forward(
     pre: PreState,
 ) -> PreparedStep {
     let source = port
-        .source(
-            InstalledRevisionId::new(7),
-            &RelativePath::parse(relative).unwrap(),
-        )
+        .source(ModId::new(7), &RelativePath::parse(relative).unwrap())
         .unwrap();
     port.prepare(
         OperationId::try_from_u64(1).unwrap(),
@@ -1677,9 +1684,9 @@ fn hardlink_cross_domain_refuses_before_publication() {
     fs::create_dir_all(game.join("Data/textures")).unwrap();
     fs::write(game.join("SkyrimSE.exe"), b"").unwrap();
     fs::write(game.join("Data/textures/winner.dds"), BASE).unwrap();
-    fs::create_dir_all(app.join("revisions/7/payload/textures")).unwrap();
-    fs::write(app.join("revisions/7/payload/textures/winner.dds"), POST).unwrap();
-    fs::write(app.join("revisions/7/payload/textures/a-only.dds"), ONLY).unwrap();
+    fs::create_dir_all(app.join("mods/7/textures")).unwrap();
+    fs::write(app.join("mods/7/textures/winner.dds"), POST).unwrap();
+    fs::write(app.join("mods/7/textures/a-only.dds"), ONLY).unwrap();
 
     let binding = marduk_platform::bind_installation(&game, &LAYOUT).unwrap();
     let (installation, data) = binding.identities();
@@ -1700,10 +1707,7 @@ fn hardlink_cross_domain_refuses_before_publication() {
     let original =
         marduk_platform::effects::fingerprint_path(&game.join("Data/textures/winner.dds")).unwrap();
     let source = port
-        .source(
-            InstalledRevisionId::new(7),
-            &RelativePath::parse(WINNER).unwrap(),
-        )
+        .source(ModId::new(7), &RelativePath::parse(WINNER).unwrap())
         .unwrap();
     let error = port
         .prepare(

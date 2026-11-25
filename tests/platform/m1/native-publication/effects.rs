@@ -6,7 +6,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use marduk_core::deployment::{BoundTarget, DeploymentInputs, OperationId, PreState};
-use marduk_core::ids::InstalledRevisionId;
+use marduk_core::ids::ModId;
 use marduk_core::recovery::{
     Artifact, BackupSlot, BarrierOutcome, CopyEffects, EffectOutcome, Observation, PreImage,
     PreparedStep, StepDirection, StepOutput, StepSpec, matches_post,
@@ -123,10 +123,7 @@ fn prepare(port: &mut ProofSession, name: &str, op: u64, detach: bool) -> Prepar
         StepOutput::Absent
     } else {
         let source = port
-            .source(
-                InstalledRevisionId::new(1),
-                &RelativePath::parse(SOURCE).unwrap(),
-            )
+            .source(ModId::new(1), &RelativePath::parse(SOURCE).unwrap())
             .unwrap();
         StepOutput::Source(source)
     };

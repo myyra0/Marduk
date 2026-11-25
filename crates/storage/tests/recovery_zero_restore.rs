@@ -4,7 +4,7 @@
 use std::path::Path;
 
 use marduk_core::deployment::*;
-use marduk_core::ids::{InstalledRevisionId, ProfileId, ProfileRevision};
+use marduk_core::ids::{InstalledRevisionId, ModId, ProfileId, ProfileRevision};
 use marduk_core::recovery::*;
 use marduk_core::root_identity::{RootError, RootIdentity};
 use marduk_core::targets::{RelativePath, TargetFile};
@@ -22,13 +22,15 @@ fn root(id: u8) -> RootIdentity {
 
 fn fixture_v1() -> TempDir {
     let dir = tempfile::tempdir().unwrap();
+    {
+        let mut catalog = marduk_storage::Catalog::open(dir.path()).unwrap();
+        catalog.proof_seed_installation();
+        catalog.create_profile(1, "Fixture", &[]).unwrap();
+    }
     let db = Connection::open(dir.path().join("catalog.sqlite3")).unwrap();
-    db.execute_batch(include_str!("../migrations/0001_library.sql"))
-        .unwrap();
-    db.execute_batch(
-        "PRAGMA foreign_keys = ON;
-         PRAGMA user_version = 1;
-         INSERT INTO profiles (id, revision) VALUES (1, 7);",
+    db.execute(
+        "INSERT INTO mods (id, directory_identity) VALUES (1, x'01')",
+        [],
     )
     .unwrap();
     dir
@@ -46,7 +48,8 @@ fn empty_plan(journal: &mut OperationJournal) -> DeploymentPlan {
     journal
         .save_plan(
             ProfileId::new(1),
-            ProfileRevision::new(7),
+            ProfileRevision::from_u64(7),
+            None,
             root(1),
             root(2),
             marduk_core::deployment::DeploymentMode::Copy,
@@ -83,11 +86,7 @@ impl DeploymentInputs for NoEffects {
         panic!("read a profile revision for a zero-step restore")
     }
 
-    fn source(
-        &mut self,
-        _: InstalledRevisionId,
-        _: &RelativePath,
-    ) -> Result<SourceRef, DeployError> {
+    fn source(&mut self, _: ModId, _: &RelativePath) -> Result<SourceRef, DeployError> {
         panic!("read a source for a zero-step restore")
     }
 }

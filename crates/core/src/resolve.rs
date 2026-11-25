@@ -3,13 +3,20 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::ids::{InstalledRevisionId, MemberId, ProfileRevision};
+use crate::ids::{MemberId, ModId, ProfileRevision};
 use crate::profiles::ProfileSnapshot;
 use crate::targets::TargetFile;
 
 #[derive(Debug)]
 pub struct ResolvedInputs {
-    pub manifests: BTreeMap<InstalledRevisionId, Vec<TargetFile>>,
+    /// One manifest per registered mod folder, keyed by the shared mod identity.
+    pub manifests: BTreeMap<ModId, Vec<TargetFile>>,
+    /// Deterministic seal over every reviewed mod ID and relative path spelling.
+    ///
+    /// The live folder reader supplies it; a synthetic port that has no live
+    /// inventory leaves it `None`. A plan records the seal it reviewed and
+    /// refuses an Apply whose inventory no longer produces it.
+    pub inventory: Option<[u8; 32]>,
 }
 
 #[derive(Debug)]
@@ -27,16 +34,16 @@ pub struct ResolvedEntry {
 #[derive(Debug)]
 pub struct FileCandidate {
     pub member: MemberId,
-    pub installed: InstalledRevisionId,
+    pub mod_id: ModId,
     pub input: TargetFile,
 }
 
 #[derive(Debug)]
 pub enum ResolveError {
     DuplicateMember(MemberId),
-    MissingManifest(InstalledRevisionId),
+    MissingManifest(ModId),
     AliasedEntries {
-        installed: InstalledRevisionId,
+        mod_id: ModId,
         first: TargetFile,
         second: TargetFile,
     },
@@ -97,14 +104,14 @@ pub fn resolve_files(
     for member in profile.members.iter().filter(|member| member.enabled) {
         let manifest = inputs
             .manifests
-            .get(&member.installed)
-            .ok_or(ResolveError::MissingManifest(member.installed))?;
+            .get(&member.mod_id)
+            .ok_or(ResolveError::MissingManifest(member.mod_id))?;
         manifests.push((member, manifest));
     }
 
     let mut aliases_checked = BTreeSet::new();
     for (member, manifest) in &manifests {
-        if !aliases_checked.insert(member.installed) {
+        if !aliases_checked.insert(member.mod_id) {
             continue;
         }
         let mut firsts: BTreeMap<CanonicalTarget, TargetFile> = BTreeMap::new();
@@ -112,7 +119,7 @@ pub fn resolve_files(
             let key = CanonicalTarget::of(target);
             if let Some(first) = firsts.get(&key) {
                 return Err(ResolveError::AliasedEntries {
-                    installed: member.installed,
+                    mod_id: member.mod_id,
                     first: first.clone(),
                     second: target.clone(),
                 });
@@ -132,7 +139,7 @@ pub fn resolve_files(
             group.target = target.clone();
             group.candidates.push(FileCandidate {
                 member: member.id,
-                installed: member.installed,
+                mod_id: member.mod_id,
                 input: target.clone(),
             });
         }

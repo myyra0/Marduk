@@ -22,7 +22,7 @@ use std::time::Duration;
 use marduk_core::deployment::{
     BoundTarget, DeployError, DeploymentInputs, DeploymentMode, OperationId, PreState, SourceRef,
 };
-use marduk_core::ids::{InstalledRevisionId, ProfileId, ProfileRevision};
+use marduk_core::ids::{ModId, ProfileId, ProfileRevision};
 use marduk_core::recovery::{
     Artifact, BackupRef, BackupSlot, BarrierOutcome, CopyEffects, EffectOutcome, Evidence,
     InterruptedExchange, Observation, PreImage, PreparedStep, StageRef, StepDirection, StepOutput,
@@ -35,7 +35,7 @@ use marduk_core::root_identity::{
 use marduk_core::targets::{RelativePath, TargetFile};
 use marduk_platform::effects;
 use marduk_platform::{GateError, InstallationBinding, WriterGate, WriterGuard};
-use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
+use rusqlite::{Connection, OpenFlags};
 
 /// A test seam for observing the order of private durability work relative to
 /// public effects. Recording is off unless a test asks for it.
@@ -259,7 +259,7 @@ impl NativeEffects {
         let key = (step.op.get(), step.ordinal, step.direction);
         match (&step.spec.output, self.hardlink()) {
             (StepOutput::Source(source), true) => {
-                match self.source_path(source.installed, &source.path) {
+                match self.source_path(source.mod_id, &source.path) {
                     Ok(path) => {
                         self.sources.insert(key, path);
                     }
@@ -326,16 +326,8 @@ impl NativeEffects {
         }
     }
 
-    fn source_path(
-        &self,
-        installed: InstalledRevisionId,
-        relative: &RelativePath,
-    ) -> Result<PathBuf, DeployError> {
-        let mut path = self
-            .library
-            .join("revisions")
-            .join(installed.get().to_string())
-            .join("payload");
+    fn source_path(&self, mod_id: ModId, relative: &RelativePath) -> Result<PathBuf, DeployError> {
+        let mut path = self.library.join("mods").join(mod_id.get().to_string());
         for component in relative.as_str().split('/') {
             path = resolve_spelling(&path, component)?;
         }
@@ -399,35 +391,6 @@ impl NativeEffects {
             .busy_timeout(Duration::from_secs(5))
             .map_err(|_| DeployError::Io)?;
         Ok(connection)
-    }
-
-    /// The catalogued row for one installed revision entry. The path may be
-    /// stored under a different case than the merged target spelling, so the
-    /// lookup folds case exactly as payload path resolution does.
-    fn catalogued_source(
-        &self,
-        installed: InstalledRevisionId,
-        path: &RelativePath,
-    ) -> Result<(RelativePath, u64, [u8; 32]), DeployError> {
-        let connection = self.catalog_connection()?;
-        let revision = i64::try_from(installed.get()).map_err(|_| DeployError::StalePlan)?;
-        let row: Option<(String, i64, Vec<u8>)> = connection
-            .query_row(
-                "SELECT path, len, sha FROM revision_files \
-                 WHERE revision_id = ?1 AND role = 'data' AND lower(path) = lower(?2)",
-                params![revision, path.as_str()],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-            )
-            .optional()
-            .map_err(|_| DeployError::Io)?;
-        let Some((stored, len, sha)) = row else {
-            return Err(DeployError::StalePlan);
-        };
-        Ok((
-            RelativePath::parse(&stored).map_err(|_| DeployError::StalePlan)?,
-            u64::try_from(len).map_err(|_| DeployError::StalePlan)?,
-            sha.try_into().map_err(|_| DeployError::StalePlan)?,
-        ))
     }
 
     /// Hold the identity-proven parent handle across the public effect.
@@ -1678,7 +1641,7 @@ impl CopyEffects for NativeEffects {
         let staged = match &intent.output {
             StepOutput::Absent => None,
             StepOutput::Source(source) => {
-                let source_path = self.source_path(source.installed, &source.path)?;
+                let source_path = self.source_path(source.mod_id, &source.path)?;
                 if self.hardlink() {
                     // The approved library file is the publication object. It
                     // is not copied into an operation stage; a second target or
@@ -2106,19 +2069,25 @@ impl DeploymentInputs for NativeEffects {
 
     fn profile_revision(&mut self, profile: ProfileId) -> Result<ProfileRevision, DeployError> {
         let connection = self.catalog_connection()?;
-        crate::library::read_profile_revision(&connection, profile).map_err(|_| DeployError::Io)
+        let (named, _) =
+            crate::library::live_inputs(&self.library, &self.root_handle, &connection, profile)
+                .map_err(|_| DeployError::StalePlan)?;
+        Ok(named.snapshot.revision)
     }
 
-    fn source(
-        &mut self,
-        installed: InstalledRevisionId,
-        path: &RelativePath,
-    ) -> Result<SourceRef, DeployError> {
-        // The catalogued row, not the live payload, decides what may be
-        // deployed. A payload changed after import is refused before any
-        // operation directory, stage copy or game write.
-        let (stored_path, len, sha256) = self.catalogued_source(installed, path)?;
-        let source_path = self.source_path(installed, &stored_path)?;
+    fn reviewed_inventory(&mut self, profile: ProfileId) -> Result<Option<[u8; 32]>, DeployError> {
+        let connection = self.catalog_connection()?;
+        let (_, inputs) =
+            crate::library::live_inputs(&self.library, &self.root_handle, &connection, profile)
+                .map_err(|_| DeployError::StalePlan)?;
+        Ok(inputs.inventory)
+    }
+
+    fn source(&mut self, mod_id: ModId, path: &RelativePath) -> Result<SourceRef, DeployError> {
+        // The registered mod folder is authoritative for both publication
+        // modes: a mod edited in place is a legitimate next-deploy input, and
+        // the plan records the bytes it reviewed, so a later change is stale.
+        let source_path = self.source_path(mod_id, path)?;
         // A hardlink deployment leaves the approved library file with one link
         // per deployed target (and possibly a retained link). The generic
         // single-link fingerprint would refuse a valid library after the first
@@ -2134,26 +2103,14 @@ impl DeploymentInputs for NativeEffects {
             RootError::Io => DeployError::Io,
             _ => DeployError::InvalidPath,
         })?;
-        if self.hardlink() {
-            // The editable mod folder is authoritative: an in-place mod edit is
-            // a legitimate next-deploy input, not a stale import. The plan
-            // records the live bytes, so a later change before Apply is still a
-            // typed StalePlan.
-            return Ok(SourceRef {
-                installed,
-                path: stored_path,
-                sha256: live.sha256,
-                len: live.len,
-            });
-        }
-        if live.len != len || live.sha256 != sha256 {
-            return Err(DeployError::StalePlan);
-        }
         Ok(SourceRef {
-            installed,
-            path: stored_path,
-            sha256,
-            len,
+            mod_id,
+            path: path.clone(),
+            identity: marduk_core::root_identity::RootIdentity::from_adapter_evidence(
+                live.identity,
+            ),
+            sha256: live.sha256,
+            len: live.len,
         })
     }
 }

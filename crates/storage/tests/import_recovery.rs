@@ -26,14 +26,26 @@ fn zip(bytes: &[u8]) -> Vec<u8> {
     ClassicZip::new(&[Record::file(FILE.as_bytes(), bytes)]).bytes
 }
 
-fn plan() -> BeginImport {
+fn profile() -> ProfileId {
+    ProfileId::new(1)
+}
+
+fn plan(catalog: &Catalog) -> BeginImport {
     BeginImport {
-        profile: ProfileId::new(1),
-        expected_revision: ProfileRevision::new(0),
+        profile: profile(),
+        expected_revision: catalog.profile_token(profile()).unwrap(),
         target: ImportTarget::Append {
             display_name: "Recovery".into(),
         },
     }
+}
+
+/// Open a fresh catalog with the one registered profile these witnesses need.
+fn open(root: &Path) -> Catalog {
+    let mut catalog = Catalog::open(root).unwrap();
+    catalog.proof_seed_installation();
+    catalog.create_profile(1, "Fixture", &[]).unwrap();
+    catalog
 }
 
 fn revision_dir(root: &Path, id: ImportId) -> PathBuf {
@@ -103,7 +115,7 @@ fn seed_unprovable_writing(root: &Path, id: ImportId, bytes: &[u8]) {
         .execute(
             "INSERT INTO imports \
              (id, profile_id, expected_revision, target, display_name, state) \
-             VALUES (?1, 1, 0, 'append', 'Orphan', 'writing')",
+             VALUES (?1, 1, zeroblob(32), 'append', 'Orphan', 'writing')",
             [sql_id(id)],
         )
         .unwrap();
@@ -117,7 +129,7 @@ fn seed_unprovable_writing(root: &Path, id: ImportId, bytes: &[u8]) {
 /// that shape.
 fn seed_staged_empty_reservation(catalog: &mut Catalog, root: &Path, bytes: &[u8]) -> ImportId {
     let id = catalog
-        .prepare_import(zip(bytes).as_slice(), plan())
+        .prepare_import(zip(bytes).as_slice(), plan(catalog))
         .unwrap()
         .id;
 
@@ -149,7 +161,7 @@ fn seed_unowned_writing(root: &Path, id: ImportId) {
         .execute(
             "INSERT INTO imports \
              (id, profile_id, expected_revision, target, display_name, state) \
-             VALUES (?1, 1, 0, 'append', 'Unowned', 'writing')",
+             VALUES (?1, 1, zeroblob(32), 'append', 'Unowned', 'writing')",
             [sql_id(id)],
         )
         .unwrap();
@@ -168,7 +180,7 @@ fn mentions(report: &marduk_storage::library::ReconcileReport, id: ImportId) -> 
 fn refused_import_leaves_no_private_snapshot_after_reconcile() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
-    let mut catalog = Catalog::open(root).unwrap();
+    let mut catalog = open(root);
     let staged = catalog.stage_available();
 
     // The exact gate case: a container whose admission fails after the archive
@@ -176,7 +188,7 @@ fn refused_import_leaves_no_private_snapshot_after_reconcile() {
     let mut archive = zip(b"bytes that are never admitted");
     archive.truncate(archive.len() - 22);
     let error = catalog
-        .prepare_import(archive.as_slice(), plan())
+        .prepare_import(archive.as_slice(), plan(&catalog))
         .unwrap_err();
 
     if staged {
@@ -218,7 +230,7 @@ fn refused_import_leaves_no_private_snapshot_after_reconcile() {
 fn owned_abandoned_reservation_is_reclaimed_and_unowned_bytes_are_quarantined() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
-    let mut catalog = Catalog::open(root).unwrap();
+    let mut catalog = open(root);
 
     if !catalog.stage_available() {
         // No qualified stage: a writing row with bytes is never provable, and
@@ -243,7 +255,7 @@ fn owned_abandoned_reservation_is_reclaimed_and_unowned_bytes_are_quarantined() 
     // native directory identity, but the archive digest and file rows never
     // reached the catalog.
     let owned = catalog
-        .prepare_import(zip(b"owned partial bytes").as_slice(), plan())
+        .prepare_import(zip(b"owned partial bytes").as_slice(), plan(&catalog))
         .unwrap()
         .id;
     database(root)
@@ -263,7 +275,7 @@ fn owned_abandoned_reservation_is_reclaimed_and_unowned_bytes_are_quarantined() 
     // The same crash shape without an owner receipt: bytes exist, nothing
     // proves they are ours.
     let unowned = catalog
-        .prepare_import(zip(b"unowned partial bytes").as_slice(), plan())
+        .prepare_import(zip(b"unowned partial bytes").as_slice(), plan(&catalog))
         .unwrap()
         .id;
     database(root)
@@ -315,15 +327,15 @@ fn owned_abandoned_reservation_is_reclaimed_and_unowned_bytes_are_quarantined() 
 fn committed_and_prepared_imports_are_never_reclaimed() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
-    let mut catalog = Catalog::open(root).unwrap();
+    let mut catalog = open(root);
 
     if catalog.stage_available() {
         let prepared = catalog
-            .prepare_import(zip(b"prepared bytes").as_slice(), plan())
+            .prepare_import(zip(b"prepared bytes").as_slice(), plan(&catalog))
             .unwrap()
             .id;
         let committed = catalog
-            .prepare_import(zip(b"committed bytes").as_slice(), plan())
+            .prepare_import(zip(b"committed bytes").as_slice(), plan(&catalog))
             .unwrap()
             .id;
         catalog.publish_import(committed).unwrap();
@@ -334,8 +346,17 @@ fn committed_and_prepared_imports_are_never_reclaimed() {
         assert!(report.quarantined.is_empty(), "{report:?}");
         assert!(revision_dir(root, prepared).exists());
         assert!(revision_dir(root, committed).exists());
+        // Publication moved the payload directory to the registered mod
+        // folder and left the private stage (and its receipt) in place.
+        let mod_id: i64 = database(root)
+            .query_row(
+                "SELECT mod_id FROM imports WHERE id = ?1",
+                [sql_id(committed)],
+                |row| row.get(0),
+            )
+            .unwrap();
         assert_eq!(
-            fs::read(revision_dir(root, committed).join("payload").join(FILE)).unwrap(),
+            fs::read(root.join("mods").join(mod_id.to_string()).join(FILE)).unwrap(),
             b"committed bytes"
         );
         return;
@@ -351,7 +372,7 @@ fn committed_and_prepared_imports_are_never_reclaimed() {
     db.execute(
         "INSERT INTO imports \
          (id, profile_id, expected_revision, target, display_name, state, owner, archive_sha) \
-         VALUES (?1, 1, 0, 'append', 'Prepared', 'prepared', x'01', ?2)",
+         VALUES (?1, 1, zeroblob(32), 'append', 'Prepared', 'prepared', x'01', ?2)",
         params![sql_id(prepared), sha.as_slice()],
     )
     .unwrap();
@@ -359,7 +380,7 @@ fn committed_and_prepared_imports_are_never_reclaimed() {
         "INSERT INTO imports \
          (id, profile_id, expected_revision, target, display_name, state, owner, archive_sha, \
           result_revision) \
-         VALUES (?1, 1, 0, 'append', 'Committed', 'committed', x'01', ?2, 1)",
+         VALUES (?1, 1, zeroblob(32), 'append', 'Committed', 'committed', x'01', ?2, zeroblob(32))",
         params![sql_id(committed), sha.as_slice()],
     )
     .unwrap();
@@ -395,13 +416,13 @@ fn committed_and_prepared_imports_are_never_reclaimed() {
 fn pre_fix_writing_row_is_handled_deterministically() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
-    let mut catalog = Catalog::open(root).unwrap();
+    let mut catalog = open(root);
 
     let id = if catalog.stage_available() {
         // A complete-looking reservation from before the receipt was persisted
         // before staging: owner recorded, digest absent, no file rows.
         let id = catalog
-            .prepare_import(zip(b"pre-fix bytes").as_slice(), plan())
+            .prepare_import(zip(b"pre-fix bytes").as_slice(), plan(&catalog))
             .unwrap()
             .id;
         database(root)
@@ -451,7 +472,7 @@ fn pre_fix_writing_row_is_handled_deterministically() {
 fn unowned_empty_reservation_is_removed() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
-    let mut catalog = Catalog::open(root).unwrap();
+    let mut catalog = open(root);
     let available = catalog.stage_available();
 
     let id = if available {
@@ -491,7 +512,7 @@ fn unowned_empty_reservation_is_removed() {
 fn unowned_reservation_that_gains_bytes_before_reconcile_is_quarantined_intact() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
-    let mut catalog = Catalog::open(root).unwrap();
+    let mut catalog = open(root);
     let available = catalog.stage_available();
 
     let id = ImportId::try_from_u64(102).unwrap();
@@ -538,14 +559,14 @@ fn unowned_reservation_that_gains_bytes_before_reconcile_is_quarantined_intact()
 fn owned_reservation_reclaims_its_whole_tree() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
-    let mut catalog = Catalog::open(root).unwrap();
+    let mut catalog = open(root);
 
     if !catalog.stage_available() {
         // No receipt can exist without a qualified adapter, so there is no
         // owned reservation to reclaim; the refusal path is asserted instead.
         assert_eq!(
             catalog
-                .prepare_import(zip(b"owned tree bytes").as_slice(), plan())
+                .prepare_import(zip(b"owned tree bytes").as_slice(), plan(&catalog))
                 .unwrap_err(),
             ImportError::StageUnavailable
         );
@@ -556,7 +577,7 @@ fn owned_reservation_reclaims_its_whole_tree() {
     // directory identity is the only proof, and it is enough to remove the
     // entire tree below that name.
     let id = catalog
-        .prepare_import(zip(b"owned tree bytes").as_slice(), plan())
+        .prepare_import(zip(b"owned tree bytes").as_slice(), plan(&catalog))
         .unwrap()
         .id;
     database(root)

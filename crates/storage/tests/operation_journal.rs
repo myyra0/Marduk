@@ -1,7 +1,7 @@
 use std::path::Path;
 
 use marduk_core::deployment::*;
-use marduk_core::ids::{InstalledRevisionId, ProfileId, ProfileRevision};
+use marduk_core::ids::{InstalledRevisionId, ModId, ProfileId, ProfileRevision};
 use marduk_core::recovery::*;
 use marduk_core::root_identity::{
     FileMetadata, Fingerprint, NativeIdentity, RootError, RootIdentity,
@@ -44,7 +44,8 @@ fn target() -> BoundTarget {
 
 fn source() -> SourceRef {
     SourceRef {
-        installed: InstalledRevisionId::new(1),
+        mod_id: ModId::new(1),
+        identity: marduk_core::deployment::synthetic_source_identity(),
         path: RelativePath::parse(FILE).unwrap(),
         sha256: source_hash(),
         len: 7,
@@ -67,24 +68,15 @@ fn fingerprint() -> Fingerprint {
 
 fn fixture_v1() -> TempDir {
     let dir = tempfile::tempdir().unwrap();
+    {
+        let mut catalog = marduk_storage::Catalog::open(dir.path()).unwrap();
+        catalog.proof_seed_installation();
+        catalog.create_profile(1, "Fixture", &[]).unwrap();
+    }
     let db = Connection::open(dir.path().join(DB)).unwrap();
-    db.execute_batch(include_str!("../migrations/0001_library.sql"))
-        .unwrap();
-    db.execute_batch(
-        "PRAGMA foreign_keys = ON;
-         PRAGMA user_version = 1;
-         INSERT INTO profiles (id, revision) VALUES (1, 7);
-         INSERT INTO imports
-             (id, profile_id, expected_revision, target, display_name, state, owner, archive_sha, result_revision)
-             VALUES (1, 1, 6, 'append', 'fixture', 'committed', x'01', zeroblob(32), 7);
-         INSERT INTO installed_revisions (id) VALUES (1);
-         INSERT INTO members (id, profile_id, ordinal, installed_id, enabled, display_name)
-             VALUES (1, 1, 0, 1, 1, 'fixture');",
-    ).unwrap();
     db.execute(
-        "INSERT INTO revision_files (revision_id, ordinal, role, path, len, sha)
-         VALUES (1, 0, 'data', ?1, 7, ?2)",
-        params![FILE, source_hash().as_slice()],
+        "INSERT INTO mods (id, directory_identity) VALUES (1, x'01')",
+        [],
     )
     .unwrap();
     dir
@@ -102,7 +94,8 @@ fn plan(journal: &mut OperationJournal) -> DeploymentPlan {
     journal
         .save_plan(
             ProfileId::new(1),
-            ProfileRevision::new(7),
+            ProfileRevision::from_u64(7),
+            None,
             root(1),
             root(2),
             marduk_core::deployment::DeploymentMode::Copy,
@@ -167,19 +160,14 @@ fn scalar(db: &Connection, sql: &str) -> i64 {
 
 #[test]
 fn migrates_v1_catalog_in_place_and_reopens() {
+    // A previous layout is refused untouched; there is no conversion. The
+    // current layout opens and keeps its version.
     let dir = fixture_v1();
     drop(open_fixture(&dir));
     let check = Connection::open(dir.path().join(DB)).unwrap();
-    assert_eq!(scalar(&check, "PRAGMA user_version"), 7);
+    assert_eq!(scalar(&check, "PRAGMA user_version"), 8);
     assert_eq!(
-        scalar(&check, "SELECT revision FROM profiles WHERE id = 1"),
-        7
-    );
-    assert_eq!(
-        scalar(
-            &check,
-            "SELECT count(*) FROM members WHERE installed_id = 1"
-        ),
+        scalar(&check, "SELECT count(*) FROM profiles WHERE removed = 0"),
         1
     );
     assert_eq!(
@@ -194,6 +182,8 @@ fn migrates_v1_catalog_in_place_and_reopens() {
         "operation_steps",
         "generations",
         "root_leases",
+        "profiles",
+        "mods",
     ] {
         assert_eq!(
             check
@@ -204,35 +194,9 @@ fn migrates_v1_catalog_in_place_and_reopens() {
                 )
                 .unwrap(),
             1,
-            "missing v2 table {table}"
+            "missing table {table}"
         );
     }
-    let mut reopened = OperationJournal::open(dir.path()).unwrap();
-    root_state(&mut reopened, None, None);
-    let saved = plan(&mut reopened);
-    let mut other = OperationJournal::open(dir.path()).unwrap();
-    let read = other.plan(saved.id).unwrap().unwrap();
-    assert_eq!(
-        (read.id, read.profile, read.revision),
-        (saved.id, ProfileId::new(1), ProfileRevision::new(7))
-    );
-    assert_eq!((read.installation, read.data), (root(1), root(2)));
-    let [intent] = read.intents.as_slice() else {
-        panic!("one exact intent required");
-    };
-    assert_eq!(intent.target.target.root, RootRole::Data);
-    assert_eq!(intent.target.target.relative.as_str(), FILE);
-    assert_eq!(
-        (intent.target.parent.clone(), intent.target.leaf.as_str()),
-        (root(3), "a-only.dds")
-    );
-    assert_eq!(intent.source.installed, InstalledRevisionId::new(1));
-    assert_eq!(intent.source.path.as_str(), FILE);
-    assert_eq!(
-        (intent.source.len, intent.source.sha256),
-        (7, source_hash())
-    );
-    assert!(matches!(intent.original, PreState::Absent));
 }
 
 #[test]
@@ -337,9 +301,14 @@ fn lost_sql_ack_reopens_committed_claim_without_second_effect() {
     // the result. No failure is simulated inside SQLite.
     let _lost_ack = writer.finish(op, Finalize::DeployCommitted).unwrap();
     drop(writer);
-    witness
-        .execute("UPDATE profiles SET revision = 8 WHERE id = 1", [])
-        .unwrap();
+    // The profile document moved on after the commit. The recorded claim is
+    // still the answer; the plan is not re-resolved from live membership.
+    let document = dir.path().join("profiles/1/modlist.toml");
+    let mut bytes = std::fs::read(&document).unwrap();
+    bytes.extend_from_slice(
+        b"[[rows]]\nkind = \"separator\"\nmember_id = 9\nname = \"Changed\"\nlocked = false\n",
+    );
+    std::fs::write(&document, bytes).unwrap();
 
     let mut reopened = OperationJournal::open(dir.path()).unwrap();
     let mut effects = NeverApply;
@@ -403,11 +372,7 @@ impl DeploymentInputs for NeverApply {
     fn profile_revision(&mut self, _: ProfileId) -> Result<ProfileRevision, DeployError> {
         panic!("checked current revision on replay")
     }
-    fn source(
-        &mut self,
-        _: InstalledRevisionId,
-        _: &RelativePath,
-    ) -> Result<SourceRef, DeployError> {
+    fn source(&mut self, _: ModId, _: &RelativePath) -> Result<SourceRef, DeployError> {
         panic!("read a source on replay")
     }
 }

@@ -1,4 +1,4 @@
--- M1 operation journal: durable plans, root leases and deployment/restore
+-- M2 operation journal: durable plans, root leases and deployment/restore
 -- generations. Evidence blobs are versioned portable encodings validated on
 -- decode; enums use snake_case literals and are checked again in Rust.
 
@@ -20,11 +20,14 @@ CREATE TABLE deployment_plans (
     id INTEGER PRIMARY KEY AUTOINCREMENT CHECK (id > 0),
     installation_id INTEGER NOT NULL REFERENCES installations (id),
     profile_id INTEGER NOT NULL REFERENCES profiles (id),
-    revision INTEGER NOT NULL CHECK (revision >= 0),
+    revision BLOB NOT NULL CHECK (length(revision) = 32),
+    inventory BLOB CHECK (inventory IS NULL OR length(inventory) = 32),
     installation BLOB NOT NULL,
     data BLOB NOT NULL
 ) STRICT;
 
+-- One reviewed winner. `source_id` is the registered mod folder; the exact
+-- source spelling, native identity, length and digest pin the reviewed bytes.
 CREATE TABLE plan_intents (
     plan_id INTEGER NOT NULL REFERENCES deployment_plans (id),
     ordinal INTEGER NOT NULL CHECK (ordinal >= 0),
@@ -32,15 +35,14 @@ CREATE TABLE plan_intents (
     path TEXT NOT NULL,
     parent BLOB NOT NULL,
     leaf TEXT NOT NULL,
-    source_id INTEGER NOT NULL CHECK (source_id > 0),
+    source_id INTEGER NOT NULL REFERENCES mods (id) CHECK (source_id > 0),
     source_path TEXT NOT NULL,
+    source_identity BLOB NOT NULL,
     source_sha BLOB NOT NULL CHECK (length(source_sha) = 32),
     source_len INTEGER NOT NULL CHECK (source_len >= 0),
     original BLOB NOT NULL,
     PRIMARY KEY (plan_id, ordinal),
-    UNIQUE (plan_id, role, path),
-    FOREIGN KEY (source_id, role, source_path)
-        REFERENCES revision_files (revision_id, role, path)
+    UNIQUE (plan_id, role, path)
 ) STRICT;
 
 CREATE UNIQUE INDEX plan_intents_folded_path

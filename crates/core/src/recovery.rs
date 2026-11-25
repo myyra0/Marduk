@@ -334,6 +334,7 @@ pub trait Journal {
         &mut self,
         profile: ProfileId,
         revision: ProfileRevision,
+        inventory: Option<[u8; 32]>,
         installation: RootIdentity,
         data: RootIdentity,
         mode: crate::deployment::DeploymentMode,

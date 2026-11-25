@@ -6,7 +6,7 @@
 use std::path::Path;
 
 use marduk_core::deployment::*;
-use marduk_core::ids::{InstalledRevisionId, ProfileId, ProfileRevision};
+use marduk_core::ids::{InstalledRevisionId, ModId, ProfileId, ProfileRevision};
 use marduk_core::recovery::*;
 use marduk_core::root_identity::{FileMetadata, Fingerprint, NativeIdentity, RootIdentity};
 use marduk_core::targets::{RelativePath, RootRole, TargetFile};
@@ -47,7 +47,8 @@ fn target() -> BoundTarget {
 
 fn source() -> SourceRef {
     SourceRef {
-        installed: InstalledRevisionId::new(1),
+        mod_id: ModId::new(1),
+        identity: marduk_core::deployment::synthetic_source_identity(),
         path: RelativePath::parse(FILE).unwrap(),
         sha256: source_hash(),
         len: 7,
@@ -70,24 +71,15 @@ fn fingerprint() -> Fingerprint {
 
 fn fixture_v1() -> TempDir {
     let dir = tempfile::tempdir().unwrap();
-    let db = Connection::open(dir.path().join(DB)).unwrap();
-    db.execute_batch(include_str!("../migrations/0001_library.sql"))
-        .unwrap();
-    db.execute_batch(
-        "PRAGMA foreign_keys = ON;
-         PRAGMA user_version = 1;
-         INSERT INTO profiles (id, revision) VALUES (1, 7);
-         INSERT INTO imports
-             (id, profile_id, expected_revision, target, display_name, state, owner, archive_sha, result_revision)
-             VALUES (1, 1, 6, 'append', 'fixture', 'committed', x'01', zeroblob(32), 7);
-         INSERT INTO installed_revisions (id) VALUES (1);
-         INSERT INTO members (id, profile_id, ordinal, installed_id, enabled, display_name)
-             VALUES (1, 1, 0, 1, 1, 'fixture');",
-    ).unwrap();
+    {
+        let mut catalog = marduk_storage::Catalog::open(dir.path()).unwrap();
+        catalog.proof_seed_installation();
+        catalog.create_profile(1, "Fixture", &[]).unwrap();
+    }
+    let db = Connection::open(dir.path().join("catalog.sqlite3")).unwrap();
     db.execute(
-        "INSERT INTO revision_files (revision_id, ordinal, role, path, len, sha)
-         VALUES (1, 0, 'data', ?1, 7, ?2)",
-        params![FILE, source_hash().as_slice()],
+        "INSERT INTO mods (id, directory_identity) VALUES (1, x'01')",
+        [],
     )
     .unwrap();
     dir
@@ -105,7 +97,8 @@ fn plan(journal: &mut OperationJournal) -> DeploymentPlan {
     journal
         .save_plan(
             ProfileId::new(1),
-            ProfileRevision::new(7),
+            ProfileRevision::from_u64(7),
+            None,
             root(1),
             root(2),
             marduk_core::deployment::DeploymentMode::Copy,
@@ -202,7 +195,8 @@ fn plan_persists_the_reviewed_settings_choice() {
     let plan = journal
         .save_plan(
             ProfileId::new(1),
-            ProfileRevision::new(7),
+            ProfileRevision::from_u64(7),
+            None,
             root(1),
             root(2),
             DeploymentMode::Copy,

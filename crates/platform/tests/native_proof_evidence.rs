@@ -13,7 +13,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use marduk_core::deployment::{DeploymentInputs, OperationId, PreState};
-use marduk_core::ids::InstalledRevisionId;
+use marduk_core::ids::ModId;
 use marduk_core::recovery::{
     Artifact, BackupRef, BackupSlot, BarrierOutcome, CopyEffects, EffectOutcome, Observation,
     PreImage, PreparedStep, StepDirection, StepOutput, StepSpec,
@@ -102,10 +102,7 @@ fn prepare(port: &mut ProofSession, name: &str) -> PreparedStep {
         other => panic!("unexpected pre-state {other:?}"),
     };
     let source = port
-        .source(
-            InstalledRevisionId::new(1),
-            &RelativePath::parse(SOURCE).unwrap(),
-        )
+        .source(ModId::new(1), &RelativePath::parse(SOURCE).unwrap())
         .unwrap();
     port.prepare(
         OperationId::try_from_u64(1).unwrap(),

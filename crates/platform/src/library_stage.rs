@@ -125,6 +125,16 @@ impl NativeStage {
         evidence: &StageEvidence,
     ) -> Result<(), ImportError> {
         let name = evidence.allocation.id.get().to_string();
+        // A destroyed stage is unavailable, not changed: there is no object
+        // left whose shape could disagree with the receipt.
+        if self
+            .tree
+            .open_revision(&name)
+            .map_err(fsops::stage_error)?
+            .is_none()
+        {
+            return Err(ImportError::StageUnavailable);
+        }
         let revision = self.tree.reobserve(&name).map_err(fsops::stage_error)?;
         if revision.identity() != &evidence.owner {
             return Err(ImportError::StageChanged);
