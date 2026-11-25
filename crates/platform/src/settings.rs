@@ -6,7 +6,6 @@
 //! directory order. Nothing is created and no parent is synthesized.
 
 use std::fs;
-use std::io;
 use std::path::{Path, PathBuf};
 
 use marduk_core::root_identity::RootIdentity;
@@ -129,18 +128,28 @@ fn verify_root(path: &Path, expected: &RootIdentity) -> Result<(), crate::RootEr
     Ok(())
 }
 
+/// Resolve one leaf under a single existing settings directory without binding
+/// the other settings role. The live plugin view needs only the plugin side and
+/// must not fail because the INI directory is missing. Nothing is created.
+pub fn live_leaf(directory: &Path, name: &str) -> Result<PathBuf, crate::RootError> {
+    let directory = ordinary_absolute(directory)?;
+    if name.is_empty() || name.contains('/') || name.contains('\\') {
+        return Err(crate::RootError::UnsupportedTarget(
+            marduk_core::root_identity::UnsupportedReason::Configuration,
+        ));
+    }
+    // Proves the directory exists and is an ordinary directory.
+    effects::directory_identity(&directory)?;
+    let leaf = existing_spelling(&directory, name)?;
+    Ok(directory.join(leaf))
+}
+
 /// One ordinary spelling for `name` under `directory`.
 ///
-/// An exact entry wins. When the requested spelling does not exist, a unique
-/// case-insensitive match is used; two matches are ambiguous and refused. A
-/// leaf with no entry keeps the planned spelling.
+/// Every case-insensitive match is counted, including an exact entry, so an
+/// exact-plus-variant pair is ambiguous and refused. A single match keeps its
+/// existing spelling; a leaf with no entry keeps the planned spelling.
 fn existing_spelling(directory: &Path, name: &str) -> Result<String, crate::RootError> {
-    let exact = directory.join(name);
-    match fs::symlink_metadata(&exact) {
-        Ok(_) => return Ok(name.to_owned()),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-        Err(_) => return Err(crate::RootError::TargetUnavailable),
-    }
     let mut found = None;
     let entries = fs::read_dir(directory).map_err(|_| crate::RootError::TargetUnavailable)?;
     for entry in entries {

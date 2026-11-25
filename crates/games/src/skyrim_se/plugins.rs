@@ -256,6 +256,9 @@ pub fn generate_plugins_txt(
         .collect();
     for entry in load_order {
         let key = entry.name.to_ascii_lowercase();
+        if implicit_keys.contains(&key) {
+            continue;
+        }
         let Some(plugin) = managed_by_key.get(&key) else {
             continue;
         };
@@ -290,6 +293,9 @@ pub fn generate_plugins_txt(
     let mut placed = BTreeSet::new();
     for entry in load_order {
         let key = entry.name.to_ascii_lowercase();
+        if implicit_keys.contains(&key) {
+            continue;
+        }
         let Some(plugin) = managed_by_key.get(&key) else {
             continue;
         };
@@ -306,7 +312,10 @@ pub fn generate_plugins_txt(
     // topological order; ties keep the reviewed inventory order.
     let new: Vec<&ManagedPlugin> = managed
         .iter()
-        .filter(|plugin| !placed.contains(&plugin.name.to_ascii_lowercase()))
+        .filter(|plugin| {
+            let key = plugin.name.to_ascii_lowercase();
+            !implicit_keys.contains(&key) && !placed.contains(&key)
+        })
         .collect();
     let new_masters: Vec<&ManagedPlugin> = new
         .iter()
@@ -332,6 +341,12 @@ pub fn generate_plugins_txt(
             continue;
         }
         if managed_by_key.contains_key(&key) {
+            continue;
+        }
+        // A name the profile still records is profile-controlled even when no
+        // enabled mod supplies it now: an explicitly disabled or removed plugin
+        // must not survive from the live file.
+        if load_by_key.contains_key(&key) {
             continue;
         }
         if extension(&entry.name) == "esm" || extension(&entry.name) == "esl" {
@@ -414,20 +429,38 @@ pub fn generate_plugins_txt(
 /// The effective non-implicit order a `plugin_view` reports: implicit entries
 /// first, then managed inventory in effective order, then loadorder-only stale
 /// names.
+///
+/// This is the lenient view order: it applies the same grouping as
+/// [`generate_plugins_txt`] but not its missing-master, late-master or cycle
+/// enforcement, so a profile with a broken load order can still be viewed and
+/// edited. Enforcement stays in generation (Preview/Deploy).
 pub fn effective_plugins(
     load_order: &[LoadOrderEntry],
     managed: &[ManagedPlugin],
     implicit: &[String],
-) -> Result<Vec<EffectivePlugin>, PluginError> {
-    let generated = generate_plugins_txt(
-        load_order,
-        managed,
-        &LivePlugins {
-            entries: Vec::new(),
-            ignored: Vec::new(),
-        },
-        implicit,
-    )?;
+) -> Vec<EffectivePlugin> {
+    let implicit_keys: BTreeSet<String> = implicit
+        .iter()
+        .map(|name| name.to_ascii_lowercase())
+        .collect();
+    let managed_by_key: BTreeMap<String, &ManagedPlugin> = managed
+        .iter()
+        .map(|plugin| (plugin.name.to_ascii_lowercase(), plugin))
+        .collect();
+    let load_by_key: BTreeMap<String, &LoadOrderEntry> = load_order
+        .iter()
+        .map(|entry| (entry.name.to_ascii_lowercase(), entry))
+        .collect();
+    let enabled = |plugin: &ManagedPlugin| {
+        load_by_key
+            .get(&plugin.name.to_ascii_lowercase())
+            .map_or(true, |entry| entry.enabled)
+    };
+    let is_master = |plugin: &ManagedPlugin| {
+        let extension = extension(&plugin.name);
+        extension == "esm" || extension == "esl" || plugin.facts.master
+    };
+
     let mut rows: Vec<EffectivePlugin> = implicit
         .iter()
         .map(|name| EffectivePlugin {
@@ -436,21 +469,61 @@ pub fn effective_plugins(
             implicit: true,
         })
         .collect();
-    rows.extend(generated.entries);
+    let mut placed = BTreeSet::new();
+    let mut masters = Vec::new();
+    let mut non_masters = Vec::new();
+    for entry in load_order {
+        let key = entry.name.to_ascii_lowercase();
+        if implicit_keys.contains(&key) {
+            continue;
+        }
+        let Some(plugin) = managed_by_key.get(&key) else {
+            continue;
+        };
+        if !placed.insert(key) {
+            continue;
+        }
+        if is_master(plugin) {
+            masters.push(*plugin);
+        } else {
+            non_masters.push(*plugin);
+        }
+    }
+    for plugin in managed {
+        let key = plugin.name.to_ascii_lowercase();
+        if implicit_keys.contains(&key) || !placed.insert(key) {
+            continue;
+        }
+        if is_master(plugin) {
+            masters.push(plugin);
+        } else {
+            non_masters.push(plugin);
+        }
+    }
+    for plugin in masters.into_iter().chain(non_masters) {
+        rows.push(EffectivePlugin {
+            name: plugin.name.clone(),
+            enabled: enabled(plugin),
+            implicit: false,
+        });
+    }
+
     let present: BTreeSet<String> = rows
         .iter()
         .map(|row| row.name.to_ascii_lowercase())
         .collect();
     for entry in load_order {
-        if !present.contains(&entry.name.to_ascii_lowercase()) {
-            rows.push(EffectivePlugin {
-                name: entry.name.clone(),
-                enabled: entry.enabled,
-                implicit: false,
-            });
+        let key = entry.name.to_ascii_lowercase();
+        if implicit_keys.contains(&key) || present.contains(&key) {
+            continue;
         }
+        rows.push(EffectivePlugin {
+            name: entry.name.clone(),
+            enabled: entry.enabled,
+            implicit: false,
+        });
     }
-    Ok(rows)
+    rows
 }
 
 fn topological(plugins: &[&ManagedPlugin]) -> Result<Vec<ManagedPlugin>, PluginError> {

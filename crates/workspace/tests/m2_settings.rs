@@ -124,6 +124,16 @@ impl Fixture {
             .to_owned()
     }
 
+    fn header_at(&mut self) -> String {
+        expect_ok(self.send(
+            "profile_view",
+            json!({ "profileId": self.profile_id.to_string() }),
+        ))["profile"]["at"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    }
+
     fn profile_dir(&self, profile: u64) -> PathBuf {
         self.app.join("profiles").join(profile.to_string())
     }
@@ -370,6 +380,35 @@ fn implicit_and_ccc_entries_not_written() {
     assert!(ignored.contains(&"Skyrim.esm"));
     assert!(ignored.contains(&"ccBGSSSE001-Fish.esm"));
     assert!(ignored.contains(&"# comment"));
+
+    // The view marks implicit rows once and the edit refuses an implicit name.
+    let view = expect_ok(fixture.send(
+        "plugin_view",
+        json!({
+            "installationId": fixture.installation_id.to_string(),
+            "profileId": fixture.profile_id.to_string(),
+        }),
+    ));
+    let rows = view["profile"].as_array().unwrap();
+    let update_rows: Vec<&Value> = rows
+        .iter()
+        .filter(|row| row["name"] == json!("Update.esm"))
+        .collect();
+    assert_eq!(update_rows.len(), 1, "implicit rows are not duplicated");
+    assert_eq!(update_rows[0]["implicit"], json!(true));
+    assert_eq!(update_rows[0]["enabled"], json!(true));
+    let at = view["at"].as_str().unwrap().to_owned();
+    let error = expect_error(fixture.send(
+        "plugin_edit",
+        json!({
+            "installationId": fixture.installation_id.to_string(),
+            "profileId": fixture.profile_id.to_string(),
+            "at": at,
+            "entries": [{ "name": "Update.esm", "enabled": false }],
+        }),
+    ));
+    assert_eq!(code(&error), "InvalidOrder", "{error}");
+
     expect_ok(fixture.apply(&preview));
     let bytes = String::from_utf8(fs::read(fixture.live_plugins()).unwrap()).unwrap();
     for name in [
@@ -385,6 +424,162 @@ fn implicit_and_ccc_entries_not_written() {
             "{name} is implicit"
         );
     }
+}
+
+#[test]
+fn implicit_plugins_shipped_by_a_mod_are_not_written() {
+    let mut fixture = Fixture::new();
+    fixture.ccc("_ResourcePack.esl\n");
+    fixture.import_plugins(&[
+        ("Update.esm".to_owned(), plugin(0, &[])),
+        ("_ResourcePack.esl".to_owned(), plugin(0, &[])),
+        ("Cleaned.esp".to_owned(), plugin(0, &[])),
+    ]);
+    fixture.write_loadorder("*Update.esm\n*_ResourcePack.esl\n*Cleaned.esp\n");
+    let preview = expect_ok(fixture.preview_full());
+    expect_ok(fixture.apply(&preview));
+    let bytes = String::from_utf8(fs::read(fixture.live_plugins()).unwrap()).unwrap();
+    assert_eq!(bytes, "*Cleaned.esp\n");
+    for name in ["Update.esm", "_ResourcePack.esl"] {
+        assert!(
+            !bytes
+                .lines()
+                .any(|line| line.trim_start_matches('*') == name),
+            "{name} is implicit even when a managed mod ships it"
+        );
+    }
+
+    let view = expect_ok(fixture.send(
+        "plugin_view",
+        json!({
+            "installationId": fixture.installation_id.to_string(),
+            "profileId": fixture.profile_id.to_string(),
+        }),
+    ));
+    for name in ["Update.esm", "_ResourcePack.esl"] {
+        let rows: Vec<&Value> = view["profile"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|row| row["name"] == json!(name))
+            .collect();
+        assert_eq!(rows.len(), 1, "{name} appears once");
+        assert_eq!(rows[0]["implicit"], json!(true), "{name} is implicit");
+    }
+}
+
+#[test]
+fn disabled_loadorder_plugin_is_not_preserved_from_live() {
+    let mut fixture = Fixture::new();
+    fixture.write_loadorder("A.esp\n");
+    fixture.write_live_plugins(b"*A.esp\n*Other.esp\n");
+    let preview = expect_ok(fixture.preview_full());
+    expect_ok(fixture.apply(&preview));
+    let bytes = String::from_utf8(fs::read(fixture.live_plugins()).unwrap()).unwrap();
+    assert_eq!(
+        bytes, "*Other.esp\n",
+        "a profile-controlled disabled plugin is removed; an unrelated live line stays"
+    );
+}
+
+#[test]
+fn plugin_view_survives_missing_ini_root() {
+    let mut fixture = Fixture::new();
+    fixture.write_loadorder("*One.esp\n");
+    fixture.write_live_plugins(b"*Other.esp\n");
+    fs::remove_dir_all(fixture.settings.join("GameIni")).unwrap();
+    let view = expect_ok(fixture.send(
+        "plugin_view",
+        json!({
+            "installationId": fixture.installation_id.to_string(),
+            "profileId": fixture.profile_id.to_string(),
+        }),
+    ));
+    assert_eq!(view["live"]["absent"], json!(false));
+    assert_eq!(view["live"]["entries"][0]["name"], json!("Other.esp"));
+    let at = view["at"].as_str().unwrap().to_owned();
+    let edited = expect_ok(fixture.send(
+        "plugin_edit",
+        json!({
+            "installationId": fixture.installation_id.to_string(),
+            "profileId": fixture.profile_id.to_string(),
+            "at": at,
+            "entries": [{ "name": "One.esp", "enabled": false }],
+        }),
+    ));
+    assert_eq!(edited["live"]["entries"][0]["name"], json!("Other.esp"));
+    assert_eq!(fs::read(fixture.live_plugins()).unwrap(), b"*Other.esp\n");
+}
+
+#[test]
+fn settings_missing_root_at_apply_is_unavailable_without_writes() {
+    // A missing INI root after Preview: Apply refuses with no write.
+    let mut fixture = Fixture::new();
+    fixture.write_loadorder("");
+    fixture.write_live_plugins(b"original\n");
+    let preview = expect_ok(fixture.preview_full());
+    fs::remove_dir_all(fixture.settings.join("GameIni")).unwrap();
+    let error = expect_error(fixture.apply(&preview));
+    assert_eq!(code(&error), "TargetUnavailable", "{error}");
+    assert_eq!(fs::read(fixture.live_plugins()).unwrap(), b"original\n");
+    assert!(fixture.pending_operation().is_none());
+
+    // A missing plugin root after Preview: Apply refuses and does not recreate it.
+    let mut fixture = Fixture::new();
+    fixture.write_loadorder("");
+    fixture.write_live_plugins(b"original\n");
+    let preview = expect_ok(fixture.preview_full());
+    let plugins = fixture.settings.join("PluginSettings");
+    fs::remove_dir_all(&plugins).unwrap();
+    let error = expect_error(fixture.apply(&preview));
+    assert_eq!(code(&error), "TargetUnavailable", "{error}");
+    assert!(!plugins.exists(), "nothing is created in a settings root");
+}
+
+#[test]
+fn settings_missing_root_at_restore_is_unavailable_without_writes() {
+    let mut fixture = Fixture::new();
+    fixture.write_loadorder("");
+    fixture.write_live_plugins(b"original\n");
+    fixture.deploy_full();
+    let live_before = fs::read(fixture.live_plugins()).unwrap();
+    fs::remove_dir_all(fixture.settings.join("GameIni")).unwrap();
+    let error = expect_error(fixture.restore());
+    assert_eq!(code(&error), "TargetUnavailable", "{error}");
+    assert_eq!(fs::read(fixture.live_plugins()).unwrap(), live_before);
+}
+
+#[test]
+fn settings_missing_root_at_recover_is_unavailable_without_writes() {
+    let mut fixture = Fixture::new();
+    fixture.write_loadorder("");
+    fixture.write_live_plugins(b"");
+    fixture.import_plugins(&[("textures/x.dds".to_owned(), b"x\n".to_vec())]);
+    CUT_EFFECTS.store(0, Ordering::SeqCst);
+    fixture
+        .workspace
+        .proof_set_before_effect(panic_second_cut_effect);
+    let preview = expect_ok(fixture.preview_full());
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        fixture.send(
+            "deploy_apply",
+            json!({ "planId": preview["id"].as_str().unwrap() }),
+        )
+    }));
+    let pending = fixture
+        .pending_operation()
+        .expect("a cut leaves pending work");
+    fixture.reopen();
+    fs::remove_dir_all(fixture.settings.join("GameIni")).unwrap();
+    let blocked = expect_ok(fixture.recover());
+    assert_eq!(
+        blocked["blocker"]["code"],
+        json!("TargetUnavailable"),
+        "{blocked}"
+    );
+    assert_eq!(fs::read(fixture.live_plugins()).unwrap(), b"");
+    let operation = fixture.operation(pending["id"].as_str().unwrap());
+    assert_eq!(operation["blocker"]["code"], json!("TargetUnavailable"));
 }
 
 #[test]
@@ -463,6 +658,31 @@ fn impossible_order_refuses_without_writes() {
     fixture.write_loadorder("*Dependent.esp\n*Master.esm\n");
     let error = expect_error(fixture.preview_full());
     assert_eq!(code(&error), "InvalidOrder", "{error}");
+    assert_eq!(fs::read(fixture.live_plugins()).unwrap(), b"");
+    assert!(!fixture.app.join("effects/ops").exists());
+
+    // A master that depends on a non-master.
+    let mut fixture = Fixture::new();
+    fixture.import_plugins(&[
+        ("Master.esm".to_owned(), plugin(0x1, &["Plain.esp"])),
+        ("Plain.esp".to_owned(), plugin(0, &[])),
+    ]);
+    fixture.write_loadorder("*Plain.esp\n*Master.esm\n");
+    let error = expect_error(fixture.preview_full());
+    assert_eq!(code(&error), "InvalidOrder", "{error}");
+    assert_eq!(fs::read(fixture.live_plugins()).unwrap(), b"");
+    assert!(!fixture.app.join("effects/ops").exists());
+
+    // A dependency cycle among new managed plugins.
+    let mut fixture = Fixture::new();
+    fixture.import_plugins(&[
+        ("A.esp".to_owned(), plugin(0, &["B.esp"])),
+        ("B.esp".to_owned(), plugin(0, &["A.esp"])),
+    ]);
+    fixture.write_loadorder("");
+    let error = expect_error(fixture.preview_full());
+    assert_eq!(code(&error), "InvalidOrder", "{error}");
+    assert_eq!(fs::read(fixture.live_plugins()).unwrap(), b"");
     assert!(!fixture.app.join("effects/ops").exists());
 }
 
@@ -514,6 +734,56 @@ fn plugin_view_reads_only_and_edit_writes_loadorder() {
     assert_eq!(first_managed["name"], json!("One.esp"));
     assert_eq!(first_managed["enabled"], json!(true));
     let at = view["at"].as_str().unwrap().to_owned();
+
+    // A locked profile refuses the edit and leaves the live file untouched.
+    let revision = fixture.header_at();
+    expect_ok(fixture.send(
+        "edit_profile",
+        json!({
+            "profileId": fixture.profile_id.to_string(),
+            "at": revision,
+            "patch": { "locked": true },
+        }),
+    ));
+    let error = expect_error(fixture.send(
+        "plugin_edit",
+        json!({
+            "installationId": fixture.installation_id.to_string(),
+            "profileId": fixture.profile_id.to_string(),
+            "at": at,
+            "entries": [
+                { "name": "Two.esp", "enabled": false },
+                { "name": "One.esp", "enabled": true },
+            ],
+        }),
+    ));
+    assert_eq!(code(&error), "ProfileLocked", "{error}");
+    assert_eq!(fs::read(fixture.live_plugins()).unwrap(), before);
+    let revision = fixture.header_at();
+    expect_ok(fixture.send(
+        "edit_profile",
+        json!({
+            "profileId": fixture.profile_id.to_string(),
+            "at": revision,
+            "patch": { "locked": false },
+        }),
+    ));
+
+    // A duplicate name is not a permutation.
+    let error = expect_error(fixture.send(
+        "plugin_edit",
+        json!({
+            "installationId": fixture.installation_id.to_string(),
+            "profileId": fixture.profile_id.to_string(),
+            "at": at,
+            "entries": [
+                { "name": "One.esp", "enabled": true },
+                { "name": "One.esp", "enabled": false },
+            ],
+        }),
+    ));
+    assert_eq!(code(&error), "InvalidOrder", "{error}");
+    assert_eq!(fs::read(fixture.live_plugins()).unwrap(), before);
 
     // Stale token.
     let error = expect_error(fixture.send(
@@ -577,6 +847,79 @@ fn plugin_view_reads_only_and_edit_writes_loadorder() {
 }
 
 #[test]
+fn plugin_view_and_edit_ignore_deploy_legality() {
+    // A missing master is visible and editable; Preview still refuses.
+    let mut fixture = Fixture::new();
+    fixture.import_plugins(&[("NeedsAbsent.esp".to_owned(), plugin(0, &["Absent.esm"]))]);
+    fixture.write_loadorder("*NeedsAbsent.esp\n");
+    let view = expect_ok(fixture.send(
+        "plugin_view",
+        json!({
+            "installationId": fixture.installation_id.to_string(),
+            "profileId": fixture.profile_id.to_string(),
+        }),
+    ));
+    let at = view["at"].as_str().unwrap().to_owned();
+    let error = expect_error(fixture.preview_full());
+    assert_eq!(code(&error), "MissingPrerequisite", "{error}");
+    assert_eq!(fs::read(fixture.live_plugins()).unwrap(), b"");
+    let edited = expect_ok(fixture.send(
+        "plugin_edit",
+        json!({
+            "installationId": fixture.installation_id.to_string(),
+            "profileId": fixture.profile_id.to_string(),
+            "at": at,
+            "entries": [{ "name": "NeedsAbsent.esp", "enabled": false }],
+        }),
+    ));
+    let row = edited["profile"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["name"] == json!("NeedsAbsent.esp"))
+        .expect("the managed row");
+    assert_eq!(row["enabled"], json!(false));
+
+    // Disabling a master is viewable/editable; Preview still refuses.
+    let mut fixture = Fixture::new();
+    fixture.import_plugins(&[
+        ("Master.esm".to_owned(), plugin(0, &[])),
+        ("Dependent.esp".to_owned(), plugin(0, &["Master.esm"])),
+    ]);
+    fixture.write_loadorder("*Master.esm\n*Dependent.esp\n");
+    let view = expect_ok(fixture.send(
+        "plugin_view",
+        json!({
+            "installationId": fixture.installation_id.to_string(),
+            "profileId": fixture.profile_id.to_string(),
+        }),
+    ));
+    let at = view["at"].as_str().unwrap().to_owned();
+    let edited = expect_ok(fixture.send(
+        "plugin_edit",
+        json!({
+            "installationId": fixture.installation_id.to_string(),
+            "profileId": fixture.profile_id.to_string(),
+            "at": at,
+            "entries": [
+                { "name": "Master.esm", "enabled": false },
+                { "name": "Dependent.esp", "enabled": true },
+            ],
+        }),
+    ));
+    let master = edited["profile"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["name"] == json!("Master.esm"))
+        .expect("the disabled master row");
+    assert_eq!(master["enabled"], json!(false));
+    let error = expect_error(fixture.preview_full());
+    assert_eq!(code(&error), "MissingPrerequisite", "{error}");
+    assert_eq!(fs::read(fixture.live_plugins()).unwrap(), b"");
+}
+
+#[test]
 fn settings_apply_stale_after_loadorder_edit() {
     let mut fixture = Fixture::new();
     fixture.write_loadorder("*One.esp\n");
@@ -607,18 +950,58 @@ fn settings_copy_not_link_in_hardlink_mode() {
     let mut fixture = Fixture::new();
     fixture.write_loadorder("*One.esp\n");
     fixture.write_live_plugins(b"");
-    fixture.deploy_full();
+    fixture.write_profile(fixture.profile_id, "Skyrim.ini", b"profile\n");
+    fixture.write_live_ini("Skyrim.ini", b"original\n");
+    let operation = fixture.deploy_full();
+    let op = operation["id"].as_str().unwrap();
     let live = fixture.live_plugins();
-    let profile = fixture.profile_dir(fixture.profile_id).join("plugins.txt");
-    // The profile does not own plugins.txt; compare the live object against the
-    // operation-owned stage and prove a later edit stays outside any profile.
+    let live_ini = fixture.live_ini("Skyrim.ini");
+    let profile_ini = fixture.profile_dir(fixture.profile_id).join("Skyrim.ini");
+    let plugin_stage = fixture.settings.join(format!(
+        ".marduk-settings-plugin_settings-{op}/0/forward/stage"
+    ));
+    let ini_stage = fixture
+        .settings
+        .join(format!(".marduk-settings-game_ini-{op}/1/forward/stage"));
+    assert!(plugin_stage.exists(), "{plugin_stage:?}");
+    assert!(ini_stage.exists(), "{ini_stage:?}");
+
+    // The deployed objects are copies: neither a link to the operation-owned
+    // stage nor to the profile file that supplied the reviewed bytes.
+    let plugin_meta = fs::metadata(&live).unwrap();
+    assert_eq!(plugin_meta.nlink(), 1);
+    assert_ne!(
+        plugin_meta.ino(),
+        fs::metadata(&plugin_stage).unwrap().ino(),
+        "plugins.txt is copied from the stage, never linked"
+    );
+    let ini_meta = fs::metadata(&live_ini).unwrap();
+    assert_eq!(ini_meta.nlink(), 1);
+    assert_ne!(
+        ini_meta.ino(),
+        fs::metadata(&profile_ini).unwrap().ino(),
+        "the live INI is not linked to the profile INI"
+    );
+    assert_ne!(
+        ini_meta.ino(),
+        fs::metadata(&ini_stage).unwrap().ino(),
+        "the live INI is copied from the stage, never linked"
+    );
+
+    // A later live edit stays outside the profile.
+    assert!(
+        !fixture
+            .profile_dir(fixture.profile_id)
+            .join("plugins.txt")
+            .exists()
+    );
     let before = fs::read(&live).unwrap();
-    let metadata = fs::metadata(&live).unwrap();
-    assert_eq!(metadata.nlink(), 1, "settings are copied, never linked");
     fs::write(&live, b"*Changed.esp\n").unwrap();
     assert_eq!(fs::read(&live).unwrap(), b"*Changed.esp\n");
     assert_ne!(before, fs::read(&live).unwrap());
-    assert!(!profile.exists());
+    assert_eq!(fs::read(&profile_ini).unwrap(), b"profile\n");
+    fs::write(&live_ini, b"changed\n").unwrap();
+    assert_eq!(fs::read(&profile_ini).unwrap(), b"profile\n");
 }
 
 #[test]
@@ -636,6 +1019,43 @@ fn settings_deploy_writes_ini_and_reports_roles() {
         fs::read(fixture.live_ini("Skyrim.ini")).unwrap(),
         b"profile\n"
     );
+}
+
+#[test]
+fn settings_deploy_cut_after_first_settings_write_rolls_back() {
+    let mut fixture = Fixture::new();
+    fixture.write_loadorder("");
+    fixture.write_live_plugins(b"original\n");
+    fixture.write_profile(fixture.profile_id, "Skyrim.ini", b"profile\n");
+    fixture.write_live_ini("Skyrim.ini", b"original-ini\n");
+    SETTINGS_CUT_EFFECTS.store(0, Ordering::SeqCst);
+    fixture
+        .workspace
+        .proof_set_before_effect(panic_second_settings_cut_effect);
+    let preview = expect_ok(fixture.preview_full());
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        fixture.send(
+            "deploy_apply",
+            json!({ "planId": preview["id"].as_str().unwrap() }),
+        )
+    }));
+    fixture
+        .pending_operation()
+        .expect("a cut leaves pending work");
+    fixture.reopen();
+    let rolled = expect_ok(fixture.recover());
+    assert_eq!(rolled["phase"], json!("rolled_back"), "{rolled}");
+    assert_eq!(
+        fs::read(fixture.live_plugins()).unwrap(),
+        b"original\n",
+        "the first settings write is rolled back to its original bytes"
+    );
+    assert_eq!(
+        fs::read(fixture.live_ini("Skyrim.ini")).unwrap(),
+        b"original-ini\n",
+        "the second settings write never ran"
+    );
+    assert_eq!(fixture.status()["activeGenerationId"], Value::Null);
 }
 
 #[test]
@@ -670,6 +1090,7 @@ fn restore_copies_live_ini_then_returns_original() {
 }
 
 static CUT_EFFECTS: AtomicUsize = AtomicUsize::new(0);
+static SETTINGS_CUT_EFFECTS: AtomicUsize = AtomicUsize::new(0);
 static RESTORE_EFFECTS: AtomicUsize = AtomicUsize::new(0);
 static EDIT_PATH: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
 static EDITED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -677,6 +1098,12 @@ static EDITED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::ne
 fn panic_second_cut_effect() {
     if CUT_EFFECTS.fetch_add(1, Ordering::SeqCst) == 1 {
         panic!("proof deploy cut");
+    }
+}
+
+fn panic_second_settings_cut_effect() {
+    if SETTINGS_CUT_EFFECTS.fetch_add(1, Ordering::SeqCst) == 1 {
+        panic!("proof settings deploy cut");
     }
 }
 
@@ -730,7 +1157,6 @@ fn settings_shared_root_refuses_second_full() {
     fixture.write_loadorder("");
     fixture.write_live_plugins(b"");
     let plugins_a = fixture.settings.join("PluginSettings");
-    let ini_a = fixture.settings.join("GameIni");
     let shared_ini = fixture._temp_dir().join("shared-ini");
     let distinct_plugins = fixture._temp_dir().join("b-plugins");
     let distinct_ini = fixture._temp_dir().join("b-ini");
@@ -738,7 +1164,7 @@ fn settings_shared_root_refuses_second_full() {
     fs::create_dir_all(&distinct_plugins).unwrap();
     fs::create_dir_all(&distinct_ini).unwrap();
     fs::write(shared_ini.join("Skyrim.ini"), b"shared\n").unwrap();
-    fs::write(distinct_plugins.join("plugins.txt"), b"").unwrap();
+    fs::write(distinct_plugins.join("plugins.txt"), b"*BPlugin.esp\n").unwrap();
     fs::write(distinct_ini.join("Skyrim.ini"), b"b\n").unwrap();
 
     // Same plugin identity in two registrations.
@@ -762,9 +1188,19 @@ fn settings_shared_root_refuses_second_full() {
     fixture
         .workspace
         .proof_set_settings_paths(b, distinct_plugins.clone(), distinct_ini.clone());
+    fixture.write_profile(fixture.profile_id, "Skyrim.ini", b"b-profile\n");
     let preview = expect_ok(fixture.preview_full());
     expect_ok(fixture.apply(&preview));
-    assert_eq!(fs::read(distinct_plugins.join("plugins.txt")).unwrap(), b"");
+    assert_eq!(
+        fs::read(distinct_plugins.join("plugins.txt")).unwrap(),
+        b"*BPlugin.esp\n",
+        "B's own non-empty plugin payload is deployed"
+    );
+    assert_eq!(
+        fs::read(distinct_ini.join("Skyrim.ini")).unwrap(),
+        b"b-profile\n",
+        "B's profile INI is deployed to its own INI root"
+    );
     let restored = expect_ok(fixture.restore());
     assert_eq!(restored["operation"]["phase"], json!("completed"));
     assert_eq!(
@@ -775,6 +1211,16 @@ fn settings_shared_root_refuses_second_full() {
     assert_eq!(
         fs::read(shared_ini.join("Skyrim.ini")).unwrap(),
         b"shared\n"
+    );
+    assert_eq!(
+        fs::read(distinct_ini.join("Skyrim.ini")).unwrap(),
+        b"b\n",
+        "B's original INI bytes are restored"
+    );
+    assert_eq!(
+        fs::read(fixture.profile_dir(fixture.profile_id).join("Skyrim.ini")).unwrap(),
+        b"b-profile\n",
+        "the live INI was captured into B's profile"
     );
 }
 
@@ -807,6 +1253,28 @@ fn settings_roots_survive_one_installation_moved() {
 
 #[test]
 fn apply_uses_recorded_settings_identities() {
+    // Apply re-proves the recorded settings identities. Moving the INI root
+    // after Preview is `TargetUnavailable`, and the replacement is untouched.
+    let mut fixture = Fixture::new();
+    fixture.write_loadorder("");
+    fixture.write_live_plugins(b"original\n");
+    let preview = expect_ok(fixture.preview_full());
+    let ini = fixture.settings.join("GameIni");
+    let moved = fixture._temp_dir().join("ini-moved");
+    fs::rename(&ini, &moved).unwrap();
+    fs::create_dir_all(&ini).unwrap();
+    fs::write(ini.join("Skyrim.ini"), b"replacement\n").unwrap();
+    let error = expect_error(fixture.apply(&preview));
+    assert_eq!(code(&error), "TargetUnavailable", "{error}");
+    assert_eq!(
+        fs::read(ini.join("Skyrim.ini")).unwrap(),
+        b"replacement\n",
+        "the replacement settings directory is never written"
+    );
+    assert_eq!(fs::read(fixture.live_plugins()).unwrap(), b"original\n");
+    assert!(fixture.pending_operation().is_none());
+
+    // One Data intent and one settings intent, with a cut after Data.
     let mut fixture = Fixture::new();
     fixture.write_loadorder("");
     fixture.write_live_plugins(b"");

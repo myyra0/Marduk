@@ -458,6 +458,15 @@ fn map_resolve_error(error: ResolveError) -> DeployError {
     }
 }
 
+/// Restore executes `plugins.txt` first, then game INIs, then Data last.
+fn restore_role_rank(role: RootRole) -> u8 {
+    match role {
+        RootRole::PluginSettings => 0,
+        RootRole::GameIni => 1,
+        RootRole::Data => 2,
+    }
+}
+
 /// Validate the exact snapshot, roots, sources and destinations, then persist a
 /// plan. No file is written and no operation is claimed; the adapter may create
 /// missing empty destination directories so the reviewed parent identity is the
@@ -942,8 +951,9 @@ pub fn restore_with_progress<J: Journal, P: DeploymentInputs>(
     // Build every reverse step and validate originals and current managed
     // identities before claiming or touching a destination. Settings leaves are
     // tolerant: the observed live state is the step pre-image so an edited live
-    // file is displaced and retained rather than refused.
-    let mut specs = Vec::with_capacity(record.steps.len());
+    // file is displaced and retained rather than refused. The executed order is
+    // the oracle's settings restore order: `plugins.txt`, then INIs, then Data.
+    let mut restore: Vec<(StepSpec, u32)> = Vec::with_capacity(record.steps.len());
     for row in record.steps.iter().rev() {
         let forward = &row.prepared;
         let managed = expected_post_state(forward);
@@ -980,13 +990,17 @@ pub fn restore_with_progress<J: Journal, P: DeploymentInputs>(
                 StepOutput::Original(at)
             }
         };
-        specs.push(StepSpec {
-            target: forward.spec.target.clone(),
-            original,
-            pre,
-            output,
-        });
+        restore.push((
+            StepSpec {
+                target: forward.spec.target.clone(),
+                original,
+                pre,
+                output,
+            },
+            forward.ordinal,
+        ));
     }
+    restore.sort_by_key(|(spec, _)| restore_role_rank(spec.target.target.root));
 
     let op = journal.claim(Claim::Restore {
         installation: installation.clone(),
@@ -995,15 +1009,9 @@ pub fn restore_with_progress<J: Journal, P: DeploymentInputs>(
         settings: record.settings.clone(),
     })?;
 
-    let mut steps = Vec::with_capacity(specs.len());
-    for (spec, row) in specs.into_iter().zip(record.steps.iter().rev()) {
-        match port.prepare(
-            op,
-            row.prepared.ordinal,
-            StepDirection::Forward,
-            &spec,
-            None,
-        ) {
+    let mut steps = Vec::with_capacity(restore.len());
+    for (spec, ordinal) in restore {
+        match port.prepare(op, ordinal, StepDirection::Forward, &spec, None) {
             Ok(step) => steps.push(step),
             Err(error) => {
                 let _ = journal.finish(op, Finalize::Cancelled);
@@ -1068,7 +1076,6 @@ pub fn restore_with_progress<J: Journal, P: DeploymentInputs>(
         }
         let outcome = execute(port, step)?;
         settle_forward(journal, port, op, step, outcome)?;
-        if step.spec.target.target.root.is_settings() {}
         progress(StepEvent::at(
             op,
             Phase::Restoring,

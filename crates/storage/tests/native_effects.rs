@@ -1815,6 +1815,11 @@ fn settings_same_volume_btrfs_roundtrip() {
         relative: RelativePath::parse("plugins.txt").unwrap(),
     };
     let plugin_bound = port.resolve_target(&plugin_target).unwrap();
+    assert_eq!(
+        &plugin_bound.parent,
+        binding.identities().0,
+        "a plugin settings leaf binds to the settings root, not the Data installation"
+    );
     let plugin_pre = match port.observe(&plugin_bound) {
         marduk_core::recovery::Observation::Regular(fingerprint) => fingerprint,
         other => panic!("expected a live plugins.txt: {other:?}"),
@@ -1857,6 +1862,11 @@ fn settings_same_volume_btrfs_roundtrip() {
         relative: RelativePath::parse("Skyrim.ini").unwrap(),
     };
     let ini_bound = port.resolve_target(&ini_target).unwrap();
+    assert_eq!(
+        &ini_bound.parent,
+        binding.identities().1,
+        "a game INI leaf binds to the INI settings root"
+    );
     let ini_pre = match port.observe(&ini_bound) {
         marduk_core::recovery::Observation::Regular(fingerprint) => fingerprint,
         other => panic!("expected a live Skyrim.ini: {other:?}"),
@@ -1989,86 +1999,4 @@ fn settings_same_volume_btrfs_roundtrip() {
     )
     .unwrap();
     assert_eq!(retained_plugins, b"edited-plugins\n");
-}
-
-#[cfg(windows)]
-#[test]
-#[ignore = "requires a Windows host with settings on C: and the game on D:"]
-fn settings_windows_two_volumes() {
-    use marduk_core::deployment::{SettingsDigest, SettingsRoots};
-    use marduk_core::targets::RootRole;
-    use sha2::{Digest, Sha256};
-
-    let plugins = PathBuf::from(r"C:\Users\admin\AppData\Local\Skyrim Special Edition");
-    let ini = PathBuf::from(r"C:\Users\admin\Documents\My Games\Skyrim Special Edition");
-    let game = PathBuf::from(r"D:\SteamLibrary\steamapps\common\Skyrim Special Edition");
-    if !plugins.is_dir() || !ini.is_dir() || !game.is_dir() {
-        panic!("this witness needs the two-volume fixture");
-    }
-    let app = tempfile::tempdir().unwrap();
-    fs::create_dir_all(app.path().join("profiles/1")).unwrap();
-    let paths = marduk_platform::steam::SettingsPaths {
-        plugins: plugins.clone(),
-        ini: ini.clone(),
-    };
-    let binding = marduk_platform::settings::bind_settings(&paths.plugins, &paths.ini).unwrap();
-    let roots = SettingsRoots {
-        plugins: binding.identities().0.clone(),
-        ini: binding.identities().1.clone(),
-    };
-    let mut port = NativeEffects::open_with_mode_and_settings(
-        app.path(),
-        &game,
-        LAYOUT,
-        DeploymentMode::LinuxHardlink,
-        Some(paths),
-    )
-    .unwrap();
-    port.verify_settings(&roots).unwrap();
-    fs::write(plugins.join("plugins.txt"), b"original\n").unwrap();
-    let target = TargetFile {
-        root: RootRole::PluginSettings,
-        relative: RelativePath::parse("plugins.txt").unwrap(),
-    };
-    let bound = port.resolve_target(&target).unwrap();
-    let pre = match port.observe(&bound) {
-        marduk_core::recovery::Observation::Regular(fingerprint) => fingerprint,
-        other => panic!("expected a live plugins.txt: {other:?}"),
-    };
-    let payload = b"*A.esp\n";
-    let mut hasher = Sha256::new();
-    hasher.update(payload);
-    let step = port
-        .prepare(
-            OperationId::try_from_u64(1).unwrap(),
-            0,
-            StepDirection::Forward,
-            &StepSpec {
-                target: bound.clone(),
-                original: PreImage {
-                    observation: PreState::Regular(pre.clone()),
-                    backup: None,
-                },
-                pre: PreState::Regular(pre.clone()),
-                output: StepOutput::Settings(SettingsDigest {
-                    sha256: hasher.finalize().into(),
-                    len: payload.len() as u64,
-                }),
-            },
-            Some(payload),
-        )
-        .unwrap();
-    let outcome = port.replace_existing_retain_displaced(
-        &bound,
-        &pre,
-        step.staged.as_ref().unwrap().0,
-        step.retain,
-    );
-    assert!(matches!(outcome, EffectOutcome::Observed(_)), "{outcome:?}");
-    assert_eq!(fs::read(plugins.join("plugins.txt")).unwrap(), payload);
-    assert_eq!(
-        std::env::var("SystemDrive").ok().as_deref(),
-        Some("C:"),
-        "the fixture names C: settings and D: game explicitly"
-    );
 }

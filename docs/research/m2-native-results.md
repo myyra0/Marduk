@@ -254,7 +254,7 @@ The oracle is `docs/superpowers/plans/m2/h01-settings.md`; this section records 
 | Command | Result |
 | --- | --- |
 | `TMPDIR=/home/parth/.cache/marduk-h01-settings cargo test --locked -p marduk-storage --test native_effects settings_same_volume_btrfs_roundtrip -- --ignored --test-threads=1` | `test result: ok. 1 passed; 0 failed` (25 filtered out). Real Btrfs copy-only settings deploy, save-back into the profile, restore of the original bytes, and retention of the exact edited plugin file. |
-| `TMPDIR=/home/parth/.cache/marduk-h01-settings cargo test --locked -p marduk-workspace --test m2_settings -- --test-threads=1` | `test result: ok. 24 passed; 0 failed` |
+| `TMPDIR=/home/parth/.cache/marduk-h01-settings cargo test --locked -p marduk-workspace --test m2_settings -- --test-threads=1` | `test result: ok. 32 passed; 0 failed` |
 | `TMPDIR=/home/parth/.cache/marduk-h01-settings cargo test --locked --workspace` | all suites `test result: ok` |
 | `cargo test --locked -p marduk-core -p marduk-platform -p marduk-storage` | all suites `test result: ok` |
 | `cargo fmt --all --check` | exit 0 |
@@ -265,3 +265,20 @@ The oracle is `docs/superpowers/plans/m2/h01-settings.md`; this section records 
 `settings_windows_two_volumes` (settings on `C:`, game on `D:`) is **not run**. It stays an
 explicit evidence row until executed on the Windows VM. No real Skyrim SE install or settings
 directory was read or written; the Btrfs run used synthetic roots and a synthetic profile.
+
+### Corrections recorded 2026-11-25
+
+These are oracle corrections and their ordinary-use reason; they are not runtime evidence rows.
+
+- **Generation step 5:** a load-order-known plugin whose mod is disabled or removed must not survive
+  from a live `plugins.txt` line. The profile is the authority, so a live line whose name is in
+  `loadorder.txt` is dropped; otherwise disabling or removing a mod would silently leave the plugin
+  enabled. Truly unrelated live entries are still preserved with their order, spelling and bit.
+- **View leniency:** `plugin_view`/`plugin_edit` use a lenient effective order. Missing-master,
+  late-master and cycle enforcement stays in generation (Preview/Deploy); otherwise a broken
+  profile could not be viewed or repaired.
+- **Recorded settings roots:** Preview reports a missing settings route as `UnsupportedTarget`;
+  Apply, Restore and Recover report `TargetUnavailable` for an already-recorded full plan.
+- **Seal bytes:** the settings seal is computed once from the exact bytes that build the payload,
+  so Apply cannot accept a seal for different bytes. The case-variant settings leaf refusal also
+  counts an exact entry plus a variant as ambiguous (`InvalidPath`).

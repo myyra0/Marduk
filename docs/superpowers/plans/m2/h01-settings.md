@@ -69,8 +69,10 @@ replacement (no save-back), automatic pruning/hoisting, and the audit wizard's `
    end of their group in stable topological order (masters before dependents; ties by inventory
    order).
 4. Partition managed stably into A (masters) then B (non-masters).
-5. Unrelated live entries = every live line that is not implicit or managed, preserving live order,
-   spelling and `*` bit; group `.esm/.esl` into A and the rest into B.
+5. Unrelated live entries = every live line that is not implicit, not managed, and not named in
+   `loadorder.txt`, preserving live order, spelling and `*` bit; group `.esm/.esl` into A and the
+   rest into B. A load-order-known name is profile-controlled even when its mod is disabled or
+   removed, so its live line is dropped instead of preserved.
 6. Output per group: unrelated entries in order, then managed entries in partition order with their
    enabled/disabled bit.
 7. Legality over enabled managed entries: every declared master that is managed must appear
@@ -80,6 +82,12 @@ replacement (no save-back), automatic pruning/hoisting, and the audit wizard's `
    empty list. Encode CP1252; an unrepresentable name is `UnsupportedTarget`.
 9. Publish through the journaled checked copy replacement, never a temp-then-rename in the game
    directory. Displaced live bytes are retained and reported.
+
+> **Correction 2026-11-25 (step 5):** A plugin still listed in `loadorder.txt` but no longer managed
+> (its mod was disabled or removed) is profile-controlled. Preserving its live line would silently
+> re-enable it, so the live line is dropped. Truly unrelated live entries keep their order, spelling
+> and bit. The view and edit route is lenient: missing-master, late-master and cycle enforcement
+> stays in generation so a broken profile can still be repaired.
 
 ### INIs
 

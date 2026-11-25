@@ -187,6 +187,22 @@ pub fn settings_paths(
     }
 }
 
+/// Resolve only the live plugin settings directory for a matching Steam
+/// registration. The read-only plugin view does not need the INI side, so a
+/// missing INI directory must not hide an existing plugin directory. Nothing is
+/// created; absence is reported, never substituted.
+pub fn plugin_settings_path(
+    steamapps: &Path,
+    app_id: u32,
+    settings_directory: &str,
+) -> Option<PathBuf> {
+    if !ordinary_component(settings_directory) {
+        return None;
+    }
+    let (plugins, _) = platform_settings(steamapps, app_id, settings_directory)?;
+    Some(plugins)
+}
+
 #[cfg(target_os = "linux")]
 fn platform_settings(
     steamapps: &Path,

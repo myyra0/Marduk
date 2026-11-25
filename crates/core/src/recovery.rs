@@ -1009,8 +1009,7 @@ fn resume_undo<J: Journal, P: CopyEffects>(
 /// The live state wins: a present live file is written whole, a deleted live
 /// file records absence, and the previous profile copy is retained by the
 /// checked sibling replacement. A recorded `done`/`absent` capture is never
-/// repeated. A leaf whose live state still equals the recorded original has
-/// nothing to save and is skipped.
+/// repeated.
 pub(crate) fn capture_settings<J: Journal, P: crate::deployment::DeploymentInputs>(
     journal: &mut J,
     port: &mut P,
@@ -1057,8 +1056,8 @@ pub(crate) fn capture_settings<J: Journal, P: crate::deployment::DeploymentInput
                 retained: None,
             },
         )?;
-        let (phase, source, bytes, retained) = match &read {
-            crate::deployment::SettingsRead::Absent => (CapturePhase::Absent, None, None, None),
+        let (phase, source, bytes) = match &read {
+            crate::deployment::SettingsRead::Absent => (CapturePhase::Absent, None, None),
             crate::deployment::SettingsRead::Regular { fingerprint, bytes } => (
                 CapturePhase::Done,
                 Some(CaptureSource {
@@ -1067,7 +1066,6 @@ pub(crate) fn capture_settings<J: Journal, P: crate::deployment::DeploymentInput
                     len: fingerprint.len,
                 }),
                 Some(bytes.clone()),
-                None,
             ),
         };
         match port.write_profile_setting(
@@ -1084,7 +1082,7 @@ pub(crate) fn capture_settings<J: Journal, P: crate::deployment::DeploymentInput
                         leaf: leaf.to_owned(),
                         phase,
                         source,
-                        retained: retained.or(retained_copy),
+                        retained: retained_copy,
                     },
                 )?;
             }

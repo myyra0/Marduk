@@ -2408,6 +2408,19 @@ impl DeploymentInputs for NativeEffects {
     }
 
     fn resolve_target(&mut self, target: &TargetFile) -> Result<BoundTarget, RootError> {
+        if target.root.is_settings() {
+            // Settings leaves bind to the verified settings root, not the Data
+            // installation. The settings binding was proved by `verify_settings`.
+            let binding = self.settings.as_ref().ok_or(RootError::UnsupportedTarget(
+                UnsupportedReason::Configuration,
+            ))?;
+            let resolved = binding.resolve_leaf(target.root, &target.relative)?;
+            return Ok(BoundTarget {
+                target: target.clone(),
+                parent: resolved.parent,
+                leaf: resolved.leaf,
+            });
+        }
         self.binding.verify()?;
         #[cfg(target_os = "linux")]
         let resolved = marduk_platform::resolve_or_create_parent(&self.binding, &target.relative)?;
