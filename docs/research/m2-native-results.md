@@ -250,7 +250,7 @@ Replacing that decode needs a parser/design ruling.
 
 Run on Linux Btrfs under the named scratch `/home/parth/.cache/marduk-h01-settings` (`TMPDIR`) at
 `5961b28`; the Windows two-volume row below was re-executed at `bf0fa8a` and `3f0a00f` for the
-Windows INI read and checked profile-write primitives, and at `3f5ec82` for the game INI publication
+Windows INI read and checked profile-write primitives, and at `3732c07` for the game INI publication
 stage assertions. Those are primitives, not the composed capture/restore route: that route remains
 `not run` on Windows. The oracle is
 `docs/superpowers/plans/m2/h01-settings.md`; this section records only executed rows.
@@ -269,7 +269,7 @@ stage assertions. Those are primitives, not the composed capture/restore route: 
 
 Recorded 2026-11-26 on `win10-ltsc` (native NTFS); first at `4b5ba33`, then re-executed at
 `0a5c88f` with the stronger stage-identity assertions, at `bf0fa8a` and `3f0a00f` with the
-Windows INI read and checked profile-write primitives, and at `3f5ec82` with the game INI
+Windows INI read and checked profile-write primitives, and at `3732c07` with the game INI
 publication stage assertions. Settings and app data were
 disposable `tempfile` trees in the user's temp area on `C:`; the game fixture was a disposable temp
 tree on `D:`, a 2 GiB NTFS VHD labelled `MardukD`. No real Skyrim install, `plugins.txt` or settings
@@ -285,7 +285,7 @@ capture/restore route (`capture_settings`, journal save-back) remains **not run*
 
 | Command | Result |
 | --- | --- |
-| `cargo test -p marduk-storage --test settings_windows -- --ignored --test-threads=1` | At `3f5ec82`: `1 passed; 0 failed`; `EXIT=0` (`finished in 0.13s`). Same assertions as `3f0a00f`, plus the game INI publication publishes the prepared stage identity, differs from the replaced object, vacates the stage at `settings_root/.marduk-settings-game_ini-3/0/forward/stage`, and leaves no `.marduk-settings-` stage under the `D:` game temp root, game directory or `game/Data`. At `3f0a00f`: `1 passed; 0 failed`; `EXIT=0` (`finished in 0.09s`). Deploy and restore of `plugins.txt`. A seeded existing profile INI (`profile-ini\n`) was unchanged by live INI publication; the native read then checked write of the edited live INI (`game-ini\n`) replaced the profile leaf and returned the seeded bytes at the retained path, exercising `publish_document` replace-and-retain rather than the create branch. The live original was restored with the captured profile copy in place, absence capture retained and removed the profile leaf, and the refused proof seam left the live INI, an existing profile copy and the retained sibling byte-identical; a successful retry replaced the profile copy and returned its previous bytes as retained. Settings and app data on `C:`; game fixture on `D:`; stage and retain beside the settings root on `C:`. |
+| `cargo test -p marduk-storage --test settings_windows -- --ignored --test-threads=1` | At `3732c07`: `1 passed; 0 failed`; `EXIT=0` (`finished in 0.08s`). Same assertions as `3f0a00f`, plus the game INI publication publishes the prepared stage identity, differs from the replaced object, vacates the stage at `settings_root/.marduk-settings-game_ini-3/0/forward/stage`, and leaves no `.marduk-settings-` stage under the `D:` game temp root, game directory or `game/Data`. At `3f0a00f`: `1 passed; 0 failed`; `EXIT=0` (`finished in 0.09s`). Deploy and restore of `plugins.txt`. A seeded existing profile INI (`profile-ini\n`) was unchanged by live INI publication; the native read then checked write of the edited live INI (`game-ini\n`) replaced the profile leaf and returned the seeded bytes at the retained path, exercising `publish_document` replace-and-retain rather than the create branch. The live original was restored with the captured profile copy in place, absence capture retained and removed the profile leaf, and the refused proof seam left the live INI, an existing profile copy and the retained sibling byte-identical; a successful retry replaced the profile copy and returned its previous bytes as retained. Settings and app data on `C:`; game fixture on `D:`; stage and retain beside the settings root on `C:`. |
 
 The run also corrected the witness fixture and exposed one native defect. `write_settings_stage`
 fingerprinted the stage while its writer was still open; Win32 refuses that second open as a sharing
@@ -332,7 +332,7 @@ two-volume evidence.
 
 Windows settings deploy/restore and the Windows INI read plus checked profile-write primitives were
 executed later at `bf0fa8a`, with the profile replace-and-retain assertions strengthened at
-`3f0a00f` and both settings publications' stage assertions at `3f5ec82` (see the H01 row above). The
+`3f0a00f` and both settings publications' stage assertions at `3732c07` (see the H01 row above). The
 composed capture/restore route remains `not run` on Windows.
 This compile/runtime lane is not evidence for that row.
 

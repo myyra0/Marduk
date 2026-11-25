@@ -197,7 +197,7 @@ New `crates/workspace/tests/m2_settings.rs`; native cases appended to
 | `settings_recover_is_noop_when_settled` | After terminal work, `recover` is `null` and mutates nothing. |
 | `settings_copy_not_link_in_hardlink_mode` | Deployed settings inode differs from the profile/stage inode; a live edit does not change the profile file. |
 | Native ignored `settings_same_volume_btrfs_roundtrip` | Real Btrfs full Deploy/Restore with capture and retained edited file; exact bytes. |
-| Native ignored `settings_windows_two_volumes` | Windows C: settings/app data and D: game: deploy/restore with the stage and retain beside the settings root, the published object is the prepared stage identity, and the stage is vacated. Native INI read and checked profile-write primitives: replace-and-retain over a seeded profile copy, absence, and a refused write that leaves the profile leaf and retained sibling byte-identical; recorded `3f0a00f`. Composed capture/restore route remains `not run`. |
+| Native ignored `settings_windows_two_volumes` | Windows C: settings/app data and D: game: deploy/restore with the stage and retain beside the settings root, the published object is the prepared stage identity, and the stage is vacated. Native INI read and checked profile-write primitives: replace-and-retain over a seeded profile copy, absence, and a refused write that leaves the profile leaf and retained sibling byte-identical; recorded `3732c07`. Composed capture/restore route remains `not run`. |
 
 ## Byte fixtures
 
