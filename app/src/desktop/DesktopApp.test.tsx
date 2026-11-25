@@ -3,6 +3,8 @@ import userEvent from '@testing-library/user-event';
 import { describe, expect, it } from 'vitest';
 
 import { createDemoApi } from '../data/demoApi';
+import { createTransportApi } from '../data/transportApi';
+import { createStubTransport } from '../test/fixtureTransport';
 import { DesktopApp } from './DesktopApp';
 
 async function renderWorkspace() {
@@ -167,5 +169,27 @@ describe('desktop workspace', () => {
     const dialog = await screen.findByRole('dialog', { name: /SkyUI information/i });
     expect(within(dialog).getByRole('tab', { name: 'Nexus' })).toBeInTheDocument();
     expect(within(dialog).getByText('Nexus Mods, mod 12604')).toBeInTheDocument();
+  });
+
+  it('renders transport data and performs a real enabled-bit edit', async () => {
+    const user = userEvent.setup();
+    const { transport, calls } = createStubTransport();
+    render(<DesktopApp api={createTransportApi(transport)} />);
+
+    const row = await screen.findByRole('option', { name: /Weather overhaul/i });
+    expect(row).toHaveAttribute('aria-disabled', 'true');
+
+    await user.click(screen.getByRole('checkbox', { name: /Enable Weather overhaul/i }));
+
+    await waitFor(() => expect(row).toHaveAttribute('aria-disabled', 'false'));
+    const edit = calls.find((call) => call.command === 'edit_modlist');
+    expect(edit?.args).toMatchObject({
+      profileId: '9007199254740995',
+      edit: {
+        kind: 'set_enabled',
+        memberIds: ['9007199254741001'],
+        enabled: true,
+      },
+    });
   });
 });
