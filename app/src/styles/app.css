@@ -212,13 +212,15 @@
   align-items: center;
   gap: 6px;
   width: 300px;
+  min-width: 96px;
   height: 28px;
   margin-left: auto;
   padding: 0 8px;
   border: 1px solid var(--border);
   border-radius: var(--radius);
   background: var(--panel);
-  flex: none;
+  /* Give the search field up before the fixed-width topbar actions overflow. */
+  flex: 0 1 auto;
 }
 
 .search:focus-within {
@@ -1356,7 +1358,6 @@ input[type='radio'] {
 .game-switch-wrap,
 .game-switch,
 .profile-select,
-.search,
 .topbar__actions {
   flex: none;
 }

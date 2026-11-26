@@ -12,7 +12,7 @@ the named run recorded in `docs/research/`.
 | Windows USVFS installed game/tool/capture | not run | connector is native-tested, the product route against an installed game is not | Windows VM with a real install |
 | Windows packaged settings rows | not run | unpackaged Windows deploy/restore is recorded; installed-package settings remain unproven | packaged Windows run |
 | Linux settings on ext4 | not run | tmpfs and Btrfs copy/restore are executed; ext4 is not a qualified layout | out of scope unless ext4 becomes supported |
-| A01 visual reference and full installed workflow | open | the installed shell renders the real workspace and plugin panel (`6256986`), but no reference comparison or full workflow is accepted; the 1280px window clips the right toolbar edge | owner reference and a full installed run |
+| A01 visual reference and full installed workflow | open | the installed shell renders the real workspace and plugin panel (`6256986`), but no reference comparison or full workflow is accepted | owner reference and a full installed run |
 | Valve Proton aliases | deferred [D-16](../backlog-deferred.md) | custom `compatibilitytools.d` tools only; aliases refuse | later appinfo resolution |
 | Empty created `Data` parents after preview/Restore | accepted residual, [ADR 0012](../adr/0012-preview-parent-creation.md) | empty directories are not reclaimed | declared out of scope for now |
 | Exact directory topology on Restore | accepted residual | files return; empty directories may remain | not planned |
