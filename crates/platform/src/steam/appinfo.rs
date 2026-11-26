@@ -38,12 +38,11 @@
 //! Limits: cache file 128 MiB, selected record 8 MiB, each string 1 MiB,
 //! 1,048,576 strings, nesting depth 32.
 
-#![allow(dead_code)] // The reader lands in Y02.2; this skeleton only carries the oracle.
-
 use std::path::Path;
 
 /// Why an alias could not be read. Every case is a typed refusal; a caller
 /// never falls back to another record, another shard or a guessed tool.
+#[allow(dead_code)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum AppInfoError {
     /// An existing source path that had to be read failed to read.
@@ -58,6 +57,7 @@ pub(super) enum AppInfoError {
 ///
 /// The skeleton returns a non-matching value for every input so the frozen
 /// oracle below is assertion-red rather than a compile error.
+#[allow(dead_code)]
 pub(super) fn valve_tool_app_id(
     client_root: &Path,
     alias: &str,
@@ -91,12 +91,16 @@ mod tests {
         app_id: AppId<'a>,
         from: &'a str,
         to: &'a str,
+        /// Emit a second `appid` key after the first.
+        duplicate_app_id: bool,
     }
 
-    /// The declaration's `appid` value, in either accepted form.
+    /// The declaration's `appid` value: an accepted form, or a fixed-width
+    /// type the reader must refuse.
     enum AppId<'a> {
         Int(u32),
         Text(&'a str),
+        Float(f32),
     }
 
     /// One `appinfo` record: the cache entry's appid and its declarations.
@@ -111,12 +115,20 @@ mod tests {
         }
     }
 
+    impl<'a> Alias<'a> {
+        fn duplicate_app_id(mut self) -> Self {
+            self.duplicate_app_id = true;
+            self
+        }
+    }
+
     fn declaration<'a>(name: &'a str, app_id: AppId<'a>, from: &'a str, to: &'a str) -> Alias<'a> {
         Alias {
             name,
             app_id,
             from,
             to,
+            duplicate_app_id: false,
         }
     }
 
@@ -184,6 +196,12 @@ mod tests {
         out.extend_from_slice(&value.to_le_bytes());
     }
 
+    fn vdf_float(out: &mut Vec<u8>, strings: &mut Strings, key: &str, value: f32) {
+        out.push(0x03);
+        out.extend_from_slice(&strings.index(key).to_le_bytes());
+        out.extend_from_slice(&value.to_le_bytes());
+    }
+
     /// The record's binary VDF: `appinfo/extended/compat_tools/<alias>/…`,
     /// closed by the root object's `0x08`, which also ends the record.
     fn record_vdf(record: &Record<'_>, strings: &mut Strings, alias_key: Option<u32>) -> Vec<u8> {
@@ -196,6 +214,10 @@ mod tests {
                             match alias.app_id {
                                 AppId::Int(value) => vdf_int32(out, strings, "appid", value),
                                 AppId::Text(value) => vdf_string(out, strings, "appid", value),
+                                AppId::Float(value) => vdf_float(out, strings, "appid", value),
+                            }
+                            if alias.duplicate_app_id {
+                                vdf_int32(out, strings, "appid", 660001);
                             }
                             vdf_string(out, strings, "from_oslist", alias.from);
                             vdf_string(out, strings, "to_oslist", alias.to);
@@ -224,26 +246,32 @@ mod tests {
         body
     }
 
-    fn v41_cache_inner(records: &[Record<'_>], alias_key: Option<u32>) -> Vec<u8> {
-        let mut strings = Strings::default();
-        let mut entries = Vec::new();
-        for record in records {
-            let body = v41_body(record, &mut strings, alias_key);
-            entries.extend_from_slice(&record.app_id.to_le_bytes());
-            entries.extend_from_slice(&(body.len() as u32).to_le_bytes());
-            entries.extend_from_slice(&body);
-        }
+    /// Assemble a v41 file from complete entry bodies and one string table.
+    fn assemble_v41(entries: &[(u32, Vec<u8>)], strings: &Strings) -> Vec<u8> {
         let mut cache = Vec::new();
         cache.extend_from_slice(&0x0756_4429u32.to_le_bytes());
         cache.extend_from_slice(&1u32.to_le_bytes()); // universe
         cache.extend_from_slice(&0i64.to_le_bytes()); // string-table offset, patched below
-        cache.extend_from_slice(&entries);
+        for (app_id, body) in entries {
+            cache.extend_from_slice(&app_id.to_le_bytes());
+            cache.extend_from_slice(&(body.len() as u32).to_le_bytes());
+            cache.extend_from_slice(body);
+        }
         cache.extend_from_slice(&0u32.to_le_bytes()); // appid 0 ends the file
         let table_offset = cache.len() as i64;
         cache.extend_from_slice(&(strings.keys.len() as u32).to_le_bytes());
         cache.extend_from_slice(&strings.table());
         cache[8..16].copy_from_slice(&table_offset.to_le_bytes());
         cache
+    }
+
+    fn v41_cache_inner(records: &[Record<'_>], alias_key: Option<u32>) -> Vec<u8> {
+        let mut strings = Strings::default();
+        let mut entries = Vec::new();
+        for record in records {
+            entries.push((record.app_id, v41_body(record, &mut strings, alias_key)));
+        }
+        assemble_v41(&entries, &strings)
     }
 
     /// A complete v41 `appcache/appinfo.vdf`.
@@ -255,6 +283,15 @@ mod tests {
     /// string table.
     fn v41_cache_with_alias_key(records: &[Record<'_>], key_index: u32) -> Vec<u8> {
         v41_cache_inner(records, Some(key_index))
+    }
+
+    /// A v41 cache whose only entry is an unrelated record whose body starts
+    /// with an unknown binary-VDF type byte (0x99). The reader must skip it by
+    /// the declared size, so the empty string table is never consulted.
+    fn v41_cache_unknown_type_entry(app_id: u32) -> Vec<u8> {
+        let mut body = vec![0u8; 60];
+        body.push(0x99);
+        assemble_v41(&[(app_id, body)], &Strings::default())
     }
 
     /// Overwrite the declared size of the first v41 entry: header 16 bytes,
@@ -278,9 +315,12 @@ mod tests {
     /// Bytes of the zero-filled summary that follows each index entry.
     const SUMMARY_SIZE: usize = 8;
 
+    /// Steam's fixed v42 shard count; every header must declare it.
+    const SHARD_COUNT: u32 = 256;
+
     /// A complete v42 shard file. Its string table is the bare NUL-terminated
     /// strings named by the header's string count.
-    fn v42_shard(shard: u8, shard_count: u32, records: &[Record<'_>]) -> Vec<u8> {
+    fn v42_shard(shard: u8, records: &[Record<'_>]) -> Vec<u8> {
         let mut strings = Strings::default();
         let mut index = Vec::new();
         let mut data = Vec::new();
@@ -300,7 +340,7 @@ mod tests {
         shard_bytes.extend_from_slice(&0x0756_442Au32.to_le_bytes());
         shard_bytes.extend_from_slice(&1u32.to_le_bytes()); // universe
         shard_bytes.extend_from_slice(&u32::from(shard).to_le_bytes());
-        shard_bytes.extend_from_slice(&shard_count.to_le_bytes());
+        shard_bytes.extend_from_slice(&SHARD_COUNT.to_le_bytes());
         shard_bytes.extend_from_slice(&(records.len() as u32).to_le_bytes());
         shard_bytes.extend_from_slice(&(index.len() as u32).to_le_bytes());
         shard_bytes.extend_from_slice(&(strings.keys.len() as u32).to_le_bytes());
@@ -333,6 +373,11 @@ mod tests {
             .join(format!("appinfo_{shard:02x}.vdf"));
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path, bytes).unwrap();
+    }
+
+    /// Create the v42 shard directory with no shard files in it.
+    fn write_empty_shard_directory(client: &Path) {
+        fs::create_dir_all(client.join("appcache/appinfo")).unwrap();
     }
 
     /// The registry record declaring `ALIAS` for the installed tool.
@@ -374,13 +419,13 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let client = temp.path();
         let shard = shard_index(REGISTRY);
-        let decoy = shard.wrapping_add(1);
+        let decoy = shard.wrapping_sub(1);
         let decoy_record = Record::new(
             REGISTRY,
             vec![declaration(ALIAS, AppId::Int(660001), "windows", "linux")],
         );
-        write_v42_shard(client, shard, &v42_shard(shard, 2, &[installed_record()]));
-        write_v42_shard(client, decoy, &v42_shard(decoy, 2, &[decoy_record]));
+        write_v42_shard(client, shard, &v42_shard(shard, &[installed_record()]));
+        write_v42_shard(client, decoy, &v42_shard(decoy, &[decoy_record]));
 
         assert_eq!(valve_tool_app_id(client, ALIAS), Ok(Some(TOOL)));
     }
@@ -391,10 +436,18 @@ mod tests {
         let client = temp.path();
         write_v41(client, &v41_cache(&[installed_record()]));
         let shard = shard_index(REGISTRY);
-        let corrupt = with_data_size(v42_shard(shard, 1, &[installed_record()]), u32::MAX);
+        let corrupt = with_data_size(v42_shard(shard, &[installed_record()]), u32::MAX);
         write_v42_shard(client, shard, &corrupt);
 
         assert_eq!(valve_tool_app_id(client, ALIAS), Err(AppInfoError::Invalid));
+
+        // The shard layout directory is authoritative: an existing directory
+        // with the target shard missing is `Ok(None)`, never the v41 answer.
+        let temp = tempfile::tempdir().unwrap();
+        let client = temp.path();
+        write_v41(client, &v41_cache(&[installed_record()]));
+        write_empty_shard_directory(client);
+        assert_eq!(valve_tool_app_id(client, ALIAS), Ok(None));
     }
 
     #[test]
@@ -447,5 +500,73 @@ mod tests {
             &v41_cache(&[installed_record(), installed_record()]),
         );
         assert_eq!(valve_tool_app_id(client, ALIAS), Err(AppInfoError::Invalid));
+    }
+
+    #[test]
+    fn absent_sources_resolve_to_none() {
+        let temp = tempfile::tempdir().unwrap();
+        assert_eq!(valve_tool_app_id(temp.path(), ALIAS), Ok(None));
+    }
+
+    #[test]
+    fn appinfo_file_that_is_a_directory_is_io() {
+        let temp = tempfile::tempdir().unwrap();
+        let client = temp.path();
+        fs::create_dir_all(client.join("appcache/appinfo.vdf")).unwrap();
+
+        assert_eq!(valve_tool_app_id(client, ALIAS), Err(AppInfoError::Io));
+    }
+
+    #[test]
+    fn zero_app_id_is_invalid() {
+        let temp = tempfile::tempdir().unwrap();
+        let client = temp.path();
+        let records = [Record::new(
+            REGISTRY,
+            vec![declaration(ALIAS, AppId::Int(0), "windows", "linux")],
+        )];
+        write_v41(client, &v41_cache(&records));
+
+        assert_eq!(valve_tool_app_id(client, ALIAS), Err(AppInfoError::Invalid));
+    }
+
+    #[test]
+    fn non_integer_app_id_type_is_invalid() {
+        let temp = tempfile::tempdir().unwrap();
+        let client = temp.path();
+        let records = [Record::new(
+            REGISTRY,
+            vec![declaration(
+                ALIAS,
+                AppId::Float(1493710.0),
+                "windows",
+                "linux",
+            )],
+        )];
+        write_v41(client, &v41_cache(&records));
+
+        assert_eq!(valve_tool_app_id(client, ALIAS), Err(AppInfoError::Invalid));
+    }
+
+    #[test]
+    fn duplicate_app_id_key_is_invalid() {
+        let temp = tempfile::tempdir().unwrap();
+        let client = temp.path();
+        let records = [Record::new(
+            REGISTRY,
+            vec![declaration(ALIAS, AppId::Text("1493710"), "windows", "linux").duplicate_app_id()],
+        )];
+        write_v41(client, &v41_cache(&records));
+
+        assert_eq!(valve_tool_app_id(client, ALIAS), Err(AppInfoError::Invalid));
+    }
+
+    #[test]
+    fn unknown_type_in_unrelated_record_is_skipped() {
+        let temp = tempfile::tempdir().unwrap();
+        let client = temp.path();
+        write_v41(client, &v41_cache_unknown_type_entry(900000));
+
+        assert_eq!(valve_tool_app_id(client, ALIAS), Ok(None));
     }
 }
