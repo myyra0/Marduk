@@ -317,3 +317,52 @@ fn missing_owner_is_visible_not_dropped() {
     assert_eq!(view.entries.len(), 1);
     assert_eq!(view.entries[0].status, GroupEntryStatus::Missing);
 }
+
+#[test]
+fn group_case_collisions_have_one_winner() {
+    let members = [
+        source(
+            1,
+            11,
+            vec![row(100, 10, "Upper", true, &["Textures/X.dds"])],
+        ),
+        source(
+            2,
+            22,
+            vec![row(200, 20, "Lower", true, &["textures/x.dds"])],
+        ),
+    ];
+    for (order, owner, spelling) in [
+        ([1, 2], key(2, 200), "textures/x.dds"),
+        ([2, 1], key(1, 100), "Textures/X.dds"),
+    ] {
+        let view = compose_group(&spec(3, &order, &[]), &members).unwrap();
+        assert_eq!(view.winners.len(), 1, "case aliases: {:?}", view.winners);
+        assert_eq!(view.winners[0].owner, owner);
+        assert_eq!(view.winners[0].target.relative.as_str(), spelling);
+    }
+}
+
+#[test]
+fn losing_profile_duplicates_remain_addressable() {
+    let members = [
+        source(1, 11, vec![row(100, 10, "A", true, &[SHARED])]),
+        source(
+            2,
+            22,
+            vec![
+                row(200, 10, "B first", true, &[SHARED]),
+                row(201, 10, "B second", false, &[SHARED]),
+            ],
+        ),
+    ];
+    let view = compose_group(&spec(3, &[1, 2], &[]), &members).unwrap();
+    assert_eq!(view.entries[0].owner, key(1, 100));
+    assert_eq!(view.entries[0].status, GroupEntryStatus::Active);
+    for (owner, name) in [(key(2, 200), "B first"), (key(2, 201), "B second")] {
+        let own = entry(&view, owner);
+        assert_eq!(own.mod_id, modulo(10));
+        assert_eq!(own.name, name);
+    }
+    assert_eq!(entry(&view, key(2, 201)).status, GroupEntryStatus::Disabled);
+}

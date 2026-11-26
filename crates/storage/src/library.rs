@@ -51,7 +51,7 @@ use crate::profile_files::{
 };
 use crate::profile_groups::{
     GroupMemberKeyRecord, GroupRecord, MoveMethod, PendingTransfer, ProfileTransferKind,
-    ProfileTransferPlan, ProfileTransferRequest, TransferApply,
+    ProfileTransferPlan, ProfileTransferRequest, TransferApply, TransferBoundary,
 };
 
 #[cfg(test)]
@@ -821,6 +821,15 @@ impl Catalog {
         &mut self,
         plan: &ProfileTransferPlan,
     ) -> Result<TransferApply, ProfileEditError> {
+        self.proof_apply_profile_transfer(plan, |_| Ok(()))
+    }
+
+    #[doc(hidden)]
+    pub fn proof_apply_profile_transfer(
+        &mut self,
+        plan: &ProfileTransferPlan,
+        mut at_boundary: impl FnMut(TransferBoundary) -> Result<(), ProfileEditError>,
+    ) -> Result<TransferApply, ProfileEditError> {
         let _guard = self.lock_edit()?;
         let source_registration = self.edit_registration(plan.source_profile)?;
         let source_directory = self
@@ -883,8 +892,10 @@ impl Catalog {
                 let target_folder = self
                     .mod_path_for(allocated)
                     .map_err(|_| ProfileEditError::Storage)?;
-                copy_mod_payload(&source_folder, &target_folder)
-                    .map_err(|_| ProfileEditError::Storage)?;
+                copy_mod_payload(&source_folder, &target_folder, &mut || {
+                    at_boundary(TransferBoundary::CopyFileWritten).map_err(|_| ImportError::Io)
+                })
+                .map_err(|_| ProfileEditError::Storage)?;
                 allocated
             }
         };
@@ -919,6 +930,7 @@ impl Catalog {
                 .map(TransferApply::Complete)
                 .map_err(|_| ProfileEditError::Storage);
         }
+        at_boundary(TransferBoundary::TargetPublished)?;
 
         // The target row is committed. Record it before touching the source, so
         // a refused or interrupted source removal leaves an exact receipt.
@@ -936,8 +948,11 @@ impl Catalog {
         source_next
             .rows
             .retain(|row| row.member_id() != plan.source_member);
-        match write_modlist(&source_directory, &source_at, &source_next) {
+        match at_boundary(TransferBoundary::BeforeSourceRemoval).and_then(|()| {
+            write_modlist(&source_directory, &source_at, &source_next).map_err(edit_file_error)
+        }) {
             Ok(_) => {
+                at_boundary(TransferBoundary::SourceRemoved)?;
                 self.remove_pending(&target_directory, &pending)?;
                 self.profile_view(plan.target_profile)
                     .map(TransferApply::Complete)
@@ -3811,7 +3826,11 @@ fn hash_file(path: &Path) -> std::io::Result<([u8; 32], u64)> {
 /// Publish one checked copy of a mod folder. The destination exists and is
 /// registered already; every copied file is reread and compared by digest, and
 /// the source folder is never modified.
-fn copy_mod_payload(source: &Path, target: &Path) -> Result<(), ImportError> {
+fn copy_mod_payload(
+    source: &Path,
+    target: &Path,
+    after_file: &mut impl FnMut() -> Result<(), ImportError>,
+) -> Result<(), ImportError> {
     for entry in std::fs::read_dir(source).map_err(|_| ImportError::Io)? {
         let entry = entry.map_err(|_| ImportError::Io)?;
         let from = entry.path();
@@ -3819,12 +3838,13 @@ fn copy_mod_payload(source: &Path, target: &Path) -> Result<(), ImportError> {
         let kind = entry.file_type().map_err(|_| ImportError::Io)?;
         if kind.is_dir() {
             std::fs::create_dir(&to).map_err(|_| ImportError::Io)?;
-            copy_mod_payload(&from, &to)?;
+            copy_mod_payload(&from, &to, after_file)?;
         } else if kind.is_file() {
             std::fs::copy(&from, &to).map_err(|_| ImportError::Io)?;
             if file_digest(&from)? != file_digest(&to)? {
                 return Err(ImportError::Io);
             }
+            after_file()?;
         } else {
             return Err(ImportError::Io);
         }

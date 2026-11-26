@@ -133,6 +133,18 @@ pub enum TransferApply {
     TargetCommittedSourcePending(PendingTransfer),
 }
 
+/// Fault injection points for the transfer publication oracle.
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TransferBoundary {
+    CopyFileWritten,
+    /// Immediately after writing target membership, before any post-write receipt update.
+    TargetPublished,
+    BeforeSourceRemoval,
+    /// Immediately after writing source membership, before receipt cleanup.
+    SourceRemoved,
+}
+
 /// The parsed `group.toml`: ordered members plus excluded row identities.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct GroupDocument {

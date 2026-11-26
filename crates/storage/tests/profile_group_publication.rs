@@ -5,10 +5,12 @@ use std::path::{Path, PathBuf};
 
 use marduk_core::import::{ImportError, ProfileEditError};
 use marduk_storage::Catalog;
-use marduk_storage::library::{ModlistEdit, ProfileViewRecord, RowPatch};
+use marduk_storage::library::{HeaderPatch, ModlistEdit, ProfileViewRecord, RowPatch};
 use marduk_storage::profile_groups::{
-    GroupRecord, MoveMethod, ProfileTransferKind, ProfileTransferRequest, TransferApply,
+    GroupRecord, MoveMethod, PendingTransfer, ProfileTransferKind, ProfileTransferRequest,
+    TransferApply, TransferBoundary,
 };
+use rusqlite::Connection;
 use tempfile::TempDir;
 
 const SHARED: &str = "textures/shared.dds";
@@ -542,4 +544,481 @@ fn v8_fixture_keeps_existing_profile_and_marker_ids() {
     assert_eq!(group_after.members, vec![fixture.a]);
     assert_eq!(group_after.group_at, group.group_at);
     assert!(fixture.profile_dir(group_id).join("group.toml").is_file());
+}
+
+fn cut_at(cut: TransferBoundary) -> impl FnMut(TransferBoundary) -> Result<(), ProfileEditError> {
+    move |boundary| {
+        if boundary == cut {
+            Err(ProfileEditError::Storage)
+        } else {
+            Ok(())
+        }
+    }
+}
+
+fn pending_link_move(
+    catalog: &mut Catalog,
+    source: u64,
+    member: u64,
+    target: u64,
+) -> PendingTransfer {
+    let plan = catalog
+        .review_profile_transfer(&transfer(
+            ProfileTransferKind::Move {
+                method: MoveMethod::Link,
+            },
+            source,
+            member,
+            target,
+        ))
+        .unwrap();
+    match catalog
+        .proof_apply_profile_transfer(&plan, cut_at(TransferBoundary::BeforeSourceRemoval))
+        .unwrap()
+    {
+        TransferApply::TargetCommittedSourcePending(pending) => pending,
+        TransferApply::Complete(_) => panic!("source write was refused after target publication"),
+    }
+}
+
+fn lock_profile(catalog: &mut Catalog, profile: u64) {
+    let at = catalog.profile_view(profile).unwrap().header.at;
+    let header = catalog
+        .edit_profile(
+            profile,
+            &at,
+            HeaderPatch {
+                locked: Some(true),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert!(header.locked);
+}
+
+#[test]
+fn move_persists_intent_before_target_publication() {
+    let fixture = Fixture::new();
+    let mut catalog = fixture.open();
+    let (member, source_mod) =
+        fixture.add_mod(&mut catalog, fixture.a, "Shared", SHARED, b"source");
+    let plan = catalog
+        .review_profile_transfer(&transfer(
+            ProfileTransferKind::Move {
+                method: MoveMethod::Copy,
+            },
+            fixture.a,
+            member,
+            fixture.b,
+        ))
+        .unwrap();
+    catalog
+        .proof_apply_profile_transfer(&plan, cut_at(TransferBoundary::TargetPublished))
+        .expect_err("interrupt after the target row is written");
+    drop(catalog);
+
+    let mut catalog = fixture.open();
+    let target = catalog.profile_view(fixture.b).unwrap();
+    let [committed] = target.rows.as_slice() else {
+        panic!("the cut must leave exactly one published target: {target:?}");
+    };
+    let target_mod = committed.mod_id.unwrap();
+    assert_ne!(target_mod, source_mod);
+    assert_eq!(
+        row(&catalog.profile_view(fixture.a).unwrap(), member).mod_id,
+        Some(source_mod)
+    );
+    assert_eq!(
+        fs::read(fixture.mod_dir(target_mod).join(SHARED)).unwrap(),
+        b"source"
+    );
+    let pending = catalog.pending_transfers(1).unwrap();
+    let [intent] = pending.as_slice() else {
+        panic!("reopen must report the intent for the already-published row: {pending:?}");
+    };
+    assert_eq!(
+        (intent.source_profile, intent.source_member),
+        (fixture.a, member)
+    );
+    assert_eq!(
+        (
+            intent.target_profile,
+            intent.target_member,
+            intent.target_mod
+        ),
+        (fixture.b, committed.member_id, target_mod)
+    );
+
+    let folders = fixture.mod_count();
+    assert_eq!(catalog.finish_profile_transfer(intent).unwrap(), target);
+    assert!(catalog.profile_view(fixture.a).unwrap().rows.is_empty());
+    assert!(catalog.pending_transfers(1).unwrap().is_empty());
+    assert_eq!(fixture.mod_count(), folders, "recovery must not copy again");
+    assert_eq!(
+        fs::read(fixture.mod_dir(source_mod).join(SHARED)).unwrap(),
+        b"source"
+    );
+}
+
+#[test]
+fn move_finish_completes_after_source_removal() {
+    let fixture = Fixture::new();
+    let mut catalog = fixture.open();
+    let (committed, _) = fixture.add_mod(&mut catalog, fixture.a, "Moved", SHARED, b"moved");
+    let (discarded, discard_mod) =
+        fixture.add_mod(&mut catalog, fixture.a, "Retained", SHARED, b"retained");
+    let plan = catalog
+        .review_profile_transfer(&transfer(
+            ProfileTransferKind::Move {
+                method: MoveMethod::Link,
+            },
+            fixture.a,
+            committed,
+            fixture.b,
+        ))
+        .unwrap();
+    catalog
+        .proof_apply_profile_transfer(&plan, cut_at(TransferBoundary::SourceRemoved))
+        .expect_err("interrupt after removing the source and before receipt cleanup");
+    drop(catalog);
+
+    let mut catalog = fixture.open();
+    let source = catalog.profile_view(fixture.a).unwrap();
+    assert_eq!(source.rows.len(), 1);
+    assert_eq!(source.rows[0].member_id, discarded);
+    let pending = catalog.pending_transfers(1).unwrap();
+    let [receipt] = pending.as_slice() else {
+        panic!("the cut must retain one receipt: {pending:?}");
+    };
+    assert_eq!(receipt.source_member, committed);
+    let target = catalog.profile_view(fixture.b).unwrap();
+    let finish_committed = catalog.finish_profile_transfer(receipt);
+    let after_finish = catalog.pending_transfers(1).unwrap();
+
+    let to_discard = pending_link_move(&mut catalog, fixture.a, discarded, fixture.b);
+    catalog.discard_pending_transfer(&to_discard).unwrap();
+    let finish_discarded = catalog.finish_profile_transfer(&to_discard);
+    let after_discard = catalog.profile_view(fixture.a).unwrap();
+    assert!(
+        finish_committed == Ok(target)
+            && after_finish.is_empty()
+            && finish_discarded == Err(ProfileEditError::StalePlan)
+            && after_discard == source,
+        "already-removed source must complete and clear its receipt; discarded receipt must \
+         refuse Finish without removing its source: complete={finish_committed:?}, \
+         receipts={after_finish:?}, discarded={finish_discarded:?}, source={after_discard:?}"
+    );
+    assert_eq!(
+        fs::read(fixture.mod_dir(discard_mod).join(SHARED)).unwrap(),
+        b"retained"
+    );
+}
+
+#[test]
+fn locked_group_and_target_refuse_mutation() {
+    let fixture = Fixture::new();
+    let mut catalog = fixture.open();
+    let (member, _) = fixture.add_mod(&mut catalog, fixture.a, "Source", SHARED, b"source");
+    let move_source = catalog
+        .create_profile(1, "Move source", &[])
+        .unwrap()
+        .header
+        .id;
+    let (move_member, _) = fixture.add_mod(&mut catalog, move_source, "Move", SHARED, b"move");
+    let target = catalog
+        .create_profile(1, "Move target", &[])
+        .unwrap()
+        .header
+        .id;
+    let finish_target = catalog
+        .create_profile(1, "Finish target", &[])
+        .unwrap()
+        .header
+        .id;
+    let group = catalog
+        .create_group_profile(1, "Group", &[fixture.a, fixture.b])
+        .unwrap();
+    let group_path = fixture.profile_dir(group.header.id).join("group.toml");
+    let group_before = fs::read(&group_path).unwrap();
+    let link_request = transfer(ProfileTransferKind::Link, fixture.a, member, fixture.b);
+    let move_request = transfer(
+        ProfileTransferKind::Move {
+            method: MoveMethod::Link,
+        },
+        move_source,
+        move_member,
+        target,
+    );
+    let link = catalog.review_profile_transfer(&link_request).unwrap();
+    let move_plan = catalog.review_profile_transfer(&move_request).unwrap();
+    let pending = pending_link_move(&mut catalog, fixture.a, member, finish_target);
+    let source_before = fs::read(fixture.modlist_path(fixture.a)).unwrap();
+    let move_source_before = fs::read(fixture.modlist_path(move_source)).unwrap();
+    let link_target_before = fs::read(fixture.modlist_path(fixture.b)).unwrap();
+    let move_target_before = fs::read(fixture.modlist_path(target)).unwrap();
+
+    lock_profile(&mut catalog, group.header.id);
+    lock_profile(&mut catalog, fixture.b);
+    let edit_result = catalog.edit_group(
+        group.header.id,
+        &group.group_at,
+        &[fixture.b, fixture.a],
+        &[],
+    );
+    let link_review = catalog.review_profile_transfer(&link_request);
+    let link_result = catalog.apply_profile_transfer(&link);
+    lock_profile(&mut catalog, fixture.a);
+    lock_profile(&mut catalog, move_source);
+    let move_review = catalog.review_profile_transfer(&move_request);
+    let move_result = catalog.apply_profile_transfer(&move_plan);
+    let finish_result = catalog.finish_profile_transfer(&pending);
+    assert!(
+        matches!(edit_result, Err(ProfileEditError::ProfileLocked))
+            && matches!(link_review, Err(ProfileEditError::ProfileLocked))
+            && matches!(link_result, Err(ProfileEditError::ProfileLocked))
+            && matches!(move_review, Err(ProfileEditError::ProfileLocked))
+            && matches!(move_result, Err(ProfileEditError::ProfileLocked))
+            && matches!(finish_result, Err(ProfileEditError::ProfileLocked)),
+        "locked writes must refuse: group={edit_result:?}, link review={link_review:?}, \
+         link={link_result:?}, move review={move_review:?}, move={move_result:?}, finish={finish_result:?}"
+    );
+    assert_eq!(fs::read(group_path).unwrap(), group_before);
+    assert_eq!(
+        fs::read(fixture.modlist_path(fixture.b)).unwrap(),
+        link_target_before
+    );
+    assert_eq!(
+        fs::read(fixture.modlist_path(fixture.a)).unwrap(),
+        source_before
+    );
+    assert_eq!(
+        fs::read(fixture.modlist_path(move_source)).unwrap(),
+        move_source_before
+    );
+    assert_eq!(
+        fs::read(fixture.modlist_path(target)).unwrap(),
+        move_target_before
+    );
+    assert_eq!(catalog.pending_transfers(1).unwrap(), vec![pending]);
+}
+
+#[test]
+fn move_into_group_target_is_refused() {
+    let fixture = Fixture::new();
+    let mut catalog = fixture.open();
+    let (source_member, _) = fixture.add_mod(&mut catalog, fixture.a, "Source", SHARED, b"source");
+    let group = catalog
+        .create_group_profile(1, "Group", &[fixture.b])
+        .unwrap()
+        .header
+        .id;
+    let request = transfer(
+        ProfileTransferKind::Move {
+            method: MoveMethod::Link,
+        },
+        fixture.a,
+        source_member,
+        group,
+    );
+    let source = catalog.profile_view(fixture.a).unwrap();
+    let target = catalog.profile_view(group).unwrap();
+    let group_path = fixture.profile_dir(group).join("group.toml");
+    let parked = fixture.root.join("parked-group.toml");
+    let group_review = catalog.review_profile_transfer(&request);
+
+    // group.toml classifies a profile without changing its modlist token.
+    fs::rename(&group_path, &parked).unwrap();
+    let normal_review = catalog.review_profile_transfer(&request).unwrap();
+    fs::rename(&parked, &group_path).unwrap();
+    let group_apply = catalog.apply_profile_transfer(&normal_review);
+    assert!(
+        matches!(group_review, Err(ProfileEditError::InvalidRequest))
+            && matches!(
+                group_apply,
+                Err(ProfileEditError::InvalidRequest | ProfileEditError::StalePlan)
+            ),
+        "group target must refuse at both boundaries: review={group_review:?}, apply={group_apply:?}"
+    );
+    assert_eq!(catalog.profile_view(fixture.a).unwrap(), source);
+    assert_eq!(catalog.profile_view(group).unwrap(), target);
+    assert!(catalog.pending_transfers(1).unwrap().is_empty());
+}
+
+fn catalog_db(fixture: &Fixture) -> Connection {
+    Connection::open(fixture.root.join("catalog.sqlite3")).unwrap()
+}
+
+fn registered_mods(db: &Connection) -> Vec<u64> {
+    db.prepare("SELECT id FROM mods ORDER BY id")
+        .unwrap()
+        .query_map([], |row| row.get::<_, i64>(0))
+        .unwrap()
+        .map(|id| u64::try_from(id.unwrap()).unwrap())
+        .collect()
+}
+
+#[test]
+fn copy_failure_leaves_no_registered_partial_mod() {
+    let fixture = Fixture::new();
+    let mut catalog = fixture.open();
+    let (member, source_mod) = fixture.add_mod(&mut catalog, fixture.a, "Source", SHARED, b"first");
+    let second = "other.dds";
+    fs::write(fixture.mod_dir(source_mod).join(second), b"second").unwrap();
+    let request = transfer(ProfileTransferKind::Copy, fixture.a, member, fixture.b);
+    let plan = catalog.review_profile_transfer(&request).unwrap();
+    let target_before = catalog.profile_view(fixture.b).unwrap();
+    catalog
+        .proof_apply_profile_transfer(&plan, cut_at(TransferBoundary::CopyFileWritten))
+        .expect_err("a copy that lost its disk after only one file must fail");
+    let db = catalog_db(&fixture);
+    let after_failure = registered_mods(&db);
+    drop(catalog);
+
+    let mut catalog = fixture.open();
+    assert_eq!(catalog.profile_view(fixture.b).unwrap(), target_before);
+    let retry = catalog.review_profile_transfer(&request).unwrap();
+    let TransferApply::Complete(copied) = catalog.apply_profile_transfer(&retry).unwrap() else {
+        panic!("a Copy must complete without a source removal");
+    };
+    assert_eq!(copied.rows.len(), 1);
+    let copy_mod = copied.rows[0].mod_id.unwrap();
+    assert_ne!(copy_mod, source_mod);
+    assert_eq!(
+        fs::read(fixture.mod_dir(copy_mod).join(SHARED)).unwrap(),
+        b"first"
+    );
+    assert_eq!(
+        fs::read(fixture.mod_dir(copy_mod).join(second)).unwrap(),
+        b"second"
+    );
+    assert_eq!(
+        after_failure,
+        vec![source_mod],
+        "no partial copy may be registered"
+    );
+    assert_eq!(registered_mods(&db), vec![source_mod, copy_mod]);
+}
+
+#[test]
+fn profile_removal_and_copy_respect_pending_move() {
+    let fixture = Fixture::new();
+    let mut catalog = fixture.open();
+    let source = catalog.create_profile(1, "Source", &[]).unwrap().header.id;
+    let spare = catalog.create_profile(1, "Spare", &[]).unwrap().header;
+    let (member, mod_id) = fixture.add_mod(&mut catalog, source, "Move", SHARED, b"source");
+    let pending = pending_link_move(&mut catalog, source, member, fixture.b);
+    let copy = catalog.copy_profile(fixture.b, "Target copy").unwrap();
+    assert_eq!(copy.rows.len(), 1);
+    assert_eq!(copy.rows[0].mod_id, Some(mod_id));
+    assert_ne!(copy.rows[0].member_id, pending.target_member);
+    let copied_receipt = fs::symlink_metadata(
+        fixture
+            .profile_dir(copy.header.id)
+            .join("pending-transfer.toml"),
+    );
+    let visible_pending = catalog.pending_transfers(1).unwrap();
+    let source_before = catalog.profile_view(source).unwrap();
+    let target_before = catalog.profile_view(fixture.b).unwrap();
+    let remove_source = catalog.remove_profile(source, &source_before.header.at);
+    let remove_target = catalog.remove_profile(fixture.b, &target_before.header.at);
+
+    catalog_db(&fixture)
+        .execute(
+            "INSERT INTO installations (id, selected, location, installation, data, game_key) \
+             VALUES (2, 0, x'02', x'02', x'02', 'skyrim_se')",
+            [],
+        )
+        .unwrap();
+    let foreign = catalog
+        .create_profile(2, "Unrelated", &[])
+        .unwrap()
+        .header
+        .id;
+    for file in ["group.toml", "pending-transfer.toml"] {
+        fs::write(fixture.profile_dir(foreign).join(file), b"broken TOML").unwrap();
+    }
+    let remove_spare = catalog.remove_profile(spare.id, &spare.at);
+    assert!(
+        matches!(copied_receipt, Err(ref e) if e.kind() == std::io::ErrorKind::NotFound)
+            && visible_pending == vec![pending]
+            && remove_source == Err(ProfileEditError::ProfileInUse)
+            && remove_target == Err(ProfileEditError::ProfileInUse)
+            && remove_spare.is_ok(),
+        "pending Move belongs to its exact profiles and installation: copied={copied_receipt:?}, \
+         pending={visible_pending:?}, remove source={remove_source:?}, remove target={remove_target:?}, \
+         remove unrelated={remove_spare:?}"
+    );
+    assert_eq!(catalog.profile_view(source).unwrap(), source_before);
+    assert_eq!(catalog.profile_view(fixture.b).unwrap(), target_before);
+}
+
+#[test]
+fn apply_revalidates_plan_scope() {
+    let fixture = Fixture::new();
+    let mut catalog = fixture.open();
+    let (member, _) = fixture.add_mod(&mut catalog, fixture.a, "Source", SHARED, b"source");
+    let third = catalog.create_profile(1, "Not reviewed", &[]).unwrap();
+    let target = catalog.profile_view(fixture.b).unwrap();
+    assert_eq!(target.modlist_at, third.modlist_at);
+    let source = catalog.profile_view(fixture.a).unwrap();
+    let plan = catalog
+        .review_profile_transfer(&transfer(
+            ProfileTransferKind::Link,
+            fixture.a,
+            member,
+            fixture.b,
+        ))
+        .unwrap();
+    let mut redirected = plan.clone();
+    redirected.target_profile = third.header.id;
+    let mut changed_row = plan;
+    changed_row.notes = "not the reviewed row metadata".into();
+    let wrong_target = catalog.apply_profile_transfer(&redirected);
+    let wrong_row = catalog.apply_profile_transfer(&changed_row);
+    assert!(
+        matches!(
+            wrong_target,
+            Err(ProfileEditError::StalePlan | ProfileEditError::InvalidRequest)
+        ) && matches!(
+            wrong_row,
+            Err(ProfileEditError::StalePlan | ProfileEditError::InvalidRequest)
+        ),
+        "modlist token alone cannot authorize another profile or changed metadata: \
+         redirected={wrong_target:?}, changed row={wrong_row:?}"
+    );
+    assert_eq!(catalog.profile_view(fixture.a).unwrap(), source);
+    assert_eq!(catalog.profile_view(fixture.b).unwrap(), target);
+    assert_eq!(catalog.profile_view(third.header.id).unwrap(), third);
+}
+
+#[test]
+fn transfer_insertion_preserves_same_name_identity() {
+    let fixture = Fixture::new();
+    let mut catalog = fixture.open();
+    let (member, source_mod) =
+        fixture.add_mod(&mut catalog, fixture.a, "Shared", SHARED, b"source");
+    let (same_name, other_mod) =
+        fixture.add_mod(&mut catalog, fixture.b, "Shared", SHARED, b"other");
+    let (anchor, _) = fixture.add_mod(&mut catalog, fixture.b, "Anchor", SHARED, b"anchor");
+    assert_ne!(source_mod, other_mod);
+    let target = catalog.profile_view(fixture.b).unwrap();
+    let mut request = transfer(ProfileTransferKind::Link, fixture.a, member, fixture.b);
+    request.before_member = Some(anchor);
+    let plan = catalog.review_profile_transfer(&request).unwrap();
+    let TransferApply::Complete(linked) = catalog.apply_profile_transfer(&plan).unwrap() else {
+        panic!("Link must not enter source cleanup");
+    };
+    let [existing, inserted, before] = linked.rows.as_slice() else {
+        panic!("inserting a link must retain the existing rows: {linked:?}");
+    };
+    assert_eq!(existing, row(&target, same_name));
+    assert_eq!(existing.mod_id, Some(other_mod));
+    assert_eq!(before, row(&target, anchor));
+    assert_eq!(inserted.name, existing.name);
+    assert_ne!(inserted.member_id, member);
+    assert_eq!(inserted.mod_id, Some(source_mod));
+    assert_eq!(
+        row(&catalog.profile_view(fixture.a).unwrap(), member).mod_id,
+        Some(source_mod)
+    );
 }
