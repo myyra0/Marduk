@@ -62,7 +62,9 @@ const DATA_EXTENSIONS: &[&str] = &[
     ".omwgame",
 ];
 
-const MIN_NUMBERED_SUBPACKAGES: usize = 3;
+const MIN_NUMBERED_SUBPACKAGES: usize = 2;
+
+const ROOT_ANCILLARY: &[&str] = &["docs", "images", "screenshots"];
 
 const DOC_EXTENSIONS: &[&str] = &[
     ".txt", ".rtf", ".htm", ".html", ".doc", ".docx", ".odt", ".mht", ".pdf", ".css", ".xls",
@@ -92,7 +94,11 @@ pub fn detect_bain(names: &[RelativePath]) -> Result<Option<InstallerDefinition>
             }
             continue;
         }
-        if DATA_DIRS.contains(&first.to_ascii_lowercase().as_str()) {
+        let first_lower = first.to_ascii_lowercase();
+        if ROOT_ANCILLARY.contains(&first_lower.as_str()) {
+            continue;
+        }
+        if DATA_DIRS.contains(&first_lower.as_str()) {
             return Ok(None);
         }
         directories.entry(first).or_default().push(name);
@@ -121,8 +127,6 @@ pub fn detect_bain(names: &[RelativePath]) -> Result<Option<InstallerDefinition>
                 .cmp(&right.folder.to_ascii_lowercase())
         })
     });
-    // Two numbered folders can be an ordinary packed mod; the established
-    // complex-package shape lists at least three selectable subpackages.
     if packages.len() < MIN_NUMBERED_SUBPACKAGES {
         return Ok(None);
     }
