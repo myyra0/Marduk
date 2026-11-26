@@ -7,24 +7,30 @@
 //! replay. Reviewed plans keep their own ordered children and terminal outcomes;
 //! publication goes through the existing import seam one child at a time.
 
-use std::collections::BTreeMap;
-use std::fs::File;
-use std::io::Read;
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs::{File, OpenOptions};
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
 use marduk_core::ids::{MemberId, ModId, ProfileId, ProfileRevision};
-use marduk_core::import::{ImportError, ImportId, ImportTarget, SelectiveMapping};
+use marduk_core::import::{
+    ArchiveError, ImportError, ImportId, ImportTarget, LimitKind, SelectiveMapping,
+};
 use marduk_core::installer::{
     InstallerError, InstallerFormat, InstallerProfile, InstallerView, OptionId,
 };
 use marduk_core::targets::{RelativePath, RootRole};
 use rusqlite::OptionalExtension;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
 use crate::Catalog;
 
 const DRAFTS_DIR: &str = "installer-drafts";
 const DOCUMENT_VERSION: u32 = 1;
+/// Mirrors the archive-admission ceiling; a draft document never accepts a
+/// larger archive than the staging boundary will admit.
+const MAX_ARCHIVE_BYTES: u64 = 5 << 30;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct InstallerDraftId(u64);
@@ -274,7 +280,7 @@ struct PlanChildFile {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     revision: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    error: Option<String>,
+    error: Option<PlanError>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -293,9 +299,191 @@ struct PlanFile {
 }
 
 const UNSTARTED: &str = "unstarted";
+const STARTED: &str = "started";
 const COMPLETE: &str = "complete";
 const PENDING: &str = "pending";
 const FAILED: &str = "failed";
+
+/// A structured child/profile refusal, durable across reconnect. It keeps the
+/// fields a user or reviewer needs instead of flattening every case to
+/// `Storage`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct PlanError {
+    kind: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    retained_output: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    index: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    first: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    second: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    limit: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    archive: Option<String>,
+}
+
+impl PlanError {
+    fn unit(kind: &str) -> Self {
+        Self {
+            kind: kind.to_owned(),
+            path: None,
+            retained_output: None,
+            index: None,
+            first: None,
+            second: None,
+            limit: None,
+            archive: None,
+        }
+    }
+}
+
+fn limit_kind(value: LimitKind) -> &'static str {
+    match value {
+        LimitKind::ArchiveBytes => "archive_bytes",
+        LimitKind::DirectoryBytes => "directory_bytes",
+        LimitKind::Entries => "entries",
+        LimitKind::FileBytes => "file_bytes",
+        LimitKind::TotalBytes => "total_bytes",
+        LimitKind::DecoderMemory => "decoder_memory",
+    }
+}
+
+fn parse_limit(value: &str) -> LimitKind {
+    match value {
+        "directory_bytes" => LimitKind::DirectoryBytes,
+        "entries" => LimitKind::Entries,
+        "file_bytes" => LimitKind::FileBytes,
+        "total_bytes" => LimitKind::TotalBytes,
+        "decoder_memory" => LimitKind::DecoderMemory,
+        _ => LimitKind::ArchiveBytes,
+    }
+}
+
+fn archive_error(error: &ArchiveError) -> PlanError {
+    let (kind, index, first, second, limit) = match error {
+        ArchiveError::InvalidContainer => ("invalid_container", None, None, None, None),
+        ArchiveError::UnsupportedContainer => ("unsupported_container", None, None, None, None),
+        ArchiveError::DuplicateRawName => ("duplicate_raw_name", None, None, None, None),
+        ArchiveError::UnsupportedEntry { index } => {
+            ("unsupported_entry", Some(*index), None, None, None)
+        }
+        ArchiveError::UnsafeName { index } => ("unsafe_name", Some(*index), None, None, None),
+        ArchiveError::ConflictingNames { first, second } => {
+            ("conflicting_names", None, Some(*first), Some(*second), None)
+        }
+        ArchiveError::LimitExceeded { kind } => {
+            ("limit_exceeded", None, None, None, Some(limit_kind(*kind)))
+        }
+        ArchiveError::CorruptEntry { index } => ("corrupt_entry", Some(*index), None, None, None),
+        ArchiveError::MissingEntry { index } => ("missing_entry", Some(*index), None, None, None),
+        ArchiveError::Io => ("io", None, None, None, None),
+    };
+    PlanError {
+        kind: "archive".to_owned(),
+        path: None,
+        retained_output: None,
+        index,
+        first,
+        second,
+        limit: limit.map(str::to_owned),
+        archive: Some(kind.to_owned()),
+    }
+}
+
+fn encode_error(error: &ImportError) -> PlanError {
+    let unit = |kind| PlanError::unit(kind);
+    match error {
+        ImportError::InvalidName => unit("invalid_name"),
+        ImportError::StalePlan => unit("stale_plan"),
+        ImportError::MemberNotFound => unit("member_not_found"),
+        ImportError::Busy => unit("busy"),
+        ImportError::UnknownImport => unit("unknown_import"),
+        ImportError::ImportNotPrepared => unit("import_not_prepared"),
+        ImportError::StageChanged => unit("stage_changed"),
+        ImportError::StageUnavailable => unit("stage_unavailable"),
+        ImportError::ProfileLocked => unit("profile_locked"),
+        ImportError::ProfileInUse => unit("profile_in_use"),
+        ImportError::UnsupportedTarget => unit("unsupported_target"),
+        ImportError::InvalidRequest => unit("invalid_request"),
+        ImportError::UnknownProfile => unit("unknown_profile"),
+        ImportError::TargetUnavailable => unit("target_unavailable"),
+        ImportError::InvalidPath => unit("invalid_path"),
+        ImportError::UnsupportedInstaller => unit("unsupported_installer"),
+        ImportError::Io => unit("io"),
+        ImportError::Storage => unit("storage"),
+        ImportError::UnsupportedCatalog => unit("unsupported_catalog"),
+        ImportError::InvalidProfileFile { path } => PlanError {
+            path: Some(path.clone()),
+            ..unit("invalid_profile_file")
+        },
+        ImportError::ProfileUncertain {
+            path,
+            retained_output,
+        } => PlanError {
+            path: Some(path.clone()),
+            retained_output: Some(retained_output.clone()),
+            ..unit("profile_uncertain")
+        },
+        ImportError::Archive(error) => archive_error(error),
+    }
+}
+
+fn decode_error(error: Option<PlanError>) -> ImportError {
+    let Some(error) = error else {
+        return ImportError::Storage;
+    };
+    match error.kind.as_str() {
+        "invalid_name" => ImportError::InvalidName,
+        "member_not_found" => ImportError::MemberNotFound,
+        "busy" => ImportError::Busy,
+        "unknown_import" => ImportError::UnknownImport,
+        "import_not_prepared" => ImportError::ImportNotPrepared,
+        "stage_changed" => ImportError::StageChanged,
+        "stage_unavailable" => ImportError::StageUnavailable,
+        "profile_locked" => ImportError::ProfileLocked,
+        "profile_in_use" => ImportError::ProfileInUse,
+        "unsupported_target" => ImportError::UnsupportedTarget,
+        "invalid_request" => ImportError::InvalidRequest,
+        "unknown_profile" => ImportError::UnknownProfile,
+        "target_unavailable" => ImportError::TargetUnavailable,
+        "invalid_path" => ImportError::InvalidPath,
+        "unsupported_installer" => ImportError::UnsupportedInstaller,
+        "io" => ImportError::Io,
+        "unsupported_catalog" => ImportError::UnsupportedCatalog,
+        "invalid_profile_file" => ImportError::InvalidProfileFile {
+            path: error.path.unwrap_or_default(),
+        },
+        "profile_uncertain" => ImportError::ProfileUncertain {
+            path: error.path.unwrap_or_default(),
+            retained_output: error.retained_output.unwrap_or_default(),
+        },
+        "archive" => {
+            let index = error.index.unwrap_or(0);
+            let first = error.first.unwrap_or(0);
+            let second = error.second.unwrap_or(0);
+            let archive = match error.archive.as_deref() {
+                Some("unsupported_container") => ArchiveError::UnsupportedContainer,
+                Some("duplicate_raw_name") => ArchiveError::DuplicateRawName,
+                Some("unsupported_entry") => ArchiveError::UnsupportedEntry { index },
+                Some("unsafe_name") => ArchiveError::UnsafeName { index },
+                Some("conflicting_names") => ArchiveError::ConflictingNames { first, second },
+                Some("limit_exceeded") => ArchiveError::LimitExceeded {
+                    kind: parse_limit(error.limit.as_deref().unwrap_or("")),
+                },
+                Some("corrupt_entry") => ArchiveError::CorruptEntry { index },
+                Some("missing_entry") => ArchiveError::MissingEntry { index },
+                Some("io") => ArchiveError::Io,
+                _ => ArchiveError::InvalidContainer,
+            };
+            ImportError::Archive(archive)
+        }
+        _ => ImportError::Storage,
+    }
+}
 
 fn child_target(row: &PlanChildFile) -> Result<ImportTarget, DraftError> {
     match row.kind.as_str() {
@@ -335,6 +523,66 @@ fn receipt(row: &PlanChildFile) -> Result<InstallerChildReceipt, DraftError> {
     })
 }
 
+fn set_receipt(row: &mut PlanChildFile, status: &str, receipt: InstallerChildReceipt) {
+    row.status = status.to_owned();
+    row.import = Some(receipt.import.get());
+    row.receipt_member = Some(receipt.member.get());
+    row.receipt_mod = Some(receipt.mod_id.get());
+    row.revision = Some(receipt.revision.to_hex());
+    row.error = None;
+}
+
+/// Reconcile the single child that was recorded as started before its outcome
+/// was written. A committed receipt is reported with its exact import ID; a
+/// missing receipt is `ImportNotPrepared`, and later children are never
+/// started by this path.
+fn reconcile_started(
+    mut document: PlanFile,
+    directory: &Path,
+    handle: &File,
+    catalog: &Catalog,
+) -> Result<PlanFile, DraftError> {
+    let Some(position) = document
+        .children
+        .iter()
+        .position(|child| child.status == STARTED)
+    else {
+        return Ok(document);
+    };
+    let target = child_target(&document.children[position])?;
+    let import = ImportId::try_from_u64(
+        document.children[position]
+            .import
+            .ok_or(DraftError::Import(ImportError::ImportNotPrepared))?,
+    )
+    .map_err(DraftError::Import)?;
+    if let Some(receipt) = catalog.published_receipt(import)? {
+        set_receipt(&mut document.children[position], COMPLETE, receipt);
+        let rendered = render_document(&document)?;
+        write_document(
+            directory,
+            handle,
+            &plan_name(document.id),
+            rendered.as_bytes(),
+        )?;
+        return Ok(document);
+    }
+    if catalog.import_state(import)?.as_deref() == Some("committed") {
+        if let Some(receipt) = catalog.partial_receipt(import, &target)? {
+            set_receipt(&mut document.children[position], PENDING, receipt);
+            let rendered = render_document(&document)?;
+            write_document(
+                directory,
+                handle,
+                &plan_name(document.id),
+                rendered.as_bytes(),
+            )?;
+            return Ok(document);
+        }
+    }
+    Err(DraftError::Import(ImportError::ImportNotPrepared))
+}
+
 fn plan_rows(doc: &PlanFile) -> Result<Vec<InstallerChildResult>, DraftError> {
     let mut rows = Vec::with_capacity(doc.children.len());
     for row in &doc.children {
@@ -348,10 +596,13 @@ fn plan_rows(doc: &PlanFile) -> Result<Vec<InstallerChildResult>, DraftError> {
                 };
                 InstallerChildOutcome::Failed {
                     import,
-                    error: decode_error(row.error.as_deref()),
+                    error: decode_error(row.error.clone()),
                 }
             }
             UNSTARTED => InstallerChildOutcome::Unstarted,
+            STARTED => {
+                return Err(DraftError::Import(ImportError::ImportNotPrepared));
+            }
             _ => return Err(storage()),
         };
         rows.push(InstallerChildResult {
@@ -361,60 +612,6 @@ fn plan_rows(doc: &PlanFile) -> Result<Vec<InstallerChildResult>, DraftError> {
         });
     }
     Ok(rows)
-}
-
-/// Record a terminal child error by its stable code. Parameterised errors are
-/// recorded without their display path; replay returns the same kind, and an
-/// unknown code is refused as `Storage` rather than guessed.
-fn encode_error(error: &ImportError) -> &'static str {
-    match error {
-        ImportError::InvalidName => "invalid_name",
-        ImportError::StalePlan => "stale_plan",
-        ImportError::MemberNotFound => "member_not_found",
-        ImportError::Busy => "busy",
-        ImportError::UnknownImport => "unknown_import",
-        ImportError::ImportNotPrepared => "import_not_prepared",
-        ImportError::StageChanged => "stage_changed",
-        ImportError::StageUnavailable => "stage_unavailable",
-        ImportError::ProfileLocked => "profile_locked",
-        ImportError::ProfileInUse => "profile_in_use",
-        ImportError::UnsupportedTarget => "unsupported_target",
-        ImportError::InvalidRequest => "invalid_request",
-        ImportError::UnknownProfile => "unknown_profile",
-        ImportError::TargetUnavailable => "target_unavailable",
-        ImportError::InvalidPath => "invalid_path",
-        ImportError::UnsupportedInstaller => "unsupported_installer",
-        ImportError::Io => "io",
-        ImportError::UnsupportedCatalog => "unsupported_catalog",
-        ImportError::InvalidProfileFile { .. }
-        | ImportError::ProfileUncertain { .. }
-        | ImportError::Archive(_)
-        | ImportError::Storage => "storage",
-    }
-}
-
-fn decode_error(code: Option<&str>) -> ImportError {
-    match code {
-        Some("invalid_name") => ImportError::InvalidName,
-        Some("stale_plan") => ImportError::StalePlan,
-        Some("member_not_found") => ImportError::MemberNotFound,
-        Some("busy") => ImportError::Busy,
-        Some("unknown_import") => ImportError::UnknownImport,
-        Some("import_not_prepared") => ImportError::ImportNotPrepared,
-        Some("stage_changed") => ImportError::StageChanged,
-        Some("stage_unavailable") => ImportError::StageUnavailable,
-        Some("profile_locked") => ImportError::ProfileLocked,
-        Some("profile_in_use") => ImportError::ProfileInUse,
-        Some("unsupported_target") => ImportError::UnsupportedTarget,
-        Some("invalid_request") => ImportError::InvalidRequest,
-        Some("unknown_profile") => ImportError::UnknownProfile,
-        Some("target_unavailable") => ImportError::TargetUnavailable,
-        Some("invalid_path") => ImportError::InvalidPath,
-        Some("unsupported_installer") => ImportError::UnsupportedInstaller,
-        Some("io") => ImportError::Io,
-        Some("unsupported_catalog") => ImportError::UnsupportedCatalog,
-        _ => ImportError::Storage,
-    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -532,15 +729,115 @@ fn write_document(
     }
 }
 
-fn write_archive(
+fn limit_error() -> DraftError {
+    DraftError::Import(ImportError::Archive(ArchiveError::LimitExceeded {
+        kind: LimitKind::ArchiveBytes,
+    }))
+}
+
+/// Hash a stream without retaining its bytes, refusing past the archive cap.
+fn hash_stream(reader: &mut dyn Read) -> Result<[u8; 32], DraftError> {
+    let mut hasher = Sha256::new();
+    let mut total = 0u64;
+    let mut buffer = [0u8; 64 * 1024];
+    loop {
+        let read = reader
+            .read(&mut buffer)
+            .map_err(|_| DraftError::Import(ImportError::Archive(ArchiveError::Io)))?;
+        if read == 0 {
+            break;
+        }
+        total = total.checked_add(read as u64).ok_or_else(limit_error)?;
+        if total > MAX_ARCHIVE_BYTES {
+            return Err(limit_error());
+        }
+        hasher.update(&buffer[..read]);
+    }
+    Ok(hasher.finalize().into())
+}
+
+/// Copy one admitted archive into its checked sibling while hashing it, so a
+/// draft never holds the whole archive in memory.
+fn write_archive_stream(
+    reader: &mut dyn Read,
     directory: &Path,
     handle: &File,
     name: &str,
-    bytes: &[u8],
-) -> Result<(), DraftError> {
-    crate::profile_files::write_checked_sibling(&directory.join(name), bytes)
+) -> Result<[u8; 32], DraftError> {
+    let path = directory.join(name);
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&path)
         .map_err(|_| storage())?;
-    marduk_platform::effects::sync_bound_directory(handle, directory).map_err(|_| storage())
+    let mut hasher = Sha256::new();
+    let mut total = 0u64;
+    let mut buffer = [0u8; 64 * 1024];
+    loop {
+        let read = match reader.read(&mut buffer) {
+            Ok(read) => read,
+            Err(_) => {
+                drop(file);
+                let _ = std::fs::remove_file(&path);
+                return Err(DraftError::Import(ImportError::Archive(ArchiveError::Io)));
+            }
+        };
+        if read == 0 {
+            break;
+        }
+        total = match total.checked_add(read as u64) {
+            Some(total) if total <= MAX_ARCHIVE_BYTES => total,
+            _ => {
+                drop(file);
+                let _ = std::fs::remove_file(&path);
+                return Err(limit_error());
+            }
+        };
+        hasher.update(&buffer[..read]);
+        if file.write_all(&buffer[..read]).is_err() {
+            drop(file);
+            let _ = std::fs::remove_file(&path);
+            return Err(storage());
+        }
+    }
+    if file.sync_all().is_err() {
+        drop(file);
+        let _ = std::fs::remove_file(&path);
+        return Err(storage());
+    }
+    drop(file);
+    marduk_platform::effects::sync_bound_directory(handle, directory).map_err(|_| storage())?;
+    Ok(hasher.finalize().into())
+}
+
+/// Open a private archive and prove its digest before any consumer reads it.
+/// The returned handle is positioned at the start.
+fn open_verified_archive(path: &Path, expected: [u8; 32]) -> Result<File, DraftError> {
+    let mut file = marduk_platform::open_private_file(path)
+        .map_err(|_| DraftError::Import(ImportError::StageChanged))?;
+    if hash_stream(&mut file)? != expected {
+        return Err(DraftError::Import(ImportError::StageChanged));
+    }
+    file.seek(SeekFrom::Start(0))
+        .map_err(|_| DraftError::Import(ImportError::StageChanged))?;
+    Ok(file)
+}
+
+/// Stream an archive into a new checked sibling, removing it if the declared
+/// digest does not match.
+fn store_archive(
+    reader: &mut dyn Read,
+    directory: &Path,
+    handle: &File,
+    name: &str,
+    expected: [u8; 32],
+) -> Result<(), DraftError> {
+    let actual = write_archive_stream(reader, directory, handle, name)?;
+    if actual != expected {
+        let _ = std::fs::remove_file(directory.join(name));
+        return Err(DraftError::Import(ImportError::StageChanged));
+    }
+    Ok(())
 }
 
 fn draft_name(id: u64) -> String {
@@ -575,6 +872,35 @@ fn read_plan_file(directory: &Path, id: u64) -> Result<PlanFile, DraftError> {
     Ok(file)
 }
 
+/// A draft is in flight while a plan that binds it records a started child
+/// whose outcome has not been terminally written.
+fn draft_in_flight(directory: &Path, profile: u64, id: u64) -> Result<bool, DraftError> {
+    let entries = std::fs::read_dir(directory).map_err(|_| storage())?;
+    for entry in entries {
+        let entry = entry.map_err(|_| storage())?;
+        let name = match entry.file_name().into_string() {
+            Ok(name) => name,
+            Err(_) => continue,
+        };
+        if !name.ends_with(".plan.toml") {
+            continue;
+        }
+        let bytes = std::fs::read(entry.path()).map_err(|_| storage())?;
+        let Ok(plan) =
+            toml::from_str::<PlanFile>(std::str::from_utf8(&bytes).map_err(|_| storage())?)
+        else {
+            continue;
+        };
+        if plan.profile != profile || plan.draft.as_ref().map(|draft| draft.id) != Some(id) {
+            continue;
+        }
+        if plan.children.iter().any(|child| child.status == STARTED) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 impl Catalog {
     /// Save admitted XML FOMOD choices; other formats refuse with
     /// `Import(ImportError::UnsupportedInstaller)`.
@@ -604,13 +930,6 @@ impl Catalog {
             return Err(DraftError::Import(ImportError::StalePlan));
         }
         let files_seal = self.files_seal(scope.profile)?;
-        let mut bytes = Vec::new();
-        input
-            .read_to_end(&mut bytes)
-            .map_err(|_| DraftError::Import(ImportError::Io))?;
-        if crate::profile_files::sha256(&bytes) != archive.sha256 {
-            return Err(DraftError::Import(ImportError::StageChanged));
-        }
         let profile_path = self
             .profile_path_for(scope.profile.get())
             .map_err(DraftError::Import)?;
@@ -618,7 +937,13 @@ impl Catalog {
         let id = self
             .allocate_installer_identity()
             .map_err(DraftError::Import)?;
-        write_archive(&directory, &handle, &draft_archive_name(id), &bytes)?;
+        store_archive(
+            &mut input,
+            &directory,
+            &handle,
+            &draft_archive_name(id),
+            archive.sha256,
+        )?;
         let document = DraftFile {
             version: DOCUMENT_VERSION,
             id,
@@ -707,20 +1032,7 @@ impl Catalog {
             let Some(reader) = replacement.as_mut() else {
                 return Err(DraftError::MissingInput);
             };
-            let mut bytes = Vec::new();
-            reader
-                .read_to_end(&mut bytes)
-                .map_err(|_| DraftError::Import(ImportError::Io))?;
-            if crate::profile_files::sha256(&bytes) != expected {
-                return Err(DraftError::Import(ImportError::StageChanged));
-            }
-            write_archive(&directory, &handle, &archive_name, &bytes)?;
-        } else {
-            let bytes = crate::profile_files::read_checked(&archive_path)
-                .map_err(|_| DraftError::Import(ImportError::StageChanged))?;
-            if crate::profile_files::sha256(&bytes) != expected {
-                return Err(DraftError::Import(ImportError::StageChanged));
-            }
+            store_archive(reader, &directory, &handle, &archive_name, expected)?;
         }
 
         let choices: BTreeMap<OptionId, bool> = file
@@ -737,8 +1049,7 @@ impl Catalog {
                 )
             })
             .collect();
-        let mut archive = marduk_platform::open_private_file(&archive_path)
-            .map_err(|_| DraftError::Import(ImportError::StageChanged))?;
+        let mut archive = open_verified_archive(&archive_path, expected)?;
         let view = evaluate(&mut archive, &installer_profile, &choices)?;
 
         file.revision = file.revision.checked_add(1).ok_or_else(storage)?;
@@ -792,8 +1103,8 @@ impl Catalog {
             return Err(DraftError::StaleDraft);
         }
         let archive_path = directory.join(draft_archive_name(key.id.get()));
-        let mut archive = marduk_platform::open_private_file(&archive_path)
-            .map_err(|_| DraftError::MissingInput)?;
+        let expected = hex32(&file.sha256)?;
+        let mut archive = open_verified_archive(&archive_path, expected)?;
         let mut choices: BTreeMap<OptionId, bool> = file
             .choices
             .iter()
@@ -813,6 +1124,10 @@ impl Catalog {
             return Err(DraftError::OptionUnavailable(option));
         }
         choices.insert(option, desired);
+        archive
+            .seek(SeekFrom::Start(0))
+            .map_err(|_| DraftError::Import(ImportError::StageChanged))?;
+        let view = evaluate(&mut archive, &installer_profile, &choices)?;
         file.choices = choices
             .iter()
             .map(|(option, desired)| ChoiceRow {
@@ -830,18 +1145,37 @@ impl Catalog {
             &draft_name(key.id.get()),
             rendered.as_bytes(),
         )?;
-        let mut archive = marduk_platform::open_private_file(&archive_path)
-            .map_err(|_| DraftError::MissingInput)?;
-        let view = evaluate(&mut archive, &installer_profile, &choices)?;
         Ok((file.to_draft()?, view))
     }
 
+    /// Remove one saved draft document after checking its exact revision and
+    /// that no publication is in flight. The admitted archive and sibling
+    /// drafts stay; plan receipts are never touched.
     pub fn close_installer_draft(
         &mut self,
-        _key: InstallerDraftKey,
-        _at: DraftRevision,
+        key: InstallerDraftKey,
+        at: DraftRevision,
     ) -> Result<(), DraftError> {
-        Err(DraftError::Import(ImportError::Storage))
+        let _guard = self.lock().map_err(DraftError::Import)?;
+        let profile_path = self
+            .profile_path_for(key.profile.get())
+            .map_err(DraftError::Import)?;
+        let (directory, handle) =
+            open_drafts(&profile_path, false)?.ok_or(DraftError::MissingInput)?;
+        let file = read_draft_file(&directory, key.id.get())?;
+        if file.profile != key.profile.get() {
+            return Err(storage());
+        }
+        if file.revision != at.get() {
+            return Err(DraftError::StaleDraft);
+        }
+        if draft_in_flight(&directory, key.profile.get(), key.id.get())? {
+            return Err(DraftError::Import(ImportError::Busy));
+        }
+        std::fs::remove_file(directory.join(draft_name(key.id.get()))).map_err(|_| storage())?;
+        marduk_platform::effects::sync_bound_directory(&handle, &directory)
+            .map_err(|_| storage())?;
+        Ok(())
     }
 
     /// Mappings come from trusted installer evaluation, not wire input.
@@ -868,7 +1202,12 @@ impl Catalog {
             }
         }
 
-        let (profile, installation, expected_revision, archive_sha256, draft_binding, bytes) =
+        enum ArchiveSource<'a> {
+            Draft(PathBuf),
+            Admitted(&'a mut dyn Read),
+        }
+
+        let (profile, installation, expected_revision, archive_sha256, draft_binding, source) =
             match source {
                 InstallerPlanSource::Draft { key, at } => {
                     let profile_path = self
@@ -895,24 +1234,16 @@ impl Catalog {
                     if files_seal != hex32(&file.files_seal)? {
                         return Err(DraftError::StaleDraft);
                     }
-                    let bytes = crate::profile_files::read_checked(
-                        &directory.join(draft_archive_name(key.id.get())),
-                    )
-                    .map_err(|_| DraftError::MissingInput)?;
-                    let archive_sha256 = hex32(&file.sha256)?;
-                    if crate::profile_files::sha256(&bytes) != archive_sha256 {
-                        return Err(DraftError::Import(ImportError::StageChanged));
-                    }
                     (
                         key.profile,
                         file.installation,
                         current,
-                        archive_sha256,
+                        hex32(&file.sha256)?,
                         Some(DraftBinding {
                             id: key.id.get(),
                             revision: at.get(),
                         }),
-                        bytes,
+                        ArchiveSource::Draft(directory.join(draft_archive_name(key.id.get()))),
                     )
                 }
                 InstallerPlanSource::Admitted {
@@ -934,20 +1265,13 @@ impl Catalog {
                     {
                         return Err(DraftError::Import(ImportError::StalePlan));
                     }
-                    let mut bytes = Vec::new();
-                    input
-                        .read_to_end(&mut bytes)
-                        .map_err(|_| DraftError::Import(ImportError::Io))?;
-                    if crate::profile_files::sha256(&bytes) != archive_sha256 {
-                        return Err(DraftError::Import(ImportError::StageChanged));
-                    }
                     (
                         scope.profile,
                         installation,
                         expected_revision,
                         archive_sha256,
                         None,
-                        bytes,
+                        ArchiveSource::Admitted(input),
                     )
                 }
             };
@@ -959,7 +1283,28 @@ impl Catalog {
         let id = self
             .allocate_installer_identity()
             .map_err(DraftError::Import)?;
-        write_archive(&directory, &handle, &plan_archive_name(id), &bytes)?;
+        match source {
+            ArchiveSource::Draft(path) => {
+                let mut archive = marduk_platform::open_private_file(&path)
+                    .map_err(|_| DraftError::MissingInput)?;
+                store_archive(
+                    &mut archive,
+                    &directory,
+                    &handle,
+                    &plan_archive_name(id),
+                    archive_sha256,
+                )?;
+            }
+            ArchiveSource::Admitted(input) => {
+                store_archive(
+                    input,
+                    &directory,
+                    &handle,
+                    &plan_archive_name(id),
+                    archive_sha256,
+                )?;
+            }
+        }
         let document = PlanFile {
             version: DOCUMENT_VERSION,
             id,
@@ -1010,6 +1355,10 @@ impl Catalog {
             if document.profile != key.profile.get() {
                 return Err(storage());
             }
+            if document.started {
+                let reconciled = reconcile_started(document, &directory, &handle, self)?;
+                return plan_rows(&reconciled);
+            }
             if let Some(binding) = &document.draft {
                 let draft = read_draft_file(&directory, binding.id)?;
                 if draft.profile != document.profile || draft.revision != binding.revision {
@@ -1018,9 +1367,10 @@ impl Catalog {
                 if hex32(&document.archive_sha256)? != hex32(&draft.sha256)? {
                     return Err(DraftError::StaleDraft);
                 }
-            }
-            if document.started {
-                return plan_rows(&document);
+                let (_, files_seal) = self.installer_inputs(key.profile)?;
+                if files_seal != hex32(&draft.files_seal)? {
+                    return Err(DraftError::StaleDraft);
+                }
             }
             let expected =
                 ProfileRevision::parse_hex(&document.expected_revision).ok_or_else(storage)?;
@@ -1046,27 +1396,27 @@ impl Catalog {
             .profile_path_for(key.profile.get())
             .map_err(DraftError::Import)?;
         let (directory, _handle) = open_drafts(&profile_path, false)?.ok_or_else(storage)?;
-        let archive =
-            crate::profile_files::read_checked(&directory.join(plan_archive_name(key.id.get())))
-                .map_err(|_| storage())?;
         let archive_sha256 = hex32(&document.archive_sha256)?;
-        if crate::profile_files::sha256(&archive) != archive_sha256 {
-            return Err(DraftError::Import(ImportError::StageChanged));
-        }
+        let mut archive = open_verified_archive(
+            &directory.join(plan_archive_name(key.id.get())),
+            archive_sha256,
+        )?;
+        let mut expected =
+            ProfileRevision::parse_hex(&document.expected_revision).ok_or_else(storage)?;
 
         for position in 0..document.children.len() {
             let target = child_target(&document.children[position])?;
             let mapping = child_mapping(&document.children[position])?;
-            let current = self
-                .profile_token(key.profile)
-                .map_err(DraftError::Import)?;
             let plan = marduk_core::import::BeginImport {
                 profile: key.profile,
-                expected_revision: current,
+                expected_revision: expected,
                 target: target.clone(),
             };
+            archive
+                .seek(SeekFrom::Start(0))
+                .map_err(|_| DraftError::Import(ImportError::StageChanged))?;
             let prepared =
-                match self.prepare_import_selected(archive.as_slice(), plan, archive_sha256, |_| {
+                match self.prepare_import_selected(&mut archive, plan, archive_sha256, |_| {
                     Ok(mapping.clone())
                 }) {
                     Ok(prepared) => prepared,
@@ -1074,41 +1424,64 @@ impl Catalog {
                         let row = &mut document.children[position];
                         row.status = FAILED.to_owned();
                         row.import = None;
-                        row.error = Some(encode_error(&error).to_owned());
+                        row.error = Some(encode_error(&error));
                         self.persist_plan(key, &document)?;
                         break;
                     }
                 };
-            match self.publish_import(prepared.id) {
+            {
+                let row = &mut document.children[position];
+                row.status = STARTED.to_owned();
+                row.import = Some(prepared.id.get());
+            }
+            self.persist_plan(key, &document)?;
+
+            let committed = match self.publish_import(prepared.id) {
                 Ok(snapshot) => {
                     after_commit(prepared.id).map_err(DraftError::Import)?;
-                    let Some(receipt) = self.published_receipt(prepared.id)? else {
+                    Some(snapshot)
+                }
+                Err(error) => {
+                    if self.published_receipt(prepared.id)?.is_none() {
+                        if self.import_state(prepared.id)?.as_deref() == Some("committed") {
+                            if let Some(receipt) = self.partial_receipt(prepared.id, &target)? {
+                                set_receipt(&mut document.children[position], PENDING, receipt);
+                                self.persist_plan(key, &document)?;
+                                break;
+                            }
+                        }
                         let row = &mut document.children[position];
                         row.status = FAILED.to_owned();
                         row.import = Some(prepared.id.get());
-                        row.error = Some(encode_error(&ImportError::Storage).to_owned());
+                        row.error = Some(encode_error(&error));
                         self.persist_plan(key, &document)?;
                         break;
-                    };
-                    debug_assert_eq!(receipt.revision, snapshot.revision);
-                    let row = &mut document.children[position];
-                    row.status = COMPLETE.to_owned();
-                    row.import = Some(receipt.import.get());
-                    row.receipt_member = Some(receipt.member.get());
-                    row.receipt_mod = Some(receipt.mod_id.get());
-                    row.revision = Some(receipt.revision.to_hex());
-                    row.error = None;
-                    self.persist_plan(key, &document)?;
+                    }
+                    None
                 }
-                Err(error) => {
+            };
+            let receipt = match self.published_receipt(prepared.id)? {
+                Some(receipt) => receipt,
+                None => {
+                    if let Some(receipt) = self.partial_receipt(prepared.id, &target)? {
+                        set_receipt(&mut document.children[position], PENDING, receipt);
+                        self.persist_plan(key, &document)?;
+                        break;
+                    }
                     let row = &mut document.children[position];
                     row.status = FAILED.to_owned();
                     row.import = Some(prepared.id.get());
-                    row.error = Some(encode_error(&error).to_owned());
+                    row.error = Some(encode_error(&ImportError::Storage));
                     self.persist_plan(key, &document)?;
                     break;
                 }
+            };
+            if let Some(snapshot) = committed {
+                debug_assert_eq!(receipt.revision, snapshot.revision);
             }
+            set_receipt(&mut document.children[position], COMPLETE, receipt);
+            expected = receipt.revision;
+            self.persist_plan(key, &document)?;
         }
         plan_rows(&document)
     }
@@ -1119,10 +1492,11 @@ impl Catalog {
         &mut self,
         key: InstallerPlanKey,
     ) -> Result<Option<Vec<InstallerChildResult>>, DraftError> {
+        let _guard = self.lock().map_err(DraftError::Import)?;
         let profile_path = self
             .profile_path_for(key.profile.get())
             .map_err(DraftError::Import)?;
-        let (directory, _handle) = open_drafts(&profile_path, false)?.ok_or_else(storage)?;
+        let (directory, handle) = open_drafts(&profile_path, false)?.ok_or_else(storage)?;
         let document = read_plan_file(&directory, key.id.get())?;
         if document.profile != key.profile.get() {
             return Err(storage());
@@ -1130,6 +1504,7 @@ impl Catalog {
         if !document.started {
             return Ok(None);
         }
+        let document = reconcile_started(document, &directory, &handle, self)?;
         plan_rows(&document).map(Some)
     }
 
@@ -1150,6 +1525,63 @@ impl Catalog {
             &plan_name(key.id.get()),
             rendered.as_bytes(),
         )
+    }
+
+    fn import_state(&self, id: ImportId) -> Result<Option<String>, DraftError> {
+        let value = i64::try_from(id.get()).map_err(|_| storage())?;
+        self.connection()
+            .query_row("SELECT state FROM imports WHERE id = ?1", [value], |row| {
+                row.get(0)
+            })
+            .optional()
+            .map_err(|_| storage())
+    }
+
+    /// A receipt rebuilt from a committed row and the exact child target, used
+    /// when the normal result-membership join cannot name the member.
+    fn partial_receipt(
+        &self,
+        id: ImportId,
+        target: &ImportTarget,
+    ) -> Result<Option<InstallerChildReceipt>, DraftError> {
+        let value = i64::try_from(id.get()).map_err(|_| storage())?;
+        let row: Option<(Option<i64>, Option<Vec<u8>>)> = self
+            .connection()
+            .query_row(
+                "SELECT mod_id, result_revision FROM imports WHERE id = ?1",
+                [value],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()
+            .map_err(|_| storage())?;
+        let Some((Some(mod_id), Some(result))) = row else {
+            return Ok(None);
+        };
+        let revision: [u8; 32] = result.try_into().map_err(|_| storage())?;
+        let member = match target {
+            ImportTarget::Replace { member } => {
+                Some(i64::try_from(member.get()).map_err(|_| storage())?)
+            }
+            ImportTarget::Append { .. } => self
+                .connection()
+                .query_row(
+                    "SELECT member_id FROM import_result_members \
+                     WHERE import_id = ?1 AND mod_id = ?2 LIMIT 1",
+                    [value, mod_id],
+                    |row| row.get(0),
+                )
+                .optional()
+                .map_err(|_| storage())?,
+        };
+        let Some(member) = member else {
+            return Ok(None);
+        };
+        Ok(Some(InstallerChildReceipt {
+            import: id,
+            member: MemberId::new(u64::try_from(member).map_err(|_| storage())?),
+            mod_id: ModId::new(u64::try_from(mod_id).map_err(|_| storage())?),
+            revision: ProfileRevision::from_bytes(revision),
+        }))
     }
 
     /// The receipt of the member this import produced, from the committed row
@@ -1192,43 +1624,57 @@ impl Catalog {
     }
 
     fn files_seal(&mut self, profile: ProfileId) -> Result<[u8; 32], DraftError> {
-        self.deployment_inputs(profile)
+        self.installer_inventory(profile)
             .map_err(DraftError::Import)?
             .inventory
             .ok_or_else(storage)
     }
 
     /// The profile context an installer evaluation binds: installed mod names
-    /// with their enabled bit, and every enabled Data-relative file.
+    /// with their enabled bit, and every Data-relative file from enabled and
+    /// disabled folders. A path present only in a disabled mod is `Inactive`;
+    /// an enabled contribution wins the same path.
     fn installer_inputs(
         &mut self,
         profile: ProfileId,
     ) -> Result<(InstallerProfile, [u8; 32]), DraftError> {
         let named = self.named_profile(profile).map_err(DraftError::Import)?;
         let inputs = self
-            .deployment_inputs(profile)
+            .installer_inventory(profile)
             .map_err(DraftError::Import)?;
         let seal = inputs.inventory.ok_or_else(storage)?;
+        let enabled: BTreeSet<ModId> = named
+            .snapshot
+            .members
+            .iter()
+            .filter(|member| member.enabled)
+            .map(|member| member.mod_id)
+            .collect();
         let mut mods = BTreeMap::new();
         for member in &named.snapshot.members {
             if let Some(name) = named.names.get(&member.id) {
-                mods.insert(name.clone(), member.enabled);
+                mods.entry(name.clone())
+                    .and_modify(|active| *active |= member.enabled)
+                    .or_insert(member.enabled);
             }
         }
-        let mut files = Vec::new();
-        for manifest in inputs.manifests.values() {
+        let mut files: BTreeMap<String, (RelativePath, bool)> = BTreeMap::new();
+        for (mod_id, manifest) in &inputs.manifests {
+            let active = enabled.contains(mod_id);
             for file in manifest {
-                if file.root == RootRole::Data {
-                    files.push((file.relative.clone(), true));
+                if file.root != RootRole::Data {
+                    continue;
                 }
+                files
+                    .entry(file.relative.as_str().to_owned())
+                    .and_modify(|(_, value)| *value |= active)
+                    .or_insert((file.relative.clone(), active));
             }
         }
-        files.sort_by(|left, right| left.0.as_str().cmp(right.0.as_str()));
-        files.dedup_by(|left, right| left.0 == right.0);
         Ok((
             InstallerProfile {
                 mods,
-                files,
+                files: files.into_values().collect(),
                 flags: BTreeMap::new(),
             },
             seal,

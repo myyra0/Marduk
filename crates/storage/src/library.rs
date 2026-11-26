@@ -596,6 +596,23 @@ impl Catalog {
         Ok(live_inputs(&self.root, &self.root_handle, &self.connection, profile)?.1)
     }
 
+    /// Every registered mod folder, enabled or disabled, sealed as one
+    /// inventory. Installer file predicates need the disabled contribution to
+    /// distinguish `Inactive` from `Missing`.
+    pub(crate) fn installer_inventory(
+        &mut self,
+        profile: ProfileId,
+    ) -> Result<ResolvedInputs, ImportError> {
+        Ok(live_inputs_of(
+            &self.root,
+            &self.root_handle,
+            &self.connection,
+            profile,
+            false,
+        )?
+        .1)
+    }
+
     /// The verified directory of one registered profile.
     pub fn profile_path_for(&mut self, profile_id: u64) -> Result<PathBuf, ImportError> {
         let registration = self.registration(profile_id)?;
@@ -3586,6 +3603,18 @@ pub(crate) fn live_inputs(
     connection: &Connection,
     profile: ProfileId,
 ) -> Result<(NamedProfile, ResolvedInputs), ImportError> {
+    live_inputs_of(root, root_handle, connection, profile, true)
+}
+
+/// The same snapshot over every registered folder, which installer file
+/// predicates use to distinguish an inactive contribution from a missing one.
+fn live_inputs_of(
+    root: &Path,
+    root_handle: &File,
+    connection: &Connection,
+    profile: ProfileId,
+    enabled_only: bool,
+) -> Result<(NamedProfile, ResolvedInputs), ImportError> {
     let row = connection
         .query_row(
             "SELECT id, installation_id, directory_identity, is_default \
@@ -3633,7 +3662,7 @@ pub(crate) fn live_inputs(
         else {
             continue;
         };
-        if !enabled {
+        if enabled_only && !enabled {
             continue;
         }
         let identity: Vec<u8> = connection
