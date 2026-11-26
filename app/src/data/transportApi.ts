@@ -8,7 +8,7 @@
  */
 
 import { describeBlocker } from '../format';
-import type { DeployApplied, DeployReview, WorkspaceApi } from './api';
+import type { DeployApplied, DeployReview, TransportWorkspaceApi } from './api';
 import type {
   DownloadStatus,
   Installation,
@@ -317,13 +317,9 @@ export function projectWorkspace(input: ProjectionInput): WorkspaceData {
         status.activeProfileId === header.id
           ? status.activeGenerationId
           : null,
+      ...(header.kind === undefined ? {} : { kind: header.kind }),
     };
   });
-  for (const [index, header] of headers.entries()) {
-    if (header.kind !== undefined) {
-      Object.assign(profiles[index]!, { kind: header.kind });
-    }
-  }
 
   const selectedProfile = status.profile;
   if (
@@ -380,7 +376,7 @@ export function projectWorkspace(input: ProjectionInput): WorkspaceData {
   };
 }
 
-export function createTransportApi(transport: WorkspaceTransport): WorkspaceApi {
+export function createTransportApi(transport: WorkspaceTransport): TransportWorkspaceApi {
   const session = createTransportSession(transport);
   let settings: Settings = { ...DEFAULT_SETTINGS };
   let collapsed = new Set<string>();

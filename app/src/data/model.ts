@@ -87,6 +87,8 @@ export type Profile = {
   name: string;
   entries: ProfileEntry[];
   deployedAt: string | null;
+  /** Present only when the registered profile carries `group.toml`. */
+  kind?: 'profile' | 'group';
 };
 
 export type ConflictFile = {

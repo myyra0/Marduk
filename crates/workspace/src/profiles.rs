@@ -162,10 +162,20 @@ impl Workspace {
         profile: &str,
     ) -> Result<(), WireError> {
         let id = parse_id(profile)?;
-        if self.catalog.group_view(id).is_ok() {
+        if self.is_group(id)? {
             *kind = Some(super::ProfileKind::Group);
         }
         Ok(())
+    }
+
+    /// Only a missing `group.toml` means "not a group". A read or schema
+    /// failure is reported instead of classifying the profile as a normal one.
+    fn is_group(&mut self, profile: u64) -> Result<bool, WireError> {
+        match self.catalog.group_view(profile) {
+            Ok(_) => Ok(true),
+            Err(marduk_core::import::ImportError::InvalidRequest) => Ok(false),
+            Err(error) => Err(import_error(error)),
+        }
     }
 
     /// A group owns no editable rows until its composition is consumed; Deploy
@@ -177,7 +187,7 @@ impl Workspace {
             .selected_profile(selected.id)
             .map_err(import_error)?
         {
-            if self.catalog.group_view(profile).is_ok() {
+            if self.is_group(profile)? {
                 return Err(WireError::new(Code::MissingPrerequisite));
             }
         }
@@ -195,7 +205,9 @@ impl Workspace {
             .catalog
             .create_profile(installation, name, &inis)
             .map_err(import_error)?;
-        Ok(profile_view_dto(view))
+        let mut view = profile_view_dto(view);
+        self.mark_group(&mut view.profile.kind, &view.profile.id)?;
+        Ok(view)
     }
 
     pub(crate) fn copy_profile(
@@ -207,7 +219,9 @@ impl Workspace {
             .catalog
             .copy_profile(profile, name)
             .map_err(import_error)?;
-        Ok(profile_view_dto(view))
+        let mut view = profile_view_dto(view);
+        self.mark_group(&mut view.profile.kind, &view.profile.id)?;
+        Ok(view)
     }
 
     pub(crate) fn edit_profile(
@@ -228,7 +242,9 @@ impl Workspace {
                 },
             )
             .map_err(edit_error)?;
-        Ok(profile_header_dto(header))
+        let mut header = profile_header_dto(header);
+        self.mark_group(&mut header.kind, &header.id)?;
+        Ok(header)
     }
 
     pub(crate) fn remove_profile(
@@ -256,7 +272,9 @@ impl Workspace {
             .catalog
             .edit_modlist(profile, at, edit.into_edit()?)
             .map_err(edit_error)?;
-        Ok(profile_view_dto(view))
+        let mut view = profile_view_dto(view);
+        self.mark_group(&mut view.profile.kind, &view.profile.id)?;
+        Ok(view)
     }
 
     pub(crate) fn group_preview(
@@ -427,7 +445,10 @@ impl Workspace {
                 return Err(WireError::new(Code::StalePlan));
             }
         }
-        self.revalidate_group_inventory(&plan.inventory, &plan.missing)?;
+        if !plan.missing.is_empty() {
+            return Err(WireError::new(Code::MissingPrerequisite));
+        }
+        self.revalidate_group_inventory(&plan.revisions, &plan.inventory)?;
         let record = match plan.kind {
             GroupPlanKind::Create { name, members } => self
                 .catalog
@@ -578,13 +599,12 @@ impl Workspace {
         Ok(records.iter().map(pending_dto).collect())
     }
 
-    /// Re-read the reviewed active folders through storage's live inventory
-    /// walker. A changed path set, a vanished folder or a row that was missing
-    /// at review becoming available refuses the reviewed plan.
+    /// Re-read every reviewed member profile through storage's live inventory
+    /// walker. A changed path set or a vanished folder refuses the plan.
     fn revalidate_group_inventory(
         &mut self,
+        revisions: &BTreeMap<u64, ProfileRevision>,
         inventory: &BTreeMap<(u64, u64), Vec<String>>,
-        missing: &BTreeSet<(u64, u64)>,
     ) -> Result<(), WireError> {
         let mut by_profile: BTreeMap<u64, Vec<(u64, &Vec<String>)>> = BTreeMap::new();
         for ((profile, mod_id), expected) in inventory {
@@ -593,15 +613,18 @@ impl Workspace {
                 .or_default()
                 .push((*mod_id, expected));
         }
-        for (profile, rows) in by_profile {
+        for profile in revisions.keys() {
             let inputs = self
                 .catalog
-                .deployment_inputs(ProfileId::new(profile))
+                .deployment_inputs(ProfileId::new(*profile))
                 .map_err(|_| WireError::new(Code::StalePlan))?;
+            let Some(rows) = by_profile.get(profile) else {
+                continue;
+            };
             for (mod_id, expected) in rows {
                 let mut actual: Vec<String> = inputs
                     .manifests
-                    .get(&ModId::new(mod_id))
+                    .get(&ModId::new(*mod_id))
                     .map(|files| {
                         files
                             .iter()
@@ -610,14 +633,9 @@ impl Workspace {
                     })
                     .unwrap_or_default();
                 actual.sort();
-                if actual != *expected {
+                if actual != **expected {
                     return Err(WireError::new(Code::StalePlan));
                 }
-            }
-        }
-        for (_, mod_id) in missing {
-            if self.catalog.mod_path_for(*mod_id).is_ok() {
-                return Err(WireError::new(Code::StalePlan));
             }
         }
         Ok(())
@@ -641,10 +659,8 @@ impl Workspace {
             {
                 return Err(WireError::new(Code::InvalidRequest));
             }
-            match self.catalog.group_view(member.get()) {
-                Ok(_) => return Err(WireError::new(Code::InvalidRequest)),
-                Err(marduk_core::import::ImportError::InvalidRequest) => {}
-                Err(error) => return Err(import_error(error)),
+            if self.is_group(member.get())? {
+                return Err(WireError::new(Code::InvalidRequest));
             }
             let view = self
                 .catalog

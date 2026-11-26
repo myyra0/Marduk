@@ -223,8 +223,6 @@ export type WorkspaceStatus = {
   /** The selected profile, or `null` when unconfigured or unreadable. */
   profile: Snapshot | null;
   profileError: WireError | null;
-  /** Durable target-committed/source-pending Move receipts. */
-  pendingTransfers: PendingProfileTransfer[];
   activeProfileId: Id | null;
   availability: AvailabilitySet;
   modes: ModeMatrix;
@@ -1006,12 +1004,6 @@ export function parseWorkspaceStatus(value: unknown, field = 'status'): Workspac
       status.profileError === null || status.profileError === undefined
         ? null
         : parseWireError(record(status.profileError, `${field}.profileError`)),
-    pendingTransfers:
-      status.pendingTransfers === undefined || status.pendingTransfers === null
-        ? []
-        : list(status.pendingTransfers, `${field}.pendingTransfers`).map((entry, index) =>
-            parsePendingProfileTransfer(entry, `${field}.pendingTransfers[${index}]`),
-          ),
     activeProfileId:
       status.activeProfileId === null || status.activeProfileId === undefined
         ? null

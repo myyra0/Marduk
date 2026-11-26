@@ -178,6 +178,7 @@ impl Workspace {
         settings: &'static str,
     ) -> Result<Preview, WireError> {
         self.require_native_effects(&selected, binding)?;
+        self.ensure_selected_profile_not_group()?;
         let requested =
             DeploymentSettings::parse(settings).ok_or_else(full_settings_unsupported)?;
         let game = game(&selected.game_key)?;

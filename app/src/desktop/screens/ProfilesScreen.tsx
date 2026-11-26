@@ -10,8 +10,6 @@ import {
 import type { GroupPreview, ProfileTransferPreview } from '../../transport/wire';
 import { Modal } from '../../ui/Modal';
 
-type ProfileWithKind = { kind?: 'profile' | 'group' };
-
 export function ProfilesScreen({ data }: { data: WorkspaceData }) {
   const { api, mutate, openFolder, toast } = useWorkspace();
   const [creating, setCreating] = useState(false);
@@ -22,6 +20,7 @@ export function ProfilesScreen({ data }: { data: WorkspaceData }) {
   const [groupMembers, setGroupMembers] = useState<string[]>([]);
   const [groupPreview, setGroupPreview] = useState<GroupPreview | null>(null);
   const [approved, setApproved] = useState(false);
+  const [reviewedName, setReviewedName] = useState('');
   const [publishedGroup, setPublishedGroup] = useState<string | null>(null);
   const [transferDraft, setTransferDraft] = useState<{
     sourceProfileId: string;
@@ -41,7 +40,7 @@ export function ProfilesScreen({ data }: { data: WorkspaceData }) {
   const conflictCount = profileConflicts.length;
   const conflictModCount = new Set(profileConflicts.flatMap((file) => file.candidates)).size;
   const canGroup = api.groupPreview !== undefined && api.groupApply !== undefined;
-  const isGroup = (profile as ProfileWithKind | undefined)?.kind === 'group';
+  const isGroup = profile?.kind === 'group';
   const fileCount =
     profile?.entries.reduce((sum, entry) => {
       if (entry.kind !== 'mod') {
@@ -57,6 +56,7 @@ export function ProfilesScreen({ data }: { data: WorkspaceData }) {
     setGroupMembers([]);
     setGroupPreview(null);
     setApproved(false);
+    setReviewedName('');
     setPublishedGroup(null);
     setTransferDraft(null);
     setTransferPreview(null);
@@ -80,6 +80,16 @@ export function ProfilesScreen({ data }: { data: WorkspaceData }) {
     previewRequest.current += 1;
   }
 
+  function acceptPreview(result: GroupPreview, reviewed: string) {
+    setGroupPreview(result);
+    setApproved(true);
+    setReviewedName(reviewed);
+    setPublishedGroup(null);
+    setTransferDraft(null);
+    setTransferPreview(null);
+    setOwnerPrompt(null);
+  }
+
   async function previewGroup() {
     const preview = api.groupPreview;
     if (preview === undefined) {
@@ -96,12 +106,7 @@ export function ProfilesScreen({ data }: { data: WorkspaceData }) {
       if (previewRequest.current !== request) {
         return;
       }
-      setGroupPreview(result);
-      setApproved(true);
-      setPublishedGroup(null);
-      setTransferDraft(null);
-      setTransferPreview(null);
-      setOwnerPrompt(null);
+      acceptPreview(result, groupName.trim());
     } catch (error) {
       if (previewRequest.current === request) {
         toast(
@@ -125,11 +130,7 @@ export function ProfilesScreen({ data }: { data: WorkspaceData }) {
         return;
       }
       setGrouping(false);
-      setGroupPreview(result);
-      setApproved(true);
-      setPublishedGroup(null);
-      setTransferDraft(null);
-      setTransferPreview(null);
+      acceptPreview(result, profile.name);
     } catch (error) {
       if (previewRequest.current === request) {
         toast(
@@ -146,11 +147,14 @@ export function ProfilesScreen({ data }: { data: WorkspaceData }) {
       return;
     }
     const next = await mutate(() => apply(groupPreview.planId));
-    if (next !== null) {
-      toast(`Applied ${groupName.trim() || 'group'}.`);
-      setPublishedGroup(groupName.trim() || 'Group');
-      setGrouping(false);
+    if (next === null) {
+      setApproved(false);
+      setGroupPreview(null);
+      return;
     }
+    toast(`Applied ${reviewedName || 'group'}.`);
+    setPublishedGroup(reviewedName || 'Group');
+    setGrouping(false);
   }
 
   async function previewTransfer() {
@@ -362,7 +366,7 @@ export function ProfilesScreen({ data }: { data: WorkspaceData }) {
           </div>
           <div className="stack" style={{ gap: 6 }}>
             {data.profiles
-              .filter((entry) => (entry as ProfileWithKind).kind !== 'group')
+              .filter((entry) => entry.kind !== 'group')
               .map((entry) => (
               <label key={entry.id} className="row" style={{ gap: 8 }}>
                 <input
@@ -474,7 +478,7 @@ export function ProfilesScreen({ data }: { data: WorkspaceData }) {
                   .filter(
                     (entry) =>
                       entry.id !== transferDraft.sourceProfileId &&
-                      (entry as ProfileWithKind).kind !== 'group',
+                      entry.kind !== 'group',
                   )
                   .map((entry) => (
                     <option key={entry.id} value={entry.id}>

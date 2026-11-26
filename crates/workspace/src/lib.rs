@@ -486,7 +486,6 @@ impl Workspace {
                 )?)?)
             }
             Op::DeployPreview => {
-                self.ensure_selected_profile_not_group()?;
                 let args: DeployPreviewArgs = decode(request.args)?;
                 let revision = parse_revision(&args.at_revision)?;
                 let mode = parse_deployment_mode(&args.mode)?;
