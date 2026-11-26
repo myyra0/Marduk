@@ -1045,4 +1045,239 @@ mod tests {
 
         assert_eq!(valve_tool_app_id(client, ALIAS), Ok(None));
     }
+
+    fn resolve_v41(cache: Vec<u8>) -> Result<Option<u32>, AppInfoError> {
+        let temp = tempfile::tempdir().unwrap();
+        write_v41(temp.path(), &cache);
+        drop(cache);
+        valve_tool_app_id(temp.path(), ALIAS)
+    }
+
+    fn resolve_v42(shard: u8, cache: Vec<u8>) -> Result<Option<u32>, AppInfoError> {
+        let temp = tempfile::tempdir().unwrap();
+        write_v42_shard(temp.path(), shard, &cache);
+        drop(cache);
+        valve_tool_app_id(temp.path(), ALIAS)
+    }
+
+    fn v41_with_vdf(build: impl FnOnce(&mut Vec<u8>, &mut Strings)) -> Vec<u8> {
+        let mut strings = Strings::default();
+        let mut body = vec![0; PREFIX_V41_LEN];
+        build(&mut body, &mut strings);
+        assemble_v41(&[(REGISTRY, body)], &strings)
+    }
+
+    fn v41_with_path_fields(fields: impl FnOnce(&mut Vec<u8>, &mut Strings)) -> Vec<u8> {
+        v41_with_vdf(|out, strings| {
+            object(out, strings, "appinfo", |out, strings| {
+                object(out, strings, "extended", |out, strings| {
+                    object(out, strings, "compat_tools", |out, strings| {
+                        object(out, strings, ALIAS, |out, strings| {
+                            vdf_int32(out, strings, "appid", TOOL);
+                            vdf_string(out, strings, "to_oslist", "linux");
+                            fields(out, strings);
+                        });
+                    });
+                });
+            });
+        })
+    }
+
+    fn v41_with_duplicate_object(key: &str, closing_objects: usize) -> Vec<u8> {
+        v41_with_vdf(|out, strings| {
+            let vdf = record_vdf(&installed_record(), strings, None);
+            let insert = vdf.len() - closing_objects;
+            out.extend_from_slice(&vdf[..insert]);
+            object(out, strings, key, |_, _| {});
+            out.extend_from_slice(&vdf[insert..]);
+        })
+    }
+
+    /// Grow a complete record by adding unrelated strings inside its root.
+    fn pad_record(cache: &mut Vec<u8>, end: usize, extra: usize) {
+        const FIELD_OVERHEAD: usize = 6; // type, key index, NUL
+        let tail = cache.split_off(end - 1);
+        cache.reserve_exact(extra + tail.len());
+        let fields = extra.div_ceil(MAX_STRING + FIELD_OVERHEAD);
+        for field in 0..fields {
+            let size = extra / fields + usize::from(field < extra % fields);
+            cache.push(TYPE_STRING);
+            cache.extend_from_slice(&0u32.to_le_bytes()); // "appinfo" is an unrelated key inside the root
+            cache.resize(cache.len() + size - FIELD_OVERHEAD, b'x');
+            cache.push(0);
+        }
+        cache.extend_from_slice(&tail);
+    }
+
+    #[test]
+    fn v41_entries_cannot_cross_into_the_string_table() {
+        let mut strings = Strings::default();
+        strings.index("");
+        let body = v41_body(&installed_record(), &mut strings, None);
+        let end = HEADER_V41_LEN + 8 + body.len();
+        let mut cache = assemble_v41(&[(REGISTRY, body)], &strings);
+
+        // Start the table one byte inside the entry. The root's 0x08 close
+        // byte and the zero appid now encode count 8 and the first empty key.
+        let table = end + 4;
+        drop(cache.drain(table..table + 5));
+        cache[8..HEADER_V41_LEN].copy_from_slice(&((end - 1) as i64).to_le_bytes());
+
+        assert_eq!(resolve_v41(cache), Err(AppInfoError::Invalid));
+    }
+
+    #[test]
+    fn v42_header_must_match_the_selected_shard() {
+        let shard = shard_index(REGISTRY);
+        let results = [
+            (8, u32::from(shard.wrapping_add(1))),
+            (12, SHARD_COUNT - 1),
+            (16, 2),
+        ]
+        .map(|(offset, value)| {
+            let mut cache = v42_shard(shard, &[installed_record()]);
+            cache[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
+            resolve_v42(shard, cache)
+        });
+
+        assert_eq!(
+            results,
+            [Err(AppInfoError::Invalid); 3],
+            "shard index, shard count, app count"
+        );
+    }
+
+    #[test]
+    fn v42_unrelated_data_ranges_are_checked() {
+        let shard = shard_index(REGISTRY);
+        let other = Record::new(891_426, vec![]); // another appid in the same shard
+        let mut cache = v42_shard(shard, &[installed_record(), other]);
+        let data_size = u32_at(&cache, 32).unwrap();
+        let other_offset = HEADER_V42_LEN + 16 + SUMMARY_SIZE + 4;
+        cache[other_offset..other_offset + 4].copy_from_slice(&data_size.to_le_bytes());
+
+        assert_eq!(resolve_v42(shard, cache), Err(AppInfoError::Invalid));
+    }
+
+    #[test]
+    fn duplicate_or_wrong_typed_path_fields_are_invalid() {
+        let duplicate_from = v41_with_path_fields(|out, strings| {
+            vdf_string(out, strings, "from_oslist", "windows");
+            vdf_string(out, strings, "from_oslist", "windows");
+        });
+        let int_from = v41_with_path_fields(|out, strings| {
+            vdf_int32(out, strings, "from_oslist", 1);
+        });
+        let results = [
+            duplicate_from,
+            int_from,
+            v41_with_duplicate_object("extended", 1),
+            v41_with_duplicate_object("compat_tools", 2),
+        ]
+        .map(resolve_v41);
+
+        assert_eq!(
+            results,
+            [Err(AppInfoError::Invalid); 4],
+            "duplicate from_oslist, integer from_oslist, duplicate extended, duplicate compat_tools"
+        );
+    }
+
+    #[test]
+    fn unexpected_record_shape_is_invalid() {
+        let wrong_root = v41_with_vdf(|out, strings| object(out, strings, "other", |_, _| {}));
+        let int_root = v41_with_vdf(|out, strings| vdf_int32(out, strings, "appinfo", 1));
+        let int_extended = v41_with_vdf(|out, strings| {
+            object(out, strings, "appinfo", |out, strings| {
+                vdf_int32(out, strings, "extended", 1);
+            });
+        });
+
+        assert_eq!(
+            [wrong_root, int_root, int_extended].map(resolve_v41),
+            [Err(AppInfoError::Invalid); 3],
+            "wrong root key, integer appinfo, integer extended"
+        );
+    }
+
+    #[test]
+    fn record_and_cache_limits_are_enforced() {
+        let oversized = MAX_RECORD + 1;
+
+        let v41_result = {
+            let mut cache = v41_cache(&[installed_record()]);
+            let size_offset = HEADER_V41_LEN + 4;
+            let start = size_offset + 4;
+            let size = u32_at(&cache, size_offset).unwrap() as usize;
+            pad_record(&mut cache, start + size, oversized - size);
+            cache[size_offset..start].copy_from_slice(&(oversized as u32).to_le_bytes());
+            let table_offset = (start + oversized + 4) as i64;
+            cache[8..HEADER_V41_LEN].copy_from_slice(&table_offset.to_le_bytes());
+            resolve_v41(cache)
+        };
+
+        let v42_result = {
+            let shard = shard_index(REGISTRY);
+            let mut cache = v42_shard(shard, &[installed_record()]);
+            let size_offset = HEADER_V42_LEN + 8;
+            let size = u32_at(&cache, size_offset).unwrap() as usize;
+            let end = cache.len();
+            pad_record(&mut cache, end, oversized - size);
+            cache[size_offset..size_offset + 4].copy_from_slice(&(oversized as u32).to_le_bytes());
+            resolve_v42(shard, with_data_size(cache, oversized as u32))
+        };
+
+        let temp = tempfile::tempdir().unwrap();
+        let client = temp.path();
+        write_v41(client, &v41_cache(&[installed_record()]));
+        fs::OpenOptions::new()
+            .write(true)
+            .open(client.join("appcache/appinfo.vdf"))
+            .unwrap()
+            .set_len(MAX_CACHE + 1)
+            .unwrap();
+
+        assert_eq!(
+            [v41_result, v42_result, valve_tool_app_id(client, ALIAS)],
+            [Err(AppInfoError::Invalid); 3],
+            "v41 record limit, v42 record limit, cache limit"
+        );
+    }
+
+    #[test]
+    fn unsupported_magic_precedes_truncated_headers() {
+        let unsupported = resolve_v41(0x0756_4427u32.to_le_bytes().to_vec());
+        let v41 = resolve_v41(MAGIC_V41.to_le_bytes().to_vec());
+        let v42 = resolve_v42(shard_index(REGISTRY), MAGIC_V42.to_le_bytes().to_vec());
+
+        assert_eq!(
+            [unsupported, v41, v42],
+            [
+                Err(AppInfoError::Unsupported),
+                Err(AppInfoError::Invalid),
+                Err(AppInfoError::Unsupported),
+            ],
+            "unsupported magic, truncated v41, truncated v42"
+        );
+    }
+
+    #[test]
+    fn duplicate_to_oslist_is_invalid() {
+        let cache = v41_with_path_fields(|out, strings| {
+            vdf_string(out, strings, "from_oslist", "windows");
+            vdf_string(out, strings, "to_oslist", "linux");
+        });
+
+        assert_eq!(resolve_v41(cache), Err(AppInfoError::Invalid));
+    }
+
+    #[test]
+    fn layout_path_that_is_not_a_directory_is_invalid() {
+        let temp = tempfile::tempdir().unwrap();
+        let client = temp.path();
+        write_v41(client, &v41_cache(&[installed_record()]));
+        fs::write(client.join("appcache/appinfo"), []).unwrap();
+
+        assert_eq!(valve_tool_app_id(client, ALIAS), Err(AppInfoError::Invalid));
+    }
 }
