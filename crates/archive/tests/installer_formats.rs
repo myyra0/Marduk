@@ -263,6 +263,162 @@ fn fomod_marker_allows_one_enclosing_directory() {
 }
 
 #[test]
+fn fomod_accepts_windows_separators() {
+    let admitted = names(&[
+        "Mod/fomod/ModuleConfig.xml",
+        "Mod/payload/a.dds",
+        "Mod/payload/b.dds",
+    ]);
+    let xml = r#"<config>
+  <moduleDependencies><fileDependency file="plugins\base.esp" state="Active"/></moduleDependencies>
+  <requiredInstallFiles>
+    <file source="payload\a.dds" destination="textures\a.dds"/>
+    <file source="payload\b.dds" destination=""/>
+  </requiredInstallFiles>
+</config>"#;
+    let slash_xml = xml.replace('\\', "/");
+    assert!(parse_fomod(slash_xml.as_bytes(), &admitted).is_ok());
+    for relative in ["payload/a.dds", "textures/a.dds", "plugins/base.esp"] {
+        for invalid in [
+            r"..\escape.dds",
+            r"\absolute.dds",
+            r"C:\absolute.dds",
+            r"\\server\share\absolute.dds",
+        ] {
+            let invalid_xml = slash_xml.replace(relative, invalid);
+            assert!(
+                parse_fomod(invalid_xml.as_bytes(), &admitted).is_err(),
+                "{relative} accepted {invalid}"
+            );
+        }
+    }
+
+    assert_eq!(
+        parse_fomod(xml.as_bytes(), &admitted),
+        Ok(InstallerDefinition {
+            format: InstallerFormat::Fomod,
+            dependency: Some(Condition::And(vec![Condition::File {
+                path: path("plugins/base.esp"),
+                state: DependencyState::Active,
+            }])),
+            required_files: vec![
+                file("Mod/payload/a.dds", "textures/a.dds", 0, 0),
+                file("Mod/payload/b.dds", "b.dds", 0, 1),
+            ],
+            steps: vec![],
+        }),
+    );
+}
+
+#[test]
+fn fomod_empty_folder_source_uses_the_wrapper() {
+    let xml = br#"<config><requiredInstallFiles>
+  <folder source="" destination="extras"/>
+</requiredInstallFiles></config>"#;
+    let inputs = InstallerInputs {
+        admitted_names: names(&[
+            "Mod/textures/a.dds",
+            "outside.dds",
+            "Mod/fomod/ModuleConfig.xml",
+        ]),
+        ..InstallerInputs::default()
+    };
+    let definition = parse_fomod(xml, &inputs.admitted_names).unwrap();
+    let view = evaluate_installer(&definition, &inputs, &BTreeMap::new()).unwrap();
+    assert!(view.violations.is_empty());
+    let outputs = view.mapping.unwrap().targets_by_entry;
+    assert_eq!(
+        outputs[..2],
+        [names(&["extras/textures/a.dds"]), vec![]],
+        "strip the wrapper from the target and exclude entries outside it",
+    );
+}
+
+#[test]
+fn fomod_rejects_ambiguous_structures() {
+    let admitted = config_names();
+    let dependency =
+        r#"<moduleDependencies><fileDependency file="a.dds" state="Active"/></moduleDependencies>"#;
+    let steps = r#"<installSteps order="Explicit"><installStep name="Step"><optionalFileGroups><group name="Group" type="SelectAny"><plugins><plugin name="Option"><typeDescriptor><type name="Optional"/></typeDescriptor></plugin></plugins></group></optionalFileGroups></installStep></installSteps>"#;
+    let conditional = r#"<conditionalFileInstalls><patterns><pattern><dependencies><fileDependency file="a.dds" state="Active"/></dependencies><files><file source="a.dds" destination="conditional.dds"/></files></pattern></patterns></conditionalFileInstalls>"#;
+    let visible = r#"<visible><dependencies><fileDependency file="a.dds" state="Active"/></dependencies><fileDependency file="b.dds" state="Missing"/></visible>"#;
+    let cases = [
+        (
+            "duplicate module dependencies",
+            config(&dependency.repeat(2)),
+        ),
+        (
+            "duplicate required files",
+            config(
+                r#"<requiredInstallFiles><file source="a.dds" destination="other.dds"/></requiredInstallFiles>"#,
+            ),
+        ),
+        ("duplicate install steps", config(&steps.repeat(2))),
+        (
+            "duplicate conditional installs",
+            config(&conditional.repeat(2)),
+        ),
+        (
+            "nested visibility dependencies with a sibling predicate",
+            config(&steps.replace(
+                "<optionalFileGroups>",
+                &format!("{visible}<optionalFileGroups>"),
+            )),
+        ),
+        (
+            "conditional pattern without dependencies",
+            config(&conditional.replace(
+                r#"<dependencies><fileDependency file="a.dds" state="Active"/></dependencies>"#,
+                "",
+            )),
+        ),
+        (
+            "unknown order",
+            config(&steps.replace(r#"order="Explicit""#, r#"order="Shuffled""#)),
+        ),
+    ];
+    let failures: Vec<_> = cases
+        .into_iter()
+        .filter_map(|(case, xml)| {
+            let result = parse_fomod(xml.as_bytes(), &admitted);
+            (result != Err(InstallerError::UnsupportedInstaller)).then_some(case)
+        })
+        .collect();
+    assert!(
+        failures.is_empty(),
+        "not UnsupportedInstaller: {failures:?}"
+    );
+}
+
+#[test]
+fn fomod_validates_skipped_and_declaration_syntax() {
+    let admitted = config_names();
+    let xml = config("");
+    let failures: Vec<_> = [
+        (
+            "unquoted attribute on ignored module image",
+            config("<moduleImage path=preview.png/>"),
+        ),
+        (
+            "declaration after a comment",
+            format!(r#"<!-- before --><?xml version="1.0"?>{xml}"#),
+        ),
+        (
+            "namespace declaration in place of source",
+            xml.replace(r#"source="a.dds""#, r#"xmlns:source="a.dds""#),
+        ),
+    ]
+    .into_iter()
+    .filter_map(|(case, xml)| {
+        parse_fomod(xml.as_bytes(), &admitted)
+            .is_ok()
+            .then_some(case)
+    })
+    .collect();
+    assert!(failures.is_empty(), "accepted invalid XML: {failures:?}");
+}
+
+#[test]
 fn fomod_rejects_dtd_and_external_entities() {
     let admitted = names(&["fomod/ModuleConfig.xml", "a&b.dds"]);
     let xml = config("").replace("a.dds", "a&amp;&#x62;.dds");
@@ -398,6 +554,38 @@ fn fomod_reads_utf16_bom_and_refuses_wrong_encoding() {
 }
 
 #[test]
+fn fomod_bounds_raw_and_decoded_utf16_sizes() {
+    const MAX_BYTES: usize = 4 * 1024 * 1024;
+    let admitted = config_names();
+    let pad = |character: &str, count| config(&format!("<!--{}-->", character.repeat(count)));
+    let overhead = pad("", 0).len();
+    let raw_padding = MAX_BYTES / 2 - overhead - 1; // One UTF-16 unit for the BOM.
+    let decoded_padding = (MAX_BYTES - overhead) / 3;
+    for (character, count, boundary) in [
+        ("x", raw_padding, "raw"),
+        ("\u{800}", decoded_padding, "decoded"),
+    ] {
+        let bytes = utf16(&pad(character, count), true);
+        assert_simple_fomod(&bytes, &admitted, boundary);
+    }
+
+    let raw_over = pad("x", raw_padding + 1);
+    let raw_bytes = utf16(&raw_over, true);
+    assert!(raw_bytes.len() > MAX_BYTES && raw_over.len() <= MAX_BYTES);
+    let decoded_over = pad("\u{800}", decoded_padding + 1);
+    let decoded_bytes = utf16(&decoded_over, true);
+    assert!(decoded_bytes.len() <= MAX_BYTES && decoded_over.len() > MAX_BYTES);
+    let failures: Vec<_> = [("raw", raw_bytes), ("decoded", decoded_bytes)]
+        .into_iter()
+        .filter_map(|(boundary, bytes)| {
+            (parse_fomod(&bytes, &admitted) != Err(InstallerError::UnsupportedInstaller))
+                .then_some(boundary)
+        })
+        .collect();
+    assert!(failures.is_empty(), "did not refuse over cap: {failures:?}");
+}
+
+#[test]
 fn fomod_respects_node_depth_and_size_limits() {
     const MAX_BYTES: usize = 4 * 1024 * 1024;
     let admitted = config_names();
@@ -428,7 +616,6 @@ fn fomod_respects_node_depth_and_size_limits() {
     };
     let pad = |character: &str, count| config(&format!("<!--{}-->", character.repeat(count)));
     let comment_overhead = pad("", 0).len();
-    let decoded_padding = (MAX_BYTES - comment_overhead) / 3;
     let accepted = [
         ("depth 32", depth(29).into_bytes()),
         ("under 65,536 nodes", nodes(65_500).into_bytes()),
@@ -436,10 +623,6 @@ fn fomod_respects_node_depth_and_size_limits() {
         (
             "4 MiB source",
             pad("x", MAX_BYTES - comment_overhead).into_bytes(),
-        ),
-        (
-            "decoded UTF-16 just below 4 MiB",
-            utf16(&pad("\u{800}", decoded_padding), true),
         ),
     ];
     let rejected = [
@@ -449,10 +632,6 @@ fn fomod_respects_node_depth_and_size_limits() {
         (
             "4 MiB source plus one byte",
             pad("x", MAX_BYTES - comment_overhead + 1).into_bytes(),
-        ),
-        (
-            "decoded UTF-16 over 4 MiB",
-            utf16(&pad("\u{800}", decoded_padding + 1), true),
         ),
     ];
     for ((accepted_case, accepted), (rejected_case, rejected)) in accepted.into_iter().zip(rejected)
@@ -490,6 +669,67 @@ fn fomod_rejects_unknown_predicate_attribute() {
             &admitted
         ),
         Err(InstallerError::UnsupportedInstaller)
+    );
+}
+
+#[test]
+fn bain_two_package_archive_is_detected() {
+    let inputs = InstallerInputs {
+        admitted_names: names(&[
+            "01 Optional/textures/bonus.dds",
+            "00 Base/textures/base.dds",
+        ]),
+        ..InstallerInputs::default()
+    };
+    let detected = detect_bain(&inputs.admitted_names).unwrap();
+    let definition = detected.expect("two numbered data packages qualify as BAIN");
+    assert_eq!(definition.format, InstallerFormat::Bain);
+    for (desired, expected) in [
+        (BTreeMap::from([(id(0, 0, 0), true)]), &[][..]),
+        (
+            BTreeMap::from([(id(0, 0, 0), true), (id(0, 0, 1), true)]),
+            &["textures/bonus.dds"],
+        ),
+    ] {
+        let view = evaluate_installer(&definition, &inputs, &desired).unwrap();
+        assert!(view.violations.is_empty());
+        assert_eq!(
+            view.mapping,
+            mapping("bain", &[expected, &["textures/base.dds"]]),
+        );
+    }
+}
+
+#[test]
+fn bain_ignores_root_ancillary_directories() {
+    let inputs = InstallerInputs {
+        admitted_names: names(&[
+            "docs/readme.txt",
+            "00 Base/textures/base.dds",
+            "images/preview.png",
+            "01 Optional/textures/bonus.dds",
+            "screenshots/menu.png",
+        ]),
+        ..InstallerInputs::default()
+    };
+    let detected = detect_bain(&inputs.admitted_names).unwrap();
+    let definition = detected.expect("root ancillary files do not suppress BAIN detection");
+    let desired = BTreeMap::from([(id(0, 0, 0), true), (id(0, 0, 1), true)]);
+    let view = evaluate_installer(&definition, &inputs, &desired).unwrap();
+    assert_eq!(view.visible, [id(0, 0, 0), id(0, 0, 1)]);
+    assert!(view.violations.is_empty());
+    assert_eq!(
+        view.mapping,
+        mapping(
+            "bain",
+            &[
+                &[],
+                &["textures/base.dds"],
+                &[],
+                &["textures/bonus.dds"],
+                &[]
+            ],
+        ),
     );
 }
 
