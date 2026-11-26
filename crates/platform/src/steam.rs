@@ -926,8 +926,10 @@ pub fn verify_proton_route(route: &ProtonRoute, probe: &SteamProbe) -> Result<()
             }
             // The runtime named by the current tool manifest must still be the
             // recorded one; a replacement runtime is never adopted.
-            match runtime_dir(&route.client_root, &route.tool_dir, &libraries) {
-                Ok(current) if current == route.runtime_dir => {}
+            let current = runtime_dir(&route.client_root, &route.tool_dir, &libraries)
+                .map_err(|_| ProtonError::RuntimeUnavailable)?;
+            match (current.canonicalize(), route.runtime_dir.canonicalize()) {
+                (Ok(current), Ok(recorded)) if current == recorded => {}
                 _ => return Err(ProtonError::RuntimeUnavailable),
             }
         }
