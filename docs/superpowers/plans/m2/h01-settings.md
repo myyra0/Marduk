@@ -1,7 +1,8 @@
 # M2-H01 settings/plugin transfer: frozen oracle
 
-**Status:** implemented and accepted at `5961b28`; the residuals below remain, including the
-composed Windows capture/restore route that is still `not run`. Sol-authored oracle, source-checked
+**Status:** implemented and accepted at `5961b28`; the residuals below remain, including the Windows
+Workspace/client composed capture/restore route that is still `not run` (the core engine and journal
+executed at `de6b43c`). Sol-authored oracle, source-checked
 against legacy `08fe1a481`, libloadorder `c9ea87f`, MO2 `4ba22f0` and the repo contracts. Worker:
 `opencode-go/deepseek-v4.1-flash#high`; independent risk review by Sol.
 

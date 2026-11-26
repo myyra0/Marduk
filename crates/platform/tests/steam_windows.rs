@@ -38,6 +38,19 @@ fn known_folder(id: &windows_sys::core::GUID) -> PathBuf {
     path
 }
 
+/// Removes both disposable leaves even if an assertion panics mid-test.
+struct LeafDirs {
+    plugins: PathBuf,
+    ini: PathBuf,
+}
+
+impl Drop for LeafDirs {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.plugins);
+        let _ = fs::remove_dir_all(&self.ini);
+    }
+}
+
 #[test]
 #[ignore = "requires the installed Steam client and writes two disposable leaf directories"]
 fn registry_client_root_and_known_folder_settings_resolve() {
@@ -83,25 +96,26 @@ fn registry_client_root_and_known_folder_settings_resolve() {
     // Windows settings are resolved from the known folders, not the Proton
     // prefix, so the synthetic leaf exercises FOLDERID_LocalAppData and
     // FOLDERID_Documents with the same inputs a registration would use.
-    let local = known_folder(&FOLDERID_LocalAppData);
-    let documents = known_folder(&FOLDERID_Documents);
-    let plugins = local.join(LEAF);
-    let ini = documents.join("My Games").join(LEAF);
-    let cleanup = || {
-        let _ = fs::remove_dir_all(&plugins);
-        let _ = fs::remove_dir_all(&ini);
+    let leaves = LeafDirs {
+        plugins: known_folder(&FOLDERID_LocalAppData).join(LEAF),
+        ini: known_folder(&FOLDERID_Documents)
+            .join("My Games")
+            .join(LEAF),
     };
-    cleanup();
-    fs::create_dir_all(&plugins).unwrap();
-    fs::create_dir_all(&ini).unwrap();
+    let _ = fs::remove_dir_all(&leaves.plugins);
+    let _ = fs::remove_dir_all(&leaves.ini);
+    fs::create_dir_all(&leaves.plugins).unwrap();
+    fs::create_dir_all(&leaves.ini).unwrap();
 
     let resolved = settings_paths(&steamapps, APP_ID, LEAF)
         .expect("both verified settings directories resolve");
-    assert_eq!(resolved.plugins, plugins);
-    assert_eq!(resolved.ini, ini);
+    assert_eq!(resolved.plugins, leaves.plugins);
+    assert_eq!(resolved.ini, leaves.ini);
 
     // A missing directory is reported as unavailable, never substituted.
-    fs::remove_dir_all(&plugins).unwrap();
+    fs::remove_dir_all(&leaves.plugins).unwrap();
     assert!(settings_paths(&steamapps, APP_ID, LEAF).is_none());
-    cleanup();
+    fs::create_dir_all(&leaves.plugins).unwrap();
+    fs::remove_dir_all(&leaves.ini).unwrap();
+    assert!(settings_paths(&steamapps, APP_ID, LEAF).is_none());
 }

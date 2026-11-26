@@ -16,7 +16,7 @@ page records what is delivered, what is open, and where the evidence lives.
 | V01 | Linux private view and Steam/Proton managed route | route implemented `93a8392`, synthetic tests and Sol PASS; real installed launch open |
 | V02 | Windows USVFS connector | connector accepted `e318d5b`; installed game/tool/capture rows open |
 | A01 | Desktop transport, CLI and installed acceptance | functional clients wired `77288f1`; plugin/full-settings `69631fe`; installed shell/plugin panel smoke `6256986`, plugin panel capture `0152da0`; visual reference open |
-| H01-settings | Full `plugins.txt`/INI transfer, save-back and recovery | accepted `5961b28`; Linux/Btrfs/tmpfs executed; Windows deploy/restore + native INI read/profile-write primitives `431969b`; composed capture route not run |
+| H01-settings | Full `plugins.txt`/INI transfer, save-back and recovery | accepted `5961b28`; Linux/Btrfs/tmpfs executed; Windows deploy/restore + native primitives at `431969b`; composed core capture/restore engine `de6b43c`; Workspace/client route not run |
 | D01 | Historical copy/settings reference | superseded as written; settings section carried by H01 |
 | L01 | Running-game guard | observation guard carried by H01/A01 |
 
