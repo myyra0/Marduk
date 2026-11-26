@@ -19,6 +19,10 @@
 //! - Every ordered member must supply a source and a non-zero token, and no
 //!   source may be foreign or duplicated.
 
+use std::collections::{BTreeMap, BTreeSet};
+
+use sha2::{Digest, Sha256};
+
 use crate::ids::{MemberId, ModId, ProfileId, ProfileRevision};
 use crate::targets::TargetFile;
 
@@ -157,6 +161,162 @@ pub enum GroupError {
 /// [`GroupError`] before merging when the spec or sources are not one complete,
 /// unique, non-nested set of member profiles.
 pub fn compose_group(group: &GroupSpec, members: &[GroupSource]) -> Result<GroupView, GroupError> {
-    let _ = (group, members);
-    unimplemented!("profile group composition is frozen but not implemented")
+    let mut declared = BTreeSet::new();
+    for profile in &group.members {
+        if *profile == group.group {
+            return Err(GroupError::NestedGroup { profile: *profile });
+        }
+        if !declared.insert(*profile) {
+            return Err(GroupError::DuplicateMember { profile: *profile });
+        }
+    }
+    for key in &group.exclusions {
+        if !declared.contains(&key.profile) {
+            return Err(GroupError::ForeignExclusion { key: *key });
+        }
+    }
+
+    // Index supplied sources by profile, refusing anything outside the declared
+    // members or supplied twice, before any row is looked at.
+    let mut by_profile: BTreeMap<ProfileId, usize> = BTreeMap::new();
+    for (index, source) in members.iter().enumerate() {
+        if !declared.contains(&source.profile) {
+            return Err(GroupError::ForeignSource {
+                profile: source.profile,
+            });
+        }
+        if by_profile.insert(source.profile, index).is_some() {
+            return Err(GroupError::DuplicateSource {
+                profile: source.profile,
+            });
+        }
+    }
+    let zero = ProfileRevision::from_bytes([0u8; 32]);
+    for profile in &group.members {
+        let index = by_profile
+            .get(profile)
+            .ok_or(GroupError::MissingSource { profile: *profile })?;
+        if members[*index].revision == zero {
+            return Err(GroupError::MissingToken { profile: *profile });
+        }
+    }
+
+    // Exclusions are removed before merging, then every remaining row is placed
+    // in declared profile order and its own document order.
+    let excluded: BTreeSet<GroupMemberKey> = group.exclusions.iter().copied().collect();
+    let mut placed = Vec::new();
+    let mut identities = BTreeSet::new();
+    for profile in &group.members {
+        let source = &members[by_profile[profile]];
+        for row in &source.rows {
+            let key = GroupMemberKey {
+                profile: *profile,
+                member: row.member,
+            };
+            if excluded.contains(&key) {
+                continue;
+            }
+            if !identities.insert(key) {
+                return Err(GroupError::DuplicateRow { key });
+            }
+            placed.push((key, row));
+        }
+    }
+
+    // One merged row per ModId. Its owner is the first enabled occurrence in
+    // placement order, or the first listed occurrence when all are disabled.
+    let mut primary: BTreeMap<ModId, (GroupMemberKey, bool)> = BTreeMap::new();
+    for (key, row) in &placed {
+        let replace = match primary.get(&row.mod_id) {
+            None => true,
+            Some((_, enabled)) => !*enabled && row.enabled,
+        };
+        if replace {
+            primary.insert(row.mod_id, (*key, row.enabled));
+        }
+    }
+
+    let mut entries = Vec::with_capacity(placed.len());
+    for (key, row) in &placed {
+        let (owner, owner_enabled) = primary[&row.mod_id];
+        let is_owner = *key == owner;
+        if !is_owner && key.profile != owner.profile {
+            continue;
+        }
+        let enabled = if is_owner { owner_enabled } else { row.enabled };
+        let status = if !enabled {
+            GroupEntryStatus::Disabled
+        } else if !row.available {
+            GroupEntryStatus::Missing
+        } else {
+            GroupEntryStatus::Active
+        };
+        entries.push(GroupEntry {
+            owner: *key,
+            mod_id: row.mod_id,
+            name: row.name.clone(),
+            status,
+            files: row.files.clone(),
+        });
+    }
+
+    // Only an enabled, present entry can claim a target; the last eligible one
+    // in merged order wins, as with ordinary profile order.
+    let mut winners: BTreeMap<(String, String), GroupWinner> = BTreeMap::new();
+    for entry in &entries {
+        if entry.status != GroupEntryStatus::Active {
+            continue;
+        }
+        for file in &entry.files {
+            winners.insert(
+                (
+                    file.root.as_str().to_owned(),
+                    file.relative.as_str().to_owned(),
+                ),
+                GroupWinner {
+                    target: file.clone(),
+                    owner: entry.owner,
+                },
+            );
+        }
+    }
+
+    Ok(GroupView {
+        group: group.group,
+        entries,
+        winners: winners.into_values().collect(),
+        digest: group_digest(group, members),
+    })
+}
+
+/// A digest over the group spec and every ordered member's content token.
+/// Display text, row metadata and inventory never contribute: a rename or a
+/// reorder inside one unchanged document keeps the same reviewed generation.
+fn group_digest(group: &GroupSpec, members: &[GroupSource]) -> GroupDigest {
+    let mut by_profile: BTreeMap<ProfileId, &GroupSource> = BTreeMap::new();
+    for source in members {
+        by_profile.insert(source.profile, source);
+    }
+    let mut hasher = Sha256::new();
+    hasher.update(b"marduk-profile-group-v1");
+    hasher.update([0u8]);
+    hasher.update(group.group.get().to_le_bytes());
+    hasher.update((group.members.len() as u64).to_le_bytes());
+    for profile in &group.members {
+        hasher.update(profile.get().to_le_bytes());
+        let revision = by_profile
+            .get(profile)
+            .map(|source| source.revision)
+            .unwrap_or(ProfileRevision::from_bytes([0u8; 32]));
+        hasher.update(revision.as_bytes());
+    }
+    let mut exclusions: Vec<GroupMemberKey> = group.exclusions.clone();
+    exclusions.sort();
+    exclusions.dedup();
+    hasher.update((exclusions.len() as u64).to_le_bytes());
+    for key in exclusions {
+        hasher.update(key.profile.get().to_le_bytes());
+        hasher.update(key.member.get().to_le_bytes());
+    }
+    GroupDigest::from_bytes(hasher.finalize().into())
 }
