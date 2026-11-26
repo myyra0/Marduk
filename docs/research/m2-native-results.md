@@ -356,3 +356,113 @@ Log: `C:\marduk\final-suite.log` (local copy `/tmp/opencode/final-suite.log`).
 | --- | --- |
 | `cargo check --workspace --all-targets --locked` | `EXIT=0`; Windows-only `native_deployment` and `settings_windows` targets compile. |
 | `cargo test --workspace --locked --no-fail-fast` | `EXIT=0`; no suite failed. `settings_windows_two_volumes` ignored (no `D:`); `m2_settings` reports 0 tests (Linux-only suite). |
+
+## Unblocked Windows non-launch lane (2026-11-26)
+
+Recorded at `de6b43c` on `win10-ltsc` (Windows 10 19045, native NTFS). The commit adds two ignored
+Windows tests and changes no product code. Source was synced with `git archive HEAD` after removing
+`C:\marduk\crates`; `CARGO_INCREMENTAL=0` and `CARGO_PROFILE_DEV_DEBUG=0` were set for space, as in
+the earlier Windows lanes. No game was installed or launched, and no Steam account was used. The
+settings fixture was a disposable `tempfile` tree on `C:` and the game fixture a disposable
+`tempfile` tree on the reattached 2 GiB `D:` VHD (`MardukD`).
+
+### G01 Windows Steam and settings resolution
+
+The official client installer was downloaded from
+`https://cdn.akamai.steamstatic.com/client/installer/SteamSetup.exe` (2,380,800 bytes) and run
+silently:
+
+```
+SteamSetup.exe /S
+INSTALL_EXIT=0
+```
+
+The first client launch completed its self-update (`Steam.exe` `FileVersion 10.41.26.25`,
+`ProductVersion 01.00.00.02`) and wrote the registry value:
+
+```
+HKCU\Software\Valve\Steam\SteamPath    REG_SZ    c:/program files (x86)/steam
+```
+
+No login occurred, so the client created no `steamapps` library and no game is present. The new test
+uses a synthetic `steamapps` tree for manifest discovery and creates two uniquely named disposable
+leaf directories under the real known folders for the settings check:
+
+```
+cargo test -p marduk-platform --test steam_windows --locked -- --ignored --test-threads=1
+test registry_client_root_and_known_folder_settings_resolve ... ok
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 filtered out; finished in 0.01s
+```
+
+Observed results:
+
+- `client_roots()` returned `c:/program files (x86)/steam` and the root contains `steam.exe`.
+- `scan_libraries` over the synthetic client root read `appmanifest_489830.acf`, reported one
+  `SteamInstall` at `steamapps\common\Skyrim Special Edition`, and reported no issue. The synthetic
+  `compatdata/489830/pfx` tree was present but never executed.
+- `settings_paths` resolved the created `%LOCALAPPDATA%\Marduk G01 Synthetic Settings` and
+  `<Documents>\My Games\Marduk G01 Synthetic Settings` leaves through `FOLDERID_LocalAppData` and
+  `FOLDERID_Documents`; removing the plugin leaf made it return `None` instead of substituting.
+  On Windows the settings roles come from the known folders, not from the Proton prefix.
+
+Rows moved from `not run` to passed: the registry `SteamPath` read, `client_roots()` against an
+installed Windows client, both `FOLDERID_LocalAppData` and `FOLDERID_Documents` resolution, and
+`settings_paths()` against a verified synthetic tree. The test is `#[ignore]`d because it needs the
+installed client; the full workspace run below therefore reports it ignored. Still `not run`: a real
+Skyrim install in a Windows Steam library, a live Skyrim settings directory, and any Windows game or
+settings write. Logs: `/tmp/opencode/g01-steam-win.log` (copy of `C:\marduk\g01-steam-win.log`).
+
+### Windows composed settings capture/restore
+
+A second new ignored test drives a full settings plan and generation through the existing core
+preview/journal seam, then Restore through the same journal. It uses `NativeEffects` in the internal
+`Copy` proof mode; settings and app data are on `C:`, the game fixture on `D:`.
+
+```
+cargo test -p marduk-storage --test settings_windows settings_windows_composed_capture_restore --locked -- --ignored --test-threads=1
+test settings_windows_composed_capture_restore ... ok
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 filtered out; finished in 0.28s
+```
+
+The test builds a profile through `Catalog`, reviews `PluginSettings` plus two `GameIni` files with
+`preview_deployment_with_settings`, and commits the plan with `commit_deployment`. It then edits one
+live INI, deletes the other, and cuts Restore before the third public effect. Observed:
+
+- Restore captured the edited live INI into the deployed profile and recorded the deleted INI as
+  absence before the first live restore write.
+- The cut left the plugin restore and one INI restore effect done; the profile already held the
+  edited bytes and absence.
+- A fresh journal and port completed `recover_pending` without recapturing the restored live INI:
+  the profile still held the game-edited bytes, the deleted INI stayed absent in the profile, and
+  both live originals were restored.
+
+This is the composed engine and journal route, not the Workspace/client route: `ModeMatrix` gives
+Windows no physical deploy mode, so `deploy_preview` cannot construct this generation there. The
+Workspace/client composed route therefore remains `not run` on Windows, as do a real game tree and
+real settings. The row moved for the composed core preview/commit/restore and capture ordering only;
+this is not an M2 acceptance claim and authorises no client availability or game write. Log:
+`/tmp/opencode/settings-composed-win.log` (copy of `C:\marduk\settings-composed-win.log`).
+
+### Full Windows workspace
+
+```
+cargo test --workspace --locked
+EXIT=0
+```
+
+All 73 suite result lines reported `test result: ok`; no suite failed. The two new tests appear as
+ignored in this run (they were run explicitly above), as do the existing `D:`-dependent
+`settings_windows_two_volumes` and Windows deployment witnesses. Log:
+`/tmp/opencode/m2-unblocked-windows.log` (copy of `C:\marduk\m2-unblocked-windows.log`).
+
+### Local verification
+
+Run on the Linux host at the same commit:
+
+| Command | Result |
+| --- | --- |
+| `cargo test --locked --workspace` | `EXIT=0`; every suite `test result: ok`, 0 failed. The Windows-only tests are not compiled here. Log: `/tmp/opencode/m2-unblocked-local.log`. |
+| `cargo fmt --all --check` | exit 0 |
+| `git diff --check` | exit 0 |
+
+No availability row moves from the local Linux run, and no M2 acceptance follows from this lane.
