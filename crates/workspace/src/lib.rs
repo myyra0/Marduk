@@ -16,7 +16,6 @@ mod deploy;
 mod errors;
 mod folders;
 mod installations;
-#[allow(dead_code)] // Request shapes are the decode oracle until the operations land.
 mod installers;
 mod launch;
 mod profiles;
@@ -42,7 +41,7 @@ pub(crate) use settings::{MAX_PLUGIN_RECORD_BYTES, read_plugin_header};
 pub use wire::*;
 
 use marduk_core::deployment::{DeploymentMode, OperationId, Phase, PlanId, StepEvent};
-use marduk_core::ids::{MemberId, ProfileRevision};
+use marduk_core::ids::{MemberId, ProfileId, ProfileRevision};
 use marduk_core::import::{ImportId, ImportTarget};
 use marduk_games::{DEFAULT_GAME_KEY, GameDefinition, GameTarget, definition};
 use marduk_storage::Catalog;
@@ -261,6 +260,7 @@ pub struct Workspace {
     proof: proof::ProofHooks,
     selections: SelectionStore,
     reconciliation: Reconciliation,
+    installer_sessions: installers::InstallerSessions,
 }
 
 impl Workspace {
@@ -290,6 +290,7 @@ impl Workspace {
             proof: proof::ProofHooks::default(),
             selections: SelectionStore::new(),
             reconciliation,
+            installer_sessions: installers::InstallerSessions::default(),
         })
     }
 
@@ -418,23 +419,27 @@ impl Workspace {
             Op::ProfileView => {
                 let args: ProfileArgs = decode(request.args)?;
                 let profile = parse_id(&args.profile_id)?;
-                Ok(json(self.profile_result(profile)?)?)
+                let view = self.profile_result(profile)?;
+                self.profile_view_value(view)
             }
             Op::SelectProfile => {
                 let args: SelectProfileArgs = decode(request.args)?;
                 let installation = parse_id(&args.installation_id)?;
                 let profile = parse_id(&args.profile_id)?;
-                Ok(json(self.select_profile(installation, profile)?)?)
+                let view = self.select_profile(installation, profile)?;
+                self.profile_view_value(view)
             }
             Op::CreateProfile => {
                 let args: CreateProfileArgs = decode(request.args)?;
                 let installation = parse_id(&args.installation_id)?;
-                Ok(json(self.create_profile(installation, &args.name)?)?)
+                let view = self.create_profile(installation, &args.name)?;
+                self.profile_view_value(view)
             }
             Op::CopyProfile => {
                 let args: CopyProfileArgs = decode(request.args)?;
                 let profile = parse_id(&args.profile_id)?;
-                Ok(json(self.copy_profile(profile, &args.name)?)?)
+                let view = self.copy_profile(profile, &args.name)?;
+                self.profile_view_value(view)
             }
             Op::EditProfile => {
                 let args: EditProfileArgs = decode(request.args)?;
@@ -449,7 +454,8 @@ impl Workspace {
             Op::EditModlist => {
                 let args: EditModlistArgs = decode(request.args)?;
                 let profile = parse_id(&args.profile_id)?;
-                Ok(json(self.edit_modlist(profile, &args.at, args.edit)?)?)
+                let view = self.edit_modlist(profile, &args.at, args.edit)?;
+                self.profile_view_value(view)
             }
             Op::PluginView => {
                 let args: PluginViewArgs = decode(request.args)?;
@@ -541,6 +547,24 @@ impl Workspace {
     /// it, so a client cannot redirect the loaded runtime.
     pub fn set_usvfs_artifacts(&mut self, directory: PathBuf) {
         self.usvfs_artifacts = Some(directory);
+    }
+
+    /// Serialize a profile view. `profile.revision` mirrors the profile token a
+    /// publication receipt carries, so a client can compare both without a
+    /// second read; the header's own document token stays in `profile.at`.
+    fn profile_view_value(&mut self, view: ProfileView) -> Result<Value, WireError> {
+        let profile = parse_id(&view.profile.id)?;
+        let revision = Value::String(
+            self.catalog
+                .profile_token(ProfileId::new(profile))
+                .map_err(import_error)?
+                .to_hex(),
+        );
+        let mut value = json(view)?;
+        if let Some(header) = value.get_mut("profile").and_then(Value::as_object_mut) {
+            header.insert("revision".to_owned(), revision);
+        }
+        Ok(value)
     }
 }
 

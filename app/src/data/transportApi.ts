@@ -114,13 +114,6 @@ function unsupported(domain: string): never {
   );
 }
 
-function unsupportedInstaller(): never {
-  throw new WorkspaceRequestError(
-    'UnsupportedInstaller',
-    'installer sessions are not implemented yet; nothing was published.',
-  );
-}
-
 export type ProjectionInput = {
   status: WorkspaceStatus;
   installations: ListedInstallation[];
@@ -888,32 +881,47 @@ export function createTransportApi(transport: WorkspaceTransport): WorkspaceApi 
       return renderState(imported);
     },
 
-    async installerOpen() {
-      return unsupportedInstaller();
+    async installerOpen(selectionId, profileId, at) {
+      return resultOf(
+        await transport.installerOpen(selectionId, profileId, at),
+        'installer open',
+      );
     },
 
-    async installerGet() {
-      return unsupportedInstaller();
+    async installerGet(sessionId) {
+      return resultOf(await transport.installerGet(sessionId), 'installer get');
     },
 
-    async installerUpdate() {
-      return unsupportedInstaller();
+    async installerUpdate(sessionId, at, option, desired) {
+      return resultOf(
+        await transport.installerUpdate(sessionId, at, option, desired),
+        'installer update',
+      );
     },
 
-    async installerResume() {
-      return unsupportedInstaller();
+    async installerResume(profileId, draftId, selectionId) {
+      return resultOf(
+        await transport.installerResume(profileId, draftId, selectionId),
+        'installer resume',
+      );
     },
 
-    async installerPreview() {
-      return unsupportedInstaller();
+    async installerPreview(sessionId, at, targets) {
+      return resultOf(
+        await transport.installerPreview(sessionId, at, targets),
+        'installer preview',
+      );
     },
 
-    async installerApply() {
-      return unsupportedInstaller();
+    async installerApply(planId) {
+      return resultOf(await transport.installerApply(planId), 'installer apply');
     },
 
-    async installerClose() {
-      return unsupportedInstaller();
+    async installerClose(sessionId, at) {
+      return resultOf(
+        await transport.installerClose(sessionId, at),
+        'installer close',
+      );
     },
 
     async installDownload(_id) {

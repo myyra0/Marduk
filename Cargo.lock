@@ -502,10 +502,12 @@ version = "0.1.0"
 dependencies = [
  "dirs",
  "libc",
+ "marduk-archive",
  "marduk-core",
  "marduk-games",
  "marduk-platform",
  "marduk-storage",
+ "quick-xml",
  "rusqlite",
  "serde",
  "serde_json",
