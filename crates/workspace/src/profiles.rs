@@ -168,8 +168,8 @@ impl Workspace {
         Ok(())
     }
 
-    /// Only a missing `group.toml` means "not a group". A read or schema
-    /// failure is reported instead of classifying the profile as a normal one.
+    /// Only `InvalidRequest` (no readable `group.toml`) means "not a group".
+    /// A stat failure may read as absent; schema/document failures propagate.
     fn is_group(&mut self, profile: u64) -> Result<bool, WireError> {
         match self.catalog.group_view(profile) {
             Ok(_) => Ok(true),
@@ -448,7 +448,7 @@ impl Workspace {
         if !plan.missing.is_empty() {
             return Err(WireError::new(Code::MissingPrerequisite));
         }
-        self.revalidate_group_inventory(&plan.revisions, &plan.inventory)?;
+        self.revalidate_group_inventory(&plan.inventory)?;
         let record = match plan.kind {
             GroupPlanKind::Create { name, members } => self
                 .catalog
@@ -565,7 +565,8 @@ impl Workspace {
                     .apply_profile_transfer(&reviewed.plan)
                     .map_err(transfer_error)?;
                 self.plans.transfers.remove(&id);
-                transfer_outcome(applied)
+                let outcome = transfer_outcome(applied)?;
+                self.mark_transfer_outcome(outcome)
             }
             ProfileTransferApplyAction::Finish { pending } => {
                 let pending = storage_pending(&pending)?;
@@ -580,11 +581,21 @@ impl Workspace {
                     .catalog
                     .finish_profile_transfer(&pending)
                     .map_err(transfer_error)?;
-                Ok(ProfileTransferOutcome::Complete {
+                self.mark_transfer_outcome(ProfileTransferOutcome::Complete {
                     target: profile_view_dto(target),
                 })
             }
         }
+    }
+
+    fn mark_transfer_outcome(
+        &mut self,
+        mut outcome: ProfileTransferOutcome,
+    ) -> Result<ProfileTransferOutcome, WireError> {
+        if let ProfileTransferOutcome::Complete { target } = &mut outcome {
+            self.mark_group(&mut target.profile.kind, &target.profile.id)?;
+        }
+        Ok(outcome)
     }
 
     /// Every durable target-committed/source-pending receipt of one installation.
@@ -599,11 +610,11 @@ impl Workspace {
         Ok(records.iter().map(pending_dto).collect())
     }
 
-    /// Re-read every reviewed member profile through storage's live inventory
-    /// walker. A changed path set or a vanished folder refuses the plan.
+    /// Re-read only profiles that contribute a reviewed active row through
+    /// storage's live inventory walker. A profile whose reviewed rows are all
+    /// missing or excluded has no active inventory to compare.
     fn revalidate_group_inventory(
         &mut self,
-        revisions: &BTreeMap<u64, ProfileRevision>,
         inventory: &BTreeMap<(u64, u64), Vec<String>>,
     ) -> Result<(), WireError> {
         let mut by_profile: BTreeMap<u64, Vec<(u64, &Vec<String>)>> = BTreeMap::new();
@@ -613,18 +624,15 @@ impl Workspace {
                 .or_default()
                 .push((*mod_id, expected));
         }
-        for profile in revisions.keys() {
+        for (profile, rows) in by_profile {
             let inputs = self
                 .catalog
-                .deployment_inputs(ProfileId::new(*profile))
+                .deployment_inputs(ProfileId::new(profile))
                 .map_err(|_| WireError::new(Code::StalePlan))?;
-            let Some(rows) = by_profile.get(profile) else {
-                continue;
-            };
             for (mod_id, expected) in rows {
                 let mut actual: Vec<String> = inputs
                     .manifests
-                    .get(&ModId::new(*mod_id))
+                    .get(&ModId::new(mod_id))
                     .map(|files| {
                         files
                             .iter()
@@ -633,7 +641,7 @@ impl Workspace {
                     })
                     .unwrap_or_default();
                 actual.sort();
-                if actual != **expected {
+                if actual != *expected {
                     return Err(WireError::new(Code::StalePlan));
                 }
             }

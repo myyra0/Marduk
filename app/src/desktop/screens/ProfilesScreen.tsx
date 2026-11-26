@@ -504,7 +504,11 @@ export function ProfilesScreen({ data }: { data: WorkspaceData }) {
           <button
             type="button"
             className="btn btn--primary"
-            disabled={!approved || publishedGroup !== null}
+            disabled={
+              !approved ||
+              publishedGroup !== null ||
+              groupPreview.counts.missingOwners > 0
+            }
             onClick={() => void applyGroup()}
           >
             Apply group
