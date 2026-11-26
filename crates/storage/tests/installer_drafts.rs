@@ -7,6 +7,7 @@ mod zip_fixture;
 use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io::{Cursor, Read, Seek};
+use std::panic::{AssertUnwindSafe, catch_unwind, panic_any};
 use std::path::{Path, PathBuf};
 
 use marduk_archive::installers::{detect_fomod_marker, parse_fomod};
@@ -23,6 +24,7 @@ use marduk_storage::installer_drafts::{
     InstallerChildResult, InstallerChildren, InstallerDraft, InstallerPlanSource, InstallerScope,
     ReviewedInstallerPlan,
 };
+use marduk_storage::library::ModlistEdit;
 use rusqlite::Connection;
 use sha2::{Digest, Sha256};
 use zip_fixture::{ClassicZip, Record};
@@ -59,6 +61,10 @@ fn fomod(b: &[u8], file_dependency: bool) -> Vec<u8> {
     } else {
         ""
     };
+    fomod_with_dependencies(b, dependency)
+}
+
+fn fomod_with_dependencies(b: &[u8], dependency: &str) -> Vec<u8> {
     let xml = MODULE.replace("{dependency}", dependency);
     ClassicZip::new(&[
         Record::file(b"fomod/ModuleConfig.xml", xml.as_bytes()),
@@ -742,4 +748,305 @@ fn close_keeps_receipts_and_refuses_inflight() {
         catalog.profile_token(scope(1).profile).unwrap(),
         receipt.revision
     );
+}
+
+#[test]
+fn predicate_merge_is_case_insensitive() {
+    let Some((_root, mut catalog)) = fixture() else {
+        return;
+    };
+    let owner = scope(1);
+    install_prior(&mut catalog, "Disabled", "Textures/X.dds", b"disabled\n");
+    install_prior(&mut catalog, "Enabled", "textures/x.dds", b"enabled\n");
+    let snapshot = catalog.snapshot(owner.profile).unwrap();
+    let [disabled, enabled] = snapshot.members.as_slice() else {
+        panic!("expected two contributors: {snapshot:?}");
+    };
+    let at = catalog
+        .profile_view(owner.profile.get())
+        .unwrap()
+        .modlist_at;
+    catalog
+        .edit_modlist(
+            owner.profile.get(),
+            &at,
+            ModlistEdit::SetEnabled {
+                member_ids: vec![disabled.id.get()],
+                enabled: false,
+            },
+        )
+        .unwrap();
+    let disabled_path = catalog.mod_path_for(disabled.mod_id.get()).unwrap();
+    let enabled_path = catalog.mod_path_for(enabled.mod_id.get()).unwrap();
+    fs::write(disabled_path.join("Textures/OnlyDisabled.dds"), b"only\n").unwrap();
+
+    let archive = fomod_with_dependencies(
+        b"b\n",
+        r#"<moduleDependencies operator="And">
+          <fileDependency file="TEXTURES/X.dds" state="Active"/>
+          <fileDependency file="textures/onlydisabled.dds" state="Inactive"/>
+        </moduleDependencies>"#,
+    );
+    let original = save(&mut catalog, owner, &archive, B);
+    let mut files = None;
+    let (_, view) = accepted(catalog.resume_installer_draft(
+        original.key,
+        PARSER_VERSION,
+        None,
+        |reader, profile, choices| {
+            let mut files_by_key: Vec<_> = profile
+                .files
+                .iter()
+                .map(|(path, active)| (path.as_str().to_ascii_lowercase(), *active))
+                .collect();
+            files_by_key.sort();
+            files = Some(files_by_key);
+            reevaluate(reader, profile, choices)
+        },
+    ));
+
+    let disabled_x = disabled_path.join("Textures/X.dds");
+    fs::remove_file(&disabled_x).unwrap();
+    let without_disabled_x = save(&mut catalog, owner, &archive, B);
+    assert_eq!(
+        without_disabled_x.profile_revision,
+        original.profile_revision
+    );
+    assert_ne!(without_disabled_x.files_seal, original.files_seal);
+    fs::write(disabled_x, b"disabled\n").unwrap();
+    fs::remove_file(enabled_path.join("textures/x.dds")).unwrap();
+    let without_enabled_x = save(&mut catalog, owner, &archive, B);
+    assert_eq!(
+        without_enabled_x.profile_revision,
+        original.profile_revision
+    );
+    assert_ne!(without_enabled_x.files_seal, original.files_seal);
+
+    assert_eq!(
+        files.unwrap(),
+        [
+            ("textures/onlydisabled.dds".into(), false),
+            ("textures/x.dds".into(), true)
+        ]
+    );
+    assert!(view.violations.is_empty(), "{:?}", view.violations);
+    assert!(view.mapping.is_some());
+}
+
+fn fail_b_after_publication_intent(root: &Path) -> Connection {
+    let db = Connection::open(root.join("catalog.sqlite3")).unwrap();
+    // Registration follows the durable intent and payload move, but precedes
+    // modlist publication and the success receipt.
+    db.execute_batch(
+        "CREATE TRIGGER fail_b_registration BEFORE INSERT ON mods
+         WHEN EXISTS (SELECT 1 FROM imports
+                      WHERE mod_id = NEW.id AND display_name = 'B' AND publication = 'intended')
+         BEGIN SELECT RAISE(ABORT, 'synthetic post-intent refusal'); END;",
+    )
+    .unwrap();
+    db
+}
+
+fn assert_a_committed_b_intended(db: &Connection) {
+    let mut query = db
+        .prepare("SELECT display_name, publication, result_revision IS NOT NULL FROM imports ORDER BY id")
+        .unwrap();
+    let rows: Vec<_> = query
+        .query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, bool>(2)?,
+            ))
+        })
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(
+        rows,
+        [
+            ("A".into(), "intended".into(), true),
+            ("B".into(), "intended".into(), false)
+        ]
+    );
+}
+
+#[test]
+fn intent_without_receipt_is_not_reported_failed() {
+    let Some((root, mut catalog)) = fixture() else {
+        return;
+    };
+    let owner = scope(1);
+    let archive = children_zip();
+    let review = accepted(catalog.preview_installer_plan(
+        InstallerPlanSource::Admitted {
+            scope: owner,
+            expected_revision: catalog.profile_token(owner.profile).unwrap(),
+            archive_sha256: Sha256::digest(&archive).into(),
+            input: &mut archive.as_slice(),
+        },
+        InstallerChildren::Independent(vec![
+            child(0, append("A")),
+            child(1, append("B")),
+            child(2, append("C")),
+        ]),
+    ));
+    let db = fail_b_after_publication_intent(root.path());
+    let first = catalog.apply_installer_plan(review.key);
+    assert_a_committed_b_intended(&db);
+
+    db.execute_batch("DROP TRIGGER fail_b_registration")
+        .unwrap();
+    drop(catalog);
+    let mut catalog = Catalog::open(root.path()).unwrap();
+    let outcome = catalog.installer_plan_outcome(review.key);
+    let retry = catalog.apply_installer_plan(review.key);
+    assert_a_committed_b_intended(&db);
+    assert_eq!(catalog.snapshot(owner.profile).unwrap().members.len(), 1);
+    let uncertain = DraftError::Import(ImportError::ImportNotPrepared);
+    assert_eq!(
+        (first, outcome, retry),
+        (
+            Err(uncertain.clone()),
+            Err(uncertain.clone()),
+            Err(uncertain)
+        )
+    );
+}
+
+#[test]
+fn close_refuses_across_the_whole_apply() {
+    let mut during_apply = Vec::new();
+    let mut after_abandon = None;
+    for probe in [Some(0), Some(1), None] {
+        let Some((root, mut catalog)) = fixture() else {
+            return;
+        };
+        let archive = fomod(b"b\n", false);
+        let saved = save(&mut catalog, scope(1), &archive, B);
+        // A declared two-child input bound to one saved source.
+        let children = [
+            ("A", 1, "textures/base.dds"),
+            ("B", 3, "textures/choice.dds"),
+        ]
+        .into_iter()
+        .map(|(name, source, file)| {
+            let mut targets_by_entry = vec![Vec::new(); 4];
+            targets_by_entry[source].push(RelativePath::parse(file).unwrap());
+            InstallerChild {
+                target: append(name),
+                mapping: SelectiveMapping {
+                    label: "declared".into(),
+                    targets_by_entry,
+                },
+            }
+        })
+        .collect();
+        let review = accepted(catalog.preview_installer_plan(
+            InstallerPlanSource::Draft {
+                key: saved.key,
+                at: saved.at,
+            },
+            InstallerChildren::Independent(children),
+        ));
+        let db = fail_b_after_publication_intent(root.path());
+        let mut other = Catalog::open(root.path()).unwrap();
+        let mut committed = Vec::new();
+        let _apply = catalog.proof_apply_installer_plan_at_boundaries(
+            review.key,
+            |position| {
+                if Some(position) == probe {
+                    during_apply.push(other.close_installer_draft(saved.key, saved.at));
+                }
+            },
+            |import| {
+                committed.push(import);
+                Ok(())
+            },
+        );
+        assert_a_committed_b_intended(&db);
+        let [import] = committed.as_slice() else {
+            panic!("only A should have a committed receipt: {committed:?}");
+        };
+        let names = catalog.import_result_names(*import).unwrap();
+        assert_eq!(
+            names.values().map(String::as_str).collect::<Vec<_>>(),
+            ["A"]
+        );
+
+        if probe.is_none() {
+            drop(other);
+            drop(catalog);
+            let mut catalog = Catalog::open(root.path()).unwrap();
+            let closed = catalog.close_installer_draft(saved.key, saved.at);
+            let draft = catalog.get_installer_draft(saved.key);
+            let outcome = catalog.installer_plan_outcome(review.key);
+            after_abandon = Some((closed, draft, outcome));
+            assert_eq!(catalog.import_result_names(*import).unwrap(), names);
+            assert_eq!(
+                fs::read(draft_path(root.path(), &saved, "archive")).unwrap(),
+                archive
+            );
+            assert_a_committed_b_intended(&db);
+        }
+    }
+    let busy = DraftError::Import(ImportError::Busy);
+    assert_eq!(during_apply, [Err(busy.clone()), Err(busy)]);
+    assert_eq!(
+        after_abandon,
+        Some((
+            Ok(()),
+            Err(DraftError::MissingInput),
+            Err(DraftError::Import(ImportError::ImportNotPrepared)),
+        ))
+    );
+}
+
+#[test]
+fn archive_replacement_is_recoverable_after_a_partial_write() {
+    struct ReplacementCut;
+    struct InterruptedReader<'a>(&'a [u8]);
+    impl Read for InterruptedReader<'_> {
+        fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+            if self.0.is_empty() {
+                panic_any(ReplacementCut);
+            }
+            self.0.read(buffer)
+        }
+    }
+
+    let Some((root, mut catalog)) = fixture() else {
+        return;
+    };
+    let archive = fomod(b"b\n", false);
+    let saved = save(&mut catalog, scope(1), &archive, B);
+    let archive_path = draft_path(root.path(), &saved, "archive");
+    let document_path = draft_path(root.path(), &saved, "toml");
+    let document = fs::read(&document_path).unwrap();
+    fs::remove_file(&archive_path).unwrap();
+
+    // Fill one prefix, then unwind rather than run the copy's read-error cleanup.
+    let cut = catch_unwind(AssertUnwindSafe(|| {
+        catalog.resume_installer_draft(
+            saved.key,
+            PARSER_VERSION,
+            Some(&mut InterruptedReader(&archive[..16])),
+            reevaluate,
+        )
+    }))
+    .expect_err("replacement must reach the synthetic cut");
+    assert!(cut.is::<ReplacementCut>());
+    assert_eq!(fs::read(document_path).unwrap(), document);
+    drop(catalog);
+
+    let mut catalog = Catalog::open(root.path()).unwrap();
+    let (reopened, view) = accepted(catalog.resume_installer_draft(
+        saved.key,
+        PARSER_VERSION,
+        Some(&mut archive.as_slice()),
+        reevaluate,
+    ));
+    assert!(reopened.at > saved.at);
+    assert_eq!(view.selected.get(&B), Some(&true));
+    assert_eq!(fs::read(archive_path).unwrap(), archive);
 }

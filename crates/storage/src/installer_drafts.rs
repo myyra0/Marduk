@@ -1343,6 +1343,17 @@ impl Catalog {
     pub fn proof_apply_installer_plan(
         &mut self,
         key: InstallerPlanKey,
+        after_commit: impl FnMut(ImportId) -> Result<(), ImportError>,
+    ) -> Result<Vec<InstallerChildResult>, DraftError> {
+        self.proof_apply_installer_plan_at_boundaries(key, |_| {}, after_commit)
+    }
+
+    /// Also observe the gaps after claim and after writing a prior child outcome.
+    #[doc(hidden)]
+    pub fn proof_apply_installer_plan_at_boundaries(
+        &mut self,
+        key: InstallerPlanKey,
+        mut before_child: impl FnMut(usize),
         mut after_commit: impl FnMut(ImportId) -> Result<(), ImportError>,
     ) -> Result<Vec<InstallerChildResult>, DraftError> {
         let mut document = {
@@ -1405,6 +1416,7 @@ impl Catalog {
             ProfileRevision::parse_hex(&document.expected_revision).ok_or_else(storage)?;
 
         for position in 0..document.children.len() {
+            before_child(position);
             let target = child_target(&document.children[position])?;
             let mapping = child_mapping(&document.children[position])?;
             let plan = marduk_core::import::BeginImport {
