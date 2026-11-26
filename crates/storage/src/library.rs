@@ -1803,6 +1803,21 @@ impl Catalog {
         self.gate.try_lock().map_err(gate_error)
     }
 
+    /// Read-only catalog access for evidence queries owned by another storage
+    /// module. Draft and plan documents own their own state; SQL rows here are
+    /// the existing import receipts, never a mirror of the documents.
+    pub(crate) fn connection(&self) -> &Connection {
+        &self.connection
+    }
+
+    /// Allocate an identity for a profile-owned installer document. It shares
+    /// the existing mod high-water sequence so IDs stay monotonic across a
+    /// reopened catalog without a schema change; a burned value leaves a gap,
+    /// never a reused name.
+    pub(crate) fn allocate_installer_identity(&mut self) -> Result<u64, ImportError> {
+        allocate(&mut self.connection, "mod", 0)
+    }
+
     /// The root writer gate for app-owned writes outside the catalog tables.
     ///
     /// Baseline capture takes this before the library gate so it composes with
