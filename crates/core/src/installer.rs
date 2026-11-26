@@ -213,11 +213,13 @@ pub fn evaluate_installer(
     let mut flags = profile.flags.clone();
     let mut violations = Vec::new();
 
-    if definition
+    // The module gate is decided before any choice, against the bound
+    // profile alone.
+    let dependency_failed = definition
         .dependency
         .as_ref()
-        .is_some_and(|dependency| !condition_holds(dependency, &flags, profile))
-    {
+        .is_some_and(|dependency| !condition_holds(dependency, &flags, profile));
+    if dependency_failed {
         violations.push(InstallerViolation::ModuleDependencyUnsatisfied);
     }
 
@@ -251,10 +253,53 @@ pub fn evaluate_installer(
         for group_index in group_order {
             let group = &step.groups[group_index];
             let locked_group = group.cardinality == GroupCardinality::All;
+            let rule = effective_cardinality(group);
+            let single_select = matches!(
+                rule,
+                GroupCardinality::ExactlyOne | GroupCardinality::AtMostOne
+            );
             let mut group_selected = 0;
 
             let mut option_order: Vec<usize> = (0..group.options.len()).collect();
             option_order.sort_by_key(|&index| (group.options[index].display_order, index));
+            let states: Vec<OptionState> = group
+                .options
+                .iter()
+                .map(|option| resolve_state(&option.state, &step_flags, profile))
+                .collect();
+            let has_explicit = group.options.iter().enumerate().any(|(option_index, _)| {
+                choices.contains_key(&OptionId {
+                    step: step_index as u16,
+                    group: group_index as u16,
+                    option: option_index as u16,
+                })
+            });
+            // A single-select group opens with one group-level default: the
+            // first recommended option in display order, or, when the group
+            // requires one, the first selectable option. A locked required
+            // option or any explicit user choice replaces that default.
+            let default_pick = if single_select && !has_explicit {
+                let required_exists = states.contains(&OptionState::Required);
+                if required_exists {
+                    None
+                } else {
+                    option_order
+                        .iter()
+                        .copied()
+                        .find(|&option_index| states[option_index] == OptionState::Recommended)
+                        .or_else(|| {
+                            (rule == GroupCardinality::ExactlyOne)
+                                .then(|| {
+                                    option_order.iter().copied().find(|&option_index| {
+                                        states[option_index] != OptionState::NotUsable
+                                    })
+                                })
+                                .flatten()
+                        })
+                }
+            } else {
+                None
+            };
 
             for option_index in option_order {
                 let option = &group.options[option_index];
@@ -263,24 +308,27 @@ pub fn evaluate_installer(
                     group: group_index as u16,
                     option: option_index as u16,
                 };
-                let state = resolve_state(&option.state, &step_flags, profile);
+                let state = states[option_index];
                 let is_selected = if locked_group {
                     true
-                } else {
-                    match state {
-                        OptionState::Required => true,
-                        OptionState::Recommended => choices.get(&id).copied().unwrap_or(true),
-                        OptionState::Optional | OptionState::CouldBeUsable => {
-                            choices.get(&id).copied().unwrap_or(false)
-                        }
-                        OptionState::NotUsable => {
-                            if choices.get(&id).copied().unwrap_or(false) {
-                                violations
-                                    .push(InstallerViolation::OptionUnavailable { option: id });
-                            }
-                            false
-                        }
+                } else if state == OptionState::Required {
+                    true
+                } else if state == OptionState::NotUsable {
+                    if choices.get(&id).copied().unwrap_or(false) {
+                        violations.push(InstallerViolation::OptionUnavailable { option: id });
                     }
+                    false
+                } else if single_select {
+                    if has_explicit {
+                        choices.get(&id).copied().unwrap_or(false)
+                    } else {
+                        default_pick == Some(option_index)
+                    }
+                } else {
+                    choices
+                        .get(&id)
+                        .copied()
+                        .unwrap_or(state == OptionState::Recommended)
                 };
 
                 if locked_group || state == OptionState::Required {
@@ -311,19 +359,41 @@ pub fn evaluate_installer(
                 }
             }
 
-            let rule = effective_cardinality(group);
-            if !cardinality_holds(rule, group_selected, group.options.len()) {
+            // NotUsable options are not choices, so they do not count toward
+            // an ordinary group's availability. `All` still locks every row.
+            let available = if locked_group {
+                group.options.len()
+            } else {
+                states
+                    .iter()
+                    .filter(|state| **state != OptionState::NotUsable)
+                    .count()
+            };
+            if !cardinality_holds(rule, group_selected, available) {
                 violations.push(InstallerViolation::Cardinality {
                     step: step_index as u16,
                     group: group_index as u16,
                     rule,
                     selected: group_selected,
-                    available: group.options.len(),
+                    available,
                 });
             }
         }
 
         flags.extend(step_flags_update);
+    }
+
+    // A failed module dependency withholds the plan without expanding it, so
+    // an output conflict in a refused installer is not reported instead.
+    if dependency_failed {
+        return Ok(InstallerView {
+            visible,
+            enabled,
+            required,
+            selected,
+            violations,
+            mapping: None,
+        });
     }
 
     let mut candidates: Vec<&FileMapping> = definition
@@ -343,15 +413,19 @@ pub fn evaluate_installer(
     }
 
     // Highest priority wins an intentional same-target collision; the later
-    // declaration wins a tie.
+    // declaration wins a tie. Distinct destinations are bounded before the
+    // flattened mapping is allocated; replacing a winner consumes no slot.
     let mut winners: BTreeMap<String, (i32, u32, usize, RelativePath)> = BTreeMap::new();
     for mapping in candidates {
         for (source, target) in expand_mapping(mapping, inputs)? {
             let key = target.as_str().to_owned();
-            let wins = winners.get(&key).is_none_or(|current| {
-                (mapping.priority, mapping.declaration) >= (current.0, current.1)
-            });
-            if wins {
+            if let Some(current) = winners.get(&key) {
+                if (mapping.priority, mapping.declaration) >= (current.0, current.1) {
+                    winners.insert(key, (mapping.priority, mapping.declaration, source, target));
+                }
+            } else if winners.len() >= MAX_INSTALLER_OUTPUTS {
+                return Err(InstallerError::OutputLimitExceeded);
+            } else {
                 winners.insert(key, (mapping.priority, mapping.declaration, source, target));
             }
         }
@@ -548,7 +622,13 @@ fn expand_mapping(
             source,
             destination,
         } => {
-            if let Some(index) = inputs.admitted_names.iter().position(|name| name == source) {
+            // FOMOD sources were authored for case-insensitive hosts; the
+            // admitted spelling and index are preserved.
+            if let Some(index) = inputs
+                .admitted_names
+                .iter()
+                .position(|name| name.as_str().eq_ignore_ascii_case(source.as_str()))
+            {
                 expanded.push((index, destination.clone()));
             }
         }
@@ -559,11 +639,7 @@ fn expand_mapping(
             for (index, name) in inputs.admitted_names.iter().enumerate() {
                 let remainder = match source {
                     None => name.as_str(),
-                    Some(folder) => match name
-                        .as_str()
-                        .strip_prefix(folder.as_str())
-                        .and_then(|rest| rest.strip_prefix('/'))
-                    {
+                    Some(folder) => match strip_source_prefix(name.as_str(), folder.as_str()) {
                         Some(remainder) => remainder,
                         None => continue,
                     },
@@ -582,4 +658,15 @@ fn expand_mapping(
         }
     }
     Ok(expanded)
+}
+
+/// Match a folder source against an admitted name component-wise and
+/// case-insensitively, returning the remainder below that folder. Paths are
+/// printable ASCII, so the folder length is a valid slice boundary.
+fn strip_source_prefix<'a>(name: &'a str, folder: &str) -> Option<&'a str> {
+    let prefix = name.get(..folder.len())?;
+    if !prefix.eq_ignore_ascii_case(folder) {
+        return None;
+    }
+    name[folder.len()..].strip_prefix('/')
 }
