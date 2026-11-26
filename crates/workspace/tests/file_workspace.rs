@@ -6,7 +6,8 @@ mod zip_fixture;
 use std::{fs, path::PathBuf};
 
 #[cfg(target_os = "linux")]
-use std::{os::unix::fs::MetadataExt, path::Path};
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::path::Path;
 
 use marduk_core::{
     file_index::ArchiveInventory,
@@ -16,10 +17,10 @@ use marduk_core::{
     targets::{RelativePath, RootRole, TargetFile},
 };
 use marduk_workspace::{
-    Code, Envelope, FileIndexRequest, FileIndexScope, FileIndexView, FileMap, FileMapExport,
-    FileMapExportRequest, FileMutation, FileMutationApplied, FileMutationApplyRequest,
-    FileMutationPreview, FileMutationPreviewRequest, FileOriginDto, ModFile, Request, Role,
-    Snapshot, Target, file_index_view,
+    Code, Envelope, FileBlacklistKind, FileBlacklistMatch, FileIndexRequest, FileIndexScope,
+    FileIndexView, FileMap, FileMapExport, FileMapExportRequest, FileMutation, FileMutationApplied,
+    FileMutationApplyRequest, FileMutationPreview, FileMutationPreviewRequest, FileOriginDto,
+    ModFile, Request, Role, Snapshot, Target, file_index_view,
 };
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -210,6 +211,23 @@ fn replace(origin: &ModFile, bytes: &[u8], replacement: &[u8]) -> FileMutation {
     }
 }
 
+fn file_export(library: &mut Library, scope: FileIndexScope, output: &Path) -> Envelope<Value> {
+    library
+        .fixture
+        .workspace
+        .dispatch(Request::file_map_export(&FileMapExportRequest {
+            scope,
+            output_dir: Some(output.display().to_string()),
+        }))
+}
+
+fn exported_map(envelope: Envelope<Value>) -> (FileMap, PathBuf) {
+    let export: FileMapExport = result(envelope);
+    let path = PathBuf::from(export.path);
+    let map: FileMap = serde_json::from_slice(&read(&path)).unwrap();
+    (map, path)
+}
+
 /// Serialized operation lanes share process-wide state; one file case at a time
 /// keeps the default harness from racing into `Busy`.
 fn serial() -> std::sync::MutexGuard<'static, ()> {
@@ -328,10 +346,9 @@ fn deploy_preview(library: &mut Library) -> marduk_workspace::Preview {
 }
 
 #[cfg(target_os = "linux")]
-fn assert_play_reviews_a(library: &mut Library) {
+fn prepare_play(fixture: &mut Fixture) {
     use std::os::unix::fs::PermissionsExt;
 
-    let fixture = &mut library.fixture;
     for (name, contents) in [
         ("SkyrimSE.exe", "#!/bin/sh\nexit 0\n"),
         (
@@ -361,28 +378,54 @@ fn assert_play_reviews_a(library: &mut Library) {
         .workspace
         .proof()
         .set_game_target(marduk_games::GameTarget::Native);
+}
 
-    let at = Library::revision(fixture);
-    let intent: marduk_workspace::LaunchIntent = result(fixture.workspace.dispatch(
+/// Materialize the Play view and return the effective Data tree it published.
+#[cfg(target_os = "linux")]
+fn play_data_directory(library: &mut Library) -> PathBuf {
+    prepare_play(&mut library.fixture);
+    let at = Library::revision(&mut library.fixture);
+    let intent: marduk_workspace::LaunchIntent = result(library.fixture.workspace.dispatch(
         Request::launch_preview(&library.installation, &at, "game", None),
     ));
     let _: marduk_workspace::LaunchRecord = result(
-        fixture
+        library
+            .fixture
             .workspace
             .dispatch(Request::launch_apply(&intent.launch_id)),
     );
-    let data = fixture
+    library
+        .fixture
         .app
         .join("views")
         .join(&intent.launch_id)
-        .join("root/Data");
+        .join("root/Data")
+}
+
+#[cfg(target_os = "linux")]
+fn any_entry_name_contains(root: &Path, needle: &str) -> bool {
+    for entry in fs::read_dir(root).unwrap() {
+        let path = entry.unwrap().path();
+        if path.file_name().unwrap().to_string_lossy().contains(needle) {
+            return true;
+        }
+        if path.is_dir() && any_entry_name_contains(&path, needle) {
+            return true;
+        }
+    }
+    false
+}
+
+#[cfg(target_os = "linux")]
+fn assert_play_reviews_a(library: &mut Library) {
+    let data = play_data_directory(library);
     assert_eq!(read(&data.join(A_PATH)), b"a\n", "Play prepared A, not B");
     assert!(
         !data.join(B_PATH).exists(),
         "Play did not materialize B spelling"
     );
     assert!(
-        !fixture.game.join("Data").join(A_PATH).exists(),
+        !library.fixture.game.join("Data").join(A_PATH).exists(),
         "Play did not deploy"
     );
 }
@@ -566,6 +609,280 @@ fn display_export_deploy_share_winner() {
         assert!(!data.join(A_PATH).exists(), "stale Deploy did not publish");
         assert_eq!(read(&library.origin_bytes(&library.a)), b"x\n");
     }
+}
+
+/// A reviewed Deploy plan is bound to the file rules that produced it. A rule
+/// change after Preview must refuse at Apply and publish nothing.
+#[cfg(target_os = "linux")]
+#[test]
+fn rule_change_invalidates_reviewed_deploy() {
+    let _serial = serial();
+    let mut library = Library::new();
+    if !marduk_platform::deploy_volume_qualified(&library.fixture.game) {
+        return;
+    }
+    let data = library.fixture.game.join("Data");
+    let target = library.index().loose[0].target.clone();
+
+    let reviewed = deploy_preview(&mut library);
+    let change = library.preview(vec![FileMutation::SetOverride {
+        target: target.clone(),
+        origin: Some(library.a.clone()),
+    }]);
+    let _: FileMutationApplied = result(library.apply(change));
+    refusal(
+        library
+            .fixture
+            .workspace
+            .dispatch(Request::deploy_apply(reviewed.id.as_deref().unwrap())),
+        Code::StalePlan,
+    );
+    assert_eq!(
+        fs::read_dir(&data).unwrap().count(),
+        0,
+        "a stale Deploy published a target"
+    );
+
+    let reviewed = deploy_preview(&mut library);
+    let change = library.preview(vec![FileMutation::SetBlacklist {
+        target: target.clone(),
+        rule: FileBlacklistKind::Deployment,
+        matches: FileBlacklistMatch::File,
+        enabled: true,
+    }]);
+    let _: FileMutationApplied = result(library.apply(change));
+    refusal(
+        library
+            .fixture
+            .workspace
+            .dispatch(Request::deploy_apply(reviewed.id.as_deref().unwrap())),
+        Code::StalePlan,
+    );
+    assert_eq!(
+        fs::read_dir(&data).unwrap().count(),
+        0,
+        "a blacklist change did not leave the reviewed plan publishable"
+    );
+
+    // Repairing rules through the fresh scope stays usable; only stale reviews
+    // are refused. Clearing both rules restores the ordinary winner.
+    let fresh = library.index();
+    assert!(fresh.loose.is_empty());
+    let clear = FileMutationPreviewRequest {
+        scope: fresh.scope,
+        changes: vec![
+            FileMutation::SetOverride {
+                target: target.clone(),
+                origin: None,
+            },
+            FileMutation::SetBlacklist {
+                target,
+                rule: FileBlacklistKind::Deployment,
+                matches: FileBlacklistMatch::File,
+                enabled: false,
+            },
+        ],
+    };
+    let clear: FileMutationPreview = result(
+        library
+            .fixture
+            .workspace
+            .dispatch(Request::file_mutation_preview(&clear)),
+    );
+    let _: FileMutationApplied = result(library.apply(clear));
+    assert_loose_winner(&library.index(), &library.b);
+
+    let reviewed = deploy_preview(&mut library);
+    expect_ok(
+        library
+            .fixture
+            .workspace
+            .dispatch(Request::deploy_apply(reviewed.id.as_deref().unwrap())),
+    );
+    assert_eq!(read(&data.join(B_PATH)), b"b\n");
+    expect_ok(
+        library
+            .fixture
+            .workspace
+            .dispatch(Request::restore(&library.installation)),
+    );
+}
+
+/// An export scope is bound to the effective rules it reviewed. It keeps its
+/// own winner after a rule change; only a fresh scope exports the new one.
+#[test]
+fn export_scope_binds_effective_rules() {
+    let _serial = serial();
+    let mut library = Library::new();
+    let output = library.fixture.temp.path().join("export-rules");
+    fs::create_dir(&output).unwrap();
+
+    let reviewed = library.index();
+    assert_loose_winner(&reviewed, &library.b);
+    let (before, before_path) =
+        exported_map(file_export(&mut library, reviewed.scope.clone(), &output));
+    assert_eq!(before.files.len(), 1);
+    assert_eq!(
+        before.files[0].winner,
+        FileOriginDto::Mod(library.b.clone())
+    );
+    fs::remove_file(before_path).unwrap();
+
+    let target = reviewed.loose[0].target.clone();
+    let change = library.preview(vec![FileMutation::SetOverride {
+        target,
+        origin: Some(library.a.clone()),
+    }]);
+    let _: FileMutationApplied = result(library.apply(change));
+
+    // The old scope reviewed B. Exporting it after the rule change must not
+    // silently switch to the new winner A.
+    let (old, old_path) = exported_map(file_export(&mut library, reviewed.scope.clone(), &output));
+    assert_eq!(old.files.len(), 1);
+    assert_eq!(
+        old.files[0].winner,
+        FileOriginDto::Mod(library.b.clone()),
+        "the reviewed scope exported an unreviewed winner"
+    );
+    fs::remove_file(old_path).unwrap();
+
+    let fresh = library.index();
+    assert_loose_winner(&fresh, &library.a);
+    assert_ne!(
+        fresh.scope, reviewed.scope,
+        "an effective rule change must produce a fresh scope"
+    );
+    let (after, after_path) = exported_map(file_export(&mut library, fresh.scope, &output));
+    assert_eq!(after.files.len(), 1);
+    assert_eq!(after.files[0].winner, FileOriginDto::Mod(library.a));
+    fs::remove_file(after_path).unwrap();
+}
+
+/// A committed edit whose cleanup is pending owns its retained sibling. That
+/// artifact is journal state, never an inventory file for index or clients.
+#[cfg(target_os = "linux")]
+#[test]
+fn pending_cleanup_artifacts_are_not_inventory_payload() {
+    let _serial = serial();
+    let mut library = Library::new();
+    if !marduk_platform::deploy_volume_qualified(&library.fixture.game) {
+        return;
+    }
+    let b = library.origin_bytes(&library.b);
+    let parent = b.parent().unwrap().to_path_buf();
+    let preview = library.preview(vec![replace(&library.b, b"b\n", b"new b\n")]);
+    let mut artifact = None;
+    let envelope = library.fixture.workspace.dispatch_streaming(
+        Request::file_mutation_apply(&FileMutationApplyRequest {
+            installation_id: library.installation.clone(),
+            plan_id: preview.plan_id,
+        }),
+        |event| {
+            if event.completed == Some(1) {
+                artifact =
+                    Some(parent.join(format!(".marduk-edit-{}-0.stage", event.operation_id)));
+                // Making the parent unwritable leaves the committed batch's
+                // retained pre-image for the next open to prune.
+                let mut permissions = fs::metadata(&parent).unwrap().permissions();
+                permissions.set_mode(0o555);
+                fs::set_permissions(&parent, permissions).unwrap();
+            }
+        },
+    );
+    let _: FileMutationApplied = result(envelope);
+    let mut permissions = fs::metadata(&parent).unwrap().permissions();
+    permissions.set_mode(0o755);
+    fs::set_permissions(&parent, permissions).unwrap();
+    let artifact = artifact.expect("the cleanup cut ran");
+    assert_eq!(read(&artifact), b"b\n", "the retained pre-image waits");
+    assert_eq!(read(&b), b"new b\n");
+
+    let view = library.index();
+    assert_eq!(view.loose.len(), 1, "pending artifact listed as a mod file");
+    assert!(
+        view.loose
+            .iter()
+            .all(|row| !row.target.path.contains(".marduk-edit-")),
+        "pending artifact listed as a mod file: {view:?}"
+    );
+
+    let output = library.fixture.temp.path().join("export-pending");
+    fs::create_dir(&output).unwrap();
+    let (map, path) = exported_map(file_export(&mut library, view.scope.clone(), &output));
+    assert_eq!(
+        map.files.len(),
+        1,
+        "pending artifact exported as a mod file"
+    );
+    assert_eq!(map.files[0].winner, FileOriginDto::Mod(library.b.clone()));
+    fs::remove_file(path).unwrap();
+
+    let reviewed = deploy_preview(&mut library);
+    assert_eq!(reviewed.files.len(), 1, "pending artifact entered Deploy");
+    expect_ok(
+        library
+            .fixture
+            .workspace
+            .dispatch(Request::deploy_apply(reviewed.id.as_deref().unwrap())),
+    );
+    let data = library.fixture.game.join("Data");
+    assert_eq!(read(&data.join(B_PATH)), b"new b\n");
+    assert!(
+        !any_entry_name_contains(&data, ".marduk-edit-"),
+        "pending artifact was published by Deploy"
+    );
+    expect_ok(
+        library
+            .fixture
+            .workspace
+            .dispatch(Request::restore(&library.installation)),
+    );
+
+    let played = play_data_directory(&mut library);
+    assert_eq!(read(&played.join(B_PATH)), b"new b\n");
+    assert!(
+        !any_entry_name_contains(&played, ".marduk-edit-"),
+        "pending artifact was materialized by Play"
+    );
+
+    library.fixture.workspace = library.fixture.reopen();
+    assert!(!artifact.exists(), "the next open pruned the pre-image");
+    assert_eq!(read(&b), b"new b\n");
+    assert_eq!(library.index().loose.len(), 1);
+}
+
+/// Preview binds the source bytes a deployment would publish. If that source
+/// becomes active between Preview and Apply, the edit is refused.
+#[cfg(target_os = "linux")]
+#[test]
+fn deployment_between_edit_preview_and_apply_is_refused() {
+    let _serial = serial();
+    let mut library = Library::new();
+    if !marduk_platform::deploy_volume_qualified(&library.fixture.game) {
+        return;
+    }
+    let data = library.fixture.game.join("Data");
+    let source = library.origin_bytes(&library.b);
+    let reviewed = library.preview(vec![replace(&library.b, b"b\n", b"edited\n")]);
+
+    let deploy = deploy_preview(&mut library);
+    expect_ok(
+        library
+            .fixture
+            .workspace
+            .dispatch(Request::deploy_apply(deploy.id.as_deref().unwrap())),
+    );
+    assert_eq!(read(&data.join(B_PATH)), b"b\n");
+
+    refusal(library.apply(reviewed), Code::ProfileInUse);
+    assert_eq!(read(&source), b"b\n", "the active source was detached");
+    assert_eq!(read(&data.join(B_PATH)), b"b\n");
+    expect_ok(
+        library
+            .fixture
+            .workspace
+            .dispatch(Request::restore(&library.installation)),
+    );
 }
 
 #[test]

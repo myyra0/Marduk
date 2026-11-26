@@ -375,6 +375,91 @@ fn cleanup_failure_after_commit_reports_committed() {
     assert_eq!(journal_counts(&db), (0, 0));
 }
 
+/// A refresh failure after the batch commits cannot turn a durable edit into a
+/// reported failure; the retained pre-image stays hidden until reopen prunes it.
+#[cfg(unix)]
+#[test]
+fn committed_edit_survives_post_commit_refresh_failure() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let _serial = serial();
+    let mut library = Library::new();
+    let a = library.origin(&library.a);
+    let parent = a.parent().unwrap().to_path_buf();
+    let rules = library
+        .fixture
+        .app
+        .join("profiles")
+        .join(&library.profile)
+        .join(FILE_RULES_FILE);
+    let preview = library.preview(vec![replace(&library.a, b"a\n", b"new a\n")]);
+    let mut artifact = None;
+    let envelope = library.fixture.workspace.dispatch_streaming(
+        Request::file_mutation_apply(&FileMutationApplyRequest {
+            installation_id: library.installation.clone(),
+            plan_id: preview.plan_id,
+        }),
+        |event| {
+            if event.completed == Some(1) {
+                artifact =
+                    Some(parent.join(format!(".marduk-edit-{}-0.stage", event.operation_id)));
+                let mut permissions = fs::metadata(&parent).unwrap().permissions();
+                permissions.set_mode(0o555);
+                fs::set_permissions(&parent, permissions).unwrap();
+                fs::write(&rules, b"not json").unwrap();
+            }
+        },
+    );
+    let mut permissions = fs::metadata(&parent).unwrap().permissions();
+    permissions.set_mode(0o755);
+    fs::set_permissions(&parent, permissions).unwrap();
+
+    // The stored rules are now unreadable, so the refresh that follows the
+    // committed batch fails; the Apply result must still be the committed one.
+    let failed = library
+        .fixture
+        .workspace
+        .dispatch(Request::file_index(&FileIndexRequest {
+            installation_id: library.installation.clone(),
+            profile_id: library.profile.clone(),
+        }));
+    assert!(
+        matches!(&failed, marduk_workspace::Envelope::Error { .. }),
+        "the injected refresh failure was not observed: {failed:?}"
+    );
+    let _: marduk_workspace::FileMutationApplied =
+        serde_json::from_value(expect_ok(envelope)).unwrap();
+
+    let artifact = artifact.expect("the refresh cut ran");
+    assert_eq!(read(&a), b"new a\n", "the committed bytes are durable");
+    assert_eq!(read(&artifact), b"a\n", "the pre-image waits to be pruned");
+    let db = rusqlite::Connection::open(library.fixture.app.join("catalog.sqlite3")).unwrap();
+    let committed: i64 = db
+        .query_row(
+            "SELECT count(*) FROM file_edit_batches WHERE committed = 1",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(committed, 1, "the committed batch is still recorded");
+
+    fs::remove_file(&rules).unwrap();
+    let view = library.index();
+    assert_eq!(view.loose.len(), 1, "pending artifact listed as a mod file");
+    assert!(
+        view.loose
+            .iter()
+            .all(|row| !row.target.path.contains(".marduk-edit-")),
+        "pending artifact listed as a mod file: {view:?}"
+    );
+
+    library.fixture.workspace = library.fixture.reopen();
+    assert_eq!(read(&a), b"new a\n", "the durable edit survives reopening");
+    assert!(!artifact.exists(), "the next open pruned the pre-image");
+    assert_eq!(journal_counts(&db), (0, 0));
+    assert_eq!(library.index().loose.len(), 1);
+}
+
 #[test]
 fn pre_ack_cut_rolls_back_a_newly_created_rules_document() {
     let _serial = serial();
