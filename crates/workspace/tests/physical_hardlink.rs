@@ -18,8 +18,11 @@ use std::process::Command;
 
 use marduk_workspace::{Envelope, Op, Request, Workspace};
 use serde_json::{Value, json};
+use support::{expect_error, expect_ok};
 use tempfile::TempDir;
 use zip_fixture::{ClassicZip, Record};
+
+mod support;
 
 const BASE: &[u8] = b"base\n";
 const POST: &[u8] = b"b\n";
@@ -31,20 +34,6 @@ const ONLY_A: &str = "textures/a-only.dds";
 const BULK: &str = "textures/bulk.dds";
 const BULK_BYTES: [u8; 1 << 20] = [0u8; 1 << 20];
 const MODE: &str = "linux_hardlink";
-
-fn expect_ok(envelope: Envelope<Value>) -> Value {
-    match envelope {
-        Envelope::Ok { result, .. } => result,
-        Envelope::Error { error, .. } => panic!("unexpected error: {error:?}"),
-    }
-}
-
-fn expect_error(envelope: Envelope<Value>) -> Value {
-    match envelope {
-        Envelope::Ok { result, .. } => panic!("unexpected success: {result}"),
-        Envelope::Error { error, .. } => serde_json::to_value(error).unwrap(),
-    }
-}
 
 /// The one registered mod folder's payload for a relative target name.
 fn library_payload(app: &Path, relative: &str) -> PathBuf {

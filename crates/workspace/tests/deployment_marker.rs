@@ -20,18 +20,14 @@ use marduk_platform::{DEPLOYMENT_MARKER, DeploymentOwner};
 use marduk_storage::Catalog;
 use marduk_workspace::{Code, Envelope, Op, Request, RestoreResult, WireError, Workspace};
 use serde_json::{Value, json};
+use support::expect_ok;
 use tempfile::TempDir;
 use zip_fixture::{ClassicZip, Record};
 
+mod support;
+
 const BASE: &[u8] = b"base\n";
 const POST: &[u8] = b"b\n";
-
-fn expect_ok(envelope: Envelope<Value>) -> Value {
-    match envelope {
-        Envelope::Ok { result } => result,
-        Envelope::Error { error } => panic!("unexpected error: {error:?}"),
-    }
-}
 
 fn setup(workspace: &mut Workspace, game: &Path) {
     expect_ok(workspace.dispatch(Request::new(

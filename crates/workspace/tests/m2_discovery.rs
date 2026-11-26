@@ -4,8 +4,11 @@ use std::{
 };
 
 use marduk_platform::DEPLOYMENT_MARKER;
-use marduk_workspace::{Code, Envelope, Purpose, Request, Workspace};
+use marduk_workspace::{Code, Envelope, Purpose, Workspace};
 use serde_json::{Value, json};
+use support::{ok, send};
+
+mod support;
 
 const TITLE: &str = "Skyrim Special Edition";
 
@@ -24,18 +27,6 @@ fn steam_game(library: &Path) -> PathBuf {
     )
     .unwrap();
     game
-}
-
-fn send(workspace: &mut Workspace, op: &str, args: Value) -> Envelope<Value> {
-    let request: Request = serde_json::from_value(json!({ "op": op, "args": args })).unwrap();
-    workspace.dispatch(request)
-}
-
-fn ok(workspace: &mut Workspace, op: &str, args: Value) -> Value {
-    match send(workspace, op, args) {
-        Envelope::Ok { result } => result,
-        Envelope::Error { error } => panic!("{op} failed: {error:?}"),
-    }
 }
 
 fn list(workspace: &mut Workspace) -> Value {

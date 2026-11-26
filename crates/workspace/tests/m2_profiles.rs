@@ -12,44 +12,17 @@ mod zip_fixture;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use marduk_workspace::{Code, Envelope, Request, Workspace};
+use marduk_workspace::{Code, Workspace};
 use rusqlite::Connection;
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
-use tempfile::TempDir;
+use support::{Fixture, canonical_id, err, expect_code, message, ok, read, sha256_hex};
 use zip_fixture::{ClassicZip, Record};
+
+mod support;
 
 const TITLE: &str = "Skyrim Special Edition";
 const SQL_MIRROR_NAME: &str = "MirrorCheckLivesOnlyInTheDocument";
 const SQL_MIRROR_NOTE: &str = "sql-mirror-marker-7f3d";
-
-struct Fixture {
-    temp: TempDir,
-    app: PathBuf,
-    game: PathBuf,
-    workspace: Workspace,
-}
-
-impl Fixture {
-    fn new() -> Self {
-        let temp = tempfile::tempdir().unwrap();
-        let app = temp.path().join("app");
-        let game = temp.path().join(TITLE);
-        fs::create_dir_all(game.join("Data/textures")).unwrap();
-        fs::write(game.join("SkyrimSE.exe"), b"fixture\n").unwrap();
-        let workspace = Workspace::open(&app).unwrap();
-        Self {
-            temp,
-            app,
-            game,
-            workspace,
-        }
-    }
-
-    fn reopen(&self) -> Workspace {
-        Workspace::open(&self.app).unwrap()
-    }
-}
 
 fn profile_file(app: &Path, profile: &str, name: &str) -> PathBuf {
     app.join("profiles").join(profile).join(name)
@@ -59,75 +32,11 @@ fn mod_dir(app: &Path, id: &str) -> PathBuf {
     app.join("mods").join(id)
 }
 
-fn send(workspace: &mut Workspace, op: &str, args: Value) -> Envelope<Value> {
-    let request: Request = serde_json::from_value(json!({ "op": op, "args": args }))
-        .unwrap_or_else(|error| panic!("wire op {op:?} does not decode in this tree: {error}"));
-    workspace.dispatch(request)
-}
-
-fn ok(workspace: &mut Workspace, op: &str, args: Value) -> Value {
-    match send(workspace, op, args) {
-        Envelope::Ok { result } => result,
-        Envelope::Error { error } => panic!("{op} failed: {error:?}"),
-    }
-}
-
-fn err(workspace: &mut Workspace, op: &str, args: Value) -> Value {
-    match send(workspace, op, args) {
-        Envelope::Ok { result } => panic!("{op} succeeded unexpectedly: {result}"),
-        Envelope::Error { error } => serde_json::to_value(error).unwrap(),
-    }
-}
-
-#[track_caller]
-fn expect_code(error: &Value, expected: &str) {
-    assert_eq!(
-        error["code"].as_str().unwrap_or_default(),
-        expected,
-        "unexpected refusal: {error}"
-    );
-}
-
+/// Assert one wire refusal's stable code and return the serialized error.
 fn expect_error(workspace: &mut Workspace, op: &str, args: Value, expected: &str) -> Value {
     let error = err(workspace, op, args);
     expect_code(&error, expected);
     error
-}
-
-fn message(error: &Value) -> &str {
-    error["message"].as_str().unwrap_or_default()
-}
-
-fn sha256_hex(bytes: &[u8]) -> String {
-    let mut hasher = Sha256::new();
-    hasher.update(bytes);
-    hasher
-        .finalize()
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect()
-}
-
-fn read(path: &Path) -> Vec<u8> {
-    fs::read(path).unwrap_or_else(|error| panic!("read {}: {error}", path.display()))
-}
-
-/// Canonical positive decimal string, bounded by `i64::MAX` on the wire.
-fn canonical_id(value: &str) -> u64 {
-    let parsed: u64 = value
-        .parse()
-        .unwrap_or_else(|_| panic!("not a decimal wire ID: {value:?}"));
-    assert_eq!(
-        parsed.to_string(),
-        value,
-        "wire ID is not canonical: {value:?}"
-    );
-    assert!(parsed > 0, "wire ID must be positive: {value:?}");
-    assert!(
-        parsed <= i64::MAX as u64,
-        "wire ID exceeds i64::MAX: {value:?}"
-    );
-    parsed
 }
 
 fn import_available(workspace: &mut Workspace) -> bool {

@@ -24,22 +24,11 @@ use marduk_storage::native_effects::NativeEffects;
 use marduk_storage::operation_journal::OperationJournal;
 use marduk_workspace::{Envelope, Op, Request, Workspace};
 use serde_json::{Value, json};
+use support::{expect_error, expect_ok};
 use tempfile::TempDir;
 use zip_fixture::{ClassicZip, Record};
 
-fn expect_ok(envelope: Envelope<Value>) -> Value {
-    match envelope {
-        Envelope::Ok { result } => result,
-        Envelope::Error { error } => panic!("unexpected error: {error:?}"),
-    }
-}
-
-fn expect_error(envelope: Envelope<Value>) -> Value {
-    match envelope {
-        Envelope::Ok { result } => panic!("unexpected success: {result}"),
-        Envelope::Error { error } => serde_json::to_value(error).unwrap(),
-    }
-}
+mod support;
 
 struct Fixture {
     temp: TempDir,

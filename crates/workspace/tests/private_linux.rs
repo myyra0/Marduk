@@ -26,8 +26,11 @@ use marduk_storage::private_views::PrivateViewStore;
 use marduk_workspace::{Code, Envelope, Workspace};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+use support::{expect_error, expect_ok};
 use tempfile::TempDir;
 use zip_fixture::{ClassicZip, Record};
+
+mod support;
 
 const BASE: &[u8] = b"base\n";
 const POST: &[u8] = b"post\n";
@@ -36,21 +39,6 @@ const VANILLA_ONLY: &[u8] = b"vanilla\n";
 const DELETE_ME: &[u8] = b"delete\n";
 const EXE: &str = "SkyrimSE.exe";
 const TITLE: &str = "Skyrim Special Edition";
-
-#[track_caller]
-fn expect_ok(envelope: Envelope<Value>) -> Value {
-    match envelope {
-        Envelope::Ok { result } => result,
-        Envelope::Error { error } => panic!("unexpected error: {error:?}"),
-    }
-}
-
-fn expect_error(envelope: Envelope<Value>) -> Value {
-    match envelope {
-        Envelope::Ok { result } => panic!("unexpected success: {result}"),
-        Envelope::Error { error } => serde_json::to_value(error).unwrap(),
-    }
-}
 
 #[derive(Clone)]
 struct SteamGame {

@@ -11,8 +11,11 @@ use marduk_workspace::{
     Code, Envelope, Member, Op, Purpose, Request, Snapshot, WireError, Workspace, WorkspaceStatus,
 };
 use serde_json::{Value, json};
+use support::{code, expect_error, expect_ok};
 use tempfile::TempDir;
 use zip_fixture::{ClassicZip, Record};
+
+mod support;
 
 struct Fixture {
     temp: TempDir,
@@ -116,24 +119,6 @@ impl Fixture {
         fs::write(&path, bytes).unwrap();
         path
     }
-}
-
-fn expect_ok(envelope: Envelope<Value>) -> Value {
-    match envelope {
-        Envelope::Ok { result, .. } => result,
-        Envelope::Error { error, .. } => panic!("unexpected error: {error:?}"),
-    }
-}
-
-fn expect_error(envelope: Envelope<Value>) -> Value {
-    match envelope {
-        Envelope::Ok { result, .. } => panic!("unexpected success: {result}"),
-        Envelope::Error { error, .. } => serde_json::to_value(error).unwrap(),
-    }
-}
-
-fn code(error: &Value) -> &str {
-    error["code"].as_str().unwrap()
 }
 
 fn scratch_file(temp: &Path, name: &str) -> PathBuf {

@@ -27,8 +27,11 @@ use marduk_workspace::{
     Code, Direction, Envelope, Kind, Operation, RestoreResult, Slot, Workspace, WorkspaceStatus,
 };
 use serde_json::{Value, json};
+use support::{expect_error, expect_ok};
 use tempfile::TempDir;
 use zip_fixture::{ClassicZip, Record};
+
+mod support;
 
 const BASE: &[u8] = b"base\n";
 const POST: &[u8] = b"b\n";
@@ -109,20 +112,6 @@ fn set_xattr(path: &Path, name: &std::ffi::CStr, value: &[u8]) -> std::io::Resul
         Ok(())
     } else {
         Err(std::io::Error::last_os_error())
-    }
-}
-
-fn expect_ok(envelope: Envelope<Value>) -> Value {
-    match envelope {
-        Envelope::Ok { result, .. } => result,
-        Envelope::Error { error, .. } => panic!("unexpected error: {error:?}"),
-    }
-}
-
-fn expect_error(envelope: Envelope<Value>) -> Value {
-    match envelope {
-        Envelope::Ok { result, .. } => panic!("unexpected success: {result}"),
-        Envelope::Error { error, .. } => serde_json::to_value(error).unwrap(),
     }
 }
 

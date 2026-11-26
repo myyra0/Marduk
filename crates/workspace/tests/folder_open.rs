@@ -8,7 +8,10 @@ use std::path::PathBuf;
 
 use marduk_workspace::{Code, Envelope, Op, Request, Workspace};
 use serde_json::{Value, json};
+use support::expect_ok;
 use tempfile::TempDir;
+
+mod support;
 
 struct Fixture {
     _temp: TempDir,
@@ -92,13 +95,6 @@ impl Fixture {
             .as_str()
             .unwrap()
             .to_owned()
-    }
-}
-
-fn expect_ok(envelope: Envelope<Value>) -> Value {
-    match envelope {
-        Envelope::Ok { result } => result,
-        Envelope::Error { error } => panic!("unexpected error: {error:?}"),
     }
 }
 

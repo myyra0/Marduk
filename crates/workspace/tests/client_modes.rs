@@ -14,25 +14,10 @@ use marduk_workspace::{
     Envelope, LINUX_HARDLINK, LINUX_PRIVATE_VIEW, ModeMatrix, Platform, WINDOWS_USVFS, Workspace,
 };
 use serde_json::{Value, json};
+use support::{code, expect_error, expect_ok};
 use tempfile::TempDir;
 
-fn expect_ok(envelope: Envelope<Value>) -> Value {
-    match envelope {
-        Envelope::Ok { result } => result,
-        Envelope::Error { error } => panic!("unexpected error: {error:?}"),
-    }
-}
-
-fn expect_error(envelope: Envelope<Value>) -> Value {
-    match envelope {
-        Envelope::Ok { result } => panic!("unexpected success: {result}"),
-        Envelope::Error { error } => serde_json::to_value(error).unwrap(),
-    }
-}
-
-fn code(error: &Value) -> &str {
-    error["code"].as_str().unwrap()
-}
+mod support;
 
 struct Fixture {
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]

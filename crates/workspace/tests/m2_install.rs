@@ -14,11 +14,14 @@ use std::path::{Path, PathBuf};
 
 use marduk_core::targets::RelativePath;
 use marduk_games::skyrim_se::{LayoutMapping, map_layout};
-use marduk_workspace::{Code, Envelope, Request, Workspace};
+use marduk_workspace::{Code, Workspace};
 use rusqlite::Connection;
 use serde_json::{Value, json};
+use support::{code, err, ok, read};
 use tempfile::TempDir;
 use zip_fixture::{ClassicZip, Record};
+
+mod support;
 
 const TITLE: &str = "Skyrim Special Edition";
 
@@ -83,36 +86,6 @@ impl Fixture {
     fn token(&mut self) -> String {
         token(&mut self.workspace)
     }
-}
-
-fn ok(workspace: &mut Workspace, op: &str, args: Value) -> Value {
-    match send(workspace, op, args) {
-        Envelope::Ok { result } => result,
-        Envelope::Error { error } => panic!("{op} failed: {error:?}"),
-    }
-}
-
-fn err(workspace: &mut Workspace, op: &str, args: Value) -> Value {
-    match send(workspace, op, args) {
-        Envelope::Ok { result } => panic!("{op} succeeded unexpectedly: {result}"),
-        Envelope::Error { error } => serde_json::to_value(error).unwrap(),
-    }
-}
-
-fn send(workspace: &mut Workspace, op: &str, args: Value) -> Envelope<Value> {
-    let request: Request = serde_json::from_value(json!({ "op": op, "args": args }))
-        .unwrap_or_else(|error| panic!("wire op {op:?} does not decode: {error}"));
-    workspace.dispatch(request)
-}
-
-fn code(error: &Value) -> &str {
-    error["code"]
-        .as_str()
-        .unwrap_or_else(|| panic!("no stable code in {error}"))
-}
-
-fn read(path: &Path) -> Vec<u8> {
-    fs::read(path).unwrap_or_else(|error| panic!("read {}: {error}", path.display()))
 }
 
 fn create_profile(workspace: &mut Workspace, installation: &str, name: &str) -> Value {

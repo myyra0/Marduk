@@ -16,28 +16,13 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use marduk_workspace::{Envelope, Workspace};
 use serde_json::{Value, json};
+use support::{code, expect_error, expect_ok};
 use tempfile::TempDir;
 use zip_fixture::{ClassicZip, Record};
 
+mod support;
+
 const MODE: &str = "linux_hardlink";
-
-fn expect_ok(envelope: Envelope<Value>) -> Value {
-    match envelope {
-        Envelope::Ok { result } => result,
-        Envelope::Error { error } => panic!("unexpected error: {error:?}"),
-    }
-}
-
-fn expect_error(envelope: Envelope<Value>) -> Value {
-    match envelope {
-        Envelope::Ok { result } => panic!("unexpected success: {result}"),
-        Envelope::Error { error } => serde_json::to_value(error).unwrap(),
-    }
-}
-
-fn code(error: &Value) -> &str {
-    error["code"].as_str().unwrap_or_default()
-}
 
 /// One TES4 header with the reviewed flags and `MAST` subrecords.
 fn plugin(flags: u32, masters: &[&str]) -> Vec<u8> {
