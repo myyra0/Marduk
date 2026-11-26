@@ -1,5 +1,6 @@
 //! Durable local library storage.
 
+pub mod installer_drafts;
 pub mod library;
 mod mod_folders;
 pub mod native_effects;
