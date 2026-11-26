@@ -124,7 +124,7 @@ impl Fixture {
         let mut workspace = Workspace::open(&app).unwrap();
         // These witnesses drive the inert synthetic executable through the
         // native bound route; the Proton route has its own fixture below.
-        workspace.proof_set_game_target(GameTarget::Native);
+        workspace.proof().set_game_target(GameTarget::Native);
         Self {
             temp,
             app,
@@ -141,7 +141,8 @@ impl Fixture {
     fn setup_steam(&mut self, game: &SteamGame) -> String {
         let scan = self
             .workspace
-            .proof_scan_installations(std::slice::from_ref(&game.client))
+            .proof()
+            .scan_installations(std::slice::from_ref(&game.client))
             .unwrap();
         assert_eq!(
             scan.candidates.len(),
@@ -588,7 +589,8 @@ fn failed_route_never_starts_plain_game() {
         );
         fixture
             .workspace
-            .proof_set_view_wrapper(fixture.temp.path().join("no-such-bwrap"));
+            .proof()
+            .set_view_wrapper(fixture.temp.path().join("no-such-bwrap"));
         let error = expect_error(fixture.preview_envelope(&installation, &revision));
         assert_eq!(error["code"], json!("UnsupportedTarget"), "{error}");
         assert!(!ran.exists(), "no process started without a wrapper");
@@ -608,7 +610,7 @@ fn failed_route_never_starts_plain_game() {
             &fixture.temp.path().join("bin"),
             "printf '  --foo\\n'; exit 0",
         );
-        fixture.workspace.proof_set_view_wrapper(wrapper);
+        fixture.workspace.proof().set_view_wrapper(wrapper);
         let error = expect_error(fixture.preview_envelope(&installation, &revision));
         assert_eq!(error["code"], json!("UnsupportedTarget"), "{error}");
         assert!(!ran.exists(), "no process started without bind support");
@@ -627,7 +629,7 @@ fn failed_route_never_starts_plain_game() {
             &fixture.temp.path().join("bin"),
             "case \"$*\" in *--help*) printf '  --bind\\n  --dev-bind\\n'; exit 0;; *) exit 1;; esac",
         );
-        fixture.workspace.proof_set_view_wrapper(wrapper);
+        fixture.workspace.proof().set_view_wrapper(wrapper);
         let error = expect_error(fixture.preview_envelope(&installation, &revision));
         assert_eq!(error["code"], json!("UnsupportedTarget"), "{error}");
         assert!(
@@ -642,7 +644,7 @@ fn failed_route_never_starts_plain_game() {
         let (revision, _) = fixture.import_and_order();
         let ran = fixture.temp.path().join("ran-no-exe.txt");
         let wrapper = fake_wrapper(&fixture.temp.path().join("bin"), PROBE_OK_NOOP);
-        fixture.workspace.proof_set_view_wrapper(wrapper);
+        fixture.workspace.proof().set_view_wrapper(wrapper);
         fs::remove_file(fixture.a.game.join(EXE)).unwrap();
         let error = expect_error(fixture.preview_envelope(&installation, &revision));
         assert_eq!(error["code"], json!("TargetUnavailable"), "{error}");
@@ -668,7 +670,7 @@ fn failed_route_never_starts_plain_game() {
         );
         let installation = status["installation"]["id"].as_str().unwrap().to_owned();
         let wrapper = fake_wrapper(&temp.path().join("bin"), PROBE_OK_NOOP);
-        workspace.proof_set_view_wrapper(wrapper);
+        workspace.proof().set_view_wrapper(wrapper);
         let at_revision = status["profile"]["revision"].as_str().unwrap().to_owned();
         let error = expect_error(
             workspace.dispatch(
@@ -706,7 +708,7 @@ fn launch_binds_the_live_library_bytes() {
     let installation = fixture.setup_steam(&fixture.a.clone());
     let (revision, installed) = fixture.import_and_order();
     let wrapper = fake_wrapper(&fixture.temp.path().join("bin"), PROBE_OK_NOOP);
-    fixture.workspace.proof_set_view_wrapper(wrapper);
+    fixture.workspace.proof().set_view_wrapper(wrapper);
     let payload = fixture
         .app
         .join("mods")
@@ -738,7 +740,7 @@ fn launch_refuses_a_library_change_after_preview() {
     let installation = fixture.setup_steam(&fixture.a.clone());
     let (revision, installed) = fixture.import_and_order();
     let wrapper = fake_wrapper(&fixture.temp.path().join("bin"), PROBE_OK_NOOP);
-    fixture.workspace.proof_set_view_wrapper(wrapper);
+    fixture.workspace.proof().set_view_wrapper(wrapper);
     let payload = fixture
         .app
         .join("mods")
@@ -765,14 +767,15 @@ fn launch_refuses_a_selection_change_after_preview() {
     let installation = fixture.setup_steam(&fixture.a.clone());
     let (revision, _) = fixture.import_and_order();
     let wrapper = fake_wrapper(&fixture.temp.path().join("bin"), PROBE_OK_NOOP);
-    fixture.workspace.proof_set_view_wrapper(wrapper);
+    fixture.workspace.proof().set_view_wrapper(wrapper);
     let preview = fixture.preview(&installation, &revision);
     let launch_id = preview["launchId"].as_str().unwrap().to_owned();
 
     let b = steam_game(fixture.temp.path(), "b");
     let b_scan = fixture
         .workspace
-        .proof_scan_installations(std::slice::from_ref(&b.client))
+        .proof()
+        .scan_installations(std::slice::from_ref(&b.client))
         .unwrap();
     let b_selection = b_scan.candidates[0].selection_id.clone();
     let selected = expect_ok(fixture.send("setup", json!({ "selectionId": b_selection })));
@@ -798,7 +801,7 @@ fn launch_refuses_a_profile_selection_change_after_preview() {
         &format!("printf ran >> '{}'", ran.display()),
     );
     let wrapper = fake_wrapper(&fixture.temp.path().join("bin"), PROBE_OK_NOOP);
-    fixture.workspace.proof_set_view_wrapper(wrapper);
+    fixture.workspace.proof().set_view_wrapper(wrapper);
     let preview = fixture.preview(&installation, &revision);
     let launch_id = preview["launchId"].as_str().unwrap().to_owned();
     assert_eq!(preview["profileId"], json!("1"));
@@ -1027,7 +1030,7 @@ fn cut_before_exit_observation_blocks_cleanup() {
     let installation = fixture.setup_steam(&fixture.a.clone());
     let (revision, _) = fixture.import_and_order();
     let wrapper = fake_wrapper(&fixture.temp.path().join("bin"), PROBE_OK_NOOP);
-    fixture.workspace.proof_set_view_wrapper(wrapper);
+    fixture.workspace.proof().set_view_wrapper(wrapper);
     let preview = fixture.preview(&installation, &revision);
     let launch_id = preview["launchId"].as_str().unwrap().to_owned();
     let view_root = fixture.view_root(&launch_id);
@@ -1094,7 +1097,7 @@ fn uncertain_spawn_is_not_replayed() {
         &format!("printf ran >> '{}'", ran.display()),
     );
     let wrapper = fake_wrapper(&fixture.temp.path().join("bin"), PROBE_OK_NOOP);
-    fixture.workspace.proof_set_view_wrapper(wrapper);
+    fixture.workspace.proof().set_view_wrapper(wrapper);
     let preview = fixture.preview(&installation, &revision);
     let launch_id = preview["launchId"].as_str().unwrap().to_owned();
 
@@ -1154,7 +1157,7 @@ fn private_launch_refuses_physical_root() {
     let installation = fixture.setup_steam(&fixture.a.clone());
     let (revision, _) = fixture.import_and_order();
     let wrapper = fake_wrapper(&fixture.temp.path().join("bin"), PROBE_OK_NOOP);
-    fixture.workspace.proof_set_view_wrapper(wrapper);
+    fixture.workspace.proof().set_view_wrapper(wrapper);
 
     let pending = pending_deploy(&fixture.app);
     let error = expect_error(fixture.preview_envelope(&installation, &revision));
@@ -1195,7 +1198,7 @@ fn private_launch_refuses_foreign_marker() {
         &format!("printf ran >> '{}'", ran.display()),
     );
     let wrapper = fake_wrapper(&fixture.temp.path().join("bin"), PROBE_OK_NOOP);
-    fixture.workspace.proof_set_view_wrapper(wrapper);
+    fixture.workspace.proof().set_view_wrapper(wrapper);
 
     let foreign = foreign_claim(&fixture);
     let marker = fixture.a.game.join(DEPLOYMENT_MARKER);
@@ -1266,7 +1269,7 @@ fn launch_never_falls_back_to_unvirtualized() {
             &format!("printf ran >> '{}'", ran.display()),
         );
         let wrapper = fake_wrapper(&fixture.temp.path().join("bin"), PROBE_OK_NOOP);
-        fixture.workspace.proof_set_view_wrapper(wrapper);
+        fixture.workspace.proof().set_view_wrapper(wrapper);
         let preview = fixture.preview(&installation, &revision);
         let launch_id = preview["launchId"].as_str().unwrap().to_owned();
         fs::remove_file(
@@ -1302,7 +1305,7 @@ fn launch_never_falls_back_to_unvirtualized() {
             &format!("printf ran >> '{}'", ran.display()),
         );
         let wrapper = fake_wrapper(&fixture.temp.path().join("bin"), PROBE_OK_BIND_FAILS);
-        fixture.workspace.proof_set_view_wrapper(wrapper);
+        fixture.workspace.proof().set_view_wrapper(wrapper);
         let preview = fixture.preview(&installation, &revision);
         let launch_id = preview["launchId"].as_str().unwrap().to_owned();
         fixture.apply(&launch_id);
@@ -1331,7 +1334,7 @@ fn launch_refuses_a_hand_edited_modlist_after_preview() {
     let installation = fixture.setup_steam(&fixture.a.clone());
     let (revision, _) = fixture.import_and_order();
     let wrapper = fake_wrapper(&fixture.temp.path().join("bin"), PROBE_OK_NOOP);
-    fixture.workspace.proof_set_view_wrapper(wrapper);
+    fixture.workspace.proof().set_view_wrapper(wrapper);
     let preview = fixture.preview(&installation, &revision);
     let launch_id = preview["launchId"].as_str().unwrap().to_owned();
 
@@ -1478,10 +1481,14 @@ fn proton_rig(fixture: &Fixture, name: &str) -> ProtonRig {
 }
 
 fn arm_proton(fixture: &mut Fixture, rig: &ProtonRig) {
-    fixture.workspace.proof_set_game_target(GameTarget::Windows);
     fixture
         .workspace
-        .proof_set_steam_route_inputs(rig.clients.clone(), rig.probe.clone());
+        .proof()
+        .set_game_target(GameTarget::Windows);
+    fixture
+        .workspace
+        .proof()
+        .set_steam_route_inputs(rig.clients.clone(), rig.probe.clone());
 }
 
 fn log_lines(rig: &ProtonRig) -> Vec<String> {
@@ -1714,8 +1721,10 @@ fn recorded_proton_route_wins_over_a_changed_mapping_after_restart() {
     let app = fixture.app.clone();
     drop(fixture.workspace);
     let mut workspace = Workspace::open(&app).unwrap();
-    workspace.proof_set_game_target(GameTarget::Windows);
-    workspace.proof_set_steam_route_inputs(rig.clients.clone(), rig.probe.clone());
+    workspace.proof().set_game_target(GameTarget::Windows);
+    workspace
+        .proof()
+        .set_steam_route_inputs(rig.clients.clone(), rig.probe.clone());
     let mut fixture = Fixture {
         temp: fixture.temp,
         app,
@@ -1793,8 +1802,10 @@ fn uncertain_spawn_is_not_replayed_on_the_proton_entry() {
         .unwrap();
     drop(fixture.workspace);
     let mut workspace = Workspace::open(&fixture.app).unwrap();
-    workspace.proof_set_game_target(GameTarget::Windows);
-    workspace.proof_set_steam_route_inputs(rig.clients.clone(), rig.probe.clone());
+    workspace.proof().set_game_target(GameTarget::Windows);
+    workspace
+        .proof()
+        .set_steam_route_inputs(rig.clients.clone(), rig.probe.clone());
     let error = expect_error(
         workspace.dispatch(
             serde_json::from_value(

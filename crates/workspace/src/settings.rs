@@ -64,10 +64,10 @@ impl Workspace {
         steamapps: Option<&Path>,
         game: &GameDefinition,
     ) -> Option<marduk_platform::steam::SettingsPaths> {
-        if let Some(paths) = self.proof_settings.get(&installation_id) {
+        if let Some(paths) = self.proof.settings.get(&installation_id) {
             return Some(paths.clone());
         }
-        if let Some(roles) = &self.settings_roles {
+        if let Some(roles) = &self.proof.settings_roles {
             let plugins = roles
                 .iter()
                 .find(|(name, _)| name == "PluginSettings")
@@ -120,10 +120,10 @@ impl Workspace {
         steamapps: Option<&Path>,
         game: &GameDefinition,
     ) -> Option<PathBuf> {
-        if let Some(paths) = self.proof_settings.get(&installation_id) {
+        if let Some(paths) = self.proof.settings.get(&installation_id) {
             return Some(paths.plugins.clone());
         }
-        if let Some(roles) = &self.settings_roles {
+        if let Some(roles) = &self.proof.settings_roles {
             return roles
                 .iter()
                 .find(|(name, _)| name == "PluginSettings")

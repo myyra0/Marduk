@@ -49,6 +49,71 @@ pub enum ProofEvent {
     PublicEffect,
 }
 
+/// Test seams for a native session, empty in production.
+pub(crate) struct ProofHooks {
+    pub(crate) events: Option<Vec<ProofEvent>>,
+    pub(crate) after_prepare: Option<fn(StepDirection)>,
+    /// The next live capture refuses like a failed flush.
+    pub(crate) fail_capture: bool,
+    /// Run just before a public effect.
+    pub(crate) before_effect: Option<fn()>,
+}
+
+impl Default for ProofHooks {
+    fn default() -> Self {
+        Self {
+            events: None,
+            after_prepare: None,
+            fail_capture: false,
+            before_effect: None,
+        }
+    }
+}
+
+/// Borrowed view over the proof seams of one [`NativeEffects`].
+pub struct Proof<'a> {
+    effects: &'a mut NativeEffects,
+}
+
+impl Proof<'_> {
+    /// Test seam for a failed capture write.
+    pub fn fail_next_capture(&mut self) {
+        self.effects.proof.fail_capture = true;
+    }
+
+    /// Test seam that runs immediately before a public effect.
+    pub fn before_effect(&mut self, hook: fn()) {
+        self.effects.proof.before_effect = Some(hook);
+    }
+
+    /// Start recording [`ProofEvent`]s. Only tests call this.
+    pub fn record_events(&mut self) {
+        self.effects.proof.events = Some(Vec::new());
+    }
+
+    /// The recorded events, when recording was enabled.
+    pub fn events(&self) -> Option<&[ProofEvent]> {
+        self.effects.proof.events.as_deref()
+    }
+
+    /// Witness the cut after artifacts are flushed but before the caller records them.
+    pub fn after_prepare(&mut self, hook: fn(StepDirection)) {
+        self.effects.proof.after_prepare = Some(hook);
+    }
+
+    /// Run the real directory chain against an alternate library spelling.
+    /// The witness uses this to reproduce a data root reached by a symlink
+    /// without making the production entry point accept a redirected root.
+    pub fn sync_chain_with_library_spelling(
+        &mut self,
+        directory: &Path,
+        library_spelling: &Path,
+    ) -> Result<(), RootError> {
+        self.effects.library = library_spelling.to_path_buf();
+        self.effects.sync_directory_chain(directory)
+    }
+}
+
 /// Live native effect session for one deployment or recovery call.
 pub struct NativeEffects {
     root_handle: File,
@@ -80,8 +145,8 @@ pub struct NativeEffects {
     /// operation-owned copy; the map lets restart-time evidence resolve the
     /// sealed source without re-reading the plan.
     sources: BTreeMap<(u64, u32, StepDirection), PathBuf>,
-    proof_events: Option<Vec<ProofEvent>>,
-    proof_after_prepare: Option<fn(StepDirection)>,
+    /// Test seams, empty in production.
+    proof: ProofHooks,
     /// The reviewed settings directories this session may write. `None` is an
     /// assets-only session and refuses every settings effect.
     settings_paths: Option<marduk_platform::steam::SettingsPaths>,
@@ -89,10 +154,6 @@ pub struct NativeEffects {
     /// The root role of each prepared/inspected step, so operation-owned slots
     /// and backups resolve beside the right root after restart.
     roles: BTreeMap<(u64, u32, StepDirection), RootRole>,
-    /// Test seam: the next live capture refuses like a failed flush.
-    proof_fail_capture: bool,
-    /// Test seam: run just before a public effect.
-    proof_before_effect: Option<fn()>,
 }
 
 /// One resolved public target a native effect names.
@@ -194,61 +255,21 @@ impl NativeEffects {
             library_gate,
             staged: BTreeMap::new(),
             sources: BTreeMap::new(),
-            proof_events: None,
-            proof_after_prepare: None,
+            proof: ProofHooks::default(),
             settings_paths,
             settings: None,
             roles: BTreeMap::new(),
-            proof_fail_capture: false,
-            proof_before_effect: None,
         })
     }
 
-    /// Test seam for a failed capture write.
+    /// Borrow the proof seams. Only tests call this.
     #[doc(hidden)]
-    pub fn proof_fail_next_capture(&mut self) {
-        self.proof_fail_capture = true;
-    }
-
-    /// Test seam that runs immediately before a public effect.
-    #[doc(hidden)]
-    pub fn proof_before_effect(&mut self, hook: fn()) {
-        self.proof_before_effect = Some(hook);
-    }
-
-    /// Start recording [`ProofEvent`]s. Only tests call this.
-    #[doc(hidden)]
-    pub fn proof_record_events(&mut self) {
-        self.proof_events = Some(Vec::new());
-    }
-
-    /// The recorded events, when recording was enabled.
-    #[doc(hidden)]
-    pub fn proof_events(&self) -> Option<&[ProofEvent]> {
-        self.proof_events.as_deref()
-    }
-
-    /// Witness the cut after artifacts are flushed but before the caller records them.
-    #[doc(hidden)]
-    pub fn proof_after_prepare(&mut self, hook: fn(StepDirection)) {
-        self.proof_after_prepare = Some(hook);
-    }
-
-    /// Run the real directory chain against an alternate library spelling.
-    /// The witness uses this to reproduce a data root reached by a symlink
-    /// without making the production entry point accept a redirected root.
-    #[doc(hidden)]
-    pub fn proof_sync_chain_with_library_spelling(
-        &mut self,
-        directory: &Path,
-        library_spelling: &Path,
-    ) -> Result<(), RootError> {
-        self.library = library_spelling.to_path_buf();
-        self.sync_directory_chain(directory)
+    pub fn proof(&mut self) -> Proof<'_> {
+        Proof { effects: self }
     }
 
     fn trace(&mut self, event: ProofEvent) {
-        if let Some(events) = &mut self.proof_events {
+        if let Some(events) = &mut self.proof.events {
             events.push(event);
         }
     }
@@ -1051,7 +1072,7 @@ impl NativeEffects {
                 Err(error) => return EffectOutcome::Unavailable(error),
             };
 
-        if let Some(hook) = self.proof_before_effect {
+        if let Some(hook) = self.proof.before_effect {
             hook();
         }
         self.trace(ProofEvent::PublicEffect);
@@ -1190,7 +1211,7 @@ impl NativeEffects {
                 UnsupportedReason::Metadata,
             ));
         };
-        if let Some(hook) = self.proof_before_effect {
+        if let Some(hook) = self.proof.before_effect {
             hook();
         }
         self.trace(ProofEvent::PublicEffect);
@@ -1353,7 +1374,7 @@ impl NativeEffects {
         let Ok(retain_dir) = effects::open_directory(retain_directory) else {
             return EffectOutcome::Unavailable(RootError::TargetUnavailable);
         };
-        if let Some(hook) = self.proof_before_effect {
+        if let Some(hook) = self.proof.before_effect {
             hook();
         }
         self.trace(ProofEvent::PublicEffect);
@@ -1532,7 +1553,7 @@ impl NativeEffects {
                 Ok(directory) => directory,
                 Err(error) => return EffectOutcome::Unavailable(error),
             };
-        if let Some(hook) = self.proof_before_effect {
+        if let Some(hook) = self.proof.before_effect {
             hook();
         }
         self.trace(ProofEvent::PublicEffect);
@@ -1674,7 +1695,7 @@ impl NativeEffects {
                 Err(error) => return EffectOutcome::Unavailable(error),
             };
 
-        if let Some(hook) = self.proof_before_effect {
+        if let Some(hook) = self.proof.before_effect {
             hook();
         }
         self.trace(ProofEvent::PublicEffect);
@@ -2046,7 +2067,7 @@ impl CopyEffects for NativeEffects {
                     _ => DeployError::Io,
                 })?;
         }
-        if let Some(hook) = self.proof_after_prepare {
+        if let Some(hook) = self.proof.after_prepare {
             hook(direction);
         }
         Ok(prepared)
@@ -2104,7 +2125,7 @@ impl CopyEffects for NativeEffects {
         }
         let stage = self.stage_path(step.staged.as_ref().unwrap().0);
         let displaced = self.backup_path(step.retain);
-        if let Some(hook) = self.proof_before_effect {
+        if let Some(hook) = self.proof.before_effect {
             hook();
         }
         self.trace(ProofEvent::PublicEffect);
@@ -2179,7 +2200,7 @@ impl CopyEffects for NativeEffects {
                 UnsupportedReason::Metadata,
             ));
         };
-        if let Some(hook) = self.proof_before_effect {
+        if let Some(hook) = self.proof.before_effect {
             hook();
         }
         self.trace(ProofEvent::PublicEffect);
@@ -2485,8 +2506,8 @@ impl DeploymentInputs for NativeEffects {
         leaf: &str,
         bytes: Option<&[u8]>,
     ) -> Result<Option<String>, DeployError> {
-        if self.proof_fail_capture {
-            self.proof_fail_capture = false;
+        if self.proof.fail_capture {
+            self.proof.fail_capture = false;
             return Err(DeployError::Io);
         }
         if leaf.is_empty() || leaf.contains('/') || leaf.contains('\\') {

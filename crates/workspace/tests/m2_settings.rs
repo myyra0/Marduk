@@ -106,7 +106,7 @@ impl Fixture {
             .parse()
             .unwrap();
         self.profile_id = status["profile"]["id"].as_str().unwrap().parse().unwrap();
-        self.workspace.proof_set_settings_paths(
+        self.workspace.proof().set_settings_paths(
             self.installation_id,
             self.settings.join("PluginSettings"),
             self.settings.join("GameIni"),
@@ -242,7 +242,8 @@ impl Fixture {
         self.installation_id = id;
         self.profile_id = status["profile"]["id"].as_str().unwrap().parse().unwrap();
         self.workspace
-            .proof_set_settings_paths(id, plugins.to_path_buf(), ini.to_path_buf());
+            .proof()
+            .set_settings_paths(id, plugins.to_path_buf(), ini.to_path_buf());
         id
     }
 
@@ -285,7 +286,7 @@ impl Fixture {
 
     fn reopen(&mut self) {
         self.workspace = Workspace::open(&self.app).unwrap();
-        self.workspace.proof_set_settings_paths(
+        self.workspace.proof().set_settings_paths(
             self.installation_id,
             self.settings.join("PluginSettings"),
             self.settings.join("GameIni"),
@@ -559,7 +560,8 @@ fn settings_missing_root_at_recover_is_unavailable_without_writes() {
     CUT_EFFECTS.store(0, Ordering::SeqCst);
     fixture
         .workspace
-        .proof_set_before_effect(panic_second_cut_effect);
+        .proof()
+        .set_before_effect(panic_second_cut_effect);
     let preview = expect_ok(fixture.preview_full());
     let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         fixture.send(
@@ -1066,7 +1068,8 @@ fn settings_deploy_cut_after_first_settings_write_rolls_back() {
     SETTINGS_CUT_EFFECTS.store(0, Ordering::SeqCst);
     fixture
         .workspace
-        .proof_set_before_effect(panic_second_settings_cut_effect);
+        .proof()
+        .set_before_effect(panic_second_settings_cut_effect);
     let preview = expect_ok(fixture.preview_full());
     let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         fixture.send(
@@ -1241,7 +1244,8 @@ fn settings_shared_root_refuses_second_full() {
     // Distinct roots deploy and restore.
     fixture
         .workspace
-        .proof_set_settings_paths(b, distinct_plugins.clone(), distinct_ini.clone());
+        .proof()
+        .set_settings_paths(b, distinct_plugins.clone(), distinct_ini.clone());
     fixture.write_profile(fixture.profile_id, "Skyrim.ini", b"b-profile\n");
     let preview = expect_ok(fixture.preview_full());
     expect_ok(fixture.apply(&preview));
@@ -1379,7 +1383,8 @@ fn apply_uses_recorded_settings_identities() {
     CUT_EFFECTS.store(0, Ordering::SeqCst);
     fixture
         .workspace
-        .proof_set_before_effect(panic_second_cut_effect);
+        .proof()
+        .set_before_effect(panic_second_cut_effect);
     let token = fixture.token();
     let preview = expect_ok(fixture.send(
         "deploy_preview",
@@ -1434,7 +1439,7 @@ fn restore_failed_ini_capture_keeps_live() {
     fixture.write_live_ini("Skyrim.ini", b"original\n");
     fixture.deploy_full();
     fixture.write_live_ini("Skyrim.ini", b"game\n");
-    fixture.workspace.proof_fail_next_capture();
+    fixture.workspace.proof().fail_next_capture();
     let error = expect_error(fixture.restore());
     assert_eq!(code(&error), "Io", "{error}");
     let pending = fixture
@@ -1542,7 +1547,8 @@ fn restore_plugin_byte_change_after_observation_is_retained() {
     EDITED.store(false, Ordering::SeqCst);
     fixture
         .workspace
-        .proof_set_before_effect(edit_live_plugins_once);
+        .proof()
+        .set_before_effect(edit_live_plugins_once);
     let error = expect_error(fixture.restore());
     assert_eq!(code(&error), "RecoveryConflict", "{error}");
     let pending = fixture.pending_operation().expect("conflict stays pending");
@@ -1581,7 +1587,8 @@ fn settings_deploy_cut_after_data_before_settings() {
     CUT_EFFECTS.store(0, Ordering::SeqCst);
     fixture
         .workspace
-        .proof_set_before_effect(panic_second_cut_effect);
+        .proof()
+        .set_before_effect(panic_second_cut_effect);
     let token = fixture.token();
     let preview = expect_ok(fixture.send(
         "deploy_preview",
@@ -1632,7 +1639,8 @@ fn settings_restore_cut_after_capture_and_one_write() {
     RESTORE_EFFECTS.store(0, Ordering::SeqCst);
     fixture
         .workspace
-        .proof_set_before_effect(panic_third_restore_effect);
+        .proof()
+        .set_before_effect(panic_third_restore_effect);
     let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| fixture.restore()));
     assert_eq!(
         fs::read(fixture.live_plugins()).unwrap(),

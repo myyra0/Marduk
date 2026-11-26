@@ -618,7 +618,7 @@ impl Workspace {
         selected: &SelectedInstallation,
         definition: &marduk_games::GameDefinition,
     ) -> Result<Vec<(String, PathBuf)>, WireError> {
-        if let Some(roles) = &self.settings_roles {
+        if let Some(roles) = &self.proof.settings_roles {
             return Ok(roles.clone());
         }
         let Some(steamapps) = &selected.steamapps else {
@@ -688,10 +688,12 @@ fn preview_route(
                 unqualified_route("the installation has no verified Steam library")
             })?;
             let clients = workspace
+                .proof
                 .steam_clients
                 .clone()
                 .unwrap_or_else(steam::client_roots);
             let probe = workspace
+                .proof
                 .steam_probe
                 .clone()
                 .or_else(SteamProbe::current)
@@ -734,6 +736,7 @@ fn apply_route(
 ) -> Result<LaunchRoute, WireError> {
     if let Some(route) = &record.steam_route {
         let probe = workspace
+            .proof
             .steam_probe
             .clone()
             .or_else(SteamProbe::current)

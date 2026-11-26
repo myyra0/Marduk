@@ -619,13 +619,14 @@ impl Workspace {
         )
         .map_err(deploy_error)?;
         if self
-            .proof_capture_failure
+            .proof
+            .capture_failure
             .swap(false, std::sync::atomic::Ordering::SeqCst)
         {
-            port.proof_fail_next_capture();
+            port.proof().fail_next_capture();
         }
-        if let Some(hook) = self.proof_before_effect {
-            port.proof_before_effect(hook);
+        if let Some(hook) = self.proof.before_effect {
+            port.proof().before_effect(hook);
         }
         Ok(port)
     }
@@ -688,7 +689,7 @@ impl Workspace {
 
     /// The launch target for this definition, including the proof override.
     pub(crate) fn launch_target(&self, definition: &GameDefinition) -> GameTarget {
-        self.game_target.unwrap_or(definition.target)
+        self.proof.game_target.unwrap_or(definition.target)
     }
 
     /// Build the client operation DTO plus the operation-owned locations of

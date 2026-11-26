@@ -32,14 +32,14 @@ impl Fixture {
         fs::create_dir_all(settings.join("GameIni")).unwrap();
         fs::write(settings.join("PluginSettings/plugins.txt"), b"").unwrap();
         let mut workspace = Workspace::open(&app).unwrap();
-        workspace.proof_record_folder_opens();
+        workspace.proof().record_folder_opens();
         let status = expect_ok(workspace.dispatch(Request::new(
             Op::Setup,
             json!({ "gameDir": game.to_str().unwrap() }),
         )));
         let installation_id = status["installation"]["id"].as_str().unwrap().to_owned();
         let profile_id = status["profile"]["id"].as_str().unwrap().to_owned();
-        workspace.proof_set_settings_paths(
+        workspace.proof().set_settings_paths(
             installation_id.parse().unwrap(),
             settings.join("PluginSettings"),
             settings.join("GameIni"),
@@ -59,14 +59,15 @@ impl Fixture {
         self.workspace.dispatch(Request::new(Op::OpenFolder, args))
     }
 
-    fn opened(&self) -> Vec<PathBuf> {
+    fn opened(&mut self) -> Vec<PathBuf> {
         self.workspace
-            .proof_opened_folders()
+            .proof()
+            .opened_folders()
             .expect("the fixture records folder opens")
             .to_vec()
     }
 
-    fn last_opened(&self) -> PathBuf {
+    fn last_opened(&mut self) -> PathBuf {
         self.opened()
             .last()
             .cloned()

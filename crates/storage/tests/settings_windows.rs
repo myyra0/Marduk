@@ -472,7 +472,7 @@ fn settings_windows_two_volumes() {
         SettingsRead::Regular { bytes, .. } => bytes,
         other => panic!("expected a live Skyrim.ini: {other:?}"),
     };
-    port.proof_fail_next_capture();
+    port.proof().fail_next_capture();
     let refused = port.write_profile_setting(
         ProfileId::new(1),
         RootRole::GameIni,
@@ -710,7 +710,7 @@ impl ComposedFixture {
         RESTORE_EFFECTS.store(0, Ordering::SeqCst);
         let mut journal = self.journal();
         let mut port = self.port();
-        port.proof_before_effect(hook);
+        port.proof().before_effect(hook);
         let cut = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             restore(&mut journal, &mut port, &self.installation, &self.data)
         }));

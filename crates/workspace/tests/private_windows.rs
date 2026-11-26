@@ -145,7 +145,7 @@ impl Fixture {
         if let Some(directory) = artifacts {
             workspace.set_usvfs_artifacts(directory);
         }
-        workspace.proof_set_settings_roles(vec![
+        workspace.proof().set_settings_roles(vec![
             ("PluginSettings".to_owned(), roles.plugin.clone()),
             ("GameIni".to_owned(), roles.ini.clone()),
         ]);
@@ -191,7 +191,8 @@ impl Fixture {
     fn setup_steam(&mut self, game: &SteamGame) -> String {
         let scan = self
             .workspace
-            .proof_scan_installations(std::slice::from_ref(&game.client))
+            .proof()
+            .scan_installations(std::slice::from_ref(&game.client))
             .unwrap();
         assert_eq!(
             scan.candidates.len(),

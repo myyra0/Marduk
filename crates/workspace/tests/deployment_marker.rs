@@ -76,7 +76,8 @@ fn arrange_pair(workspace: &mut Workspace, zip: &Path) -> String {
 fn review_plan(workspace: &mut Workspace, zip: &Path) -> PlanId {
     let revision = arrange_pair(workspace, zip);
     let preview = workspace
-        .proof_preview_deployment(ProfileRevision::parse_hex(&revision).expect("status token"))
+        .proof()
+        .preview_deployment(ProfileRevision::parse_hex(&revision).expect("status token"))
         .unwrap();
     PlanId::try_from_u64(preview.id.as_ref().unwrap().parse().unwrap()).unwrap()
 }
@@ -171,7 +172,7 @@ fn a_foreign_marker_refuses_preview_deploy_restore_and_recover_without_a_write()
     let mut fixture = Fixture::new();
     setup(&mut fixture.workspace_a, &fixture.game);
     let plan = review_plan(&mut fixture.workspace_a, &fixture.zip);
-    let applied = fixture.workspace_a.proof_apply_deployment(plan).unwrap();
+    let applied = fixture.workspace_a.proof().apply_deployment(plan).unwrap();
     assert_eq!(applied.phase, "completed");
     assert_eq!(fixture.deployed(), POST);
     assert_eq!(
@@ -185,7 +186,8 @@ fn a_foreign_marker_refuses_preview_deploy_restore_and_recover_without_a_write()
     let revision = arrange_pair(&mut fixture.workspace_b, &fixture.zip);
     let refused = fixture
         .workspace_b
-        .proof_preview_deployment(ProfileRevision::parse_hex(&revision).expect("status token"))
+        .proof()
+        .preview_deployment(ProfileRevision::parse_hex(&revision).expect("status token"))
         .expect_err("a foreign marker refuses the preview");
     assert_eq!(refused.code, Code::ActiveDeployment);
     assert_owner_named(&refused, &fixture.app_a);
@@ -202,7 +204,8 @@ fn a_foreign_marker_refuses_preview_deploy_restore_and_recover_without_a_write()
     // Deploy refuses before any game write.
     let refused = fixture
         .workspace_b
-        .proof_apply_deployment(PlanId::try_from_u64(1).unwrap())
+        .proof()
+        .apply_deployment(PlanId::try_from_u64(1).unwrap())
         .expect_err("a foreign marker refuses the deploy");
     assert_eq!(refused.code, Code::ActiveDeployment);
     assert_owner_named(&refused, &fixture.app_a);
@@ -211,7 +214,8 @@ fn a_foreign_marker_refuses_preview_deploy_restore_and_recover_without_a_write()
     // Restore refuses even though this catalog has no active generation.
     let refused = fixture
         .workspace_b
-        .proof_restore()
+        .proof()
+        .restore()
         .expect_err("a foreign marker refuses the restore");
     assert_eq!(refused.code, Code::ActiveDeployment);
     assert_owner_named(&refused, &fixture.app_a);
@@ -220,7 +224,8 @@ fn a_foreign_marker_refuses_preview_deploy_restore_and_recover_without_a_write()
     // Recover refuses as well.
     let refused = fixture
         .workspace_b
-        .proof_recover_pending()
+        .proof()
+        .recover_pending()
         .expect_err("a foreign marker refuses recovery");
     assert_eq!(refused.code, Code::ActiveDeployment);
     assert_owner_named(&refused, &fixture.app_a);
@@ -253,18 +258,19 @@ fn a_completed_restore_removes_the_marker_and_the_other_catalog_then_deploys() {
     let mut fixture = Fixture::new();
     setup(&mut fixture.workspace_a, &fixture.game);
     let plan = review_plan(&mut fixture.workspace_a, &fixture.zip);
-    let applied = fixture.workspace_a.proof_apply_deployment(plan).unwrap();
+    let applied = fixture.workspace_a.proof().apply_deployment(plan).unwrap();
     assert_eq!(applied.phase, "completed");
     assert_eq!(fixture.deployed(), POST);
 
     setup(&mut fixture.workspace_b, &fixture.game);
     let refused = fixture
         .workspace_b
-        .proof_apply_deployment(PlanId::try_from_u64(1).unwrap())
+        .proof()
+        .apply_deployment(PlanId::try_from_u64(1).unwrap())
         .expect_err("the first catalog owns the installation");
     assert_eq!(refused.code, Code::ActiveDeployment);
 
-    let restored = fixture.workspace_a.proof_restore().unwrap();
+    let restored = fixture.workspace_a.proof().restore().unwrap();
     let RestoreResult::Operation { operation } = restored else {
         panic!("expected a tracked restore, got {restored:?}");
     };
@@ -279,7 +285,8 @@ fn a_completed_restore_removes_the_marker_and_the_other_catalog_then_deploys() {
     let second_plan = review_plan(&mut fixture.workspace_b, &fixture.zip);
     let applied = fixture
         .workspace_b
-        .proof_apply_deployment(second_plan)
+        .proof()
+        .apply_deployment(second_plan)
         .unwrap();
     assert_eq!(applied.phase, "completed");
     assert_eq!(fixture.deployed(), POST);
@@ -299,7 +306,8 @@ fn a_new_catalog_at_the_same_path_cannot_clear_or_deploy_over_the_claim() {
     assert_eq!(
         fixture
             .workspace_a
-            .proof_apply_deployment(plan)
+            .proof()
+            .apply_deployment(plan)
             .unwrap()
             .phase,
         "completed"
@@ -324,11 +332,11 @@ fn a_new_catalog_at_the_same_path_cannot_clear_or_deploy_over_the_claim() {
         Err(marduk_core::deployment::DeployError::ActiveDeployment)
     );
     drop(binding);
-    let refused = replacement.proof_recover_pending().unwrap_err();
+    let refused = replacement.proof().recover_pending().unwrap_err();
     assert_eq!(refused.code, Code::ActiveDeployment);
     assert_owner_named(&refused, &fixture.app_a);
     assert_eq!(
-        replacement.proof_apply_deployment(plan).unwrap_err().code,
+        replacement.proof().apply_deployment(plan).unwrap_err().code,
         Code::ActiveDeployment
     );
     assert_eq!(
@@ -342,7 +350,7 @@ fn a_new_catalog_at_the_same_path_cannot_clear_or_deploy_over_the_claim() {
 
     let mut original = Workspace::open(&moved).unwrap();
     assert!(matches!(
-        original.proof_restore().unwrap(),
+        original.proof().restore().unwrap(),
         RestoreResult::Operation { operation } if operation.phase == "completed"
     ));
     assert!(!fixture.game.join(DEPLOYMENT_MARKER).exists());
@@ -358,10 +366,14 @@ fn a_claimed_plan_replays_after_restore_and_a_foreign_deploy() {
     let mut fixture = Fixture::new();
     setup(&mut fixture.workspace_a, &fixture.game);
     let plan_a = review_plan(&mut fixture.workspace_a, &fixture.zip);
-    let original = fixture.workspace_a.proof_apply_deployment(plan_a).unwrap();
+    let original = fixture
+        .workspace_a
+        .proof()
+        .apply_deployment(plan_a)
+        .unwrap();
     assert_eq!(original.phase, "completed");
     assert!(matches!(
-        fixture.workspace_a.proof_restore().unwrap(),
+        fixture.workspace_a.proof().restore().unwrap(),
         RestoreResult::Operation { operation } if operation.phase == "completed"
     ));
 
@@ -370,7 +382,8 @@ fn a_claimed_plan_replays_after_restore_and_a_foreign_deploy() {
     assert_eq!(
         fixture
             .workspace_b
-            .proof_apply_deployment(plan_b)
+            .proof()
+            .apply_deployment(plan_b)
             .unwrap()
             .phase,
         "completed"
@@ -379,7 +392,7 @@ fn a_claimed_plan_replays_after_restore_and_a_foreign_deploy() {
     drop(fixture.workspace_a);
     let mut reopened = Workspace::open(&fixture.app_a).unwrap();
     assert_eq!(
-        serde_json::to_value(reopened.proof_apply_deployment(plan_a).unwrap()).unwrap(),
+        serde_json::to_value(reopened.proof().apply_deployment(plan_a).unwrap()).unwrap(),
         serde_json::to_value(original).unwrap()
     );
     assert_eq!(
@@ -398,7 +411,7 @@ fn failed_marker_clear_after_restore_blocks_until_cleanup_can_retry() {
     let mut fixture = Fixture::new();
     setup(&mut fixture.workspace_a, &fixture.game);
     let plan = review_plan(&mut fixture.workspace_a, &fixture.zip);
-    fixture.workspace_a.proof_apply_deployment(plan).unwrap();
+    fixture.workspace_a.proof().apply_deployment(plan).unwrap();
 
     #[cfg(unix)]
     let unblock = {
@@ -441,7 +454,8 @@ fn failed_marker_clear_after_restore_blocks_until_cleanup_can_retry() {
     assert_eq!(
         fixture
             .workspace_a
-            .proof_apply_deployment(plan)
+            .proof()
+            .apply_deployment(plan)
             .unwrap()
             .phase,
         "completed"
@@ -453,7 +467,8 @@ fn failed_marker_clear_after_restore_blocks_until_cleanup_can_retry() {
     assert_eq!(
         fixture
             .workspace_a
-            .proof_recover_pending()
+            .proof()
+            .recover_pending()
             .unwrap_err()
             .code,
         Code::Io
@@ -465,7 +480,8 @@ fn failed_marker_clear_after_restore_blocks_until_cleanup_can_retry() {
     assert!(
         fixture
             .workspace_a
-            .proof_recover_pending()
+            .proof()
+            .recover_pending()
             .unwrap()
             .is_none()
     );
@@ -479,7 +495,7 @@ fn a_successful_deploy_keeps_the_marker() {
     let mut fixture = Fixture::new();
     setup(&mut fixture.workspace_a, &fixture.game);
     let plan = review_plan(&mut fixture.workspace_a, &fixture.zip);
-    let applied = fixture.workspace_a.proof_apply_deployment(plan).unwrap();
+    let applied = fixture.workspace_a.proof().apply_deployment(plan).unwrap();
     assert_eq!(applied.phase, "completed");
     assert_eq!(
         fixture.marker_owner().as_deref(),
@@ -491,7 +507,8 @@ fn a_successful_deploy_keeps_the_marker() {
     assert!(
         fixture
             .workspace_a
-            .proof_recover_pending()
+            .proof()
+            .recover_pending()
             .unwrap()
             .is_none()
     );
@@ -513,7 +530,8 @@ fn an_owned_marker_with_an_idle_journal_is_cleared_by_recover() {
     assert!(
         fixture
             .workspace_a
-            .proof_recover_pending()
+            .proof()
+            .recover_pending()
             .unwrap()
             .is_none()
     );
@@ -535,7 +553,8 @@ fn a_fully_rolled_back_deploy_removes_the_marker() {
     fs::write(fixture.game.join("Data/textures/winner.dds"), b"external\n").unwrap();
     let refused = fixture
         .workspace_a
-        .proof_apply_deployment(plan)
+        .proof()
+        .apply_deployment(plan)
         .expect_err("a changed original refuses the plan");
     assert_eq!(refused.code, Code::RecoveryConflict);
     assert!(
@@ -547,7 +566,7 @@ fn a_fully_rolled_back_deploy_removes_the_marker() {
     fs::write(fixture.game.join("Data/textures/winner.dds"), BASE).unwrap();
     setup(&mut fixture.workspace_b, &fixture.game);
     let plan = review_plan(&mut fixture.workspace_b, &fixture.zip);
-    let applied = fixture.workspace_b.proof_apply_deployment(plan).unwrap();
+    let applied = fixture.workspace_b.proof().apply_deployment(plan).unwrap();
     assert_eq!(applied.phase, "completed");
 }
 
@@ -561,7 +580,8 @@ fn recovery_after_moving_the_installation_is_target_unavailable() {
 
     let refused = fixture
         .workspace_a
-        .proof_recover_pending()
+        .proof()
+        .recover_pending()
         .expect_err("a moved installation is a lost target");
     assert_eq!(refused.code, Code::TargetUnavailable);
 }

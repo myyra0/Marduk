@@ -99,7 +99,7 @@ impl Workspace {
                 }
             }
         };
-        if let Some(opens) = self.proof_folder_opens.as_mut() {
+        if let Some(opens) = self.proof.folder_opens.as_mut() {
             opens.push(path);
         } else {
             marduk_platform::open_folder(&path).map_err(root_error)?;

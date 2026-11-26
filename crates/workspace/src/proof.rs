@@ -1,0 +1,167 @@
+//! Test seams behind one view.
+//!
+//! Every field here is empty in production. A seam is only meaningful to a
+//! witness that has already built the catalog and journal it inspects; an unset
+//! field behaves exactly like the live route it replaces.
+
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use marduk_core::deployment::PlanId;
+use marduk_core::ids::ProfileRevision;
+
+use crate::wire::{InstallationScan, Operation, Preview, RestoreResult, WireError};
+use crate::{GameTarget, Workspace};
+
+/// Synthetic inputs the proof lane supplies instead of the live user profile.
+pub(crate) struct ProofHooks {
+    pub(crate) settings_roles: Option<Vec<(String, PathBuf)>>,
+    pub(crate) settings: BTreeMap<u64, marduk_platform::steam::SettingsPaths>,
+    /// Fail the next live save-back once.
+    pub(crate) capture_failure: AtomicBool,
+    /// Run immediately before a public effect.
+    pub(crate) before_effect: Option<fn()>,
+    /// Record resolved folder opens instead of launching a file manager.
+    pub(crate) folder_opens: Option<Vec<PathBuf>>,
+    /// The launch target the proof lane selects instead of the game definition.
+    pub(crate) game_target: Option<GameTarget>,
+    /// Explicit Steam client roots and evidence for the proof lane.
+    pub(crate) steam_clients: Option<Vec<PathBuf>>,
+    pub(crate) steam_probe: Option<marduk_platform::steam::SteamProbe>,
+}
+
+impl Default for ProofHooks {
+    fn default() -> Self {
+        Self {
+            settings_roles: None,
+            settings: BTreeMap::new(),
+            capture_failure: AtomicBool::new(false),
+            before_effect: None,
+            folder_opens: None,
+            game_target: None,
+            steam_clients: None,
+            steam_probe: None,
+        }
+    }
+}
+
+/// Borrowed view over the proof seams of one [`Workspace`].
+pub struct Proof<'a> {
+    workspace: &'a mut Workspace,
+}
+
+impl<'a> Proof<'a> {
+    pub(crate) fn new(workspace: &'a mut Workspace) -> Self {
+        Self { workspace }
+    }
+}
+
+impl Proof<'_> {
+    /// Synthetic scan with explicit client roots.
+    pub fn scan_installations(
+        &mut self,
+        client_roots: &[PathBuf],
+    ) -> Result<InstallationScan, WireError> {
+        self.workspace.scan_installations_at(client_roots)
+    }
+
+    /// Proof-lane preview that bypasses the client availability gate.
+    ///
+    /// Client deploy and restore are available where the record proves the
+    /// composition, but witnesses also need the same catalog, journal and
+    /// adapter composition on an unqualified root to check its typed refusals
+    /// and recorded answers. The adapter itself refuses an unqualified volume
+    /// with a typed error, so this lane cannot simulate a write.
+    pub fn preview_deployment(&mut self, revision: ProfileRevision) -> Result<Preview, WireError> {
+        // The proof lane keeps the internal Copy primitive for synthetic
+        // witnesses. It is not a client route: `deploy_preview` rejects Copy.
+        let selected = self.workspace.selected_pair()?;
+        let binding = self.workspace.reopen(&selected)?;
+        self.workspace.marker_owner(&binding)?;
+        self.workspace.preview_plan(
+            selected,
+            &binding,
+            revision,
+            marduk_core::deployment::DeploymentMode::Copy,
+            crate::ASSETS_ONLY,
+        )
+    }
+
+    /// Synthetic Apply, see [`Self::preview_deployment`].
+    pub fn apply_deployment(&mut self, plan: PlanId) -> Result<Operation, WireError> {
+        self.workspace.deploy_apply(plan)
+    }
+
+    /// Synthetic Restore, see [`Self::preview_deployment`].
+    pub fn restore(&mut self) -> Result<RestoreResult, WireError> {
+        self.workspace.restore_generation()
+    }
+
+    /// Synthetic restart reconciliation, see [`Self::preview_deployment`].
+    pub fn recover_pending(&mut self) -> Result<Option<Operation>, WireError> {
+        let selected = self.workspace.selected_pair()?;
+        self.workspace.recover_pending(selected.id)
+    }
+
+    /// Name the wrapper used by the bound private route. Only the frozen
+    /// refusal witnesses call this; a client never supplies a path.
+    pub fn set_view_wrapper(&mut self, program: PathBuf) {
+        self.workspace.view_wrapper = program;
+    }
+
+    /// Supply the settings roles for a synthetic installation. Only the proof
+    /// lane calls this; a real client resolves them from its registration.
+    pub fn set_settings_roles(&mut self, roles: Vec<(String, PathBuf)>) {
+        self.workspace.proof.settings_roles = Some(roles);
+    }
+
+    /// Supply verified settings directories for one synthetic registration.
+    pub fn set_settings_paths(&mut self, installation_id: u64, plugins: PathBuf, ini: PathBuf) {
+        self.workspace.proof.settings.insert(
+            installation_id,
+            marduk_platform::steam::SettingsPaths { plugins, ini },
+        );
+    }
+
+    /// Fail the next live save-back once.
+    pub fn fail_next_capture(&mut self) {
+        self.workspace
+            .proof
+            .capture_failure
+            .store(true, Ordering::SeqCst);
+    }
+
+    /// Run a hook immediately before a public effect.
+    pub fn set_before_effect(&mut self, hook: fn()) {
+        self.workspace.proof.before_effect = Some(hook);
+    }
+
+    /// Record resolved folder opens instead of launching a file manager.
+    pub fn record_folder_opens(&mut self) {
+        self.workspace.proof.folder_opens = Some(Vec::new());
+    }
+
+    /// The paths the proof lane would have opened, in request order.
+    pub fn opened_folders(&self) -> Option<&[PathBuf]> {
+        self.workspace.proof.folder_opens.as_deref()
+    }
+
+    /// Select the launch target for a synthetic fixture. Production always uses
+    /// the game definition; the proof lane keeps the native route covered with
+    /// an inert executable.
+    pub fn set_game_target(&mut self, target: GameTarget) {
+        self.workspace.proof.game_target = Some(target);
+    }
+
+    /// Supply disposable Steam client roots and client evidence for a synthetic
+    /// Steam/Proton route. No client request can reach this.
+    pub fn set_steam_route_inputs(
+        &mut self,
+        client_roots: Vec<PathBuf>,
+        probe: marduk_platform::steam::SteamProbe,
+    ) {
+        self.workspace.proof.steam_clients = Some(client_roots);
+        self.workspace.proof.steam_probe = Some(probe);
+    }
+}

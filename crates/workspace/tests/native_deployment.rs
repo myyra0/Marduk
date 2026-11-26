@@ -295,10 +295,11 @@ impl Fixture {
         let (revision, _) = self.import_and_order();
         let preview = self
             .workspace
-            .proof_preview_deployment(ProfileRevision::parse_hex(&revision).expect("status token"))
+            .proof()
+            .preview_deployment(ProfileRevision::parse_hex(&revision).expect("status token"))
             .unwrap();
         let plan = PlanId::try_from_u64(preview.id.as_ref().unwrap().parse().unwrap()).unwrap();
-        let operation = self.workspace.proof_apply_deployment(plan).unwrap();
+        let operation = self.workspace.proof().apply_deployment(plan).unwrap();
         (plan, operation)
     }
 
@@ -387,7 +388,7 @@ fn undo_prepare_process_cut() {
                 panic!("deploy did not reach cut");
             }
             "undo" => {
-                port.proof_after_prepare(|direction| {
+                port.proof().after_prepare(|direction| {
                     if direction == StepDirection::Undo {
                         exit(72);
                     }
@@ -432,7 +433,8 @@ fn undo_prepare_process_cut() {
     let (revision, _) = fixture.import_and_order();
     let reviewed = fixture
         .workspace
-        .proof_preview_deployment(ProfileRevision::parse_hex(&revision).expect("status token"))
+        .proof()
+        .preview_deployment(ProfileRevision::parse_hex(&revision).expect("status token"))
         .unwrap();
     assert_eq!(reviewed.id.as_deref(), Some("1"));
     let child = |mode| {
@@ -554,10 +556,10 @@ fn windows_exchange_process_cut() {
             exit(CUT);
         }
         let mut workspace = Workspace::open(&app).unwrap();
-        let status = workspace.proof_recover_pending().unwrap().unwrap();
+        let status = workspace.proof().recover_pending().unwrap().unwrap();
         assert_eq!(status.id, op.get().to_string());
         assert!(status.blocker.is_none(), "{status:?}");
-        assert!(workspace.proof_recover_pending().unwrap().is_none());
+        assert!(workspace.proof().recover_pending().unwrap().is_none());
         println!("NTFS recovery: {:?} {}", status.kind, status.phase);
         return;
     }
@@ -577,9 +579,8 @@ fn windows_exchange_process_cut() {
             let (revision, _) = fixture.import_and_order();
             let preview = fixture
                 .workspace
-                .proof_preview_deployment(
-                    ProfileRevision::parse_hex(&revision).expect("status token"),
-                )
+                .proof()
+                .preview_deployment(ProfileRevision::parse_hex(&revision).expect("status token"))
                 .unwrap();
             Some(PlanId::try_from_u64(preview.id.unwrap().parse().unwrap()).unwrap())
         };
@@ -805,11 +806,12 @@ fn qualified_native_round_trip_retains_backups_and_restores_the_original_tree() 
 
     let preview = fixture
         .workspace
-        .proof_preview_deployment(ProfileRevision::parse_hex(&revision).expect("status token"))
+        .proof()
+        .preview_deployment(ProfileRevision::parse_hex(&revision).expect("status token"))
         .unwrap();
     assert_eq!(preview.files.len(), 2);
     let plan = PlanId::try_from_u64(preview.id.as_ref().unwrap().parse().unwrap()).unwrap();
-    let operation = fixture.workspace.proof_apply_deployment(plan).unwrap();
+    let operation = fixture.workspace.proof().apply_deployment(plan).unwrap();
     assert_eq!(operation.phase, "completed");
     assert!(
         operation.blocker.is_none(),
@@ -934,17 +936,31 @@ fn qualified_native_round_trip_retains_backups_and_restores_the_original_tree() 
     .unwrap();
     assert!(status.pending.is_none());
     assert_eq!(status.active_generation_id, Some(generation.clone()));
-    assert!(fixture.workspace.proof_recover_pending().unwrap().is_none());
-    assert!(fixture.workspace.proof_recover_pending().unwrap().is_none());
+    assert!(
+        fixture
+            .workspace
+            .proof()
+            .recover_pending()
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        fixture
+            .workspace
+            .proof()
+            .recover_pending()
+            .unwrap()
+            .is_none()
+    );
     assert_eq!(tree(&fixture.game)["Data/textures/winner.dds"], POST);
 
     // A replay of the claimed plan reports the recorded terminal status and
     // never reopens the plan as a new operation.
-    let replay = fixture.workspace.proof_apply_deployment(plan).unwrap();
+    let replay = fixture.workspace.proof().apply_deployment(plan).unwrap();
     assert_eq!(replay.id, operation.id);
     assert_eq!(tree(&fixture.game)["Data/textures/winner.dds"], POST);
 
-    let restore = fixture.workspace.proof_restore().unwrap();
+    let restore = fixture.workspace.proof().restore().unwrap();
     let RestoreResult::Operation { operation } = restore else {
         panic!("expected a tracked restore, got {restore:?}");
     };
@@ -1013,7 +1029,7 @@ fn qualified_native_round_trip_retains_backups_and_restores_the_original_tree() 
     );
 
     // A second restore is a typed no-op and changes nothing.
-    let second = fixture.workspace.proof_restore().unwrap();
+    let second = fixture.workspace.proof().restore().unwrap();
     assert!(matches!(
         second,
         RestoreResult::NoActiveDeployment { code } if code == Code::NoActiveDeployment
@@ -1046,7 +1062,8 @@ fn visible_xattr_on_an_original_is_refused_before_any_write() {
     let (revision, _) = fixture.import_and_order();
     let error = fixture
         .workspace
-        .proof_preview_deployment(ProfileRevision::parse_hex(&revision).expect("status token"))
+        .proof()
+        .preview_deployment(ProfileRevision::parse_hex(&revision).expect("status token"))
         .expect_err("a visible xattr on the original is outside the admitted metadata set");
     assert_eq!(error.code, Code::UnsupportedTarget);
     // The composed API does not carry the platform `Metadata` reason through
@@ -1215,12 +1232,12 @@ fn unqualified_root_answers_a_claimed_plan_and_pending_restore() {
 
     // The recorded plan and its terminal status come from the journal, not a
     // reopened volume.
-    let replay = fixture.workspace.proof_apply_deployment(plan).unwrap();
+    let replay = fixture.workspace.proof().apply_deployment(plan).unwrap();
     assert_eq!(replay.id, applied.id);
     assert_eq!(replay.phase, "completed");
 
     // The pending Restore is reported by id instead of `UnsupportedTarget`.
-    let restore = fixture.workspace.proof_restore().unwrap();
+    let restore = fixture.workspace.proof().restore().unwrap();
     let RestoreResult::Operation { operation } = restore else {
         panic!("expected the recorded pending restore, got {restore:?}");
     };
@@ -1234,20 +1251,27 @@ fn unqualified_root_answers_a_claimed_plan_and_pending_restore() {
 fn clean_unqualified_root_answers_before_opening_a_native_port() {
     let mut fixture = Fixture::new();
     fixture.apply_one();
-    let restored = fixture.workspace.proof_restore().unwrap();
+    let restored = fixture.workspace.proof().restore().unwrap();
     assert!(matches!(
         restored,
         RestoreResult::Operation { operation } if operation.phase == "completed"
     ));
     let _real = fixture.make_root_unqualified();
 
-    let restore = fixture.workspace.proof_restore().unwrap();
+    let restore = fixture.workspace.proof().restore().unwrap();
     assert!(matches!(
         restore,
         RestoreResult::NoActiveDeployment { code } if code == Code::NoActiveDeployment
     ));
     // The marker is readable without opening the native effects port.
-    assert!(fixture.workspace.proof_recover_pending().unwrap().is_none());
+    assert!(
+        fixture
+            .workspace
+            .proof()
+            .recover_pending()
+            .unwrap()
+            .is_none()
+    );
 }
 
 #[cfg(unix)]
@@ -1455,7 +1479,8 @@ fn mixed_case_archive_target_merges_with_the_existing_spelling() {
     let revision = ordered["revision"].as_str().unwrap().to_owned();
     let preview = fixture
         .workspace
-        .proof_preview_deployment(ProfileRevision::parse_hex(&revision).expect("status token"))
+        .proof()
+        .preview_deployment(ProfileRevision::parse_hex(&revision).expect("status token"))
         .unwrap();
     assert_eq!(preview.files.len(), 2, "case aliases are one target");
     let winner = preview
@@ -1467,7 +1492,7 @@ fn mixed_case_archive_target_merges_with_the_existing_spelling() {
     assert!(winner.needs_backup, "the existing file is backed up");
 
     let plan = PlanId::try_from_u64(preview.id.as_ref().unwrap().parse().unwrap()).unwrap();
-    let operation = fixture.workspace.proof_apply_deployment(plan).unwrap();
+    let operation = fixture.workspace.proof().apply_deployment(plan).unwrap();
     assert_eq!(operation.phase, "completed");
     assert!(
         operation.blocker.is_none(),
@@ -1483,7 +1508,8 @@ fn mixed_case_archive_target_merges_with_the_existing_spelling() {
         "the archive spelling must not create a second path"
     );
 
-    let RestoreResult::Operation { operation } = fixture.workspace.proof_restore().unwrap() else {
+    let RestoreResult::Operation { operation } = fixture.workspace.proof().restore().unwrap()
+    else {
         panic!("expected a tracked restore");
     };
     assert_eq!(operation.phase, "completed");
@@ -1515,11 +1541,12 @@ fn read_only_original_deploys_and_restores() {
     let (revision, _) = fixture.import_and_order();
     let preview = fixture
         .workspace
-        .proof_preview_deployment(ProfileRevision::parse_hex(&revision).expect("status token"))
+        .proof()
+        .preview_deployment(ProfileRevision::parse_hex(&revision).expect("status token"))
         .unwrap();
     assert_eq!(preview.files.len(), 2);
     let plan = PlanId::try_from_u64(preview.id.as_ref().unwrap().parse().unwrap()).unwrap();
-    let operation = fixture.workspace.proof_apply_deployment(plan).unwrap();
+    let operation = fixture.workspace.proof().apply_deployment(plan).unwrap();
     assert_eq!(operation.phase, "completed");
     assert!(
         operation.blocker.is_none(),
@@ -1563,7 +1590,7 @@ fn read_only_original_deploys_and_restores() {
     );
     assert!(is_read_only(&sealed));
 
-    let restore = fixture.workspace.proof_restore().unwrap();
+    let restore = fixture.workspace.proof().restore().unwrap();
     let RestoreResult::Operation { operation } = restore else {
         panic!("expected a tracked restore, got {restore:?}");
     };

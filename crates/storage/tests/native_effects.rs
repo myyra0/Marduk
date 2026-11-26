@@ -943,7 +943,7 @@ fn private_chain_is_synced_before_the_first_public_effect() {
     let fixture = Fixture::new();
     let mut journal = fixture.journal();
     let mut port = fixture.adapter();
-    port.proof_record_events();
+    port.proof().record_events();
     let plan = marduk_core::deployment::preview_deployment(
         &mut journal,
         &mut port,
@@ -956,7 +956,8 @@ fn private_chain_is_synced_before_the_first_public_effect() {
     let status = commit_deployment(&mut journal, &mut port, plan.id, || false).unwrap();
     assert_eq!(status.phase, marduk_core::deployment::Phase::Completed);
 
-    let events = port.proof_events().expect("recording was enabled");
+    let proof = port.proof();
+    let events = proof.events().expect("recording was enabled");
     let first_effect = events
         .iter()
         .position(|event| matches!(event, ProofEvent::PublicEffect))
@@ -1004,14 +1005,16 @@ fn sync_chain_stops_at_the_resolved_root_for_a_symlinked_library_spelling() {
     let directory = fixture.effect_dir(op, 0);
     fs::create_dir_all(&directory).unwrap();
 
-    port.proof_record_events();
-    port.proof_sync_chain_with_library_spelling(&directory, &alias)
+    port.proof().record_events();
+    port.proof()
+        .sync_chain_with_library_spelling(&directory, &alias)
         .unwrap();
 
     let app = fs::canonicalize(&fixture.app).unwrap();
     let above = app.parent().unwrap();
-    let synced: Vec<&Path> = port
-        .proof_events()
+    let proof = port.proof();
+    let synced: Vec<&Path> = proof
+        .events()
         .unwrap()
         .iter()
         .filter_map(|event| match event {
@@ -1036,13 +1039,14 @@ fn sync_chain_refuses_a_directory_outside_the_resolved_root() {
     let outside = fixture.temp_path().join("outside-root");
     fs::create_dir_all(&outside).unwrap();
 
-    port.proof_record_events();
+    port.proof().record_events();
     assert_eq!(
-        port.proof_sync_chain_with_library_spelling(&outside, &fixture.app),
+        port.proof()
+            .sync_chain_with_library_spelling(&outside, &fixture.app),
         Err(RootError::OutsideBoundary)
     );
     assert!(
-        port.proof_events().unwrap().is_empty(),
+        port.proof().events().unwrap().is_empty(),
         "a directory outside the app root was synced"
     );
 }

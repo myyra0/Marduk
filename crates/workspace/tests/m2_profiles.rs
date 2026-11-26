@@ -1493,7 +1493,8 @@ fn seed_ini(library: &Path, name: &str, bytes: &[u8]) -> PathBuf {
 #[cfg(target_os = "linux")]
 fn setup_steam(workspace: &mut Workspace, client: &Path) -> String {
     let scan = workspace
-        .proof_scan_installations(&[client.to_path_buf()])
+        .proof()
+        .scan_installations(&[client.to_path_buf()])
         .unwrap();
     let scan = serde_json::to_value(scan).unwrap();
     let candidates = scan["candidates"].as_array().unwrap();

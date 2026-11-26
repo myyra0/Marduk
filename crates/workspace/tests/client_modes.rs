@@ -107,15 +107,16 @@ impl Fixture {
         fs::create_dir_all(&ini).unwrap();
         fs::write(plugin.join("plugins.txt"), b"plugins\n").unwrap();
         fs::write(ini.join("Skyrim.ini"), b"ini\n").unwrap();
-        self.workspace.proof_set_settings_roles(vec![
+        self.workspace.proof().set_settings_roles(vec![
             ("PluginSettings".to_owned(), plugin),
             ("GameIni".to_owned(), ini),
         ]);
-        self.workspace
-            .proof_set_view_wrapper(self.fake_wrapper("probe-ok"));
+        let wrapper = self.fake_wrapper("probe-ok");
+        self.workspace.proof().set_view_wrapper(wrapper);
         // The synthetic executable is a native script, not a Windows target.
         self.workspace
-            .proof_set_game_target(marduk_games::GameTarget::Native);
+            .proof()
+            .set_game_target(marduk_games::GameTarget::Native);
     }
 
     #[cfg(target_os = "linux")]
@@ -273,7 +274,7 @@ fn unqualified_route_is_explained_without_spawn() {
     let ran = fixture.temp.path().join("ran.txt");
     fixture.write_exe(&format!("printf ran >> '{}'", ran.display()));
     let missing = fixture.temp.path().join("no-such-bwrap");
-    fixture.workspace.proof_set_view_wrapper(missing);
+    fixture.workspace.proof().set_view_wrapper(missing);
 
     let error = expect_error(fixture.send(
         "launch_preview",

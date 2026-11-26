@@ -16,10 +16,10 @@ use marduk_core::deployment::{
 };
 use marduk_core::ids::{ProfileId, ProfileRevision};
 use marduk_core::recovery::{
-    matches_post, matches_pre, matches_step_state, Artifact, BackupRef, BackupSlot, CapturePhase,
-    CaptureRecord, CaptureSource, Claim, Evidence, Finalize, GenerationRecord, Journal,
-    Observation, PreImage, PreparedStep, RootState, StageRef, StepDirection, StepOutput, StepPhase,
-    StepRecord, StepSpec,
+    Artifact, BackupRef, BackupSlot, CapturePhase, CaptureRecord, CaptureSource, Claim, Evidence,
+    Finalize, GenerationRecord, Journal, Observation, PreImage, PreparedStep, RootState, StageRef,
+    StepDirection, StepOutput, StepPhase, StepRecord, StepSpec, matches_post, matches_pre,
+    matches_step_state,
 };
 use marduk_core::root_identity::{
     FileMetadata, Fingerprint, NativeIdentity, RootError, RootIdentity, UnsupportedReason,
@@ -27,7 +27,7 @@ use marduk_core::root_identity::{
 use marduk_core::targets::{RelativePath, RootRole, TargetFile};
 use marduk_platform::{GateError, WriterGate, WriterGuard};
 use rusqlite::{
-    params, Connection, OpenFlags, OptionalExtension, Transaction, TransactionBehavior,
+    Connection, OpenFlags, OptionalExtension, Transaction, TransactionBehavior, params,
 };
 use sha2::{Digest, Sha256};
 

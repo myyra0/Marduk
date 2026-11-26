@@ -9,7 +9,6 @@
 //! reachable because a crash can leave recorded pending work that must be
 //! reconciled.
 
-use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
@@ -19,6 +18,7 @@ mod folders;
 mod installations;
 mod launch;
 mod profiles;
+mod proof;
 mod requests;
 mod selection;
 mod settings;
@@ -255,22 +255,8 @@ pub struct Workspace {
     /// The bundled USVFS artifact directory the Windows route loads. Only
     /// composition can set it; no client request carries a path.
     usvfs_artifacts: Option<PathBuf>,
-    /// Settings roles the proof lane supplies instead of the live user profile.
-    settings_roles: Option<Vec<(String, PathBuf)>>,
-    /// Per-registration settings directories for synthetic witnesses.
-    proof_settings: BTreeMap<u64, marduk_platform::steam::SettingsPaths>,
-    /// Proof seam: fail the next live save-back.
-    proof_capture_failure: std::sync::atomic::AtomicBool,
-    /// Proof seam: run immediately before a public effect.
-    proof_before_effect: Option<fn()>,
-    /// Proof seam: record resolved folder opens instead of launching a file
-    /// manager.
-    proof_folder_opens: Option<Vec<PathBuf>>,
-    /// The launch target the proof lane selects instead of the game definition.
-    game_target: Option<GameTarget>,
-    /// Explicit Steam client roots and evidence for the proof lane.
-    steam_clients: Option<Vec<PathBuf>>,
-    steam_probe: Option<marduk_platform::steam::SteamProbe>,
+    /// Test seams. Empty in production.
+    proof: proof::ProofHooks,
     selections: SelectionStore,
     reconciliation: Reconciliation,
 }
@@ -299,14 +285,7 @@ impl Workspace {
             views,
             view_wrapper: PathBuf::from(default_view_wrapper()),
             usvfs_artifacts: None,
-            settings_roles: None,
-            proof_settings: BTreeMap::new(),
-            proof_capture_failure: std::sync::atomic::AtomicBool::new(false),
-            proof_before_effect: None,
-            proof_folder_opens: None,
-            game_target: None,
-            steam_clients: None,
-            steam_probe: None,
+            proof: proof::ProofHooks::default(),
             selections: SelectionStore::new(),
             reconciliation,
         })
@@ -540,65 +519,10 @@ impl Workspace {
         }
     }
 
-    /// Synthetic scan with explicit client roots.
+    /// Borrow the proof seams. Only tests call this.
     #[doc(hidden)]
-    pub fn proof_scan_installations(
-        &mut self,
-        client_roots: &[PathBuf],
-    ) -> Result<InstallationScan, WireError> {
-        self.scan_installations_at(client_roots)
-    }
-
-    /// Proof-lane preview that bypasses the client availability gate.
-    ///
-    /// Client deploy and restore are available where the record proves the
-    /// composition, but witnesses also need the same catalog, journal and
-    /// adapter composition on an unqualified root to check its typed refusals
-    /// and recorded answers. The adapter itself refuses an unqualified volume
-    /// with a typed error, so this lane cannot simulate a write.
-    #[doc(hidden)]
-    pub fn proof_preview_deployment(
-        &mut self,
-        revision: ProfileRevision,
-    ) -> Result<Preview, WireError> {
-        // The proof lane keeps the internal Copy primitive for synthetic
-        // witnesses. It is not a client route: `deploy_preview` rejects Copy.
-        let selected = self.selected_pair()?;
-        let binding = self.reopen(&selected)?;
-        self.marker_owner(&binding)?;
-        self.preview_plan(
-            selected,
-            &binding,
-            revision,
-            DeploymentMode::Copy,
-            ASSETS_ONLY,
-        )
-    }
-
-    /// Synthetic Apply, see [`Self::proof_preview_deployment`].
-    #[doc(hidden)]
-    pub fn proof_apply_deployment(&mut self, plan: PlanId) -> Result<Operation, WireError> {
-        self.deploy_apply(plan)
-    }
-
-    /// Synthetic Restore, see [`Self::proof_preview_deployment`].
-    #[doc(hidden)]
-    pub fn proof_restore(&mut self) -> Result<RestoreResult, WireError> {
-        self.restore_generation()
-    }
-
-    /// Synthetic restart reconciliation, see [`Self::proof_preview_deployment`].
-    #[doc(hidden)]
-    pub fn proof_recover_pending(&mut self) -> Result<Option<Operation>, WireError> {
-        let selected = self.selected_pair()?;
-        self.recover_pending(selected.id)
-    }
-
-    /// Name the wrapper used by the bound private route. Only the frozen
-    /// refusal witnesses call this; a client never supplies a path.
-    #[doc(hidden)]
-    pub fn proof_set_view_wrapper(&mut self, program: PathBuf) {
-        self.view_wrapper = program;
+    pub fn proof(&mut self) -> proof::Proof<'_> {
+        proof::Proof::new(self)
     }
 
     /// Bind the bundled USVFS artifact directory for Windows private launches.
@@ -608,72 +532,6 @@ impl Workspace {
     /// it, so a client cannot redirect the loaded runtime.
     pub fn set_usvfs_artifacts(&mut self, directory: PathBuf) {
         self.usvfs_artifacts = Some(directory);
-    }
-
-    /// Supply the settings roles for a synthetic installation. Only the proof
-    /// lane calls this; a real client resolves them from its registration.
-    #[doc(hidden)]
-    pub fn proof_set_settings_roles(&mut self, roles: Vec<(String, PathBuf)>) {
-        self.settings_roles = Some(roles);
-    }
-
-    /// Supply verified settings directories for one synthetic registration.
-    #[doc(hidden)]
-    pub fn proof_set_settings_paths(
-        &mut self,
-        installation_id: u64,
-        plugins: PathBuf,
-        ini: PathBuf,
-    ) {
-        self.proof_settings.insert(
-            installation_id,
-            marduk_platform::steam::SettingsPaths { plugins, ini },
-        );
-    }
-
-    /// Fail the next live save-back once.
-    #[doc(hidden)]
-    pub fn proof_fail_next_capture(&mut self) {
-        self.proof_capture_failure
-            .store(true, std::sync::atomic::Ordering::SeqCst);
-    }
-
-    /// Run a hook immediately before a public effect.
-    #[doc(hidden)]
-    pub fn proof_set_before_effect(&mut self, hook: fn()) {
-        self.proof_before_effect = Some(hook);
-    }
-
-    /// Record resolved folder opens instead of launching a file manager.
-    #[doc(hidden)]
-    pub fn proof_record_folder_opens(&mut self) {
-        self.proof_folder_opens = Some(Vec::new());
-    }
-
-    /// The paths the proof lane would have opened, in request order.
-    #[doc(hidden)]
-    pub fn proof_opened_folders(&self) -> Option<&[PathBuf]> {
-        self.proof_folder_opens.as_deref()
-    }
-
-    /// Select the launch target for a synthetic fixture. Production always uses
-    /// the game definition; the proof lane keeps the native route covered with
-    /// an inert executable.
-    #[doc(hidden)]
-    pub fn proof_set_game_target(&mut self, target: GameTarget) {
-        self.game_target = Some(target);
-    }
-
-    /// Supply disposable Steam client roots and client evidence for a synthetic
-    /// Steam/Proton route. No client request can reach this.
-    #[doc(hidden)]
-    pub fn proof_set_steam_route_inputs(
-        &mut self,
-        client_roots: Vec<PathBuf>,
-        probe: marduk_platform::steam::SteamProbe,
-    ) {
-        self.steam_clients = Some(client_roots);
-        self.steam_probe = Some(probe);
     }
 }
 

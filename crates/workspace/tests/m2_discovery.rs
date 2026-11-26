@@ -50,7 +50,7 @@ fn browse(workspace: &mut Workspace, path: &Path) -> String {
 }
 
 fn scan_one(workspace: &mut Workspace, client: PathBuf) -> String {
-    let scan = workspace.proof_scan_installations(&[client]).unwrap();
+    let scan = workspace.proof().scan_installations(&[client]).unwrap();
     let scan = serde_json::to_value(scan).unwrap();
     let candidates = scan["candidates"].as_array().unwrap();
     assert_eq!(candidates.len(), 1);
@@ -372,7 +372,8 @@ fn scan_mints_at_most_32_candidates() {
 
     let mut workspace = Workspace::open(&temp.path().join("app")).unwrap();
     let scan = workspace
-        .proof_scan_installations(&[client])
+        .proof()
+        .scan_installations(&[client])
         .expect("scan succeeds");
     let scan = serde_json::to_value(scan).unwrap();
     let candidates = scan["candidates"].as_array().unwrap();

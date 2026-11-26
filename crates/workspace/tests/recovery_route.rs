@@ -370,7 +370,8 @@ fn one_step_apply_before_ack_recovers_once_and_preserves_bytes() {
     let revision = ordered["revision"].as_str().unwrap().to_owned();
     let preview = fixture
         .workspace
-        .proof_preview_deployment(ProfileRevision::parse_hex(&revision).expect("status token"))
+        .proof()
+        .preview_deployment(ProfileRevision::parse_hex(&revision).expect("status token"))
         .unwrap();
     assert_eq!(preview.files.len(), 1, "the cut witness needs one step");
     let plan_id = PlanId::try_from_u64(preview.id.as_ref().unwrap().parse().unwrap()).unwrap();
