@@ -186,10 +186,394 @@ pub enum InstallerError {
     UnsupportedInstaller,
 }
 
+/// Evaluate one parsed installer against a bound profile snapshot and the
+/// user's desired choices, without touching the filesystem.
+///
+/// Steps, groups and options are presented in display order; their document
+/// ordinals are the stable [`OptionId`]s. Flags apply only from selected
+/// options of visible steps, layered over the profile's own flags, so a hidden
+/// branch cannot leak a selection into the choices that follow it.
 pub fn evaluate_installer(
-    _definition: &InstallerDefinition,
-    _inputs: &InstallerInputs,
-    _choices: &BTreeMap<OptionId, bool>,
+    definition: &InstallerDefinition,
+    inputs: &InstallerInputs,
+    choices: &BTreeMap<OptionId, bool>,
 ) -> Result<InstallerView, InstallerError> {
-    Err(InstallerError::UnsupportedInstaller)
+    if !definition_is_supported(definition) {
+        return Err(InstallerError::UnsupportedInstaller);
+    }
+
+    let profile = &inputs.profile;
+    // Option flags join the profile flags as visible steps are evaluated.
+    let mut flags = profile.flags.clone();
+    let mut violations = Vec::new();
+
+    if definition
+        .dependency
+        .as_ref()
+        .is_some_and(|dependency| !condition_holds(dependency, &flags, profile))
+    {
+        violations.push(InstallerViolation::ModuleDependencyUnsatisfied);
+    }
+
+    let mut step_order: Vec<usize> = (0..definition.steps.len()).collect();
+    step_order.sort_by_key(|&index| (definition.steps[index].display_order, index));
+
+    let mut visible = Vec::new();
+    let mut enabled = BTreeSet::new();
+    let mut required = BTreeSet::new();
+    let mut selected = BTreeMap::new();
+    let mut evaluated: Vec<(&InstallerOption, OptionState, bool)> = Vec::new();
+
+    for step_index in step_order {
+        let step = &definition.steps[step_index];
+        if step
+            .visible_if
+            .as_ref()
+            .is_some_and(|condition| !condition_holds(condition, &flags, profile))
+        {
+            continue;
+        }
+
+        // States resolve against the flags visible before this step; this
+        // step's own selections only unlock later steps.
+        let step_flags = flags.clone();
+        let mut step_flags_update = Vec::new();
+
+        let mut group_order: Vec<usize> = (0..step.groups.len()).collect();
+        group_order.sort_by_key(|&index| (step.groups[index].display_order, index));
+
+        for group_index in group_order {
+            let group = &step.groups[group_index];
+            let locked_group = group.cardinality == GroupCardinality::All;
+            let mut group_selected = 0;
+
+            let mut option_order: Vec<usize> = (0..group.options.len()).collect();
+            option_order.sort_by_key(|&index| (group.options[index].display_order, index));
+
+            for option_index in option_order {
+                let option = &group.options[option_index];
+                let id = OptionId {
+                    step: step_index as u16,
+                    group: group_index as u16,
+                    option: option_index as u16,
+                };
+                let state = resolve_state(&option.state, &step_flags, profile);
+                let is_selected = if locked_group {
+                    true
+                } else {
+                    match state {
+                        OptionState::Required => true,
+                        OptionState::Recommended => choices.get(&id).copied().unwrap_or(true),
+                        OptionState::Optional | OptionState::CouldBeUsable => {
+                            choices.get(&id).copied().unwrap_or(false)
+                        }
+                        OptionState::NotUsable => {
+                            if choices.get(&id).copied().unwrap_or(false) {
+                                violations
+                                    .push(InstallerViolation::OptionUnavailable { option: id });
+                            }
+                            false
+                        }
+                    }
+                };
+
+                if locked_group || state == OptionState::Required {
+                    required.insert(id);
+                }
+                if !locked_group
+                    && matches!(
+                        state,
+                        OptionState::Recommended
+                            | OptionState::Optional
+                            | OptionState::CouldBeUsable
+                    )
+                {
+                    enabled.insert(id);
+                }
+
+                visible.push(id);
+                selected.insert(id, is_selected);
+                evaluated.push((option, state, is_selected));
+                if is_selected {
+                    group_selected += 1;
+                    step_flags_update.extend(
+                        option
+                            .flags
+                            .iter()
+                            .map(|(name, value)| (name.clone(), value.clone())),
+                    );
+                }
+            }
+
+            let rule = effective_cardinality(group);
+            if !cardinality_holds(rule, group_selected, group.options.len()) {
+                violations.push(InstallerViolation::Cardinality {
+                    step: step_index as u16,
+                    group: group_index as u16,
+                    rule,
+                    selected: group_selected,
+                    available: group.options.len(),
+                });
+            }
+        }
+
+        flags.extend(step_flags_update);
+    }
+
+    let mut candidates: Vec<&FileMapping> = definition
+        .required_files
+        .iter()
+        .filter(|file| file_condition_holds(file, &flags, profile))
+        .collect();
+    for (option, state, is_selected) in &evaluated {
+        for file in &option.files {
+            let installs = *is_selected
+                || file.always_install
+                || (file.install_if_usable && *state != OptionState::NotUsable);
+            if installs && file_condition_holds(file, &flags, profile) {
+                candidates.push(file);
+            }
+        }
+    }
+
+    // Highest priority wins an intentional same-target collision; the later
+    // declaration wins a tie.
+    let mut winners: BTreeMap<String, (i32, u32, usize, RelativePath)> = BTreeMap::new();
+    for mapping in candidates {
+        for (source, target) in expand_mapping(mapping, inputs)? {
+            let key = target.as_str().to_owned();
+            let wins = winners.get(&key).is_none_or(|current| {
+                (mapping.priority, mapping.declaration) >= (current.0, current.1)
+            });
+            if wins {
+                winners.insert(key, (mapping.priority, mapping.declaration, source, target));
+            }
+        }
+    }
+
+    let mut targets_by_entry: Vec<Vec<(u32, i32, RelativePath)>> =
+        vec![Vec::new(); inputs.admitted_names.len()];
+    for (priority, declaration, source, target) in winners.into_values() {
+        targets_by_entry[source].push((declaration, priority, target));
+    }
+    let targets_by_entry: Vec<Vec<RelativePath>> = targets_by_entry
+        .into_iter()
+        .map(|mut targets| {
+            targets.sort_by(|left, right| {
+                (left.0, left.1, left.2.as_str()).cmp(&(right.0, right.1, right.2.as_str()))
+            });
+            targets.into_iter().map(|(_, _, target)| target).collect()
+        })
+        .collect();
+
+    let has_outputs = targets_by_entry.iter().any(|targets| !targets.is_empty());
+    let mapping = SelectiveMapping {
+        label: match definition.format {
+            InstallerFormat::Fomod => "fomod".to_owned(),
+            InstallerFormat::Bain => "bain".to_owned(),
+        },
+        targets_by_entry,
+    };
+    if has_outputs {
+        // Lengths and extent caps are the stage's concern; this call only
+        // reuses the canonical-spelling and file/directory shape checks.
+        let lengths = vec![0u64; mapping.targets_by_entry.len()];
+        mapping
+            .resolve_outputs(&lengths, u64::MAX, u64::MAX)
+            .map_err(|_| InstallerError::InvalidPath)?;
+    }
+
+    let mapping = if !violations.is_empty() {
+        None
+    } else if has_outputs {
+        Some(mapping)
+    } else {
+        violations.push(InstallerViolation::NoOutputs);
+        None
+    };
+
+    Ok(InstallerView {
+        visible,
+        enabled,
+        required,
+        selected,
+        violations,
+        mapping,
+    })
+}
+
+fn definition_is_supported(definition: &InstallerDefinition) -> bool {
+    let file_ok = |file: &FileMapping| {
+        file.condition
+            .as_ref()
+            .is_none_or(|condition| !contains_unsupported(condition))
+    };
+
+    definition
+        .dependency
+        .as_ref()
+        .is_none_or(|condition| !contains_unsupported(condition))
+        && definition.required_files.iter().all(file_ok)
+        && definition.steps.iter().all(|step| {
+            step.visible_if
+                .as_ref()
+                .is_none_or(|condition| !contains_unsupported(condition))
+                && step.groups.iter().all(|group| {
+                    group.options.iter().all(|option| {
+                        let state_ok = match &option.state {
+                            OptionStateRule::Static(_) => true,
+                            OptionStateRule::Conditional { patterns, .. } => patterns
+                                .iter()
+                                .all(|(condition, _)| !contains_unsupported(condition)),
+                        };
+                        state_ok && option.files.iter().all(file_ok)
+                    })
+                })
+        })
+}
+
+/// An unevaluable rule is refused instead of being treated as a predicate.
+fn contains_unsupported(condition: &Condition) -> bool {
+    match condition {
+        Condition::Unsupported => true,
+        Condition::And(parts) | Condition::Or(parts) => parts.iter().any(contains_unsupported),
+        Condition::Mod { .. } | Condition::File { .. } | Condition::Flag { .. } => false,
+    }
+}
+
+fn resolve_state(
+    rule: &OptionStateRule,
+    flags: &BTreeMap<String, String>,
+    profile: &InstallerProfile,
+) -> OptionState {
+    match rule {
+        OptionStateRule::Static(state) => *state,
+        OptionStateRule::Conditional { default, patterns } => patterns
+            .iter()
+            .find(|(condition, _)| condition_holds(condition, flags, profile))
+            .map_or(*default, |(_, state)| *state),
+    }
+}
+
+fn condition_holds(
+    condition: &Condition,
+    flags: &BTreeMap<String, String>,
+    profile: &InstallerProfile,
+) -> bool {
+    match condition {
+        Condition::And(parts) => parts
+            .iter()
+            .all(|part| condition_holds(part, flags, profile)),
+        // An empty composite carries no restriction, as in the FOMOD source.
+        Condition::Or(parts) => {
+            parts.is_empty()
+                || parts
+                    .iter()
+                    .any(|part| condition_holds(part, flags, profile))
+        }
+        Condition::Mod { name, state } => match state {
+            DependencyState::Active => profile.mods.get(name) == Some(&true),
+            DependencyState::Inactive => profile.mods.get(name) == Some(&false),
+            DependencyState::Missing => !profile.mods.contains_key(name),
+        },
+        Condition::File { path, state } => {
+            // FOMOD file predicates were authored for case-insensitive hosts.
+            let present = profile
+                .files
+                .iter()
+                .find(|(candidate, _)| candidate.as_str().eq_ignore_ascii_case(path.as_str()));
+            match state {
+                DependencyState::Active => present.is_some_and(|(_, active)| *active),
+                DependencyState::Inactive => present.is_some_and(|(_, active)| !*active),
+                DependencyState::Missing => present.is_none(),
+            }
+        }
+        Condition::Flag { name, value } => flags.get(name).map_or("", String::as_str) == value,
+        Condition::Unsupported => false,
+    }
+}
+
+/// A group with two or more statically required options cannot satisfy its
+/// declared bound; the source compatibility behaviour relaxes it. Conditional
+/// required outcomes do not count.
+fn effective_cardinality(group: &InstallerGroup) -> GroupCardinality {
+    let static_required = group
+        .options
+        .iter()
+        .filter(|option| option.state == OptionStateRule::Static(OptionState::Required))
+        .count();
+    if static_required < 2 {
+        return group.cardinality;
+    }
+    match group.cardinality {
+        GroupCardinality::ExactlyOne => GroupCardinality::AtLeastOne,
+        GroupCardinality::AtMostOne => GroupCardinality::Any,
+        other => other,
+    }
+}
+
+fn cardinality_holds(rule: GroupCardinality, selected: usize, available: usize) -> bool {
+    match rule {
+        GroupCardinality::Any => true,
+        GroupCardinality::All => selected == available,
+        GroupCardinality::ExactlyOne => selected == 1,
+        GroupCardinality::AtMostOne => selected <= 1,
+        GroupCardinality::AtLeastOne => selected >= 1,
+    }
+}
+
+fn file_condition_holds(
+    file: &FileMapping,
+    flags: &BTreeMap<String, String>,
+    profile: &InstallerProfile,
+) -> bool {
+    file.condition
+        .as_ref()
+        .is_none_or(|condition| condition_holds(condition, flags, profile))
+}
+
+fn expand_mapping(
+    mapping: &FileMapping,
+    inputs: &InstallerInputs,
+) -> Result<Vec<(usize, RelativePath)>, InstallerError> {
+    let mut expanded = Vec::new();
+    match &mapping.paths {
+        MappingPaths::File {
+            source,
+            destination,
+        } => {
+            if let Some(index) = inputs.admitted_names.iter().position(|name| name == source) {
+                expanded.push((index, destination.clone()));
+            }
+        }
+        MappingPaths::Folder {
+            source,
+            destination,
+        } => {
+            for (index, name) in inputs.admitted_names.iter().enumerate() {
+                let remainder = match source {
+                    None => name.as_str(),
+                    Some(folder) => match name
+                        .as_str()
+                        .strip_prefix(folder.as_str())
+                        .and_then(|rest| rest.strip_prefix('/'))
+                    {
+                        Some(remainder) => remainder,
+                        None => continue,
+                    },
+                };
+                let target = match destination {
+                    None => remainder.to_owned(),
+                    Some(destination) => {
+                        format!("{}/{}", destination.as_str(), remainder)
+                    }
+                };
+                expanded.push((
+                    index,
+                    RelativePath::parse(&target).map_err(|_| InstallerError::InvalidPath)?,
+                ));
+            }
+        }
+    }
+    Ok(expanded)
 }
