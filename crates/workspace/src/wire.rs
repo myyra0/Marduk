@@ -38,6 +38,10 @@ pub enum Op {
     ProfileTransferApply,
     PluginView,
     PluginEdit,
+    FileIndex,
+    FileMapExport,
+    FileMutationPreview,
+    FileMutationApply,
     DeployPreview,
     DeployApply,
     Restore,
@@ -496,6 +500,176 @@ impl Role {
             marduk_core::targets::RootRole::GameIni => Self::GameIni,
         }
     }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct FileIndexRequest {
+    pub installation_id: String,
+    pub profile_id: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct FileIndexScope {
+    pub installation_id: String,
+    pub profile_id: String,
+    pub revision: String,
+    /// Opaque handle for the reviewed inventory/requirements snapshot.
+    pub index_id: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ModFile {
+    pub member_id: String,
+    pub mod_id: String,
+    pub source: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(
+    tag = "kind",
+    rename_all = "snake_case",
+    rename_all_fields = "camelCase"
+)]
+pub enum FileOriginDto {
+    Mod(ModFile),
+    Archive {
+        member_id: String,
+        mod_id: String,
+        archive: Target,
+        entry: String,
+    },
+    CapturedOutput {
+        profile_id: String,
+        source: String,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FileIndexRow {
+    pub target: Target,
+    pub candidates: Vec<FileOriginDto>,
+    pub winner: FileOriginDto,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FileRequirement {
+    pub owner_mod_id: String,
+    pub required_mod_id: String,
+    pub satisfied: bool,
+    pub warning: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FileIndexView {
+    pub scope: FileIndexScope,
+    pub loose: Vec<FileIndexRow>,
+    pub packed: Vec<FileIndexRow>,
+    pub requirements: Vec<FileRequirement>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct FileMapExportRequest {
+    pub scope: FileIndexScope,
+    /// Explicit local CLI destination; `None` uses the profile's export root.
+    pub output_dir: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FileMapExport {
+    pub path: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FileMapRow {
+    pub target: Target,
+    pub winner: FileOriginDto,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FileMap {
+    pub revision: String,
+    pub files: Vec<FileMapRow>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FileBlacklistKind {
+    Deployment,
+    ConflictWarning,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FileBlacklistMatch {
+    File,
+    Folder,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(
+    tag = "kind",
+    rename_all = "snake_case",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+pub enum FileMutation {
+    Replace {
+        origin: ModFile,
+        expected_sha256: String,
+        replacement: Vec<u8>,
+    },
+    SetExclusion {
+        origin: ModFile,
+        excluded: bool,
+    },
+    SetOverride {
+        target: Target,
+        origin: Option<ModFile>,
+    },
+    SetBlacklist {
+        target: Target,
+        rule: FileBlacklistKind,
+        matches: FileBlacklistMatch,
+        enabled: bool,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct FileMutationPreviewRequest {
+    pub scope: FileIndexScope,
+    pub changes: Vec<FileMutation>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FileMutationPreview {
+    pub scope: FileIndexScope,
+    pub plan_id: String,
+    pub changes: Vec<FileMutation>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct FileMutationApplyRequest {
+    pub installation_id: String,
+    pub plan_id: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FileMutationApplied {
+    pub scope: FileIndexScope,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

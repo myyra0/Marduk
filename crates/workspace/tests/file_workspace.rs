@@ -1,0 +1,527 @@
+mod support;
+#[allow(dead_code)]
+#[path = "../../archive/tests/fixtures/mod.rs"]
+mod zip_fixture;
+
+use std::{fs, path::PathBuf};
+
+use marduk_core::{
+    file_index::ArchiveInventory,
+    ids::{MemberId, ModId, ProfileId, ProfileRevision},
+    profiles::{ProfileMember, ProfileSnapshot},
+    resolve::{ResolvedInputs, resolve_files},
+    targets::{RelativePath, RootRole, TargetFile},
+};
+use marduk_workspace::{
+    Code, Envelope, FileIndexRequest, FileIndexScope, FileIndexView, FileMap, FileMapExport,
+    FileMapExportRequest, FileMutation, FileMutationApplied, FileMutationApplyRequest,
+    FileMutationPreview, FileMutationPreviewRequest, FileOriginDto, ModFile, Request, Role,
+    Snapshot, Target, file_index_view,
+};
+use serde::de::DeserializeOwned;
+use serde_json::{Value, json};
+use support::{Fixture, expect_ok, ok, read, sha256_hex};
+use zip_fixture::{ClassicZip, Record};
+
+const A_PATH: &str = "textures/Winner.dds";
+const B_PATH: &str = "textures/winner.dds";
+
+#[track_caller]
+fn result<T: DeserializeOwned>(envelope: Envelope<Value>) -> T {
+    assert!(
+        envelope.is_ok(),
+        "expected an accepted operation, got {envelope:?}"
+    );
+    serde_json::from_value(expect_ok(envelope)).unwrap()
+}
+
+#[track_caller]
+fn refusal(envelope: Envelope<Value>, code: Code) {
+    assert!(
+        matches!(&envelope, Envelope::Error { error } if error.code == code),
+        "expected {code:?}, got {envelope:?}"
+    );
+}
+
+struct Library {
+    fixture: Fixture,
+    installation: String,
+    profile: String,
+    a: ModFile,
+    b: ModFile,
+}
+
+impl Library {
+    fn new() -> Self {
+        let mut fixture = Fixture::new();
+        let setup = expect_ok(fixture.workspace.dispatch(Request::setup_from_path(
+            fixture.game.to_str().unwrap(),
+            None,
+        )));
+        let installation = setup["installation"]["id"].as_str().unwrap().to_owned();
+        let profile = setup["profile"]["id"].as_str().unwrap().to_owned();
+        let a = Self::import(&mut fixture, &profile, "A", A_PATH, b"a\n");
+        let b = Self::import(&mut fixture, &profile, "B", B_PATH, b"b\n");
+        let view = ok(
+            &mut fixture.workspace,
+            "profile_view",
+            json!({ "profileId": profile }),
+        );
+        expect_ok(fixture.workspace.dispatch(Request::edit_modlist(
+            &profile,
+            view["modlistAt"].as_str().unwrap(),
+            json!({ "kind": "set_enabled", "memberIds": [a.member_id, b.member_id], "enabled": true }),
+        )));
+        Self {
+            fixture,
+            installation,
+            profile,
+            a,
+            b,
+        }
+    }
+
+    fn import(
+        fixture: &mut Fixture,
+        profile: &str,
+        name: &str,
+        path: &str,
+        bytes: &[u8],
+    ) -> ModFile {
+        let archive = fixture.temp.path().join(format!("{name}.zip"));
+        fs::write(
+            &archive,
+            ClassicZip::new(&[Record::file(path.as_bytes(), bytes)]).bytes,
+        )
+        .unwrap();
+        let at = Self::revision(fixture);
+        let preview = expect_ok(fixture.workspace.dispatch(Request::import_preview(
+            None,
+            archive.to_str(),
+            profile,
+            &at,
+            json!({ "kind": "append", "name": name }),
+        )));
+        let snapshot: Snapshot = result(
+            fixture
+                .workspace
+                .dispatch(Request::import_apply(preview["id"].as_str().unwrap())),
+        );
+        let row = snapshot.members.last().unwrap();
+        ModFile {
+            member_id: row.id.clone(),
+            mod_id: row.mod_id.clone(),
+            source: path.to_owned(),
+        }
+    }
+
+    fn revision(fixture: &mut Fixture) -> String {
+        expect_ok(fixture.workspace.dispatch(Request::status()))["profile"]["revision"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    }
+
+    fn origin_bytes(&self, file: &ModFile) -> PathBuf {
+        self.fixture
+            .app
+            .join("mods")
+            .join(&file.mod_id)
+            .join(&file.source)
+    }
+
+    fn profile_bytes(&self) -> [Vec<u8>; 2] {
+        let dir = self.fixture.app.join("profiles").join(&self.profile);
+        [
+            read(&dir.join("profile.toml")),
+            read(&dir.join("modlist.toml")),
+        ]
+    }
+
+    fn index(&mut self) -> FileIndexView {
+        result(
+            self.fixture
+                .workspace
+                .dispatch(Request::file_index(&FileIndexRequest {
+                    installation_id: self.installation.clone(),
+                    profile_id: self.profile.clone(),
+                })),
+        )
+    }
+
+    fn preview(&mut self, changes: Vec<FileMutation>) -> FileMutationPreview {
+        let scope = self.index().scope;
+        let request = FileMutationPreviewRequest { scope, changes };
+        let preview: FileMutationPreview = result(
+            self.fixture
+                .workspace
+                .dispatch(Request::file_mutation_preview(&request)),
+        );
+        assert_eq!(preview.scope, request.scope);
+        assert_eq!(preview.changes, request.changes);
+        assert!(!preview.plan_id.is_empty());
+        preview
+    }
+
+    fn apply(&mut self, preview: FileMutationPreview) -> Envelope<Value> {
+        self.fixture
+            .workspace
+            .dispatch(Request::file_mutation_apply(&FileMutationApplyRequest {
+                installation_id: self.installation.clone(),
+                plan_id: preview.plan_id,
+            }))
+    }
+}
+
+fn replace(origin: &ModFile, bytes: &[u8], replacement: &[u8]) -> FileMutation {
+    FileMutation::Replace {
+        origin: origin.clone(),
+        expected_sha256: sha256_hex(bytes),
+        replacement: replacement.to_vec(),
+    }
+}
+
+#[test]
+fn stale_batch_keeps_all_old_bytes() {
+    let mut library = Library::new();
+    let a = library.origin_bytes(&library.a);
+    let b = library.origin_bytes(&library.b);
+    let before = library.profile_bytes();
+    let at = Library::revision(&mut library.fixture);
+    let preview = library.preview(vec![
+        replace(&library.a, b"a\n", b"new a\n"),
+        replace(&library.b, b"b\n", b"new b\n"),
+    ]);
+    // Same length and spelling; a path- or length-only check misses the change.
+    fs::write(&b, b"x\n").unwrap();
+    assert_eq!(Library::revision(&mut library.fixture), at);
+    refusal(library.apply(preview), Code::StalePlan);
+    assert_eq!(
+        read(&a),
+        b"a\n",
+        "first edit in the stale batch was not published"
+    );
+    assert_eq!(read(&b), b"x\n", "independent edit was retained");
+    assert_eq!(library.profile_bytes(), before);
+    assert_eq!(Library::revision(&mut library.fixture), at);
+
+    let retry = library.preview(vec![
+        replace(&library.a, b"a\n", b"new a\n"),
+        replace(&library.b, b"x\n", b"new b\n"),
+    ]);
+    let _: FileMutationApplied = result(library.apply(retry));
+    assert_eq!(read(&a), b"new a\n");
+    assert_eq!(read(&b), b"new b\n");
+}
+
+#[test]
+fn file_mutation_preview_writes_nothing() {
+    let mut library = Library::new();
+    let a = library.origin_bytes(&library.a);
+    let b = library.origin_bytes(&library.b);
+    let profile = library.profile_bytes();
+    let at = Library::revision(&mut library.fixture);
+    let review = library.preview(vec![replace(&library.a, b"a\n", b"discarded\n")]);
+    assert_eq!(read(&a), b"a\n");
+    assert_eq!(read(&b), b"b\n");
+    assert_eq!(library.profile_bytes(), profile);
+    assert_eq!(Library::revision(&mut library.fixture), at);
+
+    // Cancel by leaving the review without issuing Apply.
+    drop(review);
+    library.fixture.workspace = library.fixture.reopen();
+    assert_eq!(read(&a), b"a\n");
+    assert_eq!(read(&b), b"b\n");
+    assert_eq!(library.profile_bytes(), profile);
+    assert_eq!(Library::revision(&mut library.fixture), at);
+}
+
+fn assert_loose_winner(view: &FileIndexView, file: &ModFile) {
+    assert_eq!(view.loose.len(), 1);
+    assert_eq!(
+        view.loose[0].target,
+        Target {
+            role: Role::Data,
+            path: file.source.clone()
+        }
+    );
+    assert_eq!(view.loose[0].winner, FileOriginDto::Mod(file.clone()));
+}
+
+#[test]
+fn file_override_is_consumed_by_play_and_preview() {
+    let mut library = Library::new();
+    let initial = library.index();
+    assert_loose_winner(&initial, &library.b);
+    let review = library.preview(vec![FileMutation::SetOverride {
+        target: initial.loose[0].target.clone(),
+        origin: Some(library.a.clone()),
+    }]);
+    let _: FileMutationApplied = result(library.apply(review));
+    assert_eq!(read(&library.origin_bytes(&library.a)), b"a\n");
+    assert_eq!(read(&library.origin_bytes(&library.b)), b"b\n");
+    let overridden = library.index();
+    assert_loose_winner(&overridden, &library.a);
+    assert_eq!(overridden.loose[0].candidates, initial.loose[0].candidates);
+
+    #[cfg(target_os = "linux")]
+    {
+        if marduk_platform::deploy_volume_qualified(&library.fixture.game) {
+            let preview = deploy_preview(&mut library);
+            assert_eq!(preview.files.len(), 1);
+            assert_eq!(preview.files[0].winner, library.a.member_id);
+            assert_eq!(preview.files[0].target, overridden.loose[0].target);
+        }
+        assert_play_reviews_a(&mut library);
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn deploy_preview(library: &mut Library) -> marduk_workspace::Preview {
+    let at = Library::revision(&mut library.fixture);
+    result(library.fixture.workspace.dispatch(Request::deploy_preview(
+        &at,
+        marduk_workspace::LINUX_HARDLINK,
+        "assets_only",
+    )))
+}
+
+#[cfg(target_os = "linux")]
+fn assert_play_reviews_a(library: &mut Library) {
+    use std::os::unix::fs::PermissionsExt;
+
+    let fixture = &mut library.fixture;
+    for (name, contents) in [
+        ("SkyrimSE.exe", "#!/bin/sh\nexit 0\n"),
+        (
+            "wrapper",
+            "#!/bin/sh\nif [ \"$1\" = --help ]; then printf '%s\\n' '--bind --dev-bind'; fi\n",
+        ),
+    ] {
+        let path = fixture.game.join(name);
+        fs::write(&path, contents).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let plugins = fixture.temp.path().join("PluginSettings");
+    let ini = fixture.temp.path().join("GameIni");
+    fs::create_dir(&plugins).unwrap();
+    fs::create_dir(&ini).unwrap();
+    fs::write(plugins.join("plugins.txt"), b"plugins\n").unwrap();
+    fs::write(ini.join("Skyrim.ini"), b"ini\n").unwrap();
+    fixture.workspace.proof().set_settings_roles(vec![
+        ("PluginSettings".to_owned(), plugins),
+        ("GameIni".to_owned(), ini),
+    ]);
+    fixture
+        .workspace
+        .proof()
+        .set_view_wrapper(fixture.game.join("wrapper"));
+    fixture
+        .workspace
+        .proof()
+        .set_game_target(marduk_games::GameTarget::Native);
+
+    let at = Library::revision(fixture);
+    let intent: marduk_workspace::LaunchIntent = result(fixture.workspace.dispatch(
+        Request::launch_preview(&library.installation, &at, "game", None),
+    ));
+    let _: marduk_workspace::LaunchRecord = result(
+        fixture
+            .workspace
+            .dispatch(Request::launch_apply(&intent.launch_id)),
+    );
+    let data = fixture
+        .app
+        .join("views")
+        .join(&intent.launch_id)
+        .join("root/Data");
+    assert_eq!(read(&data.join(A_PATH)), b"a\n", "Play prepared A, not B");
+    assert!(
+        !data.join(B_PATH).exists(),
+        "Play did not materialize B spelling"
+    );
+    assert!(
+        !fixture.game.join("Data").join(A_PATH).exists(),
+        "Play did not deploy"
+    );
+}
+
+#[test]
+fn file_index_reports_loose_and_packed_order_separately() {
+    let relative = |path: &str| RelativePath::parse(path).unwrap();
+    let file = |path| TargetFile {
+        root: RootRole::Data,
+        relative: relative(path),
+    };
+    let mod_id = ModId::new(41);
+    let member = MemberId::new(11);
+    let revision = ProfileRevision::from_u64(13);
+    let resolved = resolve_files(
+        &ProfileSnapshot {
+            id: ProfileId::new(3),
+            revision,
+            members: vec![ProfileMember {
+                id: member,
+                mod_id,
+                enabled: true,
+            }],
+        },
+        &ResolvedInputs {
+            manifests: [(mod_id, vec![file(A_PATH)])].into_iter().collect(),
+            inventory: None,
+        },
+    )
+    .unwrap();
+    // This is B01's ordered inventory boundary, not client-supplied archive
+    // claims and not a fixture for decoding either format.
+    let archives = [
+        ArchiveInventory {
+            archive: file("z.bsa"),
+            member,
+            mod_id,
+            entries: vec![file(B_PATH)],
+        },
+        ArchiveInventory {
+            archive: file("a.ba2"),
+            member,
+            mod_id,
+            entries: vec![file(A_PATH)],
+        },
+    ];
+    let scope = FileIndexScope {
+        installation_id: "2".to_owned(),
+        profile_id: "3".to_owned(),
+        revision: revision.to_hex(),
+        index_id: "1".to_owned(),
+    };
+    let view = file_index_view(scope.clone(), &resolved, &archives, &[]);
+    assert_eq!(view.scope, scope);
+    assert_eq!(view.packed.len(), 1, "packed aliases share one packed row");
+    let a = ModFile {
+        member_id: "11".to_owned(),
+        mod_id: "41".to_owned(),
+        source: A_PATH.to_owned(),
+    };
+    assert_loose_winner(&view, &a);
+    assert_eq!(view.loose[0].candidates, [FileOriginDto::Mod(a)]);
+    let packed = &view.packed[0];
+    assert_eq!(
+        packed.target,
+        Target {
+            role: Role::Data,
+            path: A_PATH.to_owned()
+        }
+    );
+    let origin = |archive: &str, entry: &str| FileOriginDto::Archive {
+        member_id: "11".to_owned(),
+        mod_id: "41".to_owned(),
+        archive: Target {
+            role: Role::Data,
+            path: archive.to_owned(),
+        },
+        entry: entry.to_owned(),
+    };
+    assert_eq!(
+        packed.candidates,
+        [origin("z.bsa", B_PATH), origin("a.ba2", A_PATH)]
+    );
+    assert_eq!(packed.winner, origin("a.ba2", A_PATH));
+}
+
+// Native part of the core case. Display/export also run on unqualified volumes.
+#[test]
+fn display_export_deploy_share_winner() {
+    let mut library = Library::new();
+    #[cfg(target_os = "linux")]
+    let native = marduk_platform::deploy_volume_qualified(&library.fixture.game);
+    let data = library.fixture.game.join("Data");
+    let output = library.fixture.temp.path().join("export");
+    fs::create_dir(&output).unwrap();
+    for (file, bytes) in [(library.b.clone(), b"b\n"), (library.a.clone(), b"a\n")] {
+        #[cfg(target_os = "linux")]
+        if native {
+            let preview = deploy_preview(&mut library);
+            assert_eq!(preview.files.len(), 1);
+            assert_eq!(preview.files[0].winner, file.member_id);
+            assert_eq!(preview.files[0].target.path, file.source);
+            expect_ok(
+                library
+                    .fixture
+                    .workspace
+                    .dispatch(Request::deploy_apply(preview.id.as_deref().unwrap())),
+            );
+            assert_eq!(read(&data.join(&file.source)), bytes);
+            expect_ok(
+                library
+                    .fixture
+                    .workspace
+                    .dispatch(Request::restore(&library.installation)),
+            );
+            assert!(!data.join(&file.source).exists());
+        }
+
+        let view = library.index();
+        assert_loose_winner(&view, &file);
+        let export: FileMapExport = result(library.fixture.workspace.dispatch(
+            Request::file_map_export(&FileMapExportRequest {
+                scope: view.scope.clone(),
+                output_dir: Some(output.to_str().unwrap().to_owned()),
+            }),
+        ));
+        let exported = PathBuf::from(export.path);
+        assert_eq!(exported.parent(), Some(output.as_path()));
+        let map: FileMap = serde_json::from_slice(&read(&exported)).unwrap();
+        assert_eq!(map.revision, view.scope.revision);
+        assert_eq!(map.files.len(), 1);
+        assert_eq!(map.files[0].target, view.loose[0].target);
+        assert_eq!(map.files[0].winner, FileOriginDto::Mod(file.clone()));
+        let FileOriginDto::Mod(source) = &map.files[0].winner else {
+            unreachable!()
+        };
+        assert_eq!(read(&library.origin_bytes(source)), bytes);
+        assert!(!data.join(&file.source).exists(), "export did not deploy");
+        assert_eq!(
+            read(&library.origin_bytes(&file)),
+            bytes,
+            "export did not edit"
+        );
+        fs::remove_file(exported).unwrap();
+
+        if file == library.b {
+            let profile_view = ok(
+                &mut library.fixture.workspace,
+                "profile_view",
+                json!({ "profileId": library.profile }),
+            );
+            expect_ok(library.fixture.workspace.dispatch(Request::edit_modlist(
+                &library.profile,
+                profile_view["modlistAt"].as_str().unwrap(),
+                json!({ "kind": "set_enabled", "memberIds": [library.b.member_id], "enabled": false }),
+            )));
+            refusal(
+                library.fixture.workspace.dispatch(Request::file_map_export(
+                    &FileMapExportRequest {
+                        scope: view.scope,
+                        output_dir: Some(output.to_str().unwrap().to_owned()),
+                    },
+                )),
+                Code::StalePlan,
+            );
+            assert_eq!(fs::read_dir(&output).unwrap().count(), 0);
+        }
+    }
+    #[cfg(target_os = "linux")]
+    if native {
+        let preview = deploy_preview(&mut library);
+        fs::write(library.origin_bytes(&library.a), b"x\n").unwrap();
+        refusal(
+            library
+                .fixture
+                .workspace
+                .dispatch(Request::deploy_apply(preview.id.as_deref().unwrap())),
+            Code::StalePlan,
+        );
+        assert!(!data.join(A_PATH).exists(), "stale Deploy did not publish");
+        assert_eq!(read(&library.origin_bytes(&library.a)), b"x\n");
+    }
+}

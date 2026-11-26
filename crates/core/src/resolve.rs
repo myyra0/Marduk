@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::ids::{MemberId, ModId, ProfileRevision};
 use crate::profiles::ProfileSnapshot;
-use crate::targets::TargetFile;
+use crate::targets::{RelativePath, TargetFile};
 
 #[derive(Debug)]
 pub struct ResolvedInputs {
@@ -31,6 +31,12 @@ pub struct ResolvedEntry {
     pub candidates: Vec<FileCandidate>,
 }
 
+impl ResolvedEntry {
+    pub fn winner(&self) -> Option<&FileCandidate> {
+        self.candidates.last()
+    }
+}
+
 #[derive(Debug)]
 pub struct FileCandidate {
     pub member: MemberId,
@@ -51,6 +57,32 @@ pub enum ResolveError {
         first: TargetFile,
         second: TargetFile,
     },
+}
+
+#[derive(Clone, Debug)]
+pub struct FileOverride {
+    /// Logical destination; the exact source spelling below identifies the candidate.
+    pub target: TargetFile,
+    pub member: MemberId,
+    pub mod_id: ModId,
+    pub source: RelativePath,
+}
+
+#[derive(Debug)]
+pub enum FileResolutionError {
+    Resolve(ResolveError),
+    IneligibleOverride { index: usize },
+}
+
+pub fn resolve_files_with_overrides(
+    profile: &ProfileSnapshot,
+    inputs: &ResolvedInputs,
+    overrides: &[FileOverride],
+) -> Result<ResolvedFiles, FileResolutionError> {
+    if !overrides.is_empty() {
+        return Err(FileResolutionError::IneligibleOverride { index: 0 });
+    }
+    resolve_files(profile, inputs).map_err(FileResolutionError::Resolve)
 }
 
 /// Canonical comparison identity: root role plus ASCII-lowercased components.

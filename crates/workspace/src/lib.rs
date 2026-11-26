@@ -14,6 +14,7 @@ use std::path::{Path, PathBuf};
 
 mod deploy;
 mod errors;
+mod file_index;
 mod folders;
 mod installations;
 mod installers;
@@ -26,6 +27,7 @@ mod settings;
 mod wire;
 
 use errors::*;
+pub use file_index::file_index_view;
 use installations::reconciliation;
 #[cfg(test)]
 pub(crate) use installations::retained;
@@ -540,6 +542,10 @@ impl Workspace {
             Op::InstallerPreview => installers::preview(self, request.args),
             Op::InstallerApply => installers::apply(self, request.args),
             Op::InstallerClose => installers::close(self, request.args),
+            Op::FileIndex => json(self.file_index(decode(request.args)?)?),
+            Op::FileMapExport => json(self.file_map_export(decode(request.args)?)?),
+            Op::FileMutationPreview => json(self.file_mutation_preview(decode(request.args)?)?),
+            Op::FileMutationApply => json(self.file_mutation_apply(decode(request.args)?)?),
             Op::OpenFolder => {
                 let args: OpenFolderArgs = decode(request.args)?;
                 Ok(json(self.open_folder(args)?)?)

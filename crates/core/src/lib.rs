@@ -1,6 +1,7 @@
 //! Marduk domain engine.
 
 pub mod deployment;
+pub mod file_index;
 pub mod ids;
 pub mod import;
 pub mod installer;

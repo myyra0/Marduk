@@ -8,6 +8,7 @@
 use serde_json::{Value, json};
 
 use crate::{
+    FileIndexRequest, FileMapExportRequest, FileMutationApplyRequest, FileMutationPreviewRequest,
     GroupApplyRequest, GroupPreviewRequest, Op, ProfileTransferApplyRequest,
     ProfileTransferPreviewRequest, Request,
 };
@@ -129,6 +130,22 @@ impl Request {
 
     pub fn profile_transfer_apply(args: &ProfileTransferApplyRequest) -> Self {
         Self::new(Op::ProfileTransferApply, json!(args))
+    }
+
+    pub fn file_index(args: &FileIndexRequest) -> Self {
+        Self::new(Op::FileIndex, json!(args))
+    }
+
+    pub fn file_map_export(args: &FileMapExportRequest) -> Self {
+        Self::new(Op::FileMapExport, json!(args))
+    }
+
+    pub fn file_mutation_preview(args: &FileMutationPreviewRequest) -> Self {
+        Self::new(Op::FileMutationPreview, json!(args))
+    }
+
+    pub fn file_mutation_apply(args: &FileMutationApplyRequest) -> Self {
+        Self::new(Op::FileMutationApply, json!(args))
     }
 
     pub fn plugin_view(installation_id: &str, profile_id: &str) -> Self {
