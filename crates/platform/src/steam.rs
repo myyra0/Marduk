@@ -578,7 +578,13 @@ fn deduplicate(paths: Vec<PathBuf>) -> Vec<PathBuf> {
 pub const RUNTIME_ENTRY_POINT: &str = "_v2-entry-point";
 pub const RUNTIME_SANDBOX: &str = "pressure-vessel/libexec/steam-runtime-tools-0/srt-bwrap";
 
-/// A fully resolved custom Steam Play tool and its runtime.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProtonToolSource {
+    Custom,
+    Valve { app_id: u32 },
+}
+
+/// A fully resolved Steam Play tool and its runtime.
 ///
 /// Every path is an observed prerequisite, not a guess. The route is recorded
 /// at Preview and re-verified from this record at Apply; a changed Steam
@@ -587,6 +593,7 @@ pub const RUNTIME_SANDBOX: &str = "pressure-vessel/libexec/steam-runtime-tools-0
 pub struct ProtonRoute {
     pub app_id: u32,
     pub tool_name: String,
+    pub tool_source: ProtonToolSource,
     pub client_root: PathBuf,
     pub steamapps: PathBuf,
     pub compatdata: PathBuf,
@@ -653,6 +660,7 @@ impl ProtonRoute {
         Some(Self {
             app_id,
             tool_name,
+            tool_source: ProtonToolSource::Custom,
             client_root,
             steamapps,
             compatdata,
@@ -722,6 +730,8 @@ pub enum ProtonError {
     ConfigInfoUnusable,
     /// The named custom tool could not be found.
     ToolUnavailable,
+    ToolAmbiguous,
+    ToolCatalogUnusable,
     /// The tool directory does not declare the mapped compat-tool name.
     ToolNotDeclared,
     /// The required Steam Linux Runtime is missing or incomplete.
@@ -740,6 +750,8 @@ impl ProtonError {
             Self::MappingUnavailable => "Steam names no compatibility tool for this app",
             Self::ConfigInfoUnusable => "the recorded compatibility tool path is unusable",
             Self::ToolUnavailable => "the named compatibility tool is missing",
+            Self::ToolAmbiguous => "Steam names a custom and a Valve candidate for one alias",
+            Self::ToolCatalogUnusable => "the Steam appinfo cache is unreadable or malformed",
             Self::ToolNotDeclared => "the compatibility tool does not declare the mapped name",
             Self::RuntimeUnavailable => "the required Steam Linux Runtime is missing",
             Self::InvalidToolManifest => "the compatibility tool manifest is invalid",
@@ -828,6 +840,7 @@ pub fn discover_proton_route(
     let route = ProtonRoute {
         app_id,
         tool_name,
+        tool_source: ProtonToolSource::Custom,
         client_root,
         steamapps: install.steamapps.clone(),
         compatdata,

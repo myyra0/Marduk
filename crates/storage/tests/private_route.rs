@@ -49,6 +49,7 @@ fn route() -> ProtonRoute {
     ProtonRoute {
         app_id: 489830,
         tool_name: "proton-custom".to_owned(),
+        tool_source: marduk_platform::steam::ProtonToolSource::Custom,
         client_root: PathBuf::from("/steam"),
         steamapps: PathBuf::from("/library/steamapps"),
         compatdata: PathBuf::from("/library/steamapps/compatdata/489830"),

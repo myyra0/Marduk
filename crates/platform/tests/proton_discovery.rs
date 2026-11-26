@@ -1,23 +1,26 @@
-//! Steam Play discovery witnesses: custom tools only, recorded evidence.
+//! Steam Play discovery and recorded route witnesses.
 //!
-//! Every case uses a disposable client/library with a declared custom tool and
-//! a synthetic Steam Linux Runtime. No Steam client or game process runs.
+//! Fixtures use disposable libraries and synthetic Steam metadata and runtimes.
+//! No Steam client or game process runs.
 
 #![cfg(target_os = "linux")]
 
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 
 use marduk_platform::steam::{
-    ProtonError, ProtonRoute, RUNTIME_ENTRY_POINT, RUNTIME_SANDBOX, SteamInstall, SteamProbe,
-    discover_proton_route, scan_libraries, verify_proton_route,
+    ProtonError, ProtonRoute, ProtonToolSource, RUNTIME_ENTRY_POINT, RUNTIME_SANDBOX, SteamInstall,
+    SteamProbe, discover_proton_route, scan_libraries, verify_proton_route,
 };
 use tempfile::TempDir;
 
 const APP: u32 = 489830;
 const RUNTIME_APP: u32 = 4183110;
 const TOOL: &str = "proton-custom";
+const VALVE_ALIAS: &str = "proton_experimental";
+const VALVE_APP: u32 = 1493710;
+const VALVE_DIR: &str = "Proton - Experimental";
 
 struct Layout {
     temp: TempDir,
@@ -112,6 +115,35 @@ impl Layout {
     fn discover(&self) -> Result<ProtonRoute, ProtonError> {
         discover_proton_route(&[self.client.clone()], &self.install(), APP, &self.probe)
     }
+
+    fn valve() -> Self {
+        let layout = Self::new();
+        let second = layout.second_steamapps();
+        fs::create_dir_all(&second).unwrap();
+        layout.list_second_library(second.parent().unwrap(), None);
+        config(&layout.client, Some(VALVE_ALIAS), TOOL);
+        write_appinfo(&layout.client, VALVE_APP);
+        layout
+    }
+
+    fn list_second_library(&self, second: &Path, alias: Option<&Path>) {
+        let alias = alias.map_or_else(String::new, |path| {
+            format!(r#""2" {{ "path" "{}" }}"#, path.display())
+        });
+        fs::write(
+            self.client.join("steamapps/libraryfolders.vdf"),
+            format!(
+                r#""libraryfolders" {{ "0" {{ "path" "{}" }} "1" {{ "path" "{}" }} {alias} }}"#,
+                self.library.display(),
+                second.display(),
+            ),
+        )
+        .unwrap();
+    }
+
+    fn second_steamapps(&self) -> PathBuf {
+        self.temp.path().join("second-library/steamapps")
+    }
 }
 
 fn write_executable(path: &Path, body: &str) {
@@ -173,6 +205,110 @@ fn config_info(layout: &Layout, tool_name: &str) {
         ),
     )
     .unwrap();
+}
+
+// One synthetic v41 registry record with indexed binary VDF keys.
+fn write_appinfo(client: &Path, tool_app_id: u32) {
+    let mut record = vec![0; 60]; // v41 record metadata
+    for index in 0..4u32 {
+        record.push(0x00);
+        record.extend(index.to_le_bytes());
+    }
+    record.push(0x02);
+    record.extend(4u32.to_le_bytes());
+    record.extend(tool_app_id.to_le_bytes());
+    for (index, value) in [(5u32, b"windows\0".as_slice()), (6, b"linux\0")] {
+        record.push(0x01);
+        record.extend(index.to_le_bytes());
+        record.extend(value);
+    }
+    record.extend([0x08; 4]);
+
+    let mut bytes = Vec::new();
+    bytes.extend(0x0756_4429u32.to_le_bytes());
+    bytes.extend(1u32.to_le_bytes()); // universe
+    bytes.extend((16i64 + 8 + record.len() as i64 + 4).to_le_bytes());
+    bytes.extend(891390u32.to_le_bytes());
+    bytes.extend((record.len() as u32).to_le_bytes());
+    bytes.extend(record);
+    bytes.extend(0u32.to_le_bytes()); // end of records
+    bytes.extend(7u32.to_le_bytes());
+    bytes.extend(b"appinfo\0extended\0compat_tools\0");
+    bytes.extend(VALVE_ALIAS.as_bytes());
+    bytes.extend(b"\0appid\0from_oslist\0to_oslist\0");
+    fs::create_dir_all(client.join("appcache")).unwrap();
+    fs::write(client.join("appcache/appinfo.vdf"), bytes).unwrap();
+}
+
+fn installed_manifest(steamapps: &Path, file_id: u32, app_id: u32, name: &str) {
+    fs::write(
+        steamapps.join(format!("appmanifest_{file_id}.acf")),
+        format!(r#""AppState" {{ "appid" "{app_id}" "installdir" "{name}" }}"#),
+    )
+    .unwrap();
+}
+
+fn valve_tool(steamapps: &Path, app_id: u32, name: &str) -> PathBuf {
+    let dir = steamapps.join("common").join(name);
+    write_executable(&dir.join("proton"), "#!/bin/sh\nexit 0\n");
+    fs::write(
+        dir.join("toolmanifest.vdf"),
+        format!(
+            r#""manifest" {{ "version" "2" "commandline" "/proton %verb%" "require_tool_appid" "{RUNTIME_APP}" }}"#
+        ),
+    )
+    .unwrap();
+    installed_manifest(steamapps, app_id, app_id, name);
+    dir
+}
+
+fn assert_valve_route(layout: &Layout, dir: &Path) -> ProtonRoute {
+    let expected = dir.canonicalize().unwrap();
+    let route = layout.discover();
+    assert_eq!(
+        route
+            .as_ref()
+            .map(|route| (route.tool_source, route.tool_dir.as_path()))
+            .map_err(|&err| err),
+        Ok((
+            ProtonToolSource::Valve { app_id: VALVE_APP },
+            expected.as_path()
+        )),
+    );
+    route.unwrap()
+}
+
+fn legacy_custom_record(layout: &Layout) -> Vec<u8> {
+    fn string(bytes: &mut Vec<u8>, value: &str) {
+        bytes.extend((value.len() as u32).to_le_bytes());
+        bytes.extend(value.as_bytes());
+    }
+
+    let mut bytes = b"MRPR1".to_vec();
+    bytes.extend(APP.to_le_bytes());
+    string(&mut bytes, TOOL);
+    for path in [
+        layout.client.clone(),
+        layout.steamapps.clone(),
+        layout.steamapps.join("compatdata/489830"),
+        layout.game.clone(),
+        layout.client.join("compatibilitytools.d/proton-custom"),
+        layout.steamapps.join("common/SteamLinuxRuntime_4"),
+    ] {
+        string(&mut bytes, path.to_str().unwrap());
+    }
+    bytes.extend(2u32.to_le_bytes());
+    string(
+        &mut bytes,
+        layout.client.join("steamapps").to_str().unwrap(),
+    );
+    string(&mut bytes, layout.steamapps.to_str().unwrap());
+    bytes.extend(1u32.to_le_bytes());
+    string(
+        &mut bytes,
+        layout.client.join("compatibilitytools.d").to_str().unwrap(),
+    );
+    bytes
 }
 
 #[test]
@@ -374,4 +510,188 @@ fn scan_and_discovery_agree_on_the_installed_library() {
     )
     .unwrap();
     assert_eq!(route.game_root, layout.game);
+}
+
+#[test]
+fn valve_alias_from_the_registry_resolves_the_installed_tool() {
+    let layout = Layout::valve();
+    let valve = valve_tool(&layout.second_steamapps(), VALVE_APP, VALVE_DIR);
+    assert!(!valve.join("compatibilitytool.vdf").exists());
+
+    let route = assert_valve_route(&layout, &valve);
+    assert_eq!(route.tool_name, VALVE_ALIAS);
+    assert_eq!(route.app_id, APP);
+    assert_eq!(
+        route.runtime_dir,
+        layout.steamapps.join("common/SteamLinuxRuntime_4"),
+    );
+}
+
+#[test]
+fn valve_route_ignores_identically_named_decoys() {
+    let layout = Layout::valve();
+    let valve = valve_tool(&layout.second_steamapps(), VALVE_APP, VALVE_DIR);
+    let wrong_app = VALVE_APP + 1;
+    valve_tool(&layout.steamapps, wrong_app, VALVE_DIR);
+    assert_valve_route(&layout, &valve);
+
+    installed_manifest(&layout.steamapps, VALVE_APP, wrong_app, VALVE_DIR);
+    assert_valve_route(&layout, &valve);
+}
+
+#[test]
+fn valve_route_refuses_missing_or_duplicate_installed_candidates() {
+    let layout = Layout::valve();
+    let second = layout.second_steamapps();
+    assert_eq!(layout.discover(), Err(ProtonError::ToolUnavailable));
+
+    let valve = valve_tool(&second, VALVE_APP, VALVE_DIR);
+    let nested = format!("nested/{VALVE_DIR}");
+    valve_tool(&layout.steamapps, VALVE_APP, &nested);
+    assert_valve_route(&layout, &valve);
+
+    let outside = valve_tool(
+        &layout.temp.path().join("unlisted/steamapps"),
+        VALVE_APP,
+        VALVE_DIR,
+    );
+    symlink(&outside, layout.steamapps.join("common").join(VALVE_DIR)).unwrap();
+    installed_manifest(&layout.steamapps, VALVE_APP, VALVE_APP, VALVE_DIR);
+    assert_valve_route(&layout, &valve);
+
+    fs::remove_file(layout.steamapps.join("common").join(VALVE_DIR)).unwrap();
+    valve_tool(&layout.steamapps, VALVE_APP, VALVE_DIR);
+    assert_eq!(layout.discover(), Err(ProtonError::ToolUnavailable));
+
+    fs::remove_file(
+        layout
+            .steamapps
+            .join(format!("appmanifest_{VALVE_APP}.acf")),
+    )
+    .unwrap();
+    let second_alias = layout.temp.path().join("second-library-alias");
+    let second_root = second.parent().unwrap();
+    symlink(second_root, &second_alias).unwrap();
+    layout.list_second_library(second_root, Some(&second_alias));
+    assert_valve_route(&layout, &valve);
+}
+
+#[test]
+fn mismatching_config_info_cannot_redirect_a_valve_route() {
+    let layout = Layout::valve();
+    let valve = valve_tool(&layout.second_steamapps(), VALVE_APP, VALVE_DIR);
+    config_info(&layout, TOOL);
+    assert_valve_route(&layout, &valve);
+}
+
+#[test]
+fn valve_and_custom_candidates_are_not_guessed() {
+    let layout = Layout::valve();
+    valve_tool(&layout.second_steamapps(), VALVE_APP, VALVE_DIR);
+    tool(&layout.client, VALVE_ALIAS);
+    assert_eq!(layout.discover(), Err(ProtonError::ToolAmbiguous));
+}
+
+#[test]
+fn working_custom_without_appinfo_still_uses_the_old_path() {
+    let layout = Layout::new();
+    let route = layout.discover().unwrap();
+    assert_eq!(route.tool_source, ProtonToolSource::Custom);
+    assert_eq!(
+        route.tool_dir,
+        layout.client.join("compatibilitytools.d/proton-custom"),
+    );
+    let record = legacy_custom_record(&layout);
+    assert_eq!(route.encode(), record);
+    assert_eq!(ProtonRoute::decode(&record), Some(route));
+}
+
+#[test]
+fn valve_route_refuses_moved_or_changed_reviewed_tool() {
+    let layout = Layout::valve();
+    let second = layout.second_steamapps();
+    let valve = valve_tool(&second, VALVE_APP, VALVE_DIR);
+    let route = assert_valve_route(&layout, &valve);
+    assert_eq!(verify_proton_route(&route, &layout.probe), Ok(()));
+
+    let other_app = VALVE_APP + 1;
+    valve_tool(&second, other_app, "Other Proton");
+    write_appinfo(&layout.client, other_app);
+    assert_eq!(
+        verify_proton_route(&route, &layout.probe),
+        Err(ProtonError::ToolUnavailable),
+        "a changed alias with an installed replacement cannot replace the review",
+    );
+
+    write_appinfo(&layout.client, VALVE_APP);
+    assert_eq!(verify_proton_route(&route, &layout.probe), Ok(()));
+    installed_manifest(&second, VALVE_APP, VALVE_APP, "Other Proton");
+    assert_eq!(
+        verify_proton_route(&route, &layout.probe),
+        Err(ProtonError::ToolUnavailable),
+        "a changed manifest cannot redirect the review even while the original exists",
+    );
+
+    installed_manifest(&second, VALVE_APP, VALVE_APP, VALVE_DIR);
+    fs::rename(&valve, second.join("common/Moved Proton")).unwrap();
+    assert_eq!(
+        verify_proton_route(&route, &layout.probe),
+        Err(ProtonError::ToolUnavailable),
+        "the verifier does not search for a moved directory",
+    );
+}
+
+#[test]
+fn valve_route_encoding_round_trips_and_rejects_unknown_or_extra_fields() {
+    let layout = Layout::new();
+    let custom = layout.discover().unwrap();
+    let custom_record = legacy_custom_record(&layout);
+    assert_eq!(custom.encode(), custom_record);
+    assert_eq!(ProtonRoute::decode(&custom_record), Some(custom.clone()));
+    let mut extra_custom = custom_record.clone();
+    extra_custom.push(0);
+    assert_eq!(ProtonRoute::decode(&extra_custom), None);
+
+    let valve = ProtonRoute {
+        tool_source: ProtonToolSource::Valve { app_id: VALVE_APP },
+        ..custom
+    };
+    let mut record = custom_record;
+    record[..5].copy_from_slice(b"MRPR2");
+    let app_id_offset = record.len();
+    record.extend(VALVE_APP.to_le_bytes());
+    assert_eq!(ProtonRoute::decode(&record), Some(valve.clone()));
+    assert_eq!(valve.encode(), record);
+
+    for retained in 0..4 {
+        assert_eq!(
+            ProtonRoute::decode(&record[..app_id_offset + retained]),
+            None,
+            "{retained} bytes of the tool app id",
+        );
+    }
+    let mut zero_id = record.clone();
+    zero_id[app_id_offset..].fill(0);
+    assert_eq!(ProtonRoute::decode(&zero_id), None);
+    let mut unknown = record.clone();
+    unknown[..5].copy_from_slice(b"MRPR3");
+    assert_eq!(ProtonRoute::decode(&unknown), None);
+    record.push(0);
+    assert_eq!(ProtonRoute::decode(&record), None);
+}
+
+#[test]
+fn disabled_or_unreadable_appinfo_does_not_beat_a_custom_candidate() {
+    let layout = Layout::new();
+    let route = layout.discover().unwrap();
+    fs::create_dir_all(layout.client.join("appcache")).unwrap();
+    fs::write(
+        layout.client.join("appcache/appinfo.vdf"),
+        0x0756_4429u32.to_le_bytes(),
+    )
+    .unwrap();
+    assert_eq!(layout.discover(), Ok(route.clone()));
+
+    fs::remove_dir_all(&route.tool_dir).unwrap();
+    assert_eq!(layout.discover(), Err(ProtonError::ToolCatalogUnusable));
 }

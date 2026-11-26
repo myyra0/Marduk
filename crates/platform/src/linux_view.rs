@@ -962,6 +962,7 @@ mod tests {
         let route = crate::steam::ProtonRoute {
             app_id: 489830,
             tool_name: "proton-custom".to_owned(),
+            tool_source: crate::steam::ProtonToolSource::Custom,
             client_root: PathBuf::from("/home/u/.local/share/Steam"),
             steamapps: PathBuf::from("/lib/steamapps"),
             compatdata: PathBuf::from("/lib/steamapps/compatdata/489830"),
