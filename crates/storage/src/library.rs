@@ -1042,10 +1042,10 @@ impl Catalog {
     /// Finish a committed Move by removing its exact source row.
     ///
     /// The persisted receipt is required first. A recorded target row that is
-    /// absent is reconciled away as `StalePlan` without copying again; a source
-    /// row already removed completes and clears the receipt; a changed source
-    /// token keeps the receipt and is `StalePlan`. On success the source row is
-    /// removed, the record is discarded, and the target view is returned.
+    /// absent is reconciled away as `StalePlan` without copying again. An
+    /// already-removed source row completes and clears the receipt. Otherwise,
+    /// removing the row requires the reviewed source token, the registered
+    /// target folder, and an unlocked source. A refusal keeps the receipt.
     pub fn finish_profile_transfer(
         &mut self,
         pending: &PendingTransfer,
@@ -1078,7 +1078,6 @@ impl Catalog {
         let source_directory = self
             .profile_directory(&source_registration)
             .map_err(|_| ProfileEditError::Storage)?;
-        self.require_unlocked(&source_registration)?;
         let (_, source_modlist, source_at, digest) =
             crate::profile_files::read_members(&source_directory).map_err(edit_file_error)?;
         // A previous attempt already removed the reviewed row: the target is
@@ -1096,6 +1095,9 @@ impl Catalog {
         if source_revision != pending.source_revision {
             return Err(ProfileEditError::StalePlan);
         }
+        self.mod_path_for(pending.target_mod)
+            .map_err(|_| ProfileEditError::Storage)?;
+        self.require_unlocked(&source_registration)?;
         let mut next = source_modlist;
         next.rows
             .retain(|row| row.member_id() != pending.source_member);
@@ -3967,15 +3969,18 @@ fn copy_mod_payload(
             std::fs::create_dir(&to).map_err(|_| ProfileEditError::Storage)?;
             copy_mod_payload(&from, &to, after_file)?;
         } else if kind.is_file() {
-            std::fs::copy(&from, &to).map_err(|_| ProfileEditError::Storage)?;
+            let mut source_file = File::open(&from).map_err(|_| ProfileEditError::Storage)?;
+            let mut staged_file = File::create_new(&to).map_err(|_| ProfileEditError::Storage)?;
+            std::io::copy(&mut source_file, &mut staged_file)
+                .and_then(|_| staged_file.set_permissions(source_file.metadata()?.permissions()))
+                .and_then(|_| staged_file.sync_all())
+                .map_err(|_| ProfileEditError::Storage)?;
+            drop(staged_file);
             if hash_file(&from).map_err(|_| ProfileEditError::Storage)?
                 != hash_file(&to).map_err(|_| ProfileEditError::Storage)?
             {
                 return Err(ProfileEditError::Storage);
             }
-            File::open(&to)
-                .and_then(|file| file.sync_all())
-                .map_err(|_| ProfileEditError::Storage)?;
             after_file()?;
         } else {
             return Err(ProfileEditError::Storage);

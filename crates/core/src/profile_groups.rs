@@ -237,21 +237,21 @@ pub fn compose_group(group: &GroupSpec, members: &[GroupSource]) -> Result<Group
         }
     }
 
-    let mut entries = Vec::with_capacity(placed.len());
-    let mut occurrences: BTreeMap<(ModId, ProfileId), usize> = BTreeMap::new();
+    let mut occurrences = BTreeMap::new();
     for (key, row) in &placed {
-        *occurrences.entry((row.mod_id, key.profile)).or_default() += 1;
+        occurrences
+            .entry((row.mod_id, key.profile))
+            .and_modify(|(_, count)| *count += 1)
+            .or_insert((*key, 1));
     }
+    let mut entries = Vec::with_capacity(placed.len());
+    let mut winners: BTreeMap<CanonicalTarget, GroupWinner> = BTreeMap::new();
     for (key, row) in &placed {
         let (owner, owner_enabled) = primary[&row.mod_id];
         let is_owner = *key == owner;
-        // A losing profile folds its single occurrence into the merged row. If
-        // it lists the ModId more than once, every row stays addressable rather
-        // than hiding one behind the merge.
-        let losing_duplicate = !is_owner
-            && key.profile != owner.profile
-            && occurrences[&(row.mod_id, key.profile)] > 1;
-        if !is_owner && key.profile != owner.profile && !losing_duplicate {
+        let (first, count) = occurrences[&(row.mod_id, key.profile)];
+        let losing_profile = key.profile != owner.profile;
+        if losing_profile && count == 1 {
             continue;
         }
         let enabled = if is_owner { owner_enabled } else { row.enabled };
@@ -262,6 +262,20 @@ pub fn compose_group(group: &GroupSpec, members: &[GroupSource]) -> Result<Group
         } else {
             GroupEntryStatus::Active
         };
+        // A losing profile's first occurrence folds into the merged row even
+        // when duplicates keep that occurrence visible. Later active rows
+        // compete in placement order, using the resolver's canonical keys.
+        if status == GroupEntryStatus::Active && !(losing_profile && *key == first) {
+            for file in &row.files {
+                winners.insert(
+                    CanonicalTarget::of(file),
+                    GroupWinner {
+                        target: file.clone(),
+                        owner: *key,
+                    },
+                );
+            }
+        }
         entries.push(GroupEntry {
             owner: *key,
             mod_id: row.mod_id,
@@ -269,26 +283,6 @@ pub fn compose_group(group: &GroupSpec, members: &[GroupSource]) -> Result<Group
             status,
             files: row.files.clone(),
         });
-    }
-
-    // Only an enabled, present entry can claim a target; the last eligible one
-    // in merged order wins, as with ordinary profile order. The canonical key is
-    // shared with the file resolver, so case aliases collapse to one winner
-    // while the winning spelling is preserved.
-    let mut winners: BTreeMap<CanonicalTarget, GroupWinner> = BTreeMap::new();
-    for entry in &entries {
-        if entry.status != GroupEntryStatus::Active {
-            continue;
-        }
-        for file in &entry.files {
-            winners.insert(
-                CanonicalTarget::of(file),
-                GroupWinner {
-                    target: file.clone(),
-                    owner: entry.owner,
-                },
-            );
-        }
     }
 
     Ok(GroupView {

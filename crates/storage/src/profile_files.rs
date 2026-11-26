@@ -477,14 +477,28 @@ pub(crate) fn write_pending(
     match expected_at {
         Some(at) => write_document(directory, PENDING_TRANSFER_FILE, at, &bytes),
         None => {
-            let path = directory.join(PENDING_TRANSFER_FILE);
-            if fs::symlink_metadata(&path).is_ok() {
+            if fs::symlink_metadata(directory.join(PENDING_TRANSFER_FILE)).is_ok() {
                 return Err(ProfileFileError::Stale);
             }
             let directory_handle = marduk_platform::open_private_directory(directory)
                 .map_err(|_| ProfileFileError::Io)?;
-            write_checked_sibling_with_cut(&path, &bytes, during_create)?;
-            marduk_platform::effects::sync_bound_directory(&directory_handle, directory)
+            let temp = format!(".{PENDING_TRANSFER_FILE}.{}.tmp", nonce());
+            let temp_path = directory.join(&temp);
+            write_checked_sibling_with_cut(&temp_path, &bytes, during_create)?;
+            if let Err(error) = effects::move_noreplace_in(
+                &directory_handle,
+                directory,
+                &temp,
+                PENDING_TRANSFER_FILE,
+            ) {
+                let _ = fs::remove_file(&temp_path);
+                return Err(if error.kind() == std::io::ErrorKind::AlreadyExists {
+                    ProfileFileError::Stale
+                } else {
+                    ProfileFileError::Io
+                });
+            }
+            effects::sync_bound_directory(&directory_handle, directory)
                 .map_err(|_| ProfileFileError::Io)?;
             Ok(sha256_hex(&bytes))
         }
