@@ -1,0 +1,650 @@
+//! Settings sources, plugin rows and the reviewed settings seal.
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::fs::File;
+use std::io::Read;
+use std::path::{Path, PathBuf};
+
+use marduk_core::deployment::{SettingsFile, SettingsInputs, SettingsRoots};
+use marduk_core::ids::ProfileId;
+use marduk_core::profiles::ProfileSnapshot;
+use marduk_core::targets::{RelativePath, RootRole};
+use marduk_games::GameDefinition;
+use marduk_games::skyrim_se;
+use marduk_storage::operation_journal::SelectedInstallation;
+use sha2::{Digest, Sha256};
+
+use super::{
+    Code, Detail, PluginEntry, PluginEntryArgs, PluginLive, PluginView, ReasonDto, WireError,
+    Workspace, deploy_error, edit_error, game, hex, import_error, io_error, label, root_error,
+};
+
+/// The exact reviewed bytes behind one settings seal. The same values are read
+/// once to build the payload and to compute the seal, so Preview and Apply can
+/// never attest different bytes for the same payload.
+struct SettingsSources {
+    loadorder: Vec<u8>,
+    ccc: Option<Vec<u8>>,
+    ini: Vec<(&'static str, Option<Vec<u8>>)>,
+}
+
+/// Upper bound on the TES4 record body read from a managed plugin.
+///
+/// Managed plugin facts are the header flags and `MAST` subrecords. A declared
+/// body above this bound is refused instead of read.
+pub(crate) const MAX_PLUGIN_RECORD_BYTES: u64 = 16 * 1024 * 1024;
+
+/// Read the TES4 header and its declared record body, nothing after it.
+pub(crate) fn read_plugin_header<R: Read>(mut reader: R) -> Result<Vec<u8>, ()> {
+    let mut header = [0u8; 24];
+    reader.read_exact(&mut header).map_err(|_| ())?;
+    if &header[..4] != b"TES4" {
+        return Err(());
+    }
+    let size = u32::from_le_bytes([header[4], header[5], header[6], header[7]]) as u64;
+    if size > MAX_PLUGIN_RECORD_BYTES {
+        return Err(());
+    }
+    let mut bytes = Vec::with_capacity((24 + size) as usize);
+    bytes.extend_from_slice(&header);
+    reader.take(size).read_to_end(&mut bytes).map_err(|_| ())?;
+    if bytes.len() as u64 != 24 + size {
+        return Err(());
+    }
+    Ok(bytes)
+}
+
+impl Workspace {
+    /// The verified settings directories for one registration, preferring the
+    /// proof lane's explicit pair over the live Steam route.
+    fn settings_paths_for(
+        &self,
+        installation_id: u64,
+        steamapps: Option<&Path>,
+        game: &GameDefinition,
+    ) -> Option<marduk_platform::steam::SettingsPaths> {
+        if let Some(paths) = self.proof_settings.get(&installation_id) {
+            return Some(paths.clone());
+        }
+        if let Some(roles) = &self.settings_roles {
+            let plugins = roles
+                .iter()
+                .find(|(name, _)| name == "PluginSettings")
+                .map(|(_, path)| path.clone());
+            let ini = roles
+                .iter()
+                .find(|(name, _)| name == "GameIni")
+                .map(|(_, path)| path.clone());
+            if let (Some(plugins), Some(ini)) = (plugins, ini) {
+                return Some(marduk_platform::steam::SettingsPaths { plugins, ini });
+            }
+        }
+        steamapps.and_then(|steamapps| {
+            marduk_platform::steam::settings_paths(
+                steamapps,
+                game.steam_app_id,
+                game.settings_directory,
+            )
+        })
+    }
+
+    pub(crate) fn selected_settings_paths(
+        &self,
+        selected: &SelectedInstallation,
+        game: &GameDefinition,
+    ) -> Result<marduk_platform::steam::SettingsPaths, WireError> {
+        self.settings_paths_for(selected.id, selected.steamapps.as_deref(), game)
+            .ok_or_else(full_settings_unsupported)
+    }
+
+    /// Settings paths for an already-recorded full plan or generation.
+    ///
+    /// Preview reports a missing settings route as an unsupported
+    /// configuration; Apply, Restore and Recover operate on recorded work, so a
+    /// route that no longer resolves is an unavailable target.
+    pub(crate) fn recorded_settings_paths(
+        &self,
+        selected: &SelectedInstallation,
+        game: &GameDefinition,
+    ) -> Result<marduk_platform::steam::SettingsPaths, WireError> {
+        self.settings_paths_for(selected.id, selected.steamapps.as_deref(), game)
+            .ok_or_else(|| WireError::new(Code::TargetUnavailable))
+    }
+
+    /// The live plugin settings directory alone. The read-only plugin view does
+    /// not need the INI side.
+    pub(crate) fn settings_plugin_dir_for(
+        &self,
+        installation_id: u64,
+        steamapps: Option<&Path>,
+        game: &GameDefinition,
+    ) -> Option<PathBuf> {
+        if let Some(paths) = self.proof_settings.get(&installation_id) {
+            return Some(paths.plugins.clone());
+        }
+        if let Some(roles) = &self.settings_roles {
+            return roles
+                .iter()
+                .find(|(name, _)| name == "PluginSettings")
+                .map(|(_, path)| path.clone());
+        }
+        steamapps.and_then(|steamapps| {
+            marduk_platform::steam::plugin_settings_path(
+                steamapps,
+                game.steam_app_id,
+                game.settings_directory,
+            )
+        })
+    }
+
+    /// The label of another registration that resolves to either settings
+    /// directory identity. A `full` route refuses before any write.
+    pub(crate) fn settings_shared_label(
+        &mut self,
+        selected: &SelectedInstallation,
+        paths: &marduk_platform::steam::SettingsPaths,
+    ) -> Result<Option<String>, WireError> {
+        let plugins = match marduk_platform::effects::directory_identity(&paths.plugins) {
+            Ok(identity) => identity,
+            Err(_) => return Ok(None),
+        };
+        let ini = match marduk_platform::effects::directory_identity(&paths.ini) {
+            Ok(identity) => identity,
+            Err(_) => return Ok(None),
+        };
+        for record in self.journal.installations().map_err(deploy_error)? {
+            if record.id == selected.id {
+                continue;
+            }
+            let Ok(definition) = game(&record.game_key) else {
+                continue;
+            };
+            let Some(other) =
+                self.settings_paths_for(record.id, record.steamapps.as_deref(), definition)
+            else {
+                continue;
+            };
+            let other_plugins = marduk_platform::effects::directory_identity(&other.plugins).ok();
+            let other_ini = marduk_platform::effects::directory_identity(&other.ini).ok();
+            if other_plugins.as_ref() == Some(&plugins) || other_ini.as_ref() == Some(&ini) {
+                return Ok(Some(label(&record.locator)));
+            }
+        }
+        Ok(None)
+    }
+
+    pub(crate) fn settings_refusal(label: String) -> WireError {
+        WireError::with_message(
+            Code::Busy,
+            format!("settings are owned by another registration: {label}"),
+        )
+    }
+
+    /// Read the raw reviewed settings inputs once.
+    ///
+    /// The seal and the payload are derived from these exact values; Apply
+    /// re-reads the same inputs and recomputes the seal the same way.
+    fn read_settings_sources(
+        &mut self,
+        selected: &SelectedInstallation,
+        game: &GameDefinition,
+        profile: ProfileId,
+    ) -> Result<SettingsSources, WireError> {
+        let loadorder = self
+            .catalog
+            .read_loadorder(profile.get())
+            .map_err(import_error)?;
+        let ccc = match fs::read(selected.locator.join("Skyrim.ccc")) {
+            Ok(bytes) => Some(bytes),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+            Err(error) => return Err(io_error("read Skyrim.ccc", &error)),
+        };
+        let directory = self
+            .catalog
+            .profile_path_for(profile.get())
+            .map_err(import_error)?;
+        let mut ini = Vec::new();
+        for name in game.ini_files {
+            let bytes = match fs::read(directory.join(name)) {
+                Ok(bytes) => Some(bytes),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+                Err(error) => return Err(io_error("read a profile settings file", &error)),
+            };
+            ini.push((*name, bytes));
+        }
+        Ok(SettingsSources {
+            loadorder,
+            ccc,
+            ini,
+        })
+    }
+
+    /// The seal of the exact reviewed settings inputs.
+    pub(crate) fn settings_current_seal(
+        &mut self,
+        selected: &SelectedInstallation,
+        game: &GameDefinition,
+        profile: ProfileId,
+        inventory: Option<[u8; 32]>,
+    ) -> Result<[u8; 32], WireError> {
+        let sources = self.read_settings_sources(selected, game, profile)?;
+        Ok(settings_seal(profile, &sources, inventory))
+    }
+
+    /// Compute the reviewed settings payloads and reviewed seal for one plan.
+    pub(crate) fn reviewed_settings(
+        &mut self,
+        selected: &SelectedInstallation,
+        game: &GameDefinition,
+        profile: ProfileId,
+        snapshot: &ProfileSnapshot,
+        inputs: &marduk_core::resolve::ResolvedInputs,
+    ) -> Result<(SettingsInputs, Vec<String>), WireError> {
+        let paths = self.selected_settings_paths(selected, game)?;
+        if let Some(label) = self.settings_shared_label(selected, &paths)? {
+            return Err(Self::settings_refusal(label));
+        }
+        let binding = marduk_platform::settings::bind_settings(&paths.plugins, &paths.ini)
+            .map_err(|_| full_settings_unsupported())?;
+        let roots = SettingsRoots {
+            plugins: binding.identities().0.clone(),
+            ini: binding.identities().1.clone(),
+        };
+        let sources = self.read_settings_sources(selected, game, profile)?;
+        let loadorder = skyrim_se::parse_loadorder(&sources.loadorder).map_err(plugin_error)?;
+        let ccc = sources.ccc.as_deref().unwrap_or(&[]);
+        let implicit = skyrim_se::implicit_plugins(ccc).map_err(plugin_error)?;
+        let managed = self.managed_plugins(snapshot, inputs)?;
+
+        let live_path = binding
+            .resolve_leaf(
+                RootRole::PluginSettings,
+                &RelativePath::parse(game.plugin_file).unwrap(),
+            )
+            .map_err(root_error)?
+            .path;
+        let live = match fs::read(&live_path) {
+            Ok(bytes) => skyrim_se::parse_plugins_txt(&bytes).map_err(plugin_error)?,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => skyrim_se::LivePlugins {
+                entries: Vec::new(),
+                ignored: Vec::new(),
+            },
+            Err(error) => return Err(io_error("read the live plugin list", &error)),
+        };
+        let generated = skyrim_se::generate_plugins_txt(&loadorder, &managed, &live, &implicit)
+            .map_err(plugin_error)?;
+
+        let mut files = Vec::new();
+        files.push(settings_file(
+            RootRole::PluginSettings,
+            game.plugin_file,
+            generated.bytes,
+        ));
+        for (name, bytes) in &sources.ini {
+            if let Some(bytes) = bytes {
+                files.push(settings_file(RootRole::GameIni, name, bytes.clone()));
+            }
+        }
+        // The seal is computed from the exact bytes that built the payload, not
+        // from a second read.
+        let seal = settings_seal(profile, &sources, inputs.inventory);
+        Ok((
+            SettingsInputs { roots, files, seal },
+            generated.ignored_live,
+        ))
+    }
+
+    fn mod_plugin_path(
+        &self,
+        mod_id: marduk_core::ids::ModId,
+        relative: &RelativePath,
+    ) -> Result<PathBuf, WireError> {
+        let mut path = self.app_data.join("mods").join(mod_id.get().to_string());
+        for component in relative.as_str().split('/') {
+            path = resolve_component(&path, component).map_err(|_| {
+                WireError::with_message(
+                    Code::UnsupportedTarget,
+                    format!("the reviewed plugin {relative:?} is unavailable"),
+                )
+            })?;
+        }
+        Ok(path)
+    }
+
+    /// The profile plugin rows and `at` token. It reads only the profile
+    /// loadorder and the reviewed inventory; the live file is not consulted.
+    fn plugin_rows(
+        &mut self,
+        selected: &SelectedInstallation,
+        profile_id: u64,
+    ) -> Result<(String, Vec<PluginEntry>), WireError> {
+        let profile = ProfileId::new(profile_id);
+        let snapshot = self
+            .catalog
+            .named_profile(profile)
+            .map_err(import_error)?
+            .snapshot;
+        let inputs = self
+            .catalog
+            .deployment_inputs(profile)
+            .map_err(import_error)?;
+        let loadorder_bytes = self
+            .catalog
+            .read_loadorder(profile_id)
+            .map_err(import_error)?;
+        let loadorder = skyrim_se::parse_loadorder(&loadorder_bytes).map_err(plugin_error)?;
+        let ccc = match fs::read(selected.locator.join("Skyrim.ccc")) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+            Err(error) => return Err(io_error("read Skyrim.ccc", &error)),
+        };
+        let implicit = skyrim_se::implicit_plugins(&ccc).map_err(plugin_error)?;
+        let managed = self.managed_plugins(&snapshot, &inputs)?;
+        let rows = skyrim_se::effective_plugins(&loadorder, &managed, &implicit);
+        Ok((
+            sha256_hex(&loadorder_bytes),
+            rows.into_iter()
+                .map(|row| PluginEntry {
+                    name: row.name,
+                    enabled: row.enabled,
+                    implicit: row.implicit,
+                })
+                .collect(),
+        ))
+    }
+
+    pub(crate) fn plugin_view(
+        &mut self,
+        installation_id: u64,
+        profile_id: u64,
+    ) -> Result<PluginView, WireError> {
+        let selected = self.installation(installation_id)?;
+        let view = self
+            .catalog
+            .profile_view(profile_id)
+            .map_err(import_error)?;
+        if view.header.installation_id != installation_id {
+            return Err(WireError::new(Code::InvalidRequest));
+        }
+        let game = game(&selected.game_key)?;
+        let (at, profile) = self.plugin_rows(&selected, profile_id)?;
+        let directory = self
+            .settings_plugin_dir_for(selected.id, selected.steamapps.as_deref(), game)
+            .ok_or_else(full_settings_unsupported)?;
+        let live_path = marduk_platform::settings::live_leaf(&directory, game.plugin_file)
+            .map_err(root_error)?;
+        let live = match fs::read(&live_path) {
+            Ok(bytes) => {
+                let parsed = skyrim_se::parse_plugins_txt(&bytes).map_err(plugin_error)?;
+                PluginLive {
+                    absent: false,
+                    entries: parsed
+                        .entries
+                        .into_iter()
+                        .map(|entry| PluginEntry {
+                            name: entry.name,
+                            enabled: entry.enabled,
+                            implicit: false,
+                        })
+                        .collect(),
+                }
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => PluginLive {
+                absent: true,
+                entries: Vec::new(),
+            },
+            Err(error) => return Err(io_error("read the live plugin list", &error)),
+        };
+        Ok(PluginView { at, profile, live })
+    }
+
+    pub(crate) fn plugin_edit(
+        &mut self,
+        installation_id: u64,
+        profile_id: u64,
+        at: &str,
+        entries: &[PluginEntryArgs],
+    ) -> Result<PluginView, WireError> {
+        let selected = self.installation(installation_id)?;
+        let view = self
+            .catalog
+            .profile_view(profile_id)
+            .map_err(import_error)?;
+        if view.header.installation_id != installation_id {
+            return Err(WireError::new(Code::InvalidRequest));
+        }
+        let (current_at, current_rows) = self.plugin_rows(&selected, profile_id)?;
+        if current_at != at {
+            return Err(WireError::new(Code::StalePlan));
+        }
+        let current = PluginView {
+            at: current_at,
+            profile: current_rows,
+            live: PluginLive {
+                absent: true,
+                entries: Vec::new(),
+            },
+        };
+        let implicit_names: std::collections::BTreeSet<String> = current
+            .profile
+            .iter()
+            .filter(|row| row.implicit)
+            .map(|row| row.name.to_ascii_lowercase())
+            .collect();
+        let expected: std::collections::BTreeSet<String> = current
+            .profile
+            .iter()
+            .filter(|row| !row.implicit)
+            .map(|row| row.name.to_ascii_lowercase())
+            .collect();
+        let mut seen = std::collections::BTreeSet::new();
+        let mut ordered = Vec::with_capacity(entries.len());
+        for entry in entries {
+            let key = entry.name.to_ascii_lowercase();
+            if implicit_names.contains(&key) || !seen.insert(key.clone()) {
+                return Err(WireError::new(Code::InvalidOrder));
+            }
+            ordered.push(skyrim_se::LoadOrderEntry {
+                name: entry.name.clone(),
+                enabled: entry.enabled,
+            });
+        }
+        if seen != expected {
+            return Err(WireError::new(Code::InvalidOrder));
+        }
+        let bytes = skyrim_se::render_loadorder(&ordered);
+        self.catalog
+            .write_loadorder(profile_id, at, &bytes)
+            .map_err(edit_error)?;
+        self.plugin_view(installation_id, profile_id)
+    }
+
+    fn managed_plugins(
+        &self,
+        snapshot: &ProfileSnapshot,
+        inputs: &marduk_core::resolve::ResolvedInputs,
+    ) -> Result<Vec<skyrim_se::ManagedPlugin>, WireError> {
+        let resolved = marduk_core::resolve::resolve_files(snapshot, inputs)
+            .map_err(|_| WireError::new(Code::StalePlan))?;
+        let mut winners: BTreeMap<String, u64> = BTreeMap::new();
+        for entry in &resolved.entries {
+            if entry.target.root != RootRole::Data || entry.target.relative.as_str().contains('/') {
+                continue;
+            }
+            if !is_plugin_name(entry.target.relative.as_str()) {
+                continue;
+            }
+            if let Some(candidate) = entry.candidates.last() {
+                winners.insert(
+                    entry.target.relative.as_str().to_ascii_lowercase(),
+                    candidate.mod_id.get(),
+                );
+            }
+        }
+        let mut managed = Vec::new();
+        let mut seen = std::collections::BTreeSet::new();
+        for member in snapshot.members.iter().filter(|member| member.enabled) {
+            let Some(manifest) = inputs.manifests.get(&member.mod_id) else {
+                continue;
+            };
+            for target in manifest {
+                if target.root != RootRole::Data || target.relative.as_str().contains('/') {
+                    continue;
+                }
+                let name = target.relative.as_str();
+                if !is_plugin_name(name) {
+                    continue;
+                }
+                let key = name.to_ascii_lowercase();
+                if winners.get(&key) != Some(&member.mod_id.get()) || !seen.insert(key) {
+                    continue;
+                }
+                let path = self.mod_plugin_path(member.mod_id, &target.relative)?;
+                let file = File::open(&path).map_err(|_| {
+                    WireError::with_message(
+                        Code::UnsupportedTarget,
+                        format!("the reviewed plugin {name} could not be read"),
+                    )
+                })?;
+                let bytes = read_plugin_header(file).map_err(|_| {
+                    WireError::with_message(
+                        Code::UnsupportedTarget,
+                        format!("the reviewed plugin {name} has no readable TES4 header"),
+                    )
+                })?;
+                let facts = skyrim_se::read_plugin_facts(&bytes).map_err(|_| {
+                    WireError::with_message(
+                        Code::UnsupportedTarget,
+                        format!("the reviewed plugin {name} has no readable TES4 header"),
+                    )
+                })?;
+                managed.push(skyrim_se::ManagedPlugin {
+                    name: name.to_owned(),
+                    facts,
+                });
+            }
+        }
+        Ok(managed)
+    }
+}
+
+fn is_plugin_name(name: &str) -> bool {
+    name.rsplit_once('.')
+        .map(|(_, extension)| {
+            extension.eq_ignore_ascii_case("esp")
+                || extension.eq_ignore_ascii_case("esm")
+                || extension.eq_ignore_ascii_case("esl")
+        })
+        .unwrap_or(false)
+        && !name.contains('/')
+}
+
+fn settings_file(role: RootRole, name: &str, bytes: Vec<u8>) -> SettingsFile {
+    SettingsFile {
+        role,
+        relative: RelativePath::parse(name)
+            .expect("a game settings name is one ordinary component"),
+        sha256: sha256(&bytes),
+        len: bytes.len() as u64,
+        bytes,
+    }
+}
+
+/// Digest the exact reviewed settings inputs. Preview and Apply both call this
+/// over bytes read by [`Workspace::read_settings_sources`], so one byte order
+/// protects the reviewed payload.
+fn settings_seal(
+    profile: ProfileId,
+    sources: &SettingsSources,
+    inventory: Option<[u8; 32]>,
+) -> [u8; 32] {
+    let mut digest = Sha256::new();
+    digest.update(b"marduk-settings-seal-v1");
+    digest.update(profile.get().to_le_bytes());
+    digest.update(&sources.loadorder);
+    match &sources.ccc {
+        Some(bytes) => {
+            digest.update([1]);
+            digest.update(bytes);
+        }
+        None => digest.update([0]),
+    }
+    for (name, bytes) in &sources.ini {
+        digest.update(name.as_bytes());
+        match bytes {
+            Some(bytes) => {
+                digest.update([1]);
+                digest.update(bytes);
+            }
+            None => digest.update([0]),
+        }
+    }
+    match inventory {
+        Some(inventory) => {
+            digest.update([1]);
+            digest.update(inventory);
+        }
+        None => digest.update([0]),
+    }
+    digest.finalize().into()
+}
+
+fn sha256(bytes: &[u8]) -> [u8; 32] {
+    let mut digest = Sha256::new();
+    digest.update(bytes);
+    digest.finalize().into()
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    hex(&sha256(bytes))
+}
+
+fn plugin_error(error: skyrim_se::PluginError) -> WireError {
+    match error {
+        skyrim_se::PluginError::InvalidOrder => WireError::new(Code::InvalidOrder),
+        skyrim_se::PluginError::MissingPrerequisite => WireError::new(Code::MissingPrerequisite),
+        skyrim_se::PluginError::UnsupportedTarget => WireError::new(Code::UnsupportedTarget),
+    }
+}
+
+/// Resolve one installed component by its exact spelling or a unique
+/// case-insensitive match. Two aliases are refused.
+fn resolve_component(directory: &Path, component: &str) -> Result<PathBuf, ()> {
+    let exact = directory.join(component);
+    match fs::symlink_metadata(&exact) {
+        Ok(_) => return Ok(exact),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(_) => return Err(()),
+    }
+    let mut found = None;
+    for entry in fs::read_dir(directory).map_err(|_| ())? {
+        let entry = entry.map_err(|_| ())?;
+        let name = entry.file_name();
+        if name
+            .to_str()
+            .is_some_and(|name| name.eq_ignore_ascii_case(component))
+        {
+            if found.is_some() {
+                return Err(());
+            }
+            found = Some(name);
+        }
+    }
+    found.map(|name| directory.join(name)).ok_or(())
+}
+
+/// A settings transfer this boundary cannot perform. The message names the
+/// unqualified route instead of offering a silent assets-only fallback.
+pub(crate) fn full_settings_unsupported() -> WireError {
+    WireError {
+        code: Code::UnsupportedTarget,
+        detail: Some(Detail::Reason {
+            reason: ReasonDto::Configuration,
+        }),
+        message: Some(
+            "full settings transfer requires a verified plugins.txt/INI settings route; register the installation from Steam or request assets_only explicitly"
+                .to_owned(),
+        ),
+    }
+}
