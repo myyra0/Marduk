@@ -97,8 +97,8 @@ registration and the CLI data root.
 Still `not run` on Windows: the registry `SteamPath` value and `FOLDERID_LocalAppData` /
 `FOLDERID_Documents` resolution. Steam is not installed in the VM (`HKCU\Software\Valve\Steam` has no
 `SteamPath`), so `client_roots()` and `settings_paths()` were not exercised against a real Windows
-Steam client. Those rows stay open and require a Windows host or VM with Steam installed. No
-Windows result above authorizes a game write; D01/L01 still own that proof.
+Steam client. Those rows stayed open until the lane below and required a Windows host or VM with
+Steam installed. No Windows result above authorizes a game write; D01/L01 still own that proof.
 
 **Superseded 2026-11-26:** the [Unblocked Windows non-launch lane](#unblocked-windows-non-launch-lane-2026-11-26)
 installed the Steam client and moved the registry `SteamPath` and both known-folder rows to passed at
@@ -294,13 +294,13 @@ object it replaced, and vacates its stage file; no `.marduk-settings-` slot is c
 `D:` game temp root, game directory or `game/Data` (the slot directory may remain by design). The refused-capture case uses the
 existing proof seam that refuses **before** any profile write; it does not demonstrate mid-write
 atomicity, journal `failed` handling or a blocked-Restore path on Windows. The composed core
-capture/restore engine and journal save-back (`capture_settings`, journal) were executed later at
-`de6b43c` (see the [Unblocked Windows non-launch lane](#unblocked-windows-non-launch-lane-2026-11-26));
+capture/restore engine and journal save-back (`capture_settings`, journal) were executed at
+`de6b43c` on 2026-11-26 (see the [Unblocked Windows non-launch lane](#unblocked-windows-non-launch-lane-2026-11-26));
 the Workspace/client composed route remains **not run** on Windows.
 
 | Command | Result |
 | --- | --- |
-| `cargo test -p marduk-storage --test settings_windows -- --ignored --test-threads=1` | At `431969b`: `1 passed; 0 failed`; `EXIT=0` (`finished in 0.24s`). Log: `/tmp/opencode/m2-h01-settings-win-431969b.log` (local copy of `C:\marduk\settings-current.log`). Distinct `seeded-profile\n`: a seeded existing profile INI is unchanged by live INI publication; deploy/restore of `plugins.txt` plus the INI read and checked profile-write primitives (replace-and-retain, absence, refused write). Stage identity for both publications: each publishes the prepared stage object itself, differs from the replaced object, and vacates its stage. Proof seam caveat: the refused-capture case uses the proof seam that refuses before any profile write; it does not demonstrate mid-write atomicity, journal `failed` handling or a blocked-Restore path on Windows. The composed core capture/restore engine and journal save-back were executed later at `de6b43c` (see the Unblocked Windows non-launch lane); the Workspace/client composed route remains not run on Windows. Settings and app data on `C:`; game fixture on `D:`; stage and retain beside the settings root on `C:`. |
+| `cargo test -p marduk-storage --test settings_windows -- --ignored --test-threads=1` | At `431969b`: `1 passed; 0 failed`; `EXIT=0` (`finished in 0.24s`). Log: `/tmp/opencode/m2-h01-settings-win-431969b.log` (local copy of `C:\marduk\settings-current.log`). Distinct `seeded-profile\n`: a seeded existing profile INI is unchanged by live INI publication; deploy/restore of `plugins.txt` plus the INI read and checked profile-write primitives (replace-and-retain, absence, refused write). Stage identity for both publications: each publishes the prepared stage object itself, differs from the replaced object, and vacates its stage. Proof seam caveat: the refused-capture case uses the proof seam that refuses before any profile write; it does not demonstrate mid-write atomicity, journal `failed` handling or a blocked-Restore path on Windows. The composed core capture/restore engine and journal save-back were executed at `de6b43c` on 2026-11-26 (see the Unblocked Windows non-launch lane); the Workspace/client composed route remains not run on Windows. Settings and app data on `C:`; game fixture on `D:`; stage and retain beside the settings root on `C:`. |
 
 The run also corrected the witness fixture and exposed one native defect. `write_settings_stage`
 fingerprinted the stage while its writer was still open; Win32 refuses that second open as a sharing
@@ -349,7 +349,7 @@ Windows settings deploy/restore and the Windows INI read plus checked profile-wr
 executed later at `bf0fa8a`, with the profile replace-and-retain assertions strengthened at
 `3f0a00f` and both settings publications' stage assertions at `3732c07`, re-run with the distinct
 seeded-profile case at `431969b` (see the H01 row above). The composed core capture/restore engine and
-journal were later executed at `de6b43c` (see the Unblocked Windows non-launch lane); the
+journal were executed at `de6b43c` on 2026-11-26 (see the Unblocked Windows non-launch lane); the
 Workspace/client composed route remains `not run` on Windows.
 This compile/runtime lane is not evidence for that row.
 
@@ -418,6 +418,8 @@ installed Windows client, both `FOLDERID_LocalAppData` and `FOLDERID_Documents` 
 installed client; the full workspace run below therefore reports it ignored. Still `not run`: a real
 Skyrim install in a Windows Steam library, a live Skyrim settings directory, and any Windows game or
 settings write. Logs: `/tmp/opencode/g01-steam-win.log` (copy of `C:\marduk\g01-steam-win.log`).
+Re-run at `061faaf` with the missing-INI case and guarded leaf cleanup: `1 passed; 0 failed`; log
+`/tmp/opencode/steam-final-061faaf.log`.
 
 ### Windows composed settings capture/restore
 
@@ -437,19 +439,27 @@ The test builds a profile through `Catalog`, supplies the reviewed settings inpu
 public effect. Observed:
 
 - Restore captured the edited live INI into the deployed profile and recorded the deleted INI as
-  absence before the first live restore write.
+  absence before the first live restore write; the first-effect case below witnesses that ordering
+  directly.
 - The cut left the plugin restore and one INI restore effect done; the profile already held the
   edited bytes and absence.
 - A fresh journal and port completed `recover_pending` without recapturing the restored live INI:
   the profile still held the game-edited bytes, the deleted INI stayed absent in the profile, and
   both live originals were restored.
 
+At `061faaf` a second case, `settings_windows_composed_captures_before_first_effect`, cuts Restore
+before its first public effect on a fresh fixture. Both touched live INIs were already in the
+deployed profile (the game-edited bytes and absence) while no live file had been rewritten;
+`recover_pending` then completed and restored both live originals. The full settings target ran
+`3 passed; 0 failed` (`0.61s`); log `/tmp/opencode/settings-final-061faaf.log`.
+
 This is the composed engine and journal route, not the Workspace/client route: `ModeMatrix` gives
 Windows no physical deploy mode, so `deploy_preview` cannot construct this generation there. The
 Workspace/client composed route therefore remains `not run` on Windows, as do a real game tree and
 real settings. The row moved for the composed core preview/commit/restore and capture ordering only;
-this is not an M2 acceptance claim and authorises no client availability or game write. Log:
-`/tmp/opencode/settings-composed-win.log` (copy of `C:\marduk\settings-composed-win.log`).
+this is not an M2 acceptance claim and authorises no client availability or game write. Logs:
+`/tmp/opencode/settings-composed-win.log` (copy of `C:\marduk\settings-composed-win.log`) and
+`/tmp/opencode/settings-final-061faaf.log`.
 
 ### Full Windows workspace
 
