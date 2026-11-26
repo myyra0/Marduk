@@ -100,4 +100,49 @@ mod tests {
         );
         assert_eq!(root, marduk_workspace::app_data_root().unwrap());
     }
+
+    #[test]
+    fn profile_group_commands_are_reachable_from_main() {
+        let mut context: tauri::Context<tauri::Wry> = tauri::generate_context!();
+        let authority = context.runtime_authority_mut();
+        // Inspect the production handler list, not a test-only invoke handler.
+        let handlers = include_str!("lib.rs")
+            .split_once(".invoke_handler(tauri::generate_handler![")
+            .unwrap()
+            .1
+            .split_once("])")
+            .unwrap()
+            .0;
+        assert!(
+            handlers
+                .split(',')
+                .any(|entry| entry.trim() == "commands::status")
+        );
+        assert!(
+            authority
+                .resolve_access("status", "main", "main", &tauri::ipc::Origin::Local)
+                .is_some()
+        );
+        let mut unreachable = Vec::new();
+        for command in [
+            "group_preview",
+            "group_apply",
+            "profile_transfer_preview",
+            "profile_transfer_apply",
+        ] {
+            let registered = handlers
+                .split(',')
+                .any(|entry| entry.trim() == format!("commands::{command}"));
+            let allowed = authority
+                .resolve_access(command, "main", "main", &tauri::ipc::Origin::Local)
+                .is_some();
+            if !registered || !allowed {
+                unreachable.push((command, registered, allowed));
+            }
+        }
+        assert!(
+            unreachable.is_empty(),
+            "unreachable commands (name, registered, allowed by generated main ACL): {unreachable:?}"
+        );
+    }
 }

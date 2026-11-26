@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it } from 'vitest';
 
@@ -18,6 +18,7 @@ import type {
   GroupPreview,
   GroupPreviewRequest,
   GroupPublished,
+  ProfileTransferScope,
   ProfileView,
 } from '../transport/wire';
 import { DesktopApp } from './DesktopApp';
@@ -36,6 +37,123 @@ async function renderTransportWorkspace() {
   render(<DesktopApp api={createTransportApi(stub.transport)} />);
   await screen.findByRole('option', { name: /Weather overhaul/i });
   return stub;
+}
+
+async function renderGroupTransport({ existing = false, deferred = false } = {}) {
+  const user = userEvent.setup();
+  const [a, b] = [fixtureProfileView(), fixtureProfileViewTesting()];
+  const first = a.rows.find((row) => row.kind === 'mod')!;
+  const second = b.rows.find((row) => row.kind === 'mod')!;
+  const group: GroupPublished = {
+    profile: { ...b.profile, id: '9007199254741090', name: 'Combined' },
+    groupAt: 'b'.repeat(64),
+    spec: { members: [a.profile.id, b.profile.id], exclusions: [] },
+  };
+  const groupView = {
+    profile: { ...group.profile, kind: 'group' },
+    modlistAt: b.modlistAt,
+    rows: [],
+  };
+  const installationId = a.profile.installationId;
+  const calls: Parameters<InvokeFn>[] = [];
+  const previews: {
+    change: GroupPreviewRequest['change'];
+    resolve: (rowName?: string) => void;
+  }[] = [];
+  let selected = a.profile.id;
+  let published = existing;
+  const view = (id: unknown) => [a, b, ...(published ? [groupView] : [])]
+    .find(({ profile }) => profile.id === id);
+  const success = (result: unknown) => ({ ok: true, result });
+  const invoke: InvokeFn = async (command, args) => {
+    calls.push([command, args]);
+    switch (command) {
+      case 'status': {
+        const status = fixtureStatus();
+        return success({
+          ...status,
+          pending: null,
+          profile: {
+            ...status.profile!,
+            id: selected,
+            members: (view(selected)?.rows ?? []).filter((row) => row.kind === 'mod')
+              .map((row) => ({
+                id: row.memberId, modId: row.modId!, displayName: row.name, enabled: row.enabled!,
+              })),
+          },
+        });
+      }
+      case 'list_installations':
+        return success(fixtureInstallations());
+      case 'list_profiles':
+        return success([a.profile, b.profile, ...(published ? [groupView.profile] : [])]);
+      case 'profile_view':
+        return success(view(args?.profileId));
+      case 'plugin_view':
+        return success(fixturePluginView());
+      case 'group_preview': {
+        const change = args?.change as GroupPreviewRequest['change'];
+        const planId = String(41 + previews.length);
+        const spec = change.kind === 'create' ? { members: change.members, exclusions: [] } : group.spec;
+        return new Promise((reply) => {
+          const resolve = (rowName = 'Stone textures') => {
+            const rows: GroupPreview['rows'] = [
+              {
+                owner: { profileId: a.profile.id, memberId: first.memberId },
+                ownerName: a.profile.name, modId: first.modId!, name: rowName, status: 'active' as const,
+              },
+              {
+                owner: { profileId: b.profile.id, memberId: second.memberId },
+                ownerName: b.profile.name, modId: second.modId!, name: 'Travel mesh', status: 'missing' as const,
+              },
+            ].filter((row) => spec.members.includes(row.owner.profileId));
+            reply(success({
+              planId,
+              spec,
+              rows,
+              counts: {
+                effectiveRows: rows.length, excludedRows: 0,
+                missingOwners: rows.filter((row) => row.status === 'missing').length,
+              },
+              winners: rows.filter((row) => row.status === 'active').map(({ owner }) => ({
+                role: 'data', path: 'textures/stone.dds', owner,
+              })),
+            } satisfies GroupPreview));
+          };
+          previews.push({ change, resolve });
+          if (!deferred) resolve();
+        });
+      }
+      case 'group_apply':
+        published = true;
+        return success({ ...group, profile: groupView.profile });
+      case 'select_profile':
+        selected = String(args?.profileId);
+        return success(view(selected));
+      case 'profile_transfer_preview':
+        return success({
+          installationId, planId: '81', transfer: args?.transfer,
+          sourceProfileName: a.profile.name, targetProfileName: b.profile.name,
+          sourceModId: first.modId,
+        });
+      default:
+        throw new Error(`Unexpected desktop request: ${command}`);
+    }
+  };
+  render(<DesktopApp api={createTransportApi(createTauriTransport(invoke))} />);
+  await screen.findByRole('option', { name: /Weather overhaul/i });
+  await user.click(screen.getByRole('button', { name: 'Active profile' }));
+  await user.click(screen.getByRole('menuitem', { name: 'Manage profiles' }));
+  return { user, a, b, first, group, calls, previews, installationId };
+}
+
+const applyGroupButton = () => screen.queryByRole('button', { name: 'Apply group' });
+
+async function draftGroup(user: ReturnType<typeof userEvent.setup>) {
+  await user.click(screen.getByRole('button', { name: 'New group' }));
+  await user.type(screen.getByRole('textbox', { name: 'Group name' }), 'Combined');
+  await user.click(screen.getByRole('checkbox', { name: 'Default' }));
+  await user.click(screen.getByRole('checkbox', { name: 'Testing' }));
 }
 
 describe('desktop workspace', () => {
@@ -583,6 +701,110 @@ describe('desktop workspace', () => {
     expect(await screen.findByRole('heading', { name: 'Testing' })).toBeInTheDocument();
     expect(calls).toContainEqual(ownerSelection);
     expect(calls.some(([command]) => command === 'edit_modlist')).toBe(false);
+  });
+
+  it.each(['name', 'members'])('draft_change_after_preview_invalidates_apply (%s)', async (field) => {
+    const { user, calls } = await renderGroupTransport();
+    await draftGroup(user);
+    await user.click(screen.getByRole('button', { name: 'Preview group' }));
+    expect(await screen.findByRole('button', { name: 'Apply group' })).toBeEnabled();
+
+    if (field === 'name') {
+      await user.type(screen.getByRole('textbox', { name: 'Group name' }), ' changed');
+    } else {
+      await user.click(screen.getByRole('checkbox', { name: 'Testing' }));
+    }
+    const oldApply = applyGroupButton();
+    if (oldApply !== null) {
+      expect.soft(oldApply).toBeDisabled();
+      await user.click(oldApply);
+    }
+    expect(calls.filter(([command]) => command === 'group_apply')).toEqual([]);
+  });
+
+  it('ignores a superseded group preview response', async () => {
+    const { user, a, b, previews, calls, installationId } = await renderGroupTransport({ deferred: true });
+    await draftGroup(user);
+    await user.click(screen.getByRole('button', { name: 'Preview group' }));
+    await waitFor(() => expect(previews).toHaveLength(1));
+    await user.click(screen.getByRole('checkbox', { name: 'Testing' }));
+    await user.click(screen.getByRole('button', { name: 'Preview group' }));
+    await waitFor(() => expect(previews).toHaveLength(2));
+    expect(previews.map(({ change }) => change)).toEqual([
+      { kind: 'create', name: 'Combined', members: [a.profile.id, b.profile.id] },
+      { kind: 'create', name: 'Combined', members: [a.profile.id] },
+    ]);
+    await act(async () => previews[1]!.resolve('Current winner'));
+    await screen.findByText('Current winner');
+    await act(async () => previews[0]!.resolve('Obsolete winner'));
+    expect.soft(screen.queryByText('Obsolete winner')).not.toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Apply group' }));
+    expect(calls.filter(([command]) => command === 'group_apply')).toEqual([
+      ['group_apply', { installationId, planId: '42' }],
+    ]);
+  });
+
+  it('reports group publication separately from selection and retires Apply', async () => {
+    const { user, calls, installationId } = await renderGroupTransport();
+    await draftGroup(user);
+    await user.click(screen.getByRole('button', { name: 'Preview group' }));
+    await user.click(await screen.findByRole('button', { name: 'Apply group' }));
+
+    await waitFor(() => expect(screen.getAllByRole('listitem').some((row) =>
+      within(row).queryByText('Combined') !== null,
+    )).toBe(true));
+    expect.soft(screen.queryByRole('heading', { name: 'Default', level: 2 })).not.toBeNull();
+    expect.soft(calls.filter(([command]) =>
+      ['group_apply', 'select_profile', 'deploy_preview', 'deploy_apply', 'launch_preview', 'launch_apply']
+        .includes(command),
+    )).toEqual([['group_apply', { installationId, planId: '41' }]]);
+    const retired = applyGroupButton();
+    if (retired !== null) {
+      expect.soft(retired).toBeDisabled();
+      await user.click(retired);
+    }
+    expect(calls.filter(([command]) => command === 'group_apply')).toHaveLength(1);
+  });
+
+  it('desktop_shows_row_status_and_winner_origin', async () => {
+    const { user } = await renderGroupTransport();
+    await draftGroup(user);
+    await user.click(screen.getByRole('button', { name: 'Preview group' }));
+    const review = within(await screen.findByRole('region', { name: 'Group preview' }));
+    const adjacentText = (...parts: RegExp[]) => (_text: string, node: Element | null) => {
+      const matches = (element: Element) => parts.every((part) =>
+        part.test(element.textContent ?? ''),
+      );
+      return node !== null && matches(node) && !Array.from(node.children).some(matches);
+    };
+    expect.soft(review.queryAllByText(adjacentText(/Stone textures/i, /Default/i, /\bactive\b/i))[0]).toBeVisible();
+    expect.soft(review.queryAllByText(adjacentText(/Travel mesh/i, /Testing/i, /\bmissing\b/i))[0]).toBeVisible();
+    const effects = within(review.getByRole('list'));
+    expect(effects.queryAllByText(adjacentText(/textures\/stone\.dds/i, /Default/i))[0]).toBeVisible();
+  });
+
+  it('opens existing-group review and previews a transfer scoped to its row owner without writing', async () => {
+    const { user, a, b, first, group, calls, installationId } = await renderGroupTransport({ existing: true });
+    await user.click(within(screen.getByRole('list')).getByText('Combined'));
+    const reviewGroup = await screen.findByRole('button', { name: /review group/i });
+    await user.click(reviewGroup);
+    const review = within(await screen.findByRole('region', { name: 'Group preview' }));
+    expect(calls).toContainEqual(['group_preview', {
+      installationId,
+      change: expect.objectContaining({ kind: 'edit', profileId: group.profile.id }),
+    }]);
+    await user.click(review.getByRole('button', { name: /transfer Stone textures/i }));
+    await user.selectOptions(screen.getByRole('combobox', { name: /target profile/i }), b.profile.id);
+    await user.click(screen.getByRole('button', { name: /preview transfer/i }));
+    await waitFor(() => expect(calls).toContainEqual(['profile_transfer_preview', {
+      installationId,
+      transfer: expect.objectContaining({
+        sourceProfileId: a.profile.id, sourceMemberId: first.memberId, targetProfileId: b.profile.id,
+      } satisfies Partial<ProfileTransferScope>),
+    }]));
+    expect(calls.filter(([command]) =>
+      ['edit_modlist', 'group_apply', 'profile_transfer_apply'].includes(command),
+    )).toEqual([]);
   });
 
   it('opens the settings folder from the plugin header', async () => {

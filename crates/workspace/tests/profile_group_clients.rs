@@ -439,3 +439,313 @@ fn group_edit_redirects_to_the_owning_profile() {
     assert_eq!(p.edit(&b, edit)["rows"][0]["enabled"], false);
     assert_eq!(p.profile_bytes(&group), group_before);
 }
+
+#[test]
+fn old_group_plan_after_reopen_is_stale() {
+    let mut p = Profiles::new();
+    let old = p.group_preview(json!({ "kind": "create", "name": "Old", "members": [p.a] }));
+    p.fixture.workspace = p.fixture.reopen();
+    let new = p.group_preview(json!({ "kind": "create", "name": "New", "members": [p.b] }));
+    let scope = json!({ "installationId": p.installation });
+    let before = p.ok("list_profiles", scope.clone());
+
+    p.refuse("group_apply", p.group_apply_args(&old), Code::StalePlan);
+    assert_eq!(p.ok("list_profiles", scope), before);
+    let published = p.ok("group_apply", p.group_apply_args(&new));
+    assert_eq!(published["profile"]["name"], "New");
+    assert_eq!(published["spec"]["members"], json!([p.b]));
+}
+
+fn transfer_from(p: &Profiles, member: &str, action: Value) -> Value {
+    json!({
+        "sourceProfileId": p.a, "sourceMemberId": member, "targetProfileId": p.b,
+        "action": action,
+    })
+}
+
+#[test]
+fn old_transfer_plan_after_reopen_is_stale() {
+    let mut p = Profiles::new();
+    let (a, b) = (p.a.clone(), p.b.clone());
+    let (member, source_mod) = p.add_mod(&a, "Stone", b"source");
+    let transfer = transfer_from(&p, &member, json!({ "kind": "copy" }));
+    let old = p.transfer_preview(&transfer);
+    p.fixture.workspace = p.fixture.reopen();
+    // Use the same request so scope comparison alone cannot reject the old ID.
+    let new = p.transfer_preview(&transfer);
+    let (a_before, b_before, mods_before) =
+        (p.profile_bytes(&a), p.profile_bytes(&b), mod_count(&p));
+
+    p.refuse(
+        "profile_transfer_apply",
+        p.transfer_apply_args(&old, &transfer),
+        Code::StalePlan,
+    );
+    assert_eq!(p.profile_bytes(&a), a_before);
+    assert_eq!(p.profile_bytes(&b), b_before);
+    assert_eq!(mod_count(&p), mods_before);
+    let copied = p.ok(
+        "profile_transfer_apply",
+        p.transfer_apply_args(&new, &transfer),
+    );
+    assert_eq!(copied["outcome"], "complete");
+    let target_mod = text(&copied["target"]["rows"][0], "modId");
+    assert_ne!(target_mod, source_mod);
+    assert_eq!(read(&p.mod_dir(&target_mod).join(ASSET)), b"source");
+}
+
+fn mod_count(p: &Profiles) -> usize {
+    fs::read_dir(p.fixture.app.join("mods")).unwrap().count()
+}
+
+fn move_with_source_write_refused(p: &mut Profiles, member: &str) -> Envelope<Value> {
+    let transfer = transfer_from(p, member, json!({ "kind": "move", "method": "copy" }));
+    let preview = p.transfer_preview(&transfer);
+    let apply = p.transfer_apply_args(&preview, &transfer);
+    let modlist = p.profile_file(&p.a, "modlist.toml");
+    #[cfg(unix)]
+    let restricted = modlist.parent().unwrap();
+    #[cfg(windows)]
+    let restricted = modlist.as_path();
+    let original = fs::metadata(restricted).unwrap().permissions();
+    let mut readonly = original.clone();
+    readonly.set_readonly(true);
+    fs::set_permissions(restricted, readonly).unwrap();
+    let response = send(&mut p.fixture.workspace, "profile_transfer_apply", apply);
+    fs::set_permissions(restricted, original).unwrap();
+    response
+}
+
+#[test]
+fn pending_transfer_is_discoverable_after_lost_response() {
+    let mut p = Profiles::new();
+    let (a, b) = (p.a.clone(), p.b.clone());
+    let (member, source_mod) = p.add_mod(&a, "Stone", b"source");
+    let source_revision = text(&p.ok("status", json!({}))["profile"], "revision");
+    drop(move_with_source_write_refused(&mut p, &member));
+
+    p.fixture.workspace = p.fixture.reopen();
+    let target = p.view(&b);
+    let target_row = &target["rows"][0];
+    let target_mod = text(target_row, "modId");
+    assert_ne!(target_mod, source_mod);
+    assert_eq!(p.view(&a)["rows"][0]["memberId"], member);
+    let target_before = p.profile_bytes(&b);
+    let mods_before = mod_count(&p);
+
+    let status = p.ok("status", json!({}));
+    assert_eq!(
+        status["pendingTransfers"],
+        json!([{
+            "sourceProfileId": a, "sourceMemberId": member, "sourceRevision": source_revision,
+            "targetProfileId": b, "targetMemberId": target_row["memberId"], "targetModId": target_mod,
+        }])
+    );
+    let complete = p.ok(
+        "profile_transfer_apply",
+        json!({
+            "installationId": p.installation,
+            "action": { "kind": "finish", "pending": status["pendingTransfers"][0] },
+        }),
+    );
+    assert_eq!(complete["outcome"], "complete");
+    assert_eq!(complete["target"]["rows"], target["rows"]);
+    assert_eq!(p.view(&a)["rows"], json!([]));
+    assert_eq!(p.profile_bytes(&b), target_before);
+    assert_eq!(mod_count(&p), mods_before);
+    assert_eq!(read(&p.mod_dir(&source_mod).join(ASSET)), b"source");
+    assert_eq!(read(&p.mod_dir(&target_mod).join(ASSET)), b"source");
+    assert_eq!(p.ok("status", json!({}))["pendingTransfers"], json!([]));
+}
+
+#[test]
+fn group_apply_does_not_select_or_deploy_the_group() {
+    let mut p = Profiles::new();
+    let a = p.a.clone();
+    p.add_mod(&a, "Stone", b"group payload");
+    let preview =
+        p.group_preview(json!({ "kind": "create", "name": "Combined", "members": [a, p.b] }));
+    let published = p.ok("group_apply", p.group_apply_args(&preview));
+    let group = text(&published["profile"], "id");
+    assert_ne!(group, a);
+    assert_eq!(published["profile"]["name"], "Combined");
+    let status = p.ok("status", json!({}));
+    assert_eq!(status["profile"]["id"], a);
+    assert_eq!(status["activeGenerationId"], Value::Null);
+
+    p.ok(
+        "select_profile",
+        json!({ "installationId": p.installation, "profileId": group }),
+    );
+    let status = p.ok("status", json!({}));
+    assert_eq!(status["profile"]["id"], group);
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::fs::PermissionsExt;
+
+        let settings = p.fixture.temp.path().join("settings");
+        let roles: Vec<_> = [("PluginSettings", "plugins.txt"), ("GameIni", "Skyrim.ini")]
+            .into_iter()
+            .map(|(role, name)| {
+                let path = settings.join(role);
+                fs::create_dir_all(&path).unwrap();
+                fs::write(path.join(name), b"").unwrap();
+                (role.to_owned(), path)
+            })
+            .collect();
+        let wrapper = p.fixture.temp.path().join("probe-wrapper");
+        fs::write(
+            &wrapper,
+            b"#!/bin/sh\nprintf '  --bind\\n  --dev-bind\\n'\n",
+        )
+        .unwrap();
+        for path in [&wrapper, &p.fixture.game.join("SkyrimSE.exe")] {
+            fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let mut proof = p.fixture.workspace.proof();
+        proof.set_settings_roles(roles);
+        proof.set_view_wrapper(wrapper);
+        proof.set_game_target(marduk_games::GameTarget::Native);
+    }
+    let at = text(&status["profile"], "revision");
+    #[cfg(target_os = "linux")]
+    let deploy = send(
+        &mut p.fixture.workspace,
+        "deploy_preview",
+        json!({ "atRevision": at, "mode": "linux_hardlink", "settings": "assets_only" }),
+    );
+    #[cfg(any(target_os = "linux", windows))]
+    let play = send(
+        &mut p.fixture.workspace,
+        "launch_preview",
+        json!({
+            "installationId": p.installation, "atRevision": at,
+            "executable": { "kind": "game" },
+        }),
+    );
+    assert!(!p.fixture.game.join("Data").join(ASSET).exists());
+    assert_eq!(p.ok("status", json!({}))["activeGenerationId"], Value::Null);
+    #[cfg(target_os = "linux")]
+    assert!(
+        matches!(&deploy, Envelope::Error { error } if error.code == Code::MissingPrerequisite),
+        "Deploy must refuse unconsumed group composition: {deploy:?}; Play: {play:?}",
+    );
+    #[cfg(any(target_os = "linux", windows))]
+    assert!(
+        matches!(&play, Envelope::Error { error } if error.code == Code::MissingPrerequisite),
+        "Play must refuse unconsumed group composition: {play:?}",
+    );
+    let views = p.fixture.app.join("views");
+    assert!(!views.exists() || fs::read_dir(views).unwrap().next().is_none());
+}
+
+#[test]
+fn transfer_missing_profile_is_stale_plan() {
+    let mut refusals = Vec::new();
+    for remove_source in [true, false] {
+        let mut p = Profiles::new();
+        let target = p.b.clone();
+        let (source, removed, kept) = if remove_source {
+            let source = text(
+                &p.ok(
+                    "create_profile",
+                    json!({ "installationId": p.installation, "name": "Source" }),
+                )["profile"],
+                "id",
+            );
+            (source.clone(), source, target.clone())
+        } else {
+            (p.a.clone(), target.clone(), p.a.clone())
+        };
+        let (member, _) = p.add_mod(&source, "Stone", b"source");
+        let transfer = json!({
+            "sourceProfileId": source, "sourceMemberId": member, "targetProfileId": target,
+            "action": { "kind": "copy" },
+        });
+        let preview = p.transfer_preview(&transfer);
+        let at = text(&p.view(&removed)["profile"], "at");
+        let removal = p.ok("remove_profile", json!({ "profileId": removed, "at": at }));
+        assert_eq!(removal["removedProfileId"], removed);
+        let (before, mods_before) = (p.profile_bytes(&kept), mod_count(&p));
+        let apply = p.transfer_apply_args(&preview, &transfer);
+        refusals.push(err(
+            &mut p.fixture.workspace,
+            "profile_transfer_apply",
+            apply,
+        ));
+        assert_eq!(p.profile_bytes(&kept), before);
+        assert_eq!(mod_count(&p), mods_before);
+    }
+    assert_eq!(
+        [&refusals[0]["code"], &refusals[1]["code"]],
+        ["StalePlan", "StalePlan"],
+        "source removed, target removed: {refusals:?}",
+    );
+}
+
+#[test]
+fn finish_rejects_foreign_installation() {
+    let mut p = Profiles::new();
+    let (a, b) = (p.a.clone(), p.b.clone());
+    let (member, _) = p.add_mod(&a, "Stone", b"source");
+    let response = support::expect_ok(move_with_source_write_refused(&mut p, &member));
+    assert_eq!(response["outcome"], "target_committed_source_pending");
+    let other_game = p.fixture.temp.path().join("Another Skyrim");
+    fs::create_dir_all(other_game.join("Data")).unwrap();
+    fs::write(other_game.join("SkyrimSE.exe"), b"").unwrap();
+    let other = p.ok("setup", json!({ "gameDir": other_game }));
+    let other_installation = text(&other["installation"], "id");
+    assert_ne!(other_installation, p.installation);
+    let (a_before, b_before, mods_before) =
+        (p.profile_bytes(&a), p.profile_bytes(&b), mod_count(&p));
+    let mut finish = json!({
+        "installationId": other_installation,
+        "action": { "kind": "finish", "pending": response["pending"] },
+    });
+
+    p.refuse("profile_transfer_apply", finish.clone(), Code::StalePlan);
+    assert_eq!(p.profile_bytes(&a), a_before);
+    assert_eq!(p.profile_bytes(&b), b_before);
+    assert_eq!(mod_count(&p), mods_before);
+    p.ok(
+        "select_installation",
+        json!({ "installationId": p.installation }),
+    );
+    finish["installationId"] = json!(p.installation);
+    let completed = p.ok("profile_transfer_apply", finish);
+    assert_eq!(completed["outcome"], "complete");
+    assert_eq!(p.view(&a)["rows"], json!([]));
+}
+
+#[test]
+fn inventory_change_after_preview_is_stale_plan() {
+    let mut p = Profiles::new();
+    let (a, b) = (p.a.clone(), p.b.clone());
+    let (winner, winner_mod) = p.add_mod(&a, "Stone", b"winner");
+    let (fallback, _) = p.add_mod(&b, "Stone", b"fallback");
+    let group = p.seed_group();
+    let group_file = p.profile_file(&group, "group.toml");
+    let before = read(&group_file);
+    let change = json!({
+        "kind": "edit", "profileId": group,
+        "spec": { "members": [b, a], "exclusions": [] },
+    });
+    let winner_file = p.mod_dir(&winner_mod).join(ASSET);
+    let stale = p.group_preview(change.clone());
+    assert_eq!(
+        stale["winners"],
+        json!([{ "role": "data", "path": ASSET, "owner": owner(&a, &winner) }]),
+    );
+    fs::remove_file(winner_file).unwrap();
+    p.refuse("group_apply", p.group_apply_args(&stale), Code::StalePlan);
+    assert_eq!(read(&group_file), before);
+
+    let refreshed = p.group_preview(change);
+    assert_eq!(
+        refreshed["winners"],
+        json!([{ "role": "data", "path": ASSET, "owner": owner(&b, &fallback) }]),
+    );
+    let published = p.ok("group_apply", p.group_apply_args(&refreshed));
+    assert_eq!(published["spec"]["members"], json!([b, a]));
+    assert_ne!(read(&group_file), before);
+}

@@ -218,6 +218,35 @@ try {
   const nativeTitle = await http('GET', `/session/${sessionId}/title`);
   assert(nativeTitle === 'Marduk', `native window title was ${JSON.stringify(nativeTitle)}`);
 
+  // An invalid installation ID must reach Workspace and get a typed refusal,
+  // not fail IPC routing or capability checks. These requests cannot publish.
+  const groupCommands = (await executeAsync(`
+    const done = arguments[arguments.length - 1];
+    const installationId = '0';
+    const transfer = {
+      sourceProfileId: '1', sourceMemberId: '1', targetProfileId: '2',
+      action: { kind: 'link' },
+    };
+    const requests = {
+      group_preview: { installationId, change: { kind: 'create', name: 'Smoke', members: ['1'] } },
+      group_apply: { installationId, planId: '1' },
+      profile_transfer_preview: { installationId, transfer },
+      profile_transfer_apply: { installationId, action: { kind: 'apply', planId: '1', transfer } },
+    };
+    Promise.all(Object.entries(requests).map(async function ([command, args]) {
+      try {
+        const result = await window.__TAURI_INTERNALS__.invoke(command, args);
+        return { command, reached: result.ok === false && result.error.code === 'InvalidRequest', result };
+      } catch (error) {
+        return { command, reached: false, error: String(error) };
+      }
+    })).then(done);
+  `)) as { reached: boolean }[];
+  assert(
+    groupCommands.length === 4 && groupCommands.every(({ reached }) => reached),
+    `group commands did not all reach Workspace: ${JSON.stringify(groupCommands)}`,
+  );
+
   // 1. The shell starts and the bundled frontend mounts.
   const booted = await waitFor('the bundled frontend to mount', uiTimeoutMs, async () => {
     const state = (await execute(DOM_STATE)) as { root: boolean; rootChildren: number };
