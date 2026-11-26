@@ -1130,6 +1130,18 @@ impl Catalog {
         expected_archive_sha256: [u8; 32],
         map: impl FnMut(&[RelativePath]) -> Result<SelectiveMapping, ImportError>,
     ) -> Result<PreparedImport, ImportError> {
+        let guard = self.lock()?;
+        self.prepare_import_selected_with_guard(&guard, input, plan, expected_archive_sha256, map)
+    }
+
+    pub(crate) fn prepare_import_selected_with_guard(
+        &mut self,
+        guard: &WriterGuard,
+        mut input: impl Read,
+        plan: BeginImport,
+        expected_archive_sha256: [u8; 32],
+        map: impl FnMut(&[RelativePath]) -> Result<SelectiveMapping, ImportError>,
+    ) -> Result<PreparedImport, ImportError> {
         let target = match &plan.target {
             ImportTarget::Append { display_name } => ImportTarget::Append {
                 display_name: validate_label(display_name)?,
@@ -1137,9 +1149,7 @@ impl Catalog {
             ImportTarget::Replace { member } => ImportTarget::Replace { member: *member },
         };
 
-        let _guard = self.lock()?;
         let expected = self.check_import_plan(&plan)?;
-        let mut input = input;
 
         match &mut self.stage {
             StageAdapter::Unavailable(stage) => stage.prepare(),
@@ -1155,7 +1165,7 @@ impl Catalog {
                 let receipt = {
                     let mut record_owner = owner_recorder(&mut self.connection, id);
                     stage.stage_selected(
-                        &_guard,
+                        guard,
                         allocation,
                         &mut input,
                         expected_archive_sha256,
@@ -1362,7 +1372,15 @@ impl Catalog {
     /// A cut after the recorded intent and before the success receipt is
     /// `ImportNotPrepared` on retry: it is never resumed or inferred.
     pub fn publish_import(&mut self, id: ImportId) -> Result<ProfileSnapshot, ImportError> {
-        let _guard = self.lock()?;
+        let guard = self.lock()?;
+        self.publish_import_with_guard(&guard, id)
+    }
+
+    pub(crate) fn publish_import_with_guard(
+        &mut self,
+        guard: &WriterGuard,
+        id: ImportId,
+    ) -> Result<ProfileSnapshot, ImportError> {
         let record = load_import(&self.connection, id)?;
 
         // Replay precedence: a committed ID reports its recorded result even
@@ -1380,7 +1398,7 @@ impl Catalog {
             owner: record.owner.clone(),
             files: stored_files(&self.connection, id)?,
         };
-        self.stage.reobserve(&_guard, &self.root, &stage)?;
+        self.stage.reobserve(guard, &self.root, &stage)?;
 
         if self.profile_token(record.profile)? != record.expected_revision {
             return Err(ImportError::StalePlan);
@@ -1825,6 +1843,11 @@ impl Catalog {
     /// the existing import receipts, never a mirror of the documents.
     pub(crate) fn connection(&self) -> &Connection {
         &self.connection
+    }
+
+    pub(crate) fn import_is_pre_intent(&self, id: ImportId) -> Result<bool, ImportError> {
+        let record = load_import(&self.connection, id)?;
+        Ok(record.state == ImportState::Prepared && record.publication == Publication::None)
     }
 
     /// Allocate an identity for a profile-owned installer document. It shares

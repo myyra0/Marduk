@@ -558,29 +558,13 @@ fn reconcile_started(
     .map_err(DraftError::Import)?;
     if let Some(receipt) = catalog.published_receipt(import)? {
         set_receipt(&mut document.children[position], COMPLETE, receipt);
-        let rendered = render_document(&document)?;
-        write_document(
-            directory,
-            handle,
-            &plan_name(document.id),
-            rendered.as_bytes(),
-        )?;
-        return Ok(document);
+    } else if let Some(receipt) = catalog.partial_receipt(import, &target)? {
+        set_receipt(&mut document.children[position], PENDING, receipt);
+    } else {
+        return Err(DraftError::Import(ImportError::ImportNotPrepared));
     }
-    if catalog.import_state(import)?.as_deref() == Some("committed") {
-        if let Some(receipt) = catalog.partial_receipt(import, &target)? {
-            set_receipt(&mut document.children[position], PENDING, receipt);
-            let rendered = render_document(&document)?;
-            write_document(
-                directory,
-                handle,
-                &plan_name(document.id),
-                rendered.as_bytes(),
-            )?;
-            return Ok(document);
-        }
-    }
-    Err(DraftError::Import(ImportError::ImportNotPrepared))
+    persist_plan(directory, handle, &document)?;
+    Ok(document)
 }
 
 fn plan_rows(doc: &PlanFile) -> Result<Vec<InstallerChildResult>, DraftError> {
@@ -735,8 +719,7 @@ fn limit_error() -> DraftError {
     }))
 }
 
-/// Hash a stream without retaining its bytes, refusing past the archive cap.
-fn hash_stream(reader: &mut dyn Read) -> Result<[u8; 32], DraftError> {
+fn copy_archive(reader: &mut dyn Read, output: &mut impl Write) -> Result<[u8; 32], DraftError> {
     let mut hasher = Sha256::new();
     let mut total = 0u64;
     let mut buffer = [0u8; 64 * 1024];
@@ -752,61 +735,8 @@ fn hash_stream(reader: &mut dyn Read) -> Result<[u8; 32], DraftError> {
             return Err(limit_error());
         }
         hasher.update(&buffer[..read]);
+        output.write_all(&buffer[..read]).map_err(|_| storage())?;
     }
-    Ok(hasher.finalize().into())
-}
-
-/// Copy one admitted archive into its checked sibling while hashing it, so a
-/// draft never holds the whole archive in memory.
-fn write_archive_stream(
-    reader: &mut dyn Read,
-    directory: &Path,
-    handle: &File,
-    name: &str,
-) -> Result<[u8; 32], DraftError> {
-    let path = directory.join(name);
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&path)
-        .map_err(|_| storage())?;
-    let mut hasher = Sha256::new();
-    let mut total = 0u64;
-    let mut buffer = [0u8; 64 * 1024];
-    loop {
-        let read = match reader.read(&mut buffer) {
-            Ok(read) => read,
-            Err(_) => {
-                drop(file);
-                let _ = std::fs::remove_file(&path);
-                return Err(DraftError::Import(ImportError::Archive(ArchiveError::Io)));
-            }
-        };
-        if read == 0 {
-            break;
-        }
-        total = match total.checked_add(read as u64) {
-            Some(total) if total <= MAX_ARCHIVE_BYTES => total,
-            _ => {
-                drop(file);
-                let _ = std::fs::remove_file(&path);
-                return Err(limit_error());
-            }
-        };
-        hasher.update(&buffer[..read]);
-        if file.write_all(&buffer[..read]).is_err() {
-            drop(file);
-            let _ = std::fs::remove_file(&path);
-            return Err(storage());
-        }
-    }
-    if file.sync_all().is_err() {
-        drop(file);
-        let _ = std::fs::remove_file(&path);
-        return Err(storage());
-    }
-    drop(file);
-    marduk_platform::effects::sync_bound_directory(handle, directory).map_err(|_| storage())?;
     Ok(hasher.finalize().into())
 }
 
@@ -815,7 +745,7 @@ fn write_archive_stream(
 fn open_verified_archive(path: &Path, expected: [u8; 32]) -> Result<File, DraftError> {
     let mut file = marduk_platform::open_private_file(path)
         .map_err(|_| DraftError::Import(ImportError::StageChanged))?;
-    if hash_stream(&mut file)? != expected {
+    if copy_archive(&mut file, &mut std::io::sink())? != expected {
         return Err(DraftError::Import(ImportError::StageChanged));
     }
     file.seek(SeekFrom::Start(0))
@@ -823,8 +753,7 @@ fn open_verified_archive(path: &Path, expected: [u8; 32]) -> Result<File, DraftE
     Ok(file)
 }
 
-/// Stream an archive into a new checked sibling, removing it if the declared
-/// digest does not match.
+/// A cut while streaming leaves the final name free for a fresh attempt.
 fn store_archive(
     reader: &mut dyn Read,
     directory: &Path,
@@ -832,12 +761,29 @@ fn store_archive(
     name: &str,
     expected: [u8; 32],
 ) -> Result<(), DraftError> {
-    let actual = write_archive_stream(reader, directory, handle, name)?;
-    if actual != expected {
-        let _ = std::fs::remove_file(directory.join(name));
-        return Err(DraftError::Import(ImportError::StageChanged));
+    let temp = format!(".{name}.{}.tmp", crate::profile_files::nonce());
+    let path = directory.join(&temp);
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&path)
+        .map_err(|_| storage())?;
+    let verified = copy_archive(reader, &mut file).and_then(|actual| {
+        if actual != expected {
+            return Err(DraftError::Import(ImportError::StageChanged));
+        }
+        file.sync_all().map_err(|_| storage())
+    });
+    drop(file);
+    let published = verified.and_then(|()| {
+        marduk_platform::effects::move_noreplace_in(handle, directory, &temp, name)
+            .map_err(|_| storage())
+    });
+    if published.is_err() {
+        let _ = std::fs::remove_file(&path);
     }
-    Ok(())
+    published?;
+    marduk_platform::effects::sync_bound_directory(handle, directory).map_err(|_| storage())
 }
 
 fn draft_name(id: u64) -> String {
@@ -872,33 +818,14 @@ fn read_plan_file(directory: &Path, id: u64) -> Result<PlanFile, DraftError> {
     Ok(file)
 }
 
-/// A draft is in flight while a plan that binds it records a started child
-/// whose outcome has not been terminally written.
-fn draft_in_flight(directory: &Path, profile: u64, id: u64) -> Result<bool, DraftError> {
-    let entries = std::fs::read_dir(directory).map_err(|_| storage())?;
-    for entry in entries {
-        let entry = entry.map_err(|_| storage())?;
-        let name = match entry.file_name().into_string() {
-            Ok(name) => name,
-            Err(_) => continue,
-        };
-        if !name.ends_with(".plan.toml") {
-            continue;
-        }
-        let bytes = std::fs::read(entry.path()).map_err(|_| storage())?;
-        let Ok(plan) =
-            toml::from_str::<PlanFile>(std::str::from_utf8(&bytes).map_err(|_| storage())?)
-        else {
-            continue;
-        };
-        if plan.profile != profile || plan.draft.as_ref().map(|draft| draft.id) != Some(id) {
-            continue;
-        }
-        if plan.children.iter().any(|child| child.status == STARTED) {
-            return Ok(true);
-        }
-    }
-    Ok(false)
+fn persist_plan(directory: &Path, handle: &File, document: &PlanFile) -> Result<(), DraftError> {
+    let rendered = render_document(document)?;
+    write_document(
+        directory,
+        handle,
+        &plan_name(document.id),
+        rendered.as_bytes(),
+    )
 }
 
 impl Catalog {
@@ -1148,9 +1075,8 @@ impl Catalog {
         Ok((file.to_draft()?, view))
     }
 
-    /// Remove one saved draft document after checking its exact revision and
-    /// that no publication is in flight. The admitted archive and sibling
-    /// drafts stay; plan receipts are never touched.
+    /// Remove one saved draft document under the same gate that guards Apply.
+    /// An abandoned plan is not a lock; its outcome and archive stay intact.
     pub fn close_installer_draft(
         &mut self,
         key: InstallerDraftKey,
@@ -1168,9 +1094,6 @@ impl Catalog {
         }
         if file.revision != at.get() {
             return Err(DraftError::StaleDraft);
-        }
-        if draft_in_flight(&directory, key.profile.get(), key.id.get())? {
-            return Err(DraftError::Import(ImportError::Busy));
         }
         std::fs::remove_file(directory.join(draft_name(key.id.get()))).map_err(|_| storage())?;
         marduk_platform::effects::sync_bound_directory(&handle, &directory)
@@ -1320,8 +1243,7 @@ impl Catalog {
                 .map(|(index, child)| plan_child(index, child))
                 .collect(),
         };
-        let rendered = render_document(&document)?;
-        write_document(&directory, &handle, &plan_name(id), rendered.as_bytes())?;
+        persist_plan(&directory, &handle, &document)?;
         Ok(ReviewedInstallerPlan {
             key: InstallerPlanKey {
                 profile,
@@ -1356,64 +1278,49 @@ impl Catalog {
         mut before_child: impl FnMut(usize),
         mut after_commit: impl FnMut(ImportId) -> Result<(), ImportError>,
     ) -> Result<Vec<InstallerChildResult>, DraftError> {
-        let mut document = {
-            let _guard = self.lock().map_err(DraftError::Import)?;
-            let profile_path = self
-                .profile_path_for(key.profile.get())
-                .map_err(DraftError::Import)?;
-            let (directory, handle) = open_drafts(&profile_path, false)?.ok_or_else(storage)?;
-            let mut document = read_plan_file(&directory, key.id.get())?;
-            if document.profile != key.profile.get() {
-                return Err(storage());
-            }
-            if document.started {
-                let reconciled = reconcile_started(document, &directory, &handle, self)?;
-                return plan_rows(&reconciled);
-            }
-            if let Some(binding) = &document.draft {
-                let draft = read_draft_file(&directory, binding.id)?;
-                if draft.profile != document.profile || draft.revision != binding.revision {
-                    return Err(DraftError::StaleDraft);
-                }
-                if hex32(&document.archive_sha256)? != hex32(&draft.sha256)? {
-                    return Err(DraftError::StaleDraft);
-                }
-                let (_, files_seal) = self.installer_inputs(key.profile)?;
-                if files_seal != hex32(&draft.files_seal)? {
-                    return Err(DraftError::StaleDraft);
-                }
-            }
-            let expected =
-                ProfileRevision::parse_hex(&document.expected_revision).ok_or_else(storage)?;
-            if self
-                .profile_token(key.profile)
-                .map_err(DraftError::Import)?
-                != expected
-            {
-                return Err(DraftError::Import(ImportError::StalePlan));
-            }
-            document.started = true;
-            let rendered = render_document(&document)?;
-            write_document(
-                &directory,
-                &handle,
-                &plan_name(key.id.get()),
-                rendered.as_bytes(),
-            )?;
-            document
-        };
-
+        let guard = self.lock().map_err(DraftError::Import)?;
         let profile_path = self
             .profile_path_for(key.profile.get())
             .map_err(DraftError::Import)?;
-        let (directory, _handle) = open_drafts(&profile_path, false)?.ok_or_else(storage)?;
+        let (directory, handle) = open_drafts(&profile_path, false)?.ok_or_else(storage)?;
+        let mut document = read_plan_file(&directory, key.id.get())?;
+        if document.profile != key.profile.get() {
+            return Err(storage());
+        }
+        if document.started {
+            let reconciled = reconcile_started(document, &directory, &handle, self)?;
+            return plan_rows(&reconciled);
+        }
         let archive_sha256 = hex32(&document.archive_sha256)?;
+        if let Some(binding) = &document.draft {
+            let draft = read_draft_file(&directory, binding.id)?;
+            if draft.profile != document.profile || draft.revision != binding.revision {
+                return Err(DraftError::StaleDraft);
+            }
+            if archive_sha256 != hex32(&draft.sha256)? {
+                return Err(DraftError::StaleDraft);
+            }
+            let (_, files_seal) = self.installer_inputs(key.profile)?;
+            if files_seal != hex32(&draft.files_seal)? {
+                return Err(DraftError::StaleDraft);
+            }
+        }
+        let mut expected =
+            ProfileRevision::parse_hex(&document.expected_revision).ok_or_else(storage)?;
+        if self
+            .profile_token(key.profile)
+            .map_err(DraftError::Import)?
+            != expected
+        {
+            return Err(DraftError::Import(ImportError::StalePlan));
+        }
+        document.started = true;
+        persist_plan(&directory, &handle, &document)?;
+
         let mut archive = open_verified_archive(
             &directory.join(plan_archive_name(key.id.get())),
             archive_sha256,
         )?;
-        let mut expected =
-            ProfileRevision::parse_hex(&document.expected_revision).ok_or_else(storage)?;
 
         for position in 0..document.children.len() {
             before_child(position);
@@ -1427,73 +1334,56 @@ impl Catalog {
             archive
                 .seek(SeekFrom::Start(0))
                 .map_err(|_| DraftError::Import(ImportError::StageChanged))?;
-            let prepared =
-                match self.prepare_import_selected(&mut archive, plan, archive_sha256, |_| {
-                    Ok(mapping.clone())
-                }) {
-                    Ok(prepared) => prepared,
-                    Err(error) => {
-                        let row = &mut document.children[position];
-                        row.status = FAILED.to_owned();
-                        row.import = None;
-                        row.error = Some(encode_error(&error));
-                        self.persist_plan(key, &document)?;
-                        break;
-                    }
-                };
-            {
-                let row = &mut document.children[position];
-                row.status = STARTED.to_owned();
-                row.import = Some(prepared.id.get());
-            }
-            self.persist_plan(key, &document)?;
-
-            let committed = match self.publish_import(prepared.id) {
-                Ok(snapshot) => {
-                    after_commit(prepared.id).map_err(DraftError::Import)?;
-                    Some(snapshot)
-                }
+            let prepared = match self.prepare_import_selected_with_guard(
+                &guard,
+                &mut archive,
+                plan,
+                archive_sha256,
+                |_| Ok(mapping.clone()),
+            ) {
+                Ok(prepared) => prepared,
                 Err(error) => {
-                    if self.published_receipt(prepared.id)?.is_none() {
-                        if self.import_state(prepared.id)?.as_deref() == Some("committed") {
-                            if let Some(receipt) = self.partial_receipt(prepared.id, &target)? {
-                                set_receipt(&mut document.children[position], PENDING, receipt);
-                                self.persist_plan(key, &document)?;
-                                break;
-                            }
-                        }
-                        let row = &mut document.children[position];
-                        row.status = FAILED.to_owned();
-                        row.import = Some(prepared.id.get());
-                        row.error = Some(encode_error(&error));
-                        self.persist_plan(key, &document)?;
-                        break;
-                    }
-                    None
-                }
-            };
-            let receipt = match self.published_receipt(prepared.id)? {
-                Some(receipt) => receipt,
-                None => {
-                    if let Some(receipt) = self.partial_receipt(prepared.id, &target)? {
-                        set_receipt(&mut document.children[position], PENDING, receipt);
-                        self.persist_plan(key, &document)?;
-                        break;
-                    }
                     let row = &mut document.children[position];
                     row.status = FAILED.to_owned();
-                    row.import = Some(prepared.id.get());
-                    row.error = Some(encode_error(&ImportError::Storage));
-                    self.persist_plan(key, &document)?;
+                    row.error = Some(encode_error(&error));
+                    persist_plan(&directory, &handle, &document)?;
                     break;
                 }
             };
-            if let Some(snapshot) = committed {
-                debug_assert_eq!(receipt.revision, snapshot.revision);
+            let row = &mut document.children[position];
+            row.status = STARTED.to_owned();
+            row.import = Some(prepared.id.get());
+            persist_plan(&directory, &handle, &document)?;
+
+            let committed = self.publish_import_with_guard(&guard, prepared.id);
+            if committed.is_ok() {
+                after_commit(prepared.id).map_err(DraftError::Import)?;
             }
-            set_receipt(&mut document.children[position], COMPLETE, receipt);
-            expected = receipt.revision;
-            self.persist_plan(key, &document)?;
+            let row = &mut document.children[position];
+            if let Some(receipt) = self.published_receipt(prepared.id)? {
+                if let Ok(snapshot) = committed {
+                    debug_assert_eq!(receipt.revision, snapshot.revision);
+                }
+                set_receipt(row, COMPLETE, receipt);
+                expected = receipt.revision;
+                persist_plan(&directory, &handle, &document)?;
+                continue;
+            }
+            if let Some(receipt) = self.partial_receipt(prepared.id, &target)? {
+                set_receipt(row, PENDING, receipt);
+            } else if let Err(error) = committed
+                && self
+                    .import_is_pre_intent(prepared.id)
+                    .map_err(DraftError::Import)?
+            {
+                row.status = FAILED.to_owned();
+                row.error = Some(encode_error(&error));
+            } else {
+                // Keep the durable child ID for receipt reconciliation, not replay.
+                return Err(DraftError::Import(ImportError::ImportNotPrepared));
+            }
+            persist_plan(&directory, &handle, &document)?;
+            break;
         }
         plan_rows(&document)
     }
@@ -1520,35 +1410,6 @@ impl Catalog {
         plan_rows(&document).map(Some)
     }
 
-    fn persist_plan(
-        &mut self,
-        key: InstallerPlanKey,
-        document: &PlanFile,
-    ) -> Result<(), DraftError> {
-        let _guard = self.lock().map_err(DraftError::Import)?;
-        let profile_path = self
-            .profile_path_for(key.profile.get())
-            .map_err(DraftError::Import)?;
-        let (directory, handle) = open_drafts(&profile_path, false)?.ok_or_else(storage)?;
-        let rendered = render_document(document)?;
-        write_document(
-            &directory,
-            &handle,
-            &plan_name(key.id.get()),
-            rendered.as_bytes(),
-        )
-    }
-
-    fn import_state(&self, id: ImportId) -> Result<Option<String>, DraftError> {
-        let value = i64::try_from(id.get()).map_err(|_| storage())?;
-        self.connection()
-            .query_row("SELECT state FROM imports WHERE id = ?1", [value], |row| {
-                row.get(0)
-            })
-            .optional()
-            .map_err(|_| storage())
-    }
-
     /// A receipt rebuilt from a committed row and the exact child target, used
     /// when the normal result-membership join cannot name the member.
     fn partial_receipt(
@@ -1560,7 +1421,7 @@ impl Catalog {
         let row: Option<(Option<i64>, Option<Vec<u8>>)> = self
             .connection()
             .query_row(
-                "SELECT mod_id, result_revision FROM imports WHERE id = ?1",
+                "SELECT mod_id, result_revision FROM imports WHERE id = ?1 AND state = 'committed'",
                 [value],
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )
@@ -1626,7 +1487,9 @@ impl Catalog {
             )
             .optional()
             .map_err(|_| storage())?;
-        let member = member.ok_or_else(storage)?;
+        let Some(member) = member else {
+            return Ok(None);
+        };
         Ok(Some(InstallerChildReceipt {
             import: id,
             member: MemberId::new(u64::try_from(member).map_err(|_| storage())?),
@@ -1678,7 +1541,7 @@ impl Catalog {
                     continue;
                 }
                 files
-                    .entry(file.relative.as_str().to_owned())
+                    .entry(file.relative.as_str().to_ascii_lowercase())
                     .and_modify(|(_, value)| *value |= active)
                     .or_insert((file.relative.clone(), active));
             }
