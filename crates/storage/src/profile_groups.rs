@@ -196,6 +196,8 @@ pub enum TransferApply {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TransferBoundary {
     CopyFileWritten,
+    /// After the first byte of a new receipt, before the rest is written.
+    FirstReceiptWriteStarted,
     /// Immediately after writing target membership, before any post-write receipt update.
     TargetPublished,
     BeforeSourceRemoval,

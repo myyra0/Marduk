@@ -471,6 +471,7 @@ pub(crate) fn write_pending(
     directory: &Path,
     expected_at: Option<&str>,
     records: &[crate::profile_groups::PendingTransfer],
+    during_create: Option<&mut dyn FnMut() -> Result<(), ProfileFileError>>,
 ) -> Result<String, ProfileFileError> {
     let bytes = crate::profile_groups::render_pending(records);
     match expected_at {
@@ -482,7 +483,7 @@ pub(crate) fn write_pending(
             }
             let directory_handle = marduk_platform::open_private_directory(directory)
                 .map_err(|_| ProfileFileError::Io)?;
-            write_checked_sibling(&path, &bytes)?;
+            write_checked_sibling_with_cut(&path, &bytes, during_create)?;
             marduk_platform::effects::sync_bound_directory(&directory_handle, directory)
                 .map_err(|_| ProfileFileError::Io)?;
             Ok(sha256_hex(&bytes))
@@ -554,11 +555,26 @@ fn write_document(
 }
 
 pub(crate) fn write_checked_sibling(path: &Path, bytes: &[u8]) -> Result<(), ProfileFileError> {
+    write_checked_sibling_with_cut(path, bytes, None)
+}
+
+fn write_checked_sibling_with_cut(
+    path: &Path,
+    mut bytes: &[u8],
+    during_write: Option<&mut dyn FnMut() -> Result<(), ProfileFileError>>,
+) -> Result<(), ProfileFileError> {
     let mut file = OpenOptions::new()
         .write(true)
         .create_new(true)
         .open(path)
         .map_err(|_| ProfileFileError::Io)?;
+    if let Some(cut) = during_write {
+        let (prefix, rest) = bytes.split_at(1);
+        file.write_all(prefix).map_err(|_| ProfileFileError::Io)?;
+        // An injected interruption leaves the partial file where it was opened.
+        cut()?;
+        bytes = rest;
+    }
     if file.write_all(bytes).is_err() {
         let _ = fs::remove_file(path);
         return Err(ProfileFileError::Io);

@@ -1022,3 +1022,202 @@ fn transfer_insertion_preserves_same_name_identity() {
         Some(source_mod)
     );
 }
+
+#[test]
+fn first_move_receipt_is_atomic() {
+    let fixture = Fixture::new();
+    let mut catalog = fixture.open();
+    let (member, mod_id) = fixture.add_mod(&mut catalog, fixture.a, "Source", SHARED, b"source");
+    let spare = catalog.create_profile(1, "Spare", &[]).unwrap().header;
+    let request = transfer(
+        ProfileTransferKind::Move {
+            method: MoveMethod::Link,
+        },
+        fixture.a,
+        member,
+        fixture.b,
+    );
+    let plan = catalog.review_profile_transfer(&request).unwrap();
+    let source = catalog.profile_view(fixture.a).unwrap();
+    let target = catalog.profile_view(fixture.b).unwrap();
+    let directory = fixture.profile_dir(fixture.b);
+    let receipt = directory.join("pending-transfer.toml");
+    let paths = || {
+        fs::read_dir(&directory)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .collect::<Vec<_>>()
+    };
+    let before = paths();
+    let mut partial = Vec::new();
+    let interrupted = catalog.proof_apply_profile_transfer(&plan, |boundary| {
+        if boundary == TransferBoundary::FirstReceiptWriteStarted {
+            partial = paths()
+                .into_iter()
+                .filter(|path| !before.contains(path))
+                .map(|path| (fs::read(&path).unwrap(), path))
+                .collect();
+            return Err(ProfileEditError::Storage);
+        }
+        Ok(())
+    });
+    drop(catalog);
+
+    let mut catalog = fixture.open();
+    let final_receipt = fs::symlink_metadata(&receipt);
+    let pending = catalog.pending_transfers(1);
+    let removal = catalog.remove_profile(spare.id, &spare.at);
+    assert_eq!(catalog.profile_view(fixture.a).unwrap(), source);
+    assert_eq!(catalog.profile_view(fixture.b).unwrap(), target);
+    assert!(
+        matches!(interrupted, Err(ProfileEditError::Storage))
+            && matches!(partial.as_slice(), [(bytes, path)] if bytes.len() == 1 && path != &receipt)
+            && matches!(final_receipt, Err(ref error) if error.kind() == std::io::ErrorKind::NotFound)
+            && matches!(&pending, Ok(records) if records.is_empty())
+            && removal.is_ok(),
+        "a cut must leave the partial write off the final name: partial={partial:?}, \
+         final receipt={final_receipt:?}, discovery={pending:?}, removal={removal:?}, \
+         interrupted={interrupted:?}"
+    );
+
+    // A destination that appears before publication must not be replaced.
+    let prior = b"pending = []\n";
+    let collision = catalog.proof_apply_profile_transfer(&plan, |boundary| {
+        if boundary == TransferBoundary::FirstReceiptWriteStarted {
+            fs::write(&receipt, prior).unwrap();
+        }
+        Ok(())
+    });
+    assert!(
+        collision.is_err(),
+        "receipt publication replaced its destination"
+    );
+    assert_eq!(fs::read(&receipt).unwrap(), prior);
+    assert_eq!(catalog.profile_view(fixture.a).unwrap(), source);
+    assert_eq!(catalog.profile_view(fixture.b).unwrap(), target);
+    fs::remove_file(&receipt).unwrap();
+
+    let committed = pending_link_move(&mut catalog, fixture.a, member, fixture.b);
+    drop(catalog);
+    let mut catalog = fixture.open();
+    assert_eq!(
+        catalog.pending_transfers(1).unwrap(),
+        vec![committed.clone()]
+    );
+    assert_eq!(catalog.profile_view(fixture.a).unwrap(), source);
+    assert_eq!(
+        row(
+            &catalog.profile_view(fixture.b).unwrap(),
+            committed.target_member
+        )
+        .mod_id,
+        Some(mod_id)
+    );
+}
+
+#[test]
+fn finish_refuses_missing_copied_target_payload() {
+    let outcomes = [false, true].map(|replace_folder| {
+        let fixture = Fixture::new();
+        let mut catalog = fixture.open();
+        let (member, source_mod) =
+            fixture.add_mod(&mut catalog, fixture.a, "Source", SHARED, b"source");
+        let source = catalog.profile_view(fixture.a).unwrap();
+        let plan = catalog
+            .review_profile_transfer(&transfer(
+                ProfileTransferKind::Move {
+                    method: MoveMethod::Copy,
+                },
+                fixture.a,
+                member,
+                fixture.b,
+            ))
+            .unwrap();
+        let TransferApply::TargetCommittedSourcePending(pending) = catalog
+            .proof_apply_profile_transfer(&plan, cut_at(TransferBoundary::BeforeSourceRemoval))
+            .unwrap()
+        else {
+            panic!("the copy must commit before the source-removal cut");
+        };
+        assert_ne!(pending.target_mod, source_mod);
+        let copied = catalog.mod_path_for(pending.target_mod).unwrap();
+        assert_eq!(fs::read(copied.join(SHARED)).unwrap(), b"source");
+        // Keep the original directory alive so a replacement gets a different identity.
+        fs::rename(&copied, fixture.root.join("parked-copy")).unwrap();
+        if replace_folder {
+            fs::create_dir_all(copied.join(SHARED).parent().unwrap()).unwrap();
+            fs::write(copied.join(SHARED), b"source").unwrap();
+        }
+        drop(catalog);
+
+        let mut catalog = fixture.open();
+        assert!(catalog.mod_path_for(pending.target_mod).is_err());
+        let target = catalog.profile_view(fixture.b).unwrap();
+        assert_eq!(
+            row(&target, pending.target_member).mod_id,
+            Some(pending.target_mod)
+        );
+        assert_eq!(catalog.pending_transfers(1).unwrap(), vec![pending.clone()]);
+
+        let result = catalog.finish_profile_transfer(&pending);
+        let kept_receipt = catalog.pending_transfers(1).unwrap() == vec![pending];
+        let kept_source = catalog.profile_view(fixture.a).unwrap() == source;
+        assert_eq!(catalog.profile_view(fixture.b).unwrap(), target);
+        assert_eq!(
+            fs::read(fixture.mod_dir(source_mod).join(SHARED)).unwrap(),
+            b"source"
+        );
+        (result, kept_receipt, kept_source)
+    });
+    assert!(
+        outcomes
+            .iter()
+            .all(|(result, receipt, source)| result.is_err() && *receipt && *source),
+        "Finish must refuse with missing or mismatched folder identity: {outcomes:?}"
+    );
+}
+
+#[test]
+fn finish_completes_after_locked_cleaned_source() {
+    let fixture = Fixture::new();
+    let mut catalog = fixture.open();
+    let (member, mod_id) = fixture.add_mod(&mut catalog, fixture.a, "Source", SHARED, b"source");
+    let plan = catalog
+        .review_profile_transfer(&transfer(
+            ProfileTransferKind::Move {
+                method: MoveMethod::Link,
+            },
+            fixture.a,
+            member,
+            fixture.b,
+        ))
+        .unwrap();
+    catalog
+        .proof_apply_profile_transfer(&plan, cut_at(TransferBoundary::SourceRemoved))
+        .expect_err("interrupt before clearing the receipt");
+    lock_profile(&mut catalog, fixture.a);
+    drop(catalog);
+
+    let mut catalog = fixture.open();
+    let source = catalog.profile_view(fixture.a).unwrap();
+    assert!(source.header.locked && source.rows.is_empty());
+    let target = catalog.profile_view(fixture.b).unwrap();
+    let pending = catalog.pending_transfers(1).unwrap();
+    let [receipt] = pending.as_slice() else {
+        panic!("the source-removal cut must leave one receipt: {pending:?}");
+    };
+    assert_eq!(receipt.source_member, member);
+    assert_eq!(row(&target, receipt.target_member).mod_id, Some(mod_id));
+    let finish = catalog.finish_profile_transfer(receipt);
+    drop(catalog);
+
+    let mut catalog = fixture.open();
+    let remaining = catalog.pending_transfers(1).unwrap();
+    assert_eq!(catalog.profile_view(fixture.a).unwrap(), source);
+    assert_eq!(catalog.profile_view(fixture.b).unwrap(), target);
+    assert!(
+        finish == Ok(target) && remaining.is_empty(),
+        "a locked source that needs no write must not block receipt cleanup: \
+         finish={finish:?}, receipts={remaining:?}"
+    );
+}

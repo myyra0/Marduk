@@ -366,3 +366,40 @@ fn losing_profile_duplicates_remain_addressable() {
     }
     assert_eq!(entry(&view, key(2, 201)).status, GroupEntryStatus::Disabled);
 }
+
+#[test]
+fn group_disabled_duplicate_does_not_reorder_winners() {
+    let mut members = [
+        source(1, 11, vec![row(100, 10, "A", true, &[SHARED])]),
+        source(2, 22, vec![row(200, 20, "B", true, &[SHARED])]),
+        source(
+            3,
+            33,
+            vec![
+                row(300, 10, "C first", true, &[SHARED]),
+                row(301, 10, "C later", false, &[SHARED]),
+            ],
+        ),
+    ];
+    let group = spec(4, &[1, 2, 3], &[]);
+    let disabled = compose_group(&group, &members).unwrap();
+    assert_eq!(entry(&disabled, key(3, 300)).mod_id, modulo(10));
+    assert_eq!(
+        entry(&disabled, key(3, 301)).status,
+        GroupEntryStatus::Disabled
+    );
+    assert_eq!(
+        winner(&disabled, SHARED),
+        &key(2, 200),
+        "C's first occurrence stays addressable but folds into A"
+    );
+
+    members[2].rows[1].enabled = true;
+    members[2].revision = ProfileRevision::from_u64(34);
+    let enabled = compose_group(&group, &members).unwrap();
+    assert_eq!(
+        winner(&enabled, SHARED),
+        &key(3, 301),
+        "C's later occurrence competes at its own position when enabled"
+    );
+}

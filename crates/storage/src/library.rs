@@ -833,7 +833,7 @@ impl Catalog {
         &mut self,
         plan: &ProfileTransferPlan,
     ) -> Result<TransferApply, ProfileEditError> {
-        self.run_profile_transfer(plan, &mut |_| Ok(()))
+        self.run_profile_transfer(plan, None)
     }
 
     #[doc(hidden)]
@@ -842,14 +842,17 @@ impl Catalog {
         plan: &ProfileTransferPlan,
         mut at_boundary: impl FnMut(TransferBoundary) -> Result<(), ProfileEditError>,
     ) -> Result<TransferApply, ProfileEditError> {
-        self.run_profile_transfer(plan, &mut at_boundary)
+        self.run_profile_transfer(plan, Some(&mut at_boundary))
     }
 
     fn run_profile_transfer(
         &mut self,
         plan: &ProfileTransferPlan,
-        boundary: &mut dyn FnMut(TransferBoundary) -> Result<(), ProfileEditError>,
+        proof: Option<&mut dyn FnMut(TransferBoundary) -> Result<(), ProfileEditError>>,
     ) -> Result<TransferApply, ProfileEditError> {
+        let inject_receipt_cut = proof.is_some();
+        let mut no_cut = |_| Ok(());
+        let boundary = proof.unwrap_or(&mut no_cut);
         let _guard = self.lock_edit()?;
         if plan.scope != reviewed_scope(plan) {
             return Err(ProfileEditError::StalePlan);
@@ -950,7 +953,15 @@ impl Catalog {
                 target_member: member_id,
                 target_mod: mod_id,
             };
-            self.append_pending(&target_directory, &record)?;
+            let mut during_write = || {
+                boundary(TransferBoundary::FirstReceiptWriteStarted)
+                    .map_err(|_| ProfileFileError::Io)
+            };
+            self.append_pending(
+                &target_directory,
+                &record,
+                inject_receipt_cut.then_some(&mut during_write),
+            )?;
             Some(record)
         } else {
             None
@@ -1111,6 +1122,7 @@ impl Catalog {
         &self,
         directory: &Path,
         record: &PendingTransfer,
+        during_create: Option<&mut dyn FnMut() -> Result<(), ProfileFileError>>,
     ) -> Result<(), ProfileEditError> {
         let current = crate::profile_files::read_pending(directory).map_err(edit_file_error)?;
         let mut records = current
@@ -1119,7 +1131,7 @@ impl Catalog {
             .unwrap_or_default();
         records.push(record.clone());
         let expected = current.as_ref().map(|document| document.at.as_str());
-        crate::profile_files::write_pending(directory, expected, &records)
+        crate::profile_files::write_pending(directory, expected, &records, during_create)
             .map_err(edit_file_error)?;
         Ok(())
     }
@@ -1138,7 +1150,7 @@ impl Catalog {
         if records.len() == before {
             return Err(ProfileEditError::StalePlan);
         }
-        crate::profile_files::write_pending(directory, Some(&current.at), &records)
+        crate::profile_files::write_pending(directory, Some(&current.at), &records, None)
             .map_err(edit_file_error)?;
         Ok(())
     }
