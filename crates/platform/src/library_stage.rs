@@ -29,8 +29,8 @@ use std::path::Path;
 
 use marduk_archive::{M1_ZIP_LIMITS, admit_archive};
 use marduk_core::import::{
-    ArchiveError, ImportAllocation, ImportError, ImportId, ImportMapping, LimitKind, PayloadFile,
-    SelectiveMapping, StageEvidence,
+    ArchiveError, ImportAllocation, ImportError, ImportId, ImportMapping, LimitKind,
+    OutputSelection, PayloadFile, SelectiveMapping, StageEvidence,
 };
 use marduk_core::root_identity::{RootError, RootIdentity};
 use marduk_core::targets::{RelativePath, RootRole, TargetFile};
@@ -105,7 +105,7 @@ impl NativeStage {
             allocation,
             input,
             None,
-            false,
+            OutputSelection::Legacy,
             |entries| {
                 map(entries).map(|mapping| SelectiveMapping {
                     label: mapping.label,
@@ -137,7 +137,7 @@ impl NativeStage {
             allocation,
             input,
             Some(expected_archive_sha256),
-            true,
+            OutputSelection::Reviewed,
             map,
             record_owner,
         )
@@ -149,7 +149,7 @@ impl NativeStage {
         allocation: ImportAllocation,
         input: &mut dyn Read,
         expected_archive_sha256: Option<[u8; 32]>,
-        require_output: bool,
+        selection: OutputSelection,
         map: impl FnMut(&[RelativePath]) -> Result<SelectiveMapping, ImportError>,
         record_owner: &mut dyn FnMut(&RootIdentity) -> Result<(), ImportError>,
     ) -> Result<NativeReceipt, ImportError> {
@@ -174,7 +174,7 @@ impl NativeStage {
                 return Err(ImportError::StalePlan);
             }
         }
-        let (mapping, files) = extract(&revision, require_output, map)?;
+        let (mapping, files) = extract(&revision, selection, map)?;
         let evidence = StageEvidence {
             allocation,
             archive_sha256,
@@ -400,7 +400,7 @@ fn identity_mapping(entries: &[RelativePath]) -> Result<ImportMapping, ImportErr
 
 fn extract(
     revision: &fsops::StagedDirectory,
-    require_output: bool,
+    selection: OutputSelection,
     mut map: impl FnMut(&[RelativePath]) -> Result<SelectiveMapping, ImportError>,
 ) -> Result<(String, Vec<PayloadFile>), ImportError> {
     let file = revision
@@ -419,12 +419,28 @@ fn extract(
         .map(|entry| entry.uncompressed_len)
         .collect::<Vec<_>>();
     let mapping = map(&sources)?;
-    let outputs = mapping.resolve_outputs(
-        &lengths,
-        require_output,
-        M1_ZIP_LIMITS.max_file_bytes,
-        M1_ZIP_LIMITS.max_total_bytes,
-    )?;
+    let outputs = match selection {
+        OutputSelection::Reviewed => mapping.resolve_outputs(
+            &lengths,
+            M1_ZIP_LIMITS.max_file_bytes,
+            M1_ZIP_LIMITS.max_total_bytes,
+        )?,
+        // The legacy seam keeps its historical check: one target per admitted
+        // entry, and duplicate destinations surface from creation below.
+        OutputSelection::Legacy => {
+            if mapping.targets_by_entry.len() != sources.len() {
+                return Err(ImportError::InvalidPath);
+            }
+            mapping
+                .targets_by_entry
+                .iter()
+                .enumerate()
+                .flat_map(|(source, targets)| {
+                    targets.iter().map(move |target| (source, target.clone()))
+                })
+                .collect()
+        }
+    };
 
     // The decoder supplies each admitted entry's bytes once, to its first
     // output. Remaining outputs are copied from that staged file below.
@@ -457,7 +473,9 @@ fn extract(
             return Ok(());
         };
         loop {
-            let read = reader.read(&mut buffer).map_err(|_| ArchiveError::Io)?;
+            let read = reader
+                .read(&mut buffer)
+                .map_err(|error| stream_error(selection, error, index))?;
             if read == 0 {
                 break;
             }
@@ -504,6 +522,21 @@ fn extract(
         });
     }
     Ok((mapping.label, files))
+}
+
+/// Classify a failure reported by a member's decoder stream. The reviewed seam
+/// uses the same typed corruption the skipped-member drain reports; the legacy
+/// seam keeps its historical `Io` and never changes classification.
+fn stream_error(selection: OutputSelection, error: io::Error, index: usize) -> ArchiveError {
+    match selection {
+        OutputSelection::Legacy => ArchiveError::Io,
+        OutputSelection::Reviewed => match error.kind() {
+            io::ErrorKind::UnexpectedEof | io::ErrorKind::InvalidData => {
+                ArchiveError::CorruptEntry { index }
+            }
+            _ => ArchiveError::Io,
+        },
+    }
 }
 
 /// Copy one staged payload file to another revision-relative path through the

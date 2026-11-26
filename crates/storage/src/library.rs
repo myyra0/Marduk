@@ -23,6 +23,8 @@ use marduk_archive::{M1_ZIP_LIMITS, admit_archive};
 use marduk_core::ids::{InstalledRevisionId, MemberId, ModId, ProfileId, ProfileRevision};
 #[cfg(test)]
 use marduk_core::import::ArchiveError;
+#[cfg(test)]
+use marduk_core::import::OutputSelection;
 use marduk_core::import::{
     BeginImport, ImportError, ImportId, ImportMapping, ImportTarget, NamedProfile, PreparedImport,
     ProfileEditError, SelectiveMapping,
@@ -1994,7 +1996,7 @@ impl FixtureStage {
             expected_revision,
             target,
             None,
-            false,
+            OutputSelection::Legacy,
             |entries| {
                 map(entries).map(|mapping| SelectiveMapping {
                     label: mapping.label,
@@ -2027,7 +2029,7 @@ impl FixtureStage {
             expected_revision,
             target,
             Some(expected_archive_sha256),
-            true,
+            OutputSelection::Reviewed,
             map,
         )
     }
@@ -2041,7 +2043,7 @@ impl FixtureStage {
         expected_revision: ProfileRevision,
         target: ImportTarget,
         expected_archive_sha256: Option<[u8; 32]>,
-        require_output: bool,
+        selection: OutputSelection,
         mut map: impl FnMut(&[RelativePath]) -> Result<SelectiveMapping, ImportError>,
     ) -> Result<PreparedImport, ImportError> {
         let id = reserve_import(connection, profile, *expected_revision.as_bytes(), &target)?;
@@ -2088,12 +2090,26 @@ impl FixtureStage {
             .map(|entry| entry.uncompressed_len)
             .collect::<Vec<_>>();
         let mapping = map(&sources)?;
-        let outputs = mapping.resolve_outputs(
-            &lengths,
-            require_output,
-            M1_ZIP_LIMITS.max_file_bytes,
-            M1_ZIP_LIMITS.max_total_bytes,
-        )?;
+        let outputs = match selection {
+            OutputSelection::Reviewed => mapping.resolve_outputs(
+                &lengths,
+                M1_ZIP_LIMITS.max_file_bytes,
+                M1_ZIP_LIMITS.max_total_bytes,
+            )?,
+            OutputSelection::Legacy => {
+                if mapping.targets_by_entry.len() != sources.len() {
+                    return Err(ImportError::InvalidPath);
+                }
+                mapping
+                    .targets_by_entry
+                    .iter()
+                    .enumerate()
+                    .flat_map(|(source, targets)| {
+                        targets.iter().map(move |target| (source, target.clone()))
+                    })
+                    .collect()
+            }
+        };
         let mapping_label = mapping.label.clone();
 
         let mut writers: Vec<Option<HashingWriter>> = (0..sources.len()).map(|_| None).collect();
@@ -2122,7 +2138,9 @@ impl FixtureStage {
                     return Ok(());
                 };
                 loop {
-                    let read = reader.read(&mut buffer).map_err(|_| ArchiveError::Io)?;
+                    let read = reader
+                        .read(&mut buffer)
+                        .map_err(|error| stream_error(selection, error, index))?;
                     if read == 0 {
                         break;
                     }
@@ -3112,6 +3130,22 @@ fn collect_payload_files(
         }
     }
     Ok(())
+}
+
+/// Fixture counterpart of the native stream classification: reviewed staging
+/// reports the same typed corruption as the skipped-member drain, while the
+/// legacy seam keeps `Io`.
+#[cfg(test)]
+fn stream_error(selection: OutputSelection, error: std::io::Error, index: usize) -> ArchiveError {
+    match selection {
+        OutputSelection::Legacy => ArchiveError::Io,
+        OutputSelection::Reviewed => match error.kind() {
+            std::io::ErrorKind::UnexpectedEof | std::io::ErrorKind::InvalidData => {
+                ArchiveError::CorruptEntry { index }
+            }
+            _ => ArchiveError::Io,
+        },
+    }
 }
 
 #[cfg(test)]

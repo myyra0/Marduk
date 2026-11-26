@@ -1,6 +1,6 @@
 //! Shared import and archive vocabulary. Storage adds the import protocol.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use crate::ids::{InstalledRevisionId, MemberId, ProfileId, ProfileRevision};
 use crate::profiles::ProfileSnapshot;
@@ -88,32 +88,84 @@ pub struct SelectiveMapping {
     pub targets_by_entry: Vec<Vec<RelativePath>>,
 }
 
+/// Which mapping contract a stage is running.
+///
+/// The two seams differ only where the reviewed contract is stricter: the legacy
+/// one-target-per-entry mapping keeps its historical outcomes (creation is the
+/// duplicate check, and a member stream failure is `Io`), while a reviewed
+/// selective mapping is preflighted and classifies stream corruption.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OutputSelection {
+    Legacy,
+    Reviewed,
+}
+
 impl SelectiveMapping {
-    /// Resolve this mapping against the admitted entry lengths and the output
-    /// extent caps. The mapping must carry exactly one target list per admitted
-    /// source; the flattened outputs must not repeat a canonical (case-folded)
-    /// destination, must not use a file path as another output's parent, and
-    /// must not spell one parent directory two ways. Those refusals are
-    /// `InvalidPath`; an output over the per-file cap or a total over the total
-    /// cap is `LimitExceeded`.
+    /// Resolve a reviewed mapping against the admitted entry lengths and the
+    /// output extent caps. The mapping must carry exactly one target list per
+    /// admitted source, must select at least one output, and its outputs must
+    /// not repeat a canonical (case-folded) destination, reuse a file path as
+    /// another output's parent, or spell one parent component two ways. Those
+    /// refusals are `InvalidPath`; an output over the per-file cap or a total
+    /// over the total cap is `LimitExceeded`.
     ///
-    /// `require_output` refuses an empty result. A reviewed mapping selects the
-    /// files the user approved, so it must select at least one. The legacy
-    /// one-target-per-entry seam allows an archive with no admitted members,
-    /// which stages no payload exactly as before.
+    /// Claims live in a trie so a deep target stores each component once
+    /// instead of cloning every prefix, and one canonical spelling per
+    /// component decides duplicates, case conflicts and file/directory shape.
     pub fn resolve_outputs(
         &self,
         entry_lengths: &[u64],
-        require_output: bool,
         max_file_bytes: u64,
         max_total_bytes: u64,
     ) -> Result<Vec<(usize, RelativePath)>, ImportError> {
+        struct Node {
+            children: BTreeMap<Box<[u8]>, usize>,
+            spelling: String,
+            is_dir: bool,
+        }
+
+        /// Claim one folded component below `parent`. `Ok((node, false))` means
+        /// an identical claim already existed; the leaf caller treats that as a
+        /// duplicate destination. Any different spelling or object kind is a
+        /// canonical conflict.
+        fn claim(
+            nodes: &mut Vec<Node>,
+            parent: usize,
+            component: &str,
+            folded: &mut Vec<u8>,
+            is_dir: bool,
+        ) -> Result<(usize, bool), ImportError> {
+            folded.clear();
+            folded.extend(component.bytes().map(|byte| byte.to_ascii_lowercase()));
+            if let Some(&child) = nodes[parent].children.get(folded.as_slice()) {
+                let existing = &nodes[child];
+                if existing.is_dir != is_dir || existing.spelling != component {
+                    return Err(ImportError::InvalidPath);
+                }
+                return Ok((child, false));
+            }
+            let child = nodes.len();
+            nodes.push(Node {
+                children: BTreeMap::new(),
+                spelling: component.to_owned(),
+                is_dir,
+            });
+            nodes[parent]
+                .children
+                .insert(folded.as_slice().into(), child);
+            Ok((child, true))
+        }
+
         if self.targets_by_entry.len() != entry_lengths.len() {
             return Err(ImportError::InvalidPath);
         }
 
-        let mut files = BTreeSet::new();
-        let mut directories = BTreeMap::new();
+        let mut nodes = vec![Node {
+            children: BTreeMap::new(),
+            spelling: String::new(),
+            is_dir: true,
+        }];
+        let mut folded = Vec::new();
         let mut outputs = Vec::new();
         let mut total = 0u64;
 
@@ -121,38 +173,20 @@ impl SelectiveMapping {
             self.targets_by_entry.iter().zip(entry_lengths).enumerate()
         {
             for target in targets {
-                let components = target.as_str().split('/').collect::<Vec<_>>();
-                let canonical = target.as_str().to_ascii_lowercase();
-                // A file and a directory cannot share one canonical path in
-                // either direction.
-                if directories.contains_key(&canonical) {
-                    return Err(ImportError::InvalidPath);
-                }
-
-                let mut prefix = String::new();
-                for component in &components[..components.len() - 1] {
-                    if !prefix.is_empty() {
-                        prefix.push('/');
-                    }
-                    prefix.push_str(component);
-                    let directory = prefix.to_ascii_lowercase();
-                    if files.contains(&directory) {
+                let mut parent = 0;
+                let mut components = target.as_str().split('/').peekable();
+                while let Some(component) = components.next() {
+                    let is_dir = components.peek().is_some();
+                    let (child, created) =
+                        claim(&mut nodes, parent, component, &mut folded, is_dir)?;
+                    if is_dir {
+                        parent = child;
+                    } else if !created {
+                        // The same canonical leaf was already selected.
                         return Err(ImportError::InvalidPath);
                     }
-                    match directories.get(&directory) {
-                        Some(existing) if existing != &prefix => {
-                            return Err(ImportError::InvalidPath);
-                        }
-                        Some(_) => {}
-                        None => {
-                            directories.insert(directory, prefix.clone());
-                        }
-                    }
                 }
 
-                if !files.insert(canonical) {
-                    return Err(ImportError::InvalidPath);
-                }
                 if length > max_file_bytes {
                     return Err(ImportError::Archive(ArchiveError::LimitExceeded {
                         kind: LimitKind::FileBytes,
@@ -172,7 +206,7 @@ impl SelectiveMapping {
             }
         }
 
-        if require_output && outputs.is_empty() {
+        if outputs.is_empty() {
             return Err(ImportError::InvalidPath);
         }
         Ok(outputs)
