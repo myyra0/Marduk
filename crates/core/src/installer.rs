@@ -95,8 +95,8 @@ pub enum Condition {
     },
     Flag {
         name: String,
-        /// `None` tests absence, distinct from an empty value.
-        value: Option<String>,
+        /// Compare against the current flag value, or `""` when absent.
+        value: String,
     },
     Unsupported,
 }
@@ -115,6 +115,10 @@ pub struct FileMapping {
     /// Definition-wide document ordinal, independent of display order.
     pub declaration: u32,
     pub condition: Option<Condition>,
+    /// FOMOD `alwaysInstall` for files of a visible option.
+    pub always_install: bool,
+    /// FOMOD `installIfUsable` for files of a visible option.
+    pub install_if_usable: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

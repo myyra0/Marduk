@@ -80,6 +80,8 @@ fn file(declaration: u32, priority: i32, source: &str, destination: &str) -> Fil
         priority,
         declaration,
         condition: None,
+        always_install: false,
+        install_if_usable: false,
     }
 }
 
@@ -93,10 +95,17 @@ fn mapping(entries: &[&[&str]]) -> Option<SelectiveMapping> {
     })
 }
 
-fn flag(name: &str, value: Option<&str>) -> Condition {
+fn flag(name: &str, value: &str) -> Condition {
     Condition::Flag {
         name: name.into(),
-        value: value.map(str::to_owned),
+        value: value.into(),
+    }
+}
+
+fn assert_violations(actual: &[InstallerViolation], expected: &[InstallerViolation]) {
+    assert_eq!(actual.len(), expected.len(), "{actual:?} != {expected:?}");
+    for reason in expected {
+        assert!(actual.contains(reason), "missing {reason:?} in {actual:?}");
     }
 }
 
@@ -171,7 +180,7 @@ fn fomod_required_compatibility_and_later_priority_are_explicit() {
     let mut conditional = definition;
     conditional.steps[0].groups[0].options[1].state = OptionStateRule::Conditional {
         default: Optional,
-        patterns: vec![(flag("unset", None), Required)],
+        patterns: vec![(flag("unset", ""), Required)],
     };
     let view = evaluate_installer(&conditional, &inputs, &desired).expect("explain invalid group");
     assert_eq!(
@@ -198,11 +207,11 @@ fn fomod_hidden_branch_loses_its_flags() {
     producer.flags.insert("branch-picked".into(), "yes".into());
     producer.files = vec![file(1, 0, "branch.dds", "textures/choice.dds")];
     let mut branch = step(1, vec![group(0, Any, vec![producer])]);
-    branch.visible_if = Some(flag("show-branch", Some("yes")));
+    branch.visible_if = Some(flag("show-branch", "yes"));
     let mut fallback_option = option(0, Optional);
     fallback_option.files = vec![file(2, 0, "fallback.dds", "textures/choice.dds")];
     let mut fallback = step(2, vec![group(0, Any, vec![fallback_option])]);
-    fallback.visible_if = Some(flag("branch-picked", None));
+    fallback.visible_if = Some(flag("branch-picked", ""));
     let definition = fomod(
         vec![file(0, 0, "base.dds", "textures/base.dds")],
         vec![branch, step(0, vec![group(0, Any, vec![toggle])]), fallback],
@@ -245,6 +254,8 @@ fn fomod_cardinality_and_state_rules_are_explained() {
     use OptionState::{CouldBeUsable, NotUsable, Optional, Recommended};
 
     let pair = || vec![option(0, Optional), option(1, Optional)];
+    let mut forced = option(1, NotUsable);
+    forced.files = vec![file(1, 0, "forced.dds", "forced.dds")];
     let definition = fomod(
         vec![file(0, 0, "base.dds", "base.dds")],
         vec![step(
@@ -260,7 +271,7 @@ fn fomod_cardinality_and_state_rules_are_explained() {
                         option(3, CouldBeUsable),
                     ],
                 ),
-                group(1, All, pair()),
+                group(1, All, vec![option(0, Optional), forced]),
                 group(2, ExactlyOne, pair()),
                 group(3, AtMostOne, pair()),
                 group(4, AtLeastOne, pair()),
@@ -275,11 +286,10 @@ fn fomod_cardinality_and_state_rules_are_explained() {
     let exactly = [id(0, 2, 0), id(0, 2, 1)];
     let at_most = [id(0, 3, 0), id(0, 3, 1)];
     let at_least = [id(0, 4, 0), id(0, 4, 1)];
-    let inputs = inputs(&["base.dds"]);
+    let inputs = inputs(&["base.dds", "forced.dds"]);
     let desired = BTreeMap::from([
         (unavailable, true),
         (could, true),
-        (all[0], true),
         (all[1], false),
         (exactly[0], false),
         (exactly[1], false),
@@ -310,8 +320,6 @@ fn fomod_cardinality_and_state_rules_are_explained() {
             recommended,
             optional,
             could,
-            all[0],
-            all[1],
             exactly[0],
             exactly[1],
             at_most[0],
@@ -320,56 +328,50 @@ fn fomod_cardinality_and_state_rules_are_explained() {
             at_least[1]
         ])
     );
-    assert_eq!(view.required, BTreeSet::new());
+    assert_eq!(view.required, BTreeSet::from(all));
     assert_eq!(view.selected.get(&recommended), Some(&true));
     assert_eq!(view.selected.get(&optional), Some(&false));
     assert_eq!(view.selected.get(&unavailable), Some(&false));
     assert_eq!(view.selected.get(&could), Some(&true));
-    assert_eq!(
-        view.violations,
-        [
+    assert_eq!(view.selected.get(&all[0]), Some(&true));
+    assert_eq!(view.selected.get(&all[1]), Some(&true));
+    assert_violations(
+        &view.violations,
+        &[
             InstallerViolation::OptionUnavailable {
-                option: unavailable
-            },
-            InstallerViolation::Cardinality {
-                step: 0,
-                group: 1,
-                rule: All,
-                selected: 1,
-                available: 2
+                option: unavailable,
             },
             InstallerViolation::Cardinality {
                 step: 0,
                 group: 2,
                 rule: ExactlyOne,
                 selected: 0,
-                available: 2
+                available: 2,
             },
             InstallerViolation::Cardinality {
                 step: 0,
                 group: 3,
                 rule: AtMostOne,
                 selected: 2,
-                available: 2
+                available: 2,
             },
             InstallerViolation::Cardinality {
                 step: 0,
                 group: 4,
                 rule: AtLeastOne,
                 selected: 0,
-                available: 2
+                available: 2,
             },
-        ]
+        ],
     );
     assert_eq!(view.mapping, None);
 
-    let desired = BTreeMap::from([
+    let mut desired = BTreeMap::from([
         (recommended, false),
         (optional, false),
         (unavailable, false),
         (could, false),
-        (all[0], true),
-        (all[1], true),
+        (all[1], false),
         (exactly[0], false),
         (exactly[1], true),
         (at_most[0], false),
@@ -378,9 +380,10 @@ fn fomod_cardinality_and_state_rules_are_explained() {
         (at_least[1], true),
     ]);
     let view = evaluate_installer(&definition, &inputs, &desired).expect("valid cardinalities");
+    desired.extend(all.map(|id| (id, true)));
     assert_eq!(view.selected, desired);
     assert_eq!(view.violations, []);
-    assert_eq!(view.mapping, mapping(&[&["base.dds"]]));
+    assert_eq!(view.mapping, mapping(&[&["base.dds"], &["forced.dds"]]));
 }
 
 #[test]
@@ -402,9 +405,9 @@ fn fomod_compound_conditions_use_the_bound_profile() {
                 name: "incompatible".into(),
                 state: Missing,
             },
-            flag("override", Some("yes")),
+            flag("override", "yes"),
         ]),
-        flag("block", None),
+        flag("block", ""),
     ]);
     let mut patch = option(0, Required);
     patch.state = OptionStateRule::Conditional {
@@ -433,7 +436,7 @@ fn fomod_compound_conditions_use_the_bound_profile() {
         .flags
         .insert("override".into(), "yes".into());
     let mut blocked = override_flag.clone();
-    blocked.profile.flags.insert("block".into(), String::new());
+    blocked.profile.flags.insert("block".into(), "yes".into());
     let mut missing_file = inputs.clone();
     missing_file.profile.files.clear();
     let mut inactive_base = inputs.clone();
@@ -471,6 +474,140 @@ fn fomod_compound_conditions_use_the_bound_profile() {
 }
 
 #[test]
+fn fomod_empty_flag_matches_absent_or_empty_value() {
+    let mut gated = file(1, 0, "gated.dds", "gated.dds");
+    gated.condition = Some(flag("mode", ""));
+    let definition = fomod(vec![file(0, 0, "base.dds", "base.dds"), gated], vec![]);
+
+    for (value, targets) in [
+        (None, ["gated.dds"].as_slice()),
+        (Some(""), ["gated.dds"].as_slice()),
+        (Some("on"), [].as_slice()),
+    ] {
+        let mut inputs = inputs(&["base.dds", "gated.dds"]);
+        if let Some(value) = value {
+            inputs.profile.flags.insert("mode".into(), value.into());
+        }
+        let view = evaluate_installer(&definition, &inputs, &BTreeMap::new())
+            .expect("evaluate empty flag predicate");
+        assert_eq!(view.violations, [], "profile flag: {value:?}");
+        assert_eq!(
+            view.mapping,
+            mapping(&[&["base.dds"], targets]),
+            "profile flag: {value:?}"
+        );
+    }
+}
+
+#[test]
+fn fomod_failed_module_dependency_withholds_required_files() {
+    let mut definition = fomod(vec![file(0, 0, "base.dds", "base.dds")], vec![]);
+    definition.dependency = Some(Condition::Mod {
+        name: "prerequisite".into(),
+        state: DependencyState::Active,
+    });
+    let mut inputs = inputs(&["base.dds"]);
+    let choices = BTreeMap::new();
+    let view = evaluate_installer(&definition, &inputs, &choices).expect("explain dependency");
+    assert_eq!(
+        view.violations,
+        [InstallerViolation::ModuleDependencyUnsatisfied]
+    );
+    assert_eq!(view.mapping, None);
+
+    inputs.profile.mods.insert("prerequisite".into(), true);
+    let view = evaluate_installer(&definition, &inputs, &choices).expect("met dependency");
+    assert_eq!(view.violations, []);
+    assert_eq!(view.mapping, mapping(&[&["base.dds"]]));
+}
+
+#[test]
+fn fomod_valid_choices_without_files_withhold_mapping() {
+    let mut optional = option(0, OptionState::Optional);
+    optional.files = vec![file(0, 0, "extra.dds", "extra.dds")];
+    let definition = fomod(
+        vec![],
+        vec![step(
+            0,
+            vec![group(0, GroupCardinality::Any, vec![optional])],
+        )],
+    );
+    let inputs = inputs(&["extra.dds"]);
+    let optional = id(0, 0, 0);
+    let view = evaluate_installer(&definition, &inputs, &BTreeMap::from([(optional, false)]))
+        .expect("explain empty output");
+    assert_eq!(view.selected, BTreeMap::from([(optional, false)]));
+    assert_eq!(view.violations, [InstallerViolation::NoOutputs]);
+    assert_eq!(view.mapping, None);
+
+    let view = evaluate_installer(&definition, &inputs, &BTreeMap::from([(optional, true)]))
+        .expect("selected file");
+    assert_eq!(view.violations, []);
+    assert_eq!(view.mapping, mapping(&[&["extra.dds"]]));
+}
+
+#[test]
+fn fomod_file_attributes_use_visible_option_usability_not_selection() {
+    let mut optional = option(0, OptionState::Optional);
+    optional.state = OptionStateRule::Conditional {
+        default: OptionState::NotUsable,
+        patterns: vec![(flag("usable", "yes"), OptionState::CouldBeUsable)],
+    };
+    optional.files = vec![
+        file(1, 0, "selected.dds", "selected.dds"),
+        FileMapping {
+            always_install: true,
+            ..file(2, 0, "always.dds", "always.dds")
+        },
+        FileMapping {
+            install_if_usable: true,
+            ..file(3, 0, "usable.dds", "usable.dds")
+        },
+    ];
+    let mut step = step(0, vec![group(0, GroupCardinality::Any, vec![optional])]);
+    step.visible_if = Some(flag("show", "yes"));
+    let definition = fomod(vec![file(0, 0, "base.dds", "base.dds")], vec![step]);
+    let optional = id(0, 0, 0);
+    let mut inputs = inputs(&["base.dds", "selected.dds", "always.dds", "usable.dds"]);
+    inputs.profile.flags.insert("show".into(), "yes".into());
+    let unselected = BTreeMap::from([(optional, false)]);
+
+    let view = evaluate_installer(&definition, &inputs, &unselected).expect("unusable option");
+    assert_eq!(view.violations, []);
+    assert_eq!(
+        view.mapping,
+        mapping(&[&["base.dds"], &[], &["always.dds"], &[]])
+    );
+
+    inputs.profile.flags.insert("usable".into(), "yes".into());
+    let view = evaluate_installer(&definition, &inputs, &unselected).expect("usable option");
+    assert_eq!(view.selected, unselected);
+    assert_eq!(view.violations, []);
+    assert_eq!(
+        view.mapping,
+        mapping(&[&["base.dds"], &[], &["always.dds"], &["usable.dds"]])
+    );
+
+    let view = evaluate_installer(&definition, &inputs, &BTreeMap::from([(optional, true)]))
+        .expect("selected usable option");
+    assert_eq!(view.violations, []);
+    assert_eq!(
+        view.mapping,
+        mapping(&[
+            &["base.dds"],
+            &["selected.dds"],
+            &["always.dds"],
+            &["usable.dds"]
+        ])
+    );
+
+    inputs.profile.flags.remove("show");
+    let view = evaluate_installer(&definition, &inputs, &unselected).expect("hidden option");
+    assert_eq!(view.visible, []);
+    assert_eq!(view.mapping, mapping(&[&["base.dds"], &[], &[], &[]]));
+}
+
+#[test]
 fn fomod_case_ambiguity_is_an_error() {
     let inputs = inputs(&[
         "pack/sub/bonus.dds",
@@ -489,6 +626,8 @@ fn fomod_case_ambiguity_is_an_error() {
                 priority: 0,
                 declaration: 1,
                 condition: None,
+                always_install: false,
+                install_if_usable: false,
             },
         ],
         vec![],
@@ -522,7 +661,7 @@ fn unsupported_rule_refuses_the_installer() {
     let mut definition = fomod(vec![file(0, 0, "base.dds", "base.dds")], vec![]);
     let inputs = inputs(&["base.dds"]);
     let choices = BTreeMap::new();
-    let known = flag("absent", None);
+    let known = flag("absent", "");
     definition.required_files[0].condition = Some(known.clone());
     assert_eq!(
         evaluate_installer(&definition, &inputs, &choices).map(|view| view.mapping),
