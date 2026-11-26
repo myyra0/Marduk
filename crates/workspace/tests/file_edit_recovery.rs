@@ -137,8 +137,18 @@ fn replace(origin: &ModFile, bytes: &[u8], replacement: &[u8]) -> FileMutation {
     }
 }
 
+/// Serialized operation lanes share process-wide state; one file case at a time
+/// keeps the default harness from racing into `Busy`.
+fn serial() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: std::sync::OnceLock<std::sync::Mutex<()>> = std::sync::OnceLock::new();
+    LOCK.get_or_init(|| std::sync::Mutex::new(()))
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner())
+}
+
 #[test]
 fn mid_batch_cut_keeps_old_bytes_and_rolls_back_prefix() {
+    let _serial = serial();
     if let Some(app) = std::env::var_os("MARDUK_TEST_FILE_EDIT_CUT") {
         let mut workspace = Workspace::open(Path::new(&app)).unwrap();
         let args: FileMutationPreviewRequest =
@@ -209,6 +219,7 @@ fn mid_batch_cut_keeps_old_bytes_and_rolls_back_prefix() {
 
 #[test]
 fn rules_survive_reopen_and_distinguish_exclusion_and_warning_from_deployment() {
+    let _serial = serial();
     let mut library = Library::new();
     let target = library.index().loose.remove(0).target;
     library.apply(vec![
@@ -306,6 +317,7 @@ fn journal_counts(db: &rusqlite::Connection) -> (i64, i64) {
 
 #[test]
 fn cleanup_failure_after_commit_reports_committed() {
+    let _serial = serial();
     let mut library = Library::new();
     let a = library.origin(&library.a);
     let parent = a.parent().unwrap().to_path_buf();
@@ -365,6 +377,7 @@ fn cleanup_failure_after_commit_reports_committed() {
 
 #[test]
 fn pre_ack_cut_rolls_back_a_newly_created_rules_document() {
+    let _serial = serial();
     cut_child();
     let mut library = Library::new();
     let target = library.index().loose.remove(0).target;
@@ -430,6 +443,7 @@ fn pre_ack_cut_rolls_back_a_newly_created_rules_document() {
 
 #[test]
 fn after_commit_cut_keeps_durable_edits_until_pruned() {
+    let _serial = serial();
     cut_child();
     let mut library = Library::new();
     let a = library.origin(&library.a);

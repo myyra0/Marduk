@@ -210,8 +210,18 @@ fn replace(origin: &ModFile, bytes: &[u8], replacement: &[u8]) -> FileMutation {
     }
 }
 
+/// Serialized operation lanes share process-wide state; one file case at a time
+/// keeps the default harness from racing into `Busy`.
+fn serial() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: std::sync::OnceLock<std::sync::Mutex<()>> = std::sync::OnceLock::new();
+    LOCK.get_or_init(|| std::sync::Mutex::new(()))
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner())
+}
+
 #[test]
 fn stale_batch_keeps_all_old_bytes() {
+    let _serial = serial();
     let mut library = Library::new();
     let a = library.origin_bytes(&library.a);
     let b = library.origin_bytes(&library.b);
@@ -245,6 +255,7 @@ fn stale_batch_keeps_all_old_bytes() {
 
 #[test]
 fn file_mutation_preview_writes_nothing() {
+    let _serial = serial();
     let mut library = Library::new();
     let a = library.origin_bytes(&library.a);
     let b = library.origin_bytes(&library.b);
@@ -279,6 +290,7 @@ fn assert_loose_winner(view: &FileIndexView, file: &ModFile) {
 
 #[test]
 fn file_override_is_consumed_by_play_and_preview() {
+    let _serial = serial();
     let mut library = Library::new();
     let initial = library.index();
     assert_loose_winner(&initial, &library.b);
@@ -460,6 +472,7 @@ fn file_index_reports_loose_and_packed_order_separately() {
 // Native part of the core case. Display/export also run on unqualified volumes.
 #[test]
 fn display_export_deploy_share_winner() {
+    let _serial = serial();
     let mut library = Library::new();
     #[cfg(target_os = "linux")]
     let native = marduk_platform::deploy_volume_qualified(&library.fixture.game);
@@ -557,6 +570,7 @@ fn display_export_deploy_share_winner() {
 
 #[test]
 fn disabled_override_member_returns_a_fresh_scope() {
+    let _serial = serial();
     let mut library = Library::new();
     let initial = library.index();
     let target = initial.loose[0].target.clone();
@@ -716,6 +730,7 @@ fn find_inode(root: &Path, device: u64, inode: u64) -> Option<PathBuf> {
 
 #[test]
 fn deployed_restored_file_can_be_replaced() {
+    let _serial = serial();
     #[cfg(target_os = "linux")]
     {
         let mut library = Library::new();
@@ -787,6 +802,7 @@ fn deployed_restored_file_can_be_replaced() {
 
 #[test]
 fn deploy_restore_replace_uses_the_overridden_winner() {
+    let _serial = serial();
     #[cfg(target_os = "linux")]
     {
         let mut library = Library::new();
