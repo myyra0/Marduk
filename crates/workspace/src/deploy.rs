@@ -189,39 +189,36 @@ impl Workspace {
         };
         let mut port = self.native_effects(&selected, mode, settings_paths)?;
         let profile = self.current_profile()?;
-        let named = self.catalog.named_profile(profile).map_err(import_error)?;
+        let (named, inputs, resolved) = self.resolve_profile_files(profile)?;
         if named.snapshot.revision != revision {
             return Err(WireError::new(Code::StalePlan));
         }
-        let inputs = self
-            .catalog
-            .deployment_inputs(profile)
-            .map_err(import_error)?;
         let (settings_inputs, ignored_live_entries) = if requested == DeploymentSettings::Full {
-            let (reviewed, ignored) =
-                self.reviewed_settings(&selected, game, profile, &named.snapshot, &inputs)?;
+            let (reviewed, ignored) = self.reviewed_settings(
+                &selected,
+                game,
+                profile,
+                &named.snapshot,
+                &inputs,
+                &resolved,
+            )?;
             (Some(reviewed), ignored)
         } else {
             (None, Vec::new())
         };
-        let plan = marduk_core::deployment::preview_deployment_with_settings(
+        let plan = marduk_core::deployment::preview_deployment_with_resolution(
             &mut self.journal,
             &mut port,
             &named.snapshot,
-            &inputs,
+            inputs.inventory,
             &selected.installation,
             &selected.data,
             mode,
             requested,
             settings_inputs,
+            &resolved,
         )
         .map_err(deploy_error)?;
-        // Rebuild the candidate list from the same resolver inputs. The plan
-        // carries only the winning source, so this is where losing candidates
-        // (including two members that share one installed revision) stay
-        // visible in the preview.
-        let resolved = marduk_core::resolve::resolve_files(&named.snapshot, &inputs)
-            .map_err(|_| WireError::new(Code::StalePlan))?;
         let files = plan
             .intents
             .iter()
@@ -234,12 +231,12 @@ impl Workspace {
                     .entries
                     .iter()
                     .find(|entry| {
-                        entry.target.relative.as_str() == intent.target.target.relative.as_str()
+                        entry.target.root == intent.target.target.root
+                            && entry.target.relative == intent.target.target.relative
                     })
                     .ok_or_else(|| WireError::new(Code::StalePlan))?;
                 let winner = entry
-                    .candidates
-                    .last()
+                    .winner()
                     .ok_or_else(|| WireError::new(Code::StalePlan))?;
                 if winner.mod_id != source.mod_id {
                     return Err(WireError::new(Code::StalePlan));
@@ -309,6 +306,9 @@ impl Workspace {
                 feed.emit(event);
             }
             return Ok(operation(status));
+        }
+        if let Some(error) = &self.file_edit_error {
+            return Err(error.clone());
         }
         let selected = self.selected_pair()?;
         let binding = self.reopen(&selected)?;

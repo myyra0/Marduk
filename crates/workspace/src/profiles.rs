@@ -84,7 +84,7 @@ impl ProfilePlans {
         }
     }
 
-    fn next_id(&mut self) -> u64 {
+    pub(crate) fn next_id(&mut self) -> u64 {
         self.next += 1;
         let id = self.nonce.wrapping_add(self.next) & i64::MAX as u64;
         id.max(1)

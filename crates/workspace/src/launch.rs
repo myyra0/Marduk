@@ -31,7 +31,6 @@ use {
     marduk_core::ids::ProfileId,
     marduk_core::ids::ProfileRevision,
     marduk_core::recovery::Journal,
-    marduk_core::resolve::resolve_files,
     marduk_storage::operation_journal::SelectedInstallation,
     marduk_storage::private_views::{
         CleanupState, LaunchBinding, LaunchState, NewPrivateView, PrivateViewRecord, SpawnState,
@@ -175,10 +174,6 @@ impl Workspace {
             return Err(WireError::new(Code::Busy));
         }
         let profile = self.current_profile()?;
-        let named = self.catalog.named_profile(profile).map_err(import_error)?;
-        if named.snapshot.revision != revision {
-            return Err(WireError::new(Code::StalePlan));
-        }
         // Bind every winner's live library bytes now, so an approved in-game
         // edit is reviewed as it is and a later change is a stale plan.
         let (_, binding) = self.launch_overlay(profile, revision)?;
@@ -574,22 +569,15 @@ impl Workspace {
         profile: ProfileId,
         revision: ProfileRevision,
     ) -> Result<(Vec<view::OverlayFile>, Vec<LaunchBinding>), WireError> {
-        let named = self.catalog.named_profile(profile).map_err(import_error)?;
+        let (named, _, resolved) = self.resolve_profile_files(profile)?;
         if named.snapshot.revision != revision {
             return Err(WireError::new(Code::StalePlan));
         }
-        let inputs = self
-            .catalog
-            .deployment_inputs(profile)
-            .map_err(import_error)?;
-        let resolved =
-            resolve_files(&named.snapshot, &inputs).map_err(|_| WireError::new(Code::StalePlan))?;
         let mut overlay = Vec::new();
         let mut binding = Vec::new();
         for entry in resolved.entries {
             let winner = entry
-                .candidates
-                .last()
+                .winner()
                 .ok_or_else(|| WireError::new(Code::StalePlan))?;
             let source = payload_path(&self.app_data, winner.mod_id.get(), &winner.input.relative);
             let live = live_library_fingerprint(&source)?;

@@ -18,7 +18,7 @@ pub(crate) const ROOT_LOCK_FILE: &str = "root.lock";
 /// Cross-client lease for private-launch records. It never blocks a physical
 /// deployment lease; the two record kinds own different work.
 pub(crate) const VIEW_LOCK_FILE: &str = "views.lock";
-pub(crate) const MIGRATION_VERSION: i64 = 10;
+pub(crate) const MIGRATION_VERSION: i64 = 11;
 
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 const SCHEMA_V1: &str = include_str!("../migrations/0001_library.sql");
@@ -34,6 +34,7 @@ const SCHEMA_V7: &str = include_str!("../migrations/0007_plan_settings.sql");
 const SCHEMA_V8: &str = "-- fresh M2 file-backed layout (no migration statement)";
 const SCHEMA_V9: &str = include_str!("../migrations/0008_steam_route.sql");
 const SCHEMA_V10: &str = include_str!("../migrations/0009_settings_roles.sql");
+const SCHEMA_V11: &str = include_str!("../migrations/0010_file_edits.sql");
 /// Additive recovery records that are re-applied on every open. The script
 /// must stay idempotent (`IF NOT EXISTS`, guarded copies) because it is not
 /// version-gated; the schema version stays at 2.
@@ -55,10 +56,7 @@ impl From<rusqlite::Error> for SchemaError {
 /// Configure, migrate to the current schema and read the PRAGMAs back from the
 /// live connection.
 ///
-/// Only an empty catalog or a catalog already written by this layout is
-/// accepted. A previous layout is refused before configuration, so the refused
-/// file and its directory are left byte-for-byte as they were: no WAL switch, no
-/// shared-memory sidecar, no migration.
+/// Refuse unsupported layouts before configuration or migration.
 pub(crate) fn prepare(connection: &mut Connection) -> Result<[u8; 16], SchemaError> {
     admit_layout(connection)?;
     configure(connection)?;
@@ -84,12 +82,10 @@ pub(crate) fn verify_pinned(
 
 /// Whether this file is a catalog this build may own.
 ///
-/// `user_version` 0 with no user objects is a new catalog. Version 10 is this
-/// layout. Everything else, including a version-9 catalog, is a previous layout
-/// and is refused untouched.
+/// Version 10 is the only admitted predecessor; version 9 remains refused.
 fn admit_layout(connection: &Connection) -> Result<(), SchemaError> {
     let version = user_version(connection)?;
-    if version == MIGRATION_VERSION {
+    if matches!(version, 10 | MIGRATION_VERSION) {
         return Ok(());
     }
     if version != 0 {
@@ -205,6 +201,11 @@ fn migrate(connection: &Connection) -> Result<(), SchemaError> {
     if version < 10 {
         connection.execute_batch(SCHEMA_V10)?;
         connection.pragma_update(None, "user_version", 10)?;
+    }
+
+    if version < 11 {
+        connection.execute_batch(SCHEMA_V11)?;
+        connection.pragma_update(None, "user_version", 11)?;
     }
 
     if user_version(connection)? != MIGRATION_VERSION {

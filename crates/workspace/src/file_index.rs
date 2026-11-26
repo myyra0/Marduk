@@ -1,56 +1,595 @@
+use std::{collections::BTreeSet, path::PathBuf};
+
 use marduk_core::{
-    file_index::{ArchiveInventory, LocalRequirementStatus},
-    resolve::ResolvedFiles,
+    deployment::{OperationId, Phase, StepEvent},
+    file_index::{
+        ArchiveInventory, ConflictRow, FileOrigin, LocalRequirementStatus, conflict_index,
+    },
+    ids::{MemberId, ModId, ProfileId},
+    import::NamedProfile,
+    resolve::{
+        FileExclusion, FileOverride, FileResolutionError, ResolveError, ResolvedFiles,
+        ResolvedInputs, resolve_files_with_rules,
+    },
+    targets::{RelativePath, RootRole, TargetFile},
 };
+use marduk_storage::{
+    library::FILE_RULES_FILE,
+    operation_journal::{FileEdit, FileEditBinding},
+};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
 use crate::{
-    Code, FileIndexRequest, FileIndexScope, FileIndexView, FileMapExport, FileMapExportRequest,
+    Code, FileBlacklistKind, FileBlacklistMatch, FileIndexRequest, FileIndexRow, FileIndexScope,
+    FileIndexView, FileMap, FileMapExport, FileMapExportRequest, FileMapRow, FileMutation,
     FileMutationApplied, FileMutationApplyRequest, FileMutationPreview, FileMutationPreviewRequest,
-    WireError, Workspace,
+    FileOriginDto, FileRequirement, ModFile, Role, Target, WireError, Workspace, decimal, hex,
+    import_error, parse_id,
 };
 
-/// Project a single resolved snapshot and the ordered archive evidence from
-/// the game adapter. The client does not supply either input.
+pub(crate) struct FileEditPlan {
+    id: String,
+    scope: FileIndexScope,
+    edits: Vec<FileEdit>,
+    bindings: Vec<FileEditBinding>,
+}
+
+/// The client does not supply resolved candidates or packed ordering.
 pub fn file_index_view(
     scope: FileIndexScope,
-    _resolved: &ResolvedFiles,
-    _archives: &[ArchiveInventory],
-    _requirements: &[LocalRequirementStatus],
+    resolved: &ResolvedFiles,
+    archives: &[ArchiveInventory],
+    requirements: &[LocalRequirementStatus],
 ) -> FileIndexView {
+    let index = conflict_index(resolved, archives);
     FileIndexView {
         scope,
-        loose: Vec::new(),
-        packed: Vec::new(),
-        requirements: Vec::new(),
+        loose: index.loose.into_iter().map(row_dto).collect(),
+        packed: index.packed.into_iter().map(row_dto).collect(),
+        requirements: requirements
+            .iter()
+            .map(|status| FileRequirement {
+                owner_mod_id: decimal(status.requirement.owner.get()),
+                required_mod_id: decimal(status.requirement.required.get()),
+                satisfied: status.satisfied,
+                warning: status.warning,
+            })
+            .collect(),
+    }
+}
+
+fn row_dto(row: ConflictRow) -> FileIndexRow {
+    FileIndexRow {
+        target: target_dto(row.target),
+        candidates: row.candidates.into_iter().map(origin_dto).collect(),
+        winner: origin_dto(row.winner),
+        warning_suppressed: false,
+    }
+}
+
+fn target_dto(target: TargetFile) -> Target {
+    Target {
+        role: Role::of(target.root),
+        path: target.relative.as_str().to_owned(),
+    }
+}
+
+fn origin_dto(origin: FileOrigin) -> FileOriginDto {
+    match origin {
+        FileOrigin::Mod {
+            member,
+            mod_id,
+            source,
+        } => FileOriginDto::Mod(ModFile {
+            member_id: decimal(member.get()),
+            mod_id: decimal(mod_id.get()),
+            source: source.as_str().to_owned(),
+        }),
+        FileOrigin::Archive {
+            member,
+            mod_id,
+            archive_root,
+            archive,
+            entry,
+        } => FileOriginDto::Archive {
+            member_id: decimal(member.get()),
+            mod_id: decimal(mod_id.get()),
+            archive: target_dto(TargetFile {
+                root: archive_root,
+                relative: archive,
+            }),
+            entry: entry.as_str().to_owned(),
+        },
+        FileOrigin::CapturedOutput { profile, source } => FileOriginDto::CapturedOutput {
+            profile_id: decimal(profile.get()),
+            source: source.as_str().to_owned(),
+        },
+    }
+}
+
+#[derive(Default, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct FileRules {
+    overrides: Vec<(Target, ModFile)>,
+    exclusions: Vec<ModFile>,
+    blacklist: Vec<(Target, FileBlacklistKind, FileBlacklistMatch)>,
+}
+
+struct FileInputs {
+    named: NamedProfile,
+    inputs: ResolvedInputs,
+    rules: FileRules,
+    rule_bytes: Option<Vec<u8>>,
+}
+
+impl FileInputs {
+    fn scope(&self, installation: u64) -> FileIndexScope {
+        let profile = &self.named.snapshot;
+        let revision = profile.revision.to_hex();
+        let mut id = Sha256::new();
+        id.update(installation.to_le_bytes());
+        id.update(profile.id.get().to_le_bytes());
+        id.update(revision.as_bytes());
+        id.update(self.inputs.inventory.unwrap_or_default());
+        FileIndexScope {
+            installation_id: decimal(installation),
+            profile_id: decimal(profile.id.get()),
+            revision,
+            index_id: hex(&id.finalize()),
+        }
+    }
+}
+
+impl FileRules {
+    fn matches_blacklist(&self, role: Role, path: &str, kind: FileBlacklistKind) -> bool {
+        self.blacklist.iter().any(|(target, rule, matches)| {
+            if *rule != kind || target.role != role {
+                return false;
+            }
+            match matches {
+                FileBlacklistMatch::File => path.eq_ignore_ascii_case(&target.path),
+                FileBlacklistMatch::Folder => {
+                    let mut remainder = path;
+                    while let Some((parent, _)) = remainder.rsplit_once('/') {
+                        if parent.eq_ignore_ascii_case(&target.path) {
+                            return true;
+                        }
+                        remainder = parent;
+                    }
+                    false
+                }
+            }
+        })
+    }
+
+    fn resolve(
+        &self,
+        named: &NamedProfile,
+        inputs: &ResolvedInputs,
+    ) -> Result<ResolvedFiles, WireError> {
+        let overrides = self
+            .overrides
+            .iter()
+            .map(|(target, origin)| {
+                let (member, mod_id, source) = origin_fields(origin)?;
+                Ok(FileOverride {
+                    target: data_target(target)?,
+                    member,
+                    mod_id,
+                    source,
+                })
+            })
+            .collect::<Result<Vec<_>, WireError>>()?;
+        let exclusions: Vec<FileExclusion> = self
+            .exclusions
+            .iter()
+            .map(|origin| {
+                let (member, mod_id, relative) = origin_fields(origin)?;
+                Ok((
+                    member,
+                    mod_id,
+                    TargetFile {
+                        root: RootRole::Data,
+                        relative,
+                    },
+                ))
+            })
+            .collect::<Result<_, WireError>>()?;
+        for (target, _, _) in &self.blacklist {
+            data_target(target)?;
+        }
+        resolve_files_with_rules(&named.snapshot, inputs, &overrides, &exclusions, |target| {
+            self.matches_blacklist(
+                Role::of(target.root),
+                target.relative.as_str(),
+                FileBlacklistKind::Deployment,
+            )
+        })
+        .map_err(|error| match error {
+            FileResolutionError::Resolve(
+                ResolveError::AliasedEntries { .. } | ResolveError::ConflictingTargetShape { .. },
+            ) => WireError::new(Code::InvalidPath),
+            _ => stale(),
+        })
     }
 }
 
 impl Workspace {
+    fn local_file_inputs(&self, profile: ProfileId) -> Result<FileInputs, WireError> {
+        if let Some(error) = &self.file_edit_error {
+            return Err(error.clone());
+        }
+        let (named, inputs, rule_bytes) =
+            self.catalog.file_inputs(profile).map_err(import_error)?;
+        let rules = rule_bytes
+            .as_deref()
+            .map(serde_json::from_slice)
+            .transpose()
+            .map_err(|_| WireError::with_message(Code::InvalidProfileFile, FILE_RULES_FILE))?
+            .unwrap_or_default();
+        Ok(FileInputs {
+            named,
+            inputs,
+            rules,
+            rule_bytes,
+        })
+    }
+
+    /// All readers of the effective loose tree consume this resolution.
+    pub(crate) fn resolve_profile_files(
+        &self,
+        profile: ProfileId,
+    ) -> Result<(NamedProfile, ResolvedInputs, ResolvedFiles), WireError> {
+        let FileInputs {
+            named,
+            inputs,
+            rules,
+            ..
+        } = self.local_file_inputs(profile)?;
+        let resolved = rules.resolve(&named, &inputs)?;
+        Ok((named, inputs, resolved))
+    }
+
+    fn scoped_inputs(&self, installation: u64, profile: u64) -> Result<FileInputs, WireError> {
+        if self
+            .catalog
+            .profile_installation_id(profile)
+            .map_err(import_error)?
+            != installation
+        {
+            return Err(WireError::new(Code::InvalidRequest));
+        }
+        self.local_file_inputs(ProfileId::new(profile))
+    }
+
     pub(crate) fn file_index(
         &mut self,
-        _args: FileIndexRequest,
+        args: FileIndexRequest,
     ) -> Result<FileIndexView, WireError> {
-        Err(WireError::new(Code::UnsupportedTarget))
+        let installation = parse_id(&args.installation_id)?;
+        let inputs = self.scoped_inputs(installation, parse_id(&args.profile_id)?)?;
+        let resolved = inputs.rules.resolve(&inputs.named, &inputs.inputs)?;
+        let mut view = file_index_view(inputs.scope(installation), &resolved, &[], &[]);
+        for row in &mut view.loose {
+            row.warning_suppressed = inputs.rules.matches_blacklist(
+                row.target.role,
+                &row.target.path,
+                FileBlacklistKind::ConflictWarning,
+            );
+        }
+        Ok(view)
     }
 
     pub(crate) fn file_map_export(
         &mut self,
-        _args: FileMapExportRequest,
+        args: FileMapExportRequest,
     ) -> Result<FileMapExport, WireError> {
-        Err(WireError::new(Code::UnsupportedTarget))
+        let installation = parse_id(&args.scope.installation_id)?;
+        let profile = parse_id(&args.scope.profile_id)?;
+        let inputs = self.scoped_inputs(installation, profile)?;
+        if inputs.scope(installation) != args.scope {
+            return Err(stale());
+        }
+        let resolved = inputs.rules.resolve(&inputs.named, &inputs.inputs)?;
+        let map = FileMap {
+            revision: args.scope.revision,
+            files: conflict_index(&resolved, &[])
+                .loose
+                .into_iter()
+                .map(|row| FileMapRow {
+                    target: target_dto(row.target),
+                    winner: origin_dto(row.winner),
+                })
+                .collect(),
+        };
+        let bytes = serde_json::to_vec_pretty(&map).map_err(|_| WireError::new(Code::Io))?;
+        let directory = match args.output_dir {
+            Some(directory) => self.explicit_export_directory(directory)?,
+            None => self
+                .catalog
+                .profile_export_directory(profile)
+                .map_err(import_error)?,
+        };
+        let path =
+            marduk_storage::library::publish_file_map(&directory, &bytes).map_err(import_error)?;
+        Ok(FileMapExport {
+            path: path.display().to_string(),
+        })
+    }
+
+    fn explicit_export_directory(&mut self, directory: String) -> Result<PathBuf, WireError> {
+        let requested = PathBuf::from(directory);
+        let dest = requested
+            .canonicalize()
+            .map_err(|_| WireError::new(Code::InvalidPath))?;
+        let app = self
+            .app_data
+            .canonicalize()
+            .map_err(|_| WireError::new(Code::InvalidPath))?;
+        let installations = self.journal.installations().map_err(crate::deploy_error)?;
+        if dest.starts_with(app)
+            || installations.iter().any(|installation| {
+                installation
+                    .locator
+                    .canonicalize()
+                    .is_ok_and(|root| dest.starts_with(root))
+            })
+        {
+            return Err(WireError::new(Code::InvalidPath));
+        }
+        Ok(requested)
     }
 
     pub(crate) fn file_mutation_preview(
         &mut self,
-        _args: FileMutationPreviewRequest,
+        args: FileMutationPreviewRequest,
     ) -> Result<FileMutationPreview, WireError> {
-        Err(WireError::new(Code::UnsupportedTarget))
+        let installation = parse_id(&args.scope.installation_id)?;
+        let profile = parse_id(&args.scope.profile_id)?;
+        let inputs = self.scoped_inputs(installation, profile)?;
+        if inputs.scope(installation) != args.scope {
+            return Err(stale());
+        }
+        let edits = review_edits(inputs, &args.changes)?;
+        let bindings = self
+            .catalog
+            .review_file_edits(profile, &edits)
+            .map_err(import_error)?;
+        let id = decimal(self.plans.next_id());
+        self.file_plan = Some(FileEditPlan {
+            id: id.clone(),
+            scope: args.scope.clone(),
+            edits,
+            bindings,
+        });
+        Ok(FileMutationPreview {
+            scope: args.scope,
+            plan_id: id,
+            changes: args.changes,
+        })
     }
 
     pub(crate) fn file_mutation_apply(
         &mut self,
-        _args: FileMutationApplyRequest,
+        args: FileMutationApplyRequest,
+        mut progress: impl FnMut(StepEvent),
     ) -> Result<FileMutationApplied, WireError> {
-        Err(WireError::new(Code::UnsupportedTarget))
+        let installation = parse_id(&args.installation_id)?;
+        let plan = self
+            .file_plan
+            .as_ref()
+            .filter(|plan| {
+                plan.id == args.plan_id && plan.scope.installation_id == decimal(installation)
+            })
+            .ok_or_else(stale)?;
+        let profile = parse_id(&plan.scope.profile_id)?;
+        let guard = self.catalog.lock().map_err(import_error)?;
+        let inputs = self.scoped_inputs(installation, profile)?;
+        if inputs.scope(installation) != plan.scope {
+            return Err(stale());
+        }
+        let plan = self.file_plan.take().ok_or_else(stale)?;
+        let mut applied = None;
+        let result = self.journal.apply_file_edits(
+            &mut self.catalog,
+            &guard,
+            profile,
+            &plan.edits,
+            &plan.bindings,
+            |id, completed, total| {
+                if let Ok(operation) = OperationId::try_from_u64(id) {
+                    applied = Some(StepEvent {
+                        operation,
+                        phase: Phase::Applying,
+                        completed,
+                        total,
+                    });
+                    progress(applied.unwrap());
+                }
+            },
+        );
+        if let Err(error) = result {
+            self.file_edit_error = self
+                .journal
+                .recover_file_edits(&mut self.catalog, &guard)
+                .err()
+                .map(import_error);
+            return Err(import_error(error));
+        }
+        if let Some(event) = applied {
+            progress(StepEvent {
+                phase: Phase::Completed,
+                ..event
+            });
+        }
+        let scope = self
+            .scoped_inputs(installation, profile)?
+            .scope(installation);
+        Ok(FileMutationApplied { scope })
     }
+}
+
+fn review_edits(
+    mut inputs: FileInputs,
+    changes: &[FileMutation],
+) -> Result<Vec<FileEdit>, WireError> {
+    if changes.is_empty() {
+        return Err(WireError::new(Code::InvalidRequest));
+    }
+    // Validate explicit origins against the actual enabled member and manifest;
+    // an existing exclusion must not prevent clearing that exclusion.
+    let mut seen = BTreeSet::new();
+    let mut edits = Vec::new();
+    let mut rules_changed = false;
+    for change in changes {
+        match change {
+            FileMutation::Replace {
+                origin,
+                expected_sha256,
+                replacement,
+            } => {
+                let (mod_id, source) = checked_origin(&inputs, origin)?;
+                if !seen.insert((mod_id.get(), source.as_str().to_owned())) {
+                    return Err(WireError::new(Code::InvalidRequest));
+                }
+                edits.push(FileEdit {
+                    mod_id: Some(mod_id.get()),
+                    source,
+                    original_sha: Some(parse_sha256(expected_sha256)?),
+                    replacement: replacement.clone(),
+                });
+            }
+            FileMutation::SetExclusion { origin, excluded } => {
+                checked_origin(&inputs, origin)?;
+                inputs.rules.exclusions.retain(|file| file != origin);
+                if *excluded {
+                    inputs.rules.exclusions.push(origin.clone());
+                }
+                rules_changed = true;
+            }
+            FileMutation::SetOverride { target, origin } => {
+                data_target(target)?;
+                inputs
+                    .rules
+                    .overrides
+                    .retain(|(entry, _)| !same_target(entry, target));
+                if let Some(origin) = origin {
+                    let (_, source) = checked_origin(&inputs, origin)?;
+                    if !source.as_str().eq_ignore_ascii_case(&target.path) {
+                        return Err(stale());
+                    }
+                    inputs
+                        .rules
+                        .overrides
+                        .push((target.clone(), origin.clone()));
+                }
+                rules_changed = true;
+            }
+            FileMutation::SetBlacklist {
+                target,
+                rule,
+                matches,
+                enabled,
+            } => {
+                data_target(target)?;
+                inputs.rules.blacklist.retain(|(entry, existing, kind)| {
+                    !(same_target(entry, target) && existing == rule && kind == matches)
+                });
+                if *enabled {
+                    inputs
+                        .rules
+                        .blacklist
+                        .push((target.clone(), *rule, *matches));
+                }
+                rules_changed = true;
+            }
+        }
+    }
+    inputs.rules.resolve(&inputs.named, &inputs.inputs)?;
+    if rules_changed {
+        edits.push(FileEdit {
+            mod_id: None,
+            source: relative(FILE_RULES_FILE)?,
+            original_sha: inputs
+                .rule_bytes
+                .as_deref()
+                .map(|bytes| Sha256::digest(bytes).into()),
+            replacement: serde_json::to_vec(&inputs.rules).map_err(|_| WireError::new(Code::Io))?,
+        });
+    }
+    Ok(edits)
+}
+
+fn checked_origin(
+    inputs: &FileInputs,
+    origin: &ModFile,
+) -> Result<(ModId, RelativePath), WireError> {
+    let (member, mod_id, path) = origin_fields(origin)?;
+    if !inputs
+        .named
+        .snapshot
+        .members
+        .iter()
+        .any(|entry| entry.enabled && entry.id == member && entry.mod_id == mod_id)
+        || !inputs
+            .inputs
+            .manifests
+            .get(&mod_id)
+            .is_some_and(|manifest| {
+                manifest
+                    .iter()
+                    .any(|file| file.root == RootRole::Data && file.relative == path)
+            })
+    {
+        return Err(stale());
+    }
+    Ok((mod_id, path))
+}
+
+fn origin_fields(origin: &ModFile) -> Result<(MemberId, ModId, RelativePath), WireError> {
+    let member = parse_id(&origin.member_id)?;
+    let mod_id = parse_id(&origin.mod_id)?;
+    if decimal(member) != origin.member_id || decimal(mod_id) != origin.mod_id {
+        return Err(WireError::new(Code::InvalidRequest));
+    }
+    Ok((
+        MemberId::new(member),
+        ModId::new(mod_id),
+        relative(&origin.source)?,
+    ))
+}
+
+fn same_target(left: &Target, right: &Target) -> bool {
+    left.role == right.role && left.path.eq_ignore_ascii_case(&right.path)
+}
+
+fn data_target(target: &Target) -> Result<TargetFile, WireError> {
+    if target.role != Role::Data {
+        return Err(WireError::new(Code::UnsupportedTarget));
+    }
+    Ok(TargetFile {
+        root: RootRole::Data,
+        relative: relative(&target.path)?,
+    })
+}
+
+fn relative(path: &str) -> Result<RelativePath, WireError> {
+    RelativePath::parse(path).map_err(|_| WireError::new(Code::InvalidPath))
+}
+
+fn parse_sha256(value: &str) -> Result<[u8; 32], WireError> {
+    let invalid = || WireError::new(Code::InvalidRequest);
+    if value.len() != 64 || !value.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(invalid());
+    }
+    let mut out = [0u8; 32];
+    for (i, byte) in out.iter_mut().enumerate() {
+        *byte = u8::from_str_radix(&value[2 * i..2 * i + 2], 16).map_err(|_| invalid())?;
+    }
+    Ok(out)
+}
+
+fn stale() -> WireError {
+    WireError::new(Code::StalePlan)
 }

@@ -553,6 +553,8 @@ pub struct FileIndexRow {
     pub target: Target,
     pub candidates: Vec<FileOriginDto>,
     pub winner: FileOriginDto,
+    #[serde(default)]
+    pub warning_suppressed: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1285,4 +1287,8 @@ pub struct Progress {
     pub operation_id: String,
     pub sequence: String,
     pub phase: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub completed: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub total: Option<u64>,
 }

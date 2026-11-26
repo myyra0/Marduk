@@ -31,6 +31,9 @@ use rusqlite::{
 };
 use sha2::{Digest, Sha256};
 
+mod file_edits;
+pub use file_edits::{FileEdit, FileEditBinding};
+
 pub struct OperationJournal {
     root: PathBuf,
     /// Pins the verified app-owned root for this journal's lifetime. The
@@ -81,6 +84,8 @@ impl OperationJournal {
     pub fn open(app_data: &Path) -> Result<Self, DeployError> {
         let root_handle =
             marduk_platform::open_private_directory(app_data).map_err(|_| DeployError::Io)?;
+        let library_gate =
+            WriterGate::open_at(&root_handle, crate::schema::LOCK_FILE).map_err(gate_error)?;
         let gate = WriterGate::open_at(&root_handle, crate::schema::JOURNAL_LOCK_FILE)
             .map_err(gate_error)?;
         let catalog =
@@ -96,6 +101,7 @@ impl OperationJournal {
         crate::schema::verify_pinned(app_data, &root_handle, &catalog)
             .map_err(|_| DeployError::Io)?;
 
+        let _library = library_gate.try_lock().map_err(gate_error)?;
         let _guard = gate.try_lock().map_err(gate_error)?;
         crate::schema::prepare(&mut connection).map_err(|error| match error {
             crate::schema::SchemaError::UnsupportedLayout => DeployError::UnsupportedCatalog,

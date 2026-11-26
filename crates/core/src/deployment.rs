@@ -10,7 +10,7 @@ use crate::recovery::{
     BackupRef, BarrierOutcome, Claim, CopyEffects, EffectOutcome, Evidence, Finalize, Journal,
     Observation, PreImage, PreparedStep, StepDirection, StepOutput, StepPhase, StepSpec,
 };
-use crate::resolve::{ResolveError, ResolvedInputs, resolve_files};
+use crate::resolve::{ResolveError, ResolvedFiles, ResolvedInputs, resolve_files};
 use crate::root_identity::{Fingerprint, RootError, RootIdentity};
 use crate::targets::{RelativePath, RootRole, TargetFile};
 
@@ -556,6 +556,64 @@ pub fn preview_deployment_with_settings<J: Journal, P: DeploymentInputs>(
     settings: DeploymentSettings,
     settings_inputs: Option<SettingsInputs>,
 ) -> Result<DeploymentPlan, DeployError> {
+    let resolved = resolve_files(profile, inputs).map_err(map_resolve_error);
+    preview_resolved(
+        journal,
+        port,
+        profile,
+        inputs.inventory,
+        installation,
+        data,
+        mode,
+        settings,
+        settings_inputs,
+        resolved.as_ref().map_err(|&error| error),
+    )
+}
+
+/// [`preview_deployment_with_settings`] that also binds reviewed per-file
+/// winners. The candidates stay in priority order; only the selected candidate
+/// becomes each overridden target's source and spelling.
+#[allow(clippy::too_many_arguments)]
+pub fn preview_deployment_with_resolution<J: Journal, P: DeploymentInputs>(
+    journal: &mut J,
+    port: &mut P,
+    profile: &ProfileSnapshot,
+    inventory: Option<[u8; 32]>,
+    installation: &RootIdentity,
+    data: &RootIdentity,
+    mode: DeploymentMode,
+    settings: DeploymentSettings,
+    settings_inputs: Option<SettingsInputs>,
+    resolved: &ResolvedFiles,
+) -> Result<DeploymentPlan, DeployError> {
+    preview_resolved(
+        journal,
+        port,
+        profile,
+        inventory,
+        installation,
+        data,
+        mode,
+        settings,
+        settings_inputs,
+        Ok(resolved),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn preview_resolved<J: Journal, P: DeploymentInputs>(
+    journal: &mut J,
+    port: &mut P,
+    profile: &ProfileSnapshot,
+    inventory: Option<[u8; 32]>,
+    installation: &RootIdentity,
+    data: &RootIdentity,
+    mode: DeploymentMode,
+    settings: DeploymentSettings,
+    settings_inputs: Option<SettingsInputs>,
+    resolved: Result<&ResolvedFiles, DeployError>,
+) -> Result<DeploymentPlan, DeployError> {
     port.use_mode(mode)?;
     port.verify_root(installation, data)?;
     let reviewed_settings = if settings == DeploymentSettings::Full {
@@ -577,19 +635,16 @@ pub fn preview_deployment_with_settings<J: Journal, P: DeploymentInputs>(
         return Err(DeployError::ActiveDeployment);
     }
 
-    let resolved = resolve_files(profile, inputs).map_err(map_resolve_error)?;
+    let resolved = resolved?;
     if resolved.revision != profile.revision {
         return Err(DeployError::StalePlan);
     }
 
     let mut intents = Vec::with_capacity(resolved.entries.len());
-    for entry in resolved.entries {
-        let winner = entry.candidates.last().ok_or(DeployError::StalePlan)?;
+    for entry in &resolved.entries {
+        let winner = entry.winner().ok_or(DeployError::StalePlan)?;
         let bound = port.resolve_target(&entry.target).map_err(map_root_error)?;
-        // The merged target spelling is authoritative for both the destination
-        // and the source lookup; a mod folder may store the same canonical entry
-        // under its own spelling.
-        let source = port.source(winner.mod_id, &entry.target.relative)?;
+        let source = port.source(winner.mod_id, &winner.input.relative)?;
         let original = match port.observe(&bound) {
             Observation::Absent => PreState::Absent,
             Observation::Regular(fingerprint) => PreState::Regular(fingerprint),
@@ -639,7 +694,7 @@ pub fn preview_deployment_with_settings<J: Journal, P: DeploymentInputs>(
     journal.save_plan_full(
         profile.id,
         profile.revision,
-        inputs.inventory,
+        inventory,
         installation.clone(),
         data.clone(),
         settings_roots,

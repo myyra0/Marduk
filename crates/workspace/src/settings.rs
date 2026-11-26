@@ -8,8 +8,9 @@ use std::path::{Path, PathBuf};
 
 use marduk_core::deployment::{SettingsFile, SettingsInputs, SettingsRoots};
 use marduk_core::ids::ProfileId;
-use marduk_core::profiles::ProfileSnapshot;
+use marduk_core::resolve::ResolvedFiles;
 use marduk_core::targets::{RelativePath, RootRole};
+use marduk_core::{profiles::ProfileSnapshot, resolve::ResolvedInputs};
 use marduk_games::GameDefinition;
 use marduk_games::skyrim_se;
 use marduk_storage::operation_journal::SelectedInstallation;
@@ -239,7 +240,8 @@ impl Workspace {
         game: &GameDefinition,
         profile: ProfileId,
         snapshot: &ProfileSnapshot,
-        inputs: &marduk_core::resolve::ResolvedInputs,
+        inputs: &ResolvedInputs,
+        resolved: &ResolvedFiles,
     ) -> Result<(SettingsInputs, Vec<String>), WireError> {
         let paths = self.selected_settings_paths(selected, game)?;
         if let Some(label) = self.settings_shared_label(selected, &paths)? {
@@ -255,7 +257,7 @@ impl Workspace {
         let loadorder = skyrim_se::parse_loadorder(&sources.loadorder).map_err(plugin_error)?;
         let ccc = sources.ccc.as_deref().unwrap_or(&[]);
         let implicit = skyrim_se::implicit_plugins(ccc).map_err(plugin_error)?;
-        let managed = self.managed_plugins(snapshot, inputs)?;
+        let managed = self.managed_plugins(snapshot, inputs, resolved)?;
 
         let live_path = binding
             .resolve_leaf(
@@ -320,15 +322,7 @@ impl Workspace {
         profile_id: u64,
     ) -> Result<(String, Vec<PluginEntry>), WireError> {
         let profile = ProfileId::new(profile_id);
-        let snapshot = self
-            .catalog
-            .named_profile(profile)
-            .map_err(import_error)?
-            .snapshot;
-        let inputs = self
-            .catalog
-            .deployment_inputs(profile)
-            .map_err(import_error)?;
+        let (named, inputs, resolved) = self.resolve_profile_files(profile)?;
         let loadorder_bytes = self
             .catalog
             .read_loadorder(profile_id)
@@ -340,7 +334,7 @@ impl Workspace {
             Err(error) => return Err(io_error("read Skyrim.ccc", &error)),
         };
         let implicit = skyrim_se::implicit_plugins(&ccc).map_err(plugin_error)?;
-        let managed = self.managed_plugins(&snapshot, &inputs)?;
+        let managed = self.managed_plugins(&named.snapshot, &inputs, &resolved)?;
         let rows = skyrim_se::effective_plugins(&loadorder, &managed, &implicit);
         Ok((
             sha256_hex(&loadorder_bytes),
@@ -463,10 +457,9 @@ impl Workspace {
     fn managed_plugins(
         &self,
         snapshot: &ProfileSnapshot,
-        inputs: &marduk_core::resolve::ResolvedInputs,
+        inputs: &ResolvedInputs,
+        resolved: &ResolvedFiles,
     ) -> Result<Vec<skyrim_se::ManagedPlugin>, WireError> {
-        let resolved = marduk_core::resolve::resolve_files(snapshot, inputs)
-            .map_err(|_| WireError::new(Code::StalePlan))?;
         let mut winners: BTreeMap<String, u64> = BTreeMap::new();
         for entry in &resolved.entries {
             if entry.target.root != RootRole::Data || entry.target.relative.as_str().contains('/') {
@@ -475,10 +468,10 @@ impl Workspace {
             if !is_plugin_name(entry.target.relative.as_str()) {
                 continue;
             }
-            if let Some(candidate) = entry.candidates.last() {
+            if let Some(candidate) = entry.winner() {
                 winners.insert(
                     entry.target.relative.as_str().to_ascii_lowercase(),
-                    candidate.mod_id.get(),
+                    candidate.member.get(),
                 );
             }
         }
@@ -497,7 +490,7 @@ impl Workspace {
                     continue;
                 }
                 let key = name.to_ascii_lowercase();
-                if winners.get(&key) != Some(&member.mod_id.get()) || !seen.insert(key) {
+                if winners.get(&key) != Some(&member.id.get()) || !seen.insert(key) {
                     continue;
                 }
                 let path = self.mod_plugin_path(member.mod_id, &target.relative)?;

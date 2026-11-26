@@ -229,6 +229,10 @@ impl<S: FnMut(Progress)> ProgressFeed<S> {
     }
 
     fn emit(&mut self, event: StepEvent) {
+        self.emit_with_counts(event, false);
+    }
+
+    fn emit_with_counts(&mut self, event: StepEvent, counts: bool) {
         let operation = *self.operation.get_or_insert(event.operation);
         if operation != event.operation {
             return;
@@ -241,6 +245,8 @@ impl<S: FnMut(Progress)> ProgressFeed<S> {
             operation_id: decimal(operation.get()),
             sequence: decimal(self.sequence),
             phase: phase.to_owned(),
+            completed: counts.then_some(event.completed),
+            total: counts.then_some(event.total),
         });
     }
 }
@@ -265,6 +271,8 @@ pub struct Workspace {
     installer_sessions: installers::InstallerSessions,
     /// In-memory preview plans; a preview never writes one.
     plans: profiles::ProfilePlans,
+    file_plan: Option<file_index::FileEditPlan>,
+    file_edit_error: Option<WireError>,
 }
 
 impl Workspace {
@@ -284,7 +292,7 @@ impl Workspace {
         let reconciliation = reconciliation(catalog.reconcile().map_err(import_error)?);
         let journal = OperationJournal::open(&app_data).map_err(deploy_error)?;
         let views = PrivateViewStore::open(&app_data).map_err(deploy_error)?;
-        Ok(Self {
+        let mut workspace = Self {
             app_data,
             catalog,
             journal,
@@ -296,7 +304,18 @@ impl Workspace {
             reconciliation,
             installer_sessions: installers::InstallerSessions::default(),
             plans: profiles::ProfilePlans::new(),
-        })
+            file_plan: None,
+            file_edit_error: None,
+        };
+        // An interrupted file-edit batch is restored from its recorded
+        // pre-images before any command is served.
+        let guard = workspace.catalog.lock().map_err(import_error)?;
+        workspace.file_edit_error = workspace
+            .journal
+            .recover_file_edits(&mut workspace.catalog, &guard)
+            .err()
+            .map(import_error);
+        Ok(workspace)
     }
 
     /// Record one native picker result and mint the only handle the renderer
@@ -336,8 +355,7 @@ impl Workspace {
 
     /// Dispatch one write request with an ordered progress sink.
     ///
-    /// Only apply and restore stream, and only they reach this entry; any other
-    /// request is refused so a client cannot wait for hints that never arrive.
+    /// Deployment, restore and file-edit writes stream ordered hints.
     pub fn dispatch_streaming(
         &mut self,
         request: Request,
@@ -353,6 +371,14 @@ impl Workspace {
                 let installation = parse_id(&args.installation_id)?;
                 json(self.restore_with_progress(installation, progress)?)
             }),
+            Op::FileMutationApply => {
+                decode::<FileMutationApplyRequest>(request.args).and_then(|args| {
+                    let mut feed = ProgressFeed::new(progress);
+                    json(
+                        self.file_mutation_apply(args, |event| feed.emit_with_counts(event, true))?,
+                    )
+                })
+            }
             _ => Err(WireError::new(Code::InvalidRequest)),
         };
         match result {
@@ -545,7 +571,7 @@ impl Workspace {
             Op::FileIndex => json(self.file_index(decode(request.args)?)?),
             Op::FileMapExport => json(self.file_map_export(decode(request.args)?)?),
             Op::FileMutationPreview => json(self.file_mutation_preview(decode(request.args)?)?),
-            Op::FileMutationApply => json(self.file_mutation_apply(decode(request.args)?)?),
+            Op::FileMutationApply => json(self.file_mutation_apply(decode(request.args)?, |_| {})?),
             Op::OpenFolder => {
                 let args: OpenFolderArgs = decode(request.args)?;
                 Ok(json(self.open_folder(args)?)?)
@@ -1775,6 +1801,8 @@ mod wire_fixture {
             operation_id: "9223372036854775801".to_owned(),
             sequence: "9007199254741009".to_owned(),
             phase: "applying".to_owned(),
+            completed: None,
+            total: None,
         }
     }
 

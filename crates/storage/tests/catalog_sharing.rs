@@ -66,7 +66,69 @@ fn catalog_and_journal_share_one_schema() {
     let version: i64 = db
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .unwrap();
-    assert_eq!(version, 10);
+    assert_eq!(version, 11);
+}
+
+#[test]
+fn v10_catalog_upgrades_without_replacing_existing_rows() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("catalog.sqlite3");
+    let db = Connection::open(&path).unwrap();
+    for sql in [
+        include_str!("../migrations/0001_library.sql"),
+        include_str!("../migrations/0002_operations.sql"),
+        include_str!("../migrations/0003_deployment_mode.sql"),
+        include_str!("../migrations/0004_private_views.sql"),
+        include_str!("../migrations/0005_usvfs_mode.sql"),
+        include_str!("../migrations/0006_launch_binding.sql"),
+        include_str!("../migrations/0007_plan_settings.sql"),
+        include_str!("../migrations/0008_steam_route.sql"),
+        include_str!("../migrations/0009_settings_roles.sql"),
+        include_str!("../migrations/v2_recovery_proofs.sql"),
+    ] {
+        db.execute_batch(sql).unwrap();
+    }
+    db.execute_batch(
+        "CREATE TABLE catalog_identity (singleton INTEGER PRIMARY KEY, id BLOB NOT NULL) STRICT;
+         INSERT INTO catalog_identity VALUES (1, X'0123456789abcdef0123456789abcdef');
+         INSERT INTO installations (id, selected, location, installation, data, game_key)
+             VALUES (7, 1, X'00', X'01', X'02', 'skyrim_se');
+         INSERT INTO profiles VALUES (13, 7, X'03', 1, 0);
+         INSERT INTO profile_selections VALUES (7, 13);
+         INSERT INTO mods VALUES (23, X'04');
+         UPDATE id_allocator SET high_water = 23 WHERE name = 'mod';
+         PRAGMA user_version = 10;",
+    )
+    .unwrap();
+    drop(db);
+
+    let catalog = Catalog::open(dir.path()).unwrap();
+    assert_eq!(catalog.selected_profile(7).unwrap(), Some(13));
+    let _journal = OperationJournal::open(dir.path()).unwrap();
+    let db = Connection::open(path).unwrap();
+    for (sql, expected) in [
+        ("PRAGMA user_version", 11),
+        ("SELECT count(*) FROM file_edit_steps", 0),
+        (
+            "SELECT count(*) FROM mods WHERE id = 23 AND directory_identity = X'04'",
+            1,
+        ),
+        (
+            "SELECT count(*) FROM installations WHERE id = 7 AND data = X'02'",
+            1,
+        ),
+        (
+            "SELECT count(*) FROM catalog_identity WHERE id = X'0123456789abcdef0123456789abcdef'",
+            1,
+        ),
+        ("SELECT high_water FROM id_allocator WHERE name = 'mod'", 23),
+    ] {
+        assert_eq!(
+            db.query_row(sql, [], |row| row.get::<_, i64>(0)).unwrap(),
+            expected,
+            "{sql}"
+        );
+    }
 }
 
 #[cfg(windows)]

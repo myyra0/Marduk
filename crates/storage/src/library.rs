@@ -66,6 +66,7 @@ mod stage_tests;
 
 const REVISIONS_DIR: &str = "revisions";
 const PAYLOAD_DIR: &str = "payload";
+pub const FILE_RULES_FILE: &str = ".file-rules.json";
 #[cfg(test)]
 const ARCHIVE_FILE: &str = "archive";
 
@@ -1292,11 +1293,49 @@ impl Catalog {
         )?
         .1)
     }
+    /// The same profile, inventory and rule bytes used for a reviewed view.
+    pub fn file_inputs(
+        &self,
+        profile: ProfileId,
+    ) -> Result<(NamedProfile, ResolvedInputs, Option<Vec<u8>>), ImportError> {
+        live_file_inputs(
+            &self.root,
+            &self.root_handle,
+            &self.connection,
+            profile,
+            true,
+        )
+    }
+
+    pub(crate) fn require_file_edit_profile(&mut self, profile: u64) -> Result<(), ImportError> {
+        let directory = self.profile_path_for(profile)?;
+        if read_profile(&directory)
+            .map_err(profile_error)?
+            .value
+            .locked
+        {
+            return Err(ImportError::ProfileLocked);
+        }
+        match std::fs::symlink_metadata(directory.join(GROUP_FILE)) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Ok(_) => Err(ImportError::UnsupportedTarget),
+            Err(_) => Err(ImportError::Io),
+        }
+    }
 
     /// The verified directory of one registered profile.
     pub fn profile_path_for(&mut self, profile_id: u64) -> Result<PathBuf, ImportError> {
         let registration = self.registration(profile_id)?;
         self.profile_directory(&registration)
+    }
+
+    pub fn profile_export_directory(&mut self, profile: u64) -> Result<PathBuf, ImportError> {
+        let path = self.profile_path_for(profile)?;
+        let handle =
+            marduk_platform::effects::open_directory(&path).map_err(|_| ImportError::Io)?;
+        marduk_platform::open_private_child_directory(&handle, "exports")
+            .map_err(|_| ImportError::Io)?;
+        marduk_platform::private_child_path(&handle, "exports").map_err(|_| ImportError::Io)
     }
 
     /// The installation one registered profile belongs to.
@@ -1609,6 +1648,7 @@ impl Catalog {
                  LEFT JOIN deployment_plans AS deploy_plan ON deploy_plan.id = deploy.plan_id \
                  WHERE op.phase NOT IN ('completed', 'rolled_back', 'cancelled') \
                    AND (plan.profile_id = ?1 OR deploy_plan.profile_id = ?1) \
+                 UNION ALL SELECT 1 FROM file_edit_batches WHERE profile_id = ?1 \
                  LIMIT 1",
                 [value],
                 |row| row.get(0),
@@ -3525,6 +3565,25 @@ fn copy_profile_extras(source: &Path, staged: &StagedProfileDir) -> Result<(), P
     Ok(())
 }
 
+/// Publish an independent local export without replacing an existing file.
+pub fn publish_file_map(directory: &Path, bytes: &[u8]) -> Result<PathBuf, ImportError> {
+    let dir = std::path::absolute(directory).map_err(|_| ImportError::InvalidPath)?;
+    marduk_platform::effects::directory_identity(&dir).map_err(|_| ImportError::InvalidPath)?;
+    let handle =
+        marduk_platform::effects::open_directory(&dir).map_err(|_| ImportError::InvalidPath)?;
+    let nonce = crate::profile_files::nonce();
+    let name = format!("file-map-{nonce}.json");
+    let stage = format!(".{name}.tmp");
+    let stage_path = dir.join(&stage);
+    crate::profile_files::write_checked_sibling(&stage_path, bytes).map_err(profile_error)?;
+    if marduk_platform::effects::move_noreplace_in(&handle, &dir, &stage, &name).is_err() {
+        let _ = marduk_platform::effects::discard_document_retain(&handle, &dir, &stage);
+        return Err(ImportError::Io);
+    }
+    marduk_platform::effects::sync_bound_directory(&handle, &dir).map_err(|_| ImportError::Io)?;
+    Ok(dir.join(name))
+}
+
 fn profile_error(error: ProfileFileError) -> ImportError {
     match error {
         ProfileFileError::InvalidProfileFile { path } => ImportError::InvalidProfileFile {
@@ -4406,6 +4465,20 @@ fn live_inputs_of(
     profile: ProfileId,
     enabled_only: bool,
 ) -> Result<(NamedProfile, ResolvedInputs), ImportError> {
+    let (profile, inputs, _) =
+        live_file_inputs(root, root_handle, connection, profile, enabled_only)?;
+    Ok((profile, inputs))
+}
+
+type FileInputs = (NamedProfile, ResolvedInputs, Option<Vec<u8>>);
+
+fn live_file_inputs(
+    root: &Path,
+    root_handle: &File,
+    connection: &Connection,
+    profile: ProfileId,
+    enabled_only: bool,
+) -> Result<FileInputs, ImportError> {
     let row = connection
         .query_row(
             "SELECT id, installation_id, directory_identity, is_default \
@@ -4470,6 +4543,26 @@ fn live_inputs_of(
     let inventory =
         crate::mod_folders::read_inventory(root_handle, &registered).map_err(mod_folder_error)?;
     let ModInventory { manifests, seal } = inventory;
+    let rules_path = directory.join(FILE_RULES_FILE);
+    let rules = if enabled_only {
+        match std::fs::symlink_metadata(&rules_path) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+            Err(_) => return Err(ImportError::Io),
+            Ok(_) => Some(crate::profile_files::read_checked(&rules_path).map_err(profile_error)?),
+        }
+    } else {
+        None
+    };
+    let seal = match &rules {
+        None => seal,
+        Some(bytes) => {
+            let mut digest = Sha256::new();
+            digest.update(b"marduk-file-rules-v1");
+            digest.update(seal);
+            digest.update(bytes);
+            digest.finalize().into()
+        }
+    };
     Ok((
         named_profile(
             profile,
@@ -4480,5 +4573,6 @@ fn live_inputs_of(
             manifests,
             inventory: Some(seal),
         },
+        rules,
     ))
 }

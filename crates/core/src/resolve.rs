@@ -75,12 +75,33 @@ pub enum FileResolutionError {
     IneligibleOverride { index: usize },
 }
 
+/// One enabled member's exact loose contribution to omit.
+pub type FileExclusion = (MemberId, ModId, TargetFile);
+
 pub fn resolve_files_with_overrides(
     profile: &ProfileSnapshot,
     inputs: &ResolvedInputs,
     overrides: &[FileOverride],
 ) -> Result<ResolvedFiles, FileResolutionError> {
-    let mut resolved = resolve_files(profile, inputs).map_err(FileResolutionError::Resolve)?;
+    resolve_files_with_rules(profile, inputs, overrides, &[], |_| false)
+}
+
+pub fn resolve_files_with_rules(
+    profile: &ProfileSnapshot,
+    inputs: &ResolvedInputs,
+    overrides: &[FileOverride],
+    exclusions: &[FileExclusion],
+    blocked: impl Fn(&TargetFile) -> bool,
+) -> Result<ResolvedFiles, FileResolutionError> {
+    let mut resolved = resolve_eligible(profile, inputs, |member, mod_id, target| {
+        !blocked(target)
+            && !exclusions.iter().any(|(owner, installed, file)| {
+                (*owner, *installed) == (member, mod_id)
+                    && file.root == target.root
+                    && file.relative == target.relative
+            })
+    })
+    .map_err(FileResolutionError::Resolve)?;
     let mut seen = BTreeSet::new();
     for (index, choice) in overrides.iter().enumerate() {
         let refused = FileResolutionError::IneligibleOverride { index };
@@ -146,6 +167,14 @@ pub fn resolve_files(
     profile: &ProfileSnapshot,
     inputs: &ResolvedInputs,
 ) -> Result<ResolvedFiles, ResolveError> {
+    resolve_eligible(profile, inputs, |_, _, _| true)
+}
+
+fn resolve_eligible(
+    profile: &ProfileSnapshot,
+    inputs: &ResolvedInputs,
+    eligible: impl Fn(MemberId, ModId, &TargetFile) -> bool,
+) -> Result<ResolvedFiles, ResolveError> {
     let mut seen = BTreeSet::new();
     for member in &profile.members {
         if !seen.insert(member.id) {
@@ -186,6 +215,9 @@ pub fn resolve_files(
     let mut groups: BTreeMap<CanonicalTarget, Group> = BTreeMap::new();
     for (member, manifest) in &manifests {
         for target in *manifest {
+            if !eligible(member.id, member.mod_id, target) {
+                continue;
+            }
             let key = CanonicalTarget::of(target);
             let group = groups.entry(key).or_insert_with(|| Group {
                 target: target.clone(),
