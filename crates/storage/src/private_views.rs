@@ -14,7 +14,7 @@ use marduk_core::deployment::DeployError;
 use marduk_core::root_identity::{NativeIdentity, RootIdentity};
 use marduk_platform::steam::ProtonRoute;
 use marduk_platform::{GateError, WriterGate, WriterGuard};
-use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
+use rusqlite::{params, Connection, OpenFlags, OptionalExtension, TransactionBehavior};
 
 use crate::operation_journal::{
     decode_identity_blob, decode_locator, decode_root, encode_identity_blob, encode_locator,
@@ -233,13 +233,13 @@ impl PrivateViewStore {
         let path = catalog.path(&root_handle).map_err(|_| DeployError::Io)?;
         let mut connection = Connection::open_with_flags(&path, OpenFlags::default())
             .map_err(|_| DeployError::Io)?;
-        catalog.verify(&root_handle).map_err(|_| DeployError::Io)?;
-        crate::library::verify_root_path(app_data, &root_handle).map_err(|_| DeployError::Io)?;
+        crate::schema::verify_pinned(app_data, &root_handle, &catalog)
+            .map_err(|_| DeployError::Io)?;
 
         let _guard = gate.try_lock().map_err(gate_error)?;
         crate::schema::prepare(&mut connection).map_err(|_| DeployError::Io)?;
-        catalog.verify(&root_handle).map_err(|_| DeployError::Io)?;
-        crate::library::verify_root_path(app_data, &root_handle).map_err(|_| DeployError::Io)?;
+        crate::schema::verify_pinned(app_data, &root_handle, &catalog)
+            .map_err(|_| DeployError::Io)?;
 
         Ok(Self {
             root: app_data.to_path_buf(),

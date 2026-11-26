@@ -16,10 +16,10 @@ use marduk_core::deployment::{
 };
 use marduk_core::ids::{ProfileId, ProfileRevision};
 use marduk_core::recovery::{
-    Artifact, BackupRef, BackupSlot, CapturePhase, CaptureRecord, CaptureSource, Claim, Evidence,
-    Finalize, GenerationRecord, Journal, Observation, PreImage, PreparedStep, RootState, StageRef,
-    StepDirection, StepOutput, StepPhase, StepRecord, StepSpec, matches_post, matches_pre,
-    matches_step_state,
+    matches_post, matches_pre, matches_step_state, Artifact, BackupRef, BackupSlot, CapturePhase,
+    CaptureRecord, CaptureSource, Claim, Evidence, Finalize, GenerationRecord, Journal,
+    Observation, PreImage, PreparedStep, RootState, StageRef, StepDirection, StepOutput, StepPhase,
+    StepRecord, StepSpec,
 };
 use marduk_core::root_identity::{
     FileMetadata, Fingerprint, NativeIdentity, RootError, RootIdentity, UnsupportedReason,
@@ -27,7 +27,7 @@ use marduk_core::root_identity::{
 use marduk_core::targets::{RelativePath, RootRole, TargetFile};
 use marduk_platform::{GateError, WriterGate, WriterGuard};
 use rusqlite::{
-    Connection, OpenFlags, OptionalExtension, Transaction, TransactionBehavior, params,
+    params, Connection, OpenFlags, OptionalExtension, Transaction, TransactionBehavior,
 };
 use sha2::{Digest, Sha256};
 
@@ -93,13 +93,13 @@ impl OperationJournal {
         // `marduk_platform::PrivateFile`.
         let mut connection = Connection::open_with_flags(&path, OpenFlags::default())
             .map_err(|_| DeployError::Io)?;
-        catalog.verify(&root_handle).map_err(|_| DeployError::Io)?;
-        crate::library::verify_root_path(app_data, &root_handle).map_err(|_| DeployError::Io)?;
+        crate::schema::verify_pinned(app_data, &root_handle, &catalog)
+            .map_err(|_| DeployError::Io)?;
 
         let _guard = gate.try_lock().map_err(gate_error)?;
         crate::schema::prepare(&mut connection).map_err(|_| DeployError::Io)?;
-        catalog.verify(&root_handle).map_err(|_| DeployError::Io)?;
-        crate::library::verify_root_path(app_data, &root_handle).map_err(|_| DeployError::Io)?;
+        crate::schema::verify_pinned(app_data, &root_handle, &catalog)
+            .map_err(|_| DeployError::Io)?;
 
         Ok(Self {
             root: app_data.to_path_buf(),

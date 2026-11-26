@@ -2,6 +2,8 @@
 //! seed rows. Both the library catalog and the operation journal open the same
 //! `catalog.sqlite3` through this module.
 
+use std::fs::File;
+use std::path::Path;
 use std::time::Duration;
 
 use rusqlite::{Connection, TransactionBehavior};
@@ -62,6 +64,17 @@ pub(crate) fn prepare(connection: &mut Connection) -> Result<[u8; 16], SchemaErr
     transaction.commit()?;
     verify_pragmas(connection)?;
     Ok(id)
+}
+
+/// Re-prove the catalog leaf and the pinned root after SQLite opened the
+/// pathname itself, and again after [`prepare`] ran on the live connection.
+pub(crate) fn verify_pinned(
+    root: &Path,
+    root_handle: &File,
+    catalog: &marduk_platform::PrivateFile,
+) -> Result<(), marduk_core::root_identity::RootError> {
+    catalog.verify(root_handle)?;
+    crate::library::verify_root_path(root, root_handle)
 }
 
 /// Whether this file is a catalog this build may own.

@@ -173,19 +173,13 @@ impl Catalog {
         // `docs/contracts/m1-recovery.md` (catalog file containment).
         let mut connection = Connection::open_with_flags(&catalog_path, OpenFlags::default())
             .map_err(storage_error)?;
-        catalog
-            .verify(&root_handle)
+        crate::schema::verify_pinned(root, &root_handle, &catalog)
             .map_err(|_| ImportError::Storage)?;
-        // The SQLite pathname cannot consume the descriptor, so re-prove that
-        // it still names the pinned directory after the open.
-        verify_root_path(root, &root_handle).map_err(|_| ImportError::Storage)?;
         // A previous layout is refused here, before any directory is created or
         // the connection is configured. The refused tree keeps its bytes.
         let id = crate::schema::prepare(&mut connection).map_err(|_| ImportError::Storage)?;
-        catalog
-            .verify(&root_handle)
+        crate::schema::verify_pinned(root, &root_handle, &catalog)
             .map_err(|_| ImportError::Storage)?;
-        verify_root_path(root, &root_handle).map_err(|_| ImportError::Storage)?;
 
         // Private staging, editable profile documents and direct mod folders are
         // app-owned siblings under the same pinned root.
