@@ -120,6 +120,8 @@ pub struct NativeEffects {
     locator: PathBuf,
     layout: GameLayout,
     binding: InstallationBinding,
+    #[cfg(target_os = "linux")]
+    preview_parents: Option<Vec<(RelativePath, RootIdentity)>>,
     /// The recorded publication mode. Effects branch on it; a plan or operation
     /// for another mode is refused instead of substituted.
     mode: DeploymentMode,
@@ -245,6 +247,8 @@ impl NativeEffects {
             locator: locator.to_path_buf(),
             layout,
             binding,
+            #[cfg(target_os = "linux")]
+            preview_parents: None,
             mode,
             effects: effects_directory,
             private,
@@ -260,6 +264,16 @@ impl NativeEffects {
             settings: None,
             roles: BTreeMap::new(),
         })
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn record_preview_parents(&mut self) {
+        self.preview_parents = Some(Vec::new());
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn take_preview_parents(&mut self) -> Option<Vec<(RelativePath, RootIdentity)>> {
+        self.preview_parents.take()
     }
 
     /// Borrow the proof seams. Only tests call this.
@@ -2448,7 +2462,12 @@ impl DeploymentInputs for NativeEffects {
         }
         self.binding.verify()?;
         #[cfg(target_os = "linux")]
-        let resolved = marduk_platform::resolve_or_create_parent(&self.binding, &target.relative)?;
+        let resolved = match &mut self.preview_parents {
+            Some(created) => self
+                .binding
+                .resolve_preview_target(&target.relative, created)?,
+            None => marduk_platform::resolve_or_create_parent(&self.binding, &target.relative)?,
+        };
         #[cfg(not(target_os = "linux"))]
         let resolved = marduk_platform::resolve_existing_parent(&self.binding, &target.relative)?;
         Ok(BoundTarget {

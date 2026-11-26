@@ -1,10 +1,8 @@
 //! Deployment preview, apply, restore and recovery handlers.
 
-use std::{
-    collections::BTreeSet,
-    path::{Path, PathBuf},
-    sync::{Mutex, OnceLock},
-};
+use std::path::Path;
+#[cfg(target_os = "linux")]
+use std::{collections::BTreeSet, path::PathBuf, sync::Mutex};
 
 use marduk_core::deployment::{
     DeployError, DeploymentMode, DeploymentSettings, IntentPayload, OperationId, OperationKind,
@@ -12,8 +10,10 @@ use marduk_core::deployment::{
 };
 use marduk_core::ids::{ProfileId, ProfileRevision};
 use marduk_core::recovery::{BackupSlot, CopyEffects, Journal, StepDirection};
-use marduk_core::root_identity::{NativeIdentity, RootError, RootIdentity};
-use marduk_core::targets::{RelativePath, RootRole};
+use marduk_core::root_identity::{NativeIdentity, RootIdentity};
+use marduk_core::targets::RootRole;
+#[cfg(target_os = "linux")]
+use marduk_core::{deployment::DeploymentPlan, targets::RelativePath};
 use marduk_games::{GameDefinition, GameTarget};
 use marduk_platform::{DeploymentOwner, InstallationBinding};
 use marduk_storage::native_effects::NativeEffects;
@@ -29,40 +29,99 @@ use super::{
     physical_unsupported, root_error, unsupported_effect,
 };
 
+#[cfg(target_os = "linux")]
 struct PreviewParents {
     app: PathBuf,
     plan: PlanId,
     data: RootIdentity,
     referenced: BTreeSet<String>,
-    created: Vec<(String, RootIdentity)>,
+    created: Vec<(RelativePath, RootIdentity)>,
 }
 
-fn preview_paths() -> &'static Mutex<Vec<PreviewParents>> {
-    static PATHS: OnceLock<Mutex<Vec<PreviewParents>>> = OnceLock::new();
-    PATHS.get_or_init(|| Mutex::new(Vec::new()))
+// Once a live reference is lost, later previews cannot make cleanup safe again.
+#[cfg(target_os = "linux")]
+static PREVIEW_PARENTS: Mutex<Option<Vec<PreviewParents>>> = Mutex::new(Some(Vec::new()));
+
+#[cfg(target_os = "linux")]
+fn remember_preview_parents(
+    registry: &mut Option<Vec<PreviewParents>>,
+    app: &Path,
+    plan: &DeploymentPlan,
+    created: Option<Vec<(RelativePath, RootIdentity)>>,
+) {
+    const MAX_PREVIEWS: usize = 32;
+    const MAX_PARENTS: usize = 4096;
+    const MAX_PATH_BYTES: usize = 1024 * 1024;
+
+    let Some(records) = registry.as_mut() else {
+        return;
+    };
+    let Some(created) = created else {
+        *registry = None;
+        return;
+    };
+    let bytes = created
+        .iter()
+        .map(|(path, _)| path.as_str().len())
+        .fold(0, usize::saturating_add);
+    let Some(mut budget) = MAX_PATH_BYTES
+        .checked_sub(bytes)
+        .filter(|_| created.len() <= MAX_PARENTS)
+    else {
+        *registry = None;
+        return;
+    };
+    let mut referenced = BTreeSet::new();
+    for intent in &plan.intents {
+        if intent.target.target.root != RootRole::Data {
+            continue;
+        }
+        let mut path = intent.target.target.relative.as_str();
+        while let Some((parent, _)) = path.rsplit_once('/') {
+            if !referenced.insert(parent.to_ascii_lowercase()) {
+                break;
+            }
+            if referenced.len() > MAX_PARENTS || parent.len() > budget {
+                *registry = None;
+                return;
+            }
+            budget -= parent.len();
+            path = parent;
+        }
+    }
+    if referenced.is_empty() {
+        return;
+    }
+    if records.len() == MAX_PREVIEWS {
+        *registry = None;
+        return;
+    }
+    records.push(PreviewParents {
+        app: app.to_path_buf(),
+        plan: plan.id,
+        data: plan.data.clone(),
+        referenced,
+        created,
+    });
 }
 
-fn resolve_preview_parent<'a>(
-    binding: &'a InstallationBinding,
-    directory: &str,
-) -> Result<marduk_platform::ResolvedTarget<'a>, RootError> {
-    // The native resolver verifies directories in the parent chain, not the leaf.
-    let probe = RelativePath::parse(&format!("{directory}/.marduk-preview-parent"))
-        .map_err(|_| RootError::OutsideBoundary)?;
-    marduk_platform::resolve_existing_parent(binding, &probe)
-}
-
+#[cfg(target_os = "linux")]
 fn forget_preview_parents(app: &Path, plan: PlanId) {
-    preview_paths()
-        .lock()
-        .unwrap_or_else(|poison| poison.into_inner())
-        .retain(|entry| !(entry.app == app && entry.plan == plan));
+    if let Ok(mut registry) = PREVIEW_PARENTS.lock()
+        && let Some(records) = registry.as_mut()
+    {
+        records.retain(|entry| !(entry.app == app && entry.plan == plan));
+    }
 }
 
+#[cfg(target_os = "linux")]
 fn cleanup_preview_parents(app: &Path, plan: PlanId, binding: &InstallationBinding) {
-    let mut paths = preview_paths()
-        .lock()
-        .unwrap_or_else(|poison| poison.into_inner());
+    let Ok(mut registry) = PREVIEW_PARENTS.lock() else {
+        return;
+    };
+    let Some(paths) = registry.as_mut() else {
+        return;
+    };
     let data = binding.identities().1;
     let Some(index) = paths
         .iter()
@@ -71,20 +130,16 @@ fn cleanup_preview_parents(app: &Path, plan: PlanId, binding: &InstallationBindi
         return;
     };
     let mut created = paths.swap_remove(index).created;
-    created.sort_by_key(|(path, _)| std::cmp::Reverse(path.bytes().filter(|b| *b == b'/').count()));
+    created.sort_by_key(|(path, _)| {
+        std::cmp::Reverse(path.as_str().bytes().filter(|b| *b == b'/').count())
+    });
     for (directory, identity) in created {
-        if paths
+        let key = directory.as_str().to_ascii_lowercase();
+        if !paths
             .iter()
-            .any(|entry| &entry.data == data && entry.referenced.contains(&directory))
+            .any(|entry| &entry.data == data && entry.referenced.contains(&key))
         {
-            continue;
-        }
-        if let Ok(resolved) = resolve_preview_parent(binding, &directory)
-            && resolved.parent_identity() == &identity
-            && let Some(path) = resolved.public_path().parent()
-        {
-            // Like other native checks, this does not lock out a same-privilege rename.
-            let _ = std::fs::remove_dir(path);
+            let _ = binding.remove_preview_parent(&directory, &identity);
         }
     }
 }
@@ -270,31 +325,13 @@ impl Workspace {
         } else {
             (None, Vec::new())
         };
-        let mut referenced = BTreeSet::new();
-        for entry in &resolved.entries {
-            if entry.target.root != RootRole::Data {
-                continue;
-            }
-            let mut path = entry.target.relative.as_str();
-            while let Some((parent, _)) = path.rsplit_once('/') {
-                if !referenced.insert(parent.to_ascii_lowercase()) {
-                    break;
-                }
-                path = parent;
-            }
+        // Keep cleanup from running between native resolution and registration.
+        #[cfg(target_os = "linux")]
+        let mut tracking = PREVIEW_PARENTS.lock().ok();
+        #[cfg(target_os = "linux")]
+        if tracking.as_deref().is_some_and(Option::is_some) {
+            port.record_preview_parents();
         }
-        // The native preview is the sole writer between these two Data walks.
-        // In particular, an existing parent with alternate casing is not missing.
-        let missing: Vec<_> = referenced
-            .iter()
-            .filter(|path| {
-                matches!(
-                    resolve_preview_parent(binding, path),
-                    Err(RootError::MissingParent)
-                )
-            })
-            .cloned()
-            .collect();
         let plan = marduk_core::deployment::preview_deployment_with_resolution(
             &mut self.journal,
             &mut port,
@@ -308,6 +345,12 @@ impl Workspace {
             &resolved,
         )
         .map_err(deploy_error)?;
+        #[cfg(target_os = "linux")]
+        if let Some(ref mut registry) = tracking {
+            remember_preview_parents(registry, &self.app_data, &plan, port.take_preview_parents());
+        }
+        #[cfg(target_os = "linux")]
+        drop(tracking);
         let files = plan
             .intents
             .iter()
@@ -363,28 +406,6 @@ impl Workspace {
                 RootRole::Data => {}
             }
         }
-        if !referenced.is_empty() {
-            let created = missing
-                .into_iter()
-                .filter_map(|path| {
-                    let identity = resolve_preview_parent(binding, &path)
-                        .ok()?
-                        .parent_identity()
-                        .clone();
-                    Some((path, identity))
-                })
-                .collect();
-            preview_paths()
-                .lock()
-                .unwrap_or_else(|poison| poison.into_inner())
-                .push(PreviewParents {
-                    app: self.app_data.clone(),
-                    plan: plan.id,
-                    data: selected.data,
-                    referenced,
-                    created,
-                });
-        }
         Ok(Preview {
             id: Some(decimal(plan.id.get())),
             profile_id: decimal(plan.profile.get()),
@@ -413,6 +434,7 @@ impl Workspace {
         let mut feed = ProgressFeed::new(progress);
         // A recorded claim is a durable answer, independent of the live root.
         if let Some(status) = self.journal.claimed(plan).map_err(deploy_error)? {
+            #[cfg(target_os = "linux")]
             forget_preview_parents(&self.app_data, plan);
             if let Some(event) = StepEvent::terminal(&status) {
                 feed.emit(event);
@@ -427,6 +449,7 @@ impl Workspace {
         self.marker_owner(&binding)?;
         self.require_native_effects(&selected, &binding)?;
         let result = self.apply_reviewed_deploy(plan, &selected, &binding, &mut feed);
+        #[cfg(target_os = "linux")]
         if matches!(&result, Err(error) if error.code == Code::StalePlan)
             && matches!(self.journal.claimed(plan), Ok(None))
             && self
@@ -501,6 +524,7 @@ impl Workspace {
         );
         self.clear_marker_if_idle(binding, selected)?;
         let status = committed.map_err(deploy_error)?;
+        #[cfg(target_os = "linux")]
         forget_preview_parents(&self.app_data, plan);
         Ok(self.operation_with_reports(status, &mut port))
     }

@@ -28,8 +28,8 @@ use crate::{
     Code, FileBlacklistKind, FileBlacklistMatch, FileIndexRequest, FileIndexRow, FileIndexScope,
     FileIndexView, FileMap, FileMapExport, FileMapExportRequest, FileMapRow, FileMutation,
     FileMutationApplied, FileMutationApplyRequest, FileMutationPreview, FileMutationPreviewRequest,
-    FileOriginDto, FileRequirement, ModFile, Role, Target, WireError, Workspace, decimal, hex,
-    import_error, parse_id,
+    FileOriginDto, FileRequirement, InvalidFileRule, ModFile, Role, Target, WireError, Workspace,
+    decimal, hex, import_error, parse_id,
 };
 
 pub(crate) struct FileEditPlan {
@@ -501,11 +501,12 @@ impl Workspace {
         let installation = parse_id(&args.scope.installation_id)?;
         let profile = parse_id(&args.scope.profile_id)?;
         let inputs = self.scoped_inputs(installation, profile)?;
-        let current = current_scope(&inputs, installation)?;
+        let (valid, invalid) = classify_overrides(&inputs)?;
+        let current = inputs.scope(installation, inputs.rules.effective_digest(&valid)?);
         if current != args.scope {
             return Err(stale());
         }
-        let edits = review_edits(inputs, &args.changes)?;
+        let edits = review_edits(inputs, &args.changes, invalid)?;
         self.ensure_sources_idle(&edits)?;
         let bindings = self
             .catalog
@@ -583,6 +584,7 @@ impl Workspace {
 fn review_edits(
     mut inputs: FileInputs,
     changes: &[FileMutation],
+    mut previously_invalid: Vec<InvalidFileRule>,
 ) -> Result<Vec<FileEdit>, WireError> {
     if changes.is_empty() {
         return Err(WireError::new(Code::InvalidRequest));
@@ -659,16 +661,16 @@ fn review_edits(
         }
     }
     if rules_changed {
-        let eligible = inputs
-            .rules
-            .resolve_with(&inputs.named, &inputs.inputs, &[])?;
-        // Unchanged choices can become invalid; they remain visible for repair.
-        for (target, origin) in &inputs.rules.overrides {
-            if selected.contains(&target.path.to_ascii_lowercase())
-                && !override_is_eligible(&inputs, &eligible, target, origin)
-            {
+        let (_, invalid) = classify_overrides(&inputs)?;
+        for rule in invalid {
+            if selected.contains(&rule.target.path.to_ascii_lowercase()) {
                 return Err(stale());
             }
+            let index = previously_invalid
+                .iter()
+                .position(|previous| *previous == rule)
+                .ok_or_else(stale)?;
+            previously_invalid.swap_remove(index);
         }
         edits.push(FileEdit {
             mod_id: None,
@@ -685,7 +687,7 @@ fn review_edits(
 
 fn classify_overrides(
     inputs: &FileInputs,
-) -> Result<(Vec<(Target, ModFile)>, Vec<crate::InvalidFileRule>), WireError> {
+) -> Result<(Vec<(Target, ModFile)>, Vec<InvalidFileRule>), WireError> {
     let eligible = inputs
         .rules
         .resolve_with(&inputs.named, &inputs.inputs, &[])?;
@@ -698,7 +700,7 @@ fn classify_overrides(
         {
             valid.push((target.clone(), origin.clone()));
         } else {
-            invalid.push(crate::InvalidFileRule {
+            invalid.push(InvalidFileRule {
                 target: target.clone(),
                 origin: origin.clone(),
             });

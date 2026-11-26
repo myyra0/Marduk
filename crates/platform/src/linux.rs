@@ -428,7 +428,7 @@ pub(crate) fn resolve_existing_parent<'a>(
     binding: &'a Binding,
     path: &RelativePath,
 ) -> Result<ResolvedTarget<'a>, RootError> {
-    resolve_parent(binding, path, MissingParentPolicy::Refuse)
+    resolve_parent(binding, path, MissingParentPolicy::Refuse, None)
 }
 
 /// Resolve a target, creating missing empty parent directories beneath the
@@ -438,13 +438,56 @@ pub(crate) fn resolve_or_create_parent<'a>(
     binding: &'a Binding,
     path: &RelativePath,
 ) -> Result<ResolvedTarget<'a>, RootError> {
-    resolve_parent(binding, path, MissingParentPolicy::Create)
+    resolve_parent(binding, path, MissingParentPolicy::Create, None)
+}
+
+impl crate::InstallationBinding {
+    /// Resolve a preview target and capture parent identities from successful
+    /// mkdirs in this walk, not from a later scan of the destination.
+    pub fn resolve_preview_target(
+        &self,
+        path: &RelativePath,
+        created: &mut Vec<(RelativePath, RootIdentity)>,
+    ) -> Result<crate::ResolvedTarget<'_>, RootError> {
+        resolve_parent(
+            &self.inner,
+            path,
+            MissingParentPolicy::Create,
+            Some(created),
+        )
+        .map(|inner| crate::ResolvedTarget { inner })
+    }
+
+    /// Attempt to remove one empty, previously recorded parent inside Data.
+    pub fn remove_preview_parent(
+        &self,
+        path: &RelativePath,
+        identity: &RootIdentity,
+    ) -> Result<(), RootError> {
+        let resolved = resolve_existing_parent(&self.inner, path)?;
+        let parent = resolved.parents.parent();
+        let directory = open_component(parent, &resolved.leaf)?;
+        let stat = statx_fd(&directory)?;
+        ensure_within(&self.inner.data, &directory, &stat)?;
+        if &RootIdentity::from_adapter_evidence(identity_from(&directory, &stat)?) != identity {
+            return Err(RootError::TargetUnavailable);
+        }
+        resolved.check_chain()?;
+        check_directory(parent, resolved.leaf.as_ref(), &directory, OPEN_RESOLVE)?;
+        let name = CString::new(resolved.leaf()).map_err(|_| RootError::Io)?;
+        // The kernel checks emptiness, but unlinkat still takes a name, not an inode.
+        if unsafe { libc::unlinkat(parent.as_raw_fd(), name.as_ptr(), libc::AT_REMOVEDIR) } != 0 {
+            return Err(RootError::Io);
+        }
+        Ok(())
+    }
 }
 
 fn resolve_parent<'a>(
     binding: &'a Binding,
     path: &RelativePath,
     missing: MissingParentPolicy,
+    mut created: Option<&mut Vec<(RelativePath, RootIdentity)>>,
 ) -> Result<ResolvedTarget<'a>, RootError> {
     let mut components: Vec<&str> = path.as_str().split('/').collect();
     let leaf_planned = components.pop().expect("validated path has a component");
@@ -453,14 +496,19 @@ fn resolve_parent<'a>(
         DirectoryChain::new(binding.data.file.try_clone().map_err(|_| RootError::Io)?);
     let mut parent_identity = binding.data.identity.clone();
 
+    let mut prefix_len = 0;
     for component in components {
+        prefix_len += component.len() + usize::from(prefix_len != 0);
         let parent = parents.parent();
+        let mut made_here = false;
         let name = match single_match(parent, component) {
             Ok(name) => name,
             Err(RootError::MissingParent) if missing == MissingParentPolicy::Create => {
                 let name = CString::new(component).map_err(|_| RootError::Io)?;
-                let made = unsafe { libc::mkdirat(parent.as_raw_fd(), name.as_ptr(), 0o755) };
-                if made != 0 {
+                made_here = unsafe { libc::mkdirat(parent.as_raw_fd(), name.as_ptr(), 0o755) } == 0;
+                if made_here {
+                    component.to_owned()
+                } else {
                     let error = io::Error::last_os_error();
                     if error.raw_os_error() != Some(libc::EEXIST) {
                         return Err(match error.raw_os_error() {
@@ -469,12 +517,14 @@ fn resolve_parent<'a>(
                             _ => RootError::Io,
                         });
                     }
+                    single_match(parent, component)?
                 }
-                single_match(parent, component)?
             }
             Err(error) => return Err(error),
         };
-        reject_link(parent, &name)?;
+        if !made_here {
+            reject_link(parent, &name)?;
+        }
         let opened = open_component(parent, &name)?;
         let stx = statx_fd(&opened)?;
         if stx.stx_mode as u32 & libc::S_IFMT != libc::S_IFDIR {
@@ -483,6 +533,16 @@ fn resolve_parent<'a>(
         ensure_within(&binding.data, &opened, &stx)?;
 
         parent_identity = RootIdentity::from_adapter_evidence(identity_from(&opened, &stx)?);
+        if made_here {
+            if single_match(parent, component)? != name {
+                return Err(RootError::TargetUnavailable);
+            }
+            if let Some(created) = created.as_deref_mut() {
+                let directory = RelativePath::parse(&path.as_str()[..prefix_len])
+                    .map_err(|_| RootError::OutsideBoundary)?;
+                created.push((directory, parent_identity.clone()));
+            }
+        }
         parents.children.push((name.into(), opened));
     }
 
