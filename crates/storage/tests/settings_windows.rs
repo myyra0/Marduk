@@ -17,18 +17,23 @@
 
 use std::fs;
 use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use marduk_core::deployment::{
-    DeploymentInputs, DeploymentMode, OperationId, PreState, SettingsDigest, SettingsRead,
-    SettingsRoots,
+    DeploymentInputs, DeploymentMode, DeploymentSettings, OperationId, Phase, PreState,
+    SettingsDigest, SettingsFile, SettingsInputs, SettingsRead, SettingsRoots, commit_deployment,
+    preview_deployment_with_settings, restore,
 };
 use marduk_core::ids::ProfileId;
 use marduk_core::recovery::{
     CopyEffects, EffectOutcome, Observation, PreImage, StepDirection, StepOutput, StepSpec,
+    recover_pending,
 };
 use marduk_core::root_identity::{GameLayout, NativeIdentity, RootIdentity};
 use marduk_core::targets::{RelativePath, RootRole, TargetFile};
+use marduk_storage::Catalog;
 use marduk_storage::native_effects::NativeEffects;
+use marduk_storage::operation_journal::OperationJournal;
 use sha2::{Digest, Sha256};
 
 const LAYOUT: GameLayout = GameLayout {
@@ -503,5 +508,203 @@ fn settings_windows_two_volumes() {
         fs::read(&replaced).unwrap(),
         b"seeded-profile\n",
         "the replaced profile copy must be retained byte-identical"
+    );
+}
+
+static RESTORE_EFFECTS: AtomicUsize = AtomicUsize::new(0);
+
+fn panic_third_restore_effect() {
+    if RESTORE_EFFECTS.fetch_add(1, Ordering::SeqCst) == 2 {
+        panic!("proof restore cut");
+    }
+}
+
+fn settings_file(role: RootRole, leaf: &str, bytes: &[u8]) -> SettingsFile {
+    SettingsFile {
+        role,
+        relative: RelativePath::parse(leaf).unwrap(),
+        sha256: Sha256::digest(bytes).into(),
+        len: bytes.len() as u64,
+        bytes: bytes.to_vec(),
+    }
+}
+
+/// The composed plan/generation and the restore save-back ordering on the same
+/// two-volume fixture. This drives the core preview, journal and Copy adapter
+/// directly: the client route has no physical Windows mode and this is not one.
+#[test]
+#[ignore = "requires a Windows host with a D: volume"]
+fn settings_windows_composed_capture_restore() {
+    let settings_root = tempfile::tempdir().expect("writable C: temp");
+    let app = tempfile::tempdir().expect("writable C: temp");
+    let game_root = tempfile::tempdir_in(r"D:\").expect("a D: volume");
+    let settings_path = settings_root.path().to_string_lossy().to_ascii_lowercase();
+    let app_path = app.path().to_string_lossy().to_ascii_lowercase();
+    let game_path = game_root.path().to_string_lossy().to_ascii_lowercase();
+    assert!(
+        settings_path.starts_with("c:"),
+        "settings on C: ({settings_path})"
+    );
+    assert!(app_path.starts_with("c:"), "app data on C: ({app_path})");
+    assert!(
+        game_path.starts_with("d:"),
+        "game fixture on D: ({game_path})"
+    );
+
+    let game = game_root.path().join("Skyrim Special Edition");
+    let plugins = settings_root.path().join("PluginSettings");
+    let ini = settings_root.path().join("GameIni");
+    fs::create_dir_all(game.join("Data")).unwrap();
+    fs::write(game.join("SkyrimSE.exe"), b"").unwrap();
+    fs::create_dir_all(&plugins).unwrap();
+    fs::create_dir_all(&ini).unwrap();
+    fs::write(plugins.join("plugins.txt"), b"# original list\n*Live.esp\n").unwrap();
+    fs::write(ini.join("Skyrim.ini"), b"original-one\n").unwrap();
+    fs::write(ini.join("SkyrimPrefs.ini"), b"original-two\n").unwrap();
+
+    let binding = marduk_platform::bind_installation(&game, &LAYOUT).unwrap();
+    let (installation, data) = binding.identities();
+    let installation = installation.clone();
+    let data = data.clone();
+    drop(binding);
+    let mut journal = OperationJournal::open(app.path()).unwrap();
+    let selected = journal
+        .select_verified_game_installation(&game, "skyrim_se", None, &installation, &data)
+        .unwrap();
+    let mut catalog = Catalog::open(app.path()).unwrap();
+    let view = catalog
+        .create_profile(
+            selected.id,
+            "Default",
+            &[
+                ("Skyrim.ini".to_owned(), b"profile-one\n".to_vec()),
+                ("SkyrimPrefs.ini".to_owned(), b"profile-two\n".to_vec()),
+            ],
+        )
+        .unwrap();
+    let profile_id = ProfileId::new(view.header.id);
+    let profile = catalog.snapshot(profile_id).unwrap();
+    let inputs = catalog.deployment_inputs(profile_id).unwrap();
+    drop(catalog);
+
+    let paths = marduk_platform::steam::SettingsPaths {
+        plugins: plugins.clone(),
+        ini: ini.clone(),
+    };
+    let roots = {
+        let settings =
+            marduk_platform::settings::bind_settings(&paths.plugins, &paths.ini).unwrap();
+        SettingsRoots {
+            plugins: settings.identities().0.clone(),
+            ini: settings.identities().1.clone(),
+        }
+    };
+    let settings_inputs = SettingsInputs {
+        roots: roots.clone(),
+        files: vec![
+            settings_file(RootRole::PluginSettings, "plugins.txt", b"*Managed.esp\n"),
+            settings_file(RootRole::GameIni, "Skyrim.ini", b"profile-one\n"),
+            settings_file(RootRole::GameIni, "SkyrimPrefs.ini", b"profile-two\n"),
+        ],
+        seal: Sha256::digest(b"marduk m2 settings windows composed").into(),
+    };
+
+    let mut port = NativeEffects::open_with_mode_and_settings(
+        app.path(),
+        &game,
+        LAYOUT,
+        DeploymentMode::Copy,
+        Some(paths.clone()),
+    )
+    .unwrap();
+    let plan = preview_deployment_with_settings(
+        &mut journal,
+        &mut port,
+        &profile,
+        &inputs,
+        &installation,
+        &data,
+        DeploymentMode::Copy,
+        DeploymentSettings::Full,
+        Some(settings_inputs),
+    )
+    .unwrap();
+    let committed = commit_deployment(&mut journal, &mut port, plan.id, || false).unwrap();
+    assert_eq!(committed.phase, Phase::Completed, "{committed:?}");
+    assert_eq!(
+        fs::read(plugins.join("plugins.txt")).unwrap(),
+        b"*Managed.esp\n"
+    );
+    assert_eq!(fs::read(ini.join("Skyrim.ini")).unwrap(), b"profile-one\n");
+    assert_eq!(
+        fs::read(ini.join("SkyrimPrefs.ini")).unwrap(),
+        b"profile-two\n"
+    );
+
+    // The game edits one live INI and deletes the other. Restore captures both
+    // live states into the deployed profile before any live restore write.
+    fs::write(ini.join("Skyrim.ini"), b"game-one\n").unwrap();
+    fs::remove_file(ini.join("SkyrimPrefs.ini")).unwrap();
+    RESTORE_EFFECTS.store(0, Ordering::SeqCst);
+    port.proof_before_effect(panic_third_restore_effect);
+    let cut = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        restore(&mut journal, &mut port, &installation, &data)
+    }));
+    assert!(cut.is_err(), "the proof cut must interrupt the restore");
+    assert_eq!(
+        fs::read(plugins.join("plugins.txt")).unwrap(),
+        b"# original list\n*Live.esp\n",
+        "the plugin restore effect completed before the cut"
+    );
+    let live_ini = fs::read(ini.join("Skyrim.ini")).unwrap();
+    let live_prefs = fs::read(ini.join("SkyrimPrefs.ini")).ok();
+    match (live_ini.as_slice(), live_prefs.as_deref()) {
+        (b"original-one\n", None) | (b"game-one\n", Some(b"original-two\n")) => {}
+        other => panic!("unexpected live state after the cut: {other:?}"),
+    }
+    let profile_dir = app
+        .path()
+        .join("profiles")
+        .join(profile_id.get().to_string());
+    assert_eq!(
+        fs::read(profile_dir.join("Skyrim.ini")).unwrap(),
+        b"game-one\n",
+        "the live INI was captured before the live restore write"
+    );
+    assert!(
+        !profile_dir.join("SkyrimPrefs.ini").exists(),
+        "a deleted live INI is captured as absence"
+    );
+
+    // Retry settles the remaining effect. The recorded captures are reused, so
+    // the already-restored live INI is never captured over the profile copy.
+    drop(port);
+    drop(journal);
+    let mut journal = OperationJournal::open(app.path()).unwrap();
+    let mut port = NativeEffects::open_with_mode_and_settings(
+        app.path(),
+        &game,
+        LAYOUT,
+        DeploymentMode::Copy,
+        Some(paths),
+    )
+    .unwrap();
+    let recovered = recover_pending(&mut journal, &mut port, &installation, &data)
+        .unwrap()
+        .expect("the cut leaves pending restore work");
+    assert_eq!(recovered.phase, Phase::Completed, "{recovered:?}");
+    assert_eq!(fs::read(ini.join("Skyrim.ini")).unwrap(), b"original-one\n");
+    assert_eq!(
+        fs::read(ini.join("SkyrimPrefs.ini")).unwrap(),
+        b"original-two\n"
+    );
+    assert_eq!(
+        fs::read(profile_dir.join("Skyrim.ini")).unwrap(),
+        b"game-one\n",
+        "retry does not recapture a restored original"
+    );
+    assert!(
+        !profile_dir.join("SkyrimPrefs.ini").exists(),
+        "absence survives the retry"
     );
 }
