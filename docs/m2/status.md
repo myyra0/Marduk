@@ -2,7 +2,7 @@
 
 M2 is the Skyrim SE desktop essentials slice: onboarding, editable profiles and mods, local
 install, physical and private-view deployment, and a managed launch. **The owner accepted M2 with
-limitations on 2026-11-26** at code commit `210df24`; this page records what is delivered, what is
+limitations on 2026-11-26** at code commit `ca54df9`; this page records what is delivered, what is
 limited, and where the evidence lives. Acceptance does not convert any `not run` row into a pass.
 
 ## Task list
@@ -23,10 +23,9 @@ limited, and where the evidence lives. Acceptance does not convert any `not run`
 
 ## Acceptance
 
-The owner accepted M2 on 2026-11-26 with the limitations below. The accepted code is `210df24`;
+The owner accepted M2 on 2026-11-26 with the limitations below. The accepted code is `ca54df9`;
 the record was committed afterward. Tests at acceptance: workspace all green, app `188` tests, app
-build, Tauri `7` tests; Windows native settings and G01 rows are recorded separately. The limitations
-are explicit owner-accepted scope, not evidence that the rows passed.
+build, Tauri `7` tests; Windows native settings and G01 rows are recorded separately. Final Sol whole-branch review PASS at `ca54df9`. The limitations are explicit owner-accepted scope, not evidence that the rows passed.
 
 ## Accepted limitations
 

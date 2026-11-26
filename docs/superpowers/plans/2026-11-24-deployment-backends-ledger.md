@@ -1,6 +1,6 @@
 # Deployment backends: packet ledger
 
-Owner-approved plan [6b1658c](../superpowers/plans/2026-11-24-deployment-backends.md). This ledger records progress and rulings; proof lives in the linked `docs/research/` rows. **The owner accepted M2 with limitations on 2026-11-26 at `210df24`; rows below remain as recorded, not retroactively passed.**
+Owner-approved plan [6b1658c](../superpowers/plans/2026-11-24-deployment-backends.md). This ledger records progress and rulings; proof lives in the linked `docs/research/` rows. **The owner accepted M2 with limitations on 2026-11-26 at `ca54df9`; rows below remain as recorded, not retroactively passed.**
 
 | Packet | Status | Predecessors | Model | Evidence |
 |---|---|---|---|---|

@@ -290,7 +290,7 @@ Start M3 from its [execution handoff](superpowers/plans/2026-11-26-m3-offline-pa
 If an intermediate release excludes a retained feature, record that scope explicitly and keep the missing capability tracked.
 Completion of an intermediate stage is not permission to silently discard deferred functionality.
 
-M2 was accepted by the owner with limitations on 2026-11-26 at `210df24`; the stated installed
+M2 was accepted by the owner with limitations on 2026-11-26 at `ca54df9`; the stated installed
 Linux/Windows real-game acceptance focus is not fully met. The accepted limitations are in
 [docs/m2/limitations.md](m2/limitations.md).
 

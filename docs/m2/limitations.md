@@ -15,7 +15,6 @@ limitation, not a claim of support. Close a row only with the named run recorded
 | Windows packaged settings rows | not run | unpackaged Windows deploy/restore is recorded; installed-package settings remain unproven | packaged Windows run |
 | Linux settings on ext4 | not run | tmpfs and Btrfs copy/restore are executed; ext4 is not a qualified layout | out of scope unless ext4 becomes supported |
 | A01 real file-manager launch | not run | Linux opener is code-tested only; Windows/macOS branches and Windows junction refusal are not runtime-proven; a foreground-blocking handler would stall commands while the workspace lock is held | installed file-manager run |
-| Final Sol whole-branch review | not run | the provider usage limit cut the last attempt; DeepSeek whole-branch review passed after the recorded fixes | rerun Sol review |
 | A01 visual reference and full installed workflow | open | the installed shell renders the real workspace and plugin panel (`6256986`), but no reference comparison or full workflow is accepted | owner reference and a full installed run |
 | Valve Proton aliases | deferred [D-16](../backlog-deferred.md) | custom `compatibilitytools.d` tools only; aliases refuse | later appinfo resolution |
 | Empty created `Data` parents after preview/Restore | accepted residual, [ADR 0012](../adr/0012-preview-parent-creation.md) | empty directories are not reclaimed | declared out of scope for now |
