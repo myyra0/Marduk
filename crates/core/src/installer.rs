@@ -1,6 +1,9 @@
 //! Data model for the [installer session contract](../../../docs/contracts/m3-installer-sessions.md).
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 
 use crate::{import::SelectiveMapping, targets::RelativePath};
 
@@ -90,6 +93,7 @@ pub enum OptionState {
 pub enum Condition {
     And(Vec<Condition>),
     Or(Vec<Condition>),
+    Shared(Arc<Condition>),
     Mod {
         name: String,
         state: DependencyState,
@@ -519,6 +523,7 @@ fn contains_unsupported(condition: &Condition) -> bool {
     match condition {
         Condition::Unsupported => true,
         Condition::And(parts) | Condition::Or(parts) => parts.iter().any(contains_unsupported),
+        Condition::Shared(inner) => contains_unsupported(inner),
         Condition::Mod { .. } | Condition::File { .. } | Condition::Flag { .. } => false,
     }
 }
@@ -553,6 +558,7 @@ fn condition_holds(
                     .iter()
                     .any(|part| condition_holds(part, flags, profile))
         }
+        Condition::Shared(inner) => condition_holds(inner, flags, profile),
         Condition::Mod { name, state } => match state {
             DependencyState::Active => profile.mods.get(name) == Some(&true),
             DependencyState::Inactive => profile.mods.get(name) == Some(&false),

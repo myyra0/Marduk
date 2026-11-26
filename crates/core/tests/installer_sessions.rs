@@ -1,4 +1,7 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 
 use marduk_core::{
     import::SelectiveMapping,
@@ -912,6 +915,41 @@ fn unsupported_rule_refuses_the_installer() {
 
     definition.required_files[0].condition =
         Some(Condition::Or(vec![known, Condition::Unsupported]));
+    assert_eq!(
+        evaluate_installer(&definition, &inputs, &choices),
+        Err(InstallerError::UnsupportedInstaller)
+    );
+}
+
+#[test]
+fn shared_conditions_evaluate_and_validate_like_their_inner_rule() {
+    let mut definition = fomod(
+        vec![
+            file(0, 0, "base.dds", "base.dds"),
+            file(1, 0, "bonus.dds", "bonus.dds"),
+        ],
+        vec![],
+    );
+    let mut inputs = inputs(&["base.dds", "bonus.dds"]);
+    let choices = BTreeMap::new();
+    let condition = Arc::new(Condition::And(vec![flag("bonus", "yes")]));
+    definition.required_files[1].condition = Some(Condition::Shared(condition));
+
+    assert_eq!(
+        evaluate_installer(&definition, &inputs, &choices).map(|view| view.mapping),
+        Ok(mapping(&[&["base.dds"], &[]]))
+    );
+    inputs.profile.flags.insert("bonus".into(), "yes".into());
+    assert_eq!(
+        evaluate_installer(&definition, &inputs, &choices).map(|view| view.mapping),
+        Ok(mapping(&[&["base.dds"], &["bonus.dds"]]))
+    );
+
+    definition.required_files[1].condition =
+        Some(Condition::Shared(Arc::new(Condition::Or(vec![
+            flag("bonus", "yes"),
+            Condition::Unsupported,
+        ]))));
     assert_eq!(
         evaluate_installer(&definition, &inputs, &choices),
         Err(InstallerError::UnsupportedInstaller)

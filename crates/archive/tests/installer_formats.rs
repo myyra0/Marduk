@@ -1,6 +1,12 @@
 //! I02.2b format oracle. All bytes and admitted names are synthetic.
 
-use std::{collections::BTreeMap, fmt::Write};
+use std::{
+    alloc::{GlobalAlloc, Layout, System},
+    cell::Cell,
+    collections::BTreeMap,
+    fmt::Write,
+    sync::Arc,
+};
 
 use marduk_archive::installers::{detect_bain, detect_fomod_marker, parse_fomod};
 use marduk_core::{
@@ -12,6 +18,40 @@ use marduk_core::{
     },
     targets::RelativePath,
 };
+
+struct AllocationRecorder;
+
+#[global_allocator]
+static ALLOCATOR: AllocationRecorder = AllocationRecorder;
+
+thread_local! {
+    static LARGEST_REQUEST: Cell<Option<usize>> = const { Cell::new(None) };
+}
+
+fn record_request(size: usize) {
+    let _ = LARGEST_REQUEST.try_with(|largest| {
+        if let Some(previous) = largest.get() {
+            largest.set(Some(previous.max(size)));
+        }
+    });
+}
+
+// SAFETY: Every request is forwarded to System with its original arguments.
+unsafe impl GlobalAlloc for AllocationRecorder {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        record_request(layout.size());
+        unsafe { System.alloc(layout) }
+    }
+
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        unsafe { System.dealloc(ptr, layout) }
+    }
+
+    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, size: usize) -> *mut u8 {
+        record_request(size);
+        unsafe { System.realloc(ptr, layout, size) }
+    }
+}
 
 fn path(name: &str) -> RelativePath {
     RelativePath::parse(name).expect("valid fixture path")
@@ -391,6 +431,100 @@ fn fomod_rejects_ambiguous_structures() {
 }
 
 #[test]
+fn fomod_rejects_repeated_visibility_and_descriptor_singletons() {
+    let admitted = config_names();
+    let steps = |visible: &str, descriptor: &str| {
+        config(&format!(
+            r#"<installSteps><installStep name="Step">{visible}<optionalFileGroups><group name="Group" type="SelectAny"><plugins><plugin name="Option"><typeDescriptor>{descriptor}</typeDescriptor></plugin></plugins></group></optionalFileGroups></installStep></installSteps>"#
+        ))
+    };
+    let active = r#"<dependencies><fileDependency file="a.dds" state="Active"/></dependencies>"#;
+    let missing = r#"<dependencies><fileDependency file="a.dds" state="Missing"/></dependencies>"#;
+    let optional = r#"<type name="Optional"/>"#;
+    let required = r#"<type name="Required"/>"#;
+    let default = r#"<defaultType name="Optional"/>"#;
+    let other_default = r#"<defaultType name="Recommended"/>"#;
+    let pattern = |children: &str| format!("<patterns><pattern>{children}</pattern></patterns>");
+    let patterns = pattern(&format!("{active}{required}"));
+    let other_patterns = pattern(&format!("{missing}{optional}"));
+    let dependency_type = |children: &str| format!("<dependencyType>{children}</dependencyType>");
+    let conditional = dependency_type(&format!("{default}{patterns}"));
+    let other_conditional = dependency_type(&format!("{other_default}{other_patterns}"));
+    let visible = format!("<visible>{active}</visible>");
+    for descriptor in [optional, conditional.as_str()] {
+        assert!(parse_fomod(steps(&visible, descriptor).as_bytes(), &admitted).is_ok());
+    }
+
+    let cases = [
+        (
+            "visibility dependencies",
+            steps(&format!("<visible>{active}{missing}</visible>"), optional),
+        ),
+        (
+            "descriptor type",
+            steps("", &format!("{optional}{required}")),
+        ),
+        (
+            "descriptor dependencyType",
+            steps("", &format!("{conditional}{other_conditional}")),
+        ),
+        (
+            "static then conditional descriptor",
+            steps("", &format!("{optional}{conditional}")),
+        ),
+        (
+            "conditional then static descriptor",
+            steps("", &format!("{conditional}{optional}")),
+        ),
+        (
+            "dependencyType defaultType",
+            steps(
+                "",
+                &dependency_type(&format!("{default}{other_default}{patterns}")),
+            ),
+        ),
+        (
+            "dependencyType patterns",
+            steps(
+                "",
+                &dependency_type(&format!("{default}{patterns}{other_patterns}")),
+            ),
+        ),
+        (
+            "type pattern dependencies",
+            steps(
+                "",
+                &dependency_type(&format!(
+                    "{default}{}",
+                    pattern(&format!("{active}{missing}{required}"))
+                )),
+            ),
+        ),
+        (
+            "type pattern type",
+            steps(
+                "",
+                &dependency_type(&format!(
+                    "{default}{}",
+                    pattern(&format!("{active}{optional}{required}"))
+                )),
+            ),
+        ),
+    ];
+    let failures: Vec<_> = cases
+        .into_iter()
+        .filter_map(|(case, xml)| {
+            (parse_fomod(xml.as_bytes(), &admitted) != Err(InstallerError::UnsupportedInstaller))
+                .then_some(case)
+        })
+        .collect();
+    assert!(
+        failures.is_empty(),
+        "not UnsupportedInstaller: {failures:?}"
+    );
+}
+
+#[test]
 fn fomod_validates_skipped_and_declaration_syntax() {
     let admitted = config_names();
     let xml = config("");
@@ -416,6 +550,91 @@ fn fomod_validates_skipped_and_declaration_syntax() {
     })
     .collect();
     assert!(failures.is_empty(), "accepted invalid XML: {failures:?}");
+}
+
+#[test]
+fn fomod_checks_declaration_grammar_and_ignored_attribute_values() {
+    let admitted = config_names();
+    let valid = config(r#"<moduleImage path="preview&amp;&#x62;.png"/>"#);
+    assert_simple_fomod(
+        format!(r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>{valid}"#).as_bytes(),
+        &admitted,
+        "valid declaration and attribute references",
+    );
+    let failures: Vec<_> = [
+        ("missing version", format!("<?xml?>{valid}")),
+        (
+            "version after encoding",
+            format!(r#"<?xml encoding="UTF-8" version="1.0"?>{valid}"#),
+        ),
+        (
+            "invalid standalone",
+            format!(r#"<?xml version="1.0" standalone="maybe"?>{valid}"#),
+        ),
+        (
+            "unknown declaration attribute",
+            format!(r#"<?xml version="1.0" other="yes"?>{valid}"#),
+        ),
+        (
+            "undeclared entity in ignored attribute",
+            valid.replace("&amp;", "&undeclared;"),
+        ),
+    ]
+    .into_iter()
+    .filter_map(|(case, xml)| {
+        (parse_fomod(xml.as_bytes(), &admitted) != Err(InstallerError::UnsupportedInstaller))
+            .then_some(case)
+    })
+    .collect();
+    assert!(
+        failures.is_empty(),
+        "not UnsupportedInstaller: {failures:?}"
+    );
+}
+
+#[test]
+fn fomod_shares_one_condition_across_a_conditional_pattern() {
+    let admitted = names(&["fomod/ModuleConfig.xml", "a.dds", "b.dds", "c.dds"]);
+    let xml = br#"<config><conditionalFileInstalls><patterns><pattern>
+  <dependencies><fileDependency file="base.esp" state="Active"/></dependencies>
+  <files>
+    <file source="a.dds" destination="textures/a.dds"/>
+    <file source="b.dds" destination="textures/b.dds"/>
+    <file source="c.dds" destination="textures/c.dds"/>
+  </files>
+</pattern></patterns></conditionalFileInstalls></config>"#;
+    let definition = parse_fomod(xml, &admitted).unwrap();
+    assert_eq!(definition.required_files.len(), 3);
+    let Some(Condition::Shared(first)) = &definition.required_files[0].condition else {
+        panic!("first conditional file must use a shared condition");
+    };
+    assert_eq!(
+        first.as_ref(),
+        &Condition::And(vec![Condition::File {
+            path: path("base.esp"),
+            state: DependencyState::Active,
+        }])
+    );
+    for (mapping, source, destination, ordinal) in [
+        (&definition.required_files[0], "a.dds", "textures/a.dds", 0),
+        (&definition.required_files[1], "b.dds", "textures/b.dds", 1),
+        (&definition.required_files[2], "c.dds", "textures/c.dds", 2),
+    ] {
+        let Some(Condition::Shared(condition)) = &mapping.condition else {
+            panic!("{source} must use a shared condition");
+        };
+        assert!(
+            Arc::ptr_eq(first, condition),
+            "{source} copied the condition"
+        );
+        assert_eq!(
+            mapping,
+            &FileMapping {
+                condition: Some(Condition::Shared(Arc::clone(first))),
+                ..file(source, destination, 0, ordinal)
+            }
+        );
+    }
 }
 
 #[test]
@@ -583,6 +802,29 @@ fn fomod_bounds_raw_and_decoded_utf16_sizes() {
         })
         .collect();
     assert!(failures.is_empty(), "did not refuse over cap: {failures:?}");
+}
+
+#[test]
+fn fomod_checks_utf16_character_width_before_growing_the_decode_buffer() {
+    const CAP: usize = 4 * 1024 * 1024;
+    let admitted = config_names();
+    let prefix = format!("{}<!--", config(""));
+    let suffix = "-->\n";
+    // Leave two decoded bytes before a three-byte scalar, with a BOM and the
+    // complete comment still fitting in the raw byte budget.
+    let prefix_units = CAP / 2 - suffix.len() - 2;
+    let wide = (CAP - 2 - prefix_units) / 2;
+    let ascii = prefix_units - prefix.len() - wide;
+    let before_crossing = format!("{prefix}{}{}", "x".repeat(ascii), "\u{800}".repeat(wide));
+    assert_eq!(before_crossing.len(), CAP - 2);
+    let raw = utf16(&format!("{before_crossing}\u{800}{suffix}"), true);
+    assert_eq!(raw.len(), CAP);
+
+    LARGEST_REQUEST.set(Some(0));
+    let result = parse_fomod(&raw, &admitted);
+    let largest = LARGEST_REQUEST.replace(None).unwrap();
+    assert_eq!(result, Err(InstallerError::UnsupportedInstaller));
+    assert!(largest <= CAP, "UTF-16 decoding requested {largest} bytes");
 }
 
 #[test]
