@@ -1,7 +1,8 @@
 # M2 documents
 
-The M2 slice is the Skyrim SE desktop essentials workflow. Start with the
-[status](status.md), then the [open limitations](limitations.md). Packet order and dispatch rules
+The M2 slice is the Skyrim SE desktop essentials workflow. It was **accepted by the owner with
+limitations on 2026-11-26**. Start with the [status](status.md), then the
+[accepted limitations](limitations.md). Packet order and dispatch rules
 live in the [M2 index](../superpowers/plans/2026-11-23-m2-desktop-essentials.md); packet status,
 models and evidence links live in the
 [deployment ledger](../superpowers/plans/2026-11-24-deployment-backends-ledger.md).

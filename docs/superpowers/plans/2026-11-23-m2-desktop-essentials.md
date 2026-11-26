@@ -2,7 +2,7 @@
 
 > **For the M2 controller:** Start at the [orchestrator handoff](m2/orchestrator.md) when the owner starts the run. Use `subagent-driven-development` in each approved top-level packet session. Do not send this index alone to a worker.
 
-**Goal:** Deliver Skyrim SE onboarding, editable profiles and mods, local install, then Linux Hardlink, Linux and Windows private-view deployment with a managed launch, replacing selectable Copy.
+**Goal:** Deliver Skyrim SE onboarding, editable profiles and mods, local install, then Linux Hardlink, Linux and Windows private-view deployment with a managed launch, replacing selectable Copy. **The owner accepted M2 with limitations on 2026-11-26 at `210df24`; see [status](../../m2/status.md) and [limitations](../../m2/limitations.md).**
 
 **Architecture:** Extend the M1 workspace and journal. `games` supplies one built-in game definition; native paths, links, views and processes stay in `platform`. Editable documents and payload folders are current state; SQLite records IDs, bindings, recovery and private-view references, not a mirror of the documents.
 

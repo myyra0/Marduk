@@ -1,8 +1,9 @@
 # M2 status
 
 M2 is the Skyrim SE desktop essentials slice: onboarding, editable profiles and mods, local
-install, physical and private-view deployment, and a managed launch. It is not accepted. This
-page records what is delivered, what is open, and where the evidence lives.
+install, physical and private-view deployment, and a managed launch. **The owner accepted M2 with
+limitations on 2026-11-26** at code commit `210df24`; this page records what is delivered, what is
+limited, and where the evidence lives. Acceptance does not convert any `not run` row into a pass.
 
 ## Task list
 
@@ -20,9 +21,16 @@ page records what is delivered, what is open, and where the evidence lives.
 | D01 | Historical copy/settings reference | superseded as written; settings section carried by H01 |
 | L01 | Running-game guard | observation guard carried by H01/A01 |
 
-## What is still open
+## Acceptance
 
-| Item | Kind | Blocks "M2 accepted"? |
+The owner accepted M2 on 2026-11-26 with the limitations below. The accepted code is `210df24`;
+the record was committed afterward. Tests at acceptance: workspace all green, app `188` tests, app
+build, Tauri `7` tests; Windows native settings and G01 rows are recorded separately. The limitations
+are explicit owner-accepted scope, not evidence that the rows passed.
+
+## Accepted limitations
+
+| Item | Kind | Accepted limitation |
 |---|---|---|
 | Linux settings on ext4 | not run | no; tmpfs and Btrfs are executed, ext4 is not a qualified layout |
 | A01 plugin view/edit and folder actions | wired `69631fe`/`4dc3544`; installed shell/plugin panel smoke `6256986`, plugin panel capture `0152da0`; visual row open | no for the functional route; yes for release acceptance |

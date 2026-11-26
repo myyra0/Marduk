@@ -1,7 +1,8 @@
 # M2 limitations and unproven claims
 
-Accepted gaps and evidence still to run. A row here is not a claim of support. Close a row only with
-the named run recorded in `docs/research/`.
+**M2 was accepted by the owner on 2026-11-26 with these limitations.** A row here is an accepted
+limitation, not a claim of support. Close a row only with the named run recorded in
+`docs/research/`.
 
 | Item | Kind | Impact | Closure |
 |---|---|---|---|
