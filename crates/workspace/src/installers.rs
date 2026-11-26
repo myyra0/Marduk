@@ -15,11 +15,11 @@ use std::io::{Read, Seek, SeekFrom};
 use marduk_archive::installers::{detect_bain, detect_fomod_marker, parse_fomod};
 use marduk_archive::{M1_ZIP_LIMITS, admit_archive};
 use marduk_core::ids::{MemberId, ProfileId};
-use marduk_core::import::{ArchiveError, ImportError, ImportTarget, SelectiveMapping};
+use marduk_core::import::{ArchiveError, ImportError, ImportTarget};
 use marduk_core::installer::{
-    FileMapping, GroupCardinality, InstallerDefinition, InstallerFormat, InstallerGroup,
-    InstallerInputs, InstallerOption, InstallerProfile, InstallerStep, InstallerView,
-    InstallerViolation, MappingPaths, OptionId, OptionState, OptionStateRule, evaluate_installer,
+    FileMapping, GroupCardinality, InstallerDefinition, InstallerFormat, InstallerInputs,
+    InstallerProfile, InstallerView, InstallerViolation, MappingPaths, OptionId, OptionState,
+    OptionStateRule, evaluate_installer,
 };
 use marduk_core::targets::RelativePath;
 use marduk_storage::installer_drafts::{
@@ -37,9 +37,9 @@ use sha2::{Digest, Sha256};
 use crate::selection::Source;
 use crate::{
     Code, Detail, InstallerApply, InstallerCardinalityDto, InstallerChildOutcomeView,
-    InstallerChildResult, InstallerChildView, InstallerClosed, InstallerFormatDto,
-    InstallerGroupView, InstallerOptionId, InstallerOptionStateDto, InstallerOptionView,
-    InstallerPreview, InstallerPreviewChild, InstallerPreviewFile, InstallerPreviewImage,
+    InstallerChildResult, InstallerClosed, InstallerFormatDto, InstallerGroupView,
+    InstallerOptionId, InstallerOptionStateDto, InstallerOptionView, InstallerPreview,
+    InstallerPreviewChild, InstallerPreviewFile, InstallerPreviewImage,
     InstallerPreviewUnavailable, InstallerSession, InstallerStepView, InstallerTarget,
     InstallerViolationView, Purpose, Role, SelectionId, Target, WireError, Workspace, json,
 };
@@ -48,30 +48,6 @@ const PARSER_VERSION: u32 = 1;
 /// The bounded front-end preview budget. A larger image is reported as
 /// unavailable instead of being returned or decoded.
 const IMAGE_BUDGET: u64 = 4 << 20;
-
-/// Data-root names that mark a declared child folder as a mod tree.
-const DATA_ROOTS: &[&str] = &[
-    "textures",
-    "meshes",
-    "sound",
-    "music",
-    "scripts",
-    "interface",
-    "strings",
-    "shaders",
-    "materials",
-    "video",
-    "seq",
-    "skse",
-    "fonts",
-    "menus",
-    "grass",
-    "lodsettings",
-    "facegen",
-    "distantlod",
-    "source",
-    "tools",
-];
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -175,8 +151,6 @@ struct CloseArgs {
 enum Format {
     Fomod,
     Bain,
-    Bundle,
-    MultiMod,
 }
 
 impl Format {
@@ -184,16 +158,8 @@ impl Format {
         match self {
             Self::Fomod => InstallerFormatDto::Fomod,
             Self::Bain => InstallerFormatDto::Bain,
-            Self::Bundle => InstallerFormatDto::Bundle,
-            Self::MultiMod => InstallerFormatDto::MultiMod,
         }
     }
-}
-
-/// One declared child of an independent multi-mod archive.
-struct ChildSpec {
-    folder: String,
-    label: String,
 }
 
 struct Session {
@@ -210,9 +176,6 @@ struct Session {
     images: BTreeMap<OptionId, InstallerPreviewImage>,
     /// Content digest of every reviewed entry, in admitted order.
     digests: Vec<Option<(u64, [u8; 32])>>,
-    children: Vec<ChildSpec>,
-    /// One reviewed mapping per declared child, in publication order.
-    multi: Vec<SelectiveMapping>,
     /// The profile document revision bound when the session opened.
     profile_at: String,
     /// The exact admitted bytes for a route without a durable draft.
@@ -221,14 +184,6 @@ struct Session {
 }
 
 impl Session {
-    fn hidden_group(&self, id: OptionId) -> bool {
-        self.definition
-            .steps
-            .get(id.step as usize)
-            .and_then(|step| step.groups.get(id.group as usize))
-            .is_some_and(|group| group_hidden(&group.label))
-    }
-
     fn apply_draft(&mut self, draft: InstallerDraft, view: InstallerView, captured: Captured) {
         self.at = draft.at.get();
         self.choices = draft.choices.clone();
@@ -319,10 +274,6 @@ fn archive_error(error: ArchiveError) -> DraftError {
 
 fn storage_error() -> WireError {
     WireError::new(Code::Storage)
-}
-
-fn group_hidden(label: &str) -> bool {
-    label.trim().eq_ignore_ascii_case("hidden")
 }
 
 /// Resolve an image path against the module's enclosing admitted root. A path
@@ -718,87 +669,6 @@ fn archive_sha(file: &mut File) -> Result<[u8; 32], WireError> {
     Ok(hasher.finalize().into())
 }
 
-fn folder_mapping(folder: &str, declaration: u32) -> Result<FileMapping, DraftError> {
-    Ok(FileMapping {
-        paths: MappingPaths::Folder {
-            source: Some(RelativePath::parse(folder).map_err(|_| {
-                DraftError::Installer(marduk_core::installer::InstallerError::InvalidPath)
-            })?),
-            destination: None,
-        },
-        priority: 0,
-        declaration,
-        condition: None,
-        always_install: false,
-        install_if_usable: false,
-    })
-}
-
-fn bundle_definition(folders: &[String]) -> Result<InstallerDefinition, DraftError> {
-    let options = folders
-        .iter()
-        .enumerate()
-        .map(|(index, folder)| {
-            Ok(InstallerOption {
-                label: folder.clone(),
-                display_order: index as u16,
-                state: OptionStateRule::Static(OptionState::Optional),
-                files: vec![folder_mapping(folder, index as u32)?],
-                flags: BTreeMap::new(),
-            })
-        })
-        .collect::<Result<Vec<_>, DraftError>>()?;
-    Ok(InstallerDefinition {
-        format: InstallerFormat::Bain,
-        dependency: None,
-        required_files: Vec::new(),
-        steps: vec![InstallerStep {
-            label: "Variants".to_owned(),
-            display_order: 0,
-            visible_if: None,
-            groups: vec![InstallerGroup {
-                label: "Variants".to_owned(),
-                display_order: 0,
-                cardinality: GroupCardinality::ExactlyOne,
-                options,
-            }],
-        }],
-    })
-}
-
-fn multi_definition(folders: &[String]) -> Result<InstallerDefinition, DraftError> {
-    let required_files = folders
-        .iter()
-        .enumerate()
-        .map(|(index, folder)| folder_mapping(folder, index as u32))
-        .collect::<Result<Vec<_>, DraftError>>()?;
-    Ok(InstallerDefinition {
-        format: InstallerFormat::Bain,
-        dependency: None,
-        required_files,
-        steps: Vec::new(),
-    })
-}
-
-fn child_mapping(
-    folder: &str,
-    label: &str,
-    admitted: &[RelativePath],
-) -> Result<SelectiveMapping, DraftError> {
-    let definition = InstallerDefinition {
-        format: InstallerFormat::Bain,
-        dependency: None,
-        required_files: vec![folder_mapping(folder, 0)?],
-        steps: Vec::new(),
-    };
-    let view = evaluate_declared(&definition, admitted, &BTreeMap::new())?;
-    let mut mapping = view
-        .mapping
-        .ok_or(DraftError::Import(ImportError::InvalidPath))?;
-    mapping.label = label.to_owned();
-    Ok(mapping)
-}
-
 fn relabel_packages(definition: &mut InstallerDefinition) {
     for step in &mut definition.steps {
         for group in &mut step.groups {
@@ -819,59 +689,9 @@ fn relabel_packages(definition: &mut InstallerDefinition) {
     }
 }
 
-fn data_entry(name: &str) -> bool {
-    let Some((_, rest)) = name.split_once('/') else {
-        return false;
-    };
-    let first = rest
-        .split('/')
-        .next()
-        .unwrap_or_default()
-        .to_ascii_lowercase();
-    DATA_ROOTS.contains(&first.as_str())
-}
-
 enum Detected {
     Fomod,
     Bain(InstallerDefinition),
-    Bundle(InstallerDefinition),
-    Multi(InstallerDefinition, Vec<ChildSpec>),
-}
-
-fn detect_declared(admitted: &[RelativePath]) -> Result<Detected, DraftError> {
-    let mut folders: BTreeMap<String, Vec<usize>> = BTreeMap::new();
-    for (index, name) in admitted.iter().enumerate() {
-        match name.as_str().split_once('/') {
-            Some((folder, _)) => folders.entry(folder.to_owned()).or_default().push(index),
-            None => return Err(unsupported()),
-        }
-    }
-    if folders.len() < 2 {
-        return Err(unsupported());
-    }
-    for entries in folders.values() {
-        if !entries
-            .iter()
-            .any(|&index| data_entry(admitted[index].as_str()))
-        {
-            return Err(unsupported());
-        }
-    }
-    let names: Vec<String> = folders.keys().cloned().collect();
-    if names
-        .iter()
-        .all(|folder| folder.to_ascii_lowercase().starts_with("variant-"))
-    {
-        return Ok(Detected::Bundle(bundle_definition(&names)?));
-    }
-    let children = names
-        .iter()
-        .map(|folder| ChildSpec {
-            folder: folder.clone(),
-            label: folder.clone(),
-        })
-        .collect();
-    Ok(Detected::Multi(multi_definition(&names)?, children))
 }
 
 fn detect_format(admitted: &[RelativePath]) -> Result<Detected, DraftError> {
@@ -885,7 +705,10 @@ fn detect_format(admitted: &[RelativePath]) -> Result<Detected, DraftError> {
         relabel_packages(&mut definition);
         return Ok(Detected::Bain(definition));
     }
-    detect_declared(admitted)
+    // A bundle or independent multi-mod archive has no approved declaration
+    // marker yet. It is not guessed from folder shape; the plain import route
+    // remains its owner.
+    Err(unsupported())
 }
 
 fn admitted_names(file: &mut File) -> Result<Vec<RelativePath>, WireError> {
@@ -1014,8 +837,6 @@ pub(crate) fn open(workspace: &mut Workspace, args: Value) -> Result<Value, Wire
                 choices: draft.choices,
                 images: captured.images,
                 digests: captured.digests,
-                children: Vec::new(),
-                multi: Vec::new(),
                 profile_at,
                 source: None,
                 sha256: draft.archive.sha256,
@@ -1041,67 +862,6 @@ pub(crate) fn open(workspace: &mut Workspace, args: Value) -> Result<Value, Wire
                 choices,
                 images: BTreeMap::new(),
                 digests,
-                children: Vec::new(),
-                multi: Vec::new(),
-                profile_at,
-                source: Some(file),
-                sha256,
-            }
-        }
-        Detected::Bundle(definition) => {
-            let choices = BTreeMap::new();
-            let view = evaluate_declared(&definition, &admitted, &choices)
-                .map_err(crate::installer_error)?;
-            let sha256 = archive_sha(&mut file)?;
-            let digests = capture_entries(&mut file, &admitted, &view, None, false)
-                .map_err(crate::installer_error)?
-                .digests;
-            Session {
-                id: 0,
-                profile,
-                format: Format::Bundle,
-                at: 1,
-                draft: None,
-                definition,
-                admitted,
-                view,
-                choices,
-                images: BTreeMap::new(),
-                digests,
-                children: Vec::new(),
-                multi: Vec::new(),
-                profile_at,
-                source: Some(file),
-                sha256,
-            }
-        }
-        Detected::Multi(definition, children) => {
-            let choices = BTreeMap::new();
-            let view = evaluate_declared(&definition, &admitted, &choices)
-                .map_err(crate::installer_error)?;
-            let multi = children
-                .iter()
-                .map(|spec| child_mapping(&spec.folder, &spec.label, &admitted))
-                .collect::<Result<Vec<_>, DraftError>>()
-                .map_err(crate::installer_error)?;
-            let sha256 = archive_sha(&mut file)?;
-            let digests = capture_entries(&mut file, &admitted, &view, None, true)
-                .map_err(crate::installer_error)?
-                .digests;
-            Session {
-                id: 0,
-                profile,
-                format: Format::MultiMod,
-                at: 1,
-                draft: None,
-                definition,
-                admitted,
-                view,
-                choices,
-                images: BTreeMap::new(),
-                digests,
-                children,
-                multi,
                 profile_at,
                 source: Some(file),
                 sha256,
@@ -1155,22 +915,17 @@ fn update_session(
     if session.at != at {
         return Err(WireError::new(Code::StaleDraft));
     }
-    if session.format == Format::Fomod {
-        let current = workspace
-            .catalog
-            .profile_view(session.profile.get())
-            .map_err(crate::import_error)?
-            .header
-            .at;
-        if current != session.profile_at {
-            return Err(WireError::new(Code::StaleDraft));
-        }
+    let current = workspace
+        .catalog
+        .profile_view(session.profile.get())
+        .map_err(crate::import_error)?
+        .header
+        .at;
+    if current != session.profile_at {
+        return Err(WireError::new(Code::StaleDraft));
     }
     match session.format {
         Format::Fomod => {
-            if session.hidden_group(option) {
-                return Err(WireError::new(Code::OptionUnavailable));
-            }
             let key = session.draft.ok_or_else(storage_error)?;
             let captured = RefCell::new(Captured::default());
             let updated = workspace.catalog.update_installer_draft(
@@ -1187,7 +942,7 @@ fn update_session(
             session.apply_draft(draft, view, captured.into_inner());
         }
         _ => {
-            if !session.view.visible.contains(&option) || session.hidden_group(option) {
+            if !session.view.visible.contains(&option) {
                 return Err(WireError::new(Code::OptionUnavailable));
             }
             session.choices.insert(option, desired);
@@ -1272,8 +1027,6 @@ pub(crate) fn resume(workspace: &mut Workspace, args: Value) -> Result<Value, Wi
         choices: draft.choices,
         images: captured.images,
         digests: captured.digests,
-        children: Vec::new(),
-        multi: Vec::new(),
         profile_at,
         source: None,
         sha256: draft.archive.sha256,
@@ -1283,50 +1036,22 @@ pub(crate) fn resume(workspace: &mut Workspace, args: Value) -> Result<Value, Wi
     Ok(json(dto)?)
 }
 
-fn child_owns(name: &str, folder: &str) -> bool {
-    name.strip_prefix(folder)
-        .is_some_and(|rest| rest.starts_with('/'))
-}
-
 fn build_children(
     session: &Session,
     targets: &[ImportTarget],
 ) -> Result<InstallerChildren, WireError> {
-    match session.format {
-        Format::MultiMod => {
-            if targets.len() != session.children.len() {
-                return Err(WireError::new(Code::InvalidRequest));
-            }
-            if session.multi.len() != targets.len() {
-                return Err(WireError::new(Code::InvalidRequest));
-            }
-            let mut children = Vec::with_capacity(targets.len());
-            for (mapping, target) in session.multi.iter().zip(targets) {
-                children.push(InstallerChild {
-                    target: target.clone(),
-                    mapping: mapping.clone(),
-                });
-            }
-            Ok(InstallerChildren::Independent(children))
-        }
-        _ => {
-            if targets.len() != 1 {
-                return Err(WireError::new(Code::InvalidRequest));
-            }
-            let mut mapping = session
-                .view
-                .mapping
-                .clone()
-                .ok_or_else(|| WireError::new(Code::InvalidRequest))?;
-            if session.format == Format::Bundle {
-                mapping.label = "bundle".to_owned();
-            }
-            Ok(InstallerChildren::Single(InstallerChild {
-                target: targets[0].clone(),
-                mapping,
-            }))
-        }
+    if targets.len() != 1 {
+        return Err(WireError::new(Code::InvalidRequest));
     }
+    let mapping = session
+        .view
+        .mapping
+        .clone()
+        .ok_or_else(|| WireError::new(Code::InvalidRequest))?;
+    Ok(InstallerChildren::Single(InstallerChild {
+        target: targets[0].clone(),
+        mapping,
+    }))
 }
 
 enum TargetKey<'a> {
@@ -1410,16 +1135,14 @@ fn preview_session(
     if session.at != at {
         return Err(WireError::new(Code::StaleDraft));
     }
-    if session.format == Format::Fomod {
-        let current = workspace
-            .catalog
-            .profile_view(session.profile.get())
-            .map_err(crate::import_error)?
-            .header
-            .at;
-        if current != session.profile_at {
-            return Err(WireError::new(Code::StaleDraft));
-        }
+    let current = workspace
+        .catalog
+        .profile_view(session.profile.get())
+        .map_err(crate::import_error)?
+        .header
+        .at;
+    if current != session.profile_at {
+        return Err(WireError::new(Code::StaleDraft));
     }
     let children = build_children(session, targets)?;
     let plan = match session.format {
@@ -1720,25 +1443,6 @@ fn option_id(id: OptionId) -> InstallerOptionId {
     }
 }
 
-fn child_files(session: &Session, spec: &ChildSpec, index: usize) -> Vec<String> {
-    let mapping = match session.format {
-        Format::MultiMod => session.multi.get(index),
-        _ => session.view.mapping.as_ref(),
-    };
-    let Some(mapping) = mapping else {
-        return Vec::new();
-    };
-    let mut files = Vec::new();
-    for (index, name) in session.admitted.iter().enumerate() {
-        if child_owns(name.as_str(), &spec.folder) {
-            for target in &mapping.targets_by_entry[index] {
-                files.push(target.as_str().to_owned());
-            }
-        }
-    }
-    files
-}
-
 fn session_dto(session: &Session) -> InstallerSession {
     let mut steps = Vec::new();
     let mut order: Vec<usize> = (0..session.definition.steps.len()).collect();
@@ -1750,9 +1454,6 @@ fn session_dto(session: &Session) -> InstallerSession {
         group_order.sort_by_key(|&index| (step.groups[index].display_order, index));
         for group_index in group_order {
             let group = &step.groups[group_index];
-            if group_hidden(&group.label) {
-                continue;
-            }
             let mut options = Vec::new();
             let mut option_order: Vec<usize> = (0..group.options.len()).collect();
             option_order.sort_by_key(|&index| (group.options[index].display_order, index));
@@ -1763,6 +1464,9 @@ fn session_dto(session: &Session) -> InstallerSession {
                     group: group_index as u16,
                     option: option_index as u16,
                 };
+                if !session.view.visible.contains(&id) {
+                    continue;
+                }
                 options.push(InstallerOptionView {
                     id: option_id(id),
                     label: option.label.clone(),
@@ -1773,27 +1477,23 @@ fn session_dto(session: &Session) -> InstallerSession {
                     preview: session.images.get(&id).cloned(),
                 });
             }
+            if options.is_empty() {
+                continue;
+            }
             groups.push(InstallerGroupView {
                 label: group.label.clone(),
                 cardinality: cardinality(group.cardinality),
                 options,
             });
         }
+        if groups.is_empty() {
+            continue;
+        }
         steps.push(InstallerStepView {
             label: step.label.clone(),
             groups,
         });
     }
-    let children = session
-        .children
-        .iter()
-        .enumerate()
-        .map(|(index, spec)| InstallerChildView {
-            index,
-            label: spec.label.clone(),
-            files: child_files(session, spec, index),
-        })
-        .collect();
     InstallerSession {
         session_id: crate::decimal(session.id),
         draft_id: session.draft.map(|key| crate::decimal(key.id.get())),
@@ -1801,7 +1501,7 @@ fn session_dto(session: &Session) -> InstallerSession {
         at: crate::decimal(session.at),
         format: session.format.dto(),
         steps,
-        children,
+        children: Vec::new(),
         violations: session.view.violations.iter().map(violation).collect(),
     }
 }
