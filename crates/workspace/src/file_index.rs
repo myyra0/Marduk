@@ -197,25 +197,21 @@ fn remember_export(entry: ReviewedExport) {
 }
 
 impl FileRules {
-    fn effective_digest(&self, overrides: &[(Target, ModFile)]) -> [u8; 32] {
+    fn effective_digest(&self, overrides: &[(Target, ModFile)]) -> Result<[u8; 32], WireError> {
         let mut digest = Sha256::new();
-        digest.update(b"marduk-effective-file-rules-v1");
+        digest.update(b"marduk-effective-file-rules-v2");
         for (target, origin) in overrides {
             digest.update([0x01]);
-            digest.update(rule_target_bytes(target));
-            digest.update(origin.member_id.as_bytes());
-            digest.update(origin.mod_id.as_bytes());
-            digest.update(origin.source.as_bytes());
+            hash_rule_target(&mut digest, target);
+            hash_rule_origin(&mut digest, origin)?;
         }
         for origin in &self.exclusions {
             digest.update([0x02]);
-            digest.update(origin.member_id.as_bytes());
-            digest.update(origin.mod_id.as_bytes());
-            digest.update(origin.source.as_bytes());
+            hash_rule_origin(&mut digest, origin)?;
         }
         for (target, kind, matches) in &self.blacklist {
             digest.update([0x03]);
-            digest.update(rule_target_bytes(target));
+            hash_rule_target(&mut digest, target);
             digest.update([match kind {
                 FileBlacklistKind::Deployment => 1,
                 FileBlacklistKind::ConflictWarning => 2,
@@ -225,7 +221,7 @@ impl FileRules {
                 FileBlacklistMatch::Folder => 2,
             }]);
         }
-        digest.finalize().into()
+        Ok(digest.finalize().into())
     }
 
     fn matches_blacklist(&self, role: Role, path: &str, kind: FileBlacklistKind) -> bool {
@@ -381,7 +377,7 @@ impl Workspace {
         let installation = parse_id(&args.installation_id)?;
         let inputs = self.scoped_inputs(installation, parse_id(&args.profile_id)?)?;
         let (valid, invalid_rules) = classify_overrides(&inputs)?;
-        let effective = inputs.rules.effective_digest(&valid);
+        let effective = inputs.rules.effective_digest(&valid)?;
         let scope = inputs.scope(installation, effective);
         let resolved = inputs
             .rules
@@ -424,7 +420,10 @@ impl Workspace {
         let installation = parse_id(&args.scope.installation_id)?;
         let profile = parse_id(&args.scope.profile_id)?;
         let inputs = self.scoped_inputs(installation, profile)?;
-        let (_, invalid) = classify_overrides(&inputs)?;
+        if inputs.named.snapshot.revision.to_hex() != args.scope.revision {
+            return Err(stale());
+        }
+        let (valid, invalid) = classify_overrides(&inputs)?;
         if !invalid.is_empty() {
             return Err(stale());
         }
@@ -437,8 +436,7 @@ impl Workspace {
                 reviewed.map
             }
             None => {
-                let (valid, _) = classify_overrides(&inputs)?;
-                let effective = inputs.rules.effective_digest(&valid);
+                let effective = inputs.rules.effective_digest(&valid)?;
                 if inputs.scope(installation, effective) != args.scope {
                     return Err(stale());
                 }
@@ -594,9 +592,7 @@ fn review_edits(
     let mut seen = BTreeSet::new();
     let mut edits = Vec::new();
     let mut rules_changed = false;
-    let eligible = inputs
-        .rules
-        .resolve_with(&inputs.named, &inputs.inputs, &[])?;
+    let mut selected = BTreeSet::new();
     for change in changes {
         match change {
             FileMutation::Replace {
@@ -631,11 +627,10 @@ fn review_edits(
                     .retain(|(entry, _)| !same_target(entry, target));
                 if let Some(origin) = origin {
                     let (_, source) = checked_origin(&inputs, origin)?;
-                    if !source.as_str().eq_ignore_ascii_case(&target.path)
-                        || !override_is_eligible(&inputs, &eligible, target, origin)
-                    {
+                    if !source.as_str().eq_ignore_ascii_case(&target.path) {
                         return Err(stale());
                     }
+                    selected.insert(target.path.to_ascii_lowercase());
                     inputs
                         .rules
                         .overrides
@@ -664,6 +659,17 @@ fn review_edits(
         }
     }
     if rules_changed {
+        let eligible = inputs
+            .rules
+            .resolve_with(&inputs.named, &inputs.inputs, &[])?;
+        // Unchanged choices can become invalid; they remain visible for repair.
+        for (target, origin) in &inputs.rules.overrides {
+            if selected.contains(&target.path.to_ascii_lowercase())
+                && !override_is_eligible(&inputs, &eligible, target, origin)
+            {
+                return Err(stale());
+            }
+        }
         edits.push(FileEdit {
             mod_id: None,
             source: relative(FILE_RULES_FILE)?,
@@ -683,10 +689,13 @@ fn classify_overrides(
     let eligible = inputs
         .rules
         .resolve_with(&inputs.named, &inputs.inputs, &[])?;
+    let mut targets = BTreeSet::new();
     let mut valid = Vec::new();
     let mut invalid = Vec::new();
     for (target, origin) in &inputs.rules.overrides {
-        if override_is_eligible(inputs, &eligible, target, origin) {
+        if override_is_eligible(inputs, &eligible, target, origin)
+            && targets.insert(target.path.to_ascii_lowercase())
+        {
             valid.push((target.clone(), origin.clone()));
         } else {
             invalid.push(crate::InvalidFileRule {
@@ -700,19 +709,31 @@ fn classify_overrides(
 
 fn current_scope(inputs: &FileInputs, installation: u64) -> Result<FileIndexScope, WireError> {
     let (valid, _) = classify_overrides(inputs)?;
-    let effective = inputs.rules.effective_digest(&valid);
+    let effective = inputs.rules.effective_digest(&valid)?;
     Ok(inputs.scope(installation, effective))
 }
 
-fn rule_target_bytes(target: &Target) -> Vec<u8> {
+fn hash_rule_target(digest: &mut Sha256, target: &Target) {
     let role = match target.role {
         Role::Data => 1u8,
         Role::PluginSettings => 2,
         Role::GameIni => 3,
     };
-    let mut bytes = vec![role];
-    bytes.extend_from_slice(target.path.as_bytes());
-    bytes
+    digest.update([role]);
+    hash_rule_path(digest, &target.path);
+}
+
+fn hash_rule_origin(digest: &mut Sha256, origin: &ModFile) -> Result<(), WireError> {
+    let (member, mod_id, source) = origin_fields(origin)?;
+    digest.update(member.get().to_le_bytes());
+    digest.update(mod_id.get().to_le_bytes());
+    hash_rule_path(digest, source.as_str());
+    Ok(())
+}
+
+fn hash_rule_path(digest: &mut Sha256, path: &str) {
+    digest.update((path.len() as u64).to_le_bytes());
+    digest.update(path.as_bytes());
 }
 
 fn override_is_eligible(
@@ -783,7 +804,7 @@ fn origin_fields(origin: &ModFile) -> Result<(MemberId, ModId, RelativePath), Wi
 }
 
 fn same_target(left: &Target, right: &Target) -> bool {
-    left.role == right.role && left.path == right.path
+    left.role == right.role && left.path.eq_ignore_ascii_case(&right.path)
 }
 
 fn data_target(target: &Target) -> Result<TargetFile, WireError> {

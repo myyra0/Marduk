@@ -1,6 +1,7 @@
 //! Deployment preview, apply, restore and recovery handlers.
 
 use std::{
+    collections::BTreeSet,
     path::{Path, PathBuf},
     sync::{Mutex, OnceLock},
 };
@@ -11,8 +12,8 @@ use marduk_core::deployment::{
 };
 use marduk_core::ids::{ProfileId, ProfileRevision};
 use marduk_core::recovery::{BackupSlot, CopyEffects, Journal, StepDirection};
-use marduk_core::root_identity::{NativeIdentity, RootIdentity};
-use marduk_core::targets::RootRole;
+use marduk_core::root_identity::{NativeIdentity, RootError, RootIdentity};
+use marduk_core::targets::{RelativePath, RootRole};
 use marduk_games::{GameDefinition, GameTarget};
 use marduk_platform::{DeploymentOwner, InstallationBinding};
 use marduk_storage::native_effects::NativeEffects;
@@ -30,8 +31,10 @@ use super::{
 
 struct PreviewParents {
     app: PathBuf,
-    plan: u64,
-    created: Vec<PathBuf>,
+    plan: PlanId,
+    data: RootIdentity,
+    referenced: BTreeSet<String>,
+    created: Vec<(String, RootIdentity)>,
 }
 
 fn preview_paths() -> &'static Mutex<Vec<PreviewParents>> {
@@ -39,47 +42,50 @@ fn preview_paths() -> &'static Mutex<Vec<PreviewParents>> {
     PATHS.get_or_init(|| Mutex::new(Vec::new()))
 }
 
-fn remember_preview_parents(app: &Path, plan: u64, created: Vec<PathBuf>) {
-    if created.is_empty() {
-        return;
-    }
-    let mut paths = preview_paths()
-        .lock()
-        .unwrap_or_else(|poison| poison.into_inner());
-    paths.retain(|entry| !(entry.app == app && entry.plan == plan));
-    paths.push(PreviewParents {
-        app: app.to_path_buf(),
-        plan,
-        created,
-    });
+fn resolve_preview_parent<'a>(
+    binding: &'a InstallationBinding,
+    directory: &str,
+) -> Result<marduk_platform::ResolvedTarget<'a>, RootError> {
+    // The native resolver verifies directories in the parent chain, not the leaf.
+    let probe = RelativePath::parse(&format!("{directory}/.marduk-preview-parent"))
+        .map_err(|_| RootError::OutsideBoundary)?;
+    marduk_platform::resolve_existing_parent(binding, &probe)
 }
 
-fn forget_preview_parents(app: &Path, plan: u64) {
+fn forget_preview_parents(app: &Path, plan: PlanId) {
     preview_paths()
         .lock()
         .unwrap_or_else(|poison| poison.into_inner())
         .retain(|entry| !(entry.app == app && entry.plan == plan));
 }
 
-/// Remove only the empty directories this review created. A stale plan must
-/// not leave a reviewed destination tree behind.
-fn cleanup_preview_parents(app: &Path, plan: u64) {
-    let created = {
-        let mut paths = preview_paths()
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner());
-        let Some(index) = paths
-            .iter()
-            .position(|entry| entry.app == app && entry.plan == plan)
-        else {
-            return;
-        };
-        paths.swap_remove(index).created
+fn cleanup_preview_parents(app: &Path, plan: PlanId, binding: &InstallationBinding) {
+    let mut paths = preview_paths()
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner());
+    let data = binding.identities().1;
+    let Some(index) = paths
+        .iter()
+        .position(|entry| entry.app == app && entry.plan == plan && &entry.data == data)
+    else {
+        return;
     };
-    let mut created = created;
-    created.sort_by_key(|path| std::cmp::Reverse(path.components().count()));
-    for directory in created {
-        let _ = std::fs::remove_dir(directory);
+    let mut created = paths.swap_remove(index).created;
+    created.sort_by_key(|(path, _)| std::cmp::Reverse(path.bytes().filter(|b| *b == b'/').count()));
+    for (directory, identity) in created {
+        if paths
+            .iter()
+            .any(|entry| &entry.data == data && entry.referenced.contains(&directory))
+        {
+            continue;
+        }
+        if let Ok(resolved) = resolve_preview_parent(binding, &directory)
+            && resolved.parent_identity() == &identity
+            && let Some(path) = resolved.public_path().parent()
+        {
+            // Like other native checks, this does not lock out a same-privilege rename.
+            let _ = std::fs::remove_dir(path);
+        }
     }
 }
 
@@ -264,24 +270,30 @@ impl Workspace {
         } else {
             (None, Vec::new())
         };
-        let data_root = selected.locator.join(game.layout.data);
-        let mut parents = Vec::new();
+        let mut referenced = BTreeSet::new();
         for entry in &resolved.entries {
             if entry.target.root != RootRole::Data {
                 continue;
             }
-            let mut path = data_root.clone();
-            let components: Vec<_> = entry.target.relative.as_str().split('/').collect();
-            for component in components.iter().take(components.len().saturating_sub(1)) {
-                path.push(component);
-                parents.push(path.clone());
+            let mut path = entry.target.relative.as_str();
+            while let Some((parent, _)) = path.rsplit_once('/') {
+                if !referenced.insert(parent.to_ascii_lowercase()) {
+                    break;
+                }
+                path = parent;
             }
         }
-        parents.sort();
-        parents.dedup();
-        let missing: Vec<PathBuf> = parents
-            .into_iter()
-            .filter(|path| std::fs::symlink_metadata(path).is_err())
+        // The native preview is the sole writer between these two Data walks.
+        // In particular, an existing parent with alternate casing is not missing.
+        let missing: Vec<_> = referenced
+            .iter()
+            .filter(|path| {
+                matches!(
+                    resolve_preview_parent(binding, path),
+                    Err(RootError::MissingParent)
+                )
+            })
+            .cloned()
             .collect();
         let plan = marduk_core::deployment::preview_deployment_with_resolution(
             &mut self.journal,
@@ -296,8 +308,6 @@ impl Workspace {
             &resolved,
         )
         .map_err(deploy_error)?;
-        let created: Vec<PathBuf> = missing.into_iter().filter(|path| path.is_dir()).collect();
-        remember_preview_parents(&self.app_data, plan.id.get(), created);
         let files = plan
             .intents
             .iter()
@@ -353,6 +363,28 @@ impl Workspace {
                 RootRole::Data => {}
             }
         }
+        if !referenced.is_empty() {
+            let created = missing
+                .into_iter()
+                .filter_map(|path| {
+                    let identity = resolve_preview_parent(binding, &path)
+                        .ok()?
+                        .parent_identity()
+                        .clone();
+                    Some((path, identity))
+                })
+                .collect();
+            preview_paths()
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .push(PreviewParents {
+                    app: self.app_data.clone(),
+                    plan: plan.id,
+                    data: selected.data,
+                    referenced,
+                    created,
+                });
+        }
         Ok(Preview {
             id: Some(decimal(plan.id.get())),
             profile_id: decimal(plan.profile.get()),
@@ -381,6 +413,7 @@ impl Workspace {
         let mut feed = ProgressFeed::new(progress);
         // A recorded claim is a durable answer, independent of the live root.
         if let Some(status) = self.journal.claimed(plan).map_err(deploy_error)? {
+            forget_preview_parents(&self.app_data, plan);
             if let Some(event) = StepEvent::terminal(&status) {
                 feed.emit(event);
             }
@@ -393,6 +426,26 @@ impl Workspace {
         let binding = self.reopen(&selected)?;
         self.marker_owner(&binding)?;
         self.require_native_effects(&selected, &binding)?;
+        let result = self.apply_reviewed_deploy(plan, &selected, &binding, &mut feed);
+        if matches!(&result, Err(error) if error.code == Code::StalePlan)
+            && matches!(self.journal.claimed(plan), Ok(None))
+            && self
+                .journal
+                .root_state(binding.identities().1)
+                .is_ok_and(|state| state.pending.is_none() && state.active.is_none())
+        {
+            cleanup_preview_parents(&self.app_data, plan, &binding);
+        }
+        result
+    }
+
+    fn apply_reviewed_deploy(
+        &mut self,
+        plan: PlanId,
+        selected: &SelectedInstallation,
+        binding: &InstallationBinding,
+        feed: &mut ProgressFeed<impl FnMut(Progress)>,
+    ) -> Result<Operation, WireError> {
         // The recorded mode decides the effect method; the live request never
         // substitutes one publication for another.
         let stored = self
@@ -415,12 +468,12 @@ impl Workspace {
         }
         let game = game(&selected.game_key)?;
         let settings_paths = if stored.settings == DeploymentSettings::Full {
-            let paths = self.recorded_settings_paths(&selected, game)?;
-            if let Some(label) = self.settings_shared_label(&selected, &paths)? {
+            let paths = self.recorded_settings_paths(selected, game)?;
+            if let Some(label) = self.settings_shared_label(selected, &paths)? {
                 return Err(Self::settings_refusal(label));
             }
             let seal =
-                self.settings_current_seal(&selected, game, stored.profile, stored.inventory)?;
+                self.settings_current_seal(selected, game, stored.profile, stored.inventory)?;
             if stored.settings_roots.is_none() || stored.settings_seal != Some(seal) {
                 return Err(WireError::new(Code::StalePlan));
             }
@@ -428,15 +481,11 @@ impl Workspace {
         } else {
             None
         };
-        let mut port = self.native_effects(&selected, stored.mode, settings_paths)?;
+        let mut port = self.native_effects(selected, stored.mode, settings_paths)?;
         // Validate the reviewed revision, inventory, targets and sources before
         // publishing an owned marker: a refused plan must not leave one behind.
-        if let Err(error) =
-            marduk_core::deployment::preflight_deployment(&mut self.journal, &mut port, plan)
-        {
-            cleanup_preview_parents(&self.app_data, plan.get());
-            return Err(deploy_error(error));
-        }
+        marduk_core::deployment::preflight_deployment(&mut self.journal, &mut port, plan)
+            .map_err(deploy_error)?;
         if let DeploymentOwner::Foreign(owner) = binding
             .claim_deployment(self.catalog.id(), &self.app_data)
             .map_err(deploy_error)?
@@ -450,9 +499,9 @@ impl Workspace {
             || false,
             |event| feed.emit(event),
         );
-        self.clear_marker_if_idle(&binding, &selected)?;
+        self.clear_marker_if_idle(binding, selected)?;
         let status = committed.map_err(deploy_error)?;
-        forget_preview_parents(&self.app_data, plan.get());
+        forget_preview_parents(&self.app_data, plan);
         Ok(self.operation_with_reports(status, &mut port))
     }
 
