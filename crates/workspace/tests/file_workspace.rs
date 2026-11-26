@@ -1232,6 +1232,142 @@ fn conflicting_rules_in_one_batch_refuse() {
     assert!(repaired.loose[0].warning_suppressed);
 }
 
+/// A batch that would invalidate an already-stored override must refuse before
+/// writing, not only when its own changes select a new origin. Excluding or
+/// blacklisting the stored winner leaves A's rule valid; the inverse repairs
+/// (clear an invalid rule, or re-enable an origin while removing its
+/// exclusion) stay reachable in one batch.
+#[test]
+fn excluding_an_existing_override_in_one_batch_refuses() {
+    let _serial = serial();
+    let mut library = Library::new();
+    let view = library.index();
+    let target = view.loose[0].target.clone();
+    assert_loose_winner(&view, &library.b);
+    let rules_path = library
+        .fixture
+        .app
+        .join("profiles")
+        .join(&library.profile)
+        .join(FILE_RULES_FILE);
+
+    let review = library.preview(vec![FileMutation::SetOverride {
+        target: target.clone(),
+        origin: Some(library.a.clone()),
+    }]);
+    let _: FileMutationApplied = result(library.apply(review));
+    let overridden = library.index();
+    assert_loose_winner(&overridden, &library.a);
+    let stored = read(&rules_path);
+
+    // Excluding the stored winner would leave the override naming an ineligible
+    // origin. The reviewed batch must refuse without touching the valid rule.
+    let batch = FileMutationPreviewRequest {
+        scope: overridden.scope.clone(),
+        changes: vec![FileMutation::SetExclusion {
+            origin: library.a.clone(),
+            excluded: true,
+        }],
+    };
+    refusal(
+        library
+            .fixture
+            .workspace
+            .dispatch(Request::file_mutation_preview(&batch)),
+        Code::StalePlan,
+    );
+    assert_eq!(read(&rules_path), stored, "a refused batch rewrote rules");
+    let still = library.index();
+    assert_loose_winner(&still, &library.a);
+    assert!(still.invalid_rules.is_empty());
+
+    // The same contradiction through a deployment blacklist on the target.
+    let conflict_target = still.loose[0].target.clone();
+    let batch = FileMutationPreviewRequest {
+        scope: still.scope.clone(),
+        changes: vec![FileMutation::SetBlacklist {
+            target: conflict_target,
+            rule: FileBlacklistKind::Deployment,
+            matches: FileBlacklistMatch::File,
+            enabled: true,
+        }],
+    };
+    refusal(
+        library
+            .fixture
+            .workspace
+            .dispatch(Request::file_mutation_preview(&batch)),
+        Code::StalePlan,
+    );
+    assert_eq!(read(&rules_path), stored, "a refused batch rewrote rules");
+    let still = library.index();
+    assert_loose_winner(&still, &library.a);
+    assert!(still.invalid_rules.is_empty());
+
+    // A pre-existing invalid override is still clearable in one batch.
+    let a = library.a.clone();
+    library.set_enabled(&a, false);
+    let fresh = library.index();
+    assert_eq!(fresh.invalid_rules.len(), 1);
+    let repair = FileMutationPreviewRequest {
+        scope: fresh.scope.clone(),
+        changes: vec![
+            FileMutation::SetOverride {
+                target: target.clone(),
+                origin: None,
+            },
+            FileMutation::SetBlacklist {
+                target: target.clone(),
+                rule: FileBlacklistKind::ConflictWarning,
+                matches: FileBlacklistMatch::File,
+                enabled: true,
+            },
+        ],
+    };
+    let repair: FileMutationPreview = result(
+        library
+            .fixture
+            .workspace
+            .dispatch(Request::file_mutation_preview(&repair)),
+    );
+    let _: FileMutationApplied = result(library.apply(repair));
+    let repaired = library.index();
+    assert!(repaired.invalid_rules.is_empty(), "{repaired:?}");
+    assert_loose_winner(&repaired, &library.b);
+
+    // Removing an exclusion and selecting the newly eligible origin in the same
+    // batch remains one review.
+    library.set_enabled(&a, true);
+    let review = library.preview(vec![FileMutation::SetExclusion {
+        origin: a.clone(),
+        excluded: true,
+    }]);
+    let _: FileMutationApplied = result(library.apply(review));
+    assert_loose_winner(&library.index(), &library.b);
+    let excluded = library.index();
+    let inverse = FileMutationPreviewRequest {
+        scope: excluded.scope.clone(),
+        changes: vec![
+            FileMutation::SetExclusion {
+                origin: a.clone(),
+                excluded: false,
+            },
+            FileMutation::SetOverride {
+                target,
+                origin: Some(a),
+            },
+        ],
+    };
+    let inverse: FileMutationPreview = result(
+        library
+            .fixture
+            .workspace
+            .dispatch(Request::file_mutation_preview(&inverse)),
+    );
+    let _: FileMutationApplied = result(library.apply(inverse));
+    assert_loose_winner(&library.index(), &library.a);
+}
+
 /// A reviewed export names the profile revision it read. Reordering members
 /// changes that revision without changing any inventory spelling, so the old
 /// scope must refresh instead of publishing its earlier winner.
@@ -1513,6 +1649,165 @@ fn stale_cleanup_only_removes_reviewed_created_dirs() {
             .fixture
             .workspace
             .dispatch(Request::restore(&library.installation)),
+    );
+}
+
+/// A stale cleanup may reclaim only the exact directories whose identity its
+/// own Preview recorded. A directory the user replaced after Preview is empty
+/// and byte-identical to what cleanup expects, but it is a different object;
+/// the replacement stays and gains no ownership marker.
+#[cfg(target_os = "linux")]
+#[test]
+fn stale_cleanup_preserves_an_empty_replacement_directory() {
+    let _serial = serial();
+    let mut library = Library::new();
+    if !marduk_platform::deploy_volume_qualified(&library.fixture.game) {
+        return;
+    }
+    let data = library.fixture.game.join("Data");
+    let keep = Library::import(
+        &mut library.fixture,
+        &library.profile,
+        "ReclaimKeep",
+        "reclaimed/keep/one.txt",
+        b"one\n",
+    );
+    let swap = Library::import(
+        &mut library.fixture,
+        &library.profile,
+        "ReclaimSwap",
+        "reclaimed/swap/two.txt",
+        b"two\n",
+    );
+    library.set_enabled(&keep, true);
+    library.set_enabled(&swap, true);
+    let reviewed = deploy_preview(&mut library);
+    let keep_dir = data.join("reclaimed/keep");
+    let swap_dir = data.join("reclaimed/swap");
+    assert!(keep_dir.is_dir() && swap_dir.is_dir());
+
+    // The user moves the reviewed directory aside and leaves an empty
+    // replacement at the same name between Preview and Apply.
+    let original = data.join("reclaimed/swap.preview");
+    fs::rename(&swap_dir, &original).unwrap();
+    fs::create_dir(&swap_dir).unwrap();
+    assert_eq!(fs::read_dir(&swap_dir).unwrap().count(), 0);
+
+    let a = library.a.clone();
+    library.set_enabled(&a, false);
+    refusal(
+        library
+            .fixture
+            .workspace
+            .dispatch(Request::deploy_apply(reviewed.id.as_deref().unwrap())),
+        Code::StalePlan,
+    );
+    assert!(
+        !keep_dir.exists(),
+        "cleanup kept a directory whose identity it recorded"
+    );
+    assert!(
+        swap_dir.is_dir(),
+        "cleanup removed an empty replacement directory"
+    );
+    assert_eq!(
+        fs::read_dir(&swap_dir).unwrap().count(),
+        0,
+        "cleanup left a marker in the replacement"
+    );
+    assert!(
+        original.is_dir(),
+        "cleanup removed the directory the user moved aside"
+    );
+    assert!(data.join("reclaimed").is_dir());
+}
+
+/// A directory the Preview's own `mkdirat` never created is not its to remove.
+/// A game update may recreate the reviewed parent as an empty directory while
+/// Preview is still recording what it created; the replacement's identity is
+/// not that recorded creation and must survive stale cleanup.
+#[cfg(target_os = "linux")]
+#[test]
+fn cleanup_preserves_a_parent_created_by_a_game_update() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::{Duration, Instant};
+
+    let _serial = serial();
+    let mut library = Library::new();
+    if !marduk_platform::deploy_volume_qualified(&library.fixture.game) {
+        return;
+    }
+    let data = library.fixture.game.join("Data");
+    let first = Library::import(
+        &mut library.fixture,
+        &library.profile,
+        "GameUpdate",
+        "aaa/target/one.txt",
+        b"one\n",
+    );
+    // Resolved entries are reviewed in canonical target order, so `zzz` is
+    // created after `aaa/target` was resolved and observed.
+    let sentinel = Library::import(
+        &mut library.fixture,
+        &library.profile,
+        "GameUpdateSentinel",
+        "zzz/sentinel.txt",
+        b"sentinel\n",
+    );
+    library.set_enabled(&first, true);
+    library.set_enabled(&sentinel, true);
+
+    // Hold the journal's writer lock so Preview cannot finish recording its
+    // created directories until the game action below has replaced them.
+    let db = rusqlite::Connection::open(library.fixture.app.join("catalog.sqlite3")).unwrap();
+    db.busy_timeout(Duration::from_secs(5)).unwrap();
+    db.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let outer = data.join("aaa");
+    let reviewed_parent = outer.join("target");
+    let watched = data.join("zzz");
+    let moved_outer = outer.clone();
+    let moved_parent = reviewed_parent.clone();
+    let replaced = std::sync::Arc::new(AtomicBool::new(false));
+    let flag = replaced.clone();
+    let watcher = std::thread::spawn(move || {
+        let started = Instant::now();
+        while !watched.is_dir() && started.elapsed() < Duration::from_secs(2) {
+            std::thread::yield_now();
+        }
+        let ran = watched.is_dir();
+        if ran {
+            std::fs::remove_dir_all(&moved_outer).unwrap();
+            std::fs::create_dir(&moved_outer).unwrap();
+            std::fs::create_dir(&moved_parent).unwrap();
+            flag.store(true, Ordering::SeqCst);
+        }
+        db.execute_batch("COMMIT").unwrap();
+        ran
+    });
+    let reviewed = deploy_preview(&mut library);
+    assert!(
+        watcher.join().unwrap() && replaced.load(Ordering::SeqCst),
+        "the game update did not recreate the reviewed parent"
+    );
+    assert!(reviewed_parent.is_dir() && outer.is_dir());
+
+    let a = library.a.clone();
+    library.set_enabled(&a, false);
+    refusal(
+        library
+            .fixture
+            .workspace
+            .dispatch(Request::deploy_apply(reviewed.id.as_deref().unwrap())),
+        Code::StalePlan,
+    );
+    assert!(
+        outer.is_dir() && reviewed_parent.is_dir(),
+        "cleanup removed a directory the game update created"
+    );
+    assert_eq!(
+        fs::read_dir(&reviewed_parent).unwrap().count(),
+        0,
+        "cleanup wrote into the game-created parent"
     );
 }
 
