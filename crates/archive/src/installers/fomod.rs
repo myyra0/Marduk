@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, sync::Arc};
 
 use marduk_core::{
     installer::{
@@ -10,7 +10,7 @@ use marduk_core::{
 };
 use quick_xml::{
     Reader, XmlVersion,
-    events::{BytesDecl, BytesStart, BytesText, Event},
+    events::{BytesDecl, BytesStart, BytesText, Event, attributes::Attributes},
 };
 
 const MAX_SOURCE_BYTES: usize = 4 * 1024 * 1024;
@@ -34,7 +34,6 @@ struct Parser<'a> {
     declaration: u32,
     options: usize,
     seen_declaration: bool,
-    condition_budget: usize,
 }
 
 /// Returns the marker's index in the admitted names.
@@ -89,7 +88,6 @@ pub fn parse_fomod(
         declaration: 0,
         options: 0,
         seen_declaration: false,
-        condition_budget: MAX_SOURCE_BYTES,
     };
     parser.reader.config_mut().expand_empty_elements = true;
     parser.reader.config_mut().check_end_names = true;
@@ -133,10 +131,15 @@ fn decode(xml: &[u8]) -> Result<(String, Bom), InstallerError> {
             for decoded in char::decode_utf16(units) {
                 let character = decoded.map_err(|_| InstallerError::UnsupportedInstaller)?;
                 let mut buffer = [0u8; 4];
-                text.push_str(character.encode_utf8(&mut buffer));
-                if text.len() > MAX_SOURCE_BYTES {
+                let encoded = character.encode_utf8(&mut buffer);
+                let length = text
+                    .len()
+                    .checked_add(encoded.len())
+                    .ok_or(InstallerError::UnsupportedInstaller)?;
+                if length > MAX_SOURCE_BYTES {
                     return Err(InstallerError::UnsupportedInstaller);
                 }
+                text.push_str(encoded);
             }
             text
         }
@@ -222,26 +225,55 @@ impl<'a> Parser<'a> {
         }
     }
 
+    /// Enforces the `XMLDecl` production: ordered, single `version`, `encoding`
+    /// and `standalone` pseudo-attributes with no others.
     fn check_declaration(&self, declaration: &BytesDecl) -> Result<(), InstallerError> {
-        let encoding = declaration
-            .encoding()
-            .transpose()
-            .map_err(|_| InstallerError::UnsupportedInstaller)?;
-        let allowed = match self.bom {
-            Bom::LittleEndian => encoding.as_deref().is_none_or(|value| {
-                value.eq_ignore_ascii_case("UTF-16") || value.eq_ignore_ascii_case("UTF-16LE")
-            }),
-            Bom::BigEndian => encoding.as_deref().is_none_or(|value| {
-                value.eq_ignore_ascii_case("UTF-16") || value.eq_ignore_ascii_case("UTF-16BE")
-            }),
-            Bom::None | Bom::Utf8 => encoding
-                .as_deref()
-                .is_none_or(|value| value.eq_ignore_ascii_case("UTF-8")),
-        };
-        if allowed {
+        let mut version = false;
+        let mut encoding = false;
+        let mut standalone = false;
+        for (index, attribute) in Attributes::new(declaration.as_ref(), 3).enumerate() {
+            let attribute = attribute.map_err(|_| InstallerError::UnsupportedInstaller)?;
+            let value = attribute
+                .normalized_value(XmlVersion::Implicit1_0)
+                .map_err(|_| InstallerError::UnsupportedInstaller)?;
+            match (index, attribute.key.as_ref()) {
+                (0, "version") => {
+                    if value != "1.0" {
+                        return Err(InstallerError::UnsupportedInstaller);
+                    }
+                    version = true;
+                }
+                (_, "encoding") if version && !encoding && !standalone => {
+                    if !self.encoding_allowed(&value) {
+                        return Err(InstallerError::UnsupportedInstaller);
+                    }
+                    encoding = true;
+                }
+                (_, "standalone") if version && !standalone => {
+                    if value != "yes" && value != "no" {
+                        return Err(InstallerError::UnsupportedInstaller);
+                    }
+                    standalone = true;
+                }
+                _ => return Err(InstallerError::UnsupportedInstaller),
+            }
+        }
+        if version {
             Ok(())
         } else {
             Err(InstallerError::UnsupportedInstaller)
+        }
+    }
+
+    fn encoding_allowed(&self, encoding: &str) -> bool {
+        match self.bom {
+            Bom::LittleEndian => {
+                encoding.eq_ignore_ascii_case("UTF-16") || encoding.eq_ignore_ascii_case("UTF-16LE")
+            }
+            Bom::BigEndian => {
+                encoding.eq_ignore_ascii_case("UTF-16") || encoding.eq_ignore_ascii_case("UTF-16BE")
+            }
+            Bom::None | Bom::Utf8 => encoding.eq_ignore_ascii_case("UTF-8"),
         }
     }
 
@@ -371,10 +403,15 @@ impl<'a> Parser<'a> {
         let operator = self.attribute(&start, "operator")?.unwrap_or_default();
         let mut dependencies = Vec::new();
         let mut nested = None;
+        let mut seen_nested = false;
         loop {
             match self.read()? {
                 Event::Start(child) => {
                     if tag(&child) == "dependencies" {
+                        if seen_nested {
+                            return Err(InstallerError::UnsupportedInstaller);
+                        }
+                        seen_nested = true;
                         nested = Some(self.parse_composite(child)?);
                     } else {
                         dependencies.push(self.parse_dependency(child)?);
@@ -570,9 +607,14 @@ impl<'a> Parser<'a> {
     ) -> Result<OptionStateRule, InstallerError> {
         let mut simple = None;
         let mut conditional = None;
+        let mut seen_descriptor = false;
         loop {
             match self.read()? {
                 Event::Start(child) if tag(&child) == "type" => {
+                    if seen_descriptor {
+                        return Err(InstallerError::UnsupportedInstaller);
+                    }
+                    seen_descriptor = true;
                     let name = self
                         .attribute(&child, "name")?
                         .unwrap_or_else(|| "Optional".to_owned());
@@ -580,6 +622,10 @@ impl<'a> Parser<'a> {
                     self.skip_element()?;
                 }
                 Event::Start(child) if tag(&child) == "dependencyType" => {
+                    if seen_descriptor {
+                        return Err(InstallerError::UnsupportedInstaller);
+                    }
+                    seen_descriptor = true;
                     conditional = Some(self.parse_dependency_type(child)?);
                 }
                 Event::Start(_) => self.skip_element()?,
@@ -602,9 +648,15 @@ impl<'a> Parser<'a> {
     ) -> Result<OptionStateRule, InstallerError> {
         let mut default = OptionState::Optional;
         let mut patterns = Vec::new();
+        let mut seen_default = false;
+        let mut seen_patterns = false;
         loop {
             match self.read()? {
                 Event::Start(child) if tag(&child) == "defaultType" => {
+                    if seen_default {
+                        return Err(InstallerError::UnsupportedInstaller);
+                    }
+                    seen_default = true;
                     let name = self
                         .attribute(&child, "name")?
                         .unwrap_or_else(|| "Optional".to_owned());
@@ -612,6 +664,10 @@ impl<'a> Parser<'a> {
                     self.skip_element()?;
                 }
                 Event::Start(child) if tag(&child) == "patterns" => {
+                    if seen_patterns {
+                        return Err(InstallerError::UnsupportedInstaller);
+                    }
+                    seen_patterns = true;
                     patterns = self.parse_patterns(child)?;
                 }
                 Event::Start(_) => self.skip_element()?,
@@ -650,12 +706,22 @@ impl<'a> Parser<'a> {
     ) -> Result<Option<(Condition, OptionState)>, InstallerError> {
         let mut condition = None;
         let mut state = None;
+        let mut seen_dependencies = false;
+        let mut seen_type = false;
         loop {
             match self.read()? {
                 Event::Start(child) if tag(&child) == "dependencies" => {
+                    if seen_dependencies {
+                        return Err(InstallerError::UnsupportedInstaller);
+                    }
+                    seen_dependencies = true;
                     condition = Some(self.parse_composite(child)?);
                 }
                 Event::Start(child) if tag(&child) == "type" => {
+                    if seen_type {
+                        return Err(InstallerError::UnsupportedInstaller);
+                    }
+                    seen_type = true;
                     let name = self
                         .attribute(&child, "name")?
                         .unwrap_or_else(|| "Optional".to_owned());
@@ -743,23 +809,9 @@ impl<'a> Parser<'a> {
                     let Some(condition) = condition else {
                         return Err(InstallerError::UnsupportedInstaller);
                     };
-                    let cost = condition_cost(&condition).saturating_mul(files.len());
-                    if cost > self.condition_budget {
-                        return Err(InstallerError::UnsupportedInstaller);
-                    }
-                    self.condition_budget -= cost;
-                    let mut original = Some(condition);
-                    for index in 0..files.len() {
-                        let value = if let Some(condition) = original.take() {
-                            condition
-                        } else {
-                            files[0]
-                                .condition
-                                .as_ref()
-                                .expect("first mapping owns the pattern condition")
-                                .clone()
-                        };
-                        files[index].condition = Some(value);
+                    let shared = Condition::Shared(Arc::new(condition));
+                    for file in &mut files {
+                        file.condition = Some(shared.clone());
                     }
                     return Ok(files);
                 }
@@ -1017,9 +1069,14 @@ fn normalize(value: &str) -> String {
     }
 }
 
+/// Resolves every attribute value, including on elements the parser skips, so
+/// a malformed reference is refused rather than silently tolerated.
 fn validate_attributes(start: &BytesStart) -> Result<(), InstallerError> {
     for attribute in start.attributes() {
-        attribute.map_err(|_| InstallerError::UnsupportedInstaller)?;
+        let attribute = attribute.map_err(|_| InstallerError::UnsupportedInstaller)?;
+        attribute
+            .normalized_value(XmlVersion::Implicit1_0)
+            .map_err(|_| InstallerError::UnsupportedInstaller)?;
     }
     Ok(())
 }
@@ -1030,17 +1087,6 @@ fn parse_order(value: Option<String>) -> Result<String, InstallerError> {
         Some("Ascending") => Ok("Ascending".to_owned()),
         Some("Descending") => Ok("Descending".to_owned()),
         _ => Err(InstallerError::UnsupportedInstaller),
-    }
-}
-
-fn condition_cost(condition: &Condition) -> usize {
-    match condition {
-        Condition::And(parts) | Condition::Or(parts) => {
-            1 + parts.iter().map(condition_cost).sum::<usize>()
-        }
-        Condition::Mod { name, .. } | Condition::Flag { name, .. } => 1 + name.len(),
-        Condition::File { path, .. } => 1 + path.as_str().len(),
-        Condition::Unsupported => 1,
     }
 }
 
