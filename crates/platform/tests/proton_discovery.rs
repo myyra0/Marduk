@@ -262,7 +262,7 @@ fn valve_tool(steamapps: &Path, app_id: u32, name: &str) -> PathBuf {
     dir
 }
 
-fn assert_valve_route(layout: &Layout, dir: &Path) -> ProtonRoute {
+fn assert_valve_route(layout: &Layout, app_id: u32, dir: &Path) -> ProtonRoute {
     let expected = dir.canonicalize().unwrap();
     let route = layout.discover();
     assert_eq!(
@@ -270,10 +270,7 @@ fn assert_valve_route(layout: &Layout, dir: &Path) -> ProtonRoute {
             .as_ref()
             .map(|route| (route.tool_source, route.tool_dir.as_path()))
             .map_err(|&err| err),
-        Ok((
-            ProtonToolSource::Valve { app_id: VALVE_APP },
-            expected.as_path()
-        )),
+        Ok((ProtonToolSource::Valve { app_id }, expected.as_path())),
     );
     route.unwrap()
 }
@@ -518,7 +515,7 @@ fn valve_alias_from_the_registry_resolves_the_installed_tool() {
     let valve = valve_tool(&layout.second_steamapps(), VALVE_APP, VALVE_DIR);
     assert!(!valve.join("compatibilitytool.vdf").exists());
 
-    let route = assert_valve_route(&layout, &valve);
+    let route = assert_valve_route(&layout, VALVE_APP, &valve);
     assert_eq!(route.tool_name, VALVE_ALIAS);
     assert_eq!(route.app_id, APP);
     assert_eq!(
@@ -528,15 +525,36 @@ fn valve_alias_from_the_registry_resolves_the_installed_tool() {
 }
 
 #[test]
+fn valve_discovery_uses_the_registry_app_id_and_manifest_directory() {
+    let layout = Layout::valve();
+    let alternate_app = 660001;
+    write_appinfo(&layout.client, alternate_app);
+    valve_tool(&layout.steamapps, VALVE_APP, VALVE_DIR);
+    let alternate = valve_tool(&layout.second_steamapps(), alternate_app, "Tool Build 42");
+
+    assert_valve_route(&layout, alternate_app, &alternate);
+}
+
+#[test]
+fn valve_discovery_does_not_use_v41_when_v42_shard_is_absent() {
+    let layout = Layout::valve();
+    let valve = valve_tool(&layout.second_steamapps(), VALVE_APP, VALVE_DIR);
+    assert_valve_route(&layout, VALVE_APP, &valve);
+
+    fs::create_dir(layout.client.join("appcache/appinfo")).unwrap();
+    assert_eq!(layout.discover(), Err(ProtonError::ToolUnavailable));
+}
+
+#[test]
 fn valve_route_ignores_identically_named_decoys() {
     let layout = Layout::valve();
     let valve = valve_tool(&layout.second_steamapps(), VALVE_APP, VALVE_DIR);
     let wrong_app = VALVE_APP + 1;
     valve_tool(&layout.steamapps, wrong_app, VALVE_DIR);
-    assert_valve_route(&layout, &valve);
+    assert_valve_route(&layout, VALVE_APP, &valve);
 
     installed_manifest(&layout.steamapps, VALVE_APP, wrong_app, VALVE_DIR);
-    assert_valve_route(&layout, &valve);
+    assert_valve_route(&layout, VALVE_APP, &valve);
 }
 
 #[test]
@@ -548,7 +566,7 @@ fn valve_route_refuses_missing_or_duplicate_installed_candidates() {
     let valve = valve_tool(&second, VALVE_APP, VALVE_DIR);
     let nested = format!("nested/{VALVE_DIR}");
     valve_tool(&layout.steamapps, VALVE_APP, &nested);
-    assert_valve_route(&layout, &valve);
+    assert_valve_route(&layout, VALVE_APP, &valve);
 
     let outside = valve_tool(
         &layout.temp.path().join("unlisted/steamapps"),
@@ -557,7 +575,7 @@ fn valve_route_refuses_missing_or_duplicate_installed_candidates() {
     );
     symlink(&outside, layout.steamapps.join("common").join(VALVE_DIR)).unwrap();
     installed_manifest(&layout.steamapps, VALVE_APP, VALVE_APP, VALVE_DIR);
-    assert_valve_route(&layout, &valve);
+    assert_valve_route(&layout, VALVE_APP, &valve);
 
     fs::remove_file(layout.steamapps.join("common").join(VALVE_DIR)).unwrap();
     valve_tool(&layout.steamapps, VALVE_APP, VALVE_DIR);
@@ -573,7 +591,7 @@ fn valve_route_refuses_missing_or_duplicate_installed_candidates() {
     let second_root = second.parent().unwrap();
     symlink(second_root, &second_alias).unwrap();
     layout.list_second_library(second_root, Some(&second_alias));
-    assert_valve_route(&layout, &valve);
+    assert_valve_route(&layout, VALVE_APP, &valve);
 }
 
 #[test]
@@ -581,7 +599,7 @@ fn mismatching_config_info_cannot_redirect_a_valve_route() {
     let layout = Layout::valve();
     let valve = valve_tool(&layout.second_steamapps(), VALVE_APP, VALVE_DIR);
     config_info(&layout, TOOL);
-    assert_valve_route(&layout, &valve);
+    assert_valve_route(&layout, VALVE_APP, &valve);
 }
 
 #[test]
@@ -589,6 +607,22 @@ fn valve_and_custom_candidates_are_not_guessed() {
     let layout = Layout::valve();
     valve_tool(&layout.second_steamapps(), VALVE_APP, VALVE_DIR);
     tool(&layout.client, VALVE_ALIAS);
+    assert_eq!(layout.discover(), Err(ProtonError::ToolAmbiguous));
+}
+
+#[test]
+fn config_info_custom_candidate_is_ambiguous_with_valve() {
+    let layout = Layout::valve();
+    let declared = tool(&layout.client, VALVE_ALIAS);
+    // The declaration matches the alias, but the directory scan cannot find it.
+    let configured = declared.with_file_name("configured-proton");
+    fs::rename(&declared, &configured).unwrap();
+    config_info(&layout, "configured-proton");
+    let route = layout.discover().unwrap();
+    assert_eq!(route.tool_source, ProtonToolSource::Custom);
+    assert_eq!(route.tool_dir, configured);
+
+    valve_tool(&layout.second_steamapps(), VALVE_APP, VALVE_DIR);
     assert_eq!(layout.discover(), Err(ProtonError::ToolAmbiguous));
 }
 
@@ -611,7 +645,7 @@ fn valve_route_refuses_moved_or_changed_reviewed_tool() {
     let layout = Layout::valve();
     let second = layout.second_steamapps();
     let valve = valve_tool(&second, VALVE_APP, VALVE_DIR);
-    let route = assert_valve_route(&layout, &valve);
+    let route = assert_valve_route(&layout, VALVE_APP, &valve);
     assert_eq!(verify_proton_route(&route, &layout.probe), Ok(()));
 
     let other_app = VALVE_APP + 1;
@@ -638,6 +672,28 @@ fn valve_route_refuses_moved_or_changed_reviewed_tool() {
         verify_proton_route(&route, &layout.probe),
         Err(ProtonError::ToolUnavailable),
         "the verifier does not search for a moved directory",
+    );
+}
+
+#[test]
+fn valve_verification_requires_the_runtime_sandbox_and_live_client_pipe() {
+    let layout = Layout::valve();
+    let valve = valve_tool(&layout.second_steamapps(), VALVE_APP, VALVE_DIR);
+    let route = assert_valve_route(&layout, VALVE_APP, &valve);
+    assert_eq!(verify_proton_route(&route, &layout.probe), Ok(()));
+
+    fs::remove_file(route.sandbox()).unwrap();
+    assert_eq!(
+        verify_proton_route(&route, &layout.probe),
+        Err(ProtonError::RuntimeUnavailable),
+    );
+
+    write_executable(&route.sandbox(), "#!/bin/sh\nexit 0\n");
+    assert_eq!(verify_proton_route(&route, &layout.probe), Ok(()));
+    fs::remove_file(layout.probe.home.join(".steam/steam.pipe")).unwrap();
+    assert_eq!(
+        verify_proton_route(&route, &layout.probe),
+        Err(ProtonError::ClientNotRunning),
     );
 }
 
