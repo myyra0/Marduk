@@ -73,3 +73,55 @@ in this baseline contradicts them.
 - The packaged USVFS runtime route (11 ignored cases) and any real game/tool launch.
 - A real Steam cache or real Proton alias; Y02 freezes synthetic appinfo fixtures.
 - Any M3 product capability; no packet beyond the starting checkout and oracle planning has run.
+
+## Y02: Steam-supplied Valve Proton resolution (synthetic evidence)
+
+Product commits: appinfo reader `6875d03` (packet Y02.1), launch binding `c3106b3` (packet Y02.2).
+These runs qualify the Linux Steam adapter in synthetic fixtures only. No real Steam cache, Steam client,
+Proton runtime or Skyrim launch was used, so D-16 remains open and nothing is marked available.
+
+### Reader contract and limits (Y02.1)
+
+- Format source: [SteamDatabase/SteamAppInfo appinfo.vdf notes](https://github.com/SteamDatabase/SteamAppInfo#appinfovdf)
+  (recorded format versions 41 and 42), with SteamKit's binary KeyValue reader as the structural
+  comparator. The planning read-only inspection of a v41 cache is recorded in
+  [m3-planning-inputs](m3-planning-inputs.md#steam-supplied-proton-lookup-d-16); no cache bytes are a
+  fixture.
+- v41: magic `0x07564429`, 16-byte header, `(appid, size)` entries terminated by appid 0, 60-byte entry
+  prefix, string-table offset; entry scan bounded before the table.
+- v42: magic `0x0756442A`, 44-byte shard header (shard index/count, app count, index/string/data sizes),
+  index entries scanned by checked summary size, all data ranges checked, shard 161 for registry record
+  `891390` only.
+- Limits: cache file 128 MiB, selected record 8 MiB, each string 1 MiB, 1,048,576 strings, depth 32;
+  all lengths are validated before allocation or advancing.
+- Selection: `appcache/appinfo/` is authoritative when present (missing target shard is `Ok(None)`);
+  `appcache/appinfo.vdf` is read only when that path is absent; a non-directory layout path is `Invalid`.
+- Only `appinfo/extended/compat_tools/<alias>/{appid,from_oslist,to_oslist}` is inspected; only
+  Windows→Linux declarations resolve; only registry record `891390` supplies alias authority.
+- CRC/SHA-1/PICS token and summary semantics are not validated (bounded only) by contract decision.
+- Tests at `c3106b3`: `cargo test -p marduk-platform --locked --lib steam::appinfo::tests` — 21 passed,
+  0 failed. Fixtures are synthetic v41/v42 builders; no real cache contents.
+
+### Launch binding (Y02.2)
+
+- `ProtonToolSource::{Custom, Valve { app_id }}` is recorded on `ProtonRoute`; custom routes keep the
+  `MRPR1` bytes unchanged, Valve routes use `MRPR2` with a trailing positive tool app id and strict decode.
+- Valve discovery: registry alias → tool app id → `appmanifest_<id>.acf` in the client or a listed
+  library → `steamapps/common/<installdir>` with executable `proton` and `toolmanifest.vdf` (no
+  `compatibilitytool.vdf` required); canonical containment and canonical dedupe; `toolmanifest.vdf`
+  still governs the runtime.
+- Precedence: both candidates valid → `ToolAmbiguous`; Valve only → Valve route; custom only → custom
+  route; neither → existing refusal, with `ToolCatalogUnusable` ahead of `ConfigInfoUnusable` when the
+  catalog is malformed and no custom candidate validates.
+- Verification re-resolves the alias, installed directory and manifest-selected runtime; a changed alias,
+  moved directory or changed runtime refuses and never adopts the replacement. Equivalent canonical
+  runtime spellings are accepted while the recorded route is kept.
+- Tests at `c3106b3`: `cargo test -p marduk-platform --locked --test proton_discovery` 25 passed, 0 failed;
+  `cargo test -p marduk-platform --locked` 120 passed, 0 failed, 14 ignored;
+  `cargo test -p marduk-workspace --locked --test private_linux --test client_modes` 24 passed, 6 ignored;
+  `cargo test -p marduk-storage --locked --test private_route` 1 passed; `cargo fmt --all -- --check`
+  clean. Controller re-ran the 25-case discovery suite and the 21-case appinfo suite at this commit.
+
+Not run: a packaged Skyrim SE Steam launch under a Valve-supplied Proton runtime, the real live Steam
+client handoff, and any native installed-game row. The synthetic suite does not close D-16 native
+availability.
