@@ -29,11 +29,14 @@
 //! never a second copy instruction: if the recorded target row is absent, the
 //! record is reconciled away and the caller re-reviews.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
 
 use marduk_core::ids::ProfileRevision;
+use serde::{Deserialize, Serialize};
 
 use crate::library::{ProfileHeaderRecord, ProfileViewRecord};
+use crate::profile_files::ProfileFileError;
 
 /// One excluded row, by stable identity.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -128,4 +131,157 @@ pub enum TransferApply {
     /// durable [`PendingTransfer`] names it. `finish_profile_transfer` removes
     /// the source row, or refuses with `StalePlan` when its token changed.
     TargetCommittedSourcePending(PendingTransfer),
+}
+
+/// The parsed `group.toml`: ordered members plus excluded row identities.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct GroupDocument {
+    pub members: Vec<u64>,
+    pub exclusions: Vec<GroupMemberKeyRecord>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct GroupToml {
+    #[serde(default)]
+    members: Vec<MemberToml>,
+    #[serde(default)]
+    exclusions: Vec<ExclusionToml>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MemberToml {
+    profile_id: u64,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ExclusionToml {
+    profile_id: u64,
+    member_id: u64,
+}
+
+fn invalid_document(path: &Path) -> ProfileFileError {
+    ProfileFileError::InvalidProfileFile {
+        path: path.to_path_buf(),
+    }
+}
+
+pub(crate) fn render_group(document: &GroupDocument) -> Vec<u8> {
+    let doc = GroupToml {
+        members: document
+            .members
+            .iter()
+            .map(|profile_id| MemberToml {
+                profile_id: *profile_id,
+            })
+            .collect(),
+        exclusions: document
+            .exclusions
+            .iter()
+            .map(|key| ExclusionToml {
+                profile_id: key.profile_id,
+                member_id: key.member_id,
+            })
+            .collect(),
+    };
+    toml::to_string(&doc)
+        .expect("a group document is representable in TOML")
+        .into_bytes()
+}
+
+pub(crate) fn parse_group(bytes: &[u8], path: &Path) -> Result<GroupDocument, ProfileFileError> {
+    let text = std::str::from_utf8(bytes).map_err(|_| invalid_document(path))?;
+    let doc: GroupToml = toml::from_str(text).map_err(|_| invalid_document(path))?;
+    let mut seen = BTreeSet::new();
+    let mut members = Vec::with_capacity(doc.members.len());
+    for member in doc.members {
+        if member.profile_id == 0 || !seen.insert(member.profile_id) {
+            return Err(invalid_document(path));
+        }
+        members.push(member.profile_id);
+    }
+    let mut exclusions = Vec::with_capacity(doc.exclusions.len());
+    for exclusion in doc.exclusions {
+        if exclusion.profile_id == 0 || exclusion.member_id == 0 {
+            return Err(invalid_document(path));
+        }
+        exclusions.push(GroupMemberKeyRecord {
+            profile_id: exclusion.profile_id,
+            member_id: exclusion.member_id,
+        });
+    }
+    Ok(GroupDocument {
+        members,
+        exclusions,
+    })
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PendingToml {
+    #[serde(default)]
+    pending: Vec<PendingTomlEntry>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PendingTomlEntry {
+    source_profile: u64,
+    source_member: u64,
+    source_revision: String,
+    target_profile: u64,
+    target_member: u64,
+    target_mod: u64,
+}
+
+/// One record per target directory, in creation order.
+pub(crate) fn render_pending(records: &[PendingTransfer]) -> Vec<u8> {
+    let doc = PendingToml {
+        pending: records
+            .iter()
+            .map(|record| PendingTomlEntry {
+                source_profile: record.source_profile,
+                source_member: record.source_member,
+                source_revision: record.source_revision.to_hex(),
+                target_profile: record.target_profile,
+                target_member: record.target_member,
+                target_mod: record.target_mod,
+            })
+            .collect(),
+    };
+    toml::to_string(&doc)
+        .expect("a pending transfer document is representable in TOML")
+        .into_bytes()
+}
+
+pub(crate) fn parse_pending(
+    bytes: &[u8],
+    path: &Path,
+) -> Result<Vec<PendingTransfer>, ProfileFileError> {
+    let text = std::str::from_utf8(bytes).map_err(|_| invalid_document(path))?;
+    let doc: PendingToml = toml::from_str(text).map_err(|_| invalid_document(path))?;
+    let mut records = Vec::with_capacity(doc.pending.len());
+    for entry in doc.pending {
+        if entry.source_profile == 0
+            || entry.source_member == 0
+            || entry.target_profile == 0
+            || entry.target_member == 0
+            || entry.target_mod == 0
+        {
+            return Err(invalid_document(path));
+        }
+        let source_revision = ProfileRevision::parse_hex(&entry.source_revision)
+            .ok_or_else(|| invalid_document(path))?;
+        records.push(PendingTransfer {
+            source_profile: entry.source_profile,
+            source_member: entry.source_member,
+            source_revision,
+            target_profile: entry.target_profile,
+            target_member: entry.target_member,
+            target_mod: entry.target_mod,
+        });
+    }
+    Ok(records)
 }

@@ -421,6 +421,75 @@ pub(crate) fn write_modlist(
     )
 }
 
+/// The additive group document. Its presence makes a registered profile a
+/// group; a normal profile has none.
+pub(crate) const GROUP_FILE: &str = "group.toml";
+
+/// The durable target-committed/source-pending Move records of one target
+/// profile directory.
+pub(crate) const PENDING_TRANSFER_FILE: &str = "pending-transfer.toml";
+
+pub(crate) fn read_group(
+    directory: &Path,
+) -> Result<Option<Document<crate::profile_groups::GroupDocument>>, ProfileFileError> {
+    if fs::symlink_metadata(directory.join(GROUP_FILE)).is_err() {
+        return Ok(None);
+    }
+    read_document(directory, GROUP_FILE, crate::profile_groups::parse_group).map(Some)
+}
+
+pub(crate) fn write_group(
+    directory: &Path,
+    expected_at: &str,
+    document: &crate::profile_groups::GroupDocument,
+) -> Result<String, ProfileFileError> {
+    write_document(
+        directory,
+        GROUP_FILE,
+        expected_at,
+        &crate::profile_groups::render_group(document),
+    )
+}
+
+pub(crate) fn read_pending(
+    directory: &Path,
+) -> Result<Option<Document<Vec<crate::profile_groups::PendingTransfer>>>, ProfileFileError> {
+    if fs::symlink_metadata(directory.join(PENDING_TRANSFER_FILE)).is_err() {
+        return Ok(None);
+    }
+    read_document(
+        directory,
+        PENDING_TRANSFER_FILE,
+        crate::profile_groups::parse_pending,
+    )
+    .map(Some)
+}
+
+/// Write the pending records. `expected_at` is the current document token, or
+/// `None` to create the document when it is absent.
+pub(crate) fn write_pending(
+    directory: &Path,
+    expected_at: Option<&str>,
+    records: &[crate::profile_groups::PendingTransfer],
+) -> Result<String, ProfileFileError> {
+    let bytes = crate::profile_groups::render_pending(records);
+    match expected_at {
+        Some(at) => write_document(directory, PENDING_TRANSFER_FILE, at, &bytes),
+        None => {
+            let path = directory.join(PENDING_TRANSFER_FILE);
+            if fs::symlink_metadata(&path).is_ok() {
+                return Err(ProfileFileError::Stale);
+            }
+            let directory_handle = marduk_platform::open_private_directory(directory)
+                .map_err(|_| ProfileFileError::Io)?;
+            write_checked_sibling(&path, &bytes)?;
+            marduk_platform::effects::sync_bound_directory(&directory_handle, directory)
+                .map_err(|_| ProfileFileError::Io)?;
+            Ok(sha256_hex(&bytes))
+        }
+    }
+}
+
 /// Test-only switch that forces the post-publication reread to disagree, so the
 /// uncertain branch is exercised without mocking the replacement syscall.
 #[cfg(test)]
