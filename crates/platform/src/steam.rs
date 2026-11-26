@@ -619,7 +619,10 @@ impl ProtonRoute {
 
     /// Encode this route for the durable launch record.
     pub fn encode(&self) -> Vec<u8> {
-        let mut out = b"MRPR1".to_vec();
+        let mut out = match self.tool_source {
+            ProtonToolSource::Custom => b"MRPR1".to_vec(),
+            ProtonToolSource::Valve { .. } => b"MRPR2".to_vec(),
+        };
         out.extend_from_slice(&self.app_id.to_le_bytes());
         encode_string(&mut out, &self.tool_name);
         for path in [
@@ -634,6 +637,9 @@ impl ProtonRoute {
         }
         encode_paths(&mut out, &self.library_paths);
         encode_paths(&mut out, &self.tool_paths);
+        if let ProtonToolSource::Valve { app_id } = self.tool_source {
+            out.extend_from_slice(&app_id.to_le_bytes());
+        }
         out
     }
 
@@ -641,9 +647,11 @@ impl ProtonRoute {
     /// caller, never a reason to re-discover a different tool.
     pub fn decode(bytes: &[u8]) -> Option<Self> {
         let mut cursor = ByteCursor { bytes };
-        if cursor.take(5)? != b"MRPR1" {
-            return None;
-        }
+        let valve = match cursor.take(5)? {
+            b"MRPR1" => false,
+            b"MRPR2" => true,
+            _ => return None,
+        };
         let app_id = u32::from_le_bytes(cursor.take(4)?.try_into().ok()?);
         let tool_name = cursor.string()?;
         let client_root = PathBuf::from(cursor.string()?);
@@ -654,13 +662,24 @@ impl ProtonRoute {
         let runtime_dir = PathBuf::from(cursor.string()?);
         let library_paths = cursor.paths()?;
         let tool_paths = cursor.paths()?;
+        let tool_source = if valve {
+            let tool_app_id = u32::from_le_bytes(cursor.take(4)?.try_into().ok()?);
+            if tool_app_id == 0 {
+                return None;
+            }
+            ProtonToolSource::Valve {
+                app_id: tool_app_id,
+            }
+        } else {
+            ProtonToolSource::Custom
+        };
         if !cursor.bytes.is_empty() {
             return None;
         }
         Some(Self {
             app_id,
             tool_name,
-            tool_source: ProtonToolSource::Custom,
+            tool_source,
             client_root,
             steamapps,
             compatdata,
@@ -808,14 +827,39 @@ pub fn discover_proton_route(
     let client_root = owning_client_root(client_roots, &install.steamapps)?;
     let tool_name = mapped_tool_name(&client_root, app_id)?;
     let libraries = library_roots(&client_root);
-    let tool_dir = match config_info_tool(&compatdata, &tool_name)? {
-        Some(tool) => tool,
-        None => custom_tool(
+    let custom = match config_info_tool(&compatdata, &tool_name) {
+        Ok(Some(tool)) => Ok(Some(tool)),
+        Ok(None) => custom_tool(
             &tool_name,
             &client_root,
             &libraries,
             &probe.extra_tool_paths,
-        )?,
+        )
+        .map(Some),
+        Err(error) => Err(error),
+    };
+    let valve = valve_tool_dir(&client_root, &libraries, &tool_name);
+    let (tool_source, tool_dir) = match (custom, valve) {
+        // A usable custom candidate and a usable Valve tool are both named by
+        // Steam: the recorded route never guesses between them.
+        (Ok(Some(_)), Ok(Some(_))) => return Err(ProtonError::ToolAmbiguous),
+        // A malformed or unreadable appinfo alone never breaks a custom route.
+        (Ok(Some(custom_dir)), _) => (ProtonToolSource::Custom, custom_dir),
+        (_, Ok(Some((tool_app_id, valve_dir)))) => (
+            ProtonToolSource::Valve {
+                app_id: tool_app_id,
+            },
+            valve_dir,
+        ),
+        (Err(ProtonError::ConfigInfoUnusable), _) => {
+            return Err(ProtonError::ConfigInfoUnusable);
+        }
+        (_, Err(ProtonError::ToolCatalogUnusable)) => {
+            return Err(ProtonError::ToolCatalogUnusable);
+        }
+        (Err(error), _) => return Err(error),
+        (_, Err(error)) => return Err(error),
+        (Ok(None), Ok(None)) => return Err(ProtonError::ToolUnavailable),
     };
     let runtime_dir = runtime_dir(&client_root, &tool_dir, &libraries)?;
     // Proton validates the basename of every library path as `steamapps` and
@@ -840,7 +884,7 @@ pub fn discover_proton_route(
     let route = ProtonRoute {
         app_id,
         tool_name,
-        tool_source: ProtonToolSource::Custom,
+        tool_source,
         client_root,
         steamapps: install.steamapps.clone(),
         compatdata,
@@ -861,8 +905,24 @@ pub fn verify_proton_route(route: &ProtonRoute, probe: &SteamProbe) -> Result<()
     if !route.compatdata.join("pfx").is_dir() || !route.game_root.is_dir() {
         return Err(ProtonError::PrefixUnavailable);
     }
-    if !is_tool_dir(&route.tool_dir) || !declares_tool(&route.tool_dir, &route.tool_name) {
-        return Err(ProtonError::ToolNotDeclared);
+    match route.tool_source {
+        ProtonToolSource::Custom => {
+            if !is_tool_dir(&route.tool_dir) || !declares_tool(&route.tool_dir, &route.tool_name) {
+                return Err(ProtonError::ToolNotDeclared);
+            }
+        }
+        ProtonToolSource::Valve { app_id } => {
+            // The recorded Valve tool is re-resolved from the live alias: a
+            // changed declaration, manifest or directory is a refusal, never a
+            // new location to adopt.
+            let libraries = library_roots(&route.client_root);
+            match valve_tool_dir(&route.client_root, &libraries, &route.tool_name) {
+                Ok(Some((tool_app_id, tool_dir)))
+                    if tool_app_id == app_id && tool_dir == route.tool_dir => {}
+                Ok(_) => return Err(ProtonError::ToolUnavailable),
+                Err(error) => return Err(error),
+            }
+        }
     }
     if !is_executable(&route.entry_point()) || !is_executable(&route.sandbox()) {
         return Err(ProtonError::RuntimeUnavailable);
@@ -1044,12 +1104,9 @@ fn runtime_dir(
     }
     let mut found = Vec::new();
     for root in roots {
-        let steamapps = root.join("steamapps");
-        let manifest = steamapps.join(format!("appmanifest_{runtime_id}.acf"));
-        let Ok(installdir) = read_manifest(&manifest, runtime_id) else {
+        let Some(candidate) = installed_common_dir(&root, runtime_id) else {
             continue;
         };
-        let candidate = steamapps.join("common").join(installdir);
         if is_executable(&candidate.join(RUNTIME_ENTRY_POINT))
             && is_executable(&candidate.join(RUNTIME_SANDBOX))
         {
@@ -1060,6 +1117,67 @@ fn runtime_dir(
         0 => Err(ProtonError::RuntimeUnavailable),
         1 => Ok(found.remove(0)),
         _ => Err(ProtonError::RuntimeUnavailable),
+    }
+}
+
+/// Resolve one installed app's `steamapps/common/<installdir>` directory.
+///
+/// The manifest must name this app and its `installdir` must be exactly one
+/// ordinary path component, so the result can never escape the library's
+/// `common` directory by construction. Absence and invalid metadata are both
+/// "no installed candidate"; the caller decides whether that is fatal.
+#[cfg(target_os = "linux")]
+fn installed_common_dir(root: &Path, app_id: u32) -> Option<PathBuf> {
+    let steamapps = root.join("steamapps");
+    let manifest = steamapps.join(format!("appmanifest_{app_id}.acf"));
+    let installdir = read_manifest(&manifest, app_id).ok()?;
+    Some(steamapps.join("common").join(installdir))
+}
+
+/// Resolve a Valve compatibility tool through the registry alias and its
+/// installed manifest. Two distinct installations of the same tool app are an
+/// ambiguity, never a first match.
+#[cfg(target_os = "linux")]
+fn valve_tool_dir(
+    client_root: &Path,
+    libraries: &[PathBuf],
+    tool_name: &str,
+) -> Result<Option<(u32, PathBuf)>, ProtonError> {
+    let Some(tool_app_id) = appinfo::valve_tool_app_id(client_root, tool_name)
+        .map_err(|_| ProtonError::ToolCatalogUnusable)?
+    else {
+        return Ok(None);
+    };
+    let mut roots: Vec<PathBuf> = Vec::new();
+    push_unique_path(&mut roots, client_root);
+    for library in libraries {
+        push_unique_path(&mut roots, library);
+    }
+    let mut found: Vec<PathBuf> = Vec::new();
+    for root in roots {
+        let Some(candidate) = installed_common_dir(&root, tool_app_id) else {
+            continue;
+        };
+        if !is_tool_dir(&candidate) {
+            continue;
+        }
+        let steamapps = root.join("steamapps");
+        let (Ok(common), Ok(tool_dir)) = (
+            fs::canonicalize(steamapps.join("common")),
+            fs::canonicalize(&candidate),
+        ) else {
+            continue;
+        };
+        // A symlinked candidate may point outside the library that owns its
+        // manifest, so containment is checked on the canonical path.
+        if tool_dir.starts_with(&common) {
+            push_unique_path(&mut found, &tool_dir);
+        }
+    }
+    match found.len() {
+        0 => Ok(None),
+        1 => Ok(Some((tool_app_id, found.remove(0)))),
+        _ => Err(ProtonError::ToolUnavailable),
     }
 }
 
