@@ -1,6 +1,6 @@
-# M3-S02: Nexus and installed-version brief
+# M4-S06: Nexus and installed-version brief
 
-**Status:** Draft, not dispatchable. One orchestrator owns these subtasks; M3-S01 owns transfer and cache, M3-I02 owns installer choice replay, M3-P02 owns linked profile semantics, and M4-A03 owns packaged protocol registration. See the [provider effect trace](../research/headless-crosswalk.md#resource-and-effect-trace-provider-accounts-and-versions).
+**Status:** Draft, not dispatchable. One orchestrator owns these subtasks; M4-S05 owns transfer and cache, M3-I02 owns installer choice replay, M3-P02 owns linked profile semantics, and M4-A03 owns packaged protocol registration. See the [provider effect trace](../research/headless-crosswalk.md#resource-and-effect-trace-provider-accounts-and-versions).
 
 ## Account, files and routes
 
@@ -14,7 +14,7 @@
 
 Use a fake OAuth exchange, secure store and launcher in deterministic tests. Keep callback verification, deadline and cancellation on the same attempt; validate which authentication routes and API credentials Marduk is authorized to ship. Do not reuse the reference's application credentials. For legacy setups with no secure store, distinguish missing service, locked service and denied access. Keep the persisted-no-keyring parity decision open in [M4-S04's shared credential note](m4-other-providers.md#secure-storage-decision); never silently drop persistent sign-in or create a fallback file.
 
-The [upstream review](../research/provider-upstream-review.md#nexus-mods--m3-s02) separates issuer discovery, app registration and authorized API scope. If approved for native OAuth, use an external browser, S256 PKCE and attempt-bound callback validation with an approved redirect route; the app holds no confidential client secret. Classify NXM invalid grant, expired grant, forbidden tier and missing file separately. A browser-resumable download is not a manager checkpoint. Collapse overlapping catalog refreshes inside the same game/query/account scope and respect the provider's reset information; rate-limit backoff must not turn an old observation into install authority.
+The [upstream review](../research/provider-upstream-review.md#nexus-mods--m4-s06) separates issuer discovery, app registration and authorized API scope. If approved for native OAuth, use an external browser, S256 PKCE and attempt-bound callback validation with an approved redirect route; the app holds no confidential client secret. Classify NXM invalid grant, expired grant, forbidden tier and missing file separately. A browser-resumable download is not a manager checkpoint. Collapse overlapping catalog refreshes inside the same game/query/account scope and respect the provider's reset information; rate-limit backoff must not turn an old observation into install authority.
 
 ### Desktop detail and exact file selection
 

@@ -20,8 +20,8 @@ directories beneath the verified `Data` root with `mkdirat` on an already
 verified directory descriptor, then re-lists the component, rejects links and
 re-proves device, mount and filesystem-tree containment. The created directory
 becomes the reviewed parent identity. The same resolver is used by the internal
-copy proof lane; Windows physical deployment remains deferred (D-13) and keeps
-the refusing resolver.
+copy proof lane; Windows product deployment keeps the refusing physical resolver
+under [ADR 0013](0013-windows-deployment-is-usvfs-only.md).
 
 The creation step has no separate rollback. An abandoned, refused or failed
 preview, and a successful Restore, may leave empty directories in the game tree.

@@ -4,7 +4,7 @@
 
 **Architecture:** Archive admission returns a private stage and opaque entry IDs. Core evaluates choices and plans a manifest from those entries. Storage persists drafts and uses the existing library publication protocol. An installer does not execute archived code, write directly into a game or bypass ordinary publication.
 
-**Tech stack:** Rust; M2-I01 archive admission and M1/M2 library/profile operations. **Spec:** [integration contracts](../research/integration-contracts.md#interactive-installation--m3-i02-m4-y04), [archive trace](../research/archive-crosswalk.md), [effect trace](../research/headless-crosswalk.md#resource-and-effect-trace-downloads-and-installers).
+**Tech stack:** Rust; M2-I01 archive admission and M1/M2 library/profile operations. **Spec:** [integration contracts](../research/integration-contracts.md#interactive-installation), [archive trace](../research/archive-crosswalk.md), [effect trace](../research/headless-crosswalk.md#resource-and-effect-trace-downloads-and-installers).
 
 ## Shared boundary
 
@@ -24,9 +24,9 @@ The pinned saved/reopen path is **parsed XML FOMOD**, not scripted FOMOD or ever
 ## Worker boundaries and proposed commands
 
 1. **Planner and session state.** `crates/core/src/installer.rs`, `crates/core/tests/installer_sessions.rs`; consume M2-I01 `ArchiveEntryId`/manifest and profile contract. Freeze exact Rust signatures and parser limits after the predecessor. Core owns allowed transitions and draft approval, not extraction or parser dependencies.
-2. **Adapters.** `crates/archive/src/installers/{mod,fomod,bain,bundle,multi_mod}.rs` plus `crates/archive/tests/installer_formats.rs`. Evaluate layout/conditions against the approved inputs, return entry and target IDs; use no shell, active game directory or direct filesystem publication. A relative path in an option or preview image must resolve within its admitted stage; decode through the bounded preview interface rather than returning arbitrary file paths. Freeze exact admitted XML, BAIN variants, the generic bundle/child-selection interface, and image format/budget before assigning adapter work. Use a declared synthetic layout here; title-specific route detection belongs to M4-Y01, setup tools and executable patches to M4-Y04.
+2. **Adapters.** `crates/archive/src/installers/{mod,fomod,bain,bundle,multi_mod}.rs` plus `crates/archive/tests/installer_formats.rs`. Evaluate layout/conditions against the approved inputs, return entry and target IDs; use no shell, active game directory or direct filesystem publication. A relative path in an option or preview image must resolve within its admitted stage; decode through the bounded preview interface rather than returning arbitrary file paths. Freeze exact admitted XML, BAIN variants, the generic bundle/child-selection interface, and image format/budget before assigning adapter work. Use a declared synthetic layout here; title-specific route detection belongs to M3-Y01, setup tools and executable patches to M3-Y04.
 3. **Draft/replay storage.** `crates/storage/src/installer_drafts.rs` and `crates/storage/tests/installer_drafts.rs`; freeze migration ordinal against the base artifact. Persist exact inputs and selections; storage never bypasses stale checks or regenerates a missing mod from ambient profile state.
-4. **Shared client flow.** Reuse M1-U01 operation status, exact revision, and trusted picker rules. Freeze client ownership paths before dispatch; one desktop/browser witness for selecting and re-opening FOMOD, shared headless witnesses in M4-A02. Failure text must distinguish invalid choices, unavailable files, and inputs that changed.
+4. **Shared client flow.** Reuse M1-U01 operation status, exact revision, and trusted picker rules. Freeze client ownership paths before dispatch; one desktop/browser witness for selecting and re-opening FOMOD, shared headless witnesses in M3-A02. Failure text must distinguish invalid choices, unavailable files, and inputs that changed.
 
 ## Planner witnesses
 

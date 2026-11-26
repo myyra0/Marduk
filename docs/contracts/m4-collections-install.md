@@ -1,6 +1,6 @@
 # M4-S01: Collections install and ownership brief
 
-**Status:** Draft, not dispatchable. One orchestrator owns the lifecycle, not authoring or provider transport. Use the [pinned effects](../research/headless-crosswalk.md#resource-and-effect-trace-collections-and-wabbajack) and [shared integration rules](../research/integration-contracts.md#collections-and-lists--m4-s01s02s03). Keep Rust-first and reuse M3 download, installer and profile-group contracts. Do not write a second installer.
+**Status:** Draft, not dispatchable. One orchestrator owns the lifecycle, not authoring or provider transport. Use the [pinned effects](../research/headless-crosswalk.md#resource-and-effect-trace-collections-and-wabbajack) and [shared integration rules](../research/integration-contracts.md#collections-and-lists--m4-s01s02s03). Reuse M4-S05 for downloads and M3-I02/P02 for installer and profile-group operations. Do not write a second installer.
 
 ## Reviewable operations
 

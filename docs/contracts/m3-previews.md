@@ -1,4 +1,4 @@
-# M4-D02: file previews and NPC image export
+# M3-D02: file previews and NPC image export
 
 **Status:** Draft, not dispatchable. Preserve reachable inspection and export behavior without making a preview an install, edit or launch request. See [desktop entry points](../research/desktop-crosswalk.md#conditional-launch-controls-and-file-previews) and [archive admission](../research/archive-crosswalk.md).
 
@@ -6,7 +6,7 @@
 
 | Route | Pinned evidence and required outcome |
 |---|---|
-| Text | `gui_qt/app.py:1983–2035` focuses an existing editor for the same file, highlights the selected search term, tracks unsaved edits and refreshes views after Save. M4-D02 owns display and editor handoff; M3-C01 owns mod file edits and M4-D01 owns save-location effects. Opening, searching and draft text never grant permission to save. |
+| Text | `gui_qt/app.py:1983–2035` focuses an existing editor for the same file, highlights the selected search term, tracks unsaved edits and refreshes views after Save. M3-D02 owns display and editor handoff; M3-C01 owns mod file edits and M3-D01 owns save-location effects. Opening, searching and draft text never grant permission to save. |
 | Image and texture | `gui_qt/previews/image.py:22–55,224–227` tries the image backend first, then a fallback including DDS normalization; zoom, pan and fit are presentation. Verify representative common and fallback texture formats separately. Do not infer support from an extension list alone. |
 | Archive and packed asset | `gui_qt/previews/archive.py:138–210` lists, filters and cancels metadata reads; `Utils/archives/listing.py:54–97` lists ZIP/TAR through readers with a distinct external listing path and RAR fallback. Metadata inspection reports links, encryption and errors without extracting or passing admission. `gui_qt/previews/bsa.py:118–136` offers a separate selected-member mesh route; bind it to the selected container and member, not a loose file with the same name. |
 | Audio and video | `gui_qt/previews/audio.py:38–53,146–204,206–299` splits FUZ voice data from lip data and conditionally predecodes XWM (including an embedded stream) with `vgmstream-cli`. It is not just generic audio playback. `gui_qt/previews/video.py:175–198,250–286` has separate player lifecycle, playback state and media errors. Keep play/pause, seek when supported, stop, time and missing-helper feedback. Cancel or change selection without leaving a decoder or stale playback attached. |

@@ -4,6 +4,8 @@
 
 **Status:** Accepted. Supersedes the deployment-mode selection in [ADR 0001](0001-resolve-deployment-before-placement.md). [ADR 0008](0008-direct-mod-linking.md) owns direct mod linking and supersedes the per-generation staging rule this ADR originally carried.
 
+[ADR 0013](0013-windows-deployment-is-usvfs-only.md) supersedes the M2 Windows Hardlink deferral: it is out of scope from M3 onward. The M2 record below remains historical.
+
 Physical Copy is no longer a selectable deployment mode. This slice ships three user-selectable modes:
 
 | Mode | Platform | Publication | Outside-Marduk launch |

@@ -1,6 +1,6 @@
-# M4-A03: support diagnostics and log sharing
+# Support diagnostics and log sharing
 
-**Status:** Draft, not dispatchable. This covers the support portion of M4-A03, not its packaging, appearance or help work. Keep human-readable logs separate from authoritative operations and recovery records.
+**Status:** Draft, not dispatchable. M3-A03 owns local diagnostics, log review, copy/export, and retention. M4-A03 owns remote log sharing. Keep human-readable logs separate from authoritative operations and recovery records.
 
 ## Pinned routes
 

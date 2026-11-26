@@ -2,7 +2,7 @@
 
 **Status:** Planning decisions and test design, not implementation. These contracts constrain the M3/M4 packets; they do not freeze provider wire fields that still need evidence. See [inventory](../inventory.md) and [execution packets](../superpowers/plans/2026-11-20-m2-m4-parity-packets.md).
 
-## Downloads and versions — M3-S01/S02/S03, M4-S04
+## Downloads and versions
 
 - **Identity:** use a provider-specific logical identity with provider, game/community, package/mod and exact file/version as applicable. Keep the artifact content digest separate. An expiring URL or an archive filename is neither identity nor authorization. Resolve one approved object to an acquisition descriptor, not an arbitrary desktop URL.
 - **Partial state:** persist desired identity, expected limits/checksum when supplied, validator and received verified length. Resume only if the server confirms the matching object and exact expected range; if it returns a full response, restart into a new staging file. Checkpoint progress does not imply bytes have passed final verification. Hash or length mismatch leaves no active archive or install.
@@ -11,7 +11,7 @@
 
 **Oracles:** Same URL with changed validator and same filename with another provider ID; range mismatch; partial resume across app restart; bad final checksum; expired provider entitlement; previous archive missing; one batch member fails without falsely completing the others.
 
-## Interactive installation — M3-I02, M4-Y04
+## Interactive installation
 
 - Archive admission yields a staged manifest of allowed entries with verified bytes; layout planning refers to manifest entry IDs and authorized target roots. Staged archive paths or choices are not permission to execute bundled programs.
 - Read, select, answer and apply are separate operations. Key a session by archive digest, installer parser contract, game/instance/profile revisions, and an incrementing draft revision. Revalidate visible choices and the produced manifest when applying; changing input invalidates approval.
@@ -29,7 +29,7 @@
 
 **Oracles:** User pre-existing mod alongside a new owned mod: removing the set removes only its ownership, not the user's mod. On interruption, resume revalidates sources, draft revision and outputs rather than assuming completed filenames are current. Wrong game version, mismatched input hashes, replaced download, unsatisfied manual prompt or unsupported directive never enters active state.
 
-## Game handlers and external tools — M4-Y01/Y02/Y03/Y04
+## Game handlers and external tools
 
 - Use narrow, typed `GameDefinition` data plus explicitly registered behavior where data is insufficient. A handler publishes desired roots and transformations; platform owns opened paths, file operations, launch intents and recovery. One family can share fixtures only if it has the same behavior, not just the same engine name.
 - Per handler/tool, record install identity, OS and launcher route, file type/layout intent, mod load mechanism, writable root set, supported version, ownership of generated files, rollback boundary and verification scope. Different executable paths, package constraints and plugin rules must appear as variants.
@@ -38,7 +38,7 @@
 
 **Oracles:** Fail after publishing one of two roots, launch with wrong edition/actual executable, change game build after approval, edit a generated file during restore, fail external dependency install, and test a tool can't adopt another profile's captures. No third-party manager code is required.
 
-## Headless and desktop integration — M4-A02/A03
+## Headless and desktop integration
 
 Use one domain operation with explicit modes for read, preview and apply. Inputs that can change state attach a revision, reviewed effect or platform-authorized target as applicable. An operation ID supports status across restart; caller disconnect is not proof it canceled. Keep bounded notifications separate from durable job state. App command capabilities and the stdio transport each limit which operations can be reached; neither layer replaces validation inside the shared module.
 
