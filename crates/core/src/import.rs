@@ -82,6 +82,13 @@ pub struct ImportMapping {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SelectiveMapping {
+    pub label: String,
+    /// Exactly one vector per admitted source index, in `AdmittedArchive::entries()` order.
+    pub targets_by_entry: Vec<Vec<RelativePath>>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ImportError {
     InvalidName,
     StalePlan,

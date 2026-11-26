@@ -25,7 +25,7 @@ use marduk_core::ids::{InstalledRevisionId, MemberId, ModId, ProfileId, ProfileR
 use marduk_core::import::ArchiveError;
 use marduk_core::import::{
     BeginImport, ImportError, ImportId, ImportMapping, ImportTarget, NamedProfile, PreparedImport,
-    ProfileEditError,
+    ProfileEditError, SelectiveMapping,
 };
 use marduk_core::import::{ImportAllocation, PayloadFile, StageEvidence};
 use marduk_core::profiles::{ProfileMember, ProfileSnapshot};
@@ -1101,6 +1101,16 @@ impl Catalog {
         M: FnMut(&[RelativePath]) -> Result<ImportMapping, ImportError>,
     {
         self.prepare_mapped(input, plan, None, map)
+    }
+
+    pub fn prepare_import_selected(
+        &mut self,
+        _input: impl Read,
+        _plan: BeginImport,
+        _expected_archive_sha256: [u8; 32],
+        _map: impl FnMut(&[RelativePath]) -> Result<SelectiveMapping, ImportError>,
+    ) -> Result<PreparedImport, ImportError> {
+        Err(ImportError::UnsupportedTarget)
     }
 
     /// Prepare a reinstall bound to the member's latest committed source digest.

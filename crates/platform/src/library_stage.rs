@@ -30,7 +30,7 @@ use std::path::Path;
 use marduk_archive::{M1_ZIP_LIMITS, admit_archive};
 use marduk_core::import::{
     ArchiveError, ImportAllocation, ImportError, ImportId, ImportMapping, LimitKind, PayloadFile,
-    StageEvidence,
+    SelectiveMapping, StageEvidence,
 };
 use marduk_core::root_identity::{RootError, RootIdentity};
 use marduk_core::targets::{RelativePath, RootRole, TargetFile};
@@ -135,6 +135,18 @@ impl NativeStage {
             .reverify_revision(&name, &revision)
             .map_err(fsops::stage_error)?;
         Ok(NativeReceipt { evidence, mapping })
+    }
+
+    pub fn stage_selected(
+        &mut self,
+        _guard: &WriterGuard,
+        _allocation: ImportAllocation,
+        _input: &mut dyn Read,
+        _expected_archive_sha256: [u8; 32],
+        _map: impl FnMut(&[RelativePath]) -> Result<SelectiveMapping, ImportError>,
+        _record_owner: &mut dyn FnMut(&RootIdentity) -> Result<(), ImportError>,
+    ) -> Result<NativeReceipt, ImportError> {
+        Err(ImportError::UnsupportedTarget)
     }
 
     /// Re-open the exact owned revision directory and re-verify the archive and
