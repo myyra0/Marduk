@@ -498,6 +498,13 @@ impl Role {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProfileKind {
+    Profile,
+    Group,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProfileHeader {
@@ -508,6 +515,9 @@ pub struct ProfileHeader {
     pub locked: bool,
     pub is_default: bool,
     pub at: String,
+    /// Present only when the registered profile carries `group.toml`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub kind: Option<ProfileKind>,
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]

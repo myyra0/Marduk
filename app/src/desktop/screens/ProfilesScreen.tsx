@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 
 import { useWorkspace } from '../../data/WorkspaceProvider';
 import {
@@ -7,8 +7,10 @@ import {
   resolvedConflictsFor,
   type WorkspaceData,
 } from '../../data/model';
-import type { GroupPreview } from '../../transport/wire';
+import type { GroupPreview, ProfileTransferPreview } from '../../transport/wire';
 import { Modal } from '../../ui/Modal';
+
+type ProfileWithKind = { kind?: 'profile' | 'group' };
 
 export function ProfilesScreen({ data }: { data: WorkspaceData }) {
   const { api, mutate, openFolder, toast } = useWorkspace();
@@ -19,15 +21,27 @@ export function ProfilesScreen({ data }: { data: WorkspaceData }) {
   const [groupName, setGroupName] = useState('');
   const [groupMembers, setGroupMembers] = useState<string[]>([]);
   const [groupPreview, setGroupPreview] = useState<GroupPreview | null>(null);
+  const [approved, setApproved] = useState(false);
+  const [publishedGroup, setPublishedGroup] = useState<string | null>(null);
+  const [transferDraft, setTransferDraft] = useState<{
+    sourceProfileId: string;
+    sourceMemberId: string;
+    rowName: string;
+    targetProfileId: string;
+  } | null>(null);
+  const [transferPreview, setTransferPreview] =
+    useState<ProfileTransferPreview | null>(null);
   const [ownerPrompt, setOwnerPrompt] = useState<{
     profileId: string;
     ownerName: string;
   } | null>(null);
+  const previewRequest = useRef(0);
   const profile = activeProfile(data);
   const profileConflicts = profile === undefined ? [] : resolvedConflictsFor(data, profile);
   const conflictCount = profileConflicts.length;
   const conflictModCount = new Set(profileConflicts.flatMap((file) => file.candidates)).size;
   const canGroup = api.groupPreview !== undefined && api.groupApply !== undefined;
+  const isGroup = (profile as ProfileWithKind | undefined)?.kind === 'group';
   const fileCount =
     profile?.entries.reduce((sum, entry) => {
       if (entry.kind !== 'mod') {
@@ -42,7 +56,18 @@ export function ProfilesScreen({ data }: { data: WorkspaceData }) {
     setGroupName('');
     setGroupMembers([]);
     setGroupPreview(null);
+    setApproved(false);
+    setPublishedGroup(null);
+    setTransferDraft(null);
+    setTransferPreview(null);
     setOwnerPrompt(null);
+    previewRequest.current += 1;
+  }
+
+  function changeGroupName(value: string) {
+    setGroupName(value);
+    setApproved(false);
+    previewRequest.current += 1;
   }
 
   function toggleMember(profileId: string) {
@@ -51,6 +76,8 @@ export function ProfilesScreen({ data }: { data: WorkspaceData }) {
         ? current.filter((member) => member !== profileId)
         : [...current, profileId],
     );
+    setApproved(false);
+    previewRequest.current += 1;
   }
 
   async function previewGroup() {
@@ -58,31 +85,92 @@ export function ProfilesScreen({ data }: { data: WorkspaceData }) {
     if (preview === undefined) {
       return;
     }
+    const request = previewRequest.current + 1;
+    previewRequest.current = request;
     try {
       const result = await preview({
         kind: 'create',
         name: groupName.trim(),
         members: groupMembers,
       });
+      if (previewRequest.current !== request) {
+        return;
+      }
       setGroupPreview(result);
+      setApproved(true);
+      setPublishedGroup(null);
+      setTransferDraft(null);
+      setTransferPreview(null);
       setOwnerPrompt(null);
     } catch (error) {
-      toast(
-        error instanceof Error ? error.message : 'The group could not be reviewed.',
-        'error',
-      );
+      if (previewRequest.current === request) {
+        toast(
+          error instanceof Error ? error.message : 'The group could not be reviewed.',
+          'error',
+        );
+      }
+    }
+  }
+
+  async function reviewGroup() {
+    const preview = api.groupPreview;
+    if (preview === undefined || profile === undefined) {
+      return;
+    }
+    const request = previewRequest.current + 1;
+    previewRequest.current = request;
+    try {
+      const result = await preview({ kind: 'edit', profileId: profile.id });
+      if (previewRequest.current !== request) {
+        return;
+      }
+      setGrouping(false);
+      setGroupPreview(result);
+      setApproved(true);
+      setPublishedGroup(null);
+      setTransferDraft(null);
+      setTransferPreview(null);
+    } catch (error) {
+      if (previewRequest.current === request) {
+        toast(
+          error instanceof Error ? error.message : 'The group could not be reviewed.',
+          'error',
+        );
+      }
     }
   }
 
   async function applyGroup() {
     const apply = api.groupApply;
-    if (apply === undefined || groupPreview === null) {
+    if (apply === undefined || groupPreview === null || !approved || publishedGroup !== null) {
       return;
     }
     const next = await mutate(() => apply(groupPreview.planId));
     if (next !== null) {
       toast(`Applied ${groupName.trim() || 'group'}.`);
+      setPublishedGroup(groupName.trim() || 'Group');
       setGrouping(false);
+    }
+  }
+
+  async function previewTransfer() {
+    const preview = api.profileTransferPreview;
+    if (preview === undefined || transferDraft === null || transferDraft.targetProfileId === '') {
+      return;
+    }
+    try {
+      const result = await preview({
+        sourceProfileId: transferDraft.sourceProfileId,
+        sourceMemberId: transferDraft.sourceMemberId,
+        targetProfileId: transferDraft.targetProfileId,
+        action: { kind: 'link' },
+      });
+      setTransferPreview(result);
+    } catch (error) {
+      toast(
+        error instanceof Error ? error.message : 'The transfer could not be reviewed.',
+        'error',
+      );
     }
   }
 
@@ -207,6 +295,11 @@ export function ProfilesScreen({ data }: { data: WorkspaceData }) {
             <hr className="sep" />
             <h3>Actions</h3>
             <div className="row">
+              {canGroup && isGroup && (
+                <button type="button" className="btn btn--sm" onClick={() => void reviewGroup()}>
+                  Review group
+                </button>
+              )}
               <button type="button" className="btn btn--sm" onClick={() => void clone()}>
                 Clone
               </button>
@@ -263,12 +356,14 @@ export function ProfilesScreen({ data }: { data: WorkspaceData }) {
               id="group-name"
               className="input"
               value={groupName}
-              onChange={(event) => setGroupName(event.target.value)}
+              onChange={(event) => changeGroupName(event.target.value)}
               placeholder="e.g. Combined"
             />
           </div>
           <div className="stack" style={{ gap: 6 }}>
-            {data.profiles.map((entry) => (
+            {data.profiles
+              .filter((entry) => (entry as ProfileWithKind).kind !== 'group')
+              .map((entry) => (
               <label key={entry.id} className="row" style={{ gap: 8 }}>
                 <input
                   type="checkbox"
@@ -307,20 +402,38 @@ export function ProfilesScreen({ data }: { data: WorkspaceData }) {
               >
                 <span>
                   <span>{row.name}</span>{' '}
-                  <span className="caption">{row.ownerName}</span>
+                  <span>{row.ownerName}</span>{' '}
+                  <span>{row.status}</span>
                 </span>
-                <button
-                  type="button"
-                  className="btn btn--sm"
-                  onClick={() =>
-                    setOwnerPrompt({
-                      profileId: row.owner.profileId,
-                      ownerName: row.ownerName,
-                    })
-                  }
-                >
-                  Edit {row.name} in {row.ownerName}
-                </button>
+                <div className="row">
+                  <button
+                    type="button"
+                    className="btn btn--sm"
+                    onClick={() => {
+                      setTransferDraft({
+                        sourceProfileId: row.owner.profileId,
+                        sourceMemberId: row.owner.memberId,
+                        rowName: row.name,
+                        targetProfileId: '',
+                      });
+                      setTransferPreview(null);
+                    }}
+                  >
+                    Transfer {row.name}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn--sm"
+                    onClick={() =>
+                      setOwnerPrompt({
+                        profileId: row.owner.profileId,
+                        ownerName: row.ownerName,
+                      })
+                    }
+                  >
+                    Edit {row.name} in {row.ownerName}
+                  </button>
+                </div>
               </div>
             ))}
           </div>
@@ -328,15 +441,77 @@ export function ProfilesScreen({ data }: { data: WorkspaceData }) {
             <div>
               <h3>Effects</h3>
               <ul>
-                {groupPreview.winners.map((winner) => (
-                  <li key={`${winner.role}:${winner.path}`}>{winner.path}</li>
-                ))}
+                {groupPreview.winners.map((winner) => {
+                  const ownerName =
+                    groupPreview.rows.find(
+                      (row) =>
+                        row.owner.profileId === winner.owner.profileId &&
+                        row.owner.memberId === winner.owner.memberId,
+                    )?.ownerName ?? winner.owner.profileId;
+                  return (
+                    <li key={`${winner.role}:${winner.path}`}>
+                      {winner.path} — {ownerName}
+                    </li>
+                  );
+                })}
               </ul>
             </div>
           )}
-          <button type="button" className="btn btn--primary" onClick={() => void applyGroup()}>
+          {transferDraft !== null && (
+            <div className="stack" style={{ gap: 6 }}>
+              <h3>Transfer {transferDraft.rowName}</h3>
+              <label htmlFor="transfer-target">Target profile</label>
+              <select
+                id="transfer-target"
+                className="input"
+                value={transferDraft.targetProfileId}
+                onChange={(event) =>
+                  setTransferDraft({ ...transferDraft, targetProfileId: event.target.value })
+                }
+              >
+                <option value="">Choose a profile</option>
+                {data.profiles
+                  .filter(
+                    (entry) =>
+                      entry.id !== transferDraft.sourceProfileId &&
+                      (entry as ProfileWithKind).kind !== 'group',
+                  )
+                  .map((entry) => (
+                    <option key={entry.id} value={entry.id}>
+                      {entry.name}
+                    </option>
+                  ))}
+              </select>
+              <button
+                type="button"
+                className="btn"
+                disabled={transferDraft.targetProfileId === ''}
+                onClick={() => void previewTransfer()}
+              >
+                Preview transfer
+              </button>
+              {transferPreview !== null && (
+                <p className="caption">
+                  Transfer reviewed for {transferPreview.targetProfileName}.
+                </p>
+              )}
+            </div>
+          )}
+          <button
+            type="button"
+            className="btn btn--primary"
+            disabled={!approved || publishedGroup !== null}
+            onClick={() => void applyGroup()}
+          >
             Apply group
           </button>
+        </section>
+      )}
+
+      {publishedGroup !== null && (
+        <section className="oc-box" aria-label="Group published">
+          <h2>{publishedGroup}</h2>
+          <p className="caption">Published. The selected profile did not change.</p>
         </section>
       )}
 

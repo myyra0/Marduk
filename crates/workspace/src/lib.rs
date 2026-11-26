@@ -293,7 +293,7 @@ impl Workspace {
             selections: SelectionStore::new(),
             reconciliation,
             installer_sessions: installers::InstallerSessions::default(),
-            plans: profiles::ProfilePlans::default(),
+            plans: profiles::ProfilePlans::new(),
         })
     }
 
@@ -365,11 +365,13 @@ impl Workspace {
                 let args: SetupArgs = decode(request.args)?;
                 let (selection, steam_library) = args.selection()?;
                 let selected = self.setup(selection, steam_library.as_deref())?;
-                Ok(json(self.status_from(Some(selected))?)?)
+                let status = self.status_from(Some(selected))?;
+                self.status_value(status)
             }
             Op::Status => {
                 let _: NoArgs = decode(request.args)?;
-                Ok(json(self.status()?)?)
+                let status = self.status()?;
+                self.status_value(status)
             }
             Op::ScanInstallations => {
                 let _: NoArgs = decode(request.args)?;
@@ -384,7 +386,8 @@ impl Workspace {
                 let args: SelectInstallationArgs = decode(request.args)?;
                 let id = parse_id(&args.installation_id)?;
                 let selected = self.select_installation(id)?;
-                Ok(json(self.status_from(Some(selected))?)?)
+                let status = self.status_from(Some(selected))?;
+                self.status_value(status)
             }
             Op::ImportPreview => {
                 let args: ImportPreviewArgs = decode(request.args)?;
@@ -483,6 +486,7 @@ impl Workspace {
                 )?)?)
             }
             Op::DeployPreview => {
+                self.ensure_selected_profile_not_group()?;
                 let args: DeployPreviewArgs = decode(request.args)?;
                 let revision = parse_revision(&args.at_revision)?;
                 let mode = parse_deployment_mode(&args.mode)?;
@@ -510,6 +514,7 @@ impl Workspace {
                 Ok(json(self.operation(args)?)?)
             }
             Op::LaunchPreview => {
+                self.ensure_selected_profile_not_group()?;
                 let args: LaunchPreviewArgs = decode(request.args)?;
                 Ok(json(self.launch_preview(args)?)?)
             }
@@ -556,6 +561,24 @@ impl Workspace {
     /// it, so a client cannot redirect the loaded runtime.
     pub fn set_usvfs_artifacts(&mut self, directory: PathBuf) {
         self.usvfs_artifacts = Some(directory);
+    }
+
+    /// Serialize one status projection and add the durable Move receipts. The
+    /// frozen `WorkspaceStatus` struct stays constructible by callers; the wire
+    /// object carries the receipt read clients need for Finish.
+    fn status_value(&mut self, status: WorkspaceStatus) -> Result<Value, WireError> {
+        let transfers = match &status.installation {
+            Some(installation) => parse_id(&installation.id)
+                .ok()
+                .and_then(|id| self.pending_transfers(id).ok())
+                .unwrap_or_default(),
+            None => Vec::new(),
+        };
+        let mut value = json(status)?;
+        if let Some(object) = value.as_object_mut() {
+            object.insert("pendingTransfers".to_owned(), json(transfers)?);
+        }
+        Ok(value)
     }
 
     /// Serialize a profile view. `profile.revision` mirrors the profile token a
@@ -1627,6 +1650,7 @@ mod wire_fixture {
             locked: false,
             is_default: true,
             at: DEFAULT_AT.to_owned(),
+            kind: None,
         }
     }
 
@@ -1639,6 +1663,7 @@ mod wire_fixture {
             locked: false,
             is_default: false,
             at: TESTING_AT.to_owned(),
+            kind: None,
         }
     }
 

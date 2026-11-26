@@ -319,6 +319,11 @@ export function projectWorkspace(input: ProjectionInput): WorkspaceData {
           : null,
     };
   });
+  for (const [index, header] of headers.entries()) {
+    if (header.kind !== undefined) {
+      Object.assign(profiles[index]!, { kind: header.kind });
+    }
+  }
 
   const selectedProfile = status.profile;
   if (
@@ -757,13 +762,9 @@ export function createTransportApi(transport: WorkspaceTransport): WorkspaceApi 
       if (status.installation === null) {
         throw new WorkspaceRequestError('TargetUnavailable', 'No installation is bound.');
       }
-      const published = resultOf(
+      resultOf(
         await apply(status.installation.id, planId),
         'apply group',
-      );
-      resultOf(
-        await transport.selectProfile(status.installation.id, published.profile.id),
-        'select group',
       );
       return load();
     },

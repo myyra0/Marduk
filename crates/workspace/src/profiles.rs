@@ -4,6 +4,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::fs::File;
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use marduk_core::ids::{MemberId, ModId, ProfileId, ProfileRevision};
 use marduk_core::profile_groups::{
@@ -30,8 +32,10 @@ use super::{
 
 /// In-memory review plans. A preview writes nothing, so its plan lives exactly
 /// as long as this client session; an unknown plan is a stale review.
-#[derive(Default)]
+/// A session nonce keeps an ID from a previous workspace open from ever naming
+/// a plan of this session.
 pub(crate) struct ProfilePlans {
+    nonce: u64,
     next: u64,
     groups: BTreeMap<u64, GroupPlan>,
     transfers: BTreeMap<u64, TransferPlan>,
@@ -41,6 +45,10 @@ struct GroupPlan {
     installation: u64,
     spec: GroupSpecView,
     revisions: BTreeMap<u64, ProfileRevision>,
+    /// Reviewed active row paths, keyed by owning profile and mod identity.
+    inventory: BTreeMap<(u64, u64), Vec<String>>,
+    /// Mods reviewed as missing; they must not become available before Apply.
+    missing: BTreeSet<(u64, u64)>,
     kind: GroupPlanKind,
 }
 
@@ -57,16 +65,43 @@ struct TransferPlan {
 }
 
 impl ProfilePlans {
-    fn insert_group(&mut self, plan: GroupPlan) -> String {
+    pub(crate) fn new() -> Self {
+        static SESSION: AtomicU64 = AtomicU64::new(0);
+        let session = SESSION.fetch_add(1, Ordering::Relaxed);
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|elapsed| elapsed.as_nanos() as u64)
+            .unwrap_or(0);
+        let mut nonce = nanos
+            ^ (u64::from(std::process::id()) << 32)
+            ^ session.wrapping_mul(0x9e37_79b9_7f4a_7c15);
+        nonce &= i64::MAX as u64;
+        Self {
+            nonce: nonce.max(1),
+            next: 0,
+            groups: BTreeMap::new(),
+            transfers: BTreeMap::new(),
+        }
+    }
+
+    fn next_id(&mut self) -> u64 {
         self.next += 1;
-        let id = self.next;
+        let id = self.nonce.wrapping_add(self.next) & i64::MAX as u64;
+        id.max(1)
+    }
+
+    fn insert_group(&mut self, plan: GroupPlan) -> String {
+        // One review is current: an older plan can never be applied after a
+        // newer review of the same kind.
+        self.groups.clear();
+        let id = self.next_id();
         self.groups.insert(id, plan);
         decimal(id)
     }
 
     fn insert_transfer(&mut self, plan: TransferPlan) -> String {
-        self.next += 1;
-        let id = self.next;
+        self.transfers.clear();
+        let id = self.next_id();
         self.transfers.insert(id, plan);
         decimal(id)
     }
@@ -92,12 +127,19 @@ impl Workspace {
             .catalog
             .profile_headers(installation)
             .map_err(import_error)?;
-        Ok(headers.into_iter().map(profile_header_dto).collect())
+        let mut profiles: Vec<ProfileHeader> =
+            headers.into_iter().map(profile_header_dto).collect();
+        for header in &mut profiles {
+            self.mark_group(&mut header.kind, &header.id)?;
+        }
+        Ok(profiles)
     }
 
     pub(crate) fn profile_result(&mut self, profile: u64) -> Result<ProfileView, WireError> {
         let view = self.catalog.profile_view(profile).map_err(import_error)?;
-        Ok(profile_view_dto(view))
+        let mut view = profile_view_dto(view);
+        self.mark_group(&mut view.profile.kind, &view.profile.id)?;
+        Ok(view)
     }
 
     pub(crate) fn select_profile(
@@ -109,7 +151,37 @@ impl Workspace {
             .catalog
             .select_profile(installation, profile)
             .map_err(import_error)?;
-        Ok(profile_view_dto(view))
+        let mut view = profile_view_dto(view);
+        self.mark_group(&mut view.profile.kind, &view.profile.id)?;
+        Ok(view)
+    }
+
+    fn mark_group(
+        &mut self,
+        kind: &mut Option<super::ProfileKind>,
+        profile: &str,
+    ) -> Result<(), WireError> {
+        let id = parse_id(profile)?;
+        if self.catalog.group_view(id).is_ok() {
+            *kind = Some(super::ProfileKind::Group);
+        }
+        Ok(())
+    }
+
+    /// A group owns no editable rows until its composition is consumed; Deploy
+    /// and Play refuse it rather than deploying or launching a member selection.
+    pub(crate) fn ensure_selected_profile_not_group(&mut self) -> Result<(), WireError> {
+        let selected = self.selected_pair()?;
+        if let Some(profile) = self
+            .catalog
+            .selected_profile(selected.id)
+            .map_err(import_error)?
+        {
+            if self.catalog.group_view(profile).is_ok() {
+                return Err(WireError::new(Code::MissingPrerequisite));
+            }
+        }
+        Ok(())
     }
 
     pub(crate) fn create_profile(
@@ -292,10 +364,31 @@ impl Workspace {
                 owner: group_owner(winner.owner),
             })
             .collect();
+        let mut inventory = BTreeMap::new();
+        let mut missing = BTreeSet::new();
+        for entry in &view.entries {
+            match entry.status {
+                marduk_core::profile_groups::GroupEntryStatus::Active => {
+                    let mut paths: Vec<String> = entry
+                        .files
+                        .iter()
+                        .map(|file| file.relative.as_str().to_owned())
+                        .collect();
+                    paths.sort();
+                    inventory.insert((entry.owner.profile.get(), entry.mod_id.get()), paths);
+                }
+                marduk_core::profile_groups::GroupEntryStatus::Missing => {
+                    missing.insert((entry.owner.profile.get(), entry.mod_id.get()));
+                }
+                marduk_core::profile_groups::GroupEntryStatus::Disabled => {}
+            }
+        }
         let plan_id = self.plans.insert_group(GroupPlan {
             installation,
             spec: spec.clone(),
             revisions,
+            inventory,
+            missing,
             kind,
         });
         Ok(GroupPreview {
@@ -334,6 +427,7 @@ impl Workspace {
                 return Err(WireError::new(Code::StalePlan));
             }
         }
+        self.revalidate_group_inventory(&plan.inventory, &plan.missing)?;
         let record = match plan.kind {
             GroupPlanKind::Create { name, members } => self
                 .catalog
@@ -364,8 +458,10 @@ impl Workspace {
                     .map_err(edit_error)?
             }
         };
+        let mut profile = profile_header_dto(record.header);
+        profile.kind = Some(super::ProfileKind::Group);
         Ok(GroupPublished {
-            profile: profile_header_dto(record.header),
+            profile,
             group_at: record.group_at,
             spec: plan.spec,
         })
@@ -446,21 +542,85 @@ impl Workspace {
                 let applied = self
                     .catalog
                     .apply_profile_transfer(&reviewed.plan)
-                    .map_err(edit_error)?;
+                    .map_err(transfer_error)?;
                 self.plans.transfers.remove(&id);
                 transfer_outcome(applied)
             }
             ProfileTransferApplyAction::Finish { pending } => {
                 let pending = storage_pending(&pending)?;
+                let target_installation = self
+                    .catalog
+                    .profile_installation_id(pending.target_profile)
+                    .map_err(|_| WireError::new(Code::StalePlan))?;
+                if target_installation != installation {
+                    return Err(WireError::new(Code::StalePlan));
+                }
                 let target = self
                     .catalog
                     .finish_profile_transfer(&pending)
-                    .map_err(edit_error)?;
+                    .map_err(transfer_error)?;
                 Ok(ProfileTransferOutcome::Complete {
                     target: profile_view_dto(target),
                 })
             }
         }
+    }
+
+    /// Every durable target-committed/source-pending receipt of one installation.
+    pub(crate) fn pending_transfers(
+        &mut self,
+        installation: u64,
+    ) -> Result<Vec<PendingProfileTransfer>, WireError> {
+        let records = self
+            .catalog
+            .pending_transfers(installation)
+            .map_err(import_error)?;
+        Ok(records.iter().map(pending_dto).collect())
+    }
+
+    /// Re-read the reviewed active folders through storage's live inventory
+    /// walker. A changed path set, a vanished folder or a row that was missing
+    /// at review becoming available refuses the reviewed plan.
+    fn revalidate_group_inventory(
+        &mut self,
+        inventory: &BTreeMap<(u64, u64), Vec<String>>,
+        missing: &BTreeSet<(u64, u64)>,
+    ) -> Result<(), WireError> {
+        let mut by_profile: BTreeMap<u64, Vec<(u64, &Vec<String>)>> = BTreeMap::new();
+        for ((profile, mod_id), expected) in inventory {
+            by_profile
+                .entry(*profile)
+                .or_default()
+                .push((*mod_id, expected));
+        }
+        for (profile, rows) in by_profile {
+            let inputs = self
+                .catalog
+                .deployment_inputs(ProfileId::new(profile))
+                .map_err(|_| WireError::new(Code::StalePlan))?;
+            for (mod_id, expected) in rows {
+                let mut actual: Vec<String> = inputs
+                    .manifests
+                    .get(&ModId::new(mod_id))
+                    .map(|files| {
+                        files
+                            .iter()
+                            .map(|file| file.relative.as_str().to_owned())
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                actual.sort();
+                if actual != *expected {
+                    return Err(WireError::new(Code::StalePlan));
+                }
+            }
+        }
+        for (_, mod_id) in missing {
+            if self.catalog.mod_path_for(*mod_id).is_ok() {
+                return Err(WireError::new(Code::StalePlan));
+            }
+        }
+        Ok(())
     }
 
     /// Read every ordered member profile's checked rows and live folder
@@ -758,6 +918,13 @@ fn group_error(_error: GroupError) -> WireError {
     WireError::new(Code::InvalidRequest)
 }
 
+fn transfer_error(error: marduk_core::import::ProfileEditError) -> WireError {
+    match error {
+        marduk_core::import::ProfileEditError::UnknownProfile => WireError::new(Code::StalePlan),
+        other => edit_error(other),
+    }
+}
+
 fn core_group_spec(
     group: u64,
     spec: &GroupSpecView,
@@ -899,6 +1066,7 @@ fn profile_header_dto(header: marduk_storage::library::ProfileHeaderRecord) -> P
         locked: header.locked,
         is_default: header.is_default,
         at: header.at,
+        kind: None,
     }
 }
 

@@ -223,6 +223,8 @@ export type WorkspaceStatus = {
   /** The selected profile, or `null` when unconfigured or unreadable. */
   profile: Snapshot | null;
   profileError: WireError | null;
+  /** Durable target-committed/source-pending Move receipts. */
+  pendingTransfers: PendingProfileTransfer[];
   activeProfileId: Id | null;
   availability: AvailabilitySet;
   modes: ModeMatrix;
@@ -510,6 +512,8 @@ export type ProfileHeader = {
   isDefault: boolean;
   /** The profile document token required for header edits. */
   at: Revision;
+  /** Present only when the registered profile carries `group.toml`. */
+  kind?: 'profile' | 'group';
 };
 
 export const PROFILE_ROW_KINDS = ['mod', 'separator'] as const;
@@ -1002,6 +1006,12 @@ export function parseWorkspaceStatus(value: unknown, field = 'status'): Workspac
       status.profileError === null || status.profileError === undefined
         ? null
         : parseWireError(record(status.profileError, `${field}.profileError`)),
+    pendingTransfers:
+      status.pendingTransfers === undefined || status.pendingTransfers === null
+        ? []
+        : list(status.pendingTransfers, `${field}.pendingTransfers`).map((entry, index) =>
+            parsePendingProfileTransfer(entry, `${field}.pendingTransfers[${index}]`),
+          ),
     activeProfileId:
       status.activeProfileId === null || status.activeProfileId === undefined
         ? null
@@ -1584,6 +1594,10 @@ export function parseListedInstallation(
 
 export function parseProfileHeader(value: unknown, field = 'profile'): ProfileHeader {
   const profile = record(value, field);
+  const kind =
+    profile.kind === undefined || profile.kind === null
+      ? undefined
+      : oneOf(profile.kind, ['profile', 'group'] as const, `${field}.kind`);
   return {
     id: parseId(profile.id, `${field}.id`),
     installationId: parseId(profile.installationId, `${field}.installationId`),
@@ -1592,6 +1606,7 @@ export function parseProfileHeader(value: unknown, field = 'profile'): ProfileHe
     locked: bool(profile.locked, `${field}.locked`),
     isDefault: bool(profile.isDefault, `${field}.isDefault`),
     at: parseRevision(profile.at, `${field}.at`),
+    ...(kind === undefined ? {} : { kind }),
   };
 }
 

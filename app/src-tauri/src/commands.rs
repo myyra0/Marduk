@@ -3,10 +3,12 @@ use std::sync::Mutex;
 use std::sync::mpsc;
 
 use marduk_workspace::{
-    Code, Envelope, InstallationScan, LaunchDiscard, LaunchIntent, LaunchRecord,
-    ListedInstallation, Opened, Operation, PluginView, Prepared, Preview, ProfileHeader,
-    ProfileView, Progress, Purpose, RemovedProfile, Request, RestoreResult, SelectionId, Snapshot,
-    WireError, Workspace, WorkspaceStatus,
+    Code, Envelope, GroupApplyRequest, GroupPreview, GroupPreviewRequest, GroupPublished,
+    InstallationScan, LaunchDiscard, LaunchIntent, LaunchRecord, ListedInstallation, Opened,
+    Operation, PluginView, Prepared, Preview, ProfileHeader, ProfileTransferApplyRequest,
+    ProfileTransferOutcome, ProfileTransferPreview, ProfileTransferPreviewRequest, ProfileView,
+    Progress, Purpose, RemovedProfile, Request, RestoreResult, SelectionId, Snapshot, WireError,
+    Workspace, WorkspaceStatus,
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -223,6 +225,70 @@ pub fn edit_modlist(
     state: State<'_, DesktopState>,
 ) -> Envelope<ProfileView> {
     state.dispatch(Request::edit_modlist(&profile_id, &at, edit))
+}
+
+#[tauri::command(async)]
+pub fn group_preview(
+    installation_id: String,
+    change: serde_json::Value,
+    state: State<'_, DesktopState>,
+) -> Envelope<GroupPreview> {
+    let args = match serde_json::from_value::<GroupPreviewRequest>(serde_json::json!({
+        "installationId": installation_id,
+        "change": change,
+    })) {
+        Ok(args) => args,
+        Err(_) => return Envelope::error(WireError::new(Code::InvalidRequest)),
+    };
+    state.dispatch(Request::group_preview(&args))
+}
+
+#[tauri::command(async)]
+pub fn group_apply(
+    installation_id: String,
+    plan_id: String,
+    state: State<'_, DesktopState>,
+) -> Envelope<GroupPublished> {
+    let args = match serde_json::from_value::<GroupApplyRequest>(serde_json::json!({
+        "installationId": installation_id,
+        "planId": plan_id,
+    })) {
+        Ok(args) => args,
+        Err(_) => return Envelope::error(WireError::new(Code::InvalidRequest)),
+    };
+    state.dispatch(Request::group_apply(&args))
+}
+
+#[tauri::command(async)]
+pub fn profile_transfer_preview(
+    installation_id: String,
+    transfer: serde_json::Value,
+    state: State<'_, DesktopState>,
+) -> Envelope<ProfileTransferPreview> {
+    let args = match serde_json::from_value::<ProfileTransferPreviewRequest>(serde_json::json!({
+        "installationId": installation_id,
+        "transfer": transfer,
+    })) {
+        Ok(args) => args,
+        Err(_) => return Envelope::error(WireError::new(Code::InvalidRequest)),
+    };
+    state.dispatch(Request::profile_transfer_preview(&args))
+}
+
+#[tauri::command(async)]
+pub fn profile_transfer_apply(
+    installation_id: String,
+    action: serde_json::Value,
+    state: State<'_, DesktopState>,
+) -> Envelope<ProfileTransferOutcome> {
+    let args = match serde_json::from_value::<ProfileTransferApplyRequest>(serde_json::json!({
+        "installationId": installation_id,
+        "action": action,
+    })) {
+        Ok(args) => args,
+        Err(_) => return Envelope::error(WireError::new(Code::InvalidRequest)),
+    };
+    state.dispatch(Request::profile_transfer_apply(&args))
 }
 
 #[tauri::command(async)]

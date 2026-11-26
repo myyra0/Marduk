@@ -106,6 +106,10 @@ export const COMMANDS = [
   'edit_profile',
   'remove_profile',
   'edit_modlist',
+  'group_preview',
+  'group_apply',
+  'profile_transfer_preview',
+  'profile_transfer_apply',
   'plugin_view',
   'plugin_edit',
   'open_folder',
@@ -137,17 +141,7 @@ export const INSTALLER_COMMANDS = [
 ] as const;
 
 // Frozen wire names, not registered with the desktop shell yet.
-const PROFILE_GROUP_COMMANDS = [
-  'group_preview',
-  'group_apply',
-  'profile_transfer_preview',
-  'profile_transfer_apply',
-] as const;
-
-export type Command =
-  | (typeof COMMANDS)[number]
-  | (typeof INSTALLER_COMMANDS)[number]
-  | (typeof PROFILE_GROUP_COMMANDS)[number];
+export type Command = (typeof COMMANDS)[number] | (typeof INSTALLER_COMMANDS)[number];
 export type InvokeFn = (command: Command, args?: Record<string, unknown>) => Promise<unknown>;
 
 export type TransportFaultKind = 'ipc' | 'invalid-response' | 'invalid-request';
