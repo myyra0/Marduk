@@ -1,6 +1,6 @@
 //! Shared import and archive vocabulary. Storage adds the import protocol.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::ids::{InstalledRevisionId, MemberId, ProfileId, ProfileRevision};
 use crate::profiles::ProfileSnapshot;
@@ -86,6 +86,97 @@ pub struct SelectiveMapping {
     pub label: String,
     /// Exactly one vector per admitted source index, in `AdmittedArchive::entries()` order.
     pub targets_by_entry: Vec<Vec<RelativePath>>,
+}
+
+impl SelectiveMapping {
+    /// Resolve this mapping against the admitted entry lengths and the output
+    /// extent caps. The mapping must carry exactly one target list per admitted
+    /// source; the flattened outputs must not repeat a canonical (case-folded)
+    /// destination, must not use a file path as another output's parent, and
+    /// must not spell one parent directory two ways. Those refusals are
+    /// `InvalidPath`; an output over the per-file cap or a total over the total
+    /// cap is `LimitExceeded`.
+    ///
+    /// `require_output` refuses an empty result. A reviewed mapping selects the
+    /// files the user approved, so it must select at least one. The legacy
+    /// one-target-per-entry seam allows an archive with no admitted members,
+    /// which stages no payload exactly as before.
+    pub fn resolve_outputs(
+        &self,
+        entry_lengths: &[u64],
+        require_output: bool,
+        max_file_bytes: u64,
+        max_total_bytes: u64,
+    ) -> Result<Vec<(usize, RelativePath)>, ImportError> {
+        if self.targets_by_entry.len() != entry_lengths.len() {
+            return Err(ImportError::InvalidPath);
+        }
+
+        let mut files = BTreeSet::new();
+        let mut directories = BTreeMap::new();
+        let mut outputs = Vec::new();
+        let mut total = 0u64;
+
+        for (source, (targets, &length)) in
+            self.targets_by_entry.iter().zip(entry_lengths).enumerate()
+        {
+            for target in targets {
+                let components = target.as_str().split('/').collect::<Vec<_>>();
+                let canonical = target.as_str().to_ascii_lowercase();
+                // A file and a directory cannot share one canonical path in
+                // either direction.
+                if directories.contains_key(&canonical) {
+                    return Err(ImportError::InvalidPath);
+                }
+
+                let mut prefix = String::new();
+                for component in &components[..components.len() - 1] {
+                    if !prefix.is_empty() {
+                        prefix.push('/');
+                    }
+                    prefix.push_str(component);
+                    let directory = prefix.to_ascii_lowercase();
+                    if files.contains(&directory) {
+                        return Err(ImportError::InvalidPath);
+                    }
+                    match directories.get(&directory) {
+                        Some(existing) if existing != &prefix => {
+                            return Err(ImportError::InvalidPath);
+                        }
+                        Some(_) => {}
+                        None => {
+                            directories.insert(directory, prefix.clone());
+                        }
+                    }
+                }
+
+                if !files.insert(canonical) {
+                    return Err(ImportError::InvalidPath);
+                }
+                if length > max_file_bytes {
+                    return Err(ImportError::Archive(ArchiveError::LimitExceeded {
+                        kind: LimitKind::FileBytes,
+                    }));
+                }
+                total = total.checked_add(length).ok_or(ImportError::Archive(
+                    ArchiveError::LimitExceeded {
+                        kind: LimitKind::TotalBytes,
+                    },
+                ))?;
+                if total > max_total_bytes {
+                    return Err(ImportError::Archive(ArchiveError::LimitExceeded {
+                        kind: LimitKind::TotalBytes,
+                    }));
+                }
+                outputs.push((source, target.clone()));
+            }
+        }
+
+        if require_output && outputs.is_empty() {
+            return Err(ImportError::InvalidPath);
+        }
+        Ok(outputs)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

@@ -92,10 +92,65 @@ impl NativeStage {
     /// per source index.
     pub fn stage_mapped(
         &mut self,
+        guard: &WriterGuard,
+        allocation: ImportAllocation,
+        input: &mut dyn Read,
+        mut map: impl FnMut(&[RelativePath]) -> Result<ImportMapping, ImportError>,
+        record_owner: &mut dyn FnMut(&RootIdentity) -> Result<(), ImportError>,
+    ) -> Result<NativeReceipt, ImportError> {
+        // The legacy seam converts one target per entry into a singleton
+        // reviewed group; extraction and evidence stay one implementation.
+        self.stage_outputs(
+            guard,
+            allocation,
+            input,
+            None,
+            false,
+            |entries| {
+                map(entries).map(|mapping| SelectiveMapping {
+                    label: mapping.label,
+                    targets_by_entry: mapping
+                        .targets
+                        .into_iter()
+                        .map(|target| vec![target])
+                        .collect(),
+                })
+            },
+            record_owner,
+        )
+    }
+
+    /// Stage only reviewed outputs. The archive snapshot digest is checked
+    /// against `expected_archive_sha256` before the mapper runs, so a different
+    /// same-length archive is `StalePlan` and no output is written.
+    pub fn stage_selected(
+        &mut self,
+        guard: &WriterGuard,
+        allocation: ImportAllocation,
+        input: &mut dyn Read,
+        expected_archive_sha256: [u8; 32],
+        map: impl FnMut(&[RelativePath]) -> Result<SelectiveMapping, ImportError>,
+        record_owner: &mut dyn FnMut(&RootIdentity) -> Result<(), ImportError>,
+    ) -> Result<NativeReceipt, ImportError> {
+        self.stage_outputs(
+            guard,
+            allocation,
+            input,
+            Some(expected_archive_sha256),
+            true,
+            map,
+            record_owner,
+        )
+    }
+
+    fn stage_outputs(
+        &mut self,
         _guard: &WriterGuard,
         allocation: ImportAllocation,
         input: &mut dyn Read,
-        map: impl FnMut(&[RelativePath]) -> Result<ImportMapping, ImportError>,
+        expected_archive_sha256: Option<[u8; 32]>,
+        require_output: bool,
+        map: impl FnMut(&[RelativePath]) -> Result<SelectiveMapping, ImportError>,
         record_owner: &mut dyn FnMut(&RootIdentity) -> Result<(), ImportError>,
     ) -> Result<NativeReceipt, ImportError> {
         let name = allocation.id.get().to_string();
@@ -114,7 +169,12 @@ impl NativeStage {
         // Every byte below is written relative to the revision handle opened
         // above; a racing path swap cannot redirect the archive or payload.
         let archive_sha256 = copy_archive(&revision, input)?;
-        let (mapping, files) = extract(&revision, map)?;
+        if let Some(expected) = expected_archive_sha256 {
+            if archive_sha256 != expected {
+                return Err(ImportError::StalePlan);
+            }
+        }
+        let (mapping, files) = extract(&revision, require_output, map)?;
         let evidence = StageEvidence {
             allocation,
             archive_sha256,
@@ -135,18 +195,6 @@ impl NativeStage {
             .reverify_revision(&name, &revision)
             .map_err(fsops::stage_error)?;
         Ok(NativeReceipt { evidence, mapping })
-    }
-
-    pub fn stage_selected(
-        &mut self,
-        _guard: &WriterGuard,
-        _allocation: ImportAllocation,
-        _input: &mut dyn Read,
-        _expected_archive_sha256: [u8; 32],
-        _map: impl FnMut(&[RelativePath]) -> Result<SelectiveMapping, ImportError>,
-        _record_owner: &mut dyn FnMut(&RootIdentity) -> Result<(), ImportError>,
-    ) -> Result<NativeReceipt, ImportError> {
-        Err(ImportError::UnsupportedTarget)
     }
 
     /// Re-open the exact owned revision directory and re-verify the archive and
@@ -352,7 +400,8 @@ fn identity_mapping(entries: &[RelativePath]) -> Result<ImportMapping, ImportErr
 
 fn extract(
     revision: &fsops::StagedDirectory,
-    mut map: impl FnMut(&[RelativePath]) -> Result<ImportMapping, ImportError>,
+    require_output: bool,
+    mut map: impl FnMut(&[RelativePath]) -> Result<SelectiveMapping, ImportError>,
 ) -> Result<(String, Vec<PayloadFile>), ImportError> {
     let file = revision
         .open_relative_file(&[ARCHIVE_FILE])
@@ -364,13 +413,27 @@ fn extract(
         .iter()
         .map(|entry| entry.path.clone())
         .collect::<Vec<_>>();
+    let lengths = admitted
+        .entries()
+        .iter()
+        .map(|entry| entry.uncompressed_len)
+        .collect::<Vec<_>>();
     let mapping = map(&sources)?;
-    if mapping.targets.len() != sources.len() {
-        return Err(ImportError::InvalidPath);
-    }
+    let outputs = mapping.resolve_outputs(
+        &lengths,
+        require_output,
+        M1_ZIP_LIMITS.max_file_bytes,
+        M1_ZIP_LIMITS.max_total_bytes,
+    )?;
 
-    let mut writers = Vec::with_capacity(sources.len());
-    for target in &mapping.targets {
+    // The decoder supplies each admitted entry's bytes once, to its first
+    // output. Remaining outputs are copied from that staged file below.
+    let mut writers: Vec<Option<HashingFile>> = (0..sources.len()).map(|_| None).collect();
+    let mut first_output: Vec<Option<String>> = vec![None; sources.len()];
+    for (source, target) in &outputs {
+        if writers[*source].is_some() {
+            continue;
+        }
         let file = revision
             .create_private_file(&payload_components(target.as_str()))
             .map_err(|error| {
@@ -382,15 +445,17 @@ fn extract(
                     ImportError::StageUnavailable
                 }
             })?;
-        writers.push(Some(HashingFile::new(file)));
+        writers[*source] = Some(HashingFile::new(file));
+        first_output[*source] = Some(target.as_str().to_owned());
     }
 
     let mut buffer = [0u8; 64 * 1024];
     let result = admitted.stream_entries(|index, reader| {
-        let writer = writers
-            .get_mut(index)
-            .and_then(Option::as_mut)
-            .ok_or(ArchiveError::MissingEntry { index })?;
+        let Some(writer) = writers.get_mut(index).and_then(Option::as_mut) else {
+            // A skipped entry is still drained by the stream wrapper, so its
+            // checksum and declared length are checked.
+            return Ok(());
+        };
         loop {
             let read = reader.read(&mut buffer).map_err(|_| ArchiveError::Io)?;
             if read == 0 {
@@ -404,26 +469,82 @@ fn extract(
     });
     result.map_err(ImportError::Archive)?;
 
-    let mut files = Vec::with_capacity(sources.len());
-    for (target, writer) in mapping.targets.into_iter().zip(writers) {
-        let Some(writer) = writer else {
-            return Err(ImportError::StageChanged);
+    let mut staged: Vec<Option<([u8; 32], u64)>> = vec![None; sources.len()];
+    let mut files = Vec::with_capacity(outputs.len());
+    for (source, target) in outputs {
+        let (sha256, len) = match writers[source].take() {
+            Some(writer) => {
+                let (sha256, file) = writer.finish();
+                file.sync_all().map_err(|_| ImportError::Storage)?;
+                let len = file
+                    .metadata()
+                    .map_err(|_| ImportError::StageUnavailable)?
+                    .len();
+                staged[source] = Some((sha256, len));
+                (sha256, len)
+            }
+            None => {
+                let first = first_output[source]
+                    .as_deref()
+                    .ok_or(ImportError::StageChanged)?;
+                let (sha256, len) = copy_staged_file(revision, first, target.as_str())?;
+                if staged[source] != Some((sha256, len)) {
+                    return Err(ImportError::StageChanged);
+                }
+                (sha256, len)
+            }
         };
-        let (sha256, file) = writer.finish();
-        file.sync_all().map_err(|_| ImportError::Storage)?;
         files.push(PayloadFile {
             target: TargetFile {
                 root: RootRole::Data,
                 relative: target,
             },
-            len: file
-                .metadata()
-                .map_err(|_| ImportError::StageUnavailable)?
-                .len(),
+            len,
             sha256,
         });
     }
     Ok((mapping.label, files))
+}
+
+/// Copy one staged payload file to another revision-relative path through the
+/// same checked, handle-relative primitives that created it.
+fn copy_staged_file(
+    revision: &fsops::StagedDirectory,
+    from: &str,
+    to: &str,
+) -> Result<([u8; 32], u64), ImportError> {
+    let mut source = revision
+        .open_relative_file(&payload_components(from))
+        .map_err(|_| ImportError::StageUnavailable)?;
+    let mut destination = revision
+        .create_private_file(&payload_components(to))
+        .map_err(|error| {
+            if error.kind() == io::ErrorKind::AlreadyExists {
+                ImportError::StageChanged
+            } else {
+                ImportError::StageUnavailable
+            }
+        })?;
+    let mut hasher = Sha256::new();
+    let mut total = 0u64;
+    let mut buffer = [0u8; 64 * 1024];
+    loop {
+        let read = source
+            .read(&mut buffer)
+            .map_err(|_| ImportError::StageUnavailable)?;
+        if read == 0 {
+            break;
+        }
+        total = total
+            .checked_add(read as u64)
+            .ok_or(ImportError::StageChanged)?;
+        hasher.update(&buffer[..read]);
+        destination
+            .write_all(&buffer[..read])
+            .map_err(|_| ImportError::Storage)?;
+    }
+    destination.sync_all().map_err(|_| ImportError::Storage)?;
+    Ok((hasher.finalize().into(), total))
 }
 
 fn flush(revision: &fsops::StagedDirectory, evidence: &StageEvidence) -> Result<(), ImportError> {
