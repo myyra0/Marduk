@@ -2,7 +2,9 @@
 
 use marduk_core::deployment::DeployError;
 use marduk_core::import::{ArchiveError, ImportError, LimitKind};
+use marduk_core::installer::InstallerError;
 use marduk_core::root_identity::{RootError, UnsupportedReason};
+use marduk_storage::installer_drafts::DraftError;
 
 use crate::{Code, Detail, LimitKindDto, ReasonDto, WireError};
 
@@ -52,6 +54,32 @@ pub(super) fn import_error(error: ImportError) -> WireError {
         ImportError::Archive(error) => archive_error(error),
         ImportError::Storage => WireError::new(Code::Storage),
         ImportError::UnsupportedCatalog => unsupported_catalog(),
+    }
+}
+
+pub(super) fn installer_error(error: DraftError) -> WireError {
+    match error {
+        DraftError::MissingInput => WireError::new(Code::MissingInput),
+        DraftError::StaleDraft => WireError::new(Code::StaleDraft),
+        DraftError::OptionUnavailable(_) => WireError::new(Code::OptionUnavailable),
+        DraftError::TargetCollision { first, second } => {
+            WireError::with_detail(Code::TargetCollision, Detail::Pair { first, second })
+        }
+        DraftError::Installer(error) => installer_core_error(error),
+        DraftError::Import(error) => import_error(error),
+    }
+}
+
+fn installer_core_error(error: InstallerError) -> WireError {
+    match error {
+        InstallerError::InvalidPath => WireError::new(Code::InvalidPath),
+        InstallerError::UnsupportedInstaller => WireError::new(Code::UnsupportedInstaller),
+        InstallerError::OutputLimitExceeded => WireError::with_detail(
+            Code::LimitExceeded,
+            Detail::Kind {
+                kind: LimitKindDto::Entries,
+            },
+        ),
     }
 }
 

@@ -114,6 +114,13 @@ function unsupported(domain: string): never {
   );
 }
 
+function unsupportedInstaller(): never {
+  throw new WorkspaceRequestError(
+    'UnsupportedInstaller',
+    'installer sessions are not implemented yet; nothing was published.',
+  );
+}
+
 export type ProjectionInput = {
   status: WorkspaceStatus;
   installations: ListedInstallation[];
@@ -879,6 +886,34 @@ export function createTransportApi(transport: WorkspaceTransport): WorkspaceApi 
         'import archive',
       );
       return renderState(imported);
+    },
+
+    async installerOpen() {
+      return unsupportedInstaller();
+    },
+
+    async installerGet() {
+      return unsupportedInstaller();
+    },
+
+    async installerUpdate() {
+      return unsupportedInstaller();
+    },
+
+    async installerResume() {
+      return unsupportedInstaller();
+    },
+
+    async installerPreview() {
+      return unsupportedInstaller();
+    },
+
+    async installerApply() {
+      return unsupportedInstaller();
+    },
+
+    async installerClose() {
+      return unsupportedInstaller();
     },
 
     async installDownload(_id) {

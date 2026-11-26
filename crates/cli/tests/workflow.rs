@@ -793,6 +793,69 @@ fn installation_rows(fixture: &Fixture) -> Vec<Value> {
 }
 
 #[test]
+fn installer_open_reads_local_fomod_choices() {
+    let fixture = Fixture::new();
+    let output = fixture.run(&["setup", "--game-dir", fixture.game_dir(), "--json"]);
+    assert_eq!(output.status.code(), Some(0));
+    let status = envelope(&output);
+    let profile = status["result"]["profile"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let at = status["result"]["profile"]["revision"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    let module = r#"<config>
+  <moduleName>Fixture</moduleName>
+  <requiredInstallFiles><file source="base.dds" destination="textures/base.dds"/></requiredInstallFiles>
+  <installSteps><installStep name="Step"><optionalFileGroups>
+    <group name="Choice" type="SelectExactlyOne"><plugins>
+      <plugin name="A"><files><file source="a.dds" destination="textures/choice.dds"/></files>
+        <typeDescriptor><type name="Optional"/></typeDescriptor></plugin>
+      <plugin name="B"><files><file source="b.dds" destination="textures/choice.dds"/></files>
+        <typeDescriptor><type name="Optional"/></typeDescriptor></plugin>
+    </plugins></group>
+  </optionalFileGroups></installStep></installSteps>
+</config>"#;
+    let archive = fixture.temp.path().join("fomod.zip");
+    fs::write(
+        &archive,
+        ClassicZip::new(&[
+            Record::file(b"fomod/ModuleConfig.xml", module.as_bytes()),
+            Record::file(b"base.dds", b"base\n"),
+            Record::file(b"a.dds", b"a\n"),
+            Record::file(b"b.dds", b"b\n"),
+        ])
+        .bytes,
+    )
+    .unwrap();
+
+    let output = fixture.run(&[
+        "installer",
+        "open",
+        "--archive",
+        archive.to_str().unwrap(),
+        "--profile",
+        &profile,
+        "--at",
+        &at,
+        "--json",
+    ]);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "stdout: {}, stderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let value = envelope(&output);
+    assert_eq!(value["ok"], json!(true));
+    assert_eq!(value["result"]["format"], json!("fomod"));
+}
+
+#[test]
 fn setup_with_steam_library_records_verified_settings_route() {
     let fixture = Fixture::new();
     let library = fixture.temp.path().join("library");

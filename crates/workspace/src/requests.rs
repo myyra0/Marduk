@@ -301,4 +301,96 @@ impl Request {
             args: json!({ "launchId": launch_id }),
         }
     }
+
+    /// Open one admitted archive as an installer draft. Exactly one of the two
+    /// selection keys is provided; the decoder refuses both or neither.
+    pub fn installer_open(
+        selection_id: Option<&str>,
+        archive: Option<&str>,
+        profile_id: &str,
+        at: &str,
+    ) -> Self {
+        let mut args = json!({ "profileId": profile_id, "at": at });
+        if let Some(archive) = archive {
+            args["archive"] = json!(archive);
+        }
+        if let Some(selection_id) = selection_id {
+            args["selectionId"] = json!(selection_id);
+        }
+        Self {
+            op: Op::InstallerOpen,
+            args,
+        }
+    }
+
+    pub fn installer_get(session_id: &str) -> Self {
+        Self {
+            op: Op::InstallerGet,
+            args: json!({ "sessionId": session_id }),
+        }
+    }
+
+    /// `desired` is the explicit state for the stable option ID.
+    pub fn installer_update(
+        session_id: &str,
+        at: &str,
+        step: u16,
+        group: u16,
+        option: u16,
+        desired: bool,
+    ) -> Self {
+        Self {
+            op: Op::InstallerUpdate,
+            args: json!({
+                "sessionId": session_id,
+                "at": at,
+                "option": { "step": step, "group": group, "option": option },
+                "desired": desired,
+            }),
+        }
+    }
+
+    /// Reopen a saved draft. A replacement selection is only used when the
+    /// saved archive bytes are absent.
+    pub fn installer_resume(
+        profile_id: &str,
+        draft_id: &str,
+        selection_id: Option<&str>,
+        archive: Option<&str>,
+    ) -> Self {
+        let mut args = json!({ "profileId": profile_id, "draftId": draft_id });
+        if let Some(archive) = archive {
+            args["archive"] = json!(archive);
+        }
+        if let Some(selection_id) = selection_id {
+            args["selectionId"] = json!(selection_id);
+        }
+        Self {
+            op: Op::InstallerResume,
+            args,
+        }
+    }
+
+    /// One explicit review target per child, in publication order.
+    pub fn installer_preview(session_id: &str, at: &str, targets: Vec<Value>) -> Self {
+        Self {
+            op: Op::InstallerPreview,
+            args: json!({ "sessionId": session_id, "at": at, "targets": targets }),
+        }
+    }
+
+    pub fn installer_apply(plan_id: &str) -> Self {
+        Self {
+            op: Op::InstallerApply,
+            args: json!({ "planId": plan_id }),
+        }
+    }
+
+    /// Remove only this draft's owned resources after checking the revision.
+    pub fn installer_close(session_id: &str, at: &str) -> Self {
+        Self {
+            op: Op::InstallerClose,
+            args: json!({ "sessionId": session_id, "at": at }),
+        }
+    }
 }

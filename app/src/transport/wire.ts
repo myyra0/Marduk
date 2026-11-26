@@ -32,6 +32,10 @@ export const CODES = [
   'MissingEntry',
   'InvalidPath',
   'UnsupportedInstaller',
+  'MissingInput',
+  'StaleDraft',
+  'OptionUnavailable',
+  'TargetCollision',
   'TargetUnavailable',
   'UnsupportedTarget',
   'ActiveDeployment',
@@ -259,6 +263,144 @@ export type Prepared = {
   files: Target[];
   mapping: Mapping;
 };
+
+export const INSTALLER_FORMATS = ['fomod', 'bain', 'bundle', 'multi_mod'] as const;
+export type InstallerFormat = (typeof INSTALLER_FORMATS)[number];
+
+export const INSTALLER_CARDINALITIES = [
+  'any',
+  'all',
+  'exactly_one',
+  'at_most_one',
+  'at_least_one',
+] as const;
+export type InstallerCardinality = (typeof INSTALLER_CARDINALITIES)[number];
+
+export const INSTALLER_OPTION_STATES = [
+  'required',
+  'recommended',
+  'optional',
+  'not_usable',
+  'could_be_usable',
+] as const;
+export type InstallerOptionState = (typeof INSTALLER_OPTION_STATES)[number];
+
+export const INSTALLER_PREVIEW_REASONS = [
+  'missing',
+  'outside_stage',
+  'too_large',
+  'undecodable',
+  'hidden_option',
+] as const;
+export type InstallerPreviewReason = (typeof INSTALLER_PREVIEW_REASONS)[number];
+
+/** Stable document ordinals, never a presentation row. */
+export type InstallerOptionId = { step: number; group: number; option: number };
+
+export type InstallerPreviewImage =
+  | { kind: 'available'; mediaType: string; data: string }
+  | { kind: 'unavailable'; reason: InstallerPreviewReason };
+
+export type InstallerOption = {
+  id: InstallerOptionId;
+  label: string;
+  state: InstallerOptionState;
+  selected: boolean;
+  enabled: boolean;
+  required: boolean;
+  preview?: InstallerPreviewImage;
+};
+
+export type InstallerGroup = {
+  label: string;
+  cardinality: InstallerCardinality;
+  options: InstallerOption[];
+};
+
+export type InstallerStep = { label: string; groups: InstallerGroup[] };
+
+export type InstallerChildView = { index: number; label: string; files: string[] };
+
+export type InstallerViolation =
+  | { kind: 'module_dependency_unsatisfied' }
+  | { kind: 'option_unavailable'; option: InstallerOptionId }
+  | {
+      kind: 'cardinality';
+      step: number;
+      group: number;
+      rule: InstallerCardinality;
+      selected: number;
+      available: number;
+    }
+  | { kind: 'no_outputs' };
+
+export type InstallerSession = {
+  sessionId: Id;
+  /** `null` when the route has no durable saved draft (BAIN, bundle). */
+  draftId: Id | null;
+  profileId: Id;
+  /** Opaque draft revision for update, preview and close. */
+  at: Revision;
+  format: InstallerFormat;
+  steps: InstallerStep[];
+  children: InstallerChildView[];
+  violations: InstallerViolation[];
+};
+
+export type InstallerPreviewFile = {
+  source: string;
+  target: Target;
+  sha256: string;
+  len: number;
+};
+
+export type InstallerPreviewChild = {
+  index: number;
+  target: ImportTarget;
+  files: InstallerPreviewFile[];
+};
+
+export type InstallerPreview = {
+  planId: Id;
+  sessionId: Id;
+  profileId: Id;
+  at: Revision;
+  expectedRevision: Revision;
+  children: InstallerPreviewChild[];
+};
+
+export type InstallerChildOutcome =
+  | {
+      status: 'complete';
+      importId: Id;
+      memberId: Id;
+      modId: Id;
+      revision: Revision;
+    }
+  | {
+      status: 'target_committed_source_pending';
+      importId: Id;
+      memberId: Id;
+      modId: Id;
+      revision: Revision;
+    }
+  | { status: 'failed'; importId?: Id; error: WireError }
+  | { status: 'unstarted' };
+
+export type InstallerChildResult = {
+  index: number;
+  target: ImportTarget;
+  outcome: InstallerChildOutcome;
+};
+
+export type InstallerApply = {
+  planId: Id;
+  profileId: Id;
+  at: Revision;
+  children: InstallerChildResult[];
+};
+
+export type InstallerClosed = { closed: true };
 
 export type PreviewFile = {
   target: Target;
@@ -864,6 +1006,235 @@ export function parsePrepared(value: unknown, field = 'prepared'): Prepared {
       `${field}.mapping`,
     ),
   };
+}
+
+export function parseInstallerOptionId(value: unknown, field = 'option'): InstallerOptionId {
+  const option = record(value, field);
+  return {
+    step: integer(option.step, `${field}.step`, 65_535),
+    group: integer(option.group, `${field}.group`, 65_535),
+    option: integer(option.option, `${field}.option`, 65_535),
+  };
+}
+
+export function parseImportTarget(value: unknown, field = 'target'): ImportTarget {
+  const target = record(value, field);
+  switch (target.kind) {
+    case 'append':
+      return { kind: 'append', name: text(target.name, `${field}.name`) };
+    case 'replace':
+      return { kind: 'replace', memberId: parseId(target.memberId, `${field}.memberId`) };
+    default:
+      throw new WireFormatError(`${field}.kind: unknown target`);
+  }
+}
+
+function parseInstallerPreviewImage(value: unknown, field: string): InstallerPreviewImage {
+  const image = record(value, field);
+  switch (image.kind) {
+    case 'available':
+      return {
+        kind: 'available',
+        mediaType: text(image.mediaType, `${field}.mediaType`),
+        data: text(image.data, `${field}.data`),
+      };
+    case 'unavailable':
+      return {
+        kind: 'unavailable',
+        reason: oneOf(image.reason, INSTALLER_PREVIEW_REASONS, `${field}.reason`),
+      };
+    default:
+      throw new WireFormatError(`${field}.kind: unknown preview`);
+  }
+}
+
+function parseInstallerViolation(value: unknown, field: string): InstallerViolation {
+  const violation = record(value, field);
+  switch (violation.kind) {
+    case 'module_dependency_unsatisfied':
+      return { kind: 'module_dependency_unsatisfied' };
+    case 'option_unavailable':
+      return {
+        kind: 'option_unavailable',
+        option: parseInstallerOptionId(violation.option, `${field}.option`),
+      };
+    case 'cardinality':
+      return {
+        kind: 'cardinality',
+        step: integer(violation.step, `${field}.step`, 65_535),
+        group: integer(violation.group, `${field}.group`, 65_535),
+        rule: oneOf(violation.rule, INSTALLER_CARDINALITIES, `${field}.rule`),
+        selected: integer(violation.selected, `${field}.selected`),
+        available: integer(violation.available, `${field}.available`),
+      };
+    case 'no_outputs':
+      return { kind: 'no_outputs' };
+    default:
+      throw new WireFormatError(`${field}.kind: unknown violation`);
+  }
+}
+
+export function parseInstallerSession(value: unknown, field = 'installer'): InstallerSession {
+  const session = record(value, field);
+  const draftId = session.draftId;
+  return {
+    sessionId: parseId(session.sessionId, `${field}.sessionId`),
+    draftId:
+      draftId === null || draftId === undefined
+        ? null
+        : parseId(draftId, `${field}.draftId`),
+    profileId: parseId(session.profileId, `${field}.profileId`),
+    at: parseDecimal(session.at, `${field}.at`, false),
+    format: oneOf(session.format, INSTALLER_FORMATS, `${field}.format`),
+    steps: list(session.steps, `${field}.steps`).map((entry, stepIndex) => {
+      const stepField = `${field}.steps[${stepIndex}]`;
+      const step = record(entry, stepField);
+      return {
+        label: text(step.label, `${stepField}.label`),
+        groups: list(step.groups, `${stepField}.groups`).map((groupEntry, groupIndex) => {
+          const groupField = `${stepField}.groups[${groupIndex}]`;
+          const group = record(groupEntry, groupField);
+          return {
+            label: text(group.label, `${groupField}.label`),
+            cardinality: oneOf(
+              group.cardinality,
+              INSTALLER_CARDINALITIES,
+              `${groupField}.cardinality`,
+            ),
+            options: list(group.options, `${groupField}.options`).map(
+              (optionEntry, optionIndex) => {
+                const optionField = `${groupField}.options[${optionIndex}]`;
+                const option = record(optionEntry, optionField);
+                return {
+                  id: parseInstallerOptionId(option.id, `${optionField}.id`),
+                  label: text(option.label, `${optionField}.label`),
+                  state: oneOf(
+                    option.state,
+                    INSTALLER_OPTION_STATES,
+                    `${optionField}.state`,
+                  ),
+                  selected: bool(option.selected, `${optionField}.selected`),
+                  enabled: bool(option.enabled, `${optionField}.enabled`),
+                  required: bool(option.required, `${optionField}.required`),
+                  ...(option.preview === undefined || option.preview === null
+                    ? {}
+                    : {
+                        preview: parseInstallerPreviewImage(
+                          option.preview,
+                          `${optionField}.preview`,
+                        ),
+                      }),
+                };
+              },
+            ),
+          };
+        }),
+      };
+    }),
+    children: list(session.children, `${field}.children`).map((entry, index) => {
+      const childField = `${field}.children[${index}]`;
+      const child = record(entry, childField);
+      return {
+        index: integer(child.index, `${childField}.index`),
+        label: text(child.label, `${childField}.label`),
+        files: list(child.files, `${childField}.files`).map((file, fileIndex) =>
+          text(file, `${childField}.files[${fileIndex}]`),
+        ),
+      };
+    }),
+    violations: list(session.violations, `${field}.violations`).map((entry, index) =>
+      parseInstallerViolation(entry, `${field}.violations[${index}]`),
+    ),
+  };
+}
+
+export function parseInstallerPreview(value: unknown, field = 'installerPreview'): InstallerPreview {
+  const preview = record(value, field);
+  return {
+    planId: parseId(preview.planId, `${field}.planId`),
+    sessionId: parseId(preview.sessionId, `${field}.sessionId`),
+    profileId: parseId(preview.profileId, `${field}.profileId`),
+    at: parseDecimal(preview.at, `${field}.at`, false),
+    expectedRevision: parseRevision(preview.expectedRevision, `${field}.expectedRevision`),
+    children: list(preview.children, `${field}.children`).map((entry, index) => {
+      const childField = `${field}.children[${index}]`;
+      const child = record(entry, childField);
+      return {
+        index: integer(child.index, `${childField}.index`),
+        target: parseImportTarget(child.target, `${childField}.target`),
+        files: list(child.files, `${childField}.files`).map((fileEntry, fileIndex) => {
+          const fileField = `${childField}.files[${fileIndex}]`;
+          const file = record(fileEntry, fileField);
+          const sha = text(file.sha256, `${fileField}.sha256`);
+          if (!/^[0-9a-f]{64}$/.test(sha)) {
+            throw new WireFormatError(`${fileField}.sha256: expected lowercase hex`);
+          }
+          return {
+            source: text(file.source, `${fileField}.source`),
+            target: parseTarget(file.target, `${fileField}.target`),
+            sha256: sha,
+            len: integer(file.len, `${fileField}.len`),
+          };
+        }),
+      };
+    }),
+  };
+}
+
+function parseInstallerChildOutcome(
+  value: unknown,
+  field: string,
+): InstallerChildOutcome {
+  const outcome = record(value, field);
+  switch (outcome.status) {
+    case 'complete':
+    case 'target_committed_source_pending':
+      return {
+        status: outcome.status,
+        importId: parseId(outcome.importId, `${field}.importId`),
+        memberId: parseId(outcome.memberId, `${field}.memberId`),
+        modId: parseId(outcome.modId, `${field}.modId`),
+        revision: parseRevision(outcome.revision, `${field}.revision`),
+      };
+    case 'failed':
+      return {
+        status: 'failed',
+        ...(outcome.importId === null || outcome.importId === undefined
+          ? {}
+          : { importId: parseId(outcome.importId, `${field}.importId`) }),
+        error: parseWireError(outcome.error, `${field}.error`),
+      };
+    case 'unstarted':
+      return { status: 'unstarted' };
+    default:
+      throw new WireFormatError(`${field}.status: unknown child outcome`);
+  }
+}
+
+export function parseInstallerApply(value: unknown, field = 'installerApply'): InstallerApply {
+  const apply = record(value, field);
+  return {
+    planId: parseId(apply.planId, `${field}.planId`),
+    profileId: parseId(apply.profileId, `${field}.profileId`),
+    at: parseDecimal(apply.at, `${field}.at`, false),
+    children: list(apply.children, `${field}.children`).map((entry, index) => {
+      const childField = `${field}.children[${index}]`;
+      const child = record(entry, childField);
+      return {
+        index: integer(child.index, `${childField}.index`),
+        target: parseImportTarget(child.target, `${childField}.target`),
+        outcome: parseInstallerChildOutcome(child.outcome, `${childField}.outcome`),
+      };
+    }),
+  };
+}
+
+export function parseInstallerClosed(value: unknown, field = 'installerClosed'): InstallerClosed {
+  const closed = record(value, field);
+  if (closed.closed !== true) {
+    throw new WireFormatError(`${field}.closed: expected true`);
+  }
+  return { closed: true };
 }
 
 function parsePreviewSetting(value: unknown, field: string): PreviewSetting {

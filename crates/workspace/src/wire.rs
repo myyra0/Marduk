@@ -45,6 +45,13 @@ pub enum Op {
     LaunchCleanup,
     LaunchDiscard,
     OpenFolder,
+    InstallerOpen,
+    InstallerGet,
+    InstallerUpdate,
+    InstallerResume,
+    InstallerPreview,
+    InstallerApply,
+    InstallerClose,
 }
 
 /// One client request: `{op,args}`. Each handler decodes only its own args.
@@ -131,6 +138,10 @@ pub enum Code {
     MissingEntry,
     InvalidPath,
     UnsupportedInstaller,
+    MissingInput,
+    StaleDraft,
+    OptionUnavailable,
+    TargetCollision,
     TargetUnavailable,
     UnsupportedTarget,
     ActiveDeployment,
@@ -171,6 +182,10 @@ impl Code {
             Self::MissingEntry => "MissingEntry",
             Self::InvalidPath => "InvalidPath",
             Self::UnsupportedInstaller => "UnsupportedInstaller",
+            Self::MissingInput => "MissingInput",
+            Self::StaleDraft => "StaleDraft",
+            Self::OptionUnavailable => "OptionUnavailable",
+            Self::TargetCollision => "TargetCollision",
             Self::TargetUnavailable => "TargetUnavailable",
             Self::UnsupportedTarget => "UnsupportedTarget",
             Self::ActiveDeployment => "ActiveDeployment",
@@ -452,14 +467,14 @@ pub struct WorkspaceStatus {
     pub reconciliation: Reconciliation,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Target {
     pub role: Role,
     pub path: String,
 }
 
-#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Role {
     Data,
@@ -555,6 +570,235 @@ pub struct Prepared {
     pub archive_sha256: String,
     pub files: Vec<Target>,
     pub mapping: String,
+}
+
+/// Stable installer option identity: document ordinals, never a row position.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InstallerOptionId {
+    pub step: u16,
+    pub group: u16,
+    pub option: u16,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InstallerFormatDto {
+    Fomod,
+    Bain,
+    Bundle,
+    MultiMod,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InstallerCardinalityDto {
+    Any,
+    All,
+    ExactlyOne,
+    AtMostOne,
+    AtLeastOne,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InstallerOptionStateDto {
+    Required,
+    Recommended,
+    Optional,
+    NotUsable,
+    CouldBeUsable,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InstallerPreviewUnavailable {
+    Missing,
+    OutsideStage,
+    TooLarge,
+    Undecodable,
+    HiddenOption,
+}
+
+/// Preview image bytes are returned as bounded base64 data, never as a path.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(
+    tag = "kind",
+    rename_all = "snake_case",
+    rename_all_fields = "camelCase"
+)]
+pub enum InstallerPreviewImage {
+    Available { media_type: String, data: String },
+    Unavailable { reason: InstallerPreviewUnavailable },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InstallerOptionView {
+    pub id: InstallerOptionId,
+    pub label: String,
+    pub state: InstallerOptionStateDto,
+    /// The effective selection after required and conditional rules.
+    pub selected: bool,
+    /// Whether the client may change it.
+    pub enabled: bool,
+    pub required: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub preview: Option<InstallerPreviewImage>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InstallerGroupView {
+    pub label: String,
+    pub cardinality: InstallerCardinalityDto,
+    pub options: Vec<InstallerOptionView>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InstallerStepView {
+    pub label: String,
+    pub groups: Vec<InstallerGroupView>,
+}
+
+/// One declared child of an independent multi-mod archive.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InstallerChildView {
+    pub index: usize,
+    pub label: String,
+    pub files: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(
+    tag = "kind",
+    rename_all = "snake_case",
+    rename_all_fields = "camelCase"
+)]
+pub enum InstallerViolationView {
+    ModuleDependencyUnsatisfied,
+    OptionUnavailable {
+        option: InstallerOptionId,
+    },
+    Cardinality {
+        step: u16,
+        group: u16,
+        rule: InstallerCardinalityDto,
+        selected: usize,
+        available: usize,
+    },
+    NoOutputs,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InstallerSession {
+    pub session_id: String,
+    /// Present only when the draft is durable; BAIN and other
+    /// non-reopenable routes carry `null`.
+    pub draft_id: Option<String>,
+    pub profile_id: String,
+    /// Opaque draft revision required by the next update, preview or close.
+    pub at: String,
+    pub format: InstallerFormatDto,
+    pub steps: Vec<InstallerStepView>,
+    pub children: Vec<InstallerChildView>,
+    pub violations: Vec<InstallerViolationView>,
+}
+
+/// Explicit reviewed naming/collision choice. A relative toggle or overwrite
+/// flag is not representable.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(
+    tag = "kind",
+    rename_all = "snake_case",
+    rename_all_fields = "camelCase"
+)]
+pub enum InstallerTarget {
+    Append { name: String },
+    Replace { member_id: String },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InstallerPreviewFile {
+    /// The admitted entry the bytes come from, within the archive stage.
+    pub source: String,
+    pub target: Target,
+    pub sha256: String,
+    pub len: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InstallerPreviewChild {
+    pub index: usize,
+    pub target: InstallerTarget,
+    pub files: Vec<InstallerPreviewFile>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InstallerPreview {
+    pub plan_id: String,
+    pub session_id: String,
+    pub profile_id: String,
+    pub at: String,
+    /// The profile revision Apply revalidates; it never accepts another.
+    pub expected_revision: String,
+    pub children: Vec<InstallerPreviewChild>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(
+    tag = "status",
+    rename_all = "snake_case",
+    rename_all_fields = "camelCase"
+)]
+pub enum InstallerChildOutcomeView {
+    Complete {
+        import_id: String,
+        member_id: String,
+        mod_id: String,
+        revision: String,
+    },
+    TargetCommittedSourcePending {
+        import_id: String,
+        member_id: String,
+        mod_id: String,
+        revision: String,
+    },
+    Failed {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        import_id: Option<String>,
+        error: WireError,
+    },
+    Unstarted,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InstallerChildResult {
+    pub index: usize,
+    pub target: InstallerTarget,
+    pub outcome: InstallerChildOutcomeView,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InstallerApply {
+    pub plan_id: String,
+    pub profile_id: String,
+    pub at: String,
+    pub children: Vec<InstallerChildResult>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InstallerClosed {
+    pub closed: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

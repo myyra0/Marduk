@@ -44,6 +44,11 @@ import {
   type LaunchIntent,
   type LaunchRecord,
   type ListedInstallation,
+  type InstallerApply,
+  type InstallerClosed,
+  type InstallerOptionId,
+  type InstallerPreview,
+  type InstallerSession,
   type Member,
   type Operation,
   type Discarded,
@@ -113,6 +118,88 @@ export const fixtureLaunchRecord = (): LaunchRecord =>
   fixtureResult(launchRecordFixture, parseLaunchRecord);
 export const fixtureLaunchDiscard = (): LaunchDiscard =>
   fixtureResult(launchDiscardFixture, parseLaunchDiscard);
+
+const INSTALLER_AT_ONE = '1';
+const INSTALLER_AT_TWO = '2';
+const SHA_BASE =
+  'f34848ca92665c342abd5816c9e3eda0e82180671195362bcd0080544a3bc2ac';
+const SHA_B =
+  '0263829989b6fd954f72baaf2fc64bc2e2f01d692d4de72986ea808f6e99813f';
+
+export function fixtureInstallerSession(
+  selected: 'A' | 'B' = 'B',
+  at = INSTALLER_AT_TWO,
+): InstallerSession {
+  return {
+    sessionId: '30',
+    draftId: '40',
+    profileId: '9007199254740995',
+    at,
+    format: 'fomod',
+    steps: [
+      {
+        label: 'Step',
+        groups: [
+          {
+            label: 'Choice',
+            cardinality: 'exactly_one',
+            options: [
+              {
+                id: { step: 0, group: 0, option: 0 },
+                label: 'A',
+                state: 'optional',
+                selected: selected === 'A',
+                enabled: true,
+                required: false,
+              },
+              {
+                id: { step: 0, group: 0, option: 1 },
+                label: 'B',
+                state: 'optional',
+                selected: selected === 'B',
+                enabled: true,
+                required: false,
+              },
+            ],
+          },
+        ],
+      },
+    ],
+    children: [],
+    violations: [],
+  };
+}
+
+export function fixtureInstallerPreview(): InstallerPreview {
+  return {
+    planId: '50',
+    sessionId: '30',
+    profileId: '9007199254740995',
+    at: INSTALLER_AT_TWO,
+    expectedRevision:
+      'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+    children: [
+      {
+        index: 0,
+        target: { kind: 'append', name: 'Selected' },
+        files: [
+          {
+            source: 'base.dds',
+            target: { role: 'data', path: 'textures/base.dds' },
+            sha256: SHA_BASE,
+            len: 5,
+          },
+          {
+            source: 'b.dds',
+            target: { role: 'data', path: 'textures/choice.dds' },
+            sha256: SHA_B,
+            len: 2,
+          },
+        ],
+      },
+    ],
+  };
+}
 
 function reordered(members: Member[], memberIds: readonly string[]): Member[] {
   const byId = new Map(members.map((member) => [member.id, member]));
@@ -413,6 +500,57 @@ export function createStubTransport(overrides: Partial<WorkspaceTransport> = {})
     async launchDiscard(launchId) {
       record('launch_discard', { launchId });
       return { ok: true, result: { ...fixtureLaunchDiscard(), launchId } };
+    },
+    async installerOpen(selectionId, profileId, at) {
+      record('installer_open', { selectionId, profileId, at });
+      return { ok: true, result: fixtureInstallerSession('A', INSTALLER_AT_ONE) };
+    },
+    async installerGet(sessionId) {
+      record('installer_get', { sessionId });
+      return { ok: true, result: fixtureInstallerSession() };
+    },
+    async installerUpdate(sessionId, at, option: InstallerOptionId, desired) {
+      record('installer_update', { sessionId, at, option, desired });
+      return {
+        ok: true,
+        result: fixtureInstallerSession(desired ? 'B' : 'A'),
+      };
+    },
+    async installerResume(profileId, draftId, selectionId) {
+      record('installer_resume', { profileId, draftId, selectionId });
+      return { ok: true, result: fixtureInstallerSession() };
+    },
+    async installerPreview(sessionId, at, targets) {
+      record('installer_preview', { sessionId, at, targets: [...targets] });
+      return { ok: true, result: fixtureInstallerPreview() };
+    },
+    async installerApply(planId) {
+      record('installer_apply', { planId });
+      const result: InstallerApply = {
+        planId,
+        profileId: '9007199254740995',
+        at: INSTALLER_AT_TWO,
+        children: [
+          {
+            index: 0,
+            target: { kind: 'append', name: 'Selected' },
+            outcome: {
+              status: 'complete',
+              importId: '60',
+              memberId: '61',
+              modId: '62',
+              revision:
+                'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',
+            },
+          },
+        ],
+      };
+      return { ok: true, result };
+    },
+    async installerClose(sessionId, at) {
+      record('installer_close', { sessionId, at });
+      const result: InstallerClosed = { closed: true };
+      return { ok: true, result };
     },
   };
 

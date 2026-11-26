@@ -4,6 +4,7 @@ import { createTransportApi } from './transportApi';
 import type { WorkspaceStatus } from '../transport/wire';
 import {
   createStubTransport,
+  fixtureInstallerPreview,
   fixtureOperation,
   fixturePluginView,
   fixturePreview,
@@ -43,6 +44,65 @@ function statusWith(overrides: {
 }
 
 describe('transport workspace API', () => {
+  it('selects B, closes and reopens, then previews exactly B bytes', async () => {
+    const { transport, calls } = createStubTransport();
+    const api = createTransportApi(transport);
+    const profileId = defaultProfileId;
+
+    const opened = await api.installerOpen(
+      '2',
+      profileId,
+      '1',
+    );
+    expect(opened.steps[0]?.groups[0]?.options[1]?.selected).toBe(false);
+
+    const selected = await api.installerUpdate(
+      opened.sessionId,
+      opened.at,
+      { step: 0, group: 0, option: 1 },
+      true,
+    );
+    expect(selected.steps[0]?.groups[0]?.options[0]?.selected).toBe(false);
+    expect(selected.steps[0]?.groups[0]?.options[1]?.selected).toBe(true);
+
+    await api.installerClose(selected.sessionId, selected.at);
+    const reopened = await api.installerResume(profileId, selected.draftId!);
+    expect(reopened.steps[0]?.groups[0]?.options[1]?.selected).toBe(true);
+
+    const preview = await api.installerPreview(
+      reopened.sessionId,
+      reopened.at,
+      [{ kind: 'append', name: 'Selected' }],
+    );
+    expect(preview).toEqual(fixtureInstallerPreview());
+
+    expect(calls.map((call) => call.command)).toEqual([
+      'installer_open',
+      'installer_update',
+      'installer_close',
+      'installer_resume',
+      'installer_preview',
+    ]);
+    const update = calls.find((call) => call.command === 'installer_update');
+    expect(update?.args).toMatchObject({
+      desired: true,
+      option: { step: 0, group: 0, option: 1 },
+    });
+    expect(calls.some((call) => call.command === 'installer_apply')).toBe(false);
+    expect(
+      preview.children[0]?.files.map((file) => [file.target.path, file.sha256]),
+    ).toEqual([
+      [
+        'textures/base.dds',
+        'f34848ca92665c342abd5816c9e3eda0e82180671195362bcd0080544a3bc2ac',
+      ],
+      [
+        'textures/choice.dds',
+        '0263829989b6fd954f72baaf2fc64bc2e2f01d692d4de72986ea808f6e99813f',
+      ],
+    ]);
+  });
+
   it('projects real installations, profiles and members from the transport', async () => {
     const { transport, calls } = createStubTransport({
       async status() {

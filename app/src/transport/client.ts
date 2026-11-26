@@ -12,6 +12,10 @@ import {
   CLIENT_DEPLOY_SETTINGS,
   parseEnvelope,
   parseInstallationScan,
+  parseInstallerApply,
+  parseInstallerClosed,
+  parseInstallerPreview,
+  parseInstallerSession,
   parseLaunchDiscard,
   parseLaunchIntent,
   parseLaunchRecord,
@@ -37,6 +41,11 @@ import {
   type HeaderPatch,
   type Id,
   type InstallationScan,
+  type InstallerApply,
+  type InstallerClosed,
+  type InstallerOptionId,
+  type InstallerPreview,
+  type InstallerSession,
   type ListedInstallation,
   type LaunchDiscard,
   type LaunchIntent,
@@ -101,7 +110,22 @@ export const COMMANDS = [
   'launch_discard',
 ] as const;
 
-export type Command = (typeof COMMANDS)[number];
+/**
+ * Installer commands frozen for the client slice. They are not yet registered
+ * in the desktop shell, so they stay outside `COMMANDS` until a screen invokes
+ * them and the Tauri capability grants them.
+ */
+export const INSTALLER_COMMANDS = [
+  'installer_open',
+  'installer_get',
+  'installer_update',
+  'installer_resume',
+  'installer_preview',
+  'installer_apply',
+  'installer_close',
+] as const;
+
+export type Command = (typeof COMMANDS)[number] | (typeof INSTALLER_COMMANDS)[number];
 export type InvokeFn = (command: Command, args?: Record<string, unknown>) => Promise<unknown>;
 
 export type TransportFaultKind = 'ipc' | 'invalid-response' | 'invalid-request';
@@ -206,6 +230,31 @@ export interface WorkspaceTransport {
   launchStatus(launchId: Id): Promise<Envelope<LaunchRecord>>;
   launchCleanup(launchId: Id): Promise<Envelope<LaunchRecord>>;
   launchDiscard(launchId: Id): Promise<Envelope<LaunchDiscard>>;
+  installerOpen(
+    selectionId: Id,
+    profileId: Id,
+    at: Revision,
+  ): Promise<Envelope<InstallerSession>>;
+  installerGet(sessionId: Id): Promise<Envelope<InstallerSession>>;
+  /** `desired` is the explicit state for the stable option ID. */
+  installerUpdate(
+    sessionId: Id,
+    at: Revision,
+    option: InstallerOptionId,
+    desired: boolean,
+  ): Promise<Envelope<InstallerSession>>;
+  installerResume(
+    profileId: Id,
+    draftId: Id,
+    selectionId?: Id,
+  ): Promise<Envelope<InstallerSession>>;
+  installerPreview(
+    sessionId: Id,
+    at: Revision,
+    targets: readonly ImportTarget[],
+  ): Promise<Envelope<InstallerPreview>>;
+  installerApply(planId: Id): Promise<Envelope<InstallerApply>>;
+  installerClose(sessionId: Id, at: Revision): Promise<Envelope<InstallerClosed>>;
 }
 
 export type ChannelFactory = <T>() => Channel<T>;
@@ -362,6 +411,36 @@ export function createTauriTransport(
     launchStatus: (launchId) => request('launch_status', { launchId }, parseLaunchRecord),
     launchCleanup: (launchId) => request('launch_cleanup', { launchId }, parseLaunchRecord),
     launchDiscard: (launchId) => request('launch_discard', { launchId }, parseLaunchDiscard),
+    installerOpen: (selectionId, profileId, at) =>
+      request(
+        'installer_open',
+        { selectionId, profileId, at },
+        parseInstallerSession,
+      ),
+    installerGet: (sessionId) =>
+      request('installer_get', { sessionId }, parseInstallerSession),
+    installerUpdate: (sessionId, at, option, desired) =>
+      request(
+        'installer_update',
+        { sessionId, at, option, desired },
+        parseInstallerSession,
+      ),
+    installerResume: (profileId, draftId, selectionId) =>
+      request(
+        'installer_resume',
+        { profileId, draftId, selectionId },
+        parseInstallerSession,
+      ),
+    installerPreview: (sessionId, at, targets) =>
+      request(
+        'installer_preview',
+        { sessionId, at, targets: [...targets] },
+        parseInstallerPreview,
+      ),
+    installerApply: (planId) =>
+      request('installer_apply', { planId }, parseInstallerApply),
+    installerClose: (sessionId, at) =>
+      request('installer_close', { sessionId, at }, parseInstallerClosed),
   };
 }
 

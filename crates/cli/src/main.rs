@@ -109,6 +109,11 @@ enum Command {
         #[command(subcommand)]
         command: LaunchCommand,
     },
+    /// Open, review, apply or close an interactive installer draft.
+    Installer {
+        #[command(subcommand)]
+        command: InstallerCommand,
+    },
     /// Read one operation's authoritative status.
     Operation { operation_id: String },
 }
@@ -180,6 +185,72 @@ enum LaunchCommand {
     Cleanup { launch_id: String },
     /// Remove a prepared-but-never-spawned view.
     Discard { launch_id: String },
+}
+
+#[derive(Subcommand)]
+enum InstallerCommand {
+    /// Admit one local archive as an installer draft.
+    Open {
+        #[arg(long, value_name = "PATH")]
+        archive: PathBuf,
+        #[arg(long, value_name = "ID")]
+        profile: String,
+        #[arg(long, value_name = "REVISION")]
+        at: String,
+    },
+    /// Re-read one open session by its opaque ID.
+    Get {
+        #[arg(long, value_name = "ID")]
+        session_id: String,
+    },
+    /// Set the exact desired state of one stable option ID.
+    Update {
+        #[arg(long, value_name = "ID")]
+        session_id: String,
+        #[arg(long, value_name = "REVISION")]
+        at: String,
+        #[arg(long, value_name = "N")]
+        step: u16,
+        #[arg(long, value_name = "N")]
+        group: u16,
+        #[arg(long, value_name = "N")]
+        option: u16,
+        /// The explicit state; this is never a relative toggle.
+        #[arg(long, value_name = "true|false", action = clap::ArgAction::Set)]
+        desired: bool,
+    },
+    /// Reopen a saved draft and re-evaluate its exact inputs.
+    Resume {
+        #[arg(long, value_name = "ID")]
+        profile: String,
+        #[arg(long, value_name = "ID")]
+        draft_id: String,
+        /// Replacement bytes used only when the saved archive is absent.
+        #[arg(long, value_name = "PATH")]
+        archive: Option<PathBuf>,
+    },
+    /// Review exact targets and start a plan for one child target.
+    Preview {
+        #[arg(long, value_name = "ID")]
+        session_id: String,
+        #[arg(long, value_name = "REVISION")]
+        at: String,
+        /// Append a new member with this display name.
+        #[arg(long, conflicts_with = "replace_member")]
+        name: Option<String>,
+        /// Replace this existing member.
+        #[arg(long, value_name = "MEMBER-ID", conflicts_with = "name")]
+        replace_member: Option<String>,
+    },
+    /// Apply one reviewed plan by its durable ID.
+    Apply { plan_id: String },
+    /// Close only this draft after checking its revision.
+    Close {
+        #[arg(long, value_name = "ID")]
+        session_id: String,
+        #[arg(long, value_name = "REVISION")]
+        at: String,
+    },
 }
 
 fn main() {
@@ -445,6 +516,51 @@ fn request(command: Command) -> Result<Request, WireError> {
             LaunchCommand::Cleanup { launch_id } => Request::launch_cleanup(&launch_id),
             LaunchCommand::Discard { launch_id } => Request::launch_discard(&launch_id),
         },
+        Command::Installer { command } => match command {
+            InstallerCommand::Open {
+                archive,
+                profile,
+                at,
+            } => Request::installer_open(None, Some(path(&archive)?), &profile, &at),
+            InstallerCommand::Get { session_id } => Request::installer_get(&session_id),
+            InstallerCommand::Update {
+                session_id,
+                at,
+                step,
+                group,
+                option,
+                desired,
+            } => Request::installer_update(&session_id, &at, step, group, option, desired),
+            InstallerCommand::Resume {
+                profile,
+                draft_id,
+                archive,
+            } => Request::installer_resume(
+                &profile,
+                &draft_id,
+                None,
+                archive.as_ref().map(path).transpose()?,
+            ),
+            InstallerCommand::Preview {
+                session_id,
+                at,
+                name,
+                replace_member,
+            } => {
+                let target = match (name, replace_member) {
+                    (Some(name), None) => json!({ "kind": "append", "name": name }),
+                    (None, Some(member)) => {
+                        json!({ "kind": "replace", "memberId": member })
+                    }
+                    _ => return Err(WireError::new(Code::InvalidRequest)),
+                };
+                Request::installer_preview(&session_id, &at, vec![target])
+            }
+            InstallerCommand::Apply { plan_id } => Request::installer_apply(&plan_id),
+            InstallerCommand::Close { session_id, at } => {
+                Request::installer_close(&session_id, &at)
+            }
+        },
         Command::Operation { operation_id } => Request::operation(&operation_id),
     };
     Ok(request)
@@ -662,6 +778,65 @@ mod tests {
                 .contains("marduk play")
         );
         assert_eq!(exit_code(&Envelope::error(error), Some(Op::LaunchApply)), 1);
+    }
+
+    #[test]
+    fn installer_family_keeps_archive_text_out_of_commands_and_paths() {
+        let cli = Cli::try_parse_from([
+            "marduk",
+            "installer",
+            "update",
+            "--session-id",
+            "7",
+            "--at",
+            "2",
+            "--step",
+            "0",
+            "--group",
+            "0",
+            "--option",
+            "1",
+            "--desired",
+            "false",
+        ])
+        .expect("typed installer update");
+        let parsed = request(cli.command).unwrap();
+        assert_eq!(parsed.op, Op::InstallerUpdate);
+        assert_eq!(
+            parsed.args,
+            json!({
+                "sessionId": "7",
+                "at": "2",
+                "option": { "step": 0, "group": 0, "option": 1 },
+                "desired": false,
+            })
+        );
+
+        // A name supplied by an archive is data for this one append target. It
+        // cannot become another flag, a member ID, or a filesystem path.
+        let cli = Cli::try_parse_from([
+            "marduk",
+            "installer",
+            "preview",
+            "--session-id",
+            "7",
+            "--at",
+            "2",
+            "--name=--replace-member=99",
+        ])
+        .expect("typed installer preview");
+        let parsed = request(cli.command).unwrap();
+        assert_eq!(parsed.op, Op::InstallerPreview);
+        assert_eq!(
+            parsed.args,
+            json!({
+                "sessionId": "7",
+                "at": "2",
+                "targets": [{ "kind": "append", "name": "--replace-member=99" }],
+            })
+        );
+        assert!(!parsed.args.to_string().contains("memberId"));
+        assert!(!parsed.args.to_string().contains("path"));
     }
 
     #[test]

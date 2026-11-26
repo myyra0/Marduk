@@ -1,5 +1,11 @@
 import type {
   ClientDeploySettings,
+  InstallerApply,
+  InstallerClosed,
+  InstallerOptionId,
+  InstallerPreview,
+  InstallerSession,
+  ImportTarget,
   OpenFolderTarget,
   Operation,
   Preview,
@@ -43,6 +49,22 @@ export interface WorkspaceApi {
   openFolder(target: OpenFolderTarget): Promise<void>;
   saveSettings(settings: Settings): Promise<WorkspaceData>;
   addMod(name: string, source?: 'archive'): Promise<WorkspaceData>;
+  installerOpen(selectionId: string, profileId: string, at: string): Promise<InstallerSession>;
+  installerGet(sessionId: string): Promise<InstallerSession>;
+  installerUpdate(
+    sessionId: string,
+    at: string,
+    option: InstallerOptionId,
+    desired: boolean,
+  ): Promise<InstallerSession>;
+  installerResume(profileId: string, draftId: string, selectionId?: string): Promise<InstallerSession>;
+  installerPreview(
+    sessionId: string,
+    at: string,
+    targets: readonly ImportTarget[],
+  ): Promise<InstallerPreview>;
+  installerApply(planId: string): Promise<InstallerApply>;
+  installerClose(sessionId: string, at: string): Promise<InstallerClosed>;
   installDownload(id: string): Promise<WorkspaceData>;
   installCollection(id: string): Promise<WorkspaceData>;
   setDownloadStatus(id: string, status: DownloadStatus): Promise<WorkspaceData>;

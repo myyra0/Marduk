@@ -16,6 +16,8 @@ mod deploy;
 mod errors;
 mod folders;
 mod installations;
+#[allow(dead_code)] // Request shapes are the decode oracle until the operations land.
+mod installers;
 mod launch;
 mod profiles;
 mod proof;
@@ -512,6 +514,13 @@ impl Workspace {
                 let args: LaunchIdArgs = decode(request.args)?;
                 Ok(json(self.launch_discard(args)?)?)
             }
+            Op::InstallerOpen => installers::open(self, request.args),
+            Op::InstallerGet => installers::get(self, request.args),
+            Op::InstallerUpdate => installers::update(self, request.args),
+            Op::InstallerResume => installers::resume(self, request.args),
+            Op::InstallerPreview => installers::preview(self, request.args),
+            Op::InstallerApply => installers::apply(self, request.args),
+            Op::InstallerClose => installers::close(self, request.args),
             Op::OpenFolder => {
                 let args: OpenFolderArgs = decode(request.args)?;
                 Ok(json(self.open_folder(args)?)?)
@@ -898,7 +907,7 @@ fn parse_ids(values: &[String]) -> Result<Vec<u64>, WireError> {
     values.iter().map(|value| parse_id(value)).collect()
 }
 
-fn decode<T: serde::de::DeserializeOwned>(args: Value) -> Result<T, WireError> {
+pub(crate) fn decode<T: serde::de::DeserializeOwned>(args: Value) -> Result<T, WireError> {
     serde_json::from_value(args).map_err(|_| WireError::new(Code::InvalidRequest))
 }
 
