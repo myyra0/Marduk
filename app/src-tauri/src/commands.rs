@@ -4,13 +4,13 @@ use std::sync::mpsc;
 
 use marduk_workspace::{
     Code, Envelope, InstallationScan, LaunchDiscard, LaunchIntent, LaunchRecord,
-    ListedInstallation, Op, Opened, Operation, PluginView, Prepared, Preview, ProfileHeader,
+    ListedInstallation, Opened, Operation, PluginView, Prepared, Preview, ProfileHeader,
     ProfileView, Progress, Purpose, RemovedProfile, Request, RestoreResult, SelectionId, Snapshot,
     WireError, Workspace, WorkspaceStatus,
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
-use serde_json::{Value, json};
+use serde_json::Value;
 use tauri::ipc::Channel;
 use tauri::{AppHandle, Manager, State};
 use tauri_plugin_dialog::DialogExt;
@@ -128,29 +128,24 @@ pub async fn pick_zip(app: AppHandle) -> Envelope<Option<SelectionDto>> {
 
 #[tauri::command(async)]
 pub fn setup(selection_id: String, state: State<'_, DesktopState>) -> Envelope<WorkspaceStatus> {
-    state.dispatch(Request::new(
-        Op::Setup,
-        json!({ "selectionId": selection_id }),
-    ))
+    state.dispatch(Request::setup_from_selection(&selection_id))
 }
 
 #[tauri::command(async)]
 pub fn status(state: State<'_, DesktopState>) -> Envelope<WorkspaceStatus> {
-    state.dispatch(Request::new(Op::Status, json!({})))
+    state.dispatch(Request::status())
 }
 
 /// Read Steam's observations and mint one-use handles for the candidates.
 /// Nothing is registered or selected.
 #[tauri::command(async)]
 pub fn scan_installations(state: State<'_, DesktopState>) -> Envelope<InstallationScan> {
-    state.dispatch(Request::new(Op::ScanInstallations, json!({})))
+    state.dispatch(Request::scan_installations())
 }
 
 #[tauri::command(async)]
-pub fn list_installations(
-    state: State<'_, DesktopState>,
-) -> Envelope<Vec<ListedInstallation>> {
-    state.dispatch(Request::new(Op::ListInstallations, json!({})))
+pub fn list_installations(state: State<'_, DesktopState>) -> Envelope<Vec<ListedInstallation>> {
+    state.dispatch(Request::list_installations())
 }
 
 #[tauri::command(async)]
@@ -158,10 +153,7 @@ pub fn select_installation(
     installation_id: String,
     state: State<'_, DesktopState>,
 ) -> Envelope<WorkspaceStatus> {
-    state.dispatch(Request::new(
-        Op::SelectInstallation,
-        json!({ "installationId": installation_id }),
-    ))
+    state.dispatch(Request::select_installation(&installation_id))
 }
 
 #[tauri::command(async)]
@@ -169,21 +161,12 @@ pub fn list_profiles(
     installation_id: String,
     state: State<'_, DesktopState>,
 ) -> Envelope<Vec<ProfileHeader>> {
-    state.dispatch(Request::new(
-        Op::ListProfiles,
-        json!({ "installationId": installation_id }),
-    ))
+    state.dispatch(Request::list_profiles(&installation_id))
 }
 
 #[tauri::command(async)]
-pub fn profile_view(
-    profile_id: String,
-    state: State<'_, DesktopState>,
-) -> Envelope<ProfileView> {
-    state.dispatch(Request::new(
-        Op::ProfileView,
-        json!({ "profileId": profile_id }),
-    ))
+pub fn profile_view(profile_id: String, state: State<'_, DesktopState>) -> Envelope<ProfileView> {
+    state.dispatch(Request::profile_view(&profile_id))
 }
 
 #[tauri::command(async)]
@@ -192,10 +175,7 @@ pub fn select_profile(
     profile_id: String,
     state: State<'_, DesktopState>,
 ) -> Envelope<ProfileView> {
-    state.dispatch(Request::new(
-        Op::SelectProfile,
-        json!({ "installationId": installation_id, "profileId": profile_id }),
-    ))
+    state.dispatch(Request::select_profile(&installation_id, &profile_id))
 }
 
 #[tauri::command(async)]
@@ -204,10 +184,7 @@ pub fn create_profile(
     name: String,
     state: State<'_, DesktopState>,
 ) -> Envelope<ProfileView> {
-    state.dispatch(Request::new(
-        Op::CreateProfile,
-        json!({ "installationId": installation_id, "name": name }),
-    ))
+    state.dispatch(Request::create_profile(&installation_id, &name))
 }
 
 #[tauri::command(async)]
@@ -216,10 +193,7 @@ pub fn copy_profile(
     name: String,
     state: State<'_, DesktopState>,
 ) -> Envelope<ProfileView> {
-    state.dispatch(Request::new(
-        Op::CopyProfile,
-        json!({ "profileId": profile_id, "name": name }),
-    ))
+    state.dispatch(Request::copy_profile(&profile_id, &name))
 }
 
 #[tauri::command(async)]
@@ -229,10 +203,7 @@ pub fn edit_profile(
     patch: serde_json::Value,
     state: State<'_, DesktopState>,
 ) -> Envelope<ProfileHeader> {
-    state.dispatch(Request::new(
-        Op::EditProfile,
-        json!({ "profileId": profile_id, "at": at, "patch": patch }),
-    ))
+    state.dispatch(Request::edit_profile(&profile_id, &at, patch))
 }
 
 #[tauri::command(async)]
@@ -241,10 +212,7 @@ pub fn remove_profile(
     at: String,
     state: State<'_, DesktopState>,
 ) -> Envelope<RemovedProfile> {
-    state.dispatch(Request::new(
-        Op::RemoveProfile,
-        json!({ "profileId": profile_id, "at": at }),
-    ))
+    state.dispatch(Request::remove_profile(&profile_id, &at))
 }
 
 #[tauri::command(async)]
@@ -254,10 +222,7 @@ pub fn edit_modlist(
     edit: serde_json::Value,
     state: State<'_, DesktopState>,
 ) -> Envelope<ProfileView> {
-    state.dispatch(Request::new(
-        Op::EditModlist,
-        json!({ "profileId": profile_id, "at": at, "edit": edit }),
-    ))
+    state.dispatch(Request::edit_modlist(&profile_id, &at, edit))
 }
 
 #[tauri::command(async)]
@@ -266,10 +231,7 @@ pub fn plugin_view(
     profile_id: String,
     state: State<'_, DesktopState>,
 ) -> Envelope<PluginView> {
-    state.dispatch(Request::new(
-        Op::PluginView,
-        json!({ "installationId": installation_id, "profileId": profile_id }),
-    ))
+    state.dispatch(Request::plugin_view(&installation_id, &profile_id))
 }
 
 #[tauri::command(async)]
@@ -280,14 +242,11 @@ pub fn plugin_edit(
     entries: Vec<serde_json::Value>,
     state: State<'_, DesktopState>,
 ) -> Envelope<PluginView> {
-    state.dispatch(Request::new(
-        Op::PluginEdit,
-        json!({
-            "installationId": installation_id,
-            "profileId": profile_id,
-            "at": at,
-            "entries": entries,
-        }),
+    state.dispatch(Request::plugin_edit(
+        &installation_id,
+        &profile_id,
+        &at,
+        entries,
     ))
 }
 
@@ -299,18 +258,12 @@ pub fn open_folder(
     mod_id: Option<String>,
     state: State<'_, DesktopState>,
 ) -> Envelope<Opened> {
-    let mut args = serde_json::Map::new();
-    args.insert("kind".to_owned(), Value::String(kind));
-    if let Some(value) = installation_id {
-        args.insert("installationId".to_owned(), Value::String(value));
-    }
-    if let Some(value) = profile_id {
-        args.insert("profileId".to_owned(), Value::String(value));
-    }
-    if let Some(value) = mod_id {
-        args.insert("modId".to_owned(), Value::String(value));
-    }
-    state.dispatch(Request::new(Op::OpenFolder, Value::Object(args)))
+    state.dispatch(Request::open_folder(
+        &kind,
+        installation_id.as_deref(),
+        profile_id.as_deref(),
+        mod_id.as_deref(),
+    ))
 }
 
 #[tauri::command(async)]
@@ -321,14 +274,12 @@ pub fn import_preview(
     target: serde_json::Value,
     state: State<'_, DesktopState>,
 ) -> Envelope<Prepared> {
-    state.dispatch(Request::new(
-        Op::ImportPreview,
-        json!({
-            "selectionId": selection_id,
-            "profileId": profile_id,
-            "at": at_revision,
-            "target": target,
-        }),
+    state.dispatch(Request::import_preview(
+        Some(&selection_id),
+        None,
+        &profile_id,
+        &at_revision,
+        target,
     ))
 }
 
@@ -340,14 +291,12 @@ pub fn reinstall_preview(
     member_id: String,
     state: State<'_, DesktopState>,
 ) -> Envelope<Prepared> {
-    state.dispatch(Request::new(
-        Op::ReinstallPreview,
-        json!({
-            "selectionId": selection_id,
-            "profileId": profile_id,
-            "at": at_revision,
-            "memberId": member_id,
-        }),
+    state.dispatch(Request::reinstall_preview(
+        Some(&selection_id),
+        None,
+        &profile_id,
+        &at_revision,
+        &member_id,
     ))
 }
 
@@ -356,18 +305,12 @@ pub fn import_discard(
     import_id: String,
     state: State<'_, DesktopState>,
 ) -> Envelope<marduk_workspace::Discarded> {
-    state.dispatch(Request::new(
-        Op::ImportDiscard,
-        json!({ "importId": import_id }),
-    ))
+    state.dispatch(Request::import_discard(&import_id))
 }
 
 #[tauri::command(async)]
 pub fn import_apply(import_id: String, state: State<'_, DesktopState>) -> Envelope<Snapshot> {
-    state.dispatch(Request::new(
-        Op::ImportApply,
-        json!({ "importId": import_id }),
-    ))
+    state.dispatch(Request::import_apply(&import_id))
 }
 
 #[tauri::command(async)]
@@ -376,10 +319,7 @@ pub fn order(
     member_ids: Vec<String>,
     state: State<'_, DesktopState>,
 ) -> Envelope<Snapshot> {
-    state.dispatch(Request::new(
-        Op::Order,
-        json!({ "atRevision": at_revision, "memberIds": member_ids }),
-    ))
+    state.dispatch(Request::order(&at_revision, member_ids))
 }
 
 #[tauri::command(async)]
@@ -393,10 +333,7 @@ pub fn deploy_preview(
         Ok(settings) => settings,
         Err(error) => return Envelope::error(error),
     };
-    state.dispatch(Request::new(
-        Op::DeployPreview,
-        json!({ "atRevision": at_revision, "mode": mode, "settings": settings }),
-    ))
+    state.dispatch(Request::deploy_preview(&at_revision, &mode, settings))
 }
 
 // Progress channels exist on writes only: apply and restore stream the
@@ -408,10 +345,7 @@ pub fn deploy_apply(
     on_progress: Channel<Progress>,
     state: State<'_, DesktopState>,
 ) -> Envelope<Operation> {
-    state.dispatch_streaming(
-        Request::new(Op::DeployApply, json!({ "planId": plan_id })),
-        &on_progress,
-    )
+    state.dispatch_streaming(Request::deploy_apply(&plan_id), &on_progress)
 }
 
 #[tauri::command(async)]
@@ -420,10 +354,7 @@ pub fn restore(
     on_progress: Channel<Progress>,
     state: State<'_, DesktopState>,
 ) -> Envelope<RestoreResult> {
-    state.dispatch_streaming(
-        Request::new(Op::Restore, json!({ "installationId": installation_id })),
-        &on_progress,
-    )
+    state.dispatch_streaming(Request::restore(&installation_id), &on_progress)
 }
 
 /// Reconcile work recorded before an interrupted apply or restore. Returns the
@@ -433,18 +364,12 @@ pub fn recover(
     installation_id: String,
     state: State<'_, DesktopState>,
 ) -> Envelope<Option<Operation>> {
-    state.dispatch(Request::new(
-        Op::Recover,
-        json!({ "installationId": installation_id }),
-    ))
+    state.dispatch(Request::recover(&installation_id))
 }
 
 #[tauri::command(async)]
 pub fn operation(operation_id: String, state: State<'_, DesktopState>) -> Envelope<Operation> {
-    state.dispatch(Request::new(
-        Op::Operation,
-        json!({ "operationId": operation_id }),
-    ))
+    state.dispatch(Request::operation(&operation_id))
 }
 
 #[tauri::command(async)]
@@ -455,38 +380,27 @@ pub fn launch_preview(
     executable_id: Option<String>,
     state: State<'_, DesktopState>,
 ) -> Envelope<LaunchIntent> {
-    state.dispatch(Request::new(
-        Op::LaunchPreview,
-        json!({
-            "installationId": installation_id,
-            "atRevision": at_revision,
-            "executable": { "kind": executable_kind, "id": executable_id },
-        }),
+    state.dispatch(Request::launch_preview(
+        &installation_id,
+        &at_revision,
+        &executable_kind,
+        executable_id.as_deref(),
     ))
 }
 
 #[tauri::command(async)]
 pub fn launch_apply(launch_id: String, state: State<'_, DesktopState>) -> Envelope<LaunchRecord> {
-    state.dispatch(Request::new(
-        Op::LaunchApply,
-        json!({ "launchId": launch_id }),
-    ))
+    state.dispatch(Request::launch_apply(&launch_id))
 }
 
 #[tauri::command(async)]
 pub fn launch_status(launch_id: String, state: State<'_, DesktopState>) -> Envelope<LaunchRecord> {
-    state.dispatch(Request::new(
-        Op::LaunchStatus,
-        json!({ "launchId": launch_id }),
-    ))
+    state.dispatch(Request::launch_status(&launch_id))
 }
 
 #[tauri::command(async)]
 pub fn launch_cleanup(launch_id: String, state: State<'_, DesktopState>) -> Envelope<LaunchRecord> {
-    state.dispatch(Request::new(
-        Op::LaunchCleanup,
-        json!({ "launchId": launch_id }),
-    ))
+    state.dispatch(Request::launch_cleanup(&launch_id))
 }
 
 #[tauri::command(async)]
@@ -494,10 +408,7 @@ pub fn launch_discard(
     launch_id: String,
     state: State<'_, DesktopState>,
 ) -> Envelope<LaunchDiscard> {
-    state.dispatch(Request::new(
-        Op::LaunchDiscard,
-        json!({ "launchId": launch_id }),
-    ))
+    state.dispatch(Request::launch_discard(&launch_id))
 }
 
 enum Picked {
@@ -574,6 +485,8 @@ fn label(path: &std::path::Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use marduk_workspace::Op;
+    use serde_json::json;
 
     fn state() -> (tempfile::TempDir, DesktopState) {
         let dir = tempfile::tempdir().unwrap();

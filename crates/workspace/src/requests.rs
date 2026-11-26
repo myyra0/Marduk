@@ -1,0 +1,304 @@
+//! Typed [`Request`] constructors shared by every frontend.
+//!
+//! The argument structs beside each handler remain the decode oracle; this
+//! module is the one encode owner, so the CLI and the desktop commands cannot
+//! drift from the wire shape. Nothing here validates: a malformed id still
+//! reaches the decoder and gets its typed refusal.
+
+use serde_json::{Value, json};
+
+use crate::{Op, Request};
+
+impl Request {
+    fn none(op: Op) -> Self {
+        Self {
+            op,
+            args: json!({}),
+        }
+    }
+
+    pub fn setup_from_selection(selection_id: &str) -> Self {
+        Self {
+            op: Op::Setup,
+            args: json!({ "selectionId": selection_id }),
+        }
+    }
+
+    /// The CLI names a path; the desktop handle route is
+    /// [`Self::setup_from_selection`].
+    pub fn setup_from_path(game_dir: &str, steam_library: Option<&str>) -> Self {
+        let mut args = json!({ "gameDir": game_dir });
+        if let Some(library) = steam_library {
+            args["steamLibrary"] = json!(library);
+        }
+        Self {
+            op: Op::Setup,
+            args,
+        }
+    }
+
+    pub fn status() -> Self {
+        Self::none(Op::Status)
+    }
+
+    pub fn scan_installations() -> Self {
+        Self::none(Op::ScanInstallations)
+    }
+
+    pub fn list_installations() -> Self {
+        Self::none(Op::ListInstallations)
+    }
+
+    pub fn select_installation(installation_id: &str) -> Self {
+        Self {
+            op: Op::SelectInstallation,
+            args: json!({ "installationId": installation_id }),
+        }
+    }
+
+    pub fn list_profiles(installation_id: &str) -> Self {
+        Self {
+            op: Op::ListProfiles,
+            args: json!({ "installationId": installation_id }),
+        }
+    }
+
+    pub fn profile_view(profile_id: &str) -> Self {
+        Self {
+            op: Op::ProfileView,
+            args: json!({ "profileId": profile_id }),
+        }
+    }
+
+    pub fn select_profile(installation_id: &str, profile_id: &str) -> Self {
+        Self {
+            op: Op::SelectProfile,
+            args: json!({ "installationId": installation_id, "profileId": profile_id }),
+        }
+    }
+
+    pub fn create_profile(installation_id: &str, name: &str) -> Self {
+        Self {
+            op: Op::CreateProfile,
+            args: json!({ "installationId": installation_id, "name": name }),
+        }
+    }
+
+    pub fn copy_profile(profile_id: &str, name: &str) -> Self {
+        Self {
+            op: Op::CopyProfile,
+            args: json!({ "profileId": profile_id, "name": name }),
+        }
+    }
+
+    pub fn edit_profile(profile_id: &str, at: &str, patch: Value) -> Self {
+        Self {
+            op: Op::EditProfile,
+            args: json!({ "profileId": profile_id, "at": at, "patch": patch }),
+        }
+    }
+
+    pub fn remove_profile(profile_id: &str, at: &str) -> Self {
+        Self {
+            op: Op::RemoveProfile,
+            args: json!({ "profileId": profile_id, "at": at }),
+        }
+    }
+
+    pub fn edit_modlist(profile_id: &str, at: &str, edit: Value) -> Self {
+        Self {
+            op: Op::EditModlist,
+            args: json!({ "profileId": profile_id, "at": at, "edit": edit }),
+        }
+    }
+
+    pub fn plugin_view(installation_id: &str, profile_id: &str) -> Self {
+        Self {
+            op: Op::PluginView,
+            args: json!({ "installationId": installation_id, "profileId": profile_id }),
+        }
+    }
+
+    pub fn plugin_edit(
+        installation_id: &str,
+        profile_id: &str,
+        at: &str,
+        entries: Vec<Value>,
+    ) -> Self {
+        Self {
+            op: Op::PluginEdit,
+            args: json!({
+                "installationId": installation_id,
+                "profileId": profile_id,
+                "at": at,
+                "entries": entries,
+            }),
+        }
+    }
+
+    /// A key is present only when its argument is: the decoder refuses a kind
+    /// that carries an unrelated id.
+    pub fn open_folder(
+        kind: &str,
+        installation_id: Option<&str>,
+        profile_id: Option<&str>,
+        mod_id: Option<&str>,
+    ) -> Self {
+        let mut args = json!({ "kind": kind });
+        if let Some(value) = installation_id {
+            args["installationId"] = json!(value);
+        }
+        if let Some(value) = profile_id {
+            args["profileId"] = json!(value);
+        }
+        if let Some(value) = mod_id {
+            args["modId"] = json!(value);
+        }
+        Self {
+            op: Op::OpenFolder,
+            args,
+        }
+    }
+
+    /// Exactly one of the two selection keys is provided by a frontend; the
+    /// decoder refuses both or neither.
+    pub fn import_preview(
+        selection_id: Option<&str>,
+        archive: Option<&str>,
+        profile_id: &str,
+        at: &str,
+        target: Value,
+    ) -> Self {
+        let mut args = json!({ "profileId": profile_id, "at": at, "target": target });
+        if let Some(archive) = archive {
+            args["archive"] = json!(archive);
+        }
+        if let Some(selection_id) = selection_id {
+            args["selectionId"] = json!(selection_id);
+        }
+        Self {
+            op: Op::ImportPreview,
+            args,
+        }
+    }
+
+    pub fn reinstall_preview(
+        selection_id: Option<&str>,
+        archive: Option<&str>,
+        profile_id: &str,
+        at: &str,
+        member_id: &str,
+    ) -> Self {
+        let mut args = json!({ "profileId": profile_id, "at": at, "memberId": member_id });
+        if let Some(archive) = archive {
+            args["archive"] = json!(archive);
+        }
+        if let Some(selection_id) = selection_id {
+            args["selectionId"] = json!(selection_id);
+        }
+        Self {
+            op: Op::ReinstallPreview,
+            args,
+        }
+    }
+
+    pub fn import_apply(import_id: &str) -> Self {
+        Self {
+            op: Op::ImportApply,
+            args: json!({ "importId": import_id }),
+        }
+    }
+
+    pub fn import_discard(import_id: &str) -> Self {
+        Self {
+            op: Op::ImportDiscard,
+            args: json!({ "importId": import_id }),
+        }
+    }
+
+    pub fn order(at_revision: &str, member_ids: Vec<String>) -> Self {
+        Self {
+            op: Op::Order,
+            args: json!({ "atRevision": at_revision, "memberIds": member_ids }),
+        }
+    }
+
+    pub fn deploy_preview(at_revision: &str, mode: &str, settings: &str) -> Self {
+        Self {
+            op: Op::DeployPreview,
+            args: json!({ "atRevision": at_revision, "mode": mode, "settings": settings }),
+        }
+    }
+
+    pub fn deploy_apply(plan_id: &str) -> Self {
+        Self {
+            op: Op::DeployApply,
+            args: json!({ "planId": plan_id }),
+        }
+    }
+
+    pub fn restore(installation_id: &str) -> Self {
+        Self {
+            op: Op::Restore,
+            args: json!({ "installationId": installation_id }),
+        }
+    }
+
+    pub fn recover(installation_id: &str) -> Self {
+        Self {
+            op: Op::Recover,
+            args: json!({ "installationId": installation_id }),
+        }
+    }
+
+    pub fn operation(operation_id: &str) -> Self {
+        Self {
+            op: Op::Operation,
+            args: json!({ "operationId": operation_id }),
+        }
+    }
+
+    pub fn launch_preview(
+        installation_id: &str,
+        at_revision: &str,
+        executable_kind: &str,
+        executable_id: Option<&str>,
+    ) -> Self {
+        Self {
+            op: Op::LaunchPreview,
+            args: json!({
+                "installationId": installation_id,
+                "atRevision": at_revision,
+                "executable": { "kind": executable_kind, "id": executable_id },
+            }),
+        }
+    }
+
+    pub fn launch_apply(launch_id: &str) -> Self {
+        Self {
+            op: Op::LaunchApply,
+            args: json!({ "launchId": launch_id }),
+        }
+    }
+
+    pub fn launch_status(launch_id: &str) -> Self {
+        Self {
+            op: Op::LaunchStatus,
+            args: json!({ "launchId": launch_id }),
+        }
+    }
+
+    pub fn launch_cleanup(launch_id: &str) -> Self {
+        Self {
+            op: Op::LaunchCleanup,
+            args: json!({ "launchId": launch_id }),
+        }
+    }
+
+    pub fn launch_discard(launch_id: &str) -> Self {
+        Self {
+            op: Op::LaunchDiscard,
+            args: json!({ "launchId": launch_id }),
+        }
+    }
+}

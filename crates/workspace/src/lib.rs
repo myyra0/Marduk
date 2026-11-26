@@ -17,6 +17,7 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 
 mod launch;
+mod requests;
 mod selection;
 
 pub use launch::{

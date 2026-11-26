@@ -295,13 +295,11 @@ fn play(
     executable: String,
     wait: bool,
 ) -> i32 {
-    let preview = workspace.dispatch(Request::new(
-        Op::LaunchPreview,
-        json!({
-            "installationId": installation_id,
-            "atRevision": at_revision,
-            "executable": { "kind": executable },
-        }),
+    let preview = workspace.dispatch(Request::launch_preview(
+        &installation_id,
+        &at_revision,
+        &executable,
+        None,
     ));
     let launch_id = match &preview {
         Envelope::Ok { result } => match result.get("launchId").and_then(Value::as_str) {
@@ -316,19 +314,13 @@ fn play(
         },
         Envelope::Error { .. } => return report(preview, json_output, Some(Op::LaunchPreview)),
     };
-    let applied = workspace.dispatch(Request::new(
-        Op::LaunchApply,
-        json!({ "launchId": launch_id }),
-    ));
+    let applied = workspace.dispatch(Request::launch_apply(&launch_id));
     if !wait || !matches!(applied, Envelope::Ok { .. }) {
         return report(applied, json_output, Some(Op::LaunchApply));
     }
     loop {
         std::thread::sleep(Duration::from_millis(250));
-        let status = workspace.dispatch(Request::new(
-            Op::LaunchStatus,
-            json!({ "launchId": launch_id }),
-        ));
+        let status = workspace.dispatch(Request::launch_status(&launch_id));
         match &status {
             Envelope::Ok { result } => {
                 if launch_state_is_terminal(result["launch"]["state"].as_str()) {
@@ -339,45 +331,36 @@ fn play(
         }
     }
     report(
-        workspace.dispatch(Request::new(
-            Op::LaunchCleanup,
-            json!({ "launchId": launch_id }),
-        )),
+        workspace.dispatch(Request::launch_cleanup(&launch_id)),
         json_output,
         Some(Op::LaunchCleanup),
     )
 }
 
 fn request(command: Command) -> Result<Request, WireError> {
-    let (op, args) = match command {
+    let request = match command {
         Command::Setup {
             game_dir,
             steam_library,
         } => {
-            let mut args = json!({ "gameDir": path(&game_dir)? });
-            if let Some(library) = &steam_library {
-                args["steamLibrary"] = json!(path(library)?);
-            }
-            (Op::Setup, args)
+            let game_dir = path(&game_dir)?;
+            let steam_library = steam_library
+                .as_ref()
+                .map(|library| path(library))
+                .transpose()?;
+            Request::setup_from_path(game_dir, steam_library)
         }
-        Command::Status => (Op::Status, json!({})),
-        Command::Scan => (Op::ScanInstallations, json!({})),
-        Command::Installations => (Op::ListInstallations, json!({})),
-        Command::SelectInstallation { installation_id } => (
-            Op::SelectInstallation,
-            json!({ "installationId": installation_id }),
-        ),
-        Command::Profiles { installation_id } => (
-            Op::ListProfiles,
-            json!({ "installationId": installation_id }),
-        ),
+        Command::Status => Request::status(),
+        Command::Scan => Request::scan_installations(),
+        Command::Installations => Request::list_installations(),
+        Command::SelectInstallation { installation_id } => {
+            Request::select_installation(&installation_id)
+        }
+        Command::Profiles { installation_id } => Request::list_profiles(&installation_id),
         Command::SelectProfile {
             installation_id,
             profile_id,
-        } => (
-            Op::SelectProfile,
-            json!({ "installationId": installation_id, "profileId": profile_id }),
-        ),
+        } => Request::select_profile(&installation_id, &profile_id),
         Command::Play { .. } => {
             return Err(WireError::with_message(
                 Code::InvalidRequest,
@@ -399,79 +382,43 @@ fn request(command: Command) -> Result<Request, WireError> {
                     }
                     _ => return Err(WireError::new(Code::InvalidRequest)),
                 };
-                (
-                    Op::ImportPreview,
-                    json!({
-                        "archive": path(&archive)?,
-                        "profileId": profile,
-                        "at": at,
-                        "target": target,
-                    }),
-                )
+                Request::import_preview(None, Some(path(&archive)?), &profile, &at, target)
             }
             ImportCommand::Reinstall {
                 archive,
                 profile,
                 at,
                 member,
-            } => (
-                Op::ReinstallPreview,
-                json!({
-                    "archive": path(&archive)?,
-                    "profileId": profile,
-                    "at": at,
-                    "memberId": member,
-                }),
-            ),
-            ImportCommand::Apply { import_id } => {
-                (Op::ImportApply, json!({ "importId": import_id }))
-            }
-            ImportCommand::Discard { import_id } => {
-                (Op::ImportDiscard, json!({ "importId": import_id }))
-            }
+            } => Request::reinstall_preview(None, Some(path(&archive)?), &profile, &at, &member),
+            ImportCommand::Apply { import_id } => Request::import_apply(&import_id),
+            ImportCommand::Discard { import_id } => Request::import_discard(&import_id),
         },
         Command::Order {
             at_revision,
             member_ids,
-        } => (
-            Op::Order,
-            json!({ "atRevision": at_revision, "memberIds": member_ids }),
-        ),
+        } => Request::order(&at_revision, member_ids),
         Command::Deploy { command } => match command {
             DeployCommand::Preview { at_revision } => {
                 // The installation's one supported physical mode, or a typed
                 // refusal. There is no mode flag and no Copy fallback.
                 let mode = marduk_workspace::physical_mode()?;
-                (
-                    Op::DeployPreview,
-                    json!({
-                        "atRevision": at_revision,
-                        "mode": mode,
-                        "settings": marduk_workspace::ASSETS_ONLY,
-                    }),
-                )
+                Request::deploy_preview(&at_revision, mode, marduk_workspace::ASSETS_ONLY)
             }
-            DeployCommand::Apply { plan_id } => (Op::DeployApply, json!({ "planId": plan_id })),
+            DeployCommand::Apply { plan_id } => Request::deploy_apply(&plan_id),
         },
-        Command::Restore { installation_id } => {
-            (Op::Restore, json!({ "installationId": installation_id }))
-        }
-        Command::Recover { installation_id } => {
-            (Op::Recover, json!({ "installationId": installation_id }))
-        }
+        Command::Restore { installation_id } => Request::restore(&installation_id),
+        Command::Recover { installation_id } => Request::recover(&installation_id),
         Command::Launch { command } => match command {
             LaunchCommand::Preview {
                 installation_id,
                 at_revision,
                 executable,
                 executable_id,
-            } => (
-                Op::LaunchPreview,
-                json!({
-                    "installationId": installation_id,
-                    "atRevision": at_revision,
-                    "executable": { "kind": executable, "id": executable_id },
-                }),
+            } => Request::launch_preview(
+                &installation_id,
+                &at_revision,
+                &executable,
+                executable_id.as_deref(),
             ),
             LaunchCommand::Apply { .. } => {
                 // The CLI exits after this request, so it cannot own the child's
@@ -488,21 +435,13 @@ fn request(command: Command) -> Result<Request, WireError> {
                     ),
                 });
             }
-            LaunchCommand::Status { launch_id } => {
-                (Op::LaunchStatus, json!({ "launchId": launch_id }))
-            }
-            LaunchCommand::Cleanup { launch_id } => {
-                (Op::LaunchCleanup, json!({ "launchId": launch_id }))
-            }
-            LaunchCommand::Discard { launch_id } => {
-                (Op::LaunchDiscard, json!({ "launchId": launch_id }))
-            }
+            LaunchCommand::Status { launch_id } => Request::launch_status(&launch_id),
+            LaunchCommand::Cleanup { launch_id } => Request::launch_cleanup(&launch_id),
+            LaunchCommand::Discard { launch_id } => Request::launch_discard(&launch_id),
         },
-        Command::Operation { operation_id } => {
-            (Op::Operation, json!({ "operationId": operation_id }))
-        }
+        Command::Operation { operation_id } => Request::operation(&operation_id),
     };
-    Ok(Request::new(op, args))
+    Ok(request)
 }
 
 fn path(path: &PathBuf) -> Result<&str, WireError> {
