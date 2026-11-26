@@ -990,6 +990,16 @@ impl Catalog {
         &mut self,
         key: InstallerPlanKey,
     ) -> Result<Vec<InstallerChildResult>, DraftError> {
+        self.proof_apply_installer_plan(key, |_| Ok(()))
+    }
+
+    /// Proof seam after an import commits and before its plan outcome is written.
+    #[doc(hidden)]
+    pub fn proof_apply_installer_plan(
+        &mut self,
+        key: InstallerPlanKey,
+        mut after_commit: impl FnMut(ImportId) -> Result<(), ImportError>,
+    ) -> Result<Vec<InstallerChildResult>, DraftError> {
         let mut document = {
             let _guard = self.lock().map_err(DraftError::Import)?;
             let profile_path = self
@@ -1071,6 +1081,7 @@ impl Catalog {
                 };
             match self.publish_import(prepared.id) {
                 Ok(snapshot) => {
+                    after_commit(prepared.id).map_err(DraftError::Import)?;
                     let Some(receipt) = self.published_receipt(prepared.id)? else {
                         let row = &mut document.children[position];
                         row.status = FAILED.to_owned();

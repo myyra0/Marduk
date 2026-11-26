@@ -19,8 +19,9 @@ use marduk_core::installer::{
 use marduk_core::targets::RelativePath;
 use marduk_storage::Catalog;
 use marduk_storage::installer_drafts::{
-    DraftError, InstallerArchive, InstallerChild, InstallerChildOutcome, InstallerChildren,
-    InstallerDraft, InstallerPlanSource, InstallerScope, ReviewedInstallerPlan,
+    DraftError, InstallerArchive, InstallerChild, InstallerChildOutcome, InstallerChildReceipt,
+    InstallerChildResult, InstallerChildren, InstallerDraft, InstallerPlanSource, InstallerScope,
+    ReviewedInstallerPlan,
 };
 use rusqlite::Connection;
 use sha2::{Digest, Sha256};
@@ -587,5 +588,158 @@ fn duplicate_child_targets_are_refused_at_preview() {
     assert_eq!(
         fs::read(folder.join("textures/choice.dds")).unwrap(),
         b"prior\n"
+    );
+}
+
+#[test]
+fn post_commit_interruption_recovers_from_receipt() {
+    let Some((root, mut catalog)) = fixture() else {
+        return;
+    };
+    let owner = scope(1);
+    let archive = children_zip();
+    let review = accepted(catalog.preview_installer_plan(
+        InstallerPlanSource::Admitted {
+            scope: owner,
+            expected_revision: catalog.profile_token(owner.profile).unwrap(),
+            archive_sha256: Sha256::digest(&archive).into(),
+            input: &mut archive.as_slice(),
+        },
+        InstallerChildren::Independent(vec![
+            child(0, append("A")),
+            child(1, append("B")),
+            child(2, append("C")),
+        ]),
+    ));
+    let mut interrupted = None;
+    assert_eq!(
+        catalog.proof_apply_installer_plan(review.key, |id| {
+            interrupted = Some(id);
+            Err(ImportError::Io)
+        }),
+        Err(DraftError::Import(ImportError::Io))
+    );
+    let import = interrupted.expect("cut must run after the exact import commits");
+    let snapshot = catalog.snapshot(owner.profile).unwrap();
+    let [a] = snapshot.members.as_slice() else {
+        panic!("only A should be visible at the cut: {snapshot:?}");
+    };
+    let names = catalog.import_result_names(import).unwrap();
+    assert_eq!(names, BTreeMap::from([(a.id, "A".into())]));
+
+    let db = Connection::open(root.path().join("catalog.sqlite3")).unwrap();
+    let counts = || {
+        db.query_row(
+            "SELECT count(*), count(CASE WHEN state = 'committed' THEN 1 END) FROM imports",
+            [],
+            |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)),
+        )
+        .unwrap()
+    };
+    assert_eq!(counts(), (1, 1));
+    drop(catalog);
+    let mut catalog = Catalog::open(root.path()).unwrap();
+    let expected = vec![
+        InstallerChildResult {
+            index: 0,
+            target: append("A"),
+            outcome: InstallerChildOutcome::Complete(InstallerChildReceipt {
+                import,
+                member: a.id,
+                mod_id: a.mod_id,
+                revision: snapshot.revision,
+            }),
+        },
+        InstallerChildResult {
+            index: 1,
+            target: append("B"),
+            outcome: InstallerChildOutcome::Unstarted,
+        },
+        InstallerChildResult {
+            index: 2,
+            target: append("C"),
+            outcome: InstallerChildOutcome::Unstarted,
+        },
+    ];
+    assert_eq!(accepted(catalog.apply_installer_plan(review.key)), expected);
+    assert_eq!(
+        accepted(catalog.installer_plan_outcome(review.key)),
+        Some(expected.clone())
+    );
+    assert_eq!(accepted(catalog.apply_installer_plan(review.key)), expected);
+    assert_eq!(counts(), (1, 1));
+    assert_eq!(
+        catalog.profile_token(owner.profile).unwrap(),
+        snapshot.revision
+    );
+}
+
+#[test]
+fn close_keeps_receipts_and_refuses_inflight() {
+    let Some((root, mut catalog)) = fixture() else {
+        return;
+    };
+    let archive = fomod(b"b\n", false);
+    let saved = save(&mut catalog, scope(1), &archive, B);
+    let sibling = save(&mut catalog, scope(1), &archive, A);
+    let sibling_document = draft_path(root.path(), &sibling, "toml");
+    let sibling_bytes = fs::read(&sibling_document).unwrap();
+    let (reopened, view) =
+        accepted(catalog.resume_installer_draft(saved.key, PARSER_VERSION, None, reevaluate));
+    let review = accepted(draft_plan(&mut catalog, &reopened, view.mapping.unwrap()));
+    let mut other = Catalog::open(root.path()).unwrap();
+    let mut inflight_close = None;
+    let result = accepted(catalog.proof_apply_installer_plan(review.key, |_| {
+        inflight_close = Some(other.close_installer_draft(reopened.key, reopened.at));
+        Ok(())
+    }));
+    let [child] = result.as_slice() else {
+        panic!("expected one child: {result:?}");
+    };
+    let InstallerChildOutcome::Complete(receipt) = child.outcome else {
+        panic!("expected a committed child: {child:?}");
+    };
+    let names = catalog.import_result_names(receipt.import).unwrap();
+    assert_eq!(names, BTreeMap::from([(receipt.member, "Selected".into())]));
+
+    let stale_close = other.close_installer_draft(saved.key, saved.at);
+    let after_stale = other.get_installer_draft(reopened.key);
+    let idle_close = other.close_installer_draft(reopened.key, reopened.at);
+    assert_eq!(
+        (inflight_close, stale_close, idle_close),
+        (
+            Some(Err(DraftError::Import(ImportError::Busy))),
+            Err(DraftError::StaleDraft),
+            Ok(()),
+        )
+    );
+    assert_eq!(after_stale, Ok(reopened.clone()));
+
+    drop(other);
+    drop(catalog);
+    let mut catalog = Catalog::open(root.path()).unwrap();
+    assert_eq!(
+        catalog.get_installer_draft(reopened.key),
+        Err(DraftError::MissingInput)
+    );
+    assert_eq!(
+        fs::read(draft_path(root.path(), &reopened, "archive")).unwrap(),
+        archive
+    );
+    assert_eq!(accepted(catalog.get_installer_draft(sibling.key)), sibling);
+    assert_eq!(fs::read(sibling_document).unwrap(), sibling_bytes);
+    assert_eq!(
+        fs::read(draft_path(root.path(), &sibling, "archive")).unwrap(),
+        archive
+    );
+    assert_eq!(catalog.import_result_names(receipt.import).unwrap(), names);
+    assert_eq!(
+        accepted(catalog.installer_plan_outcome(review.key)),
+        Some(result.clone())
+    );
+    assert_eq!(accepted(catalog.apply_installer_plan(review.key)), result);
+    assert_eq!(
+        catalog.profile_token(scope(1).profile).unwrap(),
+        receipt.revision
     );
 }
