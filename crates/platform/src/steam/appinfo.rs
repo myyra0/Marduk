@@ -1322,9 +1322,31 @@ mod tests {
             [
                 Err(AppInfoError::Unsupported),
                 Err(AppInfoError::Invalid),
-                Err(AppInfoError::Unsupported),
+                Err(AppInfoError::Invalid),
             ],
             "unsupported magic, truncated v41, truncated v42"
+        );
+    }
+
+    #[test]
+    fn alias_declaration_that_is_not_an_object_is_invalid() {
+        let resolve = |scalar: fn(&mut Vec<u8>, &mut Strings)| {
+            resolve_v41(v41_with_vdf(|out, strings| {
+                object(out, strings, "appinfo", |out, strings| {
+                    object(out, strings, "extended", |out, strings| {
+                        object(out, strings, "compat_tools", scalar);
+                    });
+                });
+            }))
+        };
+
+        assert_eq!(
+            [
+                resolve(|out, strings| vdf_string(out, strings, ALIAS, "1493710")),
+                resolve(|out, strings| vdf_int32(out, strings, ALIAS, TOOL)),
+            ],
+            [Err(AppInfoError::Invalid); 2],
+            "string alias, integer alias"
         );
     }
 
