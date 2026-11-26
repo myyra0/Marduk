@@ -16,6 +16,7 @@ use marduk_core::{
     resolve::{ResolvedInputs, resolve_files},
     targets::{RelativePath, RootRole, TargetFile},
 };
+use marduk_storage::library::FILE_RULES_FILE;
 use marduk_workspace::{
     Code, Envelope, FileBlacklistKind, FileBlacklistMatch, FileIndexRequest, FileIndexScope,
     FileIndexView, FileMap, FileMapExport, FileMapExportRequest, FileMutation, FileMutationApplied,
@@ -1028,6 +1029,600 @@ fn disabled_override_member_returns_a_fresh_scope() {
         "the removed member's override was cleared: {cleared_value}"
     );
     assert_loose_winner(&cleared, &library.b);
+}
+
+/// A rule target is one case-equivalent canonical target, not one entry per
+/// spelling a client happened to use. The second review must replace the first
+/// rather than store two rules the resolver later refuses as aliases.
+#[test]
+fn case_equivalent_override_keys_replace() {
+    let _serial = serial();
+    let mut library = Library::new();
+    let first_key = library.index().loose[0].target.clone();
+    let review = library.preview(vec![FileMutation::SetOverride {
+        target: first_key.clone(),
+        origin: Some(library.a.clone()),
+    }]);
+    let _: FileMutationApplied = result(library.apply(review));
+    assert_loose_winner(&library.index(), &library.a);
+
+    // The effective winner now spells the target A_PATH; the first key kept B's
+    // spelling. Both name the same canonical Data target.
+    let winner_key = Target {
+        role: Role::Data,
+        path: library.a.source.clone(),
+    };
+    assert_ne!(winner_key.path, first_key.path);
+    let review = library.preview(vec![FileMutation::SetOverride {
+        target: winner_key,
+        origin: Some(library.a.clone()),
+    }]);
+    let _: FileMutationApplied = result(library.apply(review));
+
+    let view = library.index();
+    assert_loose_winner(&view, &library.a);
+    assert!(
+        view.invalid_rules.is_empty(),
+        "case-equivalent override keys became aliased rules: {view:?}"
+    );
+    let rules: Value = serde_json::from_slice(&read(
+        &library
+            .fixture
+            .app
+            .join("profiles")
+            .join(&library.profile)
+            .join(FILE_RULES_FILE),
+    ))
+    .unwrap();
+    assert_eq!(
+        rules["overrides"].as_array().unwrap().len(),
+        1,
+        "the same canonical target was stored twice: {rules}"
+    );
+    // The profile still opens after both reviews.
+    let profile = ok(
+        &mut library.fixture.workspace,
+        "profile_view",
+        json!({ "profileId": library.profile }),
+    );
+    assert!(
+        !profile["rows"].as_array().unwrap().is_empty(),
+        "the profile became unreadable: {profile}"
+    );
+}
+
+/// Rules in one batch are reviewed together. A batch that would publish an
+/// override contradicted by its own exclusion or deployment blacklist must
+/// refuse before writing, while the inverse repair is still a single batch.
+#[test]
+fn conflicting_rules_in_one_batch_refuse() {
+    let _serial = serial();
+    let mut library = Library::new();
+    let view = library.index();
+    let target = view.loose[0].target.clone();
+    assert_loose_winner(&view, &library.b);
+    let rules_path = library
+        .fixture
+        .app
+        .join("profiles")
+        .join(&library.profile)
+        .join(FILE_RULES_FILE);
+
+    // Override A while excluding the same origin: the written rules would name
+    // an ineligible override, so the whole batch is refused unpublished.
+    let batch = FileMutationPreviewRequest {
+        scope: view.scope.clone(),
+        changes: vec![
+            FileMutation::SetOverride {
+                target: target.clone(),
+                origin: Some(library.a.clone()),
+            },
+            FileMutation::SetExclusion {
+                origin: library.a.clone(),
+                excluded: true,
+            },
+        ],
+    };
+    refusal(
+        library
+            .fixture
+            .workspace
+            .dispatch(Request::file_mutation_preview(&batch)),
+        Code::StalePlan,
+    );
+    assert!(
+        fs::symlink_metadata(&rules_path).is_err(),
+        "a refused batch wrote rules"
+    );
+
+    // The same contradiction through a deployment blacklist.
+    let batch = FileMutationPreviewRequest {
+        scope: view.scope.clone(),
+        changes: vec![
+            FileMutation::SetOverride {
+                target: target.clone(),
+                origin: Some(library.a.clone()),
+            },
+            FileMutation::SetBlacklist {
+                target: target.clone(),
+                rule: FileBlacklistKind::Deployment,
+                matches: FileBlacklistMatch::File,
+                enabled: true,
+            },
+        ],
+    };
+    refusal(
+        library
+            .fixture
+            .workspace
+            .dispatch(Request::file_mutation_preview(&batch)),
+        Code::StalePlan,
+    );
+    let unchanged = library.index();
+    assert_loose_winner(&unchanged, &library.b);
+    assert!(unchanged.invalid_rules.is_empty());
+    assert!(
+        fs::symlink_metadata(&rules_path).is_err(),
+        "a refused batch wrote rules"
+    );
+
+    // Inverse: remove the exclusion and select the newly eligible origin in the
+    // same batch. Ordering the removal first must let one review repair both.
+    let review = library.preview(vec![FileMutation::SetExclusion {
+        origin: library.a.clone(),
+        excluded: true,
+    }]);
+    let _: FileMutationApplied = result(library.apply(review));
+    let excluded = library.index();
+    assert_loose_winner(&excluded, &library.b);
+    let inverse = FileMutationPreviewRequest {
+        scope: excluded.scope.clone(),
+        changes: vec![
+            FileMutation::SetExclusion {
+                origin: library.a.clone(),
+                excluded: false,
+            },
+            FileMutation::SetOverride {
+                target: target.clone(),
+                origin: Some(library.a.clone()),
+            },
+        ],
+    };
+    let inverse: FileMutationPreview = result(
+        library
+            .fixture
+            .workspace
+            .dispatch(Request::file_mutation_preview(&inverse)),
+    );
+    let _: FileMutationApplied = result(library.apply(inverse));
+    assert_loose_winner(&library.index(), &library.a);
+
+    // A pre-existing invalid override stays repairable: disabling its origin
+    // invalidates the stored rule, and clearing it in one batch with a fresh
+    // conflict-warning rule must still succeed.
+    let a = library.a.clone();
+    library.set_enabled(&a, false);
+    let fresh = library.index();
+    assert_eq!(fresh.invalid_rules.len(), 1);
+    let repair = FileMutationPreviewRequest {
+        scope: fresh.scope.clone(),
+        changes: vec![
+            FileMutation::SetOverride {
+                target: target.clone(),
+                origin: None,
+            },
+            FileMutation::SetBlacklist {
+                target: target.clone(),
+                rule: FileBlacklistKind::ConflictWarning,
+                matches: FileBlacklistMatch::File,
+                enabled: true,
+            },
+        ],
+    };
+    let repair: FileMutationPreview = result(
+        library
+            .fixture
+            .workspace
+            .dispatch(Request::file_mutation_preview(&repair)),
+    );
+    let _: FileMutationApplied = result(library.apply(repair));
+    let repaired = library.index();
+    assert!(repaired.invalid_rules.is_empty(), "{repaired:?}");
+    assert_loose_winner(&repaired, &library.b);
+    assert!(repaired.loose[0].warning_suppressed);
+}
+
+/// A reviewed export names the profile revision it read. Reordering members
+/// changes that revision without changing any inventory spelling, so the old
+/// scope must refresh instead of publishing its earlier winner.
+#[test]
+fn export_cache_requires_live_revision() {
+    let _serial = serial();
+    let mut library = Library::new();
+    let output = library.fixture.temp.path().join("export-revision");
+    fs::create_dir(&output).unwrap();
+    let reviewed = library.index();
+    assert_loose_winner(&reviewed, &library.b);
+
+    let profile = ok(
+        &mut library.fixture.workspace,
+        "profile_view",
+        json!({ "profileId": library.profile }),
+    );
+    expect_ok(library.fixture.workspace.dispatch(Request::edit_modlist(
+        &library.profile,
+        profile["modlistAt"].as_str().unwrap(),
+        json!({
+            "kind": "reorder",
+            "memberIds": [library.b.member_id, library.a.member_id],
+        }),
+    )));
+    let reordered = library.index();
+    assert_ne!(reordered.scope.revision, reviewed.scope.revision);
+    assert_loose_winner(&reordered, &library.a);
+
+    refusal(
+        file_export(&mut library, reviewed.scope.clone(), &output),
+        Code::StalePlan,
+    );
+    assert_eq!(
+        fs::read_dir(&output).unwrap().count(),
+        0,
+        "the pre-reorder scope published an export"
+    );
+
+    let (fresh, fresh_path) = exported_map(file_export(&mut library, reordered.scope, &output));
+    assert_eq!(fresh.files.len(), 1);
+    assert_eq!(fresh.files[0].winner, FileOriginDto::Mod(library.a.clone()));
+    fs::remove_file(fresh_path).unwrap();
+}
+
+/// An exclusion identity is a tuple of three length-free decimal spellings.
+/// Member 34/mod 12 and member 341/mod 2 for one source are distinct rules and
+/// must not share a scope or a reviewed export.
+#[test]
+fn scope_digest_is_unambiguous() {
+    let _serial = serial();
+    let mut library = Library::new();
+    let output = library.fixture.temp.path().join("export-digest");
+    fs::create_dir(&output).unwrap();
+    let rules_path = library
+        .fixture
+        .app
+        .join("profiles")
+        .join(&library.profile)
+        .join(FILE_RULES_FILE);
+    let write_rules = |exclusions: Vec<Value>| {
+        let bytes = serde_json::to_vec(&json!({
+            "overrides": [],
+            "exclusions": exclusions,
+            "blacklist": [],
+        }))
+        .unwrap();
+        fs::write(&rules_path, bytes).unwrap();
+    };
+
+    write_rules(vec![
+        json!({ "memberId": "34", "modId": "12", "source": B_PATH }),
+    ]);
+    let first = library.index();
+    let (reviewed, reviewed_path) =
+        exported_map(file_export(&mut library, first.scope.clone(), &output));
+    assert_eq!(reviewed.files.len(), 1);
+    assert_eq!(
+        reviewed.files[0].winner,
+        FileOriginDto::Mod(library.b.clone())
+    );
+    fs::remove_file(reviewed_path).unwrap();
+
+    write_rules(vec![
+        json!({ "memberId": "341", "modId": "2", "source": B_PATH }),
+    ]);
+    let second = library.index();
+    assert_ne!(
+        first.scope.index_id, second.scope.index_id,
+        "different exclusion identities produced one scope digest"
+    );
+    let (current, current_path) =
+        exported_map(file_export(&mut library, second.scope.clone(), &output));
+    assert_eq!(current.files.len(), 1);
+    assert_eq!(
+        current.files[0].winner,
+        FileOriginDto::Mod(library.b.clone())
+    );
+    fs::remove_file(current_path).unwrap();
+
+    // Each reviewed scope keeps its own export entry: restoring the first rules
+    // must serve the first scope, not the second one's cached result.
+    write_rules(vec![
+        json!({ "memberId": "34", "modId": "12", "source": B_PATH }),
+    ]);
+    let (restored, restored_path) = exported_map(file_export(&mut library, first.scope, &output));
+    assert_eq!(restored.files.len(), 1);
+    assert_eq!(
+        restored.files[0].winner,
+        FileOriginDto::Mod(library.b.clone())
+    );
+    fs::remove_file(restored_path).unwrap();
+}
+
+/// A stale Deploy may reclaim only the empty destination directories its own
+/// Preview created. A directory a user replaced, an unrelated empty directory
+/// and every parent a live Preview still references stay; Data stays.
+#[cfg(target_os = "linux")]
+#[test]
+fn stale_cleanup_only_removes_reviewed_created_dirs() {
+    let _serial = serial();
+    let mut library = Library::new();
+    if !marduk_platform::deploy_volume_qualified(&library.fixture.game) {
+        return;
+    }
+    let data = library.fixture.game.join("Data");
+
+    // Replaced directory: Preview creates stale/keep and stale/drop; the user
+    // replaces drop before Apply, so only keep and stale may be reclaimed.
+    let keep = Library::import(
+        &mut library.fixture,
+        &library.profile,
+        "Keep",
+        "stale/keep/one.txt",
+        b"one\n",
+    );
+    let drop = Library::import(
+        &mut library.fixture,
+        &library.profile,
+        "Drop",
+        "stale/drop/two.txt",
+        b"two\n",
+    );
+    library.set_enabled(&keep, true);
+    library.set_enabled(&drop, true);
+    let reviewed = deploy_preview(&mut library);
+    let keep_dir = data.join("stale/keep");
+    let drop_dir = data.join("stale/drop");
+    assert!(keep_dir.is_dir() && drop_dir.is_dir());
+    assert_eq!(fs::read_dir(&keep_dir).unwrap().count(), 0);
+    fs::remove_dir(&drop_dir).unwrap();
+    fs::create_dir(&drop_dir).unwrap();
+    let marker = drop_dir.join("user-kept.txt");
+    fs::write(&marker, b"user\n").unwrap();
+    let unrelated = data.join("unrelated-empty");
+    fs::create_dir(&unrelated).unwrap();
+    // A revision change is a stale review regardless of any target identity.
+    let a = library.a.clone();
+    library.set_enabled(&a, false);
+    refusal(
+        library
+            .fixture
+            .workspace
+            .dispatch(Request::deploy_apply(reviewed.id.as_deref().unwrap())),
+        Code::StalePlan,
+    );
+    assert_eq!(read(&marker), b"user\n", "cleanup removed user content");
+    assert!(
+        !keep_dir.exists(),
+        "cleanup kept an empty directory its Preview created"
+    );
+    assert!(unrelated.is_dir(), "cleanup removed an unrelated directory");
+    assert!(data.is_dir(), "cleanup removed the native Data root");
+
+    // Live Preview: a second review recreates live/y after it was removed and
+    // still references live, live/x and live/y. Reclaiming the stale review
+    // must skip every parent the live review still needs.
+    let x = Library::import(
+        &mut library.fixture,
+        &library.profile,
+        "LiveX",
+        "live/x/three.txt",
+        b"three\n",
+    );
+    let y = Library::import(
+        &mut library.fixture,
+        &library.profile,
+        "LiveY",
+        "live/y/four.txt",
+        b"four\n",
+    );
+    library.set_enabled(&x, true);
+    library.set_enabled(&y, true);
+    let stale = deploy_preview(&mut library);
+    let live_x = data.join("live/x");
+    let live_y = data.join("live/y");
+    assert!(live_x.is_dir() && live_y.is_dir());
+    fs::remove_dir(&live_y).unwrap();
+    fs::write(library.origin_bytes(&x), b"changed x\n").unwrap();
+    let b = library.b.clone();
+    library.set_enabled(&b, false);
+    let live = deploy_preview(&mut library);
+    assert!(live_y.is_dir(), "the live Preview recreated its parent");
+
+    refusal(
+        library
+            .fixture
+            .workspace
+            .dispatch(Request::deploy_apply(stale.id.as_deref().unwrap())),
+        Code::StalePlan,
+    );
+    assert!(
+        live_x.is_dir() && live_y.is_dir() && data.join("live").is_dir(),
+        "cleanup removed a parent a live review references"
+    );
+
+    // The live review survives the stale cleanup and still deploys.
+    expect_ok(
+        library
+            .fixture
+            .workspace
+            .dispatch(Request::deploy_apply(live.id.as_deref().unwrap())),
+    );
+    assert_eq!(read(&data.join("live/x/three.txt")), b"changed x\n");
+    assert_eq!(read(&data.join("live/y/four.txt")), b"four\n");
+    expect_ok(
+        library
+            .fixture
+            .workspace
+            .dispatch(Request::restore(&library.installation)),
+    );
+
+    // A non-stale refusal is not cleanup: the reviewed parents stay so the same
+    // plan can apply once the conflicting target is gone.
+    let one = Library::import(
+        &mut library.fixture,
+        &library.profile,
+        "RetryOne",
+        "retry/one/five.txt",
+        b"five\n",
+    );
+    let two = Library::import(
+        &mut library.fixture,
+        &library.profile,
+        "RetryTwo",
+        "retry/two/six.txt",
+        b"six\n",
+    );
+    library.set_enabled(&one, true);
+    library.set_enabled(&two, true);
+    let retry = deploy_preview(&mut library);
+    let retry_one = data.join("retry/one");
+    let retry_two = data.join("retry/two");
+    assert!(retry_one.is_dir() && retry_two.is_dir());
+    let conflict = retry_one.join("five.txt");
+    fs::write(&conflict, b"occupied\n").unwrap();
+    refusal(
+        library
+            .fixture
+            .workspace
+            .dispatch(Request::deploy_apply(retry.id.as_deref().unwrap())),
+        Code::RecoveryConflict,
+    );
+    assert!(
+        retry_one.is_dir() && retry_two.is_dir(),
+        "a non-stale refusal reclaimed its reviewed parents"
+    );
+    fs::remove_file(&conflict).unwrap();
+    expect_ok(
+        library
+            .fixture
+            .workspace
+            .dispatch(Request::deploy_apply(retry.id.as_deref().unwrap())),
+    );
+    assert_eq!(read(&retry_one.join("five.txt")), b"five\n");
+    assert_eq!(read(&retry_two.join("six.txt")), b"six\n");
+    expect_ok(
+        library
+            .fixture
+            .workspace
+            .dispatch(Request::restore(&library.installation)),
+    );
+}
+
+/// Escape-proof retained pre-images are hidden by their exact journal-owned
+/// spelling. A user file that merely looks like `.marduk-edit-<...>` beside one
+/// is ordinary mod payload and must stay indexed and published.
+#[cfg(target_os = "linux")]
+#[test]
+fn journal_artifact_lookalike_is_still_a_mod_file() {
+    let _serial = serial();
+    let mut library = Library::new();
+    if !marduk_platform::deploy_volume_qualified(&library.fixture.game) {
+        return;
+    }
+    let b = library.origin_bytes(&library.b);
+    let parent = b.parent().unwrap().to_path_buf();
+    let preview = library.preview(vec![replace(&library.b, b"b\n", b"new b\n")]);
+    let mut artifact = None;
+    let envelope = library.fixture.workspace.dispatch_streaming(
+        Request::file_mutation_apply(&FileMutationApplyRequest {
+            installation_id: library.installation.clone(),
+            plan_id: preview.plan_id,
+        }),
+        |event| {
+            if event.completed == Some(1) {
+                artifact =
+                    Some(parent.join(format!(".marduk-edit-{}-0.stage", event.operation_id)));
+                let mut permissions = fs::metadata(&parent).unwrap().permissions();
+                permissions.set_mode(0o555);
+                fs::set_permissions(&parent, permissions).unwrap();
+            }
+        },
+    );
+    let _: FileMutationApplied = result(envelope);
+    let mut permissions = fs::metadata(&parent).unwrap().permissions();
+    permissions.set_mode(0o755);
+    fs::set_permissions(&parent, permissions).unwrap();
+    let artifact = artifact.expect("the cleanup cut ran");
+    assert_eq!(read(&artifact), b"b\n");
+    let artifact_name = artifact.file_name().unwrap().to_string_lossy().to_string();
+
+    // A real user file beside the retained artifact. It is not the artifact's
+    // exact spelling (batch/ordinal/suffix all differ), only its shape.
+    let lookalike_name = artifact_name.replace("-0.stage", "-0-user.stage");
+    assert_ne!(lookalike_name, artifact_name);
+    fs::write(parent.join(&lookalike_name), b"user\n").unwrap();
+
+    let view = library.index();
+    assert_eq!(view.loose.len(), 2, "lookalike not indexed: {view:?}");
+    assert!(
+        view.loose
+            .iter()
+            .any(|row| row.target.path.ends_with(&lookalike_name)),
+        "lookalike missing from the index: {view:?}"
+    );
+    assert!(
+        view.loose
+            .iter()
+            .all(|row| !row.target.path.ends_with(&artifact_name)),
+        "the exact retained artifact was indexed: {view:?}"
+    );
+
+    let output = library.fixture.temp.path().join("export-lookalike");
+    fs::create_dir(&output).unwrap();
+    let (map, path) = exported_map(file_export(&mut library, view.scope.clone(), &output));
+    assert_eq!(map.files.len(), 2, "lookalike not exported: {map:?}");
+    assert!(
+        map.files
+            .iter()
+            .any(|row| row.target.path.ends_with(&lookalike_name)),
+        "lookalike missing from the export: {map:?}"
+    );
+    assert!(
+        map.files
+            .iter()
+            .all(|row| !row.target.path.ends_with(&artifact_name)),
+        "the exact retained artifact was exported: {map:?}"
+    );
+    fs::remove_file(path).unwrap();
+
+    let reviewed = deploy_preview(&mut library);
+    assert_eq!(
+        reviewed.files.len(),
+        2,
+        "lookalike not reviewed: {reviewed:?}"
+    );
+    expect_ok(
+        library
+            .fixture
+            .workspace
+            .dispatch(Request::deploy_apply(reviewed.id.as_deref().unwrap())),
+    );
+    let data_textures = library.fixture.game.join("Data").join("textures");
+    assert_eq!(read(&data_textures.join(&lookalike_name)), b"user\n");
+    assert!(
+        !data_textures.join(&artifact_name).exists(),
+        "the exact retained artifact was published"
+    );
+    expect_ok(
+        library
+            .fixture
+            .workspace
+            .dispatch(Request::restore(&library.installation)),
+    );
+
+    // The next open prunes the journal-owned artifact and keeps the user file.
+    library.fixture.workspace = library.fixture.reopen();
+    assert!(!artifact.exists(), "the next open pruned the pre-image");
+    assert!(parent.join(&lookalike_name).is_file());
+    assert_eq!(library.index().loose.len(), 2);
 }
 
 #[cfg(target_os = "linux")]
