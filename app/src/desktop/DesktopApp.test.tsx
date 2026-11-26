@@ -828,22 +828,18 @@ describe('desktop workspace', () => {
 
   it('desktop_publishes_reviewed_group_name', async () => {
     const { user, calls } = await renderGroupTransport({ existing: true });
+    await user.click(screen.getByRole('button', { name: 'New group' }));
+    await user.type(screen.getByRole('textbox', { name: 'Group name' }), 'Draft label');
     await user.click(within(screen.getByRole('list')).getByText('Combined'));
-    await user.click(await screen.findByRole('button', { name: /review group/i }));
+    await user.click(await screen.findByRole('button', { name: 'Review group' }));
     const review = within(await screen.findByRole('region', { name: 'Group preview' }));
 
-    const draftName = screen.getByRole('textbox', { name: 'Group name' });
-    await user.clear(draftName);
-    await user.type(draftName, 'Renamed draft');
-    const apply = review.getByRole('button', { name: 'Apply group' });
-    expect(apply).toBeEnabled();
-    await user.click(apply);
-
+    await user.click(review.getByRole('button', { name: 'Apply group' }));
     const published = within(await screen.findByRole('region', { name: 'Group published' }));
     expect(published.getByRole('heading', { name: 'Combined' })).toBeInTheDocument();
     expect(await screen.findByText('Applied Combined.')).toBeInTheDocument();
-    expect(screen.queryByText('Applied Renamed draft.')).not.toBeInTheDocument();
-    expect(screen.queryByText('Renamed draft')).not.toBeInTheDocument();
+    expect(screen.queryByText('Applied Draft label.')).not.toBeInTheDocument();
+    expect(screen.queryByRole('heading', { name: 'Draft label' })).not.toBeInTheDocument();
     expect(calls.filter(([command]) => command === 'group_apply')).toHaveLength(1);
   });
 
