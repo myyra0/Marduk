@@ -645,12 +645,18 @@ fn rule_change_invalidates_reviewed_deploy() {
     );
 
     let reviewed = deploy_preview(&mut library);
-    let change = library.preview(vec![FileMutation::SetBlacklist {
-        target: target.clone(),
-        rule: FileBlacklistKind::Deployment,
-        matches: FileBlacklistMatch::File,
-        enabled: true,
-    }]);
+    let change = library.preview(vec![
+        FileMutation::SetOverride {
+            target: target.clone(),
+            origin: None,
+        },
+        FileMutation::SetBlacklist {
+            target: target.clone(),
+            rule: FileBlacklistKind::Deployment,
+            matches: FileBlacklistMatch::File,
+            enabled: true,
+        },
+    ]);
     let _: FileMutationApplied = result(library.apply(change));
     refusal(
         library
