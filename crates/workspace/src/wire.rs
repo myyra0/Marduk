@@ -1,0 +1,666 @@
+//! The frozen client wire vocabulary.
+//!
+//! Request operation names, the request/envelope pair, the stable error codes
+//! and every response DTO clients decode live here. Handlers, engine state and
+//! the request argument shapes stay in the crate root.
+
+use serde::ser::SerializeMap;
+use serde::{Deserialize, Serialize, Serializer};
+use serde_json::Value;
+
+use crate::ModeMatrix;
+
+/// Request operation names. These are internal wire names, not CLI verbs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Op {
+    Setup,
+    Status,
+    ScanInstallations,
+    ListInstallations,
+    SelectInstallation,
+    ImportPreview,
+    ImportApply,
+    ReinstallPreview,
+    ImportDiscard,
+    Order,
+    ListProfiles,
+    ProfileView,
+    SelectProfile,
+    CreateProfile,
+    CopyProfile,
+    EditProfile,
+    RemoveProfile,
+    EditModlist,
+    PluginView,
+    PluginEdit,
+    DeployPreview,
+    DeployApply,
+    Restore,
+    Recover,
+    Operation,
+    LaunchPreview,
+    LaunchApply,
+    LaunchStatus,
+    LaunchCleanup,
+    LaunchDiscard,
+    OpenFolder,
+}
+
+/// One client request: `{op,args}`. Each handler decodes only its own args.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Request {
+    pub op: Op,
+    #[serde(default = "empty_args")]
+    pub args: Value,
+}
+
+impl Request {
+    pub fn new(op: Op, args: Value) -> Self {
+        Self { op, args }
+    }
+}
+
+fn empty_args() -> Value {
+    Value::Object(serde_json::Map::new())
+}
+
+/// Stable wire result. Exactly one envelope per invocation.
+#[derive(Clone, Debug)]
+pub enum Envelope<T> {
+    Ok { result: T },
+    Error { error: WireError },
+}
+
+impl<T: Serialize> Serialize for Envelope<T> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut map = serializer.serialize_map(Some(2))?;
+        match self {
+            Self::Ok { result } => {
+                map.serialize_entry("ok", &true)?;
+                map.serialize_entry("result", result)?;
+            }
+            Self::Error { error } => {
+                map.serialize_entry("ok", &false)?;
+                map.serialize_entry("error", error)?;
+            }
+        }
+        map.end()
+    }
+}
+
+impl<T> Envelope<T> {
+    pub fn ok(result: T) -> Self {
+        Self::Ok { result }
+    }
+
+    pub fn error(error: WireError) -> Self {
+        Self::Error { error }
+    }
+
+    pub fn is_ok(&self) -> bool {
+        matches!(self, Self::Ok { .. })
+    }
+}
+
+/// Stable client error codes. The strings are part of the client contract.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+pub enum Code {
+    InvalidRequest,
+    InvalidName,
+    InvalidOrder,
+    MissingPrerequisite,
+    StalePlan,
+    MemberNotFound,
+    Busy,
+    UnknownImport,
+    ImportNotPrepared,
+    StageChanged,
+    StageUnavailable,
+    Storage,
+    InvalidContainer,
+    UnsupportedContainer,
+    DuplicateRawName,
+    UnsupportedEntry,
+    UnsafeName,
+    ConflictingNames,
+    LimitExceeded,
+    CorruptEntry,
+    MissingEntry,
+    InvalidPath,
+    UnsupportedInstaller,
+    TargetUnavailable,
+    UnsupportedTarget,
+    ActiveDeployment,
+    RecoveryConflict,
+    UnknownOperation,
+    NoActiveDeployment,
+    LaunchFailed,
+    Io,
+    InvalidProfileFile,
+    ProfileLocked,
+    ProfileInUse,
+}
+
+impl Code {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::InvalidRequest => "InvalidRequest",
+            Self::InvalidName => "InvalidName",
+            Self::InvalidOrder => "InvalidOrder",
+            Self::MissingPrerequisite => "MissingPrerequisite",
+            Self::StalePlan => "StalePlan",
+            Self::MemberNotFound => "MemberNotFound",
+            Self::Busy => "Busy",
+            Self::UnknownImport => "UnknownImport",
+            Self::ImportNotPrepared => "ImportNotPrepared",
+            Self::StageChanged => "StageChanged",
+            Self::StageUnavailable => "StageUnavailable",
+            Self::Storage => "Storage",
+            Self::InvalidContainer => "InvalidContainer",
+            Self::UnsupportedContainer => "UnsupportedContainer",
+            Self::DuplicateRawName => "DuplicateRawName",
+            Self::UnsupportedEntry => "UnsupportedEntry",
+            Self::UnsafeName => "UnsafeName",
+            Self::ConflictingNames => "ConflictingNames",
+            Self::LimitExceeded => "LimitExceeded",
+            Self::CorruptEntry => "CorruptEntry",
+            Self::MissingEntry => "MissingEntry",
+            Self::InvalidPath => "InvalidPath",
+            Self::UnsupportedInstaller => "UnsupportedInstaller",
+            Self::TargetUnavailable => "TargetUnavailable",
+            Self::UnsupportedTarget => "UnsupportedTarget",
+            Self::ActiveDeployment => "ActiveDeployment",
+            Self::RecoveryConflict => "RecoveryConflict",
+            Self::UnknownOperation => "UnknownOperation",
+            Self::NoActiveDeployment => "NoActiveDeployment",
+            Self::LaunchFailed => "LaunchFailed",
+            Self::Io => "Io",
+            Self::InvalidProfileFile => "InvalidProfileFile",
+            Self::ProfileLocked => "ProfileLocked",
+            Self::ProfileInUse => "ProfileInUse",
+        }
+    }
+}
+
+impl Serialize for Code {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+/// The only detail shapes the client contract permits.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum Detail {
+    Index { index: usize },
+    Pair { first: usize, second: usize },
+    Kind { kind: LimitKindDto },
+    Reason { reason: ReasonDto },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum LimitKindDto {
+    ArchiveBytes,
+    DirectoryBytes,
+    Entries,
+    FileBytes,
+    TotalBytes,
+    DecoderMemory,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ReasonDto {
+    MissingParent,
+    AmbiguousName,
+    OutsideBoundary,
+    ObjectKind,
+    Metadata,
+    Sharing,
+    Configuration,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WireError {
+    pub code: Code,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub detail: Option<Detail>,
+    /// Human-readable context for the typed refusal, such as the owning
+    /// catalog root of a foreign deployment marker. Clients show it beside
+    /// the stable code; they never branch on its wording.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+}
+
+impl WireError {
+    pub fn new(code: Code) -> Self {
+        Self {
+            code,
+            detail: None,
+            message: None,
+        }
+    }
+
+    pub fn with_detail(code: Code, detail: Detail) -> Self {
+        Self {
+            code,
+            detail: Some(detail),
+            message: None,
+        }
+    }
+
+    pub fn with_message(code: Code, message: impl Into<String>) -> Self {
+        Self {
+            code,
+            detail: None,
+            message: Some(message.into()),
+        }
+    }
+}
+
+pub type Blocker = WireError;
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Member {
+    pub id: String,
+    pub mod_id: String,
+    pub enabled: bool,
+    pub display_name: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Snapshot {
+    pub id: String,
+    pub revision: String,
+    pub members: Vec<Member>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Availability {
+    pub available: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub blocker: Option<Blocker>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Installation {
+    pub id: String,
+    pub label: String,
+}
+
+/// One installation a scan may select. The handle, not the path, is the input.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InstallationCandidate {
+    pub selection_id: String,
+    pub game_key: String,
+    pub label: String,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ScanIssueKind {
+    Unreadable,
+    InvalidMetadata,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InstallationIssue {
+    pub label: String,
+    pub kind: ScanIssueKind,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InstallationScan {
+    pub candidates: Vec<InstallationCandidate>,
+    pub issues: Vec<InstallationIssue>,
+}
+
+/// One registration in the ordered list. `settings.available` means the paths
+/// were identified, not that they are qualified for a write.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ListedInstallation {
+    pub id: String,
+    pub game_key: String,
+    pub label: String,
+    pub selected: bool,
+    pub target: Availability,
+    pub settings: Availability,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Retained {
+    pub operation_id: String,
+    pub ordinal: u32,
+    pub direction: Direction,
+    pub slot: Slot,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Direction {
+    Forward,
+    Undo,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Slot {
+    Original,
+    Step,
+    Displaced,
+    /// Detection-only location positively observed during recovery. It is a
+    /// report location, never a publication destination.
+    Alternate,
+    Stage,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Kind {
+    Deploy,
+    Restore,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Operation {
+    pub id: String,
+    pub kind: Kind,
+    pub phase: String,
+    pub generation_id: Option<String>,
+    pub blocker: Option<Blocker>,
+    pub retained: Vec<Retained>,
+    /// Retained bytes with their role and operation-owned location.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub retained_files: Vec<RetainedFile>,
+    /// Recorded INI save-back attempts for a settings restore.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub captures: Vec<CaptureView>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AvailabilitySet {
+    pub target: Availability,
+    pub import: Availability,
+    pub deploy: Availability,
+    pub restore: Availability,
+}
+
+/// What the one startup reconciliation did. It is computed when the
+/// [`Workspace`] opens and never rerun per status load.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Reconciliation {
+    /// Imports whose abandoned private snapshot was reclaimed at this open.
+    pub reclaimed: Vec<String>,
+    /// Imports left untouched because the catalog could not prove them.
+    pub quarantined: Vec<QuarantinedLeftover>,
+    /// Number of entries in [`Self::quarantined`], for a count-only display.
+    pub quarantined_count: usize,
+}
+
+/// One leftover import that reconciliation left in place. `reason` is a stable
+/// token; clients may display it but never parse its prose.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QuarantinedLeftover {
+    pub id: String,
+    pub reason: String,
+}
+
+/// The catalog root a readable deployment marker records.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeploymentInfo {
+    pub owner: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceStatus {
+    pub installation: Option<Installation>,
+    /// The selected profile's mod projection, or `null` when the installation is
+    /// unconfigured or the selected profile is unreadable (`profileError`).
+    pub profile: Option<Snapshot>,
+    /// Why the selected profile could not be read. It never blocks Restore,
+    /// Recover, operation reads or launch cleanup.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub profile_error: Option<WireError>,
+    /// The profile the active generation was deployed from, independent of the
+    /// current selection.
+    pub active_profile_id: Option<String>,
+    pub availability: AvailabilitySet,
+    /// The supported mode matrix for this platform. Clients show this instead
+    /// of a method picker; Copy never appears here.
+    pub modes: ModeMatrix,
+    pub pending: Option<Operation>,
+    pub active_generation_id: Option<String>,
+    /// The owner of a readable marker, or `null` if no owner could be read.
+    pub deployment: Option<DeploymentInfo>,
+    pub reconciliation: Reconciliation,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Target {
+    pub role: Role,
+    pub path: String,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Role {
+    Data,
+    #[serde(rename = "plugin_settings")]
+    PluginSettings,
+    #[serde(rename = "game_ini")]
+    GameIni,
+}
+
+impl Role {
+    pub(super) fn of(role: marduk_core::targets::RootRole) -> Self {
+        match role {
+            marduk_core::targets::RootRole::Data => Self::Data,
+            marduk_core::targets::RootRole::PluginSettings => Self::PluginSettings,
+            marduk_core::targets::RootRole::GameIni => Self::GameIni,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProfileHeader {
+    pub id: String,
+    pub installation_id: String,
+    pub name: String,
+    pub hidden: bool,
+    pub locked: bool,
+    pub is_default: bool,
+    pub at: String,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProfileRowKind {
+    Mod,
+    Separator,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProfileRow {
+    pub kind: ProfileRowKind,
+    pub member_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mod_id: Option<String>,
+    pub name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub notes: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub properties: Option<std::collections::BTreeMap<String, String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub locked: Option<bool>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProfileView {
+    pub profile: ProfileHeader,
+    pub modlist_at: String,
+    pub rows: Vec<ProfileRow>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RemovedProfile {
+    pub removed_profile_id: String,
+    pub selected_profile_id: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Discarded {
+    pub discarded: bool,
+}
+
+/// A resolved, registered folder handed to the platform opener.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Opened {
+    pub opened: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Prepared {
+    pub id: String,
+    pub profile_id: String,
+    pub expected_revision: String,
+    pub archive_sha256: String,
+    pub files: Vec<Target>,
+    pub mapping: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PreviewFile {
+    pub target: Target,
+    pub winner: String,
+    pub candidates: Vec<String>,
+    pub needs_backup: bool,
+}
+
+/// Deployment preview shape. Phase B must produce it from the qualified effect
+/// port and round-trip it through this DTO before the desktop shows Review.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Preview {
+    pub id: Option<String>,
+    pub profile_id: String,
+    pub revision: String,
+    pub installation_id: String,
+    pub label: String,
+    pub mode: String,
+    pub settings: String,
+    pub files: Vec<PreviewFile>,
+    /// The reviewed `plugins.txt` role for a `full` plan.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub plugins: Option<PreviewSetting>,
+    /// Reviewed INI roles in deployment order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ini: Vec<PreviewSetting>,
+    /// Live comments and implicit plugin lines that were dropped.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ignored_live_entries: Vec<String>,
+    pub blockers: Vec<Blocker>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PreviewSetting {
+    pub role: Role,
+    pub path: String,
+    pub sha256: String,
+    pub len: u64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginEntry {
+    pub name: String,
+    pub enabled: bool,
+    pub implicit: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginLive {
+    pub absent: bool,
+    pub entries: Vec<PluginEntry>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginView {
+    /// Lowercase SHA-256 of the exact `loadorder.txt` bytes.
+    pub at: String,
+    pub profile: Vec<PluginEntry>,
+    pub live: PluginLive,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RetainedFile {
+    pub operation_id: String,
+    pub ordinal: u32,
+    pub direction: Direction,
+    pub slot: Slot,
+    pub role: Role,
+    /// Absolute operation-owned location of the exact retained bytes.
+    pub path: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CaptureView {
+    pub role: Role,
+    pub path: String,
+    pub phase: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub retained: Option<String>,
+}
+
+/// Restore outcome shape. Phase B must produce both variants and cover their
+/// round trip; phase A only returns the typed unsupported blocker.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(tag = "outcome", rename_all = "camelCase")]
+pub enum RestoreResult {
+    Operation { operation: Operation },
+    NoActiveDeployment { code: Code },
+}
+
+/// Ordered progress hint sent on the per-operation Tauri channel.
+///
+/// It is never authoritative: clients refresh `status`/`operation` on a gap,
+/// duplicate or disconnect and never claim completion from this value.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Progress {
+    pub operation_id: String,
+    pub sequence: String,
+    pub phase: String,
+}
