@@ -4,6 +4,7 @@
 //! file suffix. A recognised format that fails to parse never falls through to
 //! another reader.
 
+pub mod installers;
 mod names;
 mod sevenz;
 mod tar;

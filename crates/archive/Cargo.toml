@@ -6,6 +6,7 @@ publish = false
 
 [dependencies]
 marduk-core = { path = "../core" }
+quick-xml = "=0.42.0"
 zip = { version = "=9.8.1", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 sevenz-rust2 = { version = "=0.25.0", default-features = false }
 tar = { version = "=0.4.46", default-features = false }
