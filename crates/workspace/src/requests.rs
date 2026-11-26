@@ -7,7 +7,10 @@
 
 use serde_json::{Value, json};
 
-use crate::{Op, Request};
+use crate::{
+    GroupApplyRequest, GroupPreviewRequest, Op, ProfileTransferApplyRequest,
+    ProfileTransferPreviewRequest, Request,
+};
 
 impl Request {
     fn none(op: Op) -> Self {
@@ -110,6 +113,22 @@ impl Request {
             op: Op::EditModlist,
             args: json!({ "profileId": profile_id, "at": at, "edit": edit }),
         }
+    }
+
+    pub fn group_preview(args: &GroupPreviewRequest) -> Self {
+        Self::new(Op::GroupPreview, json!(args))
+    }
+
+    pub fn group_apply(args: &GroupApplyRequest) -> Self {
+        Self::new(Op::GroupApply, json!(args))
+    }
+
+    pub fn profile_transfer_preview(args: &ProfileTransferPreviewRequest) -> Self {
+        Self::new(Op::ProfileTransferPreview, json!(args))
+    }
+
+    pub fn profile_transfer_apply(args: &ProfileTransferApplyRequest) -> Self {
+        Self::new(Op::ProfileTransferApply, json!(args))
     }
 
     pub fn plugin_view(installation_id: &str, profile_id: &str) -> Self {

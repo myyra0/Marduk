@@ -9,9 +9,12 @@ use marduk_storage::operation_journal::SelectedInstallation;
 
 use super::installations::snapshot_dto;
 use super::{
-    Code, EditArgs, HeaderPatchArgs, OrderArgs, ProfileHeader, ProfileRow, ProfileRowKind,
-    ProfileView, RemovedProfile, Snapshot, WireError, Workspace, decimal, deploy_error, edit_error,
-    game, import_error, io_error, parse_id, parse_revision, root_error,
+    Code, EditArgs, GroupApplyRequest, GroupPreview, GroupPreviewRequest, GroupPublished,
+    HeaderPatchArgs, OrderArgs, ProfileHeader, ProfileRow, ProfileRowKind,
+    ProfileTransferApplyRequest, ProfileTransferOutcome, ProfileTransferPreview,
+    ProfileTransferPreviewRequest, ProfileView, RemovedProfile, Snapshot, WireError, Workspace,
+    decimal, deploy_error, edit_error, game, import_error, io_error, parse_id, parse_revision,
+    root_error,
 };
 
 impl Workspace {
@@ -127,6 +130,34 @@ impl Workspace {
             .edit_modlist(profile, at, edit.into_edit()?)
             .map_err(edit_error)?;
         Ok(profile_view_dto(view))
+    }
+
+    pub(crate) fn group_preview(
+        &mut self,
+        _args: GroupPreviewRequest,
+    ) -> Result<GroupPreview, WireError> {
+        Err(WireError::new(Code::MissingPrerequisite))
+    }
+
+    pub(crate) fn group_apply(
+        &mut self,
+        _args: GroupApplyRequest,
+    ) -> Result<GroupPublished, WireError> {
+        Err(WireError::new(Code::MissingPrerequisite))
+    }
+
+    pub(crate) fn profile_transfer_preview(
+        &mut self,
+        _args: ProfileTransferPreviewRequest,
+    ) -> Result<ProfileTransferPreview, WireError> {
+        Err(WireError::new(Code::MissingPrerequisite))
+    }
+
+    pub(crate) fn profile_transfer_apply(
+        &mut self,
+        _args: ProfileTransferApplyRequest,
+    ) -> Result<ProfileTransferOutcome, WireError> {
+        Err(WireError::new(Code::MissingPrerequisite))
     }
 
     /// The INIs a new profile starts from: the installation's staged baseline,

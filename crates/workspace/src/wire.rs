@@ -32,6 +32,10 @@ pub enum Op {
     EditProfile,
     RemoveProfile,
     EditModlist,
+    GroupPreview,
+    GroupApply,
+    ProfileTransferPreview,
+    ProfileTransferApply,
     PluginView,
     PluginEdit,
     DeployPreview,
@@ -539,6 +543,194 @@ pub struct ProfileView {
     pub profile: ProfileHeader,
     pub modlist_at: String,
     pub rows: Vec<ProfileRow>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct GroupRowOwner {
+    pub profile_id: String,
+    pub member_id: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct GroupSpecView {
+    pub members: Vec<String>,
+    pub exclusions: Vec<GroupRowOwner>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(
+    tag = "kind",
+    rename_all = "snake_case",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+pub enum GroupChange {
+    Create {
+        name: String,
+        members: Vec<String>,
+    },
+    Edit {
+        profile_id: String,
+        /// Omit to review the published spec.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        spec: Option<GroupSpecView>,
+    },
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct GroupPreviewRequest {
+    pub installation_id: String,
+    pub change: GroupChange,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct GroupApplyRequest {
+    pub installation_id: String,
+    pub plan_id: String,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GroupRowStatus {
+    Active,
+    Disabled,
+    Missing,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GroupEffectiveRow {
+    pub owner: GroupRowOwner,
+    pub owner_name: String,
+    pub mod_id: String,
+    pub name: String,
+    pub status: GroupRowStatus,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GroupCounts {
+    pub effective_rows: usize,
+    pub excluded_rows: usize,
+    pub missing_owners: usize,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GroupFileWinner {
+    pub role: Role,
+    pub path: String,
+    pub owner: GroupRowOwner,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GroupPreview {
+    pub plan_id: String,
+    pub spec: GroupSpecView,
+    pub rows: Vec<GroupEffectiveRow>,
+    pub counts: GroupCounts,
+    pub winners: Vec<GroupFileWinner>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GroupPublished {
+    pub profile: ProfileHeader,
+    pub group_at: String,
+    pub spec: GroupSpecView,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProfileMoveMethod {
+    Link,
+    Copy,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum ProfileTransferKind {
+    Link,
+    Copy,
+    Move { method: ProfileMoveMethod },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ProfileTransferScope {
+    pub source_profile_id: String,
+    pub source_member_id: String,
+    pub target_profile_id: String,
+    pub action: ProfileTransferKind,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub before_member_id: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ProfileTransferPreviewRequest {
+    pub installation_id: String,
+    pub transfer: ProfileTransferScope,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProfileTransferPreview {
+    pub plan_id: String,
+    pub installation_id: String,
+    pub transfer: ProfileTransferScope,
+    pub source_profile_name: String,
+    pub target_profile_name: String,
+    pub source_mod_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub before_member_name: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PendingProfileTransfer {
+    pub source_profile_id: String,
+    pub source_member_id: String,
+    pub source_revision: String,
+    pub target_profile_id: String,
+    pub target_member_id: String,
+    pub target_mod_id: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(
+    tag = "kind",
+    rename_all = "snake_case",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+pub enum ProfileTransferApplyAction {
+    Apply {
+        plan_id: String,
+        transfer: ProfileTransferScope,
+    },
+    Finish {
+        pending: PendingProfileTransfer,
+    },
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ProfileTransferApplyRequest {
+    pub installation_id: String,
+    pub action: ProfileTransferApplyAction,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(tag = "outcome", rename_all = "snake_case")]
+pub enum ProfileTransferOutcome {
+    Complete { target: ProfileView },
+    TargetCommittedSourcePending { pending: PendingProfileTransfer },
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

@@ -457,6 +457,12 @@ impl Workspace {
                 let view = self.edit_modlist(profile, &args.at, args.edit)?;
                 self.profile_view_value(view)
             }
+            Op::GroupPreview => json(self.group_preview(decode(request.args)?)?),
+            Op::GroupApply => json(self.group_apply(decode(request.args)?)?),
+            Op::ProfileTransferPreview => {
+                json(self.profile_transfer_preview(decode(request.args)?)?)
+            }
+            Op::ProfileTransferApply => json(self.profile_transfer_apply(decode(request.args)?)?),
             Op::PluginView => {
                 let args: PluginViewArgs = decode(request.args)?;
                 Ok(json(self.plugin_view(

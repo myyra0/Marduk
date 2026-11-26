@@ -535,6 +535,78 @@ export type ProfileView = {
   rows: ProfileRow[];
 };
 
+export type GroupRowOwner = { profileId: Id; memberId: Id };
+
+export type GroupSpecView = { members: Id[]; exclusions: GroupRowOwner[] };
+
+export type GroupChange =
+  | { kind: 'create'; name: string; members: Id[] }
+  | { kind: 'edit'; profileId: Id; spec?: GroupSpecView };
+
+export type GroupPreviewRequest = { installationId: Id; change: GroupChange };
+export type GroupApplyRequest = { installationId: Id; planId: Id };
+
+export type GroupEffectiveRow = {
+  owner: GroupRowOwner;
+  ownerName: string;
+  modId: Id;
+  name: string;
+  status: 'active' | 'disabled' | 'missing';
+};
+
+export type GroupPreview = {
+  planId: Id;
+  spec: GroupSpecView;
+  rows: GroupEffectiveRow[];
+  counts: { effectiveRows: number; excludedRows: number; missingOwners: number };
+  winners: { role: PreviewRole; path: string; owner: GroupRowOwner }[];
+};
+
+export type GroupPublished = { profile: ProfileHeader; groupAt: Revision; spec: GroupSpecView };
+
+export type ProfileTransferKind =
+  | { kind: 'link' }
+  | { kind: 'copy' }
+  | { kind: 'move'; method: 'link' | 'copy' };
+
+export type ProfileTransferScope = {
+  sourceProfileId: Id;
+  sourceMemberId: Id;
+  targetProfileId: Id;
+  action: ProfileTransferKind;
+  beforeMemberId?: Id;
+};
+
+export type ProfileTransferPreviewRequest = { installationId: Id; transfer: ProfileTransferScope };
+
+export type ProfileTransferPreview = ProfileTransferPreviewRequest & {
+  planId: Id;
+  sourceProfileName: string;
+  targetProfileName: string;
+  sourceModId: Id;
+  beforeMemberName?: string;
+};
+
+export type PendingProfileTransfer = {
+  sourceProfileId: Id;
+  sourceMemberId: Id;
+  sourceRevision: Revision;
+  targetProfileId: Id;
+  targetMemberId: Id;
+  targetModId: Id;
+};
+
+export type ProfileTransferApplyRequest = {
+  installationId: Id;
+  action:
+    | { kind: 'apply'; planId: Id; transfer: ProfileTransferScope }
+    | { kind: 'finish'; pending: PendingProfileTransfer };
+};
+
+export type ProfileTransferOutcome =
+  | { outcome: 'complete'; target: ProfileView }
+  | { outcome: 'target_committed_source_pending'; pending: PendingProfileTransfer };
+
 export type RemovedProfile = {
   removedProfileId: Id;
   selectedProfileId: Id;

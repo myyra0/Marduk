@@ -6,10 +6,20 @@ import { createDemoApi } from '../data/demoApi';
 import { createTransportApi } from '../data/transportApi';
 import {
   createStubTransport,
+  fixtureInstallations,
   fixturePluginView,
   fixturePreview,
+  fixtureProfileView,
+  fixtureProfileViewTesting,
   fixtureStatus,
 } from '../test/fixtureTransport';
+import { createTauriTransport, type InvokeFn } from '../transport/client';
+import type {
+  GroupPreview,
+  GroupPreviewRequest,
+  GroupPublished,
+  ProfileView,
+} from '../transport/wire';
 import { DesktopApp } from './DesktopApp';
 
 async function renderWorkspace() {
@@ -465,6 +475,114 @@ describe('desktop workspace', () => {
         args: { kind: 'mod', modId: '9007199254741003' },
       }),
     );
+  });
+
+  it('reviews group origins, counts and effects before applying, then opens the row owner without editing', async () => {
+    const user = userEvent.setup();
+    const [a, b] = [fixtureProfileView(), fixtureProfileViewTesting()];
+    const first = a.rows.find((row) => row.kind === 'mod')!;
+    const second = b.rows.find((row) => row.kind === 'mod')!;
+    a.rows = [{ ...first, enabled: true, name: 'Stone textures' }];
+    b.rows = [{ ...second, enabled: true, name: 'Stone textures' }];
+    const installationId = a.profile.installationId;
+    const group: GroupPublished = {
+      profile: { ...b.profile, id: '9007199254741090', name: 'Combined' },
+      groupAt: 'b'.repeat(64),
+      spec: { members: [a.profile.id, b.profile.id], exclusions: [] },
+    };
+    const request: GroupPreviewRequest = {
+      installationId,
+      change: { kind: 'create', name: 'Combined', members: group.spec.members },
+    };
+    const rows: GroupPreview['rows'] = [a, b].map(({ profile, rows: [row] }) => ({
+      owner: { profileId: profile.id, memberId: row!.memberId },
+      ownerName: profile.name,
+      modId: row!.modId!,
+      name: row!.name,
+      status: 'active',
+    }));
+    const preview: GroupPreview = {
+      planId: '41',
+      spec: group.spec,
+      rows,
+      counts: { effectiveRows: 2, excludedRows: 0, missingOwners: 0 },
+      winners: [{ role: 'data', path: 'textures/stone.dds', owner: rows[1]!.owner }],
+    };
+    const groupView: ProfileView = { ...b, profile: group.profile, rows: [] };
+    const calls: Parameters<InvokeFn>[] = [];
+    let selected = a.profile.id;
+    let applied = false;
+    const success = (result: unknown) => ({ ok: true, result });
+    const view = (id: unknown) => [a, b, groupView].find(({ profile }) => profile.id === id);
+    const invoke: InvokeFn = async (command, args) => {
+      calls.push([command, args]);
+      switch (command) {
+        case 'status': {
+          const status = fixtureStatus();
+          const members = (view(selected)?.rows ?? []).map((row) => ({
+            id: row.memberId,
+            modId: row.modId!,
+            displayName: row.name,
+            enabled: row.enabled!,
+          }));
+          return success({
+            ...status,
+            pending: null,
+            profile: { ...status.profile!, id: selected, members },
+          });
+        }
+        case 'list_installations':
+          return success(fixtureInstallations());
+        case 'list_profiles':
+          return success((applied ? [a, b, groupView] : [a, b]).map(({ profile }) => profile));
+        case 'profile_view':
+          return success(view(args?.profileId));
+        case 'plugin_view':
+          return success(fixturePluginView());
+        case 'group_preview':
+          return success(preview);
+        case 'group_apply':
+          applied = true;
+          return success(group);
+        case 'select_profile':
+          selected = String(args?.profileId);
+          return success(view(selected));
+        default:
+          throw new Error(`Unexpected desktop request: ${command}`);
+      }
+    };
+    render(<DesktopApp api={createTransportApi(createTauriTransport(invoke))} />);
+    await screen.findByRole('option', { name: /Stone textures/i });
+    await user.click(screen.getByRole('button', { name: 'Active profile' }));
+    await user.click(screen.getByRole('menuitem', { name: 'Manage profiles' }));
+
+    expect(screen.queryByRole('button', { name: 'New group' })).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'New group' }));
+    await user.type(screen.getByRole('textbox', { name: 'Group name' }), 'Combined');
+    await user.click(screen.getByRole('checkbox', { name: 'Default' }));
+    await user.click(screen.getByRole('checkbox', { name: 'Testing' }));
+    await user.click(screen.getByRole('button', { name: 'Preview group' }));
+    const review = await screen.findByRole('region', { name: 'Group preview' });
+    expect(calls).toContainEqual(['group_preview', request]);
+    expect(within(review).getAllByText('Stone textures')).toHaveLength(2);
+    expect(within(review).getByText('Default', { exact: true })).toBeInTheDocument();
+    expect(within(review).getByText('Testing', { exact: true })).toBeInTheDocument();
+    expect(within(review).getByText(/2 effective rows/i)).toBeInTheDocument();
+    expect(within(review).getByText(/0 excluded/i)).toBeInTheDocument();
+    expect(within(review).getByText(/0 missing owners/i)).toBeInTheDocument();
+    expect(within(review).getByText(/textures\/stone\.dds/i)).toBeInTheDocument();
+    expect(calls.some(([command]) => command === 'group_apply')).toBe(false);
+
+    await user.click(within(review).getByRole('button', { name: 'Apply group' }));
+    await screen.findByRole('heading', { name: 'Combined' });
+    expect(calls).toContainEqual(['group_apply', { installationId, planId: preview.planId }]);
+    await user.click(screen.getByRole('button', { name: /edit Stone textures.*Testing/i }));
+    const ownerSelection = ['select_profile', { installationId, profileId: b.profile.id }];
+    expect(calls).not.toContainEqual(ownerSelection);
+    await user.click(await screen.findByRole('button', { name: 'Open Testing' }));
+    expect(await screen.findByRole('heading', { name: 'Testing' })).toBeInTheDocument();
+    expect(calls).toContainEqual(ownerSelection);
+    expect(calls.some(([command]) => command === 'edit_modlist')).toBe(false);
   });
 
   it('opens the settings folder from the plugin header', async () => {
