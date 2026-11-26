@@ -13,6 +13,8 @@ use marduk_core::import::{
 };
 use marduk_core::targets::{RelativePath, RootRole};
 use marduk_storage::Catalog;
+use marduk_storage::library::{QuarantineReason, QuarantinedImport};
+use rusqlite::{Connection, params};
 use sha2::{Digest, Sha256};
 use zip_fixture::{ClassicZip, Record};
 
@@ -198,19 +200,28 @@ fn selected_entries_preserve_review_order_and_digest() {
 
 #[test]
 fn skipped_member_is_crc_checked() {
+    assert_corrupt_member_is_refused(&[]);
+}
+
+#[test]
+fn selected_member_is_crc_checked() {
+    assert_corrupt_member_is_refused(&["textures/selected.dds"]);
+}
+
+fn assert_corrupt_member_is_refused(targets: &[&str]) {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
     let (mut catalog, plan) = catalog_fixture(root);
-    let mut skipped = Record::file(b"skip.dds", b"ignored\n");
-    skipped.crc ^= 1;
-    let archive = ClassicZip::new(&[Record::file(b"base.dds", b"base\n"), skipped]).bytes;
+    let mut bad = Record::file(b"skip.dds", b"ignored\n");
+    bad.crc ^= 1;
+    let archive = ClassicZip::new(&[Record::file(b"base.dds", b"base\n"), bad]).bytes;
     let corrupt = ArchiveError::CorruptEntry { index: 1 };
     let mut admitted = admit_archive(Cursor::new(&archive), M1_ZIP_LIMITS).unwrap();
     assert_eq!(admitted.stream_entries(|_, _| Ok(())), Err(corrupt.clone()));
 
     let digest = Sha256::digest(&archive).into();
     let result = catalog.prepare_import_selected(archive.as_slice(), plan.clone(), digest, |_| {
-        Ok(mapping(&[&["textures/base.dds"], &[]]))
+        Ok(mapping(&[&["textures/base.dds"], targets]))
     });
     let expected = if marduk_platform::library_volume_qualified(root) {
         ImportError::Archive(corrupt)
@@ -218,6 +229,104 @@ fn skipped_member_is_crc_checked() {
         ImportError::StageUnavailable
     };
     assert_eq!(result.unwrap_err(), expected);
+    assert_unpublished(&mut catalog, &plan, &[]);
+}
+
+#[test]
+fn failed_fan_out_copy_removes_its_owned_revision() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let (mut catalog, plan) = catalog_fixture(root);
+    let qualified = marduk_platform::library_volume_qualified(root);
+    let db = Connection::open(root.join("catalog.sqlite3")).unwrap();
+    let revision = |id: ImportId| root.join("revisions").join(id.get().to_string());
+    let state = |id: ImportId| -> String {
+        db.query_row(
+            "SELECT state FROM imports WHERE id = ?1",
+            [id.get() as i64],
+            |row| row.get(0),
+        )
+        .unwrap()
+    };
+    let archive = ClassicZip::new(&[Record::file(b"base.dds", b"base\n")]).bytes;
+
+    let unrelated = qualified.then(|| {
+        [
+            ("writing", QuarantineReason::OwnershipMissing),
+            ("discarded", QuarantineReason::StageChanged),
+        ]
+        .map(|(status, reason)| {
+            // Use real stage directories, then model unrelated recovery rows
+            // whose directory ownership cannot be proved.
+            let id = catalog
+                .prepare_import(archive.as_slice(), plan.clone())
+                .unwrap()
+                .id;
+            db.execute(
+                "DELETE FROM staged_files WHERE import_id = ?1",
+                [id.get() as i64],
+            )
+            .unwrap();
+            db.execute(
+                "UPDATE imports SET state = ?1, owner = NULL, archive_sha = NULL WHERE id = ?2",
+                params![status, id.get() as i64],
+            )
+            .unwrap();
+            (
+                QuarantinedImport { id, reason },
+                status,
+                files(&revision(id)),
+            )
+        })
+    });
+
+    // The byte budget is checked before staging. A 256-byte ASCII component
+    // passes lexical preflight but exceeds the native name limit on qualified
+    // volumes. Putting it second makes native creation fail after the first write.
+    let long_target = format!("copies/{}", "x".repeat(256));
+    let digest = Sha256::digest(&archive).into();
+    let result = catalog.prepare_import_selected(archive.as_slice(), plan.clone(), digest, |_| {
+        Ok(mapping(&[&["copies/first.dds", &long_target]]))
+    });
+    assert_eq!(result.unwrap_err(), ImportError::StageUnavailable);
+    let Some(unrelated) = unrelated else {
+        assert_unpublished(&mut catalog, &plan, &[]);
+        return;
+    };
+
+    let id: i64 = db
+        .query_row(
+            "SELECT id FROM imports WHERE owner IS NOT NULL",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let id = ImportId::try_from_u64(u64::try_from(id).unwrap()).unwrap();
+    let failed = revision(id);
+    assert_eq!(
+        files(&failed.join("payload")),
+        [("copies/first.dds".into(), b"base\n".to_vec())]
+    );
+    assert_eq!(
+        catalog.publish_import(id).unwrap_err(),
+        ImportError::ImportNotPrepared
+    );
+
+    let report = catalog.reconcile().unwrap();
+    assert!(report.prepared.is_empty());
+    assert_eq!(report.reclaimed, [id]);
+    assert!(!failed.try_exists().unwrap());
+    assert_eq!(state(id), "discarded");
+    assert_eq!(report.quarantined.len(), unrelated.len());
+    for (sibling, status, before) in unrelated {
+        assert!(report.quarantined.contains(&sibling));
+        assert_eq!(state(sibling.id), status);
+        assert_eq!(files(&revision(sibling.id)), before);
+    }
+    assert_eq!(
+        catalog.publish_import(id).unwrap_err(),
+        ImportError::ImportNotPrepared
+    );
     assert_unpublished(&mut catalog, &plan, &[]);
 }
 
