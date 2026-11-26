@@ -525,6 +525,26 @@ fn valve_alias_from_the_registry_resolves_the_installed_tool() {
 }
 
 #[test]
+fn duplicate_runtime_spellings_do_not_hide_the_runtime() {
+    let layout = Layout::valve();
+    let second = layout.second_steamapps();
+    let valve = valve_tool(&second, VALVE_APP, VALVE_DIR);
+    let alias = layout.temp.path().join("runtime-library-alias");
+    symlink(&layout.library, &alias).unwrap();
+    layout.list_second_library(second.parent().unwrap(), Some(&alias));
+
+    let route = assert_valve_route(&layout, VALVE_APP, &valve);
+    assert_eq!(
+        route.runtime_dir.canonicalize().unwrap(),
+        layout
+            .steamapps
+            .join("common/SteamLinuxRuntime_4")
+            .canonicalize()
+            .unwrap(),
+    );
+}
+
+#[test]
 fn valve_discovery_uses_the_registry_app_id_and_manifest_directory() {
     let layout = Layout::valve();
     let alternate_app = 660001;
@@ -698,6 +718,44 @@ fn valve_verification_requires_the_runtime_sandbox_and_live_client_pipe() {
 }
 
 #[test]
+fn valve_verification_refuses_changed_runtime_declaration() {
+    let layout = Layout::valve();
+    let valve = valve_tool(&layout.second_steamapps(), VALVE_APP, VALVE_DIR);
+    let route = assert_valve_route(&layout, VALVE_APP, &valve);
+    assert_eq!(verify_proton_route(&route, &layout.probe), Ok(()));
+
+    let replacement_app = RUNTIME_APP + 1;
+    let replacement = layout.steamapps.join("common/Replacement Runtime");
+    installed_manifest(
+        &layout.steamapps,
+        replacement_app,
+        replacement_app,
+        "Replacement Runtime",
+    );
+    for executable in [RUNTIME_ENTRY_POINT, RUNTIME_SANDBOX] {
+        write_executable(&replacement.join(executable), "#!/bin/sh\nexit 0\n");
+    }
+    fs::write(
+        valve.join("toolmanifest.vdf"),
+        format!(
+            r#""manifest" {{ "version" "2" "commandline" "/proton %verb%" "require_tool_appid" "{replacement_app}" }}"#
+        ),
+    )
+    .unwrap();
+    assert_eq!(
+        assert_valve_route(&layout, VALVE_APP, &valve)
+            .runtime_dir
+            .canonicalize()
+            .unwrap(),
+        replacement.canonicalize().unwrap(),
+    );
+    assert_eq!(
+        verify_proton_route(&route, &layout.probe),
+        Err(ProtonError::RuntimeUnavailable),
+    );
+}
+
+#[test]
 fn valve_route_encoding_round_trips_and_rejects_unknown_or_extra_fields() {
     let layout = Layout::new();
     let custom = layout.discover().unwrap();
@@ -749,5 +807,20 @@ fn disabled_or_unreadable_appinfo_does_not_beat_a_custom_candidate() {
     assert_eq!(layout.discover(), Ok(route.clone()));
 
     fs::remove_dir_all(&route.tool_dir).unwrap();
+    assert_eq!(layout.discover(), Err(ProtonError::ToolCatalogUnusable));
+}
+
+#[test]
+fn malformed_appinfo_beats_unusable_config_info() {
+    let layout = Layout::valve();
+    fs::create_dir(layout.client.join("compatibilitytools.d/not-a-tool")).unwrap();
+    config_info(&layout, "not-a-tool");
+    assert_eq!(layout.discover(), Err(ProtonError::ConfigInfoUnusable));
+
+    fs::write(
+        layout.client.join("appcache/appinfo.vdf"),
+        0x0756_4429u32.to_le_bytes(),
+    )
+    .unwrap();
     assert_eq!(layout.discover(), Err(ProtonError::ToolCatalogUnusable));
 }
