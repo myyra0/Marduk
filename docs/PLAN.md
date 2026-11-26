@@ -284,6 +284,10 @@ private-view support follows without changing the parity target:
 If an intermediate release excludes a retained feature, record that scope explicitly and keep the missing capability tracked.
 Completion of an intermediate stage is not permission to silently discard deferred functionality.
 
+M2 was accepted by the owner with limitations on 2026-11-26 at `210df24`; the stated installed
+Linux/Windows real-game acceptance focus is not fully met. The accepted limitations are in
+[docs/m2/limitations.md](m2/limitations.md).
+
 M1 is accepted at `9418548` by a Sol whole-packet pass. The acceptance covers the M1 workflow on
 Linux tmpfs/Btrfs and Windows NTFS. It does not claim power-cut durability, a real Skyrim SE write,
 ext4, Btrfs cross-subvolume, an installed-shell write path or the Windows launched shell; those gaps
