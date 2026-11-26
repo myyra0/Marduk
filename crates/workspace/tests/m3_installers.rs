@@ -26,7 +26,6 @@ struct Fixture {
     app: PathBuf,
     workspace: Workspace,
     profile: String,
-    installation: String,
 }
 
 impl Fixture {
@@ -61,7 +60,6 @@ impl Fixture {
             app,
             workspace,
             profile,
-            installation,
         }
     }
 
@@ -174,13 +172,17 @@ fn fomod_with_image(path: &str, extra: &[(&[u8], &[u8])]) -> Vec<u8> {
       <plugin name="B"><files><file source="b.dds" destination="textures/choice.dds"/></files>
         <typeDescriptor><type name="Optional"/></typeDescriptor></plugin>
     </plugins></group>
-    <group name="Hidden" type="SelectAny"><plugins>
-      <plugin name="C">
-        <conditionFlags><flag name="never">on</flag></conditionFlags>
-        <files><file source="c.dds" destination="textures/hidden.dds"/></files>
-        <typeDescriptor><type name="Optional"/></typeDescriptor></plugin>
-    </plugins></group>
-  </optionalFileGroups></installStep></installSteps>
+  </optionalFileGroups></installStep>
+  <installStep name="Conditional">
+    <visible><flagDependency flag="missing" value="on"/></visible>
+    <optionalFileGroups>
+      <group name="Extra" type="SelectAny"><plugins>
+        <plugin name="C">
+          <files><file source="c.dds" destination="textures/conditional.dds"/></files>
+          <typeDescriptor><type name="Optional"/></typeDescriptor></plugin>
+      </plugins></group>
+    </optionalFileGroups>
+  </installStep></installSteps>
 </config>"#
     );
     let mut records = vec![
@@ -227,24 +229,10 @@ fn append(name: &str) -> Value {
     json!({ "kind": "append", "name": name })
 }
 
-fn replace(member: &str) -> Value {
-    json!({ "kind": "replace", "memberId": member })
-}
-
 fn preview(fixture: &mut Fixture, session: &Value, targets: Vec<Value>) -> Value {
     let session_id = session["sessionId"].as_str().unwrap().to_owned();
     let at = session["at"].as_str().unwrap().to_owned();
     ok(
-        &mut fixture.workspace,
-        "installer_preview",
-        json!({ "sessionId": session_id, "at": at, "targets": targets }),
-    )
-}
-
-fn preview_error(fixture: &mut Fixture, session: &Value, targets: Vec<Value>) -> Value {
-    let session_id = session["sessionId"].as_str().unwrap().to_owned();
-    let at = session["at"].as_str().unwrap().to_owned();
-    err(
         &mut fixture.workspace,
         "installer_preview",
         json!({ "sessionId": session_id, "at": at, "targets": targets }),
@@ -283,27 +271,6 @@ fn option(session: &Value, step: u16, group: u16, option: u16) -> &Value {
 
 fn file_rows(preview: &Value, child: usize) -> &Vec<Value> {
     preview["children"][child]["files"].as_array().unwrap()
-}
-
-fn append_import(fixture: &mut Fixture, archive: &Path, name: &str) {
-    let profile = fixture.profile.clone();
-    let at = fixture.token();
-    let prepared = ok(
-        &mut fixture.workspace,
-        "import_preview",
-        json!({
-            "archive": archive.to_str().unwrap(),
-            "profileId": profile,
-            "at": at,
-            "target": { "kind": "append", "name": name },
-        }),
-    );
-    let import_id = prepared["id"].as_str().unwrap().to_owned();
-    ok(
-        &mut fixture.workspace,
-        "import_apply",
-        json!({ "importId": import_id }),
-    );
 }
 
 #[test]
@@ -499,123 +466,81 @@ fn bain_selection_vets_packages_without_fomod_replay() {
 }
 
 #[test]
-fn exclusive_bundle_is_one_mod_not_two_children() {
+fn undeclared_bundle_is_refused() {
     let mut fixture = Fixture::new();
+    // No approved title/layout marker declares these `variant-` folders as a
+    // mutually exclusive bundle. This is a blocked variant, not an installer.
     let archive = fixture.archive(
-        "bundle.zip",
+        "undeclared-bundle.zip",
         &[
             Record::file(b"variant-a/textures/choice.dds", b"a\n"),
             Record::file(b"variant-b/textures/choice.dds", b"b\n"),
         ],
     );
-    let session = fixture.open(&archive);
-    assert_eq!(session["format"], json!("bundle"));
-    let session = update(&mut fixture, &session, [0, 0, 1], true);
-    let review = preview(&mut fixture, &session, vec![append("Bundle")]);
-    assert_eq!(review["children"].as_array().unwrap().len(), 1);
-    assert_eq!(
-        file_rows(&review, 0),
-        &vec![json!({
-            "source": "variant-b/textures/choice.dds",
-            "target": { "role": "data", "path": "textures/choice.dds" },
-            "sha256": SHA_B,
-            "len": 2,
-        })]
+    let revision = fixture.view()["profile"]["revision"].clone();
+    let profile = fixture.profile.clone();
+    let at = fixture.token();
+    let refused = err(
+        &mut fixture.workspace,
+        "installer_open",
+        json!({
+            "archive": archive.to_str().unwrap(),
+            "profileId": profile,
+            "at": at,
+        }),
     );
-
-    let before = fixture.view()["profile"]["revision"].clone();
-    let both = update(&mut fixture, &session, [0, 0, 0], true);
-    assert!(
-        both["violations"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|row| row["kind"] == json!("cardinality")),
-        "selecting both exclusive variants is invalid: {both}"
-    );
-    let refused = preview_error(&mut fixture, &both, vec![append("Bundle")]);
-    assert_eq!(code(&refused), Code::InvalidRequest.as_str());
-    assert_eq!(fixture.view()["profile"]["revision"], before);
+    assert_eq!(code(&refused), Code::UnsupportedInstaller.as_str());
+    assert_eq!(fixture.view()["profile"]["revision"], revision);
     assert_eq!(fixture.member_count(), 0);
+
+    // The established plain import path still owns an undeclared archive.
+    let prepared = ok(
+        &mut fixture.workspace,
+        "import_preview",
+        json!({
+            "archive": archive.to_str().unwrap(),
+            "profileId": profile,
+            "at": at,
+            "target": { "kind": "append", "name": "Undeclared bundle" },
+        }),
+    );
+    let import_id = prepared["id"].as_str().unwrap().to_owned();
+    ok(
+        &mut fixture.workspace,
+        "import_apply",
+        json!({ "importId": import_id }),
+    );
+    assert_eq!(fixture.member_count(), 1);
 }
 
 #[test]
-fn independent_children_report_partial_publication() {
+fn undeclared_multi_mod_is_refused() {
     let mut fixture = Fixture::new();
+    // No approved declaration marker exists for Data-root multi-folder
+    // packaging. This is a blocked variant, not three independent children.
     let archive = fixture.archive(
-        "multi.zip",
+        "undeclared-multi.zip",
         &[
             Record::file(b"A/textures/choice.dds", b"a\n"),
             Record::file(b"B/textures/choice.dds", b"b\n"),
             Record::file(b"C/textures/choice.dds", b"c\n"),
         ],
     );
-    let session = fixture.open(&archive);
-    assert_eq!(session["format"], json!("multi_mod"));
-    assert_eq!(
-        session["children"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|row| row["label"].as_str().unwrap())
-            .collect::<Vec<_>>(),
-        ["A", "B", "C"]
+    let revision = fixture.view()["profile"]["revision"].clone();
+    let profile = fixture.profile.clone();
+    let at = fixture.token();
+    let refused = err(
+        &mut fixture.workspace,
+        "installer_open",
+        json!({
+            "archive": archive.to_str().unwrap(),
+            "profileId": profile,
+            "at": at,
+        }),
     );
-
-    let prior = fixture.temp.path().join("prior.zip");
-    fs::write(
-        &prior,
-        ClassicZip::new(&[Record::file(b"textures/choice.dds", b"prior B\n")]).bytes,
-    )
-    .unwrap();
-    append_import(&mut fixture, &prior, "B");
-    let before = fixture.view();
-    let member = before["rows"][0]["memberId"].as_str().unwrap().to_owned();
-    let prior_mod = before["rows"][0]["modId"].as_str().unwrap().to_owned();
-    let prior_revision = before["profile"]["revision"].clone();
-
-    let review = preview(
-        &mut fixture,
-        &session,
-        vec![append("A"), replace(&member), append("C")],
-    );
-    let connection = rusqlite::Connection::open(fixture.app.join("catalog.sqlite3")).unwrap();
-    connection
-        .execute_batch(&format!(
-            "CREATE TRIGGER fail_b BEFORE UPDATE OF publication ON imports \
-             WHEN NEW.publication = 'intended' AND NEW.member_id = {member} \
-             BEGIN SELECT RAISE(ABORT, 'synthetic pre-commit refusal'); END;"
-        ))
-        .unwrap();
-    let applied = apply(&mut fixture, &review);
-    let children = applied["children"].as_array().unwrap();
-    assert_eq!(children.len(), 3);
-    assert_eq!(children[0]["outcome"]["status"], json!("complete"));
-    assert_eq!(children[1]["outcome"]["status"], json!("failed"));
-    assert_eq!(children[2]["outcome"]["status"], json!("unstarted"));
-    assert_eq!(children[1]["outcome"]["error"]["code"], json!("Storage"));
-    let a_mod = children[0]["outcome"]["modId"].as_str().unwrap();
-    assert_eq!(fixture.published(a_mod, "textures/choice.dds"), b"a\n");
-    assert_eq!(
-        fixture.published(&prior_mod, "textures/choice.dds"),
-        b"prior B\n"
-    );
-    assert_eq!(
-        fixture.view()["profile"]["revision"],
-        children[0]["outcome"]["revision"]
-    );
-    assert_ne!(fixture.view()["profile"]["revision"], prior_revision);
-
-    fixture.reopen();
-    let replay = apply(&mut fixture, &review);
-    assert_eq!(replay["children"], applied["children"]);
-    assert_eq!(fixture.member_count(), 2);
-
-    // Duplicate logical child destinations are refused at preview, before A.
-    let duplicate = preview_error(&mut fixture, &session, vec![append("Same"), append("Same")]);
-    assert_eq!(code(&duplicate), Code::TargetCollision.as_str());
-    assert_eq!(duplicate["detail"], json!({ "first": 0, "second": 1 }));
-    assert_eq!(fixture.member_count(), 2);
+    assert_eq!(code(&refused), Code::UnsupportedInstaller.as_str());
+    assert_eq!(fixture.view()["profile"]["revision"], revision);
+    assert_eq!(fixture.member_count(), 0);
 }
 
 #[test]
@@ -703,14 +628,22 @@ fn preview_image_cannot_escape_admitted_stage() {
     let before_revision = fixture.view()["profile"]["revision"].clone();
     let before_archive = read(&escape);
 
-    // A hidden option cannot be addressed even by its stable ID.
+    // C lives in a step whose unmet visible condition keeps it out of the
+    // evaluated view. Its stable ID cannot be addressed.
+    let conditional = json!({ "step": 1, "group": 0, "option": 0 });
+    assert!(
+        options(&escaped)
+            .iter()
+            .all(|row| row["id"] != conditional && row["label"] != json!("C")),
+        "the unmet visible condition keeps C out of the presented options: {escaped}"
+    );
     let hidden = err(
         &mut fixture.workspace,
         "installer_update",
         json!({
             "sessionId": escaped["sessionId"],
             "at": escaped["at"],
-            "option": { "step": 0, "group": 1, "option": 0 },
+            "option": { "step": 1, "group": 0, "option": 0 },
             "desired": true,
         }),
     );
