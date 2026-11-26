@@ -125,3 +125,72 @@ Proton runtime or Skyrim launch was used, so D-16 remains open and nothing is ma
 Not run: a packaged Skyrim SE Steam launch under a Valve-supplied Proton runtime, the real live Steam
 client handoff, and any native installed-game row. The synthetic suite does not close D-16 native
 availability.
+
+## X05.0: Windows packaged private-view baseline
+
+Executed on the disposable `win10-ltsc` VM at product HEAD
+`c3106b3fdec6e4026a66f731408417c00cf25a0f`, synced from `git archive` after removing `crates`.
+Host `x86_64-pc-windows-msvc`, MSVC 14.44.35207. The runtime came from the packaged Tauri resource
+directory `app/src-tauri/resources/usvfs` (the default proof path, not a source-tree copy).
+
+Artifacts and SHA-256 (read from the package `SHA256SUMS`, confirmed with `certutil`):
+
+| File | SHA-256 |
+|---|---|
+| `usvfs_x64.dll` | `1736d7ff7ff902fdf5b679094747f44a3dbc9084465281e66e52a16809fe9d21` |
+| `usvfs_proxy_x64.exe` | `5fa405548933c3f63f741278c07ff6d81f5a81b23bf332502415a8feea34fab9` |
+| `usvfs_x86.dll` | `47105d7bbe9e718ccdddd0d24e55016f275ac86b340226291e04e2478182aa5e` |
+| `usvfs_proxy_x86.exe` | `739360b0d8cfd3c91f6619c772d4a5f366bf74abf8c44fb60549d0423175dc69` |
+
+These match the connector's pinned digests. Caller/child coverage that actually executed: the managed
+proof child is built with `rustc` from `tests/fixtures/usvfs_child.rs` (x64) and installed as
+`SkyrimSE.exe`; `view_edit_changes_mod_and_captures_new_files` additionally starts a 32-bit
+`C:\Windows\SysWOW64\cmd.exe` child through the x86 proxy.
+
+### Results
+
+| Command | Result |
+|---|---|
+| `cargo test -p marduk-workspace --locked --test client_modes --test private_windows -- --ignored` | exit 0; `private_windows` 11 passed, 0 failed, 0 ignored in 22.38 s |
+| `cargo test -p marduk-workspace --locked --test client_modes --test private_windows` | exit 0; `client_modes` 3 passed; `private_windows` 3 passed, 11 ignored |
+| `cargo test -p marduk-platform --locked windows_usvfs` | exit 0; 3 passed, 1 ignored (`live_child_is_listed_as_a_participant`, needs the artifact path) |
+
+The 11 packaged cases that ran and passed:
+`attach_gate_refuses_a_child_the_runtime_never_registers`,
+`checked_mapping_failure_prevents_spawn`,
+`cut_before_exit_observation_blocks_cleanup`,
+`failed_hook_or_unsupported_child_does_not_succeed`,
+`launch_never_falls_back_to_unvirtualized`,
+`launch_refuses_a_profile_selection_change_after_preview`,
+`private_launch_refuses_foreign_marker`,
+`private_launch_refuses_physical_root`,
+`uncertain_spawn_is_not_replayed`,
+`view_capture_uses_launching_profile_after_restart`,
+`view_edit_changes_mod_and_captures_new_files`.
+
+Together these exercise expected view visibility for the modded winner, an in-place mod-file edit, an
+outside reader seeing clean bytes, profile-specific capture after restart, a refused unregistered child,
+a refused hook/missing runtime, no plain-launch fallback, and no spawn replay. No hardlink or Copy
+fallback was offered or used.
+
+### Diagnostic failure (not a frozen route case)
+
+`cargo test -p marduk-platform --locked windows_usvfs -- --include-ignored` with
+`MARDUK_USVFS_ARTIFACTS` set runs the x86 diagnostic `live_child_is_listed_as_a_participant`, which
+crashed the test process with `STATUS_ACCESS_VIOLATION` (`0xc0000005`) after printing:
+
+```
+ERROR: invalid argument {/d}
+#> process 6764 started with commandline: test_file_operations_x86.exe /d /s /c ping -n 6 127.0.0.1 > nul
+```
+
+The diagnostic passes shell arguments to `test_file_operations_x86.exe` as if it were `cmd.exe`. This
+is a defect in the diagnostic harness, not one of the eleven packaged route cases above, and it is
+recorded for X05 rather than worked around with a different backend.
+
+### Not run
+
+- `npm test -- src/transport/modes.test.ts` on the VM: Node/npm is not installed there. The same file
+  ran green on Linux (6/6); it is not a native Windows result.
+- A real installed game, real Steam library or installed tool through the packaged route. The M2
+  limitation row stays open; no route was inferred from these synthetic cases.
