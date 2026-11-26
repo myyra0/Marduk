@@ -38,7 +38,33 @@
 //! Limits: cache file 128 MiB, selected record 8 MiB, each string 1 MiB,
 //! 1,048,576 strings, nesting depth 32.
 
+use std::fs;
 use std::path::Path;
+
+/// The fixed `appinfo` record that lists compatibility-tool aliases.
+const REGISTRY_APP_ID: u32 = 891_390;
+
+const MAGIC_V41: u32 = 0x0756_4429;
+const MAGIC_V42: u32 = 0x0756_442A;
+
+const HEADER_V41_LEN: usize = 16;
+const HEADER_V42_LEN: usize = 44;
+/// v41 entry metadata: info state, last updated, PICS token, SHA-1, change
+/// number, binary SHA-1.
+const PREFIX_V41_LEN: usize = 60;
+/// A v42 data entry starts with the binary VDF's SHA-1.
+const PREFIX_V42_LEN: usize = 20;
+
+const MAX_CACHE: u64 = 128 * 1024 * 1024;
+const MAX_RECORD: usize = 8 * 1024 * 1024;
+const MAX_STRING: usize = 1024 * 1024;
+const MAX_STRINGS: u32 = 1024 * 1024;
+const MAX_DEPTH: u32 = 32;
+
+const TYPE_OBJECT: u8 = 0x00;
+const TYPE_STRING: u8 = 0x01;
+const TYPE_END: u8 = 0x08;
+const TYPE_END_ALT: u8 = 0x0B;
 
 /// Why an alias could not be read. Every case is a typed refusal; a caller
 /// never falls back to another record, another shard or a guessed tool.
@@ -55,15 +81,465 @@ pub(super) enum AppInfoError {
 
 /// Resolve the Valve tool app id an alias declares in record `891390`.
 ///
-/// The skeleton returns a non-matching value for every input so the frozen
-/// oracle below is assertion-red rather than a compile error.
+/// A present `appcache/appinfo/` directory is authoritative: only its shard
+/// for the registry record is read. The v41 cache is read only when that
+/// directory is absent.
 #[allow(dead_code)]
 pub(super) fn valve_tool_app_id(
     client_root: &Path,
     alias: &str,
 ) -> Result<Option<u32>, AppInfoError> {
-    let _ = (client_root, alias);
-    Err(AppInfoError::Unsupported)
+    let shard_directory = client_root.join("appcache/appinfo");
+    match fs::metadata(&shard_directory) {
+        Ok(metadata) if metadata.is_dir() => {
+            let shard = shard_index(REGISTRY_APP_ID);
+            let path = shard_directory.join(format!("appinfo_{shard:02x}.vdf"));
+            let Some(bytes) = read_source(&path)? else {
+                return Ok(None);
+            };
+            read_v42(&bytes, alias)
+        }
+        Ok(_) => read_v41_source(client_root, alias),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            read_v41_source(client_root, alias)
+        }
+        Err(_) => Err(AppInfoError::Io),
+    }
+}
+
+/// The low byte of the MurmurHash3 finalizer, as Steam shards v42 records.
+fn shard_index(app_id: u32) -> u8 {
+    let mut hash = app_id;
+    hash ^= hash >> 16;
+    hash = hash.wrapping_mul(0x85EB_CA6B);
+    hash ^= hash >> 13;
+    hash = hash.wrapping_mul(0xC2B2_AE35);
+    hash ^= hash >> 16;
+    hash as u8
+}
+
+/// Read one existing source. Absence is `Ok(None)`; a path that exists but
+/// cannot be read is `Io`; an oversized file is `Invalid`.
+fn read_source(path: &Path) -> Result<Option<Vec<u8>>, AppInfoError> {
+    let metadata = match fs::metadata(path) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(_) => return Err(AppInfoError::Io),
+    };
+    if metadata.len() > MAX_CACHE {
+        return Err(AppInfoError::Invalid);
+    }
+    fs::read(path).map(Some).map_err(|_| AppInfoError::Io)
+}
+
+fn read_v41_source(client_root: &Path, alias: &str) -> Result<Option<u32>, AppInfoError> {
+    let Some(bytes) = read_source(&client_root.join("appcache/appinfo.vdf"))? else {
+        return Ok(None);
+    };
+    read_v41(&bytes, alias)
+}
+
+fn read_v41(bytes: &[u8], alias: &str) -> Result<Option<u32>, AppInfoError> {
+    let header = bytes.get(..HEADER_V41_LEN).ok_or(AppInfoError::Invalid)?;
+    let magic = u32::from_le_bytes([header[0], header[1], header[2], header[3]]);
+    if magic != MAGIC_V41 {
+        return Err(AppInfoError::Unsupported);
+    }
+    let table_offset = i64_at(bytes, 8)?;
+    let table_offset = usize::try_from(table_offset).map_err(|_| AppInfoError::Invalid)?;
+    if table_offset < HEADER_V41_LEN {
+        return Err(AppInfoError::Invalid);
+    }
+
+    let mut position = HEADER_V41_LEN;
+    let mut registry: Option<&[u8]> = None;
+    loop {
+        let app_id = u32_at(bytes, position)?;
+        position += 4;
+        if app_id == 0 {
+            break;
+        }
+        let size = u32_at(bytes, position)? as usize;
+        position += 4;
+        let end = position.checked_add(size).ok_or(AppInfoError::Invalid)?;
+        let body = bytes.get(position..end).ok_or(AppInfoError::Invalid)?;
+        if app_id == REGISTRY_APP_ID {
+            if registry.is_some() {
+                return Err(AppInfoError::Invalid);
+            }
+            if !(PREFIX_V41_LEN..=MAX_RECORD).contains(&size) {
+                return Err(AppInfoError::Invalid);
+            }
+            registry = Some(body);
+        }
+        position = end;
+    }
+
+    let table = bytes.get(table_offset..).ok_or(AppInfoError::Invalid)?;
+    let count = u32_at(table, 0)?;
+    let (strings, _) = split_strings(&table[4..], count)?;
+
+    match registry {
+        Some(body) => read_registry_vdf(&body[PREFIX_V41_LEN..], &strings, alias),
+        None => Ok(None),
+    }
+}
+
+fn read_v42(bytes: &[u8], alias: &str) -> Result<Option<u32>, AppInfoError> {
+    let header = bytes.get(..HEADER_V42_LEN).ok_or(AppInfoError::Invalid)?;
+    let magic = u32::from_le_bytes([header[0], header[1], header[2], header[3]]);
+    if magic != MAGIC_V42 {
+        return Err(AppInfoError::Unsupported);
+    }
+
+    let index_size = u32_at(bytes, 20)? as usize;
+    let string_count = u32_at(bytes, 24)?;
+    let table_size = u32_at(bytes, 28)? as usize;
+    let data_size = u32_at(bytes, 32)? as usize;
+
+    let index_end = HEADER_V42_LEN
+        .checked_add(index_size)
+        .ok_or(AppInfoError::Invalid)?;
+    let table_end = index_end
+        .checked_add(table_size)
+        .ok_or(AppInfoError::Invalid)?;
+    let data_end = table_end
+        .checked_add(data_size)
+        .ok_or(AppInfoError::Invalid)?;
+    if data_end > bytes.len() {
+        return Err(AppInfoError::Invalid);
+    }
+
+    let table = bytes
+        .get(index_end..table_end)
+        .ok_or(AppInfoError::Invalid)?;
+    let (strings, used) = split_strings(table, string_count)?;
+    if used != table.len() {
+        return Err(AppInfoError::Invalid);
+    }
+
+    let mut position = HEADER_V42_LEN;
+    let mut registry: Option<(u32, u32)> = None;
+    while position < index_end {
+        let app_id = u32_at(bytes, position)?;
+        let offset = u32_at(bytes, position + 4)?;
+        let size = u32_at(bytes, position + 8)?;
+        let summary_size = u32_at(bytes, position + 12)? as usize;
+        position = position
+            .checked_add(16)
+            .and_then(|start| start.checked_add(summary_size))
+            .ok_or(AppInfoError::Invalid)?;
+        if position > index_end {
+            return Err(AppInfoError::Invalid);
+        }
+        if app_id == REGISTRY_APP_ID {
+            if registry.is_some() {
+                return Err(AppInfoError::Invalid);
+            }
+            registry = Some((offset, size));
+        }
+    }
+
+    let Some((offset, size)) = registry else {
+        return Ok(None);
+    };
+    let size = size as usize;
+    if !(PREFIX_V42_LEN..=MAX_RECORD).contains(&size) {
+        return Err(AppInfoError::Invalid);
+    }
+    let start = table_end
+        .checked_add(offset as usize)
+        .ok_or(AppInfoError::Invalid)?;
+    let end = start.checked_add(size).ok_or(AppInfoError::Invalid)?;
+    if end > data_end {
+        return Err(AppInfoError::Invalid);
+    }
+    let body = bytes
+        .get(start + PREFIX_V42_LEN..end)
+        .ok_or(AppInfoError::Invalid)?;
+    read_registry_vdf(body, &strings, alias)
+}
+
+/// Split `count` NUL-terminated UTF-8 strings from the front of `data` and
+/// report how many bytes they occupied.
+fn split_strings(data: &[u8], count: u32) -> Result<(Vec<&str>, usize), AppInfoError> {
+    if count > MAX_STRINGS {
+        return Err(AppInfoError::Invalid);
+    }
+    let count = count as usize;
+    // Every string occupies at least its terminator, so this bounds the
+    // allocation before the table is read.
+    if count > data.len() {
+        return Err(AppInfoError::Invalid);
+    }
+    let mut strings = Vec::with_capacity(count);
+    let mut position = 0;
+    for _ in 0..count {
+        let rest = &data[position..];
+        let window = &rest[..rest.len().min(MAX_STRING + 1)];
+        let length = window
+            .iter()
+            .position(|byte| *byte == 0)
+            .ok_or(AppInfoError::Invalid)?;
+        strings.push(std::str::from_utf8(&rest[..length]).map_err(|_| AppInfoError::Invalid)?);
+        position += length + 1;
+    }
+    Ok((strings, position))
+}
+
+fn parse_app_id(text: &str) -> Result<u32, AppInfoError> {
+    if text.is_empty() || !text.bytes().all(|byte| byte.is_ascii_digit()) {
+        return Err(AppInfoError::Invalid);
+    }
+    let value: u32 = text.parse().map_err(|_| AppInfoError::Invalid)?;
+    if value == 0 {
+        return Err(AppInfoError::Invalid);
+    }
+    Ok(value)
+}
+
+/// The inspected fields of the queried alias's declaration object.
+#[derive(Default)]
+struct Declaration<'a> {
+    app_id: Option<u32>,
+    from: Option<&'a str>,
+    to: Option<&'a str>,
+}
+
+struct Search<'a> {
+    alias: &'a str,
+    found: bool,
+    declaration: Declaration<'a>,
+}
+
+/// Which object of the record's `appinfo` tree is being parsed.
+#[derive(Clone, Copy)]
+enum Stage {
+    Appinfo,
+    Extended,
+    CompatTools,
+    Declaration,
+    Other,
+}
+
+struct Vdf<'a> {
+    data: &'a [u8],
+    position: usize,
+    strings: &'a [&'a str],
+}
+
+impl<'a> Vdf<'a> {
+    fn take(&mut self, length: usize) -> Result<&'a [u8], AppInfoError> {
+        let end = self
+            .position
+            .checked_add(length)
+            .ok_or(AppInfoError::Invalid)?;
+        let slice = self
+            .data
+            .get(self.position..end)
+            .ok_or(AppInfoError::Invalid)?;
+        self.position = end;
+        Ok(slice)
+    }
+
+    fn u8(&mut self) -> Result<u8, AppInfoError> {
+        Ok(self.take(1)?[0])
+    }
+
+    fn u32(&mut self) -> Result<u32, AppInfoError> {
+        let raw = self.take(4)?;
+        Ok(u32::from_le_bytes([raw[0], raw[1], raw[2], raw[3]]))
+    }
+
+    fn key(&mut self) -> Result<&'a str, AppInfoError> {
+        let index = self.u32()? as usize;
+        self.strings
+            .get(index)
+            .copied()
+            .ok_or(AppInfoError::Invalid)
+    }
+
+    fn text(&mut self) -> Result<&'a str, AppInfoError> {
+        let rest = &self.data[self.position..];
+        let window = &rest[..rest.len().min(MAX_STRING + 1)];
+        let length = window
+            .iter()
+            .position(|byte| *byte == 0)
+            .ok_or(AppInfoError::Invalid)?;
+        let text = std::str::from_utf8(&rest[..length]).map_err(|_| AppInfoError::Invalid)?;
+        self.position += length + 1;
+        Ok(text)
+    }
+
+    fn object(
+        &mut self,
+        depth: u32,
+        stage: Stage,
+        search: &mut Search<'a>,
+    ) -> Result<(), AppInfoError> {
+        if depth > MAX_DEPTH {
+            return Err(AppInfoError::Invalid);
+        }
+        loop {
+            let kind = self.u8()?;
+            if kind == TYPE_END || kind == TYPE_END_ALT {
+                return Ok(());
+            }
+            let key = self.key()?;
+            match stage {
+                Stage::Appinfo => {
+                    if kind == TYPE_OBJECT && key == "extended" {
+                        self.object(depth + 1, Stage::Extended, search)?;
+                    } else {
+                        self.value(kind, depth, search)?;
+                    }
+                }
+                Stage::Extended => {
+                    if kind == TYPE_OBJECT && key == "compat_tools" {
+                        self.object(depth + 1, Stage::CompatTools, search)?;
+                    } else {
+                        self.value(kind, depth, search)?;
+                    }
+                }
+                Stage::CompatTools => {
+                    if kind == TYPE_OBJECT {
+                        if key == search.alias {
+                            if search.found {
+                                return Err(AppInfoError::Invalid);
+                            }
+                            search.found = true;
+                            self.object(depth + 1, Stage::Declaration, search)?;
+                        } else {
+                            self.object(depth + 1, Stage::Other, search)?;
+                        }
+                    } else {
+                        self.value(kind, depth, search)?;
+                    }
+                }
+                Stage::Declaration => self.field(kind, key, depth, search)?,
+                Stage::Other => self.value(kind, depth, search)?,
+            }
+        }
+    }
+
+    /// Inspect one direct key of the queried alias's declaration object.
+    fn field(
+        &mut self,
+        kind: u8,
+        key: &str,
+        depth: u32,
+        search: &mut Search<'a>,
+    ) -> Result<(), AppInfoError> {
+        match key {
+            "appid" => {
+                if search.declaration.app_id.is_some() {
+                    return Err(AppInfoError::Invalid);
+                }
+                let app_id = match kind {
+                    TYPE_STRING => parse_app_id(self.text()?)?,
+                    0x02 => {
+                        let value = self.u32()?;
+                        if value == 0 || value > i32::MAX as u32 {
+                            return Err(AppInfoError::Invalid);
+                        }
+                        value
+                    }
+                    _ => return Err(AppInfoError::Invalid),
+                };
+                search.declaration.app_id = Some(app_id);
+                Ok(())
+            }
+            "from_oslist" => {
+                if kind == TYPE_STRING {
+                    search.declaration.from = Some(self.text()?);
+                    Ok(())
+                } else {
+                    self.value(kind, depth, search)
+                }
+            }
+            "to_oslist" => {
+                if kind == TYPE_STRING {
+                    search.declaration.to = Some(self.text()?);
+                    Ok(())
+                } else {
+                    self.value(kind, depth, search)
+                }
+            }
+            _ => self.value(kind, depth, search),
+        }
+    }
+
+    /// Parse one value whose contents are not inspected at this position.
+    fn value(&mut self, kind: u8, depth: u32, search: &mut Search<'a>) -> Result<(), AppInfoError> {
+        match kind {
+            TYPE_OBJECT => self.object(depth + 1, Stage::Other, search),
+            TYPE_STRING => {
+                self.text()?;
+                Ok(())
+            }
+            0x02 | 0x03 | 0x04 | 0x06 => {
+                self.take(4)?;
+                Ok(())
+            }
+            0x07 | 0x0A => {
+                self.take(8)?;
+                Ok(())
+            }
+            _ => Err(AppInfoError::Invalid),
+        }
+    }
+}
+
+/// Parse one record body as a single binary-VDF root object and resolve the
+/// queried alias's declaration from it.
+fn read_registry_vdf<'a>(
+    body: &'a [u8],
+    strings: &'a [&'a str],
+    alias: &'a str,
+) -> Result<Option<u32>, AppInfoError> {
+    let mut vdf = Vdf {
+        data: body,
+        position: 0,
+        strings,
+    };
+    // The body is exactly one root object holding the `appinfo` tree.
+    if vdf.u8()? != TYPE_OBJECT {
+        return Err(AppInfoError::Invalid);
+    }
+    if vdf.key()? != "appinfo" {
+        return Ok(None);
+    }
+    let mut search = Search {
+        alias,
+        found: false,
+        declaration: Declaration::default(),
+    };
+    vdf.object(1, Stage::Appinfo, &mut search)?;
+    if vdf.position != body.len() {
+        return Err(AppInfoError::Invalid);
+    }
+    if !search.found {
+        return Ok(None);
+    }
+    let declaration = search.declaration;
+    if declaration.from != Some("windows") || declaration.to != Some("linux") {
+        return Ok(None);
+    }
+    Ok(declaration.app_id)
+}
+
+fn u32_at(bytes: &[u8], at: usize) -> Result<u32, AppInfoError> {
+    let end = at.checked_add(4).ok_or(AppInfoError::Invalid)?;
+    let raw = bytes.get(at..end).ok_or(AppInfoError::Invalid)?;
+    Ok(u32::from_le_bytes([raw[0], raw[1], raw[2], raw[3]]))
+}
+
+fn i64_at(bytes: &[u8], at: usize) -> Result<i64, AppInfoError> {
+    let end = at.checked_add(8).ok_or(AppInfoError::Invalid)?;
+    let raw = bytes.get(at..end).ok_or(AppInfoError::Invalid)?;
+    Ok(i64::from_le_bytes([
+        raw[0], raw[1], raw[2], raw[3], raw[4], raw[5], raw[6], raw[7],
+    ]))
 }
 
 #[cfg(test)]
