@@ -18,6 +18,7 @@ import {
   parseListedInstallation,
   parseOperation,
   parseDiscarded,
+  parseOpened,
   parsePluginView,
   parsePrepared,
   parsePreview,
@@ -42,6 +43,8 @@ import {
   type LaunchRecord,
   type ModlistEdit,
   type Operation,
+  type OpenFolderTarget,
+  type Opened,
   type PhysicalMode,
   type Discarded,
   type ImportTarget,
@@ -85,6 +88,7 @@ export const COMMANDS = [
   'edit_modlist',
   'plugin_view',
   'plugin_edit',
+  'open_folder',
   'deploy_preview',
   'deploy_apply',
   'restore',
@@ -171,6 +175,8 @@ export interface WorkspaceTransport {
     at: Revision,
     entries: readonly PluginEditEntry[],
   ): Promise<Envelope<PluginView>>;
+  /** Open one registered folder; the request carries IDs, never a path. */
+  openFolder(target: OpenFolderTarget): Promise<Envelope<Opened>>;
   /** Physical review requires the installation's one supported mode. */
   deployPreview(
     atRevision: Revision,
@@ -322,6 +328,7 @@ export function createTauriTransport(
         { installationId, profileId, at, entries: [...entries] },
         parsePluginView,
       ),
+    openFolder: (target) => request('open_folder', { ...target }, parseOpened),
     deployPreview: async (atRevision, mode, settings) =>
       request(
         'deploy_preview',

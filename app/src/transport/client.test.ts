@@ -244,6 +244,48 @@ describe('Tauri transport', () => {
     });
   });
 
+  it('maps every folder-open target to registered IDs only', async () => {
+    const invoke = invokeReturning({ ok: true, result: { opened: true } });
+    const transport = createTauriTransport(invoke);
+
+    await transport.openFolder({ kind: 'library' });
+    await transport.openFolder({ kind: 'game', installationId: '9007199254740993' });
+    await transport.openFolder({
+      kind: 'profile',
+      installationId: '9007199254740993',
+      profileId: '9007199254740995',
+    });
+    await transport.openFolder({ kind: 'mod', modId: '9007199254741001' });
+    await transport.openFolder({
+      kind: 'settings',
+      installationId: '9007199254740993',
+      profileId: '9007199254740995',
+    });
+
+    expect(invoke).toHaveBeenNthCalledWith(1, 'open_folder', { kind: 'library' });
+    expect(invoke).toHaveBeenNthCalledWith(2, 'open_folder', {
+      kind: 'game',
+      installationId: '9007199254740993',
+    });
+    expect(invoke).toHaveBeenNthCalledWith(3, 'open_folder', {
+      kind: 'profile',
+      installationId: '9007199254740993',
+      profileId: '9007199254740995',
+    });
+    expect(invoke).toHaveBeenNthCalledWith(4, 'open_folder', {
+      kind: 'mod',
+      modId: '9007199254741001',
+    });
+    expect(invoke).toHaveBeenNthCalledWith(5, 'open_folder', {
+      kind: 'settings',
+      installationId: '9007199254740993',
+      profileId: '9007199254740995',
+    });
+    for (const [, args] of invoke.mock.calls) {
+      expect(args).not.toHaveProperty('path');
+    }
+  });
+
   it('passes no arguments to the picker commands', async () => {
     const invoke = invokeReturning(selectionFixture);
     const transport = createTauriTransport(invoke);

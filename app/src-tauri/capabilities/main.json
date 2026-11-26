@@ -27,6 +27,7 @@
     "allow-edit-modlist",
     "allow-plugin-view",
     "allow-plugin-edit",
+    "allow-open-folder",
     "allow-deploy-preview",
     "allow-deploy-apply",
     "allow-restore",

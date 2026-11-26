@@ -236,6 +236,19 @@ export type ImportTarget =
 
 export type Discarded = { discarded: true };
 
+/**
+ * A folder the backend may open. Every variant names registered IDs only; no
+ * path is representable here.
+ */
+export type OpenFolderTarget =
+  | { kind: 'library' }
+  | { kind: 'game'; installationId?: Id }
+  | { kind: 'profile'; installationId?: Id; profileId: Id }
+  | { kind: 'mod'; modId: Id }
+  | { kind: 'settings'; installationId: Id; profileId: Id };
+
+export type Opened = { opened: true };
+
 export type Prepared = {
   id: Id;
   profileId: Id;
@@ -819,6 +832,14 @@ export function parseDiscarded(value: unknown, field = 'discarded'): Discarded {
     throw new WireFormatError(`${field}.discarded: expected true`);
   }
   return { discarded: true };
+}
+
+export function parseOpened(value: unknown, field = 'opened'): Opened {
+  const opened = record(value, field);
+  if (opened.opened !== true) {
+    throw new WireFormatError(`${field}.opened: expected true`);
+  }
+  return { opened: true };
 }
 
 export function parsePrepared(value: unknown, field = 'prepared'): Prepared {

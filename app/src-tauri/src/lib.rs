@@ -69,6 +69,7 @@ pub fn run() {
             commands::edit_modlist,
             commands::plugin_view,
             commands::plugin_edit,
+            commands::open_folder,
             commands::deploy_preview,
             commands::deploy_apply,
             commands::restore,

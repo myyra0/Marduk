@@ -34,6 +34,7 @@ import type {
   Envelope,
   HeaderPatch,
   ListedInstallation,
+  OpenFolderTarget,
   PluginView,
   Preview,
   ProfileHeader,
@@ -204,6 +205,7 @@ function libraryFromView(view: ProfileView | undefined): ModDefinition[] {
     .filter((row) => row.kind === 'mod')
     .map((row) => ({
       id: row.memberId,
+      modId: row.modId ?? row.memberId,
       name: row.name || row.memberId,
       version: '',
       // The category menu is presentation-only and has no workspace field yet.
@@ -221,6 +223,7 @@ function libraryFromView(view: ProfileView | undefined): ModDefinition[] {
 function libraryFromSnapshot(status: WorkspaceStatus): ModDefinition[] {
   return (status.profile?.members ?? []).map((member) => ({
     id: member.id,
+    modId: member.modId,
     name: member.displayName || member.id,
     version: '',
     category: '—',
@@ -838,6 +841,10 @@ export function createTransportApi(transport: WorkspaceTransport): WorkspaceApi 
     async launch() {
       const launched = unwrapSession(await session.launch(), 'launch');
       return launched.state === null ? load() : renderState(launched.state);
+    },
+
+    async openFolder(target: OpenFolderTarget) {
+      resultOf(await transport.openFolder(target), 'open folder');
     },
 
     async saveSettings(next) {

@@ -149,6 +149,7 @@ export const DEFAULT_SETTINGS: Settings = {
 function libraryFrom(status: WorkspaceStatus): ModDefinition[] {
   return (status.profile?.members ?? []).map((member) => ({
     id: member.id,
+    modId: member.modId,
     name: member.displayName,
     version: '',
     category: '',

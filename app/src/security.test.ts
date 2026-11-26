@@ -93,6 +93,7 @@ describe('desktop capability surface', () => {
       'launch_status',
       'list_installations',
       'list_profiles',
+      'open_folder',
       'operation',
       'order',
       'pick_installation',
@@ -114,6 +115,7 @@ describe('desktop capability surface', () => {
     expect(rustCommands).toEqual(tsCommands);
     expect(handlerCommands).toEqual(tsCommands);
     expect(capabilityCommands).toEqual(tsCommands);
+    expect(tsCommands).toContain('open_folder');
   });
 
   it('scopes the capability to the one local window', () => {

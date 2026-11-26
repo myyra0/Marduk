@@ -307,6 +307,10 @@ export function createStubTransport(overrides: Partial<WorkspaceTransport> = {})
       record('plugin_view', { installationId, profileId });
       return { ok: true, result: currentPluginView };
     },
+    async openFolder(target) {
+      record('open_folder', { ...target });
+      return { ok: true, result: { opened: true } };
+    },
     async pluginEdit(installationId, profileId, at, entries: readonly PluginEditEntry[]) {
       record('plugin_edit', { installationId, profileId, at, entries: [...entries] });
       const enabledByName = new Map(entries.map((entry) => [entry.name, entry.enabled]));

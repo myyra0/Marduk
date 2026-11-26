@@ -11,6 +11,11 @@
 use std::fmt;
 use std::path::Path;
 
+#[cfg(any(target_os = "linux", windows, target_os = "macos"))]
+use std::process::{Command, Stdio};
+
+#[cfg(not(any(target_os = "linux", windows, target_os = "macos")))]
+use marduk_core::root_identity::UnsupportedReason;
 use marduk_core::root_identity::{GameLayout, RootError, RootIdentity, TargetObservation};
 use marduk_core::targets::RelativePath;
 
@@ -68,6 +73,46 @@ pub mod library_stage;
 pub mod native_proof;
 pub mod settings;
 pub mod steam;
+
+/// Ask the operating system's folder handler to show `path`.
+///
+/// The caller resolves and verifies the directory; this function accepts only
+/// an already-resolved path and never takes a path from user input. The opener
+/// is a fixed platform program with null stdio and no shell, and the child is
+/// spawned only after that resolution succeeds.
+pub fn open_folder(path: &Path) -> Result<(), RootError> {
+    #[cfg(target_os = "linux")]
+    {
+        spawn_folder("xdg-open", path)
+    }
+    #[cfg(windows)]
+    {
+        spawn_folder("explorer.exe", path)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        spawn_folder("open", path)
+    }
+    #[cfg(not(any(target_os = "linux", windows, target_os = "macos")))]
+    {
+        let _ = path;
+        Err(RootError::UnsupportedTarget(
+            UnsupportedReason::Configuration,
+        ))
+    }
+}
+
+#[cfg(any(target_os = "linux", windows, target_os = "macos"))]
+fn spawn_folder(program: &str, path: &Path) -> Result<(), RootError> {
+    Command::new(program)
+        .arg(path)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map(|_child| ())
+        .map_err(|_| RootError::Io)
+}
 
 /// Open an application-owned directory without following a final link or
 /// junction, creating it (and missing parents) only when it is absent.

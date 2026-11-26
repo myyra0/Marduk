@@ -10,7 +10,7 @@ import {
 import { Modal } from '../../ui/Modal';
 
 export function ProfilesScreen({ data }: { data: WorkspaceData }) {
-  const { api, mutate, toast } = useWorkspace();
+  const { api, mutate, openFolder, toast } = useWorkspace();
   const [creating, setCreating] = useState(false);
   const [name, setName] = useState('');
   const [confirmDelete, setConfirmDelete] = useState(false);
@@ -132,6 +132,22 @@ export function ProfilesScreen({ data }: { data: WorkspaceData }) {
             <div className="row">
               <button type="button" className="btn btn--sm" onClick={() => void clone()}>
                 Clone
+              </button>
+              <button
+                type="button"
+                className="btn btn--sm"
+                onClick={() =>
+                  void openFolder(
+                    {
+                      kind: 'profile',
+                      profileId: profile.id,
+                      installationId: data.activeInstallationId || undefined,
+                    },
+                    'the profile folder',
+                  )
+                }
+              >
+                Open profile folder
               </button>
               <button
                 type="button"

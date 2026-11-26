@@ -193,7 +193,7 @@ function ConflictsPanel({
 }
 
 function PluginsPanel({ data }: { data: WorkspaceData }) {
-  const { api, mutate, toast } = useWorkspace();
+  const { api, mutate, openFolder, toast } = useWorkspace();
   const [selectedId, setSelectedId] = useState<string | null>(data.plugins[0]?.id ?? null);
   const selected = data.plugins.find((plugin) => plugin.id === selectedId) ?? data.plugins[0];
   const warnings = data.plugins.filter((plugin) => plugin.missingMaster !== null).length;
@@ -245,6 +245,24 @@ function PluginsPanel({ data }: { data: WorkspaceData }) {
           </p>
         </div>
         <div className="row" style={{ gap: 2 }}>
+          <button
+            type="button"
+            className="btn btn--icon btn--ghost"
+            aria-label="Open settings folder"
+            disabled={data.activeInstallationId === '' || data.activeProfileId === ''}
+            onClick={() =>
+              void openFolder(
+                {
+                  kind: 'settings',
+                  installationId: data.activeInstallationId,
+                  profileId: data.activeProfileId,
+                },
+                'the settings folder',
+              )
+            }
+          >
+            <Icon name="folder" size={12} />
+          </button>
           <button
             type="button"
             className="btn btn--icon btn--ghost"

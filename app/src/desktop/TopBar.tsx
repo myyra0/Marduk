@@ -40,11 +40,14 @@ type Props = {
 };
 
 export function TopBar({ data, actions, search, onSearch, selectedCount }: Props) {
-  const { api, mutate, toast } = useWorkspace();
+  const { api, mutate, openFolder, toast } = useWorkspace();
   const searchInput = useRef<HTMLInputElement>(null);
   const installation =
     data.installations.find((entry) => entry.id === data.activeInstallationId) ??
     data.installations[0];
+  const gameInstallation = data.installations.find(
+    (entry) => entry.id === data.activeInstallationId,
+  );
   const profile = activeProfile(data);
   const deployed = deployedProfile(data);
   const settings = data.settings;
@@ -97,10 +100,27 @@ export function TopBar({ data, actions, search, onSearch, selectedCount }: Props
             };
             return (
               <>
-                <MenuItem onClick={() => run(() => toast('Opening folders is not wired yet.'))}>
+                <MenuItem
+                  onClick={() =>
+                    run(() => void openFolder({ kind: 'library' }, 'the library folder'))
+                  }
+                >
                   Open library folder
                 </MenuItem>
-                <MenuItem onClick={() => run(() => toast('Opening folders is not wired yet.'))}>
+                <MenuItem
+                  disabled={gameInstallation === undefined}
+                  onClick={() =>
+                    run(() =>
+                      void openFolder(
+                        {
+                          kind: 'game',
+                          installationId: gameInstallation?.id,
+                        },
+                        'the game folder',
+                      ),
+                    )
+                  }
+                >
                   Open game folder
                 </MenuItem>
                 <MenuSeparator />

@@ -48,6 +48,8 @@ export type Installation = {
 
 export type ModDefinition = {
   id: string;
+  /** Catalog mod identity; `id` is the profile member identity. */
+  modId: string;
   name: string;
   version: string;
   /** Category shown in the row; independent of the separator. */

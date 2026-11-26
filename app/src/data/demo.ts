@@ -44,7 +44,7 @@ const INSTALLATIONS: Installation[] = [
   },
 ];
 
-const LIBRARY: ModDefinition[] = [
+const LIBRARY: Omit<ModDefinition, 'modId'>[] = [
   {
     id: 'ussep',
     name: 'Unofficial Skyrim Special Edition Patch',
@@ -624,7 +624,7 @@ const SETTINGS: Settings = {
 
 export function initialWorkspace(): WorkspaceData {
   return {
-    library: LIBRARY.map((mod) => ({ ...mod, files: [...mod.files] })),
+    library: LIBRARY.map((mod) => ({ ...mod, modId: mod.id, files: [...mod.files] })),
     conflicts: CONFLICTS.map((file) => ({ ...file, candidates: [...file.candidates] })),
     profiles: PROFILES.map((profile) => ({
       ...profile,

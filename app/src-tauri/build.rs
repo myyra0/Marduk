@@ -26,6 +26,7 @@ fn main() {
             "edit_modlist",
             "plugin_view",
             "plugin_edit",
+            "open_folder",
             "deploy_preview",
             "deploy_apply",
             "restore",

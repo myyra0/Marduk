@@ -591,6 +591,34 @@ impl Catalog {
         self.profile_directory(&registration)
     }
 
+    /// The installation one registered profile belongs to.
+    pub fn profile_installation_id(&self, profile_id: u64) -> Result<u64, ImportError> {
+        Ok(self.registration(profile_id)?.installation_id)
+    }
+
+    /// The verified directory of one registered mod folder.
+    pub fn mod_path_for(&self, mod_id: u64) -> Result<PathBuf, ImportError> {
+        let identity: Vec<u8> = self
+            .connection
+            .query_row(
+                "SELECT directory_identity FROM mods WHERE id = ?1",
+                [sql_id(mod_id)?],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(storage_error)?
+            .ok_or(ImportError::TargetUnavailable)?;
+        let path = self.root.join(MODS_DIR).join(mod_id.to_string());
+        let expected =
+            crate::operation_journal::decode_root(&identity).map_err(|_| ImportError::Storage)?;
+        let actual = marduk_platform::effects::directory_identity(&path)
+            .map_err(|_| ImportError::TargetUnavailable)?;
+        if actual != expected {
+            return Err(ImportError::TargetUnavailable);
+        }
+        Ok(path)
+    }
+
     /// The exact bytes of the profile's `loadorder.txt`.
     pub fn read_loadorder(&mut self, profile_id: u64) -> Result<Vec<u8>, ImportError> {
         let directory = self.profile_path_for(profile_id)?;

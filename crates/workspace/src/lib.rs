@@ -226,6 +226,7 @@ pub enum Op {
     LaunchStatus,
     LaunchCleanup,
     LaunchDiscard,
+    OpenFolder,
 }
 
 /// One client request: `{op,args}`. Each handler decodes only its own args.
@@ -718,6 +719,13 @@ pub struct Discarded {
     pub discarded: bool,
 }
 
+/// A resolved, registered folder handed to the platform opener.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Opened {
+    pub opened: bool,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Prepared {
@@ -919,6 +927,9 @@ pub struct Workspace {
     proof_capture_failure: std::sync::atomic::AtomicBool,
     /// Proof seam: run immediately before a public effect.
     proof_before_effect: Option<fn()>,
+    /// Proof seam: record resolved folder opens instead of launching a file
+    /// manager.
+    proof_folder_opens: Option<Vec<PathBuf>>,
     /// The launch target the proof lane selects instead of the game definition.
     game_target: Option<GameTarget>,
     /// Explicit Steam client roots and evidence for the proof lane.
@@ -982,6 +993,7 @@ impl Workspace {
             proof_settings: BTreeMap::new(),
             proof_capture_failure: std::sync::atomic::AtomicBool::new(false),
             proof_before_effect: None,
+            proof_folder_opens: None,
             game_target: None,
             steam_clients: None,
             steam_probe: None,
@@ -1210,6 +1222,10 @@ impl Workspace {
             Op::LaunchDiscard => {
                 let args: LaunchIdArgs = decode(request.args)?;
                 Ok(json(self.launch_discard(args)?)?)
+            }
+            Op::OpenFolder => {
+                let args: OpenFolderArgs = decode(request.args)?;
+                Ok(json(self.open_folder(args)?)?)
             }
         }
     }
@@ -2424,6 +2440,127 @@ impl Workspace {
         Ok(managed)
     }
 
+    /// Resolve one registered folder and hand it to the platform opener.
+    ///
+    /// No request carries a path: every arm starts from the catalog root or a
+    /// registered installation/profile/mod identity, re-verifies it, and
+    /// refuses before the opener is called.
+    fn open_folder(&mut self, args: OpenFolderArgs) -> Result<Opened, WireError> {
+        let OpenFolderArgs {
+            kind,
+            installation_id,
+            profile_id,
+            mod_id,
+        } = args;
+        let path = match kind {
+            OpenFolderKind::Library => {
+                if installation_id.is_some() || profile_id.is_some() || mod_id.is_some() {
+                    return Err(WireError::new(Code::InvalidRequest));
+                }
+                openable_directory(self.catalog.root().join("mods"))?
+            }
+            OpenFolderKind::Game => {
+                if profile_id.is_some() || mod_id.is_some() {
+                    return Err(WireError::new(Code::InvalidRequest));
+                }
+                let selected = self.folder_installation(installation_id.as_deref())?;
+                openable_directory(selected.locator)?
+            }
+            OpenFolderKind::Profile => {
+                if mod_id.is_some() {
+                    return Err(WireError::new(Code::InvalidRequest));
+                }
+                let profile_id = profile_id.ok_or_else(|| WireError::new(Code::InvalidRequest))?;
+                let selected = self.folder_installation(installation_id.as_deref())?;
+                let profile = parse_id(&profile_id)?;
+                self.require_profile_owner(&selected, profile)?;
+                let path = self
+                    .catalog
+                    .profile_path_for(profile)
+                    .map_err(folder_import_error)?;
+                openable_directory(path)?
+            }
+            OpenFolderKind::Mod => {
+                if installation_id.is_some() || profile_id.is_some() {
+                    return Err(WireError::new(Code::InvalidRequest));
+                }
+                let mod_id = mod_id.ok_or_else(|| WireError::new(Code::InvalidRequest))?;
+                let path = self
+                    .catalog
+                    .mod_path_for(parse_id(&mod_id)?)
+                    .map_err(folder_import_error)?;
+                openable_directory(path)?
+            }
+            OpenFolderKind::Settings => {
+                if mod_id.is_some() {
+                    return Err(WireError::new(Code::InvalidRequest));
+                }
+                let installation_id =
+                    installation_id.ok_or_else(|| WireError::new(Code::InvalidRequest))?;
+                let profile_id = profile_id.ok_or_else(|| WireError::new(Code::InvalidRequest))?;
+                let selected = self.folder_installation(Some(&installation_id))?;
+                let profile = parse_id(&profile_id)?;
+                self.require_profile_owner(&selected, profile)?;
+                let active = self
+                    .journal
+                    .active_profile(&selected.data)
+                    .map_err(deploy_error)?;
+                if selected.active_generation.is_some() && active == Some(ProfileId::new(profile)) {
+                    let game = game(&selected.game_key)?;
+                    let directory = self
+                        .settings_plugin_dir_for(selected.id, selected.steamapps.as_deref(), game)
+                        .ok_or_else(full_settings_unsupported)?;
+                    openable_directory(directory)?
+                } else {
+                    let path = self
+                        .catalog
+                        .profile_path_for(profile)
+                        .map_err(folder_import_error)?;
+                    openable_directory(path)?
+                }
+            }
+        };
+        if let Some(opens) = self.proof_folder_opens.as_mut() {
+            opens.push(path);
+        } else {
+            marduk_platform::open_folder(&path).map_err(root_error)?;
+        }
+        Ok(Opened { opened: true })
+    }
+
+    fn folder_installation(
+        &mut self,
+        installation_id: Option<&str>,
+    ) -> Result<SelectedInstallation, WireError> {
+        let selected = self
+            .journal
+            .selected_installation()
+            .map_err(deploy_error)?
+            .ok_or_else(|| WireError::new(Code::TargetUnavailable))?;
+        if let Some(raw) = installation_id {
+            if parse_id(raw)? != selected.id {
+                return Err(WireError::new(Code::InvalidRequest));
+            }
+        }
+        Ok(selected)
+    }
+
+    fn require_profile_owner(
+        &self,
+        selected: &SelectedInstallation,
+        profile: u64,
+    ) -> Result<(), WireError> {
+        if self
+            .catalog
+            .profile_installation_id(profile)
+            .map_err(import_error)?
+            != selected.id
+        {
+            return Err(WireError::new(Code::InvalidRequest));
+        }
+        Ok(())
+    }
+
     fn deploy_preview(
         &mut self,
         revision: ProfileRevision,
@@ -3045,6 +3182,18 @@ impl Workspace {
         self.proof_before_effect = Some(hook);
     }
 
+    /// Record resolved folder opens instead of launching a file manager.
+    #[doc(hidden)]
+    pub fn proof_record_folder_opens(&mut self) {
+        self.proof_folder_opens = Some(Vec::new());
+    }
+
+    /// The paths the proof lane would have opened, in request order.
+    #[doc(hidden)]
+    pub fn proof_opened_folders(&self) -> Option<&[PathBuf]> {
+        self.proof_folder_opens.as_deref()
+    }
+
     /// Select the launch target for a synthetic fixture. Production always uses
     /// the game definition; the proof lane keeps the native route covered with
     /// an inert executable.
@@ -3382,6 +3531,25 @@ struct PluginEditArgs {
     profile_id: String,
     at: String,
     entries: Vec<PluginEntryArgs>,
+}
+
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum OpenFolderKind {
+    Library,
+    Game,
+    Profile,
+    Mod,
+    Settings,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct OpenFolderArgs {
+    kind: OpenFolderKind,
+    installation_id: Option<String>,
+    profile_id: Option<String>,
+    mod_id: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -4118,6 +4286,30 @@ fn deploy_error(error: DeployError) -> WireError {
         DeployError::NoActiveDeployment => WireError::new(Code::NoActiveDeployment),
         DeployError::Io => WireError::new(Code::Io),
     }
+}
+
+/// A folder-open lookup refuses unknown identities and unavailable registered
+/// paths without exposing storage internals.
+fn folder_import_error(error: ImportError) -> WireError {
+    match error {
+        ImportError::UnknownProfile => WireError::new(Code::InvalidRequest),
+        ImportError::TargetUnavailable | ImportError::Storage => {
+            WireError::new(Code::TargetUnavailable)
+        }
+        other => import_error(other),
+    }
+}
+
+/// A registered folder is an existing ordinary directory. A missing, linked or
+/// non-directory target is a refusal, never a path that the opener could follow.
+fn openable_directory(path: PathBuf) -> Result<PathBuf, WireError> {
+    let metadata =
+        fs::symlink_metadata(&path).map_err(|_| WireError::new(Code::TargetUnavailable))?;
+    let file_type = metadata.file_type();
+    if file_type.is_symlink() || !file_type.is_dir() {
+        return Err(WireError::new(Code::TargetUnavailable));
+    }
+    Ok(path)
 }
 
 fn root_error(error: RootError) -> WireError {

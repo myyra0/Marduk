@@ -1,4 +1,9 @@
-import type { ClientDeploySettings, Operation, Preview } from '../transport/wire';
+import type {
+  ClientDeploySettings,
+  OpenFolderTarget,
+  Operation,
+  Preview,
+} from '../transport/wire';
 import type {
   DownloadStatus,
   Settings,
@@ -35,6 +40,7 @@ export interface WorkspaceApi {
   restore(): Promise<WorkspaceData>;
   recover(): Promise<WorkspaceData>;
   launch(): Promise<WorkspaceData>;
+  openFolder(target: OpenFolderTarget): Promise<void>;
   saveSettings(settings: Settings): Promise<WorkspaceData>;
   addMod(name: string, source?: 'archive'): Promise<WorkspaceData>;
   installDownload(id: string): Promise<WorkspaceData>;

@@ -23,7 +23,7 @@ export function ContextMenu({
   onInfo: () => void;
   onConflicts: () => void;
 }) {
-  const { api, mutate, toast } = useWorkspace();
+  const { api, mutate, openFolder, toast } = useWorkspace();
   const [categories, setCategories] = useState(false);
   const [confirmRemove, setConfirmRemove] = useState(false);
   const [editor, setEditor] = useState<'rename' | 'notes' | null>(null);
@@ -115,6 +115,15 @@ export function ContextMenu({
               }}
             >
               Information
+            </MenuItem>
+            <MenuItem
+              disabled={row.pinned}
+              onClick={() => {
+                void openFolder({ kind: 'mod', modId: row.mod.modId }, 'the mod folder');
+                close();
+              }}
+            >
+              Open folder
             </MenuItem>
             <MenuSeparator />
             <MenuItem

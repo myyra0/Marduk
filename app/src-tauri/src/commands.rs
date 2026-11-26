@@ -4,9 +4,9 @@ use std::sync::mpsc;
 
 use marduk_workspace::{
     Code, Envelope, InstallationScan, LaunchDiscard, LaunchIntent, LaunchRecord,
-    ListedInstallation, Op, Operation, PluginView, Prepared, Preview, ProfileHeader, ProfileView,
-    Progress, Purpose, RemovedProfile, Request, RestoreResult, SelectionId, Snapshot, WireError,
-    Workspace, WorkspaceStatus,
+    ListedInstallation, Op, Opened, Operation, PluginView, Prepared, Preview, ProfileHeader,
+    ProfileView, Progress, Purpose, RemovedProfile, Request, RestoreResult, SelectionId, Snapshot,
+    WireError, Workspace, WorkspaceStatus,
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -289,6 +289,28 @@ pub fn plugin_edit(
             "entries": entries,
         }),
     ))
+}
+
+#[tauri::command(async)]
+pub fn open_folder(
+    kind: String,
+    installation_id: Option<String>,
+    profile_id: Option<String>,
+    mod_id: Option<String>,
+    state: State<'_, DesktopState>,
+) -> Envelope<Opened> {
+    let mut args = serde_json::Map::new();
+    args.insert("kind".to_owned(), Value::String(kind));
+    if let Some(value) = installation_id {
+        args.insert("installationId".to_owned(), Value::String(value));
+    }
+    if let Some(value) = profile_id {
+        args.insert("profileId".to_owned(), Value::String(value));
+    }
+    if let Some(value) = mod_id {
+        args.insert("modId".to_owned(), Value::String(value));
+    }
+    state.dispatch(Request::new(Op::OpenFolder, Value::Object(args)))
 }
 
 #[tauri::command(async)]

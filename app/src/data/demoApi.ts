@@ -8,7 +8,12 @@ import type {
 import { activeProfile, modRows, resolvedConflicts } from './model';
 import type { WorkspaceApi } from './api';
 import { initialWorkspace } from './demo';
-import type { ClientDeploySettings, Operation, Preview } from '../transport/wire';
+import type {
+  ClientDeploySettings,
+  OpenFolderTarget,
+  Operation,
+  Preview,
+} from '../transport/wire';
 
 const copy = (data: WorkspaceData): WorkspaceData => structuredClone(data);
 
@@ -339,6 +344,10 @@ export function createDemoApi(seed: WorkspaceData = initialWorkspace()): Workspa
       return commit(copy(current));
     },
 
+    async openFolder(_target: OpenFolderTarget) {
+      // The in-memory demo has no catalog or platform opener.
+    },
+
     async restore() {
       const next = copy(current);
       for (const profile of next.profiles) {
@@ -360,6 +369,7 @@ export function createDemoApi(seed: WorkspaceData = initialWorkspace()): Workspa
       const startsEnabled = !current.settings.importNewModsDisabled;
       next.library.push({
         id,
+        modId: id,
         name: name.trim(),
         version: '1.0',
         category: 'Uncategorized',
@@ -395,6 +405,7 @@ export function createDemoApi(seed: WorkspaceData = initialWorkspace()): Workspa
         const modId = nextId('imported', next);
         next.library.push({
           id: modId,
+          modId,
           name: modName,
           version: '1.0',
             category: 'Uncategorized',
@@ -504,6 +515,7 @@ export function createDemoApi(seed: WorkspaceData = initialWorkspace()): Workspa
       const startsEnabled = !current.settings.importNewModsDisabled;
       next.library.push({
         id,
+        modId: id,
         name: 'Captured output',
         version: '1.0',
         category: 'Generated',

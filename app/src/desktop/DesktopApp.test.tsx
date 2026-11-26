@@ -17,6 +17,17 @@ async function renderWorkspace() {
   await screen.findByRole('listbox', { name: /mods, low priority to high priority/i });
 }
 
+async function renderTransportWorkspace() {
+  const stub = createStubTransport({
+    async status() {
+      return { ok: true, result: { ...fixtureStatus(), pending: null } };
+    },
+  });
+  render(<DesktopApp api={createTransportApi(stub.transport)} />);
+  await screen.findByRole('option', { name: /Weather overhaul/i });
+  return stub;
+}
+
 describe('desktop workspace', () => {
   it('shows the conflicts for the selected mod', async () => {
     const user = userEvent.setup();
@@ -393,6 +404,105 @@ describe('desktop workspace', () => {
       ).toBeDefined(),
     );
     expect(await screen.findByText(/full/)).toBeInTheDocument();
+  });
+
+  it('opens the library and game folders through registered IDs', async () => {
+    const user = userEvent.setup();
+    const stub = await renderTransportWorkspace();
+
+    await user.click(screen.getByRole('button', { name: 'Edit' }));
+    await user.click(screen.getByRole('menuitem', { name: 'Open library folder' }));
+    await waitFor(() =>
+      expect(stub.calls.find((call) => call.command === 'open_folder')).toEqual({
+        command: 'open_folder',
+        args: { kind: 'library' },
+      }),
+    );
+
+    await user.click(screen.getByRole('button', { name: 'Edit' }));
+    await user.click(screen.getByRole('menuitem', { name: 'Open game folder' }));
+    await waitFor(() =>
+      expect(
+        stub.calls.filter((call) => call.command === 'open_folder').at(-1),
+      ).toEqual({
+        command: 'open_folder',
+        args: { kind: 'game', installationId: '9007199254740993' },
+      }),
+    );
+    expect(await screen.findByText(/Opened the game folder/)).toBeInTheDocument();
+  });
+
+  it('opens the active profile folder from the Profiles screen', async () => {
+    const user = userEvent.setup();
+    const stub = await renderTransportWorkspace();
+
+    await user.click(screen.getByRole('button', { name: 'Active profile' }));
+    await user.click(screen.getByRole('menuitem', { name: 'Manage profiles' }));
+    await user.click(await screen.findByRole('button', { name: 'Open profile folder' }));
+
+    await waitFor(() =>
+      expect(stub.calls.find((call) => call.command === 'open_folder')).toEqual({
+        command: 'open_folder',
+        args: {
+          kind: 'profile',
+          installationId: '9007199254740993',
+          profileId: '9007199254740995',
+        },
+      }),
+    );
+  });
+
+  it('opens the mod folder from the context menu', async () => {
+    const user = userEvent.setup();
+    const stub = await renderTransportWorkspace();
+
+    fireEvent.contextMenu(screen.getByRole('option', { name: /Weather overhaul/i }));
+    await user.click(await screen.findByRole('menuitem', { name: 'Open folder' }));
+
+    await waitFor(() =>
+      expect(stub.calls.find((call) => call.command === 'open_folder')).toEqual({
+        command: 'open_folder',
+        args: { kind: 'mod', modId: '9007199254741003' },
+      }),
+    );
+  });
+
+  it('opens the settings folder from the plugin header', async () => {
+    const user = userEvent.setup();
+    const stub = await renderTransportWorkspace();
+
+    await user.click(screen.getByRole('tab', { name: 'Plugins' }));
+    await user.click(screen.getByRole('button', { name: 'Open settings folder' }));
+
+    await waitFor(() =>
+      expect(stub.calls.find((call) => call.command === 'open_folder')).toEqual({
+        command: 'open_folder',
+        args: {
+          kind: 'settings',
+          installationId: '9007199254740993',
+          profileId: '9007199254740995',
+        },
+      }),
+    );
+  });
+
+  it('shows a typed refusal when a folder cannot be opened', async () => {
+    const user = userEvent.setup();
+    const stub = createStubTransport({
+      async status() {
+        return { ok: true, result: { ...fixtureStatus(), pending: null } };
+      },
+      async openFolder() {
+        return { ok: false, error: { code: 'TargetUnavailable' } };
+      },
+    });
+    render(<DesktopApp api={createTransportApi(stub.transport)} />);
+    await screen.findByRole('option', { name: /Weather overhaul/i });
+
+    await user.click(screen.getByRole('button', { name: 'Edit' }));
+    await user.click(screen.getByRole('menuitem', { name: 'Open library folder' }));
+
+    expect(await screen.findByText(/open folder: TargetUnavailable/)).toBeInTheDocument();
   });
 
   it('renders transport data and performs a real enabled-bit edit', async () => {

@@ -11,6 +11,7 @@ import {
 
 import type { WorkspaceApi } from './api';
 import type { Settings, WorkspaceData } from './model';
+import type { OpenFolderTarget } from '../transport/wire';
 
 type Tone = 'info' | 'error';
 
@@ -25,6 +26,7 @@ type WorkspaceContextValue = {
   api: WorkspaceApi;
   busy: boolean;
   mutate: (action: () => Promise<WorkspaceData>) => Promise<WorkspaceData | null>;
+  openFolder: (target: OpenFolderTarget, label: string) => Promise<void>;
   toasts: Toast[];
   toast: (message: string, tone?: Tone) => void;
   dismissToast: (id: number) => void;
@@ -126,9 +128,24 @@ export function WorkspaceProvider({
     [toast],
   );
 
+  const openFolder = useCallback(
+    async (target: OpenFolderTarget, label: string) => {
+      try {
+        await api.openFolder(target);
+        toast(`Opened ${label}.`);
+      } catch (error) {
+        toast(
+          error instanceof Error ? error.message : 'The folder could not be opened.',
+          'error',
+        );
+      }
+    },
+    [api, toast],
+  );
+
   const value = useMemo(
-    () => ({ data, api, busy, mutate, toasts, toast, dismissToast }),
-    [data, api, busy, mutate, toasts, toast, dismissToast],
+    () => ({ data, api, busy, mutate, openFolder, toasts, toast, dismissToast }),
+    [data, api, busy, mutate, openFolder, toasts, toast, dismissToast],
   );
 
   return <WorkspaceContext.Provider value={value}>{children}</WorkspaceContext.Provider>;
