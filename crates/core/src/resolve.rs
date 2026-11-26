@@ -56,13 +56,13 @@ pub enum ResolveError {
 /// Canonical comparison identity: root role plus ASCII-lowercased components.
 /// It is not a native filesystem identity.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
-struct CanonicalTarget {
+pub(crate) struct CanonicalTarget {
     root: u8,
     components: Vec<String>,
 }
 
 impl CanonicalTarget {
-    fn of(target: &TargetFile) -> Self {
+    pub(crate) fn of(target: &TargetFile) -> Self {
         Self {
             root: target.root.canonical_key(),
             components: target

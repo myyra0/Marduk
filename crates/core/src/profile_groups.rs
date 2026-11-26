@@ -24,6 +24,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use sha2::{Digest, Sha256};
 
 use crate::ids::{MemberId, ModId, ProfileId, ProfileRevision};
+use crate::resolve::CanonicalTarget;
 use crate::targets::TargetFile;
 
 /// One row's identity across profiles: the profile and the row inside it.
@@ -237,10 +238,20 @@ pub fn compose_group(group: &GroupSpec, members: &[GroupSource]) -> Result<Group
     }
 
     let mut entries = Vec::with_capacity(placed.len());
+    let mut occurrences: BTreeMap<(ModId, ProfileId), usize> = BTreeMap::new();
+    for (key, row) in &placed {
+        *occurrences.entry((row.mod_id, key.profile)).or_default() += 1;
+    }
     for (key, row) in &placed {
         let (owner, owner_enabled) = primary[&row.mod_id];
         let is_owner = *key == owner;
-        if !is_owner && key.profile != owner.profile {
+        // A losing profile folds its single occurrence into the merged row. If
+        // it lists the ModId more than once, every row stays addressable rather
+        // than hiding one behind the merge.
+        let losing_duplicate = !is_owner
+            && key.profile != owner.profile
+            && occurrences[&(row.mod_id, key.profile)] > 1;
+        if !is_owner && key.profile != owner.profile && !losing_duplicate {
             continue;
         }
         let enabled = if is_owner { owner_enabled } else { row.enabled };
@@ -261,18 +272,17 @@ pub fn compose_group(group: &GroupSpec, members: &[GroupSource]) -> Result<Group
     }
 
     // Only an enabled, present entry can claim a target; the last eligible one
-    // in merged order wins, as with ordinary profile order.
-    let mut winners: BTreeMap<(String, String), GroupWinner> = BTreeMap::new();
+    // in merged order wins, as with ordinary profile order. The canonical key is
+    // shared with the file resolver, so case aliases collapse to one winner
+    // while the winning spelling is preserved.
+    let mut winners: BTreeMap<CanonicalTarget, GroupWinner> = BTreeMap::new();
     for entry in &entries {
         if entry.status != GroupEntryStatus::Active {
             continue;
         }
         for file in &entry.files {
             winners.insert(
-                (
-                    file.root.as_str().to_owned(),
-                    file.relative.as_str().to_owned(),
-                ),
+                CanonicalTarget::of(file),
                 GroupWinner {
                     target: file.clone(),
                     owner: entry.owner,
