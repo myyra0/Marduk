@@ -40,18 +40,17 @@ use marduk_core::targets::{RootRole, TargetFile};
 use marduk_platform::library_stage::NativeStage;
 use marduk_platform::{GateError, WriterGate, WriterGuard};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
-#[cfg(test)]
 use sha2::{Digest, Sha256};
 
 use crate::mod_folders::{MODS_DIR, ModFolderError, ModInventory};
 use crate::profile_files::{
-    Document, GROUP_FILE, LOADORDER_FILE, MODLIST_FILE, ModlistDocument, PROFILE_FILE,
-    PROFILES_DIR, ProfileDocument, ProfileFileError, Row, StagedProfileDir, read_modlist,
-    read_profile, revision_token, validate_name, write_modlist, write_profile,
+    Document, GROUP_FILE, LOADORDER_FILE, MODLIST_FILE, ModlistDocument, PENDING_TRANSFER_FILE,
+    PROFILE_FILE, PROFILES_DIR, ProfileDocument, ProfileFileError, Row, StagedProfileDir,
+    read_modlist, read_profile, revision_token, validate_name, write_modlist, write_profile,
 };
 use crate::profile_groups::{
     GroupMemberKeyRecord, GroupRecord, MoveMethod, PendingTransfer, ProfileTransferKind,
-    ProfileTransferPlan, ProfileTransferRequest, TransferApply, TransferBoundary,
+    ProfileTransferPlan, ProfileTransferRequest, TransferApply, TransferBoundary, reviewed_scope,
 };
 
 #[cfg(test)]
@@ -652,6 +651,7 @@ impl Catalog {
         if current.at != expected_at {
             return Err(ProfileEditError::StalePlan);
         }
+        self.require_unlocked(&registration)?;
         self.validate_group_members(registration.installation_id, member_profile_ids)
             .map_err(group_edit_error)?;
         // Every member source is read before the group document is written, so
@@ -746,6 +746,7 @@ impl Catalog {
         let source_directory = self
             .profile_directory(&source_registration)
             .map_err(|_| ProfileEditError::Storage)?;
+        self.require_unlocked(&source_registration)?;
         let (_, source_modlist, _, digest) =
             crate::profile_files::read_members(&source_directory).map_err(edit_file_error)?;
         let source_row = source_modlist
@@ -770,6 +771,14 @@ impl Catalog {
         if target_registration.installation_id != source_registration.installation_id {
             return Err(ProfileEditError::InvalidRequest);
         }
+        if self
+            .group_document(&target_registration)
+            .map_err(group_edit_error)?
+            .is_some()
+        {
+            return Err(ProfileEditError::InvalidRequest);
+        }
+        self.require_unlocked(&target_registration)?;
         let target_directory = self
             .profile_directory(&target_registration)
             .map_err(|_| ProfileEditError::Storage)?;
@@ -788,7 +797,7 @@ impl Catalog {
         // needs it readable when it publishes the checked copy.
         self.mod_path_for(*mod_id)
             .map_err(|_| ProfileEditError::Storage)?;
-        Ok(ProfileTransferPlan {
+        let mut plan = ProfileTransferPlan {
             kind: request.kind,
             source_profile: request.source_profile,
             source_member: request.source_member,
@@ -805,7 +814,10 @@ impl Catalog {
             notes: notes.clone(),
             url: url.clone(),
             properties: properties.clone(),
-        })
+            scope: crate::profile_groups::PlanScope::ZERO,
+        };
+        plan.scope = reviewed_scope(&plan);
+        Ok(plan)
     }
 
     /// Apply one reviewed transfer.
@@ -813,15 +825,15 @@ impl Catalog {
     /// A Link adds a row sharing the exact source `ModId`. A Copy allocates a
     /// fresh `ModId` and publishes a checked copied folder before membership. A
     /// Move does the reviewed Link or Copy and then removes the exact source
-    /// row. For a Move the durable [`PendingTransfer`] is written after the
-    /// target row is published and before source removal, so an interrupted
-    /// second step returns [`TransferApply::TargetCommittedSourcePending`] with
-    /// both rows still present. No step deletes backing payload.
+    /// row. For a Move the durable [`PendingTransfer`] is written before target
+    /// membership is published, so an interrupted publish or a refused source
+    /// removal is reconciled from that exact intent. No step deletes backing
+    /// payload.
     pub fn apply_profile_transfer(
         &mut self,
         plan: &ProfileTransferPlan,
     ) -> Result<TransferApply, ProfileEditError> {
-        self.proof_apply_profile_transfer(plan, |_| Ok(()))
+        self.run_profile_transfer(plan, &mut |_| Ok(()))
     }
 
     #[doc(hidden)]
@@ -830,7 +842,18 @@ impl Catalog {
         plan: &ProfileTransferPlan,
         mut at_boundary: impl FnMut(TransferBoundary) -> Result<(), ProfileEditError>,
     ) -> Result<TransferApply, ProfileEditError> {
+        self.run_profile_transfer(plan, &mut at_boundary)
+    }
+
+    fn run_profile_transfer(
+        &mut self,
+        plan: &ProfileTransferPlan,
+        boundary: &mut dyn FnMut(TransferBoundary) -> Result<(), ProfileEditError>,
+    ) -> Result<TransferApply, ProfileEditError> {
         let _guard = self.lock_edit()?;
+        if plan.scope != reviewed_scope(plan) {
+            return Err(ProfileEditError::StalePlan);
+        }
         let source_registration = self.edit_registration(plan.source_profile)?;
         let source_directory = self
             .profile_directory(&source_registration)
@@ -852,6 +875,16 @@ impl Catalog {
         }
 
         let target_registration = self.edit_registration(plan.target_profile)?;
+        if target_registration.installation_id != source_registration.installation_id {
+            return Err(ProfileEditError::StalePlan);
+        }
+        if self
+            .group_document(&target_registration)
+            .map_err(group_edit_error)?
+            .is_some()
+        {
+            return Err(ProfileEditError::InvalidRequest);
+        }
         let target_directory = self
             .profile_directory(&target_registration)
             .map_err(|_| ProfileEditError::Storage)?;
@@ -859,6 +892,8 @@ impl Catalog {
         if target_modlist.at != plan.target_at {
             return Err(ProfileEditError::StalePlan);
         }
+        self.require_unlocked(&source_registration)?;
+        self.require_unlocked(&target_registration)?;
         let insert_at = match plan.before_member {
             None => target_modlist.value.rows.len(),
             Some(before) => target_modlist
@@ -869,37 +904,29 @@ impl Catalog {
                 .ok_or(ProfileEditError::StalePlan)?,
         };
 
-        let mod_id = match plan.kind {
+        let copy_source = match plan.kind {
+            ProfileTransferKind::Copy
+            | ProfileTransferKind::Move {
+                method: MoveMethod::Copy,
+            } => Some(
+                self.mod_path_for(plan.source_mod)
+                    .map_err(|_| ProfileEditError::Storage)?,
+            ),
             ProfileTransferKind::Link
             | ProfileTransferKind::Move {
                 method: MoveMethod::Link,
             } => {
                 self.mod_path_for(plan.source_mod)
                     .map_err(|_| ProfileEditError::Storage)?;
-                plan.source_mod
-            }
-            ProfileTransferKind::Copy
-            | ProfileTransferKind::Move {
-                method: MoveMethod::Copy,
-            } => {
-                let source_folder = self
-                    .mod_path_for(plan.source_mod)
-                    .map_err(|_| ProfileEditError::Storage)?;
-                let allocated = allocate(&mut self.connection, "mod", 0)
-                    .map_err(|_| ProfileEditError::Storage)?;
-                self.create_mod_folder(allocated)
-                    .map_err(|_| ProfileEditError::Storage)?;
-                let target_folder = self
-                    .mod_path_for(allocated)
-                    .map_err(|_| ProfileEditError::Storage)?;
-                copy_mod_payload(&source_folder, &target_folder, &mut || {
-                    at_boundary(TransferBoundary::CopyFileWritten).map_err(|_| ImportError::Io)
-                })
-                .map_err(|_| ProfileEditError::Storage)?;
-                allocated
+                None
             }
         };
-
+        let new_mod = match copy_source {
+            Some(_) => Some(
+                allocate(&mut self.connection, "mod", 0).map_err(|_| ProfileEditError::Storage)?,
+            ),
+            None => None,
+        };
         let floor = target_modlist
             .value
             .rows
@@ -909,6 +936,36 @@ impl Catalog {
             .unwrap_or(0);
         let member_id = allocate(&mut self.connection, "member", floor)
             .map_err(|_| ProfileEditError::Storage)?;
+        let mod_id = new_mod.unwrap_or(plan.source_mod);
+        let is_move = matches!(plan.kind, ProfileTransferKind::Move { .. });
+
+        // Persist the exact intent before publishing target membership. A cut
+        // after this point is reconciled from the receipt, never re-copied.
+        let receipt = if is_move {
+            let record = PendingTransfer {
+                source_profile: plan.source_profile,
+                source_member: plan.source_member,
+                source_revision: plan.source_revision,
+                target_profile: plan.target_profile,
+                target_member: member_id,
+                target_mod: mod_id,
+            };
+            self.append_pending(&target_directory, &record)?;
+            Some(record)
+        } else {
+            None
+        };
+        if let (Some(source_folder), Some(id)) = (copy_source.as_deref(), new_mod) {
+            if let Err(error) = self.publish_copied_mod(id, source_folder, boundary) {
+                if let Some(record) = &receipt {
+                    // Nothing was published: the intent cannot be completed and
+                    // is removed rather than adopted on the next open.
+                    let _ = self.remove_pending(&target_directory, record);
+                }
+                return Err(error);
+            }
+        }
+
         let mut next = target_modlist.value.clone();
         next.rows.insert(
             insert_at,
@@ -923,44 +980,34 @@ impl Catalog {
             },
         );
         write_modlist(&target_directory, &target_modlist.at, &next).map_err(edit_file_error)?;
+        boundary(TransferBoundary::TargetPublished)?;
 
-        if !matches!(plan.kind, ProfileTransferKind::Move { .. }) {
+        if !is_move {
             return self
                 .profile_view(plan.target_profile)
                 .map(TransferApply::Complete)
                 .map_err(|_| ProfileEditError::Storage);
         }
-        at_boundary(TransferBoundary::TargetPublished)?;
-
-        // The target row is committed. Record it before touching the source, so
-        // a refused or interrupted source removal leaves an exact receipt.
-        let pending = PendingTransfer {
-            source_profile: plan.source_profile,
-            source_member: plan.source_member,
-            source_revision: plan.source_revision,
-            target_profile: plan.target_profile,
-            target_member: member_id,
-            target_mod: mod_id,
-        };
-        self.append_pending(&target_directory, &pending)?;
+        let receipt = receipt.expect("a Move wrote its receipt");
 
         let mut source_next = source_modlist;
         source_next
             .rows
             .retain(|row| row.member_id() != plan.source_member);
-        match at_boundary(TransferBoundary::BeforeSourceRemoval).and_then(|()| {
-            write_modlist(&source_directory, &source_at, &source_next).map_err(edit_file_error)
-        }) {
+        if boundary(TransferBoundary::BeforeSourceRemoval).is_err() {
+            return Ok(TransferApply::TargetCommittedSourcePending(receipt));
+        }
+        match write_modlist(&source_directory, &source_at, &source_next) {
             Ok(_) => {
-                at_boundary(TransferBoundary::SourceRemoved)?;
-                self.remove_pending(&target_directory, &pending)?;
+                boundary(TransferBoundary::SourceRemoved)?;
+                self.remove_pending(&target_directory, &receipt)?;
                 self.profile_view(plan.target_profile)
                     .map(TransferApply::Complete)
                     .map_err(|_| ProfileEditError::Storage)
             }
             // Both a refused and an unconfirmed source write keep the record:
             // finish reconciles from exact membership instead of copying again.
-            Err(_) => Ok(TransferApply::TargetCommittedSourcePending(pending)),
+            Err(_) => Ok(TransferApply::TargetCommittedSourcePending(receipt)),
         }
     }
 
@@ -983,10 +1030,10 @@ impl Catalog {
 
     /// Finish a committed Move by removing its exact source row.
     ///
-    /// The recorded target row must be present in exact registered membership;
-    /// otherwise the record is reconciled away and the call is `StalePlan`
-    /// without copying again. A source document whose token is not the recorded
-    /// one is `StalePlan` and keeps the record. On success the source row is
+    /// The persisted receipt is required first. A recorded target row that is
+    /// absent is reconciled away as `StalePlan` without copying again; a source
+    /// row already removed completes and clears the receipt; a changed source
+    /// token keeps the receipt and is `StalePlan`. On success the source row is
     /// removed, the record is discarded, and the target view is returned.
     pub fn finish_profile_transfer(
         &mut self,
@@ -997,6 +1044,14 @@ impl Catalog {
         let target_directory = self
             .profile_directory(&target_registration)
             .map_err(|_| ProfileEditError::Storage)?;
+        // A discarded or already-cleaned Move must never remove a source row.
+        let receipt = crate::profile_files::read_pending(&target_directory)
+            .map_err(edit_file_error)?
+            .ok_or(ProfileEditError::StalePlan)?;
+        if !receipt.value.iter().any(|record| record == pending) {
+            return Err(ProfileEditError::StalePlan);
+        }
+
         let target_view = self
             .profile_view(pending.target_profile)
             .map_err(|_| ProfileEditError::Storage)?;
@@ -1012,13 +1067,11 @@ impl Catalog {
         let source_directory = self
             .profile_directory(&source_registration)
             .map_err(|_| ProfileEditError::Storage)?;
+        self.require_unlocked(&source_registration)?;
         let (_, source_modlist, source_at, digest) =
             crate::profile_files::read_members(&source_directory).map_err(edit_file_error)?;
-        let source_revision =
-            ProfileRevision::from_bytes(revision_token(pending.source_profile, &digest));
-        if source_revision != pending.source_revision {
-            return Err(ProfileEditError::StalePlan);
-        }
+        // A previous attempt already removed the reviewed row: the target is
+        // confirmed and the move is complete even though the token moved.
         if !source_modlist
             .rows
             .iter()
@@ -1026,6 +1079,11 @@ impl Catalog {
         {
             self.remove_pending(&target_directory, pending)?;
             return Ok(target_view);
+        }
+        let source_revision =
+            ProfileRevision::from_bytes(revision_token(pending.source_profile, &digest));
+        if source_revision != pending.source_revision {
+            return Err(ProfileEditError::StalePlan);
         }
         let mut next = source_modlist;
         next.rows
@@ -1082,6 +1140,70 @@ impl Catalog {
         }
         crate::profile_files::write_pending(directory, Some(&current.at), &records)
             .map_err(edit_file_error)?;
+        Ok(())
+    }
+
+    /// A profile lock is a write refusal even though it never changes the
+    /// modlist token a transfer plan binds.
+    fn require_unlocked(&self, registration: &Registration) -> Result<(), ProfileEditError> {
+        let directory = self
+            .profile_directory(registration)
+            .map_err(|_| ProfileEditError::Storage)?;
+        let document = read_profile(&directory).map_err(edit_file_error)?;
+        if document.value.locked {
+            return Err(ProfileEditError::ProfileLocked);
+        }
+        Ok(())
+    }
+
+    /// Stage, check and publish one copied mod folder, then register it. A
+    /// failure before publication removes the private staging folder, so no
+    /// partial mod is visible or registered and a retry starts clean.
+    fn publish_copied_mod(
+        &mut self,
+        id: u64,
+        source: &Path,
+        boundary: &mut dyn FnMut(TransferBoundary) -> Result<(), ProfileEditError>,
+    ) -> Result<(), ProfileEditError> {
+        let mods = marduk_platform::open_private_child_directory(&self.root_handle, MODS_DIR)
+            .map_err(|_| ProfileEditError::Storage)?;
+        let mods_path = self.root.join(MODS_DIR);
+        let final_path = mods_path.join(id.to_string());
+        if std::fs::symlink_metadata(&final_path).is_ok() {
+            return Err(ProfileEditError::Storage);
+        }
+        let name = format!(".{id}.{}.copy", crate::profile_files::nonce());
+        let staging_path = mods_path.join(&name);
+        std::fs::create_dir(&staging_path).map_err(|_| ProfileEditError::Storage)?;
+        if let Err(error) = copy_mod_payload(source, &staging_path, &mut || {
+            boundary(TransferBoundary::CopyFileWritten)
+        }) {
+            let _ = std::fs::remove_dir_all(&staging_path);
+            return Err(error);
+        }
+        if marduk_platform::effects::move_directory_noreplace(
+            &mods,
+            &name,
+            &mods,
+            &id.to_string(),
+            &staging_path,
+            &final_path,
+        )
+        .is_err()
+        {
+            let _ = std::fs::remove_dir_all(&staging_path);
+            return Err(ProfileEditError::Storage);
+        }
+        marduk_platform::effects::sync_bound_directory(&mods, &mods_path)
+            .map_err(|_| ProfileEditError::Storage)?;
+        let identity = crate::profile_files::directory_identity(&final_path)
+            .map_err(|_| ProfileEditError::Storage)?;
+        self.connection
+            .execute(
+                "INSERT INTO mods (id, directory_identity) VALUES (?1, ?2)",
+                params![sql_id(id).map_err(|_| ProfileEditError::Storage)?, identity],
+            )
+            .map_err(|_| ProfileEditError::Storage)?;
         Ok(())
     }
 
@@ -1512,40 +1634,32 @@ impl Catalog {
         if private.is_some() {
             return Ok(true);
         }
-        self.group_names_profile(profile_id)
+        let installation_id = self.registration(profile_id)?.installation_id;
+        self.named_by_group_or_pending(profile_id, installation_id)
     }
 
-    /// Whether any registered group's `group.toml` names this profile.
-    fn group_names_profile(&self, profile_id: u64) -> Result<bool, ImportError> {
-        let mut statement = self
-            .connection
-            .prepare(
-                "SELECT id, installation_id, directory_identity, is_default \
-                 FROM profiles WHERE removed = 0",
-            )
-            .map_err(storage_error)?;
-        let rows = statement
-            .query_map([], |row| {
-                Ok((
-                    row.get::<_, i64>(0)?,
-                    row.get::<_, i64>(1)?,
-                    row.get::<_, Vec<u8>>(2)?,
-                    row.get::<_, i64>(3)?,
-                ))
-            })
-            .map_err(storage_error)?;
-        for row in rows {
-            let (id, installation_id, identity, is_default) = row.map_err(storage_error)?;
-            let registration = Registration {
-                id: u64::try_from(id).map_err(|_| ImportError::Storage)?,
-                installation_id: u64::try_from(installation_id)
-                    .map_err(|_| ImportError::Storage)?,
-                directory_identity: identity,
-                is_default: is_default == 1,
-            };
-            if self
-                .group_document(&registration)?
+    /// Whether a group or a pending Move receipt of this installation names the
+    /// profile. Documents of other installations are never read here.
+    fn named_by_group_or_pending(
+        &self,
+        profile_id: u64,
+        installation_id: u64,
+    ) -> Result<bool, ImportError> {
+        for registration in self.registrations(installation_id)? {
+            let directory = self.profile_directory(&registration)?;
+            if crate::profile_files::read_group(&directory)
+                .map_err(profile_error)?
                 .is_some_and(|document| document.value.members.contains(&profile_id))
+            {
+                return Ok(true);
+            }
+            if crate::profile_files::read_pending(&directory)
+                .map_err(profile_error)?
+                .is_some_and(|document| {
+                    document.value.iter().any(|record| {
+                        record.source_profile == profile_id || record.target_profile == profile_id
+                    })
+                })
             {
                 return Ok(true);
             }
@@ -3379,9 +3493,11 @@ fn copy_profile_extras(source: &Path, staged: &StagedProfileDir) -> Result<(), P
             .into_string()
             .map_err(|_| ProfileFileError::Io)?;
         if matches!(name.as_str(), PROFILE_FILE | MODLIST_FILE | LOADORDER_FILE)
+            || name == PENDING_TRANSFER_FILE
             || name.starts_with('.')
         {
-            // Document pre-images are never part of a copied profile.
+            // Document pre-images and another profile's pending Move receipt are
+            // never part of a copied profile.
             continue;
         }
         let metadata = std::fs::symlink_metadata(entry.path()).map_err(|_| ProfileFileError::Io)?;
@@ -3804,7 +3920,6 @@ fn stream_error(selection: OutputSelection, error: std::io::Error, index: usize)
     }
 }
 
-#[cfg(test)]
 fn hash_file(path: &Path) -> std::io::Result<([u8; 32], u64)> {
     let mut file = File::open(path)?;
     let mut hasher = Sha256::new();
@@ -3823,51 +3938,39 @@ fn hash_file(path: &Path) -> std::io::Result<([u8; 32], u64)> {
     Ok((hasher.finalize().into(), total))
 }
 
-/// Publish one checked copy of a mod folder. The destination exists and is
-/// registered already; every copied file is reread and compared by digest, and
-/// the source folder is never modified.
+/// Publish one checked copy of a mod folder into a private staging directory.
+/// Every copied file is reread and compared by digest, and the source folder is
+/// never modified.
 fn copy_mod_payload(
     source: &Path,
     target: &Path,
-    after_file: &mut impl FnMut() -> Result<(), ImportError>,
-) -> Result<(), ImportError> {
-    for entry in std::fs::read_dir(source).map_err(|_| ImportError::Io)? {
-        let entry = entry.map_err(|_| ImportError::Io)?;
+    after_file: &mut dyn FnMut() -> Result<(), ProfileEditError>,
+) -> Result<(), ProfileEditError> {
+    for entry in std::fs::read_dir(source).map_err(|_| ProfileEditError::Storage)? {
+        let entry = entry.map_err(|_| ProfileEditError::Storage)?;
         let from = entry.path();
         let to = target.join(entry.file_name());
-        let kind = entry.file_type().map_err(|_| ImportError::Io)?;
+        let kind = entry.file_type().map_err(|_| ProfileEditError::Storage)?;
         if kind.is_dir() {
-            std::fs::create_dir(&to).map_err(|_| ImportError::Io)?;
+            std::fs::create_dir(&to).map_err(|_| ProfileEditError::Storage)?;
             copy_mod_payload(&from, &to, after_file)?;
         } else if kind.is_file() {
-            std::fs::copy(&from, &to).map_err(|_| ImportError::Io)?;
-            if file_digest(&from)? != file_digest(&to)? {
-                return Err(ImportError::Io);
+            std::fs::copy(&from, &to).map_err(|_| ProfileEditError::Storage)?;
+            if hash_file(&from).map_err(|_| ProfileEditError::Storage)?
+                != hash_file(&to).map_err(|_| ProfileEditError::Storage)?
+            {
+                return Err(ProfileEditError::Storage);
             }
+            File::open(&to)
+                .and_then(|file| file.sync_all())
+                .map_err(|_| ProfileEditError::Storage)?;
             after_file()?;
         } else {
-            return Err(ImportError::Io);
+            return Err(ProfileEditError::Storage);
         }
     }
-    marduk_platform::effects::sync_directory(target).map_err(|_| ImportError::Io)?;
+    marduk_platform::effects::sync_directory(target).map_err(|_| ProfileEditError::Storage)?;
     Ok(())
-}
-
-fn file_digest(path: &Path) -> Result<([u8; 32], u64), ImportError> {
-    use sha2::{Digest, Sha256};
-    let mut file = File::open(path).map_err(|_| ImportError::Io)?;
-    let mut hasher = Sha256::new();
-    let mut total = 0u64;
-    let mut buffer = [0u8; 64 * 1024];
-    loop {
-        let read = file.read(&mut buffer).map_err(|_| ImportError::Io)?;
-        if read == 0 {
-            break;
-        }
-        total = total.checked_add(read as u64).ok_or(ImportError::Io)?;
-        hasher.update(&buffer[..read]);
-    }
-    Ok((hasher.finalize().into(), total))
 }
 
 fn is_published(connection: &Connection, id: ImportId) -> Result<bool, ImportError> {

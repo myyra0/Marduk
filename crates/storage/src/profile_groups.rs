@@ -34,6 +34,7 @@ use std::path::Path;
 
 use marduk_core::ids::ProfileRevision;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
 use crate::library::{ProfileHeaderRecord, ProfileViewRecord};
 use crate::profile_files::ProfileFileError;
@@ -108,6 +109,63 @@ pub struct ProfileTransferPlan {
     pub notes: String,
     pub url: String,
     pub properties: BTreeMap<String, String>,
+    /// Opaque digest of every reviewed field above, so a plan whose scope or
+    /// row metadata changed after review is refused rather than applied.
+    pub(crate) scope: PlanScope,
+}
+
+/// The reviewed plan's own fingerprint. Opaque; compare it, never derive scope
+/// from it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PlanScope([u8; 32]);
+
+impl PlanScope {
+    pub(crate) const ZERO: Self = Self([0u8; 32]);
+}
+
+/// Recompute the fingerprint of a plan's reviewed fields (everything except the
+/// stored fingerprint itself).
+pub(crate) fn reviewed_scope(plan: &ProfileTransferPlan) -> PlanScope {
+    let mut hasher = Sha256::new();
+    hasher.update(b"marduk-profile-transfer-plan-v1");
+    hasher.update([match plan.kind {
+        ProfileTransferKind::Link => 0,
+        ProfileTransferKind::Copy => 1,
+        ProfileTransferKind::Move {
+            method: MoveMethod::Link,
+        } => 2,
+        ProfileTransferKind::Move {
+            method: MoveMethod::Copy,
+        } => 3,
+    }]);
+    hasher.update(plan.source_profile.to_le_bytes());
+    hasher.update(plan.source_member.to_le_bytes());
+    hasher.update(plan.source_revision.as_bytes());
+    hasher.update(plan.source_mod.to_le_bytes());
+    hasher.update(plan.target_profile.to_le_bytes());
+    hash_text(&mut hasher, &plan.target_at);
+    match plan.before_member {
+        None => hasher.update([0u8]),
+        Some(member) => {
+            hasher.update([1u8]);
+            hasher.update(member.to_le_bytes());
+        }
+    }
+    hash_text(&mut hasher, &plan.name);
+    hasher.update([u8::from(plan.enabled)]);
+    hash_text(&mut hasher, &plan.notes);
+    hash_text(&mut hasher, &plan.url);
+    hasher.update((plan.properties.len() as u64).to_le_bytes());
+    for (key, value) in &plan.properties {
+        hash_text(&mut hasher, key);
+        hash_text(&mut hasher, value);
+    }
+    PlanScope(hasher.finalize().into())
+}
+
+fn hash_text(hasher: &mut Sha256, value: &str) {
+    hasher.update((value.len() as u64).to_le_bytes());
+    hasher.update(value.as_bytes());
 }
 
 /// A target row that is committed while its Move source row is still present.

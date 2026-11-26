@@ -1952,6 +1952,7 @@ dependencies = [
  "flate2",
  "lzma-rust2",
  "marduk-core",
+ "quick-xml",
  "sevenz-rust2",
  "tar",
  "zip",
@@ -1960,6 +1961,9 @@ dependencies = [
 [[package]]
 name = "marduk-core"
 version = "0.1.0"
+dependencies = [
+ "sha2 0.11.1",
+]
 
 [[package]]
 name = "marduk-desktop"
@@ -2011,10 +2015,12 @@ name = "marduk-workspace"
 version = "0.1.0"
 dependencies = [
  "dirs",
+ "marduk-archive",
  "marduk-core",
  "marduk-games",
  "marduk-platform",
  "marduk-storage",
+ "quick-xml",
  "serde",
  "serde_json",
  "sha2 0.11.1",
