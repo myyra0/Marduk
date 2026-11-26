@@ -851,11 +851,13 @@ pub fn discover_proton_route(
             },
             valve_dir,
         ),
-        (Err(ProtonError::ConfigInfoUnusable), _) => {
-            return Err(ProtonError::ConfigInfoUnusable);
-        }
+        // A malformed appinfo is the more fundamental refusal: no Valve
+        // candidate could be considered at all, whatever `config_info` names.
         (_, Err(ProtonError::ToolCatalogUnusable)) => {
             return Err(ProtonError::ToolCatalogUnusable);
+        }
+        (Err(ProtonError::ConfigInfoUnusable), _) => {
+            return Err(ProtonError::ConfigInfoUnusable);
         }
         (Err(error), _) => return Err(error),
         (_, Err(error)) => return Err(error),
@@ -921,6 +923,12 @@ pub fn verify_proton_route(route: &ProtonRoute, probe: &SteamProbe) -> Result<()
                     if tool_app_id == app_id && tool_dir == route.tool_dir => {}
                 Ok(_) => return Err(ProtonError::ToolUnavailable),
                 Err(error) => return Err(error),
+            }
+            // The runtime named by the current tool manifest must still be the
+            // recorded one; a replacement runtime is never adopted.
+            match runtime_dir(&route.client_root, &route.tool_dir, &libraries) {
+                Ok(current) if current == route.runtime_dir => {}
+                _ => return Err(ProtonError::RuntimeUnavailable),
             }
         }
     }
@@ -1102,7 +1110,7 @@ fn runtime_dir(
     for library in libraries {
         push_unique_path(&mut roots, library);
     }
-    let mut found = Vec::new();
+    let mut found: Vec<(PathBuf, PathBuf)> = Vec::new();
     for root in roots {
         let Some(candidate) = installed_common_dir(&root, runtime_id) else {
             continue;
@@ -1110,12 +1118,17 @@ fn runtime_dir(
         if is_executable(&candidate.join(RUNTIME_ENTRY_POINT))
             && is_executable(&candidate.join(RUNTIME_SANDBOX))
         {
-            push_unique_path(&mut found, &candidate);
+            // Two spellings of one library, such as a real path and a symlink
+            // alias, name one physical runtime and must not look like two.
+            let identity = fs::canonicalize(&candidate).unwrap_or_else(|_| candidate.clone());
+            if !found.iter().any(|(known, _)| known == &identity) {
+                found.push((identity, candidate));
+            }
         }
     }
     match found.len() {
         0 => Err(ProtonError::RuntimeUnavailable),
-        1 => Ok(found.remove(0)),
+        1 => Ok(found.remove(0).1),
         _ => Err(ProtonError::RuntimeUnavailable),
     }
 }
