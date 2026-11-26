@@ -37,7 +37,7 @@ are explicit owner-accepted scope, not evidence that the rows passed.
 | Real installed Skyrim SE launch through the Proton route | window rendered and the Steam overlay observed under headless gamescope (installed run at `431969b`, recorded at `44bceb6`); main menu, Steamworks acceptance and no-relaunch remain open | yes |
 | Actual `SkyrimSE.exe` playback/open | game process and 1280x720 window rendered (installed run at `431969b`, recorded at `44bceb6`); Steam overlay observed, main menu not reached | yes for acceptance |
 | Windows USVFS installed game/tool/capture rows | not run | yes |
-| G01 real Windows Skyrim library/settings | not run | no; discovery rows are passed, the real installed library is A01 evidence |
+| G01 real Windows Steam library and live Skyrim settings | not run | yes; registry `SteamPath` and synthetic `steamapps`/known-folder discovery rows passed, but no run against a real Windows Steam library or live Skyrim settings; distinct from the Windows USVFS launch row |
 | Windows composed settings capture/restore | core engine passed `de6b43c`; Workspace/client route not run | no for the engine; yes for the client route |
 | Windows packaged settings routes | not run | yes; unpackaged native NTFS deploy/restore is recorded |
 | A01 visual reference and full installed workflow | open | yes; installed shell/plugin panel smoke `6256986` and plugin panel capture `0152da0` are recorded |

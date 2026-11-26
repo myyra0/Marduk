@@ -74,12 +74,8 @@ enum Command {
         /// Stay alive until the managed child exits, then clean up and print the
         /// final launch record. This is the default; the flag is accepted for
         /// compatibility.
-        #[arg(long, conflicts_with = "no_wait")]
-        wait: bool,
-        /// Return after apply instead of waiting for the child; leave cleanup
-        /// to a later `launch status`/`launch cleanup`.
         #[arg(long)]
-        no_wait: bool,
+        wait: bool,
     },
     /// Prepare or publish an archive import.
     Import {
@@ -250,19 +246,15 @@ fn run(cli: Cli) -> i32 {
         installation_id,
         at_revision,
         executable,
-        wait,
-        no_wait,
+        ..
     } = cli.command
     {
-        // clap rejects --wait with --no-wait before the workspace opens.
-        let wait = wait || !no_wait;
         return play(
             &mut workspace,
             json_output,
             installation_id,
             at_revision,
             executable,
-            wait,
         );
     }
     let request = match request(cli.command) {
@@ -273,16 +265,31 @@ fn run(cli: Cli) -> i32 {
     report(workspace.dispatch(request), json_output, Some(op))
 }
 
-/// `play` waits by default: the process stays the child's parent, so polling
-/// in-process observes the exit and cleanup can remove the view. `--no-wait`
-/// returns after apply and leaves cleanup to a later `launch status`/`launch
-/// cleanup`.
+/// `play` always waits: the process stays the child's parent, so polling
+/// in-process observes the exit and cleanup can remove the view. No flag defers
+/// cleanup to a later command.
 ///
 /// `capture_failed` is a terminal launch state for the wait decision. Status
 /// reconciliation may normalize it to `exited` on the next poll; the arm keeps
 /// the wait bounded if a terminal record is observed directly.
 fn launch_state_is_terminal(state: Option<&str>) -> bool {
     matches!(state, Some("exited" | "failed" | "capture_failed"))
+}
+
+/// The wait loop stops on a terminal launch state, except while a participating
+/// child is still alive. The wrapper has exited but cleanup stays
+/// `blocked/live_child` until the participant exits and reconciliation releases
+/// the view; stopping there would return a blocked cleanup and leak the view.
+/// Other blockers stay fail-closed.
+fn wait_may_stop(result: &Value) -> bool {
+    let launch = result["launch"]["state"].as_str();
+    if launch == Some("exited")
+        && result["cleanup"]["state"].as_str() == Some("blocked")
+        && result["cleanup"]["reason"].as_str() == Some("live_child")
+    {
+        return false;
+    }
+    launch_state_is_terminal(launch)
 }
 
 /// `play` is the convenient two-step route: review the managed intent, then
@@ -293,7 +300,6 @@ fn play(
     installation_id: String,
     at_revision: String,
     executable: String,
-    wait: bool,
 ) -> i32 {
     let preview = workspace.dispatch(Request::launch_preview(
         &installation_id,
@@ -315,7 +321,7 @@ fn play(
         Envelope::Error { .. } => return report(preview, json_output, Some(Op::LaunchPreview)),
     };
     let applied = workspace.dispatch(Request::launch_apply(&launch_id));
-    if !wait || !matches!(applied, Envelope::Ok { .. }) {
+    if !matches!(applied, Envelope::Ok { .. }) {
         return report(applied, json_output, Some(Op::LaunchApply));
     }
     loop {
@@ -323,7 +329,7 @@ fn play(
         let status = workspace.dispatch(Request::launch_status(&launch_id));
         match &status {
             Envelope::Ok { result } => {
-                if launch_state_is_terminal(result["launch"]["state"].as_str()) {
+                if wait_may_stop(result) {
                     break;
                 }
             }
@@ -430,7 +436,7 @@ fn request(command: Command) -> Result<Request, WireError> {
                         reason: ReasonDto::Configuration,
                     }),
                     message: Some(
-                        "managed launch apply needs a lifecycle owner that outlives this command; the CLI cannot keep the child, view and cleanup record alive after it exits. Use `marduk play` (add --no-wait to return after apply) or start Play from the desktop app; otherwise use launch preview, status, cleanup or discard."
+                        "managed launch apply needs a lifecycle owner that outlives this command; the CLI cannot keep the child, view and cleanup record alive after it exits. Use `marduk play` or start Play from the desktop app; otherwise use launch preview, status, cleanup or discard."
                             .to_owned(),
                     ),
                 });
@@ -669,7 +675,7 @@ mod tests {
     }
 
     #[test]
-    fn play_waits_by_default_and_rejects_conflicting_flags() {
+    fn play_waits_by_default_and_has_no_no_wait_flag() {
         let cli = Cli::try_parse_from([
             "marduk",
             "play",
@@ -679,14 +685,7 @@ mod tests {
             "0",
         ])
         .expect("play without flags parses");
-        assert!(matches!(
-            cli.command,
-            Command::Play {
-                wait: false,
-                no_wait: false,
-                ..
-            }
-        ));
+        assert!(matches!(cli.command, Command::Play { wait: false, .. }));
 
         let cli = Cli::try_parse_from([
             "marduk",
@@ -698,33 +697,7 @@ mod tests {
             "--wait",
         ])
         .expect("play --wait parses");
-        assert!(matches!(
-            cli.command,
-            Command::Play {
-                wait: true,
-                no_wait: false,
-                ..
-            }
-        ));
-
-        let cli = Cli::try_parse_from([
-            "marduk",
-            "play",
-            "--installation-id",
-            "1",
-            "--at-revision",
-            "0",
-            "--no-wait",
-        ])
-        .expect("play --no-wait parses");
-        assert!(matches!(
-            cli.command,
-            Command::Play {
-                wait: false,
-                no_wait: true,
-                ..
-            }
-        ));
+        assert!(matches!(cli.command, Command::Play { wait: true, .. }));
 
         let error = match Cli::try_parse_from([
             "marduk",
@@ -733,13 +706,12 @@ mod tests {
             "1",
             "--at-revision",
             "0",
-            "--wait",
             "--no-wait",
         ]) {
-            Ok(_) => panic!("both flags must be refused at parse time"),
+            Ok(_) => panic!("--no-wait must no longer parse"),
             Err(error) => error,
         };
-        assert_eq!(error.kind(), clap::error::ErrorKind::ArgumentConflict);
+        assert_eq!(error.kind(), clap::error::ErrorKind::UnknownArgument);
 
         let help = match Cli::try_parse_from(["marduk", "play", "--help"]) {
             Ok(_) => panic!("--help is not a runnable command"),
@@ -747,7 +719,7 @@ mod tests {
         };
         assert_eq!(help.kind(), clap::error::ErrorKind::DisplayHelp);
         let help = help.to_string();
-        assert!(help.contains("--no-wait"), "{help}");
+        assert!(!help.contains("--no-wait"), "{help}");
         assert!(help.contains("--wait"), "{help}");
         assert!(help.contains("default"), "{help}");
     }
@@ -761,6 +733,49 @@ mod tests {
             assert!(!launch_state_is_terminal(Some(state)), "{state}");
         }
         assert!(!launch_state_is_terminal(None), "no state");
+    }
+
+    #[test]
+    fn play_polling_waits_through_a_live_participant() {
+        let record = |launch: &str, cleanup: &str, reason: Option<&str>| -> Value {
+            let mut result = json!({
+                "launchId": "5",
+                "launch": { "state": launch },
+                "cleanup": { "state": cleanup },
+                "outputDirectory": "/tmp",
+            });
+            if let Some(reason) = reason {
+                result["cleanup"]["reason"] = json!(reason);
+            }
+            result
+        };
+        // The wrapper exited but a participant is live; reconciliation keeps
+        // cleanup blocked until that child exits, so polling must continue.
+        assert!(!wait_may_stop(&record(
+            "exited",
+            "blocked",
+            Some("live_child")
+        )));
+        assert!(!wait_may_stop(&record(
+            "running",
+            "blocked",
+            Some("live_child")
+        )));
+        // Cleanup changed after the participant exited: stop and clean up.
+        assert!(wait_may_stop(&record("exited", "pending", None)));
+        assert!(wait_may_stop(&record("exited", "complete", None)));
+        // Every other blocker stays fail-closed.
+        assert!(wait_may_stop(&record(
+            "exited",
+            "blocked",
+            Some("exit_unobserved")
+        )));
+        assert!(wait_may_stop(&record(
+            "exited",
+            "blocked",
+            Some("participants_unproven")
+        )));
+        assert!(wait_may_stop(&record("failed", "blocked", Some("io"))));
     }
 
     #[test]

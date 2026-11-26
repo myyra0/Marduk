@@ -707,7 +707,7 @@ fn cli_managed_launch_apply_is_a_typed_route_refusal() {
 #[test]
 fn cli_play_wait_without_a_selection_refuses_typed() {
     let fixture = Fixture::new();
-    for flag in [vec![], vec!["--wait"], vec!["--no-wait"]] {
+    for flag in [vec![], vec!["--wait"]] {
         let mut arguments = vec![
             "play",
             "--installation-id",
@@ -732,7 +732,7 @@ fn cli_play_wait_without_a_selection_refuses_typed() {
 }
 
 #[test]
-fn cli_play_refuses_wait_and_no_wait_together() {
+fn cli_play_refuses_the_removed_no_wait_flag() {
     let fixture = Fixture::new();
     let output = fixture.run(&[
         "play",
@@ -740,13 +740,13 @@ fn cli_play_refuses_wait_and_no_wait_together() {
         "1",
         "--at-revision",
         ZERO_TOKEN,
-        "--wait",
         "--no-wait",
         "--json",
     ]);
     assert_eq!(output.status.code(), Some(2));
     assert_eq!(code(&envelope(&output)), "InvalidRequest");
-    // clap rejects the pair before the workspace opens, so no catalog exists.
+    // clap rejects the unknown flag before the workspace opens, so no catalog
+    // exists and nothing can be left behind for a later cleanup.
     assert!(
         !fixture.app_root().exists(),
         "a refused CLI play opens no workspace"

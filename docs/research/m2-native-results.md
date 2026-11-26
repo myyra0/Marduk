@@ -263,7 +263,8 @@ remaining rows below are the `5961b28` record. The Windows two-volume row below 
 Windows INI read and checked profile-write primitives, at `3732c07` for the game INI publication
 stage assertions, and most recently at `431969b` with the distinct seeded-profile case from
 `1af60b8` (that run is the row below). Those are primitives, not the composed capture/restore
-route: that route remains `not run` on Windows. The oracle is
+route: the core preview/commit/restore + journal capture path passed at `de6b43c`/`061faaf`; the
+Workspace/client route remains `not run` on Windows. The oracle is
 `docs/superpowers/plans/m2/h01-settings.md`; this section records only executed rows.
 
 | Command | Result |
