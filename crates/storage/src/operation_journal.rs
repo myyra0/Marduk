@@ -400,6 +400,26 @@ fn read_installation(
 }
 
 impl OperationJournal {
+    /// Whether a pending or active deployment still publishes this exact
+    /// library source, so replacing its name would detach the public target.
+    pub fn source_in_use(&mut self, mod_id: u64, source: &str) -> Result<bool, DeployError> {
+        let in_use: bool = self
+            .connection
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM plan_intents AS intent \
+                 JOIN operations AS op ON op.plan_id = intent.plan_id \
+                 WHERE intent.source_id = ?1 AND intent.source_path = ?2 \
+                   AND (op.phase NOT IN ('completed', 'rolled_back', 'cancelled') \
+                        OR EXISTS (SELECT 1 FROM root_leases AS lease \
+                                   JOIN generations AS gen ON gen.id = lease.active_generation \
+                                   WHERE gen.deploy_op = op.id)))",
+                params![i64::try_from(mod_id).map_err(|_| DeployError::Io)?, source],
+                |row| row.get(0),
+            )
+            .map_err(|_| DeployError::Io)?;
+        Ok(in_use)
+    }
+
     fn lock(&self) -> Result<WriterGuard, DeployError> {
         self.gate.try_lock().map_err(gate_error)
     }

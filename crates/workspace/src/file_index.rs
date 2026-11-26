@@ -56,6 +56,7 @@ pub fn file_index_view(
                 warning: status.warning,
             })
             .collect(),
+        invalid_rules: Vec::new(),
     }
 }
 
@@ -168,8 +169,16 @@ impl FileRules {
         named: &NamedProfile,
         inputs: &ResolvedInputs,
     ) -> Result<ResolvedFiles, WireError> {
-        let overrides = self
-            .overrides
+        self.resolve_with(named, inputs, &self.overrides)
+    }
+
+    fn resolve_with(
+        &self,
+        named: &NamedProfile,
+        inputs: &ResolvedInputs,
+        overrides: &[(Target, ModFile)],
+    ) -> Result<ResolvedFiles, WireError> {
+        let overrides = overrides
             .iter()
             .map(|(target, origin)| {
                 let (member, mod_id, source) = origin_fields(origin)?;
@@ -263,14 +272,47 @@ impl Workspace {
         self.local_file_inputs(ProfileId::new(profile))
     }
 
+    fn ensure_sources_idle(&mut self, edits: &[FileEdit]) -> Result<(), WireError> {
+        for edit in edits {
+            if let Some(mod_id) = edit.mod_id {
+                if self
+                    .journal
+                    .source_in_use(mod_id, edit.source.as_str())
+                    .map_err(|_| WireError::new(Code::Io))?
+                {
+                    return Err(WireError::new(Code::ProfileInUse));
+                }
+            }
+        }
+        Ok(())
+    }
+
     pub(crate) fn file_index(
         &mut self,
         args: FileIndexRequest,
     ) -> Result<FileIndexView, WireError> {
         let installation = parse_id(&args.installation_id)?;
         let inputs = self.scoped_inputs(installation, parse_id(&args.profile_id)?)?;
-        let resolved = inputs.rules.resolve(&inputs.named, &inputs.inputs)?;
+        let mut valid = Vec::new();
+        let mut invalid_rules = Vec::new();
+        let eligible = inputs
+            .rules
+            .resolve_with(&inputs.named, &inputs.inputs, &[])?;
+        for (target, origin) in &inputs.rules.overrides {
+            if override_is_eligible(&inputs, &eligible, target, origin) {
+                valid.push((target.clone(), origin.clone()));
+            } else {
+                invalid_rules.push(crate::InvalidFileRule {
+                    target: target.clone(),
+                    origin: origin.clone(),
+                });
+            }
+        }
+        let resolved = inputs
+            .rules
+            .resolve_with(&inputs.named, &inputs.inputs, &valid)?;
         let mut view = file_index_view(inputs.scope(installation), &resolved, &[], &[]);
+        view.invalid_rules = invalid_rules;
         for row in &mut view.loose {
             row.warning_suppressed = inputs.rules.matches_blacklist(
                 row.target.role,
@@ -352,6 +394,7 @@ impl Workspace {
             return Err(stale());
         }
         let edits = review_edits(inputs, &args.changes)?;
+        self.ensure_sources_idle(&edits)?;
         let bindings = self
             .catalog
             .review_file_edits(profile, &edits)
@@ -385,12 +428,15 @@ impl Workspace {
             .ok_or_else(stale)?;
         let profile = parse_id(&plan.scope.profile_id)?;
         let guard = self.catalog.lock().map_err(import_error)?;
+        self.journal
+            .recover_file_edits(&mut self.catalog, &guard)
+            .map_err(import_error)?;
         let inputs = self.scoped_inputs(installation, profile)?;
         if inputs.scope(installation) != plan.scope {
             return Err(stale());
         }
         let plan = self.file_plan.take().ok_or_else(stale)?;
-        let mut applied = None;
+        self.ensure_sources_idle(&plan.edits)?;
         let result = self.journal.apply_file_edits(
             &mut self.catalog,
             &guard,
@@ -399,13 +445,12 @@ impl Workspace {
             &plan.bindings,
             |id, completed, total| {
                 if let Ok(operation) = OperationId::try_from_u64(id) {
-                    applied = Some(StepEvent {
+                    progress(StepEvent {
                         operation,
                         phase: Phase::Applying,
                         completed,
                         total,
                     });
-                    progress(applied.unwrap());
                 }
             },
         );
@@ -416,12 +461,6 @@ impl Workspace {
                 .err()
                 .map(import_error);
             return Err(import_error(error));
-        }
-        if let Some(event) = applied {
-            progress(StepEvent {
-                phase: Phase::Completed,
-                ..event
-            });
         }
         let scope = self
             .scoped_inputs(installation, profile)?
@@ -519,6 +558,34 @@ fn review_edits(
         });
     }
     Ok(edits)
+}
+
+fn override_is_eligible(
+    inputs: &FileInputs,
+    eligible: &ResolvedFiles,
+    target: &Target,
+    origin: &ModFile,
+) -> bool {
+    if target.role != Role::Data || RelativePath::parse(&target.path).is_err() {
+        return false;
+    }
+    let Ok((member, mod_id, source)) = origin_fields(origin) else {
+        return false;
+    };
+    checked_origin(inputs, origin).is_ok()
+        && eligible.entries.iter().any(|entry| {
+            Role::of(entry.target.root) == target.role
+                && entry
+                    .target
+                    .relative
+                    .as_str()
+                    .eq_ignore_ascii_case(&target.path)
+                && entry.candidates.iter().any(|candidate| {
+                    candidate.member == member
+                        && candidate.mod_id == mod_id
+                        && candidate.input.relative == source
+                })
+        })
 }
 
 fn checked_origin(

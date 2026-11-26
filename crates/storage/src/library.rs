@@ -4553,16 +4553,6 @@ fn live_file_inputs(
     } else {
         None
     };
-    let seal = match &rules {
-        None => seal,
-        Some(bytes) => {
-            let mut digest = Sha256::new();
-            digest.update(b"marduk-file-rules-v1");
-            digest.update(seal);
-            digest.update(bytes);
-            digest.finalize().into()
-        }
-    };
     Ok((
         named_profile(
             profile,

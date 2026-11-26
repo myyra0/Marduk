@@ -92,12 +92,38 @@ fn observe(path: &std::path::Path) -> Result<Option<(RootIdentity, [u8; 32])>, I
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(_) => Err(ImportError::Io),
         Ok(_) => {
-            let fp = effects::fingerprint_path(path).map_err(|_| ImportError::TargetUnavailable)?;
+            let fp = fingerprint_origin(path)?;
             Ok(Some((
                 RootIdentity::from_adapter_evidence(fp.identity),
                 fp.sha256,
             )))
         }
+    }
+}
+
+/// A mod origin can carry an operation-owned extra link after Restore. The
+/// fingerprint proves the object itself; the operation guard is checked
+/// separately before detaching it.
+#[cfg(target_os = "linux")]
+fn fingerprint_origin(
+    path: &std::path::Path,
+) -> Result<marduk_core::root_identity::Fingerprint, ImportError> {
+    effects::fingerprint_linked_path(path).map_err(|_| ImportError::TargetUnavailable)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn fingerprint_origin(
+    path: &std::path::Path,
+) -> Result<marduk_core::root_identity::Fingerprint, ImportError> {
+    effects::fingerprint_path(path).map_err(|_| ImportError::TargetUnavailable)
+}
+
+/// Exit a cut child at the one requested journal point. Unset is inert.
+fn cut(point: &str) {
+    if std::env::var_os("MARDUK_TEST_FILE_EDIT_CUT_POINT").as_deref()
+        == Some(std::ffi::OsStr::new(point))
+    {
+        std::process::exit(42);
     }
 }
 
@@ -257,6 +283,7 @@ impl OperationJournal {
                 if observe(&target.parent.join(&target.leaf))? != Some(staged_observed) {
                     return Err(ImportError::Io);
                 }
+                cut("before_ack");
                 affected(
                     self.connection
                         .execute(
@@ -271,11 +298,22 @@ impl OperationJournal {
             affected(self.connection.execute(
                 "UPDATE file_edit_batches SET committed = 1 WHERE id = ?1 AND committed = 0",
                 [id],
-            ).map_err(storage)?)
+            ).map_err(storage)?)?;
+            cut("after_commit");
+            Ok(())
         })();
-        // Reuse the restart path for both failed writes and committed cleanup.
-        self.recover_file_edits(catalog, guard)?;
-        apply
+        match apply {
+            Ok(()) => {
+                // A committed edit is durable even when pruning its retained
+                // pre-image fails; the batch stays recorded for the next open.
+                let _ = self.recover_file_edits(catalog, guard);
+                Ok(())
+            }
+            Err(error) => {
+                self.recover_file_edits(catalog, guard)?;
+                Err(error)
+            }
+        }
     }
 
     pub fn recover_file_edits(
@@ -324,6 +362,7 @@ impl OperationJournal {
                     .collect::<Result<Vec<_>, _>>()
                     .map_err(storage)?
             };
+            let mut batch_cleanup_failed = false;
             for (mod_id, source, parent, old, new, slot, staged_identity, ordinal) in steps {
                 if slot != format!(".marduk-edit-{id}-{ordinal}") {
                     return Err(ImportError::Storage);
@@ -401,10 +440,25 @@ impl OperationJournal {
                 }
                 effects::sync_bound_directory(&handle, &target.parent)
                     .map_err(|_| ImportError::Io)?;
+                let mut cleanup_failed = false;
                 for artifact in [slot.as_str(), staged.as_str(), displaced.as_str()] {
-                    effects::discard_document_retain(&handle, &target.parent, artifact)
-                        .map_err(|_| ImportError::Io)?;
+                    if let Err(_) =
+                        effects::discard_document_retain(&handle, &target.parent, artifact)
+                    {
+                        if committed {
+                            cleanup_failed = true;
+                            break;
+                        }
+                        return Err(ImportError::Io);
+                    }
                 }
+                if cleanup_failed {
+                    batch_cleanup_failed = true;
+                    break;
+                }
+            }
+            if batch_cleanup_failed {
+                continue;
             }
             let tx = self.immediate().map_err(|_| ImportError::Storage)?;
             tx.execute("DELETE FROM file_edit_steps WHERE batch_id = ?1", [id])

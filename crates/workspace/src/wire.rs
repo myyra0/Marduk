@@ -568,11 +568,20 @@ pub struct FileRequirement {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct InvalidFileRule {
+    pub target: Target,
+    pub origin: ModFile,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct FileIndexView {
     pub scope: FileIndexScope,
     pub loose: Vec<FileIndexRow>,
     pub packed: Vec<FileIndexRow>,
     pub requirements: Vec<FileRequirement>,
+    #[serde(default)]
+    pub invalid_rules: Vec<InvalidFileRule>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
