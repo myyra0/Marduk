@@ -524,15 +524,19 @@ fn valve_alias_from_the_registry_resolves_the_installed_tool() {
     );
 }
 
-#[test]
-fn duplicate_runtime_spellings_do_not_hide_the_runtime() {
+fn duplicate_runtime_spellings() -> (Layout, PathBuf, PathBuf) {
     let layout = Layout::valve();
     let second = layout.second_steamapps();
     let valve = valve_tool(&second, VALVE_APP, VALVE_DIR);
     let alias = layout.temp.path().join("runtime-library-alias");
     symlink(&layout.library, &alias).unwrap();
     layout.list_second_library(second.parent().unwrap(), Some(&alias));
+    (layout, valve, alias)
+}
 
+#[test]
+fn duplicate_runtime_spellings_do_not_hide_the_runtime() {
+    let (layout, valve, _) = duplicate_runtime_spellings();
     let route = assert_valve_route(&layout, VALVE_APP, &valve);
     assert_eq!(
         route.runtime_dir.canonicalize().unwrap(),
@@ -542,6 +546,25 @@ fn duplicate_runtime_spellings_do_not_hide_the_runtime() {
             .canonicalize()
             .unwrap(),
     );
+}
+
+#[test]
+fn valve_verification_accepts_reordered_equivalent_runtime_spelling() {
+    let (layout, valve, alias) = duplicate_runtime_spellings();
+    let route = assert_valve_route(&layout, VALVE_APP, &valve);
+    assert_eq!(verify_proton_route(&route, &layout.probe), Ok(()));
+
+    fs::write(
+        layout.client.join("steamapps/libraryfolders.vdf"),
+        format!(
+            r#""libraryfolders" {{ "2" {{ "path" "{}" }} "1" {{ "path" "{}" }} "0" {{ "path" "{}" }} }}"#,
+            alias.display(),
+            layout.second_steamapps().parent().unwrap().display(),
+            layout.library.display(),
+        ),
+    )
+    .unwrap();
+    assert_eq!(verify_proton_route(&route, &layout.probe), Ok(()));
 }
 
 #[test]
