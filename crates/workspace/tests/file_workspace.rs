@@ -5,6 +5,9 @@ mod zip_fixture;
 
 use std::{fs, path::PathBuf};
 
+#[cfg(target_os = "linux")]
+use std::{os::unix::fs::MetadataExt, path::Path};
+
 use marduk_core::{
     file_index::ArchiveInventory,
     ids::{MemberId, ModId, ProfileId, ProfileRevision},
@@ -128,6 +131,32 @@ impl Library {
             .join("mods")
             .join(&file.mod_id)
             .join(&file.source)
+    }
+
+    fn set_enabled(&mut self, file: &ModFile, enabled: bool) {
+        let view = ok(
+            &mut self.fixture.workspace,
+            "profile_view",
+            json!({ "profileId": self.profile }),
+        );
+        expect_ok(self.fixture.workspace.dispatch(Request::edit_modlist(
+            &self.profile,
+            view["modlistAt"].as_str().unwrap(),
+            json!({ "kind": "set_enabled", "memberIds": [file.member_id], "enabled": enabled }),
+        )));
+    }
+
+    fn remove(&mut self, file: &ModFile) {
+        let view = ok(
+            &mut self.fixture.workspace,
+            "profile_view",
+            json!({ "profileId": self.profile }),
+        );
+        expect_ok(self.fixture.workspace.dispatch(Request::edit_modlist(
+            &self.profile,
+            view["modlistAt"].as_str().unwrap(),
+            json!({ "kind": "remove", "memberIds": [file.member_id] }),
+        )));
     }
 
     fn profile_bytes(&self) -> [Vec<u8>; 2] {
@@ -523,5 +552,283 @@ fn display_export_deploy_share_winner() {
         );
         assert!(!data.join(A_PATH).exists(), "stale Deploy did not publish");
         assert_eq!(read(&library.origin_bytes(&library.a)), b"x\n");
+    }
+}
+
+#[test]
+fn disabled_override_member_returns_a_fresh_scope() {
+    let mut library = Library::new();
+    let initial = library.index();
+    let target = initial.loose[0].target.clone();
+    let review = library.preview(vec![FileMutation::SetOverride {
+        target: target.clone(),
+        origin: Some(library.a.clone()),
+    }]);
+    let _: FileMutationApplied = result(library.apply(review));
+    assert_loose_winner(&library.index(), &library.a);
+    let reviewed_scope = library.index().scope;
+
+    let a = library.a.clone();
+    library.set_enabled(&a, false);
+
+    // The stale override names a now-ineligible member. file_index still owes
+    // the client a fresh scope and the exact rule it must clear, not only a
+    // refusal that leaves the override impossible to remove.
+    let value = expect_ok(library.fixture.workspace.dispatch(Request::file_index(
+        &FileIndexRequest {
+            installation_id: library.installation.clone(),
+            profile_id: library.profile.clone(),
+        },
+    )));
+    let fresh: FileIndexScope = serde_json::from_value(value["scope"].clone()).unwrap();
+    assert_ne!(
+        fresh, reviewed_scope,
+        "the disabled member produced a fresh index scope"
+    );
+    let invalid = value["invalidRules"]
+        .as_array()
+        .expect("file_index must identify the invalid override");
+    assert_eq!(invalid.len(), 1);
+    assert_eq!(invalid[0]["target"], serde_json::to_value(&target).unwrap());
+    assert_eq!(
+        invalid[0]["origin"],
+        serde_json::to_value(&library.a).unwrap()
+    );
+    let view: FileIndexView = serde_json::from_value(value).unwrap();
+    assert_loose_winner(&view, &library.b);
+
+    // Clearing the invalid rule needs the fresh scope, but Deploy, Play and
+    // export must not silently drop the rule and fall back to B.
+    let deploy = library
+        .fixture
+        .workspace
+        .proof()
+        .preview_deployment(ProfileRevision::parse_hex(&fresh.revision).unwrap());
+    assert!(
+        matches!(&deploy, Err(error) if error.code == Code::StalePlan),
+        "Deploy must stay strict on the invalid scope: {deploy:?}"
+    );
+    refusal(
+        library
+            .fixture
+            .workspace
+            .dispatch(Request::file_map_export(&FileMapExportRequest {
+                scope: fresh.clone(),
+                output_dir: None,
+            })),
+        Code::StalePlan,
+    );
+    refusal(
+        library.fixture.workspace.dispatch(Request::launch_preview(
+            &library.installation,
+            &fresh.revision,
+            "game",
+            None,
+        )),
+        Code::StalePlan,
+    );
+
+    let clear = FileMutationPreviewRequest {
+        scope: fresh.clone(),
+        changes: vec![FileMutation::SetOverride {
+            target: target.clone(),
+            origin: None,
+        }],
+    };
+    let preview: FileMutationPreview = result(
+        library
+            .fixture
+            .workspace
+            .dispatch(Request::file_mutation_preview(&clear)),
+    );
+    let _: FileMutationApplied = result(library.apply(preview));
+    let cleared = library.index();
+    assert_eq!(cleared.scope, fresh, "clearing keeps the reviewed scope");
+    let cleared_value = serde_json::to_value(&cleared).unwrap();
+    assert!(
+        cleared_value["invalidRules"].as_array().unwrap().is_empty(),
+        "the cleared override is no longer invalid: {cleared_value}"
+    );
+    assert_loose_winner(&cleared, &library.b);
+
+    // The same review must survive the member disappearing entirely, not only
+    // being disabled.
+    library.set_enabled(&a, true);
+    let review = library.preview(vec![FileMutation::SetOverride {
+        target: target.clone(),
+        origin: Some(a.clone()),
+    }]);
+    let _: FileMutationApplied = result(library.apply(review));
+    library.remove(&a);
+    let value = expect_ok(library.fixture.workspace.dispatch(Request::file_index(
+        &FileIndexRequest {
+            installation_id: library.installation.clone(),
+            profile_id: library.profile.clone(),
+        },
+    )));
+    let removed_scope: FileIndexScope = serde_json::from_value(value["scope"].clone()).unwrap();
+    let invalid = value["invalidRules"]
+        .as_array()
+        .expect("a removed override origin is still an invalid rule");
+    assert_eq!(invalid.len(), 1);
+    assert_eq!(invalid[0]["origin"], serde_json::to_value(&a).unwrap());
+    let view: FileIndexView = serde_json::from_value(value).unwrap();
+    assert_loose_winner(&view, &library.b);
+
+    let clear = FileMutationPreviewRequest {
+        scope: removed_scope.clone(),
+        changes: vec![FileMutation::SetOverride {
+            target,
+            origin: None,
+        }],
+    };
+    let preview: FileMutationPreview = result(
+        library
+            .fixture
+            .workspace
+            .dispatch(Request::file_mutation_preview(&clear)),
+    );
+    let _: FileMutationApplied = result(library.apply(preview));
+    let cleared = library.index();
+    assert_eq!(cleared.scope, removed_scope);
+    let cleared_value = serde_json::to_value(&cleared).unwrap();
+    assert!(
+        cleared_value["invalidRules"].as_array().unwrap().is_empty(),
+        "the removed member's override was cleared: {cleared_value}"
+    );
+    assert_loose_winner(&cleared, &library.b);
+}
+
+#[cfg(target_os = "linux")]
+fn find_inode(root: &Path, device: u64, inode: u64) -> Option<PathBuf> {
+    let metadata = fs::symlink_metadata(root).ok()?;
+    if metadata.is_dir() {
+        for entry in fs::read_dir(root).ok()? {
+            let entry = entry.ok()?;
+            if let Some(found) = find_inode(&entry.path(), device, inode) {
+                return Some(found);
+            }
+        }
+        return None;
+    }
+    (metadata.dev() == device && metadata.ino() == inode).then(|| root.to_path_buf())
+}
+
+#[test]
+fn deployed_restored_file_can_be_replaced() {
+    #[cfg(target_os = "linux")]
+    {
+        let mut library = Library::new();
+        if !marduk_platform::deploy_volume_qualified(&library.fixture.game) {
+            return;
+        }
+        let winner = library.b.clone();
+        let source = library.origin_bytes(&winner);
+        let data = library.fixture.game.join("Data").join(&winner.source);
+        let preview = deploy_preview(&mut library);
+        expect_ok(
+            library
+                .fixture
+                .workspace
+                .dispatch(Request::deploy_apply(preview.id.as_deref().unwrap())),
+        );
+        assert_eq!(read(&data), b"b\n");
+
+        // A live deployment still needs the source inode. Replacing its name
+        // now would leave the published target on an inode the mod no longer
+        // names, so the review is refused before any write.
+        let scope = library.index().scope;
+        let active = library
+            .fixture
+            .workspace
+            .dispatch(Request::file_mutation_preview(
+                &FileMutationPreviewRequest {
+                    scope,
+                    changes: vec![replace(&winner, b"b\n", b"active\n")],
+                },
+            ));
+        assert!(
+            matches!(active, Envelope::Error { .. }),
+            "an active deployment's source must not be detached: {active:?}"
+        );
+        assert_eq!(read(&data), b"b\n");
+        assert_eq!(read(&source), b"b\n");
+
+        expect_ok(
+            library
+                .fixture
+                .workspace
+                .dispatch(Request::restore(&library.installation)),
+        );
+        assert!(!data.exists());
+
+        let metadata = fs::metadata(&source).unwrap();
+        let retained = find_inode(
+            &library.fixture.app.join("effects"),
+            metadata.dev(),
+            metadata.ino(),
+        )
+        .expect("the restored deployment retains the library inode as a pre-image");
+        assert_eq!(read(&retained), b"b\n");
+
+        // After Restore the library inode still carries the operation's
+        // retained link, so the origin review must fingerprint the linked
+        // object rather than refuse it as a multi-link file.
+        let preview = library.preview(vec![replace(&winner, b"b\n", b"replaced\n")]);
+        let _: FileMutationApplied = result(library.apply(preview));
+        assert_eq!(read(&source), b"replaced\n");
+        assert_eq!(
+            read(&retained),
+            b"b\n",
+            "the retained pre-image still holds the old bytes"
+        );
+    }
+}
+
+#[test]
+fn deploy_restore_replace_uses_the_overridden_winner() {
+    #[cfg(target_os = "linux")]
+    {
+        let mut library = Library::new();
+        if !marduk_platform::deploy_volume_qualified(&library.fixture.game) {
+            return;
+        }
+        let initial = library.index();
+        let target = initial.loose[0].target.clone();
+        let review = library.preview(vec![FileMutation::SetOverride {
+            target,
+            origin: Some(library.a.clone()),
+        }]);
+        let _: FileMutationApplied = result(library.apply(review));
+        assert_loose_winner(&library.index(), &library.a);
+
+        let preview = deploy_preview(&mut library);
+        assert_eq!(preview.files.len(), 1);
+        assert_eq!(preview.files[0].winner, library.a.member_id);
+        let data = library
+            .fixture
+            .game
+            .join("Data")
+            .join(&preview.files[0].target.path);
+        expect_ok(
+            library
+                .fixture
+                .workspace
+                .dispatch(Request::deploy_apply(preview.id.as_deref().unwrap())),
+        );
+        assert_eq!(read(&data), b"a\n", "Deploy consumed the overridden winner");
+
+        expect_ok(
+            library
+                .fixture
+                .workspace
+                .dispatch(Request::restore(&library.installation)),
+        );
+        assert!(!data.exists(), "Restore removed the published target");
+
+        let source = library.origin_bytes(&library.a);
+        let preview = library.preview(vec![replace(&library.a, b"a\n", b"edited\n")]);
+        let _: FileMutationApplied = result(library.apply(preview));
+        assert_eq!(read(&source), b"edited\n");
     }
 }

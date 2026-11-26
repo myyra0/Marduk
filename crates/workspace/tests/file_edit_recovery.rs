@@ -5,6 +5,7 @@ mod zip_fixture;
 
 use std::{fs, path::Path, process::Command};
 
+use marduk_storage::library::FILE_RULES_FILE;
 use marduk_workspace::{
     FileBlacklistKind, FileBlacklistMatch, FileIndexRequest, FileIndexView, FileMutation,
     FileMutationApplyRequest, FileMutationPreview, FileMutationPreviewRequest, FileOriginDto,
@@ -107,21 +108,22 @@ impl Library {
         .unwrap()
     }
 
-    fn apply(&mut self, changes: Vec<FileMutation>) {
+    fn preview(&mut self, changes: Vec<FileMutation>) -> FileMutationPreview {
         let scope = self.index().scope;
-        let preview = expect_ok(
-            self.fixture
-                .workspace
-                .dispatch(Request::file_mutation_preview(
-                    &FileMutationPreviewRequest { scope, changes },
-                )),
-        );
+        serde_json::from_value(expect_ok(self.fixture.workspace.dispatch(
+            Request::file_mutation_preview(&FileMutationPreviewRequest { scope, changes }),
+        )))
+        .unwrap()
+    }
+
+    fn apply(&mut self, changes: Vec<FileMutation>) {
+        let preview = self.preview(changes);
         expect_ok(
             self.fixture
                 .workspace
                 .dispatch(Request::file_mutation_apply(&FileMutationApplyRequest {
                     installation_id: self.installation.clone(),
-                    plan_id: preview["planId"].as_str().unwrap().to_owned(),
+                    plan_id: preview.plan_id,
                 })),
         );
     }
@@ -248,4 +250,234 @@ fn rules_survive_reopen_and_distinguish_exclusion_and_warning_from_deployment() 
     assert!(library.index().loose.is_empty());
     assert_eq!(read(&library.origin(&library.a)), b"a\n");
     assert_eq!(read(&library.origin(&library.b)), b"b\n");
+}
+
+/// The cut processes apply the serialized request from their parent and expect
+/// the product to stop at the named journal point.
+fn cut_child() {
+    let Some(point) = std::env::var_os("MARDUK_TEST_FILE_EDIT_CUT_POINT") else {
+        return;
+    };
+    let app = std::env::var_os("MARDUK_TEST_FILE_EDIT_APP").unwrap();
+    let args: FileMutationPreviewRequest =
+        serde_json::from_str(&std::env::var("MARDUK_TEST_FILE_EDIT_REQUEST").unwrap()).unwrap();
+    let installation_id = args.scope.installation_id.clone();
+    let mut workspace = Workspace::open(Path::new(&app)).unwrap();
+    let preview: FileMutationPreview = serde_json::from_value(expect_ok(
+        workspace.dispatch(Request::file_mutation_preview(&args)),
+    ))
+    .unwrap();
+    let result = workspace.dispatch(Request::file_mutation_apply(&FileMutationApplyRequest {
+        installation_id,
+        plan_id: preview.plan_id,
+    }));
+    panic!("Apply returned before the {point:?} cut: {result:?}");
+}
+
+fn run_cut(
+    test: &str,
+    app: &Path,
+    point: &str,
+    request: &FileMutationPreviewRequest,
+) -> std::process::Output {
+    Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", test])
+        .env("MARDUK_TEST_FILE_EDIT_CUT_POINT", point)
+        .env("MARDUK_TEST_FILE_EDIT_APP", app)
+        .env(
+            "MARDUK_TEST_FILE_EDIT_REQUEST",
+            serde_json::to_string(request).unwrap(),
+        )
+        .output()
+        .unwrap()
+}
+
+fn journal_counts(db: &rusqlite::Connection) -> (i64, i64) {
+    let batches = db
+        .query_row("SELECT count(*) FROM file_edit_batches", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    let steps = db
+        .query_row("SELECT count(*) FROM file_edit_steps", [], |row| row.get(0))
+        .unwrap();
+    (batches, steps)
+}
+
+#[test]
+fn cleanup_failure_after_commit_reports_committed() {
+    let mut library = Library::new();
+    let a = library.origin(&library.a);
+    let parent = a.parent().unwrap().to_path_buf();
+    let preview = library.preview(vec![replace(&library.a, b"a\n", b"new a\n")]);
+    let mut obstruction = None;
+    let envelope = library.fixture.workspace.dispatch_streaming(
+        Request::file_mutation_apply(&FileMutationApplyRequest {
+            installation_id: library.installation.clone(),
+            plan_id: preview.plan_id,
+        }),
+        |event| {
+            if event.completed == Some(1) {
+                let id: u64 = event.operation_id.parse().unwrap();
+                // The committed edit's pre-image spelling differs by platform.
+                let retained = parent.join(if cfg!(windows) {
+                    format!(".marduk-edit-{id}-0")
+                } else {
+                    format!(".marduk-edit-{id}-0.stage")
+                });
+                let keep = parent.join("cut-retained");
+                fs::rename(&retained, &keep).unwrap();
+                fs::create_dir(&retained).unwrap();
+                obstruction = Some((keep, retained));
+            }
+        },
+    );
+    // The file edit committed; only pruning its retained artifacts failed.
+    let _: marduk_workspace::FileMutationApplied =
+        serde_json::from_value(expect_ok(envelope)).unwrap();
+    let (keep, retained) = obstruction.expect("the cleanup cut ran");
+    assert_eq!(
+        read(&keep),
+        b"a\n",
+        "the retained pre-image stays recoverable"
+    );
+    assert_eq!(read(&a), b"new a\n");
+    let db = rusqlite::Connection::open(library.fixture.app.join("catalog.sqlite3")).unwrap();
+    let committed: i64 = db
+        .query_row(
+            "SELECT count(*) FROM file_edit_batches WHERE committed = 1",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(committed, 1, "the committed batch is still recorded");
+
+    fs::remove_dir(&retained).unwrap();
+    fs::rename(&keep, &retained).unwrap();
+    library.fixture.workspace = library.fixture.reopen();
+    assert_eq!(read(&a), b"new a\n", "the durable edit survives reopening");
+    assert_eq!(journal_counts(&db), (0, 0), "the retry pruned the batch");
+
+    library.fixture.workspace = library.fixture.reopen();
+    assert_eq!(read(&a), b"new a\n");
+    assert_eq!(journal_counts(&db), (0, 0));
+}
+
+#[test]
+fn pre_ack_cut_rolls_back_a_newly_created_rules_document() {
+    cut_child();
+    let mut library = Library::new();
+    let target = library.index().loose.remove(0).target;
+    let request = FileMutationPreviewRequest {
+        scope: library.index().scope,
+        changes: vec![FileMutation::SetOverride {
+            target: target.clone(),
+            origin: Some(library.a.clone()),
+        }],
+    };
+    let cut = run_cut(
+        "pre_ack_cut_rolls_back_a_newly_created_rules_document",
+        &library.fixture.app,
+        "before_ack",
+        &request,
+    );
+    assert_eq!(cut.status.code(), Some(42), "{cut:?}");
+    let rules = library
+        .fixture
+        .app
+        .join("profiles")
+        .join(&library.profile)
+        .join(FILE_RULES_FILE);
+    assert!(
+        rules.exists(),
+        "the rules document was published before the cut"
+    );
+    let db = rusqlite::Connection::open(library.fixture.app.join("catalog.sqlite3")).unwrap();
+    let committed: i64 = db
+        .query_row(
+            "SELECT count(*) FROM file_edit_batches WHERE committed = 1",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(committed, 0, "the cut precedes the commit");
+    let status: String = db
+        .query_row("SELECT status FROM file_edit_steps", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(status, "attempting", "publication was not acknowledged");
+
+    library.fixture.workspace = library.fixture.reopen();
+    assert!(
+        !rules.exists(),
+        "recovery rolled back the newly created rules document"
+    );
+    assert_eq!(read(&library.origin(&library.a)), b"a\n");
+    assert_eq!(read(&library.origin(&library.b)), b"b\n");
+    assert_eq!(
+        library.index().loose[0].winner,
+        FileOriginDto::Mod(library.b.clone())
+    );
+    assert_eq!(journal_counts(&db), (0, 0));
+
+    library.fixture.workspace = library.fixture.reopen();
+    assert!(!rules.exists());
+    assert_eq!(
+        library.index().loose[0].winner,
+        FileOriginDto::Mod(library.b)
+    );
+    assert_eq!(journal_counts(&db), (0, 0));
+}
+
+#[test]
+fn after_commit_cut_keeps_durable_edits_until_pruned() {
+    cut_child();
+    let mut library = Library::new();
+    let a = library.origin(&library.a);
+    let request = FileMutationPreviewRequest {
+        scope: library.index().scope,
+        changes: vec![replace(&library.a, b"a\n", b"new a\n")],
+    };
+    let cut = run_cut(
+        "after_commit_cut_keeps_durable_edits_until_pruned",
+        &library.fixture.app,
+        "after_commit",
+        &request,
+    );
+    assert_eq!(cut.status.code(), Some(42), "{cut:?}");
+    assert_eq!(read(&a), b"new a\n");
+
+    let db = rusqlite::Connection::open(library.fixture.app.join("catalog.sqlite3")).unwrap();
+    let (id, committed): (i64, i64) = db
+        .query_row("SELECT id, committed FROM file_edit_batches", [], |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })
+        .unwrap();
+    assert_eq!(committed, 1, "the cut follows the committed marker");
+    let status: String = db
+        .query_row("SELECT status FROM file_edit_steps", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(status, "applied");
+    let retained = a.parent().unwrap().join(if cfg!(windows) {
+        format!(".marduk-edit-{id}-0")
+    } else {
+        format!(".marduk-edit-{id}-0.stage")
+    });
+    assert_eq!(
+        read(&retained),
+        b"a\n",
+        "the committed edit's pre-image waits to be pruned"
+    );
+
+    library.fixture.workspace = library.fixture.reopen();
+    assert_eq!(
+        read(&a),
+        b"new a\n",
+        "the committed edit survived the first reopen"
+    );
+    assert!(!retained.exists(), "the retry pruned the pre-image");
+    assert_eq!(journal_counts(&db), (0, 0));
+
+    library.fixture.workspace = library.fixture.reopen();
+    assert_eq!(read(&a), b"new a\n");
+    assert_eq!(journal_counts(&db), (0, 0));
 }
