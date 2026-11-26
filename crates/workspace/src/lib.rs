@@ -261,6 +261,8 @@ pub struct Workspace {
     selections: SelectionStore,
     reconciliation: Reconciliation,
     installer_sessions: installers::InstallerSessions,
+    /// In-memory preview plans; a preview never writes one.
+    plans: profiles::ProfilePlans,
 }
 
 impl Workspace {
@@ -291,6 +293,7 @@ impl Workspace {
             selections: SelectionStore::new(),
             reconciliation,
             installer_sessions: installers::InstallerSessions::default(),
+            plans: profiles::ProfilePlans::default(),
         })
     }
 

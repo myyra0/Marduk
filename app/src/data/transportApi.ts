@@ -32,12 +32,15 @@ import {
 import type { WorkspaceTransport } from '../transport/client';
 import type {
   Envelope,
+  GroupChange,
   HeaderPatch,
   ListedInstallation,
   OpenFolderTarget,
   PluginView,
   Preview,
   ProfileHeader,
+  ProfileTransferApplyRequest,
+  ProfileTransferScope,
   ProfileView,
   WorkspaceStatus,
 } from '../transport/wire';
@@ -728,6 +731,71 @@ export function createTransportApi(transport: WorkspaceTransport): WorkspaceApi 
         'remove profile',
       );
       return load();
+    },
+
+    async groupPreview(change: GroupChange) {
+      const preview = transport.groupPreview;
+      if (preview === undefined) {
+        return unsupported('Profile groups');
+      }
+      const status = unwrapSession(await session.status(), 'status').status;
+      if (status.installation === null) {
+        throw new WorkspaceRequestError('TargetUnavailable', 'No installation is bound.');
+      }
+      return resultOf(
+        await preview(status.installation.id, change),
+        'preview group',
+      );
+    },
+
+    async groupApply(planId) {
+      const apply = transport.groupApply;
+      if (apply === undefined) {
+        return unsupported('Profile groups');
+      }
+      const status = unwrapSession(await session.status(), 'status').status;
+      if (status.installation === null) {
+        throw new WorkspaceRequestError('TargetUnavailable', 'No installation is bound.');
+      }
+      const published = resultOf(
+        await apply(status.installation.id, planId),
+        'apply group',
+      );
+      resultOf(
+        await transport.selectProfile(status.installation.id, published.profile.id),
+        'select group',
+      );
+      return load();
+    },
+
+    async profileTransferPreview(transfer: ProfileTransferScope) {
+      const preview = transport.profileTransferPreview;
+      if (preview === undefined) {
+        return unsupported('Profile transfers');
+      }
+      const status = unwrapSession(await session.status(), 'status').status;
+      if (status.installation === null) {
+        throw new WorkspaceRequestError('TargetUnavailable', 'No installation is bound.');
+      }
+      return resultOf(
+        await preview(status.installation.id, transfer),
+        'preview transfer',
+      );
+    },
+
+    async profileTransferApply(action: ProfileTransferApplyRequest['action']) {
+      const apply = transport.profileTransferApply;
+      if (apply === undefined) {
+        return unsupported('Profile transfers');
+      }
+      const status = unwrapSession(await session.status(), 'status').status;
+      if (status.installation === null) {
+        throw new WorkspaceRequestError('TargetUnavailable', 'No installation is bound.');
+      }
+      return resultOf(
+        await apply(status.installation.id, action),
+        'apply transfer',
+      );
     },
 
     async reviewDeploy(settings = 'assets_only') {

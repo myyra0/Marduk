@@ -1637,6 +1637,160 @@ export function parseProfileView(value: unknown, field = 'profileView'): Profile
   };
 }
 
+export function parseGroupRowOwner(value: unknown, field = 'owner'): GroupRowOwner {
+  const owner = record(value, field);
+  return {
+    profileId: parseId(owner.profileId, `${field}.profileId`),
+    memberId: parseId(owner.memberId, `${field}.memberId`),
+  };
+}
+
+export function parseGroupSpecView(value: unknown, field = 'spec'): GroupSpecView {
+  const spec = record(value, field);
+  return {
+    members: list(spec.members, `${field}.members`).map((member, index) =>
+      parseId(member, `${field}.members[${index}]`),
+    ),
+    exclusions: list(spec.exclusions, `${field}.exclusions`).map((owner, index) =>
+      parseGroupRowOwner(owner, `${field}.exclusions[${index}]`),
+    ),
+  };
+}
+
+export function parseGroupPreview(value: unknown, field = 'groupPreview'): GroupPreview {
+  const preview = record(value, field);
+  const rows = list(preview.rows, `${field}.rows`).map((entry, index) => {
+    const rowField = `${field}.rows[${index}]`;
+    const row = record(entry, rowField);
+    return {
+      owner: parseGroupRowOwner(row.owner, `${rowField}.owner`),
+      ownerName: text(row.ownerName, `${rowField}.ownerName`),
+      modId: parseId(row.modId, `${rowField}.modId`),
+      name: text(row.name, `${rowField}.name`),
+      status: oneOf(
+        row.status,
+        ['active', 'disabled', 'missing'] as const,
+        `${rowField}.status`,
+      ),
+    } satisfies GroupEffectiveRow;
+  });
+  const counts = record(preview.counts, `${field}.counts`);
+  return {
+    planId: parseId(preview.planId, `${field}.planId`),
+    spec: parseGroupSpecView(preview.spec, `${field}.spec`),
+    rows,
+    counts: {
+      effectiveRows: integer(counts.effectiveRows, `${field}.counts.effectiveRows`),
+      excludedRows: integer(counts.excludedRows, `${field}.counts.excludedRows`),
+      missingOwners: integer(counts.missingOwners, `${field}.counts.missingOwners`),
+    },
+    winners: list(preview.winners, `${field}.winners`).map((entry, index) => {
+      const winnerField = `${field}.winners[${index}]`;
+      const winner = record(entry, winnerField);
+      return {
+        role: oneOf(winner.role, PREVIEW_ROLES, `${winnerField}.role`),
+        path: text(winner.path, `${winnerField}.path`),
+        owner: parseGroupRowOwner(winner.owner, `${winnerField}.owner`),
+      };
+    }),
+  };
+}
+
+export function parseGroupPublished(value: unknown, field = 'group'): GroupPublished {
+  const group = record(value, field);
+  return {
+    profile: parseProfileHeader(group.profile, `${field}.profile`),
+    groupAt: parseRevision(group.groupAt, `${field}.groupAt`),
+    spec: parseGroupSpecView(group.spec, `${field}.spec`),
+  };
+}
+
+export function parseProfileTransferScope(
+  value: unknown,
+  field = 'transfer',
+): ProfileTransferScope {
+  const transfer = record(value, field);
+  const beforeMemberId = optionalId(transfer.beforeMemberId, `${field}.beforeMemberId`);
+  const action = record(transfer.action, `${field}.action`);
+  let parsedAction: ProfileTransferKind;
+  switch (action.kind) {
+    case 'link':
+      parsedAction = { kind: 'link' };
+      break;
+    case 'copy':
+      parsedAction = { kind: 'copy' };
+      break;
+    case 'move':
+      parsedAction = {
+        kind: 'move',
+        method: oneOf(action.method, ['link', 'copy'] as const, `${field}.action.method`),
+      };
+      break;
+    default:
+      throw new WireFormatError(`${field}.action.kind: unknown transfer kind`);
+  }
+  return {
+    sourceProfileId: parseId(transfer.sourceProfileId, `${field}.sourceProfileId`),
+    sourceMemberId: parseId(transfer.sourceMemberId, `${field}.sourceMemberId`),
+    targetProfileId: parseId(transfer.targetProfileId, `${field}.targetProfileId`),
+    action: parsedAction,
+    ...(beforeMemberId === undefined ? {} : { beforeMemberId }),
+  };
+}
+
+export function parseProfileTransferPreview(
+  value: unknown,
+  field = 'transferPreview',
+): ProfileTransferPreview {
+  const preview = record(value, field);
+  const beforeMemberName = optionalText(preview.beforeMemberName, `${field}.beforeMemberName`);
+  return {
+    installationId: parseId(preview.installationId, `${field}.installationId`),
+    planId: parseId(preview.planId, `${field}.planId`),
+    transfer: parseProfileTransferScope(preview.transfer, `${field}.transfer`),
+    sourceProfileName: text(preview.sourceProfileName, `${field}.sourceProfileName`),
+    targetProfileName: text(preview.targetProfileName, `${field}.targetProfileName`),
+    sourceModId: parseId(preview.sourceModId, `${field}.sourceModId`),
+    ...(beforeMemberName === undefined ? {} : { beforeMemberName }),
+  };
+}
+
+export function parsePendingProfileTransfer(
+  value: unknown,
+  field = 'pending',
+): PendingProfileTransfer {
+  const pending = record(value, field);
+  return {
+    sourceProfileId: parseId(pending.sourceProfileId, `${field}.sourceProfileId`),
+    sourceMemberId: parseId(pending.sourceMemberId, `${field}.sourceMemberId`),
+    sourceRevision: parseRevision(pending.sourceRevision, `${field}.sourceRevision`),
+    targetProfileId: parseId(pending.targetProfileId, `${field}.targetProfileId`),
+    targetMemberId: parseId(pending.targetMemberId, `${field}.targetMemberId`),
+    targetModId: parseId(pending.targetModId, `${field}.targetModId`),
+  };
+}
+
+export function parseProfileTransferOutcome(
+  value: unknown,
+  field = 'transferOutcome',
+): ProfileTransferOutcome {
+  const outcome = record(value, field);
+  switch (outcome.outcome) {
+    case 'complete':
+      return {
+        outcome: 'complete',
+        target: parseProfileView(outcome.target, `${field}.target`),
+      };
+    case 'target_committed_source_pending':
+      return {
+        outcome: 'target_committed_source_pending',
+        pending: parsePendingProfileTransfer(outcome.pending, `${field}.pending`),
+      };
+    default:
+      throw new WireFormatError(`${field}.outcome: unknown transfer outcome`);
+  }
+}
+
 export function parseRemovedProfile(value: unknown, field = 'removedProfile'): RemovedProfile {
   const removed = record(value, field);
   return {

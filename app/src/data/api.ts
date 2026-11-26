@@ -1,5 +1,7 @@
 import type {
   ClientDeploySettings,
+  GroupChange,
+  GroupPreview,
   InstallerApply,
   InstallerClosed,
   InstallerOptionId,
@@ -9,6 +11,10 @@ import type {
   OpenFolderTarget,
   Operation,
   Preview,
+  ProfileTransferApplyRequest,
+  ProfileTransferOutcome,
+  ProfileTransferPreview,
+  ProfileTransferScope,
 } from '../transport/wire';
 import type {
   DownloadStatus,
@@ -40,6 +46,12 @@ export interface WorkspaceApi {
   removeMods(ids: string[]): Promise<WorkspaceData>;
   createProfile(name: string, cloneFrom?: string): Promise<WorkspaceData>;
   deleteProfile(profileId: string): Promise<WorkspaceData>;
+  groupPreview?(change: GroupChange): Promise<GroupPreview>;
+  groupApply?(planId: string): Promise<WorkspaceData>;
+  profileTransferPreview?(transfer: ProfileTransferScope): Promise<ProfileTransferPreview>;
+  profileTransferApply?(
+    action: ProfileTransferApplyRequest['action'],
+  ): Promise<ProfileTransferOutcome>;
   reviewDeploy(settings?: ClientDeploySettings): Promise<DeployReview>;
   applyDeploy(planId: string): Promise<DeployApplied>;
   deploy(profileId: string): Promise<WorkspaceData>;

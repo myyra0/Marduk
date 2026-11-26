@@ -1,21 +1,76 @@
 //! Profile listing, selection and editable documents.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::fs::File;
 use std::path::Path;
 
-use marduk_core::ids::{MemberId, ProfileId};
+use marduk_core::ids::{MemberId, ModId, ProfileId, ProfileRevision};
+use marduk_core::profile_groups::{
+    GroupError, GroupMemberKey, GroupRow, GroupSource, GroupSpec, compose_group,
+};
+use marduk_core::targets::{RelativePath, RootRole, TargetFile};
 use marduk_storage::operation_journal::SelectedInstallation;
+use marduk_storage::profile_groups::{
+    GroupMemberKeyRecord, MoveMethod, PendingTransfer, ProfileTransferKind as StorageTransferKind,
+    ProfileTransferPlan, ProfileTransferRequest, TransferApply,
+};
 
 use super::installations::snapshot_dto;
 use super::{
-    Code, EditArgs, GroupApplyRequest, GroupPreview, GroupPreviewRequest, GroupPublished,
-    HeaderPatchArgs, OrderArgs, ProfileHeader, ProfileRow, ProfileRowKind,
-    ProfileTransferApplyRequest, ProfileTransferOutcome, ProfileTransferPreview,
-    ProfileTransferPreviewRequest, ProfileView, RemovedProfile, Snapshot, WireError, Workspace,
-    decimal, deploy_error, edit_error, game, import_error, io_error, parse_id, parse_revision,
-    root_error,
+    Code, EditArgs, GroupApplyRequest, GroupChange, GroupCounts, GroupEffectiveRow,
+    GroupFileWinner, GroupPreview, GroupPreviewRequest, GroupPublished, GroupRowOwner,
+    GroupRowStatus, GroupSpecView, HeaderPatchArgs, OrderArgs, PendingProfileTransfer,
+    ProfileHeader, ProfileRow, ProfileRowKind, ProfileTransferApplyAction,
+    ProfileTransferApplyRequest, ProfileTransferKind, ProfileTransferOutcome,
+    ProfileTransferPreview, ProfileTransferPreviewRequest, ProfileTransferScope, ProfileView,
+    RemovedProfile, Role, Snapshot, WireError, Workspace, decimal, deploy_error, edit_error, game,
+    import_error, io_error, parse_id, parse_revision, root_error,
 };
+
+/// In-memory review plans. A preview writes nothing, so its plan lives exactly
+/// as long as this client session; an unknown plan is a stale review.
+#[derive(Default)]
+pub(crate) struct ProfilePlans {
+    next: u64,
+    groups: BTreeMap<u64, GroupPlan>,
+    transfers: BTreeMap<u64, TransferPlan>,
+}
+
+struct GroupPlan {
+    installation: u64,
+    spec: GroupSpecView,
+    revisions: BTreeMap<u64, ProfileRevision>,
+    kind: GroupPlanKind,
+}
+
+enum GroupPlanKind {
+    Create { name: String, members: Vec<u64> },
+    Edit { group: u64, expected_at: String },
+}
+
+#[derive(Clone)]
+struct TransferPlan {
+    installation: u64,
+    scope: ProfileTransferScope,
+    plan: ProfileTransferPlan,
+}
+
+impl ProfilePlans {
+    fn insert_group(&mut self, plan: GroupPlan) -> String {
+        self.next += 1;
+        let id = self.next;
+        self.groups.insert(id, plan);
+        decimal(id)
+    }
+
+    fn insert_transfer(&mut self, plan: TransferPlan) -> String {
+        self.next += 1;
+        let id = self.next;
+        self.transfers.insert(id, plan);
+        decimal(id)
+    }
+}
 
 impl Workspace {
     /// The selected profile of the selected installation.
@@ -134,30 +189,341 @@ impl Workspace {
 
     pub(crate) fn group_preview(
         &mut self,
-        _args: GroupPreviewRequest,
+        args: GroupPreviewRequest,
     ) -> Result<GroupPreview, WireError> {
-        Err(WireError::new(Code::MissingPrerequisite))
+        let installation = parse_id(&args.installation_id)?;
+        let (group, spec, kind) = match args.change {
+            GroupChange::Create { name, members } => {
+                let members = parse_ids(&members)?;
+                let spec = GroupSpecView {
+                    members: members.iter().map(|member| decimal(*member)).collect(),
+                    exclusions: Vec::new(),
+                };
+                (0, spec, GroupPlanKind::Create { name, members })
+            }
+            GroupChange::Edit { profile_id, spec } => {
+                let group = parse_id(&profile_id)?;
+                let record = self.catalog.group_view(group).map_err(import_error)?;
+                if record.header.installation_id != installation {
+                    return Err(WireError::new(Code::InvalidRequest));
+                }
+                let spec = match spec {
+                    Some(spec) => spec,
+                    None => GroupSpecView {
+                        members: record
+                            .members
+                            .iter()
+                            .map(|member| decimal(*member))
+                            .collect(),
+                        exclusions: record
+                            .exclusions
+                            .iter()
+                            .map(|key| GroupRowOwner {
+                                profile_id: decimal(key.profile_id),
+                                member_id: decimal(key.member_id),
+                            })
+                            .collect(),
+                    },
+                };
+                (
+                    group,
+                    spec,
+                    GroupPlanKind::Edit {
+                        group,
+                        expected_at: record.group_at,
+                    },
+                )
+            }
+        };
+        let (core_spec, exclusions) = core_group_spec(group, &spec)?;
+        if core_spec.members.is_empty() {
+            return Err(WireError::new(Code::InvalidRequest));
+        }
+        let (sources, names) = self.group_sources(installation, &core_spec.members)?;
+        let revisions = sources
+            .iter()
+            .map(|source| (source.profile.get(), source.revision))
+            .collect();
+        let view = compose_group(&core_spec, &sources).map_err(group_error)?;
+        let mut row_identities = BTreeSet::new();
+        for source in &sources {
+            for row in &source.rows {
+                row_identities.insert((source.profile.get(), row.member.get()));
+            }
+        }
+        let excluded_rows = exclusions
+            .iter()
+            .filter(|key| row_identities.contains(&(key.profile.get(), key.member.get())))
+            .map(|key| (key.profile.get(), key.member.get()))
+            .collect::<BTreeSet<_>>()
+            .len();
+        let rows: Vec<GroupEffectiveRow> = view
+            .entries
+            .iter()
+            .map(|entry| GroupEffectiveRow {
+                owner: group_owner(entry.owner),
+                owner_name: names
+                    .get(&entry.owner.profile.get())
+                    .cloned()
+                    .unwrap_or_default(),
+                mod_id: decimal(entry.mod_id.get()),
+                name: entry.name.clone(),
+                status: match entry.status {
+                    marduk_core::profile_groups::GroupEntryStatus::Active => GroupRowStatus::Active,
+                    marduk_core::profile_groups::GroupEntryStatus::Disabled => {
+                        GroupRowStatus::Disabled
+                    }
+                    marduk_core::profile_groups::GroupEntryStatus::Missing => {
+                        GroupRowStatus::Missing
+                    }
+                },
+            })
+            .collect();
+        let missing_owners = rows
+            .iter()
+            .filter(|row| matches!(row.status, GroupRowStatus::Missing))
+            .count();
+        let winners = view
+            .winners
+            .iter()
+            .map(|winner| GroupFileWinner {
+                role: Role::of(winner.target.root),
+                path: winner.target.relative.as_str().to_owned(),
+                owner: group_owner(winner.owner),
+            })
+            .collect();
+        let plan_id = self.plans.insert_group(GroupPlan {
+            installation,
+            spec: spec.clone(),
+            revisions,
+            kind,
+        });
+        Ok(GroupPreview {
+            plan_id,
+            spec,
+            rows,
+            counts: GroupCounts {
+                effective_rows: view.entries.len(),
+                excluded_rows,
+                missing_owners,
+            },
+            winners,
+        })
     }
 
     pub(crate) fn group_apply(
         &mut self,
-        _args: GroupApplyRequest,
+        args: GroupApplyRequest,
     ) -> Result<GroupPublished, WireError> {
-        Err(WireError::new(Code::MissingPrerequisite))
+        let installation = parse_id(&args.installation_id)?;
+        let id = parse_id(&args.plan_id)?;
+        let plan = self
+            .plans
+            .groups
+            .remove(&id)
+            .ok_or_else(|| WireError::new(Code::StalePlan))?;
+        if plan.installation != installation {
+            return Err(WireError::new(Code::StalePlan));
+        }
+        for (profile, revision) in &plan.revisions {
+            let current = self
+                .catalog
+                .profile_token(ProfileId::new(*profile))
+                .map_err(|_| WireError::new(Code::StalePlan))?;
+            if current != *revision {
+                return Err(WireError::new(Code::StalePlan));
+            }
+        }
+        let record = match plan.kind {
+            GroupPlanKind::Create { name, members } => self
+                .catalog
+                .create_group_profile(installation, &name, &members)
+                .map_err(import_error)?,
+            GroupPlanKind::Edit { group, expected_at } => {
+                let current = self
+                    .catalog
+                    .group_view(group)
+                    .map_err(|_| WireError::new(Code::StalePlan))?;
+                if current.group_at != expected_at {
+                    return Err(WireError::new(Code::StalePlan));
+                }
+                let exclusions = plan
+                    .spec
+                    .exclusions
+                    .iter()
+                    .map(|key| {
+                        Ok(GroupMemberKeyRecord {
+                            profile_id: parse_id(&key.profile_id)?,
+                            member_id: parse_id(&key.member_id)?,
+                        })
+                    })
+                    .collect::<Result<Vec<_>, WireError>>()?;
+                let members = parse_ids(&plan.spec.members)?;
+                self.catalog
+                    .edit_group(group, &expected_at, &members, &exclusions)
+                    .map_err(edit_error)?
+            }
+        };
+        Ok(GroupPublished {
+            profile: profile_header_dto(record.header),
+            group_at: record.group_at,
+            spec: plan.spec,
+        })
     }
 
     pub(crate) fn profile_transfer_preview(
         &mut self,
-        _args: ProfileTransferPreviewRequest,
+        args: ProfileTransferPreviewRequest,
     ) -> Result<ProfileTransferPreview, WireError> {
-        Err(WireError::new(Code::MissingPrerequisite))
+        let installation = parse_id(&args.installation_id)?;
+        let request = transfer_request(&args.transfer)?;
+        if self
+            .catalog
+            .profile_installation_id(request.source_profile)
+            .map_err(import_error)?
+            != installation
+            || self
+                .catalog
+                .profile_installation_id(request.target_profile)
+                .map_err(import_error)?
+                != installation
+        {
+            return Err(WireError::new(Code::InvalidRequest));
+        }
+        let plan = self
+            .catalog
+            .review_profile_transfer(&request)
+            .map_err(edit_error)?;
+        let source = self
+            .catalog
+            .profile_view(plan.source_profile)
+            .map_err(import_error)?;
+        let target = self
+            .catalog
+            .profile_view(plan.target_profile)
+            .map_err(import_error)?;
+        let before_member_name = plan.before_member.and_then(|before| {
+            target
+                .rows
+                .iter()
+                .find(|row| row.member_id == before)
+                .map(|row| row.name.clone())
+        });
+        let source_mod_id = decimal(plan.source_mod);
+        let plan_id = self.plans.insert_transfer(TransferPlan {
+            installation,
+            scope: args.transfer.clone(),
+            plan,
+        });
+        Ok(ProfileTransferPreview {
+            plan_id,
+            installation_id: decimal(installation),
+            transfer: args.transfer,
+            source_profile_name: source.header.name,
+            target_profile_name: target.header.name,
+            source_mod_id,
+            before_member_name,
+        })
     }
 
     pub(crate) fn profile_transfer_apply(
         &mut self,
-        _args: ProfileTransferApplyRequest,
+        args: ProfileTransferApplyRequest,
     ) -> Result<ProfileTransferOutcome, WireError> {
-        Err(WireError::new(Code::MissingPrerequisite))
+        let installation = parse_id(&args.installation_id)?;
+        match args.action {
+            ProfileTransferApplyAction::Apply { plan_id, transfer } => {
+                let id = parse_id(&plan_id)?;
+                let reviewed = self
+                    .plans
+                    .transfers
+                    .get(&id)
+                    .cloned()
+                    .ok_or_else(|| WireError::new(Code::StalePlan))?;
+                if reviewed.installation != installation || reviewed.scope != transfer {
+                    return Err(WireError::new(Code::StalePlan));
+                }
+                let applied = self
+                    .catalog
+                    .apply_profile_transfer(&reviewed.plan)
+                    .map_err(edit_error)?;
+                self.plans.transfers.remove(&id);
+                transfer_outcome(applied)
+            }
+            ProfileTransferApplyAction::Finish { pending } => {
+                let pending = storage_pending(&pending)?;
+                let target = self
+                    .catalog
+                    .finish_profile_transfer(&pending)
+                    .map_err(edit_error)?;
+                Ok(ProfileTransferOutcome::Complete {
+                    target: profile_view_dto(target),
+                })
+            }
+        }
+    }
+
+    /// Read every ordered member profile's checked rows and live folder
+    /// inventory. A missing or unreadable folder stays a visible missing row.
+    fn group_sources(
+        &mut self,
+        installation: u64,
+        members: &[ProfileId],
+    ) -> Result<(Vec<GroupSource>, BTreeMap<u64, String>), WireError> {
+        let mut sources = Vec::with_capacity(members.len());
+        let mut names = BTreeMap::new();
+        for member in members {
+            if self
+                .catalog
+                .profile_installation_id(member.get())
+                .map_err(import_error)?
+                != installation
+            {
+                return Err(WireError::new(Code::InvalidRequest));
+            }
+            match self.catalog.group_view(member.get()) {
+                Ok(_) => return Err(WireError::new(Code::InvalidRequest)),
+                Err(marduk_core::import::ImportError::InvalidRequest) => {}
+                Err(error) => return Err(import_error(error)),
+            }
+            let view = self
+                .catalog
+                .profile_view(member.get())
+                .map_err(import_error)?;
+            let revision = self.catalog.profile_token(*member).map_err(import_error)?;
+            names.insert(member.get(), view.header.name.clone());
+            let mut rows = Vec::new();
+            for row in view.rows {
+                if row.kind != marduk_storage::library::ProfileRowKind::Mod {
+                    continue;
+                }
+                let Some(mod_id) = row.mod_id else {
+                    continue;
+                };
+                let files = self.mod_files(mod_id);
+                rows.push(GroupRow {
+                    member: MemberId::new(row.member_id),
+                    mod_id: ModId::new(mod_id),
+                    name: row.name,
+                    enabled: row.enabled,
+                    available: files.is_some(),
+                    files: files.unwrap_or_default(),
+                });
+            }
+            sources.push(GroupSource {
+                profile: *member,
+                revision,
+                rows,
+            });
+        }
+        Ok((sources, names))
+    }
+
+    fn mod_files(&self, mod_id: u64) -> Option<Vec<TargetFile>> {
+        let root = self.catalog.mod_path_for(mod_id).ok()?;
+        let mut files = Vec::new();
+        collect_files(&root, &mut Vec::new(), &mut files).ok()?;
+        Some(files)
     }
 
     /// The INIs a new profile starts from: the installation's staged baseline,
@@ -382,6 +748,146 @@ impl Workspace {
             .map_err(edit_error)?;
         Ok(snapshot_dto(named))
     }
+}
+
+fn parse_ids(values: &[String]) -> Result<Vec<u64>, WireError> {
+    values.iter().map(|value| parse_id(value)).collect()
+}
+
+fn group_error(_error: GroupError) -> WireError {
+    WireError::new(Code::InvalidRequest)
+}
+
+fn core_group_spec(
+    group: u64,
+    spec: &GroupSpecView,
+) -> Result<(GroupSpec, Vec<GroupMemberKey>), WireError> {
+    let members = parse_ids(&spec.members)?
+        .into_iter()
+        .map(ProfileId::new)
+        .collect();
+    let exclusions = spec
+        .exclusions
+        .iter()
+        .map(|key| {
+            Ok(GroupMemberKey {
+                profile: ProfileId::new(parse_id(&key.profile_id)?),
+                member: MemberId::new(parse_id(&key.member_id)?),
+            })
+        })
+        .collect::<Result<Vec<_>, WireError>>()?;
+    Ok((
+        GroupSpec {
+            group: ProfileId::new(group),
+            members,
+            exclusions: exclusions.clone(),
+        },
+        exclusions,
+    ))
+}
+
+fn group_owner(owner: GroupMemberKey) -> GroupRowOwner {
+    GroupRowOwner {
+        profile_id: decimal(owner.profile.get()),
+        member_id: decimal(owner.member.get()),
+    }
+}
+
+fn transfer_request(scope: &ProfileTransferScope) -> Result<ProfileTransferRequest, WireError> {
+    let kind = match scope.action {
+        ProfileTransferKind::Link => StorageTransferKind::Link,
+        ProfileTransferKind::Copy => StorageTransferKind::Copy,
+        ProfileTransferKind::Move { method } => StorageTransferKind::Move {
+            method: match method {
+                super::ProfileMoveMethod::Link => MoveMethod::Link,
+                super::ProfileMoveMethod::Copy => MoveMethod::Copy,
+            },
+        },
+    };
+    Ok(ProfileTransferRequest {
+        kind,
+        source_profile: parse_id(&scope.source_profile_id)?,
+        source_member: parse_id(&scope.source_member_id)?,
+        target_profile: parse_id(&scope.target_profile_id)?,
+        before_member: scope
+            .before_member_id
+            .as_deref()
+            .map(parse_id)
+            .transpose()?,
+    })
+}
+
+fn storage_pending(pending: &PendingProfileTransfer) -> Result<PendingTransfer, WireError> {
+    Ok(PendingTransfer {
+        source_profile: parse_id(&pending.source_profile_id)?,
+        source_member: parse_id(&pending.source_member_id)?,
+        source_revision: ProfileRevision::parse_hex(&pending.source_revision)
+            .ok_or_else(|| WireError::new(Code::InvalidRequest))?,
+        target_profile: parse_id(&pending.target_profile_id)?,
+        target_member: parse_id(&pending.target_member_id)?,
+        target_mod: parse_id(&pending.target_mod_id)?,
+    })
+}
+
+fn pending_dto(pending: &PendingTransfer) -> PendingProfileTransfer {
+    PendingProfileTransfer {
+        source_profile_id: decimal(pending.source_profile),
+        source_member_id: decimal(pending.source_member),
+        source_revision: pending.source_revision.to_hex(),
+        target_profile_id: decimal(pending.target_profile),
+        target_member_id: decimal(pending.target_member),
+        target_mod_id: decimal(pending.target_mod),
+    }
+}
+
+fn transfer_outcome(applied: TransferApply) -> Result<ProfileTransferOutcome, WireError> {
+    Ok(match applied {
+        TransferApply::Complete(view) => ProfileTransferOutcome::Complete {
+            target: profile_view_dto(view),
+        },
+        TransferApply::TargetCommittedSourcePending(pending) => {
+            ProfileTransferOutcome::TargetCommittedSourcePending {
+                pending: pending_dto(&pending),
+            }
+        }
+    })
+}
+
+/// Collect one registered folder's regular files without following links or
+/// admitting special objects. A refused read leaves the row visibly missing.
+fn collect_files(
+    directory: &Path,
+    components: &mut Vec<String>,
+    out: &mut Vec<TargetFile>,
+) -> Result<(), ()> {
+    let mut entries: Vec<_> = fs::read_dir(directory)
+        .map_err(|_| ())?
+        .map(|entry| entry.map_err(|_| ()))
+        .collect::<Result<_, _>>()?;
+    entries.sort_by_key(|entry| entry.file_name());
+    for entry in entries {
+        let name = entry.file_name().into_string().map_err(|_| ())?;
+        let metadata = fs::symlink_metadata(entry.path()).map_err(|_| ())?;
+        let file_type = metadata.file_type();
+        components.push(name);
+        let joined = components.join("/");
+        let relative = RelativePath::parse(&joined).map_err(|_| ())?;
+        if file_type.is_symlink() {
+            return Err(());
+        }
+        if file_type.is_dir() {
+            collect_files(&entry.path(), components, out)?;
+        } else if file_type.is_file() {
+            out.push(TargetFile {
+                root: RootRole::Data,
+                relative,
+            });
+        } else {
+            return Err(());
+        }
+        components.pop();
+    }
+    Ok(())
 }
 
 fn profile_header_dto(header: marduk_storage::library::ProfileHeaderRecord) -> ProfileHeader {

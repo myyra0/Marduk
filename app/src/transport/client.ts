@@ -11,6 +11,8 @@ import { Channel, invoke as tauriInvoke } from '@tauri-apps/api/core';
 import {
   CLIENT_DEPLOY_SETTINGS,
   parseEnvelope,
+  parseGroupPreview,
+  parseGroupPublished,
   parseInstallationScan,
   parseInstallerApply,
   parseInstallerClosed,
@@ -27,6 +29,8 @@ import {
   parsePrepared,
   parsePreview,
   parseProfileHeader,
+  parseProfileTransferOutcome,
+  parseProfileTransferPreview,
   parseProfileView,
   parseProgress,
   parseRecover,
@@ -38,6 +42,9 @@ import {
   WireFormatError,
   type ClientDeploySettings,
   type Envelope,
+  type GroupChange,
+  type GroupPreview,
+  type GroupPublished,
   type HeaderPatch,
   type Id,
   type InstallationScan,
@@ -62,6 +69,10 @@ import {
   type Prepared,
   type Preview,
   type ProfileHeader,
+  type ProfileTransferApplyRequest,
+  type ProfileTransferOutcome,
+  type ProfileTransferPreview,
+  type ProfileTransferScope,
   type ProfileView,
   type Progress,
   type Recover,
@@ -201,6 +212,18 @@ export interface WorkspaceTransport {
     at: Revision,
     edit: ModlistEdit,
   ): Promise<Envelope<ProfileView>>;
+  /** Review a group change; no document is written. */
+  groupPreview?(installationId: Id, change: GroupChange): Promise<Envelope<GroupPreview>>;
+  /** Publish only the reviewed group plan. */
+  groupApply?(installationId: Id, planId: Id): Promise<Envelope<GroupPublished>>;
+  profileTransferPreview?(
+    installationId: Id,
+    transfer: ProfileTransferScope,
+  ): Promise<Envelope<ProfileTransferPreview>>;
+  profileTransferApply?(
+    installationId: Id,
+    action: ProfileTransferApplyRequest['action'],
+  ): Promise<Envelope<ProfileTransferOutcome>>;
   /** Read the profile plugin order and the live `plugins.txt` projection. */
   pluginView(installationId: Id, profileId: Id): Promise<Envelope<PluginView>>;
   /** Replace the complete non-implicit plugin set at the exact `at` token. */
@@ -380,6 +403,22 @@ export function createTauriTransport(
       request('remove_profile', { profileId, at }, parseRemovedProfile),
     editModlist: (profileId, at, edit) =>
       request('edit_modlist', { profileId, at, edit }, parseProfileView),
+    groupPreview: (installationId, change) =>
+      request('group_preview', { installationId, change }, parseGroupPreview),
+    groupApply: (installationId, planId) =>
+      request('group_apply', { installationId, planId }, parseGroupPublished),
+    profileTransferPreview: (installationId, transfer) =>
+      request(
+        'profile_transfer_preview',
+        { installationId, transfer },
+        parseProfileTransferPreview,
+      ),
+    profileTransferApply: (installationId, action) =>
+      request(
+        'profile_transfer_apply',
+        { installationId, action },
+        parseProfileTransferOutcome,
+      ),
     pluginView: (installationId, profileId) =>
       request('plugin_view', { installationId, profileId }, parsePluginView),
     pluginEdit: (installationId, profileId, at, entries) =>

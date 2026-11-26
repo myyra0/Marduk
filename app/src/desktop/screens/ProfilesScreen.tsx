@@ -7,6 +7,7 @@ import {
   resolvedConflictsFor,
   type WorkspaceData,
 } from '../../data/model';
+import type { GroupPreview } from '../../transport/wire';
 import { Modal } from '../../ui/Modal';
 
 export function ProfilesScreen({ data }: { data: WorkspaceData }) {
@@ -14,10 +15,19 @@ export function ProfilesScreen({ data }: { data: WorkspaceData }) {
   const [creating, setCreating] = useState(false);
   const [name, setName] = useState('');
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [grouping, setGrouping] = useState(false);
+  const [groupName, setGroupName] = useState('');
+  const [groupMembers, setGroupMembers] = useState<string[]>([]);
+  const [groupPreview, setGroupPreview] = useState<GroupPreview | null>(null);
+  const [ownerPrompt, setOwnerPrompt] = useState<{
+    profileId: string;
+    ownerName: string;
+  } | null>(null);
   const profile = activeProfile(data);
   const profileConflicts = profile === undefined ? [] : resolvedConflictsFor(data, profile);
   const conflictCount = profileConflicts.length;
   const conflictModCount = new Set(profileConflicts.flatMap((file) => file.candidates)).size;
+  const canGroup = api.groupPreview !== undefined && api.groupApply !== undefined;
   const fileCount =
     profile?.entries.reduce((sum, entry) => {
       if (entry.kind !== 'mod') {
@@ -26,6 +36,66 @@ export function ProfilesScreen({ data }: { data: WorkspaceData }) {
       const mod = data.library.find((candidate) => candidate.id === entry.modId);
       return sum + (mod?.files.length ?? 0);
     }, 0) ?? 0;
+
+  function openGrouping() {
+    setGrouping(true);
+    setGroupName('');
+    setGroupMembers([]);
+    setGroupPreview(null);
+    setOwnerPrompt(null);
+  }
+
+  function toggleMember(profileId: string) {
+    setGroupMembers((current) =>
+      current.includes(profileId)
+        ? current.filter((member) => member !== profileId)
+        : [...current, profileId],
+    );
+  }
+
+  async function previewGroup() {
+    const preview = api.groupPreview;
+    if (preview === undefined) {
+      return;
+    }
+    try {
+      const result = await preview({
+        kind: 'create',
+        name: groupName.trim(),
+        members: groupMembers,
+      });
+      setGroupPreview(result);
+      setOwnerPrompt(null);
+    } catch (error) {
+      toast(
+        error instanceof Error ? error.message : 'The group could not be reviewed.',
+        'error',
+      );
+    }
+  }
+
+  async function applyGroup() {
+    const apply = api.groupApply;
+    if (apply === undefined || groupPreview === null) {
+      return;
+    }
+    const next = await mutate(() => apply(groupPreview.planId));
+    if (next !== null) {
+      toast(`Applied ${groupName.trim() || 'group'}.`);
+      setGrouping(false);
+    }
+  }
+
+  async function openOwner() {
+    if (ownerPrompt === null) {
+      return;
+    }
+    const next = await mutate(() => api.selectProfile(ownerPrompt.profileId));
+    if (next !== null) {
+      setOwnerPrompt(null);
+      setGroupPreview(null);
+    }
+  }
 
   async function create() {
     if (name.trim() === '') {
@@ -74,9 +144,16 @@ export function ProfilesScreen({ data }: { data: WorkspaceData }) {
         <div>
           <h1>Profiles</h1>
         </div>
-        <button type="button" className="btn btn--primary" onClick={() => setCreating(true)}>
-          New profile
-        </button>
+        <div className="row">
+          {canGroup && (
+            <button type="button" className="btn" onClick={openGrouping}>
+              New group
+            </button>
+          )}
+          <button type="button" className="btn btn--primary" onClick={() => setCreating(true)}>
+            New profile
+          </button>
+        </div>
       </div>
 
       <div className="profiles">
@@ -176,6 +253,108 @@ export function ProfilesScreen({ data }: { data: WorkspaceData }) {
           </aside>
         )}
       </div>
+
+      {grouping && (
+        <section className="oc-box" aria-label="New group">
+          <h2>New group</h2>
+          <div className="field">
+            <label htmlFor="group-name">Group name</label>
+            <input
+              id="group-name"
+              className="input"
+              value={groupName}
+              onChange={(event) => setGroupName(event.target.value)}
+              placeholder="e.g. Combined"
+            />
+          </div>
+          <div className="stack" style={{ gap: 6 }}>
+            {data.profiles.map((entry) => (
+              <label key={entry.id} className="row" style={{ gap: 8 }}>
+                <input
+                  type="checkbox"
+                  checked={groupMembers.includes(entry.id)}
+                  onChange={() => toggleMember(entry.id)}
+                />
+                {entry.name}
+              </label>
+            ))}
+          </div>
+          <button
+            type="button"
+            className="btn"
+            disabled={groupName.trim() === '' || groupMembers.length === 0}
+            onClick={() => void previewGroup()}
+          >
+            Preview group
+          </button>
+        </section>
+      )}
+
+      {groupPreview !== null && (
+        <section className="oc-box" role="region" aria-label="Group preview">
+          <h2>Group preview</h2>
+          <p className="caption">
+            {groupPreview.counts.effectiveRows} effective rows,{' '}
+            {groupPreview.counts.excludedRows} excluded,{' '}
+            {groupPreview.counts.missingOwners} missing owners
+          </p>
+          <div className="stack" style={{ gap: 6 }}>
+            {groupPreview.rows.map((row) => (
+              <div
+                key={`${row.owner.profileId}:${row.owner.memberId}`}
+                className="row"
+                style={{ justifyContent: 'space-between', gap: 8 }}
+              >
+                <span>
+                  <span>{row.name}</span>{' '}
+                  <span className="caption">{row.ownerName}</span>
+                </span>
+                <button
+                  type="button"
+                  className="btn btn--sm"
+                  onClick={() =>
+                    setOwnerPrompt({
+                      profileId: row.owner.profileId,
+                      ownerName: row.ownerName,
+                    })
+                  }
+                >
+                  Edit {row.name} in {row.ownerName}
+                </button>
+              </div>
+            ))}
+          </div>
+          {groupPreview.winners.length > 0 && (
+            <div>
+              <h3>Effects</h3>
+              <ul>
+                {groupPreview.winners.map((winner) => (
+                  <li key={`${winner.role}:${winner.path}`}>{winner.path}</li>
+                ))}
+              </ul>
+            </div>
+          )}
+          <button type="button" className="btn btn--primary" onClick={() => void applyGroup()}>
+            Apply group
+          </button>
+        </section>
+      )}
+
+      {ownerPrompt !== null && (
+        <Modal
+          title="Edit row owner"
+          subtitle={`This row belongs to ${ownerPrompt.ownerName}. Editing it here would write to another profile.`}
+          onClose={() => setOwnerPrompt(null)}
+          narrow
+        >
+          <p className="caption">
+            Open {ownerPrompt.ownerName} to edit the row in the profile that owns it.
+          </p>
+          <button type="button" className="btn btn--primary" onClick={() => void openOwner()}>
+            Open {ownerPrompt.ownerName}
+          </button>
+        </Modal>
+      )}
 
       {creating && (
         <Modal
