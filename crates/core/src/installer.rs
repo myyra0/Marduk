@@ -413,11 +413,12 @@ pub fn evaluate_installer(
     }
 
     // Highest priority wins an intentional same-target collision; the later
-    // declaration wins a tie. Distinct destinations are bounded before the
-    // flattened mapping is allocated; replacing a winner consumes no slot.
+    // declaration wins a tie. Targets are visited one at a time so a folder
+    // cannot materialise its list after the destination budget is spent;
+    // replacing a winner consumes no slot.
     let mut winners: BTreeMap<String, (i32, u32, usize, RelativePath)> = BTreeMap::new();
     for mapping in candidates {
-        for (source, target) in expand_mapping(mapping, inputs)? {
+        visit_expanded_mapping(mapping, inputs, |source, target| {
             let key = target.as_str().to_owned();
             if let Some(current) = winners.get(&key) {
                 if (mapping.priority, mapping.declaration) >= (current.0, current.1) {
@@ -428,7 +429,8 @@ pub fn evaluate_installer(
             } else {
                 winners.insert(key, (mapping.priority, mapping.declaration, source, target));
             }
-        }
+            Ok(())
+        })?;
     }
 
     let mut targets_by_entry: Vec<Vec<(u32, i32, RelativePath)>> =
@@ -612,11 +614,11 @@ fn file_condition_holds(
         .is_none_or(|condition| condition_holds(condition, flags, profile))
 }
 
-fn expand_mapping(
+fn visit_expanded_mapping(
     mapping: &FileMapping,
     inputs: &InstallerInputs,
-) -> Result<Vec<(usize, RelativePath)>, InstallerError> {
-    let mut expanded = Vec::new();
+    mut visit: impl FnMut(usize, RelativePath) -> Result<(), InstallerError>,
+) -> Result<(), InstallerError> {
     match &mapping.paths {
         MappingPaths::File {
             source,
@@ -629,7 +631,7 @@ fn expand_mapping(
                 .iter()
                 .position(|name| name.as_str().eq_ignore_ascii_case(source.as_str()))
             {
-                expanded.push((index, destination.clone()));
+                visit(index, destination.clone())?;
             }
         }
         MappingPaths::Folder {
@@ -650,14 +652,13 @@ fn expand_mapping(
                         format!("{}/{}", destination.as_str(), remainder)
                     }
                 };
-                expanded.push((
-                    index,
-                    RelativePath::parse(&target).map_err(|_| InstallerError::InvalidPath)?,
-                ));
+                let target =
+                    RelativePath::parse(&target).map_err(|_| InstallerError::InvalidPath)?;
+                visit(index, target)?;
             }
         }
     }
-    Ok(expanded)
+    Ok(())
 }
 
 /// Match a folder source against an admitted name component-wise and
