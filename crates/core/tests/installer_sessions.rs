@@ -387,6 +387,144 @@ fn fomod_cardinality_and_state_rules_are_explained() {
 }
 
 #[test]
+fn fomod_single_select_defaults_use_display_order_and_state_precedence() {
+    use GroupCardinality::{AtMostOne, ExactlyOne};
+    use OptionState::{CouldBeUsable, NotUsable, Optional, Recommended, Required};
+
+    let inputs = inputs(&["base.dds"]);
+    let ids = [id(0, 0, 0), id(0, 0, 1), id(0, 0, 2)];
+    for (rule, states, expected) in [
+        (
+            ExactlyOne,
+            [Recommended, Optional, Recommended],
+            [false, false, true],
+        ),
+        (
+            ExactlyOne,
+            [Optional, NotUsable, CouldBeUsable],
+            [false, false, true],
+        ),
+        (
+            ExactlyOne,
+            [Required, Recommended, Optional],
+            [true, false, false],
+        ),
+        (
+            AtMostOne,
+            [Recommended, Optional, Recommended],
+            [false, false, true],
+        ),
+        (
+            AtMostOne,
+            [Optional, NotUsable, CouldBeUsable],
+            [false, false, false],
+        ),
+    ] {
+        let definition = fomod(
+            vec![file(0, 0, "base.dds", "base.dds")],
+            vec![step(
+                0,
+                vec![group(
+                    0,
+                    rule,
+                    vec![
+                        option(2, states[0]),
+                        option(0, states[1]),
+                        option(1, states[2]),
+                    ],
+                )],
+            )],
+        );
+        let view =
+            evaluate_installer(&definition, &inputs, &BTreeMap::new()).expect("single-select view");
+        assert_eq!(view.visible, [ids[1], ids[2], ids[0]]);
+        assert_eq!(
+            view.selected,
+            BTreeMap::from_iter(ids.into_iter().zip(expected)),
+            "{rule:?}: {states:?}"
+        );
+        assert_eq!(view.violations, [], "{rule:?}: {states:?}");
+        assert_eq!(view.mapping, mapping(&[&["base.dds"]]));
+
+        if states == [Recommended, Optional, Recommended] {
+            let view = evaluate_installer(&definition, &inputs, &BTreeMap::from([(ids[1], true)]))
+                .expect("explicit choice replaces single-select default");
+            assert_eq!(
+                view.selected,
+                BTreeMap::from([(ids[0], false), (ids[1], true), (ids[2], false)])
+            );
+            assert_eq!(view.violations, []);
+
+            let view = evaluate_installer(
+                &definition,
+                &inputs,
+                &BTreeMap::from([(ids[0], true), (ids[2], true)]),
+            )
+            .expect("report conflicting explicit choices");
+            assert_eq!(
+                view.violations,
+                [InstallerViolation::Cardinality {
+                    step: 0,
+                    group: 0,
+                    rule,
+                    selected: 2,
+                    available: 3,
+                }]
+            );
+            assert_eq!(view.mapping, None);
+        }
+    }
+}
+
+#[test]
+fn fomod_cardinality_counts_only_eligible_options() {
+    let definition = fomod(
+        vec![file(0, 0, "base.dds", "base.dds")],
+        vec![step(
+            0,
+            vec![group(
+                0,
+                GroupCardinality::ExactlyOne,
+                vec![
+                    option(0, OptionState::NotUsable),
+                    option(1, OptionState::Optional),
+                ],
+            )],
+        )],
+    );
+    let unavailable = id(0, 0, 0);
+    let eligible = id(0, 0, 1);
+    let view = evaluate_installer(
+        &definition,
+        &inputs(&["base.dds"]),
+        &BTreeMap::from([(unavailable, true), (eligible, false)]),
+    )
+    .expect("explain ineligible choice and unmet cardinality");
+    assert_eq!(view.visible, [unavailable, eligible]);
+    assert_eq!(view.enabled, BTreeSet::from([eligible]));
+    assert_eq!(
+        view.selected,
+        BTreeMap::from([(unavailable, false), (eligible, false)])
+    );
+    assert_violations(
+        &view.violations,
+        &[
+            InstallerViolation::OptionUnavailable {
+                option: unavailable,
+            },
+            InstallerViolation::Cardinality {
+                step: 0,
+                group: 0,
+                rule: GroupCardinality::ExactlyOne,
+                selected: 0,
+                available: 1,
+            },
+        ],
+    );
+    assert_eq!(view.mapping, None);
+}
+
+#[test]
 fn fomod_compound_conditions_use_the_bound_profile() {
     use DependencyState::{Active, Inactive, Missing};
     use OptionState::{NotUsable, Required};
@@ -522,6 +660,36 @@ fn fomod_failed_module_dependency_withholds_required_files() {
 }
 
 #[test]
+fn fomod_failed_module_dependency_precedes_output_conflicts() {
+    let mut definition = fomod(
+        vec![
+            file(0, 0, "a.dds", "textures/Base.dds"),
+            file(1, 99, "b.dds", "textures/base.dds"),
+        ],
+        vec![],
+    );
+    definition.dependency = Some(Condition::Mod {
+        name: "prerequisite".into(),
+        state: DependencyState::Active,
+    });
+    let mut inputs = inputs(&["a.dds", "b.dds"]);
+    let choices = BTreeMap::new();
+    let view = evaluate_installer(&definition, &inputs, &choices)
+        .expect("failed module dependency must take precedence over output conflict");
+    assert_eq!(
+        view.violations,
+        [InstallerViolation::ModuleDependencyUnsatisfied]
+    );
+    assert_eq!(view.mapping, None);
+
+    inputs.profile.mods.insert("prerequisite".into(), true);
+    assert_eq!(
+        evaluate_installer(&definition, &inputs, &choices),
+        Err(InstallerError::InvalidPath)
+    );
+}
+
+#[test]
 fn fomod_valid_choices_without_files_withhold_mapping() {
     let mut optional = option(0, OptionState::Optional);
     optional.files = vec![file(0, 0, "extra.dds", "extra.dds")];
@@ -653,6 +821,80 @@ fn fomod_case_ambiguity_is_an_error() {
             &["docs/base.dds", "textures/base.dds"],
             &[],
         ])
+    );
+}
+
+#[test]
+fn fomod_file_and_folder_sources_match_admitted_names_case_insensitively() {
+    let inputs = inputs(&[
+        "Pack/Submarine/ignored.dds",
+        "Pack/Sub/Nested/Bonus.DDS",
+        "Files/Single.txt",
+    ]);
+    let definition = fomod(
+        vec![
+            file(0, 0, "fIlEs/SInGle.TxT", "Docs/Readme.txt"),
+            FileMapping {
+                paths: MappingPaths::Folder {
+                    source: Some(path("pAcK/sUb")),
+                    destination: Some(path("Textures")),
+                },
+                priority: 0,
+                declaration: 1,
+                condition: None,
+                always_install: false,
+                install_if_usable: false,
+            },
+        ],
+        vec![],
+    );
+    let view =
+        evaluate_installer(&definition, &inputs, &BTreeMap::new()).expect("mixed-case sources");
+    assert_eq!(view.violations, []);
+    assert_eq!(
+        view.mapping,
+        mapping(&[&[], &["Textures/Nested/Bonus.DDS"], &["Docs/Readme.txt"]])
+    );
+}
+
+#[test]
+fn fomod_folder_fan_out_is_bounded_by_distinct_winning_destinations() {
+    let folder = |declaration, destination| FileMapping {
+        paths: MappingPaths::Folder {
+            source: None,
+            destination: Some(path(destination)),
+        },
+        priority: 0,
+        declaration,
+        condition: None,
+        always_install: false,
+        install_if_usable: false,
+    };
+    let inputs = InstallerInputs {
+        admitted_names: (0..5_000)
+            .map(|index| path(&format!("{index}.dds")))
+            .collect(),
+        ..InstallerInputs::default()
+    };
+    let mut definition = fomod(vec![folder(0, "a"), folder(1, "b"), folder(2, "a")], vec![]);
+    let choices = BTreeMap::new();
+    let view = evaluate_installer(&definition, &inputs, &choices).expect("at output limit");
+    assert_eq!(view.violations, []);
+    let mapping = view.mapping.expect("boundary mapping");
+    assert_eq!(mapping.targets_by_entry.len(), 5_000);
+    assert!(
+        mapping
+            .targets_by_entry
+            .iter()
+            .all(|targets| targets.len() == 2)
+    );
+
+    definition
+        .required_files
+        .push(file(3, 0, "0.dds", "c/0.dds"));
+    assert_eq!(
+        evaluate_installer(&definition, &inputs, &choices).map(|_| ()),
+        Err(InstallerError::OutputLimitExceeded)
     );
 }
 

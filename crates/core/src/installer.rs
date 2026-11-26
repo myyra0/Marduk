@@ -4,6 +4,11 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::{import::SelectiveMapping, targets::RelativePath};
 
+/// Bound distinct expanded destinations to the M1 archive-entry budget
+/// (`M1_ZIP_LIMITS.max_entries`). Refuse before retaining another winner or
+/// allocating the flattened mapping; a replacement does not consume a slot.
+pub const MAX_INSTALLER_OUTPUTS: usize = 10_000;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum InstallerFormat {
     Fomod,
@@ -184,6 +189,7 @@ pub enum InstallerViolation {
 pub enum InstallerError {
     InvalidPath,
     UnsupportedInstaller,
+    OutputLimitExceeded,
 }
 
 /// Evaluate one parsed installer against a bound profile snapshot and the
