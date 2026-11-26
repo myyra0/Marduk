@@ -8,6 +8,9 @@ use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
+#[cfg(target_os = "linux")]
+mod appinfo;
+
 /// The largest VDF or ACF document accepted from disk.
 const MAX_INPUT: u64 = 1024 * 1024;
 /// Maximum object nesting accepted from disk.
