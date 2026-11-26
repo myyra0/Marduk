@@ -49,6 +49,10 @@ use crate::profile_files::{
     ProfileDocument, ProfileFileError, Row, StagedProfileDir, read_modlist, read_profile,
     revision_token, validate_name, write_modlist, write_profile,
 };
+use crate::profile_groups::{
+    GroupMemberKeyRecord, GroupRecord, PendingTransfer, ProfileTransferPlan,
+    ProfileTransferRequest, TransferApply,
+};
 
 #[cfg(test)]
 mod boundary_tests;
@@ -468,6 +472,9 @@ impl Catalog {
 
     /// Remove a non-default, unused profile. The registration is kept so journal
     /// references resolve; the directory and payload are never reclaimed.
+    ///
+    /// A profile still named by another profile's `group.toml` is refused as
+    /// `ProfileInUse`; the refused owner keeps its directory and bytes.
     pub fn remove_profile(
         &mut self,
         profile_id: u64,
@@ -539,6 +546,109 @@ impl Catalog {
             .commit()
             .map_err(|_| ProfileEditError::Storage)?;
         Ok((profile_id, selected_after))
+    }
+
+    /// Create a group profile: a fresh profile registration with the additive
+    /// `group.toml`, published in one step so a half-created group is never
+    /// visible.
+    ///
+    /// Members are ordered normal profiles of `installation_id`. An empty list,
+    /// a duplicate member, a nested group member or a foreign profile is
+    /// `InvalidRequest`; nothing is allocated or published.
+    pub fn create_group_profile(
+        &mut self,
+        installation_id: u64,
+        name: &str,
+        member_profile_ids: &[u64],
+    ) -> Result<GroupRecord, ImportError> {
+        let _ = (installation_id, name, member_profile_ids);
+        unimplemented!("group creation is frozen but not implemented")
+    }
+
+    /// The group profile's registration and `group.toml` content.
+    pub fn group_view(&mut self, group_id: u64) -> Result<GroupRecord, ImportError> {
+        let _ = group_id;
+        unimplemented!("group views are frozen but not implemented")
+    }
+
+    /// Replace a group's ordered members and exclusions in one checked
+    /// `group.toml` publication.
+    ///
+    /// Every ordered member's profile documents and token are read before the
+    /// write, so a missing or unreadable member source refuses the edit as
+    /// `InvalidProfileFile` and leaves the previous bytes at their name.
+    pub fn edit_group(
+        &mut self,
+        group_id: u64,
+        expected_at: &str,
+        member_profile_ids: &[u64],
+        exclusions: &[GroupMemberKeyRecord],
+    ) -> Result<GroupRecord, ProfileEditError> {
+        let _ = (group_id, expected_at, member_profile_ids, exclusions);
+        unimplemented!("group publication is frozen but not implemented")
+    }
+
+    /// Read and freeze one transfer candidate against both documents.
+    ///
+    /// The returned plan binds the source row, the source revision, the target
+    /// document token and the reviewed placement and row metadata.
+    pub fn review_profile_transfer(
+        &mut self,
+        request: &ProfileTransferRequest,
+    ) -> Result<ProfileTransferPlan, ProfileEditError> {
+        let _ = request;
+        unimplemented!("transfer review is frozen but not implemented")
+    }
+
+    /// Apply one reviewed transfer.
+    ///
+    /// A Link adds a row sharing the exact source `ModId`. A Copy allocates a
+    /// fresh `ModId` and publishes a checked copied folder before membership. A
+    /// Move does the reviewed Link or Copy and then removes the exact source
+    /// row. For a Move the durable [`PendingTransfer`] is written after the
+    /// target row is published and before source removal, so an interrupted
+    /// second step returns [`TransferApply::TargetCommittedSourcePending`] with
+    /// both rows still present. No step deletes backing payload.
+    pub fn apply_profile_transfer(
+        &mut self,
+        plan: &ProfileTransferPlan,
+    ) -> Result<TransferApply, ProfileEditError> {
+        let _ = plan;
+        unimplemented!("transfer publication is frozen but not implemented")
+    }
+
+    /// Every durable target-committed/source-pending record of one installation.
+    pub fn pending_transfers(
+        &mut self,
+        installation_id: u64,
+    ) -> Result<Vec<PendingTransfer>, ImportError> {
+        let _ = installation_id;
+        unimplemented!("pending transfer records are frozen but not implemented")
+    }
+
+    /// Finish a committed Move by removing its exact source row.
+    ///
+    /// The recorded target row must be present in exact registered membership;
+    /// otherwise the record is reconciled away and the call is `StalePlan`
+    /// without copying again. A source document whose token is not the recorded
+    /// one is `StalePlan` and keeps the record. On success the source row is
+    /// removed, the record is discarded, and the target view is returned.
+    pub fn finish_profile_transfer(
+        &mut self,
+        pending: &PendingTransfer,
+    ) -> Result<ProfileViewRecord, ProfileEditError> {
+        let _ = pending;
+        unimplemented!("transfer completion is frozen but not implemented")
+    }
+
+    /// Discard a pending record without touching either profile. Both rows and
+    /// all backing bytes stay; the caller re-reviews if it still wants the move.
+    pub fn discard_pending_transfer(
+        &mut self,
+        pending: &PendingTransfer,
+    ) -> Result<(), ProfileEditError> {
+        let _ = pending;
+        unimplemented!("transfer discard is frozen but not implemented")
     }
 
     pub fn select_profile(

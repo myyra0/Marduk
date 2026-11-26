@@ -7,6 +7,7 @@ pub mod native_effects;
 pub mod operation_journal;
 pub mod private_views;
 mod profile_files;
+pub mod profile_groups;
 mod schema;
 
 pub use library::Catalog;
