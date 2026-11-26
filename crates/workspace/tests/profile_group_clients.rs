@@ -267,6 +267,79 @@ fn group_apply_publishes_only_the_reviewed_group() {
 }
 
 #[test]
+fn missing_owner_blocks_group_apply() {
+    let mut p = Profiles::new();
+    let (a, b) = (p.a.clone(), p.b.clone());
+    let (included, included_mod) = p.add_mod(&b, "Missing", b"included");
+    let (excluded, excluded_mod) = p.add_mod(&b, "Also missing", b"excluded");
+    fs::remove_dir_all(p.mod_dir(&included_mod)).unwrap();
+    fs::remove_dir_all(p.mod_dir(&excluded_mod)).unwrap();
+    let group = p.seed_group();
+    let path = p.profile_file(&group, "group.toml");
+    let (a_before, b_before, group_before) =
+        (p.profile_bytes(&a), p.profile_bytes(&b), read(&path));
+
+    let change = json!({
+        "kind": "edit", "profileId": group,
+        "spec": { "members": [b, a], "exclusions": [owner(&b, &excluded)] },
+    });
+    let blocked = p.group_preview(change.clone());
+    assert_eq!(
+        blocked["rows"],
+        json!([
+            { "owner": owner(&b, &included), "ownerName": "Testing", "modId": included_mod, "name": "Missing", "status": "missing" },
+        ])
+    );
+    assert_eq!(blocked["counts"]["missingOwners"], 1);
+    p.refuse(
+        "group_apply",
+        p.group_apply_args(&blocked),
+        Code::MissingPrerequisite,
+    );
+    assert_eq!(read(&path), group_before);
+    assert_eq!(p.profile_bytes(&a), a_before);
+    assert_eq!(p.profile_bytes(&b), b_before);
+
+    // Excluding every missing row clears the blocker. The refreshed plan still
+    // revalidates every reviewed profile, not only the one with missing rows.
+    let excluded_change = json!({
+        "kind": "edit", "profileId": group,
+        "spec": {
+            "members": [b, a],
+            "exclusions": [owner(&b, &excluded), owner(&b, &included)],
+        },
+    });
+    let refreshed = p.group_preview(excluded_change.clone());
+    assert_eq!(refreshed["counts"]["missingOwners"], 0);
+    let (late, _) = p.add_mod(&a, "Late member", b"late");
+    let (a_before, b_before) = (p.profile_bytes(&a), p.profile_bytes(&b));
+    p.refuse(
+        "group_apply",
+        p.group_apply_args(&refreshed),
+        Code::StalePlan,
+    );
+    assert_eq!(read(&path), group_before);
+    assert_eq!(p.profile_bytes(&a), a_before);
+    assert_eq!(p.profile_bytes(&b), b_before);
+
+    let publishable = p.group_preview(excluded_change);
+    let published = p.ok("group_apply", p.group_apply_args(&publishable));
+    assert_eq!(published["profile"]["id"], group);
+    assert_eq!(published["spec"]["members"], json!([b, a]));
+    assert_eq!(
+        published["spec"]["exclusions"],
+        json!([owner(&b, &excluded), owner(&b, &included)]),
+    );
+    assert_ne!(read(&path), group_before);
+    assert_eq!(p.profile_bytes(&a), a_before);
+    assert_eq!(p.profile_bytes(&b), b_before);
+    assert_eq!(
+        p.view(&a)["rows"].as_array().unwrap().last().unwrap()["memberId"],
+        late,
+    );
+}
+
+#[test]
 fn transfer_preview_binds_both_scopes_and_kind() {
     let mut p = Profiles::new();
     let (a, b) = (p.a.clone(), p.b.clone());

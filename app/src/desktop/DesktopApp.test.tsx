@@ -39,7 +39,12 @@ async function renderTransportWorkspace() {
   return stub;
 }
 
-async function renderGroupTransport({ existing = false, deferred = false } = {}) {
+async function renderGroupTransport({
+  existing = false,
+  deferred = false,
+  missing = false,
+  failApply = false,
+} = {}) {
   const user = userEvent.setup();
   const [a, b] = [fixtureProfileView(), fixtureProfileViewTesting()];
   const first = a.rows.find((row) => row.kind === 'mod')!;
@@ -104,7 +109,8 @@ async function renderGroupTransport({ existing = false, deferred = false } = {})
               },
               {
                 owner: { profileId: b.profile.id, memberId: second.memberId },
-                ownerName: b.profile.name, modId: second.modId!, name: 'Travel mesh', status: 'missing' as const,
+                ownerName: b.profile.name, modId: second.modId!, name: 'Travel mesh',
+                status: missing ? 'missing' as const : 'active' as const,
               },
             ].filter((row) => spec.members.includes(row.owner.profileId));
             reply(success({
@@ -116,7 +122,9 @@ async function renderGroupTransport({ existing = false, deferred = false } = {})
                 missingOwners: rows.filter((row) => row.status === 'missing').length,
               },
               winners: rows.filter((row) => row.status === 'active').map(({ owner }) => ({
-                role: 'data', path: 'textures/stone.dds', owner,
+                role: 'data',
+                path: owner.profileId === a.profile.id ? 'textures/stone.dds' : 'textures/travel.dds',
+                owner,
               })),
             } satisfies GroupPreview));
           };
@@ -125,6 +133,9 @@ async function renderGroupTransport({ existing = false, deferred = false } = {})
         });
       }
       case 'group_apply':
+        if (failApply) {
+          return { ok: false, error: { code: 'MissingPrerequisite' } };
+        }
         published = true;
         return success({ ...group, profile: groupView.profile });
       case 'select_profile':
@@ -767,7 +778,7 @@ describe('desktop workspace', () => {
   });
 
   it('desktop_shows_row_status_and_winner_origin', async () => {
-    const { user } = await renderGroupTransport();
+    const { user } = await renderGroupTransport({ missing: true });
     await draftGroup(user);
     await user.click(screen.getByRole('button', { name: 'Preview group' }));
     const review = within(await screen.findByRole('region', { name: 'Group preview' }));
@@ -781,6 +792,59 @@ describe('desktop workspace', () => {
     expect.soft(review.queryAllByText(adjacentText(/Travel mesh/i, /Testing/i, /\bmissing\b/i))[0]).toBeVisible();
     const effects = within(review.getByRole('list'));
     expect(effects.queryAllByText(adjacentText(/textures\/stone\.dds/i, /Default/i))[0]).toBeVisible();
+  });
+
+  it('desktop_refuses_missing_owner_before_apply', async () => {
+    const { user, calls } = await renderGroupTransport({ missing: true });
+    await draftGroup(user);
+    await user.click(screen.getByRole('button', { name: 'Preview group' }));
+    const review = within(await screen.findByRole('region', { name: 'Group preview' }));
+    expect(review.getByText(/1 missing owners/i)).toBeInTheDocument();
+
+    const apply = review.getByRole('button', { name: 'Apply group' });
+    expect(apply).toBeDisabled();
+    await user.click(apply);
+    expect(calls.filter(([command]) => command === 'group_apply')).toEqual([]);
+  });
+
+  it('desktop_settles_failed_apply', async () => {
+    const { user, calls, installationId } = await renderGroupTransport({ failApply: true });
+    await draftGroup(user);
+    await user.click(screen.getByRole('button', { name: 'Preview group' }));
+    const review = await screen.findByRole('region', { name: 'Group preview' });
+    const apply = within(review).getByRole('button', { name: 'Apply group' });
+
+    await user.click(apply);
+    expect(await screen.findByText(/apply group: MissingPrerequisite/)).toBeInTheDocument();
+    expect(screen.queryByText('Applied Combined.')).not.toBeInTheDocument();
+    expect(screen.queryByRole('region', { name: 'Group preview' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('region', { name: 'Group published' })).not.toBeInTheDocument();
+    expect(applyGroupButton()).toBeNull();
+    expect(apply).not.toBeInTheDocument();
+    expect(calls.filter(([command]) => command === 'group_apply')).toEqual([
+      ['group_apply', { installationId, planId: '41' }],
+    ]);
+  });
+
+  it('desktop_publishes_reviewed_group_name', async () => {
+    const { user, calls } = await renderGroupTransport({ existing: true });
+    await user.click(within(screen.getByRole('list')).getByText('Combined'));
+    await user.click(await screen.findByRole('button', { name: /review group/i }));
+    const review = within(await screen.findByRole('region', { name: 'Group preview' }));
+
+    const draftName = screen.getByRole('textbox', { name: 'Group name' });
+    await user.clear(draftName);
+    await user.type(draftName, 'Renamed draft');
+    const apply = review.getByRole('button', { name: 'Apply group' });
+    expect(apply).toBeEnabled();
+    await user.click(apply);
+
+    const published = within(await screen.findByRole('region', { name: 'Group published' }));
+    expect(published.getByRole('heading', { name: 'Combined' })).toBeInTheDocument();
+    expect(await screen.findByText('Applied Combined.')).toBeInTheDocument();
+    expect(screen.queryByText('Applied Renamed draft.')).not.toBeInTheDocument();
+    expect(screen.queryByText('Renamed draft')).not.toBeInTheDocument();
+    expect(calls.filter(([command]) => command === 'group_apply')).toHaveLength(1);
   });
 
   it('opens existing-group review and previews a transfer scoped to its row owner without writing', async () => {
