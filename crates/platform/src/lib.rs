@@ -79,7 +79,9 @@ pub mod steam;
 /// The caller resolves and verifies the directory; this function accepts only
 /// an already-resolved path and never takes a path from user input. The opener
 /// is a fixed platform program with null stdio and no shell, and the child is
-/// spawned only after that resolution succeeds.
+/// reaped only after that resolution succeeds. On Linux a non-zero exit is
+/// reported as `Io`; `explorer.exe` and `open` may exit non-zero after showing
+/// the folder, so only their spawn result is meaningful.
 pub fn open_folder(path: &Path) -> Result<(), RootError> {
     #[cfg(target_os = "linux")]
     {
@@ -104,14 +106,20 @@ pub fn open_folder(path: &Path) -> Result<(), RootError> {
 
 #[cfg(any(target_os = "linux", windows, target_os = "macos"))]
 fn spawn_folder(program: &str, path: &Path) -> Result<(), RootError> {
-    Command::new(program)
+    let status = Command::new(program)
         .arg(path)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .spawn()
-        .map(|_child| ())
-        .map_err(|_| RootError::Io)
+        .status()
+        .map_err(|_| RootError::Io)?;
+    #[cfg(target_os = "linux")]
+    if !status.success() {
+        return Err(RootError::Io);
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = status;
+    Ok(())
 }
 
 /// Open an application-owned directory without following a final link or
@@ -352,4 +360,22 @@ pub fn observe_target(target: &ResolvedTarget<'_>) -> Result<TargetObservation, 
 #[cfg(target_os = "linux")]
 pub fn observe_linked_target(target: &ResolvedTarget<'_>) -> Result<TargetObservation, RootError> {
     native::observe_linked_target(&target.inner)
+}
+
+#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+mod opener_tests {
+    use super::spawn_folder;
+    use marduk_core::root_identity::RootError;
+
+    #[test]
+    fn reaps_the_opener_and_reports_its_linux_exit_status() {
+        let directory = tempfile::tempdir().unwrap();
+        assert_eq!(spawn_folder("true", directory.path()), Ok(()));
+        // `open` can exit non-zero after showing a folder; only Linux treats
+        // the exit status as evidence.
+        #[cfg(target_os = "linux")]
+        assert_eq!(spawn_folder("false", directory.path()), Err(RootError::Io));
+        #[cfg(not(target_os = "linux"))]
+        assert_eq!(spawn_folder("false", directory.path()), Ok(()));
+    }
 }

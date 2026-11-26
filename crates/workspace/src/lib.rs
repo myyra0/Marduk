@@ -2464,6 +2464,10 @@ impl Workspace {
                     return Err(WireError::new(Code::InvalidRequest));
                 }
                 let selected = self.folder_installation(installation_id.as_deref())?;
+                // A moved or replaced locator must not hand the new directory at
+                // the recorded path to the opener; re-prove the recorded pair
+                // first, as deploy does.
+                self.reopen(&selected)?;
                 openable_directory(selected.locator)?
             }
             OpenFolderKind::Profile => {
@@ -2477,7 +2481,7 @@ impl Workspace {
                 let path = self
                     .catalog
                     .profile_path_for(profile)
-                    .map_err(folder_import_error)?;
+                    .map_err(import_error)?;
                 openable_directory(path)?
             }
             OpenFolderKind::Mod => {
@@ -2488,7 +2492,7 @@ impl Workspace {
                 let path = self
                     .catalog
                     .mod_path_for(parse_id(&mod_id)?)
-                    .map_err(folder_import_error)?;
+                    .map_err(import_error)?;
                 openable_directory(path)?
             }
             OpenFolderKind::Settings => {
@@ -2515,7 +2519,7 @@ impl Workspace {
                     let path = self
                         .catalog
                         .profile_path_for(profile)
-                        .map_err(folder_import_error)?;
+                        .map_err(import_error)?;
                     openable_directory(path)?
                 }
             }
@@ -4288,27 +4292,13 @@ fn deploy_error(error: DeployError) -> WireError {
     }
 }
 
-/// A folder-open lookup refuses unknown identities and unavailable registered
-/// paths without exposing storage internals.
-fn folder_import_error(error: ImportError) -> WireError {
-    match error {
-        ImportError::UnknownProfile => WireError::new(Code::InvalidRequest),
-        ImportError::TargetUnavailable | ImportError::Storage => {
-            WireError::new(Code::TargetUnavailable)
-        }
-        other => import_error(other),
-    }
-}
-
-/// A registered folder is an existing ordinary directory. A missing, linked or
-/// non-directory target is a refusal, never a path that the opener could follow.
+/// A registered folder is an existing ordinary directory. The platform's
+/// no-follow identity proves every component and rejects a symlink, Windows
+/// junction or non-directory, so the opener cannot be redirected outside the
+/// registered tree. There is no fallback path.
 fn openable_directory(path: PathBuf) -> Result<PathBuf, WireError> {
-    let metadata =
-        fs::symlink_metadata(&path).map_err(|_| WireError::new(Code::TargetUnavailable))?;
-    let file_type = metadata.file_type();
-    if file_type.is_symlink() || !file_type.is_dir() {
-        return Err(WireError::new(Code::TargetUnavailable));
-    }
+    marduk_platform::effects::directory_identity(&path)
+        .map_err(|_| WireError::new(Code::TargetUnavailable))?;
     Ok(path)
 }
 

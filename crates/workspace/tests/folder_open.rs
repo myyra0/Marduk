@@ -197,7 +197,7 @@ fn resolves_every_registered_kind_and_refuses_unknown_identities() {
     fs::remove_dir_all(fixture.app.join("profiles").join(&profile)).unwrap();
     expect_error(
         fixture.open(json!({ "kind": "profile", "profileId": profile })),
-        Code::TargetUnavailable,
+        Code::Storage,
     );
 
     fs::remove_dir_all(fixture.app.join("mods")).unwrap();
@@ -210,6 +210,70 @@ fn resolves_every_registered_kind_and_refuses_unknown_identities() {
         before,
         "a refusal never opens a folder"
     );
+}
+
+#[test]
+fn refuses_a_replaced_game_locator_without_opening() {
+    let mut fixture = Fixture::new();
+    let before = fixture.opened().len();
+
+    // Move the recorded installation away and put a fresh ordinary directory
+    // with the same layout at the old path. The recorded identity no longer
+    // matches, so the opener must not receive the replacement.
+    let moved = fixture._temp.path().join("moved-game");
+    fs::rename(&fixture.game, &moved).unwrap();
+    fs::create_dir_all(fixture.game.join("Data")).unwrap();
+    fs::write(fixture.game.join("SkyrimSE.exe"), b"").unwrap();
+
+    expect_error(
+        fixture.open(json!({
+            "kind": "game",
+            "installationId": fixture.installation_id,
+        })),
+        Code::TargetUnavailable,
+    );
+    assert_eq!(
+        fixture.opened().len(),
+        before,
+        "a replaced locator never opens"
+    );
+}
+
+#[test]
+fn refuses_a_regular_file_or_symlink_at_a_registered_mod_path() {
+    let mut fixture = Fixture::new();
+    let mod_id = fixture.create_empty_mod();
+    let mod_path = fixture.app.join("mods").join(&mod_id);
+    let before = fixture.opened().len();
+
+    fs::remove_dir_all(&mod_path).unwrap();
+    fs::write(&mod_path, b"").unwrap();
+    expect_error(
+        fixture.open(json!({ "kind": "mod", "modId": mod_id })),
+        Code::TargetUnavailable,
+    );
+    assert_eq!(
+        fixture.opened().len(),
+        before,
+        "a regular file is not an openable directory"
+    );
+
+    #[cfg(unix)]
+    {
+        fs::remove_file(&mod_path).unwrap();
+        let outside = fixture._temp.path().join("outside");
+        fs::create_dir_all(&outside).unwrap();
+        std::os::unix::fs::symlink(&outside, &mod_path).unwrap();
+        expect_error(
+            fixture.open(json!({ "kind": "mod", "modId": mod_id })),
+            Code::TargetUnavailable,
+        );
+        assert_eq!(
+            fixture.opened().len(),
+            before,
+            "a symlink is never followed by the opener"
+        );
+    }
 }
 
 #[cfg(target_os = "linux")]
