@@ -78,8 +78,7 @@ pub(super) enum AppInfoError {
     Io,
     /// The local data is malformed or violates the documented bounds.
     Invalid,
-    /// The file's magic or version is not one this reader supports, or the
-    /// file cannot carry the fixed header that identifies a supported source.
+    /// The file's magic does not match the version expected for this source.
     Unsupported,
 }
 
@@ -212,11 +211,8 @@ fn read_v42(bytes: &[u8], alias: &str) -> Result<Option<u32>, AppInfoError> {
     if u32_at(bytes, 0)? != MAGIC_V42 {
         return Err(AppInfoError::Unsupported);
     }
-    // A v42 source is a fixed 44-byte shard header. A file too short to hold
-    // one cannot be attributed to the selected shard, so it is not a supported
-    // shard layout rather than a malformed one.
     if bytes.len() < HEADER_V42_LEN {
-        return Err(AppInfoError::Unsupported);
+        return Err(AppInfoError::Invalid);
     }
 
     if u32_at(bytes, 8)? != u32::from(shard_index(REGISTRY_APP_ID)) {
@@ -464,16 +460,12 @@ impl<'a> Vdf<'a> {
                     }
                 }
                 Stage::CompatTools => {
-                    if kind == TYPE_OBJECT {
-                        if key == search.alias {
-                            if search.found {
-                                return Err(AppInfoError::Invalid);
-                            }
-                            search.found = true;
-                            self.object(depth + 1, Stage::Declaration, search)?;
-                        } else {
-                            self.object(depth + 1, Stage::Other, search)?;
+                    if key == search.alias {
+                        if kind != TYPE_OBJECT || search.found {
+                            return Err(AppInfoError::Invalid);
                         }
+                        search.found = true;
+                        self.object(depth + 1, Stage::Declaration, search)?;
                     } else {
                         self.value(kind, depth, search)?;
                     }
