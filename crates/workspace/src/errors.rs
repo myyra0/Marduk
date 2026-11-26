@@ -11,6 +11,13 @@ pub(super) fn io_error(context: &str, error: &std::io::Error) -> WireError {
     WireError::with_message(Code::Io, format!("{context}: {error}"))
 }
 
+pub(super) fn unsupported_catalog() -> WireError {
+    WireError::with_message(
+        Code::UnsupportedCatalog,
+        "the catalog was written by an unsupported layout; its bytes were left unchanged",
+    )
+}
+
 pub(super) fn import_error(error: ImportError) -> WireError {
     match error {
         ImportError::InvalidName => WireError::new(Code::InvalidName),
@@ -44,6 +51,7 @@ pub(super) fn import_error(error: ImportError) -> WireError {
         ),
         ImportError::Archive(error) => archive_error(error),
         ImportError::Storage => WireError::new(Code::Storage),
+        ImportError::UnsupportedCatalog => unsupported_catalog(),
     }
 }
 
@@ -87,6 +95,7 @@ pub(super) fn deploy_error(error: DeployError) -> WireError {
         DeployError::UnknownOperation => WireError::new(Code::UnknownOperation),
         DeployError::NoActiveDeployment => WireError::new(Code::NoActiveDeployment),
         DeployError::Io => WireError::new(Code::Io),
+        DeployError::UnsupportedCatalog => unsupported_catalog(),
     }
 }
 

@@ -12,6 +12,7 @@
     "StageChanged",
     "StageUnavailable",
     "Storage",
+    "UnsupportedCatalog",
     "InvalidContainer",
     "UnsupportedContainer",
     "DuplicateRawName",

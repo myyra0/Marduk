@@ -125,6 +125,9 @@ pub enum ImportError {
     Io,
     Archive(ArchiveError),
     Storage,
+    /// The catalog was written by a layout this build does not own; its bytes
+    /// are unchanged.
+    UnsupportedCatalog,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

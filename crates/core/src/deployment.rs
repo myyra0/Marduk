@@ -342,6 +342,9 @@ pub enum DeployError {
     InvalidOrder,
     /// An enabled plugin needs an absent or explicitly disabled master.
     MissingPrerequisite,
+    /// The catalog was written by a layout this build does not own; its bytes
+    /// are unchanged.
+    UnsupportedCatalog,
 }
 
 impl DeployError {
@@ -359,6 +362,7 @@ impl DeployError {
             Self::NoActiveDeployment => "no_active_deployment",
             Self::InvalidOrder => "invalid_order",
             Self::MissingPrerequisite => "missing_prerequisite",
+            Self::UnsupportedCatalog => "unsupported_catalog",
         }
     }
 }

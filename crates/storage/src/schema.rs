@@ -39,11 +39,16 @@ const SCHEMA_V10: &str = include_str!("../migrations/0009_settings_roles.sql");
 /// version-gated; the schema version stays at 2.
 const RECOVERY_PROOFS: &str = include_str!("../migrations/v2_recovery_proofs.sql");
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct SchemaError;
+pub(crate) enum SchemaError {
+    /// The file is a catalog written by a layout this build does not own.
+    UnsupportedLayout,
+    /// Any other refusal, including an I/O or SQLite failure.
+    Failed,
+}
 
 impl From<rusqlite::Error> for SchemaError {
     fn from(_: rusqlite::Error) -> Self {
-        Self
+        Self::Failed
     }
 }
 
@@ -88,7 +93,7 @@ fn admit_layout(connection: &Connection) -> Result<(), SchemaError> {
         return Ok(());
     }
     if version != 0 {
-        return Err(SchemaError);
+        return Err(SchemaError::UnsupportedLayout);
     }
     let objects: i64 = connection.query_row(
         "SELECT count(*) FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%'",
@@ -96,7 +101,7 @@ fn admit_layout(connection: &Connection) -> Result<(), SchemaError> {
         |row| row.get(0),
     )?;
     if objects != 0 {
-        return Err(SchemaError);
+        return Err(SchemaError::UnsupportedLayout);
     }
     Ok(())
 }
@@ -109,7 +114,7 @@ fn catalog_id(transaction: &Connection) -> Result<[u8; 16], SchemaError> {
     )?;
     if !initialized {
         let mut id = [0; 16];
-        getrandom::fill(&mut id).map_err(|_| SchemaError)?;
+        getrandom::fill(&mut id).map_err(|_| SchemaError::Failed)?;
         transaction.execute_batch(
             "CREATE TABLE catalog_identity (
                 singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
@@ -150,7 +155,7 @@ fn configure(connection: &Connection) -> Result<(), SchemaError> {
 fn migrate(connection: &Connection) -> Result<(), SchemaError> {
     let version = user_version(connection)?;
     if version < 0 || version > MIGRATION_VERSION {
-        return Err(SchemaError);
+        return Err(SchemaError::Failed);
     }
 
     if version < 1 {
@@ -203,7 +208,7 @@ fn migrate(connection: &Connection) -> Result<(), SchemaError> {
     }
 
     if user_version(connection)? != MIGRATION_VERSION {
-        return Err(SchemaError);
+        return Err(SchemaError::Failed);
     }
     Ok(())
 }
@@ -215,7 +220,7 @@ fn verify_pragmas(connection: &Connection) -> Result<(), SchemaError> {
         connection.pragma_query_value(None, "journal_mode", |row| row.get(0))?;
     let synchronous: i64 = connection.pragma_query_value(None, "synchronous", |row| row.get(0))?;
     if foreign_keys != 1 || !journal_mode.eq_ignore_ascii_case("wal") || synchronous != 2 {
-        return Err(SchemaError);
+        return Err(SchemaError::Failed);
     }
     Ok(())
 }

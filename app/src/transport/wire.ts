@@ -20,6 +20,7 @@ export const CODES = [
   'StageChanged',
   'StageUnavailable',
   'Storage',
+  'UnsupportedCatalog',
   'InvalidContainer',
   'UnsupportedContainer',
   'DuplicateRawName',

@@ -177,7 +177,10 @@ impl Catalog {
             .map_err(|_| ImportError::Storage)?;
         // A previous layout is refused here, before any directory is created or
         // the connection is configured. The refused tree keeps its bytes.
-        let id = crate::schema::prepare(&mut connection).map_err(|_| ImportError::Storage)?;
+        let id = crate::schema::prepare(&mut connection).map_err(|error| match error {
+            crate::schema::SchemaError::UnsupportedLayout => ImportError::UnsupportedCatalog,
+            crate::schema::SchemaError::Failed => ImportError::Storage,
+        })?;
         crate::schema::verify_pinned(root, &root_handle, &catalog)
             .map_err(|_| ImportError::Storage)?;
 

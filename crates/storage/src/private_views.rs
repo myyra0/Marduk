@@ -237,7 +237,10 @@ impl PrivateViewStore {
             .map_err(|_| DeployError::Io)?;
 
         let _guard = gate.try_lock().map_err(gate_error)?;
-        crate::schema::prepare(&mut connection).map_err(|_| DeployError::Io)?;
+        crate::schema::prepare(&mut connection).map_err(|error| match error {
+            crate::schema::SchemaError::UnsupportedLayout => DeployError::UnsupportedCatalog,
+            crate::schema::SchemaError::Failed => DeployError::Io,
+        })?;
         crate::schema::verify_pinned(app_data, &root_handle, &catalog)
             .map_err(|_| DeployError::Io)?;
 

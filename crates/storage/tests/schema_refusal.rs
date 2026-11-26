@@ -9,6 +9,7 @@ use std::any::type_name_of_val;
 use std::fs;
 use std::path::Path;
 
+use marduk_core::import::ImportError;
 use marduk_storage::Catalog;
 use rusqlite::{Connection, OpenFlags};
 
@@ -145,6 +146,11 @@ fn previous_catalog_is_refused_without_modification() {
         "marduk_core::import::ImportError",
         "the refusal is a typed import error, not a panic or a bare string"
     );
+    assert_eq!(
+        refusal,
+        ImportError::UnsupportedCatalog,
+        "a previous catalog layout is reported as an unsupported catalog, not an I/O failure"
+    );
 
     // The exact bytes and the SQLite entries are unchanged: no migration, no
     // profile seed, no marker or table rewrite.
@@ -192,9 +198,14 @@ fn version_nine_catalog_is_refused_without_modification() {
     connection.pragma_update(None, "user_version", 9).unwrap();
     drop(connection);
     let before = fs::read(&path).unwrap();
-    assert!(
-        Catalog::open(&root).is_err(),
-        "a version 9 catalog is refused"
+    let refusal = match Catalog::open(&root) {
+        Ok(_) => panic!("a version 9 catalog is refused"),
+        Err(refusal) => refusal,
+    };
+    assert_eq!(
+        refusal,
+        ImportError::UnsupportedCatalog,
+        "a version 9 catalog is reported as an unsupported catalog, not an I/O failure"
     );
     assert_eq!(fs::read(&path).unwrap(), before);
     let check = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
