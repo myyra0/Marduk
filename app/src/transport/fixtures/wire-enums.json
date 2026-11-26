@@ -1,0 +1,61 @@
+{
+  "codes": [
+    "InvalidRequest",
+    "InvalidName",
+    "InvalidOrder",
+    "MissingPrerequisite",
+    "StalePlan",
+    "MemberNotFound",
+    "Busy",
+    "UnknownImport",
+    "ImportNotPrepared",
+    "StageChanged",
+    "StageUnavailable",
+    "Storage",
+    "InvalidContainer",
+    "UnsupportedContainer",
+    "DuplicateRawName",
+    "UnsupportedEntry",
+    "UnsafeName",
+    "ConflictingNames",
+    "LimitExceeded",
+    "CorruptEntry",
+    "MissingEntry",
+    "InvalidPath",
+    "UnsupportedInstaller",
+    "TargetUnavailable",
+    "UnsupportedTarget",
+    "ActiveDeployment",
+    "RecoveryConflict",
+    "UnknownOperation",
+    "NoActiveDeployment",
+    "LaunchFailed",
+    "Io",
+    "InvalidProfileFile",
+    "ProfileLocked",
+    "ProfileInUse"
+  ],
+  "limitKinds": [
+    "ArchiveBytes",
+    "DirectoryBytes",
+    "Entries",
+    "FileBytes",
+    "TotalBytes",
+    "DecoderMemory"
+  ],
+  "quarantineReasons": [
+    "ownership_missing",
+    "stage_changed",
+    "stage_unavailable",
+    "published"
+  ],
+  "reasons": [
+    "MissingParent",
+    "AmbiguousName",
+    "OutsideBoundary",
+    "ObjectKind",
+    "Metadata",
+    "Sharing",
+    "Configuration"
+  ]
+}

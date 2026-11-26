@@ -11,6 +11,7 @@ export const CODES = [
   'InvalidRequest',
   'InvalidName',
   'InvalidOrder',
+  'MissingPrerequisite',
   'StalePlan',
   'MemberNotFound',
   'Busy',
@@ -29,6 +30,7 @@ export const CODES = [
   'CorruptEntry',
   'MissingEntry',
   'InvalidPath',
+  'UnsupportedInstaller',
   'TargetUnavailable',
   'UnsupportedTarget',
   'ActiveDeployment',
@@ -40,7 +42,6 @@ export const CODES = [
   'InvalidProfileFile',
   'ProfileLocked',
   'ProfileInUse',
-  'UnsupportedInstaller',
 ] as const;
 
 export type Code = (typeof CODES)[number];

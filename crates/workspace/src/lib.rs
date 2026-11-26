@@ -3971,12 +3971,7 @@ fn reconciliation(report: ReconcileReport) -> Reconciliation {
 
 /// Stable reason tokens for the client contract.
 fn quarantine_reason(reason: QuarantineReason) -> &'static str {
-    match reason {
-        QuarantineReason::OwnershipMissing => "ownership_missing",
-        QuarantineReason::StageChanged => "stage_changed",
-        QuarantineReason::StageUnavailable => "stage_unavailable",
-        QuarantineReason::Published => "published",
-    }
+    reason.as_str()
 }
 
 fn operation(status: OperationStatus) -> Operation {

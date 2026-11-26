@@ -109,6 +109,17 @@ pub enum QuarantineReason {
     Published,
 }
 
+impl QuarantineReason {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::OwnershipMissing => "ownership_missing",
+            Self::StageChanged => "stage_changed",
+            Self::StageUnavailable => "stage_unavailable",
+            Self::Published => "published",
+        }
+    }
+}
+
 impl PartialEq<Vec<ImportId>> for ReconcileReport {
     fn eq(&self, other: &Vec<ImportId>) -> bool {
         self.prepared == *other
