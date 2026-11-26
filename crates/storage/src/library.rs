@@ -3584,6 +3584,53 @@ pub fn publish_file_map(directory: &Path, bytes: &[u8]) -> Result<PathBuf, Impor
     Ok(dir.join(name))
 }
 
+/// The spelling seal of a manifest set, independent of file rules.
+pub fn inventory_seal(inputs: &ResolvedInputs) -> [u8; 32] {
+    crate::mod_folders::seal(&inputs.manifests)
+}
+
+/// Exact leaf spellings owned by a recoverable file-edit batch. Only these
+/// names are hidden from the mod payload inventory.
+fn hidden_file_edit_artifacts(
+    connection: &Connection,
+) -> Result<BTreeSet<(u64, String)>, ImportError> {
+    let rows = {
+        let mut query = connection
+            .prepare(
+                "SELECT batch_id, ordinal, mod_id, source FROM file_edit_steps \
+                 WHERE mod_id IS NOT NULL",
+            )
+            .map_err(storage_error)?;
+        query
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, i64>(1)?,
+                    row.get::<_, i64>(2)?,
+                    row.get::<_, String>(3)?,
+                ))
+            })
+            .map_err(storage_error)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(storage_error)?
+    };
+    let mut hidden = BTreeSet::new();
+    for (batch, ordinal, mod_id, source) in rows {
+        let mod_id = u64::try_from(mod_id).map_err(|_| ImportError::Storage)?;
+        let prefix = source
+            .rsplit_once('/')
+            .map(|(parent, _)| format!("{parent}/"))
+            .unwrap_or_default();
+        for suffix in ["", ".stage", ".rollback"] {
+            hidden.insert((
+                mod_id,
+                format!("{prefix}.marduk-edit-{batch}-{ordinal}{suffix}"),
+            ));
+        }
+    }
+    Ok(hidden)
+}
+
 fn profile_error(error: ProfileFileError) -> ImportError {
     match error {
         ProfileFileError::InvalidProfileFile { path } => ImportError::InvalidProfileFile {
@@ -4540,8 +4587,9 @@ fn live_file_inputs(
             .ok_or(ImportError::Storage)?;
         registered.push((*mod_id, identity));
     }
-    let inventory =
-        crate::mod_folders::read_inventory(root_handle, &registered).map_err(mod_folder_error)?;
+    let hidden = hidden_file_edit_artifacts(connection)?;
+    let inventory = crate::mod_folders::read_inventory_hidden(root_handle, &registered, &hidden)
+        .map_err(mod_folder_error)?;
     let ModInventory { manifests, seal } = inventory;
     let rules_path = directory.join(FILE_RULES_FILE);
     let rules = if enabled_only {
@@ -4552,6 +4600,18 @@ fn live_file_inputs(
         }
     } else {
         None
+    };
+    // Deploy must re-observe the effective rule document, so a rule-only edit
+    // invalidates a reviewed plan even when no payload path changed.
+    let seal = match &rules {
+        None => seal,
+        Some(bytes) => {
+            let mut digest = Sha256::new();
+            digest.update(b"marduk-file-rules-v1");
+            digest.update(seal);
+            digest.update(bytes);
+            digest.finalize().into()
+        }
     };
     Ok((
         named_profile(

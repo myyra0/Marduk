@@ -1,4 +1,8 @@
-use std::{collections::BTreeSet, path::PathBuf};
+use std::{
+    collections::{BTreeSet, VecDeque},
+    path::{Path, PathBuf},
+    sync::{Mutex, OnceLock},
+};
 
 use marduk_core::{
     deployment::{OperationId, Phase, StepEvent},
@@ -122,17 +126,21 @@ struct FileInputs {
     inputs: ResolvedInputs,
     rules: FileRules,
     rule_bytes: Option<Vec<u8>>,
+    /// Manifest spellings only; file rules are hashed separately so an
+    /// invalid rule can be cleared without changing the repair scope.
+    spelling: [u8; 32],
 }
 
 impl FileInputs {
-    fn scope(&self, installation: u64) -> FileIndexScope {
+    fn scope(&self, installation: u64, effective_rules: [u8; 32]) -> FileIndexScope {
         let profile = &self.named.snapshot;
         let revision = profile.revision.to_hex();
         let mut id = Sha256::new();
         id.update(installation.to_le_bytes());
         id.update(profile.id.get().to_le_bytes());
         id.update(revision.as_bytes());
-        id.update(self.inputs.inventory.unwrap_or_default());
+        id.update(self.spelling);
+        id.update(effective_rules);
         FileIndexScope {
             installation_id: decimal(installation),
             profile_id: decimal(profile.id.get()),
@@ -142,7 +150,84 @@ impl FileInputs {
     }
 }
 
+#[derive(Clone)]
+struct ReviewedExport {
+    app: PathBuf,
+    installation: String,
+    profile: String,
+    index_id: String,
+    revision: String,
+    spelling: [u8; 32],
+    map: FileMap,
+}
+
+/// One client reviews a bounded number of scopes; an export may still name a
+/// rule-only predecessor after a new review.
+fn export_cache() -> &'static Mutex<VecDeque<ReviewedExport>> {
+    static CACHE: OnceLock<Mutex<VecDeque<ReviewedExport>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(VecDeque::new()))
+}
+
+fn cached_export(app: &Path, scope: &FileIndexScope) -> Option<ReviewedExport> {
+    export_cache()
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner())
+        .iter()
+        .find(|entry| {
+            entry.app == app
+                && entry.installation == scope.installation_id
+                && entry.profile == scope.profile_id
+                && entry.index_id == scope.index_id
+        })
+        .cloned()
+}
+
+fn remember_export(entry: ReviewedExport) {
+    let mut cache = export_cache()
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner());
+    cache.retain(|existing| {
+        !(existing.app == entry.app
+            && existing.installation == entry.installation
+            && existing.profile == entry.profile
+            && existing.index_id == entry.index_id)
+    });
+    cache.push_front(entry);
+    cache.truncate(32);
+}
+
 impl FileRules {
+    fn effective_digest(&self, overrides: &[(Target, ModFile)]) -> [u8; 32] {
+        let mut digest = Sha256::new();
+        digest.update(b"marduk-effective-file-rules-v1");
+        for (target, origin) in overrides {
+            digest.update([0x01]);
+            digest.update(rule_target_bytes(target));
+            digest.update(origin.member_id.as_bytes());
+            digest.update(origin.mod_id.as_bytes());
+            digest.update(origin.source.as_bytes());
+        }
+        for origin in &self.exclusions {
+            digest.update([0x02]);
+            digest.update(origin.member_id.as_bytes());
+            digest.update(origin.mod_id.as_bytes());
+            digest.update(origin.source.as_bytes());
+        }
+        for (target, kind, matches) in &self.blacklist {
+            digest.update([0x03]);
+            digest.update(rule_target_bytes(target));
+            digest.update([match kind {
+                FileBlacklistKind::Deployment => 1,
+                FileBlacklistKind::ConflictWarning => 2,
+            }]);
+            digest.update([match matches {
+                FileBlacklistMatch::File => 1,
+                FileBlacklistMatch::Folder => 2,
+            }]);
+        }
+        digest.finalize().into()
+    }
+
     fn matches_blacklist(&self, role: Role, path: &str, kind: FileBlacklistKind) -> bool {
         self.blacklist.iter().any(|(target, rule, matches)| {
             if *rule != kind || target.role != role {
@@ -237,11 +322,13 @@ impl Workspace {
             .transpose()
             .map_err(|_| WireError::with_message(Code::InvalidProfileFile, FILE_RULES_FILE))?
             .unwrap_or_default();
+        let spelling = marduk_storage::library::inventory_seal(&inputs);
         Ok(FileInputs {
             named,
             inputs,
             rules,
             rule_bytes,
+            spelling,
         })
     }
 
@@ -293,25 +380,13 @@ impl Workspace {
     ) -> Result<FileIndexView, WireError> {
         let installation = parse_id(&args.installation_id)?;
         let inputs = self.scoped_inputs(installation, parse_id(&args.profile_id)?)?;
-        let mut valid = Vec::new();
-        let mut invalid_rules = Vec::new();
-        let eligible = inputs
-            .rules
-            .resolve_with(&inputs.named, &inputs.inputs, &[])?;
-        for (target, origin) in &inputs.rules.overrides {
-            if override_is_eligible(&inputs, &eligible, target, origin) {
-                valid.push((target.clone(), origin.clone()));
-            } else {
-                invalid_rules.push(crate::InvalidFileRule {
-                    target: target.clone(),
-                    origin: origin.clone(),
-                });
-            }
-        }
+        let (valid, invalid_rules) = classify_overrides(&inputs)?;
+        let effective = inputs.rules.effective_digest(&valid);
+        let scope = inputs.scope(installation, effective);
         let resolved = inputs
             .rules
             .resolve_with(&inputs.named, &inputs.inputs, &valid)?;
-        let mut view = file_index_view(inputs.scope(installation), &resolved, &[], &[]);
+        let mut view = file_index_view(scope.clone(), &resolved, &[], &[]);
         view.invalid_rules = invalid_rules;
         for row in &mut view.loose {
             row.warning_suppressed = inputs.rules.matches_blacklist(
@@ -320,6 +395,25 @@ impl Workspace {
                 FileBlacklistKind::ConflictWarning,
             );
         }
+        remember_export(ReviewedExport {
+            app: self.app_data.clone(),
+            installation: scope.installation_id.clone(),
+            profile: scope.profile_id.clone(),
+            index_id: scope.index_id.clone(),
+            revision: scope.revision.clone(),
+            spelling: inputs.spelling,
+            map: FileMap {
+                revision: scope.revision,
+                files: view
+                    .loose
+                    .iter()
+                    .map(|row| FileMapRow {
+                        target: row.target.clone(),
+                        winner: row.winner.clone(),
+                    })
+                    .collect(),
+            },
+        });
         Ok(view)
     }
 
@@ -330,20 +424,39 @@ impl Workspace {
         let installation = parse_id(&args.scope.installation_id)?;
         let profile = parse_id(&args.scope.profile_id)?;
         let inputs = self.scoped_inputs(installation, profile)?;
-        if inputs.scope(installation) != args.scope {
+        let (_, invalid) = classify_overrides(&inputs)?;
+        if !invalid.is_empty() {
             return Err(stale());
         }
-        let resolved = inputs.rules.resolve(&inputs.named, &inputs.inputs)?;
-        let map = FileMap {
-            revision: args.scope.revision,
-            files: conflict_index(&resolved, &[])
-                .loose
-                .into_iter()
-                .map(|row| FileMapRow {
-                    target: target_dto(row.target),
-                    winner: origin_dto(row.winner),
-                })
-                .collect(),
+        let map = match cached_export(&self.app_data, &args.scope) {
+            Some(reviewed) => {
+                if reviewed.revision != args.scope.revision || reviewed.spelling != inputs.spelling
+                {
+                    return Err(stale());
+                }
+                reviewed.map
+            }
+            None => {
+                let (valid, _) = classify_overrides(&inputs)?;
+                let effective = inputs.rules.effective_digest(&valid);
+                if inputs.scope(installation, effective) != args.scope {
+                    return Err(stale());
+                }
+                let resolved = inputs
+                    .rules
+                    .resolve_with(&inputs.named, &inputs.inputs, &valid)?;
+                FileMap {
+                    revision: args.scope.revision,
+                    files: conflict_index(&resolved, &[])
+                        .loose
+                        .into_iter()
+                        .map(|row| FileMapRow {
+                            target: target_dto(row.target),
+                            winner: origin_dto(row.winner),
+                        })
+                        .collect(),
+                }
+            }
         };
         let bytes = serde_json::to_vec_pretty(&map).map_err(|_| WireError::new(Code::Io))?;
         let directory = match args.output_dir {
@@ -390,7 +503,8 @@ impl Workspace {
         let installation = parse_id(&args.scope.installation_id)?;
         let profile = parse_id(&args.scope.profile_id)?;
         let inputs = self.scoped_inputs(installation, profile)?;
-        if inputs.scope(installation) != args.scope {
+        let current = current_scope(&inputs, installation)?;
+        if current != args.scope {
             return Err(stale());
         }
         let edits = review_edits(inputs, &args.changes)?;
@@ -432,7 +546,7 @@ impl Workspace {
             .recover_file_edits(&mut self.catalog, &guard)
             .map_err(import_error)?;
         let inputs = self.scoped_inputs(installation, profile)?;
-        if inputs.scope(installation) != plan.scope {
+        if current_scope(&inputs, installation)? != plan.scope {
             return Err(stale());
         }
         let plan = self.file_plan.take().ok_or_else(stale)?;
@@ -462,10 +576,9 @@ impl Workspace {
                 .map(import_error);
             return Err(import_error(error));
         }
-        let scope = self
-            .scoped_inputs(installation, profile)?
-            .scope(installation);
-        Ok(FileMutationApplied { scope })
+        // The reviewed scope is the accepted result; a refresh failure after a
+        // durable commit must not turn the edit into a reported failure.
+        Ok(FileMutationApplied { scope: plan.scope })
     }
 }
 
@@ -481,6 +594,9 @@ fn review_edits(
     let mut seen = BTreeSet::new();
     let mut edits = Vec::new();
     let mut rules_changed = false;
+    let eligible = inputs
+        .rules
+        .resolve_with(&inputs.named, &inputs.inputs, &[])?;
     for change in changes {
         match change {
             FileMutation::Replace {
@@ -515,7 +631,9 @@ fn review_edits(
                     .retain(|(entry, _)| !same_target(entry, target));
                 if let Some(origin) = origin {
                     let (_, source) = checked_origin(&inputs, origin)?;
-                    if !source.as_str().eq_ignore_ascii_case(&target.path) {
+                    if !source.as_str().eq_ignore_ascii_case(&target.path)
+                        || !override_is_eligible(&inputs, &eligible, target, origin)
+                    {
                         return Err(stale());
                     }
                     inputs
@@ -545,7 +663,6 @@ fn review_edits(
             }
         }
     }
-    inputs.rules.resolve(&inputs.named, &inputs.inputs)?;
     if rules_changed {
         edits.push(FileEdit {
             mod_id: None,
@@ -558,6 +675,44 @@ fn review_edits(
         });
     }
     Ok(edits)
+}
+
+fn classify_overrides(
+    inputs: &FileInputs,
+) -> Result<(Vec<(Target, ModFile)>, Vec<crate::InvalidFileRule>), WireError> {
+    let eligible = inputs
+        .rules
+        .resolve_with(&inputs.named, &inputs.inputs, &[])?;
+    let mut valid = Vec::new();
+    let mut invalid = Vec::new();
+    for (target, origin) in &inputs.rules.overrides {
+        if override_is_eligible(inputs, &eligible, target, origin) {
+            valid.push((target.clone(), origin.clone()));
+        } else {
+            invalid.push(crate::InvalidFileRule {
+                target: target.clone(),
+                origin: origin.clone(),
+            });
+        }
+    }
+    Ok((valid, invalid))
+}
+
+fn current_scope(inputs: &FileInputs, installation: u64) -> Result<FileIndexScope, WireError> {
+    let (valid, _) = classify_overrides(inputs)?;
+    let effective = inputs.rules.effective_digest(&valid);
+    Ok(inputs.scope(installation, effective))
+}
+
+fn rule_target_bytes(target: &Target) -> Vec<u8> {
+    let role = match target.role {
+        Role::Data => 1u8,
+        Role::PluginSettings => 2,
+        Role::GameIni => 3,
+    };
+    let mut bytes = vec![role];
+    bytes.extend_from_slice(target.path.as_bytes());
+    bytes
 }
 
 fn override_is_eligible(
@@ -628,7 +783,7 @@ fn origin_fields(origin: &ModFile) -> Result<(MemberId, ModId, RelativePath), Wi
 }
 
 fn same_target(left: &Target, right: &Target) -> bool {
-    left.role == right.role && left.path.eq_ignore_ascii_case(&right.path)
+    left.role == right.role && left.path == right.path
 }
 
 fn data_target(target: &Target) -> Result<TargetFile, WireError> {

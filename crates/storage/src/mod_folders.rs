@@ -6,7 +6,7 @@
 //! reviewed, so a file added or removed after review is a stale plan rather
 //! than a silently different deployment.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
 
@@ -38,9 +38,20 @@ pub(crate) struct ModInventory {
 }
 
 /// Read every enabled registered folder.
+#[cfg(test)]
 pub(crate) fn read_inventory(
     root_handle: &File,
     registered: &[(u64, Vec<u8>)],
+) -> Result<ModInventory, ModFolderError> {
+    read_inventory_hidden(root_handle, registered, &BTreeSet::new())
+}
+
+/// Read enabled folders while omitting exactly the journal-owned artifact
+/// spellings. A pending cleanup pre-image is not mod payload.
+pub(crate) fn read_inventory_hidden(
+    root_handle: &File,
+    registered: &[(u64, Vec<u8>)],
+    hidden: &BTreeSet<(u64, String)>,
 ) -> Result<ModInventory, ModFolderError> {
     let mut manifests = BTreeMap::new();
     if !registered.is_empty() {
@@ -55,7 +66,7 @@ pub(crate) fn read_inventory(
             let path = mods_path.join(id.to_string());
             verify_registered(&path, identity)?;
             let mut files = Vec::new();
-            walk(&path, &mut Vec::new(), &mut files)?;
+            walk(&path, *id, hidden, &mut Vec::new(), &mut files)?;
             files.sort_by(|left, right| left.relative.as_str().cmp(right.relative.as_str()));
             manifests.insert(ModId::new(*id), files);
         }
@@ -77,6 +88,8 @@ fn verify_registered(path: &Path, identity: &[u8]) -> Result<(), ModFolderError>
 
 fn walk(
     directory: &Path,
+    mod_id: u64,
+    hidden: &BTreeSet<(u64, String)>,
     components: &mut Vec<String>,
     out: &mut Vec<TargetFile>,
 ) -> Result<(), ModFolderError> {
@@ -99,8 +112,12 @@ fn walk(
             return Err(ModFolderError::Rebound);
         }
         if file_type.is_dir() {
-            walk(&entry.path(), components, out)?;
+            walk(&entry.path(), mod_id, hidden, components, out)?;
         } else if file_type.is_file() {
+            if hidden.contains(&(mod_id, joined.clone())) {
+                components.pop();
+                continue;
+            }
             out.push(TargetFile {
                 root: RootRole::Data,
                 relative,
@@ -115,7 +132,7 @@ fn walk(
 }
 
 /// The seal the preview records and Apply re-observes.
-pub(crate) fn seal(manifests: &BTreeMap<ModId, Vec<TargetFile>>) -> [u8; 32] {
+pub fn seal(manifests: &BTreeMap<ModId, Vec<TargetFile>>) -> [u8; 32] {
     let mut digest = Sha256::new();
     digest.update(b"marduk-inventory-v1");
     for (mod_id, manifest) in manifests {
