@@ -1609,16 +1609,22 @@ impl Workspace {
                         &baselines, &candidate,
                     ) {
                         Ok(directory) => break (candidate, path, directory),
-                        Err(_) => {
+                        Err(error) => {
                             cleanup(&path);
-                            return Err(WireError::new(Code::Io));
+                            // RootError carries no OS detail; the step name is the diagnostic.
+                            return Err(WireError::with_message(
+                                Code::Io,
+                                format!("open the staged baseline directory: {error}"),
+                            ));
                         }
                     }
                 }
                 Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists && attempt < 8 => {
                     continue;
                 }
-                Err(_) => return Err(WireError::new(Code::Io)),
+                Err(error) => {
+                    return Err(io_error("create a staged baseline directory", &error));
+                }
             }
         };
         let mut seeded = Vec::new();
@@ -1632,19 +1638,23 @@ impl Workspace {
                 seeded.push(((*ini).to_owned(), bytes));
             }
         }
-        if marduk_platform::effects::sync_bound_directory(&staged, &temp_path).is_err() {
+        if let Err(error) = marduk_platform::effects::sync_bound_directory(&staged, &temp_path) {
             cleanup(&temp_path);
-            return Err(WireError::new(Code::Io));
+            // RootError carries no OS detail; the step name is the diagnostic.
+            return Err(WireError::with_message(
+                Code::Io,
+                format!("flush the staged baseline directory: {error}"),
+            ));
         }
         drop(staged);
-        if let Err(_error) = marduk_platform::effects::move_noreplace_in(
+        if let Err(error) = marduk_platform::effects::move_noreplace_in(
             &baselines,
             &baselines_path,
             &temp_name,
             &name,
         ) {
             cleanup(&temp_path);
-            return Err(WireError::new(Code::Io));
+            return Err(io_error("publish the baseline directory", &error));
         }
         marduk_platform::effects::sync_bound_directory(&baselines, &baselines_path)
             .map_err(root_error)?;
@@ -1878,7 +1888,9 @@ impl Workspace {
             return Err(WireError::new(Code::StalePlan));
         }
         let input = match selection {
-            Selection::CliPath(path) => File::open(&path).map_err(|_| WireError::new(Code::Io))?,
+            Selection::CliPath(path) => {
+                File::open(&path).map_err(|error| io_error("open the chosen archive", &error))?
+            }
             Selection::Desktop(id) => match self.selections.take(id, Purpose::Archive)? {
                 Source::Archive(file) => file,
                 Source::Installation(_) => return Err(WireError::new(Code::InvalidRequest)),
@@ -1926,7 +1938,9 @@ impl Workspace {
             .member_import_digest(profile, member)
             .map_err(import_error)?;
         let input = match args.selection()? {
-            Selection::CliPath(path) => File::open(&path).map_err(|_| WireError::new(Code::Io))?,
+            Selection::CliPath(path) => {
+                File::open(&path).map_err(|error| io_error("open the chosen archive", &error))?
+            }
             Selection::Desktop(id) => match self.selections.take(id, Purpose::Archive)? {
                 Source::Archive(file) => file,
                 Source::Installation(_) => return Err(WireError::new(Code::InvalidRequest)),
@@ -2111,7 +2125,7 @@ impl Workspace {
         let ccc = match fs::read(selected.locator.join("Skyrim.ccc")) {
             Ok(bytes) => Some(bytes),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-            Err(_) => return Err(WireError::new(Code::Io)),
+            Err(error) => return Err(io_error("read Skyrim.ccc", &error)),
         };
         let directory = self
             .catalog
@@ -2122,7 +2136,7 @@ impl Workspace {
             let bytes = match fs::read(directory.join(name)) {
                 Ok(bytes) => Some(bytes),
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-                Err(_) => return Err(WireError::new(Code::Io)),
+                Err(error) => return Err(io_error("read a profile settings file", &error)),
             };
             ini.push((*name, bytes));
         }
@@ -2183,7 +2197,7 @@ impl Workspace {
                 entries: Vec::new(),
                 ignored: Vec::new(),
             },
-            Err(_) => return Err(WireError::new(Code::Io)),
+            Err(error) => return Err(io_error("read the live plugin list", &error)),
         };
         let generated = skyrim_se::generate_plugins_txt(&loadorder, &managed, &live, &implicit)
             .map_err(plugin_error)?;
@@ -2250,7 +2264,7 @@ impl Workspace {
         let ccc = match fs::read(selected.locator.join("Skyrim.ccc")) {
             Ok(bytes) => bytes,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
-            Err(_) => return Err(WireError::new(Code::Io)),
+            Err(error) => return Err(io_error("read Skyrim.ccc", &error)),
         };
         let implicit = skyrim_se::implicit_plugins(&ccc).map_err(plugin_error)?;
         let managed = self.managed_plugins(&snapshot, &inputs)?;
@@ -2307,7 +2321,7 @@ impl Workspace {
                 absent: true,
                 entries: Vec::new(),
             },
-            Err(_) => return Err(WireError::new(Code::Io)),
+            Err(error) => return Err(io_error("read the live plugin list", &error)),
         };
         Ok(PluginView { at, profile, live })
     }
@@ -3870,11 +3884,13 @@ fn write_seed(directory: &File, name: &str, bytes: &[u8]) -> Result<(), WireErro
         .write(true)
         .create_new(true)
         .open(&target)
-        .map_err(|_| WireError::new(Code::Io))?;
+        .map_err(|error| io_error("create a captured baseline file", &error))?;
     file.write_all(bytes)
-        .map_err(|_| WireError::new(Code::Io))?;
-    file.flush().map_err(|_| WireError::new(Code::Io))?;
-    file.sync_all().map_err(|_| WireError::new(Code::Io))?;
+        .map_err(|error| io_error("write a captured baseline file", &error))?;
+    file.flush()
+        .map_err(|error| io_error("flush a captured baseline file", &error))?;
+    file.sync_all()
+        .map_err(|error| io_error("sync a captured baseline file", &error))?;
     Ok(())
 }
 
@@ -4166,6 +4182,11 @@ fn marker_owner(owner: DeploymentOwner) -> Option<DeploymentInfo> {
             Some(deployment_info(&owner))
         }
     }
+}
+
+/// Attach the failing step to an I/O refusal. The stable wire code is unchanged.
+fn io_error(context: &str, error: &std::io::Error) -> WireError {
+    WireError::with_message(Code::Io, format!("{context}: {error}"))
 }
 
 fn import_error(error: ImportError) -> WireError {
