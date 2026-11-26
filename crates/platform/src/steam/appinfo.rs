@@ -39,6 +39,7 @@
 //! 1,048,576 strings, nesting depth 32.
 
 use std::fs;
+use std::io::Read;
 use std::path::Path;
 
 /// The fixed `appinfo` record that lists compatibility-tool aliases.
@@ -46,6 +47,8 @@ const REGISTRY_APP_ID: u32 = 891_390;
 
 const MAGIC_V41: u32 = 0x0756_4429;
 const MAGIC_V42: u32 = 0x0756_442A;
+/// Steam's fixed v42 shard count; every shard header must declare it.
+const SHARD_COUNT: u32 = 256;
 
 const HEADER_V41_LEN: usize = 16;
 const HEADER_V42_LEN: usize = 44;
@@ -75,7 +78,8 @@ pub(super) enum AppInfoError {
     Io,
     /// The local data is malformed or violates the documented bounds.
     Invalid,
-    /// The file's magic or version is not one this reader supports.
+    /// The file's magic or version is not one this reader supports, or the
+    /// file cannot carry the fixed header that identifies a supported source.
     Unsupported,
 }
 
@@ -99,7 +103,7 @@ pub(super) fn valve_tool_app_id(
             };
             read_v42(&bytes, alias)
         }
-        Ok(_) => read_v41_source(client_root, alias),
+        Ok(_) => Err(AppInfoError::Invalid),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             read_v41_source(client_root, alias)
         }
@@ -118,18 +122,27 @@ fn shard_index(app_id: u32) -> u8 {
     hash as u8
 }
 
-/// Read one existing source. Absence is `Ok(None)`; a path that exists but
-/// cannot be read is `Io`; an oversized file is `Invalid`.
+/// Read one existing source through a single open handle. Absence is
+/// `Ok(None)`; a path that exists but cannot be read is `Io`; a file larger
+/// than the cache limit is `Invalid`.
 fn read_source(path: &Path) -> Result<Option<Vec<u8>>, AppInfoError> {
-    let metadata = match fs::metadata(path) {
-        Ok(metadata) => metadata,
+    let file = match fs::File::open(path) {
+        Ok(file) => file,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(_) => return Err(AppInfoError::Io),
     };
-    if metadata.len() > MAX_CACHE {
+    let length = file.metadata().map_err(|_| AppInfoError::Io)?.len();
+    if length > MAX_CACHE {
         return Err(AppInfoError::Invalid);
     }
-    fs::read(path).map(Some).map_err(|_| AppInfoError::Io)
+    let mut bytes = Vec::new();
+    file.take(MAX_CACHE + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| AppInfoError::Io)?;
+    if bytes.len() as u64 > MAX_CACHE {
+        return Err(AppInfoError::Invalid);
+    }
+    Ok(Some(bytes))
 }
 
 fn read_v41_source(client_root: &Path, alias: &str) -> Result<Option<u32>, AppInfoError> {
@@ -140,34 +153,42 @@ fn read_v41_source(client_root: &Path, alias: &str) -> Result<Option<u32>, AppIn
 }
 
 fn read_v41(bytes: &[u8], alias: &str) -> Result<Option<u32>, AppInfoError> {
-    let header = bytes.get(..HEADER_V41_LEN).ok_or(AppInfoError::Invalid)?;
-    let magic = u32::from_le_bytes([header[0], header[1], header[2], header[3]]);
-    if magic != MAGIC_V41 {
+    // The magic is four bytes: an unsupported version is refused even when the
+    // rest of the header is truncated.
+    if u32_at(bytes, 0)? != MAGIC_V41 {
         return Err(AppInfoError::Unsupported);
     }
     let table_offset = i64_at(bytes, 8)?;
     let table_offset = usize::try_from(table_offset).map_err(|_| AppInfoError::Invalid)?;
-    if table_offset < HEADER_V41_LEN {
+    if !(HEADER_V41_LEN..=bytes.len()).contains(&table_offset) {
         return Err(AppInfoError::Invalid);
     }
 
+    // The entry scan, its terminator and every body end at the string table:
+    // table bytes are never read as entries.
     let mut position = HEADER_V41_LEN;
     let mut registry: Option<&[u8]> = None;
     loop {
+        if !within(table_offset, position, 4) {
+            return Err(AppInfoError::Invalid);
+        }
         let app_id = u32_at(bytes, position)?;
         position += 4;
         if app_id == 0 {
             break;
         }
+        if !within(table_offset, position, 4) {
+            return Err(AppInfoError::Invalid);
+        }
         let size = u32_at(bytes, position)? as usize;
         position += 4;
         let end = position.checked_add(size).ok_or(AppInfoError::Invalid)?;
+        if end > table_offset {
+            return Err(AppInfoError::Invalid);
+        }
         let body = bytes.get(position..end).ok_or(AppInfoError::Invalid)?;
         if app_id == REGISTRY_APP_ID {
-            if registry.is_some() {
-                return Err(AppInfoError::Invalid);
-            }
-            if !(PREFIX_V41_LEN..=MAX_RECORD).contains(&size) {
+            if registry.is_some() || !(PREFIX_V41_LEN..=MAX_RECORD).contains(&size) {
                 return Err(AppInfoError::Invalid);
             }
             registry = Some(body);
@@ -186,12 +207,25 @@ fn read_v41(bytes: &[u8], alias: &str) -> Result<Option<u32>, AppInfoError> {
 }
 
 fn read_v42(bytes: &[u8], alias: &str) -> Result<Option<u32>, AppInfoError> {
-    let header = bytes.get(..HEADER_V42_LEN).ok_or(AppInfoError::Invalid)?;
-    let magic = u32::from_le_bytes([header[0], header[1], header[2], header[3]]);
-    if magic != MAGIC_V42 {
+    // The magic is four bytes: an unsupported version is refused even when the
+    // rest of the header is truncated.
+    if u32_at(bytes, 0)? != MAGIC_V42 {
+        return Err(AppInfoError::Unsupported);
+    }
+    // A v42 source is a fixed 44-byte shard header. A file too short to hold
+    // one cannot be attributed to the selected shard, so it is not a supported
+    // shard layout rather than a malformed one.
+    if bytes.len() < HEADER_V42_LEN {
         return Err(AppInfoError::Unsupported);
     }
 
+    if u32_at(bytes, 8)? != u32::from(shard_index(REGISTRY_APP_ID)) {
+        return Err(AppInfoError::Invalid);
+    }
+    if u32_at(bytes, 12)? != SHARD_COUNT {
+        return Err(AppInfoError::Invalid);
+    }
+    let app_count = u32_at(bytes, 16)? as usize;
     let index_size = u32_at(bytes, 20)? as usize;
     let string_count = u32_at(bytes, 24)?;
     let table_size = u32_at(bytes, 28)? as usize;
@@ -219,8 +253,12 @@ fn read_v42(bytes: &[u8], alias: &str) -> Result<Option<u32>, AppInfoError> {
     }
 
     let mut position = HEADER_V42_LEN;
+    let mut entries = 0usize;
     let mut registry: Option<(u32, u32)> = None;
     while position < index_end {
+        if !within(index_end, position, 16) {
+            return Err(AppInfoError::Invalid);
+        }
         let app_id = u32_at(bytes, position)?;
         let offset = u32_at(bytes, position + 4)?;
         let size = u32_at(bytes, position + 8)?;
@@ -232,12 +270,26 @@ fn read_v42(bytes: &[u8], alias: &str) -> Result<Option<u32>, AppInfoError> {
         if position > index_end {
             return Err(AppInfoError::Invalid);
         }
+        // Every entry's payload must stay inside the data section, whether or
+        // not this reader ever parses it.
+        let data_offset = offset as usize;
+        let data_length = size as usize;
+        if data_offset
+            .checked_add(data_length)
+            .is_none_or(|end| end > data_size)
+        {
+            return Err(AppInfoError::Invalid);
+        }
+        entries += 1;
         if app_id == REGISTRY_APP_ID {
             if registry.is_some() {
                 return Err(AppInfoError::Invalid);
             }
             registry = Some((offset, size));
         }
+    }
+    if entries != app_count {
+        return Err(AppInfoError::Invalid);
     }
 
     let Some((offset, size)) = registry else {
@@ -309,6 +361,8 @@ struct Declaration<'a> {
 struct Search<'a> {
     alias: &'a str,
     found: bool,
+    saw_extended: bool,
+    saw_compat_tools: bool,
     declaration: Declaration<'a>,
 }
 
@@ -388,14 +442,22 @@ impl<'a> Vdf<'a> {
             let key = self.key()?;
             match stage {
                 Stage::Appinfo => {
-                    if kind == TYPE_OBJECT && key == "extended" {
+                    if key == "extended" {
+                        if kind != TYPE_OBJECT || search.saw_extended {
+                            return Err(AppInfoError::Invalid);
+                        }
+                        search.saw_extended = true;
                         self.object(depth + 1, Stage::Extended, search)?;
                     } else {
                         self.value(kind, depth, search)?;
                     }
                 }
                 Stage::Extended => {
-                    if kind == TYPE_OBJECT && key == "compat_tools" {
+                    if key == "compat_tools" {
+                        if kind != TYPE_OBJECT || search.saw_compat_tools {
+                            return Err(AppInfoError::Invalid);
+                        }
+                        search.saw_compat_tools = true;
                         self.object(depth + 1, Stage::CompatTools, search)?;
                     } else {
                         self.value(kind, depth, search)?;
@@ -450,20 +512,18 @@ impl<'a> Vdf<'a> {
                 Ok(())
             }
             "from_oslist" => {
-                if kind == TYPE_STRING {
-                    search.declaration.from = Some(self.text()?);
-                    Ok(())
-                } else {
-                    self.value(kind, depth, search)
+                if kind != TYPE_STRING || search.declaration.from.is_some() {
+                    return Err(AppInfoError::Invalid);
                 }
+                search.declaration.from = Some(self.text()?);
+                Ok(())
             }
             "to_oslist" => {
-                if kind == TYPE_STRING {
-                    search.declaration.to = Some(self.text()?);
-                    Ok(())
-                } else {
-                    self.value(kind, depth, search)
+                if kind != TYPE_STRING || search.declaration.to.is_some() {
+                    return Err(AppInfoError::Invalid);
                 }
+                search.declaration.to = Some(self.text()?);
+                Ok(())
             }
             _ => self.value(kind, depth, search),
         }
@@ -507,11 +567,13 @@ fn read_registry_vdf<'a>(
         return Err(AppInfoError::Invalid);
     }
     if vdf.key()? != "appinfo" {
-        return Ok(None);
+        return Err(AppInfoError::Invalid);
     }
     let mut search = Search {
         alias,
         found: false,
+        saw_extended: false,
+        saw_compat_tools: false,
         declaration: Declaration::default(),
     };
     vdf.object(1, Stage::Appinfo, &mut search)?;
@@ -526,6 +588,11 @@ fn read_registry_vdf<'a>(
         return Ok(None);
     }
     Ok(declaration.app_id)
+}
+
+/// Whether `start..start + length` fits inside `limit`.
+fn within(limit: usize, start: usize, length: usize) -> bool {
+    start.checked_add(length).is_some_and(|end| end <= limit)
 }
 
 fn u32_at(bytes: &[u8], at: usize) -> Result<u32, AppInfoError> {
