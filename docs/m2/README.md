@@ -44,7 +44,7 @@ models and evidence links live in the
 | A01 plugin/full-settings wiring | functional PASS; security PASS; installed shell/plugin panel smoke `6256986`; plugin panel capture `0152da0`; visual reference open |
 | V01 Steam/Proton risk review | Sol blocked on the cleared session environment; fixed `93a8392`; focused confirmation resolved |
 | V02 connector | native x64/x86 rows accepted; installed rows open |
-| H01 settings | DeepSeek PASS; Sol risk PASS at `1254631`; Windows deploy/restore and native INI read/profile-write primitives passed at `431969b`; composed capture route not run |
+| H01 settings | DeepSeek PASS; Sol risk PASS at `1254631`; Windows deploy/restore + native primitives `431969b`; composed core engine `de6b43c`; Workspace/client route not run |
 
 Reviewers receive the frozen brief, the exact diff and command outcomes. A writer never approves its
 own change. Supporting transcripts stay out of the reviewer brief.

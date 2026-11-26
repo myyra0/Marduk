@@ -5,7 +5,7 @@ the named run recorded in `docs/research/`.
 
 | Item | Kind | Impact | Closure |
 |---|---|---|---|
-| Windows composed settings capture/restore | not run | native INI read/profile-write primitives are recorded; `capture_settings`/journal Windows route is not | executable Windows composed route |
+| Windows composed settings client route | not run | the core preview/commit/restore + journal capture engine passed on Windows; the Workspace/client route cannot build a physical generation there | client-route evidence |
 | Real Skyrim SE main menu | partial | the game process and a 1280x720 window rendered under headless gamescope with the Steam “Thanks for buying” overlay; the main menu was not reached | dismiss/disable overlay and reach the menu |
 | Actual `SkyrimSE.exe` playback | window rendered; main menu not reached | process/window and overlay evidence exists from the installed run at `431969b`, recorded at `44bceb6`; playback acceptance needs the menu | same installed run |
 | Steam client presence/ownership during launch | partial | a live client and its overlay were observed during the installed launch; Steamworks acceptance and no-relaunch remain unproven | installed row |

@@ -31,7 +31,7 @@
 
 ## Worker briefs
 
-- [ ] [G01 — discovery and registration](m2/g01-discovery.md). [Linux predecessor results](../../research/m2-g01-test-first.md) are recorded; verify the frozen test diff matches them before dispatch.
+- [x] [G01 — discovery and registration](m2/g01-discovery.md). Accepted; Linux and Windows registry/known-folder rows passed. The real Windows Skyrim library/settings row is A01 installed evidence.
 - [x] [P01 — editable profiles and folders](m2/p01-profiles.md). Accepted 2026-11-25 (`ce37672`); file-backed profiles and mod folders.
 - [x] [I01 — local archives and installation](m2/i01-local-install.md). Accepted 2026-11-25 (`9489a6f`); ZIP, 7z and plain/gzip/bzip2/xz TAR with Append/Replace/Reinstall/Discard.
 - [ ] [B00 — approval, baseline and routing](2026-11-24-deployment-backends.md#b00--baseline-and-routing). Not a worker packet; the controller runs it.
