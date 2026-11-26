@@ -3,6 +3,7 @@
 pub mod deployment;
 pub mod ids;
 pub mod import;
+pub mod installer;
 pub mod profiles;
 pub mod qualification;
 pub mod recovery;
