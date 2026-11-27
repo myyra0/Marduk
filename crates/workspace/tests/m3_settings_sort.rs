@@ -175,6 +175,16 @@ impl Fixture {
         self.workspace
             .plugin_sort_apply(self.installation_id, self.profile_id, rules, proposal)
     }
+
+    fn plugin_view(&mut self) -> Value {
+        expect_ok(self.send(
+            "plugin_view",
+            json!({
+                "installationId": self.installation_id.to_string(),
+                "profileId": self.profile_id.to_string(),
+            }),
+        ))
+    }
 }
 
 #[test]
@@ -375,16 +385,12 @@ fn sorted_output_keeps_explicit_off_and_implicit_rows() {
     let applied = fixture.apply(&[rule("A.esp", "Z.esp")], &proposal);
     assert!(applied.is_ok(), "apply refused: {applied:?}");
     let applied = applied.unwrap();
+    let fresh = fixture.plugin_view();
+    assert_eq!(applied.at, fresh["at"]);
     assert_eq!(
-        applied
-            .profile
-            .iter()
-            .filter(|entry| !entry.implicit)
-            .map(|entry| row(&entry.name, entry.enabled))
-            .collect::<Vec<_>>(),
-        proposal.entries
+        serde_json::to_value(&applied.profile).unwrap(),
+        fresh["profile"]
     );
-    assert_eq!(applied.at, fixture.proposal(&[]).profile_token);
     assert_eq!(
         fixture.loadorder(),
         b"*A.esp\nOff.esp\n*Z.esp\n".to_vec(),
@@ -425,6 +431,28 @@ fn rule_cannot_move_a_regular_plugin_above_a_master() {
     assert!(applied.is_ok(), "apply refused: {applied:?}");
     assert_eq!(fixture.loadorder(), b"*Master.esm\n*Regular.esp\n");
     assert_eq!(fs::read(fixture.live_plugins()).unwrap(), live_before);
+}
+
+#[test]
+fn esl_before_esm_rule_publishes_exactly() {
+    let mut fixture = Fixture::new();
+    fixture.import_plugins(&[("Light.esl", plugin(0, &[])), ("Base.esm", plugin(0, &[]))]);
+    fixture.write_loadorder("*Base.esm\n*Light.esl\n");
+    let rules = [rule("Light.esl", "Base.esm")];
+
+    let proposal = fixture.proposal(&rules);
+    assert!(proposal.diagnostics.is_empty());
+    assert_eq!(
+        proposal.entries,
+        [row("Light.esl", true), row("Base.esm", true)]
+    );
+
+    let applied = fixture.apply(&rules, &proposal).unwrap();
+    assert_eq!(fixture.loadorder(), b"*Light.esl\n*Base.esm\n");
+    assert_eq!(
+        serde_json::to_value(applied).unwrap(),
+        fixture.plugin_view()
+    );
 }
 
 #[test]
