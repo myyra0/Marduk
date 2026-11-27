@@ -188,12 +188,21 @@ pub fn propose_order(
     let mut edges = check_masters(&candidates, &universe)?;
     // Both endpoints must be candidates. A rule naming a fixed or absent row
     // could otherwise influence order through a row the graph does not own.
-    let graph: BTreeSet<&str> = candidates.iter().map(|row| row.key.as_str()).collect();
+    // A rule spanning rank groups is clamped by the rank ordering instead, as
+    // masters and light plugins load above regular plugins regardless of rules.
+    let groups: BTreeMap<&str, u8> = candidates
+        .iter()
+        .map(|row| (row.key.as_str(), row.rank()))
+        .collect();
     for rule in rules {
         let before = key(&rule.before);
         let after = key(&rule.after);
-        if graph.contains(before.as_str()) && graph.contains(after.as_str()) {
-            edges.push((before, after));
+        if let (Some(&before_rank), Some(&after_rank)) =
+            (groups.get(before.as_str()), groups.get(after.as_str()))
+        {
+            if before_rank == after_rank {
+                edges.push((before, after));
+            }
         }
     }
     if let Some(plugins) = find_cycle(&candidates, &edges) {
@@ -342,7 +351,8 @@ fn reaches(adjacency: &BTreeMap<&str, Vec<&str>>, start: &str, target: &str) -> 
 }
 
 /// Stable sort: masters first (full masters before light ones), then regular
-/// plugins. Ties keep the supplied sequence; explicit edges win.
+/// plugins. Ties keep the supplied sequence. Explicit edges apply within a rank
+/// group; a cross-group edge is clamped by the rank ordering instead.
 fn topological<'a>(
     rows: &[&'a Row<'a>],
     edges: &[(String, String)],
