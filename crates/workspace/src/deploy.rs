@@ -331,7 +331,7 @@ impl Workspace {
         } else {
             None
         };
-        let mut port = self.native_effects(&selected, binding, mode, settings_paths)?;
+        let mut port = self.native_effects(&selected, None, mode, settings_paths)?;
         let profile = self.current_profile()?;
         let (named, inputs, resolved) = self.resolve_profile_files(profile)?;
         if named.snapshot.revision != revision {
@@ -535,7 +535,7 @@ impl Workspace {
         } else {
             None
         };
-        let mut port = self.native_effects(selected, binding, stored.mode, settings_paths)?;
+        let mut port = self.native_effects(selected, None, stored.mode, settings_paths)?;
         // Validate the reviewed revision, inventory, targets and sources before
         // publishing an owned marker: a refused plan must not leave one behind.
         marduk_core::deployment::preflight_deployment(&mut self.journal, &mut port, plan)
@@ -628,7 +628,8 @@ impl Workspace {
         } else {
             None
         };
-        let mut port = self.native_effects(&selected, &binding, record.mode, settings_paths)?;
+        let mut port =
+            self.native_effects(&selected, Some(&binding), record.mode, settings_paths)?;
         match marduk_core::deployment::restore_with_progress(
             &mut self.journal,
             &mut port,
@@ -792,22 +793,37 @@ impl Workspace {
         .map_err(root_error)
     }
 
+    /// Open the effects port for a deployment.
+    ///
+    /// `Some` is the pair a Restore or recovery already recorded. A new
+    /// Preview or an unclaimed Apply passes `None` so the port freshly
+    /// discovers the installation and requires the layout marker; a recorded
+    /// pair alone is not admission for new work.
     fn native_effects(
         &self,
         selected: &SelectedInstallation,
-        binding: &Arc<InstallationBinding>,
+        binding: Option<&Arc<InstallationBinding>>,
         mode: DeploymentMode,
         settings: Option<marduk_platform::steam::SettingsPaths>,
     ) -> Result<NativeEffects, WireError> {
         let game = game(&selected.game_key)?;
-        let mut port = NativeEffects::from_binding(
-            &self.app_data,
-            &selected.locator,
-            game.layout,
-            Arc::clone(binding),
-            mode,
-            settings,
-        )
+        let mut port = match binding {
+            Some(binding) => NativeEffects::from_binding(
+                &self.app_data,
+                &selected.locator,
+                game.layout,
+                Arc::clone(binding),
+                mode,
+                settings,
+            ),
+            None => NativeEffects::open_with_mode_and_settings(
+                &self.app_data,
+                &selected.locator,
+                game.layout,
+                mode,
+                settings,
+            ),
+        }
         .map_err(deploy_error)?;
         if self
             .proof
@@ -873,7 +889,7 @@ impl Workspace {
         } else {
             None
         };
-        let mut port = self.native_effects(&selected, &binding, mode, settings_paths)?;
+        let mut port = self.native_effects(&selected, Some(&binding), mode, settings_paths)?;
         let recovered = marduk_core::recovery::recover_pending(
             &mut self.journal,
             &mut port,

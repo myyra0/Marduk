@@ -976,6 +976,34 @@ fn editable_membership_and_live_folder_define_hardlink_preview() {
     assert!(!fixture.target(ONLY_A).exists());
 }
 
+/// A new Preview and an unclaimed Apply require the layout marker, even when
+/// the registered game and Data identities still reopen. Recovery and Restore
+/// of a recorded operation do not, so this refusal is specific to new work.
+#[test]
+#[ignore = "requires TMPDIR on Btrfs or tmpfs"]
+fn missing_layout_marker_refuses_new_preview_and_unclaimed_apply() {
+    let mut fixture = Fixture::new();
+    fixture.setup();
+    let revision = fixture.import_and_order();
+    let preview = fixture.preview(&revision);
+    fs::remove_file(fixture.game.join("SkyrimSE.exe")).unwrap();
+
+    let error = expect_error(fixture.send(json!({
+        "op": "deploy_apply",
+        "args": { "planId": preview["id"] },
+    })));
+    assert_eq!(error["code"], json!("UnsupportedTarget"), "{error}");
+
+    let error = expect_error(fixture.send(json!({
+        "op": "deploy_preview",
+        "args": { "atRevision": revision, "mode": MODE, "settings": "assets_only" },
+    })));
+    assert_eq!(error["code"], json!("UnsupportedTarget"), "{error}");
+
+    assert!(!fixture.marker().exists());
+    assert!(!fixture.app.join("effects/ops").exists());
+}
+
 /// A reviewed live inventory and winner are re-observed at apply; any change is
 /// stale with no claim, marker, effect directory or game write.
 #[test]

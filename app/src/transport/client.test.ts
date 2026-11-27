@@ -357,6 +357,25 @@ describe('Tauri transport', () => {
     expect(preview).toEqual(mixedRootPreviewFixture);
   });
 
+  it('keeps Data then GameRoot preview targets and refuses an unknown role', async () => {
+    const revision = mixedRootPreviewFixture.result.revision;
+    const accepted = createTauriTransport(invokeReturning(mixedRootPreviewFixture));
+
+    const preview = await accepted.deployPreview(revision, 'linux_hardlink', 'assets_only');
+
+    expect(preview.ok && preview.result.files.map((file) => file.target)).toEqual([
+      { role: 'data', path: 'textures/winner.dds' },
+      { role: 'game_root', path: 'extras/loader.toml' },
+    ]);
+
+    const unknown = structuredClone(mixedRootPreviewFixture);
+    unknown.result.files[1].target.role = 'game_data';
+    const refused = createTauriTransport(invokeReturning(unknown));
+
+    await expect(refused.deployPreview(revision, 'linux_hardlink', 'assets_only')).rejects
+      .toMatchObject({ name: 'TransportFault', kind: 'invalid-response' });
+  });
+
   it('lets full reach the command and refuses an unknown token before IPC', async () => {
     const invoke = invokeReturning(previewFullFixture);
     const transport = createTauriTransport(invoke);
