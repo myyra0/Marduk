@@ -561,6 +561,16 @@ impl Catalog {
         name: &str,
         member_profile_ids: &[u64],
     ) -> Result<GroupRecord, ImportError> {
+        self.create_group_profile_seeded(installation_id, name, member_profile_ids, b"")
+    }
+
+    pub fn create_group_profile_seeded(
+        &mut self,
+        installation_id: u64,
+        name: &str,
+        member_profile_ids: &[u64],
+        loadorder: &[u8],
+    ) -> Result<GroupRecord, ImportError> {
         validate_name(name).map_err(|_| ImportError::InvalidName)?;
         let _guard = self.lock()?;
         self.validate_group_members(installation_id, member_profile_ids)?;
@@ -586,7 +596,9 @@ impl Catalog {
                 &crate::profile_files::render_modlist(&ModlistDocument::default()),
             )
             .map_err(profile_error)?;
-        staged.write(LOADORDER_FILE, b"").map_err(profile_error)?;
+        staged
+            .write(LOADORDER_FILE, loadorder)
+            .map_err(profile_error)?;
         let group = crate::profile_groups::GroupDocument {
             members: member_profile_ids.to_vec(),
             exclusions: Vec::new(),
@@ -1307,7 +1319,7 @@ impl Catalog {
         )
     }
 
-    pub(crate) fn require_file_edit_profile(&mut self, profile: u64) -> Result<(), ImportError> {
+    pub(crate) fn require_file_edit_profile(&mut self, profile: u64) -> Result<bool, ImportError> {
         let directory = self.profile_path_for(profile)?;
         if read_profile(&directory)
             .map_err(profile_error)?
@@ -1316,9 +1328,17 @@ impl Catalog {
         {
             return Err(ImportError::ProfileLocked);
         }
+        self.file_edit_profile_is_group(profile)
+    }
+
+    pub(crate) fn file_edit_profile_is_group(&self, profile: u64) -> Result<bool, ImportError> {
+        let registration = self.registration(profile)?;
+        let directory = self.profile_directory(&registration)?;
         match std::fs::symlink_metadata(directory.join(GROUP_FILE)) {
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            Ok(_) => Err(ImportError::UnsupportedTarget),
+            Ok(_) => crate::profile_files::read_group(&directory)
+                .map(|document| document.is_some())
+                .map_err(profile_error),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
             Err(_) => Err(ImportError::Io),
         }
     }
@@ -3631,7 +3651,7 @@ fn hidden_file_edit_artifacts(
     Ok(hidden)
 }
 
-fn profile_error(error: ProfileFileError) -> ImportError {
+pub(crate) fn profile_error(error: ProfileFileError) -> ImportError {
     match error {
         ProfileFileError::InvalidProfileFile { path } => ImportError::InvalidProfileFile {
             path: path.display().to_string(),
@@ -4041,7 +4061,10 @@ fn stream_error(selection: OutputSelection, error: std::io::Error, index: usize)
 }
 
 fn hash_file(path: &Path) -> std::io::Result<([u8; 32], u64)> {
-    let mut file = File::open(path)?;
+    hash_reader(File::open(path)?)
+}
+
+pub(crate) fn hash_reader(mut file: impl Read) -> std::io::Result<([u8; 32], u64)> {
     let mut hasher = Sha256::new();
     let mut total = 0u64;
     let mut buffer = [0u8; 64 * 1024];

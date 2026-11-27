@@ -16,8 +16,10 @@ use marduk_games::skyrim_se;
 use marduk_games::skyrim_se::bethesda::{
     InspectedPlugin, OrderError, OrderRule, PluginSource, propose_order,
 };
-use marduk_storage::operation_journal::SelectedInstallation;
-use marduk_storage::profile_groups::{GroupAdoption, GroupAdoptionSource};
+use marduk_storage::operation_journal::{FileEdit, SelectedInstallation};
+use marduk_storage::profile_groups::{
+    GroupAdoption, GroupAdoptionSource, GroupSettingsFiles, group_output_path,
+};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -101,6 +103,239 @@ pub struct GroupSettingsPreview {
     pub plan_id: String,
     /// Competing sources can name the same target; Apply chooses a reviewed one.
     pub proposed: Vec<GroupAdoption>,
+}
+
+pub(super) enum ReviewedGroupSettings {
+    Edit(Vec<FileEdit>),
+    Rebuild {
+        candidates: Vec<(GroupAdoption, [u8; 32])>,
+        ini_files: &'static [&'static str],
+    },
+}
+
+impl ReviewedGroupSettings {
+    pub(super) fn proposed(&self) -> Vec<GroupAdoption> {
+        match self {
+            Self::Edit(_) => Vec::new(),
+            Self::Rebuild { candidates, .. } => {
+                candidates.iter().map(|(item, _)| item.clone()).collect()
+            }
+        }
+    }
+}
+
+impl Workspace {
+    pub(super) fn group_loadorder_seed(
+        &mut self,
+        selected: &SelectedInstallation,
+        members: &[u64],
+    ) -> Result<Vec<u8>, WireError> {
+        let ccc = match fs::read(selected.locator.join("Skyrim.ccc")) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+            Err(error) => return Err(io_error("read Skyrim.ccc", &error)),
+        };
+        let implicit = skyrim_se::implicit_plugins(&ccc).map_err(plugin_error)?;
+        let mut merged: Vec<skyrim_se::LoadOrderEntry> = Vec::new();
+        let mut positions: BTreeMap<String, usize> = BTreeMap::new();
+        for &member in members {
+            let profile = ProfileId::new(member);
+            let (named, inputs, resolved) = self.resolve_profile_files(profile)?;
+            let bytes = self.catalog.read_loadorder(member).map_err(import_error)?;
+            let order = skyrim_se::parse_loadorder(&bytes).map_err(plugin_error)?;
+            let spelling: BTreeMap<_, _> = order
+                .iter()
+                .map(|row| (row.name.to_ascii_lowercase(), &row.name))
+                .collect();
+            let managed = self.managed_plugins(&named.snapshot, &inputs, &resolved)?;
+            let eligible: BTreeSet<_> = managed
+                .iter()
+                .map(|row| row.name.to_ascii_lowercase())
+                .collect();
+            for row in skyrim_se::effective_plugins(&order, &managed, &implicit) {
+                let key = row.name.to_ascii_lowercase();
+                if row.implicit || !eligible.contains(&key) {
+                    continue;
+                }
+                if let Some(&index) = positions.get(&key) {
+                    merged[index].enabled |= row.enabled;
+                } else {
+                    let name = spelling.get(&key).map_or(row.name, |name| (*name).clone());
+                    positions.insert(key, merged.len());
+                    merged.push(skyrim_se::LoadOrderEntry {
+                        name,
+                        enabled: row.enabled,
+                    });
+                }
+            }
+        }
+        Ok(skyrim_se::render_loadorder(&merged))
+    }
+
+    pub(super) fn review_group_settings(
+        &mut self,
+        members: &[u64],
+        ini_files: &'static [&'static str],
+        files: &GroupSettingsFiles,
+        change: GroupSettingsChange,
+    ) -> Result<ReviewedGroupSettings, WireError> {
+        let invalid = || WireError::new(Code::InvalidRequest);
+        let mut candidates = Vec::new();
+        match change {
+            GroupSettingsChange::Edit { loadorder, inis } => {
+                let mut edits = Vec::new();
+                if let Some(rows) = loadorder {
+                    let entries: Vec<_> = rows
+                        .into_iter()
+                        .map(|row| skyrim_se::LoadOrderEntry {
+                            name: row.name,
+                            enabled: row.enabled,
+                        })
+                        .collect();
+                    let bytes = skyrim_se::render_loadorder(&entries);
+                    if skyrim_se::parse_loadorder(&bytes).map_err(plugin_error)? != entries {
+                        return Err(WireError::new(Code::InvalidOrder));
+                    }
+                    edits.push(
+                        files
+                            .edit(RelativePath::parse("loadorder.txt").unwrap(), bytes)
+                            .map_err(import_error)?,
+                    );
+                }
+                let mut seen = BTreeSet::new();
+                for ini in inis {
+                    let name = ini.name.as_str();
+                    if !ini_files.contains(&name) || !seen.insert(name.to_owned()) {
+                        return Err(invalid());
+                    }
+                    edits.push(files.edit(ini.name, ini.bytes).map_err(import_error)?);
+                }
+                Ok(ReviewedGroupSettings::Edit(edits))
+            }
+            GroupSettingsChange::Rebuild { outputs } => {
+                for &member in members {
+                    for name in ini_files {
+                        let path = RelativePath::parse(name).map_err(|_| invalid())?;
+                        if files.has_target(&path) {
+                            continue;
+                        }
+                        let source = GroupAdoptionSource {
+                            profile: ProfileId::new(member),
+                            path,
+                        };
+                        if let Some(digest) = self
+                            .catalog
+                            .group_input_digest(&source)
+                            .map_err(import_error)?
+                        {
+                            candidates.push((
+                                GroupAdoption {
+                                    target: source.path.clone(),
+                                    source,
+                                },
+                                digest,
+                            ));
+                        }
+                    }
+                }
+                for source in outputs {
+                    if !members.contains(&source.profile.get()) || !group_output_path(&source.path)
+                    {
+                        return Err(invalid());
+                    }
+                    let digest = self
+                        .catalog
+                        .group_input_digest(&source)
+                        .map_err(import_error)?
+                        .ok_or_else(invalid)?;
+                    if !files.has_target(&source.path)
+                        && !candidates.iter().any(|(item, _)| item.source == source)
+                    {
+                        candidates.push((
+                            GroupAdoption {
+                                target: source.path.clone(),
+                                source,
+                            },
+                            digest,
+                        ));
+                    }
+                }
+                Ok(ReviewedGroupSettings::Rebuild {
+                    candidates,
+                    ini_files,
+                })
+            }
+        }
+    }
+
+    pub(super) fn group_settings_edits(
+        &mut self,
+        change: ReviewedGroupSettings,
+        files: GroupSettingsFiles,
+        decisions: &[GroupAdoptionDecision],
+    ) -> Result<Vec<FileEdit>, WireError> {
+        let invalid = || WireError::new(Code::InvalidRequest);
+        let (candidates, ini_files) = match change {
+            ReviewedGroupSettings::Edit(edits) if decisions.is_empty() => return Ok(edits),
+            ReviewedGroupSettings::Edit(_) => return Err(invalid()),
+            ReviewedGroupSettings::Rebuild {
+                candidates,
+                ini_files,
+            } => (candidates, ini_files),
+        };
+        let mut edits = Vec::new();
+        let mut copies = Vec::new();
+        let mut disabled = Vec::new();
+        let mut seen = BTreeSet::new();
+        for decision in decisions {
+            let target = match decision {
+                GroupAdoptionDecision::Copy(item) => &item.target,
+                GroupAdoptionDecision::DisableIni(name) => name,
+            };
+            if !seen.insert(target.as_str().to_ascii_lowercase()) {
+                return Err(invalid());
+            }
+            match decision {
+                GroupAdoptionDecision::Copy(item) => {
+                    let (_, expected) = candidates
+                        .iter()
+                        .find(|(proposal, _)| proposal == item)
+                        .ok_or_else(invalid)?;
+                    let stale = || WireError::new(Code::StalePlan);
+                    let bytes = self
+                        .catalog
+                        .read_group_input(&item.source)
+                        .map_err(|_| stale())?
+                        .ok_or_else(stale)?;
+                    if sha256(&bytes) != *expected {
+                        return Err(stale());
+                    }
+                    edits.push(
+                        files
+                            .edit(item.target.clone(), bytes)
+                            .map_err(import_error)?,
+                    );
+                    copies.push(item.clone());
+                }
+                GroupAdoptionDecision::DisableIni(name) => {
+                    if !ini_files.contains(&name.as_str())
+                        || !candidates.iter().any(|(item, _)| item.target == *name)
+                    {
+                        return Err(invalid());
+                    }
+                    disabled.push(name.as_str().to_owned());
+                }
+            }
+        }
+        if !decisions.is_empty() {
+            edits.push(
+                files
+                    .receipt_edit(&copies, &disabled)
+                    .map_err(import_error)?,
+            );
+        }
+        Ok(edits)
+    }
 }
 
 /// A read-only sort review bound to the exact profile token, loose inventory

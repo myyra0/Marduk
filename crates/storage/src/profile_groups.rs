@@ -30,15 +30,26 @@
 //! record is reconciled away and the caller re-reviews.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
+use std::fs;
+use std::path::{Path, PathBuf};
 
 use marduk_core::ids::{ProfileId, ProfileRevision};
+use marduk_core::import::ImportError;
+use marduk_core::profile_groups::GroupDigest;
 use marduk_core::targets::RelativePath;
+use marduk_platform::effects;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::library::{ProfileHeaderRecord, ProfileViewRecord};
-use crate::profile_files::ProfileFileError;
+use crate::Catalog;
+use crate::library::{
+    FILE_RULES_FILE, ProfileHeaderRecord, ProfileViewRecord, hash_reader, profile_error,
+};
+use crate::operation_journal::FileEdit;
+use crate::profile_files::{
+    GROUP_FILE, LOADORDER_FILE, MODLIST_FILE, PENDING_TRANSFER_FILE, PROFILE_FILE,
+    ProfileFileError, read_checked, sha256,
+};
 
 /// One excluded row, by stable identity.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -82,6 +93,282 @@ pub struct GroupSettingsStatus {
     pub pending: bool,
     /// Committed adoptions, including targets later deleted by the user.
     pub receipts: Vec<GroupAdoption>,
+}
+
+const GROUP_ADOPTIONS_FILE: &str = ".group-adoptions.toml";
+pub(crate) const FILE_EDIT_ARTIFACT_PREFIX: &str = ".marduk-edit-";
+
+/// These paths are owned by the catalog, not by the settings editor.
+pub(crate) fn group_edit_path(path: &RelativePath) -> bool {
+    let first = path
+        .as_str()
+        .split('/')
+        .next()
+        .unwrap()
+        .to_ascii_lowercase();
+    !matches!(
+        first.as_str(),
+        PROFILE_FILE
+            | MODLIST_FILE
+            | GROUP_FILE
+            | PENDING_TRANSFER_FILE
+            | FILE_RULES_FILE
+            | "exports"
+            | "installer-drafts"
+    ) && !path.as_str().split('/').any(|part| {
+        part.to_ascii_lowercase()
+            .starts_with(FILE_EDIT_ARTIFACT_PREFIX)
+    }) && (first != GROUP_ADOPTIONS_FILE || path.as_str() == GROUP_ADOPTIONS_FILE)
+}
+
+pub fn group_output_path(path: &RelativePath) -> bool {
+    group_edit_path(path)
+        && !matches!(
+            path.as_str()
+                .split('/')
+                .next()
+                .unwrap()
+                .to_ascii_lowercase()
+                .as_str(),
+            LOADORDER_FILE | GROUP_ADOPTIONS_FILE
+        )
+}
+
+#[derive(Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AdoptionDocument {
+    disabled_inis: Vec<String>,
+    receipts: Vec<AdoptionEntry>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AdoptionEntry {
+    profile: u64,
+    source: String,
+    target: String,
+}
+
+/// The group's exact files at one observation, excluding journal work slots.
+pub struct GroupSettingsFiles {
+    pub at: String,
+    pub receipts: Vec<GroupAdoption>,
+    pub disabled_inis: Vec<String>,
+    entries: BTreeMap<String, Option<[u8; 32]>>,
+}
+
+impl GroupSettingsFiles {
+    pub fn has_target(&self, target: &RelativePath) -> bool {
+        let is_target = |name: &str| name.eq_ignore_ascii_case(target.as_str());
+        self.entries.keys().any(|path| is_target(path))
+            || self.disabled_inis.iter().any(|name| is_target(name))
+            || self
+                .receipts
+                .iter()
+                .any(|entry| is_target(entry.target.as_str()))
+    }
+
+    pub fn edit(&self, path: RelativePath, replacement: Vec<u8>) -> Result<FileEdit, ImportError> {
+        let mut existing = self
+            .entries
+            .iter()
+            .filter(|(name, _)| name.eq_ignore_ascii_case(path.as_str()));
+        let matched = existing.next();
+        if existing.next().is_some() {
+            return Err(ImportError::InvalidPath);
+        }
+        let (source, original_sha) = match matched {
+            None => (path, None),
+            Some((name, Some(sha))) => (
+                RelativePath::parse(name).map_err(|_| ImportError::InvalidPath)?,
+                Some(*sha),
+            ),
+            Some((_, None)) => return Err(ImportError::InvalidPath),
+        };
+        Ok(FileEdit {
+            mod_id: None,
+            source,
+            original_sha,
+            replacement,
+        })
+    }
+
+    pub fn receipt_edit(
+        &self,
+        copies: &[GroupAdoption],
+        disabled: &[String],
+    ) -> Result<FileEdit, ImportError> {
+        let document = AdoptionDocument {
+            disabled_inis: self.disabled_inis.iter().chain(disabled).cloned().collect(),
+            receipts: self
+                .receipts
+                .iter()
+                .chain(copies)
+                .map(|entry| AdoptionEntry {
+                    profile: entry.source.profile.get(),
+                    source: entry.source.path.as_str().to_owned(),
+                    target: entry.target.as_str().to_owned(),
+                })
+                .collect(),
+        };
+        let bytes = toml::to_string(&document).map_err(|_| ImportError::Storage)?;
+        self.edit(
+            RelativePath::parse(GROUP_ADOPTIONS_FILE).unwrap(),
+            bytes.into_bytes(),
+        )
+    }
+}
+
+impl Catalog {
+    pub fn group_settings_files(&mut self, group: u64) -> Result<GroupSettingsFiles, ImportError> {
+        let root = self.profile_path_for(group)?;
+        let mut entries = BTreeMap::new();
+        let mut adoptions = None;
+        collect_group_files(&root, "", &mut entries, &mut adoptions)?;
+        let (receipts, disabled_inis) = adoptions.unwrap_or_default();
+        let mut hash = Sha256::new();
+        hash.update(b"marduk-group-settings-v1");
+        for (path, sha) in &entries {
+            if let Some(sha) = sha {
+                hash_text(&mut hash, path);
+                hash.update(sha);
+            }
+        }
+        Ok(GroupSettingsFiles {
+            at: GroupDigest::from_bytes(hash.finalize().into()).to_hex(),
+            receipts,
+            disabled_inis,
+            entries,
+        })
+    }
+
+    /// Read one regular file inside a registered profile without creating any path.
+    pub fn read_group_input(
+        &mut self,
+        source: &GroupAdoptionSource,
+    ) -> Result<Option<Vec<u8>>, ImportError> {
+        self.group_input_path(source)?
+            .map(|path| read_checked(&path).map_err(profile_error))
+            .transpose()
+    }
+
+    pub fn group_input_digest(
+        &mut self,
+        source: &GroupAdoptionSource,
+    ) -> Result<Option<[u8; 32]>, ImportError> {
+        self.group_input_path(source)?
+            .map(|path| hash_group_file(&path))
+            .transpose()
+    }
+
+    fn group_input_path(
+        &mut self,
+        source: &GroupAdoptionSource,
+    ) -> Result<Option<PathBuf>, ImportError> {
+        let mut path = self.profile_path_for(source.profile.get())?;
+        let mut parts = source.path.as_str().split('/').peekable();
+        while let Some(part) = parts.next() {
+            path.push(part);
+            let metadata = match fs::symlink_metadata(&path) {
+                Ok(metadata) => metadata,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+                Err(_) => return Err(ImportError::Io),
+            };
+            if parts.peek().is_none() {
+                if !metadata.is_file() {
+                    return Err(ImportError::InvalidPath);
+                }
+                return Ok(Some(path));
+            }
+            effects::directory_identity(&path).map_err(|_| ImportError::InvalidPath)?;
+        }
+        Err(ImportError::InvalidPath)
+    }
+}
+
+fn collect_group_files(
+    directory: &Path,
+    prefix: &str,
+    entries: &mut BTreeMap<String, Option<[u8; 32]>>,
+    adoptions: &mut Option<(Vec<GroupAdoption>, Vec<String>)>,
+) -> Result<(), ImportError> {
+    for entry in fs::read_dir(directory).map_err(|_| ImportError::Io)? {
+        let entry = entry.map_err(|_| ImportError::Io)?;
+        let name = entry
+            .file_name()
+            .into_string()
+            .map_err(|_| ImportError::InvalidPath)?;
+        if name
+            .to_ascii_lowercase()
+            .starts_with(FILE_EDIT_ARTIFACT_PREFIX)
+        {
+            continue;
+        }
+        let path = entry.path();
+        let relative = format!("{prefix}{name}");
+        let ty = entry.file_type().map_err(|_| ImportError::Io)?;
+        let sha = if ty.is_dir() {
+            effects::directory_identity(&path).map_err(|_| ImportError::InvalidPath)?;
+            collect_group_files(&path, &format!("{relative}/"), entries, adoptions)?;
+            None
+        } else if ty.is_file() {
+            Some(if relative == GROUP_ADOPTIONS_FILE {
+                let bytes = read_checked(&path).map_err(profile_error)?;
+                *adoptions = Some(parse_adoptions(&bytes, &path).map_err(profile_error)?);
+                sha256(&bytes)
+            } else {
+                hash_group_file(&path)?
+            })
+        } else {
+            return Err(ImportError::InvalidPath);
+        };
+        entries.insert(relative, sha);
+    }
+    Ok(())
+}
+
+fn hash_group_file(path: &Path) -> Result<[u8; 32], ImportError> {
+    let file = marduk_platform::open_private_file(path).map_err(|_| ImportError::InvalidPath)?;
+    hash_reader(file)
+        .map(|(sha, _)| sha)
+        .map_err(|_| ImportError::Io)
+}
+
+fn parse_adoptions(
+    bytes: &[u8],
+    path: &Path,
+) -> Result<(Vec<GroupAdoption>, Vec<String>), ProfileFileError> {
+    let text = std::str::from_utf8(bytes).map_err(|_| invalid_document(path))?;
+    let doc: AdoptionDocument = toml::from_str(text).map_err(|_| invalid_document(path))?;
+    let mut seen = BTreeSet::new();
+    for name in &doc.disabled_inis {
+        if name.contains('/')
+            || RelativePath::parse(name).is_err()
+            || !seen.insert(name.to_ascii_lowercase())
+        {
+            return Err(invalid_document(path));
+        }
+    }
+    let mut receipts = Vec::new();
+    for entry in doc.receipts {
+        let source = RelativePath::parse(&entry.source).map_err(|_| invalid_document(path))?;
+        let target = RelativePath::parse(&entry.target).map_err(|_| invalid_document(path))?;
+        if entry.profile == 0
+            || source != target
+            || !group_output_path(&target)
+            || !seen.insert(entry.target.to_ascii_lowercase())
+        {
+            return Err(invalid_document(path));
+        }
+        receipts.push(GroupAdoption {
+            source: GroupAdoptionSource {
+                profile: ProfileId::new(entry.profile),
+                path: source,
+            },
+            target,
+        });
+    }
+    Ok((receipts, doc.disabled_inis))
 }
 
 /// How a Move carries the shared payload into the target.

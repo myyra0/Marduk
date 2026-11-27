@@ -1,9 +1,11 @@
-use std::{fs, path::PathBuf};
+use std::{fs, io::ErrorKind, path::PathBuf};
 
 use marduk_core::import::ImportError;
 use marduk_platform::{WriterGuard, effects};
 
 use super::{OperationJournal, decode_root, encode_root, params};
+use crate::library::FILE_RULES_FILE;
+use crate::profile_groups::{FILE_EDIT_ARTIFACT_PREFIX, group_edit_path};
 use crate::{Catalog, profile_files};
 use marduk_core::{root_identity::RootIdentity, targets::RelativePath};
 
@@ -17,13 +19,13 @@ pub struct FileEdit {
 struct BoundEdit {
     parent: PathBuf,
     leaf: String,
-    parent_identity: RootIdentity,
+    parent_identity: Option<RootIdentity>,
     original: Option<(RootIdentity, [u8; 32])>,
 }
 
 #[derive(PartialEq, Eq)]
 pub struct FileEditBinding {
-    parent: RootIdentity,
+    parent: Option<RootIdentity>,
     original: Option<RootIdentity>,
 }
 
@@ -33,10 +35,12 @@ impl Catalog {
         profile: u64,
         edits: &[FileEdit],
     ) -> Result<Vec<FileEditBinding>, ImportError> {
-        self.require_file_edit_profile(profile)?;
+        let group = self.require_file_edit_profile(profile)?;
         edits
             .iter()
-            .map(|edit| BoundEdit::bind(self, profile, edit.mod_id, &edit.source)?.review(edit))
+            .map(|edit| {
+                BoundEdit::bind(self, profile, group, edit.mod_id, &edit.source)?.review(edit)
+            })
             .collect()
     }
 }
@@ -45,27 +49,43 @@ impl BoundEdit {
     fn bind(
         catalog: &mut Catalog,
         profile: u64,
+        group: bool,
         mod_id: Option<u64>,
         source: &RelativePath,
     ) -> Result<Self, ImportError> {
-        let mut parent = match mod_id {
-            Some(id) => catalog.mod_path_for(id)?,
-            None if source.as_str() == crate::library::FILE_RULES_FILE => {
+        let mut parent = match (group, mod_id) {
+            (false, Some(id)) => catalog.mod_path_for(id)?,
+            (false, None) if source.as_str() == FILE_RULES_FILE => {
                 catalog.profile_path_for(profile)?
             }
-            None => return Err(ImportError::InvalidPath),
+            (true, None) if group_edit_path(source) => catalog.profile_path_for(profile)?,
+            (true, _) => return Err(ImportError::UnsupportedTarget),
+            _ => return Err(ImportError::InvalidPath),
         };
+        let mut parent_identity =
+            Some(effects::directory_identity(&parent).map_err(|_| ImportError::InvalidPath)?);
         let mut parts = source.as_str().rsplitn(2, '/');
         let leaf = parts.next().ok_or(ImportError::InvalidPath)?.to_owned();
         if let Some(directories) = parts.next() {
             for part in directories.split('/') {
                 parent.push(part);
-                effects::directory_identity(&parent).map_err(|_| ImportError::InvalidPath)?;
+                if parent_identity.is_none() {
+                    continue;
+                }
+                parent_identity = match fs::symlink_metadata(&parent) {
+                    Err(error) if group && error.kind() == ErrorKind::NotFound => None,
+                    _ => Some(
+                        effects::directory_identity(&parent)
+                            .map_err(|_| ImportError::InvalidPath)?,
+                    ),
+                };
             }
         }
-        let parent_identity =
-            effects::directory_identity(&parent).map_err(|_| ImportError::InvalidPath)?;
-        let original = observe(&parent.join(&leaf))?;
+        let original = if parent_identity.is_some() {
+            observe(&parent.join(&leaf))?
+        } else {
+            None
+        };
         Ok(Self {
             parent,
             leaf,
@@ -84,6 +104,21 @@ impl BoundEdit {
             parent: self.parent_identity.clone(),
             original: self.original.as_ref().map(|(identity, _)| identity.clone()),
         })
+    }
+}
+
+fn create_group_parent(parent: &std::path::Path) -> Result<(), ImportError> {
+    match fs::symlink_metadata(parent) {
+        Ok(_) => effects::directory_identity(parent)
+            .map(|_| ())
+            .map_err(|_| ImportError::InvalidPath),
+        Err(error) if error.kind() == ErrorKind::NotFound => {
+            let ancestor = parent.parent().ok_or(ImportError::InvalidPath)?;
+            create_group_parent(ancestor)?;
+            fs::create_dir(parent).map_err(|_| ImportError::Io)?;
+            effects::sync_directory(ancestor).map_err(|_| ImportError::Io)
+        }
+        Err(_) => Err(ImportError::Io),
     }
 }
 
@@ -148,13 +183,13 @@ impl OperationJournal {
     pub fn apply_file_edits(
         &mut self,
         catalog: &mut Catalog,
-        guard: &WriterGuard,
+        _guard: &WriterGuard,
         profile: u64,
         edits: &[FileEdit],
         bindings: &[FileEditBinding],
         mut progress: impl FnMut(u64, u64, u64),
     ) -> Result<(), ImportError> {
-        catalog.require_file_edit_profile(profile)?;
+        let group = catalog.require_file_edit_profile(profile)?;
         if edits.len() != bindings.len() {
             return Err(ImportError::StalePlan);
         }
@@ -164,10 +199,15 @@ impl OperationJournal {
         let mut targets = Vec::new();
         let mut seen = std::collections::BTreeSet::new();
         for (edit, binding) in edits.iter().zip(bindings) {
-            if !seen.insert((edit.mod_id, edit.source.as_str())) {
+            let key = if group {
+                edit.source.as_str().to_ascii_lowercase()
+            } else {
+                edit.source.as_str().to_owned()
+            };
+            if !seen.insert((edit.mod_id, key)) {
                 return Err(ImportError::InvalidRequest);
             }
-            let target = BoundEdit::bind(catalog, profile, edit.mod_id, &edit.source)?;
+            let target = BoundEdit::bind(catalog, profile, group, edit.mod_id, &edit.source)?;
             if target.review(edit)? != *binding {
                 return Err(ImportError::StalePlan);
             }
@@ -179,16 +219,37 @@ impl OperationJournal {
         if targets.is_empty() {
             return Ok(());
         }
+        if group {
+            for (_, path) in &seen {
+                let mut prefix = path.as_str();
+                while let Some((parent, _)) = prefix.rsplit_once('/') {
+                    if seen.contains(&(None, parent.to_owned())) {
+                        return Err(ImportError::InvalidRequest);
+                    }
+                    prefix = parent;
+                }
+            }
+            // Parent directories are needed for sibling staging. Create them
+            // after validating every target; only the files are journaled.
+            for (edit, target, _) in &mut targets {
+                if target.parent_identity.is_none() {
+                    create_group_parent(&target.parent)?;
+                    *target = BoundEdit::bind(catalog, profile, group, edit.mod_id, &edit.source)?;
+                    target.review(edit)?;
+                }
+            }
+        }
 
+        let profile_id = sql_id(profile)?;
         let tx = self.immediate().map_err(|_| ImportError::Storage)?;
         tx.execute(
             "INSERT INTO file_edit_batches (profile_id) VALUES (?1)",
-            [sql_id(profile)?],
+            [profile_id],
         )
         .map_err(storage)?;
         let id = tx.last_insert_rowid();
         for (ordinal, (edit, target, sha)) in targets.iter().enumerate() {
-            let slot = format!(".marduk-edit-{id}-{ordinal}");
+            let slot = format!("{FILE_EDIT_ARTIFACT_PREFIX}{id}-{ordinal}");
             tx.execute(
                 "INSERT INTO file_edit_steps (batch_id, ordinal, mod_id, source, parent_identity, \
                  original_identity, original_sha, replacement_sha, retained_slot, status) \
@@ -198,7 +259,12 @@ impl OperationJournal {
                     ordinal as i64,
                     edit.mod_id.map(sql_id).transpose()?,
                     edit.source.as_str(),
-                    encode_root(&target.parent_identity),
+                    encode_root(
+                        target
+                            .parent_identity
+                            .as_ref()
+                            .ok_or(ImportError::InvalidPath)?
+                    ),
                     target
                         .original
                         .as_ref()
@@ -215,7 +281,7 @@ impl OperationJournal {
         progress(id as u64, 0, total);
         let apply = (|| {
             for (ordinal, (edit, target, expected_sha)) in targets.iter().enumerate() {
-                let slot = format!(".marduk-edit-{id}-{ordinal}");
+                let slot = format!("{FILE_EDIT_ARTIFACT_PREFIX}{id}-{ordinal}");
                 let staged = format!("{slot}.stage");
                 let handle =
                     effects::open_directory(&target.parent).map_err(|_| ImportError::Io)?;
@@ -306,11 +372,11 @@ impl OperationJournal {
             Ok(()) => {
                 // A committed edit is durable even when pruning its retained
                 // pre-image fails; the batch stays recorded for the next open.
-                let _ = self.recover_file_edits(catalog, guard);
+                let _ = self.recover_file_edits_scoped(catalog, group.then_some(profile_id));
                 Ok(())
             }
             Err(error) => {
-                self.recover_file_edits(catalog, guard)?;
+                self.recover_file_edits_scoped(catalog, group.then_some(profile_id))?;
                 Err(error)
             }
         }
@@ -321,13 +387,52 @@ impl OperationJournal {
         catalog: &mut Catalog,
         _guard: &WriterGuard,
     ) -> Result<(), ImportError> {
+        self.recover_file_edits_scoped(catalog, None)
+    }
+
+    pub fn group_file_edit_pending(&self, group: u64) -> Result<bool, ImportError> {
+        self.connection
+            .query_row(
+                "SELECT EXISTS (SELECT 1 FROM file_edit_batches WHERE profile_id = ?1)",
+                [sql_id(group)?],
+                |row| row.get(0),
+            )
+            .map_err(storage)
+    }
+
+    pub fn recover_group_file_edits(
+        &mut self,
+        catalog: &mut Catalog,
+        _guard: &WriterGuard,
+        group: u64,
+    ) -> Result<(), ImportError> {
+        if !catalog.file_edit_profile_is_group(group)? {
+            return Err(ImportError::InvalidRequest);
+        }
+        self.recover_file_edits_scoped(catalog, Some(sql_id(group)?))
+    }
+
+    fn recover_file_edits_scoped(
+        &mut self,
+        catalog: &mut Catalog,
+        group: Option<i64>,
+    ) -> Result<(), ImportError> {
+        // Profile-owned steps other than file rules belong to the group's
+        // explicit Status/Recover path, including across Workspace::open.
         let batches = {
             let mut query = self
                 .connection
-                .prepare("SELECT id, profile_id, committed FROM file_edit_batches ORDER BY id")
+                .prepare(
+                    "SELECT b.id, b.profile_id, b.committed FROM file_edit_batches b \
+                     WHERE (?1 IS NOT NULL AND b.profile_id = ?1) \
+                     OR (?1 IS NULL AND NOT EXISTS ( \
+                         SELECT 1 FROM file_edit_steps s WHERE s.batch_id = b.id \
+                         AND s.mod_id IS NULL AND s.source != ?2 \
+                     )) ORDER BY b.id",
+                )
                 .map_err(storage)?;
             query
-                .query_map([], |row| {
+                .query_map(params![group, FILE_RULES_FILE], |row| {
                     Ok((
                         row.get::<_, i64>(0)?,
                         row.get::<_, i64>(1)?,
@@ -364,7 +469,7 @@ impl OperationJournal {
             };
             let mut batch_cleanup_failed = false;
             for (mod_id, source, parent, old, new, slot, staged_identity, ordinal) in steps {
-                if slot != format!(".marduk-edit-{id}-{ordinal}") {
+                if slot != format!("{FILE_EDIT_ARTIFACT_PREFIX}{id}-{ordinal}") {
                     return Err(ImportError::Storage);
                 }
                 let source = RelativePath::parse(&source).map_err(|_| ImportError::InvalidPath)?;
@@ -373,8 +478,8 @@ impl OperationJournal {
                     .map(u64::try_from)
                     .transpose()
                     .map_err(|_| ImportError::Storage)?;
-                let target = BoundEdit::bind(catalog, profile, mod_id, &source)?;
-                if encode_root(&target.parent_identity) != parent {
+                let target = BoundEdit::bind(catalog, profile, group.is_some(), mod_id, &source)?;
+                if target.parent_identity.as_ref().map(encode_root).as_ref() != Some(&parent) {
                     return Err(ImportError::TargetUnavailable);
                 }
                 let handle =

@@ -14,13 +14,15 @@ use marduk_core::profile_groups::{
 use marduk_core::targets::{RelativePath, RootRole, TargetFile};
 use marduk_storage::operation_journal::SelectedInstallation;
 use marduk_storage::profile_groups::{
-    GroupMemberKeyRecord, GroupSettingsStatus, MoveMethod, PendingTransfer,
+    GroupMemberKeyRecord, GroupSettingsFiles, GroupSettingsStatus, MoveMethod, PendingTransfer,
     ProfileTransferKind as StorageTransferKind, ProfileTransferPlan, ProfileTransferRequest,
     TransferApply,
 };
 
 use super::installations::snapshot_dto;
-use super::settings::{GroupAdoptionDecision, GroupSettingsChange, GroupSettingsPreview};
+use super::settings::{
+    GroupAdoptionDecision, GroupSettingsChange, GroupSettingsPreview, ReviewedGroupSettings,
+};
 use super::{
     Code, EditArgs, GroupApplyRequest, GroupChange, GroupCounts, GroupEffectiveRow,
     GroupFileWinner, GroupPreview, GroupPreviewRequest, GroupPublished, GroupRowOwner,
@@ -40,6 +42,7 @@ pub(crate) struct ProfilePlans {
     nonce: u64,
     next: u64,
     groups: BTreeMap<u64, GroupPlan>,
+    group_settings: Option<(u64, GroupSettingsPlan)>,
     transfers: BTreeMap<u64, TransferPlan>,
 }
 
@@ -57,6 +60,14 @@ struct GroupPlan {
 enum GroupPlanKind {
     Create { name: String, members: Vec<u64> },
     Edit { group: u64, expected_at: String },
+}
+
+struct GroupSettingsPlan {
+    group: u64,
+    group_at: String,
+    files_at: String,
+    members: Vec<(ProfileId, ProfileRevision)>,
+    change: ReviewedGroupSettings,
 }
 
 #[derive(Clone)]
@@ -82,6 +93,7 @@ impl ProfilePlans {
             nonce: nonce.max(1),
             next: 0,
             groups: BTreeMap::new(),
+            group_settings: None,
             transfers: BTreeMap::new(),
         }
     }
@@ -454,10 +466,13 @@ impl Workspace {
         }
         self.revalidate_group_inventory(&plan.inventory)?;
         let record = match plan.kind {
-            GroupPlanKind::Create { name, members } => self
-                .catalog
-                .create_group_profile(installation, &name, &members)
-                .map_err(import_error)?,
+            GroupPlanKind::Create { name, members } => {
+                let selected = self.installation(installation)?;
+                let seed = self.group_loadorder_seed(&selected, &members)?;
+                self.catalog
+                    .create_group_profile_seeded(installation, &name, &members, &seed)
+                    .map_err(import_error)?
+            }
             GroupPlanKind::Edit { group, expected_at } => {
                 let current = self
                     .catalog
@@ -495,35 +510,150 @@ impl Workspace {
     /// Review group-owned changes without writing any file.
     pub fn group_settings_preview(
         &mut self,
-        _group: ProfileId,
-        _change: GroupSettingsChange,
+        group: ProfileId,
+        change: GroupSettingsChange,
     ) -> Result<GroupSettingsPreview, WireError> {
-        Err(WireError::new(Code::MissingPrerequisite))
+        let _guard = self.catalog.lock().map_err(import_error)?;
+        let group = group.get();
+        let record = self.catalog.group_view(group).map_err(import_error)?;
+        if record.header.locked {
+            return Err(WireError::new(Code::ProfileLocked));
+        }
+        self.require_group_settings_idle(group)?;
+        let files = self
+            .catalog
+            .group_settings_files(group)
+            .map_err(import_error)?;
+        let selected = self.installation(record.header.installation_id)?;
+        let game = game(&selected.game_key)?;
+        let members = record
+            .members
+            .iter()
+            .map(|&member| {
+                let member = ProfileId::new(member);
+                self.catalog
+                    .profile_token(member)
+                    .map(|at| (member, at))
+                    .map_err(import_error)
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let change = self.review_group_settings(&record.members, game.ini_files, &files, change)?;
+        let proposed = change.proposed();
+        let id = self.plans.next_id();
+        self.plans.group_settings = Some((
+            id,
+            GroupSettingsPlan {
+                group,
+                group_at: record.group_at,
+                files_at: files.at,
+                members,
+                change,
+            },
+        ));
+        Ok(GroupSettingsPreview {
+            plan_id: decimal(id),
+            proposed,
+        })
     }
 
     /// Apply one checked review. Unchosen adoptions are not applied.
     pub fn group_settings_apply(
         &mut self,
-        _plan_id: &str,
-        _decisions: &[GroupAdoptionDecision],
+        plan_id: &str,
+        decisions: &[GroupAdoptionDecision],
     ) -> Result<GroupSettingsStatus, WireError> {
-        Err(WireError::new(Code::MissingPrerequisite))
+        let id = parse_id(plan_id)?;
+        let stale = || WireError::new(Code::StalePlan);
+        if self
+            .plans
+            .group_settings
+            .as_ref()
+            .is_none_or(|(reviewed, _)| *reviewed != id)
+        {
+            return Err(stale());
+        }
+        let guard = self.catalog.lock().map_err(import_error)?;
+        let (_, plan) = self.plans.group_settings.take().ok_or_else(stale)?;
+        let group = plan.group;
+        let current = self.catalog.group_view(group).map_err(|_| stale())?;
+        let files = self
+            .catalog
+            .group_settings_files(group)
+            .map_err(|_| stale())?;
+        if current.group_at != plan.group_at || files.at != plan.files_at {
+            return Err(stale());
+        }
+        for (member, reviewed) in plan.members {
+            if self.catalog.profile_token(member).map_err(|_| stale())? != reviewed {
+                return Err(stale());
+            }
+        }
+        self.require_group_settings_idle(group)?;
+        let edits = self.group_settings_edits(plan.change, files, decisions)?;
+        let bindings = self
+            .catalog
+            .review_file_edits(group, &edits)
+            .map_err(import_error)?;
+        self.journal
+            .apply_file_edits(
+                &mut self.catalog,
+                &guard,
+                group,
+                &edits,
+                &bindings,
+                |_, _, _| {},
+            )
+            .map_err(import_error)?;
+        self.read_group_settings_status(group)
     }
 
     /// Read durable publication status without performing recovery.
     pub fn group_settings_status(
         &mut self,
-        _group: ProfileId,
+        group: ProfileId,
     ) -> Result<GroupSettingsStatus, WireError> {
-        Err(WireError::new(Code::MissingPrerequisite))
+        let _guard = self.catalog.lock().map_err(import_error)?;
+        self.catalog.group_view(group.get()).map_err(import_error)?;
+        self.read_group_settings_status(group.get())
     }
 
     /// Reconcile the recorded group publication without applying a new edit.
     pub fn group_settings_recover(
         &mut self,
-        _group: ProfileId,
+        group: ProfileId,
     ) -> Result<GroupSettingsStatus, WireError> {
-        Err(WireError::new(Code::MissingPrerequisite))
+        let guard = self.catalog.lock().map_err(import_error)?;
+        self.journal
+            .recover_group_file_edits(&mut self.catalog, &guard, group.get())
+            .map_err(import_error)?;
+        self.read_group_settings_status(group.get())
+    }
+
+    fn read_group_settings_status(&mut self, group: u64) -> Result<GroupSettingsStatus, WireError> {
+        let GroupSettingsFiles { at, receipts, .. } = self
+            .catalog
+            .group_settings_files(group)
+            .map_err(import_error)?;
+        let pending = self
+            .journal
+            .group_file_edit_pending(group)
+            .map_err(import_error)?;
+        Ok(GroupSettingsStatus {
+            at,
+            pending,
+            receipts,
+        })
+    }
+
+    fn require_group_settings_idle(&self, group: u64) -> Result<(), WireError> {
+        if self
+            .journal
+            .group_file_edit_pending(group)
+            .map_err(import_error)?
+        {
+            return Err(WireError::new(Code::RecoveryConflict));
+        }
+        Ok(())
     }
 
     pub(crate) fn profile_transfer_preview(
