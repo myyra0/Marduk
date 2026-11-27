@@ -15,7 +15,7 @@ use marduk_workspace::{
     GroupSettingsChange, GroupSettingsPreview, GroupSettingsStatus, SortRow, WireError, Workspace,
 };
 use serde_json::{Value, json};
-use support::{Fixture, canonical_id, ok, read};
+use support::{Fixture, canonical_id, err, expect_code, ok, read, sha256_hex};
 
 const ORDER: &str = "loadorder.txt";
 const INI: &str = "Skyrim.ini";
@@ -550,4 +550,218 @@ fn competing_ini_sources_are_copied_not_linked() {
     assert_eq!(read(&a.join(INI)), b"[wrong source]\n");
     profiles.fixture.workspace = profiles.fixture.reopen();
     assert_adoptions(&profiles.status(group).receipts, &chosen);
+}
+
+const EDGE_CUT_APP: &str = "MARDUK_TEST_GROUP_EDGE_CUT_APP";
+const EDGE_CUT_GROUP: &str = "MARDUK_TEST_GROUP_EDGE_CUT_GROUP";
+
+fn group_cut_workspace() -> Option<(Workspace, ProfileId)> {
+    let app = std::env::var_os(EDGE_CUT_APP)?;
+    let group = ProfileId::new(canonical_id(&std::env::var(EDGE_CUT_GROUP).unwrap()));
+    Some((Workspace::open(Path::new(&app)).unwrap(), group))
+}
+
+fn cut_group_publish(test: &str, app: &Path, group: ProfileId, cut: &str) {
+    let child = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", test])
+        .env(EDGE_CUT_APP, app)
+        .env(EDGE_CUT_GROUP, group.get().to_string())
+        .env("MARDUK_TEST_FILE_EDIT_CUT_POINT", cut)
+        .output()
+        .unwrap();
+    assert_eq!(
+        child.status.code(),
+        Some(42),
+        "{}\n{}",
+        String::from_utf8_lossy(&child.stdout),
+        String::from_utf8_lossy(&child.stderr)
+    );
+}
+
+#[test]
+fn pending_group_publication_blocks_plugin_edit() {
+    if let Some((mut workspace, group)) = group_cut_workspace() {
+        let review =
+            checked(workspace.group_settings_preview(group, edit(&[("First.esp", false)], &[])));
+        let result = workspace.group_settings_apply(&review.plan_id, &[]);
+        panic!("Apply returned before the pre-ACK cut: {result:?}");
+    }
+
+    let mut profiles = Profiles::new();
+    profiles.add_plugins(profiles.a, "First", &["First.esp"], true);
+    let group = profiles.materialize();
+    let directory = profiles.dir(group);
+    let before = files(&directory);
+    let status = profiles.status(group);
+    cut_group_publish(
+        "pending_group_publication_blocks_plugin_edit",
+        &profiles.fixture.app,
+        group,
+        "before_ack",
+    );
+
+    let pending = files(&directory);
+    let loadorder = read(&directory.join(ORDER));
+    assert_eq!(loadorder, b"First.esp\n");
+    assert!(profiles.status(group).pending);
+    let live_plugins = profiles.fixture.temp.path().join("plugins");
+    let live_ini = profiles.fixture.temp.path().join("ini");
+    fs::create_dir_all(&live_plugins).unwrap();
+    fs::create_dir_all(&live_ini).unwrap();
+    profiles.fixture.workspace.proof().set_settings_paths(
+        canonical_id(&profiles.installation),
+        live_plugins,
+        live_ini,
+    );
+    let error = err(
+        &mut profiles.fixture.workspace,
+        "plugin_edit",
+        json!({
+            "installationId": profiles.installation,
+            "profileId": group.get().to_string(),
+            "at": sha256_hex(&loadorder),
+            "entries": [{ "name": "First.esp", "enabled": true }],
+        }),
+    );
+    expect_code(&error, Code::StalePlan.as_str());
+    assert_eq!(files(&directory), pending);
+    assert_eq!(
+        checked(profiles.fixture.workspace.group_settings_recover(group)),
+        status
+    );
+    assert_eq!(files(&directory), before);
+}
+
+#[test]
+fn uncommitted_receipt_is_not_reported_committed() {
+    if let Some((mut workspace, group)) = group_cut_workspace() {
+        let review = checked(
+            workspace
+                .group_settings_preview(group, GroupSettingsChange::Rebuild { outputs: vec![] }),
+        );
+        assert_eq!(review.proposed.len(), 1);
+        let copy = GroupAdoptionDecision::Copy(review.proposed[0].clone());
+        let result = workspace.group_settings_apply(&review.plan_id, &[copy]);
+        panic!("Apply returned before the pre-ACK cut: {result:?}");
+    }
+
+    let mut profiles = Profiles::new();
+    let group = profiles.materialize();
+    profiles.write(profiles.a, INI, b"[original adoption]\n");
+    let review = profiles.review(group, GroupSettingsChange::Rebuild { outputs: vec![] });
+    let first = adoption(profiles.a, INI, INI);
+    let before = profiles.apply(&review, &[GroupAdoptionDecision::Copy(first.clone())]);
+    assert_adoptions(&before.receipts, &[first]);
+    profiles.write(profiles.b, PREFS, b"[pending adoption]\n");
+    let directory = profiles.dir(group);
+    let original = files(&directory);
+    let receipt = directory.join(".group-adoptions.toml");
+    let committed_receipt = read(&receipt);
+    cut_group_publish(
+        "uncommitted_receipt_is_not_reported_committed",
+        &profiles.fixture.app,
+        group,
+        "before_ack:2",
+    );
+
+    assert_eq!(read(&directory.join(PREFS)), b"[pending adoption]\n");
+    assert_ne!(
+        read(&receipt),
+        committed_receipt,
+        "cut must occur after the new receipt bytes are visible"
+    );
+    profiles.fixture.workspace = profiles.fixture.reopen();
+    let pending = profiles.status(group);
+    assert!(pending.pending);
+    assert_ne!(pending.at, before.at);
+    assert_eq!(pending.receipts, before.receipts);
+    assert_eq!(
+        checked(profiles.fixture.workspace.group_settings_recover(group)),
+        before
+    );
+    assert_eq!(files(&directory), original);
+}
+
+#[test]
+fn copy_target_occupied_after_preview_is_stale() {
+    let mut profiles = Profiles::new();
+    let group = profiles.materialize();
+    profiles.write(profiles.a, INI, b"[candidate]\n");
+    let directory = profiles.dir(group);
+    let target = directory.join(INI);
+    let mut results = Vec::new();
+    for decision in [
+        GroupAdoptionDecision::Copy(adoption(profiles.a, INI, INI)),
+        GroupAdoptionDecision::DisableIni(path(INI)),
+    ] {
+        let review = profiles.review(group, GroupSettingsChange::Rebuild { outputs: vec![] });
+        assert_adoptions(&review.proposed, &[adoption(profiles.a, INI, INI)]);
+        let before = files(&directory);
+        fs::create_dir(&target).unwrap();
+        let result = profiles
+            .fixture
+            .workspace
+            .group_settings_apply(&review.plan_id, &[decision]);
+        let unchanged = target.is_dir() && files(&directory) == before;
+        results.push((result.map_err(|error| error.code), unchanged));
+        fs::remove_dir(&target).unwrap();
+    }
+    assert_eq!(results, vec![(Err(Code::StalePlan), true); 2]);
+}
+
+#[test]
+fn output_outside_approved_roots_is_refused() {
+    let mut profiles = Profiles::new();
+    let group = profiles.materialize();
+    for name in ["notes.txt", "OuTPut/new.bin", "root_folder/local.ini"] {
+        profiles.write(profiles.a, name, b"member bytes");
+    }
+    let refused = profiles.fixture.workspace.group_settings_preview(
+        group,
+        GroupSettingsChange::Rebuild {
+            outputs: vec![source(profiles.a, "notes.txt")],
+        },
+    );
+    assert!(matches!(refused, Err(error) if error.code == Code::InvalidRequest));
+    let review = profiles.review(
+        group,
+        GroupSettingsChange::Rebuild {
+            outputs: vec![
+                source(profiles.a, "OuTPut/new.bin"),
+                source(profiles.a, "root_folder/local.ini"),
+            ],
+        },
+    );
+    assert_adoptions(
+        &review.proposed,
+        &[
+            adoption(profiles.a, "OuTPut/new.bin", "OuTPut/new.bin"),
+            adoption(profiles.a, "root_folder/local.ini", "root_folder/local.ini"),
+        ],
+    );
+}
+
+#[test]
+fn group_seed_refuses_name_round_trip_drift() {
+    let mut profiles = Profiles::new();
+    profiles.add_plugins(profiles.a, "Leading space", &[" Light.esp"], true);
+    let args = json!({ "installationId": profiles.installation });
+    let before = profiles.send("list_profiles", args.clone());
+    let preview = profiles.send(
+        "group_preview",
+        json!({
+            "installationId": profiles.installation,
+            "change": {
+                "kind": "create", "name": "Combined",
+                "members": [profiles.a.get().to_string(), profiles.b.get().to_string()],
+            }
+        }),
+    );
+    let error = err(
+        &mut profiles.fixture.workspace,
+        "group_apply",
+        json!({ "installationId": profiles.installation, "planId": preview["planId"] }),
+    );
+    expect_code(&error, Code::InvalidOrder.as_str());
+    assert_eq!(profiles.send("list_profiles", args), before);
 }
