@@ -4,6 +4,7 @@
 //! file suffix. A recognised format that fails to parse never falls through to
 //! another reader.
 
+mod game_archives;
 pub mod installers;
 mod names;
 mod sevenz;
@@ -12,6 +13,10 @@ mod zip;
 
 use std::io::{self, Read, Seek, SeekFrom};
 
+pub use game_archives::{
+    ArchiveLimits, GameArchiveEntry, GameArchiveError, GameArchiveFormat, GameArchiveIndex,
+    index_game_archive,
+};
 pub use marduk_core::import::{ArchiveError, LimitKind};
 
 use marduk_core::import::LimitKind as Limit;
