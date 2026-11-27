@@ -4,6 +4,7 @@ use std::{
     sync::{Mutex, OnceLock},
 };
 
+use marduk_archive::ArchiveLimits;
 use marduk_core::{
     deployment::{OperationId, Phase, StepEvent},
     file_index::{
@@ -37,6 +38,66 @@ pub(crate) struct FileEditPlan {
     scope: FileIndexScope,
     edits: Vec<FileEdit>,
     bindings: Vec<FileEditBinding>,
+}
+
+/// One reviewed game archive supplied in packed precedence order, lowest first.
+/// The bytes are the exact archive the caller admitted, not a path to re-read.
+pub struct ArchiveSource<'a> {
+    pub archive: TargetFile,
+    pub member: MemberId,
+    pub mod_id: ModId,
+    pub bytes: &'a [u8],
+}
+
+/// One game archive entry with the exact archive and path that contain it.
+/// This is a packed source, never a loose-file candidate.
+#[derive(Clone, Debug)]
+pub struct PackedEntry {
+    pub archive: TargetFile,
+    pub entry: TargetFile,
+    pub len: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ArchiveDiagnosticReason {
+    /// A container or version no frozen decoder accepts.
+    Unsupported,
+    /// An admitted container whose header, extent or compression failed.
+    Corrupt,
+}
+
+/// One archive that could not join the packed inventory. It never removes the
+/// remaining archives from the index.
+#[derive(Clone, Debug)]
+pub struct ArchiveDiagnostic {
+    pub archive: TargetFile,
+    pub reason: ArchiveDiagnosticReason,
+}
+
+#[derive(Debug, Default)]
+pub struct ArchiveInventoryView {
+    /// Ordered archives for the core conflict index, lowest precedence first.
+    pub archives: Vec<ArchiveInventory>,
+    /// Flat entries with exact archive, path and expanded length.
+    pub entries: Vec<PackedEntry>,
+    pub diagnostics: Vec<ArchiveDiagnostic>,
+}
+
+/// Index reviewed game archives into a packed inventory.
+///
+/// BSA/BA2 entries are surfaced as packed sources only. No function in this
+/// module turns a packed index into a loose-file effect plan. An unsupported
+/// or corrupt archive is reported as a diagnostic and the other archives stay
+/// in the inventory.
+///
+/// B01.3 freeze only: the body is not implemented; this signature and
+/// `tests/m3_archive_inventory.rs` are the contract the implementation fills.
+pub fn game_archive_inventory(
+    sources: &[ArchiveSource<'_>],
+    limits: ArchiveLimits,
+) -> ArchiveInventoryView {
+    let _ = (sources, limits);
+    ArchiveInventoryView::default()
 }
 
 /// The client does not supply resolved candidates or packed ordering.

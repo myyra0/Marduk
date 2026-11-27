@@ -14,6 +14,7 @@ use marduk_core::{profiles::ProfileSnapshot, resolve::ResolvedInputs};
 use marduk_games::GameDefinition;
 use marduk_games::skyrim_se;
 use marduk_storage::operation_journal::SelectedInstallation;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use super::{
@@ -35,6 +36,51 @@ struct SettingsSources {
 /// Managed plugin facts are the header flags and `MAST` subrecords. A declared
 /// body above this bound is refused instead of read.
 pub(crate) const MAX_PLUGIN_RECORD_BYTES: u64 = 16 * 1024 * 1024;
+
+/// One explicit local precedence rule supplied by the caller: `before` loads
+/// above `after`. No rule corpus, network or external executable is consulted.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SortRule {
+    pub before: String,
+    pub after: String,
+}
+
+/// A proposal defect that blocks publication. Sorting reports it instead of
+/// repairing the sequence by enabling or inventing a plugin.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(
+    tag = "kind",
+    rename_all = "snake_case",
+    rename_all_fields = "camelCase"
+)]
+pub enum SortDiagnostic {
+    MissingMaster { plugin: String, master: String },
+    Cycle { plugins: Vec<String> },
+}
+
+/// One proposed profile row. It carries the stored enablement unchanged so an
+/// explicit Off row and an ineligible pinned row survive a sort.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SortRow {
+    pub name: String,
+    pub enabled: bool,
+}
+
+/// A read-only sort review bound to the exact profile token, loose inventory
+/// and local rule input it was computed over. Apply rechecks all three.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SortProposal {
+    pub installation_id: String,
+    pub profile_id: String,
+    pub profile_token: String,
+    pub inventory: String,
+    pub rules: String,
+    pub entries: Vec<SortRow>,
+    pub diagnostics: Vec<SortDiagnostic>,
+}
 
 /// Read the TES4 header and its declared record body, nothing after it.
 pub(crate) fn read_plugin_header<R: Read>(mut reader: R) -> Result<Vec<u8>, ()> {
@@ -452,6 +498,41 @@ impl Workspace {
             .write_loadorder(profile_id, at, &bytes)
             .map_err(edit_error)?;
         self.plugin_view(installation_id, profile_id)
+    }
+
+    /// Propose a plugin sequence from explicit local rules and the current
+    /// profile/inventory. It writes nothing.
+    ///
+    /// `rules` is caller-supplied typed data, never a fetched corpus. The
+    /// proposal is bound to the profile token, loose inventory seal and rule
+    /// digest so [`Self::plugin_sort_apply`] can refuse a changed input.
+    ///
+    /// B01.3 freeze only: the body is not implemented; this signature and
+    /// `tests/m3_settings_sort.rs` are the contract the implementation fills.
+    pub fn plugin_sort_proposal(
+        &mut self,
+        installation_id: u64,
+        profile_id: u64,
+        rules: &[SortRule],
+    ) -> Result<SortProposal, WireError> {
+        let _ = (installation_id, profile_id, rules);
+        Err(WireError::new(Code::UnsupportedTarget))
+    }
+
+    /// Publish a reviewed sort proposal through the checked profile settings
+    /// path. A changed token, inventory or rule input refuses without a write.
+    ///
+    /// B01.3 freeze only: the body is not implemented; this signature and
+    /// `tests/m3_settings_sort.rs` are the contract the implementation fills.
+    pub fn plugin_sort_apply(
+        &mut self,
+        installation_id: u64,
+        profile_id: u64,
+        rules: &[SortRule],
+        proposal: &SortProposal,
+    ) -> Result<PluginView, WireError> {
+        let _ = (installation_id, profile_id, rules, proposal);
+        Err(WireError::new(Code::UnsupportedTarget))
     }
 
     fn managed_plugins(

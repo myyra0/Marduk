@@ -28,7 +28,10 @@ mod settings;
 mod wire;
 
 use errors::*;
-pub use file_index::file_index_view;
+pub use file_index::{
+    ArchiveDiagnostic, ArchiveDiagnosticReason, ArchiveInventoryView, ArchiveSource, PackedEntry,
+    file_index_view, game_archive_inventory,
+};
 use installations::reconciliation;
 #[cfg(test)]
 pub(crate) use installations::retained;
@@ -46,6 +49,7 @@ pub use selection::{Purpose, Selection, SelectionId};
 use selection::{SelectionStore, Source};
 #[cfg(test)]
 pub(crate) use settings::{MAX_PLUGIN_RECORD_BYTES, read_plugin_header};
+pub use settings::{SortDiagnostic, SortProposal, SortRow, SortRule};
 pub use wire::*;
 
 use marduk_core::deployment::{DeploymentMode, OperationId, Phase, PlanId, StepEvent};
