@@ -7,6 +7,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+#[path = "../bethesda/mod.rs"]
+pub mod bethesda;
+
 /// The five base masters every Skyrim SE install loads implicitly.
 pub const BASE_MASTERS: [&str; 5] = [
     "Skyrim.esm",

@@ -1,0 +1,355 @@
+use marduk_core::{
+    ids::{MemberId, ModId, ProfileId, ProfileRevision},
+    profiles::{ProfileMember, ProfileSnapshot},
+    resolve::{ResolvedFiles, ResolvedInputs, resolve_files},
+    targets::{RelativePath, RootRole, TargetFile},
+};
+use marduk_games::skyrim_se::{
+    PluginFacts,
+    bethesda::{
+        InspectedPlugin, OrderError, OrderRule, PluginInput, PluginSource, inspect_plugins,
+        propose_order, validate_order,
+    },
+    implicit_plugins, parse_loadorder, render_loadorder,
+};
+
+fn tes4(flags: u32, masters: &[&str]) -> Vec<u8> {
+    let mut body = Vec::new();
+    for master in masters {
+        body.extend_from_slice(b"MAST");
+        body.extend_from_slice(&(master.len() as u16 + 1).to_le_bytes());
+        body.extend_from_slice(master.as_bytes());
+        body.push(0);
+        body.extend_from_slice(b"DATA\x08\0\0\0\0\0\0\0\0\0");
+    }
+    let mut bytes = b"TES4".to_vec();
+    bytes.extend_from_slice(&(body.len() as u32).to_le_bytes());
+    bytes.extend_from_slice(&flags.to_le_bytes());
+    bytes.extend_from_slice(&[0; 12]);
+    bytes.extend_from_slice(&body);
+    bytes
+}
+
+fn mod_plugins(specs: &[(&str, u32, &[&str])]) -> Vec<InspectedPlugin> {
+    let headers: Vec<_> = specs
+        .iter()
+        .map(|&(_, flags, masters)| tes4(flags, masters))
+        .collect();
+    let records: Vec<_> = specs
+        .iter()
+        .zip(&headers)
+        .enumerate()
+        .map(|(i, ((name, _, _), header))| PluginInput {
+            name,
+            source: PluginSource::EligibleMod(MemberId::new(i as u64 + 1)),
+            header,
+        })
+        .collect();
+    inspect_plugins(&records).unwrap()
+}
+
+fn winner(files: &ResolvedFiles, name: &str) -> MemberId {
+    files
+        .entries
+        .iter()
+        .find(|entry| entry.target.relative.as_str() == name)
+        .and_then(|entry| entry.winner())
+        .expect("fixture has a winning member")
+        .member
+}
+
+#[test]
+fn plugin_order_does_not_change_mod_file_winner() {
+    let texture = "textures/shared.dds";
+    let snapshot = ProfileSnapshot {
+        id: ProfileId::new(1),
+        revision: ProfileRevision::from_u64(1),
+        members: [11, 22]
+            .map(|id| ProfileMember {
+                id: MemberId::new(id),
+                mod_id: ModId::new(id),
+                enabled: true,
+            })
+            .into(),
+    };
+    let inputs = ResolvedInputs {
+        manifests: [(11, "First.esp"), (22, "Second.esp")]
+            .into_iter()
+            .map(|(id, plugin)| {
+                let files = [plugin, texture]
+                    .into_iter()
+                    .map(|path| TargetFile {
+                        root: RootRole::Data,
+                        relative: RelativePath::parse(path).unwrap(),
+                    })
+                    .collect();
+                (ModId::new(id), files)
+            })
+            .collect(),
+        inventory: None,
+    };
+    let resolved = resolve_files(&snapshot, &inputs).unwrap();
+    assert_eq!(winner(&resolved, texture), MemberId::new(22));
+    let header = tes4(0, &[]);
+    let plugins = inspect_plugins(&["First.esp", "Second.esp"].map(|name| PluginInput {
+        name,
+        source: PluginSource::EligibleMod(winner(&resolved, name)),
+        header: &header,
+    }))
+    .unwrap();
+    let implicit = implicit_plugins(b"").unwrap();
+    let current = parse_loadorder(b"*First.esp\n*Second.esp\n").unwrap();
+    let rules = [OrderRule {
+        before: "Second.esp".to_owned(),
+        after: "First.esp".to_owned(),
+    }];
+
+    let proposed = propose_order(&current, &plugins, &implicit, &rules);
+    assert_eq!(
+        proposed.as_deref().map(render_loadorder),
+        Ok(b"*Second.esp\n*First.esp\n".to_vec())
+    );
+    assert_eq!(
+        winner(&resolve_files(&snapshot, &inputs).unwrap(), texture),
+        MemberId::new(22)
+    );
+}
+
+#[test]
+fn same_name_dlc_and_ineligible_source_report_distinctly() {
+    let plugins = inspect_plugins(&[
+        PluginInput {
+            name: "Skyrim.esm",
+            source: PluginSource::Vanilla,
+            header: &tes4(0x1, &[]),
+        },
+        PluginInput {
+            name: "Pack.esm",
+            source: PluginSource::Dlc,
+            header: &tes4(0x1, &["Skyrim.esm"]),
+        },
+        PluginInput {
+            name: "PACK.ESM",
+            source: PluginSource::IneligibleMod(MemberId::new(5)),
+            header: b"not a TES4 header",
+        },
+        PluginInput {
+            name: "Patch.esp",
+            source: PluginSource::EligibleMod(MemberId::new(6)),
+            header: &tes4(0, &["pack.ESM"]),
+        },
+    ]);
+    assert!(
+        matches!(&plugins, Ok(rows) if rows.len() == 4),
+        "expected all four source records, got {plugins:?}"
+    );
+    let plugins = plugins.unwrap();
+    assert!(plugins.contains(&InspectedPlugin {
+        name: "Skyrim.esm".to_owned(),
+        source: PluginSource::Vanilla,
+        facts: Some(PluginFacts {
+            master: true,
+            esl: false,
+            masters: vec![],
+        }),
+    }));
+    assert!(plugins.contains(&InspectedPlugin {
+        name: "Pack.esm".to_owned(),
+        source: PluginSource::Dlc,
+        facts: Some(PluginFacts {
+            master: true,
+            esl: false,
+            masters: vec!["Skyrim.esm".to_owned()],
+        }),
+    }));
+    assert!(plugins.contains(&InspectedPlugin {
+        name: "PACK.ESM".to_owned(),
+        source: PluginSource::IneligibleMod(MemberId::new(5)),
+        facts: None,
+    }));
+    let current = parse_loadorder(b"*Patch.esp\n").unwrap();
+    let implicit = implicit_plugins(b"").unwrap();
+    assert_eq!(
+        propose_order(&current, &plugins, &implicit, &[]),
+        Ok(current.clone()),
+        "the observed DLC satisfies the master without creating an editable mod row"
+    );
+    assert_eq!(validate_order(&current, &plugins, &implicit), Ok(()));
+}
+
+fn assert_cycle<T: std::fmt::Debug>(result: Result<T, OrderError>, expected: [&str; 2]) {
+    assert!(
+        matches!(&result, Err(OrderError::Cycle { plugins }) if {
+            let mut names: Vec<_> = plugins.iter().map(String::as_str).collect();
+            names.sort_unstable();
+            names == expected
+        }),
+        "expected a cycle among {expected:?}, got {result:?}"
+    );
+}
+
+#[test]
+fn failed_sort_preserves_order() {
+    let plugins = mod_plugins(&[
+        ("Core.esp", 0, &[]),
+        ("Follower.esp", 0, &["Core.esp"]),
+        ("Off.esp", 0, &[]),
+    ]);
+    let implicit = implicit_plugins(b"").unwrap();
+    let original = b"*Core.esp\n*Follower.esp\nOff.esp\n";
+    let current = parse_loadorder(original).unwrap();
+    let rules = [OrderRule {
+        before: "Follower.esp".to_owned(),
+        after: "Core.esp".to_owned(),
+    }];
+    let result = propose_order(&current, &plugins, &implicit, &rules);
+    assert_eq!(render_loadorder(&current), original);
+    assert_cycle(result, ["Core.esp", "Follower.esp"]);
+    assert_eq!(validate_order(&current, &plugins, &implicit), Ok(()));
+}
+
+#[test]
+fn synthetic_local_rule_respects_header_master_order() {
+    let plugins = mod_plugins(&[
+        ("Patch.esp", 0, &["bASE.ESP"]),
+        ("Base.esp", 0x800, &[]),
+        ("Light.esp", 0x200, &[]),
+        ("Flagged.esp", 0x1, &[]),
+        ("Off.esp", 0, &[]),
+    ]);
+    let original = b"*Patch.esp\n*Base.esp\n*Light.esp\n*Flagged.esp\nOff.esp\n";
+    let current = parse_loadorder(original).unwrap();
+    let implicit = implicit_plugins(b"").unwrap();
+    let rules = [
+        OrderRule {
+            before: "light.ESP".to_owned(),
+            after: "BASE.esp".to_owned(),
+        },
+        OrderRule {
+            before: "Patch.esp".to_owned(),
+            after: "Off.esp".to_owned(),
+        },
+    ];
+    let result = propose_order(&current, &plugins, &implicit, &rules);
+    assert_eq!(render_loadorder(&current), original);
+    assert_eq!(
+        result.as_deref().map(render_loadorder),
+        Ok(b"*Flagged.esp\n*Light.esp\n*Base.esp\n*Patch.esp\nOff.esp\n".to_vec())
+    );
+    let proposed = result.unwrap();
+    assert_eq!(validate_order(&proposed, &plugins, &implicit), Ok(()));
+    let wrong =
+        parse_loadorder(b"*Flagged.esp\n*Light.esp\n*Patch.esp\n*Base.esp\nOff.esp\n").unwrap();
+    assert_eq!(
+        validate_order(&wrong, &plugins, &implicit),
+        Err(OrderError::InvalidOrder),
+        "Apply must not reorder an authored sequence"
+    );
+    assert!(plugins.contains(&InspectedPlugin {
+        name: "Base.esp".to_owned(),
+        source: PluginSource::EligibleMod(MemberId::new(2)),
+        facts: Some(PluginFacts {
+            master: false,
+            esl: false,
+            masters: vec![],
+        }),
+    }));
+    assert!(plugins.contains(&InspectedPlugin {
+        name: "Light.esp".to_owned(),
+        source: PluginSource::EligibleMod(MemberId::new(3)),
+        facts: Some(PluginFacts {
+            master: false,
+            esl: true,
+            masters: vec![],
+        }),
+    }));
+    assert!(plugins.contains(&InspectedPlugin {
+        name: "Patch.esp".to_owned(),
+        source: PluginSource::EligibleMod(MemberId::new(1)),
+        facts: Some(PluginFacts {
+            master: false,
+            esl: false,
+            masters: vec!["bASE.ESP".to_owned()],
+        }),
+    }));
+}
+
+#[test]
+fn selected_variant_implicit_entry_is_not_proposed_as_a_mod() {
+    let plugins = mod_plugins(&[("Creation.esl", 0x200, &[])]);
+    let current = parse_loadorder(b"Creation.esl\n").unwrap();
+    let implicit = implicit_plugins(b"\xef\xbb\xbf# selected install\r\ncReation.ESL\r\n").unwrap();
+    assert_eq!(
+        propose_order(&current, &plugins, &implicit, &[]),
+        Ok(vec![]),
+        "the selected installation's CCC excludes the mod claim from its editable order"
+    );
+    assert_eq!(
+        validate_order(&current, &plugins, &implicit),
+        Err(OrderError::InvalidOrder)
+    );
+    let without_ccc = implicit_plugins(b"").unwrap();
+    assert_eq!(
+        propose_order(&current, &plugins, &without_ccc, &[]),
+        Ok(current.clone()),
+        "another installation without that CCC entry keeps the disabled mod row"
+    );
+}
+
+#[test]
+fn missing_masters_and_cycles_block_apply() {
+    let implicit = implicit_plugins(b"").unwrap();
+    let plugins = inspect_plugins(&[
+        PluginInput {
+            name: "WrongRoot.esm",
+            source: PluginSource::IneligibleMod(MemberId::new(1)),
+            header: &tes4(0x1, &[]),
+        },
+        PluginInput {
+            name: "Needs.esp",
+            source: PluginSource::EligibleMod(MemberId::new(2)),
+            header: &tes4(0, &["WrongRoot.esm"]),
+        },
+    ])
+    .unwrap();
+    let current = parse_loadorder(b"*Needs.esp\n").unwrap();
+    let missing = OrderError::MissingMaster {
+        plugin: "Needs.esp".to_owned(),
+        master: "WrongRoot.esm".to_owned(),
+    };
+    assert_eq!(
+        validate_order(&current, &plugins, &implicit),
+        Err(missing.clone())
+    );
+    assert_eq!(
+        propose_order(&current, &plugins, &implicit, &[]),
+        Err(missing)
+    );
+
+    let plugins = mod_plugins(&[("Off.esm", 0x1, &[]), ("Needs.esp", 0, &["Off.esm"])]);
+    let current = parse_loadorder(b"Off.esm\n*Needs.esp\n").unwrap();
+    let disabled = OrderError::MissingMaster {
+        plugin: "Needs.esp".to_owned(),
+        master: "Off.esm".to_owned(),
+    };
+    assert_eq!(
+        validate_order(&current, &plugins, &implicit),
+        Err(disabled.clone())
+    );
+    assert_eq!(
+        propose_order(&current, &plugins, &implicit, &[]),
+        Err(disabled),
+        "sorting must not turn an explicitly disabled master on"
+    );
+
+    let cyclic = mod_plugins(&[("One.esp", 0, &["Two.esp"]), ("Two.esp", 0, &["One.esp"])]);
+    let current = parse_loadorder(b"*One.esp\n*Two.esp\n").unwrap();
+    assert_cycle(
+        validate_order(&current, &cyclic, &implicit),
+        ["One.esp", "Two.esp"],
+    );
+    assert_cycle(
+        propose_order(&current, &cyclic, &implicit, &[]),
+        ["One.esp", "Two.esp"],
+    );
+}
