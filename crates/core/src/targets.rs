@@ -11,6 +11,8 @@ pub enum RootRole {
     PluginSettings,
     /// The verified directory holding the game INIs.
     GameIni,
+    /// The installation directory for explicitly reviewed game-root files.
+    GameRoot,
 }
 
 impl RootRole {
@@ -20,6 +22,7 @@ impl RootRole {
             Self::Data => "data",
             Self::PluginSettings => "plugin_settings",
             Self::GameIni => "game_ini",
+            Self::GameRoot => "game_root",
         }
     }
 
@@ -28,12 +31,13 @@ impl RootRole {
             "data" => Some(Self::Data),
             "plugin_settings" => Some(Self::PluginSettings),
             "game_ini" => Some(Self::GameIni),
+            "game_root" => Some(Self::GameRoot),
             _ => None,
         }
     }
 
     pub fn is_settings(self) -> bool {
-        !matches!(self, Self::Data)
+        matches!(self, Self::PluginSettings | Self::GameIni)
     }
 
     /// Canonical sort identity; keeps ordering out of the public role type.
@@ -42,6 +46,7 @@ impl RootRole {
             Self::Data => 0,
             Self::PluginSettings => 1,
             Self::GameIni => 2,
+            Self::GameRoot => 3,
         }
     }
 }

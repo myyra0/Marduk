@@ -10,7 +10,10 @@ use crate::recovery::{
     BackupRef, BarrierOutcome, Claim, CopyEffects, EffectOutcome, Evidence, Finalize, Journal,
     Observation, PreImage, PreparedStep, StepDirection, StepOutput, StepPhase, StepSpec,
 };
-use crate::resolve::{ResolveError, ResolvedFiles, ResolvedInputs, resolve_files};
+use crate::resolve::{
+    NativeTarget, ResolveError, ResolvedFiles, ResolvedInputs, ReviewedRoute, RootIntent,
+    resolve_files,
+};
 use crate::root_identity::{Fingerprint, RootError, RootIdentity};
 use crate::targets::{RelativePath, RootRole, TargetFile};
 
@@ -484,7 +487,26 @@ pub(crate) fn restore_role_rank(role: RootRole) -> u8 {
         RootRole::PluginSettings => 0,
         RootRole::GameIni => 1,
         RootRole::Data => 2,
+        RootRole::GameRoot => 3,
     }
+}
+
+/// Review the named path map for physical deployment without preparing effects.
+pub fn deploy_preview(
+    _targets: &[TargetFile],
+    _routes: &[ReviewedRoute],
+    _inspect: impl FnMut(&TargetFile) -> Result<NativeTarget, RootError>,
+) -> Result<Vec<RootIntent>, DeployError> {
+    Err(DeployError::Io)
+}
+
+/// Review the same named path map for private launch.
+pub fn launch_preview(
+    targets: &[TargetFile],
+    routes: &[ReviewedRoute],
+    inspect: impl FnMut(&TargetFile) -> Result<NativeTarget, RootError>,
+) -> Result<Vec<RootIntent>, DeployError> {
+    deploy_preview(targets, routes, inspect)
 }
 
 /// Validate the exact snapshot, roots, sources and destinations, then persist a

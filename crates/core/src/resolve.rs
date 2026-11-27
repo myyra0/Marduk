@@ -5,7 +5,48 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::ids::{MemberId, ModId, ProfileRevision};
 use crate::profiles::ProfileSnapshot;
+use crate::root_identity::RootIdentity;
 use crate::targets::{RelativePath, TargetFile};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RouteReason {
+    ModFile,
+    ProfileSettings,
+    ReviewedGameRootFile,
+}
+
+/// An exact permission supplied by the trusted route reviewer, not by a client.
+#[derive(Clone, Debug)]
+pub struct ReviewedRoute {
+    pub target: TargetFile,
+    pub reason: RouteReason,
+}
+
+/// Read-only native comparison evidence, starting at the deepest existing
+/// directory. The adapter supplies the remaining component comparison keys.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NativeTarget {
+    pub directory: RootIdentity,
+    pub comparison_tail: RelativePath,
+}
+
+#[derive(Clone, Debug)]
+pub struct RootIntent {
+    pub target: TargetFile,
+    pub reason: RouteReason,
+    pub native: NativeTarget,
+}
+
+impl PartialEq for RootIntent {
+    fn eq(&self, other: &Self) -> bool {
+        self.target.root == other.target.root
+            && self.target.relative == other.target.relative
+            && self.reason == other.reason
+            && self.native == other.native
+    }
+}
+
+impl Eq for RootIntent {}
 
 #[derive(Debug)]
 pub struct ResolvedInputs {
