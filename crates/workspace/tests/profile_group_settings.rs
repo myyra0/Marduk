@@ -12,7 +12,7 @@ use marduk_core::ids::ProfileId;
 use marduk_core::targets::RelativePath;
 use marduk_games::skyrim_se::parse_loadorder;
 use marduk_workspace::{
-    Code, GroupAdoption, GroupAdoptionDecision, GroupAdoptionSource, GroupIniEdit,
+    Code, Envelope, GroupAdoption, GroupAdoptionDecision, GroupAdoptionSource, GroupIniEdit,
     GroupSettingsChange, GroupSettingsPreview, GroupSettingsStatus, SortRow, WireError, Workspace,
 };
 use serde_json::{Value, json};
@@ -771,4 +771,140 @@ fn group_seed_refuses_name_round_trip_drift() {
     );
     expect_code(&error, Code::InvalidOrder.as_str());
     assert_eq!(profiles.send("list_profiles", args), before);
+}
+
+#[test]
+fn ini_only_pending_blocks_loadorder_paths() {
+    if let Some((mut workspace, group)) = group_cut_workspace() {
+        let review = checked(workspace.group_settings_preview(
+            group,
+            GroupSettingsChange::Edit {
+                loadorder: None,
+                inis: vec![GroupIniEdit {
+                    name: path(INI),
+                    bytes: b"[pending]\n".to_vec(),
+                }],
+            },
+        ));
+        let result = workspace.group_settings_apply(&review.plan_id, &[]);
+        panic!("Apply returned before the pre-ACK cut: {result:?}");
+    }
+
+    let mut profiles = Profiles::new();
+    profiles.add_plugins(profiles.a, "First", &["First.esp"], true);
+    let group = profiles.materialize();
+    profiles.write(group, INI, b"[original]\n");
+    let directory = profiles.dir(group);
+    let live_plugins = profiles.fixture.temp.path().join("plugins");
+    let live_ini = profiles.fixture.temp.path().join("ini");
+    fs::create_dir_all(&live_plugins).unwrap();
+    fs::create_dir_all(&live_ini).unwrap();
+    let installation = canonical_id(&profiles.installation);
+    profiles
+        .fixture
+        .workspace
+        .proof()
+        .set_settings_paths(installation, live_plugins, live_ini);
+    let scope = json!({
+        "installationId": profiles.installation,
+        "profileId": group.get().to_string(),
+    });
+    let view = profiles.send("plugin_view", scope.clone());
+    let entries: Vec<_> = view["profile"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|row| row["implicit"] == false)
+        .map(|row| json!({ "name": row["name"], "enabled": false }))
+        .collect();
+    assert_eq!(entries, [json!({ "name": "First.esp", "enabled": false })]);
+    let edit = json!({
+        "installationId": profiles.installation,
+        "profileId": group.get().to_string(),
+        "at": view["at"],
+        "entries": entries,
+    });
+    let copy = json!({ "profileId": group.get().to_string(), "name": "Copied group" });
+    let proposal = checked(profiles.fixture.workspace.plugin_sort_proposal(
+        installation,
+        group.get(),
+        &[],
+    ));
+    let status = profiles.status(group);
+    let profiles_root = profiles.fixture.app.join("profiles");
+    let original = files(&profiles_root);
+    cut_group_publish(
+        "ini_only_pending_blocks_loadorder_paths",
+        &profiles.fixture.app,
+        group,
+        "before_ack",
+    );
+    assert_eq!(read(&directory.join(INI)), b"[pending]\n");
+    assert_eq!(read(&directory.join(ORDER)), b"*First.esp\n");
+    assert!(profiles.status(group).pending);
+    let pending = files(&profiles_root);
+
+    let sort =
+        profiles
+            .fixture
+            .workspace
+            .plugin_sort_apply(installation, group.get(), &[], &proposal);
+    let edited = profiles.fixture.send("plugin_edit", edit.clone());
+    let copied = profiles.fixture.send("copy_profile", copy.clone());
+    assert!(
+        matches!(sort, Err(ref error) if error.code == Code::StalePlan)
+            && matches!(edited, Envelope::Error { ref error } if error.code == Code::StalePlan)
+            && matches!(copied, Envelope::Error { ref error } if error.code == Code::StalePlan),
+        "sort={sort:?}, edit={edited:?}, copy={copied:?}"
+    );
+    assert_eq!(files(&profiles_root), pending);
+    assert_eq!(
+        checked(profiles.fixture.workspace.group_settings_recover(group)),
+        status
+    );
+    assert_eq!(files(&profiles_root), original);
+
+    checked(profiles.fixture.workspace.plugin_sort_apply(
+        installation,
+        group.get(),
+        &[],
+        &proposal,
+    ));
+    profiles.send("plugin_edit", edit);
+    let clone = id(&profiles.send("copy_profile", copy)["profile"]);
+    assert_eq!(read(&directory.join(ORDER)), b"First.esp\n");
+    assert_eq!(read(&profiles.dir(clone).join(INI)), b"[original]\n");
+}
+
+#[test]
+fn seed_preserves_authored_order_across_groups() {
+    let mut profiles = Profiles::new();
+    profiles.add_plugins(profiles.a, "Plugins", &["Plain.esp", "Base.esm"], true);
+    let authored = b"Plain.esp\n*Base.esm\n";
+    profiles.write(profiles.a, ORDER, authored);
+    let group = profiles.materialize();
+    assert_eq!(read(&profiles.dir(group).join(ORDER)), authored);
+}
+
+#[test]
+fn nested_output_with_file_parent_is_not_proposed() {
+    let mut profiles = Profiles::new();
+    let group = profiles.materialize();
+    profiles.write(group, "output", b"existing group file");
+    profiles.write(profiles.a, "output/nested.bin", b"member output");
+    profiles.write(profiles.a, INI, b"[candidate]\n");
+    let review = profiles.review(
+        group,
+        GroupSettingsChange::Rebuild {
+            outputs: vec![source(profiles.a, "output/nested.bin")],
+        },
+    );
+    let chosen = adoption(profiles.a, INI, INI);
+    assert_adoptions(&review.proposed, std::slice::from_ref(&chosen));
+    let result = profiles.apply(&review, &[GroupAdoptionDecision::Copy(chosen.clone())]);
+    assert_adoptions(&result.receipts, &[chosen]);
+    assert_eq!(
+        read(&profiles.dir(group).join("output")),
+        b"existing group file"
+    );
 }
