@@ -17,40 +17,54 @@ pub enum OrderError {
 }
 
 /// The plugin identities an order is checked against. Implicit and mounted
-/// entries load before every profile row and never become editable rows.
+/// entries load before every profile row and never become editable rows; a
+/// same-name eligible mod record does not claim their identity.
 struct Universe<'a> {
     implicit: BTreeSet<String>,
     mounted: BTreeSet<String>,
     eligible: BTreeMap<String, &'a InspectedPlugin>,
+    ineligible: BTreeSet<String>,
 }
 
 impl<'a> Universe<'a> {
     fn new(plugins: &'a [InspectedPlugin], implicit: &[String]) -> Self {
-        let implicit = implicit.iter().map(|name| key(name)).collect();
+        let implicit: BTreeSet<String> = implicit.iter().map(|name| key(name)).collect();
         let mut mounted = BTreeSet::new();
-        let mut eligible = BTreeMap::new();
+        let mut ineligible = BTreeSet::new();
         for plugin in plugins {
             match plugin.source {
                 PluginSource::Vanilla | PluginSource::Dlc => {
                     mounted.insert(key(&plugin.name));
                 }
-                PluginSource::EligibleMod(_) => {
-                    eligible.insert(key(&plugin.name), plugin);
+                PluginSource::IneligibleMod(_) => {
+                    ineligible.insert(key(&plugin.name));
                 }
-                PluginSource::IneligibleMod(_) => {}
+                PluginSource::EligibleMod(_) => {}
             }
         }
+        let eligible = plugins
+            .iter()
+            .filter(|plugin| matches!(plugin.source, PluginSource::EligibleMod(_)))
+            .map(|plugin| (key(&plugin.name), plugin))
+            .filter(|(name, _)| !implicit.contains(name) && !mounted.contains(name))
+            .collect();
         Self {
             implicit,
             mounted,
             eligible,
+            ineligible,
         }
+    }
+
+    /// Whether the installation itself supplies this name.
+    fn loaded(&self, name: &str) -> bool {
+        self.implicit.contains(name) || self.mounted.contains(name)
     }
 
     /// Classify one master name for an enabled dependent.
     fn resolve(&self, master: &str) -> Master<'_> {
         let master = key(master);
-        if self.implicit.contains(&master) || self.mounted.contains(&master) {
+        if self.loaded(&master) {
             Master::Loaded
         } else if let Some(plugin) = self.eligible.get(&master) {
             Master::Mod(plugin)
@@ -94,6 +108,13 @@ impl Row<'_> {
     }
 }
 
+/// One place in the proposed sequence. Only `Candidate` rows join the sorting
+/// graph; a `Fixed` row keeps its supplied place and state outside it.
+enum Placement<'a> {
+    Candidate(Row<'a>),
+    Fixed(LoadOrderEntry),
+}
+
 /// Propose profile rows without publishing. `implicit` is from the reviewed
 /// installation's settings, not another install's live plugin list. The result
 /// is a new sequence; the caller's rows are never mutated.
@@ -104,75 +125,93 @@ pub fn propose_order(
     rules: &[OrderRule],
 ) -> Result<Vec<LoadOrderEntry>, OrderError> {
     let universe = Universe::new(plugins, implicit);
-    let mut rows: Vec<Row<'_>> = Vec::new();
-    let mut seen_keys = BTreeSet::new();
-    let mut row_keys = BTreeSet::new();
+    let mut slots: Vec<Placement<'_>> = Vec::new();
+    let mut seen = BTreeSet::new();
     for (index, entry) in current.iter().enumerate() {
         let entry_key = key(&entry.name);
-        if universe.implicit.contains(&entry_key) {
+        if universe.loaded(&entry_key) {
             continue;
         }
-        if !seen_keys.insert(entry_key.clone()) {
+        if !seen.insert(entry_key.clone()) {
             return Err(OrderError::InvalidOrder);
         }
-        let row = match universe.eligible.get(&entry_key) {
-            Some(plugin) => Row {
+        match universe.eligible.get(&entry_key) {
+            Some(plugin) => slots.push(Placement::Candidate(Row {
                 key: entry_key,
                 name: plugin.name.clone(),
                 enabled: entry.enabled,
                 index,
                 plugin: Some(plugin),
-            },
-            // Mounted or ineligible sources are not editable mod rows.
-            None if plugins.iter().any(|p| key(&p.name) == entry_key) => continue,
-            None => Row {
-                key: entry_key,
-                name: entry.name.clone(),
-                enabled: entry.enabled,
-                index,
-                plugin: None,
-            },
-        };
-        row_keys.insert(row.key.clone());
-        rows.push(row);
+            })),
+            // An ineligible mod's row survives outside the graph; a name with
+            // no source record at all is never proposed.
+            None if universe.ineligible.contains(&entry_key) => {
+                slots.push(Placement::Fixed(entry.clone()));
+            }
+            None => {}
+        }
     }
 
     // Newly available mod candidates join the proposed order enabled, matching
-    // how an absent managed plugin is treated by plugin generation.
-    for (offset, plugin) in universe.eligible.values().enumerate() {
+    // how an absent managed plugin is treated by plugin generation. The
+    // supplied slice assigns the tie-break; the lookup map keeps no order.
+    let mut next_index = current.len();
+    for plugin in plugins {
         let plugin_key = key(&plugin.name);
-        if universe.implicit.contains(&plugin_key) || !seen_keys.insert(plugin_key.clone()) {
+        let Some(candidate) = universe.eligible.get(&plugin_key) else {
+            continue;
+        };
+        if !seen.insert(plugin_key.clone()) {
             continue;
         }
-        row_keys.insert(plugin_key.clone());
-        rows.push(Row {
+        slots.push(Placement::Candidate(Row {
             key: plugin_key,
-            name: plugin.name.clone(),
+            name: candidate.name.clone(),
             enabled: true,
-            index: current.len() + offset,
-            plugin: Some(plugin),
-        });
+            index: next_index,
+            plugin: Some(candidate),
+        }));
+        next_index += 1;
     }
 
-    let mut edges = check_masters(&rows, &universe)?;
+    let candidates: Vec<&Row<'_>> = slots
+        .iter()
+        .filter_map(|slot| match slot {
+            Placement::Candidate(row) => Some(row),
+            Placement::Fixed(_) => None,
+        })
+        .collect();
+    let mut edges = check_masters(&candidates, &universe)?;
+    // Both endpoints must be candidates. A rule naming a fixed or absent row
+    // could otherwise influence order through a row the graph does not own.
+    let graph: BTreeSet<&str> = candidates.iter().map(|row| row.key.as_str()).collect();
     for rule in rules {
         let before = key(&rule.before);
         let after = key(&rule.after);
-        if before != after && row_keys.contains(&before) && row_keys.contains(&after) {
+        if graph.contains(before.as_str()) && graph.contains(after.as_str()) {
             edges.push((before, after));
         }
     }
-    if let Some(plugins) = find_cycle(&rows, &edges) {
+    if let Some(plugins) = find_cycle(&candidates, &edges) {
         return Err(OrderError::Cycle { plugins });
     }
-    topological(&rows, &edges).map(|rows| {
-        rows.into_iter()
-            .map(|row| LoadOrderEntry {
-                name: row.name.clone(),
-                enabled: row.enabled,
-            })
-            .collect()
-    })
+
+    let ordered = topological(&candidates, &edges)?;
+    let mut ordered = ordered.into_iter();
+    let mut proposed = Vec::with_capacity(slots.len());
+    for slot in &slots {
+        match slot {
+            Placement::Candidate(_) => {
+                let row = ordered.next().ok_or(OrderError::InvalidOrder)?;
+                proposed.push(LoadOrderEntry {
+                    name: row.name.clone(),
+                    enabled: row.enabled,
+                });
+            }
+            Placement::Fixed(entry) => proposed.push(entry.clone()),
+        }
+    }
+    Ok(proposed)
 }
 
 /// Check an order as supplied, before the separate checked settings Apply.
@@ -186,7 +225,7 @@ pub fn validate_order(
     let mut seen = BTreeSet::new();
     for (index, entry) in order.iter().enumerate() {
         let entry_key = key(&entry.name);
-        if universe.implicit.contains(&entry_key) || !seen.insert(entry_key.clone()) {
+        if universe.loaded(&entry_key) || !seen.insert(entry_key.clone()) {
             return Err(OrderError::InvalidOrder);
         }
         rows.push(Row {
@@ -198,8 +237,9 @@ pub fn validate_order(
         });
     }
 
-    let edges = check_masters(&rows, &universe)?;
-    if let Some(plugins) = find_cycle(&rows, &edges) {
+    let candidates: Vec<&Row<'_>> = rows.iter().filter(|row| row.plugin.is_some()).collect();
+    let edges = check_masters(&candidates, &universe)?;
+    if let Some(plugins) = find_cycle(&candidates, &edges) {
         return Err(OrderError::Cycle { plugins });
     }
     let position: BTreeMap<&str, usize> = rows
@@ -218,10 +258,11 @@ pub fn validate_order(
 /// Verify every enabled row's header masters are loaded and enabled, returning
 /// the master -> dependent edges among editable rows.
 fn check_masters<'a>(
-    rows: &[Row<'a>],
+    rows: &[&Row<'a>],
     universe: &Universe<'a>,
 ) -> Result<Vec<(String, String)>, OrderError> {
-    let by_key: BTreeMap<&str, &Row<'_>> = rows.iter().map(|row| (row.key.as_str(), row)).collect();
+    let by_key: BTreeMap<&str, &Row<'a>> =
+        rows.iter().map(|row| (row.key.as_str(), *row)).collect();
     let mut edges = Vec::new();
     for row in rows.iter().filter(|row| row.enabled) {
         let Some(plugin) = row.plugin else {
@@ -262,7 +303,7 @@ fn check_masters<'a>(
 }
 
 /// Every row that lies on a cycle, using canonical plugin names.
-fn find_cycle(rows: &[Row<'_>], edges: &[(String, String)]) -> Option<Vec<String>> {
+fn find_cycle(rows: &[&Row<'_>], edges: &[(String, String)]) -> Option<Vec<String>> {
     let mut adjacency: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
     for (from, to) in edges {
         adjacency
@@ -298,7 +339,7 @@ fn reaches(adjacency: &BTreeMap<&str, Vec<&str>>, start: &str, target: &str) -> 
 /// Stable sort: masters first (full masters before light ones), then regular
 /// plugins. Ties keep the supplied sequence; explicit edges win.
 fn topological<'a>(
-    rows: &'a [Row<'a>],
+    rows: &[&'a Row<'a>],
     edges: &[(String, String)],
 ) -> Result<Vec<&'a Row<'a>>, OrderError> {
     let mut indegree: BTreeMap<&str, usize> =
@@ -327,6 +368,7 @@ fn topological<'a>(
         let row = rows
             .iter()
             .find(|row| row.key == node)
+            .copied()
             .ok_or(OrderError::InvalidOrder)?;
         ordered.push(row);
         for next in adjacency.get(node).cloned().unwrap_or_default() {
@@ -336,6 +378,7 @@ fn topological<'a>(
                 let next_row = rows
                     .iter()
                     .find(|row| row.key == next)
+                    .copied()
                     .ok_or(OrderError::InvalidOrder)?;
                 ready.insert((next_row.rank(), next_row.index, next_row.key.as_str()));
             }
