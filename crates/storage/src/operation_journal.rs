@@ -324,6 +324,115 @@ impl OperationJournal {
         )))
     }
 
+    /// Publish one reviewed installation binding change.
+    ///
+    /// The expected revision, the pending/active lease state and the new
+    /// locator/identities are checked and written in one immediate transaction.
+    /// The row keeps its stable id, game key and Steam metadata; the selection
+    /// bit is not part of the revision. A different physical installation that
+    /// another row already owns is refused.
+    pub fn reconfigure_installation(
+        &mut self,
+        id: u64,
+        expected_revision: [u8; 32],
+        locator: &Path,
+        installation: &RootIdentity,
+        data: &RootIdentity,
+    ) -> Result<SelectedInstallation, DeployError> {
+        let _guard = self.lock()?;
+        let id = sql_id(id)?;
+        let transaction = self.immediate()?;
+        let row: Option<(
+            Vec<u8>,
+            Vec<u8>,
+            Vec<u8>,
+            String,
+            Option<Vec<u8>>,
+            Option<i64>,
+            Option<i64>,
+        )> = transaction
+            .query_row(
+                "SELECT i.location, i.installation, i.data, i.game_key, i.steamapps, \
+                 l.pending_op, l.active_generation \
+                 FROM installations i \
+                 LEFT JOIN root_leases l \
+                   ON l.data = i.data AND l.installation = i.installation \
+                 WHERE i.id = ?1",
+                [id],
+                |row| {
+                    Ok((
+                        row.get(0)?,
+                        row.get(1)?,
+                        row.get(2)?,
+                        row.get(3)?,
+                        row.get(4)?,
+                        row.get(5)?,
+                        row.get(6)?,
+                    ))
+                },
+            )
+            .optional()
+            .map_err(|_| DeployError::Io)?;
+        let Some((
+            location,
+            recorded_installation,
+            recorded_data,
+            game_key,
+            steamapps,
+            pending,
+            active,
+        )) = row
+        else {
+            return Err(DeployError::TargetUnavailable);
+        };
+        let recorded_id = positive(id)?;
+        let steamapps = steamapps
+            .map(|blob| decode_locator(&blob).ok_or(DeployError::Io))
+            .transpose()?;
+        let revision = installation_revision(
+            recorded_id,
+            &location,
+            &recorded_installation,
+            &recorded_data,
+            &game_key,
+            steamapps.as_deref(),
+        );
+        if revision != expected_revision {
+            return Err(DeployError::StalePlan);
+        }
+        if pending.is_some() {
+            return Err(DeployError::Busy);
+        }
+        if active.is_some() {
+            return Err(DeployError::ActiveDeployment);
+        }
+        let location = encode_locator(locator);
+        let installation = encode_root(installation);
+        let data = encode_root(data);
+        transaction
+            .execute(
+                "UPDATE installations SET location = ?1, installation = ?2, data = ?3 \
+                 WHERE id = ?4",
+                params![
+                    location.as_slice(),
+                    installation.as_slice(),
+                    data.as_slice(),
+                    id
+                ],
+            )
+            .map_err(|error| match error {
+                rusqlite::Error::SqliteFailure(code, _)
+                    if code.code == rusqlite::ErrorCode::ConstraintViolation =>
+                {
+                    DeployError::TargetUnavailable
+                }
+                _ => DeployError::Io,
+            })?;
+        let selected = read_installation(&transaction, Some(id))?.ok_or(DeployError::Io)?;
+        transaction.commit().map_err(|_| DeployError::Io)?;
+        Ok(selected)
+    }
+
     /// Change only the selection bit of an existing registration. `None` means
     /// no row has that id.
     pub fn select_installation(

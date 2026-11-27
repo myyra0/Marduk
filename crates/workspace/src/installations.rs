@@ -1,6 +1,9 @@
 //! Installation registration, scanning and import staging.
 
+use std::fs;
 use std::fs::File;
+use std::io;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use marduk_core::deployment::{OperationKind, OperationStatus, Phase};
@@ -15,15 +18,17 @@ use marduk_games::{DEFAULT_GAME_KEY, GameDefinition};
 use marduk_storage::library::{QuarantineReason, ReconcileReport};
 use marduk_storage::operation_journal::SelectedInstallation;
 use serde::Deserialize;
+use sha2::{Digest, Sha256};
 
 use super::selection;
 use super::{
     Availability, Blocker, Code, Direction, ImportApplyArgs, InstallationCandidate,
     InstallationIssue, InstallationScan, Kind, ListedInstallation, Member, Operation,
     OperationArgs, Prepared, Purpose, QuarantinedLeftover, Reconciliation, ReconfigureKind,
-    ReconfigurePreview, ReconfigureResult, ReinstallPreviewArgs, Retained, Role, ScanIssueKind,
-    Selection, SelectionId, Slot, Snapshot, Source, Target, WireError, Workspace, decimal,
-    deploy_error, game, hex, import_error, io_error, label, parse_id, parse_revision, root_error,
+    ReconfigureManifest, ReconfigurePreview, ReconfigureResult, ReinstallPreviewArgs, Retained,
+    Role, ScanIssueKind, Selection, SelectionId, Slot, Snapshot, Source, Target, WireError,
+    Workspace, decimal, deploy_error, game, hex, import_error, io_error, label, parse_id,
+    parse_revision, root_error,
 };
 
 /// One reviewed installation change. `at` is the recorded binding revision the
@@ -105,11 +110,244 @@ pub(crate) struct ReconfigureApplyArgs {
     pub plan_id: String,
 }
 
-fn reconfigure_unavailable() -> WireError {
+/// One reviewed installation change, held in memory until Apply.
+pub(crate) struct ReconfigurePlan {
+    id: u64,
+    installation_id: u64,
+    revision: [u8; 32],
+    kind: ReconfigureKind,
+    game_key: String,
+    destination: ReconfigureTarget,
+    manifest: Option<ReviewedManifest>,
+}
+
+enum ReconfigureTarget {
+    Existing {
+        locator: PathBuf,
+        installation: RootIdentity,
+        data: RootIdentity,
+    },
+    New {
+        locator: PathBuf,
+        parent: RootIdentity,
+    },
+}
+
+/// The exact source tree a relocation reviewed, in path order.
+#[derive(Clone, PartialEq, Eq)]
+struct ReviewedManifest {
+    entries: Vec<ManifestEntry>,
+    files: usize,
+    bytes: u64,
+    sha256: [u8; 32],
+}
+
+#[derive(Clone, PartialEq, Eq)]
+struct ManifestEntry {
+    relative: String,
+    len: u64,
+    sha256: [u8; 32],
+}
+
+impl ReviewedManifest {
+    fn dto(&self) -> ReconfigureManifest {
+        ReconfigureManifest {
+            files: self.files,
+            bytes: self.bytes,
+            sha256: hex(&self.sha256),
+        }
+    }
+}
+
+fn active_deployment_refusal() -> WireError {
     WireError::with_message(
-        Code::MissingPrerequisite,
-        "installation reconfiguration is not implemented",
+        Code::ActiveDeployment,
+        "this installation has an active deployment; use Recorded Restore, then retry the configuration change",
     )
+}
+
+fn recovery_refusal() -> WireError {
+    WireError::with_message(
+        Code::Busy,
+        "this installation has unfinished recovery; use Recover for the recorded operation, then retry",
+    )
+}
+
+fn launch_refusal() -> WireError {
+    WireError::with_message(
+        Code::Busy,
+        "this installation has an unresolved launch; finish or discard it, then retry",
+    )
+}
+
+fn reconfigure_publish_error(error: marduk_core::deployment::DeployError) -> WireError {
+    match error {
+        marduk_core::deployment::DeployError::ActiveDeployment => active_deployment_refusal(),
+        marduk_core::deployment::DeployError::Busy => recovery_refusal(),
+        other => deploy_error(other),
+    }
+}
+
+fn copy_error(error: marduk_platform::effects::CopyError) -> WireError {
+    use marduk_platform::effects::CopyError;
+    match error {
+        CopyError::DestinationExists => WireError::new(Code::TargetCollision),
+        CopyError::TargetUnavailable => WireError::new(Code::StalePlan),
+        CopyError::Sharing | CopyError::Unsupported(_) | CopyError::Io => WireError::new(Code::Io),
+    }
+}
+
+/// The reviewed new location must be absent and its parent must be an ordinary
+/// directory whose identity the plan can bind.
+fn resolve_relocation_target(path: &Path) -> Result<(PathBuf, RootIdentity), WireError> {
+    let locator = std::path::absolute(path).map_err(|_| WireError::new(Code::InvalidPath))?;
+    match fs::symlink_metadata(&locator) {
+        Ok(_) => return Err(WireError::new(Code::TargetCollision)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(_) => return Err(WireError::new(Code::Io)),
+    }
+    let parent = locator
+        .parent()
+        .ok_or_else(|| WireError::new(Code::InvalidPath))?;
+    if locator
+        .file_name()
+        .and_then(|name| name.to_str())
+        .is_none_or(str::is_empty)
+    {
+        return Err(WireError::new(Code::InvalidPath));
+    }
+    let identity = marduk_platform::effects::directory_identity(parent).map_err(root_error)?;
+    Ok((locator, identity))
+}
+
+/// Every regular file below `root`, in stable path order. The deployment owner
+/// marker and any link or special object are never part of a relocation.
+fn reviewed_manifest(root: &Path) -> Result<ReviewedManifest, WireError> {
+    let mut entries = Vec::new();
+    collect_manifest(Path::new(""), root, &mut entries)?;
+    entries.sort_by(|left, right| left.relative.cmp(&right.relative));
+    let files = entries.len();
+    let bytes = entries.iter().map(|entry| entry.len).sum();
+    let sha256 = manifest_digest(&entries);
+    Ok(ReviewedManifest {
+        entries,
+        files,
+        bytes,
+        sha256,
+    })
+}
+
+fn collect_manifest(
+    prefix: &Path,
+    directory: &Path,
+    entries: &mut Vec<ManifestEntry>,
+) -> Result<(), WireError> {
+    let mut children = fs::read_dir(directory)
+        .map_err(|_| WireError::new(Code::Io))?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|_| WireError::new(Code::Io))?;
+    children.sort_by_key(|entry| entry.file_name());
+    for child in children {
+        let name = child.file_name();
+        let Some(name) = name.to_str() else {
+            return Err(WireError::new(Code::InvalidPath));
+        };
+        if prefix.as_os_str().is_empty() && name == marduk_platform::DEPLOYMENT_MARKER {
+            continue;
+        }
+        let relative = prefix.join(name);
+        let path = child.path();
+        let metadata = fs::symlink_metadata(&path).map_err(|_| WireError::new(Code::Io))?;
+        if metadata.file_type().is_symlink() {
+            return Err(WireError::new(Code::UnsupportedTarget));
+        }
+        if metadata.is_dir() {
+            collect_manifest(&relative, &path, entries)?;
+        } else if metadata.is_file() {
+            let (len, sha256) = file_digest(&path)?;
+            entries.push(ManifestEntry {
+                relative: relative.to_string_lossy().replace('\\', "/"),
+                len,
+                sha256,
+            });
+        } else {
+            return Err(WireError::new(Code::UnsupportedTarget));
+        }
+    }
+    Ok(())
+}
+
+fn file_digest(path: &Path) -> Result<(u64, [u8; 32]), WireError> {
+    let mut file = File::open(path).map_err(|_| WireError::new(Code::Io))?;
+    let mut hasher = Sha256::new();
+    let mut buffer = [0u8; 64 * 1024];
+    let mut len = 0u64;
+    loop {
+        let read = file
+            .read(&mut buffer)
+            .map_err(|_| WireError::new(Code::Io))?;
+        if read == 0 {
+            break;
+        }
+        hasher.update(&buffer[..read]);
+        len += read as u64;
+    }
+    Ok((len, hasher.finalize().into()))
+}
+
+fn manifest_digest(entries: &[ManifestEntry]) -> [u8; 32] {
+    let mut hasher = Sha256::new();
+    hasher.update(b"marduk.installation.manifest.v1\0");
+    for entry in entries {
+        hasher.update((entry.relative.len() as u64).to_le_bytes());
+        hasher.update(entry.relative.as_bytes());
+        hasher.update(entry.len.to_le_bytes());
+        hasher.update(entry.sha256);
+    }
+    hasher.finalize().into()
+}
+
+/// Copy one reviewed file at a time without following links, then prove the
+/// destination tree is exactly the reviewed manifest. A failure leaves the
+/// partial destination unadopted and the source untouched.
+fn copy_reviewed_tree(
+    source: &Path,
+    destination: &Path,
+    manifest: &ReviewedManifest,
+) -> Result<(), WireError> {
+    for entry in &manifest.entries {
+        let from = source.join(&entry.relative);
+        let to = destination.join(&entry.relative);
+        if let Some(parent) = to.parent() {
+            fs::create_dir_all(parent).map_err(|_| WireError::new(Code::Io))?;
+        }
+        let (len, sha256) = marduk_platform::effects::copy_file(&from, &to).map_err(copy_error)?;
+        if len != entry.len || sha256 != entry.sha256 {
+            return Err(WireError::new(Code::StalePlan));
+        }
+    }
+    if reviewed_manifest(destination)? != *manifest {
+        return Err(WireError::new(Code::StalePlan));
+    }
+    sync_tree(destination)?;
+    Ok(())
+}
+
+fn sync_tree(directory: &Path) -> Result<(), WireError> {
+    let mut children = fs::read_dir(directory)
+        .map_err(|_| WireError::new(Code::Io))?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|_| WireError::new(Code::Io))?;
+    children.sort_by_key(|entry| entry.file_name());
+    for child in children {
+        if fs::symlink_metadata(child.path())
+            .map_err(|_| WireError::new(Code::Io))?
+            .is_dir()
+        {
+            sync_tree(&child.path())?;
+        }
+    }
+    marduk_platform::effects::sync_directory(directory).map_err(|_| WireError::new(Code::Io))
 }
 
 impl Workspace {
@@ -288,10 +526,80 @@ impl Workspace {
         &mut self,
         args: ReconfigurePreviewArgs,
     ) -> Result<ReconfigurePreview, WireError> {
-        let _ = parse_id(&args.installation_id)?;
-        let _ = parse_revision(&args.at)?;
-        let _ = args.destination()?;
-        Err(reconfigure_unavailable())
+        let installation_id = parse_id(&args.installation_id)?;
+        let expected = *parse_revision(&args.at)?.as_bytes();
+        let (kind, selection) = args.destination()?;
+        let selected = self.installation(installation_id)?;
+        let revision = self
+            .journal
+            .installation_revision(installation_id)
+            .map_err(deploy_error)?
+            .ok_or_else(|| WireError::new(Code::TargetUnavailable))?;
+        if revision != expected {
+            return Err(WireError::new(Code::StalePlan));
+        }
+        self.reconfigure_work_state(installation_id, &selected)?;
+
+        let game = game(&selected.game_key)?;
+        let (destination, manifest) = match kind {
+            ReconfigureKind::Rebind => {
+                let (locator, installation, data) =
+                    self.resolve_rebind_target(selection, &selected)?;
+                (
+                    ReconfigureTarget::Existing {
+                        locator,
+                        installation,
+                        data,
+                    },
+                    None,
+                )
+            }
+            ReconfigureKind::Relocate => {
+                let Selection::CliPath(path) = selection else {
+                    return Err(WireError::new(Code::InvalidRequest));
+                };
+                let (locator, parent) = resolve_relocation_target(&path)?;
+                if locator.starts_with(&selected.locator) || selected.locator.starts_with(&locator)
+                {
+                    return Err(WireError::new(Code::InvalidPath));
+                }
+                let source = marduk_platform::bind_installation(&selected.locator, &game.layout)
+                    .map_err(root_error)?;
+                if source.identities() != (&selected.installation, &selected.data) {
+                    return Err(WireError::new(Code::TargetUnavailable));
+                }
+                let manifest = reviewed_manifest(&selected.locator)?;
+                (ReconfigureTarget::New { locator, parent }, Some(manifest))
+            }
+        };
+
+        let destination_label = match &destination {
+            ReconfigureTarget::Existing { locator, .. }
+            | ReconfigureTarget::New { locator, .. } => label(locator),
+        };
+        let id = self.plans.next_id();
+        let plan = ReconfigurePlan {
+            id,
+            installation_id,
+            revision,
+            kind,
+            game_key: selected.game_key.clone(),
+            destination,
+            manifest,
+        };
+        let preview = ReconfigurePreview {
+            id: decimal(id),
+            installation_id: decimal(installation_id),
+            at: hex(&revision),
+            kind,
+            current_label: label(&selected.locator),
+            destination_label,
+            game_key: selected.game_key,
+            manifest: plan.manifest.as_ref().map(ReviewedManifest::dto),
+            source_kept: true,
+        };
+        self.reconfigure_plan = Some(plan);
+        Ok(preview)
     }
 
     /// Apply the one reviewed installation change.
@@ -299,9 +607,165 @@ impl Workspace {
         &mut self,
         args: ReconfigureApplyArgs,
     ) -> Result<ReconfigureResult, WireError> {
-        let _ = parse_id(&args.installation_id)?;
-        let _ = parse_id(&args.plan_id)?;
-        Err(reconfigure_unavailable())
+        let installation_id = parse_id(&args.installation_id)?;
+        let plan_id = parse_id(&args.plan_id)?;
+        let plan = match self.reconfigure_plan.take() {
+            Some(plan) if plan.id == plan_id && plan.installation_id == installation_id => plan,
+            _ => return Err(WireError::new(Code::StalePlan)),
+        };
+        let selected = self.installation(installation_id)?;
+        let revision = self
+            .journal
+            .installation_revision(installation_id)
+            .map_err(deploy_error)?
+            .ok_or_else(|| WireError::new(Code::TargetUnavailable))?;
+        if revision != plan.revision {
+            return Err(WireError::new(Code::StalePlan));
+        }
+        self.reconfigure_work_state(installation_id, &selected)?;
+        let game = game(&plan.game_key)?;
+
+        let (locator, installation, data) = match &plan.destination {
+            ReconfigureTarget::Existing {
+                locator,
+                installation,
+                data,
+            } => {
+                let current = marduk_platform::bind_installation(locator, &game.layout)
+                    .map_err(root_error)?;
+                if current.identities() != (installation, data)
+                    || current.identities() != (&selected.installation, &selected.data)
+                {
+                    return Err(WireError::new(Code::StalePlan));
+                }
+                (locator.clone(), installation.clone(), data.clone())
+            }
+            ReconfigureTarget::New { locator, parent } => {
+                let manifest = plan
+                    .manifest
+                    .as_ref()
+                    .ok_or_else(|| WireError::new(Code::StalePlan))?;
+                let source = marduk_platform::bind_installation(&selected.locator, &game.layout)
+                    .map_err(root_error)?;
+                if source.identities() != (&selected.installation, &selected.data) {
+                    return Err(WireError::new(Code::StalePlan));
+                }
+                if reviewed_manifest(&selected.locator)? != *manifest {
+                    return Err(WireError::new(Code::StalePlan));
+                }
+                let parent_path = locator
+                    .parent()
+                    .ok_or_else(|| WireError::new(Code::InvalidPath))?;
+                let parent_identity = marduk_platform::effects::directory_identity(parent_path)
+                    .map_err(root_error)?;
+                if &parent_identity != parent {
+                    return Err(WireError::new(Code::StalePlan));
+                }
+                match fs::symlink_metadata(locator) {
+                    Ok(_) => return Err(WireError::new(Code::TargetCollision)),
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                    Err(_) => return Err(WireError::new(Code::Io)),
+                }
+                fs::create_dir(locator).map_err(|error| match error.kind() {
+                    io::ErrorKind::AlreadyExists => WireError::new(Code::TargetCollision),
+                    _ => WireError::new(Code::Io),
+                })?;
+                copy_reviewed_tree(&selected.locator, locator, manifest)?;
+                if let Some(hook) = self.proof.before_reconfigure_publish {
+                    hook();
+                }
+                let binding = marduk_platform::bind_installation(locator, &game.layout)
+                    .map_err(root_error)?;
+                let (installation, data) = binding.identities();
+                (locator.clone(), installation.clone(), data.clone())
+            }
+        };
+
+        self.journal
+            .reconfigure_installation(
+                installation_id,
+                plan.revision,
+                &locator,
+                &installation,
+                &data,
+            )
+            .map_err(reconfigure_publish_error)?;
+        let revision = self
+            .journal
+            .installation_revision(installation_id)
+            .map_err(deploy_error)?
+            .ok_or_else(|| WireError::new(Code::TargetUnavailable))?;
+        Ok(ReconfigureResult {
+            installation_id: decimal(installation_id),
+            at: hex(&revision),
+            kind: plan.kind,
+            label: label(&locator),
+            manifest: plan.manifest.as_ref().map(ReviewedManifest::dto),
+            source_kept: true,
+        })
+    }
+
+    fn reconfigure_work_state(
+        &mut self,
+        installation_id: u64,
+        selected: &SelectedInstallation,
+    ) -> Result<(), WireError> {
+        if selected.active_generation.is_some() {
+            return Err(active_deployment_refusal());
+        }
+        if selected.pending.is_some() {
+            return Err(recovery_refusal());
+        }
+        if self.file_edit_error.is_some() {
+            return Err(recovery_refusal());
+        }
+        if !self
+            .catalog
+            .pending_transfers(installation_id)
+            .map_err(import_error)?
+            .is_empty()
+        {
+            return Err(recovery_refusal());
+        }
+        if self
+            .views
+            .unresolved_for_installation(installation_id)
+            .map_err(deploy_error)?
+        {
+            return Err(launch_refusal());
+        }
+        Ok(())
+    }
+
+    fn resolve_rebind_target(
+        &mut self,
+        selection: Selection,
+        selected: &SelectedInstallation,
+    ) -> Result<(PathBuf, RootIdentity, RootIdentity), WireError> {
+        let (locator, installation, data) = match selection {
+            Selection::CliPath(path) => {
+                let locator =
+                    std::path::absolute(&path).map_err(|_| WireError::new(Code::InvalidPath))?;
+                let game = game(&selected.game_key)?;
+                let binding = marduk_platform::bind_installation(&locator, &game.layout)
+                    .map_err(root_error)?;
+                let (installation, data) = binding.identities();
+                (locator, installation.clone(), data.clone())
+            }
+            Selection::Desktop(id) => match self.selections.take(id, Purpose::Installation)? {
+                Source::Installation(picked) => {
+                    if picked.game_key != selected.game_key {
+                        return Err(WireError::new(Code::TargetUnavailable));
+                    }
+                    (picked.path, picked.installation, picked.data)
+                }
+                Source::Archive(_) => return Err(WireError::new(Code::InvalidRequest)),
+            },
+        };
+        if installation != selected.installation || data != selected.data {
+            return Err(WireError::new(Code::TargetUnavailable));
+        }
+        Ok((locator, installation, data))
     }
 
     /// Change only the selected registration. The record's files and journal

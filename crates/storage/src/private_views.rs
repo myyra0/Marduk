@@ -595,6 +595,31 @@ impl PrivateViewStore {
         Ok(())
     }
 
+    /// Whether any recorded launch of this installation is not fully settled.
+    ///
+    /// A prepared view, a running or capture-failed launch, an in-flight spawn
+    /// and a pending/blocked cleanup all name work that must finish before the
+    /// recorded roots may change.
+    pub fn unresolved_for_installation(
+        &mut self,
+        installation_id: u64,
+    ) -> Result<bool, DeployError> {
+        let read = self.connection.transaction().map_err(|_| DeployError::Io)?;
+        let unresolved: bool = read
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM private_views \
+                 WHERE installation_id = ?1 AND ( \
+                   launch_state IN ('prepared', 'running', 'capture_failed') \
+                   OR spawn_state = 'spawning' \
+                   OR cleanup_state IN ('pending', 'blocked')))",
+                [sql_id(installation_id)?],
+                |row| row.get(0),
+            )
+            .map_err(|_| DeployError::Io)?;
+        read.commit().map_err(|_| DeployError::Io)?;
+        Ok(unresolved)
+    }
+
     pub fn get(&mut self, id: u64) -> Result<Option<PrivateViewRecord>, DeployError> {
         let transaction = self.connection.transaction().map_err(|_| DeployError::Io)?;
         let record = transaction

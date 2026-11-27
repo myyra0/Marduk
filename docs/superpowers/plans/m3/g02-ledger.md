@@ -138,3 +138,40 @@ workspace already ships this stack for typed wire data.
   wire rule.
 - Discovery roots are a client input in G02.2 (the proof seam supplies them).
   Persisting a user default belongs to the G02.3 onboarding/settings task.
+
+## G02.2 implementation
+
+- `OperationJournal::reconfigure_installation` checks the expected revision and
+  the pending/active lease in one immediate transaction, keeps the stable id,
+  game key and Steam metadata, and updates locator plus both root identities as
+  the single owning pointer. A destination identity already owned by another
+  row is refused; no schema migration.
+- `PrivateViewStore::unresolved_for_installation` reports prepared, running,
+  capture-failed, in-flight-spawn and pending/blocked-cleanup records. Preview
+  and Apply also refuse an active generation (`ActiveDeployment` with
+  `Recorded Restore`), a pending operation, a failed file-edit recovery and a
+  pending profile transfer (`Busy` with `Recover`).
+- Preview binds the record revision, kind, destination identity and, for a
+  relocation, an ordered manifest (path, length, SHA-256) that excludes the
+  root deployment marker and refuses links/special objects. Apply rechecks the
+  revision, work state, source identity and manifest, then creates the absent
+  destination, copies each file with the checked effect copy, proves the
+  destination manifest exactly, syncs the tree and only then publishes the
+  pointer. A cut after copy leaves the old record and source; the destination
+  is never adopted by recovery.
+- A picker-bound rebind consumes the one-use installation handle and uses the
+  identities bound at pick time; Apply re-proves the path still resolves to
+  those identities. A no-op rebind keeps the revision; a changed locator
+  changes it.
+- Legacy adaptation implemented as recorded above: per-instance stable
+  identity with reviewed path changes, active-deploy refusal, staged copy plus
+  target validation, and a default/staging root that only affects future
+  discovery.
+- Verification: `local_reconfigure` 12/12, `m2_discovery` 9/9, `m3_multi_root`
+  5/5, `m2_settings` 35/35; full `cargo test --locked --no-fail-fast` 828
+  passed, 0 failed, 89 ignored; `cargo fmt --all -- --check` clean.
+- Residuals: a failed or cut relocation leaves a partial destination that a
+  fresh review treats as `TargetCollision`; success does not delete the source.
+  The copy cost is proportional to the installation tree. The wire fixture
+  `app/src/transport/fixtures/installations.json` gained the additive
+  `revision` field; the desktop parser ignores it until the G02.3 UI task.

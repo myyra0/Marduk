@@ -5,6 +5,7 @@
       "gameKey": "skyrim_se",
       "id": "9007199254740993",
       "label": "Skyrim Special Edition",
+      "revision": "0000000000000000000000000000000000000000000000000000000000000000",
       "selected": true,
       "settings": {
         "available": true
@@ -17,6 +18,7 @@
       "gameKey": "skyrim_se",
       "id": "9007199254741009",
       "label": "Skyrim SE (second library)",
+      "revision": "1111111111111111111111111111111111111111111111111111111111111111",
       "selected": false,
       "settings": {
         "available": true

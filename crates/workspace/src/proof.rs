@@ -22,6 +22,9 @@ pub(crate) struct ProofHooks {
     pub(crate) capture_failure: AtomicBool,
     /// Run immediately before a public effect.
     pub(crate) before_effect: Option<fn()>,
+    /// Run after a relocation copy is verified and before the recorded pointer
+    /// is published.
+    pub(crate) before_reconfigure_publish: Option<fn()>,
     /// Record resolved folder opens instead of launching a file manager.
     pub(crate) folder_opens: Option<Vec<PathBuf>>,
     /// The launch target the proof lane selects instead of the game definition.
@@ -38,6 +41,7 @@ impl Default for ProofHooks {
             settings: BTreeMap::new(),
             capture_failure: AtomicBool::new(false),
             before_effect: None,
+            before_reconfigure_publish: None,
             folder_opens: None,
             game_target: None,
             steam_clients: None,
@@ -135,6 +139,12 @@ impl Proof<'_> {
     /// Run a hook immediately before a public effect.
     pub fn set_before_effect(&mut self, hook: fn()) {
         self.workspace.proof.before_effect = Some(hook);
+    }
+
+    /// Run a hook after the verified relocation copy and before the record is
+    /// published. Only the cut witnesses call this.
+    pub fn set_before_reconfigure_publish(&mut self, hook: fn()) {
+        self.workspace.proof.before_reconfigure_publish = Some(hook);
     }
 
     /// Record resolved folder opens instead of launching a file manager.

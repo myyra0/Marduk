@@ -287,6 +287,8 @@ pub struct Workspace {
     plans: profiles::ProfilePlans,
     /// The one current captured-output promotion review, if any.
     output_plan: Option<outputs::OutputPlan>,
+    /// The one current installation reconfiguration review, if any.
+    reconfigure_plan: Option<installations::ReconfigurePlan>,
     file_plan: Option<file_index::FileEditPlan>,
     file_edit_error: Option<WireError>,
 }
@@ -321,6 +323,7 @@ impl Workspace {
             installer_sessions: installers::InstallerSessions::default(),
             plans: profiles::ProfilePlans::new(),
             output_plan: None,
+            reconfigure_plan: None,
             file_plan: None,
             file_edit_error: None,
         };
