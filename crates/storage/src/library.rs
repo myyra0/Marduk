@@ -1402,6 +1402,23 @@ impl Catalog {
     ) -> Result<(), ProfileEditError> {
         let _guard = self.lock_edit()?;
         let registration = self.edit_registration(profile_id)?;
+        let pending: bool = self
+            .connection
+            .query_row(
+                "SELECT EXISTS (SELECT 1 FROM file_edit_batches b \
+                 JOIN file_edit_steps s ON s.batch_id = b.id \
+                 WHERE b.profile_id = ?1 AND b.committed = 0 AND s.mod_id IS NULL \
+                 AND s.source = ?2 COLLATE NOCASE)",
+                params![
+                    sql_id(profile_id).map_err(|_| ProfileEditError::Storage)?,
+                    LOADORDER_FILE,
+                ],
+                |row| row.get(0),
+            )
+            .map_err(|_| ProfileEditError::Storage)?;
+        if pending {
+            return Err(ProfileEditError::StalePlan);
+        }
         let directory = self
             .profile_directory(&registration)
             .map_err(|_| ProfileEditError::Storage)?;

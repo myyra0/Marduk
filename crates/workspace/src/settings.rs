@@ -169,7 +169,7 @@ impl Workspace {
                 }
             }
         }
-        Ok(skyrim_se::render_loadorder(&merged))
+        checked_group_loadorder(&merged).map_err(|_| WireError::new(Code::InvalidOrder))
     }
 
     pub(super) fn review_group_settings(
@@ -192,10 +192,7 @@ impl Workspace {
                             enabled: row.enabled,
                         })
                         .collect();
-                    let bytes = skyrim_se::render_loadorder(&entries);
-                    if skyrim_se::parse_loadorder(&bytes).map_err(plugin_error)? != entries {
-                        return Err(WireError::new(Code::InvalidOrder));
-                    }
+                    let bytes = checked_group_loadorder(&entries).map_err(plugin_error)?;
                     edits.push(
                         files
                             .edit(RelativePath::parse("loadorder.txt").unwrap(), bytes)
@@ -283,6 +280,14 @@ impl Workspace {
                 ini_files,
             } => (candidates, ini_files),
         };
+        // Every proposed target was vacant at review. The byte seal does not
+        // cover directories, so check the bound vacancies separately.
+        if candidates
+            .iter()
+            .any(|(item, _)| files.has_target(&item.target))
+        {
+            return Err(WireError::new(Code::StalePlan));
+        }
         let mut edits = Vec::new();
         let mut copies = Vec::new();
         let mut disabled = Vec::new();
@@ -336,6 +341,16 @@ impl Workspace {
         }
         Ok(edits)
     }
+}
+
+fn checked_group_loadorder(
+    entries: &[skyrim_se::LoadOrderEntry],
+) -> Result<Vec<u8>, skyrim_se::PluginError> {
+    let bytes = skyrim_se::render_loadorder(entries);
+    if skyrim_se::parse_loadorder(&bytes)? != entries {
+        return Err(skyrim_se::PluginError::InvalidOrder);
+    }
+    Ok(bytes)
 }
 
 /// A read-only sort review bound to the exact profile token, loose inventory

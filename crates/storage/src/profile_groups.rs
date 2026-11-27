@@ -95,7 +95,7 @@ pub struct GroupSettingsStatus {
     pub receipts: Vec<GroupAdoption>,
 }
 
-const GROUP_ADOPTIONS_FILE: &str = ".group-adoptions.toml";
+pub(crate) const GROUP_ADOPTIONS_FILE: &str = ".group-adoptions.toml";
 pub(crate) const FILE_EDIT_ARTIFACT_PREFIX: &str = ".marduk-edit-";
 
 /// These paths are owned by the catalog, not by the settings editor.
@@ -122,6 +122,12 @@ pub(crate) fn group_edit_path(path: &RelativePath) -> bool {
 }
 
 pub fn group_output_path(path: &RelativePath) -> bool {
+    path.as_str().split_once('/').is_some_and(|(root, _)| {
+        root.eq_ignore_ascii_case("output") || root.eq_ignore_ascii_case("Root_Folder")
+    }) && adoption_path(path)
+}
+
+fn adoption_path(path: &RelativePath) -> bool {
     group_edit_path(path)
         && !matches!(
             path.as_str()
@@ -334,7 +340,7 @@ fn hash_group_file(path: &Path) -> Result<[u8; 32], ImportError> {
         .map_err(|_| ImportError::Io)
 }
 
-fn parse_adoptions(
+pub(crate) fn parse_adoptions(
     bytes: &[u8],
     path: &Path,
 ) -> Result<(Vec<GroupAdoption>, Vec<String>), ProfileFileError> {
@@ -355,7 +361,7 @@ fn parse_adoptions(
         let target = RelativePath::parse(&entry.target).map_err(|_| invalid_document(path))?;
         if entry.profile == 0
             || source != target
-            || !group_output_path(&target)
+            || !adoption_path(&target)
             || !seen.insert(entry.target.to_ascii_lowercase())
         {
             return Err(invalid_document(path));

@@ -3,9 +3,12 @@ use std::{fs, io::ErrorKind, path::PathBuf};
 use marduk_core::import::ImportError;
 use marduk_platform::{WriterGuard, effects};
 
-use super::{OperationJournal, decode_root, encode_root, params};
-use crate::library::FILE_RULES_FILE;
-use crate::profile_groups::{FILE_EDIT_ARTIFACT_PREFIX, group_edit_path};
+use super::{OperationJournal, OptionalExtension, decode_root, encode_root, params};
+use crate::library::{FILE_RULES_FILE, profile_error};
+use crate::profile_groups::{
+    FILE_EDIT_ARTIFACT_PREFIX, GROUP_ADOPTIONS_FILE, GroupAdoption, group_edit_path,
+    parse_adoptions,
+};
 use crate::{Catalog, profile_files};
 use marduk_core::{root_identity::RootIdentity, targets::RelativePath};
 
@@ -153,10 +156,19 @@ fn fingerprint_origin(
     effects::fingerprint_path(path).map_err(|_| ImportError::TargetUnavailable)
 }
 
-/// Exit a cut child at the one requested journal point. Unset is inert.
-fn cut(point: &str) {
-    if std::env::var_os("MARDUK_TEST_FILE_EDIT_CUT_POINT").as_deref()
-        == Some(std::ffi::OsStr::new(point))
+/// An optional `:N` selects a one-based step within the batch.
+fn cut(point: &str, step: Option<usize>) {
+    let Ok(requested) = std::env::var("MARDUK_TEST_FILE_EDIT_CUT_POINT") else {
+        return;
+    };
+    if requested == point
+        || requested.split_once(':').is_some_and(|(name, ordinal)| {
+            name == point
+                && ordinal
+                    .parse::<usize>()
+                    .ok()
+                    .is_some_and(|n| Some(n) == step)
+        })
     {
         std::process::exit(42);
     }
@@ -349,7 +361,7 @@ impl OperationJournal {
                 if observe(&target.parent.join(&target.leaf))? != Some(staged_observed) {
                     return Err(ImportError::Io);
                 }
-                cut("before_ack");
+                cut("before_ack", Some(ordinal + 1));
                 affected(
                     self.connection
                         .execute(
@@ -365,7 +377,7 @@ impl OperationJournal {
                 "UPDATE file_edit_batches SET committed = 1 WHERE id = ?1 AND committed = 0",
                 [id],
             ).map_err(storage)?)?;
-            cut("after_commit");
+            cut("after_commit", None);
             Ok(())
         })();
         match apply {
@@ -398,6 +410,65 @@ impl OperationJournal {
                 |row| row.get(0),
             )
             .map_err(storage)
+    }
+
+    /// Override visible receipts while their replacement is still uncommitted.
+    pub fn group_receipts_before_pending(
+        &self,
+        catalog: &mut Catalog,
+        group: u64,
+    ) -> Result<Option<Vec<GroupAdoption>>, ImportError> {
+        let step = self
+            .connection
+            .query_row(
+                "SELECT b.id, s.ordinal, s.parent_identity, s.original_sha, s.retained_slot \
+                 FROM file_edit_batches b JOIN file_edit_steps s ON s.batch_id = b.id \
+                 WHERE b.profile_id = ?1 AND b.committed = 0 AND s.mod_id IS NULL AND s.source = ?2",
+                params![sql_id(group)?, GROUP_ADOPTIONS_FILE],
+                |row| {
+                    Ok((
+                        row.get::<_, i64>(0)?,
+                        row.get::<_, i64>(1)?,
+                        row.get::<_, Vec<u8>>(2)?,
+                        row.get::<_, Option<Vec<u8>>>(3)?,
+                        row.get::<_, String>(4)?,
+                    ))
+                },
+            )
+            .optional()
+            .map_err(storage)?;
+        let Some((id, ordinal, parent_identity, original_sha, slot)) = step else {
+            return Ok(None);
+        };
+        let Some(original_sha) = original_sha else {
+            return Ok(Some(Vec::new()));
+        };
+        if slot != format!("{FILE_EDIT_ARTIFACT_PREFIX}{id}-{ordinal}") {
+            return Err(ImportError::Storage);
+        }
+        let directory = catalog.profile_path_for(group)?;
+        let bound =
+            effects::directory_identity(&directory).map_err(|_| ImportError::TargetUnavailable)?;
+        if encode_root(&bound) != parent_identity {
+            return Err(ImportError::TargetUnavailable);
+        }
+        let live = directory.join(GROUP_ADOPTIONS_FILE);
+        let staged = format!("{slot}.stage");
+        let retained = directory.join(retained_slot(&slot, &staged));
+        // Before replacement or after a partial recovery the old bytes can
+        // still be at the live name, with no surviving retain slot.
+        for path in [&live, &retained] {
+            if let Ok(bytes) = profile_files::read_checked(path)
+                && profile_files::sha256(&bytes).as_slice() == original_sha
+            {
+                let (receipts, _) = parse_adoptions(&bytes, path).map_err(profile_error)?;
+                return Ok(Some(receipts));
+            }
+        }
+        Err(ImportError::ProfileUncertain {
+            path: live.display().to_string(),
+            retained_output: retained.display().to_string(),
+        })
     }
 
     pub fn recover_group_file_edits(

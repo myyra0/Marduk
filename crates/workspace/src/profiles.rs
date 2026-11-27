@@ -638,6 +638,14 @@ impl Workspace {
             .journal
             .group_file_edit_pending(group)
             .map_err(import_error)?;
+        let receipts = if pending {
+            self.journal
+                .group_receipts_before_pending(&mut self.catalog, group)
+                .map_err(import_error)?
+                .unwrap_or(receipts)
+        } else {
+            receipts
+        };
         Ok(GroupSettingsStatus {
             at,
             pending,
