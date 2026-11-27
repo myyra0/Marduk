@@ -342,6 +342,40 @@ fn apply_refuses_a_source_changed_after_preview() {
 }
 
 #[test]
+fn relocate_preserves_a_backslash_filename() {
+    let mut suite = Suite::new();
+    let source = game_at(&suite.temp.path().join("first"));
+    fs::write(source.join("Data/textures/a\\b"), b"slash\n").unwrap();
+    let id = suite.setup(&source);
+    let before = suite.revision(&id);
+
+    let destination = suite.temp.path().join("relocated");
+    let preview = expect_ok(suite.preview(&id, &before, relocate(&destination)));
+    assert_eq!(
+        preview["manifest"]["files"],
+        json!(3),
+        "the reviewed tree counts a literal backslash name as one file: {preview}"
+    );
+    let applied = expect_ok(suite.apply(&id, &plan_id(&preview)));
+    assert_eq!(applied["manifest"]["files"], json!(3));
+
+    assert_eq!(
+        fs::read(destination.join("Data/textures/a\\b")).unwrap(),
+        b"slash\n",
+        "the copied name keeps its literal backslash"
+    );
+    assert!(
+        !destination.join("Data/textures/a/b").exists(),
+        "a backslash in a Linux filename is not a path separator"
+    );
+    assert_eq!(
+        fs::read(source.join("Data/textures/a\\b")).unwrap(),
+        b"slash\n",
+        "the source name and bytes are retained"
+    );
+}
+
+#[test]
 fn relocate_refuses_a_foreign_deployment_marker() {
     let mut suite = Suite::new();
     let source = game_at(&suite.temp.path().join("first"));
