@@ -1374,6 +1374,95 @@ fn excluding_an_existing_override_in_one_batch_refuses() {
     assert_loose_winner(&library.index(), &library.a);
 }
 
+/// A batch that edits an unrelated rule rewrites the whole rules file. An
+/// invalid override that was already stored is neither a refusal reason nor
+/// silently dropped by that rewrite: `file_index` still reports it.
+#[test]
+fn unrelated_rule_batch_keeps_invalid_override_reported() {
+    let _serial = serial();
+    let mut library = Library::new();
+    let initial = library.index();
+    let target = initial.loose[0].target.clone();
+    let review = library.preview(vec![FileMutation::SetOverride {
+        target: target.clone(),
+        origin: Some(library.a.clone()),
+    }]);
+    let _: FileMutationApplied = result(library.apply(review));
+    assert_loose_winner(&library.index(), &library.a);
+
+    // Disabling the override's origin leaves the stored rule invalid.
+    let a = library.a.clone();
+    library.set_enabled(&a, false);
+    let stale = library.index();
+    assert_eq!(stale.invalid_rules.len(), 1);
+
+    // A third member brings a target the invalid override does not name.
+    let c = Library::import(
+        &mut library.fixture,
+        &library.profile,
+        "C",
+        "textures/Other.dds",
+        b"c\n",
+    );
+    library.set_enabled(&c, true);
+    let unrelated = library.index();
+    assert_eq!(
+        unrelated.invalid_rules.len(),
+        1,
+        "the unrelated member hid the invalid override: {unrelated:?}"
+    );
+
+    let other = Target {
+        role: Role::Data,
+        path: "textures/Other.dds".to_owned(),
+    };
+    let batch = FileMutationPreviewRequest {
+        scope: unrelated.scope.clone(),
+        changes: vec![FileMutation::SetBlacklist {
+            target: other.clone(),
+            rule: FileBlacklistKind::ConflictWarning,
+            matches: FileBlacklistMatch::File,
+            enabled: true,
+        }],
+    };
+    let preview: FileMutationPreview = result(
+        library
+            .fixture
+            .workspace
+            .dispatch(Request::file_mutation_preview(&batch)),
+    );
+    let _: FileMutationApplied = result(library.apply(preview));
+
+    let applied = library.index();
+    assert_eq!(
+        applied.invalid_rules.len(),
+        1,
+        "the unrelated batch dropped the invalid override: {applied:?}"
+    );
+    assert_eq!(applied.invalid_rules[0].target, target);
+    assert_eq!(applied.invalid_rules[0].origin, a);
+    let row = applied
+        .loose
+        .iter()
+        .find(|row| row.target == other)
+        .expect("the unrelated member's target is indexed");
+    assert!(
+        row.warning_suppressed,
+        "the unrelated rule edit was not applied: {applied:?}"
+    );
+
+    // Both rules are on disk: the unrelated edit did not replace the override.
+    let rules_path = library
+        .fixture
+        .app
+        .join("profiles")
+        .join(&library.profile)
+        .join(FILE_RULES_FILE);
+    let rules: Value = serde_json::from_slice(&read(&rules_path)).unwrap();
+    assert_eq!(rules["overrides"].as_array().unwrap().len(), 1, "{rules}");
+    assert_eq!(rules["blacklist"].as_array().unwrap().len(), 1, "{rules}");
+}
+
 /// A reviewed export names the profile revision it read. Reordering members
 /// changes that revision without changing any inventory spelling, so the old
 /// scope must refresh instead of publishing its earlier winner.

@@ -981,3 +981,112 @@ fn marker_owner(owner: DeploymentOwner) -> Option<DeploymentInfo> {
         }
     }
 }
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+    use marduk_core::deployment::{BoundTarget, FileIntent, SettingsPayload};
+    use marduk_core::root_identity::NativeIdentity;
+    use marduk_core::targets::{RelativePath, TargetFile};
+
+    fn root(id: u8) -> RootIdentity {
+        RootIdentity::from_adapter_evidence(NativeIdentity::Linux {
+            fs_magic: 0,
+            fs_id: [id; 16],
+            tree_id: None,
+            ino: u64::from(id),
+            birth: (0, 0),
+        })
+    }
+
+    fn intent(path: &str) -> FileIntent {
+        FileIntent {
+            target: BoundTarget {
+                target: TargetFile {
+                    root: RootRole::Data,
+                    relative: RelativePath::parse(path).unwrap(),
+                },
+                parent: root(3),
+                leaf: "leaf".to_owned(),
+            },
+            payload: IntentPayload::Settings(SettingsPayload {
+                bytes: Vec::new(),
+                sha256: [0; 32],
+                len: 0,
+            }),
+            original: PreState::Absent,
+        }
+    }
+
+    fn plan(id: u64, intents: Vec<FileIntent>) -> DeploymentPlan {
+        DeploymentPlan {
+            id: PlanId::try_from_u64(id).unwrap(),
+            profile: ProfileId::new(1),
+            revision: ProfileRevision::from_u64(7),
+            inventory: None,
+            installation: root(1),
+            data: root(2),
+            mode: DeploymentMode::Copy,
+            settings: DeploymentSettings::AssetsOnly,
+            settings_roots: None,
+            settings_seal: None,
+            intents,
+        }
+    }
+
+    fn remember(registry: &mut Option<Vec<PreviewParents>>, plan: &DeploymentPlan) -> bool {
+        remember_preview_parents(registry, Path::new("/app"), plan, Some(Vec::new()));
+        registry.is_some()
+    }
+
+    /// Every cleanup budget is all-or-nothing: once a preview cannot be
+    /// remembered safely, the whole registry is dropped and no later preview
+    /// re-admits cleanup for an already-lost reference.
+    #[test]
+    fn exceeded_cleanup_budgets_drop_eligibility_permanently() {
+        let small = plan(1, vec![intent("textures/a.dds")]);
+
+        // Preview count: 32 fit, the 33rd drops every record.
+        let mut registry = Some(Vec::new());
+        for id in 1..=32 {
+            assert!(remember(
+                &mut registry,
+                &plan(id, vec![intent("textures/a.dds")])
+            ));
+        }
+        assert_eq!(registry.as_ref().unwrap().len(), 32);
+        assert!(!remember(
+            &mut registry,
+            &plan(33, vec![intent("textures/a.dds")])
+        ));
+        assert!(!remember(&mut registry, &small));
+
+        // Parent count: one more than the budget drops it.
+        let mut registry = Some(Vec::new());
+        let many = (0..=4096)
+            .map(|index| intent(&format!("p{index}/f.dds")))
+            .collect();
+        assert!(!remember(&mut registry, &plan(1, many)));
+        assert!(!remember(&mut registry, &small));
+
+        // Created path bytes beyond the budget drop it.
+        let mut registry = Some(Vec::new());
+        let huge = RelativePath::parse(&"a".repeat(1024 * 1024 + 1)).unwrap();
+        remember_preview_parents(
+            &mut registry,
+            Path::new("/app"),
+            &plan(1, vec![intent("textures/a.dds")]),
+            Some(vec![(huge, root(4))]),
+        );
+        assert!(registry.is_none());
+        assert!(!remember(&mut registry, &small));
+
+        // Referenced parent bytes: exhausting the budget on one parent leaves no
+        // room for the next distinct parent.
+        let mut registry = Some(Vec::new());
+        let long = "a".repeat(1024 * 1024);
+        let intents = vec![intent(&format!("{long}/f.dds")), intent("b/g.dds")];
+        assert!(!remember(&mut registry, &plan(1, intents)));
+        assert!(!remember(&mut registry, &small));
+    }
+}
