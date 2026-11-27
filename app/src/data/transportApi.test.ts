@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { createTransportApi } from './transportApi';
+import { createTauriTransport } from '../transport/client';
 import type { WorkspaceStatus } from '../transport/wire';
 import {
   createStubTransport,
@@ -18,6 +19,67 @@ const statusRevision =
 const defaultProfileId = '9007199254740995';
 const testingProfileId = '9007199254741011';
 const defaultMemberId = '9007199254741001';
+
+const indexScope = {
+  installationId: '9007199254740993',
+  profileId: defaultProfileId,
+  revision: statusRevision,
+  indexId: 'f'.repeat(64),
+};
+const modFile = { memberId: defaultMemberId, modId: '9007199254741003', source: 'Scripts/Test.ini' };
+const indexedMod = { kind: 'mod', ...modFile };
+const fileTarget = { role: 'data' as const, path: modFile.source };
+const archive = {
+  kind: 'archive',
+  memberId: '9007199254740997',
+  modId: '9007199254740999',
+  archive: { role: 'data', path: 'Textures.ba2' },
+  entry: 'scripts/test.INI',
+};
+const captured = { kind: 'captured_output', profileId: defaultProfileId, source: 'settings/Game.ini' };
+const fileIndex = {
+  scope: indexScope,
+  loose: [
+    { target: fileTarget, candidates: [indexedMod], winner: indexedMod, warningSuppressed: true },
+    {
+      target: { role: 'game_ini', path: 'Game.ini' },
+      candidates: [captured], winner: captured, warningSuppressed: false,
+    },
+  ],
+  packed: [{
+    target: { ...fileTarget, path: archive.entry },
+    candidates: [archive], winner: archive, warningSuppressed: false,
+  }],
+  requirements: [{
+    ownerModId: modFile.modId, requiredModId: '9007199254741031', satisfied: false, warning: true,
+  }],
+  invalidRules: [{ target: fileTarget, origin: modFile }],
+};
+const changes = [
+  {
+    kind: 'replace', origin: modFile, expectedSha256: 'a'.repeat(64), replacement: [0, 128, 255],
+  },
+  { kind: 'set_exclusion', origin: modFile, excluded: true },
+  { kind: 'set_override', target: fileTarget, origin: null },
+  { kind: 'set_blacklist', target: fileTarget, rule: 'deployment', matches: 'folder', enabled: false },
+];
+
+// The tests define the future adapter seam without installing a production stub.
+type FileApi = {
+  fileIndex(installationId: string, profileId: string): Promise<unknown>;
+  fileMapExport(scope: typeof indexScope): Promise<unknown>;
+  fileMutationPreview(scope: typeof indexScope, changes: readonly unknown[]): Promise<unknown>;
+  fileMutationApply(installationId: string, planId: string): Promise<unknown>;
+};
+
+function fileApi(reply: (command: string, args?: Record<string, unknown>) => unknown) {
+  const calls: [string, Record<string, unknown> | undefined][] = [];
+  const api = createTransportApi(createTauriTransport(async (command, args) => {
+    calls.push([command, args]);
+    return reply(command, args);
+  })) as Partial<FileApi>;
+  return { api, calls };
+}
 
 function statusWith(overrides: {
   importAvailable?: boolean;
@@ -42,6 +104,70 @@ function statusWith(overrides: {
     },
   };
 }
+
+describe('transport file workspace API', () => {
+  it('round-trips the scope, separate origin variants and exact reviewed effects', async () => {
+    const otherScope = { ...indexScope, profileId: testingProfileId, revision: 'b'.repeat(64), indexId: 'e'.repeat(64) };
+    const preview = { scope: indexScope, planId: '9007199254741033', changes };
+    const results: Record<string, unknown> = {
+      file_index: fileIndex,
+      file_mutation_preview: preview,
+      file_mutation_apply: { scope: indexScope },
+      file_map_export: { path: '/exports/file-map.json' },
+    };
+    const { api, calls } = fileApi((command, args) => ({
+      ok: true,
+      result: command === 'file_index' && args?.profileId === testingProfileId
+        ? { ...fileIndex, scope: otherScope }
+        : results[command],
+    }));
+
+    expect(api.fileIndex).toBeTypeOf('function');
+    await expect(api.fileIndex!(indexScope.installationId, defaultProfileId)).resolves.toEqual(fileIndex);
+    await expect(api.fileIndex!(indexScope.installationId, testingProfileId))
+      .resolves.toMatchObject({ scope: otherScope });
+    await expect(api.fileMutationPreview?.(indexScope, changes) ?? Promise.resolve())
+      .resolves.toEqual(preview);
+    await expect(api.fileMutationApply?.(indexScope.installationId, preview.planId) ?? Promise.resolve())
+      .resolves.toEqual({ scope: indexScope });
+    await expect(api.fileMapExport?.(indexScope) ?? Promise.resolve())
+      .resolves.toEqual(results.file_map_export);
+    expect(calls).toEqual([
+      ['file_index', { installationId: indexScope.installationId, profileId: defaultProfileId }],
+      ['file_index', { installationId: indexScope.installationId, profileId: testingProfileId }],
+      ['file_mutation_preview', { scope: indexScope, changes }],
+      ['file_mutation_apply', { installationId: indexScope.installationId, planId: preview.planId }],
+      ['file_map_export', expect.objectContaining({ scope: indexScope })],
+    ]);
+  });
+
+  it('refuses malformed structured file origins at the transport boundary', async () => {
+    const { api } = fileApi(() => ({
+      ok: true,
+      result: {
+        ...fileIndex,
+        packed: [{
+          ...fileIndex.packed[0],
+          winner: { ...archive, memberId: 9007199254740996 },
+        }],
+      },
+    }));
+    expect(api.fileIndex).toBeTypeOf('function');
+    await expect(api.fileIndex!(indexScope.installationId, defaultProfileId))
+      .rejects.toMatchObject({ kind: 'invalid-response' });
+  });
+
+  it('preserves the typed refusal and does not fall back to another scope or candidate', async () => {
+    const { api, calls } = fileApi(() => ({
+      ok: false, error: { code: 'StalePlan', message: 'Inventory changed' },
+    }));
+    expect(api.fileMutationPreview).toBeTypeOf('function');
+    const replacement = [changes[0]];
+    await expect(api.fileMutationPreview!(indexScope, replacement))
+      .rejects.toMatchObject({ code: 'StalePlan', message: expect.stringContaining('Inventory changed') });
+    expect(calls).toEqual([['file_mutation_preview', { scope: indexScope, changes: replacement }]]);
+  });
+});
 
 describe('transport workspace API', () => {
   it('selects B, closes and reopens, then previews exactly B bytes', async () => {

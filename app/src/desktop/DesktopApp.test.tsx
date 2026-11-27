@@ -160,12 +160,308 @@ async function renderGroupTransport({
 
 const applyGroupButton = () => screen.queryByRole('button', { name: 'Apply group' });
 
+const fileTarget = { role: 'data', path: 'Textures/Stone.dds' };
+const fileCommands = [
+  'file_index', 'file_map_export', 'file_mutation_preview', 'file_mutation_apply',
+] as const;
+type FileCommand = (typeof fileCommands)[number];
+
+async function renderFileWorkspace(options: {
+  staleAt?: 'preview' | 'apply' | 'export';
+  deferPreview?: boolean;
+  deferExport?: boolean;
+} = {}) {
+  const user = userEvent.setup();
+  const a = fixtureProfileView();
+  const b = fixtureProfileViewTesting();
+  const { installationId } = a.profile;
+  const [base, weather] = a.rows.filter((row) => row.kind === 'mod');
+  weather!.enabled = true;
+  const origin = (row: typeof base, source: string) => ({
+    memberId: row!.memberId, modId: row!.modId!, source,
+  });
+  const winner = origin(base, fileTarget.path);
+  const loser = origin(weather, 'textures/stone.DDS');
+  const looseWinner = { kind: 'mod', ...winner };
+  const looseLoser = { kind: 'mod', ...loser };
+  const [bsa, ba2] = [base, weather].map((row, i) => ({
+    kind: 'archive', memberId: row!.memberId, modId: row!.modId!,
+    archive: { role: 'data', path: i === 0 ? 'Z-Base.bsa' : 'A-Weather.ba2' },
+    entry: i === 0 ? loser.source : winner.source,
+  }));
+  const scope = {
+    installationId, profileId: a.profile.id,
+    revision: fixtureStatus().profile!.revision, indexId: '1'.repeat(64),
+  };
+  const scopeB = { ...scope, profileId: b.profile.id, revision: 'b'.repeat(64), indexId: '2'.repeat(64) };
+  const freshScope = { ...scope, revision: 'c'.repeat(64), indexId: '3'.repeat(64) };
+  const stale = { ok: false, error: { code: 'StalePlan', message: 'The reviewed file index changed' } };
+  const calls: [Parameters<InvokeFn>[0] | FileCommand, Record<string, unknown> | undefined][] = [];
+  let selected = a;
+  let changed = false;
+  let finishPreview: (() => void) | undefined;
+  let finishExport: ((reply: unknown) => void) | undefined;
+  const ok = (result: unknown) => ({ ok: true, result });
+  const invoke = async (command: (typeof calls)[number][0], args?: Record<string, unknown>) => {
+    calls.push([command, args]);
+    switch (command) {
+      case 'status': {
+        const status = fixtureStatus();
+        return ok({
+          ...status, pending: null,
+          profile: {
+            id: selected.profile.id,
+            revision: (selected === b ? scopeB : changed ? freshScope : scope).revision,
+            members: selected.rows.filter((row) => row.kind === 'mod').map((row) => ({
+              id: row.memberId, modId: row.modId, displayName: row.name, enabled: row.enabled,
+            })),
+          },
+        });
+      }
+      case 'list_installations':
+        return ok(fixtureInstallations());
+      case 'list_profiles':
+        return ok([a.profile, b.profile]);
+      case 'profile_view':
+        return ok([a, b].find(({ profile }) => profile.id === args?.profileId));
+      case 'plugin_view':
+        return ok(fixturePluginView());
+      case 'select_profile':
+        selected = args?.profileId === b.profile.id ? b : a;
+        return ok(selected);
+      case 'file_index': {
+        const isTesting = args?.profileId === b.profile.id;
+        const single = { kind: 'mod', ...origin(b.rows[0], 'Testing-only.ini') };
+        return ok({
+          scope: isTesting ? scopeB : changed ? freshScope : scope,
+          loose: isTesting || changed ? [{
+            target: { role: 'data', path: isTesting ? single.source : 'Weather-only.ini' },
+            candidates: [isTesting ? single : { ...looseLoser, source: 'Weather-only.ini' }],
+            winner: isTesting ? single : { ...looseLoser, source: 'Weather-only.ini' },
+            warningSuppressed: false,
+          }] : [{
+            target: fileTarget, candidates: [looseWinner, looseLoser],
+            // Explicit override: the suffix of candidates and profile order both favor Weather.
+            winner: looseWinner, warningSuppressed: false,
+          }, {
+            target: { role: 'data', path: 'Alpha.ini' },
+            candidates: [{ ...looseLoser, source: 'Alpha.ini' }],
+            winner: { ...looseLoser, source: 'Alpha.ini' }, warningSuppressed: false,
+          }],
+          packed: isTesting || changed ? [] : [{
+            target: fileTarget, candidates: [bsa, ba2], winner: ba2, warningSuppressed: false,
+          }],
+          requirements: isTesting || changed ? [] : [
+            { ownerModId: winner.modId, requiredModId: '9007199254741023', satisfied: false, warning: true },
+            { ownerModId: winner.modId, requiredModId: '9007199254741025', satisfied: false, warning: false },
+          ],
+          invalidRules: [],
+        });
+      }
+      case 'file_mutation_preview': {
+        if (options.staleAt === 'preview') {
+          changed = true;
+          return stale;
+        }
+        const reviewed = ok({ scope: args?.scope, changes: args?.changes, planId: '71' });
+        if (options.deferPreview) return new Promise((reply) => { finishPreview = () => reply(reviewed); });
+        return reviewed;
+      }
+      case 'file_mutation_apply':
+        if (options.staleAt === 'apply') {
+          changed = true;
+          return stale;
+        }
+        return ok({ scope });
+      case 'file_map_export':
+        if (options.deferExport) return new Promise((reply) => { finishExport = reply; });
+        if (options.staleAt === 'export') {
+          changed = true;
+          return stale;
+        }
+        return ok({ path: '/data/file-map.json' });
+      default:
+        throw new Error(`Unexpected file workspace request: ${command}`);
+    }
+  };
+  render(<DesktopApp api={createTransportApi(createTauriTransport(invoke))} />);
+  await screen.findByRole('option', { name: /Base textures/i });
+  await user.click(screen.getByRole('tab', { name: 'Data' }));
+  return {
+    user, calls, scope, scopeB, loser,
+    resolvePreview: () => finishPreview!(),
+    refuseExport: () => finishExport!(stale),
+  };
+}
+
 async function draftGroup(user: ReturnType<typeof userEvent.setup>) {
   await user.click(screen.getByRole('button', { name: 'New group' }));
   await user.type(screen.getByRole('textbox', { name: 'Group name' }), 'Combined');
   await user.click(screen.getByRole('checkbox', { name: 'Default' }));
   await user.click(screen.getByRole('checkbox', { name: 'Testing' }));
 }
+
+describe('desktop file workspace', () => {
+  it('shares the indexed winner and exact losing source across Data and Conflicts', async () => {
+    const { user, calls, scope, loser } = await renderFileWorkspace();
+    const data = screen.getByRole('tabpanel', { name: 'Data' });
+    const loose = await within(data).findByRole('region', { name: /loose/i });
+    expect(loose).toHaveTextContent(fileTarget.path);
+    expect(loose).toHaveTextContent(/winner:?\s*Base textures/i);
+    const indexCall = ['file_index', { installationId: scope.installationId, profileId: scope.profileId }];
+    expect(calls).toContainEqual(indexCall);
+
+    await user.click(screen.getByRole('option', { name: /Base textures/i }));
+    await user.click(screen.getByRole('tab', { name: 'Conflicts' }));
+    const conflicts = screen.getByRole('tabpanel', { name: 'Conflicts' });
+    const winning = await within(conflicts).findByRole('region', { name: /loose/i });
+    expect(winning).toHaveTextContent(/winner:?\s*Base textures/i);
+    expect(winning).toHaveTextContent(/los(?:er|ing).*Weather overhaul/i);
+    expect(winning).toHaveTextContent(loser.source);
+    const requirements = within(conflicts).getByRole('region', { name: /requirements/i });
+    expect(requirements).toHaveTextContent(/missing/i);
+    expect(requirements).toHaveTextContent('9007199254741023');
+    expect(requirements).toHaveTextContent('9007199254741025');
+    expect(requirements).toHaveTextContent(/warning suppressed/i);
+    expect(calls.filter(([command]) => command === 'file_index')).toEqual([indexCall]);
+    expect(calls.some(([command]) => command === 'deploy_preview')).toBe(false);
+  });
+
+  it('keeps BSA/BA2 precedence out of the loose winner and sorting out of mutations', async () => {
+    const { user, calls } = await renderFileWorkspace();
+    const data = screen.getByRole('tabpanel', { name: 'Data' });
+    const loose = await within(data).findByRole('region', { name: /loose/i });
+    const packed = within(data).getByRole('region', { name: /packed/i });
+    expect(loose).toHaveTextContent(/winner:?\s*Base textures/i);
+    expect(loose).not.toHaveTextContent(/\.(bsa|ba2)/i);
+    expect(packed).toHaveTextContent(fileTarget.path);
+    expect(packed).toHaveTextContent(/Z-Base\.bsa.*A-Weather\.ba2/i);
+    expect(packed).toHaveTextContent(/winner:?.*A-Weather\.ba2/i);
+
+    expect(loose).toHaveTextContent(/Textures\/Stone\.dds.*Alpha\.ini/s);
+    await user.click(within(loose).getByRole('button', { name: /sort.*path/i }));
+    expect(loose).toHaveTextContent(/Alpha\.ini.*Textures\/Stone\.dds/s);
+    expect(loose).not.toHaveTextContent(/Textures\/Stone\.dds.*Alpha\.ini/s);
+    expect(loose).toHaveTextContent(/winner:?\s*Base textures/i);
+    expect(calls.some(([command]) =>
+      ['order', 'edit_modlist', 'file_mutation_preview', 'file_mutation_apply'].includes(command),
+    )).toBe(false);
+  });
+
+  it.each([
+    ['Use Weather overhaul as winner', { kind: 'set_override' }],
+    ['Exclude Weather overhaul file', { kind: 'set_exclusion', excluded: true }],
+    ['Suppress conflict warning', {
+      kind: 'set_blacklist', rule: 'conflict_warning', matches: 'file', enabled: true,
+    }],
+  ])('reviews %s before applying the exact file effect', async (label, change) => {
+    const { user, calls, scope, loser } = await renderFileWorkspace();
+    const data = screen.getByRole('tabpanel', { name: 'Data' });
+    await user.click(await within(data).findByRole('button', { name: label }));
+    const confirm = await screen.findByRole('button', { name: 'Apply file changes' });
+    const changes = [{
+      ...change,
+      ...(change.kind !== 'set_exclusion' && { target: fileTarget }),
+      ...(change.kind !== 'set_blacklist' && { origin: loser }),
+    }];
+    expect(calls).toContainEqual(['file_mutation_preview', { scope, changes }]);
+    expect(calls.some(([command]) => command === 'file_mutation_apply')).toBe(false);
+    await user.click(confirm);
+    await waitFor(() => {
+      const apply = calls.findIndex(([command]) => command === 'file_mutation_apply');
+      expect(apply).toBeGreaterThan(-1);
+      expect(calls[apply]).toEqual([
+        'file_mutation_apply', { installationId: scope.installationId, planId: '71' },
+      ]);
+      expect(calls.slice(apply + 1)).toContainEqual([
+        'file_index', { installationId: scope.installationId, profileId: scope.profileId },
+      ]);
+    });
+    expect(calls.some(([command]) => command === 'order' || command === 'edit_modlist')).toBe(false);
+  });
+
+  it.each(['preview', 'apply'] as const)('refreshes a stale %s without retrying the file effect', async (staleAt) => {
+    const { user, calls, scope, loser } = await renderFileWorkspace({ staleAt });
+    const data = screen.getByRole('tabpanel', { name: 'Data' });
+    await user.click(await within(data).findByRole('button', { name: 'Use Weather overhaul as winner' }));
+    if (staleAt === 'apply') {
+      await user.click(await screen.findByRole('button', { name: 'Apply file changes' }));
+    }
+    expect(await screen.findByText(/StalePlan|reviewed file index changed/i)).toBeInTheDocument();
+    expect(await within(data).findByText('Weather-only.ini', { exact: true })).toBeInTheDocument();
+    expect(within(data).queryByText(fileTarget.path, { exact: true })).not.toBeInTheDocument();
+    expect(calls.filter(([command]) => command === 'file_mutation_preview')).toEqual([[
+      'file_mutation_preview', { scope, changes: [{ kind: 'set_override', target: fileTarget, origin: loser }] },
+    ]]);
+    expect(calls.filter(([command]) => command === 'file_index')).toHaveLength(2);
+    expect(calls.filter(([command]) => command === 'file_mutation_apply')).toEqual(staleAt === 'apply'
+      ? [['file_mutation_apply', { installationId: scope.installationId, planId: '71' }]]
+      : []);
+    expect(screen.queryByRole('button', { name: 'Apply file changes' })).not.toBeInTheDocument();
+    expect(calls.some(([command]) => ['file_map_export', 'edit_modlist', 'order'].includes(command))).toBe(false);
+  });
+
+  it('refreshes a stale export without exporting the new snapshot', async () => {
+    const { user, calls, scope } = await renderFileWorkspace({ staleAt: 'export' });
+    await user.click(await screen.findByRole('button', { name: /export file map/i }));
+    expect(await screen.findByText(/StalePlan|reviewed file index changed/i)).toBeInTheDocument();
+    expect(await screen.findByText('Weather-only.ini', { exact: true })).toBeInTheDocument();
+    expect(calls.filter(([command]) => command === 'file_map_export')).toEqual([
+      ['file_map_export', expect.objectContaining({ scope })],
+    ]);
+    expect(calls.some(([command]) => command === 'file_mutation_apply')).toBe(false);
+  });
+
+  it('redirects a losing-source edit to the exact owner without changing priority or bytes', async () => {
+    const { user, calls, loser } = await renderFileWorkspace();
+    await user.click(await screen.findByRole('button', { name: /edit.*Weather overhaul/i }));
+    const owner = await screen.findByRole('dialog', { name: /Weather overhaul information/i });
+    expect(await within(owner).findByRole('tabpanel', { name: 'Files' })).toHaveTextContent(loser.source);
+    expect(calls.some(([command]) => [
+      'file_mutation_preview', 'file_mutation_apply', 'order', 'edit_modlist',
+    ].includes(command))).toBe(false);
+  });
+
+  it('does not attach a late file edit review to a different profile', async () => {
+    const { user, calls, scope, loser, resolvePreview } = await renderFileWorkspace({ deferPreview: true });
+    await user.click(await screen.findByRole('button', { name: 'Exclude Weather overhaul file' }));
+    expect(calls.filter(([command]) => command === 'file_mutation_preview')).toEqual([[
+      'file_mutation_preview', { scope, changes: [{ kind: 'set_exclusion', origin: loser, excluded: true }] },
+    ]]);
+
+    await user.click(screen.getByRole('button', { name: 'Active profile' }));
+    await user.click(screen.getByRole('menuitem', { name: /Testing.*mods/i }));
+    await screen.findByRole('option', { name: /Testing texture pack/i });
+    await act(async () => resolvePreview());
+    expect(screen.getByRole('button', { name: 'Active profile' })).toHaveTextContent('Testing');
+    expect(await screen.findByText('Testing-only.ini', { exact: true })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Apply file changes' })).not.toBeInTheDocument();
+    expect(calls.filter(([command]) => command === 'file_mutation_preview')).toHaveLength(1);
+    expect(calls.some(([command]) => command === 'file_mutation_apply')).toBe(false);
+  });
+
+  it('does not retarget a pending export to the profile picked while the request is open', async () => {
+    const { user, calls, scope, scopeB, refuseExport } = await renderFileWorkspace({ deferExport: true });
+    await user.click(await screen.findByRole('button', { name: /export file map/i }));
+    expect(calls.filter(([command]) => command === 'file_map_export')).toEqual([
+      ['file_map_export', expect.objectContaining({ scope })],
+    ]);
+    await user.click(screen.getByRole('button', { name: 'Active profile' }));
+    await user.click(screen.getByRole('menuitem', { name: /Testing.*mods/i }));
+    await screen.findByRole('option', { name: /Testing texture pack/i });
+    expect(await screen.findByText('Testing-only.ini', { exact: true })).toBeInTheDocument();
+
+    await act(async () => refuseExport());
+    expect(await screen.findByText(/StalePlan|reviewed file index changed/i)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Active profile' })).toHaveTextContent('Testing');
+    expect(screen.getByText('Testing-only.ini', { exact: true })).toBeInTheDocument();
+    expect(calls).toContainEqual(['file_index', { installationId: scopeB.installationId, profileId: scopeB.profileId }]);
+    expect(calls.filter(([command]) => command === 'file_map_export')).toEqual([
+      ['file_map_export', expect.objectContaining({ scope })],
+    ]);
+    expect(calls.some(([command]) => command === 'file_mutation_apply')).toBe(false);
+  });
+});
 
 describe('desktop workspace', () => {
   it('shows the conflicts for the selected mod', async () => {
