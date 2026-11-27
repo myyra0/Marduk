@@ -4,6 +4,8 @@
 //! native read, gate and effect is supplied by [`DeploymentInputs`]; this module
 //! never names a syscall or a filesystem path.
 
+use std::collections::BTreeMap;
+
 use crate::ids::{ModId, ProfileId, ProfileRevision};
 use crate::profiles::ProfileSnapshot;
 use crate::recovery::{
@@ -11,10 +13,10 @@ use crate::recovery::{
     Observation, PreImage, PreparedStep, StepDirection, StepOutput, StepPhase, StepSpec,
 };
 use crate::resolve::{
-    NativeTarget, ResolveError, ResolvedFiles, ResolvedInputs, ReviewedRoute, RootIntent,
-    resolve_files,
+    CanonicalTarget, NativeTarget, ResolveError, ResolvedFiles, ResolvedInputs, ReviewedRoute,
+    RootIntent, RouteReason, resolve_files,
 };
-use crate::root_identity::{Fingerprint, RootError, RootIdentity};
+use crate::root_identity::{Fingerprint, NativeIdentity, RootError, RootIdentity};
 use crate::targets::{RelativePath, RootRole, TargetFile};
 
 macro_rules! checked_id {
@@ -491,13 +493,152 @@ pub(crate) fn restore_role_rank(role: RootRole) -> u8 {
     }
 }
 
+/// The exact native directory identity, as a comparison key.
+///
+/// [`RootIdentity`] deliberately has no ordering or hashing of its own; the
+/// preview needs to group claims that start at the same physical directory.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum NativeDirectoryKey {
+    Linux {
+        fs_magic: u64,
+        fs_id: [u8; 16],
+        tree_id: Option<u64>,
+        ino: u64,
+        birth: (i64, u32),
+    },
+    Windows {
+        volume_serial: u64,
+        file_id: [u8; 16],
+        creation_100ns: i64,
+    },
+}
+
+impl NativeDirectoryKey {
+    fn of(identity: &RootIdentity) -> Self {
+        match identity.evidence() {
+            NativeIdentity::Linux {
+                fs_magic,
+                fs_id,
+                tree_id,
+                ino,
+                birth,
+            } => Self::Linux {
+                fs_magic: *fs_magic,
+                fs_id: *fs_id,
+                tree_id: *tree_id,
+                ino: *ino,
+                birth: *birth,
+            },
+            NativeIdentity::Windows {
+                volume_serial,
+                file_id,
+                creation_100ns,
+            } => Self::Windows {
+                volume_serial: *volume_serial,
+                file_id: *file_id,
+                creation_100ns: *creation_100ns,
+            },
+        }
+    }
+}
+
+/// Whether a reviewed reason may route a file under the given role. A game-root
+/// file always needs its own reviewed reason; settings roles never accept a
+/// mod-file or game-root claim.
+fn route_reason_fits(reason: RouteReason, role: RootRole) -> bool {
+    match role {
+        RootRole::Data => reason == RouteReason::ModFile,
+        RootRole::GameRoot => reason == RouteReason::ReviewedGameRootFile,
+        RootRole::PluginSettings | RootRole::GameIni => reason == RouteReason::ProfileSettings,
+    }
+}
+
+/// Refuse a path map whose claims collide on the same native directory: the
+/// same physical leaf from two routes, or one route needing a leaf as a file
+/// while another needs it as a directory.
+///
+/// `comparison_tail` is the adapter's comparison key, so its components are
+/// compared as supplied. Equal-looking tails under different directory
+/// identities are independent targets.
+fn refuse_physical_collisions(intents: &[RootIntent]) -> Result<(), DeployError> {
+    let mut tails: BTreeMap<(NativeDirectoryKey, Vec<String>), usize> = BTreeMap::new();
+    for (index, intent) in intents.iter().enumerate() {
+        let key = (
+            NativeDirectoryKey::of(&intent.native.directory),
+            intent
+                .native
+                .comparison_tail
+                .as_str()
+                .split('/')
+                .map(str::to_owned)
+                .collect(),
+        );
+        if tails.insert(key, index).is_some() {
+            return Err(DeployError::InvalidPath);
+        }
+    }
+    for key in tails.keys() {
+        let (directory, components) = key;
+        for depth in 1..components.len() {
+            let ancestor = (directory.clone(), components[..depth].to_vec());
+            if tails.contains_key(&ancestor) {
+                return Err(DeployError::InvalidPath);
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Review the named path map for physical deployment without preparing effects.
+///
+/// Every requested target needs an exact reviewed route in the same `(role,
+/// normalized relative path)`; the route's reason must fit that role. Each
+/// target is then inspected once, and the resulting native directory and leaf
+/// evidence must not collide with another claimed target. Refusals happen
+/// before any effect is prepared.
 pub fn deploy_preview(
-    _targets: &[TargetFile],
-    _routes: &[ReviewedRoute],
-    _inspect: impl FnMut(&TargetFile) -> Result<NativeTarget, RootError>,
+    targets: &[TargetFile],
+    routes: &[ReviewedRoute],
+    mut inspect: impl FnMut(&TargetFile) -> Result<NativeTarget, RootError>,
 ) -> Result<Vec<RootIntent>, DeployError> {
-    Err(DeployError::Io)
+    let mut by_target: BTreeMap<CanonicalTarget, &TargetFile> = BTreeMap::new();
+    for target in targets {
+        if by_target
+            .insert(CanonicalTarget::of(target), target)
+            .is_some()
+        {
+            return Err(DeployError::InvalidPath);
+        }
+    }
+
+    let mut reasons: BTreeMap<CanonicalTarget, RouteReason> = BTreeMap::new();
+    for route in routes {
+        let key = CanonicalTarget::of(&route.target);
+        let target = by_target.get(&key).ok_or(DeployError::UnsupportedTarget)?;
+        if !route_reason_fits(route.reason, target.root) {
+            return Err(DeployError::UnsupportedTarget);
+        }
+        if reasons.insert(key, route.reason).is_some() {
+            return Err(DeployError::InvalidPath);
+        }
+    }
+    if reasons.len() != by_target.len() {
+        return Err(DeployError::UnsupportedTarget);
+    }
+
+    let mut intents = Vec::with_capacity(by_target.len());
+    for (key, target) in &by_target {
+        let reason = reasons[key];
+        let native = inspect(target).map_err(map_root_error)?;
+        intents.push(RootIntent {
+            target: (*target).clone(),
+            reason,
+            native,
+        });
+    }
+
+    refuse_physical_collisions(&intents)?;
+    Ok(intents)
 }
 
 /// Review the same named path map for private launch.
