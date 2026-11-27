@@ -66,7 +66,7 @@ fn catalog_and_journal_share_one_schema() {
     let version: i64 = db
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .unwrap();
-    assert_eq!(version, 12);
+    assert_eq!(version, 13);
 }
 
 fn seed_v10(db: &Connection) {
@@ -111,7 +111,7 @@ fn v10_catalog_upgrades_without_replacing_existing_rows() {
     let _journal = OperationJournal::open(dir.path()).unwrap();
     let db = Connection::open(path).unwrap();
     for (sql, expected) in [
-        ("PRAGMA user_version", 12),
+        ("PRAGMA user_version", 13),
         ("SELECT count(*) FROM file_edit_steps", 0),
         (
             "SELECT count(*) FROM mods WHERE id = 23 AND directory_identity = X'04'",
@@ -170,7 +170,7 @@ fn v11_catalog_keeps_sealed_rows_through_game_root_migration() {
     drop(OperationJournal::open(dir.path()).unwrap());
     let db = Connection::open(path).unwrap();
     for (sql, expected) in [
-        ("PRAGMA user_version", 12),
+        ("PRAGMA user_version", 13),
         ("SELECT count(*) FROM pragma_foreign_key_check", 0),
         (
             "SELECT count(*) FROM deployment_plans WHERE id = 31 AND profile_id = 13",
@@ -207,6 +207,68 @@ fn v11_catalog_keeps_sealed_rows_through_game_root_migration() {
         ),
         (
             "SELECT count(*) FROM root_leases WHERE data = X'02' AND pending_op = 37",
+            1,
+        ),
+    ] {
+        assert_eq!(
+            db.query_row(sql, [], |row| row.get::<_, i64>(0)).unwrap(),
+            expected,
+            "{sql}"
+        );
+    }
+}
+
+#[test]
+fn v12_catalog_keeps_private_view_rows_through_capture_output_migration() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("catalog.sqlite3");
+    let db = Connection::open(&path).unwrap();
+    seed_v10(&db);
+    db.execute_batch(include_str!("../migrations/0010_file_edits.sql"))
+        .unwrap();
+    db.execute_batch(include_str!("../migrations/0011_game_root.sql"))
+        .unwrap();
+    // Opaque sentinels stand in for the encoded roots, binding and manifest.
+    // The v13 script only adds `capture_outputs`; it must not decode or rewrite
+    // any of these private-view rows.
+    db.execute_batch(
+        "PRAGMA foreign_keys = ON;
+         PRAGMA user_version = 12;
+         INSERT INTO private_views
+             (id, installation_id, location, installation, data, game_key, profile_id,
+              revision, mode, executable_kind, executable, working_directory, game_root,
+              data_root, view_root, output_directory, runtime, runtime_hash, launch_state,
+              spawn_state, pid, pgid, started_at, exit_observed, cleanup_state,
+              cleanup_reason, manifest, captured, created_at, binding, steam_route)
+             VALUES (41, 7, X'AA', X'01', X'02', 'skyrim_se', 13, zeroblob(32),
+                     'linux_private_view', 'game', X'0A', X'0B', X'0C', X'0D', X'0E',
+                     X'0F', NULL, NULL, 'exited', 'failed', NULL, NULL, NULL, 1,
+                     'complete', NULL, X'1000', 1, '17', X'0500', NULL);
+         INSERT INTO private_view_settings (launch_id, role, source, view, ordinal)
+             VALUES (41, 'PluginSettings', X'11', X'12', 0);",
+    )
+    .unwrap();
+    drop(db);
+
+    drop(OperationJournal::open(dir.path()).unwrap());
+    let db = Connection::open(path).unwrap();
+    for (sql, expected) in [
+        ("PRAGMA user_version", 13),
+        ("SELECT count(*) FROM pragma_foreign_key_check", 0),
+        ("SELECT count(*) FROM capture_outputs", 0),
+        (
+            "SELECT count(*) FROM pragma_table_info('capture_outputs')",
+            6,
+        ),
+        (
+            "SELECT count(*) FROM private_views WHERE id = 41 AND installation_id = 7
+          AND profile_id = 13 AND location = X'AA' AND binding = X'0500'
+          AND manifest = X'1000' AND captured = 1",
+            1,
+        ),
+        (
+            "SELECT count(*) FROM private_view_settings WHERE launch_id = 41
+          AND role = 'PluginSettings' AND source = X'11' AND view = X'12' AND ordinal = 0",
             1,
         ),
     ] {

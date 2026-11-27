@@ -147,6 +147,21 @@ pub struct LaunchBinding {
     pub sha256: [u8; 32],
 }
 
+/// One capture-owned output file recorded after capture wrote it into the
+/// launching profile's output role. `identity`, `sha256` and `len` are the
+/// exact bytes promotion reviews; ownership is the recorded launch, never a
+/// comparison against other files under the profile.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CaptureOutput {
+    /// The stable wire role token: `data`, `plugin_settings` or `game_ini`.
+    pub role: String,
+    /// Role-relative path of the captured file.
+    pub path: String,
+    pub identity: NativeIdentity,
+    pub sha256: [u8; 32],
+    pub len: u64,
+}
+
 /// The reviewed launch intent a new row records before any view exists.
 #[derive(Clone, Debug)]
 pub struct NewPrivateView {
@@ -483,15 +498,77 @@ impl PrivateViewStore {
         Ok(())
     }
 
-    pub fn mark_captured(&mut self, id: u64) -> Result<(), DeployError> {
+    /// Record the capture-owned outputs and the captured flag in one durable
+    /// write. The flag is set only when every row is present, so a cut either
+    /// leaves the capture pending or records the complete set.
+    pub fn mark_captured(
+        &mut self,
+        id: u64,
+        captures: &[CaptureOutput],
+    ) -> Result<(), DeployError> {
         let _guard = self.lock()?;
-        self.connection
+        let transaction = self.immediate()?;
+        for capture in captures {
+            transaction
+                .execute(
+                    "INSERT INTO capture_outputs (launch_id, role, path, identity, sha256, len) \
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                    params![
+                        sql_id(id)?,
+                        capture.role,
+                        capture.path,
+                        encode_identity_blob(&capture.identity),
+                        capture.sha256.as_slice(),
+                        i64::try_from(capture.len).map_err(|_| DeployError::Io)?,
+                    ],
+                )
+                .map_err(|_| DeployError::Io)?;
+        }
+        let changed = transaction
             .execute(
-                "UPDATE private_views SET captured = 1 WHERE id = ?1",
+                "UPDATE private_views SET captured = 1 WHERE id = ?1 AND captured = 0",
                 [sql_id(id)?],
             )
             .map_err(|_| DeployError::Io)?;
-        Ok(())
+        if changed != 1 {
+            return Err(DeployError::Io);
+        }
+        transaction.commit().map_err(|_| DeployError::Io)
+    }
+
+    /// The capture-owned outputs of one recorded launch, in role/path order.
+    /// Nothing is observed or inferred here; a missing row is not an output.
+    pub fn captures(&mut self, id: u64) -> Result<Vec<CaptureOutput>, DeployError> {
+        let mut statement = self
+            .connection
+            .prepare(
+                "SELECT role, path, identity, sha256, len FROM capture_outputs \
+                 WHERE launch_id = ?1 ORDER BY role, path",
+            )
+            .map_err(|_| DeployError::Io)?;
+        let rows = statement
+            .query_map([sql_id(id)?], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, Vec<u8>>(2)?,
+                    row.get::<_, Vec<u8>>(3)?,
+                    row.get::<_, i64>(4)?,
+                ))
+            })
+            .map_err(|_| DeployError::Io)?;
+        let mut captures = Vec::new();
+        for row in rows {
+            let (role, path, identity, sha256, len) = row.map_err(|_| DeployError::Io)?;
+            captures.push(CaptureOutput {
+                role,
+                path,
+                identity: decode_identity_blob(&identity)?,
+                sha256: sha256.try_into().map_err(|_| DeployError::Io)?,
+                len: u64::try_from(len).map_err(|_| DeployError::Io)?,
+            });
+        }
+        Ok(captures)
     }
 
     pub fn mark_blocked(&mut self, id: u64, reason: &str) -> Result<(), DeployError> {

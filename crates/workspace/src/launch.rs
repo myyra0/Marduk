@@ -36,7 +36,8 @@ use {
     marduk_storage::native_effects::inspect_installation_target,
     marduk_storage::operation_journal::SelectedInstallation,
     marduk_storage::private_views::{
-        CleanupState, LaunchBinding, LaunchState, NewPrivateView, PrivateViewRecord, SpawnState,
+        CaptureOutput, CleanupState, LaunchBinding, LaunchState, NewPrivateView, PrivateViewRecord,
+        SpawnState,
     },
 };
 
@@ -421,9 +422,16 @@ impl Workspace {
                         .iter()
                         .map(platform_manifest_entry)
                         .collect();
-                    match view::capture(&plan, &manifest) {
-                        Ok(_) => self.views.mark_captured(id).map_err(deploy_error)?,
-                        Err(_) => {
+                    let captured = match view::capture(&plan, &manifest) {
+                        Ok(keys) => recorded_captures(&plan, keys),
+                        Err(_) => None,
+                    };
+                    match captured {
+                        Some(captures) => self
+                            .views
+                            .mark_captured(id, &captures)
+                            .map_err(deploy_error)?,
+                        None => {
                             self.views.mark_capture_failed(id).map_err(deploy_error)?;
                             return Ok(record_dto(&self.record(id)?));
                         }
@@ -1081,6 +1089,70 @@ fn platform_manifest_entry(
         dev: entry.dev,
         ino: entry.ino,
     }
+}
+
+/// Record the identity, digest and length of every file capture just wrote.
+///
+/// Capture reports the view keys it copied. The destination is the reviewed
+/// output role path under the launching profile's output root, so the record
+/// names exactly the bytes this launch produced. A key this build cannot map to
+/// a role, an unrepresentable path or an unreadable destination is a capture
+/// failure: the view stays and cleanup reports `blocked` rather than listing
+/// bytes without a durable identity.
+#[cfg(any(target_os = "linux", windows))]
+fn recorded_captures(plan: &view::ViewPlan, keys: Vec<Vec<u8>>) -> Option<Vec<CaptureOutput>> {
+    let mut captures = Vec::with_capacity(keys.len());
+    for key in keys {
+        let (role, directory, relative) = capture_key(plan, &key)?;
+        let path = std::str::from_utf8(relative).ok()?.to_owned();
+        let destination = capture_destination(&plan.output_directory, &directory, &path)?;
+        let fingerprint = marduk_platform::effects::fingerprint_path(&destination).ok()?;
+        captures.push(CaptureOutput {
+            role: role.to_owned(),
+            path,
+            identity: fingerprint.identity,
+            sha256: fingerprint.sha256,
+            len: fingerprint.len,
+        });
+    }
+    Some(captures)
+}
+
+/// Split one capture key into its stable wire role, output directory name and
+/// role-relative path.
+#[cfg(any(target_os = "linux", windows))]
+fn capture_key<'a>(
+    plan: &view::ViewPlan,
+    key: &'a [u8],
+) -> Option<(&'static str, String, &'a [u8])> {
+    let data = format!("root/{}/", plan.data_name);
+    if let Some(relative) = key.strip_prefix(data.as_bytes()) {
+        return Some(("data", plan.data_name.clone(), relative));
+    }
+    for setting in &plan.settings {
+        let prefix = format!("settings/{}/", setting.role);
+        if let Some(relative) = key.strip_prefix(prefix.as_bytes()) {
+            let role = match setting.role.as_str() {
+                "PluginSettings" => "plugin_settings",
+                "GameIni" => "game_ini",
+                _ => return None,
+            };
+            return Some((role, setting.role.clone(), relative));
+        }
+    }
+    None
+}
+
+#[cfg(any(target_os = "linux", windows))]
+fn capture_destination(output: &Path, directory: &str, relative: &str) -> Option<PathBuf> {
+    let mut path = output.join(directory);
+    for component in relative.split('/') {
+        if component.is_empty() || component == "." || component == ".." {
+            return None;
+        }
+        path.push(component);
+    }
+    (path != output.join(directory)).then_some(path)
 }
 
 fn record_dto(record: &PrivateViewRecord) -> LaunchRecord {

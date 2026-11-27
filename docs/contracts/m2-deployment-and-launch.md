@@ -39,6 +39,9 @@ Hardlink invariants (frozen for H01):
 | `launch_status {launchId}` | Returns `launch` and `cleanup` separately. `launch.state` is `prepared`, `running`, `exited`, `capture_failed` or `failed`; `cleanup.state` is `pending`, `complete` or `blocked` with a reason. A live or unobserved participating child blocks cleanup; there is no time-based deletion. |
 | `launch_cleanup {launchId}` | Retries cleanup and capture for a recorded launch. It never launches, never replays an uncertain spawn, and never treats a missing child as success without recorded exit evidence. |
 | `launch_discard {launchId}` | Removes a prepared-but-never-spawned view. Refuses when a spawn may have occurred. |
+| `output_list {launchId}` | Returns `{installationId, launchId, files}` from the recorded capture receipts only. Each file carries its recorded `profileId`, `role`, role-relative `path`, opaque native `identity`, `sha256` and `len`. It never scans a profile output tree or compares files to infer ownership. |
+| `output_promote_preview {installationId, launchId, profileId, at, role, path, target, conflict}` | Binds the recorded launch and its owner profile, the exact captured `(role, path, identity, len, sha256)`, the selected installation/profile and scoped revision, the explicit destination (`existing {memberId}` or `new {name}`) and `refuse`/`replace`. A different owner, receipt or live output, a changed token or a locked profile is refused before a plan exists; under `refuse`, an existing destination file is `TargetCollision`. A preview publishes nothing. |
+| `output_promote_apply {installationId, planId}` | Revalidates the selected installation/profile, token, capture receipt, live origin and destination, then copies into the destination mod directory through a temporary, verifies the reviewed length and digest, and publishes. A changed origin, receipt or destination member is `StalePlan`; an existing destination under `refuse` is `TargetCollision`. Returns the published `modId`/`memberId`, the new profile revision, the bound files and `sourceKept: true`. |
 
 Private invariants (frozen for V01/V02):
 
@@ -49,6 +52,8 @@ Private invariants (frozen for V01/V02):
 - A missing wrapper, prerequisite, binding or executable fails before spawn; the plain game is never launched as a substitute.
 
 Stable error outcomes for private routes: `UnsupportedTarget` (unqualified mode/platform/route), `Busy` (physical work on the root), `StalePlan` (changed scoped profile token, selection or reviewed library fingerprint before prepare), `TargetUnavailable` (missing installation/executable), `InvalidPath`, `RecoveryConflict` (unprovable ownership after a cut), `LaunchFailed` (spawn refused or uncertain) and `Io`. New codes are added only by the owning packet and are listed in its brief.
+
+Promotion is limited to recorded `data` captures in this packet; a settings-role capture is listed but not published as mod payload. It copies a complete temporary into the destination directory and refuses before any name change when the reviewed digest does not match, so a failed publication leaves the captured source and the destination's original bytes intact. A `new` destination is one fresh empty mod created through the profile document; a failed publication never removes a completed payload. An uncertain document exchange retains its pre-image and reports `Io`. Promotion never runs capture or view teardown and never removes the captured output.
 
 ## Editable profiles and route projections (P01)
 

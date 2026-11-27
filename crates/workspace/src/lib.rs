@@ -277,6 +277,8 @@ pub struct Workspace {
     installer_sessions: installers::InstallerSessions,
     /// In-memory preview plans; a preview never writes one.
     plans: profiles::ProfilePlans,
+    /// The one current captured-output promotion review, if any.
+    output_plan: Option<outputs::OutputPlan>,
     file_plan: Option<file_index::FileEditPlan>,
     file_edit_error: Option<WireError>,
 }
@@ -310,6 +312,7 @@ impl Workspace {
             reconciliation,
             installer_sessions: installers::InstallerSessions::default(),
             plans: profiles::ProfilePlans::new(),
+            output_plan: None,
             file_plan: None,
             file_edit_error: None,
         };
