@@ -142,8 +142,8 @@ impl Workspace {
             .collect();
         let mut merged: Vec<skyrim_se::LoadOrderEntry> = Vec::new();
         let mut positions: BTreeMap<String, usize> = BTreeMap::new();
-        let mut unlisted = Vec::new();
-        let mut unlisted_names = BTreeSet::new();
+        let mut unlisted: Vec<skyrim_se::ManagedPlugin> = Vec::new();
+        let mut unlisted_positions: BTreeMap<String, usize> = BTreeMap::new();
         for &member in members {
             let profile = ProfileId::new(member);
             let (named, inputs, resolved) = self.resolve_profile_files(profile)?;
@@ -169,7 +169,14 @@ impl Workspace {
             }
             for plugin in managed {
                 let key = plugin.name.to_ascii_lowercase();
-                if eligible.contains(&key) && unlisted_names.insert(key) {
+                if !eligible.contains(&key) {
+                    continue;
+                }
+                if let Some(&index) = unlisted_positions.get(&key) {
+                    // Later providers win the header, not the name or slot.
+                    unlisted[index].facts = plugin.facts;
+                } else {
+                    unlisted_positions.insert(key, unlisted.len());
                     unlisted.push(plugin);
                 }
             }
