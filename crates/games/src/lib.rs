@@ -42,7 +42,7 @@ pub struct GameDefinition {
     pub ini_files: &'static [&'static str],
 }
 
-const SKYRIM_SE: GameDefinition = GameDefinition {
+pub(crate) const SKYRIM_SE: GameDefinition = GameDefinition {
     key: "skyrim_se",
     display_name: "Skyrim Special Edition",
     layout: skyrim_se::LAYOUT,
@@ -59,8 +59,7 @@ pub const DEFAULT_GAME_KEY: &str = SKYRIM_SE.key;
 
 /// Look up a statically registered game. Unknown keys are not substituted.
 pub fn definition(key: &str) -> Option<&'static GameDefinition> {
-    match key {
-        "skyrim_se" => Some(&SKYRIM_SE),
-        _ => None,
-    }
+    registered_definitions()
+        .iter()
+        .find(|definition| definition.key == key)
 }

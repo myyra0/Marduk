@@ -208,7 +208,22 @@ impl LoadedDefinition {
     /// Every declared store is its own candidate. Store variants of one game
     /// key must not collapse by name or key.
     pub fn candidates(&self) -> Vec<DefinitionCandidate> {
-        Vec::new()
+        // Registration validates the key; a document mutated after admission
+        // cannot mint a candidate because `GameKey` refuses it again here.
+        let Ok(game_key) = GameKey::parse(&self.document.key) else {
+            return Vec::new();
+        };
+        self.document
+            .stores
+            .iter()
+            .map(|store| DefinitionCandidate {
+                installation: InstallationIdentity {
+                    game_key: game_key.clone(),
+                    store_id: store.clone(),
+                },
+                revision: self.revision,
+            })
+            .collect()
     }
 }
 
@@ -228,13 +243,27 @@ impl DefinitionRegistry {
     /// leaves every active definition unchanged.
     pub fn register(
         &mut self,
-        _source: DefinitionSource,
+        source: DefinitionSource,
         bytes: &[u8],
     ) -> Result<&LoadedDefinition, DefinitionError> {
-        let parsed = serde_json::from_slice::<GameDefinitionDocument>(bytes)
-            .map_err(|_| DefinitionError::InvalidDocument)?;
-        let _ = parsed;
-        Err(DefinitionError::InvalidDocument)
+        let document = parse_document(bytes)?;
+        validate_document(&document)?;
+        if self
+            .definitions
+            .iter()
+            .any(|definition| definition.key() == document.key)
+        {
+            return Err(DefinitionError::DuplicateKey);
+        }
+        let revision = DefinitionRevision::new(document.schema);
+        self.definitions.push(LoadedDefinition {
+            document,
+            source,
+            revision,
+        });
+        self.definitions
+            .last()
+            .ok_or(DefinitionError::InvalidDocument)
     }
 
     pub fn local(&self, key: &str) -> Option<&LoadedDefinition> {
@@ -278,11 +307,209 @@ pub enum DefinitionError {
     InvalidPath,
 }
 
-/// Ordered built-in registration table. The skeleton deliberately leaves it
-/// empty so the frozen table assertions fail until the writer registers the
-/// existing Skyrim SE definition first.
-const BUILT_IN_DEFINITIONS: &[GameDefinition] = &[];
+/// Fields that would make one document derive its shape or identity from
+/// another. They are unknown to the schema like any other extra key, but are
+/// reported as an attempted inheritance rather than a plain typo.
+const INHERITANCE_FIELDS: &[&str] = &[
+    "inherits",
+    "inherit",
+    "inheritance",
+    "extends",
+    "extendskey",
+    "parent",
+    "parentkey",
+    "parentdefinition",
+    "base",
+    "basedefinition",
+    "template",
+];
+
+/// Script, batch and dynamic-library payloads are never a reviewed game
+/// executable, even under a name that looks like one.
+const REFUSED_EXECUTABLE_EXTENSIONS: &[&str] = &[
+    "sh", "bash", "zsh", "fish", "bat", "cmd", "ps1", "psm1", "py", "pyc", "pyo", "js", "mjs",
+    "cjs", "vbs", "vbe", "wsf", "wsh", "pl", "rb", "php", "dll", "so", "dylib", "a", "lib", "o",
+    "obj", "jar", "class", "scr", "com",
+];
+
+/// Interpreters are refused by name as well, so a `.exe` suffix cannot smuggle
+/// one past the extension check.
+const REFUSED_EXECUTABLE_NAMES: &[&str] = &[
+    "cmd.exe",
+    "powershell.exe",
+    "pwsh.exe",
+    "wscript.exe",
+    "cscript.exe",
+    "mshta.exe",
+    "bash.exe",
+    "sh.exe",
+    "python.exe",
+    "python3.exe",
+    "node.exe",
+    "java.exe",
+    "rundll32.exe",
+    "regsvr32.exe",
+    "wsl.exe",
+];
+
+fn parse_document(bytes: &[u8]) -> Result<GameDefinitionDocument, DefinitionError> {
+    serde_json::from_slice(bytes).map_err(|error| {
+        let message = error.to_string();
+        let Some(rest) = message.strip_prefix("unknown field `") else {
+            return DefinitionError::InvalidDocument;
+        };
+        let field: String = rest
+            .split('`')
+            .next()
+            .unwrap_or_default()
+            .chars()
+            .filter(|character| character.is_ascii_alphanumeric())
+            .map(|character| character.to_ascii_lowercase())
+            .collect();
+        if INHERITANCE_FIELDS.contains(&field.as_str()) {
+            DefinitionError::InheritedDefinition
+        } else {
+            DefinitionError::UnknownField
+        }
+    })
+}
+
+fn is_absolute_path(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    value.starts_with('/')
+        || value.starts_with('\\')
+        || (bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':')
+}
+
+fn has_parent_component(value: &str) -> bool {
+    value.split(['/', '\\']).any(|component| component == "..")
+}
+
+fn validate_relative_path(value: &str, empty_allowed: bool) -> Result<(), DefinitionError> {
+    if value.is_empty() {
+        return if empty_allowed {
+            Ok(())
+        } else {
+            Err(DefinitionError::InvalidPath)
+        };
+    }
+    if value
+        .chars()
+        .any(|character| character == '\0' || character.is_control())
+    {
+        return Err(DefinitionError::InvalidPath);
+    }
+    if is_absolute_path(value) {
+        return Err(DefinitionError::AbsolutePath);
+    }
+    if has_parent_component(value) {
+        return Err(DefinitionError::ParentTraversal);
+    }
+    Ok(())
+}
+
+fn validate_executable(value: &str) -> Result<(), DefinitionError> {
+    validate_relative_path(value, false)?;
+    let name = value
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or(value)
+        .to_ascii_lowercase();
+    if REFUSED_EXECUTABLE_NAMES.contains(&name.as_str()) {
+        return Err(DefinitionError::EmbeddedCommand);
+    }
+    if let Some((_, extension)) = name.rsplit_once('.')
+        && REFUSED_EXECUTABLE_EXTENSIONS.contains(&extension)
+    {
+        return Err(DefinitionError::EmbeddedCommand);
+    }
+    Ok(())
+}
+
+fn is_remote_identifier(value: &str) -> bool {
+    if value.starts_with("\\\\") || value.starts_with("//") {
+        return true;
+    }
+    let Some((scheme, _)) = value.split_once(':') else {
+        return false;
+    };
+    matches!(
+        scheme.to_ascii_lowercase().as_str(),
+        "http"
+            | "https"
+            | "ftp"
+            | "ftps"
+            | "file"
+            | "smb"
+            | "ssh"
+            | "git"
+            | "ws"
+            | "wss"
+            | "data"
+            | "mailto"
+            | "s3"
+    )
+}
+
+fn validate_store(store: &StoreId) -> Result<(), DefinitionError> {
+    if store.id.is_empty() || store.id.trim() != store.id || store.id.chars().any(char::is_control)
+    {
+        return Err(DefinitionError::InvalidPath);
+    }
+    if is_remote_identifier(&store.id) {
+        return Err(DefinitionError::RemoteTransport);
+    }
+    Ok(())
+}
+
+fn validate_document(document: &GameDefinitionDocument) -> Result<(), DefinitionError> {
+    if document.schema != CURRENT_DEFINITION_REVISION {
+        return Err(DefinitionError::UnknownRevision);
+    }
+    GameKey::parse(&document.key)?;
+
+    validate_executable(&document.executable)?;
+    validate_relative_path(&document.data_root, false)?;
+
+    let mut stores: Vec<&StoreId> = Vec::with_capacity(document.stores.len());
+    for store in &document.stores {
+        validate_store(store)?;
+        if stores.contains(&store) {
+            return Err(DefinitionError::DuplicateStore);
+        }
+        stores.push(store);
+    }
+
+    let mut roles: Vec<DefinitionRole> = Vec::with_capacity(document.roles.len());
+    for binding in &document.roles {
+        validate_relative_path(&binding.path, false)?;
+        if roles.contains(&binding.role) {
+            return Err(DefinitionError::DuplicateRole);
+        }
+        roles.push(binding.role);
+    }
+
+    for rule in &document.routing {
+        // An empty destination means the role root itself, as the frozen local
+        // document uses for a game-root rule.
+        validate_relative_path(&rule.destination, true)?;
+        for folder in &rule.folders {
+            validate_relative_path(folder, false)?;
+        }
+    }
+    for rule in &document.blacklist {
+        for folder in &rule.folders {
+            validate_relative_path(folder, false)?;
+        }
+    }
+    Ok(())
+}
+
+/// Ordered built-in registration table. The existing Skyrim SE definition is
+/// first; an unknown key is never substituted and a local document never
+/// replaces a built-in.
+static BUILT_IN_DEFINITIONS: [GameDefinition; 1] = [crate::SKYRIM_SE];
 
 pub fn registered_definitions() -> &'static [GameDefinition] {
-    BUILT_IN_DEFINITIONS
+    &BUILT_IN_DEFINITIONS
 }
