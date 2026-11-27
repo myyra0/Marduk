@@ -97,6 +97,7 @@ export function MenuItem({
   disabled?: boolean;
   danger?: boolean;
 }) {
+  const hintId = useId();
   return (
     <button
       type="button"
@@ -104,9 +105,16 @@ export function MenuItem({
       className={danger ? 'menu-item menu-item--danger' : 'menu-item'}
       onClick={onClick}
       disabled={disabled}
+      // The visible key is hidden from the name, but a direct
+      // aria-describedby reference still contributes its text.
+      aria-describedby={hint === undefined ? undefined : hintId}
     >
       <span>{children}</span>
-      {hint !== undefined && <kbd aria-hidden="true">{hint}</kbd>}
+      {hint !== undefined && (
+        <kbd id={hintId} aria-hidden="true">
+          {hint}
+        </kbd>
+      )}
     </button>
   );
 }

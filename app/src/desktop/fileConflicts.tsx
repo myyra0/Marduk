@@ -151,11 +151,14 @@ export function ConflictSections({
 }
 
 /**
- * The profile whose last reviewed file index reported an invalid override.
- * Deploy and Play are disabled while it is set; the backend refuses the same
- * actions, so a stale value can only allow an attempt that is rejected.
+ * Profiles whose last completed file-index read reported an invalid override.
+ * The record outlives the detail pane: only a successful read of the same
+ * scope that reports no invalid rules clears it, so a hidden pane, a failed
+ * reread or a pending one keeps Deploy and Play blocked. The backend refuses
+ * the same actions, so a stale value can only allow an attempt that is
+ * rejected.
  */
-let blockedScope: string | null = null;
+const blockedScopes = new Set<string>();
 const listeners = new Set<() => void>();
 
 function emit(): void {
@@ -164,11 +167,15 @@ function emit(): void {
   }
 }
 
-export function setInvalidOverrideScope(scope: string | null): void {
-  if (blockedScope === scope) {
+export function recordInvalidOverride(scope: string, invalid: boolean): void {
+  if (invalid === blockedScopes.has(scope)) {
     return;
   }
-  blockedScope = scope;
+  if (invalid) {
+    blockedScopes.add(scope);
+  } else {
+    blockedScopes.delete(scope);
+  }
   emit();
 }
 
@@ -182,7 +189,7 @@ function subscribe(listener: () => void): () => void {
 export function useInvalidOverride(scope: string): boolean {
   return useSyncExternalStore(
     subscribe,
-    () => blockedScope === scope,
+    () => blockedScopes.has(scope),
     () => false,
   );
 }

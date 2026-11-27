@@ -5,6 +5,7 @@ import { WorkspaceProvider, useWorkspace } from '../data/WorkspaceProvider';
 import { activeProfile, modRows } from '../data/model';
 import { Toasts } from '../ui/Feedback';
 import { TopBar, type ShellActions } from './TopBar';
+import { fileScopeKey, useInvalidOverride } from './fileConflicts';
 import { Workspace } from './Workspace';
 import { AddModDialog } from './dialogs/AddModDialog';
 import { ContextMenu } from './dialogs/ContextMenu';
@@ -49,6 +50,11 @@ function DesktopShell() {
 
   const profile = data === null ? undefined : activeProfile(data);
   const rows = useMemo(() => (data === null ? [] : modRows(data)), [data]);
+  // The block outlives the detail pane, so Deploy and Play check it here too,
+  // not only through the disabled controls.
+  const invalidOverride = useInvalidOverride(
+    data === null ? '' : fileScopeKey(data.activeInstallationId, data.activeProfileId),
+  );
 
   useEffect(() => {
     setSelectedIds((current) => current.filter((id) => rows.some((row) => row.mod.id === id)));
@@ -135,6 +141,9 @@ function DesktopShell() {
   }, []);
 
   const play = useCallback(() => {
+    if (invalidOverride) {
+      return;
+    }
     if (profile === undefined) {
       toast('No active profile is selected.', 'error');
       return;
@@ -152,7 +161,7 @@ function DesktopShell() {
       return;
     }
     toast(`Prepared a launch for ${profile.name}. Managed launch is unavailable on this platform.`);
-  }, [api, data?.managedMode, mutate, profile, toast]);
+  }, [api, data?.managedMode, invalidOverride, mutate, profile, toast]);
 
   const restore = useCallback(() => {
     if (data !== null && !data.settings.confirmRestore) {
@@ -171,7 +180,11 @@ function DesktopShell() {
       navigate,
       addMod: () => setDialog('add-mod'),
       play,
-      deploy: () => setDialog('deploy'),
+      deploy: () => {
+        if (!invalidOverride) {
+          setDialog('deploy');
+        }
+      },
       restore,
       setup: () => navigate('onboarding'),
       openSettings,
@@ -179,7 +192,7 @@ function DesktopShell() {
       selectAll: () => setSelectedIds(rows.map((row) => row.mod.id)),
       clearSelection: () => setSelectedIds([]),
     }),
-    [navigate, openSettings, play, restore, rows, selectedIds, setSelectedEnabled],
+    [invalidOverride, navigate, openSettings, play, restore, rows, selectedIds, setSelectedEnabled],
   );
 
   useEffect(() => {
@@ -198,7 +211,7 @@ function DesktopShell() {
         event.preventDefault();
         if (event.shiftKey) {
           restore();
-        } else {
+        } else if (!invalidOverride) {
           setDialog('deploy');
         }
       } else if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'l') {
@@ -233,7 +246,7 @@ function DesktopShell() {
     };
     document.addEventListener('keydown', onKey);
     return () => document.removeEventListener('keydown', onKey);
-  }, [dialog, openMod, play, restore, selectedIds, settingsSection]);
+  }, [dialog, invalidOverride, openMod, play, restore, selectedIds, settingsSection]);
 
   if (data === null) {
     return (

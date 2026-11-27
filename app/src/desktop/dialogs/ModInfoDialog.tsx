@@ -4,6 +4,7 @@ import { useWorkspace } from '../../data/WorkspaceProvider';
 import {
   activeProfile,
   modRows,
+  type Profile,
   type WorkspaceData,
 } from '../../data/model';
 import type { FileIndexView } from '../../transport/wire';
@@ -18,6 +19,19 @@ const INFO_TABS: Array<{ id: InfoTab; label: string }> = [
   { id: 'conflicts', label: 'Conflicts' },
   { id: 'source', label: 'Nexus' },
 ];
+
+/** Changes whenever the profile's order or enablement changes. */
+function profileFingerprint(profile: Profile | undefined): string {
+  return (
+    profile?.entries
+      .map((entry) =>
+        entry.kind === 'mod'
+          ? `m:${entry.modId}:${entry.enabled ? 1 : 0}`
+          : `s:${entry.id}`,
+      )
+      .join('|') ?? ''
+  );
+}
 
 function OwnerConflicts({
   data,
@@ -57,19 +71,46 @@ export function ModInfoDialog({
   modId: string;
   initialTab?: InfoTab;
   focusFile?: string;
-  /** A snapshot the caller already reviewed; omit to read one for this dialog. */
-  fileIndex?: FileIndexView | null;
+  /**
+   * A snapshot and read state the caller already owns; omit to read one for
+   * this dialog.
+   */
+  fileIndex?: {
+    view: FileIndexView | null;
+    error: string | null;
+    loading: boolean;
+  };
   onClose: () => void;
 }) {
   const { api, mutate, toast } = useWorkspace();
   const [tab, setTab] = useState<InfoTab>(initialTab);
   const [confirmRemove, setConfirmRemove] = useState(false);
-  const [readIndex, setReadIndex] = useState<FileIndexView | null>(null);
+  const [snapshot, setSnapshot] = useState<{
+    generation: string;
+    view: FileIndexView;
+  } | null>(null);
   const [indexError, setIndexError] = useState<string | null>(null);
   const row = modRows(data).find((entry) => entry.mod.id === modId);
   const profile = activeProfile(data);
+  const generation = profileFingerprint(profile);
+  const [readGeneration, setReadGeneration] = useState(generation);
+  if (readGeneration !== generation) {
+    // A read started for an older profile generation must not be shown once
+    // the order or enablement changed, not even for the commit that changed it.
+    setReadGeneration(generation);
+    setSnapshot(null);
+    setIndexError(null);
+  }
   const supplied = fileIndex !== undefined;
-  const shownIndex = supplied ? fileIndex : readIndex;
+  const shownIndex = supplied
+    ? fileIndex.view
+    : snapshot !== null && snapshot.generation === generation
+      ? snapshot.view
+      : null;
+  const shownError = supplied ? fileIndex.error : indexError;
+  const shownLoading = supplied
+    ? fileIndex.loading
+    : shownIndex === null && shownError === null;
   const installationId = data.activeInstallationId;
   const profileId = data.activeProfileId;
   const read = api.fileIndex;
@@ -79,33 +120,33 @@ export function ModInfoDialog({
       return;
     }
     if (read === undefined) {
-      setReadIndex(null);
+      setSnapshot(null);
       setIndexError('The reviewed file index is unavailable.');
       return;
     }
     if (installationId === '' || profileId === '') {
-      setReadIndex(null);
+      setSnapshot(null);
       setIndexError('No readable profile is selected.');
       return;
     }
     let live = true;
-    setReadIndex(null);
-    setIndexError(null);
+    const requested = generation;
     read(installationId, profileId)
       .then((view) => {
         if (!live) {
           return;
         }
         if (view.scope.installationId !== installationId || view.scope.profileId !== profileId) {
-          setReadIndex(null);
+          setSnapshot(null);
           setIndexError('The file index names another profile; nothing was changed.');
           return;
         }
-        setReadIndex(view);
+        setSnapshot({ generation: requested, view });
+        setIndexError(null);
       })
       .catch((error: unknown) => {
         if (live) {
-          setReadIndex(null);
+          setSnapshot(null);
           setIndexError(
             error instanceof Error && error.message.length > 0
               ? error.message
@@ -116,7 +157,7 @@ export function ModInfoDialog({
     return () => {
       live = false;
     };
-  }, [supplied, read, installationId, profileId]);
+  }, [supplied, read, installationId, profileId, generation]);
 
   if (row === undefined) {
     return null;
@@ -263,16 +304,16 @@ export function ModInfoDialog({
 
         {tab === 'conflicts' && (
           <>
-            {shownIndex !== null && shownIndex !== undefined ? (
+            {shownIndex !== null ? (
               <OwnerConflicts data={data} memberId={mod.id} index={shownIndex} />
-            ) : indexError !== null ? (
+            ) : shownError !== null ? (
               <div className="stack stack--16">
                 <p className="caption">The reviewed file index is unavailable.</p>
-                <div className="caption" role="alert">{indexError}</div>
+                <div className="caption" role="alert">{shownError}</div>
               </div>
-            ) : (
+            ) : shownLoading ? (
               <p className="caption">Reading resolved conflicts…</p>
-            )}
+            ) : null}
           </>
         )}
 

@@ -36,7 +36,7 @@ import {
   originMemberId,
   originName,
   originSource,
-  setInvalidOverrideScope,
+  recordInvalidOverride,
   targetRoleLabel,
 } from './fileConflicts';
 import type { DetailTab } from './navigation';
@@ -198,12 +198,15 @@ export function DetailPanel({
     fileIndexSupported &&
     (fileStateCurrent === null || fileStateCurrent.loading);
   const currentView = fileStateCurrent?.view ?? null;
-  const invalidOverrideScope =
-    currentView !== null && currentView.invalidRules.length > 0 ? selectionKey : null;
+  // Only a completed read for the current scope may change the block; a
+  // pending or failed read leaves the previous ruling in place.
+  const confirmedInvalid =
+    currentView === null ? null : currentView.invalidRules.length > 0;
   useEffect(() => {
-    setInvalidOverrideScope(invalidOverrideScope);
-  }, [invalidOverrideScope]);
-  useEffect(() => () => setInvalidOverrideScope(null), []);
+    if (confirmedInvalid !== null) {
+      recordInvalidOverride(selectionKey, confirmedInvalid);
+    }
+  }, [confirmedInvalid, selectionKey]);
 
   return (
     <aside className="detail" aria-label="Mod details">
@@ -977,6 +980,9 @@ function DataPanel({
     }
   }
 
+  // The dialog is a stable sibling in both branches, so a reread that clears
+  // the snapshot does not remount it and lose its tab and focus. Its index
+  // comes from this panel instead of a second read of its own.
   const editDialog =
     editTarget === null ? null : (
       <ModInfoDialog
@@ -984,7 +990,7 @@ function DataPanel({
         modId={editTarget.memberId}
         initialTab="files"
         focusFile={editTarget.source}
-        fileIndex={index ?? undefined}
+        fileIndex={{ view: index, error: indexError, loading }}
         onClose={() => setEditTarget(null)}
       />
     );
@@ -1031,262 +1037,264 @@ function DataPanel({
   }
 
   return (
-    <div className="stack stack--16">
-      <div>
-        <h2>Data</h2>
-        <p className="caption">
-          Candidates within a path follow priority; sorting only changes this view.
-        </p>
-      </div>
-
-      <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
-        <button
-          type="button"
-          className="btn btn--sm"
-          disabled={busy || index.invalidRules.length > 0}
-          onClick={() => void exportMap()}
-        >
-          Export file map
-        </button>
-        <button
-          type="button"
-          className="btn btn--sm btn--ghost"
-          disabled={busy}
-          onClick={() => {
-            setReview(null);
-            setMutationError(null);
-            refresh();
-          }}
-        >
-          Reread files
-        </button>
-      </div>
-
-      {index.invalidRules.length > 0 && (
-        <div
-          role="alert"
-          className="stack"
-          style={{ gap: 6, color: 'var(--warning)' }}
-        >
-          <strong>Invalid override</strong>
-          {index.invalidRules.map((rule) => (
-            <div
-              key={`${rule.target.role}:${rule.target.path}:${rule.origin.memberId}:${rule.origin.source}`}
-              className="stack"
-              style={{ gap: 4 }}
-            >
-              <span className="caption">
-                {modLabel(data, rule.origin.memberId)} no longer provides{' '}
-                <code>{rule.target.path}</code> ({targetRoleLabel(rule.target)}). Deploy, Play
-                and export stay blocked until it is cleared.
-              </span>
-              <button
-                type="button"
-                className="btn btn--sm"
-                disabled={busy}
-                onClick={() =>
-                  void previewChanges([
-                    { kind: 'set_override', target: rule.target, origin: null },
-                  ])
-                }
-              >
-                Clear override
-              </button>
-            </div>
-          ))}
+    <>
+      <div className="stack stack--16">
+        <div>
+          <h2>Data</h2>
+          <p className="caption">
+            Candidates within a path follow priority; sorting only changes this view.
+          </p>
         </div>
-      )}
 
-      {mutationError !== null && (
-        <div className="caption" role="alert" style={{ color: 'var(--error)' }}>
-          {mutationError}
-        </div>
-      )}
-
-      {review !== null && (
-        <section role="region" aria-label="File change review" className="stack" style={{ gap: 6 }}>
-          <h4 className="section-title">Review file changes</h4>
-          {review.changes.map((change, position) => (
-            <ReviewChange key={`${change.kind}:${position}`} data={data} change={change} />
-          ))}
-          <div className="row" style={{ gap: 6 }}>
-            <button
-              type="button"
-              className="btn btn--sm"
-              disabled={busy}
-              onClick={() => void applyReview()}
-            >
-              Apply file changes
-            </button>
-            <button
-              type="button"
-              className="btn btn--sm btn--ghost"
-              disabled={busy}
-              onClick={() => setReview(null)}
-            >
-              Discard review
-            </button>
-          </div>
-        </section>
-      )}
-
-      {excludedSources.length > 0 && (
-        <section role="region" aria-label="Excluded sources" className="stack" style={{ gap: 6 }}>
-          <h4 className="section-title">Excluded sources</h4>
-          {excludedSources.map((entry) => (
-            <div key={`${entry.memberId}:${entry.source}`} className="row row--between">
-              <span className="caption truncate">
-                {entry.label} — {entry.source}
-              </span>
-              <button
-                type="button"
-                className="btn btn--sm"
-                disabled={busy}
-                onClick={() =>
-                  void previewChanges([
-                    {
-                      kind: 'set_exclusion',
-                      origin: {
-                        memberId: entry.memberId,
-                        modId: entry.modId,
-                        source: entry.source,
-                      },
-                      excluded: false,
-                    },
-                  ])
-                }
-              >
-                Include {entry.label} file
-              </button>
-            </div>
-          ))}
-        </section>
-      )}
-
-      <section role="region" aria-label="Loose files" className="conflict-section conflict-section--win">
-        <div className="row row--between">
-          <h3 className="section-title">Loose files</h3>
+        <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
           <button
             type="button"
             className="btn btn--sm"
-            onClick={() => setSortPath((current) => (current === 'asc' ? 'desc' : 'asc'))}
+            disabled={busy || index.invalidRules.length > 0}
+            onClick={() => void exportMap()}
           >
-            Sort by path
+            Export file map
+          </button>
+          <button
+            type="button"
+            className="btn btn--sm btn--ghost"
+            disabled={busy}
+            onClick={() => {
+              setReview(null);
+              setMutationError(null);
+              refresh();
+            }}
+          >
+            Reread files
           </button>
         </div>
-        {loose.length === 0 && <p className="caption">No loose files in this profile.</p>}
-        {loose.map((entry, position) => {
-          const losers = entry.candidates.filter(
-            (candidate) => originKey(candidate) !== originKey(entry.winner),
-          );
-          return (
+
+        {index.invalidRules.length > 0 && (
+          <div
+            role="alert"
+            className="stack"
+            style={{ gap: 6, color: 'var(--warning)' }}
+          >
+            <strong>Invalid override</strong>
+            {index.invalidRules.map((rule) => (
+              <div
+                key={`${rule.target.role}:${rule.target.path}:${rule.origin.memberId}:${rule.origin.source}`}
+                className="stack"
+                style={{ gap: 4 }}
+              >
+                <span className="caption">
+                  {modLabel(data, rule.origin.memberId)} no longer provides{' '}
+                  <code>{rule.target.path}</code> ({targetRoleLabel(rule.target)}). Deploy, Play
+                  and export stay blocked until it is cleared.
+                </span>
+                <button
+                  type="button"
+                  className="btn btn--sm"
+                  disabled={busy}
+                  onClick={() =>
+                    void previewChanges([
+                      { kind: 'set_override', target: rule.target, origin: null },
+                    ])
+                  }
+                >
+                  Clear override
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
+
+        {mutationError !== null && (
+          <div className="caption" role="alert" style={{ color: 'var(--error)' }}>
+            {mutationError}
+          </div>
+        )}
+
+        {review !== null && (
+          <section role="region" aria-label="File change review" className="stack" style={{ gap: 6 }}>
+            <h4 className="section-title">Review file changes</h4>
+            {review.changes.map((change, position) => (
+              <ReviewChange key={`${change.kind}:${position}`} data={data} change={change} />
+            ))}
+            <div className="row" style={{ gap: 6 }}>
+              <button
+                type="button"
+                className="btn btn--sm"
+                disabled={busy}
+                onClick={() => void applyReview()}
+              >
+                Apply file changes
+              </button>
+              <button
+                type="button"
+                className="btn btn--sm btn--ghost"
+                disabled={busy}
+                onClick={() => setReview(null)}
+              >
+                Discard review
+              </button>
+            </div>
+          </section>
+        )}
+
+        {excludedSources.length > 0 && (
+          <section role="region" aria-label="Excluded sources" className="stack" style={{ gap: 6 }}>
+            <h4 className="section-title">Excluded sources</h4>
+            {excludedSources.map((entry) => (
+              <div key={`${entry.memberId}:${entry.source}`} className="row row--between">
+                <span className="caption truncate">
+                  {entry.label} — {entry.source}
+                </span>
+                <button
+                  type="button"
+                  className="btn btn--sm"
+                  disabled={busy}
+                  onClick={() =>
+                    void previewChanges([
+                      {
+                        kind: 'set_exclusion',
+                        origin: {
+                          memberId: entry.memberId,
+                          modId: entry.modId,
+                          source: entry.source,
+                        },
+                        excluded: false,
+                      },
+                    ])
+                  }
+                >
+                  Include {entry.label} file
+                </button>
+              </div>
+            ))}
+          </section>
+        )}
+
+        <section role="region" aria-label="Loose files" className="conflict-section conflict-section--win">
+          <div className="row row--between">
+            <h3 className="section-title">Loose files</h3>
+            <button
+              type="button"
+              className="btn btn--sm"
+              onClick={() => setSortPath((current) => (current === 'asc' ? 'desc' : 'asc'))}
+            >
+              Sort by path
+            </button>
+          </div>
+          {loose.length === 0 && <p className="caption">No loose files in this profile.</p>}
+          {loose.map((entry, position) => {
+            const losers = entry.candidates.filter(
+              (candidate) => originKey(candidate) !== originKey(entry.winner),
+            );
+            return (
+              <div
+                key={`${entry.target.role}:${entry.target.path}:${position}`}
+                className="file-conflict file-conflict--win"
+              >
+                <FileRowFacts data={data} row={entry} />
+                <div className="row" style={{ gap: 6, flexWrap: 'wrap', marginTop: 6 }}>
+                  {entry.candidates.length > 1 &&
+                    entry.candidates.map((candidate) => {
+                      const memberId = originMemberId(candidate);
+                      return memberId === null ? null : (
+                        <button
+                          key={`edit:${originKey(candidate)}`}
+                          type="button"
+                          className="btn btn--sm btn--ghost"
+                          onClick={() =>
+                            setEditTarget({ memberId, source: originSource(candidate) })
+                          }
+                        >
+                          Edit {originName(data, candidate)}
+                        </button>
+                      );
+                    })}
+                  {entry.candidates.length > 1 &&
+                    losers.map((candidate) => {
+                      const file = modFileOf(candidate);
+                      if (file === null) {
+                        return null;
+                      }
+                      return (
+                        <button
+                          key={`override:${originKey(candidate)}`}
+                          type="button"
+                          className="btn btn--sm"
+                          disabled={busy}
+                          onClick={() =>
+                            void previewChanges([
+                              { kind: 'set_override', target: entry.target, origin: file },
+                            ])
+                          }
+                        >
+                          Use {originName(data, candidate)} as winner
+                        </button>
+                      );
+                    })}
+                  {entry.candidates.length > 1 &&
+                    losers.map((candidate) => {
+                      const file = modFileOf(candidate);
+                      if (file === null) {
+                        return null;
+                      }
+                      return (
+                        <button
+                          key={`exclude:${originKey(candidate)}`}
+                          type="button"
+                          className="btn btn--sm"
+                          disabled={busy}
+                          onClick={() =>
+                            void previewChanges([
+                              { kind: 'set_exclusion', origin: file, excluded: true },
+                            ])
+                          }
+                        >
+                          Exclude {originName(data, candidate)} file
+                        </button>
+                      );
+                    })}
+                  {entry.candidates.length > 1 && (
+                    <button
+                      type="button"
+                      className="btn btn--sm"
+                      disabled={busy}
+                      onClick={() =>
+                        void previewChanges([
+                          {
+                            kind: 'set_blacklist',
+                            target: entry.target,
+                            rule: 'conflict_warning',
+                            matches: 'file',
+                            enabled: true,
+                          },
+                        ])
+                      }
+                    >
+                      Suppress conflict warning
+                    </button>
+                  )}
+                </div>
+              </div>
+            );
+          })}
+        </section>
+
+        <section role="region" aria-label="Packed files" className="conflict-section">
+          <h3 className="section-title">Packed files</h3>
+          {index.packed.length === 0 && <p className="caption">No packed files in this profile.</p>}
+          {index.packed.map((entry, position) => (
             <div
               key={`${entry.target.role}:${entry.target.path}:${position}`}
-              className="file-conflict file-conflict--win"
+              className="file-conflict"
             >
               <FileRowFacts data={data} row={entry} />
-              <div className="row" style={{ gap: 6, flexWrap: 'wrap', marginTop: 6 }}>
-                {entry.candidates.length > 1 &&
-                  entry.candidates.map((candidate) => {
-                    const memberId = originMemberId(candidate);
-                    return memberId === null ? null : (
-                      <button
-                        key={`edit:${originKey(candidate)}`}
-                        type="button"
-                        className="btn btn--sm btn--ghost"
-                        onClick={() =>
-                          setEditTarget({ memberId, source: originSource(candidate) })
-                        }
-                      >
-                        Edit {originName(data, candidate)}
-                      </button>
-                    );
-                  })}
-                {entry.candidates.length > 1 &&
-                  losers.map((candidate) => {
-                    const file = modFileOf(candidate);
-                    if (file === null) {
-                      return null;
-                    }
-                    return (
-                      <button
-                        key={`override:${originKey(candidate)}`}
-                        type="button"
-                        className="btn btn--sm"
-                        disabled={busy}
-                        onClick={() =>
-                          void previewChanges([
-                            { kind: 'set_override', target: entry.target, origin: file },
-                          ])
-                        }
-                      >
-                        Use {originName(data, candidate)} as winner
-                      </button>
-                    );
-                  })}
-                {entry.candidates.length > 1 &&
-                  losers.map((candidate) => {
-                    const file = modFileOf(candidate);
-                    if (file === null) {
-                      return null;
-                    }
-                    return (
-                      <button
-                        key={`exclude:${originKey(candidate)}`}
-                        type="button"
-                        className="btn btn--sm"
-                        disabled={busy}
-                        onClick={() =>
-                          void previewChanges([
-                            { kind: 'set_exclusion', origin: file, excluded: true },
-                          ])
-                        }
-                      >
-                        Exclude {originName(data, candidate)} file
-                      </button>
-                    );
-                  })}
-                {entry.candidates.length > 1 && (
-                  <button
-                    type="button"
-                    className="btn btn--sm"
-                    disabled={busy}
-                    onClick={() =>
-                      void previewChanges([
-                        {
-                          kind: 'set_blacklist',
-                          target: entry.target,
-                          rule: 'conflict_warning',
-                          matches: 'file',
-                          enabled: true,
-                        },
-                      ])
-                    }
-                  >
-                    Suppress conflict warning
-                  </button>
-                )}
-              </div>
             </div>
-          );
-        })}
-      </section>
-
-      <section role="region" aria-label="Packed files" className="conflict-section">
-        <h3 className="section-title">Packed files</h3>
-        {index.packed.length === 0 && <p className="caption">No packed files in this profile.</p>}
-        {index.packed.map((entry, position) => (
-          <div
-            key={`${entry.target.role}:${entry.target.path}:${position}`}
-            className="file-conflict"
-          >
-            <FileRowFacts data={data} row={entry} />
-          </div>
-        ))}
-      </section>
+          ))}
+        </section>
+      </div>
 
       {editDialog}
-    </div>
+    </>
   );
 }
 
