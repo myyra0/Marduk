@@ -233,11 +233,8 @@ export interface WorkspaceTransport {
   ): Promise<Envelope<ProfileTransferOutcome>>;
   /** Read one reviewed inventory/requirements snapshot; refresh, never cache. */
   fileIndex?(installationId: Id, profileId: Id): Promise<Envelope<FileIndexView>>;
-  /** Write a checked local file map; never a deployment or an edit. */
-  fileMapExport?(
-    scope: FileIndexScope,
-    outputDir?: string,
-  ): Promise<Envelope<FileMapExport>>;
+  /** Write a checked local file map; the destination is not renderer-supplied. */
+  fileMapExport?(scope: FileIndexScope): Promise<Envelope<FileMapExport>>;
   /** Review exact file effects against the index handle; no bytes change yet. */
   fileMutationPreview?(
     scope: FileIndexScope,
@@ -445,12 +442,8 @@ export function createTauriTransport(
       ),
     fileIndex: (installationId, profileId) =>
       request('file_index', { installationId, profileId }, parseFileIndex),
-    fileMapExport: (scope, outputDir) =>
-      request(
-        'file_map_export',
-        outputDir === undefined ? { scope } : { scope, outputDir },
-        parseFileMapExport,
-      ),
+    fileMapExport: (scope) =>
+      request('file_map_export', { scope }, parseFileMapExport),
     fileMutationPreview: (scope, changes) =>
       request(
         'file_mutation_preview',

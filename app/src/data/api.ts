@@ -59,7 +59,7 @@ export interface WorkspaceApi {
     action: ProfileTransferApplyRequest['action'],
   ): Promise<ProfileTransferOutcome>;
   fileIndex?(installationId: string, profileId: string): Promise<FileIndexView>;
-  fileMapExport?(scope: FileIndexScope, outputDir?: string): Promise<FileMapExport>;
+  fileMapExport?(scope: FileIndexScope): Promise<FileMapExport>;
   fileMutationPreview?(
     scope: FileIndexScope,
     changes: readonly FileMutation[],

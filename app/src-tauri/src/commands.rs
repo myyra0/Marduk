@@ -337,14 +337,9 @@ pub fn file_index(
 #[tauri::command(async)]
 pub fn file_map_export(
     scope: serde_json::Value,
-    output_dir: Option<String>,
     state: State<'_, DesktopState>,
 ) -> Envelope<FileMapExport> {
-    let mut request = serde_json::json!({ "scope": scope });
-    if let Some(output_dir) = output_dir {
-        request["outputDir"] = serde_json::Value::String(output_dir);
-    }
-    let args = match serde_json::from_value::<FileMapExportRequest>(request) {
+    let args = match serde_json::from_value::<FileMapExportRequest>(serde_json::json!({ "scope": scope })) {
         Ok(args) => args,
         Err(_) => return Envelope::error(WireError::new(Code::InvalidRequest)),
     };
