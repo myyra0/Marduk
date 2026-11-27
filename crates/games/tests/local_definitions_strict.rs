@@ -1,4 +1,4 @@
-use marduk_games::{DefinitionError, DefinitionRegistry, DefinitionSource, definition};
+use marduk_games::{definition, DefinitionError, DefinitionRegistry, DefinitionSource};
 
 const BASE_DOCUMENT: &str = r#"{
   "schema": 1,
@@ -125,12 +125,29 @@ fn windows_executable_spellings_cannot_bypass_refusal() {
         "cmd.exe::$DATA",
         r"C:\Windows\cmd.exe",
         "CMD.EXE",
+        "MyGame",
+        "bin/MyGame",
     ] {
         expect_error(
             &with_executable(executable),
             DefinitionError::EmbeddedCommand,
         );
     }
+    for executable in [" ", "bin/", "."] {
+        expect_error(&with_executable(executable), DefinitionError::InvalidPath);
+    }
+}
+
+#[test]
+fn native_executable_without_extension_is_accepted() {
+    let document = BASE_DOCUMENT
+        .replace("\"target\": \"windows\"", "\"target\": \"native\"")
+        .replace("\"bin/MyGame.exe\"", &quoted("bin/mygame"));
+    let mut registry = DefinitionRegistry::new();
+    registry
+        .register(DefinitionSource::UserLocal, document.as_bytes())
+        .unwrap_or_else(|error| panic!("{error:?} refused a native executable"));
+    assert!(registry.local("my_game").is_some());
 }
 
 #[test]
@@ -181,12 +198,14 @@ fn parent_traversal_paths_are_refused() {
 
 #[test]
 fn valid_relative_paths_are_accepted() {
-    for document in path_documents("Data") {
-        let mut registry = DefinitionRegistry::new();
-        registry
-            .register(DefinitionSource::UserLocal, document.as_bytes())
-            .unwrap_or_else(|error| panic!("{error:?} refused a valid relative path"));
-        assert!(registry.local("my_game").is_some());
+    for value in ["Data", r"Data\Sub"] {
+        for document in path_documents(value) {
+            let mut registry = DefinitionRegistry::new();
+            registry
+                .register(DefinitionSource::UserLocal, document.as_bytes())
+                .unwrap_or_else(|error| panic!("{error:?} refused a valid relative path"));
+            assert!(registry.local("my_game").is_some());
+        }
     }
 }
 
@@ -208,6 +227,7 @@ fn remote_store_identities_are_refused() {
         "gopher://x",
         "tcp://x",
         "..",
+        ".",
         "a/b",
         r"C:\Games",
         "",
@@ -222,7 +242,8 @@ fn remote_store_identities_are_refused() {
 
 #[test]
 fn local_store_identities_are_accepted() {
-    for id in ["12345", "gog_12345"] {
+    let max = "a".repeat(64);
+    for id in ["12345", "gog_12345", max.as_str()] {
         let mut registry = DefinitionRegistry::new();
         registry
             .register(
