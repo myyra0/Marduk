@@ -106,7 +106,7 @@ export function MenuItem({
       disabled={disabled}
     >
       <span>{children}</span>
-      {hint !== undefined && <kbd>{hint}</kbd>}
+      {hint !== undefined && <kbd aria-hidden="true">{hint}</kbd>}
     </button>
   );
 }

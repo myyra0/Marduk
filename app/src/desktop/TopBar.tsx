@@ -13,6 +13,7 @@ import {
 } from '../data/model';
 import { Dropdown, MenuItem, MenuLabel, MenuSeparator } from '../ui/Dropdown';
 import { Icon } from '../ui/Icon';
+import { useInvalidOverride, fileScopeKey } from './fileConflicts';
 import type { SettingsSection } from './dialogs/SettingsDialog';
 import type { View } from './navigation';
 
@@ -52,6 +53,9 @@ export function TopBar({ data, actions, search, onSearch, selectedCount }: Props
   const deployed = deployedProfile(data);
   const settings = data.settings;
   const compact = settings.compactButtons;
+  const invalidOverride = useInvalidOverride(
+    fileScopeKey(data.activeInstallationId, data.activeProfileId),
+  );
   const isLinux =
     typeof navigator !== 'undefined' &&
     /Linux/i.test(`${navigator.userAgent} ${navigator.platform}`);
@@ -217,9 +221,13 @@ export function TopBar({ data, actions, search, onSearch, selectedCount }: Props
             };
             return (
               <>
-                <MenuItem onClick={() => run(actions.deploy)}>Deploy</MenuItem>
+                <MenuItem disabled={invalidOverride} onClick={() => run(actions.deploy)}>
+                  Deploy
+                </MenuItem>
                 <MenuItem onClick={() => run(actions.restore)}>Restore deployment</MenuItem>
-                <MenuItem onClick={() => run(actions.play)}>Launch game</MenuItem>
+                <MenuItem disabled={invalidOverride} onClick={() => run(actions.play)}>
+                  Launch game
+                </MenuItem>
                 <MenuItem
                   onClick={() =>
                     run(() => toast('Installing external tools is not wired yet.'))
@@ -470,6 +478,7 @@ export function TopBar({ data, actions, search, onSearch, selectedCount }: Props
             type="button"
             className="btn btn--primary"
             aria-label={compact ? 'Play' : undefined}
+            disabled={invalidOverride}
             onClick={actions.play}
           >
             {compact ? <Icon name="play" size={11} /> : 'Play'}

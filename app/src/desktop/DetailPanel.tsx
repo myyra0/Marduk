@@ -1,6 +1,7 @@
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -24,17 +25,22 @@ import type {
 } from '../transport/wire';
 import { Icon } from '../ui/Icon';
 import { StatusDot } from '../ui/Feedback';
-import type { DetailTab } from './navigation';
 import {
+  ConflictSections,
+  conflictedRows,
   FileRowFacts,
-  ModInfoDialog,
+  fileScopeIdentity,
+  fileScopeKey,
   modFileOf,
   originKey,
   originMemberId,
   originName,
   originSource,
+  setInvalidOverrideScope,
   targetRoleLabel,
-} from './dialogs/ModInfoDialog';
+} from './fileConflicts';
+import type { DetailTab } from './navigation';
+import { ModInfoDialog } from './dialogs/ModInfoDialog';
 
 const TABS: Array<{ id: DetailTab; label: string }> = [
   { id: 'plugins', label: 'Plugins' },
@@ -68,14 +74,6 @@ type ExcludedSource = {
   label: string;
 };
 
-function scopeKeyOf(installationId: string, profileId: string): string {
-  return `${installationId}:${profileId}`;
-}
-
-function fileScopeIdentity(scope: FileIndexView['scope']): string {
-  return `${scope.installationId}:${scope.profileId}:${scope.revision}:${scope.indexId}`;
-}
-
 function errorMessage(error: unknown): string {
   return error instanceof Error && error.message.length > 0
     ? error.message
@@ -98,7 +96,7 @@ function useFileIndex(
 ): { state: FileIndexState | null; refresh: () => void } {
   const [state, setState] = useState<FileIndexState | null>(null);
   const sequence = useRef(0);
-  const key = scopeKeyOf(installationId, profileId);
+  const key = fileScopeKey(installationId, profileId);
   const read = api.fileIndex;
 
   const load = useCallback(async () => {
@@ -112,7 +110,7 @@ function useFileIndex(
       if (request !== sequence.current) {
         return;
       }
-      if (scopeKeyOf(view.scope.installationId, view.scope.profileId) !== key) {
+      if (fileScopeKey(view.scope.installationId, view.scope.profileId) !== key) {
         setState({
           key,
           generation,
@@ -131,7 +129,9 @@ function useFileIndex(
     }
   }, [read, installationId, profileId, key, generation]);
 
-  useEffect(() => {
+  // Read during commit rather than after paint, so a refresh is not delayed
+  // past the data update that caused it.
+  useLayoutEffect(() => {
     if (!active || read === undefined || installationId === '' || profileId === '') {
       return;
     }
@@ -158,7 +158,7 @@ export function DetailPanel({
   const { api } = useWorkspace();
   const selected = rows.filter((row) => selectedIds.includes(row.mod.id));
   const profile = activeProfile(data);
-  const selectionKey = scopeKeyOf(data.activeInstallationId, data.activeProfileId);
+  const selectionKey = fileScopeKey(data.activeInstallationId, data.activeProfileId);
   const profileFingerprint =
     profile?.entries
       .map((entry) =>
@@ -169,12 +169,10 @@ export function DetailPanel({
       .join('|') ?? '';
   const [selectionEpoch, setSelectionEpoch] = useState(0);
   const previousSelection = useRef(selectionKey);
-  useEffect(() => {
-    if (previousSelection.current !== selectionKey) {
-      previousSelection.current = selectionKey;
-      setSelectionEpoch((epoch) => epoch + 1);
-    }
-  }, [selectionKey]);
+  if (previousSelection.current !== selectionKey) {
+    previousSelection.current = selectionKey;
+    setSelectionEpoch((epoch) => epoch + 1);
+  }
   const [excludedSources, setExcludedSources] = useState<ExcludedSource[]>([]);
   useEffect(() => {
     setExcludedSources([]);
@@ -199,6 +197,13 @@ export function DetailPanel({
     fileIndexActive &&
     fileIndexSupported &&
     (fileStateCurrent === null || fileStateCurrent.loading);
+  const currentView = fileStateCurrent?.view ?? null;
+  const invalidOverrideScope =
+    currentView !== null && currentView.invalidRules.length > 0 ? selectionKey : null;
+  useEffect(() => {
+    setInvalidOverrideScope(invalidOverrideScope);
+  }, [invalidOverrideScope]);
+  useEffect(() => () => setInvalidOverrideScope(null), []);
 
   return (
     <aside className="detail" aria-label="Mod details">
@@ -234,6 +239,7 @@ export function DetailPanel({
             index={fileStateCurrent?.view ?? null}
             indexError={fileStateCurrent?.error ?? null}
             loading={fileLoading}
+            refresh={refreshFileIndex}
           />
         )}
         {tab === 'plugins' && <PluginsPanel data={data} />}
@@ -266,6 +272,7 @@ function ConflictsPanel({
   index,
   indexError,
   loading,
+  refresh,
 }: {
   data: WorkspaceData;
   row: ModRow | undefined;
@@ -274,6 +281,7 @@ function ConflictsPanel({
   index: FileIndexView | null;
   indexError: string | null;
   loading: boolean;
+  refresh: () => void;
 }) {
   if (selected.length > 1) {
     return (
@@ -321,6 +329,9 @@ function ConflictsPanel({
           <p className="caption">The reviewed file index is unavailable.</p>
         </div>
         <div className="caption" role="alert">{indexError}</div>
+        <button type="button" className="btn btn--sm" onClick={refresh}>
+          Retry
+        </button>
       </div>
     );
   }
@@ -349,11 +360,8 @@ function IndexedConflicts({
   index: FileIndexView;
 }) {
   const memberId = row.mod.id;
-  const involves = (entry: FileIndexView['loose'][number]) =>
-    entry.candidates.length > 1 &&
-    entry.candidates.some((candidate) => originMemberId(candidate) === memberId);
-  const loose = index.loose.filter(involves);
-  const packed = index.packed.filter(involves);
+  const loose = conflictedRows(index.loose, memberId);
+  const packed = conflictedRows(index.packed, memberId);
   const requirements = index.requirements.filter(
     (requirement) => requirement.ownerModId === row.mod.modId,
   );
@@ -377,27 +385,7 @@ function IndexedConflicts({
         </div>
       )}
 
-      {loose.length > 0 && (
-        <section role="region" aria-label="Loose files" className="conflict-section conflict-section--win">
-          <h4 className="section-title">Loose files</h4>
-          {loose.map((entry, position) => (
-            <div key={`${entry.target.role}:${entry.target.path}:${position}`} className="file-conflict file-conflict--win">
-              <FileRowFacts data={data} row={entry} />
-            </div>
-          ))}
-        </section>
-      )}
-
-      {packed.length > 0 && (
-        <section role="region" aria-label="Packed files" className="conflict-section">
-          <h4 className="section-title">Packed files</h4>
-          {packed.map((entry, position) => (
-            <div key={`${entry.target.role}:${entry.target.path}:${position}`} className="file-conflict">
-              <FileRowFacts data={data} row={entry} />
-            </div>
-          ))}
-        </section>
-      )}
+      <ConflictSections data={data} loose={loose} packed={packed} />
 
       {requirements.length > 0 && (
         <section role="region" aria-label="Requirements and warnings" className="stack" style={{ gap: 6 }}>
@@ -735,7 +723,8 @@ function ReviewChange({ data, change }: { data: WorkspaceData; change: FileMutat
     case 'set_exclusion':
       return (
         <div className="caption">
-          {change.excluded ? 'Exclude' : 'Include'} {change.origin.source}
+          {change.excluded ? 'Exclude' : 'Include'} {modLabel(data, change.origin.memberId)} —{' '}
+          {change.origin.source}
         </div>
       );
     case 'set_override':
@@ -795,6 +784,7 @@ function DataPanel({
   useEffect(() => {
     requestToken.current += 1;
     setReview(null);
+    setMutationError(null);
     setBusy(false);
   }, [generation]);
 
@@ -987,36 +977,56 @@ function DataPanel({
     }
   }
 
+  const editDialog =
+    editTarget === null ? null : (
+      <ModInfoDialog
+        data={data}
+        modId={editTarget.memberId}
+        initialTab="files"
+        focusFile={editTarget.source}
+        fileIndex={index ?? undefined}
+        onClose={() => setEditTarget(null)}
+      />
+    );
+
   if (index === null) {
     return (
-      <div className="stack stack--16">
-        <div>
-          <h2>Data</h2>
-        </div>
-        {indexError !== null ? (
-          <div className="caption" role="alert">{indexError}</div>
-        ) : loading ? (
-          <p className="caption">Reading resolved files…</p>
-        ) : (
-          <div className="data-list">
-            {data.dataEntries.map((entry) => (
-              <div key={entry.path} className={`data-row data-row--${entry.kind}`}>
-                <span className="data-row__path" style={{ paddingLeft: entry.depth * 14 }}>
-                  {entry.kind === 'folder' ? (
-                    <Icon name="chevron-down" size={10} style={{ color: 'var(--faint)' }} />
-                  ) : (
-                    <span className="data-row__spacer" />
-                  )}
-                  <code>{entry.path}</code>
-                </span>
-                <span className="caption truncate">
-                  {entry.winner === null ? '' : modLabel(data, entry.winner)}
-                </span>
-              </div>
-            ))}
+      <>
+        <div className="stack stack--16">
+          <div>
+            <h2>Data</h2>
           </div>
-        )}
-      </div>
+          {indexError !== null ? (
+            <>
+              <div className="caption" role="alert">{indexError}</div>
+              <button type="button" className="btn btn--sm" onClick={refresh}>
+                Retry
+              </button>
+            </>
+          ) : loading ? (
+            <p className="caption">Reading resolved files…</p>
+          ) : (
+            <div className="data-list">
+              {data.dataEntries.map((entry) => (
+                <div key={entry.path} className={`data-row data-row--${entry.kind}`}>
+                  <span className="data-row__path" style={{ paddingLeft: entry.depth * 14 }}>
+                    {entry.kind === 'folder' ? (
+                      <Icon name="chevron-down" size={10} style={{ color: 'var(--faint)' }} />
+                    ) : (
+                      <span className="data-row__spacer" />
+                    )}
+                    <code>{entry.path}</code>
+                  </span>
+                  <span className="caption truncate">
+                    {entry.winner === null ? '' : modLabel(data, entry.winner)}
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+        {editDialog}
+      </>
     );
   }
 
@@ -1025,7 +1035,7 @@ function DataPanel({
       <div>
         <h2>Data</h2>
         <p className="caption">
-          Loose file order follows priority; sorting only changes this view.
+          Candidates within a path follow priority; sorting only changes this view.
         </p>
       </div>
 
@@ -1275,16 +1285,7 @@ function DataPanel({
         ))}
       </section>
 
-      {editTarget !== null && (
-        <ModInfoDialog
-          data={data}
-          modId={editTarget.memberId}
-          initialTab="files"
-          focusFile={editTarget.source}
-          fileIndex={index}
-          onClose={() => setEditTarget(null)}
-        />
-      )}
+      {editDialog}
     </div>
   );
 }
