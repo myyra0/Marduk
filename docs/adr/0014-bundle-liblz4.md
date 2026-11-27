@@ -14,8 +14,8 @@ sources under `liblz4/lib/` are BSD-2-Clause; that notice ships as
 `app/src-tauri/resources/licenses/liblz4.txt`. Other files in the vendored `liblz4` tree outside
 `lib/` are GPL-2.0-or-later; the build neither compiles nor ships them. The MIT terms require the
 copyright and permission notice to accompany every copy, so both files are listed in the Tauri
-bundle resources: the desktop bundle carries them, and any distributed CLI artifact must carry
-the same two files.
+bundle resources. Packaged output is not yet inspected (see `docs/m3/limitations.md`); any
+distributed CLI artifact must carry the same two files.
 
 Bundled C is acceptable here because this workspace already compiles C on both first-class
 platforms: `rusqlite` is built with its `bundled` feature, which requires `cc` on Windows and
