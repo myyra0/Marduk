@@ -259,11 +259,66 @@ fn explicit_off_survives_an_ineligible_mod_change() {
 }
 
 #[test]
+fn absent_name_is_not_retained_in_off_rows() {
+    let header = tes4(0, &[]);
+    let plugins = inspect_plugins(
+        &[
+            ("Z.esp", PluginSource::EligibleMod(MemberId::new(1))),
+            ("A.esp", PluginSource::EligibleMod(MemberId::new(2))),
+            ("Off.esp", PluginSource::IneligibleMod(MemberId::new(3))),
+        ]
+        .map(|(name, source)| PluginInput {
+            name,
+            source,
+            header: &header,
+        }),
+    )
+    .unwrap();
+    let implicit = implicit_plugins(b"").unwrap();
+    let current = parse_loadorder(b"*Z.esp\n*Absent.esp\n*A.esp\nOff.esp\n").unwrap();
+    let proposed = propose_order(&current, &plugins, &implicit, &[]).unwrap();
+    assert!(
+        proposed.iter().all(|row| row.name != "Absent.esp"),
+        "a name with no source record must not survive in the proposal: {proposed:?}"
+    );
+}
+
+#[test]
 fn unlisted_candidates_keep_supplied_tie_order() {
     let plugins = mod_plugins(&[("Z.esp", 0, &[]), ("A.esp", 0, &[])]);
     let implicit = implicit_plugins(b"").unwrap();
     let expected = parse_loadorder(b"*Z.esp\n*A.esp\n").unwrap();
     assert_eq!(propose_order(&[], &plugins, &implicit, &[]), Ok(expected));
+}
+
+#[test]
+fn unlisted_tie_ignores_ineligible_predecessor() {
+    let header = tes4(0, &[]);
+    let plugins = inspect_plugins(&[
+        PluginInput {
+            name: "Z.esp",
+            source: PluginSource::IneligibleMod(MemberId::new(1)),
+            header: &header,
+        },
+        PluginInput {
+            name: "A.esp",
+            source: PluginSource::EligibleMod(MemberId::new(2)),
+            header: &header,
+        },
+        PluginInput {
+            name: "Z.esp",
+            source: PluginSource::EligibleMod(MemberId::new(3)),
+            header: &header,
+        },
+    ])
+    .unwrap();
+    let implicit = implicit_plugins(b"").unwrap();
+    let expected = parse_loadorder(b"*A.esp\n*Z.esp\n").unwrap();
+    assert_eq!(
+        propose_order(&[], &plugins, &implicit, &[]),
+        Ok(expected),
+        "an ineligible record must not seed the tie index"
+    );
 }
 
 #[test]
