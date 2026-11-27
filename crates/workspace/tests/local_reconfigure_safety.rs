@@ -46,6 +46,27 @@ fn game_at(root: &Path) -> PathBuf {
     root.to_path_buf()
 }
 
+fn steam_game(client: &Path, library: &Path) -> PathBuf {
+    let steamapps = library.join("steamapps");
+    let game = steamapps.join("common").join("Skyrim Special Edition");
+    game_at(&game);
+    fs::create_dir_all(client.join("steamapps")).unwrap();
+    fs::write(
+        steamapps.join("appmanifest_489830.acf"),
+        r#""AppState" { "appid" "489830" "installdir" "Skyrim Special Edition" }"#,
+    )
+    .unwrap();
+    fs::write(
+        client.join("steamapps/libraryfolders.vdf"),
+        format!(
+            r#""libraryfolders" {{ "0" {{ "path" "{}" }} }}"#,
+            library.to_str().unwrap()
+        ),
+    )
+    .unwrap();
+    game
+}
+
 fn relocate(path: &Path) -> Value {
     json!({ "kind": "relocate", "gameDir": path.to_str().unwrap() })
 }
@@ -373,6 +394,43 @@ fn relocate_preserves_a_backslash_filename() {
         b"slash\n",
         "the source name and bytes are retained"
     );
+}
+
+#[test]
+fn relocate_refuses_a_steam_managed_installation() {
+    let mut suite = Suite::new();
+    let client = suite.temp.path().join("steam");
+    let library = suite.temp.path().join("library");
+    let root = steam_game(&client, &library);
+    let scan = suite
+        .workspace
+        .proof()
+        .scan_installations(&[client])
+        .unwrap();
+    assert_eq!(scan.candidates.len(), 1, "one Steam candidate");
+    let status = ok(
+        &mut suite.workspace,
+        "setup",
+        json!({ "selectionId": scan.candidates[0].selection_id }),
+    );
+    let id = status["installation"]["id"].as_str().unwrap().to_owned();
+    let before = suite.revision(&id);
+
+    let destination = suite.temp.path().join("relocated");
+    let error = support::expect_error(suite.preview(&id, &before, relocate(&destination)));
+    assert_eq!(code(&error), "UnsupportedTarget", "{error}");
+    assert!(
+        !destination.exists(),
+        "a refused Steam relocation creates nothing"
+    );
+    assert_eq!(suite.revision(&id), before);
+
+    // A path-only rebind within the same physical install is unaffected.
+    let rebind = json!({ "kind": "rebind", "gameDir": root.to_str().unwrap() });
+    let preview = expect_ok(suite.preview(&id, &before, rebind));
+    let applied = expect_ok(suite.apply(&id, &plan_id(&preview)));
+    assert_eq!(applied["kind"], json!("rebind"));
+    assert_eq!(applied["at"], json!(before));
 }
 
 #[test]
