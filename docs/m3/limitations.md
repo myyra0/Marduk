@@ -40,10 +40,14 @@ unproven configuration, not a claim of support. Close a row only with the named 
 | B01 enabled ineligible plugin row | residual | an already-enabled ineligible row neither joins the graph nor satisfies masters; it is preserved as supplied | accepted input preservation |
 | B01 `validate_order` tolerates an absent-name row | residual | checking a supplied sequence does not prove every row has facts; checked Apply (B01.3) is the write gate | B01.3 publication |
 | B01 sort tie input order | documented precondition | new candidates take tie indices from the caller’s inventory order; a different order yields a different proposal | caller contract in `propose_order` |
+| B01.3 cross-group sort rules | intended behavior | [MO2-style clamping](../research/m3-loot-rules.md#determinism-and-publication) is silent; regular-before-master rules do not produce a warning or refusal | none planned |
+| B01.3 sort seals | residual | the seals do not fingerprint `Skyrim.ccc`, plugin header bytes or `file_rules.json`; Apply recomputes from current inputs and can proceed after edits that still yield the same rows and seals | accepted for the checked local sort |
+| B01.3 sort verification | Linux only | sort suite results are Linux synthetic evidence; `m3_settings_sort` is Linux-gated and native Skyrim SE publication has not been exercised | Windows verification and an installed-game run |
 | Game archive variants accepted | implemented boundary | indexing covers BSA v104 and v105 (stored/zlib; v105 LZ4 frame) and BA2 v1 GNRL (stored/zlib) and DX10 (stored/zlib). Other BSA/BA2 versions return `UnsupportedVersion`; other BA2 containers `UnsupportedContainer` | widen only with independent frozen specimens |
 | BA2 DX10 texture formats | implemented boundary | only BC1_UNORM (DXT1) with width and height ≤ 16384 is reconstructed as DDS; other header-field variants return `UnsupportedEntry`; non-contiguous or incorrect mip ranges return `CorruptEntry` | per-format frozen specimens and DDS reconstruction rules |
 | Game archive packing | out of scope | B01.2 is read-only; no BSA/BA2 writer, so local pack/unpack is not offered | only with an independent golden parse plus round-trip fixture |
 | Game archive entries feed the index only | implemented boundary | indexing never synthesizes loose-file effect plans from a packed index; deployment still uses loose files or a future adapter | separate packed-source deploy method |
+| B01.3 packed inventory attribution | caller precondition | archive sources are expected under `Data`; flat `PackedEntry` rows have no member/mod attribution, which is retained in `archives`. Rejected sources carry an [`ArchiveDiagnosticReason`][archive-diagnostic] | discovery must supply Data sources and preserve attribution |
 | B01.2 Windows native run | unverified | the LZ4 path uses the `lz4` crate 1.28.1 wrapping liblz4 1.10.0; Linux passed, Windows native build/run is not yet recorded | Windows CI/test-VM evidence |
 | BSA folder-block layout | implemented boundary | folder blocks must be contiguous and in record order; third-party repackers that only honour offsets are refused as `InvalidContainer` | independent repacked specimen that passes the contiguity check |
 | BSA embedded names | implemented boundary | an embedded name must agree with its folder and file records, otherwise the entry is `CorruptEntry` | none planned; disagreement is corruption |
@@ -63,3 +67,5 @@ unproven configuration, not a claim of support. Close a row only with the named 
 
 Windows packaged private-view route and the M3 file-edit/group/conflict suites are recorded in
 `docs/research/m3-start-results.md`; they are not repeated here as claims.
+
+[archive-diagnostic]: ../../crates/workspace/src/file_index.rs#L63

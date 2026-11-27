@@ -14,6 +14,7 @@ or a ruling to remove the remaining metadata workflows from B01.
 | --- | --- | --- |
 | LOOT desktop application | [0.29.2, `0402143e211ee20352c10965fa1a36df5edc63d5`][app]; [source grant][app-source], [GPL text][app-license], [documentation notice][app-notice] | Application source is GPL-3.0-or-later (explicit source grant; the `LICENSE` text and short notice identify v3). GPLv3 can be chosen for compatible reuse. Software redistribution under v3 entails retaining applicable notices and the licence, marking changes, and providing Corresponding Source with object-code distribution as GPLv3 permits. The documentation notice is GFDL-1.3-or-later, no invariant sections or cover texts; reference it, do not import it under GPL. No application code, assets or binary selected. |
 | libloot sorting library | [0.29.7 release, `c242698ea86a382998cd8d1c5329f26aea666867`][lib-release]; [metadata/sorting reference, `34bd01dbd55eb2ba4c0d3976a95a4ab01c1cf2f1`][lib], whose [manifest][lib-manifest] also declares 0.29.7 | GPL-3.0-or-later per manifest. Reference only; no binding, version or features selected as a dependency. Software compatibility does not qualify its dependency tree, ambient inputs or game-specific runtime behaviour. |
+| MO2 plugin relationships | [`fixPluginRelationships`, `4ba22f0`, lines 387–455][mo2-groups] | Behavioral reference only. Marduk uses its Skyrim SE grouping rule and repairs header relationships with the existing sort graph; no MO2 code imported. |
 | Shared masterlist data | [LOOT prelude, `v0.29` at `3ae09f060500468d937f38bf23ffc40b2c950d13`][prelude]; [`LICENSE`][prelude-license] | CC0-1.0, as for the game data below. Common metadata, not a standalone game's list. |
 | Skyrim SE game-specific data | [LOOT Skyrim SE, `v0.29` at `8374f45853188f9fcb2e45c5059ac93386ec5466`][sse]; [`LICENSE`][sse-license] | CC0-1.0. Candidate source for this title only; the branch is a metadata syntax version, not an installation/release identifier. |
 | Other game-specific data (cross-checks, not substitutes) | [`loot/skyrim` `v0.29` at `2d65f851150a155998765446e8c7dc607eb4bd73`][tes5-license]; [`loot/oblivion` `v0.29` at `b3ffc84f6d730f6efb5083448d78611df16e8d78`][tes4-license]; [`loot/fallout4` `v0.29` at `4c7858a84bc65b34904b53c5e6252d3f6f9b1247`][fo4-license]; [`loot/falloutnv` `v0.29` at `79b2bb6db4ce560e8ecd80f66b375618d3e33405`][fnv-license]; [`loot/skyrimvr` `v0.21` at `f4840b450a39494f3c97489157e8ce8ac42d5686`][vr-license] | CC0-1.0 at the linked per-repository licence files. None qualifies as the Skyrim SE source or inherits its metadata syntax or applicability. No verdict for unreviewed games, old revisions or mirrors. |
@@ -82,22 +83,18 @@ background replacement of a selected rule source.
   and resetting to the selected fallback remain distinct.
 - **Edge admission.** [Current `propose_order`][order] uses ASCII
   case-insensitive identities and admits pairs only when both endpoints are
-  eligible candidate rows: disabled rows participate with their existing bits
-  preserved, while absent, stale, ineligible and fixed rows are excluded. A
-  self-pair between candidates is reported as `Cycle`. The adapter should
-  reject malformed/self rules before sorting and admit edges only between
-  known eligible mod rows. Absent, stale or ineligible endpoints make optional
-  `after` rules inapplicable, not missing-master errors. Implicit and mounted
-  entries are fixed: a fixed predecessor for a mod needs no edge; a rule
-  requiring a mod to precede a fixed entry is unsupported. Rules between
-  fixed entries are outside this adapter.
-  Keep TES4 header prerequisites separate. Missing/disabled header
-  masters and actual cycles are proposal errors; rules grant no permission
-  to auto-enable an explicitly disabled plugin.
+  eligible candidates in the same group. Disabled candidates keep their bits;
+  absent, stale, ineligible, implicit and mounted rows are outside the graph.
+  A self-pair between candidates is reported as `Cycle`. TES4 `MAST` edges
+  remain independent of groups. Missing or disabled header masters and
+  cycles block Apply; sorting does not enable an explicitly disabled plugin.
 - **Tie-break.** Current topological sort chooses among ready candidates by
-  `(rank, supplied index, ASCII-folded name)`: full masters, light plugins,
-  then regular plugins; only eligible rows take part, so no stale rank exists.
-  Edges win over rank. Newly eligible candidates take the next supplied
+  `(rank, supplied index, ASCII-folded name)`. Like [MO2][mo2-groups] and the
+  [Skyrim settings writer][skyrim-rules], it ranks `.esm`, `.esl`, and
+  master-flagged plugins above regular plugins. The light flag alone does not
+  move an `.esp` into the master group. MO2 groups first and then repairs
+  relationships; Marduk uses ready-node priority and preserves header edges.
+  Newly eligible candidates take the next supplied
   indices in inventory order and default enabled under existing inventory
   policy, not because of a rule; the proposal should show that change. Same
   reviewed inputs give the same proposal, independent of pair input order.
@@ -111,16 +108,14 @@ background replacement of a selected rule source.
   matching pairs is a valid no-metadata-edge result, not proof of mod
   compatibility.
 - **Checked Apply.** Preview does not publish order or edit the rule file.
-  Recheck the same profile, inventory, variant, current order and rule
-  fingerprint at Apply. Verify admitted constraints against both the
-  proposed order and the effective Skyrim output; refuse a rule the writer
-  cannot represent. [`validate_order`][order] checks header edges, not local
-  pairs, and [`generate_plugins_txt`][skyrim-rules] regroups managed masters
-  ahead of non-masters. A regular-before-master pair can therefore look valid
-  in preview and be lost on serialization if the adapter does not check it.
-  Publish through [checked Workspace settings][settings]; do not change
-  profile loose-file priority/winners. Diagnostics are distinct from Apply
-  and do not authorize a rewrite of selected rule data.
+  Recompute against the current inputs and compare the reviewed seals and
+  rows before publishing. For order compatibility, normalize cross-group
+  pairs to the master-first order rather than refusing the pair. Reject a
+  sequence the writer cannot represent, including a master that requires a
+  regular plugin or a name that changes on round-trip through `loadorder.txt`
+  or the generated `plugins.txt`. The [checked settings path][settings]
+  also reads the live view before publication. Apply changes profile order
+  bytes, not live settings, loose-file priority or selected rule data.
 
 ## Corpus disposition and remaining gates
 
@@ -135,20 +130,16 @@ shipped bytes and digest, CC0 provenance, and exact-game witnesses. For
 now users supply explicit local rule data of their choosing; raw LOOT
 files are not a supported drop-in.
 
-On Linux,
-`cargo test --locked --offline -p marduk-games --test bethesda_content --test skyrim_se`
-passed (12 Bethesda content and 2 Skyrim SE tests). The [synthetic content
-tests][tests] witness pair order, flag ranking, missing/disabled masters,
-cycles and unchanged loose-file winners. To qualify an adapter, freeze
-additional witnesses for input permutation
-and new-name ties; missing/stale/fixed/disabled endpoints; malformed,
-unsupported and wrong-variant data; opposing pairs; a pair invalidated by
-native serialization; preview/failed Apply preserving order bytes;
-source replacement after preview; profile isolation and, if offered,
-empty-override versus reset. Full LOOT parity (conditional metadata,
-groups, overlap and complete diagnostics) and native Skyrim SE
-publication remain unverified; this report is not runtime availability
-evidence.
+Linux synthetic evidence: `cargo test -p marduk-games --locked --test
+bethesda_content --test skyrim_se` (16 + 2 passed) and `cargo test -p
+marduk-workspace --locked --test m3_settings_sort --test m3_archive_inventory`
+(17 + 6 passed). The [content tests][tests] pin light-flagged `.esp` order
+and `.esl`-before-`.esm` rules; the [settings tests][sort-tests] cover
+cross-group clamping, the writer's refusal of malformed relationships and
+names, and byte preservation with a malformed live list. Full LOOT parity
+(conditional metadata, groups, overlap and complete diagnostics) and
+native Skyrim SE publication remain unverified; these runs do not establish
+runtime availability.
 
 [app]: https://github.com/loot/loot/releases/tag/0.29.2
 [app-source]: https://github.com/loot/loot/blob/0402143e211ee20352c10965fa1a36df5edc63d5/src/gui/qt/main.cpp#L1-L19
@@ -157,6 +148,7 @@ evidence.
 [lib-release]: https://github.com/loot/libloot/releases/tag/0.29.7
 [lib]: https://github.com/loot/libloot/tree/34bd01dbd55eb2ba4c0d3976a95a4ab01c1cf2f1
 [lib-manifest]: https://github.com/loot/libloot/blob/34bd01dbd55eb2ba4c0d3976a95a4ab01c1cf2f1/Cargo.toml
+[mo2-groups]: https://github.com/ModOrganizer2/modorganizer/blob/4ba22f0d8b6f9e08e44008b8395cd774551b4ebe/src/pluginlist.cpp#L387-L455
 [prelude]: https://github.com/loot/prelude/tree/3ae09f060500468d937f38bf23ffc40b2c950d13
 [prelude-license]: https://github.com/loot/prelude/blob/3ae09f060500468d937f38bf23ffc40b2c950d13/LICENSE
 [prelude-data]: https://github.com/loot/prelude/blob/3ae09f060500468d937f38bf23ffc40b2c950d13/prelude.yaml
@@ -181,3 +173,4 @@ evidence.
 [skyrim-rules]: ../../crates/games/src/skyrim_se/plugins.rs
 [settings]: ../../crates/workspace/src/settings.rs
 [tests]: ../../crates/games/tests/bethesda_content.rs
+[sort-tests]: ../../crates/workspace/tests/m3_settings_sort.rs

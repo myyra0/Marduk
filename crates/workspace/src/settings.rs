@@ -537,6 +537,16 @@ impl Workspace {
         rules: &[SortRule],
         proposal: &SortProposal,
     ) -> Result<PluginView, WireError> {
+        let mut view = self.plugin_view(installation_id, profile_id)?;
+        let mut live_names = BTreeSet::new();
+        if view
+            .live
+            .entries
+            .iter()
+            .any(|entry| !live_names.insert(entry.name.to_ascii_lowercase()))
+        {
+            return Err(WireError::new(Code::InvalidOrder));
+        }
         let state = self.sort_state(installation_id, profile_id, rules)?;
         if proposal.installation_id != decimal(installation_id)
             || proposal.profile_id != decimal(profile_id)
@@ -563,25 +573,30 @@ impl Workspace {
         if state.entries != proposal.entries {
             return Err(WireError::new(Code::StalePlan));
         }
-        let entries: Vec<PluginEntryArgs> = proposal
+        let entries: Vec<_> = state
             .entries
-            .iter()
-            .map(|row| PluginEntryArgs {
-                name: row.name.clone(),
+            .into_iter()
+            .map(|row| skyrim_se::LoadOrderEntry {
+                name: row.name,
                 enabled: row.enabled,
             })
             .collect();
-        // The reviewed token is also the write seam's current-token guard.
-        self.plugin_edit(
-            installation_id,
-            profile_id,
-            &proposal.profile_token,
-            &entries,
-        )
+        let bytes = skyrim_se::render_loadorder(&entries);
+        self.catalog
+            .write_loadorder(profile_id, &proposal.profile_token, &bytes)
+            .map_err(edit_error)?;
+        view.at = sha256_hex(&bytes);
+        view.profile.retain(|entry| entry.implicit);
+        view.profile
+            .extend(entries.into_iter().map(|entry| PluginEntry {
+                name: entry.name,
+                enabled: entry.enabled,
+                implicit: false,
+            }));
+        Ok(view)
     }
 
-    /// The recomputed proposal state. Proposal and Apply both derive it from
-    /// the same reads, so Apply can attest the reviewed inputs byte for byte.
+    /// Recompute the proposal from current inputs for both Proposal and Apply.
     fn sort_state(
         &mut self,
         installation_id: u64,
@@ -623,8 +638,11 @@ impl Workspace {
                     .into_iter()
                     .filter(|entry| !implicit_keys.contains(&entry.name.to_ascii_lowercase()))
                     .collect();
-                // A proposal is only publishable when the settings writer would
-                // emit the same effective managed sequence.
+                if skyrim_se::parse_loadorder(&skyrim_se::render_loadorder(&entries)).as_ref()
+                    != Ok(&entries)
+                {
+                    return Err(WireError::new(Code::InvalidOrder));
+                }
                 let managed_keys: std::collections::BTreeSet<String> = managed
                     .iter()
                     .map(|plugin| plugin.name.to_ascii_lowercase())
@@ -639,18 +657,27 @@ impl Workspace {
                     &implicit,
                 )
                 .map_err(plugin_error)?;
-                let proposed: Vec<(String, bool)> = entries
+                let text = skyrim_se::decode_cp1252(&generated.bytes).map_err(plugin_error)?;
+                let generated_round_trips =
+                    skyrim_se::parse_loadorder(text.as_bytes()).is_ok_and(|parsed| {
+                        parsed
+                            .iter()
+                            .map(|entry| (entry.name.as_str(), entry.enabled))
+                            .eq(generated
+                                .entries
+                                .iter()
+                                .map(|entry| (entry.name.as_str(), entry.enabled)))
+                    });
+                let proposed = entries
                     .iter()
                     .filter(|entry| managed_keys.contains(&entry.name.to_ascii_lowercase()))
-                    .map(|entry| (entry.name.clone(), entry.enabled))
-                    .collect();
-                let written: Vec<(String, bool)> = generated
+                    .map(|entry| (entry.name.as_str(), entry.enabled));
+                let written = generated
                     .entries
                     .iter()
                     .filter(|entry| managed_keys.contains(&entry.name.to_ascii_lowercase()))
-                    .map(|entry| (entry.name.clone(), entry.enabled))
-                    .collect();
-                if proposed != written {
+                    .map(|entry| (entry.name.as_str(), entry.enabled));
+                if !generated_round_trips || !proposed.eq(written) {
                     return Err(WireError::new(Code::InvalidOrder));
                 }
                 (

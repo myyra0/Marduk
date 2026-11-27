@@ -61,9 +61,11 @@ pub struct PackedEntry {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ArchiveDiagnosticReason {
-    /// A container or version no frozen decoder accepts.
+    /// A container, version or member format the decoder does not support.
     Unsupported,
-    /// An admitted container whose header, extent or compression failed.
+    /// The archive exceeded a caller-supplied decoder limit.
+    LimitExceeded,
+    /// Other indexing failures, including invalid extents, unsafe names or I/O.
     Corrupt,
 }
 
@@ -87,9 +89,8 @@ pub struct ArchiveInventoryView {
 /// Index reviewed game archives into a packed inventory.
 ///
 /// BSA/BA2 entries are surfaced as packed sources only. No function in this
-/// module turns a packed index into a loose-file effect plan. An unsupported
-/// or corrupt archive is reported as a diagnostic and the other archives stay
-/// in the inventory.
+/// module turns a packed index into a loose-file effect plan. Failed sources
+/// produce diagnostics in source order without removing successful sources.
 pub fn game_archive_inventory(
     sources: &[ArchiveSource<'_>],
     limits: ArchiveLimits,
@@ -118,17 +119,22 @@ pub fn game_archive_inventory(
                     entries,
                 });
             }
-            Err(GameArchiveError::UnsupportedVersion { .. })
-            | Err(GameArchiveError::Archive(ArchiveError::UnsupportedContainer)) => {
+            Err(error) => {
+                let reason = match error {
+                    GameArchiveError::UnsupportedVersion { .. }
+                    | GameArchiveError::Archive(
+                        ArchiveError::UnsupportedContainer | ArchiveError::UnsupportedEntry { .. },
+                    ) => ArchiveDiagnosticReason::Unsupported,
+                    GameArchiveError::Archive(ArchiveError::LimitExceeded { .. }) => {
+                        ArchiveDiagnosticReason::LimitExceeded
+                    }
+                    _ => ArchiveDiagnosticReason::Corrupt,
+                };
                 view.diagnostics.push(ArchiveDiagnostic {
                     archive: source.archive.clone(),
-                    reason: ArchiveDiagnosticReason::Unsupported,
+                    reason,
                 });
             }
-            Err(_) => view.diagnostics.push(ArchiveDiagnostic {
-                archive: source.archive.clone(),
-                reason: ArchiveDiagnosticReason::Corrupt,
-            }),
         }
     }
     view

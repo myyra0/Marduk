@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::super::extension;
-use super::{super::LoadOrderEntry, InspectedPlugin, PluginSource};
+use super::super::{LoadOrderEntry, has_master_extension, is_master_plugin};
+use super::{InspectedPlugin, PluginSource};
 
 /// A precedence rule from caller-selected local data.
 #[derive(Debug, PartialEq, Eq)]
@@ -94,15 +94,12 @@ struct Row<'a> {
 
 impl Row<'_> {
     fn rank(&self) -> u8 {
-        let extension = extension(&self.plugin.name);
-        let facts = self.plugin.facts.as_ref();
-        if extension == "esl" || facts.is_some_and(|facts| facts.esl) {
-            1
-        } else if extension == "esm" || facts.is_some_and(|facts| facts.master) {
-            0
-        } else {
-            2
-        }
+        let name = &self.plugin.name;
+        let master = self.plugin.facts.as_ref().map_or_else(
+            || has_master_extension(name),
+            |facts| is_master_plugin(name, facts),
+        );
+        u8::from(!master)
     }
 }
 
@@ -186,10 +183,7 @@ pub fn propose_order(
         })
         .collect();
     let mut edges = check_masters(&candidates, &universe)?;
-    // Both endpoints must be candidates. A rule naming a fixed or absent row
-    // could otherwise influence order through a row the graph does not own.
-    // A rule spanning rank groups is clamped by the rank ordering instead, as
-    // masters and light plugins load above regular plugins regardless of rules.
+    // Rules cannot order fixed rows or override the writer's master grouping.
     let groups: BTreeMap<&str, u8> = candidates
         .iter()
         .map(|row| (row.key.as_str(), row.rank()))

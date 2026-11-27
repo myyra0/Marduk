@@ -56,6 +56,14 @@ pub struct PluginFacts {
     pub masters: Vec<String>,
 }
 
+pub(crate) fn is_master_plugin(name: &str, facts: &PluginFacts) -> bool {
+    facts.master || has_master_extension(name)
+}
+
+pub(crate) fn has_master_extension(name: &str) -> bool {
+    matches!(extension(name).as_str(), "esm" | "esl")
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ManagedPlugin {
     pub name: String,
@@ -245,10 +253,7 @@ pub fn generate_plugins_txt(
             .get(&plugin.name.to_ascii_lowercase())
             .map_or(true, |entry| entry.enabled)
     };
-    let is_master = |plugin: &ManagedPlugin| {
-        let extension = extension(&plugin.name);
-        extension == "esm" || extension == "esl" || plugin.facts.master
-    };
+    let is_master = |plugin: &ManagedPlugin| is_master_plugin(&plugin.name, &plugin.facts);
 
     // A reviewed order that puts a listed dependent above its listed master is
     // refused; grouping is not permission to hoist an authored order.
@@ -352,7 +357,7 @@ pub fn generate_plugins_txt(
         if load_by_key.contains_key(&key) {
             continue;
         }
-        if extension(&entry.name) == "esm" || extension(&entry.name) == "esl" {
+        if has_master_extension(&entry.name) {
             live_masters.push(entry.clone());
         } else {
             live_non_masters.push(entry.clone());
@@ -459,10 +464,7 @@ pub fn effective_plugins(
             .get(&plugin.name.to_ascii_lowercase())
             .map_or(true, |entry| entry.enabled)
     };
-    let is_master = |plugin: &ManagedPlugin| {
-        let extension = extension(&plugin.name);
-        extension == "esm" || extension == "esl" || plugin.facts.master
-    };
+    let is_master = |plugin: &ManagedPlugin| is_master_plugin(&plugin.name, &plugin.facts);
 
     let mut rows: Vec<EffectivePlugin> = implicit
         .iter()
