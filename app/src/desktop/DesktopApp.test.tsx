@@ -274,8 +274,8 @@ async function renderFileWorkspace(options: {
         candidates: [packedSingle], winner: packedSingle, warningSuppressed: false,
       }] : [],
       requirements: [
-        { ownerModId: winner.modId, requiredModId: '9007199254741023', satisfied: false, warning: true },
-        { ownerModId: winner.modId, requiredModId: '9007199254741025', satisfied: false, warning: false },
+        { ownerModId: winner.modId, requiredModId: '9007199254741023', satisfied: false, warning: base!.enabled === true },
+        { ownerModId: winner.modId, requiredModId: loser.modId, satisfied: weather!.enabled === true, warning: base!.enabled === true && !weather!.enabled },
       ],
       invalidRules: isBlocked() ? [blocked] : [],
       ...(options.reviewBoundary === 'exclusion' && { excluded: excluded ? [{ target: fileTarget, origin: loser }] : [] }),
@@ -462,10 +462,8 @@ describe('desktop file workspace', () => {
     expect(winning).toHaveTextContent(/los(?:er|ing).*Weather overhaul/i);
     expect(winning).toHaveTextContent(loser.source);
     const requirements = within(conflicts).getByRole('region', { name: /requirements/i });
-    expect(requirements).toHaveTextContent(/missing/i);
-    expect(requirements).toHaveTextContent('9007199254741023');
-    expect(requirements).toHaveTextContent('9007199254741025');
-    expect(requirements).toHaveTextContent(/warning suppressed/i);
+    expect(requirements).toHaveTextContent(/missing required mod\s*9007199254741023\s*warning shown/i);
+    expect(requirements).toHaveTextContent(/missing required mod\s*9007199254741025\s*warning suppressed/i);
     expect(calls.filter(([command]) => command === 'file_index')).toEqual([indexCall]);
     expect(calls.some(([command]) => command === 'deploy_preview')).toBe(false);
   });
@@ -629,15 +627,15 @@ describe('file workspace review boundaries', () => {
     expect(calls.filter(([command]) => command === 'file_index')).toHaveLength(1);
   });
 
-  it('labels a shown requirement warning without inferring suppression from warning false', async () => {
+  it('shows a missing requirement warning without labeling a met requirement as suppressed', async () => {
     const { user } = await renderFileWorkspace({ reviewBoundary: 'race' });
     await within(dataPanel()).findByRole('region', { name: 'Loose files' });
     await user.click(screen.getByRole('option', { name: /Base textures/i }));
     await user.click(tab('Conflicts'));
     const requirements = await screen.findByRole('region', { name: /requirements/i });
-    expect(requirements).toHaveTextContent(/9007199254741023\s*warning shown/i);
-    expect(requirements).toHaveTextContent(/missing required mod\s*9007199254741025/i);
-    expect(requirements).not.toHaveTextContent(/9007199254741025\s*warning suppressed/i);
+    expect(requirements).toHaveTextContent(/missing required mod\s*9007199254741023\s*warning shown/i);
+    expect(requirements).toHaveTextContent(/met required mod\s*9007199254741003/i);
+    expect(requirements).not.toHaveTextContent(/warning suppressed/i);
   });
 
   it('describes path sorting as display-only, separate from deployment priority', async () => {
