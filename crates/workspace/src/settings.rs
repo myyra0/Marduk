@@ -618,17 +618,52 @@ impl Workspace {
 
         let proposed = propose_order(&loadorder, &inspected, &implicit, &order_rules(rules));
         let (entries, diagnostics) = match proposed {
-            Ok(entries) => (
-                entries
+            Ok(entries) => {
+                let entries: Vec<skyrim_se::LoadOrderEntry> = entries
                     .into_iter()
                     .filter(|entry| !implicit_keys.contains(&entry.name.to_ascii_lowercase()))
-                    .map(|entry| SortRow {
-                        name: entry.name,
-                        enabled: entry.enabled,
-                    })
-                    .collect(),
-                Vec::new(),
-            ),
+                    .collect();
+                // A proposal is only publishable when the settings writer would
+                // emit the same effective managed sequence.
+                let managed_keys: std::collections::BTreeSet<String> = managed
+                    .iter()
+                    .map(|plugin| plugin.name.to_ascii_lowercase())
+                    .collect();
+                let generated = skyrim_se::generate_plugins_txt(
+                    &entries,
+                    &managed,
+                    &skyrim_se::LivePlugins {
+                        entries: Vec::new(),
+                        ignored: Vec::new(),
+                    },
+                    &implicit,
+                )
+                .map_err(plugin_error)?;
+                let proposed: Vec<(String, bool)> = entries
+                    .iter()
+                    .filter(|entry| managed_keys.contains(&entry.name.to_ascii_lowercase()))
+                    .map(|entry| (entry.name.clone(), entry.enabled))
+                    .collect();
+                let written: Vec<(String, bool)> = generated
+                    .entries
+                    .iter()
+                    .filter(|entry| managed_keys.contains(&entry.name.to_ascii_lowercase()))
+                    .map(|entry| (entry.name.clone(), entry.enabled))
+                    .collect();
+                if proposed != written {
+                    return Err(WireError::new(Code::InvalidOrder));
+                }
+                (
+                    entries
+                        .into_iter()
+                        .map(|entry| SortRow {
+                            name: entry.name,
+                            enabled: entry.enabled,
+                        })
+                        .collect(),
+                    Vec::new(),
+                )
+            }
             Err(OrderError::MissingMaster { plugin, master }) => (
                 unchanged_rows(&loadorder, &implicit_keys),
                 vec![SortDiagnostic::MissingMaster { plugin, master }],
