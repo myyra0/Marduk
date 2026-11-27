@@ -29,15 +29,23 @@ pub struct InspectedPlugin {
     pub facts: Option<PluginFacts>,
 }
 
+/// Report every supplied source record. Mounted vanilla and DLC rows and
+/// eligible mods carry header facts; an ineligible mod is not a candidate and
+/// its header is not read.
 pub fn inspect_plugins(inputs: &[PluginInput<'_>]) -> Result<Vec<InspectedPlugin>, PluginError> {
     inputs
         .iter()
-        .filter(|input| matches!(input.source, PluginSource::EligibleMod(_)))
         .map(|input| {
+            let facts = match input.source {
+                PluginSource::IneligibleMod(_) => None,
+                PluginSource::Vanilla | PluginSource::Dlc | PluginSource::EligibleMod(_) => {
+                    Some(read_plugin_facts(input.header)?)
+                }
+            };
             Ok(InspectedPlugin {
                 name: input.name.to_owned(),
                 source: input.source,
-                facts: Some(read_plugin_facts(input.header)?),
+                facts,
             })
         })
         .collect()

@@ -1,4 +1,6 @@
-use super::{super::LoadOrderEntry, InspectedPlugin};
+use std::collections::{BTreeMap, BTreeSet};
+
+use super::{super::LoadOrderEntry, InspectedPlugin, PluginSource};
 
 /// A precedence rule from caller-selected local data.
 #[derive(Debug, PartialEq, Eq)]
@@ -14,22 +16,343 @@ pub enum OrderError {
     InvalidOrder,
 }
 
+/// The plugin identities an order is checked against. Implicit and mounted
+/// entries load before every profile row and never become editable rows.
+struct Universe<'a> {
+    implicit: BTreeSet<String>,
+    mounted: BTreeSet<String>,
+    eligible: BTreeMap<String, &'a InspectedPlugin>,
+}
+
+impl<'a> Universe<'a> {
+    fn new(plugins: &'a [InspectedPlugin], implicit: &[String]) -> Self {
+        let implicit = implicit.iter().map(|name| key(name)).collect();
+        let mut mounted = BTreeSet::new();
+        let mut eligible = BTreeMap::new();
+        for plugin in plugins {
+            match plugin.source {
+                PluginSource::Vanilla | PluginSource::Dlc => {
+                    mounted.insert(key(&plugin.name));
+                }
+                PluginSource::EligibleMod(_) => {
+                    eligible.insert(key(&plugin.name), plugin);
+                }
+                PluginSource::IneligibleMod(_) => {}
+            }
+        }
+        Self {
+            implicit,
+            mounted,
+            eligible,
+        }
+    }
+
+    /// Classify one master name for an enabled dependent.
+    fn resolve(&self, master: &str) -> Master<'_> {
+        let master = key(master);
+        if self.implicit.contains(&master) || self.mounted.contains(&master) {
+            Master::Loaded
+        } else if let Some(plugin) = self.eligible.get(&master) {
+            Master::Mod(plugin)
+        } else {
+            Master::Missing
+        }
+    }
+}
+
+enum Master<'a> {
+    Loaded,
+    Mod(&'a InspectedPlugin),
+    Missing,
+}
+
+/// One profile row taking part in sorting, with its canonical plugin facts.
+struct Row<'a> {
+    key: String,
+    name: String,
+    enabled: bool,
+    /// Position in the supplied sequence, used as the stable tie-break.
+    index: usize,
+    plugin: Option<&'a InspectedPlugin>,
+}
+
+impl Row<'_> {
+    fn rank(&self) -> u8 {
+        let Some(plugin) = self.plugin else {
+            // A stale row has no header evidence: keep it after known plugins.
+            return 3;
+        };
+        let extension = extension(&plugin.name);
+        let facts = plugin.facts.as_ref();
+        if extension == "esl" || facts.is_some_and(|facts| facts.esl) {
+            1
+        } else if extension == "esm" || facts.is_some_and(|facts| facts.master) {
+            0
+        } else {
+            2
+        }
+    }
+}
+
 /// Propose profile rows without publishing. `implicit` is from the reviewed
-/// installation's settings, not another install's live plugin list.
+/// installation's settings, not another install's live plugin list. The result
+/// is a new sequence; the caller's rows are never mutated.
 pub fn propose_order(
-    _current: &[LoadOrderEntry],
-    _plugins: &[InspectedPlugin],
-    _implicit: &[String],
-    _rules: &[OrderRule],
+    current: &[LoadOrderEntry],
+    plugins: &[InspectedPlugin],
+    implicit: &[String],
+    rules: &[OrderRule],
 ) -> Result<Vec<LoadOrderEntry>, OrderError> {
-    Err(OrderError::InvalidOrder)
+    let universe = Universe::new(plugins, implicit);
+    let mut rows: Vec<Row<'_>> = Vec::new();
+    let mut seen_keys = BTreeSet::new();
+    let mut row_keys = BTreeSet::new();
+    for (index, entry) in current.iter().enumerate() {
+        let entry_key = key(&entry.name);
+        if universe.implicit.contains(&entry_key) {
+            continue;
+        }
+        if !seen_keys.insert(entry_key.clone()) {
+            return Err(OrderError::InvalidOrder);
+        }
+        let row = match universe.eligible.get(&entry_key) {
+            Some(plugin) => Row {
+                key: entry_key,
+                name: plugin.name.clone(),
+                enabled: entry.enabled,
+                index,
+                plugin: Some(plugin),
+            },
+            // Mounted or ineligible sources are not editable mod rows.
+            None if plugins.iter().any(|p| key(&p.name) == entry_key) => continue,
+            None => Row {
+                key: entry_key,
+                name: entry.name.clone(),
+                enabled: entry.enabled,
+                index,
+                plugin: None,
+            },
+        };
+        row_keys.insert(row.key.clone());
+        rows.push(row);
+    }
+
+    // Newly available mod candidates join the proposed order enabled, matching
+    // how an absent managed plugin is treated by plugin generation.
+    for (offset, plugin) in universe.eligible.values().enumerate() {
+        let plugin_key = key(&plugin.name);
+        if universe.implicit.contains(&plugin_key) || !seen_keys.insert(plugin_key.clone()) {
+            continue;
+        }
+        row_keys.insert(plugin_key.clone());
+        rows.push(Row {
+            key: plugin_key,
+            name: plugin.name.clone(),
+            enabled: true,
+            index: current.len() + offset,
+            plugin: Some(plugin),
+        });
+    }
+
+    let mut edges = check_masters(&rows, &universe)?;
+    for rule in rules {
+        let before = key(&rule.before);
+        let after = key(&rule.after);
+        if before != after && row_keys.contains(&before) && row_keys.contains(&after) {
+            edges.push((before, after));
+        }
+    }
+    if let Some(plugins) = find_cycle(&rows, &edges) {
+        return Err(OrderError::Cycle { plugins });
+    }
+    topological(&rows, &edges).map(|rows| {
+        rows.into_iter()
+            .map(|row| LoadOrderEntry {
+                name: row.name.clone(),
+                enabled: row.enabled,
+            })
+            .collect()
+    })
 }
 
 /// Check an order as supplied, before the separate checked settings Apply.
 pub fn validate_order(
-    _order: &[LoadOrderEntry],
-    _plugins: &[InspectedPlugin],
-    _implicit: &[String],
+    order: &[LoadOrderEntry],
+    plugins: &[InspectedPlugin],
+    implicit: &[String],
 ) -> Result<(), OrderError> {
-    Err(OrderError::InvalidOrder)
+    let universe = Universe::new(plugins, implicit);
+    let mut rows: Vec<Row<'_>> = Vec::new();
+    let mut seen = BTreeSet::new();
+    for (index, entry) in order.iter().enumerate() {
+        let entry_key = key(&entry.name);
+        if universe.implicit.contains(&entry_key) || !seen.insert(entry_key.clone()) {
+            return Err(OrderError::InvalidOrder);
+        }
+        rows.push(Row {
+            key: entry_key.clone(),
+            name: entry.name.clone(),
+            enabled: entry.enabled,
+            index,
+            plugin: universe.eligible.get(&entry_key).copied(),
+        });
+    }
+
+    let edges = check_masters(&rows, &universe)?;
+    if let Some(plugins) = find_cycle(&rows, &edges) {
+        return Err(OrderError::Cycle { plugins });
+    }
+    let position: BTreeMap<&str, usize> = rows
+        .iter()
+        .enumerate()
+        .map(|(index, row)| (row.key.as_str(), index))
+        .collect();
+    for (master, dependent) in &edges {
+        if position.get(master.as_str()) >= position.get(dependent.as_str()) {
+            return Err(OrderError::InvalidOrder);
+        }
+    }
+    Ok(())
+}
+
+/// Verify every enabled row's header masters are loaded and enabled, returning
+/// the master -> dependent edges among editable rows.
+fn check_masters<'a>(
+    rows: &[Row<'a>],
+    universe: &Universe<'a>,
+) -> Result<Vec<(String, String)>, OrderError> {
+    let by_key: BTreeMap<&str, &Row<'_>> = rows.iter().map(|row| (row.key.as_str(), row)).collect();
+    let mut edges = Vec::new();
+    for row in rows.iter().filter(|row| row.enabled) {
+        let Some(plugin) = row.plugin else {
+            continue;
+        };
+        let Some(facts) = plugin.facts.as_ref() else {
+            continue;
+        };
+        for master in &facts.masters {
+            match universe.resolve(master) {
+                Master::Loaded => {}
+                Master::Missing => {
+                    return Err(OrderError::MissingMaster {
+                        plugin: row.name.clone(),
+                        master: master.clone(),
+                    });
+                }
+                Master::Mod(master_plugin) => {
+                    let master_key = key(&master_plugin.name);
+                    let Some(master_row) = by_key.get(master_key.as_str()) else {
+                        return Err(OrderError::MissingMaster {
+                            plugin: row.name.clone(),
+                            master: master.clone(),
+                        });
+                    };
+                    if !master_row.enabled {
+                        return Err(OrderError::MissingMaster {
+                            plugin: row.name.clone(),
+                            master: master.clone(),
+                        });
+                    }
+                    edges.push((master_key, row.key.clone()));
+                }
+            }
+        }
+    }
+    Ok(edges)
+}
+
+/// Every row that lies on a cycle, using canonical plugin names.
+fn find_cycle(rows: &[Row<'_>], edges: &[(String, String)]) -> Option<Vec<String>> {
+    let mut adjacency: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    for (from, to) in edges {
+        adjacency
+            .entry(from.as_str())
+            .or_default()
+            .push(to.as_str());
+    }
+    let cyclic: Vec<String> = rows
+        .iter()
+        .filter(|row| reaches(&adjacency, &row.key, &row.key))
+        .map(|row| row.name.clone())
+        .collect();
+    (!cyclic.is_empty()).then_some(cyclic)
+}
+
+/// Whether `start` can reach `target` by following at least one edge.
+fn reaches(adjacency: &BTreeMap<&str, Vec<&str>>, start: &str, target: &str) -> bool {
+    let mut stack: Vec<&str> = adjacency.get(start).cloned().unwrap_or_default();
+    let mut visited = BTreeSet::new();
+    while let Some(node) = stack.pop() {
+        if node == target {
+            return true;
+        }
+        if visited.insert(node) {
+            if let Some(next) = adjacency.get(node) {
+                stack.extend(next.iter().copied());
+            }
+        }
+    }
+    false
+}
+
+/// Stable sort: masters first (full masters before light ones), then regular
+/// plugins. Ties keep the supplied sequence; explicit edges win.
+fn topological<'a>(
+    rows: &'a [Row<'a>],
+    edges: &[(String, String)],
+) -> Result<Vec<&'a Row<'a>>, OrderError> {
+    let mut indegree: BTreeMap<&str, usize> =
+        rows.iter().map(|row| (row.key.as_str(), 0)).collect();
+    let mut adjacency: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    for (from, to) in edges {
+        if !indegree.contains_key(from.as_str()) || !indegree.contains_key(to.as_str()) {
+            continue;
+        }
+        *indegree.get_mut(to.as_str()).expect("checked above") += 1;
+        adjacency
+            .entry(from.as_str())
+            .or_default()
+            .push(to.as_str());
+    }
+
+    let mut ready: BTreeSet<(u8, usize, &str)> = rows
+        .iter()
+        .filter(|row| indegree[row.key.as_str()] == 0)
+        .map(|row| (row.rank(), row.index, row.key.as_str()))
+        .collect();
+    let mut ordered = Vec::with_capacity(rows.len());
+    while let Some(&entry) = ready.iter().next() {
+        ready.remove(&entry);
+        let node = entry.2;
+        let row = rows
+            .iter()
+            .find(|row| row.key == node)
+            .ok_or(OrderError::InvalidOrder)?;
+        ordered.push(row);
+        for next in adjacency.get(node).cloned().unwrap_or_default() {
+            let remaining = indegree.get_mut(next).ok_or(OrderError::InvalidOrder)?;
+            *remaining -= 1;
+            if *remaining == 0 {
+                let next_row = rows
+                    .iter()
+                    .find(|row| row.key == next)
+                    .ok_or(OrderError::InvalidOrder)?;
+                ready.insert((next_row.rank(), next_row.index, next_row.key.as_str()));
+            }
+        }
+    }
+    if ordered.len() != rows.len() {
+        return Err(OrderError::InvalidOrder);
+    }
+    Ok(ordered)
+}
+
+fn key(name: &str) -> String {
+    name.to_ascii_lowercase()
+}
+
+fn extension(name: &str) -> String {
+    name.rsplit_once('.')
+        .map(|(_, extension)| extension.to_ascii_lowercase())
+        .unwrap_or_default()
 }
