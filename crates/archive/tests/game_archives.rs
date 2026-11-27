@@ -214,6 +214,15 @@ fn dx10() -> Vec<u8> {
     out
 }
 
+/// Patch the DXGI format byte and the cubemap field of the single texture
+/// record. Both sit in the 24-byte record that starts after the 24-byte header.
+fn dx10_texture(dxgi: u8, cubemap: u16) -> Vec<u8> {
+    let mut bytes = dx10();
+    bytes[45] = dxgi;
+    bytes[46..48].copy_from_slice(&cubemap.to_le_bytes());
+    bytes
+}
+
 fn expected_dds() -> Vec<u8> {
     let mut expected = b"DDS ".to_vec();
     // DDS_HEADER (including DDS_PIXELFORMAT), then DDS_HEADER_DXT10.
@@ -338,6 +347,22 @@ fn ba2_v1_dx10_reassembles_exact_dds_in_mip_order() {
         Cursor::new(dx10()),
         GameArchiveFormat::Ba2Texture { version: 1 },
         &[("textures/oracle/check.dds", 172, &expected_dds())],
+    );
+}
+
+#[test]
+fn ba2_dx10_cubemap_is_unsupported() {
+    assert_eq!(
+        index_error(dx10_texture(71, 0x0800)),
+        Some(ArchiveError::UnsupportedEntry { index: 0 }.into())
+    );
+}
+
+#[test]
+fn ba2_dx10_non_bc1_format_is_unsupported() {
+    assert_eq!(
+        index_error(dx10_texture(98, 0)),
+        Some(ArchiveError::UnsupportedEntry { index: 0 }.into())
     );
 }
 
@@ -544,6 +569,61 @@ fn bsa105_rejects_codec_failure_within_a_valid_extent() {
         Err(ArchiveError::CorruptEntry { index: 0 }.into())
     );
     assert!(out.is_empty());
+}
+
+#[test]
+fn bsa105_rejects_truncated_lz4_frame() {
+    // The trailing four zero bytes are the frame end mark. The block still
+    // expands to the declared 72 bytes, so only the bounded read can see it.
+    let truncated = &BSA_LZ4[..BSA_LZ4.len() - 4];
+    let mut input = Cursor::new(bsa105(truncated));
+    let archive = indexed(&mut input);
+    let mut out = Vec::new();
+    assert_eq!(
+        archive.copy_entry(&mut input, 0, &mut out),
+        Err(ArchiveError::CorruptEntry { index: 0 }.into())
+    );
+    assert!(out.len() <= 72);
+}
+
+#[test]
+fn bsa_limits_are_enforced() {
+    let bytes = bsa104();
+    for (kind, limits) in [
+        (
+            LimitKind::Entries,
+            ArchiveLimits {
+                max_entries: 1,
+                ..M1_ZIP_LIMITS
+            },
+        ),
+        (
+            LimitKind::FileBytes,
+            ArchiveLimits {
+                max_file_bytes: 17,
+                ..M1_ZIP_LIMITS
+            },
+        ),
+        (
+            LimitKind::DirectoryBytes,
+            ArchiveLimits {
+                max_directory_bytes: 81,
+                ..M1_ZIP_LIMITS
+            },
+        ),
+        (
+            LimitKind::TotalBytes,
+            ArchiveLimits {
+                max_total_bytes: 22,
+                ..M1_ZIP_LIMITS
+            },
+        ),
+    ] {
+        assert_eq!(
+            index_game_archive(Cursor::new(&bytes), limits).err(),
+            Some(ArchiveError::LimitExceeded { kind }.into())
+        );
+    }
 }
 
 #[test]
