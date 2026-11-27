@@ -353,7 +353,7 @@ fn ba2_v1_dx10_reassembles_exact_dds_in_mip_order() {
 #[test]
 fn ba2_dx10_cubemap_is_unsupported() {
     assert_eq!(
-        index_error(dx10_texture(71, 0x0800)),
+        index_error(dx10_texture(71, 0x0108)),
         Some(ArchiveError::UnsupportedEntry { index: 0 }.into())
     );
 }
