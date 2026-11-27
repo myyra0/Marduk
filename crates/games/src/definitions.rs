@@ -292,9 +292,11 @@ pub enum DefinitionError {
     AbsolutePath,
     /// A declared path contains a parent component.
     ParentTraversal,
-    /// The executable names a command interpreter, script or dynamic library.
+    /// The executable names a command interpreter, script or dynamic library,
+    /// or, on the Windows route, does not name a `.exe`.
     EmbeddedCommand,
-    /// A store identity or transport reaches outside the local filesystem.
+    /// A store identity is empty, over-long, malformed, or reaches outside the
+    /// local filesystem.
     RemoteTransport,
     /// The document tries to inherit fields or identity from another one.
     InheritedDefinition,

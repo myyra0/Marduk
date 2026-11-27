@@ -5,7 +5,7 @@ Progress and rulings only. Proof lives in the frozen tests and the linked
 
 | Task | Status | Predecessor | Oracle | Worker | Verification |
 |---|---|---|---|---|---|
-| G02.1 | Implemented; accepted pending final review (`2883e0a`, empty-executable fix in `fix: refuse empty definition executables`) | `0dbd9f4` | `579a979` `test: freeze local game definitions` sha256 `28d5c274…f280fcff`; `576f05c` `test: pin strict definition refusals`; `a5e91f3` `test: cover definition route and token edges` sha256 `5dca38f7…2fbce91` | `opencode-go/deepseek-v4.1-flash#high` (`a43fa8a` implementation, `2883e0a` review fixes, follow-up fix) | `crates/games/tests/local_definitions.rs`; `crates/games/tests/local_definitions_strict.rs` |
+| G02.1 | Accepted (`2883e0a` review fixes; `704ff7e` empty-executable fix) | `0dbd9f4` | `579a979` `test: freeze local game definitions` sha256 `28d5c274…f280fcff`; `576f05c` `test: pin strict definition refusals`; `a5e91f3` `test: cover definition route and token edges` sha256 `5dca38f7…2fbce91` | `opencode-go/deepseek-v4.1-flash#high` (`a43fa8a` implementation, `2883e0a` review fixes, `704ff7e` closure) | `crates/games/tests/local_definitions.rs`; `crates/games/tests/local_definitions_strict.rs` |
 
 ## G02.1 review outcome and residuals
 
@@ -26,9 +26,10 @@ Progress and rulings only. Proof lives in the frozen tests and the linked
   refuses known interpreter names and script/library extensions, not the
   absence of arguments.
 - Native limitation: only the executable's final component is normalized and
-  checked. Non-final components are not `RelativePath`-validated, but the
-  executable resolves only beneath the installation root.
-- Final independent review is pending; no reviewer verdict is recorded here.
+  checked. Non-final components are not `RelativePath`-validated. No resolver
+  consumes the executable yet; a future launch path must resolve it beneath the
+  installation root.
+- Accepted after independent review (closure review: no blocking findings).
 
 ## G02.1 dependency decision
 
