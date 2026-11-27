@@ -290,7 +290,7 @@ fn toml_string(value: &str) -> String {
 }
 
 /// A profile name is display text only. It is never used to derive a path.
-pub(crate) fn validate_name(raw: &str) -> Result<(), ()> {
+pub fn validate_name(raw: &str) -> Result<(), ()> {
     let trimmed = raw.trim();
     if trimmed.is_empty() || trimmed.len() > 120 || trimmed.chars().any(char::is_control) {
         return Err(());

@@ -11,3 +11,4 @@ pub mod profile_groups;
 mod schema;
 
 pub use library::Catalog;
+pub use profile_files::validate_name;

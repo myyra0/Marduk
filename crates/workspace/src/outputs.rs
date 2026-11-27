@@ -1,15 +1,12 @@
 //! Captured local output review and promotion.
 //!
 //! Capture owns the bytes a managed launch wrote into the launching profile's
-//! output role; promotion copies one recorded file into a named mod or a new
-//! mod. Promotion is a separate reviewed operation: it never runs capture or
-//! view teardown, and it never removes the captured source.
+//! output role; promotion copies one recorded data file into a named mod or a
+//! new mod. Promotion is a separate reviewed operation: it never runs capture
+//! or view teardown, and it never removes the captured source.
 //!
-//! Output identity is `(launchId, owner profile, role, relative path, native
-//! identity, digest)`. Ownership comes from the recorded launch and its
-//! reviewed output root, never from comparing files under another profile.
-//!
-//! `docs/contracts/m2-deployment-and-launch.md` owns the wire behavior.
+//! `docs/contracts/m2-deployment-and-launch.md` owns the wire behavior, capture
+//! identity and ownership rules.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -231,9 +228,6 @@ impl Workspace {
         }
         let relative =
             RelativePath::parse(&capture.path).map_err(|_| WireError::new(Code::InvalidPath))?;
-        if relative.as_str() != capture.path {
-            return Err(WireError::new(Code::InvalidPath));
-        }
         let destination = match args.target {
             OutputPromoteTarget::Existing { member_id } => {
                 let member = parse_id(&member_id)?;
@@ -309,6 +303,9 @@ impl Workspace {
         };
         if plan.installation_id != installation {
             return Err(WireError::new(Code::StalePlan));
+        }
+        if plan.capture.role != "data" {
+            return Err(WireError::new(Code::UnsupportedTarget));
         }
         let selected = self
             .journal
@@ -414,15 +411,18 @@ impl Workspace {
                     &plan.capture,
                     OutputConflictChoice::Refuse,
                 ) {
-                    // The new member owns no destination file; remove the empty
-                    // member so a failed publication leaves no dangling row.
-                    let _ = self.catalog.edit_modlist(
-                        plan.profile_id,
-                        &updated.modlist_at,
-                        ModlistEdit::Remove {
-                            member_ids: vec![member_id],
-                        },
-                    );
+                    // Only a definite collision proves the destination does not
+                    // hold the reviewed bytes. An `Io` outcome may already hold
+                    // them, so the member stays for the client to review.
+                    if error.code == Code::TargetCollision {
+                        let _ = self.catalog.edit_modlist(
+                            plan.profile_id,
+                            &updated.modlist_at,
+                            ModlistEdit::Remove {
+                                member_ids: vec![member_id],
+                            },
+                        );
+                    }
                     return Err(error);
                 }
                 (
@@ -478,12 +478,14 @@ impl Workspace {
 }
 
 /// Stable wire role token for a recorded capture role.
+/// Promotion is data-only. Settings roles are listed receipts, never mod
+/// payload, so both preview and apply refuse them.
 fn capture_role(role: Role) -> Result<&'static str, WireError> {
     match role {
         Role::Data => Ok("data"),
-        Role::PluginSettings => Ok("plugin_settings"),
-        Role::GameIni => Ok("game_ini"),
-        Role::GameRoot => Err(WireError::new(Code::UnsupportedTarget)),
+        Role::PluginSettings | Role::GameIni | Role::GameRoot => {
+            Err(WireError::new(Code::UnsupportedTarget))
+        }
     }
 }
 
@@ -525,12 +527,10 @@ fn promotion_file(capture: &CaptureOutput) -> Result<OutputPromotionFile, WireEr
 /// The output file on disk for one recorded capture. The role directory is the
 /// same one capture wrote to; the relative path is the recorded path.
 fn source_path(record: &PrivateViewRecord, capture: &CaptureOutput) -> Result<PathBuf, WireError> {
-    let directory = match capture.role.as_str() {
-        "data" => game(&record.game_key)?.layout.data.to_owned(),
-        "plugin_settings" => "PluginSettings".to_owned(),
-        "game_ini" => "GameIni".to_owned(),
-        _ => return Err(WireError::new(Code::UnsupportedTarget)),
-    };
+    if capture.role != "data" {
+        return Err(WireError::new(Code::UnsupportedTarget));
+    }
+    let directory = game(&record.game_key)?.layout.data.to_owned();
     join_relative(&record.output_directory.join(directory), &capture.path)
 }
 
@@ -541,11 +541,8 @@ fn observe(path: &Path) -> Result<marduk_core::root_identity::Fingerprint, WireE
 }
 
 fn approved_name(name: &str) -> Result<String, WireError> {
-    let trimmed = name.trim();
-    if trimmed.is_empty() || trimmed.len() > 120 || trimmed.chars().any(char::is_control) {
-        return Err(WireError::new(Code::InvalidName));
-    }
-    Ok(trimmed.to_owned())
+    marduk_storage::validate_name(name).map_err(|_| WireError::new(Code::InvalidName))?;
+    Ok(name.trim().to_owned())
 }
 
 fn join_relative(base: &Path, relative: &str) -> Result<PathBuf, WireError> {
@@ -667,7 +664,18 @@ fn publish(
     .is_err()
     {
         let _ = fs::remove_file(&temporary_path);
-        return Err(WireError::new(Code::TargetCollision));
+        // Publication may have taken effect before reporting failure, for
+        // example when a post-move step failed. The destination decides: the
+        // reviewed bytes are success, a different existing file is a
+        // collision, and anything unreadable or absent is an I/O failure.
+        return match marduk_platform::effects::fingerprint_path(&destination) {
+            Ok(live) if live.len == capture.len && live.sha256 == capture.sha256 => {
+                let _ = marduk_platform::effects::sync_directory(parent);
+                Ok(())
+            }
+            Ok(_) => Err(WireError::new(Code::TargetCollision)),
+            Err(_) => Err(WireError::new(Code::Io)),
+        };
     }
     marduk_platform::effects::sync_directory(parent).map_err(|_| WireError::new(Code::Io))?;
     if !matches_destination(&destination, capture) {
