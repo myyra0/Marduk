@@ -344,9 +344,8 @@ fn reaches(adjacency: &BTreeMap<&str, Vec<&str>>, start: &str, target: &str) -> 
     false
 }
 
-/// Stable sort: masters first (full masters before light ones), then regular
-/// plugins. Ties keep the supplied sequence. Explicit edges apply within a rank
-/// group; a cross-group edge is clamped by the rank ordering instead.
+/// Ready-node priority is (group, supplied index, folded name), with masters
+/// first. Header edges can span groups; local rule edges stay within a group.
 fn topological<'a>(
     rows: &[&'a Row<'a>],
     edges: &[(String, String)],

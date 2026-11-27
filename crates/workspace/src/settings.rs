@@ -385,16 +385,9 @@ impl Workspace {
         };
         let implicit = skyrim_se::implicit_plugins(&ccc).map_err(plugin_error)?;
         let managed = self.managed_plugins(&named.snapshot, &inputs, &resolved)?;
-        let rows = skyrim_se::effective_plugins(&loadorder, &managed, &implicit);
         Ok((
             sha256_hex(&loadorder_bytes),
-            rows.into_iter()
-                .map(|row| PluginEntry {
-                    name: row.name,
-                    enabled: row.enabled,
-                    implicit: row.implicit,
-                })
-                .collect(),
+            effective_plugin_rows(&loadorder, &managed, &implicit),
         ))
     }
 
@@ -586,13 +579,7 @@ impl Workspace {
             .write_loadorder(profile_id, &proposal.profile_token, &bytes)
             .map_err(edit_error)?;
         view.at = sha256_hex(&bytes);
-        view.profile.retain(|entry| entry.implicit);
-        view.profile
-            .extend(entries.into_iter().map(|entry| PluginEntry {
-                name: entry.name,
-                enabled: entry.enabled,
-                implicit: false,
-            }));
+        view.profile = effective_plugin_rows(&entries, &state.managed, &state.implicit);
         Ok(view)
     }
 
@@ -707,6 +694,8 @@ impl Workspace {
             rules: sort_rules_digest(rules),
             entries,
             diagnostics,
+            managed,
+            implicit,
         })
     }
 
@@ -771,6 +760,23 @@ struct SortState {
     rules: String,
     entries: Vec<SortRow>,
     diagnostics: Vec<SortDiagnostic>,
+    managed: Vec<skyrim_se::ManagedPlugin>,
+    implicit: Vec<String>,
+}
+
+fn effective_plugin_rows(
+    loadorder: &[skyrim_se::LoadOrderEntry],
+    managed: &[skyrim_se::ManagedPlugin],
+    implicit: &[String],
+) -> Vec<PluginEntry> {
+    skyrim_se::effective_plugins(loadorder, managed, implicit)
+        .into_iter()
+        .map(|row| PluginEntry {
+            name: row.name,
+            enabled: row.enabled,
+            implicit: row.implicit,
+        })
+        .collect()
 }
 
 /// Loose Data winners for plugin names, keyed case-insensitively.
