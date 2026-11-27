@@ -1546,15 +1546,21 @@ mod tests {
             overlay: Vec::new(),
         };
         plan.executable = PathBuf::from(r"C:\Windows\System32\cmd.exe");
+        // Each probe gets the arguments its own program understands. The ops
+        // binary reads no command line; `cmd`-style switches crash it.
+        let ops = PathBuf::from(r"C:\usvfs-src\test\bin\test_file_operations_x86.exe");
+        if !ops.is_file() {
+            println!("x86-ops: skipped, {} is absent", ops.display());
+        }
         for (arch, program) in [
             ("x64-cmd", PathBuf::from(r"C:\Windows\System32\cmd.exe")),
             ("x86-cmd", PathBuf::from(r"C:\Windows\SysWOW64\cmd.exe")),
             ("x86-ping", PathBuf::from(r"C:\Windows\SysWOW64\ping.exe")),
-            (
-                "x86-ops",
-                PathBuf::from(r"C:\usvfs-src\test\bin\test_file_operations_x86.exe"),
-            ),
+            ("x86-ops", ops),
         ] {
+            if arch == "x86-ops" && !program.is_file() {
+                continue;
+            }
             let mut session = runtime
                 .create(&format!("marduk-list-probe-{arch}"))
                 .unwrap();
@@ -1562,10 +1568,10 @@ mod tests {
                 .map_directory(&scratch.join("view"), &scratch.join("install/Data"))
                 .unwrap();
             let started = std::time::Instant::now();
-            let arguments: &[&str] = if arch == "x86-ping" {
-                &["-n", "6", "127.0.0.1"]
-            } else {
-                &["/d", "/s", "/c", "ping -n 6 127.0.0.1 > nul"]
+            let arguments: &[&str] = match arch {
+                "x86-ping" => &["-n", "6", "127.0.0.1"],
+                "x86-ops" => &[],
+                _ => &["/d", "/s", "/c", "ping -n 6 127.0.0.1 > nul"],
             };
             let pid = match session.spawn_proof(&program, arguments, &plan.working_directory) {
                 Ok(pid) => pid,
