@@ -320,6 +320,7 @@ pub(crate) struct ResolvedTarget<'a> {
     leaf: String,
     logical_leaf: String,
     binding: &'a Binding,
+    game_root: bool,
 }
 
 impl ResolvedTarget<'_> {
@@ -354,7 +355,9 @@ impl ResolvedTarget<'_> {
         if !self.binding.installation_name.is_empty() {
             path.push(&self.binding.installation_name);
         }
-        path.push(&self.binding.data_name);
+        if !self.game_root {
+            path.push(&self.binding.data_name);
+        }
         for (name, _) in &self.parents.children {
             path.push(name);
         }
@@ -428,7 +431,14 @@ pub(crate) fn resolve_existing_parent<'a>(
     binding: &'a Binding,
     path: &RelativePath,
 ) -> Result<ResolvedTarget<'a>, RootError> {
-    resolve_parent(binding, path, MissingParentPolicy::Refuse, None)
+    resolve_parent(binding, path, false, MissingParentPolicy::Refuse, None)
+}
+
+pub(crate) fn resolve_game_parent<'a>(
+    binding: &'a Binding,
+    path: &RelativePath,
+) -> Result<ResolvedTarget<'a>, RootError> {
+    resolve_parent(binding, path, true, MissingParentPolicy::Refuse, None)
 }
 
 /// Resolve a target, creating missing empty parent directories beneath the
@@ -438,7 +448,7 @@ pub(crate) fn resolve_or_create_parent<'a>(
     binding: &'a Binding,
     path: &RelativePath,
 ) -> Result<ResolvedTarget<'a>, RootError> {
-    resolve_parent(binding, path, MissingParentPolicy::Create, None)
+    resolve_parent(binding, path, false, MissingParentPolicy::Create, None)
 }
 
 impl crate::InstallationBinding {
@@ -452,6 +462,7 @@ impl crate::InstallationBinding {
         resolve_parent(
             &self.inner,
             path,
+            false,
             MissingParentPolicy::Create,
             Some(created),
         )
@@ -486,15 +497,20 @@ impl crate::InstallationBinding {
 fn resolve_parent<'a>(
     binding: &'a Binding,
     path: &RelativePath,
+    game_root: bool,
     missing: MissingParentPolicy,
     mut created: Option<&mut Vec<(RelativePath, RootIdentity)>>,
 ) -> Result<ResolvedTarget<'a>, RootError> {
     let mut components: Vec<&str> = path.as_str().split('/').collect();
     let leaf_planned = components.pop().expect("validated path has a component");
 
-    let mut parents =
-        DirectoryChain::new(binding.data.file.try_clone().map_err(|_| RootError::Io)?);
-    let mut parent_identity = binding.data.identity.clone();
+    let root = if game_root {
+        &binding.installation
+    } else {
+        &binding.data
+    };
+    let mut parents = DirectoryChain::new(root.file.try_clone().map_err(|_| RootError::Io)?);
+    let mut parent_identity = root.identity.clone();
 
     let mut prefix_len = 0;
     for component in components {
@@ -530,7 +546,7 @@ fn resolve_parent<'a>(
         if stx.stx_mode as u32 & libc::S_IFMT != libc::S_IFDIR {
             return Err(RootError::UnsupportedTarget(UnsupportedReason::ObjectKind));
         }
-        ensure_within(&binding.data, &opened, &stx)?;
+        ensure_within(root, &opened, &stx)?;
 
         parent_identity = RootIdentity::from_adapter_evidence(identity_from(&opened, &stx)?);
         if made_here {
@@ -561,6 +577,7 @@ fn resolve_parent<'a>(
         leaf,
         logical_leaf: leaf_planned.to_owned(),
         binding,
+        game_root,
     };
     target.check_chain()?;
     Ok(target)
@@ -631,7 +648,12 @@ fn observe_target_with_alias(
     if !same_object(&stx, &before) {
         return Err(RootError::Io);
     }
-    ensure_within(&target.binding.data, &file, &before)?;
+    let root = if target.game_root {
+        &target.binding.installation
+    } else {
+        &target.binding.data
+    };
+    ensure_within(root, &file, &before)?;
 
     let fingerprint = match if allow_link {
         fingerprint_linked_open_file(&file)

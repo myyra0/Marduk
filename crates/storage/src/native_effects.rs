@@ -29,6 +29,7 @@ use marduk_core::recovery::{
     InterruptedExchange, Observation, PreImage, PreparedStep, StageRef, StepDirection, StepOutput,
     StepSpec, matches_interrupted_exchange, matches_post, matches_pre,
 };
+use marduk_core::resolve::NativeTarget;
 use marduk_core::root_identity::{
     FileMetadata, Fingerprint, GameLayout, NativeIdentity, RootError, RootIdentity,
     TargetObservation, UnsupportedReason,
@@ -169,6 +170,50 @@ struct EffectTarget {
 impl std::fmt::Debug for NativeEffects {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter.write_str("NativeEffects(..)")
+    }
+}
+
+fn resolve_installation_target<'a>(
+    binding: &'a InstallationBinding,
+    role: RootRole,
+    path: &RelativePath,
+) -> Result<marduk_platform::ResolvedTarget<'a>, RootError> {
+    match role {
+        RootRole::Data => marduk_platform::resolve_existing_parent(binding, path),
+        RootRole::GameRoot => marduk_platform::resolve_game_parent(binding, path),
+        _ => Err(RootError::UnsupportedTarget(
+            UnsupportedReason::Configuration,
+        )),
+    }
+}
+
+/// Inspect the installation-side target without creating parents.
+pub fn inspect_installation_target(
+    binding: &InstallationBinding,
+    target: &TargetFile,
+) -> Result<NativeTarget, RootError> {
+    binding.verify()?;
+    let path = target.relative.as_str();
+    let mut prefix = path;
+    loop {
+        let relative = RelativePath::parse(prefix).map_err(|_| RootError::OutsideBoundary)?;
+        match resolve_installation_target(binding, target.root, &relative) {
+            Ok(resolved) => {
+                let tail = &path[prefix.rfind('/').map_or(0, |index| index + 1)..];
+                return Ok(NativeTarget {
+                    directory: resolved.parent_identity().clone(),
+                    comparison_tail: RelativePath::parse(&tail.to_ascii_lowercase())
+                        .map_err(|_| RootError::OutsideBoundary)?,
+                });
+            }
+            Err(RootError::MissingParent) if prefix.contains('/') => {
+                prefix = prefix
+                    .rsplit_once('/')
+                    .expect("contains parent separator")
+                    .0;
+            }
+            Err(error) => return Err(error),
+        }
     }
 }
 
@@ -584,14 +629,12 @@ impl NativeEffects {
         &self,
         target: &BoundTarget,
     ) -> Result<marduk_platform::ResolvedTarget<'_>, RootError> {
-        if target.target.root == RootRole::GameRoot {
-            return Err(RootError::UnsupportedTarget(
-                UnsupportedReason::Configuration,
-            ));
-        }
         self.binding.verify()?;
-        let resolved =
-            marduk_platform::resolve_existing_parent(&self.binding, &target.target.relative)?;
+        let resolved = resolve_installation_target(
+            &self.binding,
+            target.target.root,
+            &target.target.relative,
+        )?;
         if resolved.parent_identity() != &target.parent {
             return Err(RootError::OutsideBoundary);
         }
@@ -1835,9 +1878,7 @@ impl CopyEffects for NativeEffects {
     }
 
     fn reclaim_working_link(&mut self, step: &PreparedStep) {
-        if step.mode != DeploymentMode::LinuxHardlink
-            || step.spec.target.target.root == RootRole::GameRoot
-        {
+        if step.mode != DeploymentMode::LinuxHardlink {
             return;
         }
         // A Source step's sealed object is the approved library file; never
@@ -1871,7 +1912,7 @@ impl CopyEffects for NativeEffects {
         settings_bytes: Option<&[u8]>,
     ) -> Result<PreparedStep, DeployError> {
         let role = intent.target.target.root;
-        if role == RootRole::GameRoot {
+        if cfg!(not(target_os = "linux")) && role == RootRole::GameRoot {
             return Err(DeployError::UnsupportedTarget);
         }
         self.roles.insert((op.get(), ordinal, direction), role);
@@ -2457,11 +2498,6 @@ impl DeploymentInputs for NativeEffects {
     }
 
     fn resolve_target(&mut self, target: &TargetFile) -> Result<BoundTarget, RootError> {
-        if target.root == RootRole::GameRoot {
-            return Err(RootError::UnsupportedTarget(
-                UnsupportedReason::Configuration,
-            ));
-        }
         if target.root.is_settings() {
             // Settings leaves bind to the verified settings root, not the Data
             // installation. The settings binding was proved by `verify_settings`.
@@ -2476,6 +2512,22 @@ impl DeploymentInputs for NativeEffects {
             });
         }
         self.binding.verify()?;
+        if target.root == RootRole::GameRoot {
+            let resolved =
+                resolve_installation_target(&self.binding, target.root, &target.relative).map_err(
+                    |error| match error {
+                        RootError::MissingParent => {
+                            RootError::UnsupportedTarget(UnsupportedReason::Configuration)
+                        }
+                        other => other,
+                    },
+                )?;
+            return Ok(BoundTarget {
+                target: target.clone(),
+                parent: resolved.parent_identity().clone(),
+                leaf: resolved.leaf().to_owned(),
+            });
+        }
         #[cfg(target_os = "linux")]
         let resolved = match &mut self.preview_parents {
             Some(created) => self
@@ -2540,7 +2592,7 @@ impl DeploymentInputs for NativeEffects {
         leaf: &str,
         bytes: Option<&[u8]>,
     ) -> Result<Option<String>, DeployError> {
-        if role == RootRole::GameRoot {
+        if !role.is_settings() {
             return Err(DeployError::UnsupportedTarget);
         }
         if self.proof.fail_capture {

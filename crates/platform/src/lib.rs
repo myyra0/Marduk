@@ -337,6 +337,14 @@ pub fn resolve_existing_parent<'a>(
     native::resolve_existing_parent(&binding.inner, path).map(|inner| ResolvedTarget { inner })
 }
 
+/// Resolve under the pinned installation directory, without creating parents.
+pub fn resolve_game_parent<'a>(
+    binding: &'a InstallationBinding,
+    path: &RelativePath,
+) -> Result<ResolvedTarget<'a>, RootError> {
+    native::resolve_game_parent(&binding.inner, path).map(|inner| ResolvedTarget { inner })
+}
+
 /// Resolve a target, creating missing empty parent directories beneath the
 /// verified data root. Used by physical deployment so a mod may add a directory
 /// the vanilla install does not contain.

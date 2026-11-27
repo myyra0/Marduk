@@ -10,13 +10,14 @@ use marduk_core::deployment::{
 };
 use marduk_core::ids::{ProfileId, ProfileRevision};
 use marduk_core::recovery::{BackupSlot, CopyEffects, Journal, StepDirection};
+use marduk_core::resolve::{ResolvedFiles, ReviewedRoute, RouteReason};
 use marduk_core::root_identity::{NativeIdentity, RootIdentity};
-use marduk_core::targets::RootRole;
+use marduk_core::targets::{RootRole, TargetFile};
 #[cfg(target_os = "linux")]
 use marduk_core::{deployment::DeploymentPlan, targets::RelativePath};
 use marduk_games::{GameDefinition, GameTarget};
 use marduk_platform::{DeploymentOwner, InstallationBinding};
-use marduk_storage::native_effects::NativeEffects;
+use marduk_storage::native_effects::{NativeEffects, inspect_installation_target};
 use marduk_storage::operation_journal::SelectedInstallation;
 
 use super::installations::{operation, snapshot_dto};
@@ -28,6 +29,23 @@ use super::{
     decimal, deploy_error, game, hex, host_modes, host_platform, import_error, label,
     physical_unsupported, root_error, unsupported_effect,
 };
+
+pub(crate) fn library_routes(resolved: &ResolvedFiles) -> (Vec<TargetFile>, Vec<ReviewedRoute>) {
+    let targets: Vec<_> = resolved
+        .entries
+        .iter()
+        .map(|entry| entry.target.clone())
+        .collect();
+    let routes = targets
+        .iter()
+        .filter(|target| target.root == RootRole::Data)
+        .map(|target| ReviewedRoute {
+            target: target.clone(),
+            reason: RouteReason::ModFile,
+        })
+        .collect();
+    (targets, routes)
+}
 
 #[cfg(target_os = "linux")]
 struct PreviewParents {
@@ -312,6 +330,11 @@ impl Workspace {
         if named.snapshot.revision != revision {
             return Err(WireError::new(Code::StalePlan));
         }
+        let (targets, routes) = library_routes(&resolved);
+        marduk_core::deployment::deploy_preview(&targets, &routes, |target| {
+            inspect_installation_target(binding, target)
+        })
+        .map_err(deploy_error)?;
         let (settings_inputs, ignored_live_entries) = if requested == DeploymentSettings::Full {
             let (reviewed, ignored) = self.reviewed_settings(
                 &selected,

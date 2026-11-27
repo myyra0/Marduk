@@ -320,11 +320,12 @@ mod root {
         /// Identity enumerated from the pinned parent when the leaf existed.
         leaf_identity: Option<NativeIdentity>,
         binding: &'a Binding,
+        root: &'a RootDir,
     }
 
     impl ResolvedTarget<'_> {
         fn parent(&self) -> &RootDir {
-            self.parents.last().unwrap_or(&self.binding.data)
+            self.parents.last().unwrap_or(self.root)
         }
 
         fn check_chain(&self) -> Result<(), RootError> {
@@ -403,6 +404,21 @@ mod root {
         binding: &'a Binding,
         path: &RelativePath,
     ) -> Result<ResolvedTarget<'a>, RootError> {
+        resolve_parent(binding, &binding.data, path)
+    }
+
+    pub(crate) fn resolve_game_parent<'a>(
+        binding: &'a Binding,
+        path: &RelativePath,
+    ) -> Result<ResolvedTarget<'a>, RootError> {
+        resolve_parent(binding, &binding.installation, path)
+    }
+
+    fn resolve_parent<'a>(
+        binding: &'a Binding,
+        root: &'a RootDir,
+        path: &RelativePath,
+    ) -> Result<ResolvedTarget<'a>, RootError> {
         let mut components: Vec<&str> = path.as_str().split('/').collect();
         let leaf_planned = components
             .pop()
@@ -412,11 +428,11 @@ mod root {
         let mut parents = Vec::new();
 
         for component in components {
-            let child = pin_directory(parents.last().unwrap_or(&binding.data), component)?;
+            let child = pin_directory(parents.last().unwrap_or(root), component)?;
             parents.push(child);
         }
 
-        let parent = parents.last().unwrap_or(&binding.data);
+        let parent = parents.last().unwrap_or(root);
         let (leaf, leaf_identity) = match leaf_match(parent, &leaf_planned)? {
             Some(entry) => {
                 if entry.is_reparse() {
@@ -435,6 +451,7 @@ mod root {
             logical_leaf: leaf_planned,
             leaf_identity,
             binding,
+            root,
         })
     }
 
@@ -2874,7 +2891,8 @@ pub(crate) use root::{
     directory_identity, fingerprint_path, observe_target, open_or_create_private_file,
     open_private_child_directory, open_private_child_directory_existing, open_private_directory,
     open_private_file, private_child_path, reopen_installation, resolve_existing_parent,
-    staged_entry_is_private, staging_volume_qualified, verify_private_directory, volume_class,
+    resolve_game_parent, staged_entry_is_private, staging_volume_qualified,
+    verify_private_directory, volume_class,
 };
 
 /// Product library import on Windows is answered by the record: it needs the

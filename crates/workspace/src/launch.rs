@@ -28,9 +28,12 @@ use marduk_platform::windows_usvfs as view;
 
 #[cfg(any(target_os = "linux", windows))]
 use {
+    crate::deploy::library_routes,
     marduk_core::ids::ProfileId,
     marduk_core::ids::ProfileRevision,
     marduk_core::recovery::Journal,
+    marduk_platform::InstallationBinding,
+    marduk_storage::native_effects::inspect_installation_target,
     marduk_storage::operation_journal::SelectedInstallation,
     marduk_storage::private_views::{
         CleanupState, LaunchBinding, LaunchState, NewPrivateView, PrivateViewRecord, SpawnState,
@@ -176,7 +179,7 @@ impl Workspace {
         let profile = self.current_profile()?;
         // Bind every winner's live library bytes now, so an approved in-game
         // edit is reviewed as it is and a later change is a stale plan.
-        let (_, binding) = self.launch_overlay(profile, revision)?;
+        let (_, binding) = self.launch_overlay(profile, revision, &binding)?;
         let settings = self.launch_settings(&selected, definition)?;
         let target = self.launch_target(definition);
         let (kind, executable) =
@@ -294,7 +297,6 @@ impl Workspace {
         // preparing a view or spawning; nothing was attempted, so the record
         // stays retryable and discardable.
         self.marker_owner(&binding)?;
-        drop(binding);
         let state = self
             .journal
             .root_state(&record.data)
@@ -317,6 +319,7 @@ impl Workspace {
         let (overlay, binding) = self.launch_overlay(
             ProfileId::new(record.profile_id),
             ProfileRevision::from_bytes(record.revision),
+            &binding,
         )?;
         if binding != record.binding {
             return Err(WireError::new(Code::StalePlan));
@@ -568,11 +571,17 @@ impl Workspace {
         &mut self,
         profile: ProfileId,
         revision: ProfileRevision,
+        installation: &InstallationBinding,
     ) -> Result<(Vec<view::OverlayFile>, Vec<LaunchBinding>), WireError> {
         let (named, _, resolved) = self.resolve_profile_files(profile)?;
         if named.snapshot.revision != revision {
             return Err(WireError::new(Code::StalePlan));
         }
+        let (targets, routes) = library_routes(&resolved);
+        marduk_core::deployment::launch_preview(&targets, &routes, |target| {
+            inspect_installation_target(installation, target)
+        })
+        .map_err(deploy_error)?;
         let mut overlay = Vec::new();
         let mut binding = Vec::new();
         for entry in resolved.entries {

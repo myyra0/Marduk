@@ -505,12 +505,6 @@ impl Journal for OperationJournal {
         settings: DeploymentSettings,
         intents: Vec<FileIntent>,
     ) -> Result<DeploymentPlan, DeployError> {
-        if intents
-            .iter()
-            .any(|intent| intent.target.target.root == RootRole::GameRoot)
-        {
-            return Err(DeployError::UnsupportedTarget);
-        }
         let _guard = self.lock()?;
         let installation_blob = encode_root(&installation);
         let data_blob = encode_root(&data);
@@ -631,7 +625,7 @@ impl Journal for OperationJournal {
         op: OperationId,
         capture: CaptureRecord,
     ) -> Result<(), DeployError> {
-        if capture.role == RootRole::GameRoot {
+        if !capture.role.is_settings() {
             return Err(DeployError::UnsupportedTarget);
         }
         let _guard = self.lock()?;
@@ -2696,7 +2690,7 @@ fn read_intents(connection: &Connection, plan: i64) -> Result<Vec<FileIntent>, D
             return Err(DeployError::Io);
         }
         let payload = match role {
-            RootRole::Data => {
+            RootRole::Data | RootRole::GameRoot => {
                 let sha_blob = source_sha.ok_or(DeployError::Io)?;
                 IntentPayload::Library(SourceRef {
                     mod_id: marduk_core::ids::ModId::new(positive(
@@ -2717,7 +2711,6 @@ fn read_intents(connection: &Connection, plan: i64) -> Result<Vec<FileIntent>, D
                 let sha256: [u8; 32] = digest.finalize().into();
                 IntentPayload::Settings(SettingsPayload { bytes, sha256, len })
             }
-            RootRole::GameRoot => return Err(DeployError::UnsupportedTarget),
         };
         intents.push(FileIntent {
             target: BoundTarget {
@@ -2743,7 +2736,7 @@ fn write_intent(
 ) -> Result<(), DeployError> {
     let (role, source, payload) = match &intent.payload {
         IntentPayload::Library(source) => (
-            "data",
+            intent.target.target.root.as_str(),
             Some((
                 sql_id(source.mod_id.get())?,
                 source.path.as_str(),
@@ -3221,7 +3214,7 @@ fn encode_bound(target: &BoundTarget) -> Result<Vec<u8>, DeployError> {
         RootRole::Data => 0,
         RootRole::PluginSettings => 1,
         RootRole::GameIni => 2,
-        RootRole::GameRoot => return Err(DeployError::UnsupportedTarget),
+        RootRole::GameRoot => 3,
     });
     put_string(&mut out, target.target.relative.as_str());
     put_blob(&mut out, &encode_root(&target.parent));
@@ -3235,6 +3228,7 @@ fn decode_bound(blob: &[u8]) -> Result<BoundTarget, DeployError> {
         0 => RootRole::Data,
         1 => RootRole::PluginSettings,
         2 => RootRole::GameIni,
+        3 => RootRole::GameRoot,
         _ => return Err(DeployError::Io),
     };
     let relative = RelativePath::parse(reader.string()?).map_err(|_| DeployError::Io)?;
