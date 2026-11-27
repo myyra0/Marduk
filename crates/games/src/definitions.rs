@@ -7,7 +7,7 @@
 //! of an installation, so a revision change never rewrites which install was
 //! discovered.
 
-use marduk_core::targets::RootRole;
+use marduk_core::targets::{RelativePath, RootRole};
 use serde::Deserialize;
 
 use crate::{GameDefinition, GameTarget};
@@ -248,22 +248,22 @@ impl DefinitionRegistry {
     ) -> Result<&LoadedDefinition, DefinitionError> {
         let document = parse_document(bytes)?;
         validate_document(&document)?;
-        if self
-            .definitions
-            .iter()
-            .any(|definition| definition.key() == document.key)
+        if crate::definition(&document.key).is_some()
+            || self
+                .definitions
+                .iter()
+                .any(|definition| definition.key() == document.key)
         {
             return Err(DefinitionError::DuplicateKey);
         }
         let revision = DefinitionRevision::new(document.schema);
+        let index = self.definitions.len();
         self.definitions.push(LoadedDefinition {
             document,
             source,
             revision,
         });
-        self.definitions
-            .last()
-            .ok_or(DefinitionError::InvalidDocument)
+        Ok(&self.definitions[index])
     }
 
     pub fn local(&self, key: &str) -> Option<&LoadedDefinition> {
@@ -353,6 +353,7 @@ const REFUSED_EXECUTABLE_NAMES: &[&str] = &[
 ];
 
 fn parse_document(bytes: &[u8]) -> Result<GameDefinitionDocument, DefinitionError> {
+    // Field-name classification relies on this exact text, hence the pinned serde_json = 1.0.154 in Cargo.toml.
     serde_json::from_slice(bytes).map_err(|error| {
         let message = error.to_string();
         let Some(rest) = message.strip_prefix("unknown field `") else {
@@ -393,73 +394,73 @@ fn validate_relative_path(value: &str, empty_allowed: bool) -> Result<(), Defini
             Err(DefinitionError::InvalidPath)
         };
     }
-    if value
-        .chars()
-        .any(|character| character == '\0' || character.is_control())
-    {
-        return Err(DefinitionError::InvalidPath);
-    }
-    if is_absolute_path(value) {
+    let portable = value.replace('\\', "/");
+    if is_absolute_path(&portable) {
         return Err(DefinitionError::AbsolutePath);
     }
-    if has_parent_component(value) {
+    if has_parent_component(&portable) {
+        return Err(DefinitionError::ParentTraversal);
+    }
+    RelativePath::parse(&portable)
+        .map(|_| ())
+        .map_err(|_| DefinitionError::InvalidPath)
+}
+
+/// A path component reduced to the name Windows would actually execute: the
+/// final segment, lowercased, with trailing dots and spaces removed.
+fn executable_component(value: &str) -> String {
+    value
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or_default()
+        .to_ascii_lowercase()
+        .trim_end_matches(['.', ' '])
+        .to_owned()
+}
+
+fn validate_executable(value: &str, target: TargetRoute) -> Result<(), DefinitionError> {
+    if value.is_empty() || value.chars().any(char::is_control) {
+        return Err(DefinitionError::InvalidPath);
+    }
+    // Name policy runs first so an absolute interpreter, such as
+    // `C:\Windows\cmd.exe`, reports `EmbeddedCommand` rather than
+    // `AbsolutePath`.
+    let name = executable_component(value);
+    let refused = name.contains(':')
+        || REFUSED_EXECUTABLE_NAMES.contains(&name.as_str())
+        || name
+            .rsplit_once('.')
+            .is_some_and(|(_, extension)| REFUSED_EXECUTABLE_EXTENSIONS.contains(&extension))
+        || (target == TargetRoute::Windows && !name.ends_with(".exe"));
+    if refused {
+        return Err(DefinitionError::EmbeddedCommand);
+    }
+
+    let portable = value.replace('\\', "/");
+    if is_absolute_path(&portable) {
+        return Err(DefinitionError::AbsolutePath);
+    }
+    if has_parent_component(&portable) {
         return Err(DefinitionError::ParentTraversal);
     }
     Ok(())
 }
 
-fn validate_executable(value: &str) -> Result<(), DefinitionError> {
-    validate_relative_path(value, false)?;
-    let name = value
-        .rsplit(['/', '\\'])
-        .next()
-        .unwrap_or(value)
-        .to_ascii_lowercase();
-    if REFUSED_EXECUTABLE_NAMES.contains(&name.as_str()) {
-        return Err(DefinitionError::EmbeddedCommand);
-    }
-    if let Some((_, extension)) = name.rsplit_once('.')
-        && REFUSED_EXECUTABLE_EXTENSIONS.contains(&extension)
-    {
-        return Err(DefinitionError::EmbeddedCommand);
-    }
-    Ok(())
-}
-
-fn is_remote_identifier(value: &str) -> bool {
-    if value.starts_with("\\\\") || value.starts_with("//") {
-        return true;
-    }
-    let Some((scheme, _)) = value.split_once(':') else {
-        return false;
-    };
-    matches!(
-        scheme.to_ascii_lowercase().as_str(),
-        "http"
-            | "https"
-            | "ftp"
-            | "ftps"
-            | "file"
-            | "smb"
-            | "ssh"
-            | "git"
-            | "ws"
-            | "wss"
-            | "data"
-            | "mailto"
-            | "s3"
-    )
-}
-
+/// One opaque identity token: bounded, portable and incapable of carrying a
+/// scheme, a path or a Windows drive or stream separator.
 fn validate_store(store: &StoreId) -> Result<(), DefinitionError> {
-    if store.id.is_empty() || store.id.trim() != store.id || store.id.chars().any(char::is_control)
-    {
-        return Err(DefinitionError::InvalidPath);
+    let id = store.id.as_bytes();
+    let valid = (1..=64).contains(&id.len())
+        && id
+            .iter()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.'))
+        && store.id != "."
+        && store.id != "..";
+    if valid {
+        Ok(())
+    } else {
+        Err(DefinitionError::RemoteTransport)
     }
-    if is_remote_identifier(&store.id) {
-        return Err(DefinitionError::RemoteTransport);
-    }
-    Ok(())
 }
 
 fn validate_document(document: &GameDefinitionDocument) -> Result<(), DefinitionError> {
@@ -468,7 +469,7 @@ fn validate_document(document: &GameDefinitionDocument) -> Result<(), Definition
     }
     GameKey::parse(&document.key)?;
 
-    validate_executable(&document.executable)?;
+    validate_executable(&document.executable, document.target)?;
     validate_relative_path(&document.data_root, false)?;
 
     let mut stores: Vec<&StoreId> = Vec::with_capacity(document.stores.len());
