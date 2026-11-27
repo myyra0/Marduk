@@ -273,6 +273,23 @@ fn unqualified_installation_root_is_refused_before_any_write() {
 
 #[test]
 #[ignore = "requires TMPDIR on tmpfs or Btrfs"]
+fn unbound_game_root_is_not_resolved_under_data() {
+    let fixture = Fixture::new();
+    let mut port = fixture.adapter();
+    let target = TargetFile {
+        root: RootRole::GameRoot,
+        relative: RelativePath::parse("unbound/loader.toml").unwrap(),
+    };
+
+    assert!(matches!(
+        port.resolve_target(&target),
+        Err(RootError::UnsupportedTarget(_))
+    ));
+    assert!(!fixture.target("unbound").exists());
+}
+
+#[test]
+#[ignore = "requires TMPDIR on tmpfs or Btrfs"]
 fn concurrent_edit_during_apply_conflicts_and_preserves_external_bytes() {
     let fixture = Fixture::new();
     drop(fixture.journal());

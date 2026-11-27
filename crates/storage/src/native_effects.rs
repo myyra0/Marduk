@@ -346,7 +346,7 @@ impl NativeEffects {
         match role {
             RootRole::PluginSettings => Some(&paths.plugins),
             RootRole::GameIni => Some(&paths.ini),
-            RootRole::Data => None,
+            RootRole::Data | RootRole::GameRoot => None,
         }
     }
 
@@ -584,6 +584,11 @@ impl NativeEffects {
         &self,
         target: &BoundTarget,
     ) -> Result<marduk_platform::ResolvedTarget<'_>, RootError> {
+        if target.target.root == RootRole::GameRoot {
+            return Err(RootError::UnsupportedTarget(
+                UnsupportedReason::Configuration,
+            ));
+        }
         self.binding.verify()?;
         let resolved =
             marduk_platform::resolve_existing_parent(&self.binding, &target.target.relative)?;
@@ -1830,7 +1835,9 @@ impl CopyEffects for NativeEffects {
     }
 
     fn reclaim_working_link(&mut self, step: &PreparedStep) {
-        if step.mode != DeploymentMode::LinuxHardlink {
+        if step.mode != DeploymentMode::LinuxHardlink
+            || step.spec.target.target.root == RootRole::GameRoot
+        {
             return;
         }
         // A Source step's sealed object is the approved library file; never
@@ -1864,6 +1871,9 @@ impl CopyEffects for NativeEffects {
         settings_bytes: Option<&[u8]>,
     ) -> Result<PreparedStep, DeployError> {
         let role = intent.target.target.root;
+        if role == RootRole::GameRoot {
+            return Err(DeployError::UnsupportedTarget);
+        }
         self.roles.insert((op.get(), ordinal, direction), role);
         let settings = role.is_settings();
         let (directory_path, directory) = if settings {
@@ -2447,6 +2457,11 @@ impl DeploymentInputs for NativeEffects {
     }
 
     fn resolve_target(&mut self, target: &TargetFile) -> Result<BoundTarget, RootError> {
+        if target.root == RootRole::GameRoot {
+            return Err(RootError::UnsupportedTarget(
+                UnsupportedReason::Configuration,
+            ));
+        }
         if target.root.is_settings() {
             // Settings leaves bind to the verified settings root, not the Data
             // installation. The settings binding was proved by `verify_settings`.
@@ -2521,10 +2536,13 @@ impl DeploymentInputs for NativeEffects {
     fn write_profile_setting(
         &mut self,
         profile: ProfileId,
-        _role: RootRole,
+        role: RootRole,
         leaf: &str,
         bytes: Option<&[u8]>,
     ) -> Result<Option<String>, DeployError> {
+        if role == RootRole::GameRoot {
+            return Err(DeployError::UnsupportedTarget);
+        }
         if self.proof.fail_capture {
             self.proof.fail_capture = false;
             return Err(DeployError::Io);

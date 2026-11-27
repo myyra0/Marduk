@@ -376,12 +376,14 @@ impl Workspace {
         let winners = view
             .winners
             .iter()
-            .map(|winner| GroupFileWinner {
-                role: Role::of(winner.target.root),
-                path: winner.target.relative.as_str().to_owned(),
-                owner: group_owner(winner.owner),
+            .map(|winner| {
+                Ok(GroupFileWinner {
+                    role: Role::of(winner.target.root)?,
+                    path: winner.target.relative.as_str().to_owned(),
+                    owner: group_owner(winner.owner),
+                })
             })
-            .collect();
+            .collect::<Result<_, WireError>>()?;
         let mut inventory = BTreeMap::new();
         let mut missing = BTreeSet::new();
         for entry in &view.entries {

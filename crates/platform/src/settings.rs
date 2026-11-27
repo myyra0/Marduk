@@ -42,7 +42,7 @@ impl SettingsBinding {
         match role {
             RootRole::PluginSettings => Some(&self.plugins_path),
             RootRole::GameIni => Some(&self.ini_path),
-            RootRole::Data => None,
+            RootRole::Data | RootRole::GameRoot => None,
         }
     }
 
@@ -80,7 +80,7 @@ impl SettingsBinding {
             parent: match role {
                 RootRole::PluginSettings => self.plugins.clone(),
                 RootRole::GameIni => self.ini.clone(),
-                RootRole::Data => {
+                RootRole::Data | RootRole::GameRoot => {
                     return Err(crate::RootError::UnsupportedTarget(
                         marduk_core::root_identity::UnsupportedReason::Configuration,
                     ));

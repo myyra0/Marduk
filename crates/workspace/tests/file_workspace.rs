@@ -479,7 +479,7 @@ fn file_index_reports_loose_and_packed_order_separately() {
         revision: revision.to_hex(),
         index_id: "1".to_owned(),
     };
-    let view = file_index_view(scope.clone(), &resolved, &archives, &[]);
+    let view = file_index_view(scope.clone(), &resolved, &archives, &[]).unwrap();
     assert_eq!(view.scope, scope);
     assert_eq!(view.packed.len(), 1, "packed aliases share one packed row");
     let a = ModFile {

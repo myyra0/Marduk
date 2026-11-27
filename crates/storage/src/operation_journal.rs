@@ -505,6 +505,12 @@ impl Journal for OperationJournal {
         settings: DeploymentSettings,
         intents: Vec<FileIntent>,
     ) -> Result<DeploymentPlan, DeployError> {
+        if intents
+            .iter()
+            .any(|intent| intent.target.target.root == RootRole::GameRoot)
+        {
+            return Err(DeployError::UnsupportedTarget);
+        }
         let _guard = self.lock()?;
         let installation_blob = encode_root(&installation);
         let data_blob = encode_root(&data);
@@ -559,7 +565,7 @@ impl Journal for OperationJournal {
         transaction
             .execute(
                 "INSERT INTO plan_proofs (plan_id, intents_sha) VALUES (?1, ?2)",
-                params![plan_value, plan_digest(&plan).as_slice()],
+                params![plan_value, plan_digest(&plan)?.as_slice()],
             )
             .map_err(|_| DeployError::Io)?;
         transaction.commit().map_err(|_| DeployError::Io)?;
@@ -625,6 +631,9 @@ impl Journal for OperationJournal {
         op: OperationId,
         capture: CaptureRecord,
     ) -> Result<(), DeployError> {
+        if capture.role == RootRole::GameRoot {
+            return Err(DeployError::UnsupportedTarget);
+        }
         let _guard = self.lock()?;
         let transaction = self.immediate()?;
         let op_value = sql_id(op.get())?;
@@ -992,6 +1001,10 @@ impl Journal for OperationJournal {
         }
         let op_value = sql_id(op.get())?;
 
+        let mut ordered: Vec<_> = steps.iter().collect();
+        ordered.sort_by_key(|step| step.ordinal);
+        let digest = steps_digest(ordered)?;
+
         for step in &steps {
             let expected_mode = if step.spec.target.target.root.is_settings() {
                 DeploymentMode::Copy
@@ -1017,7 +1030,7 @@ impl Journal for OperationJournal {
                     params![
                         op_value,
                         i64::from(step.ordinal),
-                        encode_bound(&step.spec.target),
+                        encode_bound(&step.spec.target)?,
                         encode_output(&step.spec.output),
                         encode_pre_state(&step.spec.original.observation),
                         step.spec.original.backup.map(encode_backup),
@@ -1032,9 +1045,6 @@ impl Journal for OperationJournal {
                 .map_err(|_| DeployError::Io)?;
         }
 
-        let mut ordered: Vec<_> = steps.iter().collect();
-        ordered.sort_by_key(|step| step.ordinal);
-        let digest = steps_digest(ordered);
         if transaction.execute(
             "UPDATE operation_proofs SET intents_sha = ?1 WHERE operation_id = ?2 AND intents_sha IS NULL",
             params![digest.as_slice(), op_value],
@@ -1554,7 +1564,7 @@ impl Journal for OperationJournal {
             return Err(DeployError::Io);
         }
         validate_undo(&row.prepared, &undo)?;
-        let encoded = encode_prepared(&undo);
+        let encoded = encode_prepared(&undo)?;
         let changed = transaction
             .execute(
                 "UPDATE operation_steps SET undo = ?1 \
@@ -2072,7 +2082,7 @@ fn read_steps(connection: &Connection, op: OperationId) -> Result<Vec<StepRecord
     match digest {
         Some(digest)
             if operation.phase != Phase::Preparing
-                && digest == steps_digest(steps.iter().map(|row| &row.prepared))
+                && digest == steps_digest(steps.iter().map(|row| &row.prepared))?
                 && approved
                     .as_ref()
                     .map(Vec::len)
@@ -2163,7 +2173,7 @@ fn stage_matches_output(step: &PreparedStep, original: &PreState) -> bool {
     }
 }
 
-fn plan_digest(plan: &DeploymentPlan) -> [u8; 32] {
+fn plan_digest(plan: &DeploymentPlan) -> Result<[u8; 32], DeployError> {
     let mut digest = Sha256::new();
     digest.update(b"marduk-plan-v4");
     digest.update(plan.profile.get().to_le_bytes());
@@ -2195,7 +2205,7 @@ fn plan_digest(plan: &DeploymentPlan) -> [u8; 32] {
     hash_record(&mut digest, &encode_root(&plan.installation));
     hash_record(&mut digest, &encode_root(&plan.data));
     for intent in &plan.intents {
-        hash_record(&mut digest, &encode_bound(&intent.target));
+        hash_record(&mut digest, &encode_bound(&intent.target)?);
         match &intent.payload {
             IntentPayload::Library(source) => {
                 digest.update([0]);
@@ -2210,17 +2220,19 @@ fn plan_digest(plan: &DeploymentPlan) -> [u8; 32] {
         }
         hash_record(&mut digest, &encode_pre_state(&intent.original));
     }
-    digest.finalize().into()
+    Ok(digest.finalize().into())
 }
 
-fn steps_digest<'a>(steps: impl IntoIterator<Item = &'a PreparedStep>) -> [u8; 32] {
+fn steps_digest<'a>(
+    steps: impl IntoIterator<Item = &'a PreparedStep>,
+) -> Result<[u8; 32], DeployError> {
     let mut digest = Sha256::new();
     digest.update(b"marduk-seal-v2");
     for step in steps {
-        hash_record(&mut digest, &encode_prepared(step));
+        hash_record(&mut digest, &encode_prepared(step)?);
         hash_record(&mut digest, &encode_backup(step.alternate_displacement()));
     }
-    digest.finalize().into()
+    Ok(digest.finalize().into())
 }
 
 fn hash_record(digest: &mut Sha256, bytes: &[u8]) {
@@ -2626,7 +2638,7 @@ fn read_plan(connection: &Connection, id: PlanId) -> Result<Option<DeploymentPla
             |row| row.get(0),
         )
         .map_err(|_| DeployError::Io)?;
-    if digest != plan_digest(&plan) {
+    if digest != plan_digest(&plan)? {
         return Err(DeployError::StalePlan);
     }
     Ok(Some(plan))
@@ -2705,6 +2717,7 @@ fn read_intents(connection: &Connection, plan: i64) -> Result<Vec<FileIntent>, D
                 let sha256: [u8; 32] = digest.finalize().into();
                 IntentPayload::Settings(SettingsPayload { bytes, sha256, len })
             }
+            RootRole::GameRoot => return Err(DeployError::UnsupportedTarget),
         };
         intents.push(FileIntent {
             target: BoundTarget {
@@ -3202,17 +3215,18 @@ fn decode_pre_state(blob: &[u8]) -> Result<PreState, DeployError> {
     Ok(state)
 }
 
-fn encode_bound(target: &BoundTarget) -> Vec<u8> {
+fn encode_bound(target: &BoundTarget) -> Result<Vec<u8>, DeployError> {
     let mut out = Vec::new();
     out.push(match target.target.root {
         RootRole::Data => 0,
         RootRole::PluginSettings => 1,
         RootRole::GameIni => 2,
+        RootRole::GameRoot => return Err(DeployError::UnsupportedTarget),
     });
     put_string(&mut out, target.target.relative.as_str());
     put_blob(&mut out, &encode_root(&target.parent));
     put_string(&mut out, &target.leaf);
-    out
+    Ok(out)
 }
 
 fn decode_bound(blob: &[u8]) -> Result<BoundTarget, DeployError> {
@@ -3457,7 +3471,7 @@ fn decode_reason(value: u8) -> Result<UnsupportedReason, DeployError> {
     }
 }
 
-fn encode_prepared(step: &PreparedStep) -> Vec<u8> {
+fn encode_prepared(step: &PreparedStep) -> Result<Vec<u8>, DeployError> {
     let mut out = Vec::new();
     out.extend_from_slice(&step.op.get().to_le_bytes());
     out.extend_from_slice(&step.ordinal.to_le_bytes());
@@ -3469,7 +3483,7 @@ fn encode_prepared(step: &PreparedStep) -> Vec<u8> {
         DeploymentMode::Copy => 0,
         DeploymentMode::LinuxHardlink => 1,
     });
-    put_blob(&mut out, &encode_bound(&step.spec.target));
+    put_blob(&mut out, &encode_bound(&step.spec.target)?);
     out.extend_from_slice(&encode_pre_image(&step.spec.original));
     put_blob(&mut out, &encode_pre_state(&step.spec.pre));
     put_blob(&mut out, &encode_output(&step.spec.output));
@@ -3483,7 +3497,7 @@ fn encode_prepared(step: &PreparedStep) -> Vec<u8> {
         None => out.push(0),
     }
     put_blob(&mut out, &encode_backup(step.retain));
-    out
+    Ok(out)
 }
 
 fn decode_prepared(blob: &[u8]) -> Result<PreparedStep, DeployError> {

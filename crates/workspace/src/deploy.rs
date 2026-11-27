@@ -391,19 +391,20 @@ impl Workspace {
         let mut plugins = None;
         let mut ini = Vec::new();
         for intent in &plan.intents {
+            let role = Role::of(intent.target.target.root)?;
             let IntentPayload::Settings(payload) = &intent.payload else {
                 continue;
             };
             let setting = PreviewSetting {
-                role: Role::of(intent.target.target.root),
+                role,
                 path: intent.target.target.relative.as_str().to_owned(),
                 sha256: hex(&payload.sha256),
                 len: payload.len,
             };
-            match intent.target.target.root {
-                RootRole::PluginSettings => plugins = Some(setting),
-                RootRole::GameIni => ini.push(setting),
-                RootRole::Data => {}
+            match role {
+                Role::PluginSettings => plugins = Some(setting),
+                Role::GameIni => ini.push(setting),
+                Role::Data => {}
             }
         }
         Ok(Preview {
@@ -526,7 +527,7 @@ impl Workspace {
         let status = committed.map_err(deploy_error)?;
         #[cfg(target_os = "linux")]
         forget_preview_parents(&self.app_data, plan);
-        Ok(self.operation_with_reports(status, &mut port))
+        self.operation_with_reports(status, &mut port)
     }
 
     pub(crate) fn restore_generation(&mut self) -> Result<RestoreResult, WireError> {
@@ -616,7 +617,7 @@ impl Workspace {
                     feed.emit(StepEvent::terminal(&status).expect("completed restore"));
                 }
                 Ok(RestoreResult::Operation {
-                    operation: self.operation_with_reports(status, &mut port),
+                    operation: self.operation_with_reports(status, &mut port)?,
                 })
             }
             Err(DeployError::NoActiveDeployment) => Ok(RestoreResult::NoActiveDeployment {
@@ -839,7 +840,9 @@ impl Workspace {
                 if matches!(owner, DeploymentOwner::Owned(_)) {
                     self.clear_marker_if_idle(&binding, &selected)?;
                 }
-                Ok(status.map(|status| self.operation_with_reports(status, &mut port)))
+                status
+                    .map(|status| self.operation_with_reports(status, &mut port))
+                    .transpose()
             }
             Err(error) => Err(deploy_error(error)),
         }
@@ -856,11 +859,11 @@ impl Workspace {
         &mut self,
         status: OperationStatus,
         port: &mut NativeEffects,
-    ) -> Operation {
+    ) -> Result<Operation, WireError> {
         let id = status.id;
         let mut dto = operation(status.clone());
         let Ok(steps) = self.journal.steps(id) else {
-            return dto;
+            return Ok(dto);
         };
         for retained in &status.retained {
             let row = steps
@@ -876,6 +879,7 @@ impl Workspace {
                     None => continue,
                 },
             };
+            let role = Role::of(step.spec.target.target.root)?;
             let Some(path) = port.retained_location(step, *retained) else {
                 continue;
             };
@@ -893,24 +897,26 @@ impl Workspace {
                     BackupSlot::AlternateDisplaced => Slot::Alternate,
                     BackupSlot::StageDisplaced => Slot::Stage,
                 },
-                role: Role::of(step.spec.target.target.root),
+                role,
                 path: path.display().to_string(),
             });
         }
-        dto.captures = self.capture_views(id);
-        dto
+        dto.captures = self.capture_views(id)?;
+        Ok(dto)
     }
 
-    pub(crate) fn capture_views(&mut self, id: OperationId) -> Vec<CaptureView> {
+    pub(crate) fn capture_views(&mut self, id: OperationId) -> Result<Vec<CaptureView>, WireError> {
         self.journal
             .captures(id)
             .unwrap_or_default()
             .into_iter()
-            .map(|capture| CaptureView {
-                role: Role::of(capture.role),
-                path: capture.leaf,
-                phase: capture.phase.as_str().to_owned(),
-                retained: capture.retained,
+            .map(|capture| {
+                Ok(CaptureView {
+                    role: Role::of(capture.role)?,
+                    path: capture.leaf,
+                    phase: capture.phase.as_str().to_owned(),
+                    retained: capture.retained,
+                })
             })
             .collect()
     }

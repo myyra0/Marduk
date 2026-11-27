@@ -338,7 +338,7 @@ impl Workspace {
             .map_err(deploy_error)?
             .ok_or_else(|| WireError::new(Code::UnknownOperation))?;
         let mut dto = operation(status);
-        dto.captures = self.capture_views(id);
+        dto.captures = self.capture_views(id)?;
         Ok(dto)
     }
 }

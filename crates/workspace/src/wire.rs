@@ -493,11 +493,14 @@ pub enum Role {
 }
 
 impl Role {
-    pub(super) fn of(role: marduk_core::targets::RootRole) -> Self {
+    pub(super) fn of(role: marduk_core::targets::RootRole) -> Result<Self, WireError> {
         match role {
-            marduk_core::targets::RootRole::Data => Self::Data,
-            marduk_core::targets::RootRole::PluginSettings => Self::PluginSettings,
-            marduk_core::targets::RootRole::GameIni => Self::GameIni,
+            marduk_core::targets::RootRole::Data => Ok(Self::Data),
+            marduk_core::targets::RootRole::PluginSettings => Ok(Self::PluginSettings),
+            marduk_core::targets::RootRole::GameIni => Ok(Self::GameIni),
+            marduk_core::targets::RootRole::GameRoot => {
+                Err(WireError::new(Code::UnsupportedTarget))
+            }
         }
     }
 }

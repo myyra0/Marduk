@@ -45,12 +45,20 @@ pub fn file_index_view(
     resolved: &ResolvedFiles,
     archives: &[ArchiveInventory],
     requirements: &[LocalRequirementStatus],
-) -> FileIndexView {
+) -> Result<FileIndexView, WireError> {
     let index = conflict_index(resolved, archives);
-    FileIndexView {
+    Ok(FileIndexView {
         scope,
-        loose: index.loose.into_iter().map(row_dto).collect(),
-        packed: index.packed.into_iter().map(row_dto).collect(),
+        loose: index
+            .loose
+            .into_iter()
+            .map(row_dto)
+            .collect::<Result<_, _>>()?,
+        packed: index
+            .packed
+            .into_iter()
+            .map(row_dto)
+            .collect::<Result<_, _>>()?,
         requirements: requirements
             .iter()
             .map(|status| FileRequirement {
@@ -61,27 +69,31 @@ pub fn file_index_view(
             })
             .collect(),
         invalid_rules: Vec::new(),
-    }
+    })
 }
 
-fn row_dto(row: ConflictRow) -> FileIndexRow {
-    FileIndexRow {
-        target: target_dto(row.target),
-        candidates: row.candidates.into_iter().map(origin_dto).collect(),
-        winner: origin_dto(row.winner),
+fn row_dto(row: ConflictRow) -> Result<FileIndexRow, WireError> {
+    Ok(FileIndexRow {
+        target: target_dto(row.target)?,
+        candidates: row
+            .candidates
+            .into_iter()
+            .map(origin_dto)
+            .collect::<Result<_, _>>()?,
+        winner: origin_dto(row.winner)?,
         warning_suppressed: false,
-    }
+    })
 }
 
-fn target_dto(target: TargetFile) -> Target {
-    Target {
-        role: Role::of(target.root),
+fn target_dto(target: TargetFile) -> Result<Target, WireError> {
+    Ok(Target {
+        role: Role::of(target.root)?,
         path: target.relative.as_str().to_owned(),
-    }
+    })
 }
 
-fn origin_dto(origin: FileOrigin) -> FileOriginDto {
-    match origin {
+fn origin_dto(origin: FileOrigin) -> Result<FileOriginDto, WireError> {
+    Ok(match origin {
         FileOrigin::Mod {
             member,
             mod_id,
@@ -103,14 +115,14 @@ fn origin_dto(origin: FileOrigin) -> FileOriginDto {
             archive: target_dto(TargetFile {
                 root: archive_root,
                 relative: archive,
-            }),
+            })?,
             entry: entry.as_str().to_owned(),
         },
         FileOrigin::CapturedOutput { profile, source } => FileOriginDto::CapturedOutput {
             profile_id: decimal(profile.get()),
             source: source.as_str().to_owned(),
         },
-    }
+    })
 }
 
 #[derive(Default, Deserialize, Serialize)]
@@ -290,11 +302,13 @@ impl FileRules {
             data_target(target)?;
         }
         resolve_files_with_rules(&named.snapshot, inputs, &overrides, &exclusions, |target| {
-            self.matches_blacklist(
-                Role::of(target.root),
-                target.relative.as_str(),
-                FileBlacklistKind::Deployment,
-            )
+            Role::of(target.root).is_ok_and(|role| {
+                self.matches_blacklist(
+                    role,
+                    target.relative.as_str(),
+                    FileBlacklistKind::Deployment,
+                )
+            })
         })
         .map_err(|error| match error {
             FileResolutionError::Resolve(
@@ -382,7 +396,7 @@ impl Workspace {
         let resolved = inputs
             .rules
             .resolve_with(&inputs.named, &inputs.inputs, &valid)?;
-        let mut view = file_index_view(scope.clone(), &resolved, &[], &[]);
+        let mut view = file_index_view(scope.clone(), &resolved, &[], &[])?;
         view.invalid_rules = invalid_rules;
         for row in &mut view.loose {
             row.warning_suppressed = inputs.rules.matches_blacklist(
@@ -448,11 +462,13 @@ impl Workspace {
                     files: conflict_index(&resolved, &[])
                         .loose
                         .into_iter()
-                        .map(|row| FileMapRow {
-                            target: target_dto(row.target),
-                            winner: origin_dto(row.winner),
+                        .map(|row| {
+                            Ok(FileMapRow {
+                                target: target_dto(row.target)?,
+                                winner: origin_dto(row.winner)?,
+                            })
                         })
-                        .collect(),
+                        .collect::<Result<_, WireError>>()?,
                 }
             }
         };
@@ -752,7 +768,7 @@ fn override_is_eligible(
     };
     checked_origin(inputs, origin).is_ok()
         && eligible.entries.iter().any(|entry| {
-            Role::of(entry.target.root) == target.role
+            entry.target.root == RootRole::Data
                 && entry
                     .target
                     .relative
