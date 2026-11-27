@@ -19,6 +19,7 @@ mod folders;
 mod installations;
 mod installers;
 mod launch;
+mod outputs;
 mod profiles;
 mod proof;
 mod requests;
@@ -36,6 +37,11 @@ pub use launch::{
     LaunchSetting,
 };
 use launch::{LaunchIdArgs, LaunchPreviewArgs};
+pub use outputs::{
+    OutputConflictChoice, OutputEntry, OutputPromoteTarget, OutputPromoted, OutputPromotionFile,
+    OutputPromotionPreview, OutputView,
+};
+use outputs::{OutputListArgs, OutputPromoteApplyArgs, OutputPromotePreviewArgs};
 pub use selection::{Purpose, Selection, SelectionId};
 use selection::{SelectionStore, Source};
 #[cfg(test)]
@@ -560,6 +566,18 @@ impl Workspace {
             Op::LaunchDiscard => {
                 let args: LaunchIdArgs = decode(request.args)?;
                 Ok(json(self.launch_discard(args)?)?)
+            }
+            Op::OutputList => {
+                let args: OutputListArgs = decode(request.args)?;
+                Ok(json(self.output_list(args)?)?)
+            }
+            Op::OutputPromotePreview => {
+                let args: OutputPromotePreviewArgs = decode(request.args)?;
+                Ok(json(self.output_promote_preview(args)?)?)
+            }
+            Op::OutputPromoteApply => {
+                let args: OutputPromoteApplyArgs = decode(request.args)?;
+                Ok(json(self.output_promote_apply(args)?)?)
             }
             Op::InstallerOpen => installers::open(self, request.args),
             Op::InstallerGet => installers::get(self, request.args),
