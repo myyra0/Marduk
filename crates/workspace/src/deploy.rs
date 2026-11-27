@@ -1,6 +1,7 @@
 //! Deployment preview, apply, restore and recovery handlers.
 
 use std::path::Path;
+use std::sync::Arc;
 #[cfg(target_os = "linux")]
 use std::{collections::BTreeSet, path::PathBuf, sync::Mutex};
 
@@ -315,7 +316,7 @@ impl Workspace {
     pub(crate) fn preview_plan(
         &mut self,
         selected: SelectedInstallation,
-        binding: &InstallationBinding,
+        binding: &Arc<InstallationBinding>,
         revision: ProfileRevision,
         mode: DeploymentMode,
         settings: &'static str,
@@ -330,7 +331,7 @@ impl Workspace {
         } else {
             None
         };
-        let mut port = self.native_effects(&selected, mode, settings_paths)?;
+        let mut port = self.native_effects(&selected, binding, mode, settings_paths)?;
         let profile = self.current_profile()?;
         let (named, inputs, resolved) = self.resolve_profile_files(profile)?;
         if named.snapshot.revision != revision {
@@ -496,7 +497,7 @@ impl Workspace {
         &mut self,
         plan: PlanId,
         selected: &SelectedInstallation,
-        binding: &InstallationBinding,
+        binding: &Arc<InstallationBinding>,
         feed: &mut ProgressFeed<impl FnMut(Progress)>,
     ) -> Result<Operation, WireError> {
         // The recorded mode decides the effect method; the live request never
@@ -534,7 +535,7 @@ impl Workspace {
         } else {
             None
         };
-        let mut port = self.native_effects(selected, stored.mode, settings_paths)?;
+        let mut port = self.native_effects(selected, binding, stored.mode, settings_paths)?;
         // Validate the reviewed revision, inventory, targets and sources before
         // publishing an owned marker: a refused plan must not leave one behind.
         marduk_core::deployment::preflight_deployment(&mut self.journal, &mut port, plan)
@@ -627,7 +628,7 @@ impl Workspace {
         } else {
             None
         };
-        let mut port = self.native_effects(&selected, record.mode, settings_paths)?;
+        let mut port = self.native_effects(&selected, &binding, record.mode, settings_paths)?;
         match marduk_core::deployment::restore_with_progress(
             &mut self.journal,
             &mut port,
@@ -779,7 +780,7 @@ impl Workspace {
     pub(crate) fn reopen(
         &self,
         selected: &SelectedInstallation,
-    ) -> Result<InstallationBinding, WireError> {
+    ) -> Result<Arc<InstallationBinding>, WireError> {
         let game = game(&selected.game_key)?;
         marduk_platform::reopen_installation(
             &selected.locator,
@@ -787,20 +788,23 @@ impl Workspace {
             &selected.installation,
             &selected.data,
         )
+        .map(Arc::new)
         .map_err(root_error)
     }
 
     fn native_effects(
         &self,
         selected: &SelectedInstallation,
+        binding: &Arc<InstallationBinding>,
         mode: DeploymentMode,
         settings: Option<marduk_platform::steam::SettingsPaths>,
     ) -> Result<NativeEffects, WireError> {
         let game = game(&selected.game_key)?;
-        let mut port = NativeEffects::open_with_mode_and_settings(
+        let mut port = NativeEffects::from_binding(
             &self.app_data,
             &selected.locator,
             game.layout,
+            Arc::clone(binding),
             mode,
             settings,
         )
@@ -869,7 +873,7 @@ impl Workspace {
         } else {
             None
         };
-        let mut port = self.native_effects(&selected, mode, settings_paths)?;
+        let mut port = self.native_effects(&selected, &binding, mode, settings_paths)?;
         let recovered = marduk_core::recovery::recover_pending(
             &mut self.journal,
             &mut port,

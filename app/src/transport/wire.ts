@@ -403,7 +403,7 @@ export type InstallerApply = {
 export type InstallerClosed = { closed: true };
 
 export type PreviewFile = {
-  target: Target;
+  target: { role: 'data' | 'game_root'; path: string };
   winner: Id;
   candidates: Id[];
   needsBackup: boolean;
@@ -1345,8 +1345,13 @@ export function parsePreview(value: unknown, field = 'preview'): Preview {
     files: list(preview.files, `${field}.files`).map((entry, index) => {
       const fileField = `${field}.files[${index}]`;
       const file = record(entry, fileField);
+      const targetField = `${fileField}.target`;
+      const target = record(file.target, targetField);
       return {
-        target: parseTarget(file.target, `${fileField}.target`),
+        target: {
+          role: oneOf(target.role, ['data', 'game_root'] as const, `${targetField}.role`),
+          path: text(target.path, `${targetField}.path`),
+        },
         winner: parseId(file.winner, `${fileField}.winner`),
         candidates: list(file.candidates, `${fileField}.candidates`).map((candidate, candidateIndex) =>
           parseId(candidate, `${fileField}.candidates[${candidateIndex}]`),

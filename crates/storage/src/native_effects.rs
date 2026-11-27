@@ -17,6 +17,7 @@ use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 
 use marduk_core::deployment::{
@@ -120,7 +121,7 @@ pub struct NativeEffects {
     root_handle: File,
     locator: PathBuf,
     layout: GameLayout,
-    binding: InstallationBinding,
+    binding: Arc<InstallationBinding>,
     #[cfg(target_os = "linux")]
     preview_parents: Option<Vec<(RelativePath, RootIdentity)>>,
     /// The recorded publication mode. Effects branch on it; a plan or operation
@@ -263,21 +264,51 @@ impl NativeEffects {
         mode: DeploymentMode,
         settings_paths: Option<marduk_platform::steam::SettingsPaths>,
     ) -> Result<Self, DeployError> {
+        Self::check_availability(app_data, locator, mode)?;
+        let binding = marduk_platform::bind_installation(locator, &layout).map_err(map_root)?;
+        Self::bind(
+            app_data,
+            locator,
+            layout,
+            Arc::new(binding),
+            mode,
+            settings_paths,
+        )
+    }
+
+    /// Prepare effects for an already reopened installation without rediscovering it.
+    pub fn from_binding(
+        app_data: &Path,
+        locator: &Path,
+        layout: GameLayout,
+        binding: Arc<InstallationBinding>,
+        mode: DeploymentMode,
+        settings_paths: Option<marduk_platform::steam::SettingsPaths>,
+    ) -> Result<Self, DeployError> {
+        Self::check_availability(app_data, locator, mode)?;
+        binding.verify().map_err(map_root)?;
+        Self::bind(app_data, locator, layout, binding, mode, settings_paths)
+    }
+
+    fn check_availability(
+        app_data: &Path,
+        locator: &Path,
+        mode: DeploymentMode,
+    ) -> Result<(), DeployError> {
         if mode == DeploymentMode::LinuxHardlink && cfg!(not(target_os = "linux")) {
             return Err(DeployError::UnsupportedTarget);
         }
         if !effects::volume_qualified(app_data) || !effects::volume_qualified(locator) {
             return Err(DeployError::UnsupportedTarget);
         }
-        let binding = marduk_platform::bind_installation(locator, &layout).map_err(map_root)?;
-        Self::bind(app_data, locator, layout, binding, mode, settings_paths)
+        Ok(())
     }
 
     fn bind(
         app_data: &Path,
         locator: &Path,
         layout: GameLayout,
-        binding: InstallationBinding,
+        binding: Arc<InstallationBinding>,
         mode: DeploymentMode,
         settings_paths: Option<marduk_platform::steam::SettingsPaths>,
     ) -> Result<Self, DeployError> {
@@ -2500,7 +2531,7 @@ impl DeploymentInputs for NativeEffects {
         let binding =
             marduk_platform::reopen_installation(&self.locator, &self.layout, installation, data)
                 .map_err(map_root)?;
-        self.binding = binding;
+        self.binding = Arc::new(binding);
         Ok(())
     }
 
@@ -2518,11 +2549,7 @@ impl DeploymentInputs for NativeEffects {
         if recorded != self.locator {
             return Err(DeployError::TargetUnavailable);
         }
-        let binding =
-            marduk_platform::reopen_installation(&recorded, &self.layout, installation, data)
-                .map_err(map_root)?;
-        self.binding = binding;
-        Ok(())
+        self.verify_root(installation, data)
     }
 
     fn resolve_target(&mut self, target: &TargetFile) -> Result<BoundTarget, RootError> {
