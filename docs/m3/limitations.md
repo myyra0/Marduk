@@ -35,7 +35,18 @@ unproven configuration, not a claim of support. Close a row only with the named 
 | Windows native capture/promotion | not run | frozen promotion tests use the inert wrapper; USVFS capture rows are gated | native Windows run |
 | X03.1 deep-tail collision scan | quality debt | the preview collision scan is quadratic in path depth; no ordinary failure | optimize when the root code is next touched |
 | X03.1 extra negative root table | test gap | missing-only, wrong-reason and duplicate-route cases are not separately pinned | add with the next root-contract change |
-| D-15 empty created `Data` parents | accepted residual | preview/Restore can leave empty directories; X03 cleanup scope is not started | X03.2 per ADR 0012 revision |
+| B01 plugin sorting is rule-input-only | implemented boundary | no LOOT masterlist corpus ships; sorting consumes explicit local unconditional plugin pairs. The pinned Skyrim SE masterlist is CC0-1.0 if a subset is later approved | corpus evidence/`docs/research/m3-loot-rules.md` |
+| B01 duplicate eligible plugin records | residual | a later eligible record with a duplicate canonical name wins the eligible map; only the slice’s first occurrence seeds a new row. Same-name mod collisions are outside the reviewed-winner contract | separate identity-collision rule |
+| B01 enabled ineligible plugin row | residual | an already-enabled ineligible row neither joins the graph nor satisfies masters; it is preserved as supplied | accepted input preservation |
+| B01 `validate_order` tolerates an absent-name row | residual | checking a supplied sequence does not prove every row has facts; checked Apply (B01.3) is the write gate | B01.3 publication |
+| B01 sort tie input order | documented precondition | new candidates take tie indices from the caller’s inventory order; a different order yields a different proposal | caller contract in `propose_order` |
+| P02 `group.toml` stat failure | residual | a stat failure reads as “not a group” (`InvalidRequest`); schema/document read failures propagate. A temporarily unreadable marker can classify a group as an ordinary profile | harden when the marker read is next touched |
+| Desktop pending-transfer receipt delivery | deferred | workspace status JSON/CLI expose `pendingTransfers`; the typed desktop projection does not, because no desktop Finish flow exists | desktop Finish flow |
+| X03.3 publication error keeps the member row | residual | any publication error on a `new` destination keeps its member row because the destination may already hold the reviewed bytes; the client reviews the failure | accepted one-shot design |
+| X03.3 explicit `replace` discards destination bytes | residual | a `replace` promotion overwrites a destination edited after Preview; the pre-image is not retained by the promotion itself | documented in the contract; explicit user choice |
+| X03.2 pre-v12 settings locator | compatibility boundary | a settings operation recorded before v12 can use the current locator only when it matches the recorded identities; otherwise it refuses | supported upgrade boundary |
+| X03.2 GameRoot existing parents | scope boundary | GameRoot effects require already checked parents; the packet does not create game-root directory trees | future named-role packet if required |
+| D-15 empty created `Data` parents | accepted residual | preview/Restore can leave empty directories; X03.2 did not implement directory cleanup | revised ADR 0012 and a Sol crash-cut oracle |
 
 Windows packaged private-view route and the M3 file-edit/group/conflict suites are recorded in
 `docs/research/m3-start-results.md`; they are not repeated here as claims.
