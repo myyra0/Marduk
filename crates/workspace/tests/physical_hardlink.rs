@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use marduk_workspace::{Envelope, Op, Request, Workspace};
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use support::{expect_error, expect_ok};
 use tempfile::TempDir;
 use zip_fixture::{ClassicZip, Record};
@@ -977,8 +977,8 @@ fn editable_membership_and_live_folder_define_hardlink_preview() {
 }
 
 /// A new Preview and an unclaimed Apply require the layout marker, even when
-/// the registered game and Data identities still reopen. Recovery and Restore
-/// of a recorded operation do not, so this refusal is specific to new work.
+/// the registered game and Data identities still reopen. This refusal is
+/// specific to new work; recorded-operation recovery is covered separately.
 #[test]
 #[ignore = "requires TMPDIR on Btrfs or tmpfs"]
 fn missing_layout_marker_refuses_new_preview_and_unclaimed_apply() {
