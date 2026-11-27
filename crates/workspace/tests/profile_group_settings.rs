@@ -1,0 +1,553 @@
+//! P02.4 acceptance tests for group-owned writable files.
+
+mod support;
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use marduk_core::ids::ProfileId;
+use marduk_core::targets::RelativePath;
+use marduk_games::skyrim_se::parse_loadorder;
+use marduk_workspace::{
+    Code, GroupAdoption, GroupAdoptionDecision, GroupAdoptionSource, GroupIniEdit,
+    GroupSettingsChange, GroupSettingsPreview, GroupSettingsStatus, SortRow, WireError, Workspace,
+};
+use serde_json::{Value, json};
+use support::{Fixture, canonical_id, ok, read};
+
+const ORDER: &str = "loadorder.txt";
+const INI: &str = "Skyrim.ini";
+const PREFS: &str = "SkyrimPrefs.ini";
+const CUSTOM: &str = "SkyrimCustom.ini";
+
+fn path(name: &str) -> RelativePath {
+    RelativePath::parse(name).unwrap()
+}
+
+fn checked<T: std::fmt::Debug>(result: Result<T, WireError>) -> T {
+    assert!(
+        result.is_ok(),
+        "expected checked group settings operation: {result:?}"
+    );
+    result.unwrap()
+}
+
+struct Profiles {
+    fixture: Fixture,
+    installation: String,
+    a: ProfileId,
+    b: ProfileId,
+}
+
+impl Profiles {
+    fn new() -> Self {
+        let mut fixture = Fixture::new();
+        let status = ok(
+            &mut fixture.workspace,
+            "setup",
+            json!({ "gameDir": fixture.game }),
+        );
+        let installation = status["installation"]["id"].as_str().unwrap().to_owned();
+        let a = id(&status["profile"]);
+        let b = id(&ok(
+            &mut fixture.workspace,
+            "create_profile",
+            json!({ "installationId": installation, "name": "B" }),
+        )["profile"]);
+        Self {
+            fixture,
+            installation,
+            a,
+            b,
+        }
+    }
+
+    fn send(&mut self, op: &str, args: Value) -> Value {
+        ok(&mut self.fixture.workspace, op, args)
+    }
+
+    fn group_change(&mut self, change: Value) -> Value {
+        let preview = self.send(
+            "group_preview",
+            json!({ "installationId": self.installation, "change": change }),
+        );
+        self.send(
+            "group_apply",
+            json!({ "installationId": self.installation, "planId": preview["planId"] }),
+        )
+    }
+
+    fn materialize(&mut self) -> ProfileId {
+        id(&self.group_change(json!({
+            "kind": "create", "name": "Combined",
+            "members": [self.a.get().to_string(), self.b.get().to_string()],
+        }))["profile"])
+    }
+
+    fn dir(&self, profile: ProfileId) -> PathBuf {
+        self.fixture
+            .app
+            .join("profiles")
+            .join(profile.get().to_string())
+    }
+
+    fn write(&self, profile: ProfileId, name: &str, bytes: &[u8]) {
+        let file = self.dir(profile).join(name);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(file, bytes).unwrap();
+    }
+
+    fn add_plugins(&mut self, profile: ProfileId, name: &str, plugins: &[&str], enabled: bool) {
+        let profile = profile.get().to_string();
+        let view = self.send("profile_view", json!({ "profileId": profile }));
+        let view = self.send(
+            "edit_modlist",
+            json!({
+                "profileId": profile, "at": view["modlistAt"],
+                "edit": { "kind": "create_empty", "name": name },
+            }),
+        );
+        let row = view["rows"].as_array().unwrap().last().unwrap();
+        let payload = self
+            .fixture
+            .app
+            .join("mods")
+            .join(row["modId"].as_str().unwrap());
+        let mut header = [0; 24];
+        header[..4].copy_from_slice(b"TES4");
+        for plugin in plugins {
+            fs::write(payload.join(plugin), header).unwrap();
+        }
+        self.send(
+            "edit_modlist",
+            json!({
+                "profileId": profile, "at": view["modlistAt"],
+                "edit": { "kind": "set_enabled", "memberIds": [row["memberId"]], "enabled": enabled },
+            }),
+        );
+    }
+
+    fn review(&mut self, group: ProfileId, change: GroupSettingsChange) -> GroupSettingsPreview {
+        checked(self.fixture.workspace.group_settings_preview(group, change))
+    }
+
+    fn apply(
+        &mut self,
+        review: &GroupSettingsPreview,
+        decisions: &[GroupAdoptionDecision],
+    ) -> GroupSettingsStatus {
+        checked(
+            self.fixture
+                .workspace
+                .group_settings_apply(&review.plan_id, decisions),
+        )
+    }
+
+    fn status(&mut self, group: ProfileId) -> GroupSettingsStatus {
+        checked(self.fixture.workspace.group_settings_status(group))
+    }
+}
+
+fn id(header: &Value) -> ProfileId {
+    ProfileId::new(canonical_id(header["id"].as_str().unwrap()))
+}
+
+fn files(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
+    fn visit(root: &Path, dir: &Path, snapshot: &mut BTreeMap<PathBuf, Vec<u8>>) {
+        for entry in fs::read_dir(dir).unwrap() {
+            let entry = entry.unwrap();
+            let at = entry.path();
+            if entry.file_type().unwrap().is_dir() {
+                visit(root, &at, snapshot);
+            } else {
+                snapshot.insert(at.strip_prefix(root).unwrap().to_owned(), read(&at));
+            }
+        }
+    }
+    let mut snapshot = BTreeMap::new();
+    visit(root, root, &mut snapshot);
+    snapshot
+}
+
+fn edit(rows: &[(&str, bool)], inis: &[(&str, &[u8])]) -> GroupSettingsChange {
+    GroupSettingsChange::Edit {
+        loadorder: Some(
+            rows.iter()
+                .map(|&(name, enabled)| SortRow {
+                    name: name.to_owned(),
+                    enabled,
+                })
+                .collect(),
+        ),
+        inis: inis
+            .iter()
+            .map(|&(name, bytes)| GroupIniEdit {
+                name: path(name),
+                bytes: bytes.to_vec(),
+            })
+            .collect(),
+    }
+}
+
+fn source(profile: ProfileId, name: &str) -> GroupAdoptionSource {
+    GroupAdoptionSource {
+        profile,
+        path: path(name),
+    }
+}
+
+fn adoption(profile: ProfileId, name: &str, target: &str) -> GroupAdoption {
+    GroupAdoption {
+        source: source(profile, name),
+        target: path(target),
+    }
+}
+
+fn assert_adoptions(actual: &[GroupAdoption], expected: &[GroupAdoption]) {
+    assert_eq!(actual.len(), expected.len(), "{actual:?}");
+    for item in expected {
+        assert!(actual.contains(item), "missing {item:?} in {actual:?}");
+    }
+}
+
+#[test]
+fn group_plugin_seed_uses_first_occurrence_and_any_active_source() {
+    let mut profiles = Profiles::new();
+    profiles.add_plugins(profiles.a, "A plugins", &["Shared.esp", "AOnly.esp"], true);
+    profiles.add_plugins(profiles.a, "Disabled", &["Hidden.esp"], false);
+    profiles.add_plugins(profiles.b, "B plugins", &["sHaReD.ESP", "BOnly.esp"], true);
+    profiles.write(profiles.a, ORDER, b"Shared.esp\n*AOnly.esp\n*Hidden.esp\n");
+    profiles.write(profiles.b, ORDER, b"*BOnly.esp\n*sHaReD.ESP\n");
+
+    let group = profiles.materialize();
+    let seeded = parse_loadorder(&read(&profiles.dir(group).join(ORDER))).unwrap();
+    assert_eq!(
+        seeded
+            .iter()
+            .filter(|row| !row.name.eq_ignore_ascii_case("Hidden.esp"))
+            .map(|row| (row.name.to_ascii_lowercase(), row.enabled))
+            .collect::<Vec<_>>(),
+        ["shared.esp", "aonly.esp", "bonly.esp"].map(|name| (name.to_owned(), true)),
+        "B enables the case identity first listed by A without moving its row",
+    );
+    assert!(
+        !seeded
+            .iter()
+            .any(|row| row.name.eq_ignore_ascii_case("Hidden.esp") && row.enabled)
+    );
+}
+
+#[test]
+fn group_settings_edit_touches_only_group_bytes() {
+    let mut profiles = Profiles::new();
+    profiles.add_plugins(profiles.a, "A plugins", &["First.esp", "Second.esp"], true);
+    profiles.write(profiles.a, ORDER, b"*First.esp\n*Second.esp\n");
+    profiles.write(profiles.b, ORDER, b"First.esp\n");
+    profiles.write(profiles.a, INI, b"[a]\n");
+    profiles.write(profiles.b, INI, b"[b]\n");
+    let group = profiles.materialize();
+    profiles.write(group, INI, b"[group]\n");
+    let live_plugins = profiles.fixture.temp.path().join("live/plugins");
+    let live_ini = profiles.fixture.temp.path().join("live/ini");
+    fs::create_dir_all(&live_plugins).unwrap();
+    fs::create_dir_all(&live_ini).unwrap();
+    fs::write(live_plugins.join("plugins.txt"), b"*Live.esp\r\n").unwrap();
+    fs::write(live_ini.join(INI), b"[live]\r\n").unwrap();
+    profiles.fixture.workspace.proof().set_settings_paths(
+        canonical_id(&profiles.installation),
+        live_plugins.clone(),
+        live_ini.clone(),
+    );
+    let a_before = files(&profiles.dir(profiles.a));
+    let b_before = files(&profiles.dir(profiles.b));
+    let live_before = (
+        files(&live_plugins),
+        files(&live_ini),
+        files(&profiles.fixture.game),
+    );
+    let group_before = files(&profiles.dir(group));
+    let before = profiles.status(group);
+
+    let change = edit(
+        &[("Second.esp", true), ("First.esp", false)],
+        &[(INI, b"[edited]\n")],
+    );
+    let review = profiles.review(group, change);
+    assert_eq!(
+        files(&profiles.dir(group)),
+        group_before,
+        "preview writes nothing"
+    );
+    let published = profiles.apply(&review, &[]);
+
+    let order = profiles.dir(group).join(ORDER);
+    assert_eq!(read(&order), b"*Second.esp\nFirst.esp\n");
+    assert_eq!(read(&profiles.dir(group).join(INI)), b"[edited]\n");
+    assert_ne!(
+        published.at, before.at,
+        "publication seals the edited group bytes"
+    );
+    assert_eq!(profiles.status(group), published);
+    assert_eq!(files(&profiles.dir(profiles.a)), a_before);
+    assert_eq!(files(&profiles.dir(profiles.b)), b_before);
+    assert_eq!(
+        (
+            files(&live_plugins),
+            files(&live_ini),
+            files(&profiles.fixture.game)
+        ),
+        live_before
+    );
+
+    let stale = profiles.review(
+        group,
+        edit(
+            &[("First.esp", true), ("Second.esp", true)],
+            &[(INI, b"[stale]\n")],
+        ),
+    );
+    profiles.write(group, INI, b"[external]\n");
+    let refused = profiles
+        .fixture
+        .workspace
+        .group_settings_apply(&stale.plan_id, &[]);
+    assert!(
+        matches!(refused, Err(ref error) if error.code == Code::StalePlan),
+        "{refused:?}"
+    );
+    assert_eq!(read(&order), b"*Second.esp\nFirst.esp\n");
+    assert_eq!(read(&profiles.dir(group).join(INI)), b"[external]\n");
+}
+
+#[test]
+fn interrupted_second_publish_keeps_originals() {
+    const CUT_APP: &str = "MARDUK_TEST_GROUP_SETTINGS_CUT_APP";
+    const CUT_GROUP: &str = "MARDUK_TEST_GROUP_SETTINGS_CUT_GROUP";
+    if let Some(app) = std::env::var_os(CUT_APP) {
+        let mut workspace = Workspace::open(Path::new(&app)).unwrap();
+        let group = ProfileId::new(canonical_id(&std::env::var(CUT_GROUP).unwrap()));
+        let review =
+            checked(workspace.group_settings_preview(group, edit(&[("First.esp", false)], &[])));
+        let result = workspace.group_settings_apply(&review.plan_id, &[]);
+        panic!("Apply returned before the pre-ack cut: {result:?}");
+    }
+
+    let mut profiles = Profiles::new();
+    profiles.add_plugins(profiles.a, "First", &["First.esp"], true);
+    profiles.write(profiles.a, ORDER, b"First.esp\n");
+    let group = profiles.materialize();
+    let review = profiles.review(
+        group,
+        edit(&[("First.esp", true)], &[(INI, b"[original]\n")]),
+    );
+    let first = profiles.apply(&review, &[]);
+    assert!(!first.pending);
+    let directory = profiles.dir(group);
+    let before = files(&directory);
+    assert_eq!(read(&directory.join(ORDER)), b"*First.esp\n");
+    let cut = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "interrupted_second_publish_keeps_originals"])
+        .env(CUT_APP, &profiles.fixture.app)
+        .env(CUT_GROUP, group.get().to_string())
+        .env("MARDUK_TEST_FILE_EDIT_CUT_POINT", "before_ack")
+        .output()
+        .unwrap();
+    assert_eq!(
+        cut.status.code(),
+        Some(42),
+        "{}",
+        String::from_utf8_lossy(&cut.stdout)
+    );
+    assert_eq!(
+        read(&directory.join(ORDER)),
+        b"First.esp\n",
+        "new public bytes are complete"
+    );
+    assert_eq!(read(&directory.join(INI)), b"[original]\n");
+    assert!(
+        profiles.status(group).pending,
+        "a replacement without ACK is pending"
+    );
+
+    let restored = checked(profiles.fixture.workspace.group_settings_recover(group));
+    assert_eq!(restored, first);
+    assert_eq!(
+        files(&directory),
+        before,
+        "restored originals, without a duplicate"
+    );
+    assert_eq!(profiles.status(group), restored);
+}
+
+#[test]
+fn manual_group_bytes_are_not_overwritten_on_rebuild() {
+    let mut profiles = Profiles::new();
+    profiles.add_plugins(profiles.a, "A plugin", &["First.esp"], true);
+    profiles.write(profiles.a, ORDER, b"*First.esp\n");
+    let group = profiles.materialize();
+    let manual_order = b"# my order\r\nFirst.esp\r\n";
+    let manual_ini = b"; my settings\r\n[manual]\r\n";
+    profiles.write(group, ORDER, manual_order);
+    profiles.write(group, INI, manual_ini);
+    profiles.write(profiles.a, INI, b"[do not overwrite]\n");
+    profiles.write(profiles.a, PREFS, b"[unapproved]\n");
+    profiles.write(profiles.b, CUSTOM, b"[approved]\n");
+    profiles.group_change(json!({
+        "kind": "edit", "profileId": group.get().to_string(),
+        "spec": { "members": [profiles.b.get().to_string(), profiles.a.get().to_string()],
+                  "exclusions": [] },
+    }));
+    let group_dir = profiles.dir(group);
+    assert_eq!(read(&group_dir.join(ORDER)), manual_order);
+    assert_eq!(read(&group_dir.join(INI)), manual_ini);
+    let before = files(&group_dir);
+    let review = profiles.review(group, GroupSettingsChange::Rebuild { outputs: vec![] });
+    let prefs = adoption(profiles.a, PREFS, PREFS);
+    let custom = adoption(profiles.b, CUSTOM, CUSTOM);
+    assert_adoptions(&review.proposed, &[prefs, custom.clone()]);
+    assert_eq!(
+        files(&group_dir),
+        before,
+        "proposing candidates does not adopt them"
+    );
+    profiles.apply(&review, &[GroupAdoptionDecision::Copy(custom)]);
+
+    assert_eq!(read(&group_dir.join(ORDER)), manual_order);
+    assert_eq!(read(&group_dir.join(INI)), manual_ini);
+    assert_eq!(read(&group_dir.join(CUSTOM)), b"[approved]\n");
+    assert!(!group_dir.join(PREFS).exists());
+}
+
+#[test]
+fn deleted_or_disabled_adoption_is_not_recreated() {
+    let mut profiles = Profiles::new();
+    let group = profiles.materialize();
+    profiles.write(profiles.a, INI, b"[adopted]\n");
+    profiles.write(profiles.b, PREFS, b"[disabled]\n");
+    let review = profiles.review(group, GroupSettingsChange::Rebuild { outputs: vec![] });
+    let adopted = adoption(profiles.a, INI, INI);
+    let disabled = adoption(profiles.b, PREFS, PREFS);
+    assert_adoptions(&review.proposed, &[adopted.clone(), disabled]);
+    let original = profiles.apply(
+        &review,
+        &[
+            GroupAdoptionDecision::Copy(adopted.clone()),
+            GroupAdoptionDecision::DisableIni(path(PREFS)),
+        ],
+    );
+    assert_adoptions(&original.receipts, std::slice::from_ref(&adopted));
+    let dir = profiles.dir(group);
+    assert_eq!(read(&dir.join(INI)), b"[adopted]\n");
+    assert!(!dir.join(PREFS).exists());
+
+    fs::remove_file(dir.join(INI)).unwrap();
+    profiles.write(profiles.b, INI, b"[alternative must not resurrect]\n");
+    profiles.write(profiles.a, PREFS, b"[alternative must stay disabled]\n");
+    profiles.write(profiles.b, CUSTOM, b"[newly available]\n");
+    profiles.fixture.workspace = profiles.fixture.reopen();
+    let later = profiles.review(group, GroupSettingsChange::Rebuild { outputs: vec![] });
+    let new = adoption(profiles.b, CUSTOM, CUSTOM);
+    assert_adoptions(&later.proposed, std::slice::from_ref(&new));
+    assert!(
+        !dir.join(CUSTOM).exists(),
+        "new candidates also require Apply"
+    );
+    profiles.apply(&later, &[GroupAdoptionDecision::Copy(new.clone())]);
+
+    assert!(!dir.join(INI).exists(), "manual deletion survives rebuild");
+    assert!(
+        !dir.join(PREFS).exists(),
+        "explicit opt-out survives rebuild"
+    );
+    assert_eq!(read(&dir.join(CUSTOM)), b"[newly available]\n");
+    profiles.fixture.workspace = profiles.fixture.reopen();
+    assert_adoptions(&profiles.status(group).receipts, &[adopted, new]);
+}
+
+#[test]
+fn competing_ini_sources_are_copied_not_linked() {
+    const OUTPUT: &str = "output/generated.bin";
+    const ROOT: &str = "Root_Folder/local.cfg";
+    const UNAPPROVED: &str = "output/unapproved.bin";
+    let mut profiles = Profiles::new();
+    let group = profiles.materialize();
+    profiles.write(profiles.a, INI, b"[wrong source]\n");
+    profiles.write(profiles.b, INI, b"[selected source]\n");
+    profiles.write(profiles.a, OUTPUT, b"overwrite bytes\n");
+    profiles.write(profiles.b, ROOT, b"root-folder bytes\n");
+    profiles.write(profiles.a, UNAPPROVED, b"not approved\n");
+    let a_ini = adoption(profiles.a, INI, INI);
+    let chosen = [
+        adoption(profiles.b, INI, INI),
+        adoption(profiles.a, OUTPUT, OUTPUT),
+        adoption(profiles.b, ROOT, ROOT),
+    ];
+    let a = profiles.dir(profiles.a);
+    let b = profiles.dir(profiles.b);
+    let before = (files(&a), files(&b));
+    let change = GroupSettingsChange::Rebuild {
+        outputs: vec![source(profiles.a, OUTPUT), source(profiles.b, ROOT)],
+    };
+    let review = profiles.review(group, change.clone());
+    assert_adoptions(
+        &review.proposed,
+        &[
+            a_ini,
+            chosen[0].clone(),
+            chosen[1].clone(),
+            chosen[2].clone(),
+        ],
+    );
+    let decisions: Vec<_> = chosen
+        .iter()
+        .cloned()
+        .map(GroupAdoptionDecision::Copy)
+        .collect();
+    let dir = profiles.dir(group);
+    let group_before = files(&dir);
+    profiles.write(profiles.b, INI, b"[changed after review]\n");
+    let refused = profiles
+        .fixture
+        .workspace
+        .group_settings_apply(&review.plan_id, &decisions);
+    assert!(
+        matches!(refused, Err(ref error) if error.code == Code::StalePlan),
+        "{refused:?}"
+    );
+    assert_eq!(
+        files(&dir),
+        group_before,
+        "a changed source refuses the whole review"
+    );
+
+    profiles.write(profiles.b, INI, b"[selected source]\n");
+    let review = profiles.review(group, change);
+    let publication = profiles.apply(&review, &decisions);
+
+    assert_adoptions(&publication.receipts, &chosen);
+    assert_eq!(
+        (files(&a), files(&b)),
+        before,
+        "publication keeps all source files"
+    );
+    assert!(!dir.join(UNAPPROVED).exists());
+    for (source, name, bytes) in [
+        (b.as_path(), INI, b"[selected source]\n".as_slice()),
+        (a.as_path(), OUTPUT, b"overwrite bytes\n".as_slice()),
+        (b.as_path(), ROOT, b"root-folder bytes\n".as_slice()),
+    ] {
+        let target = dir.join(name);
+        assert!(
+            fs::symlink_metadata(&target).unwrap().is_file(),
+            "{target:?} is not a regular file"
+        );
+        assert_eq!(read(&target), bytes);
+        fs::write(&target, b"group-only edit\n").unwrap();
+        assert_eq!(read(&source.join(name)), bytes, "{name} aliases its source");
+    }
+    assert_eq!(read(&a.join(INI)), b"[wrong source]\n");
+    profiles.fixture.workspace = profiles.fixture.reopen();
+    assert_adoptions(&profiles.status(group).receipts, &chosen);
+}

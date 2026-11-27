@@ -40,6 +40,7 @@ pub use launch::{
     LaunchSetting,
 };
 use launch::{LaunchIdArgs, LaunchPreviewArgs};
+pub use marduk_storage::profile_groups::{GroupAdoption, GroupAdoptionSource, GroupSettingsStatus};
 pub use outputs::{
     OutputConflictChoice, OutputEntry, OutputPromoteTarget, OutputPromoted, OutputPromotionFile,
     OutputPromotionPreview, OutputView,
@@ -47,9 +48,12 @@ pub use outputs::{
 use outputs::{OutputListArgs, OutputPromoteApplyArgs, OutputPromotePreviewArgs};
 pub use selection::{Purpose, Selection, SelectionId};
 use selection::{SelectionStore, Source};
+pub use settings::{
+    GroupAdoptionDecision, GroupIniEdit, GroupSettingsChange, GroupSettingsPreview, SortDiagnostic,
+    SortProposal, SortRow, SortRule,
+};
 #[cfg(test)]
 pub(crate) use settings::{MAX_PLUGIN_RECORD_BYTES, read_plugin_header};
-pub use settings::{SortDiagnostic, SortProposal, SortRow, SortRule};
 pub use wire::*;
 
 use marduk_core::deployment::{DeploymentMode, OperationId, Phase, PlanId, StepEvent};

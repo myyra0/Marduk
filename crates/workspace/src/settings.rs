@@ -17,6 +17,7 @@ use marduk_games::skyrim_se::bethesda::{
     InspectedPlugin, OrderError, OrderRule, PluginSource, propose_order,
 };
 use marduk_storage::operation_journal::SelectedInstallation;
+use marduk_storage::profile_groups::{GroupAdoption, GroupAdoptionSource};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -70,6 +71,36 @@ pub enum SortDiagnostic {
 pub struct SortRow {
     pub name: String,
     pub enabled: bool,
+}
+
+/// A replacement for a game-declared profile INI.
+#[derive(Clone, Debug)]
+pub struct GroupIniEdit {
+    pub name: RelativePath,
+    pub bytes: Vec<u8>,
+}
+
+#[derive(Clone, Debug)]
+pub enum GroupSettingsChange {
+    Edit {
+        loadorder: Option<Vec<SortRow>>,
+        inis: Vec<GroupIniEdit>,
+    },
+    /// Look for member INIs and review the individually nominated local outputs.
+    Rebuild { outputs: Vec<GroupAdoptionSource> },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum GroupAdoptionDecision {
+    Copy(GroupAdoption),
+    DisableIni(RelativePath),
+}
+
+#[derive(Clone, Debug)]
+pub struct GroupSettingsPreview {
+    pub plan_id: String,
+    /// Competing sources can name the same target; Apply chooses a reviewed one.
+    pub proposed: Vec<GroupAdoption>,
 }
 
 /// A read-only sort review bound to the exact profile token, loose inventory

@@ -14,11 +14,13 @@ use marduk_core::profile_groups::{
 use marduk_core::targets::{RelativePath, RootRole, TargetFile};
 use marduk_storage::operation_journal::SelectedInstallation;
 use marduk_storage::profile_groups::{
-    GroupMemberKeyRecord, MoveMethod, PendingTransfer, ProfileTransferKind as StorageTransferKind,
-    ProfileTransferPlan, ProfileTransferRequest, TransferApply,
+    GroupMemberKeyRecord, GroupSettingsStatus, MoveMethod, PendingTransfer,
+    ProfileTransferKind as StorageTransferKind, ProfileTransferPlan, ProfileTransferRequest,
+    TransferApply,
 };
 
 use super::installations::snapshot_dto;
+use super::settings::{GroupAdoptionDecision, GroupSettingsChange, GroupSettingsPreview};
 use super::{
     Code, EditArgs, GroupApplyRequest, GroupChange, GroupCounts, GroupEffectiveRow,
     GroupFileWinner, GroupPreview, GroupPreviewRequest, GroupPublished, GroupRowOwner,
@@ -488,6 +490,40 @@ impl Workspace {
             group_at: record.group_at,
             spec: plan.spec,
         })
+    }
+
+    /// Review group-owned changes without writing any file.
+    pub fn group_settings_preview(
+        &mut self,
+        _group: ProfileId,
+        _change: GroupSettingsChange,
+    ) -> Result<GroupSettingsPreview, WireError> {
+        Err(WireError::new(Code::MissingPrerequisite))
+    }
+
+    /// Apply one checked review. Unchosen adoptions are not applied.
+    pub fn group_settings_apply(
+        &mut self,
+        _plan_id: &str,
+        _decisions: &[GroupAdoptionDecision],
+    ) -> Result<GroupSettingsStatus, WireError> {
+        Err(WireError::new(Code::MissingPrerequisite))
+    }
+
+    /// Read durable publication status without performing recovery.
+    pub fn group_settings_status(
+        &mut self,
+        _group: ProfileId,
+    ) -> Result<GroupSettingsStatus, WireError> {
+        Err(WireError::new(Code::MissingPrerequisite))
+    }
+
+    /// Reconcile the recorded group publication without applying a new edit.
+    pub fn group_settings_recover(
+        &mut self,
+        _group: ProfileId,
+    ) -> Result<GroupSettingsStatus, WireError> {
+        Err(WireError::new(Code::MissingPrerequisite))
     }
 
     pub(crate) fn profile_transfer_preview(

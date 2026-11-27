@@ -32,7 +32,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
-use marduk_core::ids::ProfileRevision;
+use marduk_core::ids::{ProfileId, ProfileRevision};
+use marduk_core::targets::RelativePath;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -55,6 +56,32 @@ pub struct GroupRecord {
     /// Ordered normal member profiles of this installation.
     pub members: Vec<u64>,
     pub exclusions: Vec<GroupMemberKeyRecord>,
+}
+
+/// A member-owned input, relative to the registered source profile directory.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GroupAdoptionSource {
+    pub profile: ProfileId,
+    pub path: RelativePath,
+}
+
+/// A reviewed candidate or durable receipt. The target is relative to the
+/// group profile directory, not the installation or any live settings root.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GroupAdoption {
+    pub source: GroupAdoptionSource,
+    pub target: RelativePath,
+}
+
+/// The checked group settings state.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GroupSettingsStatus {
+    /// Opaque seal of the group-owned settings state.
+    pub at: String,
+    /// A publication still needs reconciliation.
+    pub pending: bool,
+    /// Committed adoptions, including targets later deleted by the user.
+    pub receipts: Vec<GroupAdoption>,
 }
 
 /// How a Move carries the shared payload into the target.
