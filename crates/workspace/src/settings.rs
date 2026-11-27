@@ -7,7 +7,8 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use marduk_core::deployment::{SettingsFile, SettingsInputs, SettingsRoots};
-use marduk_core::ids::{MemberId, ProfileId};
+use marduk_core::ids::{MemberId, ModId, ProfileId};
+use marduk_core::profile_groups::{GroupSpec, compose_group};
 use marduk_core::resolve::ResolvedFiles;
 use marduk_core::targets::{RelativePath, RootRole};
 use marduk_core::{profiles::ProfileSnapshot, resolve::ResolvedInputs};
@@ -23,6 +24,7 @@ use marduk_storage::profile_groups::{
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+use super::profiles::group_error;
 use super::{
     Code, Detail, PluginEntry, PluginEntryArgs, PluginLive, PluginView, ReasonDto, WireError,
     Workspace, decimal, deploy_error, edit_error, game, hex, import_error, io_error, label,
@@ -142,8 +144,8 @@ impl Workspace {
             .collect();
         let mut merged: Vec<skyrim_se::LoadOrderEntry> = Vec::new();
         let mut positions: BTreeMap<String, usize> = BTreeMap::new();
-        let mut unlisted: Vec<skyrim_se::ManagedPlugin> = Vec::new();
-        let mut unlisted_positions: BTreeMap<String, usize> = BTreeMap::new();
+        let mut unlisted = Vec::new();
+        let mut unlisted_names = BTreeSet::new();
         for &member in members {
             let profile = ProfileId::new(member);
             let (named, inputs, resolved) = self.resolve_profile_files(profile)?;
@@ -169,29 +171,57 @@ impl Workspace {
             }
             for plugin in managed {
                 let key = plugin.name.to_ascii_lowercase();
-                if !eligible.contains(&key) {
-                    continue;
-                }
-                if let Some(&index) = unlisted_positions.get(&key) {
-                    // Later providers win the header, not the name or slot.
-                    unlisted[index].facts = plugin.facts;
-                } else {
-                    unlisted_positions.insert(key, unlisted.len());
-                    unlisted.push(plugin);
+                if eligible.contains(&key) && unlisted_names.insert(key) {
+                    unlisted.push(plugin.name);
                 }
             }
         }
-        // An unlisted contribution defaults on without moving an authored row.
-        unlisted.retain(|plugin| {
-            if let Some(&index) = positions.get(&plugin.name.to_ascii_lowercase()) {
+
+        let spec = GroupSpec {
+            group: ProfileId::new(0),
+            members: members.iter().copied().map(ProfileId::new).collect(),
+            exclusions: Vec::new(),
+        };
+        let invalid = || WireError::new(Code::InvalidRequest);
+        let (sources, _) = self
+            .group_sources(selected.id, &spec.members)
+            .map_err(|_| invalid())?;
+        let group = compose_group(&spec, &sources).map_err(group_error)?;
+        let mods: BTreeMap<_, _> = group
+            .entries
+            .into_iter()
+            .map(|row| (row.owner, row.mod_id))
+            .collect();
+        let winners: BTreeMap<_, _> = group
+            .winners
+            .into_iter()
+            .filter_map(|winner| {
+                let target = winner.target;
+                let name = target.relative.as_str();
+                if target.root != RootRole::Data || name.contains('/') || !is_plugin_name(name) {
+                    return None;
+                }
+                Some((name.to_ascii_lowercase(), (winner.owner, target.relative)))
+            })
+            .collect();
+
+        let mut winner_plugins = Vec::new();
+        for name in unlisted {
+            let key = name.to_ascii_lowercase();
+            // An unlisted contribution defaults on without moving an authored row.
+            if let Some(&index) = positions.get(&key) {
                 merged[index].enabled = true;
-                false
-            } else {
-                true
+                continue;
             }
-        });
+            let (owner, relative) = winners.get(&key).ok_or_else(invalid)?;
+            let mod_id = mods.get(owner).ok_or_else(invalid)?;
+            winner_plugins.push(skyrim_se::ManagedPlugin {
+                name,
+                facts: self.mod_plugin_facts(*mod_id, relative)?,
+            });
+        }
         merged.extend(
-            skyrim_se::effective_plugins(&[], &unlisted, &[])
+            skyrim_se::effective_plugins(&[], &winner_plugins, &[])
                 .into_iter()
                 .map(|plugin| skyrim_se::LoadOrderEntry {
                     name: plugin.name,
@@ -659,7 +689,7 @@ impl Workspace {
 
     fn mod_plugin_path(
         &self,
-        mod_id: marduk_core::ids::ModId,
+        mod_id: ModId,
         relative: &RelativePath,
     ) -> Result<PathBuf, WireError> {
         let mut path = self.app_data.join("mods").join(mod_id.get().to_string());
@@ -672,6 +702,33 @@ impl Workspace {
             })?;
         }
         Ok(path)
+    }
+
+    fn mod_plugin_facts(
+        &self,
+        mod_id: ModId,
+        relative: &RelativePath,
+    ) -> Result<skyrim_se::PluginFacts, WireError> {
+        let path = self.mod_plugin_path(mod_id, relative)?;
+        let name = relative.as_str();
+        let file = File::open(&path).map_err(|_| {
+            WireError::with_message(
+                Code::UnsupportedTarget,
+                format!("the reviewed plugin {name} could not be read"),
+            )
+        })?;
+        let bytes = read_plugin_header(file).map_err(|_| {
+            WireError::with_message(
+                Code::UnsupportedTarget,
+                format!("the reviewed plugin {name} has no readable TES4 header"),
+            )
+        })?;
+        skyrim_se::read_plugin_facts(&bytes).map_err(|_| {
+            WireError::with_message(
+                Code::UnsupportedTarget,
+                format!("the reviewed plugin {name} has no readable TES4 header"),
+            )
+        })
     }
 
     /// The profile plugin rows and `at` token. It reads only the profile
@@ -1034,28 +1091,9 @@ impl Workspace {
                 if winners.get(&key) != Some(&member.id.get()) || !seen.insert(key) {
                     continue;
                 }
-                let path = self.mod_plugin_path(member.mod_id, &target.relative)?;
-                let file = File::open(&path).map_err(|_| {
-                    WireError::with_message(
-                        Code::UnsupportedTarget,
-                        format!("the reviewed plugin {name} could not be read"),
-                    )
-                })?;
-                let bytes = read_plugin_header(file).map_err(|_| {
-                    WireError::with_message(
-                        Code::UnsupportedTarget,
-                        format!("the reviewed plugin {name} has no readable TES4 header"),
-                    )
-                })?;
-                let facts = skyrim_se::read_plugin_facts(&bytes).map_err(|_| {
-                    WireError::with_message(
-                        Code::UnsupportedTarget,
-                        format!("the reviewed plugin {name} has no readable TES4 header"),
-                    )
-                })?;
                 managed.push(skyrim_se::ManagedPlugin {
                     name: name.to_owned(),
-                    facts,
+                    facts: self.mod_plugin_facts(member.mod_id, &target.relative)?,
                 });
             }
         }

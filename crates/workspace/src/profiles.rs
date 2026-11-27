@@ -827,7 +827,7 @@ impl Workspace {
 
     /// Read every ordered member profile's checked rows and live folder
     /// inventory. A missing or unreadable folder stays a visible missing row.
-    fn group_sources(
+    pub(super) fn group_sources(
         &mut self,
         installation: u64,
         members: &[ProfileId],
@@ -1114,7 +1114,7 @@ fn parse_ids(values: &[String]) -> Result<Vec<u64>, WireError> {
     values.iter().map(|value| parse_id(value)).collect()
 }
 
-fn group_error(_error: GroupError) -> WireError {
+pub(super) fn group_error(_error: GroupError) -> WireError {
     WireError::new(Code::InvalidRequest)
 }
 
