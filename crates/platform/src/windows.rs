@@ -455,6 +455,17 @@ mod root {
         })
     }
 
+    pub(crate) fn existing_file_leaf(target: &ResolvedTarget<'_>) -> Result<bool, RootError> {
+        target.check_chain()?;
+        let Some(entry) = leaf_match(target.parent(), &target.logical_leaf)? else {
+            return Ok(false);
+        };
+        if entry.is_reparse() || entry.attributes & FILE_ATTRIBUTE_DIRECTORY != 0 {
+            return Err(RootError::UnsupportedTarget(UnsupportedReason::ObjectKind));
+        }
+        Ok(true)
+    }
+
     pub(crate) fn observe_target(
         target: &ResolvedTarget<'_>,
     ) -> Result<TargetObservation, RootError> {
@@ -2888,11 +2899,11 @@ mod root {
 
 pub(crate) use root::{
     Binding, PrivateFile, ResolvedTarget, StagedDirectory, StagingTree, bind_installation,
-    directory_identity, fingerprint_path, observe_target, open_or_create_private_file,
-    open_private_child_directory, open_private_child_directory_existing, open_private_directory,
-    open_private_file, private_child_path, reopen_installation, resolve_existing_parent,
-    resolve_game_parent, staged_entry_is_private, staging_volume_qualified,
-    verify_private_directory, volume_class,
+    directory_identity, existing_file_leaf, fingerprint_path, observe_target,
+    open_or_create_private_file, open_private_child_directory,
+    open_private_child_directory_existing, open_private_directory, open_private_file,
+    private_child_path, reopen_installation, resolve_existing_parent, resolve_game_parent,
+    staged_entry_is_private, staging_volume_qualified, verify_private_directory, volume_class,
 };
 
 /// Product library import on Windows is answered by the record: it needs the

@@ -587,6 +587,20 @@ pub(crate) fn observe_target(target: &ResolvedTarget<'_>) -> Result<TargetObserv
     observe_target_with_alias(target, false)
 }
 
+pub(crate) fn existing_file_leaf(target: &ResolvedTarget<'_>) -> Result<bool, RootError> {
+    target.check_chain()?;
+    let parent = target.parents.parent();
+    let Some(name) = leaf_matches(parent, &target.logical_leaf)? else {
+        return Ok(false);
+    };
+    let info = statx_fd(&open_leaf(parent.as_raw_fd(), &name)?)?;
+    if info.stx_mask & libc::STATX_TYPE == 0 || info.stx_mode as u32 & libc::S_IFMT != libc::S_IFREG
+    {
+        return Err(RootError::UnsupportedTarget(UnsupportedReason::ObjectKind));
+    }
+    Ok(true)
+}
+
 /// Observe a target in a hardlink session.
 ///
 /// An unmanaged regular file has one link and is reported as before. A

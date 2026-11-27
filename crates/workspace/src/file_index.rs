@@ -52,11 +52,14 @@ pub fn file_index_view(
         loose: index
             .loose
             .into_iter()
+            // Game-root effects belong to route review, not profile content.
+            .filter(|row| row.target.root != RootRole::GameRoot)
             .map(row_dto)
             .collect::<Result<_, _>>()?,
         packed: index
             .packed
             .into_iter()
+            .filter(|row| row.target.root != RootRole::GameRoot)
             .map(row_dto)
             .collect::<Result<_, _>>()?,
         requirements: requirements
@@ -736,6 +739,7 @@ fn hash_rule_target(digest: &mut Sha256, target: &Target) {
         Role::Data => 1u8,
         Role::PluginSettings => 2,
         Role::GameIni => 3,
+        Role::GameRoot => 4,
     };
     digest.update([role]);
     hash_rule_path(digest, &target.path);

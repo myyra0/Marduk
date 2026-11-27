@@ -180,7 +180,13 @@ fn resolve_installation_target<'a>(
 ) -> Result<marduk_platform::ResolvedTarget<'a>, RootError> {
     match role {
         RootRole::Data => marduk_platform::resolve_existing_parent(binding, path),
-        RootRole::GameRoot => marduk_platform::resolve_game_parent(binding, path),
+        RootRole::GameRoot
+            if !path
+                .as_str()
+                .eq_ignore_ascii_case(marduk_platform::DEPLOYMENT_MARKER) =>
+        {
+            marduk_platform::resolve_game_parent(binding, path)
+        }
         _ => Err(RootError::UnsupportedTarget(
             UnsupportedReason::Configuration,
         )),
@@ -199,6 +205,10 @@ pub fn inspect_installation_target(
         let relative = RelativePath::parse(prefix).map_err(|_| RootError::OutsideBoundary)?;
         match resolve_installation_target(binding, target.root, &relative) {
             Ok(resolved) => {
+                #[cfg(any(target_os = "linux", windows))]
+                if marduk_platform::existing_file_leaf(&resolved)? && prefix != path {
+                    return Err(RootError::UnsupportedTarget(UnsupportedReason::ObjectKind));
+                }
                 let tail = &path[prefix.rfind('/').map_or(0, |index| index + 1)..];
                 return Ok(NativeTarget {
                     directory: resolved.parent_identity().clone(),
@@ -206,7 +216,9 @@ pub fn inspect_installation_target(
                         .map_err(|_| RootError::OutsideBoundary)?,
                 });
             }
-            Err(RootError::MissingParent) if prefix.contains('/') => {
+            Err(RootError::MissingParent)
+                if target.root == RootRole::Data && prefix.contains('/') =>
+            {
                 prefix = prefix
                     .rsplit_once('/')
                     .expect("contains parent separator")
@@ -630,11 +642,7 @@ impl NativeEffects {
         target: &BoundTarget,
     ) -> Result<marduk_platform::ResolvedTarget<'_>, RootError> {
         self.binding.verify()?;
-        let resolved = resolve_installation_target(
-            &self.binding,
-            target.target.root,
-            &target.target.relative,
-        )?;
+        let resolved = self.resolve_physical_target(&target.target)?;
         if resolved.parent_identity() != &target.parent {
             return Err(RootError::OutsideBoundary);
         }
@@ -653,6 +661,27 @@ impl NativeEffects {
         Ok(resolved)
     }
 
+    fn resolve_physical_target(
+        &self,
+        target: &TargetFile,
+    ) -> Result<marduk_platform::ResolvedTarget<'_>, RootError> {
+        // The Windows read-only resolver is used by launch review, not a native
+        // game-root publisher. Existing Copy fixtures remain Data/settings only.
+        if cfg!(not(target_os = "linux")) && target.root == RootRole::GameRoot {
+            return Err(RootError::UnsupportedTarget(
+                UnsupportedReason::Configuration,
+            ));
+        }
+        resolve_installation_target(&self.binding, target.root, &target.relative).map_err(|error| {
+            match (target.root, error) {
+                (RootRole::GameRoot, RootError::MissingParent) => {
+                    RootError::UnsupportedTarget(UnsupportedReason::Configuration)
+                }
+                (_, other) => other,
+            }
+        })
+    }
+
     /// The target pathname a public effect or resume must name.
     ///
     /// The resolved path spells the leaf from the live entry, or the planned
@@ -668,16 +697,14 @@ impl NativeEffects {
 
     /// Open the pinned catalog read-only and re-prove the leaf after SQLite
     /// follows the pathname.
-    fn catalog_connection(&self) -> Result<Connection, DeployError> {
+    fn open_catalog(&self, flags: OpenFlags) -> Result<Connection, DeployError> {
         let path = self
             .catalog
             .path(&self.root_handle)
             .map_err(|_| DeployError::Io)?;
-        let connection = Connection::open_with_flags(
-            &path,
-            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-        )
-        .map_err(|_| DeployError::Io)?;
+        let connection =
+            Connection::open_with_flags(&path, flags | OpenFlags::SQLITE_OPEN_NO_MUTEX)
+                .map_err(|_| DeployError::Io)?;
         self.catalog
             .verify(&self.root_handle)
             .map_err(|_| DeployError::Io)?;
@@ -685,6 +712,10 @@ impl NativeEffects {
             .busy_timeout(Duration::from_secs(5))
             .map_err(|_| DeployError::Io)?;
         Ok(connection)
+    }
+
+    fn catalog_connection(&self) -> Result<Connection, DeployError> {
+        self.open_catalog(OpenFlags::SQLITE_OPEN_READ_ONLY)
     }
 
     /// Hold the identity-proven parent handle across the public effect.
@@ -1912,9 +1943,6 @@ impl CopyEffects for NativeEffects {
         settings_bytes: Option<&[u8]>,
     ) -> Result<PreparedStep, DeployError> {
         let role = intent.target.target.root;
-        if cfg!(not(target_os = "linux")) && role == RootRole::GameRoot {
-            return Err(DeployError::UnsupportedTarget);
-        }
         self.roles.insert((op.get(), ordinal, direction), role);
         let settings = role.is_settings();
         let (directory_path, directory) = if settings {
@@ -2513,15 +2541,7 @@ impl DeploymentInputs for NativeEffects {
         }
         self.binding.verify()?;
         if target.root == RootRole::GameRoot {
-            let resolved =
-                resolve_installation_target(&self.binding, target.root, &target.relative).map_err(
-                    |error| match error {
-                        RootError::MissingParent => {
-                            RootError::UnsupportedTarget(UnsupportedReason::Configuration)
-                        }
-                        other => other,
-                    },
-                )?;
+            let resolved = self.resolve_physical_target(target)?;
             return Ok(BoundTarget {
                 target: target.clone(),
                 parent: resolved.parent_identity().clone(),
@@ -2554,6 +2574,51 @@ impl DeploymentInputs for NativeEffects {
         if binding.identities().0 != &roots.plugins || binding.identities().1 != &roots.ini {
             return Err(DeployError::TargetUnavailable);
         }
+        let paths = marduk_platform::steam::SettingsPaths {
+            plugins: binding
+                .path(RootRole::PluginSettings)
+                .expect("settings role")
+                .to_owned(),
+            ini: binding
+                .path(RootRole::GameIni)
+                .expect("settings role")
+                .to_owned(),
+        };
+        let connection = self.catalog_connection()?;
+        // Standalone native effects also serve the adapter-level fixtures,
+        // which prepare no catalog or journal.
+        if crate::schema::user_version(&connection).map_err(|_| DeployError::Io)?
+            == crate::schema::MIGRATION_VERSION
+        {
+            use crate::operation_journal::{encode_locator, encode_root};
+            let values = [
+                encode_root(&roots.plugins),
+                encode_root(&roots.ini),
+                encode_locator(&paths.plugins),
+                encode_locator(&paths.ini),
+            ];
+            let recorded: bool = connection
+                .query_row(
+                    "SELECT EXISTS (SELECT 1 FROM settings_root_locators
+                     WHERE plugins_root = ?1 AND ini_root = ?2
+                       AND plugins_location = ?3 AND ini_location = ?4)",
+                    rusqlite::params_from_iter(&values),
+                    |row| row.get(0),
+                )
+                .map_err(|_| DeployError::Io)?;
+            if !recorded {
+                self.open_catalog(OpenFlags::SQLITE_OPEN_READ_WRITE)?
+                    .execute(
+                        "INSERT INTO settings_root_locators VALUES (?1, ?2, ?3, ?4)
+                         ON CONFLICT (plugins_root, ini_root) DO UPDATE SET
+                             plugins_location = excluded.plugins_location,
+                             ini_location = excluded.ini_location",
+                        rusqlite::params_from_iter(&values),
+                    )
+                    .map_err(|_| DeployError::Io)?;
+            }
+        }
+        self.settings_paths = Some(paths);
         self.settings = Some(binding);
         Ok(())
     }

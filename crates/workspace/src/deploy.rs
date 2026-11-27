@@ -38,10 +38,16 @@ pub(crate) fn library_routes(resolved: &ResolvedFiles) -> (Vec<TargetFile>, Vec<
         .collect();
     let routes = targets
         .iter()
-        .filter(|target| target.root == RootRole::Data)
-        .map(|target| ReviewedRoute {
-            target: target.clone(),
-            reason: RouteReason::ModFile,
+        .filter_map(|target| {
+            let reason = match target.root {
+                RootRole::Data => RouteReason::ModFile,
+                RootRole::GameRoot => RouteReason::ReviewedGameRootFile,
+                RootRole::PluginSettings | RootRole::GameIni => return None,
+            };
+            Some(ReviewedRoute {
+                target: target.clone(),
+                reason,
+            })
         })
         .collect();
     (targets, routes)
@@ -377,7 +383,7 @@ impl Workspace {
         let files = plan
             .intents
             .iter()
-            .filter(|intent| intent.target.target.root == RootRole::Data)
+            .filter(|intent| !intent.target.target.root.is_settings())
             .map(|intent| {
                 let source = intent
                     .source()
@@ -398,7 +404,7 @@ impl Workspace {
                 }
                 Ok(PreviewFile {
                     target: Target {
-                        role: Role::Data,
+                        role: Role::of(intent.target.target.root)?,
                         path: intent.target.target.relative.as_str().to_owned(),
                     },
                     winner: decimal(winner.member.get()),
@@ -427,7 +433,7 @@ impl Workspace {
             match role {
                 Role::PluginSettings => plugins = Some(setting),
                 Role::GameIni => ini.push(setting),
-                Role::Data => {}
+                Role::Data | Role::GameRoot => {}
             }
         }
         Ok(Preview {
@@ -616,9 +622,8 @@ impl Workspace {
         self.require_native_effects(&selected, &binding)?;
         let generation = state.active.expect("an active generation was checked");
         let record = self.journal.generation(generation).map_err(deploy_error)?;
-        let game = game(&selected.game_key)?;
         let settings_paths = if record.settings.is_some() {
-            Some(self.recorded_settings_paths(&selected, game)?)
+            Some(self.restore_settings_paths(record.deploy, &selected)?)
         } else {
             None
         };
@@ -813,6 +818,23 @@ impl Workspace {
         Ok(port)
     }
 
+    fn restore_settings_paths(
+        &self,
+        op: OperationId,
+        selected: &SelectedInstallation,
+    ) -> Result<marduk_platform::steam::SettingsPaths, WireError> {
+        match self
+            .journal
+            .operation_settings_paths(op)
+            .map_err(deploy_error)?
+        {
+            Some(paths) => Ok(paths),
+            // Older operations only stored identities. The native port checks
+            // both before accepting the live route as a locator.
+            None => self.recorded_settings_paths(selected, game(&selected.game_key)?),
+        }
+    }
+
     /// Restart reconciliation behind the [`Op::Recover`] wire route.
     ///
     /// `Recover` settles an already-recorded pending operation and creates no
@@ -837,14 +859,13 @@ impl Workspace {
         self.require_native_effects(&selected, &binding)?;
         let pending = state.pending.expect("a pending operation was checked");
         let mode = self.journal.operation_mode(pending).map_err(deploy_error)?;
-        let game = game(&selected.game_key)?;
         let settings_paths = if self
             .journal
             .operation_settings(pending)
             .map_err(deploy_error)?
             .is_some()
         {
-            Some(self.recorded_settings_paths(&selected, game)?)
+            Some(self.restore_settings_paths(pending, &selected)?)
         } else {
             None
         };

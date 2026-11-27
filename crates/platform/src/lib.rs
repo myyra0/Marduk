@@ -362,6 +362,12 @@ pub fn observe_target(target: &ResolvedTarget<'_>) -> Result<TargetObservation, 
     native::observe_target(&target.inner)
 }
 
+/// Check a file claim's leaf type without reading file contents.
+#[cfg(any(target_os = "linux", windows))]
+pub fn existing_file_leaf(target: &ResolvedTarget<'_>) -> Result<bool, RootError> {
+    native::existing_file_leaf(&target.inner)
+}
+
 /// Observe a target in a hardlink session: a regular file with one or two
 /// links. The caller proves the stage alias before it credits a published
 /// inode; a third alias is unsupported metadata.

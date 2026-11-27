@@ -18,7 +18,7 @@ pub(crate) const ROOT_LOCK_FILE: &str = "root.lock";
 /// Cross-client lease for private-launch records. It never blocks a physical
 /// deployment lease; the two record kinds own different work.
 pub(crate) const VIEW_LOCK_FILE: &str = "views.lock";
-pub(crate) const MIGRATION_VERSION: i64 = 11;
+pub(crate) const MIGRATION_VERSION: i64 = 12;
 
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 const SCHEMA_V1: &str = include_str!("../migrations/0001_library.sql");
@@ -35,6 +35,7 @@ const SCHEMA_V8: &str = "-- fresh M2 file-backed layout (no migration statement)
 const SCHEMA_V9: &str = include_str!("../migrations/0008_steam_route.sql");
 const SCHEMA_V10: &str = include_str!("../migrations/0009_settings_roles.sql");
 const SCHEMA_V11: &str = include_str!("../migrations/0010_file_edits.sql");
+const SCHEMA_V12: &str = include_str!("../migrations/0011_game_root.sql");
 /// Additive recovery records that are re-applied on every open. The script
 /// must stay idempotent (`IF NOT EXISTS`, guarded copies) because it is not
 /// version-gated; the schema version stays at 2.
@@ -82,10 +83,10 @@ pub(crate) fn verify_pinned(
 
 /// Whether this file is a catalog this build may own.
 ///
-/// Version 10 is the only admitted predecessor; version 9 remains refused.
+/// Versions 10 and 11 are admitted predecessors; version 9 remains refused.
 fn admit_layout(connection: &Connection) -> Result<(), SchemaError> {
     let version = user_version(connection)?;
-    if matches!(version, 10 | MIGRATION_VERSION) {
+    if matches!(version, 10 | 11 | MIGRATION_VERSION) {
         return Ok(());
     }
     if version != 0 {
@@ -208,6 +209,11 @@ fn migrate(connection: &Connection) -> Result<(), SchemaError> {
         connection.pragma_update(None, "user_version", 11)?;
     }
 
+    if version < 12 {
+        connection.execute_batch(SCHEMA_V12)?;
+        connection.pragma_update(None, "user_version", 12)?;
+    }
+
     if user_version(connection)? != MIGRATION_VERSION {
         return Err(SchemaError::Failed);
     }
@@ -226,7 +232,7 @@ fn verify_pragmas(connection: &Connection) -> Result<(), SchemaError> {
     Ok(())
 }
 
-fn user_version(connection: &Connection) -> Result<i64, SchemaError> {
+pub(crate) fn user_version(connection: &Connection) -> Result<i64, SchemaError> {
     connection
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .map_err(Into::into)

@@ -66,14 +66,10 @@ fn catalog_and_journal_share_one_schema() {
     let version: i64 = db
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .unwrap();
-    assert_eq!(version, 11);
+    assert_eq!(version, 12);
 }
 
-#[test]
-fn v10_catalog_upgrades_without_replacing_existing_rows() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("catalog.sqlite3");
-    let db = Connection::open(&path).unwrap();
+fn seed_v10(db: &Connection) {
     for sql in [
         include_str!("../migrations/0001_library.sql"),
         include_str!("../migrations/0002_operations.sql"),
@@ -100,6 +96,14 @@ fn v10_catalog_upgrades_without_replacing_existing_rows() {
          PRAGMA user_version = 10;",
     )
     .unwrap();
+}
+
+#[test]
+fn v10_catalog_upgrades_without_replacing_existing_rows() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("catalog.sqlite3");
+    let db = Connection::open(&path).unwrap();
+    seed_v10(&db);
     drop(db);
 
     let catalog = Catalog::open(dir.path()).unwrap();
@@ -107,7 +111,7 @@ fn v10_catalog_upgrades_without_replacing_existing_rows() {
     let _journal = OperationJournal::open(dir.path()).unwrap();
     let db = Connection::open(path).unwrap();
     for (sql, expected) in [
-        ("PRAGMA user_version", 11),
+        ("PRAGMA user_version", 12),
         ("SELECT count(*) FROM file_edit_steps", 0),
         (
             "SELECT count(*) FROM mods WHERE id = 23 AND directory_identity = X'04'",
@@ -122,6 +126,89 @@ fn v10_catalog_upgrades_without_replacing_existing_rows() {
             1,
         ),
         ("SELECT high_water FROM id_allocator WHERE name = 'mod'", 23),
+    ] {
+        assert_eq!(
+            db.query_row(sql, [], |row| row.get::<_, i64>(0)).unwrap(),
+            expected,
+            "{sql}"
+        );
+    }
+}
+
+#[test]
+fn v11_catalog_keeps_sealed_rows_through_game_root_migration() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("catalog.sqlite3");
+    let db = Connection::open(&path).unwrap();
+    seed_v10(&db);
+    db.execute_batch(include_str!("../migrations/0010_file_edits.sql"))
+        .unwrap();
+    // Opaque evidence sentinels isolate the SQL migration from the journal
+    // decoders: no identity, ordinal, backup reference or proof is regenerated.
+    db.execute_batch(
+        "PRAGMA foreign_keys = ON;
+         PRAGMA user_version = 11;
+         INSERT INTO deployment_plans (id, installation_id, profile_id, revision, installation, data)
+             VALUES (31, 7, 13, zeroblob(32), X'01', X'02');
+         INSERT INTO plan_intents (rowid, plan_id, ordinal, role, path, parent, leaf,
+             source_id, source_path, source_identity, source_sha, source_len, original)
+             VALUES (34, 31, 0, 'data', 'a.dds', X'02', 'a.dds',
+                     23, 'a.dds', X'05', zeroblob(32), 13, X'00');
+         INSERT INTO operations (id, plan_id, installation_id, installation, data, kind, phase)
+             VALUES (37, 31, 7, X'01', X'02', 'deploy', 'applying');
+         INSERT INTO operation_steps (operation_id, ordinal, target, output, original_observation,
+             step_pre_observation, displaced_ref, phase)
+             VALUES (37, 0, X'0005', X'06', X'00', X'00', X'07', 'attempting');
+         INSERT INTO plan_proofs VALUES (31, zeroblob(32));
+         INSERT INTO operation_proofs VALUES (37, X'08', zeroblob(32));
+         INSERT INTO displacement_observations VALUES (41, 37, 0, 0, X'07', X'09', 1);
+         INSERT INTO root_leases (data, installation, pending_op) VALUES (X'02', X'01', 37);",
+    )
+    .unwrap();
+    drop(db);
+
+    drop(OperationJournal::open(dir.path()).unwrap());
+    let db = Connection::open(path).unwrap();
+    for (sql, expected) in [
+        ("PRAGMA user_version", 12),
+        ("SELECT count(*) FROM pragma_foreign_key_check", 0),
+        (
+            "SELECT count(*) FROM deployment_plans WHERE id = 31 AND profile_id = 13",
+            1,
+        ),
+        (
+            "SELECT count(*) FROM plan_intents WHERE rowid = 34 AND plan_id = 31 AND ordinal = 0
+          AND role = 'data' AND parent = X'02' AND original = X'00' AND source_identity = X'05'",
+            1,
+        ),
+        (
+            "SELECT count(*) FROM operations WHERE id = 37 AND plan_id = 31 AND phase = 'applying'",
+            1,
+        ),
+        (
+            "SELECT count(*) FROM operation_steps WHERE operation_id = 37 AND ordinal = 0
+          AND target = X'0005' AND output = X'06' AND displaced_ref = X'07'
+          AND role = 'data' AND phase = 'attempting'",
+            1,
+        ),
+        (
+            "SELECT count(*) FROM plan_proofs WHERE plan_id = 31 AND intents_sha = zeroblob(32)",
+            1,
+        ),
+        (
+            "SELECT count(*) FROM operation_proofs WHERE operation_id = 37
+          AND location = X'08' AND intents_sha = zeroblob(32)",
+            1,
+        ),
+        (
+            "SELECT count(*) FROM displacement_observations WHERE seq = 41 AND operation_id = 37
+          AND ordinal = 0 AND reported_ref = X'07' AND evidence = X'09' AND slot_state = 1",
+            1,
+        ),
+        (
+            "SELECT count(*) FROM root_leases WHERE data = X'02' AND pending_op = 37",
+            1,
+        ),
     ] {
         assert_eq!(
             db.query_row(sql, [], |row| row.get::<_, i64>(0)).unwrap(),

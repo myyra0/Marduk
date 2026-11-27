@@ -486,6 +486,7 @@ pub struct Target {
 #[serde(rename_all = "snake_case")]
 pub enum Role {
     Data,
+    GameRoot,
     #[serde(rename = "plugin_settings")]
     PluginSettings,
     #[serde(rename = "game_ini")]
@@ -498,9 +499,7 @@ impl Role {
             marduk_core::targets::RootRole::Data => Ok(Self::Data),
             marduk_core::targets::RootRole::PluginSettings => Ok(Self::PluginSettings),
             marduk_core::targets::RootRole::GameIni => Ok(Self::GameIni),
-            marduk_core::targets::RootRole::GameRoot => {
-                Err(WireError::new(Code::UnsupportedTarget))
-            }
+            marduk_core::targets::RootRole::GameRoot => Ok(Self::GameRoot),
         }
     }
 }

@@ -2,8 +2,8 @@
 //!
 //! This store owns durable plans, the exclusive per-root lease, operation and
 //! step phases, and committed generations in the existing `catalog.sqlite3`.
-//! Evidence is a portable encoding checked on every read; no caller
-//! path or native diagnostic is stored.
+//! Evidence uses checked encodings. Native locators are kept separately from
+//! effect identities and are not diagnostic or wire values.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
@@ -25,6 +25,7 @@ use marduk_core::root_identity::{
     FileMetadata, Fingerprint, NativeIdentity, RootError, RootIdentity, UnsupportedReason,
 };
 use marduk_core::targets::{RelativePath, RootRole, TargetFile};
+use marduk_platform::steam::SettingsPaths;
 use marduk_platform::{GateError, WriterGate, WriterGuard};
 use rusqlite::{
     Connection, OpenFlags, OptionalExtension, Transaction, TransactionBehavior, params,
@@ -440,6 +441,28 @@ impl OperationJournal {
         owned_displacements(&read, op, &steps)
     }
 
+    pub fn operation_settings_paths(
+        &self,
+        op: OperationId,
+    ) -> Result<Option<SettingsPaths>, DeployError> {
+        let (plugins, ini): (Option<Vec<u8>>, Option<Vec<u8>>) = self
+            .connection
+            .query_row(
+                "SELECT o.plugins_location, o.ini_location FROM operations o WHERE o.id = ?1",
+                [sql_id(op.get())?],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .map_err(|_| DeployError::Io)?;
+        match (plugins, ini) {
+            (None, None) => Ok(None),
+            (Some(plugins), Some(ini)) => Ok(Some(SettingsPaths {
+                plugins: decode_locator(&plugins).ok_or(DeployError::TargetUnavailable)?,
+                ini: decode_locator(&ini).ok_or(DeployError::TargetUnavailable)?,
+            })),
+            _ => Err(DeployError::Io),
+        }
+    }
+
     /// The profile an active generation was deployed from, read from the
     /// recorded plan rather than the live selection.
     pub fn active_profile(
@@ -503,8 +526,29 @@ impl Journal for OperationJournal {
         settings_seal: Option<[u8; 32]>,
         mode: DeploymentMode,
         settings: DeploymentSettings,
-        intents: Vec<FileIntent>,
+        mut intents: Vec<FileIntent>,
     ) -> Result<DeploymentPlan, DeployError> {
+        intents.sort_by_cached_key(|intent| {
+            let target = &intent.target.target;
+            (
+                bound_role_tag(target.root),
+                target
+                    .relative
+                    .as_str()
+                    .split('/')
+                    .map(str::to_ascii_lowercase)
+                    .collect::<Vec<_>>(),
+            )
+        });
+        let mut native_targets = BTreeSet::new();
+        for intent in &intents {
+            if !native_targets.insert((
+                encode_root(&intent.target.parent),
+                intent.target.leaf.to_ascii_lowercase(),
+            )) {
+                return Err(DeployError::InvalidPath);
+            }
+        }
         let _guard = self.lock()?;
         let installation_blob = encode_root(&installation);
         let data_blob = encode_root(&data);
@@ -965,6 +1009,23 @@ impl Journal for OperationJournal {
             .map_err(|_| DeployError::Io)?;
         let op_value = transaction.last_insert_rowid();
         let op = OperationId::try_from_u64(row_id(op_value)?)?;
+        if plugins_root.is_some() {
+            // Restore retains its originating deploy's locators. The verified
+            // binding cache also covers pre-v12 generations with no locators.
+            transaction
+                .execute(
+                    "UPDATE operations SET (plugins_location, ini_location) = (
+                         SELECT coalesce(deploy.plugins_location, loc.plugins_location),
+                                coalesce(deploy.ini_location, loc.ini_location)
+                         FROM settings_root_locators loc
+                         LEFT JOIN generations g ON g.id = ?2
+                         LEFT JOIN operations deploy ON deploy.id = g.deploy_op
+                         WHERE loc.plugins_root = ?3 AND loc.ini_root = ?4
+                     ) WHERE id = ?1",
+                    params![op_value, from_generation, plugins_root, ini_root],
+                )
+                .map_err(|_| DeployError::Io)?;
+        }
         transaction
             .execute(
                 "INSERT INTO operation_proofs (operation_id, location) VALUES (?1, ?2)",
@@ -3208,14 +3269,18 @@ fn decode_pre_state(blob: &[u8]) -> Result<PreState, DeployError> {
     Ok(state)
 }
 
-fn encode_bound(target: &BoundTarget) -> Result<Vec<u8>, DeployError> {
-    let mut out = Vec::new();
-    out.push(match target.target.root {
+fn bound_role_tag(role: RootRole) -> u8 {
+    match role {
         RootRole::Data => 0,
         RootRole::PluginSettings => 1,
         RootRole::GameIni => 2,
         RootRole::GameRoot => 3,
-    });
+    }
+}
+
+fn encode_bound(target: &BoundTarget) -> Result<Vec<u8>, DeployError> {
+    let mut out = Vec::new();
+    out.push(bound_role_tag(target.target.root));
     put_string(&mut out, target.target.relative.as_str());
     put_blob(&mut out, &encode_root(&target.parent));
     put_string(&mut out, &target.leaf);

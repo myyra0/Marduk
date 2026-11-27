@@ -585,6 +585,11 @@ impl Workspace {
         let mut overlay = Vec::new();
         let mut binding = Vec::new();
         for entry in resolved.entries {
+            // Both private view adapters take paths relative to Data. A
+            // reviewed route is not permission to redirect a file into Data.
+            if entry.target.root != marduk_core::targets::RootRole::Data {
+                return Err(WireError::new(Code::UnsupportedTarget));
+            }
             let winner = entry
                 .winner()
                 .ok_or_else(|| WireError::new(Code::StalePlan))?;
