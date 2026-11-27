@@ -488,6 +488,8 @@ version = "0.1.0"
 dependencies = [
  "marduk-core",
  "marduk-platform",
+ "serde",
+ "serde_json",
  "tempfile",
 ]
 

@@ -1,6 +1,14 @@
 //! Game handlers.
 
+pub mod definitions;
 pub mod skyrim_se;
+
+pub use definitions::{
+    CURRENT_DEFINITION_REVISION, DefinitionCandidate, DefinitionError, DefinitionRegistry,
+    DefinitionRevision, DefinitionRole, DefinitionSource, GameDefinitionDocument, GameKey,
+    InstallationIdentity, LoadedDefinition, StoreId, StoreKind, TargetRoute,
+    registered_definitions,
+};
 
 use marduk_core::root_identity::GameLayout;
 
