@@ -179,6 +179,8 @@ async function renderFileWorkspace(options: {
   deferExport?: boolean;
   reviewBoundary?: 'revision' | 'repair' | 'race' | 'exclusion';
   deferFirstIndex?: boolean;
+  noDataTab?: boolean;
+  indexFault?: 'error' | 'mismatch';
 } = {}) {
   const user = userEvent.setup();
   const a = fixtureProfileView();
@@ -346,7 +348,13 @@ async function renderFileWorkspace(options: {
         return ok(fixtureLaunchRecord());
       case 'file_index': {
         if (options.reviewBoundary !== undefined) {
-          const response = ok(indexed(args?.profileId));
+          if (options.indexFault === 'error') {
+            return { ok: false, error: { code: 'Io', message: 'The file index could not be read' } };
+          }
+          const view = indexed(args?.profileId);
+          const response = ok(options.indexFault === 'mismatch'
+            ? { ...view, scope: { ...view.scope, profileId: b.profile.id } }
+            : view);
           if (options.deferFirstIndex && finishIndex === undefined) {
             return new Promise((reply) => { finishIndex = () => reply(response); });
           }
@@ -427,7 +435,9 @@ async function renderFileWorkspace(options: {
   };
   render(<DesktopApp api={createTransportApi(createTauriTransport(invoke))} />);
   await screen.findByRole('option', { name: /Base textures/i });
-  await user.click(screen.getByRole('tab', { name: 'Data' }));
+  if (!options.noDataTab) {
+    await user.click(screen.getByRole('tab', { name: 'Data' }));
+  }
   return {
     user, calls, scope, scopeB, freshScope, loser, pending, rereadTarget,
     changeDisk: () => { reread = true; indexId = '6'.repeat(64); },
@@ -665,6 +675,46 @@ describe('file workspace review boundaries', () => {
     expect(panel).toHaveTextContent(fileTarget.path);
   });
 
+  it('self-reads the index for an owner information dialog opened from the context menu', async () => {
+    const { user, calls, scope, loser } = await renderFileWorkspace({
+      reviewBoundary: 'race', noDataTab: true,
+    });
+    const reads = calls.filter(([command]) => command === 'file_index').length;
+    fireEvent.contextMenu(weatherOption());
+    await user.click(await screen.findByRole('menuitem', { name: 'Information' }));
+    const owner = await screen.findByRole('dialog', { name: /Weather overhaul information/i });
+    await user.click(within(owner).getByRole('tab', { name: 'Conflicts' }));
+    const conflicts = within(owner).getByRole('tabpanel', { name: 'Conflicts' });
+    expect(conflicts).toHaveTextContent(fileTarget.path);
+    expect(conflicts).toHaveTextContent(loser.source);
+    expect(conflicts).toHaveTextContent('Base textures');
+    expect(conflicts).not.toHaveTextContent('Solo-base.ini');
+    await waitFor(() => expect(calls.filter(([command]) => command === 'file_index'))
+      .toHaveLength(reads + 1));
+    expect(calls.filter(([command]) => command === 'file_index').at(-1)).toEqual([
+      'file_index', { installationId: scope.installationId, profileId: scope.profileId },
+    ]);
+  });
+
+  it.each(['error', 'mismatch'] as const)(
+    'reports %s owner index without falling back to profile conflicts',
+    async (indexFault) => {
+      const { user, calls } = await renderFileWorkspace({
+        reviewBoundary: 'race', noDataTab: true, indexFault,
+      });
+      fireEvent.contextMenu(weatherOption());
+      await user.click(await screen.findByRole('menuitem', { name: 'Information' }));
+      const owner = await screen.findByRole('dialog', { name: /Weather overhaul information/i });
+      await user.click(within(owner).getByRole('tab', { name: 'Conflicts' }));
+      const conflicts = within(owner).getByRole('tabpanel', { name: 'Conflicts' });
+      expect(within(conflicts).getByRole('alert')).toHaveTextContent(
+        indexFault === 'error' ? /could not be read/i : /another profile/i,
+      );
+      expect(conflicts).not.toHaveTextContent(fileTarget.path);
+      expect(calls.some(([command]) => command === 'file_index')).toBe(true);
+    },
+  );
+
   it('shows the same indexed conflict and exact losing source in the owner dialog', async () => {
     const { user, calls, loser } = await renderFileWorkspace();
     await user.click(await within(dataPanel()).findByRole('button', { name: 'Edit Weather overhaul' }));
@@ -779,28 +829,17 @@ describe('file workspace review boundaries', () => {
     await within(data).findByRole('region', { name: 'Loose files' });
     await user.click(screen.getByRole('checkbox', { name: 'Disable Base textures' }));
     await screen.findByRole('checkbox', { name: 'Enable Base textures' });
-    const exportButton = within(data).queryByRole('button', { name: exportMap });
-    if (exportButton !== null) await user.click(exportButton);
     expect(await within(data).findByRole('alert')).toHaveTextContent(/invalid override/i);
+    expect(within(data).getByRole('button', { name: exportMap })).toBeDisabled();
     expect(screen.queryByText(/exported the file map/i)).not.toBeInTheDocument();
 
     await user.click(screen.getByRole('button', { name: 'Tools' }));
-    const deployItem = screen.getByRole('menuitem', { name: /Deploy/ });
-    if (deployItem.getAttribute('aria-disabled') === 'true' || deployItem.hasAttribute('disabled')) {
-      await user.keyboard('{Escape}');
-    } else {
-      await user.click(deployItem);
-      const deploy = screen.getByRole('dialog', { name: 'Review deployment' });
-      expect(await within(deploy).findByText(/invalid override|StalePlan/i)).toBeInTheDocument();
-      expect(within(deploy).getByRole('button', { name: 'Apply deployment' })).toBeDisabled();
-      await user.click(within(deploy).getByRole('button', { name: 'Back' }));
-    }
-    const play = screen.getByRole('button', { name: 'Play' });
-    await user.click(play);
-    if (!play.hasAttribute('disabled') && play.getAttribute('aria-disabled') !== 'true') {
-      expect(await screen.findByText(/launch.*(?:invalid override|StalePlan)/i)).toBeInTheDocument();
-    }
-    expect(calls.some(([command]) => command === 'launch_apply' || command === 'deploy_apply')).toBe(false);
+    expect(screen.getByRole('menuitem', { name: 'Deploy' })).toBeDisabled();
+    await user.keyboard('{Escape}');
+    expect(screen.getByRole('button', { name: 'Play' })).toBeDisabled();
+    expect(calls.some(([command]) =>
+      ['deploy_preview', 'deploy_apply', 'launch_preview', 'launch_apply'].includes(command),
+    )).toBe(false);
   });
 
   it('shows the target role and exact chosen origin in the confirmation', async () => {
@@ -813,16 +852,29 @@ describe('file workspace review boundaries', () => {
     expect(review).toHaveTextContent(loser.source);
   });
 
-  it('offers reviewed inclusion for an excluded source, or does not offer exclusion', async () => {
+  it('reviews the excluded origin by mod and path before applying', async () => {
+    const { user } = await renderFileWorkspace({ reviewBoundary: 'exclusion' });
+    const data = dataPanel();
+    await within(data).findByRole('region', { name: 'Loose files' });
+    const exclude = within(data).getByRole('button', { name: 'Exclude Weather overhaul file' });
+    expect(exclude).toBeEnabled();
+    await user.click(exclude);
+    const review = fileReview();
+    expect(review).toHaveTextContent(/exclude weather overhaul\s*—\s*textures\/stone\.dds/i);
+  });
+
+  it('offers reviewed inclusion for an excluded source', async () => {
     const { user, calls, scope, loser } = await renderFileWorkspace({ reviewBoundary: 'exclusion' });
     const data = dataPanel();
     await within(data).findByRole('region', { name: 'Loose files' });
-    const exclude = within(data).queryByRole('button', { name: 'Exclude Weather overhaul file' });
-    if (exclude === null || exclude.hasAttribute('disabled')) return;
+    const exclude = within(data).getByRole('button', { name: 'Exclude Weather overhaul file' });
+    expect(exclude).toBeEnabled();
     await user.click(exclude);
     await user.click(within(fileReview()).getByRole('button', { name: applyFiles }));
     await waitFor(() => expect(data).not.toHaveTextContent(/loser:\s*Weather overhaul/));
-    await user.click(await within(data).findByRole('button', { name: /include.*Weather overhaul/i }));
+    const include = await within(data).findByRole('button', { name: /include weather overhaul/i });
+    expect(include).toBeEnabled();
+    await user.click(include);
     expect(calls.filter(([command]) => command === 'file_mutation_preview')).toEqual([
       ['file_mutation_preview', { scope, changes: [{ kind: 'set_exclusion', origin: loser, excluded: true }] }],
       ['file_mutation_preview', {
