@@ -214,12 +214,14 @@ fn dx10() -> Vec<u8> {
     out
 }
 
-/// Patch the DXGI format byte and the cubemap field of the single texture
-/// record. Both sit in the 24-byte record that starts after the 24-byte header.
-fn dx10_texture(dxgi: u8, cubemap: u16) -> Vec<u8> {
+/// Patch the last three bytes of the single texture record, which starts after
+/// the 24-byte BA2 header: DXGI format (21), flags (22, bit 0 = cubemap) and
+/// tile mode (23, 8 = PC).
+fn dx10_texture(dxgi: u8, flags: u8, tile_mode: u8) -> Vec<u8> {
     let mut bytes = dx10();
     bytes[45] = dxgi;
-    bytes[46..48].copy_from_slice(&cubemap.to_le_bytes());
+    bytes[46] = flags;
+    bytes[47] = tile_mode;
     bytes
 }
 
@@ -344,7 +346,7 @@ fn ba2_v1_gnrl_stored_and_zlib_records() {
 #[test]
 fn ba2_v1_dx10_reassembles_exact_dds_in_mip_order() {
     assert_contents(
-        Cursor::new(dx10()),
+        Cursor::new(dx10_texture(71, 0, 8)),
         GameArchiveFormat::Ba2Texture { version: 1 },
         &[("textures/oracle/check.dds", 172, &expected_dds())],
     );
@@ -353,7 +355,7 @@ fn ba2_v1_dx10_reassembles_exact_dds_in_mip_order() {
 #[test]
 fn ba2_dx10_cubemap_is_unsupported() {
     assert_eq!(
-        index_error(dx10_texture(71, 0x0108)),
+        index_error(dx10_texture(71, 1, 8)),
         Some(ArchiveError::UnsupportedEntry { index: 0 }.into())
     );
 }
@@ -361,7 +363,7 @@ fn ba2_dx10_cubemap_is_unsupported() {
 #[test]
 fn ba2_dx10_non_bc1_format_is_unsupported() {
     assert_eq!(
-        index_error(dx10_texture(98, 0)),
+        index_error(dx10_texture(98, 0, 8)),
         Some(ArchiveError::UnsupportedEntry { index: 0 }.into())
     );
 }
@@ -468,6 +470,20 @@ fn ba2_rejects_case_and_separator_aliases_before_streaming() {
     bytes[60..64].copy_from_slice(&0x40c9_d760u32.to_le_bytes());
     assert_eq!(
         index_error(bytes),
+        Some(
+            ArchiveError::ConflictingNames {
+                first: 0,
+                second: 1,
+            }
+            .into()
+        )
+    );
+}
+
+#[test]
+fn ba2_gnrl_file_directory_conflict() {
+    assert_eq!(
+        index_error(gnrl([r"Scripts\Oracle", r"Scripts\Oracle\Raw.pex"], 16)),
         Some(
             ArchiveError::ConflictingNames {
                 first: 0,
