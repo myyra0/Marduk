@@ -289,7 +289,8 @@ fn toml_string(value: &str) -> String {
     output
 }
 
-/// A profile name is display text only. It is never used to derive a path.
+/// Shared display-name rule for profiles and profile members. The name is
+/// never used to derive a path, so separators are ordinary characters.
 pub fn validate_name(raw: &str) -> Result<(), ()> {
     let trimmed = raw.trim();
     if trimmed.is_empty() || trimmed.len() > 120 || trimmed.chars().any(char::is_control) {

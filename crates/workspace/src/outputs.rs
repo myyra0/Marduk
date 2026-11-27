@@ -411,18 +411,6 @@ impl Workspace {
                     &plan.capture,
                     OutputConflictChoice::Refuse,
                 ) {
-                    // Only a definite collision proves the destination does not
-                    // hold the reviewed bytes. An `Io` outcome may already hold
-                    // them, so the member stays for the client to review.
-                    if error.code == Code::TargetCollision {
-                        let _ = self.catalog.edit_modlist(
-                            plan.profile_id,
-                            &updated.modlist_at,
-                            ModlistEdit::Remove {
-                                member_ids: vec![member_id],
-                            },
-                        );
-                    }
                     return Err(error);
                 }
                 (
@@ -670,7 +658,8 @@ fn publish(
         // collision, and anything unreadable or absent is an I/O failure.
         return match marduk_platform::effects::fingerprint_path(&destination) {
             Ok(live) if live.len == capture.len && live.sha256 == capture.sha256 => {
-                let _ = marduk_platform::effects::sync_directory(parent);
+                marduk_platform::effects::sync_directory(parent)
+                    .map_err(|_| WireError::new(Code::Io))?;
                 Ok(())
             }
             Ok(_) => Err(WireError::new(Code::TargetCollision)),

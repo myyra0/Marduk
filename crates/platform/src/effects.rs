@@ -406,8 +406,8 @@ pub fn publish(
         let staged_file = timestamp_authority(stage_path).map_err(attribute_error)?;
         let staged_creation = creation_time(&staged_file).map_err(attribute_error)?;
         // No REPLACE_EXISTING and no COPY_ALLOWED: an existing target or another
-        // volume fails the move and leaves both names as they were. The caller's
-        // fresh observation classifies a reported failure as a conflict.
+        // volume fails the move and leaves both names as they were. The caller
+        // may classify a matching destination as success.
         move_path_noreplace(stage_path, target_path)?;
         restore_creation_time(&staged_file, staged_creation).map_err(attribute_error)
     }
