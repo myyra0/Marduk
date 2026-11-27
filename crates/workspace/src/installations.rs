@@ -137,6 +137,7 @@ enum ReconfigureTarget {
 #[derive(Clone, PartialEq, Eq)]
 struct ReviewedManifest {
     entries: Vec<ManifestEntry>,
+    directories: Vec<ManifestDirectory>,
     files: usize,
     bytes: u64,
     sha256: [u8; 32],
@@ -144,9 +145,18 @@ struct ReviewedManifest {
 
 #[derive(Clone, PartialEq, Eq)]
 struct ManifestEntry {
-    relative: String,
+    /// The exact source spelling. A name is a component, never a path string,
+    /// so a literal backslash on Linux stays part of the file name.
+    relative: PathBuf,
+    key: String,
     len: u64,
     sha256: [u8; 32],
+}
+
+#[derive(Clone, PartialEq, Eq)]
+struct ManifestDirectory {
+    relative: PathBuf,
+    key: String,
 }
 
 impl ReviewedManifest {
@@ -193,14 +203,29 @@ fn copy_error(error: marduk_platform::effects::CopyError) -> WireError {
     match error {
         CopyError::DestinationExists => WireError::new(Code::TargetCollision),
         CopyError::TargetUnavailable => WireError::new(Code::StalePlan),
-        CopyError::Sharing | CopyError::Unsupported(_) | CopyError::Io => WireError::new(Code::Io),
+        CopyError::Unsupported(_) => WireError::new(Code::UnsupportedTarget),
+        CopyError::Sharing | CopyError::Io => WireError::new(Code::Io),
     }
 }
 
 /// The reviewed new location must be absent and its parent must be an ordinary
-/// directory whose identity the plan can bind.
-fn resolve_relocation_target(path: &Path) -> Result<(PathBuf, RootIdentity), WireError> {
+/// directory whose identity the plan can bind. A parent that is the source
+/// installation/data directory, and any destination equal to or inside the
+/// source, is refused before a write.
+fn resolve_relocation_target(
+    path: &Path,
+    selected: &SelectedInstallation,
+) -> Result<(PathBuf, RootIdentity), WireError> {
+    if path
+        .components()
+        .any(|component| component == std::path::Component::ParentDir)
+    {
+        return Err(WireError::new(Code::InvalidPath));
+    }
     let locator = std::path::absolute(path).map_err(|_| WireError::new(Code::InvalidPath))?;
+    if locator.starts_with(&selected.locator) || selected.locator.starts_with(&locator) {
+        return Err(WireError::new(Code::InvalidPath));
+    }
     match fs::symlink_metadata(&locator) {
         Ok(_) => return Err(WireError::new(Code::TargetCollision)),
         Err(error) if error.kind() == io::ErrorKind::NotFound => {}
@@ -216,21 +241,30 @@ fn resolve_relocation_target(path: &Path) -> Result<(PathBuf, RootIdentity), Wir
     {
         return Err(WireError::new(Code::InvalidPath));
     }
-    let identity = marduk_platform::effects::directory_identity(parent).map_err(root_error)?;
+    // A redirected or missing parent is not a location the plan can bind.
+    let identity = marduk_platform::effects::directory_identity(parent)
+        .map_err(|_| WireError::new(Code::InvalidPath))?;
+    if identity == selected.installation || identity == selected.data {
+        return Err(WireError::new(Code::InvalidPath));
+    }
     Ok((locator, identity))
 }
 
-/// Every regular file below `root`, in stable path order. The deployment owner
-/// marker and any link or special object are never part of a relocation.
+/// Every regular file and directory below `root`, in stable key order. The
+/// deployment owner marker and any link or special object are never part of a
+/// relocation.
 fn reviewed_manifest(root: &Path) -> Result<ReviewedManifest, WireError> {
     let mut entries = Vec::new();
-    collect_manifest(Path::new(""), root, &mut entries)?;
-    entries.sort_by(|left, right| left.relative.cmp(&right.relative));
+    let mut directories = Vec::new();
+    collect_manifest(Path::new(""), root, &mut entries, &mut directories)?;
+    entries.sort_by(|left, right| left.key.cmp(&right.key));
+    directories.sort_by(|left, right| left.key.cmp(&right.key));
     let files = entries.len();
     let bytes = entries.iter().map(|entry| entry.len).sum();
-    let sha256 = manifest_digest(&entries);
+    let sha256 = manifest_digest(&entries, &directories);
     Ok(ReviewedManifest {
         entries,
+        directories,
         files,
         bytes,
         sha256,
@@ -241,6 +275,7 @@ fn collect_manifest(
     prefix: &Path,
     directory: &Path,
     entries: &mut Vec<ManifestEntry>,
+    directories: &mut Vec<ManifestDirectory>,
 ) -> Result<(), WireError> {
     let mut children = fs::read_dir(directory)
         .map_err(|_| WireError::new(Code::Io))?
@@ -256,17 +291,23 @@ fn collect_manifest(
             continue;
         }
         let relative = prefix.join(name);
+        let key = manifest_key(&relative);
         let path = child.path();
         let metadata = fs::symlink_metadata(&path).map_err(|_| WireError::new(Code::Io))?;
         if metadata.file_type().is_symlink() {
             return Err(WireError::new(Code::UnsupportedTarget));
         }
         if metadata.is_dir() {
-            collect_manifest(&relative, &path, entries)?;
+            directories.push(ManifestDirectory {
+                relative: relative.clone(),
+                key,
+            });
+            collect_manifest(&relative, &path, entries, directories)?;
         } else if metadata.is_file() {
             let (len, sha256) = file_digest(&path)?;
             entries.push(ManifestEntry {
-                relative: relative.to_string_lossy().replace('\\', "/"),
+                relative,
+                key,
                 len,
                 sha256,
             });
@@ -275,6 +316,16 @@ fn collect_manifest(
         }
     }
     Ok(())
+}
+
+/// A slash-joined display key built from path components. It never reparses a
+/// name, so a Linux backslash remains one file name rather than a separator.
+fn manifest_key(relative: &Path) -> String {
+    relative
+        .components()
+        .map(|component| component.as_os_str().to_string_lossy().into_owned())
+        .collect::<Vec<_>>()
+        .join("/")
 }
 
 fn file_digest(path: &Path) -> Result<(u64, [u8; 32]), WireError> {
@@ -295,14 +346,20 @@ fn file_digest(path: &Path) -> Result<(u64, [u8; 32]), WireError> {
     Ok((len, hasher.finalize().into()))
 }
 
-fn manifest_digest(entries: &[ManifestEntry]) -> [u8; 32] {
+fn manifest_digest(entries: &[ManifestEntry], directories: &[ManifestDirectory]) -> [u8; 32] {
     let mut hasher = Sha256::new();
-    hasher.update(b"marduk.installation.manifest.v1\0");
+    hasher.update(b"marduk.installation.manifest.v2\0");
     for entry in entries {
-        hasher.update((entry.relative.len() as u64).to_le_bytes());
-        hasher.update(entry.relative.as_bytes());
+        hasher.update([b'f']);
+        hasher.update((entry.key.len() as u64).to_le_bytes());
+        hasher.update(entry.key.as_bytes());
         hasher.update(entry.len.to_le_bytes());
         hasher.update(entry.sha256);
+    }
+    for directory in directories {
+        hasher.update([b'd']);
+        hasher.update((directory.key.len() as u64).to_le_bytes());
+        hasher.update(directory.key.as_bytes());
     }
     hasher.finalize().into()
 }
@@ -315,6 +372,10 @@ fn copy_reviewed_tree(
     destination: &Path,
     manifest: &ReviewedManifest,
 ) -> Result<(), WireError> {
+    for directory in &manifest.directories {
+        fs::create_dir_all(destination.join(&directory.relative))
+            .map_err(|_| WireError::new(Code::Io))?;
+    }
     for entry in &manifest.entries {
         let from = source.join(&entry.relative);
         let to = destination.join(&entry.relative);
@@ -558,11 +619,16 @@ impl Workspace {
                 let Selection::CliPath(path) = selection else {
                     return Err(WireError::new(Code::InvalidRequest));
                 };
-                let (locator, parent) = resolve_relocation_target(&path)?;
-                if locator.starts_with(&selected.locator) || selected.locator.starts_with(&locator)
-                {
-                    return Err(WireError::new(Code::InvalidPath));
+                // A copied root no longer matches Steam's appmanifest, so a
+                // Steam-managed installation is rebound (same physical root)
+                // but never relocated.
+                if selected.steamapps.is_some() {
+                    return Err(WireError::with_message(
+                        Code::UnsupportedTarget,
+                        "a Steam-managed installation cannot be relocated; use Steam to move it, then rebind the same physical install",
+                    ));
                 }
+                let (locator, parent) = resolve_relocation_target(&path, &selected)?;
                 let source = marduk_platform::bind_installation(&selected.locator, &game.layout)
                     .map_err(root_error)?;
                 if source.identities() != (&selected.installation, &selected.data) {
@@ -671,6 +737,10 @@ impl Workspace {
                     _ => WireError::new(Code::Io),
                 })?;
                 copy_reviewed_tree(&selected.locator, locator, manifest)?;
+                // Persist the new directory entry in its parent before the one
+                // owning pointer can name it.
+                marduk_platform::effects::sync_directory(parent_path)
+                    .map_err(|_| WireError::new(Code::Io))?;
                 if let Some(hook) = self.proof.before_reconfigure_publish {
                     hook();
                 }
@@ -733,6 +803,22 @@ impl Workspace {
             .map_err(deploy_error)?
         {
             return Err(launch_refusal());
+        }
+        // Another catalog's marker owns the live root. Mirror deploy/launch and
+        // name that owner; an unavailable recorded root is not a marker read.
+        let game = game(&selected.game_key)?;
+        if let Ok(binding) = marduk_platform::reopen_installation(
+            &selected.locator,
+            &game.layout,
+            &selected.installation,
+            &selected.data,
+        ) {
+            if let marduk_platform::DeploymentOwner::Foreign(owner) = binding
+                .deployment_owner(self.catalog.id())
+                .map_err(deploy_error)?
+            {
+                return Err(super::deploy::foreign_deployment(&owner));
+            }
         }
         Ok(())
     }

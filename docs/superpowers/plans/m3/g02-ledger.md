@@ -175,3 +175,44 @@ workspace already ships this stack for typed wire data.
   The copy cost is proportional to the installation tree. The wire fixture
   `app/src/transport/fixtures/installations.json` gained the additive
   `revision` field; the desktop parser ignores it until the G02.3 UI task.
+
+## G02.2 relocation-safety fixes
+
+- Manifest keys are built from path components, not by rewriting separators.
+  A Linux filename containing a literal backslash is one reviewed file and is
+  copied under that same single name; the key spelling is only for stable
+  ordering and the digest.
+- The reviewed manifest now records every source directory as well as every
+  file, and the relocation creates that tree under the destination before the
+  file copy. Empty source directories survive; the root ownership marker is
+  never part of the reviewed tree or the copy.
+- The destination's parent directory entry is synced after the verified copy
+  and before the single owning pointer is published.
+- Destination containment refuses a `..` component as `InvalidPath` before any
+  write, and refuses a destination equal to or inside the source or a parent
+  whose identity is the source installation/data identity. A redirected parent
+  fails the checked identity walk and is `InvalidPath`.
+- `reconfigure_work_state` reads the live deployment owner marker and refuses a
+  foreign catalog with `ActiveDeployment` naming that root, mirroring deploy and
+  launch. An unavailable recorded root is simply not readable and does not
+  invent a marker.
+- `CopyError::Unsupported` maps to `UnsupportedTarget`; other copy refusals keep
+  their existing codes.
+- Scope decision: `relocate` refuses a Steam-managed installation
+  (`steamapps.is_some()`) with `UnsupportedTarget`. A copied root would no
+  longer match Steam's `appmanifest`, so the user must move the install through
+  Steam and then rebind the same physical root; a path-only `rebind` is
+  unaffected.
+- Residual: a relocation has no progress or cancellation surface. A large
+  installation copies synchronously; an interrupted apply leaves the retained
+  source and an unadopted partial destination that a fresh review treats as
+  `TargetCollision`.
+- Residual: the unresolved-launch refusal is retained (`Busy` naming the
+  launch), but the actionable list of recorded launches and their cleanup/
+  discard surface is deferred to G02.3 client UI. Until then a user who has a
+  prepared or running launch must clear it through the existing launch request
+  surface before reconfiguration works.
+- Oracle correction: `test: pin backslash relocation name` adds
+  `relocate_preserves_a_backslash_filename` to
+  `crates/workspace/tests/local_reconfigure_safety.rs`; the other frozen
+  assertions and serialization are unchanged.
