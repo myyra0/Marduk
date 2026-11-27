@@ -116,6 +116,10 @@ mod physical {
 
     impl Fixture {
         fn new() -> Self {
+            Self::with_extra_source(None)
+        }
+
+        fn with_extra_source(extra: Option<&str>) -> Self {
             let temp = tempfile::tempdir().unwrap();
             let app = temp.path().join("app");
             let game = game(temp.path());
@@ -135,8 +139,11 @@ mod physical {
             let profile =
                 ProfileId::new(status["profile"]["id"].as_str().unwrap().parse().unwrap());
             let zip = temp.path().join("reviewed.zip");
-            let entries =
-                ["Z.dds", "a.dds", LOADER].map(|path| Record::file(path.as_bytes(), MODDED));
+            let entries: Vec<_> = ["Z.dds", "a.dds", LOADER]
+                .into_iter()
+                .chain(extra)
+                .map(|path| Record::file(path.as_bytes(), MODDED))
+                .collect();
             fs::write(&zip, ClassicZip::new(&entries).bytes).unwrap();
             let import = expect_ok(workspace.dispatch(Request::new(Op::ImportPreview, json!({
                 "archive": zip, "profileId": status["profile"]["id"],
@@ -469,6 +476,138 @@ mod physical {
         }
         assert_eq!(fixture.recover(), serde_json::Value::Null);
     }
+
+    #[test]
+    fn crash_after_sole_marker_retain_recovers_without_discovery() {
+        use marduk_core::deployment::PlanId;
+        use std::{os::unix::fs::MetadataExt, process};
+
+        const APP: &str = "MARDUK_SOLE_MARKER_CUT_APP";
+        const PLAN: &str = "MARDUK_SOLE_MARKER_CUT_PLAN";
+        const MARKER: &str = "SkyrimSE.exe";
+        const CUT: i32 = 74;
+
+        if let Some(app) = std::env::var_os(APP) {
+            let app = PathBuf::from(app);
+            let mut journal = OperationJournal::open(&app).unwrap();
+            let selected = journal.selected_installation().unwrap().unwrap();
+            let mut port = NativeEffects::open_with_mode(
+                &app,
+                &selected.locator,
+                LAYOUT,
+                DeploymentMode::LinuxHardlink,
+            )
+            .unwrap();
+            port.proof().before_effect(|| {
+                let app = PathBuf::from(std::env::var_os(APP).unwrap());
+                let mut journal = OperationJournal::open(&app).unwrap();
+                let selected = journal.selected_installation().unwrap().unwrap();
+                let pending = journal.root_state(&selected.data).unwrap().pending.unwrap();
+                let rows = journal.steps(pending).unwrap();
+                let [data, marker] = rows.as_slice() else {
+                    panic!("expected the Data and GameRoot replacement steps");
+                };
+                if data.phase == StepPhase::Attempting {
+                    return;
+                }
+                assert_eq!(data.phase, StepPhase::Applied);
+                assert_eq!(marker.phase, StepPhase::Attempting);
+                let claim = &marker.prepared.spec.target.target;
+                assert_eq!(claim.root, RootRole::GameRoot);
+                assert_eq!(claim.relative.as_str(), MARKER);
+                let retained = app.join(format!(
+                    "effects/ops/{}/{}/forward",
+                    pending.get(),
+                    marker.prepared.ordinal
+                ));
+                // Perform the first syscall of the linked exchange, then exit
+                // before the publication link or any acknowledgement.
+                effects::move_noreplace_between(
+                    &effects::open_directory(&selected.locator).unwrap(),
+                    MARKER,
+                    &effects::open_directory(&retained).unwrap(),
+                    "displaced",
+                )
+                .unwrap();
+                process::exit(CUT);
+            });
+            let plan = PlanId::try_from_u64(std::env::var(PLAN).unwrap().parse().unwrap()).unwrap();
+            commit_deployment_with_progress(&mut journal, &mut port, plan, || false, |_| {})
+                .unwrap();
+            panic!("deploy did not reach the retain cut");
+        }
+
+        let fixture = Fixture::with_extra_source(Some(MARKER));
+        let marker_path = fixture.game.join(MARKER);
+        let original = fs::read(&marker_path).unwrap();
+        let original_inode = fs::metadata(&marker_path).unwrap().ino();
+        let targets = [
+            target(RootRole::Data, "Z.dds"),
+            target(RootRole::GameRoot, MARKER),
+        ];
+        let mut port = fixture.port(None);
+        let plan = fixture.plan(&mut port, &targets, false);
+        drop(port);
+        drop(fixture.workspace);
+        let child = process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "physical::crash_after_sole_marker_retain_recovers_without_discovery",
+            ])
+            .env(APP, &fixture.app)
+            .env(PLAN, plan.id.get().to_string())
+            .status()
+            .unwrap();
+        assert_eq!(child.code(), Some(CUT));
+
+        let mut journal = OperationJournal::open(&fixture.app).unwrap();
+        let selected = fixture.selected;
+        let pending = journal.root_state(&selected.data).unwrap().pending.unwrap();
+        let rows = journal.steps(pending).unwrap();
+        let marker = &rows[1];
+        assert_eq!(marker.phase, StepPhase::Attempting);
+        let retained = fixture.app.join(format!(
+            "effects/ops/{}/{}/forward/displaced",
+            pending.get(),
+            marker.prepared.ordinal
+        ));
+        assert_eq!(fs::read(retained).unwrap(), original);
+        assert_eq!(fs::read(fixture.game.join(DATA)).unwrap(), MODDED);
+        assert_eq!(
+            fs::symlink_metadata(&marker_path).unwrap_err().kind(),
+            std::io::ErrorKind::NotFound
+        );
+        assert_eq!(
+            marduk_platform::bind_installation(&fixture.game, &LAYOUT).unwrap_err(),
+            RootError::UnsupportedTarget(UnsupportedReason::Configuration)
+        );
+        let reopened = marduk_platform::reopen_installation(
+            &selected.locator,
+            &LAYOUT,
+            &selected.installation,
+            &selected.data,
+        )
+        .unwrap();
+        assert_eq!(
+            reopened.identities(),
+            (&selected.installation, &selected.data)
+        );
+        drop(reopened);
+
+        let mut workspace = Workspace::open(&fixture.app).unwrap();
+        let result = expect_ok(workspace.dispatch(Request::recover(&selected.id.to_string())));
+        assert_eq!(result["id"], pending.get().to_string());
+        assert_eq!(result["phase"], "rolled_back");
+        assert_eq!(fs::read(&marker_path).unwrap(), original);
+        assert_eq!(fs::metadata(&marker_path).unwrap().ino(), original_inode);
+        assert_eq!(fs::read(fixture.game.join(DATA)).unwrap(), ORIGINAL);
+        let state = journal.root_state(&selected.data).unwrap();
+        assert_eq!((state.pending, state.active), (None, None));
+        assert_eq!(
+            expect_ok(workspace.dispatch(Request::recover(&selected.id.to_string()))),
+            serde_json::Value::Null
+        );
+    }
 }
 
 #[cfg(windows)]
@@ -550,5 +689,44 @@ fn windows_refuses_physical_game_effect() {
     }
     assert_eq!(fs::read(&data_file).unwrap(), b"public data");
     assert_eq!(fs::read(&root_file).unwrap(), b"public root");
+    assert!(!game.join(marduk_platform::DEPLOYMENT_MARKER).exists());
+}
+
+#[cfg(windows)]
+#[test]
+#[ignore = "requires native NTFS"]
+fn windows_native_resolve_target_refuses_game_root() {
+    use marduk_core::deployment::DeploymentInputs;
+    use marduk_storage::native_effects::NativeEffects;
+
+    let temp = tempfile::tempdir().unwrap();
+    let game = game(temp.path());
+    let app = temp.path().join("app");
+    fs::create_dir(&app).unwrap();
+    fs::write(game.join("Data/asset.dds"), b"public data").unwrap();
+    fs::write(game.join("loader.toml"), b"public root").unwrap();
+    let binding = marduk_platform::bind_installation(&game, &LAYOUT).unwrap();
+    let claim = target(RootRole::GameRoot, "loader.toml");
+    assert_eq!(
+        &inspect_installation_target(&binding, &claim)
+            .unwrap()
+            .directory,
+        binding.identities().0
+    );
+    let mut port = NativeEffects::open(&app, &game, LAYOUT).expect("qualified NTFS fixture");
+    assert!(
+        port.resolve_target(&target(RootRole::Data, "asset.dds"))
+            .is_ok()
+    );
+    assert_eq!(
+        port.resolve_target(&claim).unwrap_err(),
+        RootError::UnsupportedTarget(UnsupportedReason::Configuration)
+    );
+    assert_eq!(
+        fs::read(game.join("Data/asset.dds")).unwrap(),
+        b"public data"
+    );
+    assert_eq!(fs::read(game.join("loader.toml")).unwrap(), b"public root");
+    assert_eq!(fs::read(game.join("SkyrimSE.exe")).unwrap(), b"fixture");
     assert!(!game.join(marduk_platform::DEPLOYMENT_MARKER).exists());
 }

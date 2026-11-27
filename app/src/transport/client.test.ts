@@ -9,6 +9,7 @@ import preparedFixture from './fixtures/prepared.json';
 import pluginViewFixture from './fixtures/plugin-view.json';
 import previewFixture from './fixtures/preview.json';
 import previewFullFixture from './fixtures/preview-full.json';
+import mixedRootPreviewFixture from './fixtures/preview-mixed-root.json';
 import profileHeadersFixture from './fixtures/profile-headers.json';
 import profileViewFixture from './fixtures/profile-view.json';
 import progressFixture from './fixtures/progress.json';
@@ -344,6 +345,16 @@ describe('Tauri transport', () => {
     expect(restoreArgs.installationId).toBe('9007199254740993');
     expect(restoreArgs.onProgress).toBe(channel);
     expect(Object.keys(restoreArgs)).toEqual(['installationId', 'onProgress']);
+  });
+
+  it('accepts Data and GameRoot targets in a Rust deployment preview', async () => {
+    const transport = createTauriTransport(invokeReturning(mixedRootPreviewFixture));
+
+    const preview = await transport.deployPreview(
+      mixedRootPreviewFixture.result.revision, 'linux_hardlink', 'assets_only',
+    );
+
+    expect(preview).toEqual(mixedRootPreviewFixture);
   });
 
   it('lets full reach the command and refuses an unknown token before IPC', async () => {

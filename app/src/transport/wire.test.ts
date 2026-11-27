@@ -10,6 +10,7 @@ import preparedFixture from './fixtures/prepared.json';
 import pluginViewFixture from './fixtures/plugin-view.json';
 import previewFixture from './fixtures/preview.json';
 import previewFullFixture from './fixtures/preview-full.json';
+import mixedRootPreviewFixture from './fixtures/preview-mixed-root.json';
 import profileHeadersFixture from './fixtures/profile-headers.json';
 import profileViewFixture from './fixtures/profile-view.json';
 import progressFixture from './fixtures/progress.json';
@@ -19,6 +20,7 @@ import statusFixture from './fixtures/status.json';
 import {
   parseEnvelope,
   parseInstallationScan,
+  parseInstallerPreview,
   parseListedInstallation,
   parseOperation,
   parsePrepared,
@@ -126,6 +128,33 @@ describe('Rust-generated wire fixtures', () => {
     expect(old.ok && old.result.plugins).toBeUndefined();
     expect(old.ok && old.result.ini).toBeUndefined();
     expect(old.ok && old.result.ignoredLiveEntries).toBeUndefined();
+  });
+
+  it('still refuses a GameRoot target in Data-only import and installer previews', () => {
+    const gameRoot = mixedRootPreviewFixture.result.files[1].target;
+    const prepared = draft(preparedFixture, (value) => {
+      value.result.files[0] = gameRoot;
+    });
+    expect(() => parseEnvelope(prepared, parsePrepared)).toThrow(/files\[0\]\.role/);
+
+    const installer = {
+      planId: '1',
+      sessionId: '2',
+      profileId: preparedFixture.result.profileId,
+      at: '1',
+      expectedRevision: preparedFixture.result.expectedRevision,
+      children: [{
+        index: 0,
+        target: { kind: 'append', name: 'Fixture' },
+        files: [{
+          source: gameRoot.path,
+          target: gameRoot,
+          sha256: preparedFixture.result.archiveSha256,
+          len: 1,
+        }],
+      }],
+    };
+    expect(() => parseInstallerPreview(installer)).toThrow(/files\[0\]\.target\.role/);
   });
 
   it('parses installation and profile workspace DTOs', () => {

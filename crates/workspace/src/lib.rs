@@ -1459,6 +1459,7 @@ mod wire_fixture {
             ("operation.json", ok(operation_fixture())),
             ("prepared.json", ok(prepared_fixture())),
             ("preview.json", ok(preview_fixture())),
+            ("preview-mixed-root.json", ok(mixed_root_preview_fixture())),
             (
                 "progress.json",
                 serde_json::to_value(progress_fixture()).unwrap(),
@@ -1837,6 +1838,80 @@ mod wire_fixture {
                 WireError::new(Code::TargetUnavailable),
             ],
         }
+    }
+
+    fn mixed_root_preview_fixture() -> Preview {
+        let mut preview = preview_fixture();
+        preview.blockers.clear();
+        preview.files.push(PreviewFile {
+            target: Target {
+                role: Role::GameRoot,
+                path: "extras/loader.toml".to_owned(),
+            },
+            winner: LARGE_C.to_owned(),
+            candidates: vec![LARGE_C.to_owned()],
+            needs_backup: false,
+        });
+        preview
+    }
+
+    #[test]
+    fn mixed_root_preview_has_exact_review_reasons() {
+        use marduk_core::{
+            ids::ModId,
+            profiles::{ProfileMember, ProfileSnapshot},
+            resolve::{ResolvedInputs, RouteReason, resolve_files},
+            targets::{RelativePath, RootRole, TargetFile},
+        };
+
+        let mod_id = ModId::new(1);
+        let profile = ProfileSnapshot {
+            id: ProfileId::new(1),
+            revision: ProfileRevision::parse_hex(REVISION).unwrap(),
+            members: vec![ProfileMember {
+                id: MemberId::new(1),
+                mod_id,
+                enabled: true,
+            }],
+        };
+        let claims = [
+            (RootRole::Data, "textures/winner.dds"),
+            (RootRole::GameRoot, "extras/loader.toml"),
+        ]
+        .map(|(root, path)| TargetFile {
+            root,
+            relative: RelativePath::parse(path).unwrap(),
+        });
+        let resolved = resolve_files(
+            &profile,
+            &ResolvedInputs {
+                manifests: [(mod_id, claims.to_vec())].into(),
+                inventory: None,
+            },
+        )
+        .unwrap();
+        let (_, routes) = crate::deploy::library_routes(&resolved);
+        let reasons: Vec<_> = routes
+            .iter()
+            .map(|route| {
+                (
+                    route.target.root,
+                    route.target.relative.as_str(),
+                    route.reason,
+                )
+            })
+            .collect();
+        assert_eq!(
+            reasons,
+            [
+                (RootRole::Data, "textures/winner.dds", RouteReason::ModFile),
+                (
+                    RootRole::GameRoot,
+                    "extras/loader.toml",
+                    RouteReason::ReviewedGameRootFile,
+                ),
+            ]
+        );
     }
 
     fn fixture_dir() -> PathBuf {

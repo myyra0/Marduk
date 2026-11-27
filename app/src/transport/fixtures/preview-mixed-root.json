@@ -1,0 +1,38 @@
+{
+  "ok": true,
+  "result": {
+    "blockers": [],
+    "files": [
+      {
+        "candidates": [
+          "9007199254740997",
+          "9007199254741001"
+        ],
+        "needsBackup": true,
+        "target": {
+          "path": "textures/winner.dds",
+          "role": "data"
+        },
+        "winner": "9007199254741001"
+      },
+      {
+        "candidates": [
+          "9007199254740997"
+        ],
+        "needsBackup": false,
+        "target": {
+          "path": "extras/loader.toml",
+          "role": "game_root"
+        },
+        "winner": "9007199254740997"
+      }
+    ],
+    "id": "9223372036854775703",
+    "installationId": "9007199254740993",
+    "label": "Skyrim Special Edition",
+    "mode": "linux_hardlink",
+    "profileId": "1",
+    "revision": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+    "settings": "assets_only"
+  }
+}
