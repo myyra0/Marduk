@@ -194,3 +194,30 @@ recorded for X05 rather than worked around with a different backend.
   ran green on Linux (6/6); it is not a native Windows result.
 - A real installed game, real Steam library or installed tool through the packaged route. The M2
   limitation row stays open; no route was inferred from these synthetic cases.
+
+## Native Windows lane for the M3 local-library paths
+
+Executed on the disposable `win10-ltsc` VM at product HEAD
+`5c70b371b71edf9cc9eff970fa412c458b3cb9f4`, synced from `git archive` after removing `crates`.
+`x86_64-pc-windows-msvc`, packaged `resources/usvfs` artifacts as above, `CARGO_PROFILE_TEST_DEBUG=0`
+and `CARGO_INCREMENTAL=0` to fit the VM disk.
+
+| Command | Result |
+|---|---|
+| `cargo test -p marduk-workspace --locked --test file_workspace --test file_edit_recovery` | exit 0; `file_workspace` 15 passed, `file_edit_recovery` 5 passed (Linux-only rows gated out) |
+| `cargo test --manifest-path app\src-tauri\Cargo.toml --locked` | exit 0; 8 passed |
+| `cargo test -p marduk-workspace --locked --test client_modes --test private_windows -- --ignored` | exit 0; `private_windows` 11 passed, 0 failed in 22.61 s |
+| `cargo test --workspace --locked --no-fail-fast` | exit 0; 93 suites, 560 passed, 0 failed, 36 ignored |
+
+This is native NTFS evidence for the file-edit journal and its crash cuts, the conflict/file workspace,
+the profile-group client path and the packaged private-view route. It does not qualify a real game,
+real Steam library or installed tool; those rows stay open.
+
+### USVFS diagnostic crash
+
+`cargo test -p marduk-platform --locked windows_usvfs -- --include-ignored` runs
+`live_child_is_listed_as_a_participant`, which crashes the test process with
+`STATUS_ACCESS_VIOLATION` (`0xc0000005`) while listing the x64/x86 `cmd`/`ping` children. Removing the
+previously mis-argued `test_file_operations_x86.exe` probe did not stop the crash. The packaged route
+cases above are unaffected and stay green. This is recorded as a candidate USVFS/runtime issue for X05;
+it is not a passing route, a backend change or a reason to add a fallback.
