@@ -45,6 +45,13 @@ fn main() {
             "file_map_export",
             "file_mutation_preview",
             "file_mutation_apply",
+            "installer_open",
+            "installer_get",
+            "installer_update",
+            "installer_resume",
+            "installer_preview",
+            "installer_apply",
+            "installer_close",
         ]),
     ))
     .expect("failed to run the Tauri build script");

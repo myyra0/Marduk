@@ -45,6 +45,13 @@
     "allow-file-index",
     "allow-file-map-export",
     "allow-file-mutation-preview",
-    "allow-file-mutation-apply"
+    "allow-file-mutation-apply",
+    "allow-installer-open",
+    "allow-installer-get",
+    "allow-installer-update",
+    "allow-installer-resume",
+    "allow-installer-preview",
+    "allow-installer-apply",
+    "allow-installer-close"
   ]
 }

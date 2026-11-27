@@ -6,7 +6,8 @@ use marduk_workspace::{
     Code, Envelope, FileIndexRequest, FileIndexView, FileMapExport, FileMapExportRequest,
     FileMutationApplied, FileMutationApplyRequest, FileMutationPreview,
     FileMutationPreviewRequest, GroupApplyRequest, GroupPreview, GroupPreviewRequest, GroupPublished,
-    InstallationScan, LaunchDiscard, LaunchIntent, LaunchRecord, ListedInstallation, Opened,
+    InstallationScan, InstallerApply, InstallerClosed, InstallerOptionId, InstallerPreview,
+    InstallerSession, LaunchDiscard, LaunchIntent, LaunchRecord, ListedInstallation, Opened,
     Operation, PluginView, Prepared, Preview, ProfileHeader, ProfileTransferApplyRequest,
     ProfileTransferOutcome, ProfileTransferPreview, ProfileTransferPreviewRequest, ProfileView,
     Progress, Purpose, RemovedProfile, Request, RestoreResult, SelectionId, Snapshot, WireError,
@@ -537,6 +538,91 @@ pub fn launch_discard(
     state: State<'_, DesktopState>,
 ) -> Envelope<LaunchDiscard> {
     state.dispatch(Request::launch_discard(&launch_id))
+}
+
+#[tauri::command(async)]
+pub fn installer_open(
+    selection_id: Option<String>,
+    archive: Option<String>,
+    profile_id: String,
+    at: String,
+    state: State<'_, DesktopState>,
+) -> Envelope<InstallerSession> {
+    state.dispatch(Request::installer_open(
+        selection_id.as_deref(),
+        archive.as_deref(),
+        &profile_id,
+        &at,
+    ))
+}
+
+#[tauri::command(async)]
+pub fn installer_get(
+    session_id: String,
+    state: State<'_, DesktopState>,
+) -> Envelope<InstallerSession> {
+    state.dispatch(Request::installer_get(&session_id))
+}
+
+#[tauri::command(async)]
+pub fn installer_update(
+    session_id: String,
+    at: String,
+    option: InstallerOptionId,
+    desired: bool,
+    state: State<'_, DesktopState>,
+) -> Envelope<InstallerSession> {
+    state.dispatch(Request::installer_update(
+        &session_id,
+        &at,
+        option.step,
+        option.group,
+        option.option,
+        desired,
+    ))
+}
+
+#[tauri::command(async)]
+pub fn installer_resume(
+    profile_id: String,
+    draft_id: String,
+    selection_id: Option<String>,
+    archive: Option<String>,
+    state: State<'_, DesktopState>,
+) -> Envelope<InstallerSession> {
+    state.dispatch(Request::installer_resume(
+        &profile_id,
+        &draft_id,
+        selection_id.as_deref(),
+        archive.as_deref(),
+    ))
+}
+
+#[tauri::command(async)]
+pub fn installer_preview(
+    session_id: String,
+    at: String,
+    targets: Vec<serde_json::Value>,
+    state: State<'_, DesktopState>,
+) -> Envelope<InstallerPreview> {
+    state.dispatch(Request::installer_preview(&session_id, &at, targets))
+}
+
+#[tauri::command(async)]
+pub fn installer_apply(
+    plan_id: String,
+    state: State<'_, DesktopState>,
+) -> Envelope<InstallerApply> {
+    state.dispatch(Request::installer_apply(&plan_id))
+}
+
+#[tauri::command(async)]
+pub fn installer_close(
+    session_id: String,
+    at: String,
+    state: State<'_, DesktopState>,
+) -> Envelope<InstallerClosed> {
+    state.dispatch(Request::installer_close(&session_id, &at))
 }
 
 enum Picked {

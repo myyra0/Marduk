@@ -137,14 +137,6 @@ export const COMMANDS = [
   'file_map_export',
   'file_mutation_preview',
   'file_mutation_apply',
-] as const;
-
-/**
- * Installer commands frozen for the client slice. They are not yet registered
- * in the desktop shell, so they stay outside `COMMANDS` until a screen invokes
- * them and the Tauri capability grants them.
- */
-export const INSTALLER_COMMANDS = [
   'installer_open',
   'installer_get',
   'installer_update',
@@ -154,7 +146,7 @@ export const INSTALLER_COMMANDS = [
   'installer_close',
 ] as const;
 
-export type Command = (typeof COMMANDS)[number] | (typeof INSTALLER_COMMANDS)[number];
+export type Command = (typeof COMMANDS)[number];
 export type InvokeFn = (command: Command, args?: Record<string, unknown>) => Promise<unknown>;
 
 export type TransportFaultKind = 'ipc' | 'invalid-response' | 'invalid-request';
