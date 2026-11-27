@@ -133,7 +133,7 @@ files are not a supported drop-in.
 Linux synthetic evidence: `cargo test -p marduk-games --locked --test
 bethesda_content --test skyrim_se` (16 + 2 passed) and `cargo test -p
 marduk-workspace --locked --test m3_settings_sort --test m3_archive_inventory`
-(17 + 6 passed). The [content tests][tests] pin light-flagged `.esp` order
+(18 + 6 passed). The [content tests][tests] pin light-flagged `.esp` order
 and `.esl`-before-`.esm` rules; the [settings tests][sort-tests] cover
 cross-group clamping, the writer's refusal of malformed relationships and
 names, and byte preservation with a malformed live list. Full LOOT parity
