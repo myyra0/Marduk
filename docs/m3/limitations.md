@@ -28,6 +28,13 @@ unproven configuration, not a claim of support. Close a row only with the named 
 | C01 duplicate `profileFingerprint` helper | quality debt | `DetailPanel` and `ModInfoDialog` carry identical copies; one can drift | extract to `data/model.ts` when next touched |
 | C01 edit-dialog parent-error test gap | test gap | the dialog’s parent-index error path is not tested; the self-read error is | add with the next dialog change |
 | Native Windows real-game rows for M3 local-library paths | not run | Windows workspace/file-edit/Tauri/packaged-view suites pass; no real installed game, Steam library or tool | installed native run |
+| Output promotion is data-only | implemented boundary | settings captures are listed but refused for mod publication; only `data` can be promoted | widen only with a role-specific publication rule |
+| Promotion does not take the deployment lease | residual | promoting into a currently deployed mod swaps the library inode; the installed copy keeps old bytes until redeploy | accepted; explicit `replace` |
+| Promotion plan is one-shot | residual | Apply consumes the plan even on refusal; a retry needs a fresh Preview | accepted |
+| Output success classification after a Windows post-move failure | untested | the branch is only reachable on Windows after a successful move; no fault seam exists, so no run | native Windows run |
+| Windows native capture/promotion | not run | frozen promotion tests use the inert wrapper; USVFS capture rows are gated | native Windows run |
+| X03.1 deep-tail collision scan | quality debt | the preview collision scan is quadratic in path depth; no ordinary failure | optimize when the root code is next touched |
+| X03.1 extra negative root table | test gap | missing-only, wrong-reason and duplicate-route cases are not separately pinned | add with the next root-contract change |
 | D-15 empty created `Data` parents | accepted residual | preview/Restore can leave empty directories; X03 cleanup scope is not started | X03.2 per ADR 0012 revision |
 
 Windows packaged private-view route and the M3 file-edit/group/conflict suites are recorded in
