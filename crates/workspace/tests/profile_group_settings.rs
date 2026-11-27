@@ -106,7 +106,13 @@ impl Profiles {
         fs::write(file, bytes).unwrap();
     }
 
-    fn add_plugins(&mut self, profile: ProfileId, name: &str, plugins: &[&str], enabled: bool) {
+    fn add_plugins(
+        &mut self,
+        profile: ProfileId,
+        name: &str,
+        plugins: &[&str],
+        enabled: bool,
+    ) -> PathBuf {
         let profile = profile.get().to_string();
         let view = self.send("profile_view", json!({ "profileId": profile }));
         let view = self.send(
@@ -134,6 +140,7 @@ impl Profiles {
                 "edit": { "kind": "set_enabled", "memberIds": [row["memberId"]], "enabled": enabled },
             }),
         );
+        payload
     }
 
     fn review(&mut self, group: ProfileId, change: GroupSettingsChange) -> GroupSettingsPreview {
@@ -233,16 +240,14 @@ fn group_plugin_seed_uses_first_occurrence_and_any_active_source() {
     assert_eq!(
         seeded
             .iter()
-            .filter(|row| !row.name.eq_ignore_ascii_case("Hidden.esp"))
-            .map(|row| (row.name.to_ascii_lowercase(), row.enabled))
+            .map(|row| (row.name.as_str(), row.enabled))
             .collect::<Vec<_>>(),
-        ["shared.esp", "aonly.esp", "bonly.esp"].map(|name| (name.to_owned(), true)),
+        [
+            ("Shared.esp", true),
+            ("AOnly.esp", true),
+            ("BOnly.esp", true)
+        ],
         "B enables the case identity first listed by A without moving its row",
-    );
-    assert!(
-        !seeded
-            .iter()
-            .any(|row| row.name.eq_ignore_ascii_case("Hidden.esp") && row.enabled)
     );
 }
 
@@ -906,5 +911,74 @@ fn nested_output_with_file_parent_is_not_proposed() {
     assert_eq!(
         read(&profiles.dir(group).join("output")),
         b"existing group file"
+    );
+}
+
+#[test]
+fn after_commit_pending_blocks_profile_copy() {
+    if let Some((mut workspace, group)) = group_cut_workspace() {
+        let review =
+            checked(workspace.group_settings_preview(group, edit(&[], &[(INI, b"[committed]\n")])));
+        let result = workspace.group_settings_apply(&review.plan_id, &[]);
+        panic!("Apply returned before the post-commit cut: {result:?}");
+    }
+
+    let mut profiles = Profiles::new();
+    let group = profiles.materialize();
+    profiles.write(group, INI, b"[original]\n");
+    let list = json!({ "installationId": profiles.installation });
+    let original = profiles.send("list_profiles", list.clone());
+    cut_group_publish(
+        "after_commit_pending_blocks_profile_copy",
+        &profiles.fixture.app,
+        group,
+        "after_commit",
+    );
+
+    let ini = profiles.dir(group).join(INI);
+    assert_eq!(read(&ini), b"[committed]\n");
+    let pending = profiles.status(group);
+    assert!(pending.pending);
+    let profiles_root = profiles.fixture.app.join("profiles");
+    let pending_files = files(&profiles_root);
+    let copy = json!({ "profileId": group.get().to_string(), "name": "Copied group" });
+    let error = err(
+        &mut profiles.fixture.workspace,
+        "copy_profile",
+        copy.clone(),
+    );
+    expect_code(&error, Code::StalePlan.as_str());
+    assert_eq!(profiles.send("list_profiles", list), original);
+    assert_eq!(files(&profiles_root), pending_files);
+
+    let recovered = checked(profiles.fixture.workspace.group_settings_recover(group));
+    assert!(!recovered.pending);
+    assert_eq!(recovered.at, pending.at);
+    let clone = id(&profiles.send("copy_profile", copy)["profile"]);
+    assert_eq!(read(&ini), b"[committed]\n");
+    assert_eq!(read(&profiles.dir(clone).join(INI)), b"[committed]\n");
+}
+
+#[test]
+fn seed_orders_unlisted_plugins_by_dependency() {
+    let mut profiles = Profiles::new();
+    let payload = profiles.add_plugins(
+        profiles.a,
+        "Dependent plugins",
+        &["A-Patch.esp", "Z-Base.esp"],
+        true,
+    );
+    let masters = b"MAST\x0b\x00Z-Base.esp\0";
+    let mut patch = [0; 24].to_vec();
+    patch[..4].copy_from_slice(b"TES4");
+    patch[4..8].copy_from_slice(&(masters.len() as u32).to_le_bytes());
+    patch.extend_from_slice(masters);
+    fs::write(payload.join("A-Patch.esp"), patch).unwrap();
+    assert_eq!(read(&profiles.dir(profiles.a).join(ORDER)), b"");
+
+    let group = profiles.materialize();
+    assert_eq!(
+        read(&profiles.dir(group).join(ORDER)),
+        b"*Z-Base.esp\n*A-Patch.esp\n"
     );
 }
