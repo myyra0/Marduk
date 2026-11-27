@@ -247,6 +247,15 @@ fn resolve_relocation_target(
     if identity == selected.installation || identity == selected.data {
         return Err(WireError::new(Code::InvalidPath));
     }
+    // A path-redirected parent can carry the source's real directory without
+    // sharing its bound identity (Windows reparse points). Compare the real
+    // spelling too; on Linux the identity walk above already refuses links.
+    let real_parent = fs::canonicalize(parent).map_err(|_| WireError::new(Code::InvalidPath))?;
+    let real_source =
+        fs::canonicalize(&selected.locator).map_err(|_| WireError::new(Code::TargetUnavailable))?;
+    if real_parent.starts_with(&real_source) {
+        return Err(WireError::new(Code::InvalidPath));
+    }
     Ok((locator, identity))
 }
 
@@ -379,9 +388,6 @@ fn copy_reviewed_tree(
     for entry in &manifest.entries {
         let from = source.join(&entry.relative);
         let to = destination.join(&entry.relative);
-        if let Some(parent) = to.parent() {
-            fs::create_dir_all(parent).map_err(|_| WireError::new(Code::Io))?;
-        }
         let (len, sha256) = marduk_platform::effects::copy_file(&from, &to).map_err(copy_error)?;
         if len != entry.len || sha256 != entry.sha256 {
             return Err(WireError::new(Code::StalePlan));
@@ -625,7 +631,7 @@ impl Workspace {
                 if selected.steamapps.is_some() {
                     return Err(WireError::with_message(
                         Code::UnsupportedTarget,
-                        "a Steam-managed installation cannot be relocated; use Steam to move it, then rebind the same physical install",
+                        "a Steam-managed installation cannot be relocated; move it through Steam, then discover and add the new location",
                     ));
                 }
                 let (locator, parent) = resolve_relocation_target(&path, &selected)?;
@@ -813,12 +819,7 @@ impl Workspace {
             &selected.installation,
             &selected.data,
         ) {
-            if let marduk_platform::DeploymentOwner::Foreign(owner) = binding
-                .deployment_owner(self.catalog.id())
-                .map_err(deploy_error)?
-            {
-                return Err(super::deploy::foreign_deployment(&owner));
-            }
+            self.marker_owner(&binding)?;
         }
         Ok(())
     }
@@ -828,13 +829,14 @@ impl Workspace {
         selection: Selection,
         selected: &SelectedInstallation,
     ) -> Result<(PathBuf, RootIdentity, RootIdentity), WireError> {
+        let game = game(&selected.game_key)?;
         let (locator, installation, data) = match selection {
             Selection::CliPath(path) => {
                 let locator =
                     std::path::absolute(&path).map_err(|_| WireError::new(Code::InvalidPath))?;
-                let game = game(&selected.game_key)?;
                 let binding = marduk_platform::bind_installation(&locator, &game.layout)
                     .map_err(root_error)?;
+                self.marker_owner(&binding)?;
                 let (installation, data) = binding.identities();
                 (locator, installation.clone(), data.clone())
             }
@@ -843,6 +845,12 @@ impl Workspace {
                     if picked.game_key != selected.game_key {
                         return Err(WireError::new(Code::TargetUnavailable));
                     }
+                    let binding = marduk_platform::bind_installation(&picked.path, &game.layout)
+                        .map_err(root_error)?;
+                    if binding.identities() != (&picked.installation, &picked.data) {
+                        return Err(WireError::new(Code::TargetUnavailable));
+                    }
+                    self.marker_owner(&binding)?;
                     (picked.path, picked.installation, picked.data)
                 }
                 Source::Archive(_) => return Err(WireError::new(Code::InvalidRequest)),

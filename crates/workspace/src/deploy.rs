@@ -1027,7 +1027,7 @@ fn same_rename_domain(app: &RootIdentity, installation: &RootIdentity) -> bool {
 /// The typed refusal for a marker owned by another catalog root. The message
 /// names the owner so a client can say "deployed by another configuration"
 /// instead of showing a bare Busy.
-pub(crate) fn foreign_deployment(owner: &Path) -> WireError {
+fn foreign_deployment(owner: &Path) -> WireError {
     WireError::with_message(
         Code::ActiveDeployment,
         format!(

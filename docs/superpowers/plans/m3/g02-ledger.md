@@ -186,33 +186,43 @@ workspace already ships this stack for typed wire data.
   file, and the relocation creates that tree under the destination before the
   file copy. Empty source directories survive; the root ownership marker is
   never part of the reviewed tree or the copy.
-- The destination's parent directory entry is synced after the verified copy
-  and before the single owning pointer is published.
+- The destination's parent directory entry is flushed after the verified copy
+  and before the single owning pointer is published. On Windows this is a
+  standard flush, not a power-cut barrier ([ADR 0004](../../../adr/0004-windows-writes-use-standard-flush.md)).
 - Destination containment refuses a `..` component as `InvalidPath` before any
   write, and refuses a destination equal to or inside the source or a parent
-  whose identity is the source installation/data identity. A redirected parent
-  fails the checked identity walk and is `InvalidPath`.
-- `reconfigure_work_state` reads the live deployment owner marker and refuses a
-  foreign catalog with `ActiveDeployment` naming that root, mirroring deploy and
-  launch. An unavailable recorded root is simply not readable and does not
-  invent a marker.
+  whose identity is the source installation/data identity. The checked identity
+  walk refuses redirected parents on Linux; the resolved real parent and real
+  source are also compared for path-redirected Windows parents. All of these
+  are `InvalidPath` with no write.
+- `reconfigure_work_state` and the rebind destination (path and picker arms)
+  use `Workspace::marker_owner`; a foreign catalog is `ActiveDeployment` naming
+  that root, mirroring deploy and launch. An unavailable recorded root is
+  simply not readable and does not invent a marker.
 - `CopyError::Unsupported` maps to `UnsupportedTarget`; other copy refusals keep
   their existing codes.
 - Scope decision: `relocate` refuses a Steam-managed installation
   (`steamapps.is_some()`) with `UnsupportedTarget`. A copied root would no
-  longer match Steam's `appmanifest`, so the user must move the install through
-  Steam and then rebind the same physical root; a path-only `rebind` is
-  unaffected.
+  longer match Steam's `appmanifest`, so the remedy is to move it through
+  Steam, then discover and add the new location. A moved Steam root has a new
+  physical identity and cannot be rebound; the old registration remains as an
+  unavailable row until an unregister exists (D-17 in
+  [backlog-deferred](../../../backlog-deferred.md)). A path-only `rebind` within
+  the same physical install is unaffected.
 - Residual: a relocation has no progress or cancellation surface. A large
   installation copies synchronously; an interrupted apply leaves the retained
-  source and an unadopted partial destination that a fresh review treats as
-  `TargetCollision`.
-- Residual: the unresolved-launch refusal is retained (`Busy` naming the
-  launch), but the actionable list of recorded launches and their cleanup/
-  discard surface is deferred to G02.3 client UI. Until then a user who has a
-  prepared or running launch must clear it through the existing launch request
-  surface before reconfiguration works.
+  source and an unadopted partial destination whose unrelated bytes make a
+  fresh review `TargetCollision` (a destination equal to or inside the source
+  is `InvalidPath`).
+- Residual: the unresolved-launch refusal is retained (`Busy`). There is no
+  typed recovery and no API enumerates a launch id until G02.3, so a client
+  cannot yet show which launch must be cleared. G02.3 owns the typed
+  unresolved-launch read usable by `launch_discard`/`launch_cleanup`; until
+  then the existing launch request surface is the only way to clear that work.
 - Oracle correction: `test: pin backslash relocation name` adds
   `relocate_preserves_a_backslash_filename` to
   `crates/workspace/tests/local_reconfigure_safety.rs`; the other frozen
-  assertions and serialization are unchanged.
+  assertions and serialization are unchanged. `test: pin Steam relocation
+  refusal` adds `relocate_refuses_a_steam_managed_installation` over the
+  existing Steam fixture pattern (refusal, no destination write, rebind
+  unaffected).
