@@ -177,6 +177,112 @@ fn same_name_dlc_and_ineligible_source_report_distinctly() {
     assert_eq!(validate_order(&current, &plugins, &implicit), Ok(()));
 }
 
+#[test]
+fn mounted_name_cannot_be_proposed_or_validated_as_a_mod() {
+    let plugins = inspect_plugins(&[
+        PluginInput {
+            name: "Pack.esm",
+            source: PluginSource::Dlc,
+            header: &tes4(0x1, &[]),
+        },
+        PluginInput {
+            name: "PACK.ESM",
+            source: PluginSource::EligibleMod(MemberId::new(1)),
+            header: &tes4(0x1, &[]),
+        },
+        PluginInput {
+            name: "Patch.esp",
+            source: PluginSource::EligibleMod(MemberId::new(2)),
+            header: &tes4(0, &["pack.ESM"]),
+        },
+    ])
+    .unwrap();
+    let implicit = implicit_plugins(b"").unwrap();
+    let clean = parse_loadorder(b"*Patch.esp\n").unwrap();
+    let off = parse_loadorder(b"Pack.esm\n*Patch.esp\n").unwrap();
+    let late = parse_loadorder(b"*Patch.esp\n*Pack.esm\n").unwrap();
+    assert_eq!(
+        [&clean, &off, &late].map(|order| (
+            propose_order(order, &plugins, &implicit, &[]),
+            validate_order(order, &plugins, &implicit),
+        )),
+        [
+            (Ok(clean.clone()), Ok(())),
+            (Ok(clean.clone()), Err(OrderError::InvalidOrder)),
+            (Ok(clean), Err(OrderError::InvalidOrder)),
+        ]
+    );
+}
+
+#[test]
+fn explicit_off_survives_an_ineligible_mod_change() {
+    let header = tes4(0, &[]);
+    let plugins = inspect_plugins(
+        &[
+            ("Z.esp", PluginSource::EligibleMod(MemberId::new(1))),
+            ("A.esp", PluginSource::EligibleMod(MemberId::new(2))),
+            ("Off.esp", PluginSource::IneligibleMod(MemberId::new(3))),
+        ]
+        .map(|(name, source)| PluginInput {
+            name,
+            source,
+            header: &header,
+        }),
+    )
+    .unwrap();
+    let implicit = implicit_plugins(b"").unwrap();
+    let current = parse_loadorder(b"*Z.esp\n*Absent.esp\n*A.esp\nOff.esp\n").unwrap();
+    let expected = parse_loadorder(b"*Z.esp\n*A.esp\nOff.esp\n").unwrap();
+    // Either name would force A before Z if it entered the graph.
+    let rules: Vec<_> = ["Off.esp", "Absent.esp"]
+        .into_iter()
+        .flat_map(|name| {
+            [
+                OrderRule {
+                    before: "A.esp".to_owned(),
+                    after: name.to_owned(),
+                },
+                OrderRule {
+                    before: name.to_owned(),
+                    after: "Z.esp".to_owned(),
+                },
+            ]
+        })
+        .collect();
+
+    let proposed = propose_order(&current, &plugins, &implicit, &rules).unwrap();
+    let known_rows: Vec<_> = proposed
+        .into_iter()
+        .filter(|row| row.name != "Absent.esp")
+        .collect();
+    assert_eq!(known_rows, expected);
+}
+
+#[test]
+fn unlisted_candidates_keep_supplied_tie_order() {
+    let plugins = mod_plugins(&[("Z.esp", 0, &[]), ("A.esp", 0, &[])]);
+    let implicit = implicit_plugins(b"").unwrap();
+    let expected = parse_loadorder(b"*Z.esp\n*A.esp\n").unwrap();
+    assert_eq!(propose_order(&[], &plugins, &implicit, &[]), Ok(expected));
+}
+
+#[test]
+fn self_cycle_is_reported() {
+    let plugins = mod_plugins(&[("Foo.esp", 0, &[])]);
+    let implicit = implicit_plugins(b"").unwrap();
+    let current = parse_loadorder(b"*Foo.esp\n").unwrap();
+    let rules = [OrderRule {
+        before: "Foo.esp".to_owned(),
+        after: "FOO.ESP".to_owned(),
+    }];
+    assert_eq!(
+        propose_order(&current, &plugins, &implicit, &rules),
+        Err(OrderError::Cycle {
+            plugins: vec!["Foo.esp".to_owned()],
+        })
+    );
+}
+
 fn assert_cycle<T: std::fmt::Debug>(result: Result<T, OrderError>, expected: [&str; 2]) {
     assert!(
         matches!(&result, Err(OrderError::Cycle { plugins }) if {
@@ -342,8 +448,12 @@ fn missing_masters_and_cycles_block_apply() {
         "sorting must not turn an explicitly disabled master on"
     );
 
-    let cyclic = mod_plugins(&[("One.esp", 0, &["Two.esp"]), ("Two.esp", 0, &["One.esp"])]);
-    let current = parse_loadorder(b"*One.esp\n*Two.esp\n").unwrap();
+    let cyclic = mod_plugins(&[
+        ("One.esp", 0, &["Two.esp"]),
+        ("Two.esp", 0, &["One.esp"]),
+        ("Downstream.esp", 0, &["One.esp"]),
+    ]);
+    let current = parse_loadorder(b"*One.esp\n*Two.esp\n*Downstream.esp\n").unwrap();
     assert_cycle(
         validate_order(&current, &cyclic, &implicit),
         ["One.esp", "Two.esp"],
