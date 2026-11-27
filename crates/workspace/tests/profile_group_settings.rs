@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::{Mutex, MutexGuard};
 
 use marduk_core::ids::ProfileId;
 use marduk_core::targets::RelativePath;
@@ -21,6 +22,9 @@ const ORDER: &str = "loadorder.txt";
 const INI: &str = "Skyrim.ini";
 const PREFS: &str = "SkyrimPrefs.ini";
 const CUSTOM: &str = "SkyrimCustom.ini";
+
+// A cut child can inherit another fixture's writer lock until exec.
+static SERIAL: Mutex<()> = Mutex::new(());
 
 fn path(name: &str) -> RelativePath {
     RelativePath::parse(name).unwrap()
@@ -39,10 +43,12 @@ struct Profiles {
     installation: String,
     a: ProfileId,
     b: ProfileId,
+    _serial: MutexGuard<'static, ()>,
 }
 
 impl Profiles {
     fn new() -> Self {
+        let serial = SERIAL.lock().unwrap_or_else(|poison| poison.into_inner());
         let mut fixture = Fixture::new();
         let status = ok(
             &mut fixture.workspace,
@@ -61,6 +67,7 @@ impl Profiles {
             installation,
             a,
             b,
+            _serial: serial,
         }
     }
 
