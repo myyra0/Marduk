@@ -917,13 +917,16 @@ fn nested_output_with_file_parent_is_not_proposed() {
 #[test]
 fn after_commit_pending_blocks_profile_copy() {
     if let Some((mut workspace, group)) = group_cut_workspace() {
-        let review =
-            checked(workspace.group_settings_preview(group, edit(&[], &[(INI, b"[committed]\n")])));
+        let review = checked(workspace.group_settings_preview(
+            group,
+            edit(&[("First.esp", false)], &[(INI, b"[committed]\n")]),
+        ));
         let result = workspace.group_settings_apply(&review.plan_id, &[]);
         panic!("Apply returned before the post-commit cut: {result:?}");
     }
 
     let mut profiles = Profiles::new();
+    profiles.add_plugins(profiles.a, "First", &["First.esp"], true);
     let group = profiles.materialize();
     profiles.write(group, INI, b"[original]\n");
     let list = json!({ "installationId": profiles.installation });
@@ -937,6 +940,28 @@ fn after_commit_pending_blocks_profile_copy() {
 
     let ini = profiles.dir(group).join(INI);
     assert_eq!(read(&ini), b"[committed]\n");
+    assert!(profiles.status(group).pending);
+    let order = profiles.dir(group).join(ORDER);
+    assert_eq!(read(&order), b"First.esp\n");
+    let live_plugins = profiles.fixture.temp.path().join("plugins");
+    let live_ini = profiles.fixture.temp.path().join("ini");
+    fs::create_dir_all(&live_plugins).unwrap();
+    fs::create_dir_all(&live_ini).unwrap();
+    profiles.fixture.workspace.proof().set_settings_paths(
+        canonical_id(&profiles.installation),
+        live_plugins,
+        live_ini,
+    );
+    profiles.send(
+        "plugin_edit",
+        json!({
+            "installationId": profiles.installation,
+            "profileId": group.get().to_string(),
+            "at": sha256_hex(b"First.esp\n"),
+            "entries": [{ "name": "First.esp", "enabled": true }],
+        }),
+    );
+    assert_eq!(read(&order), b"*First.esp\n");
     let pending = profiles.status(group);
     assert!(pending.pending);
     let profiles_root = profiles.fixture.app.join("profiles");
@@ -957,6 +982,16 @@ fn after_commit_pending_blocks_profile_copy() {
     let clone = id(&profiles.send("copy_profile", copy)["profile"]);
     assert_eq!(read(&ini), b"[committed]\n");
     assert_eq!(read(&profiles.dir(clone).join(INI)), b"[committed]\n");
+    assert_eq!(read(&profiles.dir(clone).join(ORDER)), b"*First.esp\n");
+}
+
+fn plugin_requiring_z_base() -> Vec<u8> {
+    let masters = b"MAST\x0b\x00Z-Base.esp\0";
+    let mut patch = vec![0; 24];
+    patch[..4].copy_from_slice(b"TES4");
+    patch[4..8].copy_from_slice(&(masters.len() as u32).to_le_bytes());
+    patch.extend_from_slice(masters);
+    patch
 }
 
 #[test]
@@ -968,17 +1003,50 @@ fn seed_orders_unlisted_plugins_by_dependency() {
         &["A-Patch.esp", "Z-Base.esp"],
         true,
     );
-    let masters = b"MAST\x0b\x00Z-Base.esp\0";
-    let mut patch = [0; 24].to_vec();
-    patch[..4].copy_from_slice(b"TES4");
-    patch[4..8].copy_from_slice(&(masters.len() as u32).to_le_bytes());
-    patch.extend_from_slice(masters);
-    fs::write(payload.join("A-Patch.esp"), patch).unwrap();
+    fs::write(payload.join("A-Patch.esp"), plugin_requiring_z_base()).unwrap();
     assert_eq!(read(&profiles.dir(profiles.a).join(ORDER)), b"");
 
     let group = profiles.materialize();
     assert_eq!(
         read(&profiles.dir(group).join(ORDER)),
         b"*Z-Base.esp\n*A-Patch.esp\n"
+    );
+}
+
+#[test]
+fn seed_uses_group_winner_header_for_unlisted_dependency() {
+    let mut profiles = Profiles::new();
+    profiles.add_plugins(profiles.a, "First patch", &["A-Patch.esp"], true);
+    let winner = profiles.add_plugins(
+        profiles.b,
+        "Winning patch",
+        &["a-patch.ESP", "Z-Base.esp"],
+        true,
+    );
+    fs::write(winner.join("a-patch.ESP"), plugin_requiring_z_base()).unwrap();
+
+    let group = profiles.materialize();
+    assert_eq!(
+        read(&profiles.dir(group).join(ORDER)),
+        b"*Z-Base.esp\n*A-Patch.esp\n"
+    );
+}
+
+#[test]
+fn ccc_implicit_plugin_is_not_seeded() {
+    let mut profiles = Profiles::new();
+    fs::write(profiles.fixture.game.join("Skyrim.ccc"), b"Extra.esp\n").unwrap();
+    profiles.add_plugins(
+        profiles.a,
+        "Plugins",
+        &["Extra.esp", "First.esp", "Second.esp"],
+        true,
+    );
+    profiles.write(profiles.a, ORDER, b"Second.esp\n*Extra.esp\n*First.esp\n");
+
+    let group = profiles.materialize();
+    assert_eq!(
+        read(&profiles.dir(group).join(ORDER)),
+        b"Second.esp\n*First.esp\n"
     );
 }
