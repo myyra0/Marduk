@@ -387,36 +387,33 @@ fn sorted_output_keeps_explicit_off_and_implicit_rows() {
 }
 
 #[test]
-fn apply_refuses_a_rule_the_writer_cannot_represent() {
+fn rule_cannot_move_a_regular_plugin_above_a_master() {
     let mut fixture = Fixture::new();
     fixture.import_plugins(&[
         ("Master.esm", plugin(0x1, &[])),
         ("Regular.esp", plugin(0, &[])),
     ]);
-    fixture.write_loadorder("*Master.esm\n*Regular.esp\n");
+    fixture.write_loadorder("*Regular.esp\n*Master.esm\n");
     let before = fixture.loadorder();
     let live_before = fs::read(fixture.live_plugins()).unwrap();
+    let rules = [rule("Regular.esp", "Master.esm")];
+
+    let proposal = fixture.proposal(&rules);
+    assert!(proposal.diagnostics.is_empty());
     assert_eq!(
-        fixture.proposal(&[]).entries,
+        proposal.entries,
         [row("Master.esm", true), row("Regular.esp", true)]
     );
-
-    let result = fixture.workspace.plugin_sort_proposal(
-        fixture.installation_id,
-        fixture.profile_id,
-        &[rule("Regular.esp", "Master.esm")],
-    );
-
     assert_eq!(
         fixture.loadorder(),
         before,
         "proposal rewrote loadorder.txt"
     );
+
+    let applied = fixture.apply(&rules, &proposal);
+    assert!(applied.is_ok(), "apply refused: {applied:?}");
+    assert_eq!(fixture.loadorder(), b"*Master.esm\n*Regular.esp\n");
     assert_eq!(fs::read(fixture.live_plugins()).unwrap(), live_before);
-    assert!(
-        matches!(&result, Err(error) if error.code == Code::InvalidOrder),
-        "expected proposal InvalidOrder, got {result:?}"
-    );
 }
 
 #[test]

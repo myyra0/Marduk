@@ -469,6 +469,24 @@ fn synthetic_local_rule_respects_header_master_order() {
 }
 
 #[test]
+fn cross_group_rule_is_clamped_to_master_order() {
+    let plugins = mod_plugins(&[("Regular.esp", 0, &[]), ("Master.esm", 0x1, &[])]);
+    let implicit = implicit_plugins(b"").unwrap();
+    let expected = b"*Master.esm\n*Regular.esp\n";
+    let current = parse_loadorder(expected).unwrap();
+    let rules = [OrderRule {
+        before: "Regular.esp".to_owned(),
+        after: "Master.esm".to_owned(),
+    }];
+
+    let proposed = propose_order(&current, &plugins, &implicit, &rules);
+    assert_eq!(
+        proposed.as_deref().map(render_loadorder),
+        Ok(expected.to_vec())
+    );
+}
+
+#[test]
 fn selected_variant_implicit_entry_is_not_proposed_as_a_mod() {
     let plugins = mod_plugins(&[("Creation.esl", 0x200, &[])]);
     let current = parse_loadorder(b"Creation.esl\n").unwrap();
