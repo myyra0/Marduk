@@ -1,25 +1,29 @@
 //! Settings sources, plugin rows and the reviewed settings seal.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::fs::File;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use marduk_core::deployment::{SettingsFile, SettingsInputs, SettingsRoots};
-use marduk_core::ids::ProfileId;
+use marduk_core::ids::{MemberId, ProfileId};
 use marduk_core::resolve::ResolvedFiles;
 use marduk_core::targets::{RelativePath, RootRole};
 use marduk_core::{profiles::ProfileSnapshot, resolve::ResolvedInputs};
 use marduk_games::GameDefinition;
 use marduk_games::skyrim_se;
+use marduk_games::skyrim_se::bethesda::{
+    InspectedPlugin, OrderError, OrderRule, PluginSource, propose_order,
+};
 use marduk_storage::operation_journal::SelectedInstallation;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use super::{
     Code, Detail, PluginEntry, PluginEntryArgs, PluginLive, PluginView, ReasonDto, WireError,
-    Workspace, deploy_error, edit_error, game, hex, import_error, io_error, label, root_error,
+    Workspace, decimal, deploy_error, edit_error, game, hex, import_error, io_error, label,
+    root_error,
 };
 
 /// The exact reviewed bytes behind one settings seal. The same values are read
@@ -506,24 +510,26 @@ impl Workspace {
     /// `rules` is caller-supplied typed data, never a fetched corpus. The
     /// proposal is bound to the profile token, loose inventory seal and rule
     /// digest so [`Self::plugin_sort_apply`] can refuse a changed input.
-    ///
-    /// B01.3 freeze only: the body is not implemented; this signature and
-    /// `tests/m3_settings_sort.rs` are the contract the implementation fills.
     pub fn plugin_sort_proposal(
         &mut self,
         installation_id: u64,
         profile_id: u64,
         rules: &[SortRule],
     ) -> Result<SortProposal, WireError> {
-        let _ = (installation_id, profile_id, rules);
-        Err(WireError::new(Code::UnsupportedTarget))
+        let state = self.sort_state(installation_id, profile_id, rules)?;
+        Ok(SortProposal {
+            installation_id: decimal(installation_id),
+            profile_id: decimal(profile_id),
+            profile_token: state.profile_token,
+            inventory: state.inventory,
+            rules: state.rules,
+            entries: state.entries,
+            diagnostics: state.diagnostics,
+        })
     }
 
     /// Publish a reviewed sort proposal through the checked profile settings
     /// path. A changed token, inventory or rule input refuses without a write.
-    ///
-    /// B01.3 freeze only: the body is not implemented; this signature and
-    /// `tests/m3_settings_sort.rs` are the contract the implementation fills.
     pub fn plugin_sort_apply(
         &mut self,
         installation_id: u64,
@@ -531,8 +537,115 @@ impl Workspace {
         rules: &[SortRule],
         proposal: &SortProposal,
     ) -> Result<PluginView, WireError> {
-        let _ = (installation_id, profile_id, rules, proposal);
-        Err(WireError::new(Code::UnsupportedTarget))
+        let state = self.sort_state(installation_id, profile_id, rules)?;
+        if proposal.installation_id != decimal(installation_id)
+            || proposal.profile_id != decimal(profile_id)
+            || state.profile_token != proposal.profile_token
+            || state.inventory != proposal.inventory
+            || state.rules != proposal.rules
+        {
+            return Err(WireError::new(Code::StalePlan));
+        }
+        if state
+            .diagnostics
+            .iter()
+            .any(|diagnostic| matches!(diagnostic, SortDiagnostic::MissingMaster { .. }))
+        {
+            return Err(WireError::new(Code::MissingPrerequisite));
+        }
+        if state
+            .diagnostics
+            .iter()
+            .any(|diagnostic| matches!(diagnostic, SortDiagnostic::Cycle { .. }))
+        {
+            return Err(WireError::new(Code::InvalidOrder));
+        }
+        if state.entries != proposal.entries {
+            return Err(WireError::new(Code::StalePlan));
+        }
+        let entries: Vec<PluginEntryArgs> = proposal
+            .entries
+            .iter()
+            .map(|row| PluginEntryArgs {
+                name: row.name.clone(),
+                enabled: row.enabled,
+            })
+            .collect();
+        // The reviewed token is also the write seam's current-token guard.
+        self.plugin_edit(
+            installation_id,
+            profile_id,
+            &proposal.profile_token,
+            &entries,
+        )
+    }
+
+    /// The recomputed proposal state. Proposal and Apply both derive it from
+    /// the same reads, so Apply can attest the reviewed inputs byte for byte.
+    fn sort_state(
+        &mut self,
+        installation_id: u64,
+        profile_id: u64,
+        rules: &[SortRule],
+    ) -> Result<SortState, WireError> {
+        let selected = self.installation(installation_id)?;
+        let view = self
+            .catalog
+            .profile_view(profile_id)
+            .map_err(import_error)?;
+        if view.header.installation_id != installation_id {
+            return Err(WireError::new(Code::InvalidRequest));
+        }
+        let profile = ProfileId::new(profile_id);
+        let (named, inputs, resolved) = self.resolve_profile_files(profile)?;
+        let loadorder_bytes = self
+            .catalog
+            .read_loadorder(profile_id)
+            .map_err(import_error)?;
+        let loadorder = skyrim_se::parse_loadorder(&loadorder_bytes).map_err(plugin_error)?;
+        let ccc = match fs::read(selected.locator.join("Skyrim.ccc")) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+            Err(error) => return Err(io_error("read Skyrim.ccc", &error)),
+        };
+        let implicit = skyrim_se::implicit_plugins(&ccc).map_err(plugin_error)?;
+        let managed = self.managed_plugins(&named.snapshot, &inputs, &resolved)?;
+        let inspected = inspected_plugins(&managed, &loadorder, &implicit, &resolved);
+        let implicit_keys: std::collections::BTreeSet<String> = implicit
+            .iter()
+            .map(|name| name.to_ascii_lowercase())
+            .collect();
+
+        let proposed = propose_order(&loadorder, &inspected, &implicit, &order_rules(rules));
+        let (entries, diagnostics) = match proposed {
+            Ok(entries) => (
+                entries
+                    .into_iter()
+                    .filter(|entry| !implicit_keys.contains(&entry.name.to_ascii_lowercase()))
+                    .map(|entry| SortRow {
+                        name: entry.name,
+                        enabled: entry.enabled,
+                    })
+                    .collect(),
+                Vec::new(),
+            ),
+            Err(OrderError::MissingMaster { plugin, master }) => (
+                unchanged_rows(&loadorder, &implicit_keys),
+                vec![SortDiagnostic::MissingMaster { plugin, master }],
+            ),
+            Err(OrderError::Cycle { plugins }) => (
+                unchanged_rows(&loadorder, &implicit_keys),
+                vec![SortDiagnostic::Cycle { plugins }],
+            ),
+            Err(OrderError::InvalidOrder) => return Err(WireError::new(Code::InvalidOrder)),
+        };
+        Ok(SortState {
+            profile_token: sha256_hex(&loadorder_bytes),
+            inventory: hex(&marduk_storage::library::inventory_seal(&inputs)),
+            rules: sort_rules_digest(rules),
+            entries,
+            diagnostics,
+        })
     }
 
     fn managed_plugins(
@@ -541,21 +654,7 @@ impl Workspace {
         inputs: &ResolvedInputs,
         resolved: &ResolvedFiles,
     ) -> Result<Vec<skyrim_se::ManagedPlugin>, WireError> {
-        let mut winners: BTreeMap<String, u64> = BTreeMap::new();
-        for entry in &resolved.entries {
-            if entry.target.root != RootRole::Data || entry.target.relative.as_str().contains('/') {
-                continue;
-            }
-            if !is_plugin_name(entry.target.relative.as_str()) {
-                continue;
-            }
-            if let Some(candidate) = entry.winner() {
-                winners.insert(
-                    entry.target.relative.as_str().to_ascii_lowercase(),
-                    candidate.member.get(),
-                );
-            }
-        }
+        let winners = plugin_winners(resolved);
         let mut managed = Vec::new();
         let mut seen = std::collections::BTreeSet::new();
         for member in snapshot.members.iter().filter(|member| member.enabled) {
@@ -601,6 +700,119 @@ impl Workspace {
         }
         Ok(managed)
     }
+}
+
+/// The recomputed inputs and outcome of one sort review.
+struct SortState {
+    profile_token: String,
+    inventory: String,
+    rules: String,
+    entries: Vec<SortRow>,
+    diagnostics: Vec<SortDiagnostic>,
+}
+
+/// Loose Data winners for plugin names, keyed case-insensitively.
+fn plugin_winners(resolved: &ResolvedFiles) -> BTreeMap<String, u64> {
+    let mut winners = BTreeMap::new();
+    for entry in &resolved.entries {
+        if entry.target.root != RootRole::Data || entry.target.relative.as_str().contains('/') {
+            continue;
+        }
+        if !is_plugin_name(entry.target.relative.as_str()) {
+            continue;
+        }
+        if let Some(candidate) = entry.winner() {
+            winners.insert(
+                entry.target.relative.as_str().to_ascii_lowercase(),
+                candidate.member.get(),
+            );
+        }
+    }
+    winners
+}
+
+/// The checked plugin records used for sorting.
+///
+/// A managed loose winner is an eligible candidate. A profile row with no
+/// managed source stays fixed where it is, so an explicit Off row survives the
+/// proposal unchanged instead of disappearing from the sequence.
+fn inspected_plugins(
+    managed: &[skyrim_se::ManagedPlugin],
+    loadorder: &[skyrim_se::LoadOrderEntry],
+    implicit: &[String],
+    resolved: &ResolvedFiles,
+) -> Vec<InspectedPlugin> {
+    let winners = plugin_winners(resolved);
+    let implicit_keys: BTreeSet<String> = implicit
+        .iter()
+        .map(|name| name.to_ascii_lowercase())
+        .collect();
+    let mut keys = BTreeSet::new();
+    let mut inspected = Vec::with_capacity(managed.len() + loadorder.len());
+    for plugin in managed {
+        let key = plugin.name.to_ascii_lowercase();
+        if implicit_keys.contains(&key) || !keys.insert(key.clone()) {
+            continue;
+        }
+        let Some(&member) = winners.get(&key) else {
+            continue;
+        };
+        inspected.push(InspectedPlugin {
+            name: plugin.name.clone(),
+            source: PluginSource::EligibleMod(MemberId::new(member)),
+            facts: Some(plugin.facts.clone()),
+        });
+    }
+    for entry in loadorder {
+        let key = entry.name.to_ascii_lowercase();
+        if implicit_keys.contains(&key) || !keys.insert(key) {
+            continue;
+        }
+        inspected.push(InspectedPlugin {
+            name: entry.name.clone(),
+            source: PluginSource::IneligibleMod(MemberId::new(0)),
+            facts: None,
+        });
+    }
+    inspected
+}
+
+fn unchanged_rows(
+    entries: &[skyrim_se::LoadOrderEntry],
+    implicit: &BTreeSet<String>,
+) -> Vec<SortRow> {
+    entries
+        .iter()
+        .filter(|entry| !implicit.contains(&entry.name.to_ascii_lowercase()))
+        .map(|entry| SortRow {
+            name: entry.name.clone(),
+            enabled: entry.enabled,
+        })
+        .collect()
+}
+
+fn order_rules(rules: &[SortRule]) -> Vec<OrderRule> {
+    rules
+        .iter()
+        .map(|rule| OrderRule {
+            before: rule.before.clone(),
+            after: rule.after.clone(),
+        })
+        .collect()
+}
+
+/// The reviewed rule input's stable digest: order is preserved and the
+/// version tag keeps the encoding unambiguous across releases.
+fn sort_rules_digest(rules: &[SortRule]) -> String {
+    let mut digest = Sha256::new();
+    digest.update(b"marduk-sort-rules-v1");
+    for rule in rules {
+        for value in [&rule.before, &rule.after] {
+            digest.update((value.len() as u64).to_le_bytes());
+            digest.update(value.as_bytes());
+        }
+    }
+    hex(&digest.finalize())
 }
 
 fn is_plugin_name(name: &str) -> bool {

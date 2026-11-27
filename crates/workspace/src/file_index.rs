@@ -1,10 +1,11 @@
 use std::{
     collections::{BTreeSet, VecDeque},
+    io::Cursor,
     path::{Path, PathBuf},
     sync::{Mutex, OnceLock},
 };
 
-use marduk_archive::ArchiveLimits;
+use marduk_archive::{ArchiveError, ArchiveLimits, GameArchiveError, index_game_archive};
 use marduk_core::{
     deployment::{OperationId, Phase, StepEvent},
     file_index::{
@@ -89,15 +90,48 @@ pub struct ArchiveInventoryView {
 /// module turns a packed index into a loose-file effect plan. An unsupported
 /// or corrupt archive is reported as a diagnostic and the other archives stay
 /// in the inventory.
-///
-/// B01.3 freeze only: the body is not implemented; this signature and
-/// `tests/m3_archive_inventory.rs` are the contract the implementation fills.
 pub fn game_archive_inventory(
     sources: &[ArchiveSource<'_>],
     limits: ArchiveLimits,
 ) -> ArchiveInventoryView {
-    let _ = (sources, limits);
-    ArchiveInventoryView::default()
+    let mut view = ArchiveInventoryView::default();
+    for source in sources {
+        match index_game_archive(Cursor::new(source.bytes), limits) {
+            Ok(index) => {
+                let mut entries = Vec::with_capacity(index.entries().len());
+                for entry in index.entries() {
+                    let target = TargetFile {
+                        root: RootRole::Data,
+                        relative: entry.path.clone(),
+                    };
+                    view.entries.push(PackedEntry {
+                        archive: source.archive.clone(),
+                        entry: target.clone(),
+                        len: entry.uncompressed_len,
+                    });
+                    entries.push(target);
+                }
+                view.archives.push(ArchiveInventory {
+                    archive: source.archive.clone(),
+                    member: source.member,
+                    mod_id: source.mod_id,
+                    entries,
+                });
+            }
+            Err(GameArchiveError::UnsupportedVersion { .. })
+            | Err(GameArchiveError::Archive(ArchiveError::UnsupportedContainer)) => {
+                view.diagnostics.push(ArchiveDiagnostic {
+                    archive: source.archive.clone(),
+                    reason: ArchiveDiagnosticReason::Unsupported,
+                });
+            }
+            Err(_) => view.diagnostics.push(ArchiveDiagnostic {
+                archive: source.archive.clone(),
+                reason: ArchiveDiagnosticReason::Corrupt,
+            }),
+        }
+    }
+    view
 }
 
 /// The client does not supply resolved candidates or packed ordering.
