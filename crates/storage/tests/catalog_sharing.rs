@@ -6,6 +6,7 @@ use marduk_core::recovery::Journal;
 use marduk_core::root_identity::{NativeIdentity, RootIdentity};
 use marduk_storage::Catalog;
 use marduk_storage::operation_journal::OperationJournal;
+use marduk_storage::private_views::{CaptureOutput, NewPrivateView, PrivateViewStore};
 use rusqlite::Connection;
 use tempfile::TempDir;
 
@@ -29,6 +30,82 @@ fn seed(catalog: &mut Catalog) -> marduk_core::ids::ProfileId {
     }
     let view = catalog.create_profile(1, "Default", &[]).unwrap();
     ProfileId::new(view.header.id)
+}
+
+fn launch(profile_id: u64) -> NewPrivateView {
+    NewPrivateView {
+        installation_id: 1,
+        locator: "/game".into(),
+        installation: root(1),
+        data: root(2),
+        game_key: "skyrim_se".to_owned(),
+        profile_id,
+        revision: [3; 32],
+        mode: "linux_private_view".to_owned(),
+        executable_kind: "game".to_owned(),
+        executable: "/game/SkyrimSE.exe".into(),
+        working_directory: "/game".into(),
+        game_root: "/game".into(),
+        data_root: "/game/Data".into(),
+        output_directory: "/app/profiles/1/output".into(),
+        runtime: None,
+        runtime_hash: None,
+        steam_route: None,
+        binding: Vec::new(),
+    }
+}
+
+fn capture(role: &str, path: &str, byte: u8) -> CaptureOutput {
+    CaptureOutput {
+        role: role.to_owned(),
+        path: path.to_owned(),
+        identity: NativeIdentity::Windows {
+            volume_serial: 71,
+            file_id: [byte; 16],
+            creation_100ns: 201,
+        },
+        sha256: [byte; 32],
+        len: u64::from(byte),
+    }
+}
+
+#[test]
+fn capture_receipt_and_flag_are_atomic() {
+    let dir = tempfile::tempdir().unwrap();
+    let profile = {
+        let mut catalog = Catalog::open(dir.path()).unwrap();
+        seed(&mut catalog)
+    };
+    let mut store = PrivateViewStore::open(dir.path()).unwrap();
+    let empty = store.create(&launch(profile.get()), &[]).unwrap().0;
+    store
+        .mark_captured(empty, &[])
+        .expect("an empty capture still records the flag");
+    let populated = store.create(&launch(profile.get()), &[]).unwrap().0;
+    let data = capture("data", "textures/a.dds", 9);
+    let settings = capture("plugin_settings", "plugins.txt", 10);
+    store
+        .mark_captured(populated, &[settings.clone(), data.clone()])
+        .unwrap();
+
+    // The launch is already captured, so the flag update affects no row and
+    // the write fails. The receipt insert must roll back with it; a partial
+    // receipt would let List report a file the flag never committed.
+    let late = capture("data", "textures/late.dds", 11);
+    assert!(store.mark_captured(populated, &[late]).is_err());
+    assert_eq!(
+        store.captures(populated).unwrap(),
+        vec![data.clone(), settings.clone()]
+    );
+    drop(store);
+
+    let mut reopened = PrivateViewStore::open(dir.path()).unwrap();
+    let empty_record = reopened.get(empty).unwrap().unwrap();
+    assert!(empty_record.captured, "an empty capture commits its flag");
+    assert!(reopened.captures(empty).unwrap().is_empty());
+    let record = reopened.get(populated).unwrap().unwrap();
+    assert!(record.captured);
+    assert_eq!(reopened.captures(populated).unwrap(), vec![data, settings]);
 }
 
 #[test]

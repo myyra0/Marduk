@@ -12,7 +12,7 @@
 mod zip_fixture;
 
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -34,6 +34,8 @@ const TARGET: &[u8] = b"target-original\n";
 const SENTINEL: &[u8] = b"unrelated\n";
 const EXE: &str = "SkyrimSE.exe";
 const TITLE: &str = "Skyrim Special Edition";
+const SETTINGS_FILES: [(&str, &str); 2] =
+    [("PluginSettings", "plugins.txt"), ("GameIni", "Skyrim.ini")];
 
 #[derive(Clone)]
 struct SteamGame {
@@ -273,6 +275,35 @@ impl Fixture {
         );
         launch_id
     }
+
+    /// Prepare, apply and observe one launch whose child rewrote the copied
+    /// settings files, then capture by cleanup. Settings capture is a receipt
+    /// source even though only `data` output is promotable.
+    fn capture_settings(&mut self, installation_id: &str, revision: &str) -> String {
+        self.use_inert_wrapper();
+        let preview = self.preview(installation_id, revision);
+        let launch_id = preview["launchId"].as_str().unwrap().to_owned();
+        self.apply(&launch_id);
+        for (role, relative) in SETTINGS_FILES {
+            let written = self
+                .view_root(&launch_id)
+                .join("settings")
+                .join(role)
+                .join(relative);
+            fs::write(&written, CAPTURED).unwrap();
+        }
+        self.wait_state(&launch_id, "exited");
+        let cleaned = self.wait_cleanup(&launch_id);
+        assert_eq!(cleaned["cleanup"]["state"], json!("complete"), "{cleaned}");
+        for (role, relative) in SETTINGS_FILES {
+            assert_eq!(
+                fs::read(self.output(&format!("{role}/{relative}"))).unwrap(),
+                CAPTURED,
+                "capture wrote the launching profile's {role} output"
+            );
+        }
+        launch_id
+    }
 }
 
 fn promoted_payloads(root: &Path) -> Vec<PathBuf> {
@@ -295,6 +326,18 @@ fn payload_named(root: &Path, name: &str) -> Vec<PathBuf> {
     promoted_payloads(root)
         .into_iter()
         .filter(|path| path.file_name().is_some_and(|file| file == name))
+        .collect()
+}
+
+/// Every staging or retained pre-image name promotion may create. A completed
+/// publication discards both; a failed one removes or retains them as recorded.
+fn staging_leftovers(root: &Path) -> Vec<PathBuf> {
+    promoted_payloads(root)
+        .into_iter()
+        .filter(|path| {
+            path.file_name()
+                .is_some_and(|name| name.to_string_lossy().starts_with(".marduk-promote-"))
+        })
         .collect()
 }
 
@@ -393,6 +436,73 @@ fn switch_profile_before_exit_does_not_rehome_output() {
     assert!(
         payload_named(&fixture.app.join("mods"), "captured.txt").is_empty(),
         "a refused review publishes nothing"
+    );
+}
+
+#[test]
+fn settings_capture_is_listed_but_not_promoted() {
+    let _serial = serial();
+    let mut fixture = Fixture::new();
+    let installation = fixture.setup_steam(&fixture.a.clone());
+    let revision = fixture.token();
+    let launch_id = fixture.capture_settings(&installation, &revision);
+
+    // Both settings roles are recorded receipts, so List reports them with the
+    // exact captured bytes.
+    let listed = expect_ok(fixture.send("output_list", json!({ "launchId": launch_id })));
+    let files = listed["files"].as_array().unwrap();
+    assert_eq!(files.len(), SETTINGS_FILES.len(), "{listed}");
+    for (role, path) in [
+        ("plugin_settings", "plugins.txt"),
+        ("game_ini", "Skyrim.ini"),
+    ] {
+        let file = files
+            .iter()
+            .find(|file| file["role"] == json!(role) && file["path"] == json!(path))
+            .unwrap_or_else(|| panic!("missing {role}/{path}: {listed}"));
+        assert_eq!(file["profileId"], json!("1"), "{listed}");
+        assert_eq!(file["sha256"], json!(sha256_hex(CAPTURED)), "{listed}");
+    }
+
+    // Promotion is data-only. Preview must not mint a settings plan; if the
+    // tree still does, Apply must refuse that plan for the same reason.
+    for (role, path) in [
+        ("plugin_settings", "plugins.txt"),
+        ("game_ini", "Skyrim.ini"),
+    ] {
+        let preview = fixture.send(
+            "output_promote_preview",
+            json!({
+                "installationId": installation,
+                "launchId": launch_id,
+                "profileId": "1",
+                "at": revision,
+                "role": role,
+                "path": path,
+                "target": { "kind": "new", "name": "Settings" },
+                "conflict": "refuse",
+            }),
+        );
+        match preview {
+            Envelope::Error { error } => {
+                expect_code(&serde_json::to_value(error).unwrap(), "UnsupportedTarget");
+            }
+            Envelope::Ok { result } => {
+                let plan_id = result["planId"]
+                    .as_str()
+                    .expect("a settings preview returns a plan to refuse")
+                    .to_owned();
+                let error = expect_error(fixture.send(
+                    "output_promote_apply",
+                    json!({ "installationId": installation, "planId": plan_id }),
+                ));
+                expect_code(&error, "UnsupportedTarget");
+            }
+        }
+    }
+    assert!(
+        staging_leftovers(&fixture.app).is_empty(),
+        "a refused settings promotion leaves no staging name"
     );
 }
 
@@ -534,6 +644,146 @@ fn failed_promotion_keeps_only_complete_copy() {
             .all(|path| !path.file_name().unwrap().to_string_lossy().starts_with('.')),
         "no staging temporary survives: {after:?}"
     );
+}
+
+#[test]
+fn replace_existing_publishes_exact_bytes_and_keeps_source() {
+    let _serial = serial();
+    let mut fixture = Fixture::new();
+    let installation = fixture.setup_steam(&fixture.a.clone());
+    let (revision, mod_id, member_id) = fixture.import(&[
+        Record::file(b"textures/captured.txt", TARGET),
+        Record::file(b"textures/mod-only.dds", ONLY),
+    ]);
+    let launch_id = fixture.capture_one(&installation, &revision, true);
+    let target_payload = fixture
+        .app
+        .join("mods")
+        .join(&mod_id)
+        .join("textures/captured.txt");
+    assert_eq!(fs::read(&target_payload).unwrap(), TARGET);
+    let before_inode = fs::metadata(&target_payload).unwrap().ino();
+
+    let preview = expect_ok(fixture.send(
+        "output_promote_preview",
+        json!({
+            "installationId": installation,
+            "launchId": launch_id,
+            "profileId": "1",
+            "at": revision,
+            "role": "data",
+            "path": "textures/captured.txt",
+            "target": { "kind": "existing", "memberId": member_id },
+            "conflict": "replace",
+        }),
+    ));
+    assert_eq!(preview["conflict"], json!("replace"));
+    assert_eq!(
+        preview["files"][0]["target"],
+        json!("textures/captured.txt")
+    );
+    let plan_id = preview["planId"].as_str().unwrap().to_owned();
+    let promoted = expect_ok(fixture.send(
+        "output_promote_apply",
+        json!({ "installationId": installation, "planId": plan_id }),
+    ));
+    assert_eq!(promoted["target"]["kind"], json!("existing"));
+    assert_eq!(promoted["sourceKept"], json!(true));
+    assert_eq!(promoted["files"][0]["sha256"], json!(sha256_hex(CAPTURED)));
+
+    // The verified staging copy replaced the reviewed destination byte for
+    // byte, and the destination is a new name rather than an in-place write.
+    assert_eq!(fs::read(&target_payload).unwrap(), CAPTURED);
+    assert_ne!(
+        fs::metadata(&target_payload).unwrap().ino(),
+        before_inode,
+        "replace publishes the staging name after its digest is rechecked"
+    );
+    assert_eq!(
+        fs::read(fixture.output("Data/textures/captured.txt")).unwrap(),
+        CAPTURED,
+        "publication keeps the captured source"
+    );
+    assert!(
+        staging_leftovers(&fixture.app).is_empty(),
+        "a completed replace leaves no staging or retained name"
+    );
+}
+
+#[test]
+fn refuse_existing_destination_collides_at_preview_and_apply() {
+    let _serial = serial();
+    let mut fixture = Fixture::new();
+    let installation = fixture.setup_steam(&fixture.a.clone());
+    let (revision, mod_id, member_id) = fixture.import(&[
+        Record::file(b"textures/captured.txt", TARGET),
+        Record::file(b"textures/mod-only.dds", ONLY),
+    ]);
+    let launch_id = fixture.capture_one(&installation, &revision, true);
+    let target_payload = fixture
+        .app
+        .join("mods")
+        .join(&mod_id)
+        .join("textures/captured.txt");
+    assert_eq!(fs::read(&target_payload).unwrap(), TARGET);
+
+    // Preview sees the existing destination and refuses before a plan exists.
+    let error = expect_error(fixture.send(
+        "output_promote_preview",
+        json!({
+            "installationId": installation,
+            "launchId": launch_id,
+            "profileId": "1",
+            "at": revision,
+            "role": "data",
+            "path": "textures/captured.txt",
+            "target": { "kind": "existing", "memberId": member_id },
+            "conflict": "refuse",
+        }),
+    ));
+    expect_code(&error, "TargetCollision");
+    assert_eq!(
+        fs::read(&target_payload).unwrap(),
+        TARGET,
+        "a refused preview leaves the existing destination"
+    );
+    assert!(staging_leftovers(&fixture.app).is_empty());
+
+    // A destination that appears after Preview succeeded is checked again at
+    // Apply; refuse never replaces it.
+    fs::remove_file(&target_payload).unwrap();
+    let preview = expect_ok(fixture.send(
+        "output_promote_preview",
+        json!({
+            "installationId": installation,
+            "launchId": launch_id,
+            "profileId": "1",
+            "at": revision,
+            "role": "data",
+            "path": "textures/captured.txt",
+            "target": { "kind": "existing", "memberId": member_id },
+            "conflict": "refuse",
+        }),
+    ));
+    let plan_id = preview["planId"].as_str().unwrap().to_owned();
+    fs::write(&target_payload, TARGET).unwrap();
+
+    let error = expect_error(fixture.send(
+        "output_promote_apply",
+        json!({ "installationId": installation, "planId": plan_id }),
+    ));
+    expect_code(&error, "TargetCollision");
+    assert_eq!(
+        fs::read(&target_payload).unwrap(),
+        TARGET,
+        "a refused apply leaves the destination it found"
+    );
+    assert_eq!(
+        fs::read(fixture.output("Data/textures/captured.txt")).unwrap(),
+        CAPTURED,
+        "a refused apply keeps the captured source"
+    );
+    assert!(staging_leftovers(&fixture.app).is_empty());
 }
 
 #[test]
