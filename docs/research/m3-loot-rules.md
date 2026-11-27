@@ -81,27 +81,29 @@ background replacement of a selected rule source.
   If game-level fallback is offered, an explicitly empty profile override
   and resetting to the selected fallback remain distinct.
 - **Edge admission.** [Current `propose_order`][order] uses ASCII
-  case-insensitive identities and adds pairs when both row names exist,
-  including disabled and stale rows; self-pairs are ignored there. The
-  adapter should reject malformed/self rules and admit edges only between
-  known eligible mod rows, including disabled rows whose existing bits are
-  preserved. Absent, stale or ineligible endpoints make optional `after`
-  rules inapplicable, not missing-master errors. Implicit and mounted
+  case-insensitive identities and admits pairs only when both endpoints are
+  eligible candidate rows: disabled rows participate with their existing bits
+  preserved, while absent, stale, ineligible and fixed rows are excluded. A
+  self-pair between candidates is reported as `Cycle`. The adapter should
+  reject malformed/self rules before sorting and admit edges only between
+  known eligible mod rows. Absent, stale or ineligible endpoints make optional
+  `after` rules inapplicable, not missing-master errors. Implicit and mounted
   entries are fixed: a fixed predecessor for a mod needs no edge; a rule
   requiring a mod to precede a fixed entry is unsupported. Rules between
   fixed entries are outside this adapter.
   Keep TES4 header prerequisites separate. Missing/disabled header
   masters and actual cycles are proposal errors; rules grant no permission
   to auto-enable an explicitly disabled plugin.
-- **Tie-break.** Current topological sort chooses among ready rows by
+- **Tie-break.** Current topological sort chooses among ready candidates by
   `(rank, supplied index, ASCII-folded name)`: full masters, light plugins,
-  regular plugins, then stale rows. Edges win over rank. Newly eligible
-  candidates get later indices in folded-name order and default enabled
-  under existing inventory policy, not because of a rule; the proposal
-  should show that change. Same reviewed inputs give the same proposal,
-  independent of pair input order. This is not [LOOT's sorting algorithm][sort]:
-  it does not recreate LOOT's separate graphs, record/archive overlap,
-  group-cycle avoidance or position-pinning tie-break.
+  then regular plugins; only eligible rows take part, so no stale rank exists.
+  Edges win over rank. Newly eligible candidates take the next supplied
+  indices in inventory order and default enabled under existing inventory
+  policy, not because of a rule; the proposal should show that change. Same
+  reviewed inputs give the same proposal, independent of pair input order.
+  This is not [LOOT's sorting algorithm][sort]: it does not recreate LOOT's
+  separate graphs, record/archive overlap, group-cycle avoidance or
+  position-pinning tie-break.
 - **Missing data.** With no selected rules, show “header/variant rules only”
   and pass an empty slice. A missing, stale, unreadable or unsupported
   *selected* source fails preview visibly; do not silently substitute empty
@@ -135,7 +137,7 @@ files are not a supported drop-in.
 
 On Linux,
 `cargo test --locked --offline -p marduk-games --test bethesda_content --test skyrim_se`
-passed (6 Bethesda content and 2 Skyrim SE tests). The [synthetic content
+passed (12 Bethesda content and 2 Skyrim SE tests). The [synthetic content
 tests][tests] witness pair order, flag ranking, missing/disabled masters,
 cycles and unchanged loose-file winners. To qualify an adapter, freeze
 additional witnesses for input permutation

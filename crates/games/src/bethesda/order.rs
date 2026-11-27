@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
+use super::super::extension;
 use super::{super::LoadOrderEntry, InspectedPlugin, PluginSource};
 
 /// A precedence rule from caller-selected local data.
@@ -80,24 +81,21 @@ enum Master<'a> {
     Missing,
 }
 
-/// One profile row taking part in sorting, with its canonical plugin facts.
+/// One eligible profile row taking part in sorting, with its canonical plugin
+/// facts.
 struct Row<'a> {
     key: String,
     name: String,
     enabled: bool,
     /// Position in the supplied sequence, used as the stable tie-break.
     index: usize,
-    plugin: Option<&'a InspectedPlugin>,
+    plugin: &'a InspectedPlugin,
 }
 
 impl Row<'_> {
     fn rank(&self) -> u8 {
-        let Some(plugin) = self.plugin else {
-            // A stale row has no header evidence: keep it after known plugins.
-            return 3;
-        };
-        let extension = extension(&plugin.name);
-        let facts = plugin.facts.as_ref();
+        let extension = extension(&self.plugin.name);
+        let facts = self.plugin.facts.as_ref();
         if extension == "esl" || facts.is_some_and(|facts| facts.esl) {
             1
         } else if extension == "esm" || facts.is_some_and(|facts| facts.master) {
@@ -141,7 +139,7 @@ pub fn propose_order(
                 name: plugin.name.clone(),
                 enabled: entry.enabled,
                 index,
-                plugin: Some(plugin),
+                plugin: *plugin,
             })),
             // An ineligible mod's row survives outside the graph; a name with
             // no source record at all is never proposed.
@@ -153,10 +151,14 @@ pub fn propose_order(
     }
 
     // Newly available mod candidates join the proposed order enabled, matching
-    // how an absent managed plugin is treated by plugin generation. The
-    // supplied slice assigns the tie-break; the lookup map keeps no order.
+    // how an absent managed plugin is treated by plugin generation. Only an
+    // eligible record claims a supplied index, so an ineligible or mounted
+    // same-name record cannot seed the tie-break for an eligible row.
     let mut next_index = current.len();
     for plugin in plugins {
+        if !matches!(plugin.source, PluginSource::EligibleMod(_)) {
+            continue;
+        }
         let plugin_key = key(&plugin.name);
         let Some(candidate) = universe.eligible.get(&plugin_key) else {
             continue;
@@ -169,7 +171,7 @@ pub fn propose_order(
             name: candidate.name.clone(),
             enabled: true,
             index: next_index,
-            plugin: Some(candidate),
+            plugin: *candidate,
         }));
         next_index += 1;
     }
@@ -228,24 +230,28 @@ pub fn validate_order(
         if universe.loaded(&entry_key) || !seen.insert(entry_key.clone()) {
             return Err(OrderError::InvalidOrder);
         }
+        // Only an eligible row with header evidence takes part in sorting;
+        // every entry above still had to pass the identity checks.
+        let Some(plugin) = universe.eligible.get(&entry_key) else {
+            continue;
+        };
         rows.push(Row {
-            key: entry_key.clone(),
+            key: entry_key,
             name: entry.name.clone(),
             enabled: entry.enabled,
             index,
-            plugin: universe.eligible.get(&entry_key).copied(),
+            plugin: *plugin,
         });
     }
 
-    let candidates: Vec<&Row<'_>> = rows.iter().filter(|row| row.plugin.is_some()).collect();
+    let candidates: Vec<&Row<'_>> = rows.iter().collect();
     let edges = check_masters(&candidates, &universe)?;
     if let Some(plugins) = find_cycle(&candidates, &edges) {
         return Err(OrderError::Cycle { plugins });
     }
     let position: BTreeMap<&str, usize> = rows
         .iter()
-        .enumerate()
-        .map(|(index, row)| (row.key.as_str(), index))
+        .map(|row| (row.key.as_str(), row.index))
         .collect();
     for (master, dependent) in &edges {
         if position.get(master.as_str()) >= position.get(dependent.as_str()) {
@@ -265,10 +271,7 @@ fn check_masters<'a>(
         rows.iter().map(|row| (row.key.as_str(), *row)).collect();
     let mut edges = Vec::new();
     for row in rows.iter().filter(|row| row.enabled) {
-        let Some(plugin) = row.plugin else {
-            continue;
-        };
-        let Some(facts) = plugin.facts.as_ref() else {
+        let Some(facts) = row.plugin.facts.as_ref() else {
             continue;
         };
         for master in &facts.masters {
@@ -392,10 +395,4 @@ fn topological<'a>(
 
 fn key(name: &str) -> String {
     name.to_ascii_lowercase()
-}
-
-fn extension(name: &str) -> String {
-    name.rsplit_once('.')
-        .map(|(_, extension)| extension.to_ascii_lowercase())
-        .unwrap_or_default()
 }
