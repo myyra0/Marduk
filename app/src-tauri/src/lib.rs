@@ -84,6 +84,10 @@ pub fn run() {
             commands::launch_status,
             commands::launch_cleanup,
             commands::launch_discard,
+            commands::file_index,
+            commands::file_map_export,
+            commands::file_mutation_preview,
+            commands::file_mutation_apply,
         ])
         .run(tauri::generate_context!())
         .expect("failed to run the Marduk desktop shell");

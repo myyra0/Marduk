@@ -3,7 +3,9 @@ use std::sync::Mutex;
 use std::sync::mpsc;
 
 use marduk_workspace::{
-    Code, Envelope, GroupApplyRequest, GroupPreview, GroupPreviewRequest, GroupPublished,
+    Code, Envelope, FileIndexRequest, FileIndexView, FileMapExport, FileMapExportRequest,
+    FileMutationApplied, FileMutationApplyRequest, FileMutationPreview,
+    FileMutationPreviewRequest, GroupApplyRequest, GroupPreview, GroupPreviewRequest, GroupPublished,
     InstallationScan, LaunchDiscard, LaunchIntent, LaunchRecord, ListedInstallation, Opened,
     Operation, PluginView, Prepared, Preview, ProfileHeader, ProfileTransferApplyRequest,
     ProfileTransferOutcome, ProfileTransferPreview, ProfileTransferPreviewRequest, ProfileView,
@@ -314,6 +316,71 @@ pub fn plugin_edit(
         &at,
         entries,
     ))
+}
+
+#[tauri::command(async)]
+pub fn file_index(
+    installation_id: String,
+    profile_id: String,
+    state: State<'_, DesktopState>,
+) -> Envelope<FileIndexView> {
+    let args = match serde_json::from_value::<FileIndexRequest>(serde_json::json!({
+        "installationId": installation_id,
+        "profileId": profile_id,
+    })) {
+        Ok(args) => args,
+        Err(_) => return Envelope::error(WireError::new(Code::InvalidRequest)),
+    };
+    state.dispatch(Request::file_index(&args))
+}
+
+#[tauri::command(async)]
+pub fn file_map_export(
+    scope: serde_json::Value,
+    output_dir: Option<String>,
+    state: State<'_, DesktopState>,
+) -> Envelope<FileMapExport> {
+    let mut request = serde_json::json!({ "scope": scope });
+    if let Some(output_dir) = output_dir {
+        request["outputDir"] = serde_json::Value::String(output_dir);
+    }
+    let args = match serde_json::from_value::<FileMapExportRequest>(request) {
+        Ok(args) => args,
+        Err(_) => return Envelope::error(WireError::new(Code::InvalidRequest)),
+    };
+    state.dispatch(Request::file_map_export(&args))
+}
+
+#[tauri::command(async)]
+pub fn file_mutation_preview(
+    scope: serde_json::Value,
+    changes: Vec<serde_json::Value>,
+    state: State<'_, DesktopState>,
+) -> Envelope<FileMutationPreview> {
+    let args = match serde_json::from_value::<FileMutationPreviewRequest>(serde_json::json!({
+        "scope": scope,
+        "changes": changes,
+    })) {
+        Ok(args) => args,
+        Err(_) => return Envelope::error(WireError::new(Code::InvalidRequest)),
+    };
+    state.dispatch(Request::file_mutation_preview(&args))
+}
+
+#[tauri::command(async)]
+pub fn file_mutation_apply(
+    installation_id: String,
+    plan_id: String,
+    state: State<'_, DesktopState>,
+) -> Envelope<FileMutationApplied> {
+    let args = match serde_json::from_value::<FileMutationApplyRequest>(serde_json::json!({
+        "installationId": installation_id,
+        "planId": plan_id,
+    })) {
+        Ok(args) => args,
+        Err(_) => return Envelope::error(WireError::new(Code::InvalidRequest)),
+    };
+    state.dispatch(Request::file_mutation_apply(&args))
 }
 
 #[tauri::command(async)]

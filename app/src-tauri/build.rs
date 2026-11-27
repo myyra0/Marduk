@@ -41,6 +41,10 @@ fn main() {
             "launch_status",
             "launch_cleanup",
             "launch_discard",
+            "file_index",
+            "file_map_export",
+            "file_mutation_preview",
+            "file_mutation_apply",
         ]),
     ))
     .expect("failed to run the Tauri build script");

@@ -133,6 +133,10 @@ export const COMMANDS = [
   'launch_status',
   'launch_cleanup',
   'launch_discard',
+  'file_index',
+  'file_map_export',
+  'file_mutation_preview',
+  'file_mutation_apply',
 ] as const;
 
 /**
@@ -150,20 +154,7 @@ export const INSTALLER_COMMANDS = [
   'installer_close',
 ] as const;
 
-// Frozen workspace commands. The desktop shell does not register these yet,
-// so they stay outside `COMMANDS` until a capability grants them.
-export const FILE_COMMANDS = [
-  'file_index',
-  'file_map_export',
-  'file_mutation_preview',
-  'file_mutation_apply',
-] as const;
-
-// Frozen wire names, not registered with the desktop shell yet.
-export type Command =
-  | (typeof COMMANDS)[number]
-  | (typeof INSTALLER_COMMANDS)[number]
-  | (typeof FILE_COMMANDS)[number];
+export type Command = (typeof COMMANDS)[number] | (typeof INSTALLER_COMMANDS)[number];
 export type InvokeFn = (command: Command, args?: Record<string, unknown>) => Promise<unknown>;
 
 export type TransportFaultKind = 'ipc' | 'invalid-response' | 'invalid-request';
