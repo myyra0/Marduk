@@ -176,3 +176,116 @@ fn unsupported_and_corrupt_archives_do_not_abort_the_inventory() {
         ArchiveDiagnosticReason::Corrupt
     );
 }
+
+#[test]
+fn unsupported_container_archive_is_diagnostic() {
+    let bsa = archive_fixture::bsa105(archive_fixture::BSA_LZ4);
+    let ba2 = archive_fixture::dx10();
+    let inventory = game_archive_inventory(
+        &[
+            source("Good.bsa", &bsa),
+            source("NotPacked.bsa", b"PK\x03\x04not a game archive"),
+            source("Good.ba2", &ba2),
+        ],
+        M1_ZIP_LIMITS,
+    );
+
+    assert_eq!(inventory.diagnostics.len(), 1);
+    assert_eq!(inventory.diagnostics[0].archive.root, RootRole::Data);
+    assert_eq!(
+        inventory.diagnostics[0].archive.relative.as_str(),
+        "NotPacked.bsa"
+    );
+    assert_eq!(
+        inventory.diagnostics[0].reason,
+        ArchiveDiagnosticReason::Unsupported
+    );
+    assert_eq!(
+        inventory
+            .archives
+            .iter()
+            .map(|archive| archive.archive.relative.as_str())
+            .collect::<Vec<_>>(),
+        ["Good.bsa", "Good.ba2"]
+    );
+    assert_eq!(
+        inventory
+            .entries
+            .iter()
+            .map(|entry| (
+                entry.archive.root,
+                entry.archive.relative.as_str(),
+                entry.entry.root,
+                entry.entry.relative.as_str(),
+                entry.len,
+            ))
+            .collect::<Vec<_>>(),
+        [
+            (RootRole::Data, "Good.bsa", RootRole::Data, PACKED_PATH, 72),
+            (
+                RootRole::Data,
+                "Good.ba2",
+                RootRole::Data,
+                "textures/oracle/check.dds",
+                172,
+            ),
+        ]
+    );
+}
+
+#[test]
+fn archives_keep_source_order() {
+    let bsa = archive_fixture::bsa105(archive_fixture::BSA_LZ4);
+    let ba2 = archive_fixture::gnrl([PACKED_PATH, archive_fixture::GNRL_NAMES[1]], 16);
+    let inventory = game_archive_inventory(
+        &[source("ZFirst.bsa", &bsa), source("ALast.ba2", &ba2)],
+        M1_ZIP_LIMITS,
+    );
+
+    assert!(inventory.diagnostics.is_empty());
+    assert_eq!(
+        inventory
+            .archives
+            .iter()
+            .map(|archive| (
+                archive.archive.relative.as_str(),
+                archive
+                    .entries
+                    .iter()
+                    .map(|entry| entry.relative.as_str())
+                    .collect::<Vec<_>>(),
+            ))
+            .collect::<Vec<_>>(),
+        [
+            ("ZFirst.bsa", vec![PACKED_PATH]),
+            ("ALast.ba2", vec![PACKED_PATH, "scripts/oracle/raw.pex"]),
+        ]
+    );
+    let resolved = loose_resolution();
+    let scope = FileIndexScope {
+        installation_id: "2".to_owned(),
+        profile_id: "3".to_owned(),
+        revision: resolved.revision.to_hex(),
+        index_id: "1".to_owned(),
+    };
+    let view = file_index_view(scope, &resolved, &inventory.archives, &[]).unwrap();
+    let shared = view
+        .packed
+        .iter()
+        .find(|row| row.target.path == PACKED_PATH)
+        .expect("both archives contain the shared packed entry");
+    let origin = |path: &str| FileOriginDto::Archive {
+        member_id: "11".to_owned(),
+        mod_id: "41".to_owned(),
+        archive: Target {
+            role: Role::Data,
+            path: path.to_owned(),
+        },
+        entry: PACKED_PATH.to_owned(),
+    };
+    assert_eq!(
+        shared.candidates,
+        [origin("ZFirst.bsa"), origin("ALast.ba2")]
+    );
+    assert_eq!(shared.winner, origin("ALast.ba2"));
+}

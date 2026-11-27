@@ -385,3 +385,174 @@ fn sorted_output_keeps_explicit_off_and_implicit_rows() {
         "sorting publishes the profile, never the live game file"
     );
 }
+
+#[test]
+fn apply_refuses_a_rule_the_writer_cannot_represent() {
+    let mut fixture = Fixture::new();
+    fixture.import_plugins(&[
+        ("Master.esm", plugin(0x1, &[])),
+        ("Regular.esp", plugin(0, &[])),
+    ]);
+    fixture.write_loadorder("*Master.esm\n*Regular.esp\n");
+    let before = fixture.loadorder();
+    let live_before = fs::read(fixture.live_plugins()).unwrap();
+    assert_eq!(
+        fixture.proposal(&[]).entries,
+        [row("Master.esm", true), row("Regular.esp", true)]
+    );
+
+    let result = fixture.workspace.plugin_sort_proposal(
+        fixture.installation_id,
+        fixture.profile_id,
+        &[rule("Regular.esp", "Master.esm")],
+    );
+
+    assert_eq!(
+        fixture.loadorder(),
+        before,
+        "proposal rewrote loadorder.txt"
+    );
+    assert_eq!(fs::read(fixture.live_plugins()).unwrap(), live_before);
+    assert!(
+        matches!(&result, Err(error) if error.code == Code::InvalidOrder),
+        "expected proposal InvalidOrder, got {result:?}"
+    );
+}
+
+#[test]
+fn master_with_a_non_master_mast_is_refused() {
+    let mut fixture = Fixture::new();
+    fixture.import_plugins(&[
+        ("Regular.esp", plugin(0, &[])),
+        ("Flagged.esp", plugin(0x1, &["Regular.esp"])),
+    ]);
+    fixture.write_loadorder("*Regular.esp\n*Flagged.esp\n");
+    let before = fixture.loadorder();
+    let live_before = fs::read(fixture.live_plugins()).unwrap();
+
+    let result =
+        fixture
+            .workspace
+            .plugin_sort_proposal(fixture.installation_id, fixture.profile_id, &[]);
+
+    assert_eq!(
+        fixture.loadorder(),
+        before,
+        "proposal rewrote loadorder.txt"
+    );
+    assert_eq!(fs::read(fixture.live_plugins()).unwrap(), live_before);
+    assert!(
+        matches!(&result, Err(error) if error.code == Code::InvalidOrder),
+        "expected proposal InvalidOrder, got {result:?}"
+    );
+}
+
+#[test]
+fn apply_refuses_tampered_reviewed_entries() {
+    let mut fixture = Fixture::new();
+    fixture.import_plugins(&[("Z.esp", plugin(0, &[])), ("A.esp", plugin(0, &[]))]);
+    fixture.write_loadorder("*Z.esp\n*A.esp\n");
+    let before = fixture.loadorder();
+    let rules = [rule("A.esp", "Z.esp")];
+    let mut proposal = fixture.proposal(&rules);
+    assert_eq!(proposal.entries, [row("A.esp", true), row("Z.esp", true)]);
+    proposal.entries[0].enabled = false;
+
+    let result = fixture.apply(&rules, &proposal);
+
+    assert!(
+        matches!(&result, Err(error) if error.code == Code::StalePlan),
+        "expected StalePlan, got {result:?}"
+    );
+    assert_eq!(fixture.loadorder(), before, "refusal wrote nothing");
+}
+
+#[test]
+fn inventory_change_without_plugin_rows_is_stale() {
+    let mut fixture = Fixture::new();
+    fixture.import_plugins(&[("Z.esp", plugin(0, &[])), ("A.esp", plugin(0, &[]))]);
+    fixture.write_loadorder("*Z.esp\n*A.esp\n");
+    let before = fixture.loadorder();
+    let live_before = fs::read(fixture.live_plugins()).unwrap();
+    let rules = [rule("A.esp", "Z.esp")];
+    let proposal = fixture.proposal(&rules);
+    let view = expect_ok(fixture.send(
+        "profile_view",
+        json!({ "profileId": fixture.profile_id.to_string() }),
+    ));
+    let member = &view["rows"][0];
+    assert_eq!(member["enabled"], true);
+    let payload = fixture
+        .app
+        .join("mods")
+        .join(member["modId"].as_str().unwrap());
+    fs::write(payload.join("Readme.txt"), b"loose file").unwrap();
+    let refreshed = fixture.proposal(&rules);
+    assert_eq!(refreshed.entries, proposal.entries);
+    assert_eq!(refreshed.profile_token, proposal.profile_token);
+    assert_eq!(refreshed.rules, proposal.rules);
+
+    let result = fixture.apply(&rules, &proposal);
+
+    assert!(
+        matches!(&result, Err(error) if error.code == Code::StalePlan),
+        "expected StalePlan, got {result:?}"
+    );
+    assert_eq!(fixture.loadorder(), before, "refusal wrote nothing");
+    assert_eq!(fs::read(fixture.live_plugins()).unwrap(), live_before);
+}
+
+#[test]
+fn rule_digest_change_without_reorder_is_stale() {
+    let mut fixture = Fixture::new();
+    fixture.import_plugins(&[("Z.esp", plugin(0, &[])), ("A.esp", plugin(0, &[]))]);
+    fixture.write_loadorder("*Z.esp\nFixed1.esp\nFixed2.esp\n*A.esp\n");
+    let before = fixture.loadorder();
+    let live_before = fs::read(fixture.live_plugins()).unwrap();
+    let proposal = fixture.proposal(&[rule("A.esp", "Z.esp")]);
+    let rules = [rule("A.esp", "Z.esp"), rule("Fixed2.esp", "Fixed1.esp")];
+    let refreshed = fixture.proposal(&rules);
+    assert_eq!(refreshed.entries, proposal.entries);
+    assert_eq!(refreshed.profile_token, proposal.profile_token);
+    assert_eq!(refreshed.inventory, proposal.inventory);
+
+    let result = fixture.apply(&rules, &proposal);
+
+    assert!(
+        matches!(&result, Err(error) if error.code == Code::StalePlan),
+        "expected StalePlan, got {result:?}"
+    );
+    assert_eq!(fixture.loadorder(), before, "refusal wrote nothing");
+    assert_eq!(fs::read(fixture.live_plugins()).unwrap(), live_before);
+}
+
+#[test]
+fn disabled_eligible_plugin_stays_off_after_sort() {
+    let mut fixture = Fixture::new();
+    fixture.import_plugins(&[
+        ("Off.esp", plugin(0, &[])),
+        ("Z.esp", plugin(0, &[])),
+        ("A.esp", plugin(0, &[])),
+    ]);
+    fixture.write_loadorder("Off.esp\n*Z.esp\n*A.esp\n");
+    let rules = [rule("Z.esp", "Off.esp")];
+
+    let proposal = fixture.proposal(&rules);
+    assert_eq!(
+        proposal.entries,
+        [
+            row("Z.esp", true),
+            row("Off.esp", false),
+            row("A.esp", true)
+        ]
+    );
+    let applied = fixture.apply(&rules, &proposal).unwrap();
+
+    assert_eq!(fixture.loadorder(), b"*Z.esp\nOff.esp\n*A.esp\n");
+    let off = applied
+        .profile
+        .iter()
+        .find(|entry| entry.name == "Off.esp")
+        .expect("the sorted profile retains the disabled plugin");
+    assert!(!off.enabled);
+}
