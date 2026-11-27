@@ -11,6 +11,10 @@ import { Channel, invoke as tauriInvoke } from '@tauri-apps/api/core';
 import {
   CLIENT_DEPLOY_SETTINGS,
   parseEnvelope,
+  parseFileIndex,
+  parseFileMapExport,
+  parseFileMutationApplied,
+  parseFileMutationPreview,
   parseGroupPreview,
   parseGroupPublished,
   parseInstallationScan,
@@ -42,6 +46,12 @@ import {
   WireFormatError,
   type ClientDeploySettings,
   type Envelope,
+  type FileIndexScope,
+  type FileIndexView,
+  type FileMapExport,
+  type FileMutation,
+  type FileMutationApplied,
+  type FileMutationPreview,
   type GroupChange,
   type GroupPreview,
   type GroupPublished,
@@ -140,8 +150,20 @@ export const INSTALLER_COMMANDS = [
   'installer_close',
 ] as const;
 
+// Frozen workspace commands. The desktop shell does not register these yet,
+// so they stay outside `COMMANDS` until a capability grants them.
+export const FILE_COMMANDS = [
+  'file_index',
+  'file_map_export',
+  'file_mutation_preview',
+  'file_mutation_apply',
+] as const;
+
 // Frozen wire names, not registered with the desktop shell yet.
-export type Command = (typeof COMMANDS)[number] | (typeof INSTALLER_COMMANDS)[number];
+export type Command =
+  | (typeof COMMANDS)[number]
+  | (typeof INSTALLER_COMMANDS)[number]
+  | (typeof FILE_COMMANDS)[number];
 export type InvokeFn = (command: Command, args?: Record<string, unknown>) => Promise<unknown>;
 
 export type TransportFaultKind = 'ipc' | 'invalid-response' | 'invalid-request';
@@ -218,6 +240,23 @@ export interface WorkspaceTransport {
     installationId: Id,
     action: ProfileTransferApplyRequest['action'],
   ): Promise<Envelope<ProfileTransferOutcome>>;
+  /** Read one reviewed inventory/requirements snapshot; refresh, never cache. */
+  fileIndex?(installationId: Id, profileId: Id): Promise<Envelope<FileIndexView>>;
+  /** Write a checked local file map; never a deployment or an edit. */
+  fileMapExport?(
+    scope: FileIndexScope,
+    outputDir?: string,
+  ): Promise<Envelope<FileMapExport>>;
+  /** Review exact file effects against the index handle; no bytes change yet. */
+  fileMutationPreview?(
+    scope: FileIndexScope,
+    changes: readonly FileMutation[],
+  ): Promise<Envelope<FileMutationPreview>>;
+  /** Apply only the reviewed file plan by its opaque ID. */
+  fileMutationApply?(
+    installationId: Id,
+    planId: Id,
+  ): Promise<Envelope<FileMutationApplied>>;
   /** Read the profile plugin order and the live `plugins.txt` projection. */
   pluginView(installationId: Id, profileId: Id): Promise<Envelope<PluginView>>;
   /** Replace the complete non-implicit plugin set at the exact `at` token. */
@@ -412,6 +451,26 @@ export function createTauriTransport(
         'profile_transfer_apply',
         { installationId, action },
         parseProfileTransferOutcome,
+      ),
+    fileIndex: (installationId, profileId) =>
+      request('file_index', { installationId, profileId }, parseFileIndex),
+    fileMapExport: (scope, outputDir) =>
+      request(
+        'file_map_export',
+        outputDir === undefined ? { scope } : { scope, outputDir },
+        parseFileMapExport,
+      ),
+    fileMutationPreview: (scope, changes) =>
+      request(
+        'file_mutation_preview',
+        { scope, changes: [...changes] },
+        parseFileMutationPreview,
+      ),
+    fileMutationApply: (installationId, planId) =>
+      request(
+        'file_mutation_apply',
+        { installationId, planId },
+        parseFileMutationApplied,
       ),
     pluginView: (installationId, profileId) =>
       request('plugin_view', { installationId, profileId }, parsePluginView),

@@ -21,14 +21,18 @@ const INFO_TABS: Array<{ id: InfoTab; label: string }> = [
 export function ModInfoDialog({
   data,
   modId,
+  initialTab = 'general',
+  focusFile,
   onClose,
 }: {
   data: WorkspaceData;
   modId: string;
+  initialTab?: InfoTab;
+  focusFile?: string;
   onClose: () => void;
 }) {
   const { api, mutate, toast } = useWorkspace();
-  const [tab, setTab] = useState<InfoTab>('general');
+  const [tab, setTab] = useState<InfoTab>(initialTab);
   const [confirmRemove, setConfirmRemove] = useState(false);
   const row = modRows(data).find((entry) => entry.mod.id === modId);
   const profile = activeProfile(data);
@@ -39,6 +43,10 @@ export function ModInfoDialog({
 
   const mod = row.mod;
   const conflictCount = row.wins.length + row.loses.length;
+  const files =
+    focusFile === undefined || mod.files.includes(focusFile)
+      ? mod.files
+      : [focusFile, ...mod.files];
 
   async function toggle() {
     await mutate(() => api.updateMods([mod.id], { enabled: !row?.enabled }));
@@ -160,10 +168,10 @@ export function ModInfoDialog({
 
         {tab === 'files' && (
           <div className="stack" style={{ gap: 6 }}>
-            {mod.files.length === 0 ? (
+            {files.length === 0 ? (
               <p className="caption">No files are recorded for this mod.</p>
             ) : (
-              mod.files.map((file) => (
+              files.map((file) => (
                 <code key={file} className="info-file">
                   {file}
                 </code>

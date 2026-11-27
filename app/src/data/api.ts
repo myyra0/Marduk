@@ -1,5 +1,11 @@
 import type {
   ClientDeploySettings,
+  FileIndexScope,
+  FileIndexView,
+  FileMapExport,
+  FileMutation,
+  FileMutationApplied,
+  FileMutationPreview,
   GroupChange,
   GroupPreview,
   InstallerApply,
@@ -52,6 +58,13 @@ export interface WorkspaceApi {
   profileTransferApply?(
     action: ProfileTransferApplyRequest['action'],
   ): Promise<ProfileTransferOutcome>;
+  fileIndex?(installationId: string, profileId: string): Promise<FileIndexView>;
+  fileMapExport?(scope: FileIndexScope, outputDir?: string): Promise<FileMapExport>;
+  fileMutationPreview?(
+    scope: FileIndexScope,
+    changes: readonly FileMutation[],
+  ): Promise<FileMutationPreview>;
+  fileMutationApply?(installationId: string, planId: string): Promise<FileMutationApplied>;
   reviewDeploy(settings?: ClientDeploySettings): Promise<DeployReview>;
   applyDeploy(planId: string): Promise<DeployApplied>;
   deploy(profileId: string): Promise<WorkspaceData>;

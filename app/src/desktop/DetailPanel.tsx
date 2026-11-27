@@ -1,5 +1,6 @@
-import { useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
+import type { WorkspaceApi } from '../data/api';
 import { useWorkspace } from '../data/WorkspaceProvider';
 import {
   activeProfile,
@@ -8,9 +9,19 @@ import {
   type ModRow,
   type WorkspaceData,
 } from '../data/model';
+import type {
+  FileIndexRow,
+  FileIndexView,
+  FileMutation,
+  FileOrigin,
+  FileRequirement,
+  FileTarget,
+  ModFile,
+} from '../transport/wire';
 import { Icon } from '../ui/Icon';
 import { StatusDot } from '../ui/Feedback';
 import type { DetailTab } from './navigation';
+import { ModInfoDialog } from './dialogs/ModInfoDialog';
 
 const TABS: Array<{ id: DetailTab; label: string }> = [
   { id: 'plugins', label: 'Plugins' },
@@ -29,6 +40,148 @@ type Props = {
   onTab: (tab: DetailTab) => void;
 };
 
+type FileIndexState = {
+  key: string;
+  view: FileIndexView | null;
+  error: string | null;
+  loading: boolean;
+};
+
+function scopeKeyOf(installationId: string, profileId: string): string {
+  return `${installationId}:${profileId}`;
+}
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error && error.message.length > 0
+    ? error.message
+    : 'The file index could not be read; nothing was changed.';
+}
+
+/**
+ * One reviewed inventory snapshot per profile. Requests carry the profile they
+ * started for, so a late reply never lands in the profile selected since.
+ */
+function useFileIndex(
+  api: WorkspaceApi,
+  installationId: string,
+  profileId: string,
+  active: boolean,
+): { state: FileIndexState | null; refresh: () => void } {
+  const [state, setState] = useState<FileIndexState | null>(null);
+  const sequence = useRef(0);
+  const keyRef = useRef<string | null>(null);
+  const key = scopeKeyOf(installationId, profileId);
+  const read = api.fileIndex;
+
+  const load = useCallback(async () => {
+    if (read === undefined) {
+      return;
+    }
+    const expected = keyRef.current;
+    if (expected === null) {
+      return;
+    }
+    const request = ++sequence.current;
+    setState({ key: expected, view: null, error: null, loading: true });
+    try {
+      const view = await read(installationId, profileId);
+      if (request !== sequence.current || keyRef.current !== expected) {
+        return;
+      }
+      if (scopeKeyOf(view.scope.installationId, view.scope.profileId) !== expected) {
+        setState({
+          key: expected,
+          view: null,
+          error: 'The file index names another profile; nothing was changed.',
+          loading: false,
+        });
+        return;
+      }
+      setState({ key: expected, view, error: null, loading: false });
+    } catch (error) {
+      if (request !== sequence.current || keyRef.current !== expected) {
+        return;
+      }
+      setState({ key: expected, view: null, error: errorMessage(error), loading: false });
+    }
+  }, [read, installationId, profileId]);
+
+  useEffect(() => {
+    if (!active || read === undefined || installationId === '' || profileId === '') {
+      return;
+    }
+    keyRef.current = key;
+    void load();
+  }, [active, key, load, read, installationId, profileId]);
+
+  const refresh = useCallback(() => {
+    keyRef.current = key;
+    void load();
+  }, [key, load]);
+
+  return { state, refresh };
+}
+
+function originMemberId(origin: FileOrigin): string | null {
+  return origin.kind === 'captured_output' ? null : origin.memberId;
+}
+
+function originKey(origin: FileOrigin): string {
+  switch (origin.kind) {
+    case 'mod':
+      return `mod:${origin.memberId}:${origin.modId}:${origin.source}`;
+    case 'archive':
+      return `archive:${origin.memberId}:${origin.modId}:${origin.archive.role}:${origin.archive.path}:${origin.entry}`;
+    case 'captured_output':
+      return `captured:${origin.profileId}:${origin.source}`;
+  }
+}
+
+function originName(data: WorkspaceData, origin: FileOrigin): string {
+  switch (origin.kind) {
+    case 'mod':
+      return modLabel(data, origin.memberId);
+    case 'archive':
+      return origin.archive.path;
+    case 'captured_output':
+      return 'Captured output';
+  }
+}
+
+function originSource(origin: FileOrigin): string {
+  switch (origin.kind) {
+    case 'mod':
+      return origin.source;
+    case 'archive':
+      return origin.entry;
+    case 'captured_output':
+      return origin.source;
+  }
+}
+
+function modFileOf(origin: FileOrigin): ModFile | null {
+  return origin.kind === 'mod'
+    ? { memberId: origin.memberId, modId: origin.modId, source: origin.source }
+    : null;
+}
+
+function targetRoleLabel(target: FileTarget): string {
+  switch (target.role) {
+    case 'data':
+      return 'Data';
+    case 'plugin_settings':
+      return 'Plugin settings';
+    case 'game_ini':
+      return 'Game INI';
+  }
+}
+
+function originSummary(data: WorkspaceData, origin: FileOrigin): string {
+  const name = originName(data, origin);
+  const source = originSource(origin);
+  return source === name ? name : `${name} — ${source}`;
+}
+
 export function DetailPanel({
   data,
   rows,
@@ -36,8 +189,21 @@ export function DetailPanel({
   tab,
   onTab,
 }: Props) {
+  const { api } = useWorkspace();
   const selected = rows.filter((row) => selectedIds.includes(row.mod.id));
   const profile = activeProfile(data);
+  const scopeKey = scopeKeyOf(data.activeInstallationId, data.activeProfileId);
+  const fileIndexActive = tab === 'data' || tab === 'conflicts';
+  const { state: fileState, refresh: refreshFileIndex } = useFileIndex(
+    api,
+    data.activeInstallationId,
+    data.activeProfileId,
+    fileIndexActive,
+  );
+  const currentKey = useRef(scopeKey);
+  currentKey.current = scopeKey;
+  const getCurrentKey = useCallback(() => currentKey.current, []);
+  const fileStateCurrent = fileState !== null && fileState.key === scopeKey ? fileState : null;
 
   return (
     <aside className="detail" aria-label="Mod details">
@@ -65,10 +231,27 @@ export function DetailPanel({
         tabIndex={0}
       >
         {tab === 'conflicts' && (
-          <ConflictsPanel data={data} row={selected.length === 1 ? selected[0] : undefined} selected={selected} profileName={profile?.name ?? ''} />
+          <ConflictsPanel
+            data={data}
+            row={selected.length === 1 ? selected[0] : undefined}
+            selected={selected}
+            profileName={profile?.name ?? ''}
+            index={fileStateCurrent?.view ?? null}
+            indexError={fileStateCurrent?.error ?? null}
+          />
         )}
         {tab === 'plugins' && <PluginsPanel data={data} />}
-        {tab === 'data' && <DataPanel data={data} />}
+        {tab === 'data' && (
+          <DataPanel
+            data={data}
+            index={fileStateCurrent?.view ?? null}
+            indexError={fileStateCurrent?.error ?? null}
+            loading={fileStateCurrent?.loading ?? false}
+            scopeKey={scopeKey}
+            getCurrentKey={getCurrentKey}
+            refresh={refreshFileIndex}
+          />
+        )}
         {tab === 'archives' && <ArchivesPanel data={data} />}
         {tab === 'saves' && <SavesPanel data={data} />}
         {tab === 'tools' && <ToolsPanel data={data} />}
@@ -82,11 +265,15 @@ function ConflictsPanel({
   row,
   selected,
   profileName,
+  index,
+  indexError,
 }: {
   data: WorkspaceData;
   row: ModRow | undefined;
   selected: ModRow[];
   profileName: string;
+  index: FileIndexView | null;
+  indexError: string | null;
 }) {
   if (selected.length > 1) {
     return (
@@ -122,6 +309,141 @@ function ConflictsPanel({
     );
   }
 
+  if (index !== null) {
+    return <IndexedConflicts data={data} row={row} index={index} />;
+  }
+
+  if (indexError !== null) {
+    return (
+      <div className="stack stack--16">
+        <div>
+          <h2>{row.mod.name} conflicts</h2>
+          <p className="caption">The reviewed file index is unavailable.</p>
+        </div>
+        <div className="caption" role="alert">{indexError}</div>
+      </div>
+    );
+  }
+
+  return <LegacyConflicts data={data} row={row} />;
+}
+
+function FileRowFacts({ data, row }: { data: WorkspaceData; row: FileIndexRow }) {
+  const winnerKey = originKey(row.winner);
+  const candidates = row.candidates.some((candidate) => originKey(candidate) === winnerKey)
+    ? row.candidates
+    : [...row.candidates, row.winner];
+  return (
+    <>
+      <div className="row row--between" style={{ alignItems: 'flex-start' }}>
+        <code className="file-conflict__path">{row.target.path}</code>
+        <span className="caption">{targetRoleLabel(row.target)}</span>
+      </div>
+      {candidates.map((candidate) => (
+        <div key={originKey(candidate)} className="file-conflict__who">
+          {originKey(candidate) === winnerKey ? 'winner: ' : 'loser: '}
+          {originSummary(data, candidate)}
+        </div>
+      ))}
+      {row.warningSuppressed && (
+        <div className="caption">conflict warning suppressed</div>
+      )}
+    </>
+  );
+}
+
+function IndexedConflicts({
+  data,
+  row,
+  index,
+}: {
+  data: WorkspaceData;
+  row: ModRow;
+  index: FileIndexView;
+}) {
+  const memberId = row.mod.id;
+  const involves = (entry: FileIndexRow) =>
+    entry.candidates.some((candidate) => originMemberId(candidate) === memberId);
+  const loose = index.loose.filter(involves);
+  const packed = index.packed.filter(involves);
+  const requirements = index.requirements.filter(
+    (requirement) => requirement.ownerModId === row.mod.modId,
+  );
+  const conflicts = loose.length + packed.length;
+
+  return (
+    <div className="stack stack--16">
+      <div>
+        <h2>{row.mod.name} conflicts</h2>
+        <p className="caption">
+          {conflicts === 0
+            ? 'No conflicting files.'
+            : `${conflicts} ${conflicts === 1 ? 'file is' : 'files are'} resolved by this profile's file index.`}
+        </p>
+      </div>
+
+      {conflicts === 0 && (
+        <div className="empty">
+          <h3>No conflicts</h3>
+          <p>Enable mods with overlapping files to see them here.</p>
+        </div>
+      )}
+
+      {loose.length > 0 && (
+        <section role="region" aria-label="Loose files" className="conflict-section conflict-section--win">
+          <h4 className="section-title">Loose files</h4>
+          {loose.map((entry, position) => (
+            <div key={`${entry.target.role}:${entry.target.path}:${position}`} className="file-conflict file-conflict--win">
+              <FileRowFacts data={data} row={entry} />
+            </div>
+          ))}
+        </section>
+      )}
+
+      {packed.length > 0 && (
+        <section role="region" aria-label="Packed files" className="conflict-section">
+          <h4 className="section-title">Packed files</h4>
+          {packed.map((entry, position) => (
+            <div key={`${entry.target.role}:${entry.target.path}:${position}`} className="file-conflict">
+              <FileRowFacts data={data} row={entry} />
+            </div>
+          ))}
+        </section>
+      )}
+
+      {requirements.length > 0 && (
+        <section role="region" aria-label="Requirements and warnings" className="stack" style={{ gap: 6 }}>
+          <h4 className="section-title">Requirements</h4>
+          {requirements.map((requirement) => (
+            <RequirementRow key={`${requirement.ownerModId}:${requirement.requiredModId}`} requirement={requirement} />
+          ))}
+        </section>
+      )}
+    </div>
+  );
+}
+
+function RequirementRow({ requirement }: { requirement: FileRequirement }) {
+  return (
+    <div className="row row--between" style={{ gap: 8, alignItems: 'flex-start' }}>
+      <span className="truncate">
+        {requirement.satisfied ? 'Met' : 'Missing'} required mod{' '}
+        <code>{requirement.requiredModId}</code>
+      </span>
+      <span className="caption">
+        {requirement.warning ? 'warning shown' : 'warning suppressed'}
+      </span>
+    </div>
+  );
+}
+
+function LegacyConflicts({
+  data,
+  row,
+}: {
+  data: WorkspaceData;
+  row: ModRow;
+}) {
   const wins = row.wins;
   const loses = row.loses;
   const priorities = new Map(modRows(data).map((entry) => [entry.mod.id, entry.priority]));
@@ -400,29 +722,366 @@ function PluginsPanel({ data }: { data: WorkspaceData }) {
   );
 }
 
-function DataPanel({ data }: { data: WorkspaceData }) {
+type DataPanelProps = {
+  data: WorkspaceData;
+  index: FileIndexView | null;
+  indexError: string | null;
+  loading: boolean;
+  scopeKey: string;
+  getCurrentKey: () => string;
+  refresh: () => void;
+};
+
+function changeSummary(change: FileMutation): string {
+  switch (change.kind) {
+    case 'replace':
+      return `Replace ${change.origin.source}`;
+    case 'set_exclusion':
+      return `${change.excluded ? 'Exclude' : 'Include'} ${change.origin.source}`;
+    case 'set_override':
+      return `Override ${change.target.path}`;
+    case 'set_blacklist':
+      return `${change.enabled ? 'Suppress' : 'Restore'} ${change.rule} warnings`;
+  }
+}
+
+function DataPanel({
+  data,
+  index,
+  indexError,
+  loading,
+  scopeKey,
+  getCurrentKey,
+  refresh,
+}: DataPanelProps) {
+  const { api, toast } = useWorkspace();
+  const [sortPath, setSortPath] = useState<'asc' | 'desc' | null>(null);
+  const [review, setReview] = useState<{ planId: string; changes: FileMutation[] } | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [mutationError, setMutationError] = useState<string | null>(null);
+  const [editTarget, setEditTarget] = useState<{ memberId: string; source: string } | null>(null);
+
+  useEffect(() => {
+    setReview(null);
+    setMutationError(null);
+    setBusy(false);
+  }, [scopeKey]);
+
+  const loose = useMemo(() => {
+    const rows = [...(index?.loose ?? [])];
+    if (sortPath !== null) {
+      rows.sort((left, right) => {
+        const order = left.target.path.localeCompare(right.target.path);
+        return sortPath === 'desc' ? -order : order;
+      });
+    }
+    return rows;
+  }, [index, sortPath]);
+
+  async function previewChanges(changes: FileMutation[]) {
+    const preview = api.fileMutationPreview;
+    if (preview === undefined || index === null) {
+      return;
+    }
+    const requestKey = scopeKey;
+    const scope = index.scope;
+    setBusy(true);
+    setReview(null);
+    setMutationError(null);
+    try {
+      const reviewed = await preview(scope, changes);
+      if (getCurrentKey() !== requestKey) {
+        return;
+      }
+      if (
+        reviewed.scope.installationId !== scope.installationId ||
+        reviewed.scope.profileId !== scope.profileId ||
+        reviewed.scope.revision !== scope.revision ||
+        reviewed.scope.indexId !== scope.indexId
+      ) {
+        setMutationError('The file review names a different index; review the current files again.');
+        refresh();
+        return;
+      }
+      setReview({ planId: reviewed.planId, changes: reviewed.changes });
+    } catch (error) {
+      setMutationError(errorMessage(error));
+      if (getCurrentKey() === requestKey) {
+        refresh();
+      }
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function applyReview() {
+    const apply = api.fileMutationApply;
+    if (apply === undefined || index === null || review === null) {
+      return;
+    }
+    const requestKey = scopeKey;
+    const installationId = index.scope.installationId;
+    setBusy(true);
+    try {
+      await apply(installationId, review.planId);
+      setReview(null);
+      if (getCurrentKey() === requestKey) {
+        refresh();
+      }
+    } catch (error) {
+      setReview(null);
+      setMutationError(errorMessage(error));
+      if (getCurrentKey() === requestKey) {
+        refresh();
+      }
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function exportMap() {
+    const exportFileMap = api.fileMapExport;
+    if (exportFileMap === undefined || index === null) {
+      return;
+    }
+    const requestKey = scopeKey;
+    setBusy(true);
+    setMutationError(null);
+    try {
+      const exported = await exportFileMap(index.scope);
+      if (getCurrentKey() === requestKey) {
+        toast(`Exported the file map to ${exported.path}.`);
+      }
+    } catch (error) {
+      setMutationError(errorMessage(error));
+      if (getCurrentKey() === requestKey) {
+        refresh();
+      }
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  if (index === null) {
+    return (
+      <div className="stack stack--16">
+        <div>
+          <h2>Data</h2>
+        </div>
+        {indexError !== null ? (
+          <div className="caption" role="alert">{indexError}</div>
+        ) : (
+          <>
+            {loading && <p className="caption">Reading resolved files…</p>}
+            <div className="data-list">
+              {data.dataEntries.map((entry) => (
+                <div key={entry.path} className={`data-row data-row--${entry.kind}`}>
+                  <span className="data-row__path" style={{ paddingLeft: entry.depth * 14 }}>
+                    {entry.kind === 'folder' ? (
+                      <Icon name="chevron-down" size={10} style={{ color: 'var(--faint)' }} />
+                    ) : (
+                      <span className="data-row__spacer" />
+                    )}
+                    <code>{entry.path}</code>
+                  </span>
+                  <span className="caption truncate">
+                    {entry.winner === null ? '' : modLabel(data, entry.winner)}
+                  </span>
+                </div>
+              ))}
+            </div>
+          </>
+        )}
+      </div>
+    );
+  }
+
   return (
     <div className="stack stack--16">
       <div>
         <h2>Data</h2>
+        <p className="caption">
+          Loose file order follows priority; sorting only changes this view.
+        </p>
       </div>
-      <div className="data-list">
-        {data.dataEntries.map((entry) => (
-          <div key={entry.path} className={`data-row data-row--${entry.kind}`}>
-            <span className="data-row__path" style={{ paddingLeft: entry.depth * 14 }}>
-              {entry.kind === 'folder' ? (
-                <Icon name="chevron-down" size={10} style={{ color: 'var(--faint)' }} />
-              ) : (
-                <span className="data-row__spacer" />
-              )}
-              <code>{entry.path}</code>
-            </span>
-            <span className="caption truncate">
-              {entry.winner === null ? '' : modLabel(data, entry.winner)}
-            </span>
+
+      <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
+        <button
+          type="button"
+          className="btn btn--sm"
+          disabled={busy}
+          onClick={() => void exportMap()}
+        >
+          Export file map
+        </button>
+      </div>
+
+      {mutationError !== null && (
+        <div className="caption" role="alert" style={{ color: 'var(--error)' }}>
+          {mutationError}
+        </div>
+      )}
+
+      {review !== null && (
+        <section role="region" aria-label="File change review" className="stack" style={{ gap: 6 }}>
+          <h4 className="section-title">Review file changes</h4>
+          {review.changes.map((change, position) => (
+            <div key={`${change.kind}:${position}`} className="caption">
+              {changeSummary(change)}
+            </div>
+          ))}
+          <div className="row" style={{ gap: 6 }}>
+            <button
+              type="button"
+              className="btn btn--sm"
+              disabled={busy}
+              onClick={() => void applyReview()}
+            >
+              Apply file changes
+            </button>
+            <button
+              type="button"
+              className="btn btn--sm btn--ghost"
+              disabled={busy}
+              onClick={() => setReview(null)}
+            >
+              Discard review
+            </button>
+          </div>
+        </section>
+      )}
+
+      <section role="region" aria-label="Loose files" className="conflict-section conflict-section--win">
+        <div className="row row--between">
+          <h3 className="section-title">Loose files</h3>
+          <button
+            type="button"
+            className="btn btn--sm"
+            onClick={() => setSortPath((current) => (current === 'asc' ? 'desc' : 'asc'))}
+          >
+            Sort by path
+          </button>
+        </div>
+        {loose.length === 0 && <p className="caption">No loose files in this profile.</p>}
+        {loose.map((entry, position) => {
+          const losers = entry.candidates.filter(
+            (candidate) => originKey(candidate) !== originKey(entry.winner),
+          );
+          return (
+            <div
+              key={`${entry.target.role}:${entry.target.path}:${position}`}
+              className="file-conflict file-conflict--win"
+            >
+              <FileRowFacts data={data} row={entry} />
+              <div className="row" style={{ gap: 6, flexWrap: 'wrap', marginTop: 6 }}>
+                {entry.candidates.length > 1 &&
+                  entry.candidates.map((candidate) => {
+                    const memberId = originMemberId(candidate);
+                    return memberId === null ? null : (
+                      <button
+                        key={`edit:${originKey(candidate)}`}
+                        type="button"
+                        className="btn btn--sm btn--ghost"
+                        onClick={() =>
+                          setEditTarget({ memberId, source: originSource(candidate) })
+                        }
+                      >
+                        Edit {originName(data, candidate)}
+                      </button>
+                    );
+                  })}
+                {entry.candidates.length > 1 &&
+                  losers.map((candidate) => {
+                    const file = modFileOf(candidate);
+                    if (file === null) {
+                      return null;
+                    }
+                    return (
+                      <button
+                        key={`override:${originKey(candidate)}`}
+                        type="button"
+                        className="btn btn--sm"
+                        disabled={busy}
+                        onClick={() =>
+                          void previewChanges([
+                            { kind: 'set_override', target: entry.target, origin: file },
+                          ])
+                        }
+                      >
+                        Use {originName(data, candidate)} as winner
+                      </button>
+                    );
+                  })}
+                {entry.candidates.length > 1 &&
+                  losers.map((candidate) => {
+                    const file = modFileOf(candidate);
+                    if (file === null) {
+                      return null;
+                    }
+                    return (
+                      <button
+                        key={`exclude:${originKey(candidate)}`}
+                        type="button"
+                        className="btn btn--sm"
+                        disabled={busy}
+                        onClick={() =>
+                          void previewChanges([
+                            { kind: 'set_exclusion', origin: file, excluded: true },
+                          ])
+                        }
+                      >
+                        Exclude {originName(data, candidate)} file
+                      </button>
+                    );
+                  })}
+                {entry.candidates.length > 1 && (
+                  <button
+                    type="button"
+                    className="btn btn--sm"
+                    disabled={busy}
+                    onClick={() =>
+                      void previewChanges([
+                        {
+                          kind: 'set_blacklist',
+                          target: entry.target,
+                          rule: 'conflict_warning',
+                          matches: 'file',
+                          enabled: true,
+                        },
+                      ])
+                    }
+                  >
+                    Suppress conflict warning
+                  </button>
+                )}
+              </div>
+            </div>
+          );
+        })}
+      </section>
+
+      <section role="region" aria-label="Packed files" className="conflict-section">
+        <h3 className="section-title">Packed files</h3>
+        {index.packed.length === 0 && <p className="caption">No packed files in this profile.</p>}
+        {index.packed.map((entry, position) => (
+          <div
+            key={`${entry.target.role}:${entry.target.path}:${position}`}
+            className="file-conflict"
+          >
+            <FileRowFacts data={data} row={entry} />
           </div>
         ))}
-      </div>
+      </section>
+
+      {editTarget !== null && (
+        <ModInfoDialog
+          data={data}
+          modId={editTarget.memberId}
+          initialTab="files"
+          focusFile={editTarget.source}
+          onClose={() => setEditTarget(null)}
+        />
+      )}
     </div>
   );
 }

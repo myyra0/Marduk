@@ -32,6 +32,8 @@ import {
 import type { WorkspaceTransport } from '../transport/client';
 import type {
   Envelope,
+  FileIndexScope,
+  FileMutation,
   GroupChange,
   HeaderPatch,
   ListedInstallation,
@@ -792,6 +794,44 @@ export function createTransportApi(transport: WorkspaceTransport): TransportWork
       return resultOf(
         await apply(status.installation.id, action),
         'apply transfer',
+      );
+    },
+
+    async fileIndex(installationId, profileId) {
+      const read = transport.fileIndex;
+      if (read === undefined) {
+        return unsupported('The file index');
+      }
+      return resultOf(await read(installationId, profileId), 'read file index');
+    },
+
+    async fileMapExport(scope: FileIndexScope, outputDir?: string) {
+      const exportMap = transport.fileMapExport;
+      if (exportMap === undefined) {
+        return unsupported('File-map export');
+      }
+      return resultOf(await exportMap(scope, outputDir), 'export file map');
+    },
+
+    async fileMutationPreview(scope: FileIndexScope, changes: readonly FileMutation[]) {
+      const preview = transport.fileMutationPreview;
+      if (preview === undefined) {
+        return unsupported('File changes');
+      }
+      return resultOf(
+        await preview(scope, changes),
+        'review file changes',
+      );
+    },
+
+    async fileMutationApply(installationId: string, planId: string) {
+      const apply = transport.fileMutationApply;
+      if (apply === undefined) {
+        return unsupported('File changes');
+      }
+      return resultOf(
+        await apply(installationId, planId),
+        'apply file changes',
       );
     },
 

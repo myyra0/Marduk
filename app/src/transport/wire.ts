@@ -1805,3 +1805,260 @@ export function parseRemovedProfile(value: unknown, field = 'removedProfile'): R
     selectedProfileId: parseId(removed.selectedProfileId, `${field}.selectedProfileId`),
   };
 }
+
+/** File-index targets can address every reviewed root, not only `data`. */
+export const FILE_TARGET_ROLES = ['data', 'plugin_settings', 'game_ini'] as const;
+export type FileTargetRole = (typeof FILE_TARGET_ROLES)[number];
+export type FileTarget = { role: FileTargetRole; path: string };
+
+export function parseFileTarget(value: unknown, field = 'target'): FileTarget {
+  const target = record(value, field);
+  return {
+    role: oneOf(target.role, FILE_TARGET_ROLES, `${field}.role`),
+    path: text(target.path, `${field}.path`),
+  };
+}
+
+export type ModFile = { memberId: Id; modId: Id; source: string };
+
+function parseModFile(value: unknown, field: string): ModFile {
+  const file = record(value, field);
+  return {
+    memberId: parseId(file.memberId, `${field}.memberId`),
+    modId: parseId(file.modId, `${field}.modId`),
+    source: text(file.source, `${field}.source`),
+  };
+}
+
+export type ModFileOrigin = ModFile & { kind: 'mod' };
+export type ArchiveFileOrigin = {
+  kind: 'archive';
+  memberId: Id;
+  modId: Id;
+  archive: FileTarget;
+  entry: string;
+};
+export type CapturedFileOrigin = {
+  kind: 'captured_output';
+  profileId: Id;
+  source: string;
+};
+export type FileOrigin = ModFileOrigin | ArchiveFileOrigin | CapturedFileOrigin;
+
+export function parseFileOrigin(value: unknown, field = 'origin'): FileOrigin {
+  const origin = record(value, field);
+  switch (origin.kind) {
+    case 'mod':
+      return { kind: 'mod', ...parseModFile(origin, field) };
+    case 'archive':
+      return {
+        kind: 'archive',
+        memberId: parseId(origin.memberId, `${field}.memberId`),
+        modId: parseId(origin.modId, `${field}.modId`),
+        archive: parseFileTarget(origin.archive, `${field}.archive`),
+        entry: text(origin.entry, `${field}.entry`),
+      };
+    case 'captured_output':
+      return {
+        kind: 'captured_output',
+        profileId: parseId(origin.profileId, `${field}.profileId`),
+        source: text(origin.source, `${field}.source`),
+      };
+    default:
+      throw new WireFormatError(`${field}.kind: unknown file origin`);
+  }
+}
+
+export type FileIndexScope = {
+  installationId: Id;
+  profileId: Id;
+  revision: Revision;
+  /** Opaque handle for the reviewed inventory and requirements snapshot. */
+  indexId: string;
+};
+
+export function parseFileIndexScope(value: unknown, field = 'scope'): FileIndexScope {
+  const scope = record(value, field);
+  return {
+    installationId: parseId(scope.installationId, `${field}.installationId`),
+    profileId: parseId(scope.profileId, `${field}.profileId`),
+    revision: parseRevision(scope.revision, `${field}.revision`),
+    indexId: text(scope.indexId, `${field}.indexId`),
+  };
+}
+
+export type FileIndexRow = {
+  target: FileTarget;
+  candidates: FileOrigin[];
+  winner: FileOrigin;
+  warningSuppressed: boolean;
+};
+
+export type FileRequirement = {
+  ownerModId: Id;
+  requiredModId: Id;
+  satisfied: boolean;
+  warning: boolean;
+};
+
+export type InvalidFileRule = { target: FileTarget; origin: ModFile };
+
+export type FileIndexView = {
+  scope: FileIndexScope;
+  loose: FileIndexRow[];
+  packed: FileIndexRow[];
+  requirements: FileRequirement[];
+  invalidRules: InvalidFileRule[];
+};
+
+function optionalList(value: unknown, field: string): unknown[] {
+  return value === undefined || value === null ? [] : list(value, field);
+}
+
+export function parseFileIndex(value: unknown, field = 'fileIndex'): FileIndexView {
+  const index = record(value, field);
+  return {
+    scope: parseFileIndexScope(index.scope, `${field}.scope`),
+    loose: list(index.loose, `${field}.loose`).map((entry, row) =>
+      parseFileIndexRow(entry, `${field}.loose[${row}]`),
+    ),
+    packed: list(index.packed, `${field}.packed`).map((entry, row) =>
+      parseFileIndexRow(entry, `${field}.packed[${row}]`),
+    ),
+    requirements: list(index.requirements, `${field}.requirements`).map((entry, row) => {
+      const requirementField = `${field}.requirements[${row}]`;
+      const requirement = record(entry, requirementField);
+      return {
+        ownerModId: parseId(requirement.ownerModId, `${requirementField}.ownerModId`),
+        requiredModId: parseId(requirement.requiredModId, `${requirementField}.requiredModId`),
+        satisfied: bool(requirement.satisfied, `${requirementField}.satisfied`),
+        warning: bool(requirement.warning, `${requirementField}.warning`),
+      };
+    }),
+    invalidRules: optionalList(index.invalidRules, `${field}.invalidRules`).map(
+      (entry, row) => {
+        const ruleField = `${field}.invalidRules[${row}]`;
+        const rule = record(entry, ruleField);
+        return {
+          target: parseFileTarget(rule.target, `${ruleField}.target`),
+          origin: parseModFile(rule.origin, `${ruleField}.origin`),
+        };
+      },
+    ),
+  };
+}
+
+function parseFileIndexRow(value: unknown, field: string): FileIndexRow {
+  const row = record(value, field);
+  return {
+    target: parseFileTarget(row.target, `${field}.target`),
+    candidates: list(row.candidates, `${field}.candidates`).map((entry, index) =>
+      parseFileOrigin(entry, `${field}.candidates[${index}]`),
+    ),
+    winner: parseFileOrigin(row.winner, `${field}.winner`),
+    warningSuppressed:
+      row.warningSuppressed === undefined
+        ? false
+        : bool(row.warningSuppressed, `${field}.warningSuppressed`),
+  };
+}
+
+export const FILE_BLACKLIST_KINDS = ['deployment', 'conflict_warning'] as const;
+export type FileBlacklistKind = (typeof FILE_BLACKLIST_KINDS)[number];
+
+export const FILE_BLACKLIST_MATCHES = ['file', 'folder'] as const;
+export type FileBlacklistMatch = (typeof FILE_BLACKLIST_MATCHES)[number];
+
+export type FileMutation =
+  | {
+      kind: 'replace';
+      origin: ModFile;
+      expectedSha256: string;
+      replacement: number[];
+    }
+  | { kind: 'set_exclusion'; origin: ModFile; excluded: boolean }
+  | { kind: 'set_override'; target: FileTarget; origin: ModFile | null }
+  | {
+      kind: 'set_blacklist';
+      target: FileTarget;
+      rule: FileBlacklistKind;
+      matches: FileBlacklistMatch;
+      enabled: boolean;
+    };
+
+export function parseFileMutation(value: unknown, field = 'change'): FileMutation {
+  const change = record(value, field);
+  switch (change.kind) {
+    case 'replace':
+      return {
+        kind: 'replace',
+        origin: parseModFile(change.origin, `${field}.origin`),
+        expectedSha256: text(change.expectedSha256, `${field}.expectedSha256`),
+        replacement: list(change.replacement, `${field}.replacement`).map((byte, index) =>
+          integer(byte, `${field}.replacement[${index}]`, 255),
+        ),
+      };
+    case 'set_exclusion':
+      return {
+        kind: 'set_exclusion',
+        origin: parseModFile(change.origin, `${field}.origin`),
+        excluded: bool(change.excluded, `${field}.excluded`),
+      };
+    case 'set_override':
+      return {
+        kind: 'set_override',
+        target: parseFileTarget(change.target, `${field}.target`),
+        origin:
+          change.origin === null || change.origin === undefined
+            ? null
+            : parseModFile(change.origin, `${field}.origin`),
+      };
+    case 'set_blacklist':
+      return {
+        kind: 'set_blacklist',
+        target: parseFileTarget(change.target, `${field}.target`),
+        rule: oneOf(change.rule, FILE_BLACKLIST_KINDS, `${field}.rule`),
+        matches: oneOf(change.matches, FILE_BLACKLIST_MATCHES, `${field}.matches`),
+        enabled: bool(change.enabled, `${field}.enabled`),
+      };
+    default:
+      throw new WireFormatError(`${field}.kind: unknown file change`);
+  }
+}
+
+export type FileMutationPreview = {
+  scope: FileIndexScope;
+  planId: Id;
+  changes: FileMutation[];
+};
+
+export function parseFileMutationPreview(
+  value: unknown,
+  field = 'fileMutationPreview',
+): FileMutationPreview {
+  const preview = record(value, field);
+  return {
+    scope: parseFileIndexScope(preview.scope, `${field}.scope`),
+    planId: parseId(preview.planId, `${field}.planId`),
+    changes: list(preview.changes, `${field}.changes`).map((entry, index) =>
+      parseFileMutation(entry, `${field}.changes[${index}]`),
+    ),
+  };
+}
+
+export type FileMutationApplied = { scope: FileIndexScope };
+
+export function parseFileMutationApplied(
+  value: unknown,
+  field = 'fileMutationApplied',
+): FileMutationApplied {
+  const applied = record(value, field);
+  return { scope: parseFileIndexScope(applied.scope, `${field}.scope`) };
+}
+
+export type FileMapExport = { path: string };
+
+export function parseFileMapExport(value: unknown, field = 'fileMapExport'): FileMapExport {
+  const exported = record(value, field);
+  return { path: text(exported.path, `${field}.path`) };
+}
