@@ -7,17 +7,24 @@ import { createTransportApi } from '../data/transportApi';
 import {
   createStubTransport,
   fixtureInstallations,
+  fixtureLaunchIntent,
+  fixtureLaunchRecord,
   fixturePluginView,
   fixturePreview,
   fixtureProfileView,
   fixtureProfileViewTesting,
+  fixtureSnapshot,
   fixtureStatus,
 } from '../test/fixtureTransport';
 import { createTauriTransport, type InvokeFn } from '../transport/client';
 import type {
+  FileIndexView,
+  FileMutation,
   GroupPreview,
   GroupPreviewRequest,
   GroupPublished,
+  ModlistEdit,
+  ModFileOrigin,
   ProfileTransferScope,
   ProfileView,
 } from '../transport/wire';
@@ -160,7 +167,7 @@ async function renderGroupTransport({
 
 const applyGroupButton = () => screen.queryByRole('button', { name: 'Apply group' });
 
-const fileTarget = { role: 'data', path: 'Textures/Stone.dds' };
+const fileTarget = { role: 'data', path: 'Textures/Stone.dds' } as const;
 const fileCommands = [
   'file_index', 'file_map_export', 'file_mutation_preview', 'file_mutation_apply',
 ] as const;
@@ -170,13 +177,20 @@ async function renderFileWorkspace(options: {
   staleAt?: 'preview' | 'apply' | 'export';
   deferPreview?: boolean;
   deferExport?: boolean;
+  reviewBoundary?: 'revision' | 'repair' | 'race' | 'exclusion';
+  deferFirstIndex?: boolean;
 } = {}) {
   const user = userEvent.setup();
   const a = fixtureProfileView();
   const b = fixtureProfileViewTesting();
   const { installationId } = a.profile;
   const [base, weather] = a.rows.filter((row) => row.kind === 'mod');
-  weather!.enabled = true;
+  weather!.enabled = options.reviewBoundary !== 'revision';
+  const testing = b.rows[0]!;
+  const testingPatch = {
+    ...testing, memberId: '9007199254741091', modId: '9007199254741093', name: 'Testing patch',
+  };
+  if (options.reviewBoundary === 'race') b.rows.push(testingPatch);
   const origin = (row: typeof base, source: string) => ({
     memberId: row!.memberId, modId: row!.modId!, source,
   });
@@ -189,6 +203,10 @@ async function renderFileWorkspace(options: {
     archive: { role: 'data', path: i === 0 ? 'Z-Base.bsa' : 'A-Weather.ba2' },
     entry: i === 0 ? loser.source : winner.source,
   }));
+  const packedSingle = {
+    kind: 'archive' as const, memberId: winner.memberId, modId: winner.modId,
+    archive: { role: 'data' as const, path: 'Z-Base.bsa' }, entry: 'Solo-packed.ini',
+  };
   const scope = {
     installationId, profileId: a.profile.id,
     revision: fixtureStatus().profile!.revision, indexId: '1'.repeat(64),
@@ -197,11 +215,76 @@ async function renderFileWorkspace(options: {
   const freshScope = { ...scope, revision: 'c'.repeat(64), indexId: '3'.repeat(64) };
   const stale = { ok: false, error: { code: 'StalePlan', message: 'The reviewed file index changed' } };
   const calls: [Parameters<InvokeFn>[0] | FileCommand, Record<string, unknown> | undefined][] = [];
+  const pending: {
+    command: 'file_map_export' | 'file_mutation_apply';
+    settle: (result: 'success' | 'failure') => void;
+  }[] = [];
+  const reviews = new Map<string, { scope: FileIndexView['scope']; changes: FileMutation[] }>();
   let selected = a;
   let changed = false;
+  let revision = scope.revision;
+  let indexId = scope.indexId;
+  let reread = false;
+  let excluded = false;
+  let cleared = false;
   let finishPreview: (() => void) | undefined;
   let finishExport: ((reply: unknown) => void) | undefined;
+  let finishIndex: (() => void) | undefined;
   const ok = (result: unknown) => ({ ok: true, result });
+  const isBlocked = () => options.reviewBoundary === 'repair' && !base!.enabled && !cleared;
+  const refusesOverride = {
+    ok: false, error: { code: 'StalePlan', message: 'Invalid override for Textures/Stone.dds' },
+  };
+  const blocked = { target: fileTarget, origin: winner };
+  const rereadTarget = { role: 'data', path: 'Scanned-new.ini' } as const;
+  function indexed(profileId: unknown): FileIndexView & { excluded?: FileIndexView['invalidRules'] } {
+    const isTesting = profileId === b.profile.id;
+    const current = isTesting ? scopeB : { ...scope, revision, indexId };
+    const singleton = (file: ModFileOrigin, path: string) => ({
+      target: { role: 'data' as const, path },
+      candidates: [{ ...file, source: path }],
+      winner: { ...file, source: path }, warningSuppressed: false,
+    });
+    if (isTesting) {
+      const source = { kind: 'mod' as const, ...origin(testing, 'Testing-only.ini') };
+      const patch = { kind: 'mod' as const, ...origin(testingPatch, 'testing-only.INI') };
+      return {
+        scope: current,
+        loose: options.reviewBoundary === 'race'
+          ? [{ ...singleton(source, source.source), candidates: [patch, source] }]
+          : [singleton(source, source.source)],
+        packed: [], requirements: [], invalidRules: [],
+      };
+    }
+    const typedBase = { ...looseWinner, kind: 'mod' as const };
+    const typedWeather = { ...looseLoser, kind: 'mod' as const };
+    const candidates = a.rows.flatMap((row) => row === base && row.enabled ? [typedBase]
+      : row === weather && row.enabled && !excluded ? [typedWeather] : []);
+    const currentWinner = options.reviewBoundary === 'revision' || !base!.enabled
+      ? candidates[candidates.length - 1]! : typedBase;
+    return {
+      scope: current,
+      loose: [
+        { target: fileTarget, candidates, winner: currentWinner, warningSuppressed: false },
+        ...(base!.enabled ? [singleton(typedBase, 'Solo-base.ini')] : []),
+        ...(reread ? [singleton(typedBase, rereadTarget.path)] : []),
+      ],
+      packed: options.reviewBoundary === 'race' ? [{
+        target: { role: 'data', path: packedSingle.entry },
+        candidates: [packedSingle], winner: packedSingle, warningSuppressed: false,
+      }] : [],
+      requirements: [
+        { ownerModId: winner.modId, requiredModId: '9007199254741023', satisfied: false, warning: true },
+        { ownerModId: winner.modId, requiredModId: '9007199254741025', satisfied: false, warning: false },
+      ],
+      invalidRules: isBlocked() ? [blocked] : [],
+      ...(options.reviewBoundary === 'exclusion' && { excluded: excluded ? [{ target: fileTarget, origin: loser }] : [] }),
+    };
+  }
+  const delay = (command: typeof pending[number]['command'], response: unknown) =>
+    new Promise((reply) => pending.push({
+      command, settle: (result) => reply(result === 'success' ? response : stale),
+    }));
   const invoke = async (command: (typeof calls)[number][0], args?: Record<string, unknown>) => {
     calls.push([command, args]);
     switch (command) {
@@ -209,9 +292,13 @@ async function renderFileWorkspace(options: {
         const status = fixtureStatus();
         return ok({
           ...status, pending: null,
+          ...(options.reviewBoundary !== undefined && { activeProfileId: selected.profile.id }),
+          ...(options.reviewBoundary === 'repair' && {
+            availability: { ...status.availability, deploy: { available: true } },
+          }),
           profile: {
             id: selected.profile.id,
-            revision: (selected === b ? scopeB : changed ? freshScope : scope).revision,
+            revision: selected === b ? scopeB.revision : changed ? freshScope.revision : revision,
             members: selected.rows.filter((row) => row.kind === 'mod').map((row) => ({
               id: row.memberId, modId: row.modId, displayName: row.name, enabled: row.enabled,
             })),
@@ -229,7 +316,42 @@ async function renderFileWorkspace(options: {
       case 'select_profile':
         selected = args?.profileId === b.profile.id ? b : a;
         return ok(selected);
+      case 'edit_modlist': {
+        const edit = args?.edit as ModlistEdit;
+        if (edit.kind !== 'set_enabled' || args?.profileId !== a.profile.id) {
+          throw new Error('Expected an enable/disable in Default');
+        }
+        for (const row of a.rows) {
+          if (edit.memberIds.includes(row.memberId)) row.enabled = edit.enabled;
+        }
+        revision = revision === scope.revision ? freshScope.revision : 'e'.repeat(64);
+        indexId = indexId === scope.indexId ? freshScope.indexId : '7'.repeat(64);
+        a.modlistAt = revision;
+        return ok(a);
+      }
+      case 'order': {
+        const ids = args?.memberIds as string[];
+        a.rows.sort((left, right) => ids.indexOf(left.memberId) - ids.indexOf(right.memberId));
+        revision = 'd'.repeat(64);
+        indexId = '5'.repeat(64);
+        return ok({ ...fixtureSnapshot(), revision });
+      }
+      case 'deploy_preview':
+        return isBlocked() ? refusesOverride : ok({
+          ...fixturePreview(), profileId: selected.profile.id, revision, blockers: [],
+        });
+      case 'launch_preview':
+        return isBlocked() ? refusesOverride : ok(fixtureLaunchIntent());
+      case 'launch_apply':
+        return ok(fixtureLaunchRecord());
       case 'file_index': {
+        if (options.reviewBoundary !== undefined) {
+          const response = ok(indexed(args?.profileId));
+          if (options.deferFirstIndex && finishIndex === undefined) {
+            return new Promise((reply) => { finishIndex = () => reply(response); });
+          }
+          return response;
+        }
         const isTesting = args?.profileId === b.profile.id;
         const single = { kind: 'mod', ...origin(b.rows[0], 'Testing-only.ini') };
         return ok({
@@ -263,17 +385,36 @@ async function renderFileWorkspace(options: {
           changed = true;
           return stale;
         }
+        if (options.reviewBoundary !== undefined) {
+          const planId = String(71 + reviews.size);
+          const review = { scope: args?.scope as FileIndexView['scope'], changes: args?.changes as FileMutation[] };
+          reviews.set(planId, review);
+          return ok({ planId, ...review });
+        }
         const reviewed = ok({ scope: args?.scope, changes: args?.changes, planId: '71' });
         if (options.deferPreview) return new Promise((reply) => { finishPreview = () => reply(reviewed); });
         return reviewed;
       }
-      case 'file_mutation_apply':
+      case 'file_mutation_apply': {
+        if (options.reviewBoundary !== undefined) {
+          const review = reviews.get(String(args?.planId))!;
+          if (options.reviewBoundary === 'race') return delay(command, ok({ scope: review.scope }));
+          for (const change of review.changes) {
+            if (change.kind === 'set_override' && change.origin === null) cleared = true;
+            if (change.kind === 'set_exclusion') excluded = change.excluded;
+          }
+          indexId = '4'.repeat(64);
+          return ok({ scope: indexed(selected.profile.id).scope });
+        }
         if (options.staleAt === 'apply') {
           changed = true;
           return stale;
         }
         return ok({ scope });
+      }
       case 'file_map_export':
+        if (options.reviewBoundary === 'race') return delay(command, ok({ path: '/data/file-map-default.json' }));
+        if (isBlocked()) return refusesOverride;
         if (options.deferExport) return new Promise((reply) => { finishExport = reply; });
         if (options.staleAt === 'export') {
           changed = true;
@@ -288,7 +429,9 @@ async function renderFileWorkspace(options: {
   await screen.findByRole('option', { name: /Base textures/i });
   await user.click(screen.getByRole('tab', { name: 'Data' }));
   return {
-    user, calls, scope, scopeB, loser,
+    user, calls, scope, scopeB, freshScope, loser, pending, rereadTarget,
+    changeDisk: () => { reread = true; indexId = '6'.repeat(64); },
+    resolveIndex: () => finishIndex!(),
     resolvePreview: () => finishPreview!(),
     refuseExport: () => finishExport!(stale),
   };
@@ -460,6 +603,311 @@ describe('desktop file workspace', () => {
       ['file_map_export', expect.objectContaining({ scope })],
     ]);
     expect(calls.some(([command]) => command === 'file_mutation_apply')).toBe(false);
+  });
+});
+
+describe('file workspace review boundaries', () => {
+  const dataPanel = () => screen.getByRole('tabpanel', { name: 'Data' });
+  const fileReview = () => within(dataPanel()).getByRole('region', { name: /file change review/i });
+  const weatherOption = () => screen.getByRole('option', { name: /Weather overhaul/i });
+  const chooseWinner = 'Use Weather overhaul as winner';
+  const applyFiles = 'Apply file changes';
+  const exportMap = /export file map/i;
+  const tab = (name: string) => screen.getByRole('tab', { name });
+
+  it('omits loose and packed single-provider rows from Conflicts, not Data', async () => {
+    const { user, calls } = await renderFileWorkspace({ reviewBoundary: 'race' });
+    const data = await within(dataPanel()).findByRole('region', { name: 'Loose files' });
+    expect(data).toHaveTextContent('Solo-base.ini');
+    expect(within(dataPanel()).getByRole('region', { name: 'Packed files' })).toHaveTextContent('Solo-packed.ini');
+    await user.click(screen.getByRole('option', { name: /Base textures/i }));
+    await user.click(tab('Conflicts'));
+    const conflicts = await screen.findByRole('tabpanel', { name: 'Conflicts' });
+    expect(conflicts).toHaveTextContent(fileTarget.path);
+    expect.soft(conflicts).not.toHaveTextContent('Solo-base.ini');
+    expect(conflicts).not.toHaveTextContent('Solo-packed.ini');
+    expect(calls.filter(([command]) => command === 'file_index')).toHaveLength(1);
+  });
+
+  it('labels a shown requirement warning without inferring suppression from warning false', async () => {
+    const { user } = await renderFileWorkspace({ reviewBoundary: 'race' });
+    await within(dataPanel()).findByRole('region', { name: 'Loose files' });
+    await user.click(screen.getByRole('option', { name: /Base textures/i }));
+    await user.click(tab('Conflicts'));
+    const requirements = await screen.findByRole('region', { name: /requirements/i });
+    expect(requirements).toHaveTextContent(/9007199254741023\s*warning shown/i);
+    expect(requirements).toHaveTextContent(/missing required mod\s*9007199254741025/i);
+    expect(requirements).not.toHaveTextContent(/9007199254741025\s*warning suppressed/i);
+  });
+
+  it('describes path sorting as display-only, separate from deployment priority', async () => {
+    const { user, calls } = await renderFileWorkspace();
+    const data = dataPanel();
+    const loose = await within(data).findByRole('region', { name: 'Loose files' });
+    expect(data).toHaveTextContent(/priority.*sorting only changes this view/i);
+    await user.click(within(loose).getByRole('button', { name: /sort.*path/i }));
+    expect(loose).toHaveTextContent(/Alpha\.ini.*Textures\/Stone\.dds/);
+    expect(loose).toHaveTextContent(/winner:\s*Base textures/i);
+    expect(calls.some(([command]) => ['order', 'edit_modlist', 'file_mutation_apply'].includes(command))).toBe(false);
+  });
+
+  it.each(['Data', 'Conflicts'])('reports loading in %s before the index arrives', async (name) => {
+    const { user, resolveIndex, calls } = await renderFileWorkspace({
+      reviewBoundary: 'race', deferFirstIndex: true,
+    });
+    if (name === 'Conflicts') {
+      await user.click(screen.getByRole('option', { name: /Base textures/i }));
+      await user.click(tab('Conflicts'));
+    }
+    const panel = screen.getByRole('tabpanel', { name });
+    expect(calls.filter(([command]) => command === 'file_index')).toHaveLength(1);
+    expect.soft(panel).toHaveTextContent(/(?:reading|loading).*(?:files|index|conflicts)/i);
+    expect(panel).not.toHaveTextContent(fileTarget.path);
+    await act(async () => resolveIndex());
+    expect(panel).toHaveTextContent(fileTarget.path);
+  });
+
+  it('shows the same indexed conflict and exact losing source in the owner dialog', async () => {
+    const { user, calls, loser } = await renderFileWorkspace();
+    await user.click(await within(dataPanel()).findByRole('button', { name: 'Edit Weather overhaul' }));
+    const owner = await screen.findByRole('dialog', { name: /Weather overhaul information/i });
+    await user.click(within(owner).getByRole('tab', { name: 'Conflicts' }));
+    const conflicts = within(owner).getByRole('tabpanel', { name: 'Conflicts' });
+    expect(conflicts).toHaveTextContent(fileTarget.path);
+    expect(conflicts).toHaveTextContent(loser.source);
+    expect(conflicts).toHaveTextContent('Base textures');
+    expect(conflicts).not.toHaveTextContent('Alpha.ini');
+    expect(calls.filter(([command]) => command === 'file_index')).toHaveLength(1);
+  });
+
+  it('refreshes Data on enable and Conflicts on reorder without reviving cached rows on tab switch', async () => {
+    const { user, calls, scope } = await renderFileWorkspace({ reviewBoundary: 'revision' });
+    const data = dataPanel();
+    expect(await within(data).findByText('winner: Base textures — Textures/Stone.dds')).toBeInTheDocument();
+    await user.click(screen.getByRole('checkbox', { name: 'Enable Weather overhaul' }));
+    await screen.findByRole('checkbox', { name: 'Disable Weather overhaul' });
+    expect.soft(data).toHaveTextContent(/winner:\s*Weather overhaul/);
+
+    await user.click(weatherOption());
+    await user.click(tab('Conflicts'));
+    const conflicts = screen.getByRole('tabpanel', { name: 'Conflicts' });
+    expect.soft(conflicts).toHaveTextContent(/winner:\s*Weather overhaul/);
+    fireEvent.dragStart(weatherOption(), { dataTransfer: { setData() {} } });
+    fireEvent.drop(screen.getByRole('option', { name: /Base textures/i }));
+    await waitFor(() => expect(calls).toContainEqual(['order', {
+      atRevision: 'c'.repeat(64),
+      memberIds: ['9007199254741001', '9007199254740997', '9007199254741013'],
+    }]));
+    expect.soft(conflicts).toHaveTextContent(/winner:\s*Base textures/);
+    await user.click(tab('Data'));
+    expect.soft(data).toHaveTextContent(/winner:\s*Base textures/);
+    expect.soft(data).toHaveTextContent(/loser:\s*Weather overhaul/);
+    const reversed = within(data).queryByRole('button', { name: chooseWinner });
+    expect(reversed).not.toBeNull();
+    await user.click(reversed!);
+    expect(calls).toContainEqual(['file_mutation_preview', expect.objectContaining({
+      scope: { ...scope, revision: 'd'.repeat(64), indexId: '5'.repeat(64) },
+    })]);
+  });
+
+  it('drops a pending review when disabling its chosen origin changes the same profile revision', async () => {
+    const { user, calls } = await renderFileWorkspace({ reviewBoundary: 'race' });
+    const data = dataPanel();
+    await user.click(await within(data).findByRole('button', { name: chooseWinner }));
+    expect(fileReview()).toBeInTheDocument();
+    await user.click(screen.getByRole('checkbox', { name: 'Disable Weather overhaul' }));
+    await screen.findByRole('checkbox', { name: 'Enable Weather overhaul' });
+    expect.soft(data).not.toHaveTextContent(/loser:\s*Weather overhaul/);
+    expect.soft(within(data).queryByRole('button', { name: applyFiles })).not.toBeInTheDocument();
+    await user.click(screen.getByRole('option', { name: /Base textures/i }));
+    await user.click(tab('Conflicts'));
+    expect.soft(screen.getByRole('tabpanel', { name: 'Conflicts' })).not.toHaveTextContent(fileTarget.path);
+    await user.click(tab('Data'));
+    expect.soft(data).not.toHaveTextContent(/loser:\s*Weather overhaul/);
+    expect(calls.some(([command]) => command === 'file_mutation_apply')).toBe(false);
+  });
+
+  it('explicitly rereads changed disk inventory and retires the superseded review', async () => {
+    const { user, calls, loser, scope, rereadTarget, changeDisk } = await renderFileWorkspace({ reviewBoundary: 'race' });
+    const data = dataPanel();
+    await user.click(await within(data).findByRole('button', { name: chooseWinner }));
+    expect(fileReview()).toBeInTheDocument();
+    changeDisk();
+    expect(data).not.toHaveTextContent(rereadTarget.path);
+    await user.click(within(data).getByRole('button', { name: /reread|refresh/i }));
+    expect(await within(data).findByText(rereadTarget.path)).toBeInTheDocument();
+    expect(within(data).queryByRole('button', { name: applyFiles })).not.toBeInTheDocument();
+    await user.click(within(data).getByRole('button', { name: chooseWinner }));
+    expect(calls.filter(([command]) => command === 'file_mutation_preview')).toEqual([
+      ['file_mutation_preview', { scope, changes: [{ kind: 'set_override', target: fileTarget, origin: loser }] }],
+      ['file_mutation_preview', {
+        scope: { ...scope, indexId: '6'.repeat(64) }, changes: [{ kind: 'set_override', target: fileTarget, origin: loser }],
+      }],
+    ]);
+  });
+
+  it('reports and clears the disabled override origin using the fresh scope', async () => {
+    const { user, calls, freshScope } = await renderFileWorkspace({ reviewBoundary: 'repair' });
+    const data = dataPanel();
+    await within(data).findByRole('region', { name: 'Loose files' });
+    await user.click(screen.getByRole('checkbox', { name: 'Disable Base textures' }));
+    await screen.findByRole('checkbox', { name: 'Enable Base textures' });
+    const clear = await within(data).findByRole('button', { name: /clear override/i });
+    expect(within(data).getByRole('alert')).toHaveTextContent(/invalid override/i);
+    expect(within(data).getByRole('alert')).toHaveTextContent('Base textures');
+    expect(within(data).getByRole('alert')).toHaveTextContent(fileTarget.path);
+    await user.click(clear);
+    expect(calls).toContainEqual(['file_mutation_preview', {
+      scope: freshScope, changes: [{ kind: 'set_override', target: fileTarget, origin: null }],
+    }]);
+    await user.click(within(fileReview()).getByRole('button', { name: applyFiles }));
+    await waitFor(() => expect(within(data).queryByRole('button', { name: /clear override/i })).not.toBeInTheDocument());
+    expect(data).toHaveTextContent(/winner:\s*Weather overhaul/);
+    await user.click(within(data).getByRole('button', { name: exportMap }));
+    expect(await screen.findByText(/exported the file map/i)).toBeInTheDocument();
+    expect(calls).toContainEqual(['file_map_export', { scope: { ...freshScope, indexId: '4'.repeat(64) } }]);
+    await user.click(screen.getByRole('button', { name: 'Tools' }));
+    await user.click(screen.getByRole('menuitem', { name: /Deploy/ }));
+    const deploy = screen.getByRole('dialog', { name: 'Review deployment' });
+    await waitFor(() => expect(within(deploy).getByRole('button', { name: 'Apply deployment' })).toBeEnabled());
+    await user.click(within(deploy).getByRole('button', { name: 'Back' }));
+    await user.click(screen.getByRole('button', { name: 'Play' }));
+    await waitFor(() => expect(calls.some(([command]) => command === 'launch_apply')).toBe(true));
+  });
+
+  it('refuses export, Deploy and Play after disabling the override origin', async () => {
+    const { user, calls } = await renderFileWorkspace({ reviewBoundary: 'repair' });
+    const data = dataPanel();
+    await within(data).findByRole('region', { name: 'Loose files' });
+    await user.click(screen.getByRole('checkbox', { name: 'Disable Base textures' }));
+    await screen.findByRole('checkbox', { name: 'Enable Base textures' });
+    const exportButton = within(data).queryByRole('button', { name: exportMap });
+    if (exportButton !== null) await user.click(exportButton);
+    expect(await within(data).findByRole('alert')).toHaveTextContent(/invalid override/i);
+    expect(screen.queryByText(/exported the file map/i)).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: 'Tools' }));
+    const deployItem = screen.getByRole('menuitem', { name: /Deploy/ });
+    if (deployItem.getAttribute('aria-disabled') === 'true' || deployItem.hasAttribute('disabled')) {
+      await user.keyboard('{Escape}');
+    } else {
+      await user.click(deployItem);
+      const deploy = screen.getByRole('dialog', { name: 'Review deployment' });
+      expect(await within(deploy).findByText(/invalid override|StalePlan/i)).toBeInTheDocument();
+      expect(within(deploy).getByRole('button', { name: 'Apply deployment' })).toBeDisabled();
+      await user.click(within(deploy).getByRole('button', { name: 'Back' }));
+    }
+    const play = screen.getByRole('button', { name: 'Play' });
+    await user.click(play);
+    if (!play.hasAttribute('disabled') && play.getAttribute('aria-disabled') !== 'true') {
+      expect(await screen.findByText(/launch.*(?:invalid override|StalePlan)/i)).toBeInTheDocument();
+    }
+    expect(calls.some(([command]) => command === 'launch_apply' || command === 'deploy_apply')).toBe(false);
+  });
+
+  it('shows the target role and exact chosen origin in the confirmation', async () => {
+    const { user, loser } = await renderFileWorkspace();
+    await user.click(await within(dataPanel()).findByRole('button', { name: chooseWinner }));
+    const review = fileReview();
+    expect.soft(review).toHaveTextContent(/\bData\b/i);
+    expect.soft(review).toHaveTextContent(fileTarget.path);
+    expect.soft(review).toHaveTextContent('Weather overhaul');
+    expect(review).toHaveTextContent(loser.source);
+  });
+
+  it('offers reviewed inclusion for an excluded source, or does not offer exclusion', async () => {
+    const { user, calls, scope, loser } = await renderFileWorkspace({ reviewBoundary: 'exclusion' });
+    const data = dataPanel();
+    await within(data).findByRole('region', { name: 'Loose files' });
+    const exclude = within(data).queryByRole('button', { name: 'Exclude Weather overhaul file' });
+    if (exclude === null || exclude.hasAttribute('disabled')) return;
+    await user.click(exclude);
+    await user.click(within(fileReview()).getByRole('button', { name: applyFiles }));
+    await waitFor(() => expect(data).not.toHaveTextContent(/loser:\s*Weather overhaul/));
+    await user.click(await within(data).findByRole('button', { name: /include.*Weather overhaul/i }));
+    expect(calls.filter(([command]) => command === 'file_mutation_preview')).toEqual([
+      ['file_mutation_preview', { scope, changes: [{ kind: 'set_exclusion', origin: loser, excluded: true }] }],
+      ['file_mutation_preview', {
+        scope: { ...scope, indexId: '4'.repeat(64) },
+        changes: [{ kind: 'set_exclusion', origin: loser, excluded: false }],
+      }],
+    ]);
+    expect(calls.filter(([command]) => command === 'file_mutation_apply')).toHaveLength(1);
+    await user.click(within(fileReview()).getByRole('button', { name: applyFiles }));
+    await waitFor(() => expect(data).toHaveTextContent(/loser:\s*Weather overhaul/));
+  });
+
+  it.each([
+    ['file_map_export', 'failure', 'Testing'],
+    ['file_mutation_apply', 'failure', 'Testing'],
+    ['file_mutation_apply', 'success', 'Testing'],
+    ['file_map_export', 'failure', 'Default'],
+    ['file_map_export', 'success', 'Default'],
+    ['file_mutation_apply', 'failure', 'Default'],
+    ['file_mutation_apply', 'success', 'Default'],
+  ] as const)('isolates a late %s %s from a new %s review', async (command, result, active) => {
+    const { user, calls, pending, scope, scopeB } = await renderFileWorkspace({ reviewBoundary: 'race' });
+    const data = dataPanel();
+    if (command === 'file_map_export') {
+      await user.click(await within(data).findByRole('button', { name: exportMap }));
+    } else {
+      await user.click(await within(data).findByRole('button', { name: chooseWinner }));
+      await user.click(within(fileReview()).getByRole('button', { name: applyFiles }));
+    }
+    expect(pending.map((reply) => reply.command)).toEqual([command]);
+    expect(calls).toContainEqual(command === 'file_map_export'
+      ? [command, { scope }]
+      : [command, { installationId: scope.installationId, planId: '71' }]);
+    const pick = async (name: 'Default' | 'Testing') => {
+      await user.click(screen.getByRole('button', { name: 'Active profile' }));
+      await user.click(screen.getByRole('menuitem', { name: new RegExp(`${name}.*mods`, 'i') }));
+      expect(await screen.findByRole('button', { name: 'Active profile' })).toHaveTextContent(name);
+    };
+    await pick('Testing');
+    if (active === 'Default') {
+      await within(data).findByText('Testing-only.ini', { exact: true });
+      await pick('Default');
+    }
+    const target = active === 'Testing' ? 'Testing-only.ini' : fileTarget.path;
+    const chosen = active === 'Testing' ? 'Use Testing patch as winner' : 'Suppress conflict warning';
+    await user.click(await within(data).findByRole('button', { name: chosen }));
+    const current = fileReview();
+    const expectedScope = active === 'Testing' ? scopeB : scope;
+    expect(calls.filter(([op]) => op === 'file_mutation_preview').at(-1)?.[1]?.scope).toEqual(expectedScope);
+
+    const reads = calls.filter(([op]) => op === 'file_index').length;
+    await act(async () => pending[0]!.settle(result));
+    expect.soft(current).toBeInTheDocument();
+    expect.soft(within(current).getByRole('button', { name: applyFiles })).toBeEnabled();
+    expect.soft(data).toHaveTextContent(target);
+    expect.soft(data).not.toHaveTextContent(/reviewed file index changed|StalePlan|file-map-default\.json/i);
+    expect.soft(calls.filter(([op]) => op === 'file_index')).toHaveLength(reads);
+    for (const notice of screen.queryAllByText(/reviewed file index changed|file-map-default\.json/i)) {
+      expect(notice.closest('[role="tabpanel"]')).toBeNull();
+      expect(notice.closest('[role="alert"], [role="status"]') ?? notice.parentElement).toHaveTextContent('Default');
+    }
+  });
+
+  it('does not release a newer apply when an export from the previous Default selection settles', async () => {
+    const { user, pending } = await renderFileWorkspace({ reviewBoundary: 'race' });
+    const data = dataPanel();
+    await user.click(await within(data).findByRole('button', { name: exportMap }));
+    for (const name of ['Testing', 'Default']) {
+      await user.click(screen.getByRole('button', { name: 'Active profile' }));
+      await user.click(screen.getByRole('menuitem', { name: new RegExp(`${name}.*mods`, 'i') }));
+      expect(await screen.findByRole('button', { name: 'Active profile' })).toHaveTextContent(name);
+    }
+    await user.click(await within(data).findByRole('button', { name: chooseWinner }));
+    const confirm = within(fileReview()).getByRole('button', { name: applyFiles });
+    await user.click(confirm);
+    expect(pending.map((reply) => reply.command)).toEqual(['file_map_export', 'file_mutation_apply']);
+    expect(confirm).toBeDisabled();
+    await act(async () => pending[0]!.settle('failure'));
+    expect.soft(confirm).toBeInTheDocument();
+    expect.soft(confirm).toBeDisabled();
+    expect(data).not.toHaveTextContent(/reviewed file index changed/i);
+    await act(async () => pending[1]!.settle('success'));
+    expect(within(data).queryByRole('button', { name: applyFiles })).not.toBeInTheDocument();
   });
 });
 

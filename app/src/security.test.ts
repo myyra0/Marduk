@@ -4,6 +4,8 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 
 import { describe, expect, it } from 'vitest';
+import { createTransportApi } from './data/transportApi';
+import { createTauriTransport, type InvokeFn } from './transport/client';
 
 function read(path: string): string {
   return readFileSync(resolve(process.cwd(), path), 'utf8');
@@ -130,6 +132,40 @@ describe('desktop capability surface', () => {
     expect(capability.windows).toEqual(['main']);
     expect(config.app.windows.map((window) => window.label)).toEqual(['main']);
     expect(config.app.windows.every((window) => window.url === undefined)).toBe(true);
+  });
+
+  it('exposes only the reviewed scope to the desktop file-map export command', async () => {
+    const signature = commandsSource.match(/pub fn file_map_export\(([^)]*)\)\s*->\s*Envelope<FileMapExport>/);
+    expect.soft(signature?.[1].replace(/\s/g, '').replace(/,$/, '')).toBe(
+      "scope:serde_json::Value,state:State<'_,DesktopState>",
+    );
+    const body = commandsSource.match(/pub fn file_map_export\([^)]*\)[^{]*\{([\s\S]*?)^\}/m)?.[1];
+    expect.soft(body).toBeDefined();
+    expect.soft(body).not.toMatch(/\boutputDir\b|\boutput_dir\b(?!\s*:\s*None\b)/);
+    expect.soft(body).toMatch(/dispatch\(Request::file_map_export\(/);
+    for (const source of [clientSource, read('src/data/api.ts')]) {
+      const params = source.match(/fileMapExport\?\(([^)]*)\)/)?.[1];
+      expect.soft(params?.replace(/[\s,]/g, '')).toBe('scope:FileIndexScope');
+    }
+    const scope = { installationId: '1', profileId: '2', revision: 'a'.repeat(64), indexId: 'b'.repeat(64) };
+    const calls: Parameters<InvokeFn>[] = [];
+    const transport = createTauriTransport(async (command, args) => {
+      calls.push([command, args]);
+      return { ok: true, result: { path: '/profile/export/file-map.json' } };
+    });
+    const api = createTransportApi(transport);
+    for (const exporter of [transport.fileMapExport!, api.fileMapExport!]) {
+      await Reflect.apply(exporter, undefined, [scope]);
+      await Reflect.apply(exporter, undefined, [scope, '/renderer-selected']);
+    }
+    expect(calls).toEqual(Array.from({ length: 4 }, () => ['file_map_export', { scope }]));
+  });
+
+  it('retains explicit local output on the workspace request used by CLI clients', () => {
+    const request = read('../crates/workspace/src/wire.rs')
+      .match(/pub struct FileMapExportRequest\s*\{([^}]*)\}/)?.[1] ?? '';
+    expect(matches(request, /pub (\w+):/g)).toEqual(['scope', 'output_dir']);
+    expect(request).toMatch(/output_dir:\s*Option<String>/);
   });
 
   it('grants no filesystem, shell, network or updater permission', () => {
