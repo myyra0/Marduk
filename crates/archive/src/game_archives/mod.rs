@@ -240,7 +240,7 @@ impl Segment {
                     return Err(corrupt.into());
                 }
                 let mut frame = lz4::Decoder::new(magic.as_slice().chain(&mut packed))
-                    .map_err(|error| frame_error(error, index))?;
+                    .map_err(|_| ArchiveError::Io)?;
                 copy_exact(&mut frame, self.expanded, out, index, |error| {
                     frame_error(error, index)
                 })?;

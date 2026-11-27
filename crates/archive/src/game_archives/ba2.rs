@@ -141,7 +141,7 @@ fn read_texture(
         || u16::from(chunk_count) > mips
         || u64::from(le16(&record[14..])) != CHUNK_RECORD_LEN
         || record[22] != 0
-        || !matches!(record[23], 0 | 8)
+        || record[23] != 8
         || record[21] != BC1_UNORM
         || !(1..=16384).contains(&width)
         || !(1..=16384).contains(&height)
