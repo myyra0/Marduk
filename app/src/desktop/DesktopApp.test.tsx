@@ -231,8 +231,11 @@ async function renderFileWorkspace(options: {
   let cleared = false;
   let finishPreview: (() => void) | undefined;
   let finishExport: ((reply: unknown) => void) | undefined;
-  let finishIndex: (() => void) | undefined;
+  let indexFault = options.indexFault;
+  let deferIndex = options.deferFirstIndex;
+  let finishIndex: ((result: 'success' | 'failure') => void) | undefined;
   const ok = (result: unknown) => ({ ok: true, result });
+  const readFailure = { ok: false, error: { code: 'Io', message: 'The file index could not be read' } };
   const isBlocked = () => options.reviewBoundary === 'repair' && !base!.enabled && !cleared;
   const refusesOverride = {
     ok: false, error: { code: 'StalePlan', message: 'Invalid override for Textures/Stone.dds' },
@@ -348,15 +351,18 @@ async function renderFileWorkspace(options: {
         return ok(fixtureLaunchRecord());
       case 'file_index': {
         if (options.reviewBoundary !== undefined) {
-          if (options.indexFault === 'error') {
-            return { ok: false, error: { code: 'Io', message: 'The file index could not be read' } };
+          if (indexFault === 'error') {
+            return readFailure;
           }
           const view = indexed(args?.profileId);
-          const response = ok(options.indexFault === 'mismatch'
+          const response = ok(indexFault === 'mismatch'
             ? { ...view, scope: { ...view.scope, profileId: b.profile.id } }
             : view);
-          if (options.deferFirstIndex && finishIndex === undefined) {
-            return new Promise((reply) => { finishIndex = () => reply(response); });
+          if (deferIndex) {
+            deferIndex = false;
+            return new Promise((reply) => {
+              finishIndex = (result) => reply(result === 'success' ? response : readFailure);
+            });
           }
           return response;
         }
@@ -441,7 +447,14 @@ async function renderFileWorkspace(options: {
   return {
     user, calls, scope, scopeB, freshScope, loser, pending, rereadTarget,
     changeDisk: () => { reread = true; indexId = '6'.repeat(64); },
-    resolveIndex: () => finishIndex!(),
+    recoverIndex: () => { indexFault = undefined; },
+    deferNextIndex: () => { deferIndex = true; },
+    resolveIndex: (result: 'success' | 'failure' = 'success') => {
+      if (finishIndex === undefined) throw new Error('No pending file index read');
+      const finish = finishIndex;
+      finishIndex = undefined;
+      finish(result);
+    },
     resolvePreview: () => finishPreview!(),
     refuseExport: () => finishExport!(stale),
   };
@@ -622,6 +635,171 @@ describe('file workspace review boundaries', () => {
   const applyFiles = 'Apply file changes';
   const exportMap = /export file map/i;
   const tab = (name: string) => screen.getByRole('tab', { name });
+
+  it.each(['Data', 'Conflicts'])('index_error_retry_recovers in %s', async (name) => {
+    const { user, calls, scope, recoverIndex, deferNextIndex, resolveIndex } = await renderFileWorkspace({
+      reviewBoundary: 'race', noDataTab: name === 'Conflicts', indexFault: 'error',
+    });
+    const panel = within(screen.getByRole('tabpanel', { name }));
+    expect(await panel.findByRole('alert')).toHaveTextContent('The file index could not be read');
+    const retry = panel.getByRole('button', { name: 'Retry' });
+    const before = calls.length;
+    recoverIndex();
+    deferNextIndex();
+    await user.click(retry);
+    expect(calls.slice(before)).toEqual([
+      ['file_index', { installationId: scope.installationId, profileId: scope.profileId }],
+    ]);
+    expect(panel.queryByRole('alert')).not.toBeInTheDocument();
+    await act(async () => resolveIndex());
+    expect(await panel.findByText(fileTarget.path, { exact: true })).toBeInTheDocument();
+    expect(panel.queryByRole('button', { name: 'Retry' })).not.toBeInTheDocument();
+  });
+
+  it('edit_dialog_state_survives_delayed_reread', async () => {
+    const { user, calls, scope, deferNextIndex, resolveIndex, changeDisk, rereadTarget } = await renderFileWorkspace({
+      reviewBoundary: 'race',
+    });
+    const reread = within(dataPanel()).getByRole('button', { name: 'Reread files' });
+    await user.click(within(dataPanel()).getByRole('button', { name: 'Edit Weather overhaul' }));
+    const getOwner = () => screen.getByRole('dialog', { name: /Weather overhaul information/i });
+    const owner = getOwner();
+    const conflicts = within(owner).getByRole('tab', { name: 'Conflicts' });
+    await user.click(conflicts);
+    expect(conflicts).toHaveFocus();
+    expect(within(owner).getByRole('tabpanel', { name: 'Conflicts' })).toHaveTextContent(fileTarget.path);
+
+    const readStart = calls.length;
+    changeDisk();
+    deferNextIndex();
+    // Trigger the parent reread without moving focus out of the modal.
+    fireEvent.click(reread);
+    const expectSameDialog = () => {
+      const current = getOwner();
+      expect.soft(current === owner, 'dialog was not remounted').toBe(true);
+      expect.soft(within(current).getByRole('tab', { name: 'Conflicts' })).toHaveAttribute('aria-selected', 'true');
+      expect.soft(document.activeElement === conflicts, 'original Conflicts tab retained focus').toBe(true);
+      expect.soft(calls.slice(readStart).filter(([command]) => command === 'file_index')).toEqual([
+        ['file_index', { installationId: scope.installationId, profileId: scope.profileId }],
+      ]);
+    };
+    expect(within(dataPanel()).getByText(/reading resolved files/i)).toBeInTheDocument();
+    expectSameDialog();
+    await act(async () => resolveIndex());
+    expect(await within(dataPanel()).findByText(rereadTarget.path, { exact: true })).toBeInTheDocument();
+    expectSameDialog();
+    expect.soft(within(getOwner()).queryByRole('tabpanel', { name: 'Conflicts' })).toHaveTextContent(fileTarget.path);
+  });
+
+  it('invalid_profile_stays_blocked_across_switch', async () => {
+    const { user, calls, scope, deferNextIndex, resolveIndex } = await renderFileWorkspace({ reviewBoundary: 'repair' });
+    const playButton = () => screen.getByRole('button', { name: 'Play' });
+    const tools = () => screen.getByRole('button', { name: 'Tools' });
+    const deployDialog = () => screen.queryByRole('dialog', { name: 'Review deployment' });
+    const pick = async (name: string) => {
+      await user.click(screen.getByRole('button', { name: 'Active profile' }));
+      await user.click(screen.getByRole('menuitem', { name: new RegExp(`${name}.*mods`, 'i') }));
+      expect(screen.getByRole('button', { name: 'Active profile' })).toHaveTextContent(name);
+    };
+    const expectBlocked = async (phase: string) => {
+      await user.click(tools());
+      expect.soft(screen.getByRole('menuitem', { name: 'Deploy' }), phase).toBeDisabled();
+      expect.soft(screen.getByRole('menuitem', { name: 'Launch game' }), phase).toBeDisabled();
+      expect(screen.getByRole('menuitem', { name: 'Restore deployment' })).toBeEnabled();
+      await user.keyboard('{Escape}');
+      expect.soft(playButton(), phase).toBeDisabled();
+
+      const before = calls.length;
+      for (const modifier of ['Control', 'Meta']) {
+        await user.keyboard(`{${modifier}>}d{/${modifier}}`);
+        const opened = deployDialog() !== null;
+        expect.soft(opened, `${phase}: ${modifier}+D did not open Deploy`).toBe(false);
+        if (opened) await user.keyboard('{Escape}');
+        await user.keyboard(`{${modifier}>}l{/${modifier}}`);
+      }
+      expect.soft(calls.slice(before).filter(([command]) =>
+        ['deploy_preview', 'deploy_apply', 'launch_preview', 'launch_apply'].includes(command),
+      ), phase).toEqual([]);
+    };
+
+    await user.click(screen.getByRole('checkbox', { name: 'Disable Base textures' }));
+    expect(await within(dataPanel()).findByRole('alert')).toHaveTextContent('Invalid override');
+    await expectBlocked('known invalid index');
+    deferNextIndex();
+    await user.click(within(dataPanel()).getByRole('button', { name: 'Reread files' }));
+    expect(within(dataPanel()).getByText(/reading resolved files/i)).toBeInTheDocument();
+    await expectBlocked('reread pending');
+    await act(async () => resolveIndex('failure'));
+    expect(await within(dataPanel()).findByRole('alert')).toHaveTextContent('The file index could not be read');
+    await expectBlocked('reread failed');
+
+    await user.keyboard('{F4}');
+    expect(screen.queryByRole('complementary', { name: 'Mod details' })).not.toBeInTheDocument();
+    await expectBlocked('detail pane hidden');
+    await user.click(tools());
+    await user.click(screen.getByRole('menuitem', { name: 'Restore deployment' }));
+    expect(screen.getByRole('dialog', { name: 'Restore deployment' })).toBeInTheDocument();
+    await user.keyboard('{Escape}');
+    const reads = calls.filter(([command]) => command === 'file_index').length;
+    await pick('Testing');
+    expect(playButton()).toBeEnabled();
+    await pick('Default');
+    expect(calls.filter(([command]) => command === 'file_index')).toHaveLength(reads);
+    await expectBlocked('reselected before reread');
+
+    deferNextIndex();
+    await user.keyboard('{F4}');
+    expect(within(dataPanel()).getByText(/reading resolved files/i)).toBeInTheDocument();
+    expect(calls.filter(([command]) => command === 'file_index').slice(reads)).toEqual([
+      ['file_index', { installationId: scope.installationId, profileId: scope.profileId }],
+    ]);
+    await expectBlocked('reselected read pending');
+    await act(async () => resolveIndex());
+    expect(await within(dataPanel()).findByRole('alert')).toHaveTextContent('Invalid override');
+  });
+
+  it('self_read_dialog_rereads_on_profile_generation', async () => {
+    const { user, calls, scope, deferNextIndex, resolveIndex } = await renderFileWorkspace({
+      reviewBoundary: 'race', noDataTab: true,
+    });
+    await user.click(tab('Plugins'));
+    const readStart = calls.length;
+    fireEvent.contextMenu(weatherOption());
+    await user.click(screen.getByRole('menuitem', { name: 'Information' }));
+    const owner = within(screen.getByRole('dialog', { name: /Weather overhaul information/i }));
+    const indexCall = ['file_index', { installationId: scope.installationId, profileId: scope.profileId }];
+    expect(calls.slice(readStart).filter(([command]) => command === 'file_index')).toEqual([indexCall]);
+    const openConflicts = async () => {
+      await user.click(owner.getByRole('tab', { name: 'Conflicts' }));
+      return owner.getByRole('tabpanel', { name: 'Conflicts' });
+    };
+    expect(await openConflicts()).toHaveTextContent(/loser:\s*Weather overhaul/i);
+    for (const action of ['Disable', 'Enable']) {
+      await user.click(owner.getByRole('tab', { name: 'General' }));
+      const nextRead = calls.length;
+      deferNextIndex();
+      await user.click(owner.getByRole('button', { name: action }));
+      await owner.findByRole('button', { name: action === 'Disable' ? 'Enable' : 'Disable' });
+      const panel = await openConflicts();
+      expect.soft(panel).toHaveTextContent(/(?:reading|loading).*conflicts/i);
+      expect.soft(panel).not.toHaveTextContent(fileTarget.path);
+      expect(calls.slice(nextRead).filter(([command]) => command === 'file_index')).toEqual([indexCall]);
+      await act(async () => resolveIndex());
+      if (action === 'Disable') {
+        expect(panel).toHaveTextContent(/no conflicting files/i);
+        expect(panel).not.toHaveTextContent(fileTarget.path);
+      } else {
+        expect(panel).toHaveTextContent(fileTarget.path);
+        expect(panel).toHaveTextContent(/loser:\s*Weather overhaul/i);
+      }
+    }
+  });
+
+  it('exposes Information by name and its shortcut by accessible description', async () => {
+    await renderFileWorkspace({ noDataTab: true });
+    fireEvent.contextMenu(weatherOption());
+    expect(screen.getByRole('menuitem', { name: 'Information' })).toHaveAccessibleDescription('Alt+Enter');
+  });
 
   it('omits loose and packed single-provider rows from Conflicts, not Data', async () => {
     const { user, calls } = await renderFileWorkspace({ reviewBoundary: 'race' });
