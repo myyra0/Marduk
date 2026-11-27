@@ -9,7 +9,7 @@ use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom, Take, Write};
 use flate2::{Decompress, FlushDecompress, Status};
 use marduk_core::targets::RelativePath;
 
-use crate::names::normalize_separators;
+use crate::names::{NamedEntry, normalize_separators, validate_conflicts};
 use crate::{ArchiveError, LimitKind, ZipLimits, limit, read_prefix};
 
 pub type ArchiveLimits = ZipLimits;
@@ -38,6 +38,29 @@ impl From<ArchiveError> for GameArchiveError {
 pub struct GameArchiveEntry {
     pub path: RelativePath,
     pub uncompressed_len: u64,
+}
+
+struct GameArchiveName<'a> {
+    index: usize,
+    name: &'a str,
+}
+
+impl NamedEntry for GameArchiveName<'_> {
+    fn entry_index(&self) -> usize {
+        self.index
+    }
+
+    fn entry_raw_name(&self) -> &[u8] {
+        self.name.as_bytes()
+    }
+
+    fn entry_spelling(&self) -> &str {
+        self.name
+    }
+
+    fn entry_is_dir(&self) -> bool {
+        false
+    }
 }
 
 #[derive(Debug)]
@@ -97,6 +120,17 @@ impl GameArchiveIndex {
                 .into());
             }
         }
+        // The folded map above catches case-folded exact duplicates; the shared rule
+        // adds file/directory overlap such as `a` versus `a/b`.
+        let views = entries
+            .iter()
+            .enumerate()
+            .map(|(index, entry)| GameArchiveName {
+                index,
+                name: entry.path.as_str(),
+            })
+            .collect::<Vec<_>>();
+        validate_conflicts(&views)?;
         Ok(Self {
             format,
             entries,
@@ -206,8 +240,10 @@ impl Segment {
                     return Err(corrupt.into());
                 }
                 let mut frame = lz4::Decoder::new(magic.as_slice().chain(&mut packed))
-                    .map_err(|_| ArchiveError::Io)?;
-                copy_exact(&mut frame, self.expanded, out, index, |_| corrupt.clone())?;
+                    .map_err(|error| frame_error(error, index))?;
+                copy_exact(&mut frame, self.expanded, out, index, |error| {
+                    frame_error(error, index)
+                })?;
                 // The reader can return EOF for a truncated frame; finish checks completion.
                 let (_, end) = frame.finish();
                 if end.is_err() || packed.limit() != 0 {
@@ -287,6 +323,13 @@ fn copy_zlib(
         if consumed == 0 && produced == 0 {
             return Err(corrupt);
         }
+    }
+}
+
+fn frame_error(error: io::Error, index: usize) -> ArchiveError {
+    match error.kind() {
+        io::ErrorKind::InvalidData | io::ErrorKind::Other => ArchiveError::CorruptEntry { index },
+        _ => ArchiveError::Io,
     }
 }
 
