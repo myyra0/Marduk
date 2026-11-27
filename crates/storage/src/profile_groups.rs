@@ -160,14 +160,27 @@ pub struct GroupSettingsFiles {
     pub at: String,
     pub receipts: Vec<GroupAdoption>,
     pub disabled_inis: Vec<String>,
-    entries: BTreeMap<String, Option<[u8; 32]>>,
+    entries: BTreeMap<String, GroupEntry>,
+}
+
+enum GroupEntry {
+    Directory,
+    File([u8; 32]),
+    Unsupported,
 }
 
 impl GroupSettingsFiles {
-    pub fn has_target(&self, target: &RelativePath) -> bool {
-        let is_target = |name: &str| name.eq_ignore_ascii_case(target.as_str());
-        self.entries.keys().any(|path| is_target(path))
-            || self.disabled_inis.iter().any(|name| is_target(name))
+    pub fn blocks_adoption(&self, target: &RelativePath) -> bool {
+        let target = target.as_str();
+        let is_target = |name: &str| name.eq_ignore_ascii_case(target);
+        self.entries.iter().any(|(path, entry)| {
+            is_target(path)
+                || (!matches!(entry, GroupEntry::Directory)
+                    && target
+                        .get(..path.len())
+                        .is_some_and(|stem| stem.eq_ignore_ascii_case(path))
+                    && target.as_bytes().get(path.len()) == Some(&b'/'))
+        }) || self.disabled_inis.iter().any(|name| is_target(name))
             || self
                 .receipts
                 .iter()
@@ -185,11 +198,11 @@ impl GroupSettingsFiles {
         }
         let (source, original_sha) = match matched {
             None => (path, None),
-            Some((name, Some(sha))) => (
+            Some((name, GroupEntry::File(sha))) => (
                 RelativePath::parse(name).map_err(|_| ImportError::InvalidPath)?,
                 Some(*sha),
             ),
-            Some((_, None)) => return Err(ImportError::InvalidPath),
+            Some(_) => return Err(ImportError::InvalidPath),
         };
         Ok(FileEdit {
             mod_id: None,
@@ -234,8 +247,8 @@ impl Catalog {
         let (receipts, disabled_inis) = adoptions.unwrap_or_default();
         let mut hash = Sha256::new();
         hash.update(b"marduk-group-settings-v1");
-        for (path, sha) in &entries {
-            if let Some(sha) = sha {
+        for (path, entry) in &entries {
+            if let GroupEntry::File(sha) = entry {
                 hash_text(&mut hash, path);
                 hash.update(sha);
             }
@@ -295,7 +308,7 @@ impl Catalog {
 fn collect_group_files(
     directory: &Path,
     prefix: &str,
-    entries: &mut BTreeMap<String, Option<[u8; 32]>>,
+    entries: &mut BTreeMap<String, GroupEntry>,
     adoptions: &mut Option<(Vec<GroupAdoption>, Vec<String>)>,
 ) -> Result<(), ImportError> {
     for entry in fs::read_dir(directory).map_err(|_| ImportError::Io)? {
@@ -313,12 +326,24 @@ fn collect_group_files(
         let path = entry.path();
         let relative = format!("{prefix}{name}");
         let ty = entry.file_type().map_err(|_| ImportError::Io)?;
-        let sha = if ty.is_dir() {
-            effects::directory_identity(&path).map_err(|_| ImportError::InvalidPath)?;
-            collect_group_files(&path, &format!("{relative}/"), entries, adoptions)?;
-            None
+        if relative == GROUP_ADOPTIONS_FILE && !ty.is_file() {
+            return Err(ImportError::InvalidPath);
+        }
+        let kind = if ty.is_symlink() {
+            GroupEntry::Unsupported
+        } else if ty.is_dir() {
+            match effects::directory_identity(&path) {
+                Ok(_) => {
+                    collect_group_files(&path, &format!("{relative}/"), entries, adoptions)?;
+                    GroupEntry::Directory
+                }
+                Err(marduk_core::root_identity::RootError::TargetUnavailable) => {
+                    GroupEntry::Unsupported
+                }
+                Err(_) => return Err(ImportError::InvalidPath),
+            }
         } else if ty.is_file() {
-            Some(if relative == GROUP_ADOPTIONS_FILE {
+            GroupEntry::File(if relative == GROUP_ADOPTIONS_FILE {
                 let bytes = read_checked(&path).map_err(profile_error)?;
                 *adoptions = Some(parse_adoptions(&bytes, &path).map_err(profile_error)?);
                 sha256(&bytes)
@@ -326,9 +351,9 @@ fn collect_group_files(
                 hash_group_file(&path)?
             })
         } else {
-            return Err(ImportError::InvalidPath);
+            GroupEntry::Unsupported
         };
-        entries.insert(relative, sha);
+        entries.insert(relative, kind);
     }
     Ok(())
 }

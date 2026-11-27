@@ -135,39 +135,54 @@ impl Workspace {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
             Err(error) => return Err(io_error("read Skyrim.ccc", &error)),
         };
-        let implicit = skyrim_se::implicit_plugins(&ccc).map_err(plugin_error)?;
+        let implicit: BTreeSet<_> = skyrim_se::implicit_plugins(&ccc)
+            .map_err(plugin_error)?
+            .into_iter()
+            .map(|name| name.to_ascii_lowercase())
+            .collect();
         let mut merged: Vec<skyrim_se::LoadOrderEntry> = Vec::new();
         let mut positions: BTreeMap<String, usize> = BTreeMap::new();
+        let mut merge = |key, row: skyrim_se::LoadOrderEntry| {
+            if let Some(&index) = positions.get(&key) {
+                merged[index].enabled |= row.enabled;
+            } else {
+                positions.insert(key, merged.len());
+                merged.push(row);
+            }
+        };
+        let mut unlisted = Vec::new();
         for &member in members {
             let profile = ProfileId::new(member);
             let (named, inputs, resolved) = self.resolve_profile_files(profile)?;
             let bytes = self.catalog.read_loadorder(member).map_err(import_error)?;
             let order = skyrim_se::parse_loadorder(&bytes).map_err(plugin_error)?;
-            let spelling: BTreeMap<_, _> = order
-                .iter()
-                .map(|row| (row.name.to_ascii_lowercase(), &row.name))
-                .collect();
             let managed = self.managed_plugins(&named.snapshot, &inputs, &resolved)?;
-            let eligible: BTreeSet<_> = managed
+            let mut eligible: BTreeSet<_> = managed
                 .iter()
                 .map(|row| row.name.to_ascii_lowercase())
+                .filter(|key| !implicit.contains(key))
                 .collect();
-            for row in skyrim_se::effective_plugins(&order, &managed, &implicit) {
+            for row in order {
                 let key = row.name.to_ascii_lowercase();
-                if row.implicit || !eligible.contains(&key) {
-                    continue;
-                }
-                if let Some(&index) = positions.get(&key) {
-                    merged[index].enabled |= row.enabled;
-                } else {
-                    let name = spelling.get(&key).map_or(row.name, |name| (*name).clone());
-                    positions.insert(key, merged.len());
-                    merged.push(skyrim_se::LoadOrderEntry {
-                        name,
-                        enabled: row.enabled,
-                    });
+                if eligible.remove(&key) {
+                    merge(key, row);
                 }
             }
+            for plugin in managed {
+                let key = plugin.name.to_ascii_lowercase();
+                if eligible.contains(&key) {
+                    unlisted.push((key, plugin.name));
+                }
+            }
+        }
+        for (key, name) in unlisted {
+            merge(
+                key,
+                skyrim_se::LoadOrderEntry {
+                    name,
+                    enabled: true,
+                },
+            );
         }
         checked_group_loadorder(&merged).map_err(|_| WireError::new(Code::InvalidOrder))
     }
@@ -213,7 +228,7 @@ impl Workspace {
                 for &member in members {
                     for name in ini_files {
                         let path = RelativePath::parse(name).map_err(|_| invalid())?;
-                        if files.has_target(&path) {
+                        if files.blocks_adoption(&path) {
                             continue;
                         }
                         let source = GroupAdoptionSource {
@@ -245,7 +260,7 @@ impl Workspace {
                         .group_input_digest(&source)
                         .map_err(import_error)?
                         .ok_or_else(invalid)?;
-                    if !files.has_target(&source.path)
+                    if !files.blocks_adoption(&source.path)
                         && !candidates.iter().any(|(item, _)| item.source == source)
                     {
                         candidates.push((
@@ -284,7 +299,7 @@ impl Workspace {
         // cover directories, so check the bound vacancies separately.
         if candidates
             .iter()
-            .any(|(item, _)| files.has_target(&item.target))
+            .any(|(item, _)| files.blocks_adoption(&item.target))
         {
             return Err(WireError::new(Code::StalePlan));
         }

@@ -349,6 +349,9 @@ impl Catalog {
         validate_name(name).map_err(|_| ImportError::InvalidName)?;
         let _guard = self.lock()?;
         let source = self.registration(source_id)?;
+        if self.group_publication_uncommitted(source_id)? {
+            return Err(ImportError::StalePlan);
+        }
         let source_directory = self.profile_directory(&source)?;
         let _source_profile = read_profile(&source_directory)
             .map_err(profile_error)?
@@ -1343,6 +1346,19 @@ impl Catalog {
         }
     }
 
+    fn group_publication_uncommitted(&self, profile: u64) -> Result<bool, ImportError> {
+        // Only group publications use profile-owned steps other than file rules.
+        self.connection
+            .query_row(
+                "SELECT EXISTS (SELECT 1 FROM file_edit_batches b \
+                 JOIN file_edit_steps s ON s.batch_id = b.id \
+                 WHERE b.profile_id = ?1 AND b.committed = 0 AND s.mod_id IS NULL AND s.source != ?2)",
+                params![sql_id(profile)?, FILE_RULES_FILE],
+                |row| row.get(0),
+            )
+            .map_err(storage_error)
+    }
+
     /// The verified directory of one registered profile.
     pub fn profile_path_for(&mut self, profile_id: u64) -> Result<PathBuf, ImportError> {
         let registration = self.registration(profile_id)?;
@@ -1402,21 +1418,10 @@ impl Catalog {
     ) -> Result<(), ProfileEditError> {
         let _guard = self.lock_edit()?;
         let registration = self.edit_registration(profile_id)?;
-        let pending: bool = self
-            .connection
-            .query_row(
-                "SELECT EXISTS (SELECT 1 FROM file_edit_batches b \
-                 JOIN file_edit_steps s ON s.batch_id = b.id \
-                 WHERE b.profile_id = ?1 AND b.committed = 0 AND s.mod_id IS NULL \
-                 AND s.source = ?2 COLLATE NOCASE)",
-                params![
-                    sql_id(profile_id).map_err(|_| ProfileEditError::Storage)?,
-                    LOADORDER_FILE,
-                ],
-                |row| row.get(0),
-            )
-            .map_err(|_| ProfileEditError::Storage)?;
-        if pending {
+        if self
+            .group_publication_uncommitted(profile_id)
+            .map_err(|_| ProfileEditError::Storage)?
+        {
             return Err(ProfileEditError::StalePlan);
         }
         let directory = self
