@@ -114,8 +114,10 @@ enum Placement<'a> {
 }
 
 /// Propose profile rows without publishing. `implicit` is from the reviewed
-/// installation's settings, not another install's live plugin list. The result
-/// is a new sequence; the caller's rows are never mutated.
+/// installation's settings, not another install's live plugin list. `plugins`
+/// must be the caller's inventory order; new candidates take tie indices from
+/// that order. The result is a new sequence; the caller's rows are never
+/// mutated.
 pub fn propose_order(
     current: &[LoadOrderEntry],
     plugins: &[InspectedPlugin],
@@ -152,8 +154,8 @@ pub fn propose_order(
 
     // Newly available mod candidates join the proposed order enabled, matching
     // how an absent managed plugin is treated by plugin generation. Only an
-    // eligible record claims a supplied index, so an ineligible or mounted
-    // same-name record cannot seed the tie-break for an eligible row.
+    // eligible record claims a supplied index, so an ineligible same-name
+    // record cannot seed the tie-break for an eligible row.
     let mut next_index = current.len();
     for plugin in plugins {
         if !matches!(plugin.source, PluginSource::EligibleMod(_)) {
@@ -230,8 +232,8 @@ pub fn validate_order(
         if universe.loaded(&entry_key) || !seen.insert(entry_key.clone()) {
             return Err(OrderError::InvalidOrder);
         }
-        // Only an eligible row with header evidence takes part in sorting;
-        // every entry above still had to pass the identity checks.
+        // Only an eligible row takes part in sorting; every entry above still
+        // had to pass the identity checks.
         let Some(plugin) = universe.eligible.get(&entry_key) else {
             continue;
         };

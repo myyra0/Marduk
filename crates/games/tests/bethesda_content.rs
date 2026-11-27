@@ -5,7 +5,7 @@ use marduk_core::{
     targets::{RelativePath, RootRole, TargetFile},
 };
 use marduk_games::skyrim_se::{
-    PluginFacts,
+    LoadOrderEntry, PluginFacts,
     bethesda::{
         InspectedPlugin, OrderError, OrderRule, PluginInput, PluginSource, inspect_plugins,
         propose_order, validate_order,
@@ -256,6 +256,39 @@ fn explicit_off_survives_an_ineligible_mod_change() {
         .filter(|row| row.name != "Absent.esp")
         .collect();
     assert_eq!(known_rows, expected);
+}
+
+#[test]
+fn duplicate_ineligible_identity_is_rejected() {
+    let header = tes4(0, &[]);
+    let plugins = inspect_plugins(&[PluginInput {
+        name: "Off.esp",
+        source: PluginSource::IneligibleMod(MemberId::new(1)),
+        header: &header,
+    }])
+    .unwrap();
+    let implicit = implicit_plugins(b"").unwrap();
+    // The parser rejects a repeated name, so the duplicate arrives as a caller
+    // sequence.
+    let current = [
+        LoadOrderEntry {
+            name: "Off.esp".to_owned(),
+            enabled: false,
+        },
+        LoadOrderEntry {
+            name: "off.ESP".to_owned(),
+            enabled: false,
+        },
+    ];
+    assert_eq!(
+        validate_order(&current, &plugins, &implicit),
+        Err(OrderError::InvalidOrder),
+        "a repeated name is rejected even when both rows are ineligible"
+    );
+    assert_eq!(
+        propose_order(&current, &plugins, &implicit, &[]),
+        Err(OrderError::InvalidOrder)
+    );
 }
 
 #[test]
