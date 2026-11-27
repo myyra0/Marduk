@@ -112,7 +112,7 @@ impl Profiles {
         name: &str,
         plugins: &[&str],
         enabled: bool,
-    ) -> PathBuf {
+    ) -> (PathBuf, String, String) {
         let profile = profile.get().to_string();
         let view = self.send("profile_view", json!({ "profileId": profile }));
         let view = self.send(
@@ -123,11 +123,9 @@ impl Profiles {
             }),
         );
         let row = view["rows"].as_array().unwrap().last().unwrap();
-        let payload = self
-            .fixture
-            .app
-            .join("mods")
-            .join(row["modId"].as_str().unwrap());
+        let member_id = row["memberId"].as_str().unwrap().to_owned();
+        let mod_id = row["modId"].as_str().unwrap().to_owned();
+        let payload = self.fixture.app.join("mods").join(&mod_id);
         let mut header = [0; 24];
         header[..4].copy_from_slice(b"TES4");
         for plugin in plugins {
@@ -137,10 +135,10 @@ impl Profiles {
             "edit_modlist",
             json!({
                 "profileId": profile, "at": view["modlistAt"],
-                "edit": { "kind": "set_enabled", "memberIds": [row["memberId"]], "enabled": enabled },
+                "edit": { "kind": "set_enabled", "memberIds": [member_id], "enabled": enabled },
             }),
         );
-        payload
+        (payload, member_id, mod_id)
     }
 
     fn review(&mut self, group: ProfileId, change: GroupSettingsChange) -> GroupSettingsPreview {
@@ -997,7 +995,7 @@ fn plugin_requiring_z_base() -> Vec<u8> {
 #[test]
 fn seed_orders_unlisted_plugins_by_dependency() {
     let mut profiles = Profiles::new();
-    let payload = profiles.add_plugins(
+    let (payload, _, _) = profiles.add_plugins(
         profiles.a,
         "Dependent plugins",
         &["A-Patch.esp", "Z-Base.esp"],
@@ -1017,7 +1015,7 @@ fn seed_orders_unlisted_plugins_by_dependency() {
 fn seed_uses_group_winner_header_for_unlisted_dependency() {
     let mut profiles = Profiles::new();
     profiles.add_plugins(profiles.a, "First patch", &["A-Patch.esp"], true);
-    let winner = profiles.add_plugins(
+    let (winner, _, _) = profiles.add_plugins(
         profiles.b,
         "Winning patch",
         &["a-patch.ESP", "Z-Base.esp"],
@@ -1026,6 +1024,62 @@ fn seed_uses_group_winner_header_for_unlisted_dependency() {
     fs::write(winner.join("a-patch.ESP"), plugin_requiring_z_base()).unwrap();
 
     let group = profiles.materialize();
+    assert_eq!(
+        read(&profiles.dir(group).join(ORDER)),
+        b"*Z-Base.esp\n*A-Patch.esp\n"
+    );
+}
+
+#[test]
+fn seed_uses_composed_group_winner_header() {
+    let mut profiles = Profiles::new();
+    let (_, shared_member, shared_mod) =
+        profiles.add_plugins(profiles.a, "Shared", &["A-Patch.esp"], true);
+    let (override_payload, override_member, _) =
+        profiles.add_plugins(profiles.a, "Override", &["A-Patch.esp", "Z-Base.esp"], true);
+    fs::write(
+        override_payload.join("A-Patch.esp"),
+        plugin_requiring_z_base(),
+    )
+    .unwrap();
+    let a = profiles.a.get().to_string();
+    let b = profiles.b.get().to_string();
+    let transfer = json!({
+        "sourceProfileId": a, "sourceMemberId": shared_member, "targetProfileId": b,
+        "action": { "kind": "link" },
+    });
+    let review = profiles.send(
+        "profile_transfer_preview",
+        json!({ "installationId": profiles.installation, "transfer": transfer }),
+    );
+    let linked = profiles.send(
+        "profile_transfer_apply",
+        json!({
+            "installationId": profiles.installation,
+            "action": { "kind": "apply", "planId": review["planId"], "transfer": transfer },
+        }),
+    );
+    assert_eq!(linked["outcome"], "complete");
+    let rows = linked["target"]["rows"].as_array().unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["modId"], shared_mod);
+    assert_eq!(rows[0]["enabled"], true);
+    let review = profiles.send(
+        "group_preview",
+        json!({
+            "installationId": profiles.installation,
+            "change": { "kind": "create", "name": "Combined", "members": [a, b] },
+        }),
+    );
+    let winners = review["winners"].as_array().unwrap();
+    assert!(winners.iter().any(|winner| {
+        winner["path"] == "A-Patch.esp"
+            && winner["owner"] == json!({ "profileId": a, "memberId": override_member })
+    }));
+    let group = id(&profiles.send(
+        "group_apply",
+        json!({ "installationId": profiles.installation, "planId": review["planId"] }),
+    )["profile"]);
     assert_eq!(
         read(&profiles.dir(group).join(ORDER)),
         b"*Z-Base.esp\n*A-Patch.esp\n"
