@@ -4,7 +4,7 @@ use marduk_core::import::ImportError;
 use marduk_platform::{WriterGuard, effects};
 
 use super::{OperationJournal, OptionalExtension, decode_root, encode_root, params};
-use crate::library::{FILE_RULES_FILE, profile_error};
+use crate::library::{FILE_RULES_FILE, file_edit_batch_pending, profile_error};
 use crate::profile_groups::{
     FILE_EDIT_ARTIFACT_PREFIX, GROUP_ADOPTIONS_FILE, GroupAdoption, group_edit_path,
     parse_adoptions,
@@ -403,13 +403,7 @@ impl OperationJournal {
     }
 
     pub fn group_file_edit_pending(&self, group: u64) -> Result<bool, ImportError> {
-        self.connection
-            .query_row(
-                "SELECT EXISTS (SELECT 1 FROM file_edit_batches WHERE profile_id = ?1)",
-                [sql_id(group)?],
-                |row| row.get(0),
-            )
-            .map_err(storage)
+        file_edit_batch_pending(&self.connection, group)
     }
 
     /// Override visible receipts while their replacement is still uncommitted.

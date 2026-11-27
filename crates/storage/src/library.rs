@@ -349,10 +349,14 @@ impl Catalog {
         validate_name(name).map_err(|_| ImportError::InvalidName)?;
         let _guard = self.lock()?;
         let source = self.registration(source_id)?;
-        if self.group_publication_uncommitted(source_id)? {
+        let source_directory = self.profile_directory(&source)?;
+        if file_edit_batch_pending(&self.connection, source_id)?
+            && crate::profile_files::read_group(&source_directory)
+                .map_err(profile_error)?
+                .is_some()
+        {
             return Err(ImportError::StalePlan);
         }
-        let source_directory = self.profile_directory(&source)?;
         let _source_profile = read_profile(&source_directory)
             .map_err(profile_error)?
             .value;
@@ -3629,6 +3633,19 @@ pub fn publish_file_map(directory: &Path, bytes: &[u8]) -> Result<PathBuf, Impor
 /// The spelling seal of a manifest set, independent of file rules.
 pub fn inventory_seal(inputs: &ResolvedInputs) -> [u8; 32] {
     crate::mod_folders::seal(&inputs.manifests)
+}
+
+pub(crate) fn file_edit_batch_pending(
+    connection: &Connection,
+    profile: u64,
+) -> Result<bool, ImportError> {
+    connection
+        .query_row(
+            "SELECT EXISTS (SELECT 1 FROM file_edit_batches WHERE profile_id = ?1)",
+            [sql_id(profile)?],
+            |row| row.get(0),
+        )
+        .map_err(storage_error)
 }
 
 /// Exact leaf spellings owned by a recoverable file-edit batch. Only these

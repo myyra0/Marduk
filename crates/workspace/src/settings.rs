@@ -142,15 +142,8 @@ impl Workspace {
             .collect();
         let mut merged: Vec<skyrim_se::LoadOrderEntry> = Vec::new();
         let mut positions: BTreeMap<String, usize> = BTreeMap::new();
-        let mut merge = |key, row: skyrim_se::LoadOrderEntry| {
-            if let Some(&index) = positions.get(&key) {
-                merged[index].enabled |= row.enabled;
-            } else {
-                positions.insert(key, merged.len());
-                merged.push(row);
-            }
-        };
         let mut unlisted = Vec::new();
+        let mut unlisted_names = BTreeSet::new();
         for &member in members {
             let profile = ProfileId::new(member);
             let (named, inputs, resolved) = self.resolve_profile_files(profile)?;
@@ -164,26 +157,40 @@ impl Workspace {
                 .collect();
             for row in order {
                 let key = row.name.to_ascii_lowercase();
-                if eligible.remove(&key) {
-                    merge(key, row);
+                if !eligible.remove(&key) {
+                    continue;
+                }
+                if let Some(&index) = positions.get(&key) {
+                    merged[index].enabled |= row.enabled;
+                } else {
+                    positions.insert(key, merged.len());
+                    merged.push(row);
                 }
             }
             for plugin in managed {
                 let key = plugin.name.to_ascii_lowercase();
-                if eligible.contains(&key) {
-                    unlisted.push((key, plugin.name));
+                if eligible.contains(&key) && unlisted_names.insert(key) {
+                    unlisted.push(plugin);
                 }
             }
         }
-        for (key, name) in unlisted {
-            merge(
-                key,
-                skyrim_se::LoadOrderEntry {
-                    name,
-                    enabled: true,
-                },
-            );
-        }
+        // An unlisted contribution defaults on without moving an authored row.
+        unlisted.retain(|plugin| {
+            if let Some(&index) = positions.get(&plugin.name.to_ascii_lowercase()) {
+                merged[index].enabled = true;
+                false
+            } else {
+                true
+            }
+        });
+        merged.extend(
+            skyrim_se::effective_plugins(&[], &unlisted, &[])
+                .into_iter()
+                .map(|plugin| skyrim_se::LoadOrderEntry {
+                    name: plugin.name,
+                    enabled: plugin.enabled,
+                }),
+        );
         checked_group_loadorder(&merged).map_err(|_| WireError::new(Code::InvalidOrder))
     }
 
