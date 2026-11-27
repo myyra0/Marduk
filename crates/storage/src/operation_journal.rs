@@ -74,6 +74,9 @@ pub struct InstallationRecord {
     pub game_key: String,
     pub steamapps: Option<PathBuf>,
     pub selected: bool,
+    /// Opaque revision of the recorded binding. A reviewed change is refused
+    /// when this token no longer matches the row it was previewed against.
+    pub revision: [u8; 32],
 }
 
 /// Game key used by the path-only selection shape. A scanned registration
@@ -255,21 +258,70 @@ impl OperationJournal {
         for row in rows {
             let (id, location, installation, data, game_key, steamapps, selected) =
                 row.map_err(|_| DeployError::Io)?;
+            let id = positive(id)?;
+            let steamapps = steamapps
+                .map(|blob| decode_locator(&blob).ok_or(DeployError::Io))
+                .transpose()?;
+            let revision = installation_revision(
+                id,
+                &location,
+                &installation,
+                &data,
+                &game_key,
+                steamapps.as_deref(),
+            );
             records.push(InstallationRecord {
-                id: positive(id)?,
+                id,
                 locator: decode_locator(&location).ok_or(DeployError::Io)?,
                 installation: decode_root(&installation)?,
                 data: decode_root(&data)?,
                 game_key,
-                steamapps: steamapps
-                    .map(|blob| decode_locator(&blob).ok_or(DeployError::Io))
-                    .transpose()?,
+                steamapps,
                 selected: selected == 1,
+                revision,
             });
         }
         drop(statement);
         read.commit().map_err(|_| DeployError::Io)?;
         Ok(records)
+    }
+
+    /// The opaque revision of one recorded installation binding, or `None`
+    /// when no row has that id.
+    pub fn installation_revision(&mut self, id: u64) -> Result<Option<[u8; 32]>, DeployError> {
+        let read = self.connection.transaction().map_err(|_| DeployError::Io)?;
+        let row: Option<(Vec<u8>, Vec<u8>, Vec<u8>, String, Option<Vec<u8>>)> = read
+            .query_row(
+                "SELECT location, installation, data, game_key, steamapps \
+                 FROM installations WHERE id = ?1",
+                [sql_id(id)?],
+                |row| {
+                    Ok((
+                        row.get(0)?,
+                        row.get(1)?,
+                        row.get(2)?,
+                        row.get(3)?,
+                        row.get(4)?,
+                    ))
+                },
+            )
+            .optional()
+            .map_err(|_| DeployError::Io)?;
+        read.commit().map_err(|_| DeployError::Io)?;
+        let Some((location, installation, data, game_key, steamapps)) = row else {
+            return Ok(None);
+        };
+        let steamapps = steamapps
+            .map(|blob| decode_locator(&blob).ok_or(DeployError::Io))
+            .transpose()?;
+        Ok(Some(installation_revision(
+            id,
+            &location,
+            &installation,
+            &data,
+            &game_key,
+            steamapps.as_deref(),
+        )))
     }
 
     /// Change only the selection bit of an existing registration. `None` means
@@ -3011,6 +3063,38 @@ fn nonnegative(value: i64) -> Result<u64, DeployError> {
 
 fn sha(blob: &[u8]) -> Result<[u8; 32], DeployError> {
     blob.try_into().map_err(|_| DeployError::Io)
+}
+
+/// Revision of one recorded installation binding, over the exact stored
+/// columns. The selection bit is not part of it: selecting a row is not a
+/// configuration change.
+fn installation_revision(
+    id: u64,
+    location: &[u8],
+    installation: &[u8],
+    data: &[u8],
+    game_key: &str,
+    steamapps: Option<&Path>,
+) -> [u8; 32] {
+    let mut hasher = Sha256::new();
+    hasher.update(b"marduk.installation.v1\0");
+    hasher.update(id.to_le_bytes());
+    for blob in [location, installation, data] {
+        hasher.update((blob.len() as u64).to_le_bytes());
+        hasher.update(blob);
+    }
+    hasher.update((game_key.len() as u64).to_le_bytes());
+    hasher.update(game_key.as_bytes());
+    match steamapps {
+        Some(path) => {
+            let blob = encode_locator(path);
+            hasher.update([1u8]);
+            hasher.update((blob.len() as u64).to_le_bytes());
+            hasher.update(blob);
+        }
+        None => hasher.update([0u8]),
+    }
+    hasher.finalize().into()
 }
 
 #[cfg(unix)]

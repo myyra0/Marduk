@@ -14,16 +14,103 @@ use marduk_core::targets::RelativePath;
 use marduk_games::{DEFAULT_GAME_KEY, GameDefinition};
 use marduk_storage::library::{QuarantineReason, ReconcileReport};
 use marduk_storage::operation_journal::SelectedInstallation;
+use serde::Deserialize;
 
 use super::selection;
 use super::{
     Availability, Blocker, Code, Direction, ImportApplyArgs, InstallationCandidate,
     InstallationIssue, InstallationScan, Kind, ListedInstallation, Member, Operation,
-    OperationArgs, Prepared, Purpose, QuarantinedLeftover, Reconciliation, ReinstallPreviewArgs,
-    Retained, Role, ScanIssueKind, Selection, Slot, Snapshot, Source, Target, WireError, Workspace,
-    decimal, deploy_error, game, hex, import_error, io_error, label, parse_id, parse_revision,
-    root_error,
+    OperationArgs, Prepared, Purpose, QuarantinedLeftover, Reconciliation, ReconfigureKind,
+    ReconfigurePreview, ReconfigureResult, ReinstallPreviewArgs, Retained, Role, ScanIssueKind,
+    Selection, SelectionId, Slot, Snapshot, Source, Target, WireError, Workspace, decimal,
+    deploy_error, game, hex, import_error, io_error, label, parse_id, parse_revision, root_error,
 };
+
+/// One reviewed installation change. `at` is the recorded binding revision the
+/// client last read; a changed row or destination identity is `StalePlan`.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct ReconfigurePreviewArgs {
+    pub installation_id: String,
+    pub at: String,
+    pub destination: ReconfigureDestinationArgs,
+}
+
+impl ReconfigurePreviewArgs {
+    pub(crate) fn destination(&self) -> Result<(ReconfigureKind, Selection), WireError> {
+        let selection = self.destination.selection()?;
+        Ok((self.destination.kind(), selection))
+    }
+}
+
+/// The destination is either the same physical installation under another
+/// locator (`rebind`) or a new path Marduk creates and records (`relocate`).
+#[derive(Deserialize)]
+#[serde(
+    tag = "kind",
+    rename_all = "snake_case",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+pub(crate) enum ReconfigureDestinationArgs {
+    Rebind {
+        #[serde(default)]
+        game_dir: Option<String>,
+        #[serde(default)]
+        selection_id: Option<String>,
+    },
+    Relocate {
+        #[serde(default)]
+        game_dir: Option<String>,
+        #[serde(default)]
+        selection_id: Option<String>,
+    },
+}
+
+impl ReconfigureDestinationArgs {
+    fn kind(&self) -> ReconfigureKind {
+        match self {
+            Self::Rebind { .. } => ReconfigureKind::Rebind,
+            Self::Relocate { .. } => ReconfigureKind::Relocate,
+        }
+    }
+
+    fn selection(&self) -> Result<Selection, WireError> {
+        let (game_dir, selection_id) = match self {
+            Self::Rebind {
+                game_dir,
+                selection_id,
+            }
+            | Self::Relocate {
+                game_dir,
+                selection_id,
+            } => (game_dir, selection_id),
+        };
+        match (game_dir, selection_id) {
+            (Some(path), None) if !path.is_empty() => Ok(Selection::CliPath(PathBuf::from(path))),
+            // A relocation target does not exist yet, so it can never be an
+            // already-bound installation handle.
+            (None, Some(id)) if matches!(self, Self::Rebind { .. }) => {
+                Ok(Selection::Desktop(SelectionId::parse(id)?))
+            }
+            _ => Err(WireError::new(Code::InvalidRequest)),
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct ReconfigureApplyArgs {
+    pub installation_id: String,
+    pub plan_id: String,
+}
+
+fn reconfigure_unavailable() -> WireError {
+    WireError::with_message(
+        Code::MissingPrerequisite,
+        "installation reconfiguration is not implemented",
+    )
+}
 
 impl Workspace {
     pub(crate) fn setup(
@@ -184,9 +271,37 @@ impl Workspace {
                 selected: record.selected,
                 target,
                 settings,
+                revision: hex(&record.revision),
             });
         }
         Ok(listed)
+    }
+
+    /// Review one installation change against the exact recorded binding.
+    ///
+    /// A rebind must resolve to the same game/data identities as the record and
+    /// never moves bytes. A relocation copies into a new owned destination and
+    /// publishes the record last; the source stays usable until separate
+    /// cleanup. Active deployment, unfinished recovery or an unresolved launch
+    /// refuses with the recorded Restore/Recover step named.
+    pub(crate) fn reconfigure_preview(
+        &mut self,
+        args: ReconfigurePreviewArgs,
+    ) -> Result<ReconfigurePreview, WireError> {
+        let _ = parse_id(&args.installation_id)?;
+        let _ = parse_revision(&args.at)?;
+        let _ = args.destination()?;
+        Err(reconfigure_unavailable())
+    }
+
+    /// Apply the one reviewed installation change.
+    pub(crate) fn reconfigure_apply(
+        &mut self,
+        args: ReconfigureApplyArgs,
+    ) -> Result<ReconfigureResult, WireError> {
+        let _ = parse_id(&args.installation_id)?;
+        let _ = parse_id(&args.plan_id)?;
+        Err(reconfigure_unavailable())
     }
 
     /// Change only the selected registration. The record's files and journal

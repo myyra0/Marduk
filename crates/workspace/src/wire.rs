@@ -19,6 +19,8 @@ pub enum Op {
     ScanInstallations,
     ListInstallations,
     SelectInstallation,
+    GameReconfigurePreview,
+    GameReconfigureApply,
     ImportPreview,
     ImportApply,
     ReinstallPreview,
@@ -361,6 +363,62 @@ pub struct ListedInstallation {
     pub selected: bool,
     pub target: Availability,
     pub settings: Availability,
+    /// Opaque revision of the recorded binding; pass it as `at` to a
+    /// reconfiguration review.
+    pub revision: String,
+}
+
+/// The reviewed installation change. A rebind resolves to the same physical
+/// game/data pair and never moves bytes; a relocation copies into a new owned
+/// destination and publishes the record last.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReconfigureKind {
+    Rebind,
+    Relocate,
+}
+
+/// The exact reviewed source tree a relocation copies. `sha256` is the
+/// lowercase digest over the manifest entries sorted by path; apply refuses
+/// when the source or destination no longer matches it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReconfigureManifest {
+    pub files: usize,
+    pub bytes: u64,
+    pub sha256: String,
+}
+
+/// One reviewed installation change. Preview binds the recorded binding and
+/// the destination identity; apply is bound to this exact review.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReconfigurePreview {
+    pub id: String,
+    pub installation_id: String,
+    /// The recorded binding revision this review was made against.
+    pub at: String,
+    pub kind: ReconfigureKind,
+    pub current_label: String,
+    pub destination_label: String,
+    pub game_key: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub manifest: Option<ReconfigureManifest>,
+    /// A relocation never removes the accepted source; cleanup is separate.
+    pub source_kept: bool,
+}
+
+/// The record after publication, with the revision a later review must use.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReconfigureResult {
+    pub installation_id: String,
+    pub at: String,
+    pub kind: ReconfigureKind,
+    pub label: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub manifest: Option<ReconfigureManifest>,
+    pub source_kept: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

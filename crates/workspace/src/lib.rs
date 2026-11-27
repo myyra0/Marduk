@@ -434,6 +434,14 @@ impl Workspace {
                 let status = self.status_from(Some(selected))?;
                 self.status_value(status)
             }
+            Op::GameReconfigurePreview => {
+                let args: installations::ReconfigurePreviewArgs = decode(request.args)?;
+                Ok(json(self.reconfigure_preview(args)?)?)
+            }
+            Op::GameReconfigureApply => {
+                let args: installations::ReconfigureApplyArgs = decode(request.args)?;
+                Ok(json(self.reconfigure_apply(args)?)?)
+            }
             Op::ImportPreview => {
                 let args: ImportPreviewArgs = decode(request.args)?;
                 Ok(json(self.import_preview(
@@ -1684,6 +1692,7 @@ mod wire_fixture {
                     available: true,
                     blocker: None,
                 },
+                revision: "00".repeat(32),
             },
             ListedInstallation {
                 id: LARGE_G.to_owned(),
@@ -1698,6 +1707,7 @@ mod wire_fixture {
                     available: true,
                     blocker: None,
                 },
+                revision: "11".repeat(32),
             },
         ]
     }

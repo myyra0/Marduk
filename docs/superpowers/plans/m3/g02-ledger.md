@@ -6,6 +6,7 @@ Progress and rulings only. Proof lives in the frozen tests and the linked
 | Task | Status | Predecessor | Oracle | Worker | Verification |
 |---|---|---|---|---|---|
 | G02.1 | Accepted (`2883e0a` review fixes; `704ff7e` empty-executable fix) | `0dbd9f4` | `579a979` `test: freeze local game definitions` sha256 `28d5c274…f280fcff`; `576f05c` `test: pin strict definition refusals`; `a5e91f3` `test: cover definition route and token edges` sha256 `5dca38f7…2fbce91` | `opencode-go/deepseek-v4.1-flash#high` (`a43fa8a` implementation, `2883e0a` review fixes, `704ff7e` closure) | `crates/games/tests/local_definitions.rs`; `crates/games/tests/local_definitions_strict.rs` |
+| G02.2 | Oracle frozen (`test: freeze installation reconfiguration`); worker pending | `97e643a` | `test: freeze installation reconfiguration`; `crates/workspace/tests/local_reconfigure.rs` | pending | `cargo test -p marduk-workspace --locked --test local_reconfigure --test m2_discovery`; `m3_multi_root`, `m2_settings` |
 
 ## G02.1 review outcome and residuals
 
@@ -32,7 +33,6 @@ Progress and rulings only. Proof lives in the frozen tests and the linked
 - Accepted after independent review (closure review: no blocking findings).
 
 ## G02.1 dependency decision
-
 `marduk-games` uses the versions already locked by `marduk-workspace`:
 `serde = 1.0.229` with `derive` and `serde_json = 1.0.154`. The lock file gains
 only `marduk-games` dependency edges; no package or version is added. A strict
@@ -65,3 +65,76 @@ workspace already ships this stack for typed wire data.
 - The legacy share-code encoder and repository loader are not part of G02.1;
   G02.1 accepts only a typed local document. Remote catalogs remain M4-G01 and
   share codes are not carried into the new format.
+
+## G02.2 frozen oracle
+
+- `crates/workspace/tests/local_reconfigure.rs` freezes the public routes
+  `game_reconfigure_preview` / `game_reconfigure_apply` through
+  `crates/workspace/src/installations.rs`, `wire.rs` and `requests.rs`.
+- A reviewed plan binds the recorded installation revision (`at`, the
+  `revision` token on `list_installations`) and the destination role
+  identities. A rebind must resolve to the same game/data identities and never
+  moves bytes; a relocation resolves to a new owned destination. The stable
+  installation ID survives both.
+- `config_only_rebind_keeps_stable_id`, `relocate_keeps_stable_id_and_preserves_source`,
+  `reconfigure_refuses_active_restore_binding`,
+  `reconfigure_refuses_unfinished_recovery`,
+  `reconfigure_refuses_unresolved_launch`, `default_path_changes_future_only`,
+  `apply_refuses_work_recorded_after_preview`, `stale_plan_writes_nothing`,
+  `rebind_refuses_a_different_installation`,
+  `relocate_refuses_an_existing_target`,
+  `purpose_installations_are_still_bound_by_picker` and
+  `invalid_reconfigure_shapes_are_invalid_request`.
+- Refusal order frozen by the oracle: an active deployment is
+  `ActiveDeployment` and its message contains `Recorded Restore`; a pending
+  operation or unresolved launch is `Busy`, and the message contains `Recover`
+  or `launch`. A changed record or destination identity is `StalePlan`; a
+  rebind to a different physical installation is `TargetUnavailable`; a
+  non-empty relocation destination is `TargetCollision`. No refusal writes.
+- A relocation stages an exact manifest (`files`, `bytes`, `sha256`), copies
+  into the destination, verifies the destination manifest, and updates the one
+  `installations` row last. The source is kept (`sourceKept: true`); a cut after
+  the copy leaves the recorded source usable and the destination is never
+  adopted or renamed by recovery.
+- A no-op rebind to the recorded root is a valid review and keeps the revision.
+  The destination is a client-named path for a relocation (it does not exist
+  yet) and a path or installation picker handle for a rebind.
+- Storage adds the installation revision token and an
+  `installation_revision(id)` read. No schema migration: the token hashes the
+  exact stored binding columns and excludes the selection bit.
+
+## G02.2 legacy behaviour adapted
+
+- The legacy instance record keeps per-instance game, prefix and staging paths
+  in a `paths.json` document, separate from a single stable instance identity;
+  G02.2 keeps the stable ID and makes every path change a reviewed plan against
+  that record instead of an in-place settings edit.
+- Legacy reconfigure refuses while a deployment is active and asks for the
+  recorded restore first; G02.2 freezes the same refusal for an active
+  generation, a pending recovery and an unresolved launch.
+- Legacy stages a configuration/migration copy, validates the target root
+  (symlink, overlap and availability checks), then writes the path setting.
+  G02.2 adapts that to a checked copy of the installation tree, an exact
+  manifest comparison, and one durable pointer update last; the old source is
+  kept.
+- `config_paths.py` keeps a default staging root for newly added games while an
+  existing game keeps its recorded root. G02.2 freezes the same rule for
+  discovery: a changed default/discovery path only changes future candidates
+  and never rewrites a registered installation.
+
+## G02.2 residuals and worker notes
+
+- Explicit source cleanup after a successful relocation is not in this packet:
+  apply reports `sourceKept: true` and leaves the old tree. A cleanup request
+  needs its own review and ownership proof.
+- The relocation copy must not publish an owner marker copied from the source;
+  an inactive or stale marker is not permission to adopt the destination.
+- The worker must add the transactional journal update (revision check plus
+  pending/active lease check in one immediate transaction) and the private-view
+  query for unresolved launches. A failed or cut relocation leaves any partial
+  destination unadopted; a fresh preview against it is `TargetCollision`.
+- `list_installations` still exposes no locator: tests prove the recorded root
+  through availability and the display label only, per the existing locator
+  wire rule.
+- Discovery roots are a client input in G02.2 (the proof seam supplies them).
+  Persisting a user default belongs to the G02.3 onboarding/settings task.

@@ -60,6 +60,26 @@ impl Request {
         }
     }
 
+    /// Review a configuration-only rebind or a relocation. `destination` uses
+    /// the shared `{kind, gameDir | selectionId}` shape.
+    pub fn game_reconfigure_preview(installation_id: &str, at: &str, destination: Value) -> Self {
+        Self {
+            op: Op::GameReconfigurePreview,
+            args: json!({
+                "installationId": installation_id,
+                "at": at,
+                "destination": destination,
+            }),
+        }
+    }
+
+    pub fn game_reconfigure_apply(installation_id: &str, plan_id: &str) -> Self {
+        Self {
+            op: Op::GameReconfigureApply,
+            args: json!({ "installationId": installation_id, "planId": plan_id }),
+        }
+    }
+
     pub fn list_profiles(installation_id: &str) -> Self {
         Self {
             op: Op::ListProfiles,
