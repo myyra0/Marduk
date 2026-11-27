@@ -221,3 +221,30 @@ real Steam library or installed tool; those rows stay open.
 previously mis-argued `test_file_operations_x86.exe` probe did not stop the crash. The packaged route
 cases above are unaffected and stay green. This is recorded as a candidate USVFS/runtime issue for X05;
 it is not a passing route, a backend change or a reason to add a fallback.
+
+## X03 named deployment-root effects
+
+Tested at code HEAD `d7df66fc14b3159df76a0dd269ae0436fa8205fd` (a following commit changes only a
+test comment). Schema v12 adds `game_root` to the operation journal; a populated v11 fixture upgrades
+transactionally and keeps its rows and encodings.
+
+Linux Btrfs (`TMPDIR` on the repository volume):
+
+| Command | Result |
+|---|---|
+| `cargo test -p marduk-workspace --locked --test m3_multi_root` | 4 passed; sole-marker retain cut rolls back, restores original bytes/inode, no pending/active state |
+| `cargo test -p marduk-workspace --locked --test physical_hardlink -- --ignored` | 15 passed, including `missing_layout_marker_refuses_new_preview_and_unclaimed_apply` |
+| `cargo test -p marduk-workspace --locked --test recovery_route -- --ignored` | 2 passed |
+| `cargo test --workspace --locked --no-fail-fast` | exit 0, no failures |
+
+Windows VM (`win10-ltsc`, packaged USVFS artifacts, root disk free at the end):
+
+| Command | Result |
+|---|---|
+| `cargo test -p marduk-workspace --locked --test m3_multi_root -- --include-ignored` | exit 0; 3 passed, including `windows_native_resolve_target_refuses_game_root`; Linux rows gated out |
+| `cargo test --workspace --locked --no-fail-fast` | exit 0; 94 suites, 550 passed, 0 failed, 37 ignored; v11→v12 migration row passed |
+| `cargo test --manifest-path app\src-tauri\Cargo.toml --locked` | exit 0; 8 passed |
+| `cargo test -p marduk-workspace --locked --test client_modes --test private_windows -- --ignored` | exit 0; `private_windows` 11 passed in 22.61 s |
+
+Not run: a real installed game, Steam library or tool; the D-15 empty-directory cleanup (still the
+accepted directory-only residual); Windows runtime beyond the checks above.
