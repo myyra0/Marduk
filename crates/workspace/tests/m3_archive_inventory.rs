@@ -7,7 +7,7 @@
 #[allow(dead_code)]
 mod archive_fixture;
 
-use marduk_archive::M1_ZIP_LIMITS;
+use marduk_archive::{ArchiveLimits, M1_ZIP_LIMITS};
 use marduk_core::{
     ids::{MemberId, ModId, ProfileId, ProfileRevision},
     profiles::{ProfileMember, ProfileSnapshot},
@@ -175,6 +175,49 @@ fn unsupported_and_corrupt_archives_do_not_abort_the_inventory() {
         inventory.diagnostics[1].reason,
         ArchiveDiagnosticReason::Corrupt
     );
+}
+
+#[test]
+fn unsupported_member_and_limits_are_distinct() {
+    let good = archive_fixture::bsa105(archive_fixture::BSA_LZ4);
+    let unsupported = archive_fixture::dx10_texture(98, 0, 8);
+    let inventory = game_archive_inventory(
+        &[
+            source("Texture.ba2", &unsupported),
+            source("Good.bsa", &good),
+            source("Truncated.bsa", &good[..64]),
+        ],
+        M1_ZIP_LIMITS,
+    );
+    let limited = game_archive_inventory(
+        &[source("Limited.bsa", &good)],
+        ArchiveLimits {
+            max_entries: 0,
+            ..M1_ZIP_LIMITS
+        },
+    );
+
+    assert_eq!(
+        inventory
+            .diagnostics
+            .iter()
+            .chain(&limited.diagnostics)
+            .map(|diagnostic| (
+                diagnostic.archive.relative.as_str(),
+                format!("{:?}", diagnostic.reason)
+            ))
+            .collect::<Vec<_>>(),
+        [
+            ("Texture.ba2", "Unsupported".to_owned()),
+            ("Truncated.bsa", "Corrupt".to_owned()),
+            ("Limited.bsa", "LimitExceeded".to_owned())
+        ]
+    );
+    assert_eq!(inventory.archives.len(), 1);
+    assert_eq!(inventory.archives[0].archive.relative.as_str(), "Good.bsa");
+    assert_eq!(inventory.entries.len(), 1);
+    assert!(limited.archives.is_empty());
+    assert!(limited.entries.is_empty());
 }
 
 #[test]

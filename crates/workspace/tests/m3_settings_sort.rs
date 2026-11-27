@@ -374,6 +374,17 @@ fn sorted_output_keeps_explicit_off_and_implicit_rows() {
 
     let applied = fixture.apply(&[rule("A.esp", "Z.esp")], &proposal);
     assert!(applied.is_ok(), "apply refused: {applied:?}");
+    let applied = applied.unwrap();
+    assert_eq!(
+        applied
+            .profile
+            .iter()
+            .filter(|entry| !entry.implicit)
+            .map(|entry| row(&entry.name, entry.enabled))
+            .collect::<Vec<_>>(),
+        proposal.entries
+    );
+    assert_eq!(applied.at, fixture.proposal(&[]).profile_token);
     assert_eq!(
         fixture.loadorder(),
         b"*A.esp\nOff.esp\n*Z.esp\n".to_vec(),
@@ -414,6 +425,87 @@ fn rule_cannot_move_a_regular_plugin_above_a_master() {
     assert!(applied.is_ok(), "apply refused: {applied:?}");
     assert_eq!(fixture.loadorder(), b"*Master.esm\n*Regular.esp\n");
     assert_eq!(fs::read(fixture.live_plugins()).unwrap(), live_before);
+}
+
+#[test]
+fn esl_flagged_esp_matches_writer_grouping() {
+    let mut fixture = Fixture::new();
+    fixture.import_plugins(&[
+        ("FlaggedLight.esp", plugin(0x200, &[])),
+        ("Native.esl", plugin(0, &[])),
+        ("Regular.esp", plugin(0, &[])),
+    ]);
+    fixture.write_loadorder("*Regular.esp\n*FlaggedLight.esp\n*Native.esl\n");
+    fs::write(fixture.live_plugins(), b"*Live.esp\n").unwrap();
+
+    let proposal = fixture.proposal(&[]);
+    assert!(proposal.diagnostics.is_empty());
+    assert_eq!(
+        proposal.entries,
+        [
+            row("Native.esl", true),
+            row("Regular.esp", true),
+            row("FlaggedLight.esp", true)
+        ]
+    );
+
+    let applied = fixture.apply(&[], &proposal).unwrap();
+    assert_eq!(
+        fixture.loadorder(),
+        b"*Native.esl\n*Regular.esp\n*FlaggedLight.esp\n"
+    );
+    assert_eq!(
+        applied
+            .profile
+            .iter()
+            .filter(|entry| !entry.implicit)
+            .map(|entry| row(&entry.name, entry.enabled))
+            .collect::<Vec<_>>(),
+        proposal.entries
+    );
+    assert_eq!(applied.profile[0].name, "Skyrim.esm");
+    assert!(applied.profile[0].implicit);
+    assert!(!applied.live.absent);
+    assert_eq!(applied.live.entries.len(), 1);
+    assert_eq!(applied.live.entries[0].name, "Live.esp");
+    assert_eq!(fs::read(fixture.live_plugins()).unwrap(), b"*Live.esp\n");
+}
+
+#[test]
+fn serialized_name_drift_is_refused() {
+    let mut fixture = Fixture::new();
+    fixture.import_plugins(&[(" Light.esp", plugin(0, &[]))]);
+    fixture.write_loadorder("");
+    let before = fixture.loadorder();
+    let live_before = fs::read(fixture.live_plugins()).unwrap();
+
+    let result =
+        fixture
+            .workspace
+            .plugin_sort_proposal(fixture.installation_id, fixture.profile_id, &[]);
+
+    assert!(
+        matches!(&result, Err(error) if error.code == Code::InvalidOrder),
+        "expected proposal InvalidOrder, got {result:?}"
+    );
+    assert_eq!(fixture.loadorder(), before);
+    assert_eq!(fs::read(fixture.live_plugins()).unwrap(), live_before);
+}
+
+#[test]
+fn apply_fails_before_writing_when_live_list_is_malformed() {
+    let mut fixture = Fixture::new();
+    fixture.import_plugins(&[("Z.esp", plugin(0, &[])), ("A.esp", plugin(0, &[]))]);
+    fixture.write_loadorder("*Z.esp\n*A.esp\n");
+    let before = fixture.loadorder();
+    let rules = [rule("A.esp", "Z.esp")];
+    let proposal = fixture.proposal(&rules);
+    fs::write(fixture.live_plugins(), b"*A.esp\n*A.esp\n").unwrap();
+
+    let result = fixture.apply(&rules, &proposal);
+
+    assert_eq!(fixture.loadorder(), before, "refusal wrote loadorder.txt");
+    assert!(result.is_err(), "malformed live list accepted: {result:?}");
 }
 
 #[test]

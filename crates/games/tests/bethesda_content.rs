@@ -487,6 +487,38 @@ fn cross_group_rule_is_clamped_to_master_order() {
 }
 
 #[test]
+fn esl_flagged_esp_is_regular_in_grouping() {
+    let plugins = mod_plugins(&[
+        ("Regular.esp", 0, &[]),
+        ("FlaggedLight.esp", 0x200, &[]),
+        ("Base.esm", 0, &[]),
+        ("Native.esl", 0, &[]),
+    ]);
+    let implicit = implicit_plugins(b"").unwrap();
+    let expected =
+        parse_loadorder(b"*Base.esm\n*Native.esl\n*Regular.esp\n*FlaggedLight.esp\n").unwrap();
+
+    assert_eq!(propose_order(&[], &plugins, &implicit, &[]), Ok(expected));
+}
+
+#[test]
+fn esl_before_esm_rule_is_representable() {
+    let plugins = mod_plugins(&[("Light.esl", 0, &[]), ("Base.esm", 0, &[])]);
+    let implicit = implicit_plugins(b"").unwrap();
+    let current = parse_loadorder(b"*Base.esm\n*Light.esl\n").unwrap();
+    let expected = parse_loadorder(b"*Light.esl\n*Base.esm\n").unwrap();
+    let rules = [OrderRule {
+        before: "Light.esl".to_owned(),
+        after: "Base.esm".to_owned(),
+    }];
+
+    assert_eq!(
+        propose_order(&current, &plugins, &implicit, &rules),
+        Ok(expected)
+    );
+}
+
+#[test]
 fn selected_variant_implicit_entry_is_not_proposed_as_a_mod() {
     let plugins = mod_plugins(&[("Creation.esl", 0x200, &[])]);
     let current = parse_loadorder(b"Creation.esl\n").unwrap();
