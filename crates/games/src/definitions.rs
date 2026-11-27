@@ -285,7 +285,8 @@ pub enum DefinitionError {
     UnknownField,
     /// A revision this build does not understand.
     UnknownRevision,
-    /// Two registered documents declare the same stable key.
+    /// Two registered documents declare the same stable key, or a local
+    /// document reuses a built-in key.
     DuplicateKey,
     /// A declared root or executable is absolute.
     AbsolutePath,
@@ -426,6 +427,9 @@ fn validate_executable(value: &str, target: TargetRoute) -> Result<(), Definitio
     // `C:\Windows\cmd.exe`, reports `EmbeddedCommand` rather than
     // `AbsolutePath`.
     let name = executable_component(value);
+    if name.is_empty() {
+        return Err(DefinitionError::InvalidPath);
+    }
     let refused = name.contains(':')
         || REFUSED_EXECUTABLE_NAMES.contains(&name.as_str())
         || name
@@ -446,8 +450,7 @@ fn validate_executable(value: &str, target: TargetRoute) -> Result<(), Definitio
     Ok(())
 }
 
-/// One opaque identity token: bounded, portable and incapable of carrying a
-/// scheme, a path or a Windows drive or stream separator.
+/// One identity token: an opaque, bounded label, never a path or a transport.
 fn validate_store(store: &StoreId) -> Result<(), DefinitionError> {
     let id = store.id.as_bytes();
     let valid = (1..=64).contains(&id.len())

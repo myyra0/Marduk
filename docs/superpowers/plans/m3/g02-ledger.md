@@ -5,7 +5,30 @@ Progress and rulings only. Proof lives in the frozen tests and the linked
 
 | Task | Status | Predecessor | Oracle | Worker | Verification |
 |---|---|---|---|---|---|
-| G02.1 | Oracle frozen, implementation pending | `0dbd9f4` | `test: freeze local game definitions` (parent `0dbd9f4`) | not dispatched | `crates/games/tests/local_definitions.rs`; expected assertion-red |
+| G02.1 | Implemented; accepted pending final review (`2883e0a`, empty-executable fix in `fix: refuse empty definition executables`) | `0dbd9f4` | `579a979` `test: freeze local game definitions` sha256 `28d5c274…f280fcff`; `576f05c` `test: pin strict definition refusals`; `a5e91f3` `test: cover definition route and token edges` sha256 `5dca38f7…2fbce91` | `opencode-go/deepseek-v4.1-flash#high` (`a43fa8a` implementation, `2883e0a` review fixes, follow-up fix) | `crates/games/tests/local_definitions.rs`; `crates/games/tests/local_definitions_strict.rs` |
+
+## G02.1 review outcome and residuals
+
+- Review fixes in `2883e0a`: executable name policy runs before absolute-path
+  refusal, so an absolute interpreter reports `EmbeddedCommand`; declared paths
+  delegate to `RelativePath::parse`; store IDs are identity tokens; a local key
+  may not shadow a built-in; a refused document leaves the registry unchanged.
+- Follow-up fix: an empty final executable component (`""`, `" "`, `"bin/"`,
+  `"."`) is `InvalidPath` before the Windows `.exe` rule, so a malformed path is
+  not mislabelled as an embedded command.
+- Oracle hash: see the table above. This ledger stays progress and rulings only;
+  the frozen tests are the proof.
+- Store-id residual: `...` and leading/trailing dots are accepted as identity
+  tokens. They only become a filesystem concern if a consumer uses an ID as a
+  filename; no G02.1 consumer does.
+- Native limitation: a bare interpreter name such as `bash` is allowed because a
+  definition carries no argv channel to pass it a payload. The native route
+  refuses known interpreter names and script/library extensions, not the
+  absence of arguments.
+- Native limitation: only the executable's final component is normalized and
+  checked. Non-final components are not `RelativePath`-validated, but the
+  executable resolves only beneath the installation root.
+- Final independent review is pending; no reviewer verdict is recorded here.
 
 ## G02.1 dependency decision
 

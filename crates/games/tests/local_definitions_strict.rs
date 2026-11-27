@@ -1,4 +1,4 @@
-use marduk_games::{definition, DefinitionError, DefinitionRegistry, DefinitionSource};
+use marduk_games::{DefinitionError, DefinitionRegistry, DefinitionSource, definition};
 
 const BASE_DOCUMENT: &str = r#"{
   "schema": 1,
