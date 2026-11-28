@@ -602,11 +602,22 @@ fn missing_masters_and_cycles_block_apply() {
     );
 }
 
-/// A reviewed regular plugin with one trailing record after the TES4 body, so
-/// the edit must preserve bytes beyond the header record as well.
+/// A reviewed regular plugin with a readable TES4 header and no records, so its
+/// FormID set is empty and positively eligible for the flag change.
 fn reviewed_plugin(flags: u32) -> Vec<u8> {
-    let mut bytes = tes4(flags, &["Skyrim.esm"]);
-    bytes.extend_from_slice(b"GRUPtrailing-record");
+    tes4(flags, &[])
+}
+
+/// One minimal record with a local FormID, for eligibility checks.
+fn record(form_id: u32, data: &[u8]) -> Vec<u8> {
+    let mut bytes = b"WEAP".to_vec();
+    bytes.extend_from_slice(&(data.len() as u32).to_le_bytes());
+    bytes.extend_from_slice(&0u32.to_le_bytes());
+    bytes.extend_from_slice(&form_id.to_le_bytes());
+    bytes.extend_from_slice(&0u32.to_le_bytes());
+    bytes.extend_from_slice(&0u16.to_le_bytes());
+    bytes.extend_from_slice(&0u16.to_le_bytes());
+    bytes.extend_from_slice(data);
     bytes
 }
 
@@ -687,6 +698,31 @@ fn esl_flag_edit_skips_ineligible_and_unsupported_flags() {
     assert_eq!(
         outcome("Truncated.esp", b"TES4", ESL_FLAG, true),
         FlagEdit::Skip(FlagSkip::UnreadableHeader)
+    );
+
+    // A readable header is not proof of light compatibility: the record set is
+    // parsed and every local FormID must sit in the supported light range.
+    let mut supported = tes4(0, &["Skyrim.esm"]);
+    supported.extend(record(0x800, b"payload"));
+    assert!(matches!(
+        outcome("Supported.esp", &supported, ESL_FLAG, true),
+        FlagEdit::Edit { .. }
+    ));
+
+    let mut out_of_range = tes4(0, &["Skyrim.esm"]);
+    out_of_range.extend(record(0x1000, b""));
+    assert_eq!(
+        outcome("High.esp", &out_of_range, ESL_FLAG, true),
+        FlagEdit::Skip(FlagSkip::EligibilityUnavailable),
+        "a local FormID outside the light range is not positively eligible"
+    );
+
+    let mut unparsed = tes4(0, &["Skyrim.esm"]);
+    unparsed.extend_from_slice(b"short");
+    assert_eq!(
+        outcome("Unparsed.esp", &unparsed, ESL_FLAG, true),
+        FlagEdit::Skip(FlagSkip::EligibilityUnavailable),
+        "records that cannot be walked are not positively eligible"
     );
 }
 

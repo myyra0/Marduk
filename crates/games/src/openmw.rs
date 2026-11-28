@@ -201,6 +201,8 @@ mod tests {
             "Scripts.omwscripts",
             "Grass.esp/Other.esp",
             "Grass\\Other.esp",
+            "C:\\Grass.esp",
+            "Grass:Stream.esp",
             "Grass\n.esp",
             "Grass\t.esp",
             "Grass\u{7f}.esp",

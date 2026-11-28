@@ -24,6 +24,15 @@ use serde_json::json;
 use support::{Fixture, expect_ok, sha256_hex};
 use zip_fixture::{ClassicZip, Record};
 
+/// Serialized operation lanes share process-wide state; one case at a time
+/// keeps the default harness from racing into `Busy`.
+fn serial() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: std::sync::OnceLock<std::sync::Mutex<()>> = std::sync::OnceLock::new();
+    LOCK.get_or_init(|| std::sync::Mutex::new(()))
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner())
+}
+
 fn plugin(flags: u32, trailing: &[u8]) -> Vec<u8> {
     let mut data = b"MAST".to_vec();
     data.extend_from_slice(&11u16.to_le_bytes());
@@ -40,6 +49,19 @@ fn plugin(flags: u32, trailing: &[u8]) -> Vec<u8> {
 
 fn flags(bytes: &[u8]) -> u32 {
     u32::from_le_bytes(bytes[8..12].try_into().unwrap())
+}
+
+/// A plugin whose single record carries `form_id` as its local FormID.
+fn with_record(flags: u32, form_id: u32) -> Vec<u8> {
+    let mut bytes = plugin(flags, b"");
+    bytes.extend_from_slice(b"WEAP");
+    bytes.extend_from_slice(&0u32.to_le_bytes());
+    bytes.extend_from_slice(&0u32.to_le_bytes());
+    bytes.extend_from_slice(&form_id.to_le_bytes());
+    bytes.extend_from_slice(&0u32.to_le_bytes());
+    bytes.extend_from_slice(&0u16.to_le_bytes());
+    bytes.extend_from_slice(&0u16.to_le_bytes());
+    bytes
 }
 
 struct Content {
@@ -193,12 +215,14 @@ fn journal_counts(app: &Path) -> (i64, i64) {
 
 #[test]
 fn content_edits_reject_unsupported_flags_and_show_skipped_items() {
+    let _serial = serial();
     let mut library = Content::new();
     let eligible = plugin(0, b"");
     let shared = plugin(0, b"");
     let light = plugin(0x200, b"");
     let other = plugin(0, b"");
     let broken = b"not a TES4 plugin record at all".to_vec();
+    let high = with_record(0, 0x1000);
     library.import(
         "Lower",
         &[
@@ -207,6 +231,7 @@ fn content_edits_reject_unsupported_flags_and_show_skipped_items() {
             ("Light.esl", light.as_slice()),
             ("Other.esp", other.as_slice()),
             ("Broken.esp", broken.as_slice()),
+            ("High.esp", high.as_slice()),
         ],
     );
     library.import("Upper", &[("Shared.esp", shared.as_slice())]);
@@ -220,6 +245,7 @@ fn content_edits_reject_unsupported_flags_and_show_skipped_items() {
     let light_file = winner(row(&view, "Light.esl"));
     let other_file = winner(row(&view, "Other.esp"));
     let broken_file = winner(row(&view, "Broken.esp"));
+    let high_file = winner(row(&view, "High.esp"));
 
     let edits = vec![
         ContentEdit::SetFlag {
@@ -244,6 +270,11 @@ fn content_edits_reject_unsupported_flags_and_show_skipped_items() {
         },
         ContentEdit::SetFlag {
             target: library.target(&broken_file),
+            flag: 0x200,
+            enabled: true,
+        },
+        ContentEdit::SetFlag {
+            target: library.target(&high_file),
             flag: 0x200,
             enabled: true,
         },
@@ -272,7 +303,8 @@ fn content_edits_reject_unsupported_flags_and_show_skipped_items() {
             "Shared.esp",
             "Light.esl",
             "Other.esp",
-            "Broken.esp"
+            "Broken.esp",
+            "High.esp"
         ],
         "one item per request entry, in request order"
     );
@@ -295,6 +327,9 @@ fn content_edits_reject_unsupported_flags_and_show_skipped_items() {
             },
             ContentEditDisposition::Skipped {
                 reason: ContentEditSkip::UnreadableHeader
+            },
+            ContentEditDisposition::Skipped {
+                reason: ContentEditSkip::EligibilityUnavailable
             },
         ],
         "ineligible candidates are skipped with their reason, never repaired"
@@ -320,6 +355,7 @@ fn content_edits_reject_unsupported_flags_and_show_skipped_items() {
         (&light_file, &light),
         (&other_file, &other),
         (&broken_file, &broken),
+        (&high_file, &high),
     ] {
         assert_eq!(
             &library.bytes(file),
@@ -438,31 +474,12 @@ fn run_cut(test: &str, app: &Path, point: &str, request: &ContentEditPreviewRequ
             "MARDUK_TEST_CONTENT_EDIT_REQUEST",
             serde_json::to_string(request).unwrap(),
         );
-    isolate_child(&mut command);
     command.output().unwrap()
 }
 
-/// A fork copies every open descriptor, and a copied writer-guard descriptor
-/// keeps its `flock` until the child execs. Closing the inherited descriptors
-/// first keeps this child from holding another test's lock for that window.
-#[cfg(target_os = "linux")]
-fn isolate_child(command: &mut Command) {
-    use std::os::unix::process::CommandExt;
-    // SAFETY: the closure runs in the forked child before `exec` and only calls
-    // async-signal-safe `close_range`.
-    unsafe {
-        command.pre_exec(|| {
-            libc::close_range(3, u32::MAX, 0);
-            Ok(())
-        });
-    }
-}
-
-#[cfg(not(target_os = "linux"))]
-fn isolate_child(_: &mut Command) {}
-
 #[test]
 fn content_edit_restores_after_interruption() {
+    let _serial = serial();
     cut_child();
     let mut library = Content::new();
     let original = plugin(0, b"");
@@ -567,12 +584,17 @@ fn content_edit_leaves_other_mods_and_profiles_unchanged() {
         json!({ "profileId": library.profile, "name": "Copy" }),
     ));
     let copy = copied["profile"]["id"].as_str().unwrap().to_owned();
+    // The copy references the same mod folders, so every plugin imported before
+    // it is shared. A later import belongs to the reviewed profile alone and is
+    // the only candidate this edit may rewrite.
+    let solo = plugin(0, b"");
+    library.import("Solo", &[("Solo.esp", solo.as_slice())]);
 
     let view = library.index();
     let alpha_file = winner(row(&view, "Alpha.esp"));
     let shared_row = row(&view, "Shared.esp");
     let shared_winner = winner(shared_row);
-    let shared_sibling = sibling(shared_row, &shared_winner);
+    let solo_file = winner(row(&view, "Solo.esp"));
     let copy_before = library.index_for(&copy);
     let mods_before = tree(&library.fixture.app.join("mods"));
     let profiles_before = tree(&library.fixture.app.join("profiles"));
@@ -582,14 +604,43 @@ fn content_edit_leaves_other_mods_and_profiles_unchanged() {
         .workspace
         .content_edit_preview(ContentEditPreviewRequest {
             scope: view.scope.clone(),
-            edits: vec![ContentEdit::SetFlag {
-                target: library.target(&alpha_file),
-                flag: 0x200,
-                enabled: true,
-            }],
+            edits: vec![
+                ContentEdit::SetFlag {
+                    target: library.target(&alpha_file),
+                    flag: 0x200,
+                    enabled: true,
+                },
+                ContentEdit::SetFlag {
+                    target: library.target(&shared_winner),
+                    flag: 0x200,
+                    enabled: true,
+                },
+                ContentEdit::SetFlag {
+                    target: library.target(&solo_file),
+                    flag: 0x200,
+                    enabled: true,
+                },
+            ],
         })
         .expect("preview");
-    library
+    assert_eq!(
+        preview
+            .items
+            .iter()
+            .map(|item| item.disposition.clone())
+            .collect::<Vec<_>>(),
+        [
+            ContentEditDisposition::Skipped {
+                reason: ContentEditSkip::Shared
+            },
+            ContentEditDisposition::Skipped {
+                reason: ContentEditSkip::Shared
+            },
+            ContentEditDisposition::WouldEdit,
+        ],
+        "a mod folder another profile still reads is skipped; a single-profile candidate is edited"
+    );
+    let applied = library
         .fixture
         .workspace
         .content_edit_apply(ContentEditApplyRequest {
@@ -597,25 +648,30 @@ fn content_edit_leaves_other_mods_and_profiles_unchanged() {
             plan_id: preview.plan_id,
         })
         .expect("apply");
+    assert_eq!(applied.items, preview.items);
 
     let mods_after = tree(&library.fixture.app.join("mods"));
     let changed: Vec<&String> = mods_before
         .keys()
         .filter(|key| mods_after.get(*key) != mods_before.get(*key))
         .collect();
-    let expected = format!("{}/Alpha.esp", alpha_file.mod_id);
+    let expected = format!("{}/Solo.esp", solo_file.mod_id);
     assert_eq!(
         changed,
         [&expected],
-        "only the reviewed plugin changed; a same-name sibling and other mods are untouched"
+        "only the single-profile plugin changed; shared and sibling mods are untouched"
     );
+    assert_eq!(
+        library.bytes(&alpha_file),
+        alpha,
+        "a shared plugin was not rewritten"
+    );
+    assert_eq!(library.bytes(&shared_winner), shared);
     assert_eq!(
         tree(&library.fixture.app.join("profiles")),
         profiles_before,
         "no profile document was rewritten"
     );
-    assert_eq!(library.bytes(&shared_winner), shared);
-    assert_eq!(library.bytes(&shared_sibling), shared);
     let copy_after = library.index_for(&copy);
     assert_eq!(
         copy_after
@@ -634,6 +690,7 @@ fn content_edit_leaves_other_mods_and_profiles_unchanged() {
 
 #[test]
 fn content_edit_clears_a_flag_through_preview_and_apply() {
+    let _serial = serial();
     let mut library = Content::new();
     let original = plugin(0x200, b"");
     library.import("Light", &[("Light.esp", original.as_slice())]);
@@ -674,6 +731,7 @@ fn content_edit_clears_a_flag_through_preview_and_apply() {
 
 #[test]
 fn content_edit_preview_refuses_a_foreign_origin() {
+    let _serial = serial();
     let mut library = Content::new();
     let original = plugin(0, b"");
     library.import("Alpha", &[("Alpha.esp", original.as_slice())]);
@@ -730,7 +788,60 @@ fn content_edit_preview_refuses_a_foreign_origin() {
 }
 
 #[test]
+fn content_edit_apply_rechecks_a_newly_shared_origin() {
+    let _serial = serial();
+    let mut library = Content::new();
+    let original = plugin(0, b"");
+    library.import("Alpha", &[("Alpha.esp", original.as_slice())]);
+    let view = library.index();
+    let file = winner(row(&view, "Alpha.esp"));
+    let preview = library
+        .fixture
+        .workspace
+        .content_edit_preview(ContentEditPreviewRequest {
+            scope: view.scope.clone(),
+            edits: vec![ContentEdit::SetFlag {
+                target: library.target(&file),
+                flag: 0x200,
+                enabled: true,
+            }],
+        })
+        .expect("preview");
+    assert_eq!(
+        preview.items[0].disposition,
+        ContentEditDisposition::WouldEdit
+    );
+
+    // A profile created after the review references the same mod folder. Apply
+    // rechecks under the library lock and must not rewrite shared bytes.
+    expect_ok(library.fixture.send(
+        "copy_profile",
+        json!({ "profileId": library.profile, "name": "Copy" }),
+    ));
+    let applied = library
+        .fixture
+        .workspace
+        .content_edit_apply(ContentEditApplyRequest {
+            installation_id: library.installation.clone(),
+            plan_id: preview.plan_id,
+        })
+        .expect("apply");
+    assert_eq!(
+        applied.items[0].disposition,
+        ContentEditDisposition::Skipped {
+            reason: ContentEditSkip::Shared
+        }
+    );
+    assert_eq!(
+        library.bytes(&file),
+        original,
+        "Apply published nothing for a newly shared origin"
+    );
+}
+
+#[test]
 fn openmw_groundcover_is_separate_from_content_and_survives_profile_switch() {
+    let _serial = serial();
     let mut library = Content::new();
     let grass = plugin(0x200, b"");
     let trees = plugin(0, b"");
@@ -850,6 +961,29 @@ fn openmw_groundcover_is_separate_from_content_and_survives_profile_switch() {
         "the first profile keeps its selection across the switch"
     );
 
+    // A profile switch invalidates a review of the profile that is no longer
+    // selected, even when its token still matches.
+    let error = library
+        .fixture
+        .workspace
+        .groundcover_edit(GroundcoverEditRequest {
+            profile_id: other.to_string(),
+            at: other_empty.at.clone(),
+            names: vec!["Other.esp".to_owned()],
+            classified: true,
+        })
+        .expect_err("a non-selected profile is stale");
+    assert_eq!(error.code, Code::StalePlan);
+    assert_eq!(
+        library
+            .fixture
+            .workspace
+            .groundcover_view(other)
+            .expect("the non-selected profile is unchanged"),
+        other_empty,
+        "the stale review wrote nothing"
+    );
+
     // The generated config keeps groundcover entries out of ordinary content.
     let enabled: Vec<String> = ["Morrowind.esm", "Grass.esp", "Trees.omwaddon", "Other.esp"]
         .into_iter()
@@ -928,6 +1062,7 @@ fn openmw_groundcover_is_separate_from_content_and_survives_profile_switch() {
 
 #[test]
 fn groundcover_corrupt_document_is_invalid() {
+    let _serial = serial();
     let mut library = Content::new();
     let profile = library.byte_profile();
     let document = library
@@ -965,4 +1100,45 @@ fn groundcover_corrupt_document_is_invalid() {
         "the malformed document was not rewritten or truncated"
     );
     assert_eq!(tree(&library.fixture.app), before, "nothing was written");
+}
+
+#[test]
+fn groundcover_edit_refuses_a_locked_profile() {
+    let _serial = serial();
+    let mut library = Content::new();
+    let profile = library.byte_profile();
+    let at = expect_ok(
+        library
+            .fixture
+            .send("profile_view", json!({ "profileId": library.profile })),
+    )["profile"]["at"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    expect_ok(library.fixture.send(
+        "edit_profile",
+        json!({
+            "profileId": library.profile,
+            "at": at,
+            "patch": { "locked": true },
+        }),
+    ));
+    let before = tree(&library.fixture.app);
+
+    let error = library
+        .fixture
+        .workspace
+        .groundcover_edit(GroundcoverEditRequest {
+            profile_id: profile.to_string(),
+            at: None,
+            names: vec!["Grass.esp".to_owned()],
+            classified: true,
+        })
+        .expect_err("a locked profile refuses the document write");
+    assert_eq!(error.code, Code::ProfileLocked);
+    assert_eq!(
+        tree(&library.fixture.app),
+        before,
+        "the locked profile was not rewritten"
+    );
 }
