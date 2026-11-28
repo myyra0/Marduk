@@ -6,13 +6,15 @@
 //! workspace [`Envelope`](marduk_workspace::Envelope) and `id` is the same
 //! string, or `null` when the frame itself was rejected.
 //!
-//! Limits are enforced while reading, before any workspace dispatch: at most
+//! Limits are enforced before any workspace dispatch: at most
 //! [`MAX_FRAME_BYTES`] including the newline, at most [`MAX_JSON_DEPTH`]
 //! nested containers and at most [`MAX_ID_BYTES`] UTF-8 bytes in `id`. A line
 //! that exceeds the byte cap is answered once with `InvalidRequest` and ends
 //! the session: resynchronizing would require reading a line with no bound.
 //! Other rejected frames leave the stream aligned, so the next line is read
-//! normally. Fatal I/O ends the session; EOF is a clean close.
+//! normally. Fatal I/O ends the session; EOF is a clean close. Duplicate
+//! envelope keys are refused; duplicate keys inside `request` keep ordinary
+//! last-key-wins JSON parsing.
 //!
 //! Contract: `docs/superpowers/plans/m3/clients-and-acceptance.md` A02.
 
@@ -98,8 +100,9 @@ impl FrameError {
 
 /// Read one bounded line and decode the frame envelope.
 ///
-/// The reader is never asked for more than [`MAX_FRAME_BYTES`] bytes. A
-/// missing trailing newline at EOF is an incomplete frame, not a request.
+/// The reader is asked for at most [`MAX_FRAME_BYTES`] + 1 bytes; the one byte
+/// of headroom classifies a capped line without reading the rest. A missing
+/// trailing newline at EOF is an incomplete frame, not a request.
 pub fn read_frame<R: BufRead>(reader: &mut R) -> std::io::Result<FrameRead> {
     // One byte of headroom distinguishes "exactly at the cap" from "over it"
     // without reading the rest of an unframed line.
