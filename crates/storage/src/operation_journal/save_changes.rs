@@ -100,7 +100,6 @@ pub enum SaveError {
     TargetCollision,
     InvalidPath,
     StalePlan,
-    TargetUnavailable,
     Io,
     Storage,
 }
@@ -156,7 +155,6 @@ struct StepRow {
     published_sha256: Option<[u8; 32]>,
     removed_slot: String,
     status: StepStatus,
-    reason: Option<SaveOutcomeReason>,
 }
 
 impl StepRow {
@@ -251,6 +249,26 @@ fn require_source(row: &StepRow) -> Result<(), SaveError> {
     }
 }
 
+fn directory_matches(path: &Path, expected: &RootIdentity) -> bool {
+    effects::directory_identity(path).is_ok_and(|live| &live == expected)
+}
+
+fn source_directory_matches(row: &StepRow) -> bool {
+    directory_matches(&row.source_directory, &row.source_parent_identity)
+}
+
+/// A Remove has no destination directory; every other kind compares the live
+/// parent with the identity recorded at review.
+fn destination_directory_matches(row: &StepRow) -> bool {
+    match row.destination_directory.as_ref() {
+        None => true,
+        Some(directory) => row
+            .destination_parent_identity
+            .as_ref()
+            .is_some_and(|expected| directory_matches(directory, expected)),
+    }
+}
+
 fn require_destination(row: &StepRow) -> Result<(), SaveError> {
     let directory = row
         .destination_directory
@@ -272,6 +290,18 @@ fn require_destination(row: &StepRow) -> Result<(), SaveError> {
     }
 }
 
+fn prevalidate_row(row: &StepRow) -> Result<(), SaveError> {
+    let live =
+        effects::directory_identity(&row.source_directory).map_err(|_| SaveError::StalePlan)?;
+    if live != row.source_parent_identity || !matches_source(row, &row.source_path())? {
+        return Err(SaveError::StalePlan);
+    }
+    if row.kind != SaveChangeKind::Remove {
+        require_destination(row)?;
+    }
+    Ok(())
+}
+
 /// Revalidate one reviewed plan before any journal row or effect exists.
 pub fn validate_save_plan(steps: &[SavePlanStep]) -> Result<(), SaveError> {
     for step in steps {
@@ -291,16 +321,8 @@ pub fn validate_save_plan(steps: &[SavePlanStep]) -> Result<(), SaveError> {
             published_sha256: None,
             removed_slot: String::new(),
             status: StepStatus::Ready,
-            reason: None,
         };
-        let live =
-            effects::directory_identity(&row.source_directory).map_err(|_| SaveError::StalePlan)?;
-        if live != row.source_parent_identity || !matches_source(&row, &row.source_path())? {
-            return Err(SaveError::StalePlan);
-        }
-        if row.kind != SaveChangeKind::Remove {
-            require_destination(&row)?;
-        }
+        prevalidate_row(&row)?;
     }
     Ok(())
 }
@@ -448,23 +470,37 @@ impl OperationJournal {
             for mut row in rows.into_iter() {
                 let ordinal = row.ordinal;
                 match row.status {
-                    StepStatus::Ready | StepStatus::TargetStaged => {
-                        discard_stage(&row)?;
-                        self.delete_save_step(batch, ordinal)?;
-                    }
                     StepStatus::Done => self.delete_save_step(batch, ordinal)?,
+                    StepStatus::Ready | StepStatus::TargetStaged => {
+                        // Dropping an unpublished row is only safe while both
+                        // reviewed parents are still the recorded directories.
+                        // A mismatch leaves the row for a later open and touches
+                        // no path: the stage may no longer be ours.
+                        if source_directory_matches(&row) && destination_directory_matches(&row) {
+                            discard_stage(&row)?;
+                            self.delete_save_step(batch, ordinal)?;
+                        }
+                    }
                     StepStatus::TargetConfirmed
                     | StepStatus::SourceRemoving
                     | StepStatus::CleanupPending => {
-                        if row.kind != SaveChangeKind::Remove
-                            && !matches_published(
+                        // A Copy's verified target is its whole effect; its
+                        // source is never a cleanup candidate.
+                        let copy = row.kind == SaveChangeKind::Copy;
+                        let directories_match = destination_directory_matches(&row)
+                            && (copy || source_directory_matches(&row));
+                        let target_matches = row.kind == SaveChangeKind::Remove
+                            || matches_published(
                                 &row,
                                 &row.destination_path().ok_or(SaveError::Storage)?,
-                            )?
-                        {
+                            )?;
+                        if !directories_match || !target_matches {
                             row.status = StepStatus::CleanupPending;
-                            row.reason = Some(SaveOutcomeReason::TargetUnavailable);
                             self.settle_save_step(batch, ordinal, &row)?;
+                            continue;
+                        }
+                        if copy {
+                            self.delete_save_step(batch, ordinal)?;
                             continue;
                         }
                         let outcome = cleanup_source(self, batch, ordinal, &mut row, None)?;
@@ -541,7 +577,6 @@ impl OperationJournal {
                     published_sha256: optional_sha(row.11)?,
                     removed_slot: row.12,
                     status,
-                    reason: None,
                 })
             })
             .collect()
@@ -610,17 +645,7 @@ impl OperationJournal {
 fn prevalidate(rows: &[StepRow]) -> Result<(), SaveError> {
     for row in rows {
         match row.status {
-            StepStatus::Ready => {
-                let live = effects::directory_identity(&row.source_directory)
-                    .map_err(|_| SaveError::StalePlan)?;
-                if live != row.source_parent_identity {
-                    return Err(SaveError::StalePlan);
-                }
-                require_source(row)?;
-                if row.kind != SaveChangeKind::Remove {
-                    require_destination(row)?;
-                }
-            }
+            StepStatus::Ready => prevalidate_row(row)?,
             StepStatus::TargetStaged => require_source(row)?,
             _ => {}
         }
@@ -657,7 +682,15 @@ fn publish_target(
         require_destination(row)?;
         require_source(row)?;
         let source = row.source_path();
-        let (_, sha256) = effects::copy_file(&source, &stage_path).map_err(copy_error)?;
+        let (_, sha256) = match effects::copy_file(&source, &stage_path) {
+            Ok(copied) => copied,
+            Err(error) => {
+                // The stage name belongs to this journal row; a partial or
+                // leftover file there must not block the retained plan's retry.
+                let _ = fs::remove_file(&stage_path);
+                return Err(copy_error(error));
+            }
+        };
         if sha256 != row.source_sha256 {
             let _ = fs::remove_file(&stage_path);
             return Err(SaveError::StalePlan);
@@ -712,7 +745,6 @@ fn cleanup_source(
         let target = row.destination_path().ok_or(SaveError::InvalidPath)?;
         if !matches_published(row, &target)? {
             row.status = StepStatus::CleanupPending;
-            row.reason = Some(SaveOutcomeReason::TargetUnavailable);
             journal.settle_save_step(batch, ordinal, row)?;
             return Ok(SaveOutcome::pending(SaveOutcomeReason::TargetUnavailable));
         }
@@ -825,7 +857,6 @@ fn pending(
     reason: SaveOutcomeReason,
 ) -> Result<SaveOutcome, SaveError> {
     row.status = StepStatus::CleanupPending;
-    row.reason = Some(reason);
     journal.settle_save_step(batch, ordinal, row)?;
     Ok(SaveOutcome::pending(reason))
 }

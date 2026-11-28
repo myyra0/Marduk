@@ -6,7 +6,7 @@ capability availability is not claimed here.
 | Task | Status | Predecessor | Oracle | Worker | Verification |
 |---|---|---|---|---|---|
 | D01.1 | Accepted (`194f172`; DeepSeek part review no blockers) | `8c491a0` | `0c014cd` `test: freeze local save locations` sha256 `44949082…`; `crates/games/tests/saves.rs` | `opencode-go/deepseek-v4.1-flash#high` | saves 6/6, skyrim_se 2/2, settings_binding 2/2; full suite 838+ green |
-| D01.2 | Oracle frozen (`test: freeze checked local save changes`); implementation not started | D01.1 | `crates/workspace/tests/isolated_saves.rs` | unassigned | 9 new cases assertion-red; `recovery_route` 8 passed/2 ignored, `m2_*` 63 passed, `file_edit_recovery` 6 passed |
+| D01.2 | Accepted (`fd49837`; recovery fixed in `fix: keep copy sources on recovery`) | D01.1 | `crates/workspace/tests/isolated_saves.rs` sha256 `746bed9f2c5f78870a69c6917a1eabb7398fd82c0a906680203c10d5c942fad1`; `crates/workspace/tests/recovery_route.rs` sha256 `43ed2cd843898b1b0f6a0c6102b02cb629ea8090996194003512416cb42b6a17` | `opencode-go/deepseek-v4.1-flash#high` | schema v14; `isolated_saves` 14/14, `recovery_route` 8 passed/2 ignored; full suite `cargo test --locked --no-fail-fast` 858 passed/0 failed/89 ignored; `cargo fmt --all -- --check` clean |
 | D01.3 | Not started | D01.2 | desktop save screen | unassigned | — |
 
 ## Frozen interface
@@ -87,7 +87,7 @@ Apply semantics frozen by the oracle:
   SHA-256, not mtime: restoring the reviewed bytes makes the retained cleanup
   eligible again without a re-copy.
 
-### D01.2 journal design (to implement in the follow-up commit)
+### D01.2 journal design (implemented in schema v14)
 
 Add migration `crates/storage/migrations/0013_save_changes.sql` (schema version
 14) and `crates/storage/src/operation_journal/save_changes.rs`:
@@ -127,13 +127,19 @@ Recovery on `Workspace::open` (before any command is served, beside
 `recover_file_edits`):
 
 1. Reopen the recorded source/destination directories and compare
-   `directory_identity`; a mismatch leaves the step `cleanup_pending` and
-   writes nothing.
-2. `ready`/`target_staged`: discard only the journal-owned staging name whose
-   identity is recorded, then drop the step. Sources are untouched.
-3. `target_confirmed`: re-verify the published target by identity and SHA-256.
-   Only then clean the source. A missing/changed target keeps the step
-   `cleanup_pending` (`target_unavailable`) and is never re-copied.
+   `directory_identity` before touching either path. A step that already
+   published a target is marked `cleanup_pending`; an unpublished
+   `ready`/`target_staged` row is left for a later open. Neither case writes a
+   path.
+2. `ready`/`target_staged`: when both recorded parent identities still match,
+   discard only the journal-owned staging name, then drop the step. Sources are
+   untouched.
+3. `target_confirmed`: re-verify the published target and its destination parent
+   by identity and SHA-256. Only then clean the source. A missing/changed target
+   or parent keeps the step `cleanup_pending` (`target_unavailable`) and is never
+   re-copied. A Copy is settled and dropped once its target verifies: the source
+   is never a cleanup candidate, so every `copy`/`move` recovery shares target
+   verification but only Move (and Remove) reaches source cleanup.
 4. Source cleanup: if the live source matches the recorded identity and hash,
    rename it to the journal-owned slot, sync, then delete the slot
    (`source_removing` covers a crash inside that pair). A changed source is
@@ -278,3 +284,16 @@ stay green at the freeze commit.
   or completes the deletion it already staged.
 - Creating a missing profile/manual destination folder is not part of D01.2;
   a write requires both roots `available`, and a read still creates nothing.
+- D01.2 is not run on Windows. Every recovery witness in this packet is Linux
+  evidence; the NTFS path needs the Windows VM matrix before it counts as
+  available there.
+- A recovery error is stored on the workspace and returned by every save command
+  until the next `Workspace::open` reconciles the journal. A persistent error
+  therefore blocks save listing, preview and apply, with no repair verb in this
+  packet. This includes the read-only commands: `save_locations` and
+  `save_entries` answer the stored error, so a client cannot inspect saves to
+  diagnose the blocking row.
+- Remove has no cut between the journaled slot rename and the slot deletion.
+  `save_remove_interruption_recovers` reconstructs that crash state by performing
+  the rename and status write itself; the `source_removing` branch handles it,
+  but no oracle stops the product at the real instruction boundary.

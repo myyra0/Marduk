@@ -422,7 +422,6 @@ pub(crate) fn save_error(error: SaveError) -> WireError {
         SaveError::TargetCollision => Code::TargetCollision,
         SaveError::InvalidPath => Code::InvalidPath,
         SaveError::StalePlan => Code::StalePlan,
-        SaveError::TargetUnavailable => Code::TargetUnavailable,
         SaveError::Io => Code::Io,
         SaveError::Storage => Code::Storage,
     };
