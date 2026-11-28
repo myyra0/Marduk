@@ -1,6 +1,7 @@
 //! Game handlers.
 
 pub mod definitions;
+pub mod saves;
 pub mod skyrim_se;
 
 pub use definitions::{
@@ -11,6 +12,8 @@ pub use definitions::{
 };
 
 use marduk_core::root_identity::GameLayout;
+
+use crate::saves::SaveRoot;
 
 /// How the reviewed game executable runs.
 ///
@@ -40,6 +43,9 @@ pub struct GameDefinition {
     pub settings_directory: &'static str,
     pub plugin_file: &'static str,
     pub ini_files: &'static [&'static str],
+    /// Reviewed, game-relative save roots. These are data only: a declaration
+    /// locates candidates and never authorizes a write.
+    pub save_roots: &'static [&'static SaveRoot],
 }
 
 pub(crate) const SKYRIM_SE: GameDefinition = GameDefinition {
@@ -52,6 +58,7 @@ pub(crate) const SKYRIM_SE: GameDefinition = GameDefinition {
     settings_directory: "Skyrim Special Edition",
     plugin_file: "plugins.txt",
     ini_files: &["Skyrim.ini", "SkyrimPrefs.ini", "SkyrimCustom.ini"],
+    save_roots: &[&saves::SKYRIM_SE_STEAM_ROOT, &saves::SKYRIM_SE_GOG_ROOT],
 };
 
 /// The game a path-based setup binds until a client can choose one.
