@@ -1,0 +1,370 @@
+//! Y03 first local tool: an inert positional xEdit-style fixture.
+//!
+//! The route reviews one absolute local executable, an exact argv/cwd/env, one
+//! reviewed Data marker and one generated-output destination. Preview writes
+//! nothing. Apply stages a private Data view, runs the tool once, rechecks every
+//! identity and promotes only the named artifact through checked effects. A
+//! missing binary, a stale executable or profile, a nonzero exit, a successful
+//! exit without the artifact, an occupied destination or a live process group
+//! after the direct child exits all refuse publication.
+//!
+//! The pinned Linux run is the witness. The native Windows participant
+//! observation is not qualified in this slice and is recorded separately.
+
+#![cfg(target_os = "linux")]
+
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use serde_json::{Value, json};
+use support::{Fixture, code, expect_error, expect_ok, read, sha256_hex};
+
+mod support;
+
+const MARKER: &str = "tool-input.txt";
+const INPUT: &[u8] = b"reviewed input\n";
+const ARTIFACT: &str = "xedit-output.esp";
+const PATH: &str = "/usr/local/bin:/usr/bin:/bin";
+
+struct Tool {
+    fixture: Fixture,
+    installation: String,
+    profile: String,
+    revision: String,
+}
+
+impl Tool {
+    fn new() -> Self {
+        let mut fixture = Fixture::new();
+        let status = expect_ok(fixture.send(
+            "setup",
+            json!({ "gameDir": fixture.game.to_str().unwrap() }),
+        ));
+        fs::write(fixture.game.join("Data").join(MARKER), INPUT).unwrap();
+        Self {
+            installation: status["installation"]["id"].as_str().unwrap().to_owned(),
+            profile: status["profile"]["id"].as_str().unwrap().to_owned(),
+            revision: status["profile"]["revision"].as_str().unwrap().to_owned(),
+            fixture,
+        }
+    }
+
+    fn marker(&self) -> PathBuf {
+        self.fixture.game.join("Data").join(MARKER)
+    }
+
+    fn data_root(&self) -> PathBuf {
+        self.fixture.game.join("Data")
+    }
+
+    fn output(&self, destination: &str) -> PathBuf {
+        self.fixture
+            .app
+            .join("generated")
+            .join(destination)
+            .join(ARTIFACT)
+    }
+
+    fn args(&self, executable: &Path, mode: &str, destination: &str, conflict: &str) -> Value {
+        json!({
+            "installationId": self.installation,
+            "atRevision": self.revision,
+            "executable": executable,
+            "mode": mode,
+            "marker": MARKER,
+            "destination": destination,
+            "conflict": conflict,
+        })
+    }
+
+    fn preview(
+        &mut self,
+        executable: &Path,
+        mode: &str,
+        destination: &str,
+        conflict: &str,
+    ) -> Value {
+        let args = self.args(executable, mode, destination, conflict);
+        expect_ok(self.fixture.send("tool_preview", args))
+    }
+
+    fn apply(&mut self, plan: &Value) -> Value {
+        let args = json!({
+            "installationId": self.installation,
+            "planId": plan["planId"],
+        });
+        expect_ok(self.fixture.send("tool_apply", args))
+    }
+
+    fn apply_error(&mut self, plan: &Value) -> Value {
+        let args = json!({
+            "installationId": self.installation,
+            "planId": plan["planId"],
+        });
+        expect_error(self.fixture.send("tool_apply", args))
+    }
+}
+
+/// Write one inert fixture named `xedit-inert`. The body reads the reviewed
+/// marker from the Data view named by `-d:` and writes fixed-prefix bytes.
+fn executable(directory: &Path, prefix: &str, trailer: &str) -> PathBuf {
+    fs::create_dir_all(directory).unwrap();
+    let path = directory.join("xedit-inert");
+    let body = format!(
+        r#"#!/bin/sh
+data=""
+for arg in "$@"; do
+  case "$arg" in
+    -d:*) data="${{arg#-d:}}" ;;
+  esac
+done
+[ -n "$data" ] || exit 9
+printf '{prefix}:' > "$data/xedit-output.esp"
+cat "$data/tool-input.txt" >> "$data/xedit-output.esp"
+printf 'unreviewed' > "$data/extra.bin"
+{trailer}
+"#
+    );
+    fs::write(&path, body).unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+    path
+}
+
+fn generated(prefix: &str) -> Vec<u8> {
+    let mut bytes = format!("{prefix}:").into_bytes();
+    bytes.extend_from_slice(INPUT);
+    bytes
+}
+
+#[test]
+fn missing_tool_is_a_prerequisite_not_a_download() {
+    let mut tool = Tool::new();
+    let missing = tool.fixture.temp.path().join("tools/missing/xedit-inert");
+    // A same-named executable elsewhere is never a substitute.
+    let other = executable(&tool.fixture.temp.path().join("tools/other"), "other", "");
+    assert!(other.is_file());
+
+    let args = tool.args(&missing, "interactive", "Missing", "refuse");
+    let error = expect_error(tool.fixture.send("tool_preview", args));
+    assert_eq!(code(&error), "MissingPrerequisite", "{error}");
+    assert!(!tool.output("Missing").exists());
+    assert!(
+        !tool.fixture.app.join("generated").exists(),
+        "preview writes no generated output"
+    );
+    assert_eq!(read(&tool.marker()), INPUT);
+    assert!(
+        !missing.exists(),
+        "a missing prerequisite is never created, downloaded or installed"
+    );
+}
+
+#[test]
+fn success_without_required_output_is_a_failure() {
+    let mut tool = Tool::new();
+    let path = executable(
+        &tool.fixture.temp.path().join("tools/silent"),
+        "silent",
+        "exit 0",
+    );
+    // The fixture reads the marker but writes no artifact.
+    fs::write(&path, "#!/bin/sh\nexit 0\n").unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let plan = tool.preview(&path, "interactive", "Silent", "refuse");
+    let error = tool.apply_error(&plan);
+    assert_eq!(code(&error), "ToolFailed", "{error}");
+    assert!(
+        !tool.output("Silent").exists(),
+        "zero exit is not success without the reviewed artifact"
+    );
+    assert_eq!(read(&tool.marker()), INPUT);
+}
+
+#[test]
+fn nonzero_tool_exit_is_a_typed_failure() {
+    let mut tool = Tool::new();
+    let path = executable(
+        &tool.fixture.temp.path().join("tools/failing"),
+        "failing",
+        "exit 7",
+    );
+    let plan = tool.preview(&path, "interactive", "Failing", "refuse");
+    let error = tool.apply_error(&plan);
+    assert_eq!(code(&error), "ToolFailed", "{error}");
+    assert!(
+        !tool.output("Failing").exists(),
+        "a failed tool publishes nothing even when it wrote bytes"
+    );
+    assert_eq!(read(&tool.marker()), INPUT);
+}
+
+#[test]
+fn tool_output_promotes_only_reviewed_generated_bytes() {
+    let mut tool = Tool::new();
+    let path = executable(
+        &tool.fixture.temp.path().join("tools/reviewed"),
+        "reviewed",
+        "",
+    );
+    let executable_before = read(&path);
+    let sibling = tool
+        .fixture
+        .app
+        .join("generated")
+        .join("Other")
+        .join(ARTIFACT);
+    fs::create_dir_all(sibling.parent().unwrap()).unwrap();
+    fs::write(&sibling, b"other generated output").unwrap();
+
+    let plan = tool.preview(&path, "interactive", "Generated", "refuse");
+    assert_eq!(plan["artifact"], json!(ARTIFACT));
+    assert_eq!(plan["collision"], json!("clear"));
+    assert_eq!(
+        plan["outputRoot"],
+        json!(tool.fixture.app.join("generated/Generated"))
+    );
+    assert_eq!(plan["dataRoot"], json!(tool.data_root()));
+    let staging = plan["stagingData"].as_str().unwrap().to_owned();
+    assert!(
+        !Path::new(&staging).exists(),
+        "preview creates no staging view"
+    );
+
+    let applied = tool.apply(&plan);
+    assert_eq!(tool.output("Generated").exists(), true);
+    assert_eq!(read(&tool.output("Generated")), generated("reviewed"));
+    assert_eq!(applied["sha256"], json!(sha256_hex(&generated("reviewed"))));
+    assert_eq!(applied["len"], json!(generated("reviewed").len()));
+    assert_eq!(applied["artifact"], json!(ARTIFACT));
+    assert_eq!(applied["stagingRemoved"], json!(true));
+    // Only the reviewed artifact is promoted; the tool's other writes stay in
+    // the discarded private view.
+    let published: Vec<_> = fs::read_dir(tool.fixture.app.join("generated/Generated"))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    assert_eq!(published, [std::ffi::OsString::from(ARTIFACT)]);
+    assert_eq!(read(&sibling), b"other generated output");
+    assert_eq!(read(&tool.marker()), INPUT);
+    assert_eq!(read(&path), executable_before);
+
+    // An occupied destination without an explicit replace choice refuses
+    // before a new plan exists.
+    let args = tool.args(&path, "interactive", "Generated", "refuse");
+    let error = expect_error(tool.fixture.send("tool_preview", args));
+    assert_eq!(code(&error), "TargetCollision", "{error}");
+
+    // Replace is a separate reviewed choice.
+    fs::write(tool.output("Generated"), b"displaced").unwrap();
+    let plan = tool.preview(&path, "interactive", "Generated", "replace");
+    assert_eq!(plan["collision"], json!("replace"));
+    tool.apply(&plan);
+    assert_eq!(read(&tool.output("Generated")), generated("reviewed"));
+}
+
+#[test]
+fn same_name_binary_and_lookalike_profile_are_not_substituted() {
+    let mut tool = Tool::new();
+    let first = executable(&tool.fixture.temp.path().join("tools/first"), "first", "");
+    let second = executable(&tool.fixture.temp.path().join("tools/second"), "second", "");
+    assert_eq!(first.file_name(), second.file_name());
+
+    let plan = tool.preview(&first, "interactive", "Identity", "refuse");
+    assert_eq!(plan["executable"], json!(first));
+    tool.apply(&plan);
+    assert_eq!(read(&tool.output("Identity")), generated("first"));
+
+    // The reviewed path is re-read: a same-path binary whose bytes changed is a
+    // stale plan, never the new binary.
+    let plan = tool.preview(&first, "interactive", "Stale", "refuse");
+    executable(&tool.fixture.temp.path().join("tools/first"), "changed", "");
+    let error = tool.apply_error(&plan);
+    assert_eq!(code(&error), "StalePlan", "{error}");
+    assert!(!tool.output("Stale").exists());
+
+    // A byte-identical copied profile is still a different profile.
+    let plan = tool.preview(&first, "interactive", "Lookalike", "refuse");
+    let copied = expect_ok(tool.fixture.send(
+        "copy_profile",
+        json!({ "profileId": tool.profile, "name": "Lookalike" }),
+    ));
+    let copy = copied["profile"]["id"].as_str().unwrap().to_owned();
+    expect_ok(tool.fixture.send(
+        "select_profile",
+        json!({ "installationId": tool.installation, "profileId": copy }),
+    ));
+    let error = tool.apply_error(&plan);
+    assert_eq!(code(&error), "StalePlan", "{error}");
+    assert!(!tool.output("Lookalike").exists());
+}
+
+#[test]
+fn argv_cwd_env_are_exact_for_both_routes() {
+    let mut tool = Tool::new();
+    let path = executable(&tool.fixture.temp.path().join("tools/argv"), "argv", "");
+    let expected_environment = json!([{ "name": "PATH", "value": PATH }]);
+
+    let interactive = tool.preview(&path, "interactive", "Interactive", "refuse");
+    let staging = interactive["stagingData"].as_str().unwrap();
+    assert_eq!(
+        interactive["argv"],
+        json!([path.to_str().unwrap(), format!("-d:{staging}")])
+    );
+    assert_eq!(
+        interactive["workingDirectory"],
+        json!(path.parent().unwrap())
+    );
+    assert_eq!(interactive["environment"], expected_environment);
+    assert_eq!(interactive["mode"], json!("interactive"));
+    assert_eq!(interactive["executable"], json!(path));
+    assert_eq!(
+        interactive["executableSha256"],
+        json!(sha256_hex(&read(&path)))
+    );
+    assert_eq!(interactive["marker"], json!(MARKER));
+    assert_eq!(interactive["profileId"], json!(tool.profile));
+    assert_eq!(interactive["at"], json!(tool.revision));
+
+    let batch = tool.preview(&path, "quickautoclean_all", "Batch", "refuse");
+    let staging = batch["stagingData"].as_str().unwrap();
+    assert_eq!(
+        batch["argv"],
+        json!([
+            path.to_str().unwrap(),
+            "-quickautoclean",
+            format!("-d:{staging}"),
+            "-autoload",
+            "-autoexit",
+        ])
+    );
+
+    let applied = tool.apply(&interactive);
+    assert_eq!(applied["argv"], interactive["argv"]);
+    assert_eq!(applied["workingDirectory"], interactive["workingDirectory"]);
+    assert_eq!(applied["environment"], interactive["environment"]);
+    assert_eq!(applied["executable"], interactive["executable"]);
+    assert_eq!(applied["executableSha256"], interactive["executableSha256"]);
+}
+
+#[test]
+fn tool_child_outliving_parent_blocks_promotion() {
+    let mut tool = Tool::new();
+    let path = executable(
+        &tool.fixture.temp.path().join("tools/lingering"),
+        "lingering",
+        "(sleep 1) &\nexit 0",
+    );
+    let plan = tool.preview(&path, "interactive", "Lingering", "refuse");
+    let error = tool.apply_error(&plan);
+    assert_eq!(code(&error), "ToolFailed", "{error}");
+    assert!(
+        !tool.output("Lingering").exists(),
+        "a live child keeps its output unpromoted"
+    );
+    assert_eq!(read(&tool.marker()), INPUT);
+    // Let the fixture's child exit before the temporary tree is removed.
+    std::thread::sleep(Duration::from_millis(1_500));
+}

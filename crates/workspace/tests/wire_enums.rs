@@ -12,7 +12,7 @@ use marduk_storage::library::QuarantineReason;
 use marduk_workspace::{Code, LimitKindDto, ReasonDto};
 use serde_json::{Value, json};
 
-const CODES: [Code; 39] = [
+const CODES: [Code; 40] = [
     Code::InvalidRequest,
     Code::InvalidName,
     Code::InvalidOrder,
@@ -48,6 +48,7 @@ const CODES: [Code; 39] = [
     Code::UnknownOperation,
     Code::NoActiveDeployment,
     Code::LaunchFailed,
+    Code::ToolFailed,
     Code::Io,
     Code::InvalidProfileFile,
     Code::ProfileLocked,

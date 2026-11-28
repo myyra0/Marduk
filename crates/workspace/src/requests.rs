@@ -9,9 +9,9 @@ use serde_json::{Value, json};
 
 use crate::{
     FileIndexRequest, FileMapExportRequest, FileMutationApplyRequest, FileMutationPreviewRequest,
-    FilePreviewRequest, GroupApplyRequest, GroupPreviewRequest, Op, ProfileTransferApplyRequest,
-    ProfileTransferPreviewRequest, Request, SaveChangeApplyRequest, SaveChangePreviewRequest,
-    SaveEntriesRequest, SaveScope,
+    FilePreviewRequest, GroupApplyRequest, GroupPreviewRequest, Op, OutputConflictChoice,
+    ProfileTransferApplyRequest, ProfileTransferPreviewRequest, Request, SaveChangeApplyRequest,
+    SaveChangePreviewRequest, SaveEntriesRequest, SaveScope,
 };
 
 impl Request {
@@ -368,6 +368,38 @@ impl Request {
         Self {
             op: Op::LaunchDiscard,
             args: json!({ "launchId": launch_id }),
+        }
+    }
+
+    /// Review one local tool run. `executable` is an absolute picked file; the
+    /// workspace never searches PATH or another directory.
+    pub fn tool_preview(
+        installation_id: &str,
+        at_revision: &str,
+        executable: &str,
+        mode: &str,
+        marker: &str,
+        destination: &str,
+        conflict: OutputConflictChoice,
+    ) -> Self {
+        Self {
+            op: Op::ToolPreview,
+            args: json!({
+                "installationId": installation_id,
+                "atRevision": at_revision,
+                "executable": executable,
+                "mode": mode,
+                "marker": marker,
+                "destination": destination,
+                "conflict": conflict,
+            }),
+        }
+    }
+
+    pub fn tool_apply(installation_id: &str, plan_id: &str) -> Self {
+        Self {
+            op: Op::ToolApply,
+            args: json!({ "installationId": installation_id, "planId": plan_id }),
         }
     }
 

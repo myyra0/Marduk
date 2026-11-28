@@ -4,6 +4,7 @@ pub mod definitions;
 pub mod openmw;
 pub mod saves;
 pub mod skyrim_se;
+pub mod tools;
 
 pub use definitions::{
     CURRENT_DEFINITION_REVISION, DefinitionCandidate, DefinitionError, DefinitionRegistry,

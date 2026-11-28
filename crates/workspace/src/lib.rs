@@ -29,6 +29,7 @@ mod requests;
 mod saves;
 mod selection;
 mod settings;
+mod tools;
 mod wire;
 
 pub use content_edits::{
@@ -69,6 +70,8 @@ pub use settings::{
 };
 #[cfg(test)]
 pub(crate) use settings::{MAX_PLUGIN_RECORD_BYTES, read_plugin_header};
+pub use tools::{ToolApplied, ToolCollision, ToolEnvironment, ToolPlan};
+use tools::{ToolApplyArgs, ToolPreviewArgs};
 pub use wire::*;
 
 use marduk_core::deployment::{DeploymentMode, OperationId, Phase, PlanId, StepEvent};
@@ -641,6 +644,15 @@ impl Workspace {
             Op::OutputPromoteApply => {
                 let args: OutputPromoteApplyArgs = decode(request.args)?;
                 Ok(json(self.output_promote_apply(args)?)?)
+            }
+            Op::ToolPreview => {
+                self.ensure_selected_profile_not_group()?;
+                let args: ToolPreviewArgs = decode(request.args)?;
+                Ok(json(self.tool_preview(args)?)?)
+            }
+            Op::ToolApply => {
+                let args: ToolApplyArgs = decode(request.args)?;
+                Ok(json(self.tool_apply(args)?)?)
             }
             Op::InstallerOpen => installers::open(self, request.args),
             Op::InstallerGet => installers::get(self, request.args),
@@ -1328,6 +1340,7 @@ mod tests {
             Code::UnknownOperation,
             Code::NoActiveDeployment,
             Code::LaunchFailed,
+            Code::ToolFailed,
             Code::Io,
         ];
         for code in codes {

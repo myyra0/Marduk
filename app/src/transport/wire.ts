@@ -43,6 +43,7 @@ export const CODES = [
   'UnknownOperation',
   'NoActiveDeployment',
   'LaunchFailed',
+  'ToolFailed',
   'Io',
   'InvalidProfileFile',
   'ProfileLocked',

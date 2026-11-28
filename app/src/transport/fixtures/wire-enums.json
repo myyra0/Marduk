@@ -35,6 +35,7 @@
     "UnknownOperation",
     "NoActiveDeployment",
     "LaunchFailed",
+    "ToolFailed",
     "Io",
     "InvalidProfileFile",
     "ProfileLocked",
