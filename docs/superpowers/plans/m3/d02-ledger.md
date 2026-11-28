@@ -233,21 +233,27 @@ assertion in `crates/workspace/tests/preview_limits.rs` or
 `app/src/security.test.ts`.
 
 - Scope: an index/scope mismatch is `StalePlan`, even when the profile
-  revision and rule bytes are unchanged. A reviewed loose file that is the
-  exact reason the live inventory moved keeps `Missing`; an added or renamed
-  path in any mod never serves the earlier reviewed inventory.
+  revision and rule bytes are unchanged. The review that populates the cache is
+  `file_index` itself, so a selected loose file removed before the first preview
+  still reports `Missing`. `Missing` is served only when removing that exact
+  loose row from the remembered manifests leaves exactly the live manifests; an
+  added, removed or renamed path anywhere else is `StalePlan`.
 - Packed reads: only the selected member is opened. `AdmittedArchive::copy_entry`
   gives ZIP/7z/TAR the same one-member route the game-archive index already
-  had, so an unrelated corrupt ZIP payload cannot fail the selected image or
-  the metadata listing. An over-budget selected member is sniffed from a
-  148-byte header prefix, and the prefix writer refuses further output, so the
-  reader stops instead of copying the member to EOF.
+  had, so an unrelated corrupt ZIP or 7z payload cannot fail the selected image
+  or the metadata listing. A non-solid 7z abandons every unrelated block without
+  decoding or validating it and stops after the selected member; a solid 7z
+  still decodes the entries that precede the selected one, then stops. An
+  over-budget selected member is sniffed from a 148-byte header prefix, and the
+  prefix writer refuses further output, so the reader stops instead of copying
+  the member to EOF.
 - DDS: declared width, height and pixel area are checked before the mip chain
   length, so a header-only oversized BC1 file is `ImageTooLarge`, not `Corrupt`.
-- 16-bit PNG: the decoder allocation budget uses the IHDR channel depth (8
-  bytes per pixel for 16-bit RGBA). An over-budget source is
-  `LimitExceeded { ImageBytes }` before decode; an in-budget source decodes and
-  is normalized to 8-bit RGBA PNG.
+- 16-bit PNG: every 16-bit source is budgeted as RGBA16 (8 bytes per pixel)
+  whatever its channel count, because the decoder may expand it and no safe
+  channel parse exists. An over-budget source is `LimitExceeded { ImageBytes }`
+  before decode; an in-budget source decodes and is normalized to 8-bit RGBA
+  PNG, never `Corrupt`.
 - CSP: `img-src` is `'self' data:` in both policies for the preview dialog's
   `data:` image; no remote image source is allowed.
 
@@ -259,9 +265,14 @@ assertion in `crates/workspace/tests/preview_limits.rs` or
   decodes to an 8×4 PNG, so the offset check no longer rejects a valid
   standard-header texture member; malformed or truncated members are still
   `Corrupt`. BSA texture members are still not exercised.
-- The single-member packed route is asserted for ZIP. 7z and TAR now use the
-  same `copy_entry` seam and skip unrelated entries without publishing them,
-  but a deliberately corrupt unrelated member in those containers is untested.
+- The single-member packed route is asserted for ZIP and for a non-solid 7z
+  with a corrupt unrelated block. TAR uses the same `copy_entry` seam but has no
+  corrupt-unrelated-block witness.
+- The 16-bit budget is conservative rather than channel-aware: RGB16, gray16
+  and a 16-bit source with a tRNS chunk are all charged 8 bytes per pixel even
+  where the decoder would allocate less. A generator that emits RGB16+tRNS is
+  not available, so the budget fix, not a tRNS-specific fixture, is the witness.
+  In-budget 16-bit sources still normalize to 8-bit RGBA PNG.
 - The `image` DXT1 path is RGB-only: DXT1 1-bit alpha decodes opaque, and edges
   not divisible by 4 are refused rather than padded.
 - Not opened from Data/Conflict yet; the preview route has no entry point in

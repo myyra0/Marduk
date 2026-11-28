@@ -514,6 +514,11 @@ impl Workspace {
                 FileBlacklistKind::ConflictWarning,
             );
         }
+        // The index review itself is the reviewed inventory a later preview
+        // anchors to, so a source removed before the first preview still finds
+        // its reviewed manifests.
+        self.preview_generations
+            .remember(&scope.index_id, inputs.clone());
         remember_export(ReviewedExport {
             app: self.app_data.clone(),
             installation: scope.installation_id.clone(),
@@ -896,8 +901,9 @@ fn override_is_eligible(
 }
 
 /// True only when the exact reviewed loose file vanished from the live
-/// inventory. Every other inventory mismatch is stale: an added or renamed
-/// path in any mod must not be served from an earlier review.
+/// inventory: removing that one manifest row from the reviewed inputs must
+/// leave exactly the live manifests. An added, removed or renamed path anywhere
+/// else is a different inventory and stays stale.
 pub(crate) fn reviewed_origin_absent(
     reviewed: &FileInputs,
     current: &FileInputs,
@@ -913,14 +919,40 @@ pub(crate) fn reviewed_origin_absent(
     if !enabled {
         return Ok(false);
     }
-    let listed = |inputs: &FileInputs| {
-        inputs.inputs.manifests.get(&mod_id).is_some_and(|files| {
-            files
-                .iter()
-                .any(|file| file.root == RootRole::Data && file.relative == path)
-        })
+    let Some(reviewed_files) = reviewed.inputs.manifests.get(&mod_id) else {
+        return Ok(false);
     };
-    Ok(listed(reviewed) && !listed(current))
+    if !reviewed_files
+        .iter()
+        .any(|file| file.root == RootRole::Data && file.relative == path)
+    {
+        return Ok(false);
+    }
+    let mut expected = reviewed.inputs.manifests.clone();
+    expected
+        .get_mut(&mod_id)
+        .expect("the reviewed mod has a manifest")
+        .retain(|file| !(file.root == RootRole::Data && file.relative == path));
+    let live = &current.inputs.manifests;
+    if expected.len() != live.len() {
+        return Ok(false);
+    }
+    for (reviewed_mod, reviewed_files) in &expected {
+        let Some(live_files) = live.get(reviewed_mod) else {
+            return Ok(false);
+        };
+        if reviewed_files.len() != live_files.len()
+            || reviewed_files
+                .iter()
+                .zip(live_files)
+                .any(|(reviewed, live)| {
+                    reviewed.root != live.root || reviewed.relative != live.relative
+                })
+        {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 pub(crate) fn checked_origin(

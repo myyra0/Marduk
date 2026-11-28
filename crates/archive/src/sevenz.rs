@@ -6,7 +6,7 @@ use std::io::{self, Read, Seek, SeekFrom};
 use lzma_rust2::{lzma_get_memory_usage_by_props, lzma2_get_memory_usage};
 use marduk_core::import::{ArchiveError, LimitKind};
 use marduk_core::targets::RelativePath;
-use sevenz_rust2::{ArchiveReader, EncoderMethod, Error, Password};
+use sevenz_rust2::{ArchiveReader, EncoderMethod, EntryDecision, Error, Password};
 
 use crate::names::{
     NamedEntry, normalize_separators, validate_conflicts, validate_duplicate_names,
@@ -243,6 +243,11 @@ fn preflight(archive: &sevenz_rust2::Archive) -> Result<(), ArchiveError> {
 impl<R: Read + Seek> SevenZState<R> {
     /// Stream exactly one admitted member. Unrelated entries are skipped, not
     /// published to the caller.
+    ///
+    /// Non-solid archives give every member its own block, so an unrelated
+    /// block is abandoned without decoding or validating it. A solid archive
+    /// must decode the entries before the selected one, so only iteration after
+    /// the selected member stops.
     pub(crate) fn copy_entry(
         &mut self,
         entries: &[ZipEntry],
@@ -259,20 +264,25 @@ impl<R: Read + Seek> SevenZState<R> {
             .find(|(_, value)| **value == index)
             .map(|(name, _)| name.clone())
             .ok_or(ArchiveError::MissingEntry { index })?;
+        let solid = self.reader.archive().is_solid;
         let mut captured = None;
-        let result = self.reader.for_each_entries(|entry, reader| {
+        let result = self.reader.for_each_entries_with_decision(|entry, reader| {
             if entry.is_directory {
-                return Ok(true);
+                return Ok(EntryDecision::Continue);
             }
             if normalize_separators(entry.name.trim_end_matches('/')) != name {
-                return Ok(true);
+                return Ok(if solid {
+                    EntryDecision::Continue
+                } else {
+                    EntryDecision::SkipBlock
+                });
             }
             if !entry.has_stream {
                 if declared != 0 {
                     captured = Some(ArchiveError::CorruptEntry { index });
                     return Err(stop());
                 }
-                return Ok(false);
+                return Ok(EntryDecision::Stop);
             }
             let mut counting = CountingReader::new(reader);
             if io::copy(&mut counting, out).is_err() {
@@ -283,7 +293,7 @@ impl<R: Read + Seek> SevenZState<R> {
                 captured = Some(error);
                 return Err(stop());
             }
-            Ok(false)
+            Ok(EntryDecision::Stop)
         });
         if let Some(error) = captured {
             return Err(error);

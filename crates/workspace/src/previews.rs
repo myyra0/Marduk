@@ -113,7 +113,7 @@ impl PreviewGenerations {
         Ok(())
     }
 
-    fn remember(&mut self, index_id: &str, inputs: FileInputs) {
+    pub(crate) fn remember(&mut self, index_id: &str, inputs: FileInputs) {
         const MAX_TRACKED: usize = 32;
         self.reviews.retain(|(id, _)| id != index_id);
         if self.reviews.len() == MAX_TRACKED {
@@ -666,6 +666,11 @@ fn image_allocation_bytes(
 }
 
 /// Decoded bytes per pixel from a complete PNG IHDR chunk.
+///
+/// A 16-bit source is budgeted as RGBA16 (8 bytes per pixel) whatever its
+/// channel count: a decoder may expand it (tRNS, collapsed channels), and
+/// without a safe channel parse the conservative bound keeps an over-budget
+/// source a limit refusal instead of a decoder `Corrupt`.
 fn png_bytes_per_pixel(bytes: &[u8]) -> Option<u64> {
     if bytes.len() < 26 {
         return None;
@@ -679,6 +684,9 @@ fn png_bytes_per_pixel(bytes: &[u8]) -> Option<u64> {
         6 => 4,
         _ => return None,
     };
+    if depth == 16 {
+        return Some(8);
+    }
     Some((channels * depth).div_ceil(8).max(1))
 }
 
