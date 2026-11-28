@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 
 use crate::{
     FileIndexRequest, FileMapExportRequest, FileMutationApplyRequest, FileMutationPreviewRequest,
-    GroupApplyRequest, GroupPreviewRequest, Op, ProfileTransferApplyRequest,
+    FilePreviewRequest, GroupApplyRequest, GroupPreviewRequest, Op, ProfileTransferApplyRequest,
     ProfileTransferPreviewRequest, Request, SaveChangeApplyRequest, SaveChangePreviewRequest,
     SaveEntriesRequest, SaveScope,
 };
@@ -167,6 +167,10 @@ impl Request {
 
     pub fn file_mutation_apply(args: &FileMutationApplyRequest) -> Self {
         Self::new(Op::FileMutationApply, json!(args))
+    }
+
+    pub fn file_preview(args: &FilePreviewRequest) -> Self {
+        Self::new(Op::FilePreview, json!(args))
     }
 
     pub fn plugin_view(installation_id: &str, profile_id: &str) -> Self {

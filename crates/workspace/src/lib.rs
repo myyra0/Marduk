@@ -20,6 +20,7 @@ mod installations;
 mod installers;
 mod launch;
 mod outputs;
+mod previews;
 mod profiles;
 mod proof;
 mod requests;
@@ -47,6 +48,10 @@ pub use outputs::{
     OutputPromotionPreview, OutputView,
 };
 use outputs::{OutputListArgs, OutputPromoteApplyArgs, OutputPromotePreviewArgs};
+pub use previews::{
+    ARCHIVE_PREVIEW_ARCHIVE_BYTES, ARCHIVE_PREVIEW_DIRECTORY_BYTES, ARCHIVE_PREVIEW_ENTRIES,
+    ARCHIVE_PREVIEW_MEMBER_BYTES, ARCHIVE_PREVIEW_TOTAL_BYTES, TEXT_PREVIEW_BYTES,
+};
 pub use selection::{Purpose, Selection, SelectionId};
 use selection::{SelectionStore, Source};
 pub use settings::{
@@ -60,6 +65,7 @@ pub use wire::*;
 use marduk_core::deployment::{DeploymentMode, OperationId, Phase, PlanId, StepEvent};
 use marduk_core::ids::{MemberId, ProfileId, ProfileRevision};
 use marduk_core::import::{ImportId, ImportTarget};
+use marduk_core::targets::RelativePath;
 use marduk_games::{DEFAULT_GAME_KEY, GameDefinition, GameTarget, definition};
 use marduk_storage::Catalog;
 use marduk_storage::operation_journal::OperationJournal;
@@ -627,6 +633,7 @@ impl Workspace {
             Op::FileMapExport => json(self.file_map_export(decode(request.args)?)?),
             Op::FileMutationPreview => json(self.file_mutation_preview(decode(request.args)?)?),
             Op::FileMutationApply => json(self.file_mutation_apply(decode(request.args)?, |_| {})?),
+            Op::FilePreview => json(self.file_preview(decode(request.args)?)?),
             Op::SaveLocations => json(self.save_locations(decode(request.args)?)?),
             Op::SaveEntries => json(self.save_entries(decode(request.args)?)?),
             Op::SaveChangePreview => json(self.save_change_preview(decode(request.args)?)?),
@@ -1063,6 +1070,17 @@ fn json<T: Serialize>(value: T) -> Result<Value, WireError> {
 
 fn decimal(value: u64) -> String {
     value.to_string()
+}
+
+/// Join a reviewed relative path below a resolved root. The relative path is
+/// parsed again so no caller can smuggle an absolute or parent component.
+pub(crate) fn join_relative(base: &Path, relative: &str) -> Result<PathBuf, WireError> {
+    let relative = RelativePath::parse(relative).map_err(|_| WireError::new(Code::InvalidPath))?;
+    let mut path = base.to_path_buf();
+    for component in relative.as_str().split('/') {
+        path.push(component);
+    }
+    Ok(path)
 }
 
 fn parse_revision(value: &str) -> Result<ProfileRevision, WireError> {

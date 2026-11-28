@@ -44,6 +44,7 @@ pub enum Op {
     FileMapExport,
     FileMutationPreview,
     FileMutationApply,
+    FilePreview,
     DeployPreview,
     DeployApply,
     Restore,
@@ -748,6 +749,99 @@ pub struct FileMutationApplyRequest {
 #[serde(rename_all = "camelCase")]
 pub struct FileMutationApplied {
     pub scope: FileIndexScope,
+}
+
+/// One bounded read-only preview of an origin from the reviewed inventory.
+///
+/// `origin` is the exact entry ID a [`FileIndexView`] reported, never a
+/// filesystem path. `generation` is monotonically increasing for the reviewed
+/// snapshot: a replay or late reply at an already-used generation is refused
+/// before anything is read.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct FilePreviewRequest {
+    pub scope: FileIndexScope,
+    pub generation: u64,
+    pub origin: FileOriginDto,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FilePreview {
+    pub scope: FileIndexScope,
+    pub generation: u64,
+    pub origin: FileOriginDto,
+    pub content: PreviewContent,
+}
+
+/// What a preview could show. An unavailable read still names its exact
+/// reason; it never substitutes an empty or partial text payload.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(
+    tag = "kind",
+    rename_all = "snake_case",
+    rename_all_fields = "camelCase"
+)]
+pub enum PreviewContent {
+    Text { text: String },
+    Archive { archive: ArchivePreview },
+    Unavailable { reason: PreviewUnavailable },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(
+    tag = "reason",
+    rename_all = "snake_case",
+    rename_all_fields = "camelCase"
+)]
+pub enum PreviewUnavailable {
+    /// The bytes are not UTF-8 text or an archive this build admits.
+    UnsupportedFormat,
+    /// The selected packed member is not in the admitted archive index.
+    WrongMember,
+    /// The origin was reviewed but its bytes are no longer present.
+    Missing,
+    /// The archive metadata could not be parsed.
+    Corrupt,
+    /// The text exceeds the preview payload budget.
+    TextTooLarge { limit: u64, observed: u64 },
+    /// The decoder's admission limits refused the archive.
+    LimitExceeded { kind: LimitKindDto },
+}
+
+/// Bounded metadata for one admitted archive. Entries are listed, never
+/// extracted; `selected` is the exact member the origin named.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ArchivePreview {
+    pub archive: Target,
+    pub format: ArchivePreviewFormat,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<u32>,
+    pub entries: Vec<ArchivePreviewEntry>,
+    pub total_bytes: u64,
+    pub selected: ArchivePreviewEntry,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ArchivePreviewEntry {
+    pub entry: String,
+    pub len: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ArchivePreviewFormat {
+    Bsa,
+    Ba2General,
+    Ba2Texture,
+    Zip,
+    SevenZ,
+    Tar,
+    TarGz,
+    TarBz2,
+    TarXz,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

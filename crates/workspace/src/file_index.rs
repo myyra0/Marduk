@@ -231,20 +231,20 @@ fn origin_dto(origin: FileOrigin) -> Result<FileOriginDto, WireError> {
 
 #[derive(Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-struct FileRules {
+pub(crate) struct FileRules {
     overrides: Vec<(Target, ModFile)>,
     exclusions: Vec<ModFile>,
     blacklist: Vec<(Target, FileBlacklistKind, FileBlacklistMatch)>,
 }
 
-struct FileInputs {
-    named: NamedProfile,
-    inputs: ResolvedInputs,
-    rules: FileRules,
-    rule_bytes: Option<Vec<u8>>,
+pub(crate) struct FileInputs {
+    pub(crate) named: NamedProfile,
+    pub(crate) inputs: ResolvedInputs,
+    pub(crate) rules: FileRules,
+    pub(crate) rule_bytes: Option<Vec<u8>>,
     /// Manifest spellings only; file rules are hashed separately so an
     /// invalid rule can be cleared without changing the repair scope.
-    spelling: [u8; 32],
+    pub(crate) spelling: [u8; 32],
 }
 
 impl FileInputs {
@@ -461,7 +461,11 @@ impl Workspace {
         Ok((named, inputs, resolved))
     }
 
-    fn scoped_inputs(&self, installation: u64, profile: u64) -> Result<FileInputs, WireError> {
+    pub(crate) fn scoped_inputs(
+        &self,
+        installation: u64,
+        profile: u64,
+    ) -> Result<FileInputs, WireError> {
         if self
             .catalog
             .profile_installation_id(profile)
@@ -829,7 +833,10 @@ fn classify_overrides(
     Ok((valid, invalid))
 }
 
-fn current_scope(inputs: &FileInputs, installation: u64) -> Result<FileIndexScope, WireError> {
+pub(crate) fn current_scope(
+    inputs: &FileInputs,
+    installation: u64,
+) -> Result<FileIndexScope, WireError> {
     let (valid, _) = classify_overrides(inputs)?;
     let effective = inputs.rules.effective_digest(&valid)?;
     Ok(inputs.scope(installation, effective))
@@ -887,7 +894,7 @@ fn override_is_eligible(
         })
 }
 
-fn checked_origin(
+pub(crate) fn checked_origin(
     inputs: &FileInputs,
     origin: &ModFile,
 ) -> Result<(ModId, RelativePath), WireError> {
@@ -930,7 +937,7 @@ fn same_target(left: &Target, right: &Target) -> bool {
     left.role == right.role && left.path.eq_ignore_ascii_case(&right.path)
 }
 
-fn data_target(target: &Target) -> Result<TargetFile, WireError> {
+pub(crate) fn data_target(target: &Target) -> Result<TargetFile, WireError> {
     if target.role != Role::Data {
         return Err(WireError::new(Code::UnsupportedTarget));
     }
@@ -956,6 +963,6 @@ fn parse_sha256(value: &str) -> Result<[u8; 32], WireError> {
     Ok(out)
 }
 
-fn stale() -> WireError {
+pub(crate) fn stale() -> WireError {
     WireError::new(Code::StalePlan)
 }

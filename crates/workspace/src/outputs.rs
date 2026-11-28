@@ -19,8 +19,8 @@ use marduk_storage::private_views::{CaptureOutput, PrivateViewRecord};
 use serde::{Deserialize, Serialize};
 
 use super::{
-    Code, Role, WireError, Workspace, decimal, edit_error, game, hex, import_error, parse_id,
-    parse_revision,
+    Code, Role, WireError, Workspace, decimal, edit_error, game, hex, import_error, join_relative,
+    parse_id, parse_revision,
 };
 
 #[derive(Deserialize)]
@@ -531,15 +531,6 @@ fn observe(path: &Path) -> Result<marduk_core::root_identity::Fingerprint, WireE
 fn approved_name(name: &str) -> Result<String, WireError> {
     marduk_storage::validate_name(name).map_err(|_| WireError::new(Code::InvalidName))?;
     Ok(name.trim().to_owned())
-}
-
-fn join_relative(base: &Path, relative: &str) -> Result<PathBuf, WireError> {
-    let relative = RelativePath::parse(relative).map_err(|_| WireError::new(Code::InvalidPath))?;
-    let mut path = base.to_path_buf();
-    for component in relative.as_str().split('/') {
-        path.push(component);
-    }
-    Ok(path)
 }
 
 /// Refuse an existing destination before a plan exists when the reviewed
