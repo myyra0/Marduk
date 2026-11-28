@@ -19,6 +19,7 @@ use marduk_workspace::{
     SaveCleanupStatus, SaveEntriesRequest, SaveEntriesView, SaveEntryRef, SaveLocationKindDto,
     SaveLocationsView, SaveScope, SaveStore, Workspace,
 };
+use rusqlite::Connection;
 use serde_json::Value;
 use support::{Fixture, expect_code, expect_error, expect_ok, read};
 
@@ -51,6 +52,46 @@ fn names(path: &Path) -> Vec<String> {
         .collect::<Vec<_>>();
     names.sort();
     names
+}
+
+/// Durable rows a restart leaves behind. No client route lists a pending save
+/// cleanup in this packet, so the restart witnesses read the journal directly.
+fn save_step_rows(app: &Path) -> Vec<(String, String)> {
+    let db = Connection::open(app.join("catalog.sqlite3")).unwrap();
+    let mut query = db
+        .prepare("SELECT status, removed_slot FROM save_change_steps ORDER BY ordinal")
+        .unwrap();
+    query
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+        .unwrap()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap()
+}
+
+/// Whether the durable row still records the target it confirmed before the
+/// restart. The pending reason itself is in-memory only.
+fn has_confirmed_target(app: &Path) -> bool {
+    let db = Connection::open(app.join("catalog.sqlite3")).unwrap();
+    db.query_row(
+        "SELECT published_sha256 IS NOT NULL FROM save_change_steps",
+        [],
+        |row| row.get(0),
+    )
+    .unwrap()
+}
+
+/// Record the journal state a crash inside a remove's rename/delete pair leaves.
+/// No cut point lands between those two steps, so the witness completes the
+/// rename by hand and writes the status the product settles before it.
+fn mark_source_removing(app: &Path) {
+    let db = Connection::open(app.join("catalog.sqlite3")).unwrap();
+    let changed = db
+        .execute(
+            "UPDATE save_change_steps SET status = 'source_removing'",
+            [],
+        )
+        .unwrap();
+    assert_eq!(changed, 1);
 }
 
 impl Saves {
@@ -204,6 +245,21 @@ fn cut_child() {
         plan_id: preview.plan_id,
     }));
     panic!("Apply returned before the save cut: {result:?}");
+}
+
+/// Run one named witness in a child that stops the product at `point`.
+fn cut_at(saves: &Saves, test: &str, point: &str, request: &SaveChangePreviewRequest) {
+    let cut = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", test])
+        .env("MARDUK_TEST_SAVE_CUT_POINT", point)
+        .env("MARDUK_TEST_SAVE_CUT_APP", &saves.fixture.app)
+        .env(
+            "MARDUK_TEST_SAVE_CUT_REQUEST",
+            serde_json::to_string(request).unwrap(),
+        )
+        .output()
+        .unwrap();
+    assert_eq!(cut.status.code(), Some(42), "{cut:?}");
 }
 
 /// Discovery at the workspace layer preserves the D01.1 distinction: a live
@@ -633,4 +689,276 @@ fn save_copy_publishes_only_the_reviewed_entry() {
         ["Save1.ess", "Save2.ess", "notes.txt"]
     );
     assert_eq!(read(&saves.native_saves.join("Save1.ess")), b"ess one");
+}
+
+/// A Copy cut after its target is confirmed is already complete: the verified
+/// target is the whole effect and no source-cleanup step exists. Reopening must
+/// keep the source, never run a move's cleanup on a copy.
+#[test]
+fn save_copy_cut_after_target_confirmed_keeps_source() {
+    cut_child();
+
+    let mut saves = Saves::new();
+    write(&saves.native_saves.join("Save1.ess"), b"ess one");
+    let destination = saves.location_id(SaveLocationKindDto::Prefix);
+    let request = SaveChangePreviewRequest {
+        scope: saves.scope(),
+        changes: vec![SaveChange {
+            kind: SaveChangeKind::Copy,
+            source: saves.native_entry("Save1.ess"),
+            destination: Some(destination),
+        }],
+    };
+    cut_at(
+        &saves,
+        "save_copy_cut_after_target_confirmed_keeps_source",
+        "after_target_confirmed:1",
+        &request,
+    );
+
+    assert_eq!(read(&saves.prefix_saves.join("Save1.ess")), b"ess one");
+    assert_eq!(read(&saves.native_saves.join("Save1.ess")), b"ess one");
+
+    saves.fixture.workspace = saves.fixture.reopen();
+
+    assert_eq!(
+        read(&saves.native_saves.join("Save1.ess")),
+        b"ess one",
+        "a copy never removes its source during recovery"
+    );
+    assert_eq!(
+        read(&saves.prefix_saves.join("Save1.ess")),
+        b"ess one",
+        "the published target is complete"
+    );
+    assert_eq!(names(&saves.native_saves), ["Save1.ess"]);
+    assert_eq!(names(&saves.prefix_saves), ["Save1.ess"]);
+
+    // A second open changes nothing either.
+    saves.fixture.workspace = saves.fixture.reopen();
+    assert_eq!(read(&saves.native_saves.join("Save1.ess")), b"ess one");
+    assert_eq!(names(&saves.prefix_saves), ["Save1.ess"]);
+}
+
+/// A Move cut after publication but before confirmation leaves a complete
+/// target and an untouched source; recovery discards only its own staging name,
+/// and a retry refuses the already published leaf instead of copying again.
+#[test]
+fn save_move_cut_after_target_published_keeps_source() {
+    cut_child();
+
+    let mut saves = Saves::new();
+    write(&saves.native_saves.join("Save1.ess"), b"ess one");
+    let destination = saves.location_id(SaveLocationKindDto::Prefix);
+    let request = SaveChangePreviewRequest {
+        scope: saves.scope(),
+        changes: vec![SaveChange {
+            kind: SaveChangeKind::Move,
+            source: saves.native_entry("Save1.ess"),
+            destination: Some(destination),
+        }],
+    };
+    cut_at(
+        &saves,
+        "save_move_cut_after_target_published_keeps_source",
+        "after_target_published:1",
+        &request,
+    );
+
+    assert_eq!(read(&saves.prefix_saves.join("Save1.ess")), b"ess one");
+    assert_eq!(read(&saves.native_saves.join("Save1.ess")), b"ess one");
+
+    saves.fixture.workspace = saves.fixture.reopen();
+
+    assert_eq!(names(&saves.prefix_saves), ["Save1.ess"]);
+    assert_eq!(read(&saves.prefix_saves.join("Save1.ess")), b"ess one");
+    assert_eq!(
+        read(&saves.native_saves.join("Save1.ess")),
+        b"ess one",
+        "the unconfirmed move keeps its source"
+    );
+    assert_eq!(names(&saves.native_saves), ["Save1.ess"]);
+
+    // The retry finds the leaf already published: it refuses rather than
+    // re-copying, and neither reviewed object changes.
+    let destination = saves.location_id(SaveLocationKindDto::Prefix);
+    let source = saves.native_entry("Save1.ess");
+    let error = expect_error(saves.preview(vec![SaveChange {
+        kind: SaveChangeKind::Move,
+        source,
+        destination: Some(destination),
+    }]));
+    expect_code(&error, "TargetCollision");
+    assert_eq!(read(&saves.prefix_saves.join("Save1.ess")), b"ess one");
+    assert_eq!(read(&saves.native_saves.join("Save1.ess")), b"ess one");
+    assert_eq!(names(&saves.prefix_saves), ["Save1.ess"]);
+}
+
+/// A Move whose confirmed target disappears before reopen has no complete copy.
+/// The row stays pending `target_unavailable`, the source is retained, and
+/// recovery never recreates (re-copies) the vanished target.
+#[test]
+fn save_move_deleted_target_keeps_source_pending() {
+    cut_child();
+
+    let mut saves = Saves::new();
+    write(&saves.native_saves.join("Save1.ess"), b"ess one");
+    let destination = saves.location_id(SaveLocationKindDto::Prefix);
+    let request = SaveChangePreviewRequest {
+        scope: saves.scope(),
+        changes: vec![SaveChange {
+            kind: SaveChangeKind::Move,
+            source: saves.native_entry("Save1.ess"),
+            destination: Some(destination),
+        }],
+    };
+    cut_at(
+        &saves,
+        "save_move_deleted_target_keeps_source_pending",
+        "after_target_confirmed:1",
+        &request,
+    );
+    assert_eq!(read(&saves.prefix_saves.join("Save1.ess")), b"ess one");
+    assert_eq!(read(&saves.native_saves.join("Save1.ess")), b"ess one");
+
+    // An ordinary external deletion before the restart. The retained source is
+    // the only copy left, so recovery must not finish the move.
+    fs::remove_file(saves.prefix_saves.join("Save1.ess")).unwrap();
+
+    saves.fixture.workspace = saves.fixture.reopen();
+
+    assert_eq!(
+        read(&saves.native_saves.join("Save1.ess")),
+        b"ess one",
+        "the source is the only remaining copy"
+    );
+    assert!(
+        !saves.prefix_saves.join("Save1.ess").exists(),
+        "recovery does not re-copy the deleted target"
+    );
+    assert!(names(&saves.prefix_saves).is_empty());
+
+    // The reason is in-memory only, so the durable row pins the pending status.
+    let rows = save_step_rows(&saves.fixture.app);
+    assert_eq!(rows.len(), 1, "an unresolved cleanup survives recovery");
+    assert_eq!(rows[0].0, "cleanup_pending");
+    assert!(
+        has_confirmed_target(&saves.fixture.app),
+        "the row keeps the confirmed target it can no longer verify"
+    );
+
+    // Every later open revalidates the same row and still writes nothing.
+    saves.fixture.workspace = saves.fixture.reopen();
+    let rows = save_step_rows(&saves.fixture.app);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].0, "cleanup_pending");
+    assert_eq!(read(&saves.native_saves.join("Save1.ess")), b"ess one");
+    assert!(names(&saves.prefix_saves).is_empty());
+}
+
+/// A Remove interrupted after the source moved into the journal-owned slot but
+/// before the slot is deleted. Reopening completes exactly that deletion: the
+/// source is neither reported as a missing copy nor left as a visible stray.
+#[test]
+fn save_remove_interruption_recovers() {
+    cut_child();
+
+    let mut saves = Saves::new();
+    write(&saves.native_saves.join("Save1.ess"), b"ess one");
+    let request = SaveChangePreviewRequest {
+        scope: saves.scope(),
+        changes: vec![SaveChange {
+            kind: SaveChangeKind::Remove,
+            source: saves.native_entry("Save1.ess"),
+            destination: None,
+        }],
+    };
+    cut_at(
+        &saves,
+        "save_remove_interruption_recovers",
+        "before_source_remove:1",
+        &request,
+    );
+
+    // Complete the one journaled rename the cut stops short of, producing the
+    // crash state inside the rename/delete pair.
+    assert_eq!(read(&saves.native_saves.join("Save1.ess")), b"ess one");
+    let rows = save_step_rows(&saves.fixture.app);
+    assert_eq!(rows.len(), 1);
+    let removed_slot = rows[0].1.clone();
+    fs::rename(
+        saves.native_saves.join("Save1.ess"),
+        saves.native_saves.join(&removed_slot),
+    )
+    .unwrap();
+    mark_source_removing(&saves.fixture.app);
+
+    saves.fixture.workspace = saves.fixture.reopen();
+
+    assert!(
+        !saves.native_saves.join("Save1.ess").exists(),
+        "the reviewed remove completed"
+    );
+    assert!(
+        !saves.native_saves.join(&removed_slot).exists(),
+        "the owned slot is deleted with the entry"
+    );
+    assert!(
+        names(&saves.native_saves).is_empty(),
+        "no visible or journal-owned stray remains"
+    );
+    assert!(
+        save_step_rows(&saves.fixture.app).is_empty(),
+        "a completed remove leaves no row"
+    );
+
+    saves.fixture.workspace = saves.fixture.reopen();
+    assert!(names(&saves.native_saves).is_empty());
+}
+
+/// A destination that refuses the private stage write fails the apply without
+/// publishing anything, and the same reviewed plan then completes on retry.
+#[cfg(target_os = "linux")]
+#[test]
+fn save_copy_stage_failure_can_retry() {
+    use std::os::unix::fs::PermissionsExt;
+
+    if unsafe { libc::geteuid() } == 0 {
+        eprintln!("skip: a root process can write into a read-only directory");
+        return;
+    }
+
+    let mut saves = Saves::new();
+    write(&saves.native_saves.join("Save1.ess"), b"ess one");
+    let destination = saves.location_id(SaveLocationKindDto::Prefix);
+    let source = saves.native_entry("Save1.ess");
+    let preview = saves.preview_ok(vec![SaveChange {
+        kind: SaveChangeKind::Copy,
+        source,
+        destination: Some(destination),
+    }]);
+
+    let mode = fs::metadata(&saves.prefix_saves)
+        .unwrap()
+        .permissions()
+        .mode()
+        & 0o7777;
+    fs::set_permissions(&saves.prefix_saves, fs::Permissions::from_mode(0o555)).unwrap();
+    let error = expect_error(saves.apply(&preview.plan_id));
+    expect_code(&error, "Io");
+    fs::set_permissions(&saves.prefix_saves, fs::Permissions::from_mode(mode)).unwrap();
+
+    assert_eq!(read(&saves.native_saves.join("Save1.ess")), b"ess one");
+    assert!(
+        names(&saves.prefix_saves).is_empty(),
+        "a failed stage leaves nothing published"
+    );
+
+    let applied = saves.apply_ok(&preview.plan_id);
+    assert_eq!(applied.entries.len(), 1);
+    assert_eq!(applied.entries[0].status, SaveCleanupStatus::Applied);
+    assert_eq!(names(&saves.prefix_saves), ["Save1.ess"]);
+    assert_eq!(read(&saves.prefix_saves.join("Save1.ess")), b"ess one");
+    assert_eq!(read(&saves.native_saves.join("Save1.ess")), b"ess one");
+    assert_eq!(names(&saves.native_saves), ["Save1.ess"]);
 }
