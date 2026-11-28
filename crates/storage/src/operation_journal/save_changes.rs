@@ -472,10 +472,11 @@ impl OperationJournal {
                 match row.status {
                     StepStatus::Done => self.delete_save_step(batch, ordinal)?,
                     StepStatus::Ready | StepStatus::TargetStaged => {
-                        // Dropping an unpublished row is only safe while both
-                        // reviewed parents are still the recorded directories.
-                        // A mismatch leaves the row for a later open and touches
-                        // no path: the stage may no longer be ours.
+                        // Dropping a `ready`/`target_staged` row is only safe
+                        // while both reviewed parents are still the recorded
+                        // directories. A mismatch leaves the row for a later
+                        // open and writes no path: the stage may no longer be
+                        // ours.
                         if source_directory_matches(&row) && destination_directory_matches(&row) {
                             discard_stage(&row)?;
                             self.delete_save_step(batch, ordinal)?;
@@ -484,6 +485,12 @@ impl OperationJournal {
                     StepStatus::TargetConfirmed
                     | StepStatus::SourceRemoving
                     | StepStatus::CleanupPending => {
+                        // A required parent-identity mismatch settles the row
+                        // `cleanup_pending` (a Copy requires only its
+                        // destination parent); unlike `ready`/`target_staged`,
+                        // a published target or unremoved source may still
+                        // exist, so the row is kept. Neither branch writes a
+                        // path.
                         // A Copy's verified target is its whole effect; its
                         // source is never a cleanup candidate.
                         let copy = row.kind == SaveChangeKind::Copy;

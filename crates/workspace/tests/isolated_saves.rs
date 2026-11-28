@@ -733,6 +733,10 @@ fn save_copy_cut_after_target_confirmed_keeps_source() {
     );
     assert_eq!(names(&saves.native_saves), ["Save1.ess"]);
     assert_eq!(names(&saves.prefix_saves), ["Save1.ess"]);
+    assert!(
+        save_step_rows(&saves.fixture.app).is_empty(),
+        "recovery deletes the confirmed Copy row instead of keeping cleanup state"
+    );
 
     // A second open changes nothing either.
     saves.fixture.workspace = saves.fixture.reopen();
@@ -916,8 +920,10 @@ fn save_remove_interruption_recovers() {
     assert!(names(&saves.native_saves).is_empty());
 }
 
-/// A destination that refuses the private stage write fails the apply without
+/// A copy whose stage file cannot be created fails the apply without
 /// publishing anything, and the same reviewed plan then completes on retry.
+/// This is a pre-create failure: it does not exercise the journal-owned stage
+/// unlink after a partial write.
 #[cfg(target_os = "linux")]
 #[test]
 fn save_copy_stage_failure_can_retry() {
@@ -951,7 +957,7 @@ fn save_copy_stage_failure_can_retry() {
     assert_eq!(read(&saves.native_saves.join("Save1.ess")), b"ess one");
     assert!(
         names(&saves.prefix_saves).is_empty(),
-        "a failed stage leaves nothing published"
+        "a pre-create stage failure leaves nothing published"
     );
 
     let applied = saves.apply_ok(&preview.plan_id);

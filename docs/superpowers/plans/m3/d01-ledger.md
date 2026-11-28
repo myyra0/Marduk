@@ -6,7 +6,7 @@ capability availability is not claimed here.
 | Task | Status | Predecessor | Oracle | Worker | Verification |
 |---|---|---|---|---|---|
 | D01.1 | Accepted (`194f172`; DeepSeek part review no blockers) | `8c491a0` | `0c014cd` `test: freeze local save locations` sha256 `44949082…`; `crates/games/tests/saves.rs` | `opencode-go/deepseek-v4.1-flash#high` | saves 6/6, skyrim_se 2/2, settings_binding 2/2; full suite 838+ green |
-| D01.2 | Accepted (`fd49837`; recovery fixed in `fix: keep copy sources on recovery`) | D01.1 | `crates/workspace/tests/isolated_saves.rs` sha256 `746bed9f2c5f78870a69c6917a1eabb7398fd82c0a906680203c10d5c942fad1`; `crates/workspace/tests/recovery_route.rs` sha256 `43ed2cd843898b1b0f6a0c6102b02cb629ea8090996194003512416cb42b6a17` | `opencode-go/deepseek-v4.1-flash#high` | schema v14; `isolated_saves` 14/14, `recovery_route` 8 passed/2 ignored; full suite `cargo test --locked --no-fail-fast` 858 passed/0 failed/89 ignored; `cargo fmt --all -- --check` clean |
+| D01.2 | Accepted (`fd49837`, `6a6b34b`; DeepSeek part review accept, accepted with the residuals below) | D01.1 | `crates/workspace/tests/isolated_saves.rs` sha256 frozen `dc97f0a8…`, post-fix `746bed9f…`; `crates/workspace/tests/recovery_route.rs` sha256 `43ed2cd8…` | `opencode-go/deepseek-v4.1-flash#high` | schema v14; `isolated_saves` 14/14, `recovery_route` 8 passed/2 ignored; full suite `cargo test --locked --no-fail-fast` 858 passed/0 failed/89 ignored; `cargo fmt --all -- --check` clean |
 | D01.3 | Not started | D01.2 | desktop save screen | unassigned | — |
 
 ## Frozen interface
@@ -127,19 +127,23 @@ Recovery on `Workspace::open` (before any command is served, beside
 `recover_file_edits`):
 
 1. Reopen the recorded source/destination directories and compare
-   `directory_identity` before touching either path. A step that already
-   published a target is marked `cleanup_pending`; an unpublished
-   `ready`/`target_staged` row is left for a later open. Neither case writes a
-   path.
+   `directory_identity` before touching either path. A
+   `target_confirmed`/`source_removing`/`cleanup_pending` step whose required
+   revalidated parents no longer match is settled as `cleanup_pending` (a Copy
+   requires only its destination parent); a
+   `ready`/`target_staged` step whose parents no longer match is left untouched
+   for a later open. Neither branch writes a path.
 2. `ready`/`target_staged`: when both recorded parent identities still match,
    discard only the journal-owned staging name, then drop the step. Sources are
    untouched.
-3. `target_confirmed`: re-verify the published target and its destination parent
-   by identity and SHA-256. Only then clean the source. A missing/changed target
-   or parent keeps the step `cleanup_pending` (`target_unavailable`) and is never
-   re-copied. A Copy is settled and dropped once its target verifies: the source
-   is never a cleanup candidate, so every `copy`/`move` recovery shares target
-   verification but only Move (and Remove) reaches source cleanup.
+3. `target_confirmed`/`source_removing`/`cleanup_pending`: re-verify the
+   published target and its destination parent by identity and SHA-256 (Remove
+   has no target to verify). Only then clean the source. A missing or changed
+   target or parent settles the step `cleanup_pending`; the live
+   `target_unavailable` reason is in-memory only and is not stored. A Copy is
+   settled and dropped once its target verifies: the source is never a cleanup
+   candidate, so every `copy`/`move` recovery shares target verification but
+   only Move (and Remove) reaches source cleanup.
 4. Source cleanup: if the live source matches the recorded identity and hash,
    rename it to the journal-owned slot, sync, then delete the slot
    (`source_removing` covers a crash inside that pair). A changed source is
