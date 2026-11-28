@@ -30,6 +30,7 @@ import type {
   Recover,
   RestoreResult,
   Revision,
+  UnresolvedLaunch,
   WireError,
   WorkspaceStatus,
 } from '../transport/wire';
@@ -116,6 +117,7 @@ export interface TransportSession {
   launch(): Promise<SessionResult<LaunchOutcome>>;
   operation(operationId: Id): Promise<SessionResult<Operation>>;
   launchStatus(launchId: Id): Promise<SessionResult<LaunchRecord>>;
+  launchList(installationId: Id): Promise<SessionResult<UnresolvedLaunch[]>>;
   launchCleanup(launchId: Id): Promise<SessionResult<LaunchRecord>>;
   launchDiscard(launchId: Id): Promise<SessionResult<LaunchDiscard>>;
 }
@@ -776,6 +778,13 @@ export function createTransportSession(
     return outcome.ok ? { ok: true, value: outcome.value } : readFailure(outcome);
   }
 
+  async function launchList(
+    installationId: Id,
+  ): Promise<SessionResult<UnresolvedLaunch[]>> {
+    const outcome = await call(() => transport.launchList(installationId));
+    return outcome.ok ? { ok: true, value: outcome.value } : readFailure(outcome);
+  }
+
   async function launchCleanup(launchId: Id): Promise<SessionResult<LaunchRecord>> {
     const outcome = await call(() => transport.launchCleanup(launchId));
     return outcome.ok ? { ok: true, value: outcome.value } : readFailure(outcome);
@@ -799,6 +808,7 @@ export function createTransportSession(
     launch,
     operation,
     launchStatus,
+    launchList,
     launchCleanup,
     launchDiscard,
   };

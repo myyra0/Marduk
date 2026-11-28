@@ -606,6 +606,10 @@ impl Workspace {
                 let args: LaunchIdArgs = decode(request.args)?;
                 Ok(json(self.launch_status(args)?)?)
             }
+            Op::LaunchList => {
+                let args: launch::LaunchListArgs = decode(request.args)?;
+                Ok(json(self.launch_list(args)?)?)
+            }
             Op::LaunchCleanup => {
                 let args: LaunchIdArgs = decode(request.args)?;
                 Ok(json(self.launch_cleanup(args)?)?)

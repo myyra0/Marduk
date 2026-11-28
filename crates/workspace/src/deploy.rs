@@ -236,11 +236,7 @@ impl Workspace {
                 .unresolved_launches(id)
                 .map_err(deploy_error)?
                 .into_iter()
-                .map(|launch| UnresolvedLaunch {
-                    launch_id: decimal(launch.id),
-                    launch: launch.launch,
-                    cleanup: launch.cleanup,
-                })
+                .map(unresolved_launch)
                 .collect();
             active_profile_id = self
                 .journal
@@ -964,6 +960,18 @@ impl Workspace {
                 })
             })
             .collect()
+    }
+}
+
+/// Project one stored launch row onto the client wire shape. The tokens are
+/// shown but never parsed by a client.
+pub(crate) fn unresolved_launch(
+    launch: marduk_storage::private_views::UnresolvedLaunch,
+) -> UnresolvedLaunch {
+    UnresolvedLaunch {
+        launch_id: decimal(launch.id),
+        launch: launch.launch,
+        cleanup: launch.cleanup,
     }
 }
 

@@ -137,6 +137,9 @@ enum ReconfigureTarget {
 /// The exact source tree a relocation reviewed, in path order.
 #[derive(Clone, PartialEq, Eq)]
 struct ReviewedManifest {
+    /// The source root's reviewed mode, applied to the destination root. Zero
+    /// where the platform has no POSIX modes.
+    root_mode: u32,
     entries: Vec<ManifestEntry>,
     directories: Vec<ManifestDirectory>,
     files: usize,
@@ -268,6 +271,8 @@ fn resolve_relocation_target(
 /// deployment owner marker and any link or special object are never part of a
 /// relocation.
 fn reviewed_manifest(root: &Path) -> Result<ReviewedManifest, WireError> {
+    let root_mode =
+        permission_mode(&fs::symlink_metadata(root).map_err(|_| WireError::new(Code::Io))?);
     let mut entries = Vec::new();
     let mut directories = Vec::new();
     collect_manifest(Path::new(""), root, &mut entries, &mut directories)?;
@@ -275,8 +280,9 @@ fn reviewed_manifest(root: &Path) -> Result<ReviewedManifest, WireError> {
     directories.sort_by(|left, right| left.key.cmp(&right.key));
     let files = entries.len();
     let bytes = entries.iter().map(|entry| entry.len).sum();
-    let sha256 = manifest_digest(&entries, &directories);
+    let sha256 = manifest_digest(root_mode, &entries, &directories);
     Ok(ReviewedManifest {
+        root_mode,
         entries,
         directories,
         files,
@@ -362,9 +368,14 @@ fn file_digest(path: &Path) -> Result<(u64, [u8; 32]), WireError> {
     Ok((len, hasher.finalize().into()))
 }
 
-fn manifest_digest(entries: &[ManifestEntry], directories: &[ManifestDirectory]) -> [u8; 32] {
+fn manifest_digest(
+    root_mode: u32,
+    entries: &[ManifestEntry],
+    directories: &[ManifestDirectory],
+) -> [u8; 32] {
     let mut hasher = Sha256::new();
-    hasher.update(b"marduk.installation.manifest.v2\0");
+    hasher.update(b"marduk.installation.manifest.v3\0");
+    hasher.update(root_mode.to_le_bytes());
     for entry in entries {
         hasher.update([b'f']);
         hasher.update((entry.key.len() as u64).to_le_bytes());
@@ -410,6 +421,23 @@ fn set_directory_mode(_path: &Path, _mode: u32) -> Result<(), WireError> {
     Ok(())
 }
 
+/// Create the relocation root with owner-only access from the first syscall, so
+/// a copied tree is never briefly readable through a umask-derived mode. The
+/// reviewed final root mode is applied after the verified copy.
+fn create_destination_root(path: &Path) -> Result<(), WireError> {
+    #[cfg(unix)]
+    let created = {
+        use std::os::unix::fs::DirBuilderExt;
+        fs::DirBuilder::new().mode(0o700).create(path)
+    };
+    #[cfg(not(unix))]
+    let created = fs::create_dir(path);
+    created.map_err(|error| match error.kind() {
+        io::ErrorKind::AlreadyExists => WireError::new(Code::TargetCollision),
+        _ => WireError::new(Code::Io),
+    })
+}
+
 /// Best-effort removal of a destination this call created and never adopted.
 /// Owner write and search are restored first, because the reviewed modes may
 /// have made a directory read-only; a failure is ignored and leaves the
@@ -449,8 +477,6 @@ fn copy_reviewed_tree(
     destination: &Path,
     manifest: &ReviewedManifest,
 ) -> Result<(), WireError> {
-    let root_mode =
-        permission_mode(&fs::symlink_metadata(source).map_err(|_| WireError::new(Code::Io))?);
     for directory in &manifest.directories {
         let path = destination.join(&directory.relative);
         fs::create_dir_all(&path).map_err(|_| WireError::new(Code::Io))?;
@@ -469,16 +495,12 @@ fn copy_reviewed_tree(
     for directory in manifest.directories.iter().rev() {
         set_directory_mode(&destination.join(&directory.relative), directory.mode)?;
     }
-    set_directory_mode(destination, root_mode)?;
-    // The manifest equality is the mode proof: every directory and file mode
-    // was read from the destination and compared with the reviewed one.
+    set_directory_mode(destination, manifest.root_mode)?;
+    // The manifest equality is the mode proof: every file and directory mode,
+    // including the root, was read from the destination and compared with the
+    // reviewed one.
     if reviewed_manifest(destination)? != *manifest {
         return Err(WireError::new(Code::StalePlan));
-    }
-    if permission_mode(&fs::symlink_metadata(destination).map_err(|_| WireError::new(Code::Io))?)
-        != root_mode
-    {
-        return Err(WireError::new(Code::UnsupportedTarget));
     }
     sync_tree(destination)?;
     Ok(())
@@ -828,10 +850,7 @@ impl Workspace {
                     Err(error) if error.kind() == io::ErrorKind::NotFound => {}
                     Err(_) => return Err(WireError::new(Code::Io)),
                 }
-                fs::create_dir(locator).map_err(|error| match error.kind() {
-                    io::ErrorKind::AlreadyExists => WireError::new(Code::TargetCollision),
-                    _ => WireError::new(Code::Io),
-                })?;
+                create_destination_root(locator)?;
                 // A refusal after the destination exists must not leave an
                 // unadopted tree behind; the reviewed source is untouched.
                 if let Err(error) = copy_reviewed_tree(&selected.locator, locator, manifest) {
@@ -840,27 +859,55 @@ impl Workspace {
                 }
                 // Persist the new directory entry in its parent before the one
                 // owning pointer can name it.
-                marduk_platform::effects::sync_directory(parent_path)
-                    .map_err(|_| WireError::new(Code::Io))?;
+                if let Err(error) = marduk_platform::effects::sync_directory(parent_path) {
+                    remove_unadopted_tree(locator);
+                    return Err(WireError::with_message(
+                        Code::Io,
+                        format!(
+                            "the relocated copy could not be published; the destination was removed: {error}"
+                        ),
+                    ));
+                }
                 if let Some(hook) = self.proof.before_reconfigure_publish {
                     hook();
                 }
-                let binding = marduk_platform::bind_installation(locator, &game.layout)
-                    .map_err(root_error)?;
+                let binding = match marduk_platform::bind_installation(locator, &game.layout) {
+                    Ok(binding) => binding,
+                    Err(error) => {
+                        remove_unadopted_tree(locator);
+                        return Err(root_error(error));
+                    }
+                };
                 let (installation, data) = binding.identities();
                 (locator.clone(), installation.clone(), data.clone())
             }
         };
 
-        self.journal
-            .reconfigure_installation(
-                installation_id,
-                plan.revision,
-                &locator,
-                &installation,
-                &data,
-            )
-            .map_err(reconfigure_publish_error)?;
+        let published = self.journal.reconfigure_installation(
+            installation_id,
+            plan.revision,
+            &locator,
+            &installation,
+            &data,
+        );
+        if let Err(error) = published {
+            // A journal write that never published leaves the destination
+            // unadopted. A read that says the row already names it, or that
+            // cannot be read, is kept: the journal may own it.
+            let owned = self
+                .journal
+                .installation(installation_id)
+                .map(|row| {
+                    row.is_some_and(|row| {
+                        row.locator == locator && row.installation == installation
+                    })
+                })
+                .unwrap_or(true);
+            if !owned {
+                remove_unadopted_tree(&locator);
+            }
+            return Err(reconfigure_publish_error(error));
+        }
         let revision = self
             .journal
             .installation_revision(installation_id)

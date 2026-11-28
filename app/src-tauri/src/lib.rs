@@ -83,6 +83,7 @@ pub fn run() {
             commands::launch_preview,
             commands::launch_apply,
             commands::launch_status,
+            commands::launch_list,
             commands::launch_cleanup,
             commands::launch_discard,
             commands::file_index,

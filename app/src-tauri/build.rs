@@ -40,6 +40,7 @@ fn main() {
             "launch_preview",
             "launch_apply",
             "launch_status",
+            "launch_list",
             "launch_cleanup",
             "launch_discard",
             "file_index",

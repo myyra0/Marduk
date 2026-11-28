@@ -43,8 +43,8 @@ use {
 
 #[cfg(any(target_os = "linux", windows))]
 use super::{
-    Detail, ReasonDto, decimal, deploy_error, game, import_error, parse_id, parse_revision,
-    root_error,
+    Detail, ReasonDto, UnresolvedLaunch, decimal, deploy, deploy_error, game, import_error,
+    parse_id, parse_revision, root_error,
 };
 
 /// The explicit launch route for one reviewed intent. A refusal never falls
@@ -79,6 +79,12 @@ pub(crate) struct LaunchExecutableArg {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct LaunchIdArgs {
     pub launch_id: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct LaunchListArgs {
+    pub installation_id: String,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -363,6 +369,23 @@ impl Workspace {
         let id = parse_id(&args.launch_id)?;
         let record = self.record(id)?;
         Ok(record_dto(&self.reconcile(&record)?))
+    }
+
+    /// The unresolved launches recorded for one installation, independent of
+    /// which installation the client currently has selected.
+    pub(crate) fn launch_list(
+        &mut self,
+        args: LaunchListArgs,
+    ) -> Result<Vec<UnresolvedLaunch>, WireError> {
+        let id = parse_id(&args.installation_id)?;
+        self.installation(id)?;
+        Ok(self
+            .views
+            .unresolved_launches(id)
+            .map_err(deploy_error)?
+            .into_iter()
+            .map(deploy::unresolved_launch)
+            .collect())
     }
 
     pub(crate) fn launch_cleanup(&mut self, args: LaunchIdArgs) -> Result<LaunchRecord, WireError> {
@@ -662,6 +685,13 @@ impl Workspace {
     }
 
     pub(crate) fn launch_status(&mut self, _args: LaunchIdArgs) -> Result<LaunchRecord, WireError> {
+        Err(super::unsupported_effect())
+    }
+
+    pub(crate) fn launch_list(
+        &mut self,
+        _args: LaunchListArgs,
+    ) -> Result<Vec<super::UnresolvedLaunch>, WireError> {
         Err(super::unsupported_effect())
     }
 

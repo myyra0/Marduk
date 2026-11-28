@@ -13,7 +13,8 @@ use marduk_workspace::{
     ReconfigurePreview, ReconfigureResult, RemovedProfile, Request, RestoreResult,
     SaveChangeApplied, SaveChangeApplyRequest,
     SaveChangePreview, SaveChangePreviewRequest, SaveEntriesRequest, SaveEntriesView,
-    SaveLocationsView, SaveScope, SelectionId, Snapshot, WireError, Workspace, WorkspaceStatus,
+    SaveLocationsView, SaveScope, SelectionId, Snapshot, UnresolvedLaunch, WireError, Workspace,
+    WorkspaceStatus,
 };
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -596,6 +597,14 @@ pub fn launch_apply(launch_id: String, state: State<'_, DesktopState>) -> Envelo
 #[tauri::command(async)]
 pub fn launch_status(launch_id: String, state: State<'_, DesktopState>) -> Envelope<LaunchRecord> {
     state.dispatch(Request::launch_status(&launch_id))
+}
+
+#[tauri::command(async)]
+pub fn launch_list(
+    installation_id: String,
+    state: State<'_, DesktopState>,
+) -> Envelope<Vec<UnresolvedLaunch>> {
+    state.dispatch(Request::launch_list(&installation_id))
 }
 
 #[tauri::command(async)]

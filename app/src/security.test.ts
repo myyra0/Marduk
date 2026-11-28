@@ -106,6 +106,7 @@ describe('desktop capability surface', () => {
       'launch_apply',
       'launch_cleanup',
       'launch_discard',
+      'launch_list',
       'launch_preview',
       'launch_status',
       'list_installations',

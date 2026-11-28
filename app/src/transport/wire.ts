@@ -1135,6 +1135,15 @@ export function parseUnresolvedLaunch(
   };
 }
 
+export function parseUnresolvedLaunches(
+  value: unknown,
+  field = 'unresolvedLaunches',
+): UnresolvedLaunch[] {
+  return list(value, field).map((entry, index) =>
+    parseUnresolvedLaunch(entry, `${field}[${index}]`),
+  );
+}
+
 export function parseWorkspaceStatus(value: unknown, field = 'status'): WorkspaceStatus {
   const status = record(value, field);
   for (const key of [

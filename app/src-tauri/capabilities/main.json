@@ -41,6 +41,7 @@
     "allow-launch-preview",
     "allow-launch-apply",
     "allow-launch-status",
+    "allow-launch-list",
     "allow-launch-cleanup",
     "allow-launch-discard",
     "allow-file-index",

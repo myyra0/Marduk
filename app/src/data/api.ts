@@ -33,6 +33,7 @@ import type {
   SaveLocationsView,
   SaveScope,
   Selection,
+  UnresolvedLaunch,
 } from '../transport/wire';
 import type {
   DownloadStatus,
@@ -114,6 +115,8 @@ export interface WorkspaceApi {
   pickRelocateDestination?(): Promise<Selection | null>;
   /** Discard one recorded launch by its typed id. */
   launchDiscard?(launchId: string): Promise<LaunchDiscard>;
+  /** The unresolved launches recorded for one installation. */
+  launchList?(installationId: string): Promise<UnresolvedLaunch[]>;
   /** Run the safe cleanup for one recorded launch by its typed id. */
   launchCleanup?(launchId: string): Promise<LaunchRecord>;
   /** Review a rebind or relocation; no bytes move before Apply. */
@@ -156,6 +159,7 @@ export type TransportWorkspaceApi = WorkspaceApi & {
   pickInstallation: NonNullable<WorkspaceApi['pickInstallation']>;
   pickRelocateDestination: NonNullable<WorkspaceApi['pickRelocateDestination']>;
   launchDiscard: NonNullable<WorkspaceApi['launchDiscard']>;
+  launchList: NonNullable<WorkspaceApi['launchList']>;
   launchCleanup: NonNullable<WorkspaceApi['launchCleanup']>;
   reconfigurePreview: NonNullable<WorkspaceApi['reconfigurePreview']>;
   reconfigureApply: NonNullable<WorkspaceApi['reconfigureApply']>;

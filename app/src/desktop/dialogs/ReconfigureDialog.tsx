@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 
 import type { Installation } from '../../data/model';
 import { WorkspaceRequestError } from '../../data/transportApi';
@@ -8,6 +8,7 @@ import type {
   ReconfigurePreview,
   ReconfigureResult,
   Selection,
+  UnresolvedLaunch,
 } from '../../transport/wire';
 import { Modal } from '../../ui/Modal';
 
@@ -56,7 +57,7 @@ export function ReconfigureDialog({
   installation: Installation;
   onClose: () => void;
 }) {
-  const { api, mutate, data, toast } = useWorkspace();
+  const { api, mutate, toast } = useWorkspace();
   const [mode, setMode] = useState<Mode>('path');
   const [selection, setSelection] = useState<Selection | null>(null);
   const [relocateSelection, setRelocateSelection] = useState<Selection | null>(null);
@@ -64,12 +65,35 @@ export function ReconfigureDialog({
   const [applied, setApplied] = useState<ReconfigureResult | null>(null);
   const [refusal, setRefusal] = useState<Refusal | null>(null);
   const [busy, setBusy] = useState(false);
-  // Launch ids this session already cleared, so a stale status cannot re-offer
-  // a command the backend has consumed.
-  const [clearedLaunches, setClearedLaunches] = useState<readonly string[]>([]);
+  // The launches this installation owns, read by installation id rather than
+  // from the selected installation's status projection.
+  const [launches, setLaunches] = useState<readonly UnresolvedLaunch[]>([]);
   // Bumped whenever the reviewed destination is abandoned, so a preview that
   // resolves afterwards cannot re-render a plan for another mode or path.
   const reviewEpoch = useRef(0);
+
+  useEffect(() => {
+    const list = api.launchList;
+    if (list === undefined) {
+      setLaunches([]);
+      return;
+    }
+    let cancelled = false;
+    void list(installation.id)
+      .then((entries) => {
+        if (!cancelled) {
+          setLaunches(entries);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setLaunches([]);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [api, installation.id]);
 
   function invalidateReview() {
     reviewEpoch.current += 1;
@@ -140,6 +164,14 @@ export function ReconfigureDialog({
     if (reviewChange === undefined || destination === null || revision === undefined || busy) {
       return;
     }
+    const submitted = destination;
+    const clearSubmitted = () => {
+      if (submitted.kind === 'rebind') {
+        setSelection(null);
+      } else {
+        setRelocateSelection(null);
+      }
+    };
     const request = reviewEpoch.current + 1;
     reviewEpoch.current = request;
     setPreview(null);
@@ -147,23 +179,26 @@ export function ReconfigureDialog({
     setRefusal(null);
     setBusy(true);
     try {
-      const next = await reviewChange(installation.id, revision, destination);
+      const next = await reviewChange(installation.id, revision, submitted);
+      // The review consumed the one-use handle; clear it before deciding
+      // whether a later epoch still wants this response.
+      clearSubmitted();
       if (reviewEpoch.current !== request) {
         return;
       }
       setPreview(next);
-      // The review consumed the one-use picker handle; keep the issued plan,
-      // but require a fresh pick before another review.
-      if (destination.kind === 'rebind') {
-        setSelection(null);
-      } else {
-        setRelocateSelection(null);
-      }
     } catch (error) {
+      const refusal = refusalFrom(error);
+      // A revision mismatch is refused before the backend consumes the handle,
+      // so Refresh review can retry it; every other refusal may have consumed
+      // the handle and requires a fresh pick. A mode switch always clears it.
+      if (reviewEpoch.current !== request || refusal.code !== 'StalePlan') {
+        clearSubmitted();
+      }
       if (reviewEpoch.current !== request) {
         return;
       }
-      setRefusal(refusalFrom(error));
+      setRefusal(refusal);
     } finally {
       setBusy(false);
     }
@@ -210,9 +245,7 @@ export function ReconfigureDialog({
     setPreview(null);
   }
 
-  const unresolved = (data?.unresolvedLaunches ?? []).filter(
-    (entry) => !clearedLaunches.includes(entry.launchId),
-  );
+  const unresolved = launches;
 
   async function discardLaunch(launchId: string) {
     const discard = api.launchDiscard;
@@ -221,8 +254,11 @@ export function ReconfigureDialog({
     }
     setBusy(true);
     try {
-      await discard(launchId);
-      setClearedLaunches((current) => [...current, launchId]);
+      const result = await discard(launchId);
+      // A refused or unfinished discard keeps the row and its retry action.
+      if (result.discarded) {
+        setLaunches((current) => current.filter((entry) => entry.launchId !== launchId));
+      }
     } catch (error) {
       toast(error instanceof Error ? error.message : 'The launch could not be discarded.', 'error');
     } finally {
@@ -237,8 +273,22 @@ export function ReconfigureDialog({
     }
     setBusy(true);
     try {
-      await cleanup(launchId);
-      setClearedLaunches((current) => [...current, launchId]);
+      const record = await cleanup(launchId);
+      // Only a `complete` cleanup removes the row; any other returned state is
+      // shown as-is and keeps the retry action.
+      setLaunches((current) =>
+        current
+          .map((entry) =>
+            entry.launchId === launchId
+              ? {
+                  ...entry,
+                  launch: record.launch.state,
+                  cleanup: record.cleanup.state,
+                }
+              : entry,
+          )
+          .filter((entry) => entry.cleanup !== 'complete'),
+      );
     } catch (error) {
       toast(error instanceof Error ? error.message : 'The launch cleanup failed.', 'error');
     } finally {

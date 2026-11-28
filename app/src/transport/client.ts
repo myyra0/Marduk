@@ -48,6 +48,7 @@ import {
   parseSaveEntriesView,
   parseSaveLocationsView,
   parseSelection,
+  parseUnresolvedLaunches,
   parseSnapshot,
   parseWorkspaceStatus,
   WireFormatError,
@@ -107,6 +108,7 @@ import {
   type SaveScope,
   type Selection,
   type Snapshot,
+  type UnresolvedLaunch,
   type WorkspaceStatus,
 } from './wire';
 
@@ -147,6 +149,7 @@ export const COMMANDS = [
   'launch_preview',
   'launch_apply',
   'launch_status',
+  'launch_list',
   'launch_cleanup',
   'launch_discard',
   'file_index',
@@ -298,6 +301,8 @@ export interface WorkspaceTransport {
   ): Promise<Envelope<LaunchIntent>>;
   launchApply(launchId: Id): Promise<Envelope<LaunchRecord>>;
   launchStatus(launchId: Id): Promise<Envelope<LaunchRecord>>;
+  /** Unresolved launches recorded for one installation, not the selection. */
+  launchList(installationId: Id): Promise<Envelope<UnresolvedLaunch[]>>;
   launchCleanup(launchId: Id): Promise<Envelope<LaunchRecord>>;
   launchDiscard(launchId: Id): Promise<Envelope<LaunchDiscard>>;
   installerOpen(
@@ -531,6 +536,8 @@ export function createTauriTransport(
       ),
     launchApply: (launchId) => request('launch_apply', { launchId }, parseLaunchRecord),
     launchStatus: (launchId) => request('launch_status', { launchId }, parseLaunchRecord),
+    launchList: (installationId) =>
+      request('launch_list', { installationId }, parseUnresolvedLaunches),
     launchCleanup: (launchId) => request('launch_cleanup', { launchId }, parseLaunchRecord),
     launchDiscard: (launchId) => request('launch_discard', { launchId }, parseLaunchDiscard),
     installerOpen: (selectionId, profileId, at) =>

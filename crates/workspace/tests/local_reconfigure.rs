@@ -17,7 +17,7 @@ use std::sync::{Mutex, MutexGuard};
 
 use marduk_games::GameTarget;
 use marduk_workspace::{Code, Envelope, Purpose, Workspace};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use support::{code, expect_ok, message, ok, send};
 use zip_fixture::{ClassicZip, Record};
 

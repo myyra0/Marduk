@@ -53,6 +53,7 @@ pub enum Op {
     LaunchPreview,
     LaunchApply,
     LaunchStatus,
+    LaunchList,
     LaunchCleanup,
     LaunchDiscard,
     OutputList,

@@ -486,6 +486,10 @@ export function createStubTransport(overrides: Partial<WorkspaceTransport> = {})
       record('launch_status', { launchId });
       return { ok: true, result: fixtureLaunchRecord() };
     },
+    async launchList(installationId) {
+      record('launch_list', { installationId });
+      return { ok: true, result: [] };
+    },
     async launchCleanup(launchId) {
       record('launch_cleanup', { launchId });
       return {

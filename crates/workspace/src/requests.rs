@@ -349,6 +349,14 @@ impl Request {
         }
     }
 
+    /// Unresolved launches for one installation, independent of selection.
+    pub fn launch_list(installation_id: &str) -> Self {
+        Self {
+            op: Op::LaunchList,
+            args: json!({ "installationId": installation_id }),
+        }
+    }
+
     pub fn launch_cleanup(launch_id: &str) -> Self {
         Self {
             op: Op::LaunchCleanup,

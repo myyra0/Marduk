@@ -888,6 +888,10 @@ export function createTransportApi(transport: WorkspaceTransport): TransportWork
       return unwrapSession(await session.launchDiscard(launchId), 'discard launch');
     },
 
+    async launchList(installationId: string) {
+      return unwrapSession(await session.launchList(installationId), 'list launches');
+    },
+
     async launchCleanup(launchId: string) {
       return unwrapSession(await session.launchCleanup(launchId), 'cleanup launch');
     },

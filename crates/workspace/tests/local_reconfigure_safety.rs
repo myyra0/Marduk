@@ -10,16 +10,16 @@
 #![cfg(target_os = "linux")]
 
 use std::fs;
-use std::os::unix::fs::{symlink, PermissionsExt};
+use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{Mutex, MutexGuard, OnceLock};
 
 use marduk_games::skyrim_se::LAYOUT;
-use marduk_platform::{bind_installation, DEPLOYMENT_MARKER};
+use marduk_platform::{DEPLOYMENT_MARKER, bind_installation};
 use marduk_storage::Catalog;
 use marduk_workspace::{Envelope, Purpose, Workspace};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use support::{code, expect_ok, message, ok, send};
 
 mod support;
