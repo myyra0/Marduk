@@ -245,8 +245,17 @@ export type WorkspaceData = {
   capturedFiles: CapturedFile[];
   dataEntries: DataEntry[];
   pendingRecovery: PendingRecovery | null;
+  /** Recorded launches that block a configuration change; clear by id. */
+  unresolvedLaunches: UnresolvedLaunch[];
   settings: Settings;
   lastDeployedAt: string | null;
+};
+
+/** One recorded launch a client may discard or clean up. */
+export type UnresolvedLaunch = {
+  launchId: string;
+  launch: string;
+  cleanup: string;
 };
 
 export type DeployPlan = {

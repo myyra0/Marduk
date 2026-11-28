@@ -59,7 +59,6 @@ import {
   type FileMutation,
   type FileMutationApplied,
   type FileMutationPreview,
-  type FolderChoice,
   type GroupChange,
   type GroupPreview,
   type GroupPublished,
@@ -345,7 +344,7 @@ export interface WorkspaceTransport {
   ): Promise<Envelope<ReconfigurePreview>>;
   reconfigureApply?(installationId: Id, planId: Id): Promise<Envelope<ReconfigureResult>>;
   /** Native picker for an absent relocation destination; it binds nothing. */
-  pickRelocateDestination?(): Promise<Envelope<FolderChoice | null>>;
+  pickRelocateDestination?(): Promise<Envelope<Selection | null>>;
 }
 
 export type ChannelFactory = <T>() => Channel<T>;

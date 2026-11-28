@@ -228,8 +228,17 @@ export type WorkspaceStatus = {
   modes: ModeMatrix;
   pending: Operation | null;
   activeGenerationId: Id | null;
+  /** Recorded launches that are not fully settled and block a reconfiguration. */
+  unresolvedLaunches: UnresolvedLaunch[];
   deployment: DeploymentInfo | null;
   reconciliation: Reconciliation;
+};
+
+/** One recorded launch a client may discard or clean up by id. */
+export type UnresolvedLaunch = {
+  launchId: Id;
+  launch: LaunchState;
+  cleanup: CleanupState;
 };
 
 export type Target = { role: 'data'; path: string };
@@ -514,13 +523,12 @@ export type ReconfigureManifest = {
 };
 
 /**
- * The desktop destination for a review. A rebind names an opaque picker
- * handle; a relocation names the path Marduk creates, because an absent
- * destination has no identity to bind yet.
+ * The desktop destination for a review. Both arms name an opaque picker
+ * handle; the CLI-only `gameDir` spelling never crosses the desktop wire.
  */
 export type ReconfigureDestination =
   | { kind: 'rebind'; selectionId: Id }
-  | { kind: 'relocate'; gameDir: string };
+  | { kind: 'relocate'; selectionId: Id };
 
 /** The reviewed installation change. Nothing is written before Apply. */
 export type ReconfigurePreview = {
@@ -547,8 +555,8 @@ export type ReconfigureResult = {
   sourceKept: boolean;
 };
 
-/** A native folder choice for a destination that does not exist yet. */
-export type FolderChoice = { path: string };
+/** A native folder choice; the renderer receives a one-use selection handle. */
+export type FolderChoice = Selection;
 
 export type ProfileHeader = {
   id: Id;
@@ -1115,6 +1123,18 @@ export function parseReconciliation(value: unknown, field = 'reconciliation'): R
   };
 }
 
+export function parseUnresolvedLaunch(
+  value: unknown,
+  field = 'unresolvedLaunch',
+): UnresolvedLaunch {
+  const launch = record(value, field);
+  return {
+    launchId: parseId(launch.launchId, `${field}.launchId`),
+    launch: oneOf(launch.launch, LAUNCH_STATES, `${field}.launch`),
+    cleanup: oneOf(launch.cleanup, CLEANUP_STATES, `${field}.cleanup`),
+  };
+}
+
 export function parseWorkspaceStatus(value: unknown, field = 'status'): WorkspaceStatus {
   const status = record(value, field);
   for (const key of [
@@ -1124,6 +1144,7 @@ export function parseWorkspaceStatus(value: unknown, field = 'status'): Workspac
     'modes',
     'pending',
     'activeGenerationId',
+    'unresolvedLaunches',
     'deployment',
     'reconciliation',
   ]) {
@@ -1176,6 +1197,12 @@ export function parseWorkspaceStatus(value: unknown, field = 'status'): Workspac
       activeGenerationId === null || activeGenerationId === undefined
         ? null
         : parseId(activeGenerationId, `${field}.activeGenerationId`),
+    unresolvedLaunches: list(
+      status.unresolvedLaunches,
+      `${field}.unresolvedLaunches`,
+    ).map((entry, index) =>
+      parseUnresolvedLaunch(entry, `${field}.unresolvedLaunches[${index}]`),
+    ),
     deployment:
       deployment === null || deployment === undefined
         ? null
@@ -1934,8 +1961,11 @@ export function parseReconfigureResult(
 }
 
 export function parseFolderChoice(value: unknown, field = 'folder'): FolderChoice {
-  const folder = record(value, field);
-  return { path: text(folder.path, `${field}.path`) };
+  const selection = parseSelection(value, field);
+  if (selection === null) {
+    throw new WireFormatError(`${field}: expected a selection`);
+  }
+  return selection;
 }
 
 export function parseProfileHeader(value: unknown, field = 'profile'): ProfileHeader {

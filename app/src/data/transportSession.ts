@@ -275,6 +275,7 @@ export function toDisplayState(
     capturedFiles: [],
     dataEntries: [],
     pendingRecovery: pendingRecoveryFrom(status),
+    unresolvedLaunches: status.unresolvedLaunches,
     settings: DEFAULT_SETTINGS,
     lastDeployedAt: status.activeGenerationId,
   };

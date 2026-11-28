@@ -14,6 +14,8 @@ import type {
   InstallerPreview,
   InstallerSession,
   ImportTarget,
+  LaunchDiscard,
+  LaunchRecord,
   OpenFolderTarget,
   Operation,
   Preview,
@@ -108,8 +110,12 @@ export interface WorkspaceApi {
   saveChangeApply?(installationId: string, planId: string): Promise<SaveChangeApplied>;
   /** Choose an existing installation; the handle stays opaque to the renderer. */
   pickInstallation?(): Promise<Selection | null>;
-  /** Choose an absent relocation destination; returns its path or null. */
-  pickRelocateDestination?(): Promise<string | null>;
+  /** Choose an absent relocation destination; returns a one-use handle or null. */
+  pickRelocateDestination?(): Promise<Selection | null>;
+  /** Discard one recorded launch by its typed id. */
+  launchDiscard?(launchId: string): Promise<LaunchDiscard>;
+  /** Run the safe cleanup for one recorded launch by its typed id. */
+  launchCleanup?(launchId: string): Promise<LaunchRecord>;
   /** Review a rebind or relocation; no bytes move before Apply. */
   reconfigurePreview?(
     installationId: string,
@@ -149,6 +155,8 @@ export type TransportWorkspaceApi = WorkspaceApi & {
   saveChangeApply: NonNullable<WorkspaceApi['saveChangeApply']>;
   pickInstallation: NonNullable<WorkspaceApi['pickInstallation']>;
   pickRelocateDestination: NonNullable<WorkspaceApi['pickRelocateDestination']>;
+  launchDiscard: NonNullable<WorkspaceApi['launchDiscard']>;
+  launchCleanup: NonNullable<WorkspaceApi['launchCleanup']>;
   reconfigurePreview: NonNullable<WorkspaceApi['reconfigurePreview']>;
   reconfigureApply: NonNullable<WorkspaceApi['reconfigureApply']>;
 };

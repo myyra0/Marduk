@@ -15,8 +15,8 @@ use marduk_workspace::{
     SaveChangePreview, SaveChangePreviewRequest, SaveEntriesRequest, SaveEntriesView,
     SaveLocationsView, SaveScope, SelectionId, Snapshot, WireError, Workspace, WorkspaceStatus,
 };
-use serde::Serialize;
 use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tauri::ipc::Channel;
 use tauri::{AppHandle, Manager, State};
@@ -40,12 +40,18 @@ pub struct SelectionDto {
     pub label: String,
 }
 
-/// A chosen absent directory. The renderer receives only the path it will
-/// review; the destination is never created before Apply.
-#[derive(Clone, Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct FolderChoiceDto {
-    pub path: String,
+/// The desktop review destination. The renderer names one-use picker handles
+/// only; raw path spellings stay on the CLI and are refused here.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(
+    tag = "kind",
+    rename_all = "snake_case",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+enum ReconfigureDestinationDto {
+    Rebind { selection_id: String },
+    Relocate { selection_id: String },
 }
 
 impl DesktopState {
@@ -143,10 +149,11 @@ pub async fn pick_zip(app: AppHandle) -> Envelope<Option<SelectionDto>> {
 
 /// Choose a directory that does not exist yet for a relocation. An existing
 /// path is refused as a collision; the command never binds or creates it.
+/// The path stays in Rust and is returned only as a one-use selection handle.
 #[tauri::command]
 pub async fn pick_relocate_destination(
     app: AppHandle,
-) -> Envelope<Option<FolderChoiceDto>> {
+) -> Envelope<Option<SelectionDto>> {
     let picked = pick_new_location(&app).await;
     let path = match picked {
         Picked::Path(path) => path,
@@ -157,12 +164,7 @@ pub async fn pick_relocate_destination(
         return Envelope::error(WireError::new(Code::InvalidPath));
     }
     match path.try_exists() {
-        Ok(false) => match path.to_str() {
-            Some(path) => Envelope::ok(Some(FolderChoiceDto {
-                path: path.to_owned(),
-            })),
-            None => Envelope::error(WireError::new(Code::InvalidPath)),
-        },
+        Ok(false) => finish_pick(&app, Purpose::Relocate, Picked::Path(path)),
         Ok(true) => Envelope::error(WireError::new(Code::TargetCollision)),
         Err(_) => Envelope::error(WireError::new(Code::InvalidPath)),
     }
@@ -175,6 +177,15 @@ pub fn game_reconfigure_preview(
     destination: Value,
     state: State<'_, DesktopState>,
 ) -> Envelope<ReconfigurePreview> {
+    // The desktop wire carries handles only; raw path spellings stay on the CLI.
+    let destination = match serde_json::from_value::<ReconfigureDestinationDto>(destination) {
+        Ok(destination) => destination,
+        Err(_) => return Envelope::error(WireError::new(Code::InvalidRequest)),
+    };
+    let destination = match serde_json::to_value(destination) {
+        Ok(destination) => destination,
+        Err(_) => return Envelope::error(WireError::new(Code::InvalidRequest)),
+    };
     state.dispatch(Request::game_reconfigure_preview(
         &installation_id,
         &at,
@@ -771,6 +782,7 @@ async fn pick(app: &AppHandle, purpose: Purpose) -> Picked {
                     let _ = sender.send(selected);
                 });
         }
+        Purpose::Relocate => return Picked::Failed(Code::InvalidRequest),
     }
 
     // The dialog callback runs on the main thread; waiting on a blocking pool

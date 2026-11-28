@@ -650,6 +650,7 @@ export function initialWorkspace(): WorkspaceData {
     capturedFiles: CAPTURED.map((file) => ({ ...file })),
     dataEntries: DATA_ENTRIES.map((entry) => ({ ...entry })),
     pendingRecovery: null,
+    unresolvedLaunches: [],
     settings: { ...SETTINGS },
     lastDeployedAt: '2 days ago',
   };

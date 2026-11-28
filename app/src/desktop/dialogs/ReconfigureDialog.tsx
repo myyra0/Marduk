@@ -56,14 +56,17 @@ export function ReconfigureDialog({
   installation: Installation;
   onClose: () => void;
 }) {
-  const { api, mutate } = useWorkspace();
+  const { api, mutate, data, toast } = useWorkspace();
   const [mode, setMode] = useState<Mode>('path');
   const [selection, setSelection] = useState<Selection | null>(null);
-  const [relocatePath, setRelocatePath] = useState<string | null>(null);
+  const [relocateSelection, setRelocateSelection] = useState<Selection | null>(null);
   const [preview, setPreview] = useState<ReconfigurePreview | null>(null);
   const [applied, setApplied] = useState<ReconfigureResult | null>(null);
   const [refusal, setRefusal] = useState<Refusal | null>(null);
   const [busy, setBusy] = useState(false);
+  // Launch ids this session already cleared, so a stale status cannot re-offer
+  // a command the backend has consumed.
+  const [clearedLaunches, setClearedLaunches] = useState<readonly string[]>([]);
   // Bumped whenever the reviewed destination is abandoned, so a preview that
   // resolves afterwards cannot re-render a plan for another mode or path.
   const reviewEpoch = useRef(0);
@@ -111,7 +114,7 @@ export function ReconfigureDialog({
     try {
       const next = await pick();
       if (next !== null) {
-        setRelocatePath(next);
+        setRelocateSelection(next);
         invalidateReview();
       }
     } catch (error) {
@@ -126,9 +129,9 @@ export function ReconfigureDialog({
       ? selection === null
         ? null
         : { kind: 'rebind', selectionId: selection.selectionId }
-      : relocatePath === null
+      : relocateSelection === null
         ? null
-        : { kind: 'relocate', gameDir: relocatePath };
+        : { kind: 'relocate', selectionId: relocateSelection.selectionId };
 
   const revision = installation.revision;
 
@@ -149,6 +152,13 @@ export function ReconfigureDialog({
         return;
       }
       setPreview(next);
+      // The review consumed the one-use picker handle; keep the issued plan,
+      // but require a fresh pick before another review.
+      if (destination.kind === 'rebind') {
+        setSelection(null);
+      } else {
+        setRelocateSelection(null);
+      }
     } catch (error) {
       if (reviewEpoch.current !== request) {
         return;
@@ -198,6 +208,42 @@ export function ReconfigureDialog({
   function refreshReview() {
     setRefusal(null);
     setPreview(null);
+  }
+
+  const unresolved = (data?.unresolvedLaunches ?? []).filter(
+    (entry) => !clearedLaunches.includes(entry.launchId),
+  );
+
+  async function discardLaunch(launchId: string) {
+    const discard = api.launchDiscard;
+    if (discard === undefined) {
+      return;
+    }
+    setBusy(true);
+    try {
+      await discard(launchId);
+      setClearedLaunches((current) => [...current, launchId]);
+    } catch (error) {
+      toast(error instanceof Error ? error.message : 'The launch could not be discarded.', 'error');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function cleanupLaunch(launchId: string) {
+    const cleanup = api.launchCleanup;
+    if (cleanup === undefined) {
+      return;
+    }
+    setBusy(true);
+    try {
+      await cleanup(launchId);
+      setClearedLaunches((current) => [...current, launchId]);
+    } catch (error) {
+      toast(error instanceof Error ? error.message : 'The launch cleanup failed.', 'error');
+    } finally {
+      setBusy(false);
+    }
   }
 
   const canReview = !busy && destination !== null && revision !== undefined;
@@ -271,7 +317,9 @@ export function ReconfigureDialog({
               >
                 Choose new location
               </button>
-              {relocatePath !== null && <p className="caption mono">{relocatePath}</p>}
+              {relocateSelection !== null && (
+                <p className="caption mono">{relocateSelection.label}</p>
+              )}
             </div>
           )}
 
@@ -291,6 +339,42 @@ export function ReconfigureDialog({
             {refusal.message !== undefined && <p style={{ marginTop: 4 }}>{refusal.message}</p>}
             {REMEDIES[refusal.code] !== undefined && (
               <p style={{ marginTop: 4 }}>{REMEDIES[refusal.code]}</p>
+            )}
+            {refusal.code === 'Busy' && unresolved.length > 0 && (
+              <ul
+                className="stack stack--8"
+                aria-label="Unresolved launches"
+                style={{ marginTop: 8 }}
+              >
+                {unresolved.map((entry) => (
+                  <li
+                    key={entry.launchId}
+                    className="row"
+                    style={{ gap: 8, alignItems: 'center' }}
+                  >
+                    <span className="mono">Launch {entry.launchId}</span>
+                    <span className="caption">
+                      {entry.launch} · cleanup {entry.cleanup}
+                    </span>
+                    <button
+                      type="button"
+                      className="btn btn--sm"
+                      onClick={() => void discardLaunch(entry.launchId)}
+                      disabled={busy}
+                    >
+                      Discard launch {entry.launchId}
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn--sm"
+                      onClick={() => void cleanupLaunch(entry.launchId)}
+                      disabled={busy}
+                    >
+                      Cleanup launch {entry.launchId}
+                    </button>
+                  </li>
+                ))}
+              </ul>
             )}
             {refusal.code === 'StalePlan' && (
               <button

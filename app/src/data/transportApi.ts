@@ -377,6 +377,7 @@ export function projectWorkspace(input: ProjectionInput): WorkspaceData {
     capturedFiles: [],
     dataEntries: [],
     pendingRecovery: recoveryFrom(status, recoveryMessage),
+    unresolvedLaunches: status.unresolvedLaunches,
     settings,
     lastDeployedAt: status.activeGenerationId,
   };
@@ -880,8 +881,15 @@ export function createTransportApi(transport: WorkspaceTransport): TransportWork
       if (pick === undefined) {
         return unsupported('New location selection');
       }
-      const chosen = resultOf(await pick(), 'pick new location');
-      return chosen === null ? null : chosen.path;
+      return resultOf(await pick(), 'pick new location');
+    },
+
+    async launchDiscard(launchId: string) {
+      return unwrapSession(await session.launchDiscard(launchId), 'discard launch');
+    },
+
+    async launchCleanup(launchId: string) {
+      return unwrapSession(await session.launchCleanup(launchId), 'cleanup launch');
     },
 
     async reconfigurePreview(
