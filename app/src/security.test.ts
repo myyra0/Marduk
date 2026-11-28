@@ -89,6 +89,7 @@ describe('desktop capability surface', () => {
       'file_map_export',
       'file_mutation_apply',
       'file_mutation_preview',
+      'file_preview',
       'game_reconfigure_apply',
       'game_reconfigure_preview',
       'group_apply',

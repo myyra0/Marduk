@@ -45,6 +45,7 @@ fn main() {
             "launch_discard",
             "file_index",
             "file_map_export",
+            "file_preview",
             "file_mutation_preview",
             "file_mutation_apply",
             "installer_open",

@@ -46,6 +46,7 @@
     "allow-launch-discard",
     "allow-file-index",
     "allow-file-map-export",
+    "allow-file-preview",
     "allow-file-mutation-preview",
     "allow-file-mutation-apply",
     "allow-installer-open",

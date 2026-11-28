@@ -229,7 +229,7 @@ fn origin_dto(origin: FileOrigin) -> Result<FileOriginDto, WireError> {
     })
 }
 
-#[derive(Default, Deserialize, Serialize)]
+#[derive(Clone, Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct FileRules {
     overrides: Vec<(Target, ModFile)>,
@@ -237,6 +237,7 @@ pub(crate) struct FileRules {
     blacklist: Vec<(Target, FileBlacklistKind, FileBlacklistMatch)>,
 }
 
+#[derive(Clone)]
 pub(crate) struct FileInputs {
     pub(crate) named: NamedProfile,
     pub(crate) inputs: ResolvedInputs,

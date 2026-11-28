@@ -25,11 +25,13 @@ use std::{
 };
 
 use marduk_archive::{
-    ArchiveError, ArchiveFormat, ArchiveLimits, GameArchiveError, GameArchiveFormat, admit_archive,
-    index_game_archive,
+    AdmittedArchive, ArchiveError, ArchiveFormat, ArchiveLimits, GameArchiveError,
+    GameArchiveFormat, GameArchiveIndex, admit_archive, index_game_archive,
 };
 use marduk_core::{import::LimitKind, targets::RelativePath};
 
+use crate::base64::base64;
+use crate::file_index::FileInputs;
 use crate::{
     ArchivePreview, ArchivePreviewEntry, ArchivePreviewFormat, Code, FileOriginDto, FilePreview,
     FilePreviewRequest, LimitKindDto, PreviewContent, PreviewUnavailable, WireError, Workspace,
@@ -74,12 +76,17 @@ const PREVIEW_LIMITS: ArchiveLimits = ArchiveLimits {
 /// full.
 pub(crate) struct PreviewGenerations {
     entries: VecDeque<(String, u64)>,
+    /// The reviewed inputs each accepted index came from, so a source removed
+    /// after review still reports `Missing` instead of re-hashing the disk into
+    /// a stale scope.
+    reviews: VecDeque<(String, FileInputs)>,
 }
 
 impl Default for PreviewGenerations {
     fn default() -> Self {
         Self {
             entries: VecDeque::new(),
+            reviews: VecDeque::new(),
         }
     }
 }
@@ -105,6 +112,22 @@ impl PreviewGenerations {
         self.entries.push_front((index_id.to_owned(), generation));
         Ok(())
     }
+
+    fn remember(&mut self, index_id: &str, inputs: FileInputs) {
+        const MAX_TRACKED: usize = 32;
+        self.reviews.retain(|(id, _)| id != index_id);
+        if self.reviews.len() == MAX_TRACKED {
+            self.reviews.pop_back();
+        }
+        self.reviews.push_front((index_id.to_owned(), inputs));
+    }
+
+    fn recall(&self, index_id: &str) -> Option<FileInputs> {
+        self.reviews
+            .iter()
+            .find(|(id, _)| id == index_id)
+            .map(|(_, inputs)| inputs.clone())
+    }
 }
 
 impl Workspace {
@@ -116,17 +139,34 @@ impl Workspace {
         let installation = parse_id(&args.scope.installation_id)?;
         let profile = parse_id(&args.scope.profile_id)?;
         // The reviewed scope decides whether this generation belongs to a
-        // current inventory at all; nothing is opened before it matches.
-        let inputs = self.scoped_inputs(installation, profile)?;
-        if crate::file_index::current_scope(&inputs, installation)? != args.scope {
-            return Err(crate::file_index::stale());
-        }
+        // current inventory at all; nothing is opened before it matches. A
+        // source that vanished after review keeps the reviewed manifest and
+        // reports `Missing`, while a changed revision or rule set is stale.
+        let current_inputs = self.scoped_inputs(installation, profile)?;
+        let current = crate::file_index::current_scope(&current_inputs, installation)?;
+        let inputs = if current == args.scope {
+            self.preview_generations
+                .remember(&args.scope.index_id, current_inputs.clone());
+            current_inputs
+        } else {
+            let reviewed = self
+                .preview_generations
+                .recall(&args.scope.index_id)
+                .ok_or_else(crate::file_index::stale)?;
+            if current_inputs.named.snapshot.revision.to_hex() != args.scope.revision
+                || reviewed.rule_bytes != current_inputs.rule_bytes
+            {
+                return Err(crate::file_index::stale());
+            }
+            reviewed
+        };
         self.preview_generations
             .accept(&args.scope.index_id, args.generation)?;
+        let inputs = &inputs;
 
         let content = match &args.origin {
             FileOriginDto::Mod(file) => {
-                let (mod_id, source) = crate::file_index::checked_origin(&inputs, file)?;
+                let (mod_id, source) = crate::file_index::checked_origin(inputs, file)?;
                 let path = self
                     .catalog
                     .root()
@@ -208,14 +248,43 @@ impl Workspace {
         Self::read_text(path)
     }
 
-    /// Decode one admitted image origin into a bounded, normalized PNG.
+    /// Read one loose image source into a bounded, normalized PNG.
     ///
-    /// Skeleton: header validation, decode and PNG normalization are the
-    /// D02.2 implementation task; the frozen witness expects them now.
-    fn read_image(_path: &Path, _family: image::ImageFormat) -> Result<PreviewContent, WireError> {
-        Ok(PreviewContent::Unavailable {
-            reason: PreviewUnavailable::UnsupportedFormat,
-        })
+    /// The source byte budget is checked before the whole file is read, and the
+    /// declared dimensions are checked from the container header before the
+    /// decoder allocates. The decoder's own limits are a second line of defence,
+    /// never the hard bound.
+    fn read_image(path: &Path, family: image::ImageFormat) -> Result<PreviewContent, WireError> {
+        let mut file = match File::open(path) {
+            Ok(file) => file,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(PreviewContent::Unavailable {
+                    reason: PreviewUnavailable::Missing,
+                });
+            }
+            Err(_) => return Err(WireError::new(Code::Io)),
+        };
+        let len = file.metadata().map_err(|_| WireError::new(Code::Io))?.len();
+        if len > IMAGE_PREVIEW_SOURCE_BYTES {
+            return Ok(PreviewContent::Unavailable {
+                reason: PreviewUnavailable::LimitExceeded {
+                    kind: LimitKindDto::ImageBytes,
+                },
+            });
+        }
+        let mut bytes = Vec::with_capacity(len as usize);
+        file.by_ref()
+            .take(IMAGE_PREVIEW_SOURCE_BYTES + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|_| WireError::new(Code::Io))?;
+        if bytes.len() as u64 > IMAGE_PREVIEW_SOURCE_BYTES {
+            return Ok(PreviewContent::Unavailable {
+                reason: PreviewUnavailable::LimitExceeded {
+                    kind: LimitKindDto::ImageBytes,
+                },
+            });
+        }
+        Ok(decode_image(&bytes, family))
     }
 
     fn read_text(path: &Path) -> Result<PreviewContent, WireError> {
@@ -272,7 +341,7 @@ impl Workspace {
         let game_archive = read == 4 && (&magic == b"BSA\0" || &magic == b"BTDX");
 
         let (format, version, listed) = if game_archive {
-            let index = match index_game_archive(file, PREVIEW_LIMITS) {
+            let index = match index_game_archive(&mut file, PREVIEW_LIMITS) {
                 Ok(index) => index,
                 Err(error) => {
                     return Ok(PreviewContent::Unavailable {
@@ -294,9 +363,14 @@ impl Workspace {
                 .iter()
                 .map(|entry| (entry.path.as_str().to_owned(), entry.uncompressed_len))
                 .collect::<Vec<_>>();
+            if let Some((position, len)) = selected_entry(&listed, entry) {
+                if let Some(content) = game_archive_image(&index, &mut file, position, len)? {
+                    return Ok(content);
+                }
+            }
             (format, version, listed)
         } else {
-            let admitted = match admit_archive(file, PREVIEW_LIMITS) {
+            let mut admitted = match admit_archive(&mut file, PREVIEW_LIMITS) {
                 Ok(admitted) => admitted,
                 Err(error) => {
                     return Ok(PreviewContent::Unavailable {
@@ -317,6 +391,11 @@ impl Workspace {
                 .iter()
                 .map(|entry| (entry.path.as_str().to_owned(), entry.uncompressed_len))
                 .collect::<Vec<_>>();
+            if let Some((position, len)) = selected_entry(&listed, entry) {
+                if let Some(content) = archive_image(&mut admitted, position, len)? {
+                    return Ok(content);
+                }
+            }
             (format, None, listed)
         };
 
@@ -330,6 +409,331 @@ impl Workspace {
 struct ArchivePreviewLocation {
     target: crate::Target,
     path: std::path::PathBuf,
+}
+
+/// The exact admitted member position and declared length, matched the same
+/// case-insensitive way the metadata selection reports it.
+fn selected_entry(listed: &[(String, u64)], requested: &str) -> Option<(usize, u64)> {
+    listed
+        .iter()
+        .position(|(entry, _)| entry.eq_ignore_ascii_case(requested))
+        .map(|position| (position, listed[position].1))
+}
+
+/// Read the selected member of a game archive only when its declared length is
+/// within the image source budget. A larger member is sniffed by prefix so an
+/// over-budget image fails as a budget reason instead of falling back to the
+/// metadata view.
+fn game_archive_image(
+    index: &GameArchiveIndex,
+    file: &mut File,
+    position: usize,
+    len: u64,
+) -> Result<Option<PreviewContent>, WireError> {
+    if len <= IMAGE_PREVIEW_SOURCE_BYTES {
+        let mut bytes = Vec::with_capacity(len as usize);
+        if let Err(error) = index.copy_entry(file, position, &mut bytes) {
+            return Ok(Some(PreviewContent::Unavailable {
+                reason: game_archive_reason(error),
+            }));
+        }
+        let Some(family) = image_family(&bytes, len) else {
+            return Ok(None);
+        };
+        return Ok(Some(decode_image(&bytes, family)));
+    }
+
+    let mut prefix = Vec::new();
+    let mut writer = PrefixWriter {
+        bytes: &mut prefix,
+        limit: SNIFF_BYTES as usize,
+    };
+    if let Err(error) = index.copy_entry(file, position, &mut writer) {
+        return Ok(Some(PreviewContent::Unavailable {
+            reason: game_archive_reason(error),
+        }));
+    }
+    if image_family(&prefix, len).is_none() {
+        return Ok(None);
+    }
+    Ok(Some(PreviewContent::Unavailable {
+        reason: PreviewUnavailable::LimitExceeded {
+            kind: LimitKindDto::ImageBytes,
+        },
+    }))
+}
+
+/// Read the selected member of a ZIP/7z/TAR archive. Only the selected member
+/// is captured; the archive reader verifies and drains the rest without
+/// allocating their payloads.
+fn archive_image(
+    admitted: &mut AdmittedArchive<&mut File>,
+    position: usize,
+    len: u64,
+) -> Result<Option<PreviewContent>, WireError> {
+    let mut captured = None;
+    let mut family = None;
+    let result = admitted.stream_entries(|index, reader| {
+        if index != position {
+            return Ok(());
+        }
+        let mut bytes = Vec::new();
+        {
+            let mut prefix = (&mut *reader).take(SNIFF_BYTES);
+            prefix
+                .read_to_end(&mut bytes)
+                .map_err(|_| ArchiveError::Io)?;
+        }
+        let Some(found) = image_family(&bytes, len) else {
+            return Ok(());
+        };
+        family = Some(found);
+        if len <= IMAGE_PREVIEW_SOURCE_BYTES {
+            let remaining = len.saturating_sub(bytes.len() as u64);
+            reader
+                .take(remaining + 1)
+                .read_to_end(&mut bytes)
+                .map_err(|_| ArchiveError::Io)?;
+        }
+        captured = Some(bytes);
+        Ok(())
+    });
+    if let Err(error) = result {
+        return Ok(Some(PreviewContent::Unavailable {
+            reason: archive_reason(error),
+        }));
+    }
+    let (Some(bytes), Some(family)) = (captured, family) else {
+        return Ok(None);
+    };
+    if len > IMAGE_PREVIEW_SOURCE_BYTES {
+        return Ok(Some(PreviewContent::Unavailable {
+            reason: PreviewUnavailable::LimitExceeded {
+                kind: LimitKindDto::ImageBytes,
+            },
+        }));
+    }
+    Ok(Some(decode_image(&bytes, family)))
+}
+
+/// A writer that keeps at most `limit` bytes and discards the rest, so sniffing
+/// an over-budget member never allocates its payload.
+struct PrefixWriter<'a> {
+    bytes: &'a mut Vec<u8>,
+    limit: usize,
+}
+
+impl std::io::Write for PrefixWriter<'_> {
+    fn write(&mut self, buffer: &[u8]) -> std::io::Result<usize> {
+        let room = self.limit.saturating_sub(self.bytes.len());
+        self.bytes
+            .extend_from_slice(&buffer[..room.min(buffer.len())]);
+        Ok(buffer.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+const SNIFF_BYTES: u64 = 8;
+
+/// Decode one recognized image source into a bounded, normalized PNG.
+///
+/// The declared dimensions are checked from the container header before the
+/// decoder is entered. A DDS source is rejected unless its layout is legacy
+/// DXT1 or DX10 BC1 with a complete, linear mip chain.
+fn decode_image(bytes: &[u8], family: image::ImageFormat) -> PreviewContent {
+    let dimensions = match family {
+        image::ImageFormat::Png => png_dimensions(bytes),
+        image::ImageFormat::Jpeg => jpeg_dimensions(bytes),
+        image::ImageFormat::Dds => dds_dimensions(bytes),
+        _ => Err(PreviewUnavailable::UnsupportedFormat),
+    };
+    let (width, height) = match dimensions {
+        Ok(dimensions) => dimensions,
+        Err(reason) => return unavailable(reason),
+    };
+    if width == 0 || height == 0 {
+        return unavailable(PreviewUnavailable::Corrupt);
+    }
+    if width > IMAGE_PREVIEW_MAX_DIMENSION
+        || height > IMAGE_PREVIEW_MAX_DIMENSION
+        || u64::from(width) * u64::from(height) > IMAGE_PREVIEW_MAX_PIXELS
+    {
+        return unavailable(PreviewUnavailable::ImageTooLarge { width, height });
+    }
+
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(IMAGE_PREVIEW_MAX_DIMENSION);
+    limits.max_image_height = Some(IMAGE_PREVIEW_MAX_DIMENSION);
+    limits.max_alloc = Some(IMAGE_PREVIEW_MAX_PIXELS * 4);
+    let mut reader = image::ImageReader::with_format(std::io::Cursor::new(bytes), family);
+    reader.limits(limits);
+    let decoded = match reader.decode() {
+        Ok(image) => image,
+        Err(_) => return unavailable(PreviewUnavailable::Corrupt),
+    };
+    if (decoded.width(), decoded.height()) != (width, height) {
+        return unavailable(PreviewUnavailable::Corrupt);
+    }
+
+    let mut encoded = Vec::new();
+    if decoded
+        .write_to(
+            &mut std::io::Cursor::new(&mut encoded),
+            image::ImageFormat::Png,
+        )
+        .is_err()
+    {
+        return unavailable(PreviewUnavailable::Corrupt);
+    }
+    if encoded.len() as u64 > IMAGE_PREVIEW_ENCODED_BYTES {
+        return unavailable(PreviewUnavailable::LimitExceeded {
+            kind: LimitKindDto::PreviewBytes,
+        });
+    }
+    PreviewContent::Image {
+        mime: "image/png".to_owned(),
+        width,
+        height,
+        bytes: base64(&encoded),
+    }
+}
+
+fn unavailable(reason: PreviewUnavailable) -> PreviewContent {
+    PreviewContent::Unavailable { reason }
+}
+
+fn u32_at(bytes: &[u8], offset: usize) -> u32 {
+    u32::from_le_bytes([
+        bytes[offset],
+        bytes[offset + 1],
+        bytes[offset + 2],
+        bytes[offset + 3],
+    ])
+}
+
+/// PNG dimensions from the complete IHDR chunk.
+fn png_dimensions(bytes: &[u8]) -> Result<(u32, u32), PreviewUnavailable> {
+    if bytes.len() < 33
+        || u32::from_be_bytes(bytes[8..12].try_into().unwrap()) != 13
+        || &bytes[12..16] != b"IHDR"
+    {
+        return Err(PreviewUnavailable::Corrupt);
+    }
+    let width = u32::from_be_bytes(bytes[16..20].try_into().unwrap());
+    let height = u32::from_be_bytes(bytes[20..24].try_into().unwrap());
+    Ok((width, height))
+}
+
+/// JPEG dimensions from the first start-of-frame marker, before any decode.
+fn jpeg_dimensions(bytes: &[u8]) -> Result<(u32, u32), PreviewUnavailable> {
+    if bytes.len() < 4 || bytes[0] != 0xff || bytes[1] != 0xd8 {
+        return Err(PreviewUnavailable::Corrupt);
+    }
+    let mut position = 2usize;
+    loop {
+        while position < bytes.len() && bytes[position] != 0xff {
+            position += 1;
+        }
+        while position < bytes.len() && bytes[position] == 0xff {
+            position += 1;
+        }
+        let Some(marker) = bytes.get(position).copied() else {
+            return Err(PreviewUnavailable::Corrupt);
+        };
+        position += 1;
+        if marker == 0xd8 || marker == 0xd9 || marker == 0x01 || (0xd0..=0xd7).contains(&marker) {
+            continue;
+        }
+        let Some(length_bytes) = bytes.get(position..position + 2) else {
+            return Err(PreviewUnavailable::Corrupt);
+        };
+        let length = u16::from_be_bytes([length_bytes[0], length_bytes[1]]) as usize;
+        if length < 2 || position + length > bytes.len() {
+            return Err(PreviewUnavailable::Corrupt);
+        }
+        let is_frame = matches!(
+            marker,
+            0xc0..=0xc3 | 0xc5..=0xc7 | 0xc9..=0xcb | 0xcd..=0xcf
+        );
+        if is_frame {
+            if length < 7 {
+                return Err(PreviewUnavailable::Corrupt);
+            }
+            let height = u16::from_be_bytes([bytes[position + 3], bytes[position + 4]]);
+            let width = u16::from_be_bytes([bytes[position + 5], bytes[position + 6]]);
+            return Ok((u32::from(width), u32::from(height)));
+        }
+        if marker == 0xda {
+            return Err(PreviewUnavailable::Corrupt);
+        }
+        position += length;
+    }
+}
+
+/// DDS dimensions after proving the only admitted layout: legacy DXT1 or DX10
+/// BC1, one 2D non-array surface, with a complete linear mip chain whose bytes
+/// exactly fill the source.
+fn dds_dimensions(bytes: &[u8]) -> Result<(u32, u32), PreviewUnavailable> {
+    const HEADER: usize = 128;
+    if bytes.len() < HEADER || &bytes[0..4] != b"DDS " || u32_at(bytes, 4) != 124 {
+        return Err(PreviewUnavailable::Corrupt);
+    }
+    if u32_at(bytes, 8) & 0x1007 != 0x1007 {
+        return Err(PreviewUnavailable::Corrupt);
+    }
+    let height = u32_at(bytes, 12);
+    let width = u32_at(bytes, 16);
+    let depth = u32_at(bytes, 24);
+    let declared_mips = u32_at(bytes, 28);
+    if width == 0 || height == 0 || u32_at(bytes, 76) != 32 || u32_at(bytes, 104) & 0x1000 == 0 {
+        return Err(PreviewUnavailable::Corrupt);
+    }
+    if u32_at(bytes, 108) != 0 || depth > 1 {
+        return Err(PreviewUnavailable::UnsupportedFormat);
+    }
+
+    let fourcc = &bytes[84..88];
+    let data_start = if fourcc == b"DX10" {
+        if bytes.len() < HEADER + 20 {
+            return Err(PreviewUnavailable::Corrupt);
+        }
+        let dxgi = u32_at(bytes, HEADER);
+        let dimension = u32_at(bytes, HEADER + 4);
+        let misc = u32_at(bytes, HEADER + 8);
+        let array_size = u32_at(bytes, HEADER + 12);
+        if dimension != 3 || misc != 0 || array_size != 1 || !matches!(dxgi, 71 | 72) {
+            return Err(PreviewUnavailable::UnsupportedFormat);
+        }
+        HEADER + 20
+    } else if fourcc == b"DXT1" {
+        HEADER
+    } else {
+        return Err(PreviewUnavailable::UnsupportedFormat);
+    };
+
+    if width % 4 != 0 || height % 4 != 0 {
+        return Err(PreviewUnavailable::UnsupportedFormat);
+    }
+    let mips = declared_mips.max(1);
+    let levels = u32::BITS - width.max(height).leading_zeros();
+    if mips > levels {
+        return Err(PreviewUnavailable::UnsupportedFormat);
+    }
+    let mut expected = 0u64;
+    for level in 0..mips {
+        let edge_width = (width >> level).max(1);
+        let edge_height = (height >> level).max(1);
+        expected = expected.saturating_add(
+            u64::from(edge_width.div_ceil(4)) * u64::from(edge_height.div_ceil(4)) * 8,
+        );
+    }
+    if bytes.len() as u64 != data_start as u64 + expected {
+        return Err(PreviewUnavailable::Corrupt);
+    }
+    Ok((width, height))
 }
 
 /// Recognise an image family from its signature, but only once the whole fixed

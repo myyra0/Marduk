@@ -88,6 +88,7 @@ pub fn run() {
             commands::launch_discard,
             commands::file_index,
             commands::file_map_export,
+            commands::file_preview,
             commands::file_mutation_preview,
             commands::file_mutation_apply,
             commands::installer_open,

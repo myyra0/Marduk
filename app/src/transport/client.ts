@@ -15,6 +15,7 @@ import {
   parseFileMapExport,
   parseFileMutationApplied,
   parseFileMutationPreview,
+  parseFilePreview,
   parseFolderChoice,
   parseGroupPreview,
   parseGroupPublished,
@@ -60,6 +61,8 @@ import {
   type FileMutation,
   type FileMutationApplied,
   type FileMutationPreview,
+  type FilePreview,
+  type FilePreviewRequest,
   type GroupChange,
   type GroupPreview,
   type GroupPublished,
@@ -156,6 +159,7 @@ export const COMMANDS = [
   'file_map_export',
   'file_mutation_preview',
   'file_mutation_apply',
+  'file_preview',
   'installer_open',
   'installer_get',
   'installer_update',
@@ -263,6 +267,8 @@ export interface WorkspaceTransport {
     installationId: Id,
     planId: Id,
   ): Promise<Envelope<FileMutationApplied>>;
+  /** Read one bounded preview for an exact reviewed origin; no path. */
+  filePreview?(request: FilePreviewRequest): Promise<Envelope<FilePreview>>;
   /** Read the profile plugin order and the live `plugins.txt` projection. */
   pluginView(installationId: Id, profileId: Id): Promise<Envelope<PluginView>>;
   /** Replace the complete non-implicit plugin set at the exact `at` token. */
@@ -495,6 +501,16 @@ export function createTauriTransport(
         'file_mutation_apply',
         { installationId, planId },
         parseFileMutationApplied,
+      ),
+    filePreview: (preview) =>
+      request(
+        'file_preview',
+        {
+          scope: preview.scope,
+          generation: preview.generation,
+          origin: preview.origin,
+        },
+        parseFilePreview,
       ),
     pluginView: (installationId, profileId) =>
       request('plugin_view', { installationId, profileId }, parsePluginView),

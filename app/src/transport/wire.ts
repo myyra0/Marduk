@@ -2337,6 +2337,144 @@ export type ImagePreviewReason =
 
 export type ImagePreviewContent = ImagePreview | { kind: 'unavailable'; reason: ImagePreviewReason };
 
+export const ARCHIVE_PREVIEW_FORMATS = [
+  'bsa',
+  'ba2_general',
+  'ba2_texture',
+  'zip',
+  'seven_z',
+  'tar',
+  'tar_gz',
+  'tar_bz2',
+  'tar_xz',
+] as const;
+
+export type ArchivePreviewFormat = (typeof ARCHIVE_PREVIEW_FORMATS)[number];
+
+export type ArchivePreviewEntry = { entry: string; len: number };
+
+/** Bounded metadata for one admitted archive; no member payload crosses it. */
+export type ArchivePreview = {
+  archive: Target;
+  format: ArchivePreviewFormat;
+  version?: number;
+  entries: ArchivePreviewEntry[];
+  totalBytes: number;
+  selected: ArchivePreviewEntry;
+};
+
+/** A non-image preview reason carries the same typed refusals plus text size. */
+export type FilePreviewReason =
+  | ImagePreviewReason
+  | { reason: 'text_too_large'; limit: number; observed: number };
+
+export type FilePreviewContent =
+  | ImagePreview
+  | { kind: 'text'; text: string }
+  | { kind: 'archive'; archive: ArchivePreview }
+  | { kind: 'unavailable'; reason: FilePreviewReason };
+
+/** One bounded read-only preview of an origin from the reviewed inventory. */
+export type FilePreview = {
+  scope: FileIndexScope;
+  generation: number;
+  origin: FileOrigin;
+  content: FilePreviewContent;
+};
+
+function parsePreviewReason(value: unknown, field: string): FilePreviewReason {
+  const reason = record(value, field);
+  switch (reason.reason) {
+    case 'unsupported_format':
+    case 'wrong_member':
+    case 'missing':
+    case 'corrupt':
+      return { reason: reason.reason };
+    case 'image_too_large':
+      return {
+        reason: 'image_too_large',
+        width: integer(reason.width, `${field}.width`, 0xffff_ffff),
+        height: integer(reason.height, `${field}.height`, 0xffff_ffff),
+      };
+    case 'limit_exceeded':
+      return {
+        reason: 'limit_exceeded',
+        kind: oneOf(reason.kind, LIMIT_KINDS, `${field}.kind`),
+      };
+    case 'text_too_large':
+      return {
+        reason: 'text_too_large',
+        limit: integer(reason.limit, `${field}.limit`),
+        observed: integer(reason.observed, `${field}.observed`),
+      };
+    default:
+      throw new WireFormatError(`${field}.reason: unknown preview reason`);
+  }
+}
+
+function parseArchivePreview(value: unknown, field: string): ArchivePreview {
+  const archive = record(value, field);
+  const version =
+    archive.version === undefined
+      ? undefined
+      : integer(archive.version, `${field}.version`, 0xffff_ffff);
+  return {
+    archive: parseTarget(archive.archive, `${field}.archive`),
+    format: oneOf(archive.format, ARCHIVE_PREVIEW_FORMATS, `${field}.format`),
+    ...(version === undefined ? {} : { version }),
+    entries: list(archive.entries, `${field}.entries`).map((entry, index) =>
+      parseArchivePreviewEntry(entry, `${field}.entries[${index}]`),
+    ),
+    totalBytes: integer(archive.totalBytes, `${field}.totalBytes`),
+    selected: parseArchivePreviewEntry(archive.selected, `${field}.selected`),
+  };
+}
+
+function parseArchivePreviewEntry(value: unknown, field: string): ArchivePreviewEntry {
+  const entry = record(value, field);
+  return { entry: text(entry.entry, `${field}.entry`), len: integer(entry.len, `${field}.len`) };
+}
+
+export function parseFilePreview(value: unknown, field = 'filePreview'): FilePreview {
+  const preview = record(value, field);
+  const content = record(preview.content, `${field}.content`);
+  let parsed: FilePreviewContent;
+  switch (content.kind) {
+    case 'image':
+      parsed = {
+        kind: 'image',
+        mime: text(content.mime, `${field}.content.mime`),
+        width: integer(content.width, `${field}.content.width`, 0xffff_ffff),
+        height: integer(content.height, `${field}.content.height`, 0xffff_ffff),
+        bytes: text(content.bytes, `${field}.content.bytes`),
+      };
+      break;
+    case 'text':
+      parsed = { kind: 'text', text: text(content.text, `${field}.content.text`) };
+      break;
+    case 'archive':
+      parsed = {
+        kind: 'archive',
+        archive: parseArchivePreview(content.archive, `${field}.content.archive`),
+      };
+      break;
+    case 'unavailable':
+      parsed = {
+        kind: 'unavailable',
+        reason: parsePreviewReason(content.reason, `${field}.content.reason`),
+      };
+      break;
+    default:
+      throw new WireFormatError(`${field}.content.kind: unknown preview content`);
+  }
+  return {
+    scope: parseFileIndexScope(preview.scope, `${field}.scope`),
+    generation: integer(preview.generation, `${field}.generation`),
+    origin: parseFileOrigin(preview.origin, `${field}.origin`),
+    content: parsed,
+  };
+}
+
 function optionalList(value: unknown, field: string): unknown[] {
   return value === undefined || value === null ? [] : list(value, field);
 }

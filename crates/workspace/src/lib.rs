@@ -12,6 +12,7 @@
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
+mod base64;
 mod deploy;
 mod errors;
 mod file_index;

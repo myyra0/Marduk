@@ -48,7 +48,7 @@ impl PartialEq for RootIntent {
 
 impl Eq for RootIntent {}
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct ResolvedInputs {
     /// One manifest per registered mod folder, keyed by the shared mod identity.
     pub manifests: BTreeMap<ModId, Vec<TargetFile>>,

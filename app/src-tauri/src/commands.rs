@@ -5,6 +5,7 @@ use std::sync::mpsc;
 use marduk_workspace::{
     Code, Envelope, FileIndexRequest, FileIndexView, FileMapExport, FileMapExportRequest,
     FileMutationApplied, FileMutationApplyRequest, FileMutationPreview, FileMutationPreviewRequest,
+    FilePreview, FilePreviewRequest,
     GroupApplyRequest, GroupPreview, GroupPreviewRequest, GroupPublished, InstallationScan,
     InstallerApply, InstallerClosed, InstallerOptionId, InstallerPreview, InstallerSession,
     LaunchDiscard, LaunchIntent, LaunchRecord, ListedInstallation, Opened, Operation, PluginView,
@@ -417,6 +418,24 @@ pub fn file_map_export(
         Err(_) => return Envelope::error(WireError::new(Code::InvalidRequest)),
     };
     state.dispatch(Request::file_map_export(&args))
+}
+
+#[tauri::command(async)]
+pub fn file_preview(
+    scope: serde_json::Value,
+    generation: u64,
+    origin: serde_json::Value,
+    state: State<'_, DesktopState>,
+) -> Envelope<FilePreview> {
+    let args = match serde_json::from_value::<FilePreviewRequest>(serde_json::json!({
+        "scope": scope,
+        "generation": generation,
+        "origin": origin,
+    })) {
+        Ok(args) => args,
+        Err(_) => return Envelope::error(WireError::new(Code::InvalidRequest)),
+    };
+    state.dispatch(Request::file_preview(&args))
 }
 
 #[tauri::command(async)]

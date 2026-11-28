@@ -34,6 +34,7 @@ use serde::Deserialize;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
+use crate::base64::base64;
 use crate::selection::Source;
 use crate::{
     Code, Detail, InstallerApply, InstallerCardinalityDto, InstallerChildOutcomeView,
@@ -294,30 +295,6 @@ fn resolve_entry(
     Ok(admitted
         .iter()
         .position(|name| name.as_str().eq_ignore_ascii_case(parsed.as_str())))
-}
-
-fn base64(bytes: &[u8]) -> String {
-    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut output = String::with_capacity(bytes.len().div_ceil(3) * 4);
-    for chunk in bytes.chunks(3) {
-        let first = chunk[0] as u32;
-        let second = chunk.get(1).copied().unwrap_or(0) as u32;
-        let third = chunk.get(2).copied().unwrap_or(0) as u32;
-        let value = (first << 16) | (second << 8) | third;
-        output.push(ALPHABET[(value >> 18) as usize & 0x3f] as char);
-        output.push(ALPHABET[(value >> 12) as usize & 0x3f] as char);
-        if chunk.len() > 1 {
-            output.push(ALPHABET[(value >> 6) as usize & 0x3f] as char);
-        } else {
-            output.push('=');
-        }
-        if chunk.len() > 2 {
-            output.push(ALPHABET[value as usize & 0x3f] as char);
-        } else {
-            output.push('=');
-        }
-    }
-    output
 }
 
 fn media_type(bytes: &[u8]) -> Option<&'static str> {
