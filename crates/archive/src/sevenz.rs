@@ -6,7 +6,7 @@ use std::io::{self, Read, Seek, SeekFrom};
 use lzma_rust2::{lzma_get_memory_usage_by_props, lzma2_get_memory_usage};
 use marduk_core::import::{ArchiveError, LimitKind};
 use marduk_core::targets::RelativePath;
-use sevenz_rust2::{ArchiveReader, EncoderMethod, EntryDecision, Error, Password};
+use sevenz_rust2::{Archive, BlockDecoder, EncoderMethod, Error, Password};
 
 use crate::names::{
     NamedEntry, normalize_separators, validate_conflicts, validate_duplicate_names,
@@ -14,7 +14,9 @@ use crate::names::{
 use crate::{CountingReader, SEVENZ_MEMORY_LIMIT_KB, ZipEntry, ZipLimits, drain_and_check};
 
 pub(crate) struct SevenZState<R: Read + Seek> {
-    reader: ArchiveReader<R>,
+    archive: Archive,
+    source: R,
+    password: Password,
     by_name: HashMap<String, usize>,
 }
 
@@ -69,10 +71,9 @@ pub(crate) fn admit<R: Read + Seek>(
         .seek(SeekFrom::Start(0))
         .map_err(|_| ArchiveError::Io)?;
 
-    let reader =
-        ArchiveReader::new_with_memory_limit(input, Password::empty(), SEVENZ_MEMORY_LIMIT_KB)
+    let archive =
+        Archive::read_with_memory_limit(&mut input, &Password::empty(), SEVENZ_MEMORY_LIMIT_KB)
             .map_err(admission_error)?;
-    let archive = reader.archive();
     if archive.files.len() > limits.max_entries {
         return Err(ArchiveError::LimitExceeded {
             kind: LimitKind::Entries,
@@ -154,14 +155,22 @@ pub(crate) fn admit<R: Read + Seek>(
     }
     validate_duplicate_names(&names)?;
     validate_conflicts(&names)?;
-    preflight(archive)?;
+    preflight(&archive)?;
 
     let by_name = entries
         .iter()
         .enumerate()
         .map(|(index, entry)| (entry.path.as_str().to_owned(), index))
         .collect();
-    Ok((SevenZState { reader, by_name }, entries))
+    Ok((
+        SevenZState {
+            archive,
+            source: input,
+            password: Password::empty(),
+            by_name,
+        },
+        entries,
+    ))
 }
 
 /// Reject every coder the pinned decoder cannot run and every LZMA/LZMA2
@@ -241,18 +250,14 @@ fn preflight(archive: &sevenz_rust2::Archive) -> Result<(), ArchiveError> {
 }
 
 impl<R: Read + Seek> SevenZState<R> {
-    /// Stream exactly one admitted member. Unrelated entries are skipped, not
-    /// published to the caller.
-    ///
-    /// Non-solid archives give every member its own block, so an unrelated
-    /// block is abandoned without decoding or validating it. A solid archive
-    /// must decode the entries before the selected one, so only iteration after
-    /// the selected member stops.
-    pub(crate) fn copy_entry(
+    /// Stream one admitted member and bound the declared bytes of the entries
+    /// that must be decoded before it inside the same solid block.
+    pub(crate) fn copy_entry_within(
         &mut self,
         entries: &[ZipEntry],
         index: usize,
         out: &mut impl io::Write,
+        prefix_budget: u64,
     ) -> Result<u64, ArchiveError> {
         let declared = entries
             .get(index)
@@ -264,26 +269,60 @@ impl<R: Read + Seek> SevenZState<R> {
             .find(|(_, value)| **value == index)
             .map(|(name, _)| name.clone())
             .ok_or(ArchiveError::MissingEntry { index })?;
-        let solid = self.reader.archive().is_solid;
+        let SevenZState {
+            archive,
+            source,
+            password,
+            by_name: _,
+        } = self;
+        let file_index = archive
+            .files
+            .iter()
+            .enumerate()
+            .find_map(|(file_index, file)| {
+                (!file.is_directory
+                    && normalize_separators(file.name.trim_end_matches('/')) == name)
+                    .then_some(file_index)
+            })
+            .ok_or(ArchiveError::MissingEntry { index })?;
+        let file = &archive.files[file_index];
+        if !file.has_stream {
+            if declared != 0 {
+                return Err(ArchiveError::CorruptEntry { index });
+            }
+            return Ok(0);
+        }
+        let block_index = archive.stream_map.file_block_index[file_index]
+            .ok_or(ArchiveError::CorruptEntry { index })?;
+        let block_start = archive.stream_map.block_first_file_index[block_index];
+        let preceding = archive.files[block_start..file_index]
+            .iter()
+            .filter(|entry| entry.has_stream)
+            .try_fold(0u64, |sum, entry| sum.checked_add(entry.size))
+            .ok_or(ArchiveError::LimitExceeded {
+                kind: LimitKind::TotalBytes,
+            })?;
+        if preceding > prefix_budget {
+            return Err(ArchiveError::LimitExceeded {
+                kind: LimitKind::FileBytes,
+            });
+        }
+
+        let mut found = false;
         let mut captured = None;
-        let result = self.reader.for_each_entries_with_decision(|entry, reader| {
-            if entry.is_directory {
-                return Ok(EntryDecision::Continue);
+        let decoder = BlockDecoder::new_with_memory_limit(
+            thread_count(),
+            SEVENZ_MEMORY_LIMIT_KB,
+            block_index,
+            archive,
+            password,
+            source,
+        );
+        let result = decoder.for_each_entries(&mut |entry, reader| {
+            if !std::ptr::eq(entry, file) {
+                return Ok(true);
             }
-            if normalize_separators(entry.name.trim_end_matches('/')) != name {
-                return Ok(if solid {
-                    EntryDecision::Continue
-                } else {
-                    EntryDecision::SkipBlock
-                });
-            }
-            if !entry.has_stream {
-                if declared != 0 {
-                    captured = Some(ArchiveError::CorruptEntry { index });
-                    return Err(stop());
-                }
-                return Ok(EntryDecision::Stop);
-            }
+            found = true;
             let mut counting = CountingReader::new(reader);
             if io::copy(&mut counting, out).is_err() {
                 captured = Some(ArchiveError::Io);
@@ -293,12 +332,15 @@ impl<R: Read + Seek> SevenZState<R> {
                 captured = Some(error);
                 return Err(stop());
             }
-            Ok(EntryDecision::Stop)
+            Ok(false)
         });
         if let Some(error) = captured {
             return Err(error);
         }
         result.map_err(|error| stream_error(error, index))?;
+        if !found {
+            return Err(ArchiveError::CorruptEntry { index });
+        }
         Ok(declared)
     }
 
@@ -310,60 +352,111 @@ impl<R: Read + Seek> SevenZState<R> {
     where
         F: FnMut(usize, &mut dyn Read) -> Result<(), ArchiveError>,
     {
-        let SevenZState { reader, by_name } = self;
+        let SevenZState {
+            archive,
+            source,
+            password,
+            by_name,
+        } = self;
         let mut seen = vec![false; entries.len()];
         let mut captured = None;
         let mut current = 0usize;
-        let result = reader.for_each_entries(|entry, reader| {
-            if entry.is_directory {
-                return Ok(true);
-            }
-            let name = normalize_separators(entry.name.trim_end_matches('/'));
-            let Some(&index) = by_name.get(&name) else {
-                captured = Some(ArchiveError::CorruptEntry { index: current });
-                return Err(stop());
-            };
-            current = index;
-            if seen[index] {
-                captured = Some(ArchiveError::DuplicateRawName);
-                return Err(stop());
-            }
-            seen[index] = true;
-            let declared = entries[index].uncompressed_len;
-            if !entry.has_stream {
-                // 7z may omit a stream for a zero-length file. The admitted
-                // entry still receives a visitor so an empty payload file is
-                // published, exactly like an empty ZIP/TAR member.
-                if declared != 0 {
-                    captured = Some(ArchiveError::CorruptEntry { index });
-                    return Err(stop());
-                }
-                if let Err(error) = visit(index, &mut io::empty()) {
+        for block_index in 0..archive.blocks.len() {
+            let decoder = BlockDecoder::new_with_memory_limit(
+                thread_count(),
+                SEVENZ_MEMORY_LIMIT_KB,
+                block_index,
+                archive,
+                password,
+                source,
+            );
+            let result = decoder.for_each_entries(&mut |entry, reader| {
+                if let Err(error) = consume_entry(
+                    entry,
+                    reader,
+                    by_name,
+                    entries,
+                    &mut seen,
+                    &mut current,
+                    &mut visit,
+                ) {
                     captured = Some(error);
                     return Err(stop());
                 }
-                return Ok(true);
+                Ok(true)
+            });
+            if let Some(error) = captured {
+                return Err(error);
             }
-            let mut counting = CountingReader::new(reader);
-            if let Err(error) = visit(index, &mut counting) {
-                captured = Some(error);
-                return Err(stop());
-            }
-            if let Err(error) = drain_and_check(&mut counting, declared, index) {
-                captured = Some(error);
-                return Err(stop());
-            }
-            Ok(true)
-        });
-        if let Some(error) = captured {
-            return Err(error);
+            result.map_err(|error| stream_error(error, current))?;
         }
-        result.map_err(|error| stream_error(error, current))?;
+        for (file_index, file) in archive.files.iter().enumerate() {
+            if archive.stream_map.file_block_index[file_index].is_some() || file.is_directory {
+                continue;
+            }
+            if let Err(error) = consume_entry(
+                file,
+                &mut io::empty(),
+                by_name,
+                entries,
+                &mut seen,
+                &mut current,
+                &mut visit,
+            ) {
+                return Err(error);
+            }
+        }
         if seen.iter().any(|seen| !seen) {
             return Err(ArchiveError::CorruptEntry { index: 0 });
         }
         Ok(())
     }
+}
+
+/// Visit one admitted entry, skipping directories and publishing a streamless
+/// zero-length member the same way ZIP and TAR do.
+fn consume_entry<F>(
+    entry: &sevenz_rust2::ArchiveEntry,
+    reader: &mut dyn Read,
+    by_name: &HashMap<String, usize>,
+    entries: &[ZipEntry],
+    seen: &mut [bool],
+    current: &mut usize,
+    visit: &mut F,
+) -> Result<(), ArchiveError>
+where
+    F: FnMut(usize, &mut dyn Read) -> Result<(), ArchiveError>,
+{
+    if entry.is_directory {
+        return Ok(());
+    }
+    let name = normalize_separators(entry.name.trim_end_matches('/'));
+    let Some(&index) = by_name.get(&name) else {
+        return Err(ArchiveError::CorruptEntry { index: *current });
+    };
+    *current = index;
+    if seen[index] {
+        return Err(ArchiveError::DuplicateRawName);
+    }
+    seen[index] = true;
+    let declared = entries[index].uncompressed_len;
+    if !entry.has_stream {
+        // 7z may omit a stream for a zero-length file. The admitted entry still
+        // receives a visitor so an empty payload file is published.
+        if declared != 0 {
+            return Err(ArchiveError::CorruptEntry { index });
+        }
+        return visit(index, &mut io::empty());
+    }
+    let mut counting = CountingReader::new(reader);
+    visit(index, &mut counting)?;
+    drain_and_check(&mut counting, declared, index)
+}
+
+fn thread_count() -> u32 {
+    std::thread::available_parallelism()
+        .map(|threads| u32::try_from(threads.get()).unwrap_or(u32::MAX))
+        .unwrap_or(1)
 }
 
 fn stop() -> Error {

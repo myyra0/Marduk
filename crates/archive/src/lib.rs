@@ -146,9 +146,22 @@ impl<R: Read + Seek> AdmittedArchive<R> {
     /// Read exactly one admitted member, leaving every other entry untouched.
     /// On a write failure the destination may contain partial output.
     pub fn copy_entry(&mut self, index: usize, out: &mut impl Write) -> Result<u64, ArchiveError> {
+        self.copy_entry_within(index, out, u64::MAX)
+    }
+
+    /// Read one admitted member and refuse when a solid 7z block would need
+    /// more than `prefix_budget` declared bytes of earlier members to reach it.
+    pub fn copy_entry_within(
+        &mut self,
+        index: usize,
+        out: &mut impl Write,
+        prefix_budget: u64,
+    ) -> Result<u64, ArchiveError> {
         match &mut self.inner {
             Inner::Zip(zip) => zip.copy_entry(index, out),
-            Inner::SevenZ(state) => state.copy_entry(&self.entries, index, out),
+            Inner::SevenZ(state) => {
+                state.copy_entry_within(&self.entries, index, out, prefix_budget)
+            }
             Inner::Tar(state) => state.copy_entry(&self.entries, index, out),
         }
     }

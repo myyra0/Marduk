@@ -143,18 +143,10 @@ impl Workspace {
         // source that vanished after review keeps the reviewed manifest and
         // reports `Missing`, while a changed revision or rule set is stale.
         let current_inputs = self.scoped_inputs(installation, profile)?;
-        let current = crate::file_index::current_scope(&current_inputs, installation)?;
-        let inputs = if current == args.scope {
-            self.preview_generations
-                .remember(&args.scope.index_id, current_inputs.clone());
-            current_inputs
-        } else {
-            let reviewed = self
-                .preview_generations
-                .recall(&args.scope.index_id)
-                .ok_or_else(crate::file_index::stale)?;
-            // The remembered inventory, not the client's claimed scope, is the
-            // anchor: a revision or rule change since review is stale.
+        let inputs = if let Some(reviewed) = self.preview_generations.recall(&args.scope.index_id) {
+            // Compare the remembered inventory with the live manifests before
+            // deriving a live scope: an unrelated addition that makes the live
+            // targets conflict is a stale review, not a client path error.
             if reviewed.named.snapshot.revision.to_hex()
                 != current_inputs.named.snapshot.revision.to_hex()
                 || reviewed.rule_bytes != current_inputs.rule_bytes
@@ -170,19 +162,34 @@ impl Workspace {
                 }
                 _ => false,
             };
-            if !gone {
+            if gone {
+                self.preview_generations
+                    .accept(&args.scope.index_id, args.generation)?;
+                return Ok(FilePreview {
+                    scope: args.scope,
+                    generation: args.generation,
+                    origin: args.origin,
+                    content: PreviewContent::Unavailable {
+                        reason: PreviewUnavailable::Missing,
+                    },
+                });
+            }
+            if reviewed.spelling != current_inputs.spelling
+                || args.scope.installation_id != decimal(installation)
+                || args.scope.profile_id != decimal(profile)
+                || args.scope.revision != current_inputs.named.snapshot.revision.to_hex()
+            {
+                return Err(crate::file_index::stale());
+            }
+            current_inputs
+        } else {
+            let current = crate::file_index::current_scope(&current_inputs, installation)?;
+            if current != args.scope {
                 return Err(crate::file_index::stale());
             }
             self.preview_generations
-                .accept(&args.scope.index_id, args.generation)?;
-            return Ok(FilePreview {
-                scope: args.scope,
-                generation: args.generation,
-                origin: args.origin,
-                content: PreviewContent::Unavailable {
-                    reason: PreviewUnavailable::Missing,
-                },
-            });
+                .remember(&args.scope.index_id, current_inputs.clone());
+            current_inputs
         };
         self.preview_generations
             .accept(&args.scope.index_id, args.generation)?;
@@ -495,9 +502,11 @@ fn archive_image(
 ) -> Result<Option<PreviewContent>, WireError> {
     if len <= IMAGE_PREVIEW_SOURCE_BYTES {
         let mut bytes = Vec::with_capacity(len as usize);
-        if let Err(error) = admitted.copy_entry(position, &mut bytes) {
+        if let Err(error) =
+            admitted.copy_entry_within(position, &mut bytes, IMAGE_PREVIEW_SOURCE_BYTES)
+        {
             return Ok(Some(PreviewContent::Unavailable {
-                reason: archive_reason(error),
+                reason: archive_image_reason(error),
             }));
         }
         let Some(family) = image_family(&bytes, len) else {
@@ -508,7 +517,7 @@ fn archive_image(
 
     let mut prefix = Vec::new();
     let mut writer = PrefixWriter::new(&mut prefix, IMAGE_HEADER_BYTES as usize);
-    let result = admitted.copy_entry(position, &mut writer);
+    let result = admitted.copy_entry_within(position, &mut writer, IMAGE_PREVIEW_SOURCE_BYTES);
     let aborted = writer.aborted;
     if image_family(&prefix, len).is_some() {
         return Ok(Some(PreviewContent::Unavailable {
@@ -521,7 +530,7 @@ fn archive_image(
         return Ok(None);
     }
     Ok(Some(PreviewContent::Unavailable {
-        reason: archive_reason(result.unwrap_err()),
+        reason: archive_image_reason(result.unwrap_err()),
     }))
 }
 
@@ -900,6 +909,19 @@ fn archive_reason(error: ArchiveError) -> PreviewUnavailable {
             PreviewUnavailable::UnsupportedFormat
         }
         _ => PreviewUnavailable::Corrupt,
+    }
+}
+
+/// A solid 7z prefix budget is charged against the image source, not against
+/// one admitted member, so its `FileBytes` refusal is an `ImageBytes` refusal.
+fn archive_image_reason(error: ArchiveError) -> PreviewUnavailable {
+    match error {
+        ArchiveError::LimitExceeded {
+            kind: LimitKind::FileBytes,
+        } => PreviewUnavailable::LimitExceeded {
+            kind: LimitKindDto::ImageBytes,
+        },
+        other => archive_reason(other),
     }
 }
 

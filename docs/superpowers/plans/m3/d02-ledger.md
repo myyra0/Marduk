@@ -257,6 +257,29 @@ assertion in `crates/workspace/tests/preview_limits.rs` or
 - CSP: `img-src` is `'self' data:` in both policies for the preview dialog's
   `data:` image; no remote image source is allowed.
 
+## D02.2 follow-up blockers
+
+- Cache-first previews: when `index_id` has a remembered review, `file_preview`
+  compares the live manifests before deriving a live scope with `current_scope`.
+  An unrelated addition that makes the live targets conflict is `StalePlan`; it
+  can no longer surface `InvalidPath`. Exact reviewed-file removal stays
+  `Missing`, a revision/rule change stays `StalePlan`, and only an uncached
+  review runs the normal `current_scope` then remember route.
+  Witness: `unrelated_conflict_after_cache_is_stale_not_invalid`.
+- 7z one-member reads: `SevenZState` keeps the parsed archive and source, and
+  `copy_entry_within` resolves the selected member's block from the metadata and
+  opens only that block with `BlockDecoder`. A damaged earlier independent block
+  is never decoded. Inside a solid block only the preceding entries in that
+  block are decoded, then the read stops after the selected member. The declared
+  size of those preceding entries is checked against the caller's prefix budget
+  before the decoder opens; over budget is `LimitExceeded { FileBytes }`, which
+  the image route reports as `LimitExceeded { ImageBytes }`. The selected
+  member's declared-size and CRC checks are unchanged.
+  Witnesses: `solid_sevenz_selected_image_skips_damaged_earlier_block`,
+  `solid_sevenz_decodes_preceding_entries_in_the_selected_block`,
+  `solid_sevenz_prefix_over_budget_refuses_before_decode`, plus the existing
+  non-solid witness `non_solid_sevenz_selected_image_skips_corrupt_unrelated_block`.
+
 ## Residuals
 
 - Packed image rows use a ZIP container and a BA2 v1 DX10 texture member.
@@ -267,7 +290,13 @@ assertion in `crates/workspace/tests/preview_limits.rs` or
   `Corrupt`. BSA texture members are still not exercised.
 - The single-member packed route is asserted for ZIP and for a non-solid 7z
   with a corrupt unrelated block. TAR uses the same `copy_entry` seam but has no
-  corrupt-unrelated-block witness.
+  corrupt-unrelated-block witness. The non-solid 7z witness damages a stored
+  earlier block's payload, which the previous skip path also never read; the
+  witness that an earlier block is not opened at all is the multi-block solid
+  archive `solid_sevenz_selected_image_skips_damaged_earlier_block`. A synthetic
+  non-solid archive whose earlier block fails decoder construction was not
+  built: it needs malformed block metadata that admission still accepts, and no
+  generator for that shape is available.
 - The 16-bit budget is conservative rather than channel-aware: RGB16, gray16
   and a 16-bit source with a tRNS chunk are all charged 8 bytes per pixel even
   where the decoder would allocate less. A generator that emits RGB16+tRNS is
