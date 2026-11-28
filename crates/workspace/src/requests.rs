@@ -541,4 +541,28 @@ impl Request {
     pub fn save_change_apply(args: &SaveChangeApplyRequest) -> Self {
         Self::new(Op::SaveChangeApply, json!(args))
     }
+
+    pub fn support_snapshot() -> Self {
+        Self::none(Op::SupportSnapshot)
+    }
+
+    /// Bind one reviewed snapshot to the normalized destination the native
+    /// picker returned. The path never becomes a second collection.
+    pub fn support_export_preview(snapshot_id: &str, destination: &str) -> Self {
+        Self {
+            op: Op::SupportExportPreview,
+            args: json!({ "snapshotId": snapshot_id, "destination": destination }),
+        }
+    }
+
+    pub fn support_export_apply(plan_id: &str) -> Self {
+        Self {
+            op: Op::SupportExportApply,
+            args: json!({ "planId": plan_id }),
+        }
+    }
+
+    pub fn support_clear() -> Self {
+        Self::none(Op::SupportClear)
+    }
 }

@@ -75,6 +75,10 @@ pub enum Op {
     SaveEntries,
     SaveChangePreview,
     SaveChangeApply,
+    SupportSnapshot,
+    SupportExportPreview,
+    SupportExportApply,
+    SupportClear,
 }
 
 /// One client request: `{op,args}`. Each handler decodes only its own args.
@@ -1692,4 +1696,100 @@ pub struct SaveChangeApplied {
     pub installation_id: String,
     pub profile_id: String,
     pub entries: Vec<SaveChangeOutcome>,
+}
+
+/// Allowlisted facts a support snapshot may disclose.
+///
+/// Unknown values are omitted rather than copied raw. `root_role` names the
+/// app-owned role only (`app-data`); the resolved path never crosses the wire.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SupportFacts {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub app_version: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub os: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub arch: Option<String>,
+    pub root_role: String,
+    pub installations: u64,
+    pub profiles: u64,
+    pub mods: u64,
+    pub enabled_mods: u64,
+    pub pending_operation: bool,
+    pub unresolved_launches: u64,
+}
+
+/// The bounded session-log tail inside one snapshot.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SupportLogTail {
+    /// `session` when the active log existed, `none` when it did not.
+    pub source: String,
+    /// Bytes of log content in the reviewed tail after the UTF-8 boundary trim.
+    pub tail_bytes: u64,
+    /// Log bytes before the reviewed tail that were dropped by the budget.
+    pub omitted_bytes: u64,
+    pub truncated: bool,
+}
+
+/// One immutable reviewed snapshot. `text` is the exact UTF-8 the client
+/// previews; local export and native clipboard Copy use these bytes, and a
+/// refresh produces a new `snapshot_id`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SupportSnapshot {
+    pub snapshot_id: String,
+    pub text: String,
+    pub bytes: u64,
+    pub facts: SupportFacts,
+    pub log: SupportLogTail,
+    /// Values replaced by a redaction marker while rendering the text.
+    pub redactions: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SupportExportPreviewRequest {
+    pub snapshot_id: String,
+    /// The normalized absolute destination the client reviewed.
+    pub destination: String,
+}
+
+/// One export review bound to a stored snapshot and destination identity.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SupportExportPreview {
+    pub plan_id: String,
+    pub snapshot_id: String,
+    pub destination: String,
+    pub bytes: u64,
+    pub sha256: String,
+    /// A regular file was present and reviewed for replacement.
+    pub replaces: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SupportExportApplyRequest {
+    pub plan_id: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SupportExported {
+    pub plan_id: String,
+    pub snapshot_id: String,
+    pub destination: String,
+    pub bytes: u64,
+    pub sha256: String,
+}
+
+/// The explicit log clear. Only manager-owned inactive logs are removed.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SupportClearResult {
+    pub removed: u64,
+    /// Manager-owned logs deliberately kept, currently the active writer.
+    pub retained: u64,
 }

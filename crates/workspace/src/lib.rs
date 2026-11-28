@@ -15,6 +15,7 @@ use std::path::{Path, PathBuf};
 mod base64;
 mod content_edits;
 mod deploy;
+mod diagnostics;
 mod errors;
 mod file_index;
 mod folders;
@@ -38,6 +39,7 @@ pub use content_edits::{
     ContentEditItem, ContentEditPreview, ContentEditPreviewRequest, ContentEditSkip,
     ContentEditTarget, GroundcoverEditRequest, GroundcoverView,
 };
+pub use diagnostics::{SUPPORT_LOG_TAIL_BYTES, SUPPORT_SNAPSHOT_BYTES, SUPPORT_SNAPSHOTS_KEPT};
 use errors::*;
 pub use file_index::{
     ArchiveDiagnostic, ArchiveDiagnosticReason, ArchiveInventoryView, ArchiveSource, PackedEntry,
@@ -694,6 +696,22 @@ impl Workspace {
             Op::OpenFolder => {
                 let args: OpenFolderArgs = decode(request.args)?;
                 Ok(json(self.open_folder(args)?)?)
+            }
+            Op::SupportSnapshot => {
+                let _: NoArgs = decode(request.args)?;
+                Ok(json(self.support_snapshot()?)?)
+            }
+            Op::SupportExportPreview => {
+                let args: SupportExportPreviewRequest = decode(request.args)?;
+                Ok(json(self.support_export_preview(args)?)?)
+            }
+            Op::SupportExportApply => {
+                let args: SupportExportApplyRequest = decode(request.args)?;
+                Ok(json(self.support_export_apply(args)?)?)
+            }
+            Op::SupportClear => {
+                let _: NoArgs = decode(request.args)?;
+                Ok(json(self.support_clear()?)?)
             }
         }
     }

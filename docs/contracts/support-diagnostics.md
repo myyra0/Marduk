@@ -1,6 +1,78 @@
 # Support diagnostics and log sharing
 
-**Status:** Draft, not dispatchable. M3-A03 owns local diagnostics, log review, copy/export, and retention. M4-A03 owns remote log sharing. Keep human-readable logs separate from authoritative operations and recovery records.
+**Status:** Draft overall. The M3-A03 local slice below is frozen for implementation (2026-11-29); remote sharing stays not dispatchable. M3-A03 owns local diagnostics, log review, copy/export, and retention. M4-A03 owns remote log sharing. Keep human-readable logs separate from authoritative operations and recovery records.
+
+## M3-A03 frozen local slice (2026-11-29)
+
+The local routes below are frozen for implementation. Oracle:
+`crates/workspace/tests/support_diagnostics.rs`. Remote share stays Draft.
+
+| Route | Frozen behaviour |
+|---|---|
+| `support_snapshot` | One new immutable snapshot per call: allowlisted facts, bounded workspace counts and a bounded session-log tail, rendered to UTF-8 text and stored by `snapshotId`. Export and Copy use the stored text; a later append, rotation or view filter never changes it. |
+| `support_export_preview` | Binds one stored `snapshotId` and one normalized absolute destination. Records the reviewed byte length and SHA-256, and whether a regular file was present to replace. Writes nothing. |
+| `support_export_apply` | Takes only the plan id. Publishes exactly the reviewed bytes to the reviewed destination. A destination whose identity changed, disappeared or appeared after review is `StalePlan`/`TargetCollision`; neither sentinel is modified. A failed or interrupted publish keeps the prior bytes or a retained pre-image. |
+| `support_clear` | Explicit user clear. Removes only inactive manager-owned session logs and returns `removed`/`retained` counts. It never removes the active writer, the recovery journal or a lookalike user file. |
+
+### Frozen snapshot text
+
+```text
+marduk support snapshot v1
+app: <version>
+os: <os>
+arch: <arch>
+root: app-data
+installations: <n>
+profiles: <n>
+mods: <n>
+enabled-mods: <n>
+pending: <none|one>
+unresolved-launches: <n>
+log: <session|none>
+log-bytes: <n>
+log-omitted: <n>
+--- log ---
+<tail>
+```
+
+An unknown fact omits its line. `root` is the fixed role `app-data`; no resolved
+user path is serialized. Counts are bounded integers, never names or paths.
+
+### Frozen limits and redaction
+
+- `SUPPORT_LOG_TAIL_BYTES` = 65 536; `SUPPORT_SNAPSHOT_BYTES` = 131 072; the
+  truncation notice is counted inside both budgets.
+- The tail starts at the largest byte offset that is a UTF-8 scalar boundary; a
+  split scalar is trimmed, never replaced with U+FFFD. Interior invalid bytes in
+  a corrupt log become U+FFFD.
+- Credential keys (`token`, `password`, `secret`, `api_key`, bearer values) and
+  URL userinfo become `[redacted]`. Absolute POSIX, drive-letter and UNC path
+  tokens become `<path>`.
+- A refresh always allocates a new `snapshotId`; at most
+  `SUPPORT_SNAPSHOTS_KEPT` = 8 reviews stay addressable. An evicted id or a
+  different snapshot id is `StalePlan`.
+
+### Frozen log ownership
+
+- The active session log is `<app-data>/logs/session.log`; the recovery journal
+  is the catalog at the app root and is never a clear candidate.
+- Ownership is proven by the first line `# marduk session log v1`, not by a
+  filename or an age. A same-named file without that header is retained.
+- A permission or scan failure is skipped and never blocks startup or reports a
+  deletion.
+
+### Explicit limitations
+
+- Local only. No remote share, paste, update check, embedded support page or
+  network read is reachable from these routes (M4-A03).
+- Native clipboard Copy uses `SupportSnapshot.text` and applies only the native
+  representation (for example CRLF and a terminator); it never produces export
+  bytes. Clipboard access stays in the desktop shell; no workspace route takes
+  or returns a clipboard.
+- Automatic age-based retention and startup pruning are not in this slice.
+  `support_clear` is the only deletion route, so an inactive owned log survives
+  until the user clears it.
+
 
 ## Pinned routes
 
