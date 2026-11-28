@@ -14,7 +14,16 @@ import { Modal } from '../../ui/Modal';
 
 type Mode = 'path' | 'relocate';
 
-type Refusal = { code: string; message?: string; backendMessage?: string };
+type RefusalPhase = 'preview' | 'apply';
+
+type Refusal = {
+  code: string;
+  message?: string;
+  // Only an apply-time destination-permission refusal may replace the code's
+  // remedy with the backend reason; the same code at preview still describes a
+  // Steam-managed installation and keeps the Steam remedy.
+  overrideRemedy?: boolean;
+};
 
 const REMEDIES: Record<string, string> = {
   ActiveDeployment:
@@ -28,19 +37,18 @@ const REMEDIES: Record<string, string> = {
     'A Steam-managed installation cannot be relocated; move it through Steam, then add the new location.',
 };
 
-function refusalFrom(error: unknown): Refusal {
+function refusalFrom(error: unknown, phase: RefusalPhase): Refusal {
   if (error instanceof WorkspaceRequestError) {
     const backendMessage = error.backendMessage;
+    const permissionRefusal =
+      phase === 'apply' && error.code === 'UnsupportedTarget' && backendMessage !== undefined;
     return {
       code: error.code ?? 'RequestFailed',
       // The destination-permission refusal replaces the Steam remedy, so show
       // the backend's reason directly; every other refusal keeps the composed
       // action context.
-      message:
-        error.code === 'UnsupportedTarget' && backendMessage !== undefined
-          ? backendMessage
-          : error.message,
-      backendMessage,
+      message: permissionRefusal ? backendMessage : error.message,
+      overrideRemedy: permissionRefusal,
     };
   }
   return {
@@ -140,7 +148,7 @@ export function ReconfigureDialog({
       }
     } catch (error) {
       if (reviewEpoch.current === epoch) {
-        setRefusal(refusalFrom(error));
+        setRefusal(refusalFrom(error, 'preview'));
       }
     } finally {
       setBusy(false);
@@ -165,7 +173,7 @@ export function ReconfigureDialog({
       }
     } catch (error) {
       if (reviewEpoch.current === epoch) {
-        setRefusal(refusalFrom(error));
+        setRefusal(refusalFrom(error, 'preview'));
       }
     } finally {
       setBusy(false);
@@ -212,7 +220,7 @@ export function ReconfigureDialog({
       }
       setPreview(next);
     } catch (error) {
-      const refusal = refusalFrom(error);
+      const refusal = refusalFrom(error, 'preview');
       // A revision mismatch and the work-state guard both refuse before the
       // backend consumes the handle, so a retry can reuse it. Every other
       // refusal may have consumed the handle and requires a fresh pick. A mode
@@ -256,7 +264,7 @@ export function ReconfigureDialog({
       // leaves the reviewed plan unusable; offer a fresh review instead.
       setPreview(null);
       setApplied(null);
-      setRefusal(refusalFrom(failure));
+      setRefusal(refusalFrom(failure, 'apply'));
       return;
     }
     if (next === null || published.current === null) {
@@ -413,10 +421,9 @@ export function ReconfigureDialog({
           <div className="callout" role="alert">
             <strong>{refusal.code}</strong>
             {refusal.message !== undefined && <p style={{ marginTop: 4 }}>{refusal.message}</p>}
-            {REMEDIES[refusal.code] !== undefined &&
-              !(refusal.code === 'UnsupportedTarget' && refusal.backendMessage !== undefined) && (
-                <p style={{ marginTop: 4 }}>{REMEDIES[refusal.code]}</p>
-              )}
+            {REMEDIES[refusal.code] !== undefined && refusal.overrideRemedy !== true && (
+              <p style={{ marginTop: 4 }}>{REMEDIES[refusal.code]}</p>
+            )}
             {refusal.code === 'Busy' && unresolved.length > 0 && (
               <ul
                 className="stack stack--8"

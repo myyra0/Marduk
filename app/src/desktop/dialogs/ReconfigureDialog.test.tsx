@@ -81,6 +81,7 @@ async function renderReconfigure(
     cleanupResult?: { launch: LaunchState; cleanup: CleanupState };
     previewErrors?: RefusalCode[];
     previewMessage?: string;
+    applyMessage?: string;
     holdPreview?: boolean;
     holdPickCall?: number;
   } = {},
@@ -199,11 +200,12 @@ async function renderReconfigure(
       calls.push(['game_reconfigure_apply', { installationId, planId }]);
       if (options.applyError !== undefined) {
         const refusal = REFUSALS[options.applyError];
+        const message = options.applyMessage ?? refusal.message;
         return {
           ok: false,
           error: {
             code: options.applyError,
-            ...(refusal.message === undefined ? {} : { message: refusal.message }),
+            ...(message === undefined ? {} : { message }),
           },
         };
       }
@@ -445,7 +447,7 @@ describe('installation reconfiguration', () => {
     },
   );
 
-  it('shows the destination-permission refusal instead of the Steam remedy', async () => {
+  it('shows the Steam remedy alongside a message-bearing preview refusal', async () => {
     const reason =
       'the destination root is not an exact owner-only 0700 directory (found 0300); the filesystem or umask does not preserve the relocation permissions';
     const { user, dialog } = await renderReconfigure({
@@ -460,8 +462,32 @@ describe('installation reconfiguration', () => {
     const alert = await owner.findByRole('alert');
     expect(alert).toHaveTextContent('UnsupportedTarget');
     expect(alert).toHaveTextContent(reason);
-    expect(alert).not.toHaveTextContent(/Steam/i);
+    expect(alert).toHaveTextContent(/Steam/i);
     expect(owner.queryByRole('button', { name: 'Apply location change' })).not.toBeInTheDocument();
+  });
+
+  it('shows the applied destination-permission refusal instead of the Steam remedy', async () => {
+    const reason =
+      'the destination root is not an exact owner-only 0700 directory (found 0300); the filesystem or umask does not preserve the relocation permissions';
+    const { user, dialog, calls } = await renderReconfigure({
+      applyError: 'UnsupportedTarget',
+      applyMessage: reason,
+    });
+    const owner = within(dialog);
+    await user.click(owner.getByRole('radio', { name: 'Relocate' }));
+    await user.click(owner.getByRole('button', { name: 'Choose new location' }));
+    await user.click(owner.getByRole('button', { name: 'Review change' }));
+    await owner.findByRole('region', { name: /location change review/i });
+
+    await user.click(owner.getByRole('button', { name: 'Apply location change' }));
+
+    const alert = await owner.findByRole('alert');
+    expect(alert).toHaveTextContent('UnsupportedTarget');
+    expect(alert).toHaveTextContent(reason);
+    expect(alert).not.toHaveTextContent(/Steam/i);
+    expect(review()).not.toBeInTheDocument();
+    expect(owner.queryByRole('button', { name: 'Apply location change' })).not.toBeInTheDocument();
+    expect(calls.filter(([command]) => command === 'game_reconfigure_apply')).toHaveLength(1);
   });
 
   it('refuses to apply a stale review and refreshes instead', async () => {
