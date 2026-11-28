@@ -177,14 +177,14 @@ impl ReviewedManifest {
     }
 }
 
-fn active_deployment_refusal() -> WireError {
+pub(crate) fn active_deployment_refusal() -> WireError {
     WireError::with_message(
         Code::ActiveDeployment,
         "this installation has an active deployment; use Recorded Restore, then retry the configuration change",
     )
 }
 
-fn recovery_refusal() -> WireError {
+pub(crate) fn recovery_refusal() -> WireError {
     WireError::with_message(
         Code::Busy,
         "this installation has unfinished recovery; use Recover for the recorded operation, then retry",

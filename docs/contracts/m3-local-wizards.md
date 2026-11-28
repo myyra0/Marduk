@@ -41,14 +41,16 @@ in-memory plan, and returns the published `files`, `noOp`, `artifactKept` and
 The artifact must be an absolute directory. Exactly the regular files declared
 by the reviewed release must exist at the declared artifact-relative paths. An
 extra subdirectory is ignored and its contents are never installed; every other
-regular file and every symbolic link is refused. A declared path that is a
-symbolic link or another non-regular object is not a supplied file. One absent
-declared file is `MissingPrerequisite`; an unreviewed regular file or symbolic
-link, or a non-regular declared path, is `InvalidRequest`. A version or
-distribution outside the reviewed table is `InvalidRequest`, never inferred
-from the supplied names. A supplied file is read with external-file
-observation: exactly one read, and its length and digest are reported only if
-the object is stable across that read.
+regular file and every symbolic link is refused. Declared names are compared as
+operating-system strings and unmatched entries are classified by file type, so
+an extra non-UTF-8 directory is ignored too. A declared path that is a symbolic
+link or another non-regular object is not a supplied file. One absent declared
+file is `MissingPrerequisite`; an unreviewed regular file or symbolic link, or a
+non-regular declared path, is `InvalidRequest`. A version or distribution
+outside the reviewed table is `InvalidRequest`, never inferred from the supplied
+names. A supplied file is read with external-file observation: exactly one read,
+and its length and digest are reported only if the object is stable across that
+read.
 
 This is an artifact map, not a package identity claim. A same-version artifact
 for another store is a different declared set and is refused; the supplied file
@@ -58,16 +60,20 @@ are recorded, and the exact declared set is what gates the write.
 
 ## Apply order
 
-1. The recorded installation is still selected, the recorded profile is still
+1. The recorded installation is still selected with the recorded binding
+   revision and installation/data identities, the recorded profile is still
    selected and its revision token still matches `at`.
 2. The game root is re-proved through the recorded installation identity, and
-   the Data root through the bound installation/data pair.
+   the Data root through the bound installation/data pair. An active or pending
+   deployment, or a binding whose ownership marker is not vacant, refuses before
+   any stage or write; a deployment-owned target is never treated as installed.
 3. The supplied directory still contains exactly the declared regular files,
    and every declared entry still matches its reviewed length and digest. A
    missing, extra or changed entry is `StalePlan`.
-4. Every declared destination is observed. An absent target is a create, a
-   regular file holding exactly the reviewed bytes is skipped, and any other
-   object is `StalePlan`. A destination may not change after review.
+4. Every declared destination is observed against the presence the plan reviewed
+   for that target. A reviewed-absent target is a create, a reviewed-identical
+   regular file is skipped, and any other object or a changed presence is
+   `StalePlan`. A destination may not change after review.
 5. When every target is skipped, Apply returns `noOp: true` with no files, no
    stage and no write.
 6. Otherwise an app-owned stage is created under the application data root. Each
@@ -77,8 +83,8 @@ are recorded, and the exact declared set is what gates the write.
 7. Only the pending targets are published, in reviewed map order, through the
    checked effect path: copy to a unique name in the destination directory,
    verify the copy, publish without replacing an existing name, and reread the
-   destination. Every published target is recorded with its role, path, length
-   and digest.
+   destination. A created target is journaled immediately after its rename and
+   before the directory sync and reread.
 8. The stage is removed. A no-op reports `stageRemoved: true` because no stage
    was created. A failure to remove the stage after a verified result is
    `stageRemoved: false`; it does not turn a complete publication into a
@@ -90,20 +96,24 @@ Data root, the profile and every other game-root file are unchanged.
 ## Rollback
 
 Apply maintains an in-process journal of the effects it published: role,
-role-relative path, published length and digest, in publication order. When a
-publication fails, every published effect is undone in reverse order. A target
-this Apply created is removed only when it still holds exactly the recorded
-bytes; a target that no longer matches is left in place and reported, because it
-is not this operation's object to delete. The original failure is returned;
-Apply never reports partial success.
+role-relative path, published length and digest, in publication order. A created
+target is recorded immediately after its rename succeeds, before the directory
+sync and destination reread, so a failure in either later check still has that
+create in the journal. When a publication fails, every recorded effect is undone
+in reverse order. A target this Apply created is removed only when it still
+holds exactly the recorded bytes; a target that no longer matches is left in
+place and reported, because it is not this operation's object to delete. Every
+provable undo is attempted; the original failure is returned, and Apply never
+reports partial success.
 
 The witness forces the second publication to fail through the proof seam and
 observes that the first published file is gone, the remaining map is untouched,
 the supplied artifact is byte-identical, and a later review publishes the
-complete map. A failure while undoing a published effect is `RecoveryConflict`
-and retains the verified stage, so the exact bytes remain available; this slice
-does not claim a crash-recovery record for a process that dies between two
-effects.
+complete map. A second witness fails immediately after the second rename and
+observes that the just-created target is undone too. Undoing any effect that
+cannot prove the recorded bytes is `RecoveryConflict` and retains the verified
+stage, so the exact bytes remain available; this slice does not claim a
+crash-recovery record for a process that dies between two effects.
 
 ## Rerun identity
 
@@ -123,8 +133,9 @@ at Preview, `StalePlan` when it changed after review.
 | Unreviewed regular file or symbolic link, non-regular declared entry, a version/distribution outside the reviewed table, or an unknown wizard token | `InvalidRequest` | No plan. |
 | Detected title is not the wizard's reviewed title | `InvalidRequest` | No plan. |
 | Destination occupied by different bytes or a non-regular object at review | `TargetCollision` | No plan, no overwrite. |
-| Plan, selection, profile token, installation/data identity, supplied entry or destination changed | `StalePlan` | No publish. |
-| A publication fails | `Io` | Published effects are rolled back; no partial success. |
+| Plan, selection, profile token, installation binding revision or identity pair, supplied entry or reviewed destination presence changed | `StalePlan` | No publish. |
+| Active deployment, pending recovery or a non-vacant ownership marker on the bound root | `ActiveDeployment` / `Busy` | No publish. |
+| A publication fails | `Io` | Every recorded effect, including one created after its rename, is rolled back; no partial success. |
 | A rollback step cannot prove the published bytes | `RecoveryConflict` | Stage retained with the exact bytes. |
 | No qualified physical game-root effect for this platform | `UnsupportedTarget` | No plan, no write. |
 

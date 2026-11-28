@@ -34,6 +34,10 @@ pub(crate) struct ProofHooks {
     /// Fail one one-based local-wizard publication before it writes, so the
     /// witness observes the rollback of the effects already published.
     pub(crate) wizard_effect_failure: Option<u32>,
+    /// Fail one one-based local-wizard publication after its rename succeeds and
+    /// before the directory sync and destination reread, so the witness observes
+    /// that the just-created target is recorded and undone too.
+    pub(crate) wizard_post_publish_failure: Option<u32>,
     /// The launch target the proof lane selects instead of the game definition.
     pub(crate) game_target: Option<GameTarget>,
     /// Explicit Steam client roots and evidence for the proof lane.
@@ -55,6 +59,7 @@ impl Default for ProofHooks {
             before_reconfigure_publish: None,
             folder_opens: None,
             wizard_effect_failure: None,
+            wizard_post_publish_failure: None,
             game_target: None,
             steam_clients: None,
             steam_probe: None,
@@ -183,6 +188,14 @@ impl Proof<'_> {
     /// no-op or a skipped file is not a publication.
     pub fn fail_wizard_effect(&mut self, ordinal: u32) {
         self.workspace.proof.wizard_effect_failure = Some(ordinal);
+    }
+
+    /// Fail one one-based local-wizard publication after its rename succeeds and
+    /// before the directory sync and destination reread. The created target is
+    /// already in the rollback journal, so the witness observes it removed with
+    /// every earlier effect.
+    pub fn fail_wizard_post_publish(&mut self, ordinal: u32) {
+        self.workspace.proof.wizard_post_publish_failure = Some(ordinal);
     }
 
     /// Select the launch target for a synthetic fixture. Production always uses

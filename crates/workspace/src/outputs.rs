@@ -572,6 +572,33 @@ pub(crate) fn publish_checked(
     sha256: &[u8; 32],
     conflict: OutputConflictChoice,
 ) -> Result<(), WireError> {
+    publish_checked_recorded(
+        source,
+        directory,
+        relative,
+        len,
+        sha256,
+        conflict,
+        &mut || Ok(()),
+    )
+}
+
+/// [`publish_checked`] with a create recorder.
+///
+/// `record_created` runs immediately after an absent target's rename and before
+/// the directory sync and destination reread. The caller records the effect
+/// there, so either later check can fail and still have the created name in its
+/// rollback journal. An error from the recorder aborts the publication after
+/// the rename; the recorded effect is then the caller's to undo.
+pub(crate) fn publish_checked_recorded(
+    source: &Path,
+    directory: &Path,
+    relative: &str,
+    len: u64,
+    sha256: &[u8; 32],
+    conflict: OutputConflictChoice,
+    record_created: &mut dyn FnMut() -> Result<(), WireError>,
+) -> Result<(), WireError> {
     let destination = join_relative(directory, relative)?;
     let parent = destination
         .parent()
@@ -655,6 +682,9 @@ pub(crate) fn publish_checked(
         // collision, and anything unreadable or absent is an I/O failure.
         return match marduk_platform::effects::fingerprint_path(&destination) {
             Ok(live) if live.len == len && live.sha256 == *sha256 => {
+                // The name exists with the reviewed bytes, so record the create
+                // before the remaining checks can fail.
+                record_created()?;
                 marduk_platform::effects::sync_directory(parent)
                     .map_err(|_| WireError::new(Code::Io))?;
                 Ok(())
@@ -663,6 +693,9 @@ pub(crate) fn publish_checked(
             Err(_) => Err(WireError::new(Code::Io)),
         };
     }
+    // The rename succeeded. Record the created target now, before the sync and
+    // the destination reread, so a failure in either still undoes it.
+    record_created()?;
     marduk_platform::effects::sync_directory(parent).map_err(|_| WireError::new(Code::Io))?;
     if !matches_destination(&destination, len, sha256) {
         return Err(WireError::new(Code::Io));

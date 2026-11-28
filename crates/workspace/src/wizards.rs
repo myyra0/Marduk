@@ -12,18 +12,22 @@
 //! `marduk_games::tools::skse64`. The oracle for the packet is
 //! `crates/workspace/tests/m3_local_wizard.rs`.
 
+use std::ffi::OsStr;
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use marduk_core::ids::{ProfileId, ProfileRevision};
+use marduk_core::root_identity::RootIdentity;
 use marduk_core::targets::RootRole;
+use marduk_platform::DeploymentOwner;
 use serde::{Deserialize, Serialize};
 
 use marduk_games::tools::skse64;
 
+use super::installations::{active_deployment_refusal, recovery_refusal};
 use super::{
-    Code, Role, WireError, Workspace, decimal, game, hex, import_error, join_relative, parse_id,
-    parse_revision, text,
+    Code, Role, WireError, Workspace, decimal, deploy_error, game, hex, import_error,
+    join_relative, parse_id, parse_revision, text,
 };
 
 #[derive(Deserialize)]
@@ -140,8 +144,15 @@ pub(crate) struct LocalWizardRunPlan {
     installation: u64,
     profile: u64,
     at: ProfileRevision,
+    /// The reviewed installation/data identities and the recorded binding
+    /// revision. A relocated, rebound or otherwise changed pair is stale.
+    installation_identity: RootIdentity,
+    data_identity: RootIdentity,
+    installation_revision: [u8; 32],
     release: &'static skse64::Release,
     entries: Vec<ArtifactDigest>,
+    /// Each target's presence as Preview observed it, in release order.
+    presence: Vec<Destination>,
     pub plan: LocalWizardPlan,
 }
 
@@ -155,6 +166,7 @@ enum ArtifactRefusal {
 }
 
 /// One effect this Apply published, recorded in publication order for undo.
+#[derive(Clone)]
 struct PublishedEffect {
     root: PathBuf,
     target: String,
@@ -207,6 +219,11 @@ impl Workspace {
                 "this wizard is not reviewed for the detected title",
             ));
         }
+        let installation_revision = self
+            .journal
+            .installation_revision(installation)
+            .map_err(deploy_error)?
+            .ok_or_else(|| WireError::new(Code::StalePlan))?;
         let layout = game(&selected.game_key)?.layout;
         let data_root = super::tools::bound_data_root(&selected, &layout)
             .ok_or_else(|| WireError::new(Code::MissingPrerequisite))?;
@@ -222,11 +239,18 @@ impl Workspace {
 
         let mut present = 0usize;
         let mut absent = 0usize;
+        let mut presence = Vec::with_capacity(entries.len());
         for (entry, supplied) in release.entries.iter().zip(&entries) {
             let path = role_target(&selected.locator, &data_root, entry.role, entry.target)?;
             match observe_destination(&path, supplied.len, &supplied.sha256) {
-                Ok(Destination::Same) => present += 1,
-                Ok(Destination::Absent) => absent += 1,
+                Ok(Destination::Same) => {
+                    present += 1;
+                    presence.push(Destination::Same);
+                }
+                Ok(Destination::Absent) => {
+                    absent += 1;
+                    presence.push(Destination::Absent);
+                }
                 Ok(Destination::Different) => return Err(WireError::new(Code::TargetCollision)),
                 Err(error) => return Err(error),
             }
@@ -277,8 +301,12 @@ impl Workspace {
                 installation,
                 profile,
                 at,
+                installation_identity: selected.installation,
+                data_identity: selected.data,
+                installation_revision,
                 release,
                 entries,
+                presence,
                 plan: plan.clone(),
             },
         );
@@ -321,6 +349,32 @@ impl Workspace {
         if selected.game_key != stored.plan.game_key {
             return Err(WireError::new(Code::StalePlan));
         }
+        let installation_revision = self
+            .journal
+            .installation_revision(stored.installation)
+            .map_err(deploy_error)?
+            .ok_or_else(|| WireError::new(Code::StalePlan))?;
+        if installation_revision != stored.installation_revision
+            || selected.installation != stored.installation_identity
+            || selected.data != stored.data_identity
+        {
+            return Err(WireError::new(Code::StalePlan));
+        }
+        // A deployment owns the live game root. Its targets are not wizard
+        // installs, so an active, pending or marked binding refuses before the
+        // no-op decision or any stage.
+        if selected.active_generation.is_some() {
+            return Err(active_deployment_refusal());
+        }
+        if selected.pending.is_some() {
+            return Err(recovery_refusal());
+        }
+        let binding = self
+            .reopen(&selected)
+            .map_err(|_| WireError::new(Code::StalePlan))?;
+        if matches!(self.marker_owner(&binding)?, DeploymentOwner::Owned(_)) {
+            return Err(active_deployment_refusal());
+        }
         let layout = game(&selected.game_key)?.layout;
         // Both the game root and the Data root are re-proved through the
         // recorded installation identity and bound pair.
@@ -339,16 +393,25 @@ impl Workspace {
             _ => return Err(WireError::new(Code::StalePlan)),
         };
 
-        // Observe every destination before any write. An absent target is a
-        // create, the reviewed bytes are skipped, and anything else is stale.
+        // Observe every destination before any write and compare it with the
+        // presence the plan reviewed. A removed identical target, a newly
+        // present one or any other change is stale; only reviewed-absent
+        // targets are creates.
         let mut pending = Vec::new();
         for (index, (entry, supplied)) in stored.release.entries.iter().zip(&entries).enumerate() {
             let root = role_root(&selected.locator, &data_root, entry.role)?;
             let path = join_relative(&root, entry.target)?;
-            match observe_destination(&path, supplied.len, &supplied.sha256) {
-                Ok(Destination::Absent) => pending.push((index, *supplied, root)),
-                Ok(Destination::Same) => {}
-                _ => return Err(WireError::new(Code::StalePlan)),
+            let live = match observe_destination(&path, supplied.len, &supplied.sha256) {
+                Ok(live) => live,
+                Err(error) => return Err(error),
+            };
+            if live != stored.presence[index] {
+                return Err(WireError::new(Code::StalePlan));
+            }
+            match live {
+                Destination::Absent => pending.push((index, *supplied, root)),
+                Destination::Same => {}
+                Destination::Different => return Err(WireError::new(Code::StalePlan)),
             }
         }
 
@@ -421,22 +484,41 @@ impl Workspace {
                 ));
             }
             let staged = join_relative(&staging_root, entry.target)?;
-            if let Err(error) = super::outputs::publish_checked(
-                &staged,
-                root,
-                entry.target,
-                reviewed.len,
-                &reviewed.sha256,
-                super::outputs::OutputConflictChoice::Refuse,
-            ) {
-                return Err(rollback(&staging_root, &published, error));
-            }
-            published.push(PublishedEffect {
+            let effect = PublishedEffect {
                 root: root.clone(),
                 target: entry.target.to_owned(),
                 len: reviewed.len,
                 sha256: reviewed.sha256,
-            });
+            };
+            let post_publish_failure = self.proof.wizard_post_publish_failure == Some(ordinal);
+            if post_publish_failure {
+                self.proof.wizard_post_publish_failure = None;
+            }
+            let result = {
+                let journal = &mut published;
+                super::outputs::publish_checked_recorded(
+                    &staged,
+                    root,
+                    entry.target,
+                    reviewed.len,
+                    &reviewed.sha256,
+                    super::outputs::OutputConflictChoice::Refuse,
+                    &mut || {
+                        // Runs immediately after the rename, before the
+                        // directory sync and destination reread. A failure from
+                        // here models either later check and still leaves the
+                        // create recorded.
+                        journal.push(effect.clone());
+                        if post_publish_failure {
+                            return Err(WireError::new(Code::Io));
+                        }
+                        Ok(())
+                    },
+                )
+            };
+            if let Err(error) = result {
+                return Err(rollback(&staging_root, &published, error));
+            }
             files.push(stored.plan.files[*index].clone());
         }
 
@@ -511,15 +593,20 @@ fn observe_artifact(
     }
 
     let mut observed = Vec::with_capacity(release.entries.len());
-    let mut declared: Vec<&str> = release.entries.iter().map(|entry| entry.source).collect();
+    let mut declared: Vec<&OsStr> = release
+        .entries
+        .iter()
+        .map(|entry| OsStr::new(entry.source))
+        .collect();
     declared.sort_unstable();
     for entry in fs::read_dir(artifact).map_err(|_| ArtifactRefusal::Missing)? {
         let entry = entry.map_err(|_| ArtifactRefusal::Missing)?;
-        let name = entry
-            .file_name()
-            .into_string()
-            .map_err(|_| ArtifactRefusal::Invalid)?;
-        if declared.binary_search(&name.as_str()).is_ok() {
+        // Names are compared as OS strings, so an unmatched non-UTF-8 entry is
+        // classified by its file type instead of being refused for its spelling.
+        if declared
+            .binary_search(&entry.file_name().as_os_str())
+            .is_ok()
+        {
             continue;
         }
         // Only unreviewed regular files (or links that could stand in for one)
@@ -554,22 +641,29 @@ fn observe_artifact(
 }
 
 /// Undo every published effect in reverse order, then remove the stage. A
-/// target is removed only while it still holds exactly the recorded bytes; an
-/// undo that cannot prove them keeps the verified stage and reports a recovery
-/// conflict instead of the original failure.
+/// target is removed only while it still holds exactly the recorded bytes; any
+/// undo that cannot prove them leaves that target alone, keeps the verified
+/// stage and reports a recovery conflict instead of the original failure.
 fn rollback(staging_root: &Path, published: &[PublishedEffect], original: WireError) -> WireError {
+    let mut conflict = false;
     for effect in published.iter().rev() {
         let path = match join_relative(&effect.root, &effect.target) {
             Ok(path) => path,
-            Err(_) => return WireError::new(Code::RecoveryConflict),
+            Err(_) => {
+                conflict = true;
+                continue;
+            }
         };
         let proven = match marduk_platform::effects::fingerprint_path(&path) {
             Ok(live) => live.len == effect.len && live.sha256 == effect.sha256,
             Err(_) => false,
         };
         if !proven || fs::remove_file(&path).is_err() {
-            return WireError::new(Code::RecoveryConflict);
+            conflict = true;
         }
+    }
+    if conflict {
+        return WireError::new(Code::RecoveryConflict);
     }
     super::outputs::remove_stage(staging_root);
     original
