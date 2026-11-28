@@ -49,6 +49,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             commands::pick_installation,
             commands::pick_zip,
+            commands::pick_relocate_destination,
             commands::setup,
             commands::status,
             commands::scan_installations,
@@ -99,6 +100,8 @@ pub fn run() {
             commands::save_entries,
             commands::save_change_preview,
             commands::save_change_apply,
+            commands::game_reconfigure_preview,
+            commands::game_reconfigure_apply,
         ])
         .run(tauri::generate_context!())
         .expect("failed to run the Marduk desktop shell");

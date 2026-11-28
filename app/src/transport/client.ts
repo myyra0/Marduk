@@ -15,6 +15,7 @@ import {
   parseFileMapExport,
   parseFileMutationApplied,
   parseFileMutationPreview,
+  parseFolderChoice,
   parseGroupPreview,
   parseGroupPublished,
   parseInstallationScan,
@@ -37,6 +38,8 @@ import {
   parseProfileTransferPreview,
   parseProfileView,
   parseProgress,
+  parseReconfigurePreview,
+  parseReconfigureResult,
   parseRecover,
   parseRemovedProfile,
   parseRestoreResult,
@@ -162,6 +165,9 @@ export const COMMANDS = [
   'save_entries',
   'save_change_preview',
   'save_change_apply',
+  'game_reconfigure_preview',
+  'game_reconfigure_apply',
+  'pick_relocate_destination',
 ] as const;
 
 export type Command = (typeof COMMANDS)[number];
@@ -573,6 +579,22 @@ export function createTauriTransport(
         'save_change_apply',
         { installationId, planId },
         parseSaveChangeApplied,
+      ),
+    reconfigurePreview: (installationId, at, destination) =>
+      request(
+        'game_reconfigure_preview',
+        { installationId, at, destination },
+        parseReconfigurePreview,
+      ),
+    reconfigureApply: (installationId, planId) =>
+      request(
+        'game_reconfigure_apply',
+        { installationId, planId },
+        parseReconfigureResult,
+      ),
+    pickRelocateDestination: () =>
+      request('pick_relocate_destination', undefined, (value, field) =>
+        value === null ? null : parseFolderChoice(value, field),
       ),
   };
 }

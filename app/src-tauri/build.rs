@@ -6,6 +6,7 @@ fn main() {
         tauri_build::AppManifest::new().commands(&[
             "pick_installation",
             "pick_zip",
+            "pick_relocate_destination",
             "setup",
             "status",
             "scan_installations",
@@ -56,6 +57,8 @@ fn main() {
             "save_entries",
             "save_change_preview",
             "save_change_apply",
+            "game_reconfigure_preview",
+            "game_reconfigure_apply",
         ]),
     ))
     .expect("failed to run the Tauri build script");

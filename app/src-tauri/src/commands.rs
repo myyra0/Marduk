@@ -10,7 +10,8 @@ use marduk_workspace::{
     LaunchDiscard, LaunchIntent, LaunchRecord, ListedInstallation, Opened, Operation, PluginView,
     Prepared, Preview, ProfileHeader, ProfileTransferApplyRequest, ProfileTransferOutcome,
     ProfileTransferPreview, ProfileTransferPreviewRequest, ProfileView, Progress, Purpose,
-    RemovedProfile, Request, RestoreResult, SaveChangeApplied, SaveChangeApplyRequest,
+    ReconfigurePreview, ReconfigureResult, RemovedProfile, Request, RestoreResult,
+    SaveChangeApplied, SaveChangeApplyRequest,
     SaveChangePreview, SaveChangePreviewRequest, SaveEntriesRequest, SaveEntriesView,
     SaveLocationsView, SaveScope, SelectionId, Snapshot, WireError, Workspace, WorkspaceStatus,
 };
@@ -37,6 +38,14 @@ pub struct DesktopState {
 pub struct SelectionDto {
     pub selection_id: String,
     pub label: String,
+}
+
+/// A chosen absent directory. The renderer receives only the path it will
+/// review; the destination is never created before Apply.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FolderChoiceDto {
+    pub path: String,
 }
 
 impl DesktopState {
@@ -130,6 +139,56 @@ pub async fn pick_installation(app: AppHandle) -> Envelope<Option<SelectionDto>>
 pub async fn pick_zip(app: AppHandle) -> Envelope<Option<SelectionDto>> {
     let picked = pick(&app, Purpose::Archive).await;
     finish_pick(&app, Purpose::Archive, picked)
+}
+
+/// Choose a directory that does not exist yet for a relocation. An existing
+/// path is refused as a collision; the command never binds or creates it.
+#[tauri::command]
+pub async fn pick_relocate_destination(
+    app: AppHandle,
+) -> Envelope<Option<FolderChoiceDto>> {
+    let picked = pick_new_location(&app).await;
+    let path = match picked {
+        Picked::Path(path) => path,
+        Picked::Cancelled => return Envelope::ok(None),
+        Picked::Failed(code) => return Envelope::error(WireError::new(code)),
+    };
+    if path.file_name().is_none_or(|name| name.is_empty()) {
+        return Envelope::error(WireError::new(Code::InvalidPath));
+    }
+    match path.try_exists() {
+        Ok(false) => match path.to_str() {
+            Some(path) => Envelope::ok(Some(FolderChoiceDto {
+                path: path.to_owned(),
+            })),
+            None => Envelope::error(WireError::new(Code::InvalidPath)),
+        },
+        Ok(true) => Envelope::error(WireError::new(Code::TargetCollision)),
+        Err(_) => Envelope::error(WireError::new(Code::InvalidPath)),
+    }
+}
+
+#[tauri::command(async)]
+pub fn game_reconfigure_preview(
+    installation_id: String,
+    at: String,
+    destination: Value,
+    state: State<'_, DesktopState>,
+) -> Envelope<ReconfigurePreview> {
+    state.dispatch(Request::game_reconfigure_preview(
+        &installation_id,
+        &at,
+        destination,
+    ))
+}
+
+#[tauri::command(async)]
+pub fn game_reconfigure_apply(
+    installation_id: String,
+    plan_id: String,
+    state: State<'_, DesktopState>,
+) -> Envelope<ReconfigureResult> {
+    state.dispatch(Request::game_reconfigure_apply(&installation_id, &plan_id))
 }
 
 #[tauri::command(async)]
@@ -716,6 +775,30 @@ async fn pick(app: &AppHandle, purpose: Purpose) -> Picked {
 
     // The dialog callback runs on the main thread; waiting on a blocking pool
     // thread keeps the async command off the UI thread without a busy loop.
+    let selected =
+        tauri::async_runtime::spawn_blocking(move || receiver.recv().ok().flatten()).await;
+    match selected {
+        Ok(Some(file)) => match file.into_path() {
+            Ok(path) => Picked::Path(path),
+            Err(_) => Picked::Failed(Code::InvalidPath),
+        },
+        Ok(None) => Picked::Cancelled,
+        Err(_) => Picked::Failed(Code::InvalidPath),
+    }
+}
+
+/// A save dialog names a path that need not exist. It is the native way to
+/// choose a directory Marduk will create, unlike `pick_folder`, which only
+/// returns existing directories.
+async fn pick_new_location(app: &AppHandle) -> Picked {
+    let (sender, receiver) = mpsc::channel();
+    app.dialog()
+        .file()
+        .set_title("Choose the new game folder")
+        .save_file(move |selected| {
+            let _ = sender.send(selected);
+        });
+
     let selected =
         tauri::async_runtime::spawn_blocking(move || receiver.recv().ok().flatten()).await;
     match selected {
