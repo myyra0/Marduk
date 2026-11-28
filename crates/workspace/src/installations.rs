@@ -1026,7 +1026,7 @@ impl Workspace {
     ) -> Result<Operation, WireError> {
         let id = status.id;
         let steps = self.journal.steps(id).unwrap_or_default();
-        let receipts = retained_receipts(id, &status.retained, &steps, |step, at| {
+        let receipts = retained_receipts(&status.retained, &steps, |step, at| {
             // Settings slots live beside their settings root. This read path
             // opens no settings binding, so reporting them is out of scope;
             // apply still reports them.
@@ -1153,11 +1153,10 @@ pub(crate) fn operation(status: OperationStatus) -> Operation {
 }
 
 /// One receipt row per retained slot: the role comes from the step that owns
-/// the slot and `locate` supplies its operation-owned location. A slot whose
-/// step or location is not resolvable is not reported, so the caller never
-/// invents a path.
+/// the slot, the operation from the backup that owns the bytes, and `locate`
+/// supplies its operation-owned location. A slot whose step or location is not
+/// resolvable is not reported, so the caller never invents a path.
 pub(crate) fn retained_receipts(
-    operation: OperationId,
     retained: &[BackupRef],
     steps: &[StepRecord],
     mut locate: impl FnMut(&PreparedStep, BackupRef) -> Option<(Role, PathBuf)>,
@@ -1181,7 +1180,7 @@ pub(crate) fn retained_receipts(
             continue;
         };
         files.push(RetainedFile {
-            operation_id: decimal(operation.get()),
+            operation_id: decimal(at.operation().get()),
             ordinal: at.ordinal(),
             direction: direction_dto(at.direction()),
             slot: slot_dto(at.slot()),

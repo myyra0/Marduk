@@ -16,8 +16,10 @@ mod support;
 mod zip_fixture;
 
 use std::fs;
+use std::io::{BufRead, BufReader, Write};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
+use std::process::Stdio;
 
 use serde_json::{Value, json};
 use support::{Fixture, envelope};
@@ -213,6 +215,7 @@ fn stdio_never_dispatches_invalid_frames() {
 }
 
 #[test]
+#[ignore = "needs a qualified staging filesystem (tmpfs); run with TMPDIR=/dev/shm cargo test -p marduk-cli --test stdio -- --ignored --test-threads=1"]
 fn stdio_reconnect_observes_without_reapplying_claimed_plan() {
     let fixture = Fixture::new();
     let setup = fixture.run(&["setup", "--game-dir", fixture.game_dir(), "--json"]);
@@ -369,6 +372,7 @@ fn stdio_reconnect_observes_without_reapplying_claimed_plan() {
 }
 
 #[test]
+#[ignore = "needs a qualified staging filesystem (tmpfs); run with TMPDIR=/dev/shm cargo test -p marduk-cli --test stdio -- --ignored --test-threads=1"]
 fn stdio_and_cli_return_same_profile_effect() {
     let direct = Fixture::new();
     let piped = Fixture::new();
@@ -673,4 +677,31 @@ fn stdio_writer_failure_does_not_retry_the_frame() {
         1,
         "the dispatched profile exists once: {profiles}"
     );
+}
+
+#[test]
+fn stdio_replies_on_stdout_when_stderr_is_closed() {
+    let fixture = Fixture::new();
+    let mut child = fixture
+        .command(fixture.temp.path(), &["headless"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("the headless child starts");
+    // Closing the read end makes the diagnostic write fail with EPIPE; the
+    // structured reply on stdout must survive.
+    drop(child.stderr.take());
+    let mut stdin = child.stdin.take().expect("a piped stdin");
+    let mut stdout = BufReader::new(child.stdout.take().expect("a piped stdout"));
+
+    stdin.write_all(b"\n").expect("the child reads stdin");
+    stdin.flush().expect("the child reads stdin");
+    let mut line = String::new();
+    stdout.read_line(&mut line).expect("the child answers");
+    let reply: Value = serde_json::from_str(&line).expect("one JSON reply line");
+    assert_invalid_frame(&reply);
+
+    child.kill().expect("the session is still running");
+    child.wait().expect("the child exits");
 }

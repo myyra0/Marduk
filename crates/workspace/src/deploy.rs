@@ -928,7 +928,7 @@ impl Workspace {
         let Ok(steps) = self.journal.steps(id) else {
             return Ok(dto);
         };
-        dto.retained_files = retained_receipts(id, &status.retained, &steps, |step, at| {
+        dto.retained_files = retained_receipts(&status.retained, &steps, |step, at| {
             let path = port.retained_location(step, at)?;
             Some((Role::of(step.spec.target.target.root).ok()?, path))
         });

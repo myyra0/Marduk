@@ -8,7 +8,8 @@
 //!
 //! Limits are enforced before any workspace dispatch: at most
 //! [`MAX_FRAME_BYTES`] including the newline, at most [`MAX_JSON_DEPTH`]
-//! nested containers and at most [`MAX_ID_BYTES`] UTF-8 bytes in `id`. A line
+//! nested containers counted on the raw line so a duplicate member cannot hide
+//! an over-depth copy, and at most [`MAX_ID_BYTES`] UTF-8 bytes in `id`. A line
 //! that exceeds the byte cap is answered once with `InvalidRequest` and ends
 //! the session: resynchronizing would require reading a line with no bound.
 //! Other rejected frames leave the stream aligned, so the next line is read
@@ -145,11 +146,13 @@ fn parse_frame(line: &str) -> Result<Frame, FrameError> {
     if line.trim().is_empty() {
         return Err(FrameError::new("blank frame"));
     }
-    let value: Value =
-        serde_json::from_str(line).map_err(|_| FrameError::new("malformed JSON frame"))?;
-    if !within_depth(&value) {
+    // Checked on the raw bytes, before the value parser collapses duplicate
+    // members: a later shallow copy must not hide an over-depth earlier one.
+    if !raw_depth_within(line) {
         return Err(FrameError::new("frame exceeds the depth limit"));
     }
+    let value: Value =
+        serde_json::from_str(line).map_err(|_| FrameError::new("malformed JSON frame"))?;
     if has_duplicate_root_key(line) {
         return Err(FrameError::new("duplicate envelope key"));
     }
@@ -181,23 +184,33 @@ fn parse_frame(line: &str) -> Result<Frame, FrameError> {
     Ok(Frame { id, request })
 }
 
-/// Count nested containers, with the envelope object at depth 1.
-fn within_depth(value: &Value) -> bool {
-    let mut stack = vec![(value, 1usize)];
-    while let Some((value, depth)) = stack.pop() {
-        match value {
-            Value::Object(map) => {
+/// Count nested containers in the raw line, with the envelope object at
+/// depth 1. Only structural bytes outside string literals count, so braces and
+/// brackets inside member names or values are not nesting.
+fn raw_depth_within(line: &str) -> bool {
+    let mut depth = 0usize;
+    let mut in_string = false;
+    let mut escaped = false;
+    for &byte in line.as_bytes() {
+        if in_string {
+            if escaped {
+                escaped = false;
+            } else if byte == b'\\' {
+                escaped = true;
+            } else if byte == b'"' {
+                in_string = false;
+            }
+            continue;
+        }
+        match byte {
+            b'"' => in_string = true,
+            b'{' | b'[' => {
+                depth += 1;
                 if depth > MAX_JSON_DEPTH {
                     return false;
                 }
-                stack.extend(map.values().map(|value| (value, depth + 1)));
             }
-            Value::Array(items) => {
-                if depth > MAX_JSON_DEPTH {
-                    return false;
-                }
-                stack.extend(items.iter().map(|value| (value, depth + 1)));
-            }
+            b'}' | b']' => depth = depth.saturating_sub(1),
             _ => {}
         }
     }
@@ -347,7 +360,9 @@ where
         match read_frame(reader)? {
             FrameRead::Eof => return Ok(()),
             FrameRead::Invalid(error) => {
-                eprintln!("marduk headless: {}", error.reason());
+                // Best effort: a closed stderr pipe must not stop the
+                // structured reply on stdout.
+                let _ = writeln!(std::io::stderr(), "marduk headless: {}", error.reason());
                 let response = Envelope::error(WireError::new(Code::InvalidRequest));
                 write_response(writer, None, &response)?;
                 if error.is_terminal() {
@@ -377,7 +392,7 @@ pub fn serve_stdio(workspace: &mut Workspace) -> i32 {
     }) {
         Ok(()) => 0,
         Err(error) => {
-            eprintln!("marduk headless: {error}");
+            let _ = writeln!(std::io::stderr(), "marduk headless: {error}");
             1
         }
     }

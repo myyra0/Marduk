@@ -115,6 +115,44 @@ fn stdio_never_dispatches_invalid_frames() {
 }
 
 #[test]
+fn stdio_rejects_raw_depth_hidden_by_a_replaced_duplicate_member() {
+    // 62 nested arrays under the three envelope levels reach depth 65. The
+    // duplicate `deep` member collapses to the shallow copy during parsing, so
+    // only a raw pre-parse scan can reject this frame.
+    let over = headless::MAX_JSON_DEPTH - 3 + 1;
+    let mut deep = String::from("0");
+    for _ in 0..over {
+        deep = format!("[{deep}]");
+    }
+    let input = format!(
+        "{{\"v\":1,\"id\":\"hidden-depth\",\"request\":{{\"op\":\"status\",\"args\":{{\"deep\":{deep},\"deep\":0}}}}}}\n"
+    );
+    let (frames, dispatched) = run(input.as_bytes());
+    assert!(
+        dispatched.is_empty(),
+        "an over-depth duplicate member must not dispatch"
+    );
+    assert_eq!(frames.len(), 1, "one reply for the hidden-depth frame");
+    assert_invalid_frame(&frames[0]);
+
+    // The same duplicate shape at exactly the limit still dispatches, so the
+    // raw scan rejects depth rather than duplicate members.
+    let at_limit = headless::MAX_JSON_DEPTH - 3;
+    let mut deep = String::from("0");
+    for _ in 0..at_limit {
+        deep = format!("[{deep}]");
+    }
+    let input = format!(
+        "{{\"v\":1,\"id\":\"at-depth\",\"request\":{{\"op\":\"status\",\"args\":{{\"deep\":{deep},\"deep\":0}}}}}}\n"
+    );
+    let (frames, dispatched) = run(input.as_bytes());
+    assert_eq!(frames.len(), 1);
+    assert_eq!(frames[0]["id"], "at-depth");
+    assert_eq!(frames[0]["response"]["ok"], true);
+    assert_eq!(dispatched.len(), 1);
+}
+
+#[test]
 fn stdio_dispatches_one_valid_frame_and_echoes_id() {
     let long_id = "i".repeat(headless::MAX_ID_BYTES);
     let mut input = String::new();
