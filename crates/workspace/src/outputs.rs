@@ -371,11 +371,12 @@ impl Workspace {
                     return Err(WireError::new(Code::StalePlan));
                 }
                 let directory = self.catalog.mod_path_for(*mod_id).map_err(import_error)?;
-                publish(
+                publish_checked(
                     &source,
                     &directory,
                     &plan.capture.path,
-                    &plan.capture,
+                    plan.capture.len,
+                    &plan.capture.sha256,
                     plan.conflict,
                 )?;
                 (
@@ -404,11 +405,12 @@ impl Workspace {
                 let mod_id = row.mod_id.ok_or_else(|| WireError::new(Code::Storage))?;
                 let member_id = row.member_id;
                 let directory = self.catalog.mod_path_for(mod_id).map_err(import_error)?;
-                if let Err(error) = publish(
+                if let Err(error) = publish_checked(
                     &source,
                     &directory,
                     &plan.capture.path,
-                    &plan.capture,
+                    plan.capture.len,
+                    &plan.capture.sha256,
                     OutputConflictChoice::Refuse,
                 ) {
                     return Err(error);
@@ -535,7 +537,7 @@ fn approved_name(name: &str) -> Result<String, WireError> {
 
 /// Refuse an existing destination before a plan exists when the reviewed
 /// conflict choice does not allow replacing it.
-fn refuse_conflict(
+pub(crate) fn refuse_conflict(
     directory: &Path,
     relative: &str,
     conflict: OutputConflictChoice,
@@ -552,18 +554,20 @@ fn refuse_conflict(
     }
 }
 
-/// Verified publication of one reviewed capture into a mod directory.
+/// Verified publication of one reviewed file into a destination directory.
 ///
-/// The source is copied to a temporary name in the destination directory and
-/// checked against the reviewed digest before any name changes. A refusal or
-/// failed check removes only that temporary; the target name and the captured
-/// source are untouched. Replace uses the document exchange so the displaced
-/// bytes stay retained until the published name is reread.
-fn publish(
+/// The caller names the exact reviewed length and digest. The source is copied
+/// to a temporary name in the destination directory and checked against those
+/// values before any name changes. A refusal or failed check removes only that
+/// temporary; the target name and the source are untouched. Replace uses the
+/// document exchange so the displaced bytes stay retained until the published
+/// name is reread.
+pub(crate) fn publish_checked(
     source: &Path,
     directory: &Path,
     relative: &str,
-    capture: &CaptureOutput,
+    len: u64,
+    sha256: &[u8; 32],
     conflict: OutputConflictChoice,
 ) -> Result<(), WireError> {
     let destination = join_relative(directory, relative)?;
@@ -583,9 +587,9 @@ fn publish(
 
     let (temporary, retain) = staging_names();
     let temporary_path = parent.join(&temporary);
-    let (len, sha256) =
+    let (copied_len, copied_sha256) =
         marduk_platform::effects::copy_file(source, &temporary_path).map_err(copy_error)?;
-    if len != capture.len || sha256 != capture.sha256 {
+    if copied_len != len || copied_sha256 != *sha256 {
         let _ = fs::remove_file(&temporary_path);
         return Err(WireError::new(Code::StalePlan));
     }
@@ -610,7 +614,7 @@ fn publish(
         };
         match outcome {
             marduk_platform::effects::DocumentPublish::Published => {
-                if !matches_destination(&destination, capture) {
+                if !matches_destination(&destination, len, sha256) {
                     // The new name is complete, but it is not the reviewed
                     // bytes; keep the retained pre-image and report the
                     // uncertainty instead of deleting either.
@@ -623,7 +627,7 @@ fn publish(
                 // The destination may or may not hold the reviewed bytes. Keep
                 // a retained pre-image, but remove the staging name only when
                 // the destination is still the old file.
-                if !matches_destination(&destination, capture) {
+                if !matches_destination(&destination, len, sha256) {
                     let _ = fs::remove_file(&temporary_path);
                 }
                 return Err(WireError::new(Code::Io));
@@ -648,7 +652,7 @@ fn publish(
         // reviewed bytes are success, a different existing file is a
         // collision, and anything unreadable or absent is an I/O failure.
         return match marduk_platform::effects::fingerprint_path(&destination) {
-            Ok(live) if live.len == capture.len && live.sha256 == capture.sha256 => {
+            Ok(live) if live.len == len && live.sha256 == *sha256 => {
                 marduk_platform::effects::sync_directory(parent)
                     .map_err(|_| WireError::new(Code::Io))?;
                 Ok(())
@@ -658,7 +662,7 @@ fn publish(
         };
     }
     marduk_platform::effects::sync_directory(parent).map_err(|_| WireError::new(Code::Io))?;
-    if !matches_destination(&destination, capture) {
+    if !matches_destination(&destination, len, sha256) {
         return Err(WireError::new(Code::Io));
     }
     Ok(())
@@ -666,7 +670,7 @@ fn publish(
 
 /// Create each missing destination parent one component at a time, refusing a
 /// non-directory or linked component rather than following it.
-fn ensure_parent(base: &Path, parent: &Path) -> Result<(), WireError> {
+pub(crate) fn ensure_parent(base: &Path, parent: &Path) -> Result<(), WireError> {
     let relative = parent
         .strip_prefix(base)
         .map_err(|_| WireError::new(Code::InvalidPath))?;
@@ -692,9 +696,9 @@ fn ensure_parent(base: &Path, parent: &Path) -> Result<(), WireError> {
     Ok(())
 }
 
-fn matches_destination(destination: &Path, capture: &CaptureOutput) -> bool {
+fn matches_destination(destination: &Path, len: u64, sha256: &[u8; 32]) -> bool {
     match marduk_platform::effects::fingerprint_path(destination) {
-        Ok(live) => live.len == capture.len && live.sha256 == capture.sha256,
+        Ok(live) => live.len == len && live.sha256 == *sha256,
         Err(_) => false,
     }
 }

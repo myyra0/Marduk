@@ -306,6 +306,8 @@ pub struct Workspace {
     plans: profiles::ProfilePlans,
     /// The one current captured-output promotion review, if any.
     output_plan: Option<outputs::OutputPlan>,
+    /// Reviewed local tool runs, keyed by plan. A preview writes none.
+    tool_plans: std::collections::BTreeMap<u64, tools::ToolRunPlan>,
     /// The one current installation reconfiguration review, if any.
     reconfigure_plan: Option<installations::ReconfigurePlan>,
     file_plan: Option<file_index::FileEditPlan>,
@@ -349,6 +351,7 @@ impl Workspace {
             installer_sessions: installers::InstallerSessions::default(),
             plans: profiles::ProfilePlans::new(),
             output_plan: None,
+            tool_plans: std::collections::BTreeMap::new(),
             reconfigure_plan: None,
             file_plan: None,
             content_plan: None,
