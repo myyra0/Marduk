@@ -503,6 +503,42 @@ fn lowercase_data_root_spelling_is_used_for_review_and_apply() {
 }
 
 #[test]
+fn ambiguous_data_spelling_is_a_prerequisite_at_preview() {
+    let mut tool = Tool::new();
+    // A case-insensitive cognate with a different identity is not the bound
+    // Data directory. The platform binding refuses the pair, so Preview must
+    // refuse instead of issuing a plan that Apply later rejects as stale.
+    fs::create_dir(tool.fixture.game.join("data")).unwrap();
+    let path = executable(
+        &tool.fixture.temp.path().join("tools/ambiguous-data"),
+        "ambiguous",
+        "",
+    );
+
+    let args = tool.args(&path, "interactive", "Ambiguous", "refuse");
+    let error = expect_error(tool.fixture.send("tool_preview", args));
+    assert_eq!(code(&error), "MissingPrerequisite", "{error}");
+    assert!(
+        !tool.fixture.app.join("generated").exists(),
+        "preview writes no generated output"
+    );
+    assert!(
+        !tool.fixture.app.join("tools").exists(),
+        "preview creates no staging view"
+    );
+    assert_eq!(read(&tool.marker()), INPUT);
+    assert!(
+        tool.fixture
+            .game
+            .join("data")
+            .read_dir()
+            .unwrap()
+            .next()
+            .is_none()
+    );
+}
+
+#[test]
 fn missing_data_root_entry_is_a_prerequisite() {
     let mut tool = Tool::new();
     fs::rename(
