@@ -3,6 +3,8 @@
 //! Flags map to the same [`marduk_workspace::Request`] values the desktop
 //! shell uses. `--json` prints exactly one envelope on stdout.
 
+mod headless;
+
 use std::ffi::OsString;
 use std::path::PathBuf;
 use std::process;
@@ -116,6 +118,8 @@ enum Command {
     },
     /// Read one operation's authoritative status.
     Operation { operation_id: String },
+    /// Serve newline-delimited JSON workspace requests on stdin/stdout.
+    Headless,
 }
 
 #[derive(Subcommand)]
@@ -313,6 +317,9 @@ fn run(cli: Cli) -> i32 {
         Ok(workspace) => workspace,
         Err(error) => return report(Envelope::error(error), json_output, None),
     };
+    if matches!(&cli.command, Command::Headless) {
+        return headless::serve_stdio(&mut workspace);
+    }
     if let Command::Play {
         installation_id,
         at_revision,
@@ -442,6 +449,12 @@ fn request(command: Command) -> Result<Request, WireError> {
             return Err(WireError::with_message(
                 Code::InvalidRequest,
                 "play is dispatched directly",
+            ));
+        }
+        Command::Headless => {
+            return Err(WireError::with_message(
+                Code::InvalidRequest,
+                "headless is served directly",
             ));
         }
         Command::Import { command } => match command {
