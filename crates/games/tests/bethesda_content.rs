@@ -701,21 +701,49 @@ fn esl_flag_edit_skips_ineligible_and_unsupported_flags() {
     );
 
     // A readable header is not proof of light compatibility: the record set is
-    // parsed and every local FormID must sit in the supported light range.
+    // parsed and every local FormID must sit in the supported light range. A
+    // plugin with one master indexes its own records at high byte 1.
     let mut supported = tes4(0, &["Skyrim.esm"]);
-    supported.extend(record(0x800, b"payload"));
+    supported.extend(record(0x01000800, b"payload"));
     assert!(matches!(
         outcome("Supported.esp", &supported, ESL_FLAG, true),
         FlagEdit::Edit { .. }
     ));
 
+    let mut masterless_local = tes4(0, &[]);
+    masterless_local.extend(record(0x00000400, b""));
+    assert_eq!(
+        outcome("Masterless.esp", &masterless_local, ESL_FLAG, true),
+        FlagEdit::Skip(FlagSkip::EligibilityUnavailable),
+        "a masterless plugin's own record below the light range is not eligible"
+    );
+
+    let mut master_override = tes4(0, &["Skyrim.esm"]);
+    master_override.extend(record(0x00009000, b""));
+    assert!(matches!(
+        outcome("Override.esp", &master_override, ESL_FLAG, true),
+        FlagEdit::Edit { .. }
+    ));
+
     let mut out_of_range = tes4(0, &["Skyrim.esm"]);
-    out_of_range.extend(record(0x1000, b""));
+    out_of_range.extend(record(0x01001000, b""));
     assert_eq!(
         outcome("High.esp", &out_of_range, ESL_FLAG, true),
         FlagEdit::Skip(FlagSkip::EligibilityUnavailable),
         "a local FormID outside the light range is not positively eligible"
     );
+
+    // Clearing the bit does not scan FormIDs: a light plugin with local
+    // records above the light range must still be unmarkable.
+    let mut clear_overrides = tes4(0x200, &["Skyrim.esm"]);
+    clear_overrides.extend(record(0x01009000, b""));
+    let FlagEdit::Edit { bytes: cleared } = outcome("Clear.esp", &clear_overrides, ESL_FLAG, false)
+    else {
+        panic!("clearing must not require an eligibility scan");
+    };
+    assert_eq!(flag_word(&cleared), 0);
+    assert_eq!(&cleared[..8], &clear_overrides[..8]);
+    assert_eq!(&cleared[12..], &clear_overrides[12..]);
 
     let mut unparsed = tes4(0, &["Skyrim.esm"]);
     unparsed.extend_from_slice(b"short");

@@ -222,7 +222,8 @@ fn content_edits_reject_unsupported_flags_and_show_skipped_items() {
     let light = plugin(0x200, b"");
     let other = plugin(0, b"");
     let broken = b"not a TES4 plugin record at all".to_vec();
-    let high = with_record(0, 0x1000);
+    // High byte 1 is this plugin's own record because it has one master.
+    let high = with_record(0, 0x0100_1000);
     library.import(
         "Lower",
         &[
@@ -561,6 +562,7 @@ fn content_edit_restores_after_interruption() {
 
 #[test]
 fn content_edit_leaves_other_mods_and_profiles_unchanged() {
+    let _serial = serial();
     let mut library = Content::new();
     let alpha = plugin(0, b"");
     let shared = plugin(0, b"");
