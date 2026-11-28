@@ -31,6 +31,9 @@ pub(crate) struct ProofHooks {
     pub(crate) before_reconfigure_publish: Option<fn()>,
     /// Record resolved folder opens instead of launching a file manager.
     pub(crate) folder_opens: Option<Vec<PathBuf>>,
+    /// Fail one one-based local-wizard publication before it writes, so the
+    /// witness observes the rollback of the effects already published.
+    pub(crate) wizard_effect_failure: Option<u32>,
     /// The launch target the proof lane selects instead of the game definition.
     pub(crate) game_target: Option<GameTarget>,
     /// Explicit Steam client roots and evidence for the proof lane.
@@ -51,6 +54,7 @@ impl Default for ProofHooks {
             before_effect: None,
             before_reconfigure_publish: None,
             folder_opens: None,
+            wizard_effect_failure: None,
             game_target: None,
             steam_clients: None,
             steam_probe: None,
@@ -172,6 +176,13 @@ impl Proof<'_> {
     /// The paths the proof lane would have opened, in request order.
     pub fn opened_folders(&self) -> Option<&[PathBuf]> {
         self.workspace.proof.folder_opens.as_deref()
+    }
+
+    /// Fail one one-based local-wizard publication before it writes. The
+    /// executor must still roll back every effect it already published; a
+    /// no-op or a skipped file is not a publication.
+    pub fn fail_wizard_effect(&mut self, ordinal: u32) {
+        self.workspace.proof.wizard_effect_failure = Some(ordinal);
     }
 
     /// Select the launch target for a synthetic fixture. Production always uses

@@ -5,4 +5,5 @@
 //! workspace binds the reviewed paths, and the platform adapter runs the exact
 //! resulting command.
 
+pub mod skse64;
 pub mod xedit;

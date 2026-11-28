@@ -31,6 +31,7 @@ mod selection;
 mod settings;
 mod tools;
 mod wire;
+mod wizards;
 
 pub use content_edits::{
     ContentEdit, ContentEditApplied, ContentEditApplyRequest, ContentEditDisposition,
@@ -73,6 +74,11 @@ pub(crate) use settings::{MAX_PLUGIN_RECORD_BYTES, read_plugin_header};
 pub use tools::{ToolApplied, ToolCollision, ToolEnvironment, ToolPlan};
 use tools::{ToolApplyArgs, ToolPreviewArgs};
 pub use wire::*;
+pub use wizards::{
+    LocalWizardApplied, LocalWizardArtifactEntry, LocalWizardFile, LocalWizardPlan,
+    LocalWizardState,
+};
+use wizards::{LocalWizardApplyArgs, LocalWizardPreviewArgs};
 
 use marduk_core::deployment::{DeploymentMode, OperationId, Phase, PlanId, StepEvent};
 use marduk_core::ids::{MemberId, ProfileId, ProfileRevision};
@@ -656,6 +662,15 @@ impl Workspace {
             Op::ToolApply => {
                 let args: ToolApplyArgs = decode(request.args)?;
                 Ok(json(self.tool_apply(args)?)?)
+            }
+            Op::LocalWizardPreview => {
+                self.ensure_selected_profile_not_group()?;
+                let args: LocalWizardPreviewArgs = decode(request.args)?;
+                Ok(json(self.local_wizard_preview(args)?)?)
+            }
+            Op::LocalWizardApply => {
+                let args: LocalWizardApplyArgs = decode(request.args)?;
+                Ok(json(self.local_wizard_apply(args)?)?)
             }
             Op::InstallerOpen => installers::open(self, request.args),
             Op::InstallerGet => installers::get(self, request.args),

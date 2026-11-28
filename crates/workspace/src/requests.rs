@@ -403,6 +403,37 @@ impl Request {
         }
     }
 
+    /// Review one local wizard install from a previously supplied artifact
+    /// directory. The directory and release are named exactly; nothing is
+    /// fetched or executed.
+    pub fn local_wizard_preview(
+        installation_id: &str,
+        at_revision: &str,
+        wizard: &str,
+        artifact: &str,
+        version: &str,
+        distribution: &str,
+    ) -> Self {
+        Self {
+            op: Op::LocalWizardPreview,
+            args: json!({
+                "installationId": installation_id,
+                "atRevision": at_revision,
+                "wizard": wizard,
+                "artifact": artifact,
+                "version": version,
+                "distribution": distribution,
+            }),
+        }
+    }
+
+    pub fn local_wizard_apply(installation_id: &str, plan_id: &str) -> Self {
+        Self {
+            op: Op::LocalWizardApply,
+            args: json!({ "installationId": installation_id, "planId": plan_id }),
+        }
+    }
+
     /// Open one admitted archive as an installer draft. Exactly one of the two
     /// selection keys is provided; the decoder refuses both or neither.
     pub fn installer_open(

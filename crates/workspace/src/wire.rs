@@ -61,6 +61,8 @@ pub enum Op {
     OutputPromoteApply,
     ToolPreview,
     ToolApply,
+    LocalWizardPreview,
+    LocalWizardApply,
     OpenFolder,
     InstallerOpen,
     InstallerGet,
