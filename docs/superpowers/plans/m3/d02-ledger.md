@@ -231,7 +231,8 @@ Runtime rows: `over-budget.png` is `pixel.png` zero-padded to 16 MiB + 1;
 - Packed image rows use a ZIP container and a BA2 v1 DX10 texture member.
   `ba2_texture_member_image_preview` is the BA2 witness: the archive
   normalizer's synthesized standard header (dwCaps at 108, dwCaps2 at 112)
-  decodes to an 8×4 PNG, so a standard-header texture member is never
+  decodes to an 8×4 PNG, so the offset check no longer rejects a valid
+  standard-header texture member; malformed or truncated members are still
   `Corrupt`. BSA texture members are still not exercised.
 - The `image` DXT1 path is RGB-only: DXT1 1-bit alpha decodes opaque, and edges
   not divisible by 4 are refused rather than padded.

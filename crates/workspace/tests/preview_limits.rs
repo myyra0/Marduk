@@ -18,14 +18,14 @@ use image::GenericImageView as _;
 use marduk_workspace::{
     ArchivePreview, ArchivePreviewEntry, ArchivePreviewFormat, Code, Envelope, FileIndexRequest,
     FileIndexScope, FileIndexView, FileMutation, FileMutationApplyRequest, FileMutationPreview,
-    FileMutationPreviewRequest, FileOriginDto, FilePreview, FilePreviewRequest,
+    FileMutationPreviewRequest, FileOriginDto, FilePreview, FilePreviewRequest, ModFile,
+    PreviewContent, PreviewUnavailable, Request, Role, Snapshot, Target,
     IMAGE_PREVIEW_ENCODED_BYTES, IMAGE_PREVIEW_MAX_DIMENSION, IMAGE_PREVIEW_MAX_PIXELS,
-    IMAGE_PREVIEW_SOURCE_BYTES, ModFile, PreviewContent, PreviewUnavailable, Request, Role,
-    Snapshot, TEXT_PREVIEW_BYTES, Target,
+    IMAGE_PREVIEW_SOURCE_BYTES, TEXT_PREVIEW_BYTES,
 };
 use serde::de::DeserializeOwned;
-use serde_json::{Value, json};
-use support::{Fixture, expect_ok, ok, read, sha256_hex};
+use serde_json::{json, Value};
+use support::{expect_ok, ok, read, sha256_hex, Fixture};
 use zip_fixture::{ClassicZip, Record};
 
 const TEXT_PATH: &str = "docs/readme.txt";
@@ -117,7 +117,7 @@ fn bc1_header(width: u32, height: u32) -> Vec<u8> {
     let mut header = vec![0u8; 128];
     header[0..4].copy_from_slice(b"DDS ");
     header[4..8].copy_from_slice(&124u32.to_le_bytes());
-    // caps | height | width | linear size
+    // dwFlags | height | width | linear size
     header[8..12].copy_from_slice(&0x0008_1007u32.to_le_bytes());
     header[12..16].copy_from_slice(&height.to_le_bytes());
     header[16..20].copy_from_slice(&width.to_le_bytes());
@@ -826,7 +826,13 @@ fn dds_bc1_previews_normalize_and_every_other_layout_is_unsupported() {
         );
     }
 
-    // A truncated top mip is corrupt, not an unsupported format.
+    // A truncated top mip is corrupt, not an unsupported format. The fixture
+    // itself must still carry the standard header (dwCaps at 108), otherwise
+    // the old offset bug could hide behind the Corrupt reason.
+    assert_ne!(
+        u32::from_le_bytes(BC1_TRUNCATED_DDS[108..112].try_into().unwrap()) & 0x1000,
+        0
+    );
     assert_eq!(
         Lab::reason_of(&lab.preview_ok(6, &truncated)),
         &PreviewUnavailable::Corrupt
