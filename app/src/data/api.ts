@@ -21,12 +21,16 @@ import type {
   ProfileTransferOutcome,
   ProfileTransferPreview,
   ProfileTransferScope,
+  ReconfigureDestination,
+  ReconfigurePreview,
+  ReconfigureResult,
   SaveChange,
   SaveChangeApplied,
   SaveChangePreview,
   SaveEntriesView,
   SaveLocationsView,
   SaveScope,
+  Selection,
 } from '../transport/wire';
 import type {
   DownloadStatus,
@@ -36,6 +40,8 @@ import type {
 
 export type DeployReview = { preview: Preview; data: WorkspaceData };
 export type DeployApplied = { operation: Operation; data: WorkspaceData };
+/** The published record and the authoritative workspace after it. */
+export type ReconfigureApplied = { result: ReconfigureResult; data: WorkspaceData };
 
 /**
  * Every mutation the shell performs. Returned data is the authoritative state
@@ -100,6 +106,21 @@ export interface WorkspaceApi {
   saveEntries?(scope: SaveScope, location: string): Promise<SaveEntriesView>;
   saveChangePreview?(scope: SaveScope, changes: readonly SaveChange[]): Promise<SaveChangePreview>;
   saveChangeApply?(installationId: string, planId: string): Promise<SaveChangeApplied>;
+  /** Choose an existing installation; the handle stays opaque to the renderer. */
+  pickInstallation?(): Promise<Selection | null>;
+  /** Choose an absent relocation destination; returns its path or null. */
+  pickRelocateDestination?(): Promise<string | null>;
+  /** Review a rebind or relocation; no bytes move before Apply. */
+  reconfigurePreview?(
+    installationId: string,
+    at: string,
+    destination: ReconfigureDestination,
+  ): Promise<ReconfigurePreview>;
+  /** Apply only the reviewed plan id and reload the published record. */
+  reconfigureApply?(
+    installationId: string,
+    planId: string,
+  ): Promise<ReconfigureApplied>;
   installDownload(id: string): Promise<WorkspaceData>;
   installCollection(id: string): Promise<WorkspaceData>;
   setDownloadStatus(id: string, status: DownloadStatus): Promise<WorkspaceData>;
@@ -126,4 +147,8 @@ export type TransportWorkspaceApi = WorkspaceApi & {
   saveEntries: NonNullable<WorkspaceApi['saveEntries']>;
   saveChangePreview: NonNullable<WorkspaceApi['saveChangePreview']>;
   saveChangeApply: NonNullable<WorkspaceApi['saveChangeApply']>;
+  pickInstallation: NonNullable<WorkspaceApi['pickInstallation']>;
+  pickRelocateDestination: NonNullable<WorkspaceApi['pickRelocateDestination']>;
+  reconfigurePreview: NonNullable<WorkspaceApi['reconfigurePreview']>;
+  reconfigureApply: NonNullable<WorkspaceApi['reconfigureApply']>;
 };

@@ -11,6 +11,7 @@ import { AddModDialog } from './dialogs/AddModDialog';
 import { ContextMenu } from './dialogs/ContextMenu';
 import { DeployReview } from './dialogs/DeployReview';
 import { ModInfoDialog } from './dialogs/ModInfoDialog';
+import { ReconfigureDialog } from './dialogs/ReconfigureDialog';
 import { RestoreDialog } from './dialogs/SimpleDialogs';
 import {
   SettingsDialog,
@@ -42,6 +43,7 @@ function DesktopShell() {
   const [tab, setTab] = useState<DetailTab>('conflicts');
   const [dialog, setDialog] = useState<DialogKind>('none');
   const [settingsSection, setSettingsSection] = useState<SettingsSection | null>(null);
+  const [reconfigureId, setReconfigureId] = useState<string | null>(null);
   const [search, setSearch] = useState('');
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [context, setContext] = useState<ContextState>(null);
@@ -134,6 +136,7 @@ function DesktopShell() {
     setContext(null);
     setDialog('none');
     setSettingsSection(null);
+    setReconfigureId(null);
   }, []);
 
   const openSettings = useCallback((section: SettingsSection) => {
@@ -351,8 +354,24 @@ function DesktopShell() {
             setSettingsSection(null);
             navigate('onboarding');
           }}
+          onReconfigure={(installationId) => {
+            setSettingsSection(null);
+            setReconfigureId(installationId);
+          }}
         />
       )}
+
+      {reconfigureId !== null &&
+        (() => {
+          const installation = data.installations.find((entry) => entry.id === reconfigureId);
+          return installation === undefined ? null : (
+            <ReconfigureDialog
+              key={installation.id}
+              installation={installation}
+              onClose={() => setReconfigureId(null)}
+            />
+          );
+        })()}
 
       {dialog === 'deploy' && (
         <DeployReview

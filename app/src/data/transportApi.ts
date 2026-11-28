@@ -8,7 +8,7 @@
  */
 
 import { describeBlocker } from '../format';
-import type { DeployApplied, DeployReview, TransportWorkspaceApi } from './api';
+import type { DeployApplied, DeployReview, ReconfigureApplied, TransportWorkspaceApi } from './api';
 import type {
   DownloadStatus,
   Installation,
@@ -44,6 +44,7 @@ import type {
   ProfileTransferApplyRequest,
   ProfileTransferScope,
   ProfileView,
+  ReconfigureDestination,
   SaveChange,
   SaveScope,
   WorkspaceStatus,
@@ -158,6 +159,7 @@ function installationFromListed(listed: ListedInstallation): Installation {
     version: '',
     monogram: monogram(listed.label),
     detected: listed.target.available,
+    revision: listed.revision,
   };
 }
 
@@ -867,6 +869,46 @@ export function createTransportApi(transport: WorkspaceTransport): TransportWork
         return unsupported('Local save actions');
       }
       return resultOf(await apply(installationId, planId), 'apply save change');
+    },
+
+    async pickInstallation() {
+      return resultOf(await transport.pickInstallation(), 'pick installation');
+    },
+
+    async pickRelocateDestination() {
+      const pick = transport.pickRelocateDestination;
+      if (pick === undefined) {
+        return unsupported('New location selection');
+      }
+      const chosen = resultOf(await pick(), 'pick new location');
+      return chosen === null ? null : chosen.path;
+    },
+
+    async reconfigurePreview(
+      installationId: string,
+      at: string,
+      destination: ReconfigureDestination,
+    ) {
+      const preview = transport.reconfigurePreview;
+      if (preview === undefined) {
+        return unsupported('Installation reconfiguration');
+      }
+      return resultOf(
+        await preview(installationId, at, destination),
+        'review location change',
+      );
+    },
+
+    async reconfigureApply(installationId: string, planId: string) {
+      const apply = transport.reconfigureApply;
+      if (apply === undefined) {
+        return unsupported('Installation reconfiguration');
+      }
+      const result = resultOf(
+        await apply(installationId, planId),
+        'change location',
+      );
+      return { result, data: await load() } satisfies ReconfigureApplied;
     },
 
     async reviewDeploy(settings = 'assets_only') {

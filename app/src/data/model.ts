@@ -44,6 +44,8 @@ export type Installation = {
   version: string;
   monogram: string;
   detected: boolean;
+  /** The recorded binding token; absent when only a status projection exists. */
+  revision?: string;
 };
 
 export type ModDefinition = {

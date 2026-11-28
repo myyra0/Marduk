@@ -52,11 +52,13 @@ export function SettingsDialog({
   initialSection = 'appearance',
   onClose,
   onSetup,
+  onReconfigure,
 }: {
   data: WorkspaceData;
   initialSection?: SettingsSection;
   onClose: () => void;
   onSetup: () => void;
+  onReconfigure: (installationId: string) => void;
 }) {
   const { api, mutate, toast } = useWorkspace();
   const [section, setSection] = useState<SettingsSection>(initialSection);
@@ -508,14 +510,33 @@ export function SettingsDialog({
               </Fieldset>
               <Fieldset legend="Installations">
                 {data.installations.map((installation) => (
-                  <div key={installation.id} className="path-row">
-                    <span className="path-row__label">{installation.label}</span>
-                    <span className="path-row__value mono">{installation.path}</span>
-                    <button type="button" className="btn btn--sm" onClick={() => saveThen(onSetup)}>
-                      Change
+                  <div
+                    key={installation.id}
+                    className="path-row"
+                    role="group"
+                    aria-label={`${installation.label} installation`}
+                  >
+                    <span className="path-row__label">
+                      {installation.label}
+                      {installation.id === data.activeInstallationId && (
+                        <span className="caption"> · Selected</span>
+                      )}
+                    </span>
+                    <span className="path-row__value mono">
+                      revision {installation.revision ?? '—'}
+                    </span>
+                    <button
+                      type="button"
+                      className="btn btn--sm"
+                      onClick={() => saveThen(() => onReconfigure(installation.id))}
+                    >
+                      Change location
                     </button>
                   </div>
                 ))}
+                <button type="button" className="btn" onClick={() => saveThen(onSetup)}>
+                  Set up another game
+                </button>
               </Fieldset>
             </>
           )}

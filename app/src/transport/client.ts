@@ -56,6 +56,7 @@ import {
   type FileMutation,
   type FileMutationApplied,
   type FileMutationPreview,
+  type FolderChoice,
   type GroupChange,
   type GroupPreview,
   type GroupPublished,
@@ -89,6 +90,9 @@ import {
   type ProfileTransferScope,
   type ProfileView,
   type Progress,
+  type ReconfigureDestination,
+  type ReconfigurePreview,
+  type ReconfigureResult,
   type Recover,
   type RemovedProfile,
   type RestoreResult,
@@ -324,6 +328,18 @@ export interface WorkspaceTransport {
     changes: readonly SaveChange[],
   ): Promise<Envelope<SaveChangePreview>>;
   saveChangeApply?(installationId: Id, planId: Id): Promise<Envelope<SaveChangeApplied>>;
+  /**
+   * Typed reconfiguration seam; the Tauri bindings (`game_reconfigure_preview`
+   * and `game_reconfigure_apply`) arrive with the UI wiring.
+   */
+  reconfigurePreview?(
+    installationId: Id,
+    at: Revision,
+    destination: ReconfigureDestination,
+  ): Promise<Envelope<ReconfigurePreview>>;
+  reconfigureApply?(installationId: Id, planId: Id): Promise<Envelope<ReconfigureResult>>;
+  /** Native picker for an absent relocation destination; it binds nothing. */
+  pickRelocateDestination?(): Promise<Envelope<FolderChoice | null>>;
 }
 
 export type ChannelFactory = <T>() => Channel<T>;

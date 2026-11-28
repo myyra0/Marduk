@@ -499,7 +499,56 @@ export type ListedInstallation = {
   selected: boolean;
   target: Availability;
   settings: Availability;
+  /** Opaque revision of the recorded binding; pass it as `at` to a review. */
+  revision: Revision;
 };
+
+export const RECONFIGURE_KINDS = ['rebind', 'relocate'] as const;
+export type ReconfigureKind = (typeof RECONFIGURE_KINDS)[number];
+
+/** The exact reviewed source tree a relocation copies. */
+export type ReconfigureManifest = {
+  files: number;
+  bytes: number;
+  sha256: string;
+};
+
+/**
+ * The desktop destination for a review. A rebind names an opaque picker
+ * handle; a relocation names the path Marduk creates, because an absent
+ * destination has no identity to bind yet.
+ */
+export type ReconfigureDestination =
+  | { kind: 'rebind'; selectionId: Id }
+  | { kind: 'relocate'; gameDir: string };
+
+/** The reviewed installation change. Nothing is written before Apply. */
+export type ReconfigurePreview = {
+  id: Id;
+  installationId: Id;
+  /** The recorded binding revision this review was made against. */
+  at: Revision;
+  kind: ReconfigureKind;
+  currentLabel: string;
+  destinationLabel: string;
+  gameKey: string;
+  /** Present exactly for a relocation. */
+  manifest?: ReconfigureManifest;
+  sourceKept: boolean;
+};
+
+/** The record after publication, with the revision a later review must use. */
+export type ReconfigureResult = {
+  installationId: Id;
+  at: Revision;
+  kind: ReconfigureKind;
+  label: string;
+  manifest?: ReconfigureManifest;
+  sourceKept: boolean;
+};
+
+/** A native folder choice for a destination that does not exist yet. */
+export type FolderChoice = { path: string };
 
 export type ProfileHeader = {
   id: Id;
@@ -1820,7 +1869,73 @@ export function parseListedInstallation(
     selected: bool(installation.selected, `${field}.selected`),
     target: parseAvailability(installation.target, `${field}.target`),
     settings: parseAvailability(installation.settings, `${field}.settings`),
+    revision: parseRevision(installation.revision, `${field}.revision`),
   };
+}
+
+export function parseReconfigureManifest(
+  value: unknown,
+  field = 'manifest',
+): ReconfigureManifest {
+  const manifest = record(value, field);
+  const sha = text(manifest.sha256, `${field}.sha256`);
+  if (!/^[0-9a-f]{64}$/.test(sha)) {
+    throw new WireFormatError(`${field}.sha256: expected lowercase hex`);
+  }
+  return {
+    files: integer(manifest.files, `${field}.files`),
+    bytes: integer(manifest.bytes, `${field}.bytes`),
+    sha256: sha,
+  };
+}
+
+function optionalManifest(
+  value: unknown,
+  field: string,
+): ReconfigureManifest | undefined {
+  return value === undefined || value === null ? undefined : parseReconfigureManifest(value, field);
+}
+
+export function parseReconfigurePreview(
+  value: unknown,
+  field = 'reconfigure',
+): ReconfigurePreview {
+  const preview = record(value, field);
+  return {
+    id: parseId(preview.id, `${field}.id`),
+    installationId: parseId(preview.installationId, `${field}.installationId`),
+    at: parseRevision(preview.at, `${field}.at`),
+    kind: oneOf(preview.kind, RECONFIGURE_KINDS, `${field}.kind`),
+    currentLabel: text(preview.currentLabel, `${field}.currentLabel`),
+    destinationLabel: text(preview.destinationLabel, `${field}.destinationLabel`),
+    gameKey: text(preview.gameKey, `${field}.gameKey`),
+    ...(preview.manifest === undefined || preview.manifest === null
+      ? {}
+      : { manifest: optionalManifest(preview.manifest, `${field}.manifest`) }),
+    sourceKept: bool(preview.sourceKept, `${field}.sourceKept`),
+  };
+}
+
+export function parseReconfigureResult(
+  value: unknown,
+  field = 'reconfigure',
+): ReconfigureResult {
+  const result = record(value, field);
+  return {
+    installationId: parseId(result.installationId, `${field}.installationId`),
+    at: parseRevision(result.at, `${field}.at`),
+    kind: oneOf(result.kind, RECONFIGURE_KINDS, `${field}.kind`),
+    label: text(result.label, `${field}.label`),
+    ...(result.manifest === undefined || result.manifest === null
+      ? {}
+      : { manifest: optionalManifest(result.manifest, `${field}.manifest`) }),
+    sourceKept: bool(result.sourceKept, `${field}.sourceKept`),
+  };
+}
+
+export function parseFolderChoice(value: unknown, field = 'folder'): FolderChoice {
+  const folder = record(value, field);
+  return { path: text(folder.path, `${field}.path`) };
 }
 
 export function parseProfileHeader(value: unknown, field = 'profile'): ProfileHeader {
