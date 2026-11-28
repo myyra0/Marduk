@@ -7,7 +7,7 @@ capability availability is not claimed here.
 |---|---|---|---|---|---|
 | D01.1 | Accepted (`194f172`; DeepSeek part review no blockers) | `8c491a0` | `0c014cd` `test: freeze local save locations` sha256 `44949082…`; `crates/games/tests/saves.rs` | `opencode-go/deepseek-v4.1-flash#high` | saves 6/6, skyrim_se 2/2, settings_binding 2/2; full suite 838+ green |
 | D01.2 | Accepted (`fd49837`, `6a6b34b`; DeepSeek part review accept, accepted with the residuals below) | D01.1 | `crates/workspace/tests/isolated_saves.rs` sha256 frozen `dc97f0a8…`, post-fix `746bed9f…`; `crates/workspace/tests/recovery_route.rs` sha256 `43ed2cd8…` | `opencode-go/deepseek-v4.1-flash#high` | schema v14; `isolated_saves` 14/14, `recovery_route` 8 passed/2 ignored; full suite `cargo test --locked --no-fail-fast` 858 passed/0 failed/89 ignored; `cargo fmt --all -- --check` clean |
-| D01.3 | Implemented (`8c51073` oracle, `3d681fd` screen, `7b9fb3d` root seam, `fix: derive desktop save roots and keep retries`, `fix: never guess a save root for a Windows target`); independent review pending | D01.2 | `crates/workspace/tests/isolated_saves.rs` sha256 `80176e6d…`; `app/src/desktop/screens/SavesScreen.test.tsx` sha256 `37ecdd40…` | `opencode-go/deepseek-v4.1-flash#high` | `isolated_saves` 15/15, `recovery_route` 8 passed/2 ignored; platform `steam::tests` 2/2, `settings_binding` 2/2; `tsc` clean; targeted app 8/8; full app 258/258; Tauri 8/8; `cargo fmt --all -- --check` clean |
+| D01.3 | Accepted (`8c51073` oracle, `3d681fd` screen, `7b9fb3d` root seam, `92583dd` root/retry, `261e06b` no-guess; DeepSeek part reviews accept) | D01.2 | `crates/workspace/tests/isolated_saves.rs` sha256 `80176e6d…`; `app/src/desktop/screens/SavesScreen.test.tsx` sha256 `37ecdd40…` | `opencode-go/deepseek-v4.1-flash#high` | `isolated_saves` 15/15, `recovery_route` 8 passed/2 ignored; platform `steam::tests` 2/2, `settings_binding` 2/2; `tsc` clean; targeted app 8/8; full app 258/258; Tauri 8/8; `cargo fmt --all -- --check` clean |
 
 ## Frozen interface
 
@@ -182,7 +182,7 @@ the existing file-edit cut pattern. The live failure seam is
   reported `Missing`.
 - No-guess rule witness: `crates/platform/src/steam.rs` unit tests assert the
   Windows-target prefix path, `(None, None)` without a recorded library, and the
-  native route's empty prefix without reading `HOME`; the home-to-Documents
+  native route's empty prefix without depending on `HOME`; the home-to-Documents
   mapping is witnessed through `host_documents` instead.
 - Desktop retry: an Apply error keeps the reviewed plan rendered and Apply
   enabled; the review clears only when every returned outcome is `applied`.
@@ -192,10 +192,7 @@ the existing file-edit cut pattern. The live failure seam is
   `SavesScreen.test.tsx` oracle stays at sha256 `37ecdd40…`: its failed-apply case
   already asserts the review region survives, and a `cleanup_pending` review
   assertion cannot be added without changing the pinned oracle.
-- DeepSeek review: an independent reviewer could not be dispatched from this
-  implementation session (nested subagent depth limit), so this row is not
-  accepted here; the orchestrator's independent DeepSeek pass remains required.
-  No writer approval is claimed.
+- DeepSeek review: independent part reviews accepted the screen, root derivation and no-guess fix. Sol remains reserved for the final whole-branch review.
 
 Residuals for D01.3:
 
@@ -212,9 +209,10 @@ Residuals for D01.3:
 - The profile `Saves` root stays `Missing` and is not created by any read; it
   remains absent until a write path creates it.
 - A Windows-target installation with no recorded `steamapps` library has no
-  derivable save root, so its native and prefix locations both stay `Missing`
-  until the installation records the owning library. This is deliberate: the
-  host Documents folder is never offered as the Windows user's.
+  derivable save root: no native or prefix row is listed, and only the profile
+  row remains `Missing` until the installation records the owning library. This
+  is deliberate: the host Documents folder is never offered as the Windows
+  user's.
 
 ## Dependency decision
 
