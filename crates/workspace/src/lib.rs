@@ -298,6 +298,8 @@ pub struct Workspace {
     reconfigure_plan: Option<installations::ReconfigurePlan>,
     file_plan: Option<file_index::FileEditPlan>,
     file_edit_error: Option<WireError>,
+    /// Last answered preview generation per reviewed inventory.
+    preview_generations: previews::PreviewGenerations,
     /// The one current local save-change review, if any.
     save_plan: Option<saves::SavePlan>,
     save_recovery_error: Option<WireError>,
@@ -336,6 +338,7 @@ impl Workspace {
             reconfigure_plan: None,
             file_plan: None,
             file_edit_error: None,
+            preview_generations: previews::PreviewGenerations::default(),
             save_plan: None,
             save_recovery_error: None,
         };
