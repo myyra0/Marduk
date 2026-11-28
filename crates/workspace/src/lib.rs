@@ -329,6 +329,8 @@ pub struct Workspace {
     /// The one current local save-change review, if any.
     save_plan: Option<saves::SavePlan>,
     save_recovery_error: Option<WireError>,
+    /// Reviewed support snapshots and the one current export review.
+    support: diagnostics::SupportState,
 }
 
 impl Workspace {
@@ -370,6 +372,7 @@ impl Workspace {
             preview_generations: previews::PreviewGenerations::default(),
             save_plan: None,
             save_recovery_error: None,
+            support: diagnostics::SupportState::default(),
         };
         // An interrupted file-edit batch is restored from its recorded
         // pre-images before any command is served.
