@@ -433,6 +433,96 @@ fn nonzero_exit_with_a_lingering_child_retains_staging() {
 }
 
 #[test]
+fn marker_named_like_the_artifact_cannot_be_published() {
+    let mut tool = Tool::new();
+    let reserved = tool.fixture.game.join("Data").join(ARTIFACT);
+    fs::write(&reserved, b"staged input\n").unwrap();
+    let path = executable(
+        &tool.fixture.temp.path().join("tools/reserved"),
+        "reserved",
+        "",
+    );
+
+    let args = json!({
+        "installationId": tool.installation,
+        "atRevision": tool.revision,
+        "executable": path,
+        "mode": "interactive",
+        "marker": ARTIFACT,
+        "destination": "Reserved",
+        "conflict": "refuse",
+    });
+    let error = expect_error(tool.fixture.send("tool_preview", args));
+    assert_eq!(code(&error), "InvalidName", "{error}");
+    assert!(
+        !tool.fixture.app.join("generated").exists(),
+        "preview writes no generated output"
+    );
+    assert_eq!(read(&reserved), b"staged input\n");
+    assert_eq!(read(&tool.marker()), INPUT);
+}
+
+#[test]
+fn lowercase_data_root_spelling_is_used_for_review_and_apply() {
+    let mut fixture = Fixture::new();
+    fs::rename(fixture.game.join("Data"), fixture.game.join("data")).unwrap();
+    let status = expect_ok(fixture.send(
+        "setup",
+        json!({ "gameDir": fixture.game.to_str().unwrap() }),
+    ));
+    let data_root = fixture.game.join("data");
+    fs::write(data_root.join(MARKER), INPUT).unwrap();
+    let installation = status["installation"]["id"].as_str().unwrap().to_owned();
+    let revision = status["profile"]["revision"].as_str().unwrap().to_owned();
+    let path = executable(&fixture.temp.path().join("tools/lowercase"), "lower", "");
+
+    let args = json!({
+        "installationId": installation,
+        "atRevision": revision,
+        "executable": path,
+        "mode": "interactive",
+        "marker": MARKER,
+        "destination": "Lowercase",
+        "conflict": "refuse",
+    });
+    let plan = expect_ok(fixture.send("tool_preview", args));
+    assert_eq!(plan["dataRoot"], json!(data_root));
+    let staging = plan["stagingData"].as_str().unwrap();
+    assert_eq!(Path::new(staging).file_name().unwrap(), "data");
+
+    let applied = expect_ok(fixture.send(
+        "tool_apply",
+        json!({ "installationId": installation, "planId": plan["planId"] }),
+    ));
+    assert_eq!(applied["dataRoot"], json!(data_root));
+    assert_eq!(
+        read(&fixture.app.join("generated/Lowercase").join(ARTIFACT)),
+        generated("lower")
+    );
+    assert_eq!(read(&data_root.join(MARKER)), INPUT);
+}
+
+#[test]
+fn missing_data_root_entry_is_a_prerequisite() {
+    let mut tool = Tool::new();
+    fs::rename(
+        tool.fixture.game.join("Data"),
+        tool.fixture.game.join("Renamed"),
+    )
+    .unwrap();
+    let path = executable(
+        &tool.fixture.temp.path().join("tools/missing-data"),
+        "md",
+        "",
+    );
+
+    let args = tool.args(&path, "interactive", "NoData", "refuse");
+    let error = expect_error(tool.fixture.send("tool_preview", args));
+    assert_eq!(code(&error), "MissingPrerequisite", "{error}");
+    assert!(!tool.fixture.app.join("generated").exists());
+}
+
+#[test]
 fn marker_changed_between_preview_and_apply_is_stale() {
     let mut tool = Tool::new();
     let path = executable(&tool.fixture.temp.path().join("tools/marker"), "marker", "");
