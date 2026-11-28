@@ -6,6 +6,15 @@
 //! module only reads the exact origin the client selected. The client supplies
 //! an origin ID and a preview generation, never a filesystem path.
 //!
+//! Images are normalized to PNG so a client never decodes an arbitrary source
+//! format. The frozen family is PNG, JPEG and DDS BC1/DXT1 with a linear mip
+//! layout; every other DDS layout is `UnsupportedFormat`, not guessed. Declared
+//! dimensions are checked against [`IMAGE_PREVIEW_MAX_DIMENSION`] and
+//! [`IMAGE_PREVIEW_MAX_PIXELS`] before any decode buffer is allocated, and the
+//! source is capped by [`IMAGE_PREVIEW_SOURCE_BYTES`] both as a loose file and
+//! as one admitted archive member. Non-strict decoder allocation limits are a
+//! second line of defence, never the hard bound.
+//!
 //! Contract: `docs/contracts/m3-previews.md`.
 
 use std::{
@@ -39,6 +48,16 @@ pub const ARCHIVE_PREVIEW_MEMBER_BYTES: u64 = 256 << 20;
 pub const ARCHIVE_PREVIEW_TOTAL_BYTES: u64 = 1 << 30;
 /// Largest archive directory a metadata preview admits.
 pub const ARCHIVE_PREVIEW_DIRECTORY_BYTES: u64 = 16 << 20;
+
+/// Largest image source a preview reads: a loose file or one admitted member.
+pub const IMAGE_PREVIEW_SOURCE_BYTES: u64 = 16 << 20;
+/// Largest decoded image edge, in pixels.
+pub const IMAGE_PREVIEW_MAX_DIMENSION: u32 = 8_192;
+/// Largest decoded image area, in pixels. Four bytes per pixel bounds the
+/// decoded buffer at 64 MiB.
+pub const IMAGE_PREVIEW_MAX_PIXELS: u64 = 16 << 20;
+/// Largest normalized PNG a preview returns, in bytes.
+pub const IMAGE_PREVIEW_ENCODED_BYTES: u64 = 8 << 20;
 
 const PREVIEW_LIMITS: ArchiveLimits = ArchiveLimits {
     max_archive_bytes: ARCHIVE_PREVIEW_ARCHIVE_BYTES,
@@ -114,7 +133,7 @@ impl Workspace {
                     .join("mods")
                     .join(decimal(mod_id.get()))
                     .join(source.as_str());
-                Self::read_text(&path)?
+                Self::read_mod(&path)?
             }
             FileOriginDto::Archive {
                 member_id,
@@ -162,6 +181,40 @@ impl Workspace {
         Ok(ArchivePreviewLocation {
             target: archive.clone(),
             path: root.join(target.relative.as_str()),
+        })
+    }
+
+    /// Read one loose mod origin. A leading signature that names a complete
+    /// image container header takes the image route; everything else stays on
+    /// the bounded UTF-8 text route.
+    fn read_mod(path: &Path) -> Result<PreviewContent, WireError> {
+        let mut file = match File::open(path) {
+            Ok(file) => file,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(PreviewContent::Unavailable {
+                    reason: PreviewUnavailable::Missing,
+                });
+            }
+            Err(_) => return Err(WireError::new(Code::Io)),
+        };
+        let len = file.metadata().map_err(|_| WireError::new(Code::Io))?.len();
+        let mut probe = [0u8; 8];
+        let read = file
+            .read(&mut probe)
+            .map_err(|_| WireError::new(Code::Io))?;
+        if let Some(family) = image_family(&probe[..read], len) {
+            return Self::read_image(path, family);
+        }
+        Self::read_text(path)
+    }
+
+    /// Decode one admitted image origin into a bounded, normalized PNG.
+    ///
+    /// Skeleton: header validation, decode and PNG normalization are the
+    /// D02.2 implementation task; the frozen witness expects them now.
+    fn read_image(_path: &Path, _family: image::ImageFormat) -> Result<PreviewContent, WireError> {
+        Ok(PreviewContent::Unavailable {
+            reason: PreviewUnavailable::UnsupportedFormat,
         })
     }
 
@@ -277,6 +330,29 @@ impl Workspace {
 struct ArchivePreviewLocation {
     target: crate::Target,
     path: std::path::PathBuf,
+}
+
+/// Recognise an image family from its signature, but only once the whole fixed
+/// header that identifies the format is present. A shorter stub cannot be that
+/// container and stays on the text route.
+fn image_family(prefix: &[u8], len: u64) -> Option<image::ImageFormat> {
+    const PNG_SIGNATURE: &[u8] = b"\x89PNG\r\n\x1a\n";
+    // Signature plus the complete IHDR chunk.
+    const PNG_HEADER_BYTES: u64 = 33;
+    // SOI plus the first marker.
+    const JPEG_HEADER_BYTES: u64 = 4;
+    // The DDS fixed header; a DX10 extension follows it.
+    const DDS_HEADER_BYTES: u64 = 128;
+
+    if prefix.starts_with(PNG_SIGNATURE) && len >= PNG_HEADER_BYTES {
+        Some(image::ImageFormat::Png)
+    } else if prefix.starts_with(&[0xff, 0xd8, 0xff]) && len >= JPEG_HEADER_BYTES {
+        Some(image::ImageFormat::Jpeg)
+    } else if prefix.starts_with(b"DDS ") && len >= DDS_HEADER_BYTES {
+        Some(image::ImageFormat::Dds)
+    } else {
+        None
+    }
 }
 
 fn select_archive(

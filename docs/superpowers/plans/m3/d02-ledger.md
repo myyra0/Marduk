@@ -86,3 +86,152 @@ empty `Text` payload:
 - Supersession is server-side per `index_id`; a client that loses a reply must
   advance its generation. A cancelled reply is dropped client-side and never
   recorded here.
+
+# D02.2 image and DDS previews: frozen oracle
+
+| Task | Status | Predecessor | Oracle | Worker | Verification |
+|---|---|---|---|---|---|
+| D02.2 freeze | Frozen, not dispatched | D02.1 accepted | `crates/workspace/tests/preview_limits.rs` (6 image cases) + `app/src/desktop/dialogs/FilePreviewDialog.test.tsx` (8 assertions) | planned `opencode-go/deepseek-v4.1-flash#high` | `preview_limits` 9 green / 6 red, `file_workspace` 22, `m3_archive_inventory` 6, `wire_enums` 1 green; `tsc --noEmit` clean; dialog 8 red; `cargo fmt --all -- --check` clean |
+
+## Frozen interface
+
+```rust
+// wire (additive to D02.1)
+pub enum PreviewContent {
+    Text { text: String },
+    Archive { archive: ArchivePreview },
+    Image { mime: String, width: u32, height: u32, bytes: String }, // bytes = base64 PNG
+    Unavailable { reason: PreviewUnavailable },
+}
+pub enum PreviewUnavailable {
+    // D02.1 variants unchanged: UnsupportedFormat, WrongMember, Missing, Corrupt,
+    // TextTooLarge{limit, observed}, LimitExceeded{kind}
+    ImageTooLarge { width: u32, height: u32 },
+}
+pub enum LimitKindDto { /* D02.1 six */ ImageBytes, PreviewBytes }
+```
+
+Frozen ceiling constants (public, `marduk_workspace`):
+
+| Constant | Value | Applies to |
+|---|---|---|
+| `IMAGE_PREVIEW_SOURCE_BYTES` | 16 MiB | one loose source file or one admitted archive member |
+| `IMAGE_PREVIEW_MAX_DIMENSION` | 8192 | declared/decoded edge, checked from the header |
+| `IMAGE_PREVIEW_MAX_PIXELS` | 16 Mi px (64 MiB RGBA) | declared/decoded area |
+| `IMAGE_PREVIEW_ENCODED_BYTES` | 8 MiB | normalized PNG payload before base64 |
+| `ARCHIVE_PREVIEW_*` (D02.1) | 256 MiB archive/member, 4096 entries, 16 MiB directory, 1 GiB total | archive admission before a member is read |
+
+`file_preview`/`FilePreviewRequest` are unchanged: scope, generation, origin. The
+desktop dialog consumes `{ scope, generation, origin } -> ImagePreviewContent`
+through one injected `load` seam; `ImagePreviewContent` and `LimitKind` are
+declared once in `app/src/transport/wire.ts`.
+
+`bytes` is base64. Hoist the existing installer preview encoder
+(`crates/workspace/src/installers.rs`) into one shared helper instead of adding
+a second copy.
+
+## Frozen semantics
+
+- Recognition is by content, never an extension: PNG (signature + full IHDR),
+  JPEG (SOI and first marker), DDS (`DDS ` + 128-byte header). A shorter stub is
+  not that container and stays on the text route, so the D02.1 `binary.dds`
+  case remains `UnsupportedFormat`.
+- Declared dimensions are read from the container header and checked against
+  the edge and pixel budgets before any decode buffer exists; over budget is
+  `ImageTooLarge { width, height }` even when the payload is empty.
+- One source or member over the byte budget is `LimitExceeded { ImageBytes }`
+  before it is read; a normalized PNG over the output budget is
+  `LimitExceeded { PreviewBytes }`; malformed headers and truncated data are
+  `Corrupt`. `LimitExceeded { kind }` remains the only byte-budget reason.
+- DDS family: legacy `DXT1` and DX10 `BC1_UNORM`/`BC1_UNORM_SRGB` (71/72) only.
+  BC2/BC3, uncompressed, DXGI others, cubemap/volume/array, a non-linear or
+  short declared mip chain, and edges not divisible by 4 are `UnsupportedFormat`
+  or `Corrupt`; nothing is guessed. Top mip only is decoded; mips are validated
+  as a contiguous chain.
+- Images are decoded to RGBA/RGB and re-encoded as PNG at their natural size;
+  no resize, no client path, no write. The origin's bytes are unchanged.
+- Packed origins: the selected member must be in the admitted index
+  (`WrongMember` otherwise), is sniffed by prefix, and is read only when its
+  declared length fits the source budget; other members keep the D02.1 metadata
+  view. A vanished archive is `Missing`.
+- Supersession is the D02.1 rule, unchanged: scope first, then monotonic
+  generation per `index_id`, both before any read or decode. A replayed or
+  superseded image generation is `StalePlan`; generation `0` is
+  `InvalidRequest`.
+
+## Skeleton at freeze
+
+`Workspace::read_mod` routes a recognised image family to `read_image`, which
+returns `UnsupportedFormat` and names the bounded decode as the implementation
+task. The archive branch is unchanged. The dialog is a `Modal` stub that states
+nothing has been read or changed.
+
+## Red oracle at freeze
+
+Rust, `crates/workspace/tests/preview_limits.rs` (9 D02.1 cases stay green):
+
+- `image_previews_normalize_png_and_jpeg_to_bounded_png`
+- `dds_bc1_previews_normalize_and_every_other_layout_is_unsupported`
+- `image_previews_fail_visibly_beyond_their_frozen_budgets`
+- `packed_image_previews_bind_the_admitted_archive_member`
+- `superseded_image_preview_refuses_before_any_decode`
+- `image_preview_reports_missing_and_never_writes_the_source`
+
+UI, `FilePreviewDialog.test.tsx`: 5 cases / 8 assertions
+(`asks for the exact bound origin…`, `drops a superseded reply…`,
+`shows the typed … reason` ×4, `offers no write or export action`,
+`closes without letting a pending read land`).
+
+## Decoder dependency
+
+`image = "=0.25.10"`, `default-features = false`, features `["png", "jpeg", "dds"]`;
+licence MIT OR Apache-2.0 (crates.io metadata + `LICENSE-MIT`/`LICENSE-APACHE`
+in the crate). Current API verified against
+`~/.cargo/registry/src/*/image-0.25.10` and Context7 `/image-rs/image`:
+`ImageFormat::Dds` and `codecs::dds::DdsDecoder` are gated by `dds`;
+`Limits::max_image_width/height` are strict while `max_alloc` is non-strict, so
+the header/pixel pre-check above is the hard bound; `Limits` is
+`#[non_exhaustive]` and must be built from `Limits::default()`. The DDS decoder
+accepts DXT1/3/5 and DXGI 70..=72 but the family gate refuses everything except
+BC1/DXT1 before decode. Lock additions: `png` 0.18.1, `fdeflate` 0.3.7,
+`miniz_oxide` 0.8.9, `zune-core` 0.5.3, `zune-jpeg` 0.5.15, `byteorder-lite`
+0.1.0, `moxcms` 0.8.1, `pxfm` 0.1.30, `num-traits` 0.2.19, `autocfg` 1.5.1,
+`bytemuck` 1.25.2; all MIT / Apache-2.0 / BSD-3-Clause / Zlib / Unlicense
+compatible, pure Rust, no C toolchain, no network and no `rayon`.
+
+## Fixtures (synthetic, no game asset)
+
+`crates/workspace/tests/fixtures/previews/` — sha256:
+
+| File | Bytes | sha256 |
+|---|---|---|
+| `pixel.png` (4×3 RGBA) | 105 | `e2f5a1188ffa28da6736a8c04491dd3c3244d0440f514c4aa62a48720a773e2c` |
+| `pixel.jpg` (8×8) | 664 | `e32915f42593edc22bbdce98ae6bd586fd861e4783800a8f9d2316753e27b621` |
+| `bc1.dds` (8×8, 4 mips) | 184 | `4e8e9f8430b9e8ceefd56b8832150a8e9feafa034a4d4cacc724eb626a1df279` |
+| `bc1-dx10.dds` (4×4, DXGI 71) | 156 | `83dca5231411716833cfe932fa5ffc23e920b973f25282248972c5e1e0fde049` |
+| `bc3.dds` (8×8 DXT5) | 192 | `d3a6ee16d8703b331dbdce0a64738d3a598441f05821cb516f8099b961f9409a` |
+| `bc1-cubemap.dds` | 160 | `ae38096e3f7ab701208fb527254d6d0a2ba34a2185a2e930f71ecfb3e7b48110` |
+| `bc1-truncated.dds` | 144 | `9ccde121d510fd2e1fe8f1919145c801120256d2f393cb1af4c8dd11458bfc50` |
+| `bc1-odd.dds` (10×10) | 200 | `3a35c7d6757b80a402c968c25995b45e780b67f4e4f30d1923e93fb1559c83d5` |
+| `oversized.png` (100000²) | 57 | `4334ce7b385b65f2337bf5cf56f0cdfba442cb8704ee14b29c3d906740392ad0` |
+| `truncated.png` | 53 | `26e7bee45da9edea7b9101e39643c756da34f16efebdb2b757802e9d1333e99f` |
+
+Runtime rows: `over-budget.png` is `pixel.png` zero-padded to 16 MiB + 1;
+`noisy.dds` is a 2048×2048 DXT1 header plus a deterministic LCG byte stream.
+
+## Residuals
+
+- Packed image rows use a ZIP container. BSA/BA2 texture-member reconstruction
+  (the BA2 path synthesizes a DDS header) is not exercised by this oracle and
+  must be covered by the implementation's verification.
+- The `image` DXT1 path is RGB-only: DXT1 1-bit alpha decodes opaque, and edges
+  not divisible by 4 are refused rather than padded.
+- The desktop dialog is a stub with one `load` seam. There is no
+  `filePreview` transport command/parser and no Data/Conflict row entry yet;
+  opening it from the file index is the wiring residual.
+- Zoom/pan/fit are untested presentation; the frozen contract is the rendered
+  image, its accessible label, dimensions and typed reasons.
+- An incompressible 4K BC1 texture can exceed the 8 MiB encoded budget and is
+  refused rather than downscaled.
+- A preview does not verify the source against the reviewed digest; a same-path
+  byte swap is a fresh read (D02.1 residual, unchanged).

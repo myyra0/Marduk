@@ -244,6 +244,10 @@ pub enum LimitKindDto {
     FileBytes,
     TotalBytes,
     DecoderMemory,
+    /// Image source bytes: a loose file or one packed member.
+    ImageBytes,
+    /// Normalized preview image output.
+    PreviewBytes,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -790,7 +794,7 @@ pub struct FilePreview {
 }
 
 /// What a preview could show. An unavailable read still names its exact
-/// reason; it never substitutes an empty or partial text payload.
+/// reason; it never substitutes an empty or partial payload.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(
     tag = "kind",
@@ -798,9 +802,27 @@ pub struct FilePreview {
     rename_all_fields = "camelCase"
 )]
 pub enum PreviewContent {
-    Text { text: String },
-    Archive { archive: ArchivePreview },
-    Unavailable { reason: PreviewUnavailable },
+    Text {
+        text: String,
+    },
+    Archive {
+        archive: ArchivePreview,
+    },
+    /// A decoded image normalized to PNG so the client never decodes an
+    /// arbitrary source format.
+    ///
+    /// `bytes` is the base64 of the encoded PNG named by `mime`
+    /// (`image/png`), never a filesystem path. `width` and `height` are the
+    /// decoded pixel dimensions.
+    Image {
+        mime: String,
+        width: u32,
+        height: u32,
+        bytes: String,
+    },
+    Unavailable {
+        reason: PreviewUnavailable,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -810,18 +832,21 @@ pub enum PreviewContent {
     rename_all_fields = "camelCase"
 )]
 pub enum PreviewUnavailable {
-    /// The bytes are not UTF-8 text or an archive this build admits.
+    /// The bytes are not UTF-8 text, an archive or an image this build admits.
     UnsupportedFormat,
     /// The selected packed member is not in the admitted archive index.
     WrongMember,
     /// The origin was reviewed but its bytes are no longer present.
     Missing,
-    /// The archive metadata could not be parsed.
+    /// The archive metadata, image header or image data could not be parsed.
     Corrupt,
     /// The text exceeds the preview payload budget.
     TextTooLarge { limit: u64, observed: u64 },
-    /// The decoder's admission limits refused the archive.
+    /// A decoder or preview byte budget refused the input.
     LimitExceeded { kind: LimitKindDto },
+    /// The image declares an edge or area beyond the preview budgets. The
+    /// declared dimensions are reported so the client can show them.
+    ImageTooLarge { width: u32, height: u32 },
 }
 
 /// Bounded metadata for one admitted archive. Entries are listed, never

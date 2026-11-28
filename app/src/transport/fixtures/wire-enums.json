@@ -46,7 +46,9 @@
     "Entries",
     "FileBytes",
     "TotalBytes",
-    "DecoderMemory"
+    "DecoderMemory",
+    "ImageBytes",
+    "PreviewBytes"
   ],
   "quarantineReasons": [
     "ownership_missing",

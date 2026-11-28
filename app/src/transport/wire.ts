@@ -58,6 +58,8 @@ export const LIMIT_KINDS = [
   'FileBytes',
   'TotalBytes',
   'DecoderMemory',
+  'ImageBytes',
+  'PreviewBytes',
 ] as const;
 
 export type LimitKind = (typeof LIMIT_KINDS)[number];
@@ -2303,6 +2305,37 @@ export type FileIndexView = {
   requirements: FileRequirement[];
   invalidRules: InvalidFileRule[];
 };
+
+/** One bounded read-only preview of an origin from the reviewed inventory. */
+export type FilePreviewRequest = {
+  scope: FileIndexScope;
+  /** Monotonic per `scope.indexId`; a replay is refused before any read. */
+  generation: number;
+  origin: FileOrigin;
+};
+
+/**
+ * The image route's normalized payload: base64 PNG bytes and their decoded
+ * dimensions. No filesystem path ever crosses this boundary.
+ */
+export type ImagePreview = {
+  kind: 'image';
+  mime: string;
+  width: number;
+  height: number;
+  /** Base64 of the encoded PNG named by `mime`. */
+  bytes: string;
+};
+
+export type ImagePreviewReason =
+  | { reason: 'unsupported_format' }
+  | { reason: 'wrong_member' }
+  | { reason: 'missing' }
+  | { reason: 'corrupt' }
+  | { reason: 'image_too_large'; width: number; height: number }
+  | { reason: 'limit_exceeded'; kind: LimitKind };
+
+export type ImagePreviewContent = ImagePreview | { kind: 'unavailable'; reason: ImagePreviewReason };
 
 function optionalList(value: unknown, field: string): unknown[] {
   return value === undefined || value === null ? [] : list(value, field);

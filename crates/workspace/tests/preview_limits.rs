@@ -1,7 +1,8 @@
-//! D02.1 bounded offline preview oracle.
+//! D02.1/D02.2 bounded offline preview oracle.
 //!
-//! The archive bytes come from the frozen synthetic builders in
-//! `crates/archive/tests/fixtures`; no game asset is copied.
+//! The archive and image bytes come from the frozen synthetic builders and
+//! generated fixtures under `crates/workspace/tests/fixtures/previews`; no game
+//! asset is copied.
 
 #[path = "../../archive/tests/fixtures/game_archives.rs"]
 #[allow(dead_code)]
@@ -13,11 +14,14 @@ mod zip_fixture;
 
 use std::fs;
 
+use image::GenericImageView as _;
 use marduk_workspace::{
     ArchivePreview, ArchivePreviewEntry, ArchivePreviewFormat, Code, Envelope, FileIndexRequest,
     FileIndexScope, FileIndexView, FileMutation, FileMutationApplyRequest, FileMutationPreview,
-    FileMutationPreviewRequest, FileOriginDto, FilePreview, FilePreviewRequest, ModFile,
-    PreviewContent, PreviewUnavailable, Request, Role, Snapshot, TEXT_PREVIEW_BYTES, Target,
+    FileMutationPreviewRequest, FileOriginDto, FilePreview, FilePreviewRequest,
+    IMAGE_PREVIEW_ENCODED_BYTES, IMAGE_PREVIEW_MAX_DIMENSION, IMAGE_PREVIEW_MAX_PIXELS,
+    IMAGE_PREVIEW_SOURCE_BYTES, ModFile, PreviewContent, PreviewUnavailable, Request, Role,
+    Snapshot, TEXT_PREVIEW_BYTES, Target,
 };
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -34,6 +38,35 @@ const BSA_PATH: &str = "Synthetic.bsa";
 const ZIP_PATH: &str = "Pack.zip";
 const BSA_MEMBER: &str = "textures/oracle/witness.nif";
 const BSA_MEMBER_LEN: u64 = 72;
+
+// Synthetic preview fixtures, generated without any game asset. Bytes and
+// hashes are recorded in `docs/superpowers/plans/m3/d02-ledger.md`.
+const PNG_PATH: &str = "textures/preview/pixel.png";
+const JPEG_PATH: &str = "textures/preview/pixel.jpg";
+const DDS_PATH: &str = "textures/preview/bc1.dds";
+const DX10_PATH: &str = "textures/preview/bc1-dx10.dds";
+const BC3_PATH: &str = "textures/preview/bc3.dds";
+const CUBEMAP_PATH: &str = "textures/preview/bc1-cubemap.dds";
+const ODD_PATH: &str = "textures/preview/bc1-odd.dds";
+const TRUNCATED_DDS_PATH: &str = "textures/preview/bc1-truncated.dds";
+const OVERSIZED_PATH: &str = "textures/preview/oversized.png";
+const TRUNCATED_PNG_PATH: &str = "textures/preview/truncated.png";
+const BIG_SOURCE_PATH: &str = "textures/preview/over-budget.png";
+const NOISY_PATH: &str = "textures/preview/noisy.dds";
+const IMAGE_ZIP_PATH: &str = "PreviewTextures.zip";
+const PACKED_PNG_MEMBER: &str = "textures/preview/packed.png";
+const PACKED_HUGE_MEMBER: &str = "textures/preview/packed-huge.png";
+
+const PIXEL_PNG: &[u8] = include_bytes!("fixtures/previews/pixel.png");
+const PIXEL_JPEG: &[u8] = include_bytes!("fixtures/previews/pixel.jpg");
+const BC1_DDS: &[u8] = include_bytes!("fixtures/previews/bc1.dds");
+const BC1_DX10_DDS: &[u8] = include_bytes!("fixtures/previews/bc1-dx10.dds");
+const BC3_DDS: &[u8] = include_bytes!("fixtures/previews/bc3.dds");
+const BC1_CUBEMAP_DDS: &[u8] = include_bytes!("fixtures/previews/bc1-cubemap.dds");
+const BC1_ODD_DDS: &[u8] = include_bytes!("fixtures/previews/bc1-odd.dds");
+const BC1_TRUNCATED_DDS: &[u8] = include_bytes!("fixtures/previews/bc1-truncated.dds");
+const OVERSIZED_PNG: &[u8] = include_bytes!("fixtures/previews/oversized.png");
+const TRUNCATED_PNG: &[u8] = include_bytes!("fixtures/previews/truncated.png");
 
 #[track_caller]
 fn result<T: DeserializeOwned>(envelope: Envelope<Value>) -> T {
@@ -52,6 +85,88 @@ fn refusal(envelope: Envelope<Value>, code: Code) {
     );
 }
 
+/// Minimal base64 decode for the normalized image payloads.
+fn decode_base64(text: &str) -> Vec<u8> {
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut output = Vec::with_capacity(text.len() / 4 * 3);
+    let mut accumulator = 0u32;
+    let mut bits = 0u8;
+    for byte in text.bytes() {
+        if byte == b'=' {
+            break;
+        }
+        let value = ALPHABET
+            .iter()
+            .position(|candidate| *candidate == byte)
+            .unwrap_or_else(|| panic!("not base64: {text}")) as u32;
+        accumulator = (accumulator << 6) | value;
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            output.push((accumulator >> bits) as u8);
+        }
+    }
+    output
+}
+
+/// A DDS BC1 header for the runtime-generated noisy fixture.
+fn bc1_header(width: u32, height: u32) -> Vec<u8> {
+    let mut header = vec![0u8; 128];
+    header[0..4].copy_from_slice(b"DDS ");
+    header[4..8].copy_from_slice(&124u32.to_le_bytes());
+    // caps | height | width | pixel format | linear size
+    header[8..12].copy_from_slice(&0x0008_1007u32.to_le_bytes());
+    header[12..16].copy_from_slice(&height.to_le_bytes());
+    header[16..20].copy_from_slice(&width.to_le_bytes());
+    let top = (width as u64).div_ceil(4) * (height as u64).div_ceil(4) * 8;
+    header[20..24].copy_from_slice(&(top as u32).to_le_bytes());
+    header[76..80].copy_from_slice(&32u32.to_le_bytes());
+    header[80..84].copy_from_slice(&4u32.to_le_bytes());
+    header[84..88].copy_from_slice(b"DXT1");
+    header[104..108].copy_from_slice(&0x1000u32.to_le_bytes());
+    header
+}
+
+/// A BC1 source whose decoded PNG cannot fit the encoded preview budget.
+/// Deterministic so the oracle is reproducible.
+fn noisy_bc1() -> Vec<u8> {
+    let (width, height) = (2048u32, 2048u32);
+    let mut bytes = bc1_header(width, height);
+    let blocks = width.div_ceil(4) as usize * height.div_ceil(4) as usize;
+    let mut state = 0x2545_f491_4f6c_dd1du64;
+    for _ in 0..blocks * 8 {
+        state = state
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        bytes.push((state >> 33) as u8);
+    }
+    bytes
+}
+
+/// A source larger than the image budget yet still shaped like a PNG.
+fn over_budget_png() -> Vec<u8> {
+    let mut bytes = PIXEL_PNG.to_vec();
+    bytes.resize(IMAGE_PREVIEW_SOURCE_BYTES as usize + 1, 0);
+    bytes
+}
+
+struct Images {
+    png: FileOriginDto,
+    jpeg: FileOriginDto,
+    dds: FileOriginDto,
+    dx10: FileOriginDto,
+    bc3: FileOriginDto,
+    cubemap: FileOriginDto,
+    odd: FileOriginDto,
+    truncated_dds: FileOriginDto,
+    oversized: FileOriginDto,
+    truncated_png: FileOriginDto,
+    big_source: FileOriginDto,
+    noisy: FileOriginDto,
+    packed_png: FileOriginDto,
+    packed_huge: FileOriginDto,
+}
+
 struct Lab {
     fixture: Fixture,
     installation: String,
@@ -63,10 +178,21 @@ struct Lab {
     binary: FileOriginDto,
     loose_packed: FileOriginDto,
     packed: ModFile,
+    images: Option<Images>,
 }
 
 impl Lab {
     fn new() -> Self {
+        Self::build(false)
+    }
+
+    /// The same workspace plus the synthetic image family, because most tests
+    /// do not need its larger fixtures.
+    fn with_images() -> Self {
+        Self::build(true)
+    }
+
+    fn build(images: bool) -> Self {
         let mut fixture = Fixture::new();
         let setup = expect_ok(fixture.workspace.dispatch(Request::setup_from_path(
             fixture.game.to_str().unwrap(),
@@ -110,6 +236,54 @@ impl Lab {
         fs::write(fixture.game.join("Data").join(BSA_PATH), &bsa).unwrap();
         fs::write(fixture.game.join("Data").join(ZIP_PATH), &pack).unwrap();
 
+        let mut members = vec![
+            text.member_id.clone(),
+            loose.member_id.clone(),
+            packed.member_id.clone(),
+        ];
+        let mut packed_images = None;
+        if images {
+            let over = over_budget_png();
+            let noisy = noisy_bc1();
+            let textures = Self::import(
+                &mut fixture,
+                &profile,
+                "Textures",
+                &[
+                    Record::file(PNG_PATH.as_bytes(), PIXEL_PNG),
+                    Record::file(JPEG_PATH.as_bytes(), PIXEL_JPEG),
+                    Record::file(DDS_PATH.as_bytes(), BC1_DDS),
+                    Record::file(DX10_PATH.as_bytes(), BC1_DX10_DDS),
+                    Record::file(BC3_PATH.as_bytes(), BC3_DDS),
+                    Record::file(CUBEMAP_PATH.as_bytes(), BC1_CUBEMAP_DDS),
+                    Record::file(ODD_PATH.as_bytes(), BC1_ODD_DDS),
+                    Record::file(TRUNCATED_DDS_PATH.as_bytes(), BC1_TRUNCATED_DDS),
+                    Record::file(OVERSIZED_PATH.as_bytes(), OVERSIZED_PNG),
+                    Record::file(TRUNCATED_PNG_PATH.as_bytes(), TRUNCATED_PNG),
+                    Record::file(BIG_SOURCE_PATH.as_bytes(), &over),
+                    Record::file(NOISY_PATH.as_bytes(), &noisy),
+                ],
+            );
+            let image_zip = ClassicZip::new(&[
+                Record::file(PACKED_PNG_MEMBER.as_bytes(), PIXEL_PNG),
+                Record::file(PACKED_HUGE_MEMBER.as_bytes(), &over),
+            ])
+            .bytes;
+            // The mod claims the archive; the game-effective container lives in
+            // Data, exactly like the synthetic BSA above. A nested ZIP cannot be
+            // stored inside another admitted ZIP, so the claim is a stub record.
+            let archive = Self::import(
+                &mut fixture,
+                &profile,
+                "PackedTextures",
+                &[Record::file(IMAGE_ZIP_PATH.as_bytes(), PIXEL_PNG)],
+            );
+            fs::write(fixture.game.join("Data").join(IMAGE_ZIP_PATH), &image_zip).unwrap();
+            members.push(textures.member_id.clone());
+            members.push(archive.member_id.clone());
+            packed_images = Some(archive);
+        }
+
         let view = ok(
             &mut fixture.workspace,
             "profile_view",
@@ -120,7 +294,7 @@ impl Lab {
             view["modlistAt"].as_str().unwrap(),
             json!({
                 "kind": "set_enabled",
-                "memberIds": [text.member_id, loose.member_id, packed.member_id],
+                "memberIds": members,
                 "enabled": true,
             }),
         )));
@@ -131,7 +305,37 @@ impl Lab {
                 profile_id: profile.clone(),
             },
         )));
-        let origin = |path: &str| FileOriginDto::Mod(Self::mod_file(&view, path));
+        let origin = |path: &str| Self::origin(&view, path);
+        let images = if images {
+            let archive = packed_images.as_ref().unwrap();
+            let packed = |member: &str| FileOriginDto::Archive {
+                member_id: archive.member_id.clone(),
+                mod_id: archive.mod_id.clone(),
+                archive: Target {
+                    role: Role::Data,
+                    path: IMAGE_ZIP_PATH.to_owned(),
+                },
+                entry: member.to_owned(),
+            };
+            Some(Images {
+                png: origin(PNG_PATH),
+                jpeg: origin(JPEG_PATH),
+                dds: origin(DDS_PATH),
+                dx10: origin(DX10_PATH),
+                bc3: origin(BC3_PATH),
+                cubemap: origin(CUBEMAP_PATH),
+                odd: origin(ODD_PATH),
+                truncated_dds: origin(TRUNCATED_DDS_PATH),
+                oversized: origin(OVERSIZED_PATH),
+                truncated_png: origin(TRUNCATED_PNG_PATH),
+                big_source: origin(BIG_SOURCE_PATH),
+                noisy: origin(NOISY_PATH),
+                packed_png: packed(PACKED_PNG_MEMBER),
+                packed_huge: packed(PACKED_HUGE_MEMBER),
+            })
+        } else {
+            None
+        };
         Self {
             fixture,
             installation,
@@ -143,6 +347,7 @@ impl Lab {
             binary: origin(BINARY_PATH),
             loose_packed: origin(LOOSE_PACKED_PATH),
             packed,
+            images,
         }
     }
 
@@ -188,6 +393,16 @@ impl Lab {
             FileOriginDto::Mod(file) => file.clone(),
             other => panic!("{path} is not a mod origin: {other:?}"),
         }
+    }
+
+    fn origin(view: &FileIndexView, path: &str) -> FileOriginDto {
+        FileOriginDto::Mod(Self::mod_file(view, path))
+    }
+
+    fn images(&self) -> &Images {
+        self.images
+            .as_ref()
+            .expect("this lab has no image fixtures")
     }
 
     fn archive_origin(&self, archive: &str, entry: &str) -> FileOriginDto {
@@ -256,6 +471,26 @@ impl Lab {
         match &preview.content {
             PreviewContent::Archive { archive } => archive,
             other => panic!("expected archive metadata, got {other:?}"),
+        }
+    }
+
+    /// The normalized image payload, decoded from base64.
+    fn image_of(preview: &FilePreview) -> (String, u32, u32, Vec<u8>) {
+        match &preview.content {
+            PreviewContent::Image {
+                mime,
+                width,
+                height,
+                bytes,
+            } => (mime.clone(), *width, *height, decode_base64(bytes)),
+            other => panic!("expected an image, got {other:?}"),
+        }
+    }
+
+    fn mod_file_of(origin: &FileOriginDto) -> ModFile {
+        match origin {
+            FileOriginDto::Mod(file) => file.clone(),
+            other => panic!("origin is not a mod file: {other:?}"),
         }
     }
 
@@ -497,5 +732,271 @@ fn text_preview_hands_edits_to_the_reviewed_mutation_route() {
             .workspace
             .dispatch(Request::file_mutation_preview(&stale)),
         Code::StalePlan,
+    );
+}
+
+#[test]
+fn image_previews_normalize_png_and_jpeg_to_bounded_png() {
+    let mut lab = Lab::with_images();
+    let sentinel = lab.data_path("preview-sentinel.bin");
+    fs::write(&sentinel, b"sentinel\n").unwrap();
+    let png = lab.images().png.clone();
+    let jpeg = lab.images().jpeg.clone();
+    let png_file = Lab::mod_file_of(&png);
+    let png_bytes = lab.origin_bytes(&png_file);
+
+    let preview = lab.preview_ok(1, &png);
+    assert_eq!(preview.scope, lab.scope);
+    assert_eq!(preview.generation, 1);
+    assert_eq!(preview.origin, png);
+    let (mime, width, height, bytes) = Lab::image_of(&preview);
+    assert_eq!(mime, "image/png");
+    assert_eq!((width, height), (4, 3));
+    assert_eq!(&bytes[..8], b"\x89PNG\r\n\x1a\n");
+    let decoded = image::load_from_memory(&bytes).unwrap().to_rgba8();
+    assert_eq!(decoded.dimensions(), (4, 3));
+    assert_eq!(decoded.get_pixel(0, 0).0, [255, 0, 0, 255]);
+    assert_eq!(decoded.get_pixel(3, 0).0, [0, 0, 0, 0]);
+    assert_eq!(decoded.get_pixel(3, 2).0, [200, 150, 100, 128]);
+
+    let jpeg_preview = lab.preview_ok(2, &jpeg);
+    let (mime, width, height, bytes) = Lab::image_of(&jpeg_preview);
+    assert_eq!(mime, "image/png", "a JPEG source is normalized to PNG");
+    assert_eq!((width, height), (8, 8));
+    assert_eq!(&bytes[..8], b"\x89PNG\r\n\x1a\n");
+    assert_eq!(
+        image::load_from_memory(&bytes).unwrap().dimensions(),
+        (8, 8)
+    );
+
+    // The payload names no client path and the read changed nothing.
+    let json = serde_json::to_string(&preview).unwrap();
+    assert!(
+        !json.contains("\"path\""),
+        "image preview carries no path: {json}"
+    );
+    assert!(!json.contains(lab.fixture.app.to_str().unwrap()));
+    assert_eq!(lab.origin_bytes(&png_file), png_bytes);
+    assert_eq!(read(&sentinel), b"sentinel\n");
+}
+
+#[test]
+fn dds_bc1_previews_normalize_and_every_other_layout_is_unsupported() {
+    let mut lab = Lab::with_images();
+    let dds = lab.images().dds.clone();
+    let dx10 = lab.images().dx10.clone();
+    let bc3 = lab.images().bc3.clone();
+    let cubemap = lab.images().cubemap.clone();
+    let odd = lab.images().odd.clone();
+    let truncated = lab.images().truncated_dds.clone();
+
+    let preview = lab.preview_ok(1, &dds);
+    let (mime, width, height, bytes) = Lab::image_of(&preview);
+    assert_eq!(mime, "image/png");
+    assert_eq!((width, height), (8, 8));
+    let decoded = image::load_from_memory(&bytes).unwrap().to_rgba8();
+    assert_eq!(decoded.dimensions(), (8, 8));
+    assert_eq!(decoded.get_pixel(0, 0).0, [255, 0, 0, 255]);
+    assert_eq!(decoded.get_pixel(7, 7).0, [255, 0, 0, 255]);
+
+    // A DX10 header carrying BC1_UNORM is the same frozen format.
+    let dx10_preview = lab.preview_ok(2, &dx10);
+    let (mime, width, height, bytes) = Lab::image_of(&dx10_preview);
+    assert_eq!(mime, "image/png");
+    assert_eq!((width, height), (4, 4));
+    assert_eq!(
+        image::load_from_memory(&bytes)
+            .unwrap()
+            .to_rgba8()
+            .get_pixel(0, 0)
+            .0,
+        [255, 0, 0, 255]
+    );
+
+    // BC3/DXT5, a cubemap layout and sizes the frozen decoder does not admit
+    // are refused, never guessed at.
+    for (generation, origin) in [(3, bc3), (4, cubemap), (5, odd)] {
+        assert_eq!(
+            Lab::reason_of(&lab.preview_ok(generation, &origin)),
+            &PreviewUnavailable::UnsupportedFormat
+        );
+    }
+
+    // A truncated top mip is corrupt, not an unsupported format.
+    assert_eq!(
+        Lab::reason_of(&lab.preview_ok(6, &truncated)),
+        &PreviewUnavailable::Corrupt
+    );
+}
+
+#[test]
+fn image_previews_fail_visibly_beyond_their_frozen_budgets() {
+    let mut lab = Lab::with_images();
+    assert_eq!(IMAGE_PREVIEW_SOURCE_BYTES, 16 << 20);
+    assert_eq!(IMAGE_PREVIEW_MAX_DIMENSION, 8_192);
+    assert_eq!(IMAGE_PREVIEW_MAX_PIXELS, 16 << 20);
+    assert_eq!(IMAGE_PREVIEW_ENCODED_BYTES, 8 << 20);
+    assert_eq!(IMAGE_PREVIEW_MAX_PIXELS * 4, 64 << 20, "decoded RGBA bound");
+    let oversized = lab.images().oversized.clone();
+    let truncated = lab.images().truncated_png.clone();
+    let big_source = lab.images().big_source.clone();
+    let noisy = lab.images().noisy.clone();
+
+    // The declared 100000x100000 header fails before a decode buffer exists.
+    assert_eq!(
+        Lab::reason_of(&lab.preview_ok(1, &oversized)),
+        &PreviewUnavailable::ImageTooLarge {
+            width: 100_000,
+            height: 100_000,
+        }
+    );
+
+    assert_eq!(
+        Lab::reason_of(&lab.preview_ok(2, &truncated)),
+        &PreviewUnavailable::Corrupt
+    );
+
+    // A source over the byte budget is refused before it is read whole.
+    assert_eq!(
+        Lab::reason_of(&lab.preview_ok(3, &big_source)),
+        &PreviewUnavailable::LimitExceeded {
+            kind: marduk_workspace::LimitKindDto::ImageBytes,
+        }
+    );
+
+    // A valid 2048x2048 BC1 decode whose normalized PNG cannot fit the
+    // encoded budget is refused, not returned in part.
+    assert_eq!(
+        Lab::reason_of(&lab.preview_ok(4, &noisy)),
+        &PreviewUnavailable::LimitExceeded {
+            kind: marduk_workspace::LimitKindDto::PreviewBytes,
+        }
+    );
+}
+
+#[test]
+fn packed_image_previews_bind_the_admitted_archive_member() {
+    let mut lab = Lab::with_images();
+    let packed = lab.images().packed_png.clone();
+    let huge = lab.images().packed_huge.clone();
+
+    let preview = lab.preview_ok(1, &packed);
+    let (mime, width, height, bytes) = Lab::image_of(&preview);
+    assert_eq!(mime, "image/png");
+    assert_eq!((width, height), (4, 3));
+    assert_eq!(
+        image::load_from_memory(&bytes)
+            .unwrap()
+            .to_rgba8()
+            .get_pixel(0, 0)
+            .0,
+        [255, 0, 0, 255]
+    );
+
+    // One packed member over the source budget is refused, and the archive
+    // itself is still the only origin.
+    assert_eq!(
+        Lab::reason_of(&lab.preview_ok(2, &huge)),
+        &PreviewUnavailable::LimitExceeded {
+            kind: marduk_workspace::LimitKindDto::ImageBytes,
+        }
+    );
+
+    let absent = FileOriginDto::Archive {
+        member_id: match &packed {
+            FileOriginDto::Archive { member_id, .. } => member_id.clone(),
+            other => panic!("not an archive origin: {other:?}"),
+        },
+        mod_id: match &packed {
+            FileOriginDto::Archive { mod_id, .. } => mod_id.clone(),
+            other => panic!("not an archive origin: {other:?}"),
+        },
+        archive: Target {
+            role: Role::Data,
+            path: IMAGE_ZIP_PATH.to_owned(),
+        },
+        entry: "textures/preview/absent.png".to_owned(),
+    };
+    assert_eq!(
+        Lab::reason_of(&lab.preview_ok(3, &absent)),
+        &PreviewUnavailable::WrongMember
+    );
+
+    fs::remove_file(lab.data_path(IMAGE_ZIP_PATH)).unwrap();
+    assert_eq!(
+        Lab::reason_of(&lab.preview_ok(4, &packed)),
+        &PreviewUnavailable::Missing
+    );
+}
+
+#[test]
+fn superseded_image_preview_refuses_before_any_decode() {
+    let mut lab = Lab::with_images();
+    let origin = lab.images().png.clone();
+    let file = Lab::mod_file_of(&origin);
+    assert_eq!(Lab::image_of(&lab.preview_ok(1, &origin)).0, "image/png");
+
+    // Replace the reviewed origin's bytes with a malformed PNG after the
+    // generation was answered: the replay is refused before it can decode.
+    let path = lab
+        .fixture
+        .app
+        .join("mods")
+        .join(&file.mod_id)
+        .join(&file.source);
+    let mut corrupted = b"\x89PNG\r\n\x1a\n".to_vec();
+    corrupted.resize(64, 0xff);
+    fs::write(&path, &corrupted).unwrap();
+
+    refusal(lab.preview(1, &origin), Code::StalePlan);
+    refusal(lab.preview(0, &origin), Code::InvalidRequest);
+    assert_eq!(
+        read(&path),
+        corrupted,
+        "a preview never rewrites its source"
+    );
+
+    // A fresh generation reads the new bytes and reports them as corrupt.
+    assert_eq!(
+        Lab::reason_of(&lab.preview_ok(2, &origin)),
+        &PreviewUnavailable::Corrupt
+    );
+
+    let view = ok(
+        &mut lab.fixture.workspace,
+        "profile_view",
+        json!({ "profileId": lab.profile }),
+    );
+    expect_ok(lab.fixture.workspace.dispatch(Request::edit_modlist(
+        &lab.profile,
+        view["modlistAt"].as_str().unwrap(),
+        json!({ "kind": "set_enabled", "memberIds": [file.member_id], "enabled": false }),
+    )));
+    refusal(lab.preview(3, &origin), Code::StalePlan);
+}
+
+#[test]
+fn image_preview_reports_missing_and_never_writes_the_source() {
+    let mut lab = Lab::with_images();
+    let origin = lab.images().dds.clone();
+    let file = Lab::mod_file_of(&origin);
+    let before = lab.origin_bytes(&file);
+    assert_eq!(Lab::image_of(&lab.preview_ok(1, &origin)).0, "image/png");
+    assert_eq!(
+        lab.origin_bytes(&file),
+        before,
+        "the DDS source is unchanged"
+    );
+
+    let path = lab
+        .fixture
+        .app
+        .join("mods")
+        .join(&file.mod_id)
+        .join(&file.source);
+    fs::remove_file(&path).unwrap();
+    assert_eq!(
+        Lab::reason_of(&lab.preview_ok(2, &origin)),
+        &PreviewUnavailable::Missing
     );
 }

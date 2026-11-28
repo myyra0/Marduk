@@ -64,13 +64,15 @@ const REASONS: [ReasonDto; 7] = [
     ReasonDto::Configuration,
 ];
 
-const LIMIT_KINDS: [LimitKindDto; 6] = [
+const LIMIT_KINDS: [LimitKindDto; 8] = [
     LimitKindDto::ArchiveBytes,
     LimitKindDto::DirectoryBytes,
     LimitKindDto::Entries,
     LimitKindDto::FileBytes,
     LimitKindDto::TotalBytes,
     LimitKindDto::DecoderMemory,
+    LimitKindDto::ImageBytes,
+    LimitKindDto::PreviewBytes,
 ];
 
 const QUARANTINE_REASONS: [QuarantineReason; 4] = [
