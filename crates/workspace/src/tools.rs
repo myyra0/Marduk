@@ -19,10 +19,11 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
 use marduk_core::ids::{ProfileId, ProfileRevision};
-use marduk_core::root_identity::{Fingerprint, NativeIdentity, RootIdentity};
+use marduk_core::root_identity::{Fingerprint, GameLayout, NativeIdentity, RootIdentity};
 use marduk_core::targets::RelativePath;
 use marduk_games::tools::xedit;
 use marduk_platform::process::{ToolRun, ToolRunError, run_tool};
+use marduk_storage::operation_journal::SelectedInstallation;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -175,7 +176,7 @@ impl Workspace {
             .ok_or_else(|| WireError::new(Code::MissingPrerequisite))?;
 
         let layout = game(&selected.game_key)?.layout;
-        let data_root = data_root_spelling(&selected.locator, layout.data, &selected.data)
+        let data_root = bound_data_root(&selected, &layout)
             .ok_or_else(|| WireError::new(Code::MissingPrerequisite))?;
         let marker =
             RelativePath::parse(&args.marker).map_err(|_| WireError::new(Code::InvalidPath))?;
@@ -296,16 +297,9 @@ impl Workspace {
             return Err(WireError::new(Code::StalePlan));
         }
         // Re-prove the recorded installation/data pair through live handles.
-        // A replaced or redirected Data root is a stale review.
-        marduk_platform::reopen_installation(
-            &selected.locator,
-            &layout,
-            &selected.installation,
-            &selected.data,
-        )
-        .map_err(|_| WireError::new(Code::StalePlan))?;
-        let data_root = data_root_spelling(&selected.locator, layout.data, &selected.data)
-            .ok_or_else(|| WireError::new(Code::StalePlan))?;
+        // A replaced, redirected or ambiguous Data root is a stale review.
+        let data_root =
+            bound_data_root(&selected, &layout).ok_or_else(|| WireError::new(Code::StalePlan))?;
         if Path::new(&stored.plan.data_root) != data_root {
             return Err(WireError::new(Code::StalePlan));
         }
@@ -535,6 +529,21 @@ fn marker_fingerprint(path: &Path) -> Result<Fingerprint, WireError> {
     }
     marduk_platform::effects::observe_external_file(path)
         .map_err(|_| WireError::new(Code::MissingPrerequisite))
+}
+
+/// Reopen the recorded installation/data pair and resolve the Data spelling
+/// through that binding. A platform that refuses the pair (a missing, moved or
+/// substituted root, or ambiguous case-insensitive cognates) yields nothing, so
+/// Preview reports a prerequisite and Apply reports a stale plan.
+fn bound_data_root(selected: &SelectedInstallation, layout: &GameLayout) -> Option<PathBuf> {
+    marduk_platform::reopen_installation(
+        &selected.locator,
+        layout,
+        &selected.installation,
+        &selected.data,
+    )
+    .ok()?;
+    data_root_spelling(&selected.locator, layout.data, &selected.data)
 }
 
 /// The on-disk spelling of the bound Data directory. The layout name is only a

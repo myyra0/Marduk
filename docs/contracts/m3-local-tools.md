@@ -44,15 +44,17 @@ marker in a subdirectory is a different file.
 ## Data root spelling
 
 The game layout supplies a case-insensitive Data name hint (for example `Data`),
-not a pathname to concatenate. Preview and Apply list the bound installation
-directory and accept only the entry whose name equals the hint
+not a pathname to concatenate. Preview and Apply both reopen the recorded
+installation/data pair through the platform binding and then list the bound
+installation directory, accepting only the entry whose name equals the hint
 case-insensitively and whose directory identity equals the verified `data`
-identity from the installation binding. The resolved on-disk spelling is what
-`dataRoot` reports and what the marker and staging paths are built from, so an
-installation whose direct Data directory is named `data` on a case-sensitive
-volume works without renaming it. No match is `MissingPrerequisite` at Preview
-and `StalePlan` at Apply; two matching entries with the same identity are
-ambiguous and refused the same way.
+identity from that binding. The resolved on-disk spelling is what `dataRoot`
+reports and what the marker and staging paths are built from, so an installation
+whose direct Data directory is named `data` on a case-sensitive volume works
+without renaming it. A pair the binding refuses, or no matching entry, is
+`MissingPrerequisite` at Preview and `StalePlan` at Apply. Two case-insensitive
+cognates are ambiguous even when only one carries the verified identity, because
+the binding refuses the pair; they are refused the same way.
 
 ## Staging limits publication, not the trusted tool
 
@@ -140,14 +142,17 @@ under the installation Data root.
 8. Only that artifact is published to `outputRoot` through the checked effect
    path: copy to a unique staging name, verify the copied length and digest,
    then publish without replacing an existing name unless `replace` was
-   reviewed, and reread the destination. Every other file the tool wrote stays
-   in the discarded staging view.
+   reviewed, and reread the destination. Marduk copies and publishes no other
+   file; anything else in the staging view is discarded with it. The trusted
+   tool can still write outside the view, including when the run succeeds.
 9. The staging directory is removed. A failure to remove it after a verified
    publication is reported as `stagingRemoved: false`; it does not turn a
    complete publication into a failure.
 
-The reviewed executable, the installation Data root and every other generated
-destination are unchanged by a successful run.
+On a successful run, Marduk's own effects leave the reviewed executable, the
+installation Data root and every other generated destination unchanged. The
+trusted tool runs with the user's permissions and may write those or any other
+file the user can, even when it exits zero and the artifact is published.
 
 ## Collision at review and at publication
 
