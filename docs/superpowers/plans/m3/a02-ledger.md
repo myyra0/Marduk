@@ -5,7 +5,7 @@ Progress, rulings and residuals only. Proof lives in the frozen tests.
 | Task | Status | Predecessor | Oracle | Worker | Verification |
 |---|---|---|---|---|---|
 | A02.1 framing | Accepted at `17c143e` (`1717773` freeze, `0af2c46` serve, `17c143e` bounds clarification) | — | `crates/cli/tests/headless.rs` sha256 `08539846…` | `opencode-go/deepseek-v4.1-flash#high` | `--test headless` 6 green; `cargo fmt` clean |
-| A02.2 end-to-end | Oracle frozen; implementation pending, 1 assertion-red | A02.1 accepted | `crates/cli/tests/stdio.rs` sha256 `26c87b78…`; `crates/cli/tests/support/mod.rs` sha256 `e01e0331…` | Planner `opencode-go/deepseek-v4.1-flash#high`; implementer assigned by the orchestrator under the model table | `--test stdio` 7 passed / 1 failed; `--test headless` 6 green; `--test workflow` 20 green; `cargo fmt --all -- --check` clean |
+| A02.2 end-to-end | Implemented, review pending | A02.1 accepted | `crates/cli/tests/stdio.rs` sha256 `26c87b78…`; `crates/cli/tests/support/mod.rs` sha256 `e01e0331…` | `opencode-go/deepseek-v4.1-flash#high` | `--test stdio` 8 green; `--test headless` 6 green; `--test workflow` 20 green; `--test recovery_route` 8 green / 2 ignored; `--test native_deployment` 11 green with `--ignored` on the `/tmp/opencode` lane; full `cargo test --locked --no-fail-fast` green; `cargo fmt --all -- --check` clean |
 
 The A02.1 serving surface is already committed, so the end-to-end witnesses
 mostly confirm it rather than exercising a stub. The one red case is the
@@ -45,7 +45,7 @@ move the oracle.
 | Case | State |
 |---|---|
 | `stdio_never_dispatches_invalid_frames` | green — 15 invalid variants (blank, whitespace, malformed, version, missing key, numeric id, over-long id, trailing tokens, duplicate `v`/`id`/`request`, non-object request, extra key, depth 65, invalid UTF-8) each get one framed `InvalidRequest`; a following valid frame dispatches and observes the unchanged profile; the terminal over-cap line is answered once; 16 stderr diagnostics, stdout JSON only; profile files and game fingerprint unchanged |
-| `stdio_reconnect_observes_without_reapplying_claimed_plan` | **red** — new session `status` agrees on installation, profile id, revision and `activeGenerationId`, and does not resend `deploy_apply`; the reconnected `operation` result differs from the claiming apply result |
+| `stdio_reconnect_observes_without_reapplying_claimed_plan` | green — new session `status` agrees on installation, profile id, revision and `activeGenerationId`, and does not resend `deploy_apply`; the reconnected `operation` result is byte-identical to the claiming apply result (including `retainedFiles`), and so is the direct CLI's |
 | `stdio_and_cli_return_same_profile_effect` | green — identical fixtures; `import_preview` and `import_apply` through stdio return byte-identical responses to the direct CLI, the same 64-hex revision, and identical `profiles/1` and `mods/1` bytes; the game tree is unchanged |
 | `stdio_invalid_frame_leaves_the_stream_aligned` | green — malformed frame then depth-64 frame (framing accepts it: id preserved; workspace refuses its placeholder args) and a 128-byte id frame that dispatches |
 | `stdio_rejects_invalid_utf8_then_serves_the_next_frame` | green — invalid UTF-8 line rejected, next valid frame dispatches, one stderr diagnostic |
@@ -53,7 +53,7 @@ move the oracle.
 | `stdio_rejects_an_unterminated_final_line` | green — parked `create_profile` without its newline is answered `InvalidRequest`, exits 0, and creates no profile |
 | `stdio_writer_failure_does_not_retry_the_frame` | green — closed stdout ends the session nonzero; the accepted `create_profile` ran exactly once |
 
-## Red at freeze
+## Red at freeze (resolved)
 
 `crates/cli/tests/stdio.rs:342` in
 `stdio_reconnect_observes_without_reapplying_claimed_plan`:
@@ -73,6 +73,12 @@ move the oracle.
   recorded operation-owned locations. Removing the report from apply is not a
   fix: the retained original must stay visible. This is a workspace change
   owned by the implementer, not a CLI framing change.
+
+Resolved: `Workspace::recorded_operation` rebuilds the report from the journal
+steps and the operation-owned slot layout (`effects/ops/<operation>/<ordinal>/
+<forward|undo>/<slot>`), and both `operation` and a replayed `deploy_apply`
+claim return it. Apply keeps its live port for the location, so its bytes are
+unchanged.
 
 ## Pre-session limitation
 
@@ -103,5 +109,13 @@ with its own oracle.
 - No launch/poll/cancel, batch, event stream or daemon case. Writer-failure
   dispatch count is asserted here through the created profile; the exact
   in-process dispatch count remains the A02.1 witness.
-- The reconnected `operation` receipt also omits launch `captures` by the same
-  read-path shape; the frozen red covers the deploy `retainedFiles` instance.
+- The reconnected `operation` receipt now reports the journaled save-back
+  `captures`; private-view launch captures are read through the outputs route
+  and are not part of the operation receipt.
+- The reconnect receipt skips retained entries whose step root is
+  `PluginSettings` or `GameIni`: their slots live beside the settings root,
+  which the read path cannot prove without the live binding, so it reports no
+  path rather than inventing one. Apply still reports them.
+- Retained paths are derived from the app data root. If that root is reached
+  through a symlink, the read path can spell a slot differently from the live
+  port's resolved spelling while naming the same object.

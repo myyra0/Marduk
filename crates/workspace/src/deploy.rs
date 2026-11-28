@@ -10,7 +10,7 @@ use marduk_core::deployment::{
     OperationStatus, Phase, PlanId, PreState, StepEvent,
 };
 use marduk_core::ids::{ProfileId, ProfileRevision};
-use marduk_core::recovery::{BackupSlot, CopyEffects, Journal, StepDirection};
+use marduk_core::recovery::{CopyEffects, Journal};
 use marduk_core::resolve::{ResolvedFiles, ReviewedRoute, RouteReason};
 use marduk_core::root_identity::{NativeIdentity, RootIdentity};
 use marduk_core::targets::{RootRole, TargetFile};
@@ -21,14 +21,13 @@ use marduk_platform::{DeploymentOwner, InstallationBinding};
 use marduk_storage::native_effects::{NativeEffects, inspect_installation_target};
 use marduk_storage::operation_journal::SelectedInstallation;
 
-use super::installations::{operation, snapshot_dto};
+use super::installations::{operation, retained_receipts, snapshot_dto};
 use super::settings::full_settings_unsupported;
 use super::{
-    Availability, AvailabilitySet, CaptureView, Code, DeploymentInfo, Direction, Installation,
-    ModeMatrix, Operation, Preview, PreviewFile, PreviewSetting, Progress, ProgressFeed,
-    RestoreResult, RetainedFile, Role, Slot, Target, WireError, Workspace, WorkspaceStatus,
-    decimal, deploy_error, game, hex, host_modes, host_platform, import_error, label,
-    physical_unsupported, root_error, unsupported_effect,
+    Availability, AvailabilitySet, CaptureView, Code, DeploymentInfo, Installation, ModeMatrix,
+    Operation, Preview, PreviewFile, PreviewSetting, Progress, ProgressFeed, RestoreResult, Role,
+    Target, WireError, Workspace, WorkspaceStatus, decimal, deploy_error, game, hex, host_modes,
+    host_platform, import_error, label, physical_unsupported, root_error, unsupported_effect,
 };
 
 pub(crate) fn library_routes(resolved: &ResolvedFiles) -> (Vec<TargetFile>, Vec<ReviewedRoute>) {
@@ -470,7 +469,7 @@ impl Workspace {
             if let Some(event) = StepEvent::terminal(&status) {
                 feed.emit(event);
             }
-            return Ok(operation(status));
+            return self.recorded_operation(status);
         }
         if let Some(error) = &self.file_edit_error {
             return Err(error.clone());
@@ -929,42 +928,10 @@ impl Workspace {
         let Ok(steps) = self.journal.steps(id) else {
             return Ok(dto);
         };
-        for retained in &status.retained {
-            let row = steps
-                .iter()
-                .find(|row| row.prepared.ordinal == retained.ordinal());
-            let Some(row) = row else {
-                continue;
-            };
-            let step = match retained.direction() {
-                StepDirection::Forward => &row.prepared,
-                StepDirection::Undo => match &row.undo {
-                    Some(undo) => undo,
-                    None => continue,
-                },
-            };
-            let role = Role::of(step.spec.target.target.root)?;
-            let Some(path) = port.retained_location(step, *retained) else {
-                continue;
-            };
-            dto.retained_files.push(RetainedFile {
-                operation_id: decimal(id.get()),
-                ordinal: retained.ordinal(),
-                direction: match retained.direction() {
-                    StepDirection::Forward => Direction::Forward,
-                    StepDirection::Undo => Direction::Undo,
-                },
-                slot: match retained.slot() {
-                    BackupSlot::Original => Slot::Original,
-                    BackupSlot::Step => Slot::Step,
-                    BackupSlot::Displaced => Slot::Displaced,
-                    BackupSlot::AlternateDisplaced => Slot::Alternate,
-                    BackupSlot::StageDisplaced => Slot::Stage,
-                },
-                role,
-                path: path.display().to_string(),
-            });
-        }
+        dto.retained_files = retained_receipts(id, &status.retained, &steps, |step, at| {
+            let path = port.retained_location(step, at)?;
+            Some((Role::of(step.spec.target.target.root).ok()?, path))
+        });
         dto.captures = self.capture_views(id)?;
         Ok(dto)
     }

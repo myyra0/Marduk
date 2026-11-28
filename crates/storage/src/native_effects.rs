@@ -230,6 +230,51 @@ pub fn inspect_installation_target(
     }
 }
 
+/// The operation-owned directory beneath an effects root. One spelling for the
+/// live adapter and for readers that only have the app data root.
+fn operation_dir(
+    effects: &Path,
+    operation: u64,
+    ordinal: u32,
+    direction: StepDirection,
+) -> PathBuf {
+    effects
+        .join("ops")
+        .join(operation.to_string())
+        .join(ordinal.to_string())
+        .join(match direction {
+            StepDirection::Forward => "forward",
+            StepDirection::Undo => "undo",
+        })
+}
+
+/// The operation-owned location of one retained slot for a data or game-root
+/// step, read from the app data root alone.
+///
+/// It mirrors what a live adapter reports for the same slot: a `displaced` slot
+/// falls back to `stage`, and an absent artifact is not a receipt. Settings
+/// roles keep their slots beside the settings root, so callers must not pass
+/// them here.
+pub fn retained_slot_path(app_data: &Path, at: BackupRef) -> Option<PathBuf> {
+    let directory = operation_dir(
+        &app_data.join("effects"),
+        at.operation().get(),
+        at.ordinal(),
+        at.direction(),
+    );
+    let slot = |name: &str| {
+        let path = directory.join(name);
+        fs::symlink_metadata(&path).ok().map(|_| path)
+    };
+    match at.slot() {
+        BackupSlot::Original => slot("original"),
+        BackupSlot::Step => slot("step"),
+        BackupSlot::AlternateDisplaced => slot("alternate"),
+        BackupSlot::StageDisplaced => slot("stage"),
+        BackupSlot::Displaced => slot("displaced").or_else(|| slot("stage")),
+    }
+}
+
 impl NativeEffects {
     /// Bind the selected installation and prepare the app-owned effect area.
     ///
@@ -377,14 +422,7 @@ impl NativeEffects {
     }
 
     fn op_dir(&self, operation: u64, ordinal: u32, direction: StepDirection) -> PathBuf {
-        self.private
-            .join("ops")
-            .join(operation.to_string())
-            .join(ordinal.to_string())
-            .join(match direction {
-                StepDirection::Forward => "forward",
-                StepDirection::Undo => "undo",
-            })
+        operation_dir(&self.private, operation, ordinal, direction)
     }
 
     /// Create the operation directory through the pinned `effects` handle and

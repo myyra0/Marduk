@@ -6,12 +6,14 @@ use std::io;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
-use marduk_core::deployment::{OperationKind, OperationStatus, Phase};
+use marduk_core::deployment::{OperationId, OperationKind, OperationStatus, Phase};
 use marduk_core::ids::{MemberId, ProfileId};
 use marduk_core::import::{
     BeginImport, ImportError, ImportId, ImportMapping, ImportTarget, NamedProfile, PreparedImport,
 };
-use marduk_core::recovery::{BackupRef, BackupSlot, Journal, StepDirection};
+use marduk_core::recovery::{
+    BackupRef, BackupSlot, Journal, PreparedStep, StepDirection, StepRecord,
+};
 use marduk_core::root_identity::RootIdentity;
 use marduk_core::targets::RelativePath;
 use marduk_games::{DEFAULT_GAME_KEY, GameDefinition};
@@ -26,9 +28,9 @@ use super::{
     InstallationIssue, InstallationScan, Kind, ListedInstallation, Member, Operation,
     OperationArgs, Prepared, Purpose, QuarantinedLeftover, Reconciliation, ReconfigureKind,
     ReconfigureManifest, ReconfigurePreview, ReconfigureResult, ReinstallPreviewArgs, Retained,
-    Role, ScanIssueKind, Selection, SelectionId, Slot, Snapshot, Source, Target, WireError,
-    Workspace, decimal, deploy_error, game, hex, import_error, io_error, label, parse_id,
-    parse_revision, root_error,
+    RetainedFile, Role, ScanIssueKind, Selection, SelectionId, Slot, Snapshot, Source, Target,
+    WireError, Workspace, decimal, deploy_error, game, hex, import_error, io_error, label,
+    parse_id, parse_revision, root_error,
 };
 
 /// One reviewed installation change. `at` is the recorded binding revision the
@@ -1007,12 +1009,34 @@ impl Workspace {
     }
 
     pub(crate) fn operation(&mut self, args: OperationArgs) -> Result<Operation, WireError> {
-        let id = marduk_core::deployment::OperationId::try_from_u64(parse_id(&args.operation_id)?)
+        let id = OperationId::try_from_u64(parse_id(&args.operation_id)?)
             .map_err(|_| WireError::new(Code::InvalidRequest))?;
         let status = Journal::status(&mut self.journal, id)
             .map_err(deploy_error)?
             .ok_or_else(|| WireError::new(Code::UnknownOperation))?;
+        self.recorded_operation(status)
+    }
+
+    /// Rebuild the client report for a recorded operation from the journal
+    /// alone. Apply and a reconnected reader share this shape, so the retained
+    /// receipt survives a lost response.
+    pub(crate) fn recorded_operation(
+        &mut self,
+        status: OperationStatus,
+    ) -> Result<Operation, WireError> {
+        let id = status.id;
+        let steps = self.journal.steps(id).unwrap_or_default();
+        let receipts = retained_receipts(id, &status.retained, &steps, |step, at| {
+            // Settings slots live beside their settings root, which this read
+            // path cannot prove, so they are not reported here.
+            if step.spec.target.target.root.is_settings() {
+                return None;
+            }
+            let path = marduk_storage::native_effects::retained_slot_path(&self.app_data, at)?;
+            Some((Role::of(step.spec.target.target.root).ok()?, path))
+        });
         let mut dto = operation(status);
+        dto.retained_files = receipts;
         dto.captures = self.capture_views(id)?;
         Ok(dto)
     }
@@ -1127,23 +1151,70 @@ pub(crate) fn operation(status: OperationStatus) -> Operation {
     }
 }
 
+/// One receipt row per retained slot: the role comes from the step that owns
+/// the slot and `locate` supplies its operation-owned location. A slot whose
+/// step or location is not resolvable is not reported, so the caller never
+/// invents a path.
+pub(crate) fn retained_receipts(
+    operation: OperationId,
+    retained: &[BackupRef],
+    steps: &[StepRecord],
+    mut locate: impl FnMut(&PreparedStep, BackupRef) -> Option<(Role, PathBuf)>,
+) -> Vec<RetainedFile> {
+    let mut files = Vec::new();
+    for at in retained {
+        let Some(row) = steps
+            .iter()
+            .find(|row| row.prepared.ordinal == at.ordinal())
+        else {
+            continue;
+        };
+        let step = match at.direction() {
+            StepDirection::Forward => &row.prepared,
+            StepDirection::Undo => match &row.undo {
+                Some(undo) => undo,
+                None => continue,
+            },
+        };
+        let Some((role, path)) = locate(step, *at) else {
+            continue;
+        };
+        files.push(RetainedFile {
+            operation_id: decimal(operation.get()),
+            ordinal: at.ordinal(),
+            direction: direction_dto(at.direction()),
+            slot: slot_dto(at.slot()),
+            role,
+            path: path.display().to_string(),
+        });
+    }
+    files
+}
+
 pub(crate) fn retained(retained: BackupRef) -> Option<Retained> {
-    let slot = match retained.slot() {
+    Some(Retained {
+        operation_id: decimal(retained.operation().get()),
+        ordinal: retained.ordinal(),
+        direction: direction_dto(retained.direction()),
+        slot: slot_dto(retained.slot()),
+    })
+}
+
+fn direction_dto(direction: StepDirection) -> Direction {
+    match direction {
+        StepDirection::Forward => Direction::Forward,
+        StepDirection::Undo => Direction::Undo,
+    }
+}
+
+fn slot_dto(slot: BackupSlot) -> Slot {
+    match slot {
         BackupSlot::Original => Slot::Original,
         BackupSlot::Step => Slot::Step,
         BackupSlot::Displaced => Slot::Displaced,
         BackupSlot::AlternateDisplaced => Slot::Alternate,
         BackupSlot::StageDisplaced => Slot::Stage,
-    };
-    Some(Retained {
-        operation_id: decimal(retained.operation().get()),
-        ordinal: retained.ordinal(),
-        direction: match retained.direction() {
-            StepDirection::Forward => Direction::Forward,
-            StepDirection::Undo => Direction::Undo,
-        },
-        slot,
-    })
+    }
 }
 
 fn phase(phase: Phase) -> &'static str {
