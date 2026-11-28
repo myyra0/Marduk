@@ -7,7 +7,7 @@ capability availability is not claimed here.
 |---|---|---|---|---|---|
 | D01.1 | Accepted (`194f172`; DeepSeek part review no blockers) | `8c491a0` | `0c014cd` `test: freeze local save locations` sha256 `44949082…`; `crates/games/tests/saves.rs` | `opencode-go/deepseek-v4.1-flash#high` | saves 6/6, skyrim_se 2/2, settings_binding 2/2; full suite 838+ green |
 | D01.2 | Accepted (`fd49837`, `6a6b34b`; DeepSeek part review accept, accepted with the residuals below) | D01.1 | `crates/workspace/tests/isolated_saves.rs` sha256 frozen `dc97f0a8…`, post-fix `746bed9f…`; `crates/workspace/tests/recovery_route.rs` sha256 `43ed2cd8…` | `opencode-go/deepseek-v4.1-flash#high` | schema v14; `isolated_saves` 14/14, `recovery_route` 8 passed/2 ignored; full suite `cargo test --locked --no-fail-fast` 858 passed/0 failed/89 ignored; `cargo fmt --all -- --check` clean |
-| D01.3 | Implemented (`8c51073` oracle, `3d681fd` screen, `7b9fb3d` root seam, `fix: derive desktop save roots and keep retries`); independent review pending | D01.2 | `crates/workspace/tests/isolated_saves.rs` sha256 `80176e6d…`; `app/src/desktop/screens/SavesScreen.test.tsx` sha256 `37ecdd40…` | `opencode-go/deepseek-v4.1-flash#high` | `isolated_saves` 15/15, `recovery_route` 8 passed/2 ignored; `tsc` clean; targeted app 96/96; full app 258/258; Tauri 8/8; `cargo fmt --all -- --check` clean |
+| D01.3 | Implemented (`8c51073` oracle, `3d681fd` screen, `7b9fb3d` root seam, `fix: derive desktop save roots and keep retries`, `fix: never guess a save root for a Windows target`); independent review pending | D01.2 | `crates/workspace/tests/isolated_saves.rs` sha256 `80176e6d…`; `app/src/desktop/screens/SavesScreen.test.tsx` sha256 `37ecdd40…` | `opencode-go/deepseek-v4.1-flash#high` | `isolated_saves` 15/15, `recovery_route` 8 passed/2 ignored; platform `steam::tests` 2/2, `settings_binding` 2/2; `tsc` clean; targeted app 8/8; full app 258/258; Tauri 8/8; `cargo fmt --all -- --check` clean |
 
 ## Frozen interface
 
@@ -174,15 +174,24 @@ the existing file-edit cut pattern. The live failure seam is
   platform helper returns `(native, prefix)`: Linux with a Windows target and a
   recorded `steamapps` yields prefix Documents under
   `compatdata/<app_id>/pfx/drive_c/users/steamuser/Documents` and no native root;
-  Windows yields the known-folder Documents root; every other route yields the
-  host's native Documents root. The proof seam is inert in production and
-  carries no authority; discovery still creates nothing and an absent root is
+  a Windows target with no recorded `steamapps` yields `(None, None)`, because
+  the host's own Documents folder is not the Windows user's and is never
+  substituted; Windows yields the known-folder Documents root; a native Linux
+  target yields the host's Documents root. The proof seam is inert in production
+  and carries no authority; discovery still creates nothing and an absent root is
   reported `Missing`.
+- No-guess rule witness: `crates/platform/src/steam.rs` unit tests assert the
+  Windows-target prefix path, `(None, None)` without a recorded library, and the
+  native route's empty prefix without reading `HOME`; the home-to-Documents
+  mapping is witnessed through `host_documents` instead.
 - Desktop retry: an Apply error keeps the reviewed plan rendered and Apply
   enabled; the review clears only when every returned outcome is `applied`.
   Preview responses carry a request token and are ignored after any input,
   location or scope change; review/apply inputs and the store or refresh
-  controls are disabled while a request is in flight.
+  controls are disabled while a request is in flight. The frozen
+  `SavesScreen.test.tsx` oracle stays at sha256 `37ecdd40…`: its failed-apply case
+  already asserts the review region survives, and a `cleanup_pending` review
+  assertion cannot be added without changing the pinned oracle.
 - DeepSeek review: an independent reviewer could not be dispatched from this
   implementation session (nested subagent depth limit), so this row is not
   accepted here; the orchestrator's independent DeepSeek pass remains required.
@@ -202,6 +211,10 @@ Residuals for D01.3:
   records it.
 - The profile `Saves` root stays `Missing` and is not created by any read; it
   remains absent until a write path creates it.
+- A Windows-target installation with no recorded `steamapps` library has no
+  derivable save root, so its native and prefix locations both stay `Missing`
+  until the installation records the owning library. This is deliberate: the
+  host Documents folder is never offered as the Windows user's.
 
 ## Dependency decision
 

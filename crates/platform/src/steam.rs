@@ -208,10 +208,12 @@ pub fn plugin_settings_path(
 
 /// The Documents roots a host offers for one reviewed installation.
 ///
-/// Returns `(native, prefix)`. On Linux a Windows target with a recorded
-/// `steamapps` library reads the game's Proton prefix Documents and has no host
-/// native root; every other route resolves the host's own Documents folder and
-/// no prefix. Nothing is created, and a root the host cannot name stays `None`.
+/// Returns `(native, prefix)`. On Linux a Windows target reads the game's
+/// Proton prefix Documents and has no host native root; without a recorded
+/// `steamapps` library it names no root at all, because the host's own
+/// Documents folder is not the Windows user's. A native Linux target resolves
+/// the host's Documents folder and no prefix. Nothing is created, and a root
+/// the host cannot name stays `None`.
 pub fn save_document_roots(
     steamapps: Option<&Path>,
     app_id: u32,
@@ -226,18 +228,30 @@ fn platform_documents(
     app_id: u32,
     windows_target: bool,
 ) -> (Option<PathBuf>, Option<PathBuf>) {
-    if windows_target && let Some(steamapps) = steamapps {
+    if windows_target {
+        let Some(steamapps) = steamapps else {
+            // The host's Documents folder belongs to the Linux user, not the
+            // Windows user the executable runs as.
+            return (None, None);
+        };
         let user = steamapps
             .join("compatdata")
             .join(app_id.to_string())
             .join("pfx/drive_c/users/steamuser");
         return (None, Some(user.join("Documents")));
     }
-    let native = std::env::var_os("HOME")
-        .map(PathBuf::from)
-        .filter(|home| home.is_absolute())
-        .map(|home| home.join("Documents"));
-    (native, None)
+    (
+        host_documents(std::env::var_os("HOME").map(PathBuf::from)),
+        None,
+    )
+}
+
+/// The Documents root named by one host home directory. A relative home names
+/// nothing.
+#[cfg(target_os = "linux")]
+fn host_documents(home: Option<PathBuf>) -> Option<PathBuf> {
+    home.filter(|home| home.is_absolute())
+        .map(|home| home.join("Documents"))
 }
 
 #[cfg(windows)]
@@ -1331,5 +1345,40 @@ fn push_unique_path(paths: &mut Vec<PathBuf>, path: &Path) {
 fn push_existing(paths: &mut Vec<PathBuf>, path: &Path) {
     if path.is_dir() {
         push_unique_path(paths, path);
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn windows_target_names_only_the_proton_prefix_documents() {
+        let library = Path::new("/games/SteamLibrary");
+        let prefix = PathBuf::from(
+            "/games/SteamLibrary/compatdata/489830/pfx/drive_c/users/steamuser/Documents",
+        );
+        assert_eq!(
+            platform_documents(Some(library), 489830, true),
+            (None, Some(prefix))
+        );
+
+        // No recorded library means no prefix. The host's Documents folder is
+        // never substituted for the Windows user's.
+        assert_eq!(platform_documents(None, 489830, true), (None, None));
+    }
+
+    #[test]
+    fn native_target_names_a_documents_root_and_no_prefix() {
+        let library = Path::new("/games/SteamLibrary");
+        let (_, prefix) = platform_documents(Some(library), 489830, false);
+        assert_eq!(prefix, None);
+        // The native value comes from the live environment, so the mapping is
+        // witnessed directly instead of by reading HOME.
+        assert_eq!(
+            host_documents(Some(PathBuf::from("/home/tester"))),
+            Some(PathBuf::from("/home/tester/Documents"))
+        );
+        assert_eq!(host_documents(Some(PathBuf::from("relative"))), None);
     }
 }
