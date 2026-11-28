@@ -52,6 +52,10 @@ fn main() {
             "installer_preview",
             "installer_apply",
             "installer_close",
+            "save_locations",
+            "save_entries",
+            "save_change_preview",
+            "save_change_apply",
         ]),
     ))
     .expect("failed to run the Tauri build script");

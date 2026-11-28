@@ -40,6 +40,10 @@ import {
   parseRecover,
   parseRemovedProfile,
   parseRestoreResult,
+  parseSaveChangeApplied,
+  parseSaveChangePreview,
+  parseSaveEntriesView,
+  parseSaveLocationsView,
   parseSelection,
   parseSnapshot,
   parseWorkspaceStatus,
@@ -150,6 +154,10 @@ export const COMMANDS = [
   'installer_preview',
   'installer_apply',
   'installer_close',
+  'save_locations',
+  'save_entries',
+  'save_change_preview',
+  'save_change_apply',
 ] as const;
 
 export type Command = (typeof COMMANDS)[number];
@@ -308,7 +316,7 @@ export interface WorkspaceTransport {
   ): Promise<Envelope<InstallerPreview>>;
   installerApply(planId: Id): Promise<Envelope<InstallerApply>>;
   installerClose(sessionId: Id, at: Revision): Promise<Envelope<InstallerClosed>>;
-  /** Typed save seam; the Tauri command bindings are added with the UI wiring. */
+  /** Reviewed save inventory and local Copy/Move/Remove. */
   saveLocations?(scope: SaveScope): Promise<Envelope<SaveLocationsView>>;
   saveEntries?(scope: SaveScope, location: string): Promise<Envelope<SaveEntriesView>>;
   saveChangePreview?(
@@ -534,6 +542,22 @@ export function createTauriTransport(
       request('installer_apply', { planId }, parseInstallerApply),
     installerClose: (sessionId, at) =>
       request('installer_close', { sessionId, at }, parseInstallerClosed),
+    saveLocations: (scope) =>
+      request('save_locations', { scope }, parseSaveLocationsView),
+    saveEntries: (scope, location) =>
+      request('save_entries', { scope, location }, parseSaveEntriesView),
+    saveChangePreview: (scope, changes) =>
+      request(
+        'save_change_preview',
+        { scope, changes: [...changes] },
+        parseSaveChangePreview,
+      ),
+    saveChangeApply: (installationId, planId) =>
+      request(
+        'save_change_apply',
+        { installationId, planId },
+        parseSaveChangeApplied,
+      ),
   };
 }
 

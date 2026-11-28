@@ -52,6 +52,10 @@
     "allow-installer-resume",
     "allow-installer-preview",
     "allow-installer-apply",
-    "allow-installer-close"
+    "allow-installer-close",
+    "allow-save-locations",
+    "allow-save-entries",
+    "allow-save-change-preview",
+    "allow-save-change-apply"
   ]
 }

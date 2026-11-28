@@ -4,14 +4,15 @@ use std::sync::mpsc;
 
 use marduk_workspace::{
     Code, Envelope, FileIndexRequest, FileIndexView, FileMapExport, FileMapExportRequest,
-    FileMutationApplied, FileMutationApplyRequest, FileMutationPreview,
-    FileMutationPreviewRequest, GroupApplyRequest, GroupPreview, GroupPreviewRequest, GroupPublished,
-    InstallationScan, InstallerApply, InstallerClosed, InstallerOptionId, InstallerPreview,
-    InstallerSession, LaunchDiscard, LaunchIntent, LaunchRecord, ListedInstallation, Opened,
-    Operation, PluginView, Prepared, Preview, ProfileHeader, ProfileTransferApplyRequest,
-    ProfileTransferOutcome, ProfileTransferPreview, ProfileTransferPreviewRequest, ProfileView,
-    Progress, Purpose, RemovedProfile, Request, RestoreResult, SelectionId, Snapshot, WireError,
-    Workspace, WorkspaceStatus,
+    FileMutationApplied, FileMutationApplyRequest, FileMutationPreview, FileMutationPreviewRequest,
+    GroupApplyRequest, GroupPreview, GroupPreviewRequest, GroupPublished, InstallationScan,
+    InstallerApply, InstallerClosed, InstallerOptionId, InstallerPreview, InstallerSession,
+    LaunchDiscard, LaunchIntent, LaunchRecord, ListedInstallation, Opened, Operation, PluginView,
+    Prepared, Preview, ProfileHeader, ProfileTransferApplyRequest, ProfileTransferOutcome,
+    ProfileTransferPreview, ProfileTransferPreviewRequest, ProfileView, Progress, Purpose,
+    RemovedProfile, Request, RestoreResult, SaveChangeApplied, SaveChangeApplyRequest,
+    SaveChangePreview, SaveChangePreviewRequest, SaveEntriesRequest, SaveEntriesView,
+    SaveLocationsView, SaveScope, SelectionId, Snapshot, WireError, Workspace, WorkspaceStatus,
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -623,6 +624,66 @@ pub fn installer_close(
     state: State<'_, DesktopState>,
 ) -> Envelope<InstallerClosed> {
     state.dispatch(Request::installer_close(&session_id, &at))
+}
+
+#[tauri::command(async)]
+pub fn save_locations(
+    scope: serde_json::Value,
+    state: State<'_, DesktopState>,
+) -> Envelope<SaveLocationsView> {
+    let scope = match serde_json::from_value::<SaveScope>(scope) {
+        Ok(scope) => scope,
+        Err(_) => return Envelope::error(WireError::new(Code::InvalidRequest)),
+    };
+    state.dispatch(Request::save_locations(&scope))
+}
+
+#[tauri::command(async)]
+pub fn save_entries(
+    scope: serde_json::Value,
+    location: String,
+    state: State<'_, DesktopState>,
+) -> Envelope<SaveEntriesView> {
+    let args = match serde_json::from_value::<SaveEntriesRequest>(serde_json::json!({
+        "scope": scope,
+        "location": location,
+    })) {
+        Ok(args) => args,
+        Err(_) => return Envelope::error(WireError::new(Code::InvalidRequest)),
+    };
+    state.dispatch(Request::save_entries(&args))
+}
+
+#[tauri::command(async)]
+pub fn save_change_preview(
+    scope: serde_json::Value,
+    changes: Vec<serde_json::Value>,
+    state: State<'_, DesktopState>,
+) -> Envelope<SaveChangePreview> {
+    let args = match serde_json::from_value::<SaveChangePreviewRequest>(serde_json::json!({
+        "scope": scope,
+        "changes": changes,
+    })) {
+        Ok(args) => args,
+        Err(_) => return Envelope::error(WireError::new(Code::InvalidRequest)),
+    };
+    state.dispatch(Request::save_change_preview(&args))
+}
+
+#[tauri::command(async)]
+pub fn save_change_apply(
+    installation_id: String,
+    plan_id: String,
+    state: State<'_, DesktopState>,
+) -> Envelope<SaveChangeApplied> {
+    let args = match serde_json::from_value::<SaveChangeApplyRequest>(serde_json::json!({
+        "installationId": installation_id,
+        "planId": plan_id,
+    })) {
+        Ok(args) => args,
+        Err(_) => return Envelope::error(WireError::new(Code::InvalidRequest)),
+    };
+    state.dispatch(Request::save_change_apply(&args))
 }
 
 enum Picked {

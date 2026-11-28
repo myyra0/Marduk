@@ -95,6 +95,10 @@ pub fn run() {
             commands::installer_preview,
             commands::installer_apply,
             commands::installer_close,
+            commands::save_locations,
+            commands::save_entries,
+            commands::save_change_preview,
+            commands::save_change_apply,
         ])
         .run(tauri::generate_context!())
         .expect("failed to run the Marduk desktop shell");
