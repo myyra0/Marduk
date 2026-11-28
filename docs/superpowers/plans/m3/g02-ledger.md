@@ -6,7 +6,7 @@ Progress and rulings only. Proof lives in the frozen tests and the linked
 | Task | Status | Predecessor | Oracle | Worker | Verification |
 |---|---|---|---|---|---|
 | G02.1 | Accepted (`2883e0a` review fixes; `704ff7e` empty-executable fix) | `0dbd9f4` | `579a979` `test: freeze local game definitions` sha256 `28d5c274…f280fcff`; `576f05c` `test: pin strict definition refusals`; `a5e91f3` `test: cover definition route and token edges` sha256 `5dca38f7…2fbce91` | `opencode-go/deepseek-v4.1-flash#high` (`a43fa8a` implementation, `2883e0a` review fixes, `704ff7e` closure) | `crates/games/tests/local_definitions.rs`; `crates/games/tests/local_definitions_strict.rs` |
-| G02.2 | Oracle frozen (`test: freeze installation reconfiguration`); worker pending | `97e643a` | `test: freeze installation reconfiguration`; `crates/workspace/tests/local_reconfigure.rs` | pending | `cargo test -p marduk-workspace --locked --test local_reconfigure --test m2_discovery`; `m3_multi_root`, `m2_settings` |
+| G02.2 | Accepted (`197fe26` implementation; `cedea06` hardening; `99d9f87` close; `ff94be6` rebind diagnosis) | `97e643a` | `aae4928` `test: freeze installation reconfiguration` sha256 `7e75010e…`; `9805c66` safety oracle; `5a49b54` Steam witness; `4a01d01` serialized fixtures sha256 `e98d925c…` | `openai/gpt-6.2-sol#high` (implementation/close) and `opencode-go/deepseek-v4.1-flash#high` (serialization/final part review); Sol reserved for final whole-branch review | `local_reconfigure` 12; `local_reconfigure_safety` 10; `m2_discovery` 9; `m3_multi_root` 5; full suite 838 passed, three consecutive runs |
 
 ## G02.1 review outcome and residuals
 
