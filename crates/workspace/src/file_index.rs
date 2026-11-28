@@ -478,7 +478,7 @@ impl Workspace {
         self.local_file_inputs(ProfileId::new(profile))
     }
 
-    fn ensure_sources_idle(&mut self, edits: &[FileEdit]) -> Result<(), WireError> {
+    pub(crate) fn ensure_sources_idle(&mut self, edits: &[FileEdit]) -> Result<(), WireError> {
         for edit in edits {
             if let Some(mod_id) = edit.mod_id {
                 if self
@@ -1012,7 +1012,7 @@ fn relative(path: &str) -> Result<RelativePath, WireError> {
     RelativePath::parse(path).map_err(|_| WireError::new(Code::InvalidPath))
 }
 
-fn parse_sha256(value: &str) -> Result<[u8; 32], WireError> {
+pub(crate) fn parse_sha256(value: &str) -> Result<[u8; 32], WireError> {
     let invalid = || WireError::new(Code::InvalidRequest);
     if value.len() != 64 || !value.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err(invalid());

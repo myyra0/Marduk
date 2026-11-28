@@ -306,6 +306,8 @@ pub struct Workspace {
     /// The one current installation reconfiguration review, if any.
     reconfigure_plan: Option<installations::ReconfigurePlan>,
     file_plan: Option<file_index::FileEditPlan>,
+    /// The one current reviewed content-flag batch, if any.
+    content_plan: Option<content_edits::ContentPlan>,
     file_edit_error: Option<WireError>,
     /// Last answered preview generation per reviewed inventory.
     preview_generations: previews::PreviewGenerations,
@@ -346,6 +348,7 @@ impl Workspace {
             output_plan: None,
             reconfigure_plan: None,
             file_plan: None,
+            content_plan: None,
             file_edit_error: None,
             preview_generations: previews::PreviewGenerations::default(),
             save_plan: None,

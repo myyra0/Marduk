@@ -19,8 +19,10 @@ impl PluginVariant {
     /// The exact variant a game key binds. Adjacent spellings and unknown keys
     /// are not aliases.
     pub fn for_game_key(key: &str) -> Option<Self> {
-        let _ = key;
-        None
+        match key {
+            "skyrim_se" => Some(Self::SkyrimSe),
+            _ => None,
+        }
     }
 }
 
@@ -52,9 +54,6 @@ pub enum FlagEdit {
 /// Review one flag change. `bytes` is the complete reviewed plugin, not a
 /// header fragment; the returned [`FlagEdit::Edit`] carries complete
 /// replacement bytes with only the flag word changed.
-///
-/// Y05 freeze only: the body is not implemented; this signature and the
-/// `bethesda_content` cases are the contract the implementation fills.
 pub fn edit_flag(
     variant: PluginVariant,
     name: &str,
@@ -62,6 +61,38 @@ pub fn edit_flag(
     flag: u32,
     enabled: bool,
 ) -> FlagEdit {
-    let _ = (variant, name, bytes, flag, enabled);
-    FlagEdit::Skip(FlagSkip::NotPlugin)
+    let PluginVariant::SkyrimSe = variant;
+    if flag != ESL_FLAG {
+        return FlagEdit::Skip(FlagSkip::UnsupportedFlag);
+    }
+    match extension(name).as_str() {
+        "esl" => return FlagEdit::Skip(FlagSkip::AlreadyLight),
+        "esp" | "esm" => {}
+        _ => return FlagEdit::Skip(FlagSkip::NotPlugin),
+    }
+    let Ok(facts) = crate::skyrim_se::read_plugin_facts(bytes) else {
+        return FlagEdit::Skip(FlagSkip::UnreadableHeader);
+    };
+    if facts.esl == enabled {
+        return FlagEdit::Skip(if enabled {
+            FlagSkip::AlreadyLight
+        } else {
+            FlagSkip::AlreadyRegular
+        });
+    }
+    let mut replacement = bytes.to_vec();
+    let mut word = u32::from_le_bytes([bytes[8], bytes[9], bytes[10], bytes[11]]);
+    if enabled {
+        word |= ESL_FLAG;
+    } else {
+        word &= !ESL_FLAG;
+    }
+    replacement[8..12].copy_from_slice(&word.to_le_bytes());
+    FlagEdit::Edit { bytes: replacement }
+}
+
+fn extension(name: &str) -> String {
+    name.rsplit_once('.')
+        .map(|(_, extension)| extension.to_ascii_lowercase())
+        .unwrap_or_default()
 }

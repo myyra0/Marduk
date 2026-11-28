@@ -23,8 +23,19 @@ pub enum GroundcoverError {
 
 /// Whether one name may be classified as groundcover.
 pub fn is_eligible(name: &str) -> bool {
-    let _ = name;
-    false
+    let Some((stem, extension)) = name.rsplit_once('.') else {
+        return false;
+    };
+    !stem.is_empty()
+        && GROUNDCOVER_EXTENSIONS
+            .iter()
+            .any(|candidate| candidate.eq_ignore_ascii_case(extension))
+}
+
+fn is_vanilla(name: &str) -> bool {
+    VANILLA_MASTERS
+        .iter()
+        .any(|master| master.eq_ignore_ascii_case(name))
 }
 
 /// Add (`classified`) or remove names from the current selection.
@@ -32,16 +43,36 @@ pub fn is_eligible(name: &str) -> bool {
 /// The result keeps the current order, is case-insensitively deduplicated and
 /// refuses an ineligible name instead of dropping it. An empty result is an
 /// explicit empty selection; it is not the inherited state.
-///
-/// Y05 freeze only: the body is not implemented; this signature and
-/// `m3_content_edits` are the contract the implementation fills.
 pub fn classify(
     current: &[String],
     names: &[String],
     classified: bool,
 ) -> Result<Vec<String>, GroundcoverError> {
-    let _ = (current, names, classified);
-    Err(GroundcoverError::IneligibleName)
+    if !names.iter().all(|name| is_eligible(name)) {
+        return Err(GroundcoverError::IneligibleName);
+    }
+    let mut result: Vec<String> = Vec::with_capacity(current.len() + names.len());
+    for name in current {
+        if !result
+            .iter()
+            .any(|existing| existing.eq_ignore_ascii_case(name))
+        {
+            result.push(name.clone());
+        }
+    }
+    if classified {
+        for name in names {
+            if !result
+                .iter()
+                .any(|existing| existing.eq_ignore_ascii_case(name))
+            {
+                result.push(name.clone());
+            }
+        }
+    } else {
+        result.retain(|existing| !names.iter().any(|name| name.eq_ignore_ascii_case(existing)));
+    }
+    Ok(result)
 }
 
 /// A profile selection: an explicit document (including an explicit empty one)
@@ -69,31 +100,83 @@ pub struct GeneratedConfig {
 ///
 /// `data=` and `fallback-archive=` belong to the scoped game-config writer, not
 /// this rule.
-///
-/// Y05 freeze only: the body is not implemented; this signature and
-/// `m3_content_edits` are the contract the implementation fills.
 pub fn generate_config(enabled: &[String], selection: &GroundcoverSelection) -> GeneratedConfig {
-    let _ = (enabled, selection);
-    GeneratedConfig::default()
+    let mut groundcover = Vec::new();
+    let candidates = match selection {
+        GroundcoverSelection::Explicit(names) => names
+            .iter()
+            .filter(|name| enabled.iter().any(|on| on.eq_ignore_ascii_case(name)))
+            .collect::<Vec<_>>(),
+        GroundcoverSelection::Inherited(names) => names.iter().collect(),
+    };
+    for name in candidates {
+        if is_eligible(name)
+            && !is_vanilla(name)
+            && !groundcover
+                .iter()
+                .any(|existing: &String| existing.eq_ignore_ascii_case(name))
+        {
+            groundcover.push(name.clone());
+        }
+    }
+    let content = enabled
+        .iter()
+        .filter(|name| {
+            !groundcover
+                .iter()
+                .any(|entry| entry.eq_ignore_ascii_case(name))
+        })
+        .cloned()
+        .collect::<Vec<_>>();
+    let mut managed = Vec::new();
+    for name in &content {
+        managed.extend_from_slice(b"content=");
+        managed.extend_from_slice(name.as_bytes());
+        managed.push(b'\n');
+    }
+    for name in &groundcover {
+        managed.extend_from_slice(b"groundcover=");
+        managed.extend_from_slice(name.as_bytes());
+        managed.push(b'\n');
+    }
+    GeneratedConfig {
+        content,
+        groundcover,
+        bytes: managed,
+    }
 }
 
 /// Parse a profile groundcover document. One eligible name per line; an empty
 /// document is an explicit empty selection, while an absent document is the
 /// caller's inherited state.
-///
-/// Y05 freeze only: the body is not implemented; this signature and
-/// `m3_content_edits` are the contract the implementation fills.
 pub fn parse_selection(bytes: &[u8]) -> Result<Vec<String>, GroundcoverError> {
-    let _ = bytes;
-    Err(GroundcoverError::InvalidDocument)
+    let text = std::str::from_utf8(bytes).map_err(|_| GroundcoverError::InvalidDocument)?;
+    let mut names: Vec<String> = Vec::new();
+    for line in text.lines() {
+        let name = line.trim();
+        if name.is_empty() {
+            continue;
+        }
+        if !is_eligible(name) {
+            return Err(GroundcoverError::InvalidDocument);
+        }
+        if !names
+            .iter()
+            .any(|existing| existing.eq_ignore_ascii_case(name))
+        {
+            names.push(name.to_owned());
+        }
+    }
+    Ok(names)
 }
 
 /// Render a profile groundcover document: one name per line, LF endings and one
 /// trailing newline per line. An explicit empty selection renders no bytes.
-///
-/// Y05 freeze only: the body is not implemented; this signature and
-/// `m3_content_edits` are the contract the implementation fills.
 pub fn render_selection(names: &[String]) -> Vec<u8> {
-    let _ = names;
-    Vec::new()
+    let mut bytes = Vec::new();
+    for name in names {
+        bytes.extend_from_slice(name.as_bytes());
+        bytes.push(b'\n');
+    }
+    bytes
 }
