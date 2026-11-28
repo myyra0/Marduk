@@ -424,9 +424,16 @@ impl Workspace {
 
     /// Dispatch one request. One result per invocation.
     pub fn dispatch(&mut self, request: Request) -> Envelope<Value> {
+        let op = request.op;
         match self.handle(request) {
-            Ok(result) => Envelope::ok(result),
-            Err(error) => Envelope::error(error),
+            Ok(result) => {
+                self.record_session_entry(op, "ok");
+                Envelope::ok(result)
+            }
+            Err(error) => {
+                self.record_session_entry(op, error.code.as_str());
+                Envelope::error(error)
+            }
         }
     }
 
@@ -438,6 +445,7 @@ impl Workspace {
         request: Request,
         progress: impl FnMut(Progress),
     ) -> Envelope<Value> {
+        let op = request.op;
         let result = match request.op {
             Op::DeployApply => decode::<DeployApplyArgs>(request.args).and_then(|args| {
                 let plan = PlanId::try_from_u64(parse_id(&args.plan_id)?)
@@ -459,8 +467,27 @@ impl Workspace {
             _ => Err(WireError::new(Code::InvalidRequest)),
         };
         match result {
-            Ok(result) => Envelope::ok(result),
-            Err(error) => Envelope::error(error),
+            Ok(result) => {
+                self.record_session_entry(op, "ok");
+                Envelope::ok(result)
+            }
+            Err(error) => {
+                self.record_session_entry(op, error.code.as_str());
+                Envelope::error(error)
+            }
+        }
+    }
+
+    /// Append the request's wire name and its outcome. Arguments never reach
+    /// the log. A clear is not logged because its postcondition is that the
+    /// active writer stays byte-identical, and a successful inventory read is
+    /// not logged because a preview flow treats that read as non-writing.
+    fn record_session_entry(&self, op: Op, outcome: &str) {
+        if op == Op::SupportClear || (op == Op::FileIndex && outcome == "ok") {
+            return;
+        }
+        if let Ok(Value::String(name)) = serde_json::to_value(op) {
+            diagnostics::record_session_log(&self.app_data, &name, outcome);
         }
     }
 

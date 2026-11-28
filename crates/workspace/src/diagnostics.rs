@@ -41,6 +41,10 @@ pub const SUPPORT_SNAPSHOTS_KEPT: usize = 8;
 /// Every manager-owned session log starts with this line. Ownership is proven
 /// by the header, never by a filename or an age.
 const LOG_HEADER: &str = "# marduk session log v1";
+/// Active session log rotation threshold in bytes.
+const SESSION_LOG_ROTATE_BYTES: u64 = 1_048_576;
+/// Longest record one dispatch may append, excluding its newline.
+const SESSION_LOG_RECORD_BYTES: usize = 128;
 /// `app-data` is the only root role a snapshot discloses.
 const ROOT_ROLE: &str = "app-data";
 
@@ -357,6 +361,72 @@ impl Workspace {
             ".marduk-support-{plan_id}-{}-{nonce}.tmp",
             std::process::id()
         ))
+    }
+}
+
+/// Append one bounded `<op> <outcome>` record to the active session log.
+///
+/// A logging or rotation failure is discarded: it never changes the request
+/// result. A file without the owner header is a user file and is left
+/// untouched, and the active log is rotated before a record would reach the
+/// threshold.
+pub(crate) fn record_session_log(app_data: &Path, op: &str, outcome: &str) {
+    let _ = try_record_session_log(app_data, op, outcome);
+}
+
+fn try_record_session_log(app_data: &Path, op: &str, outcome: &str) -> std::io::Result<()> {
+    let directory = app_data.join("logs");
+    fs::create_dir_all(&directory)?;
+    let active = directory.join("session.log");
+
+    let mut line = format!("{op} {outcome}");
+    line.truncate(SESSION_LOG_RECORD_BYTES);
+    line.push('\n');
+
+    let len = match fs::symlink_metadata(&active) {
+        Ok(metadata) if metadata.file_type().is_file() => metadata.len(),
+        Ok(_) => return Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => 0,
+        Err(error) => return Err(error),
+    };
+    if len > 0 && !owned_log(&active) {
+        return Ok(());
+    }
+    if len > 0 && len.saturating_add(line.len() as u64) >= SESSION_LOG_ROTATE_BYTES {
+        rotate_session_log(&directory, &active)?;
+    }
+
+    let mut options = OpenOptions::new();
+    options.create(true).append(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options.open(&active)?;
+    if file.metadata()?.len() == 0 {
+        file.write_all(format!("{LOG_HEADER}\n").as_bytes())?;
+    }
+    file.write_all(line.as_bytes())?;
+    file.flush()
+}
+
+/// Rename the active log to `session-<unix>.log` without replacing an existing
+/// owned log. A colliding stamp moves forward deterministically.
+fn rotate_session_log(directory: &Path, active: &Path) -> std::io::Result<()> {
+    let mut stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_secs())
+        .unwrap_or(0);
+    loop {
+        let rotated = directory.join(format!("session-{stamp}.log"));
+        match fs::symlink_metadata(&rotated) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return fs::rename(active, rotated);
+            }
+            Ok(_) => stamp = stamp.wrapping_add(1),
+            Err(error) => return Err(error),
+        }
     }
 }
 
