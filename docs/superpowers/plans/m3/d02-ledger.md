@@ -226,6 +226,31 @@ header check and every fixture now use 108/112.
 Runtime rows: `over-budget.png` is `pixel.png` zero-padded to 16 MiB + 1;
 `noisy.dds` is a 2048×2048 DXT1 header plus a deterministic LCG byte stream.
 
+## Final-review corrections
+
+The D02.2 freeze review found four reachable defects. Each has a frozen
+assertion in `crates/workspace/tests/preview_limits.rs` or
+`app/src/security.test.ts`.
+
+- Scope: an index/scope mismatch is `StalePlan`, even when the profile
+  revision and rule bytes are unchanged. A reviewed loose file that is the
+  exact reason the live inventory moved keeps `Missing`; an added or renamed
+  path in any mod never serves the earlier reviewed inventory.
+- Packed reads: only the selected member is opened. `AdmittedArchive::copy_entry`
+  gives ZIP/7z/TAR the same one-member route the game-archive index already
+  had, so an unrelated corrupt ZIP payload cannot fail the selected image or
+  the metadata listing. An over-budget selected member is sniffed from a
+  148-byte header prefix, and the prefix writer refuses further output, so the
+  reader stops instead of copying the member to EOF.
+- DDS: declared width, height and pixel area are checked before the mip chain
+  length, so a header-only oversized BC1 file is `ImageTooLarge`, not `Corrupt`.
+- 16-bit PNG: the decoder allocation budget uses the IHDR channel depth (8
+  bytes per pixel for 16-bit RGBA). An over-budget source is
+  `LimitExceeded { ImageBytes }` before decode; an in-budget source decodes and
+  is normalized to 8-bit RGBA PNG.
+- CSP: `img-src` is `'self' data:` in both policies for the preview dialog's
+  `data:` image; no remote image source is allowed.
+
 ## Residuals
 
 - Packed image rows use a ZIP container and a BA2 v1 DX10 texture member.
@@ -234,9 +259,13 @@ Runtime rows: `over-budget.png` is `pixel.png` zero-padded to 16 MiB + 1;
   decodes to an 8×4 PNG, so the offset check no longer rejects a valid
   standard-header texture member; malformed or truncated members are still
   `Corrupt`. BSA texture members are still not exercised.
+- The single-member packed route is asserted for ZIP. 7z and TAR now use the
+  same `copy_entry` seam and skip unrelated entries without publishing them,
+  but a deliberately corrupt unrelated member in those containers is untested.
 - The `image` DXT1 path is RGB-only: DXT1 1-bit alpha decodes opaque, and edges
   not divisible by 4 are refused rather than padded.
-- Not opened from Data/Conflict yet.
+- Not opened from Data/Conflict yet; the preview route has no entry point in
+  those views.
 - Zoom/pan/fit are untested presentation; the frozen contract is the rendered
   image, its accessible label, dimensions and typed reasons.
 - An incompressible 4K BC1 texture can exceed the 8 MiB encoded budget and is

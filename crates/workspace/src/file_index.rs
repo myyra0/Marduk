@@ -895,6 +895,34 @@ fn override_is_eligible(
         })
 }
 
+/// True only when the exact reviewed loose file vanished from the live
+/// inventory. Every other inventory mismatch is stale: an added or renamed
+/// path in any mod must not be served from an earlier review.
+pub(crate) fn reviewed_origin_absent(
+    reviewed: &FileInputs,
+    current: &FileInputs,
+    origin: &ModFile,
+) -> Result<bool, WireError> {
+    let (member, mod_id, path) = origin_fields(origin)?;
+    let enabled = reviewed
+        .named
+        .snapshot
+        .members
+        .iter()
+        .any(|entry| entry.enabled && entry.id == member && entry.mod_id == mod_id);
+    if !enabled {
+        return Ok(false);
+    }
+    let listed = |inputs: &FileInputs| {
+        inputs.inputs.manifests.get(&mod_id).is_some_and(|files| {
+            files
+                .iter()
+                .any(|file| file.root == RootRole::Data && file.relative == path)
+        })
+    };
+    Ok(listed(reviewed) && !listed(current))
+}
+
 pub(crate) fn checked_origin(
     inputs: &FileInputs,
     origin: &ModFile,

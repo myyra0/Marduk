@@ -161,7 +161,28 @@ impl Workspace {
             {
                 return Err(crate::file_index::stale());
             }
-            reviewed
+            // A reviewed loose file that is the exact reason the live inventory
+            // moved keeps `Missing`. Any other mismatch is a different review
+            // and must not serve the earlier snapshot.
+            let gone = match &args.origin {
+                FileOriginDto::Mod(file) => {
+                    crate::file_index::reviewed_origin_absent(&reviewed, &current_inputs, file)?
+                }
+                _ => false,
+            };
+            if !gone {
+                return Err(crate::file_index::stale());
+            }
+            self.preview_generations
+                .accept(&args.scope.index_id, args.generation)?;
+            return Ok(FilePreview {
+                scope: args.scope,
+                generation: args.generation,
+                origin: args.origin,
+                content: PreviewContent::Unavailable {
+                    reason: PreviewUnavailable::Missing,
+                },
+            });
         };
         self.preview_generations
             .accept(&args.scope.index_id, args.generation)?;
@@ -424,9 +445,8 @@ fn selected_entry(listed: &[(String, u64)], requested: &str) -> Option<(usize, u
 }
 
 /// Read the selected member of a game archive only when its declared length is
-/// within the image source budget. A larger member is sniffed by prefix so an
-/// over-budget image fails as a budget reason instead of falling back to the
-/// metadata view.
+/// within the image source budget. An over-budget member is sniffed from a
+/// bounded header prefix, so the reader never runs to EOF.
 fn game_archive_image(
     index: &GameArchiveIndex,
     file: &mut File,
@@ -447,90 +467,91 @@ fn game_archive_image(
     }
 
     let mut prefix = Vec::new();
-    let mut writer = PrefixWriter {
-        bytes: &mut prefix,
-        limit: SNIFF_BYTES as usize,
-    };
-    if let Err(error) = index.copy_entry(file, position, &mut writer) {
-        return Ok(Some(PreviewContent::Unavailable {
-            reason: game_archive_reason(error),
-        }));
-    }
-    if image_family(&prefix, len).is_none() {
-        return Ok(None);
-    }
-    Ok(Some(PreviewContent::Unavailable {
-        reason: PreviewUnavailable::LimitExceeded {
-            kind: LimitKindDto::ImageBytes,
-        },
-    }))
-}
-
-/// Read the selected member of a ZIP/7z/TAR archive. Only the selected member
-/// is captured; the archive reader verifies and drains the rest without
-/// allocating their payloads.
-fn archive_image(
-    admitted: &mut AdmittedArchive<&mut File>,
-    position: usize,
-    len: u64,
-) -> Result<Option<PreviewContent>, WireError> {
-    let mut captured = None;
-    let mut family = None;
-    let result = admitted.stream_entries(|index, reader| {
-        if index != position {
-            return Ok(());
-        }
-        let mut bytes = Vec::new();
-        {
-            let mut prefix = (&mut *reader).take(SNIFF_BYTES);
-            prefix
-                .read_to_end(&mut bytes)
-                .map_err(|_| ArchiveError::Io)?;
-        }
-        let Some(found) = image_family(&bytes, len) else {
-            return Ok(());
-        };
-        family = Some(found);
-        if len <= IMAGE_PREVIEW_SOURCE_BYTES {
-            let remaining = len.saturating_sub(bytes.len() as u64);
-            reader
-                .take(remaining + 1)
-                .read_to_end(&mut bytes)
-                .map_err(|_| ArchiveError::Io)?;
-        }
-        captured = Some(bytes);
-        Ok(())
-    });
-    if let Err(error) = result {
-        return Ok(Some(PreviewContent::Unavailable {
-            reason: archive_reason(error),
-        }));
-    }
-    let (Some(bytes), Some(family)) = (captured, family) else {
-        return Ok(None);
-    };
-    if len > IMAGE_PREVIEW_SOURCE_BYTES {
+    let mut writer = PrefixWriter::new(&mut prefix, IMAGE_HEADER_BYTES as usize);
+    let result = index.copy_entry(file, position, &mut writer);
+    let aborted = writer.aborted;
+    if image_family(&prefix, len).is_some() {
         return Ok(Some(PreviewContent::Unavailable {
             reason: PreviewUnavailable::LimitExceeded {
                 kind: LimitKindDto::ImageBytes,
             },
         }));
     }
-    Ok(Some(decode_image(&bytes, family)))
+    if aborted || result.is_ok() {
+        return Ok(None);
+    }
+    Ok(Some(PreviewContent::Unavailable {
+        reason: game_archive_reason(result.unwrap_err()),
+    }))
 }
 
-/// A writer that keeps at most `limit` bytes and discards the rest, so sniffing
-/// an over-budget member never allocates its payload.
+/// Read the selected member of a ZIP/7z/TAR archive. Only that member is
+/// opened; an over-budget member is sniffed from a bounded header prefix and
+/// the read stops there instead of draining unrelated entries.
+fn archive_image(
+    admitted: &mut AdmittedArchive<&mut File>,
+    position: usize,
+    len: u64,
+) -> Result<Option<PreviewContent>, WireError> {
+    if len <= IMAGE_PREVIEW_SOURCE_BYTES {
+        let mut bytes = Vec::with_capacity(len as usize);
+        if let Err(error) = admitted.copy_entry(position, &mut bytes) {
+            return Ok(Some(PreviewContent::Unavailable {
+                reason: archive_reason(error),
+            }));
+        }
+        let Some(family) = image_family(&bytes, len) else {
+            return Ok(None);
+        };
+        return Ok(Some(decode_image(&bytes, family)));
+    }
+
+    let mut prefix = Vec::new();
+    let mut writer = PrefixWriter::new(&mut prefix, IMAGE_HEADER_BYTES as usize);
+    let result = admitted.copy_entry(position, &mut writer);
+    let aborted = writer.aborted;
+    if image_family(&prefix, len).is_some() {
+        return Ok(Some(PreviewContent::Unavailable {
+            reason: PreviewUnavailable::LimitExceeded {
+                kind: LimitKindDto::ImageBytes,
+            },
+        }));
+    }
+    if aborted || result.is_ok() {
+        return Ok(None);
+    }
+    Ok(Some(PreviewContent::Unavailable {
+        reason: archive_reason(result.unwrap_err()),
+    }))
+}
+
+/// A writer that keeps at most `limit` bytes and refuses the rest, so sniffing
+/// an over-budget member stops the reader instead of consuming its payload.
 struct PrefixWriter<'a> {
     bytes: &'a mut Vec<u8>,
     limit: usize,
+    aborted: bool,
+}
+
+impl<'a> PrefixWriter<'a> {
+    fn new(bytes: &'a mut Vec<u8>, limit: usize) -> Self {
+        Self {
+            bytes,
+            limit,
+            aborted: false,
+        }
+    }
 }
 
 impl std::io::Write for PrefixWriter<'_> {
     fn write(&mut self, buffer: &[u8]) -> std::io::Result<usize> {
         let room = self.limit.saturating_sub(self.bytes.len());
-        self.bytes
-            .extend_from_slice(&buffer[..room.min(buffer.len())]);
+        let take = room.min(buffer.len());
+        self.bytes.extend_from_slice(&buffer[..take]);
+        if take < buffer.len() {
+            self.aborted = true;
+            return Err(std::io::Error::from(std::io::ErrorKind::Other));
+        }
         Ok(buffer.len())
     }
 
@@ -539,7 +560,8 @@ impl std::io::Write for PrefixWriter<'_> {
     }
 }
 
-const SNIFF_BYTES: u64 = 8;
+/// The longest fixed image header a recognized family needs before decode.
+const IMAGE_HEADER_BYTES: u64 = 148;
 
 /// Decode one recognized image source into a bounded, normalized PNG.
 ///
@@ -566,6 +588,14 @@ fn decode_image(bytes: &[u8], family: image::ImageFormat) -> PreviewContent {
     {
         return unavailable(PreviewUnavailable::ImageTooLarge { width, height });
     }
+    // The decoder's allocation is bounded before it runs. A PNG can carry 16
+    // bits per channel, so a high-pixel source can need twice the RGBA bound;
+    // that is a byte-limit refusal, never a `Corrupt` decode failure.
+    if image_allocation_bytes(bytes, family, width, height) > IMAGE_PREVIEW_MAX_PIXELS * 4 {
+        return unavailable(PreviewUnavailable::LimitExceeded {
+            kind: LimitKindDto::ImageBytes,
+        });
+    }
 
     let mut limits = image::Limits::default();
     limits.max_image_width = Some(IMAGE_PREVIEW_MAX_DIMENSION);
@@ -581,8 +611,11 @@ fn decode_image(bytes: &[u8], family: image::ImageFormat) -> PreviewContent {
         return unavailable(PreviewUnavailable::Corrupt);
     }
 
+    // Normalize every source to 8-bit RGBA before encoding. A 16-bit PNG then
+    // leaves as an 8-bit PNG instead of leaking its source depth.
+    let decoded = decoded.to_rgba8();
     let mut encoded = Vec::new();
-    if decoded
+    if image::DynamicImage::ImageRgba8(decoded)
         .write_to(
             &mut std::io::Cursor::new(&mut encoded),
             image::ImageFormat::Png,
@@ -615,6 +648,38 @@ fn u32_at(bytes: &[u8], offset: usize) -> u32 {
         bytes[offset + 2],
         bytes[offset + 3],
     ])
+}
+
+/// Bytes per pixel the decoder will allocate for a recognized source. PNG
+/// carries its channel depth in IHDR; the other families decode to 8-bit RGBA.
+fn image_allocation_bytes(
+    bytes: &[u8],
+    family: image::ImageFormat,
+    width: u32,
+    height: u32,
+) -> u64 {
+    let per_pixel = match family {
+        image::ImageFormat::Png => png_bytes_per_pixel(bytes).unwrap_or(4),
+        _ => 4,
+    };
+    u64::from(width) * u64::from(height) * per_pixel
+}
+
+/// Decoded bytes per pixel from a complete PNG IHDR chunk.
+fn png_bytes_per_pixel(bytes: &[u8]) -> Option<u64> {
+    if bytes.len() < 26 {
+        return None;
+    }
+    let depth = u64::from(bytes[24]);
+    let channels = match bytes[25] {
+        0 => 1,
+        2 => 3,
+        3 => return Some(4),
+        4 => 2,
+        6 => 4,
+        _ => return None,
+    };
+    Some((channels * depth).div_ceil(8).max(1))
 }
 
 /// PNG dimensions from the complete IHDR chunk.
@@ -695,6 +760,14 @@ fn dds_dimensions(bytes: &[u8]) -> Result<(u32, u32), PreviewUnavailable> {
     // 104 and is not the caps word.
     if width == 0 || height == 0 || u32_at(bytes, 76) != 32 || u32_at(bytes, 108) & 0x1000 == 0 {
         return Err(PreviewUnavailable::Corrupt);
+    }
+    // A declared edge/area over the bound is a size refusal even when the mip
+    // payload is absent, so check it before validating the chain length.
+    if width > IMAGE_PREVIEW_MAX_DIMENSION
+        || height > IMAGE_PREVIEW_MAX_DIMENSION
+        || u64::from(width) * u64::from(height) > IMAGE_PREVIEW_MAX_PIXELS
+    {
+        return Err(PreviewUnavailable::ImageTooLarge { width, height });
     }
     if u32_at(bytes, 112) != 0 || depth > 1 {
         return Err(PreviewUnavailable::UnsupportedFormat);

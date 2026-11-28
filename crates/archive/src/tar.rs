@@ -1,7 +1,7 @@
 //! TAR family admission and streaming over the pinned decoders.
 
 use std::collections::HashMap;
-use std::io::{self, Read, Seek, SeekFrom};
+use std::io::{self, Read, Seek, SeekFrom, Write};
 
 use bzip2::read::MultiBzDecoder;
 use flate2::read::MultiGzDecoder;
@@ -73,6 +73,56 @@ impl<R: Read + Seek> TarState<R> {
             },
             entries,
         ))
+    }
+
+    /// Stream exactly one admitted member, skipping every other entry without
+    /// publishing its payload.
+    pub(crate) fn copy_entry(
+        &mut self,
+        entries: &[ZipEntry],
+        index: usize,
+        out: &mut impl Write,
+    ) -> Result<u64, ArchiveError> {
+        let declared = entries
+            .get(index)
+            .ok_or(ArchiveError::MissingEntry { index })?
+            .uncompressed_len;
+        with_decoder(&mut self.source, self.kind, |reader| {
+            let mut archive = tar::Archive::new(reader);
+            let mut ordinal = 0usize;
+            for entry in archive
+                .entries()
+                .map_err(|error| tar_error(error, ordinal))?
+            {
+                let mut entry = entry.map_err(|error| tar_error(error, ordinal))?;
+                let kind = entry.header().entry_type();
+                if kind == EntryType::XGlobalHeader {
+                    continue;
+                }
+                if kind == EntryType::Directory {
+                    ordinal += 1;
+                    continue;
+                }
+                if kind != EntryType::Regular {
+                    return Err(ArchiveError::UnsupportedEntry { index: ordinal });
+                }
+                let name = normalize_entry_name(entry.path_bytes().as_ref(), ordinal)?;
+                let position = *self
+                    .by_name
+                    .get(&name)
+                    .ok_or(ArchiveError::CorruptEntry { index: ordinal })?;
+                if position == index {
+                    let mut counting = CountingReader::new(&mut entry);
+                    io::copy(&mut counting, out).map_err(|_| ArchiveError::Io)?;
+                    drain_and_check(&mut counting, declared, index)?;
+                    return Ok(declared);
+                }
+                io::copy(&mut entry, &mut io::sink())
+                    .map_err(|error| tar_error(error, position))?;
+                ordinal += 1;
+            }
+            Err(ArchiveError::MissingEntry { index })
+        })
     }
 
     pub(crate) fn stream_entries<F>(

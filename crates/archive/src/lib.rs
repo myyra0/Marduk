@@ -11,7 +11,7 @@ mod sevenz;
 mod tar;
 mod zip;
 
-use std::io::{self, Read, Seek, SeekFrom};
+use std::io::{self, Read, Seek, SeekFrom, Write};
 
 pub use game_archives::{
     ArchiveLimits, GameArchiveEntry, GameArchiveError, GameArchiveFormat, GameArchiveIndex,
@@ -141,6 +141,16 @@ impl<R: Read + Seek> AdmittedArchive<R> {
 
     pub fn entries(&self) -> &[ZipEntry] {
         &self.entries
+    }
+
+    /// Read exactly one admitted member, leaving every other entry untouched.
+    /// On a write failure the destination may contain partial output.
+    pub fn copy_entry(&mut self, index: usize, out: &mut impl Write) -> Result<u64, ArchiveError> {
+        match &mut self.inner {
+            Inner::Zip(zip) => zip.copy_entry(index, out),
+            Inner::SevenZ(state) => state.copy_entry(&self.entries, index, out),
+            Inner::Tar(state) => state.copy_entry(&self.entries, index, out),
+        }
     }
 
     pub fn stream_entries(

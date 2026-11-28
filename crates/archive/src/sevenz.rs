@@ -241,6 +241,57 @@ fn preflight(archive: &sevenz_rust2::Archive) -> Result<(), ArchiveError> {
 }
 
 impl<R: Read + Seek> SevenZState<R> {
+    /// Stream exactly one admitted member. Unrelated entries are skipped, not
+    /// published to the caller.
+    pub(crate) fn copy_entry(
+        &mut self,
+        entries: &[ZipEntry],
+        index: usize,
+        out: &mut impl io::Write,
+    ) -> Result<u64, ArchiveError> {
+        let declared = entries
+            .get(index)
+            .ok_or(ArchiveError::MissingEntry { index })?
+            .uncompressed_len;
+        let name = self
+            .by_name
+            .iter()
+            .find(|(_, value)| **value == index)
+            .map(|(name, _)| name.clone())
+            .ok_or(ArchiveError::MissingEntry { index })?;
+        let mut captured = None;
+        let result = self.reader.for_each_entries(|entry, reader| {
+            if entry.is_directory {
+                return Ok(true);
+            }
+            if normalize_separators(entry.name.trim_end_matches('/')) != name {
+                return Ok(true);
+            }
+            if !entry.has_stream {
+                if declared != 0 {
+                    captured = Some(ArchiveError::CorruptEntry { index });
+                    return Err(stop());
+                }
+                return Ok(false);
+            }
+            let mut counting = CountingReader::new(reader);
+            if io::copy(&mut counting, out).is_err() {
+                captured = Some(ArchiveError::Io);
+                return Err(stop());
+            }
+            if let Err(error) = drain_and_check(&mut counting, declared, index) {
+                captured = Some(error);
+                return Err(stop());
+            }
+            Ok(false)
+        });
+        if let Some(error) = captured {
+            return Err(error);
+        }
+        result.map_err(|error| stream_error(error, index))?;
+        Ok(declared)
+    }
+
     pub(crate) fn stream_entries<F>(
         &mut self,
         entries: &[ZipEntry],
