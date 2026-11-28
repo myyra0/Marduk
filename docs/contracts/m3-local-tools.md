@@ -37,8 +37,9 @@ publication.
 The artifact name `xedit-output.esp` is reserved for the tool's result. A
 reviewed marker with that name is refused at Preview: publishing the staged
 input as output would let a tool that writes nothing pass as if it produced the
-artifact. The check is on the whole Data-relative marker spelling, so only that
-exact reserved name is refused; a marker in a subdirectory is a different file.
+artifact. The whole Data-relative marker spelling is compared case-insensitively
+with the reserved name, so only the artifact name at the Data root is refused; a
+marker in a subdirectory is a different file.
 
 ## Data root spelling
 
