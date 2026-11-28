@@ -24,7 +24,7 @@ choice (`refuse` or `replace`). It returns the reviewed plan:
 | `argv` | `argv[0]` is the executable; every other element is positional. No element is re-parsed by a shell. |
 | `workingDirectory` | The executable's own directory. |
 | `environment` | The complete environment: exactly `PATH=/usr/local/bin:/usr/bin:/bin`. Nothing is inherited and the client cannot add variables. |
-| `dataRoot`, `marker` | The reviewed installation Data root and the one input marker it reads. |
+| `dataRoot`, `marker` | The reviewed installation Data root, spelled as it exists on disk (see [Data root spelling](#data-root-spelling)), and the one input marker it reads. |
 | `stagingData` | The app-owned Data view the tool receives through `-d:`; it does not exist until Apply. |
 | `outputRoot`, `artifact` | The reviewed generated destination and the one promoted name, `xedit-output.esp`. |
 | `collision` | `clear`, or `replace` when the destination holds a file and that choice was reviewed. |
@@ -33,6 +33,34 @@ Preview performs reads only: no directory, file, reservation or process. A
 `refuse` review of an occupied destination fails with `TargetCollision`; the
 `replace` form names the existing object in the plan and is still rechecked at
 publication.
+
+The artifact name `xedit-output.esp` is reserved for the tool's result. A
+reviewed marker with that name is refused at Preview: publishing the staged
+input as output would let a tool that writes nothing pass as if it produced the
+artifact. The check is on the whole Data-relative marker spelling, so only that
+exact reserved name is refused; a marker in a subdirectory is a different file.
+
+## Data root spelling
+
+The game layout supplies a case-insensitive Data name hint (for example `Data`),
+not a pathname to concatenate. Preview and Apply list the bound installation
+directory and accept only the entry whose name equals the hint
+case-insensitively and whose directory identity equals the verified `data`
+identity from the installation binding. The resolved on-disk spelling is what
+`dataRoot` reports and what the marker and staging paths are built from, so an
+installation whose direct Data directory is named `data` on a case-sensitive
+volume works without renaming it. No match is `MissingPrerequisite` at Preview
+and `StalePlan` at Apply; two matching entries with the same identity are
+ambiguous and refused the same way.
+
+## Staging limits publication, not the trusted tool
+
+The tool runs as an ordinary child process with the user's filesystem
+permissions. The private staging Data view limits what Marduk copies into the
+view and what Marduk may publish from it; it is not a sandbox. A trusted tool
+can still read or write any file the user can, including the installation Data
+root and files outside the view. Only the named artifact is promoted, so the
+review and the staging view bound Marduk's own effects, not the tool's.
 
 `tool_apply` takes `installationId` and `planId`, consumes the one in-memory
 plan, and returns the executed `argv`, `workingDirectory`, `environment`, the
@@ -94,11 +122,14 @@ under the installation Data root.
 2. The executable path is still absolute and a regular file; a setuid or setgid
    mode is still refused; its observed identity, length and SHA-256 still match
    the plan.
-3. The reviewed marker still resolves under the installation Data root and
+3. The reviewed marker still resolves under the installation Data root, whose
+   on-disk spelling is re-resolved and must still equal the plan, and the marker
    still matches its recorded length and SHA-256 under the same observation.
-4. A fresh app-owned staging directory is created. The marker is copied into
-   `staging/Data` through the checked copy helper and must match the reviewed
-   length and digest. No other Data file is exposed.
+4. A fresh app-owned staging directory is created. The marker is copied into the
+   staging Data view as a new app-owned file with mode 0600: only its bytes are
+   copied, source ownership and mode are not reproduced, and the copy must match
+   the reviewed length and digest or it is removed and the run is `StalePlan`. No
+   other Data file is exposed.
 5. The tool runs once with the planned argv, working directory and environment
    in its own process group.
 6. The direct child's process group must be empty, and then its exit code must
@@ -144,8 +175,9 @@ is not a published artifact.
 
 | Condition | Code | Effect |
 |---|---|---|
-| Executable absent, not a regular file, not executable, or setuid/setgid; marker absent, non-regular or unobservable | `MissingPrerequisite` | No plan, no process, no download or substitution. |
+| Executable absent, not a regular file, not executable, or setuid/setgid; marker absent, non-regular or unobservable; Data root entry missing or ambiguous | `MissingPrerequisite` | No plan, no process, no download or substitution. |
 | Executable spelling not absolute, or a malformed marker path | `InvalidPath` | No plan. |
+| Reviewed marker names the reserved artifact `xedit-output.esp` | `InvalidName` | No plan. |
 | Unknown mode token | `InvalidRequest` | No plan. |
 | Destination name invalid | `InvalidName` | No plan. |
 | Destination artifact occupied on a `refuse` review | `TargetCollision` | No plan. |

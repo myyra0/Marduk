@@ -15,6 +15,7 @@
 //! `marduk_games::tools::xedit`.
 
 use std::fs;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
 use marduk_core::ids::{ProfileId, ProfileRevision};
@@ -23,6 +24,7 @@ use marduk_core::targets::RelativePath;
 use marduk_games::tools::xedit;
 use marduk_platform::process::{ToolRun, ToolRunError, run_tool};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
 use super::{
     Code, WireError, Workspace, decimal, game, hex, import_error, join_relative, parse_id,
@@ -173,9 +175,15 @@ impl Workspace {
             .ok_or_else(|| WireError::new(Code::MissingPrerequisite))?;
 
         let layout = game(&selected.game_key)?.layout;
-        let data_root = selected.locator.join(layout.data);
+        let data_root = data_root_spelling(&selected.locator, layout.data, &selected.data)
+            .ok_or_else(|| WireError::new(Code::MissingPrerequisite))?;
         let marker =
             RelativePath::parse(&args.marker).map_err(|_| WireError::new(Code::InvalidPath))?;
+        if marker.as_str().eq_ignore_ascii_case(xedit::ARTIFACT) {
+            // The tool may not publish the staged input as its own generated
+            // output: the artifact name is reserved for the tool's result.
+            return Err(WireError::new(Code::InvalidName));
+        }
         let marker_path = join_relative(&data_root, marker.as_str())?;
         let marker_live = marker_fingerprint(&marker_path)
             .map_err(|_| WireError::new(Code::MissingPrerequisite))?;
@@ -197,7 +205,11 @@ impl Workspace {
             .app_data
             .join("tools")
             .join(format!("run-{id}-{nonce}"));
-        let staging_data = staging_root.join(layout.data);
+        let data_name = data_root
+            .file_name()
+            .and_then(|name| name.to_str())
+            .ok_or_else(|| WireError::new(Code::MissingPrerequisite))?;
+        let staging_data = staging_root.join(data_name);
         let effect = xedit::plan(&xedit::Invocation {
             executable,
             data: &staging_data,
@@ -292,7 +304,8 @@ impl Workspace {
             &selected.data,
         )
         .map_err(|_| WireError::new(Code::StalePlan))?;
-        let data_root = selected.locator.join(layout.data);
+        let data_root = data_root_spelling(&selected.locator, layout.data, &selected.data)
+            .ok_or_else(|| WireError::new(Code::StalePlan))?;
         if Path::new(&stored.plan.data_root) != data_root {
             return Err(WireError::new(Code::StalePlan));
         }
@@ -427,6 +440,11 @@ impl Workspace {
 
 /// Copy the reviewed marker into the private Data view, matching the reviewed
 /// length and digest. Nothing else from the installation Data root is exposed.
+///
+/// The staged file is a new app-owned object with mode 0600. Source ownership,
+/// mode and extended metadata are deliberately not reproduced: the tool needs
+/// the bytes only, and a root-owned marker would otherwise require an `fchown`
+/// the app must not attempt.
 fn stage_marker(stored: &ToolRunPlan, marker_path: &Path) -> Result<(), WireError> {
     let staged = join_relative(&stored.staging_data, &stored.plan.marker)?;
     let parent = staged
@@ -435,22 +453,52 @@ fn stage_marker(stored: &ToolRunPlan, marker_path: &Path) -> Result<(), WireErro
     if parent != stored.staging_data {
         super::outputs::ensure_parent(&stored.staging_data, parent)?;
     }
-    let (len, sha256) =
-        marduk_platform::effects::copy_file(marker_path, &staged).map_err(|error| {
-            use marduk_platform::effects::CopyError;
-            match error {
-                CopyError::DestinationExists => WireError::new(Code::Io),
-                CopyError::TargetUnavailable => WireError::new(Code::StalePlan),
-                CopyError::Sharing | CopyError::Unsupported(_) | CopyError::Io => {
-                    WireError::new(Code::Io)
-                }
-            }
-        })?;
+    let (len, sha256) = match copy_marker(marker_path, &staged) {
+        Ok(copied) => copied,
+        Err(error) => {
+            let _ = fs::remove_file(&staged);
+            return Err(error);
+        }
+    };
     if len != stored.marker_len || sha256 != stored.marker_sha256 {
         let _ = fs::remove_file(&staged);
         return Err(WireError::new(Code::StalePlan));
     }
     Ok(())
+}
+
+fn copy_marker(source: &Path, destination: &Path) -> Result<(u64, [u8; 32]), WireError> {
+    let mut input = fs::File::open(source).map_err(|_| WireError::new(Code::StalePlan))?;
+    let mut output = create_staging_file(destination).map_err(|_| WireError::new(Code::Io))?;
+    let mut hasher = Sha256::new();
+    let mut len = 0u64;
+    let mut buffer = [0u8; 64 * 1024];
+    loop {
+        let read = input
+            .read(&mut buffer)
+            .map_err(|_| WireError::new(Code::Io))?;
+        if read == 0 {
+            break;
+        }
+        output
+            .write_all(&buffer[..read])
+            .map_err(|_| WireError::new(Code::Io))?;
+        hasher.update(&buffer[..read]);
+        len += read as u64;
+    }
+    output.flush().map_err(|_| WireError::new(Code::Io))?;
+    Ok((len, hasher.finalize().into()))
+}
+
+fn create_staging_file(path: &Path) -> std::io::Result<fs::File> {
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    options.open(path)
 }
 
 fn remove_staging(root: &Path) -> bool {
@@ -487,6 +535,35 @@ fn marker_fingerprint(path: &Path) -> Result<Fingerprint, WireError> {
     }
     marduk_platform::effects::observe_external_file(path)
         .map_err(|_| WireError::new(Code::MissingPrerequisite))
+}
+
+/// The on-disk spelling of the bound Data directory. The layout name is only a
+/// case-insensitive hint: the entry must also carry the verified data identity,
+/// and exactly one such entry may exist. A platform that lists both `Data` and
+/// `data` as different directories is not the reviewed root.
+fn data_root_spelling(locator: &Path, data: &str, identity: &RootIdentity) -> Option<PathBuf> {
+    let mut matched = None;
+    for entry in fs::read_dir(locator).ok()?.flatten() {
+        let Ok(name) = entry.file_name().into_string() else {
+            continue;
+        };
+        if !name.eq_ignore_ascii_case(data) {
+            continue;
+        }
+        let path = entry.path();
+        if marduk_platform::effects::directory_identity(&path)
+            .ok()
+            .as_ref()
+            != Some(identity)
+        {
+            continue;
+        }
+        if matched.is_some() {
+            return None;
+        }
+        matched = Some(path);
+    }
+    matched
 }
 
 #[cfg(unix)]
