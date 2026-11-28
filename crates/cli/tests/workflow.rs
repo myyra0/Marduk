@@ -7,6 +7,7 @@
 
 #![cfg(unix)]
 
+mod support;
 #[allow(dead_code)]
 #[path = "../../archive/tests/fixtures/mod.rs"]
 mod zip_fixture;
@@ -15,83 +16,13 @@ const ZERO_TOKEN: &str = "000000000000000000000000000000000000000000000000000000
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
 
 use serde_json::{Value, json};
-use tempfile::TempDir;
+use support::{Fixture, envelope, tree};
 use zip_fixture::{ClassicZip, Record};
-
-struct Fixture {
-    temp: TempDir,
-    data: PathBuf,
-    game: PathBuf,
-}
-
-impl Fixture {
-    fn new() -> Self {
-        let temp = tempfile::tempdir().unwrap();
-        let data = temp.path().join("data");
-        let game = temp.path().join("Skyrim Special Edition");
-        fs::create_dir_all(game.join("Data")).unwrap();
-        fs::write(game.join("SkyrimSE.exe"), b"").unwrap();
-        Self { temp, data, game }
-    }
-
-    fn command(&self, cwd: &Path, arguments: &[&str]) -> Command {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_marduk"));
-        command
-            .args(arguments)
-            .current_dir(cwd)
-            .env("XDG_DATA_HOME", &self.data)
-            .env("XDG_RUNTIME_DIR", self.temp.path().join("runtime"))
-            .env("HOME", self.temp.path())
-            .env_remove("APPDATA")
-            .env_remove("LOCALAPPDATA");
-        command
-    }
-
-    fn run(&self, arguments: &[&str]) -> Output {
-        self.command(self.temp.path(), arguments).output().unwrap()
-    }
-
-    fn run_at(&self, cwd: &Path, arguments: &[&str]) -> Output {
-        self.command(cwd, arguments).output().unwrap()
-    }
-
-    fn app_root(&self) -> PathBuf {
-        marduk_workspace::app_data_root_in(&self.data)
-    }
-
-    fn game_dir(&self) -> &str {
-        self.game.to_str().unwrap()
-    }
-}
-
-fn envelope(output: &Output) -> Value {
-    assert_eq!(
-        output.stdout.iter().filter(|byte| **byte == b'\n').count(),
-        1,
-        "expected one JSON line, stdout: {}",
-        String::from_utf8_lossy(&output.stdout)
-    );
-    serde_json::from_slice(&output.stdout).unwrap()
-}
 
 fn code(value: &Value) -> &str {
     value["error"]["code"].as_str().unwrap()
-}
-
-fn tree(root: &Path) -> Vec<PathBuf> {
-    let mut entries = Vec::new();
-    for entry in fs::read_dir(root).unwrap() {
-        let path = entry.unwrap().path();
-        entries.push(path.clone());
-        if path.is_dir() {
-            entries.extend(tree(&path));
-        }
-    }
-    entries.sort();
-    entries
 }
 
 #[test]
