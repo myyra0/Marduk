@@ -59,6 +59,7 @@ async function renderReconfigure(
     previewError?: RefusalCode;
     applyError?: RefusalCode;
     relocatePath?: string | null;
+    holdPreview?: boolean;
   } = {},
 ) {
   const user = userEvent.setup();
@@ -66,6 +67,13 @@ async function renderReconfigure(
   const calls: [string, Record<string, unknown> | undefined][] = [];
   const plans = new Map<string, ReconfigureDestination>();
   const ok = <T,>(result: T) => ({ ok: true as const, result });
+  let release: (() => void) | null = null;
+  const previewGate =
+    options.holdPreview === true
+      ? new Promise<void>((resolve) => {
+          release = resolve;
+        })
+      : null;
 
   const base = createStubTransport({
     async status() {
@@ -90,6 +98,9 @@ async function renderReconfigure(
     },
     async reconfigurePreview(installationId, at, destination) {
       calls.push(['game_reconfigure_preview', { installationId, at, destination }]);
+      if (previewGate !== null) {
+        await previewGate;
+      }
       if (options.previewError !== undefined) {
         const refusal = REFUSALS[options.previewError];
         return {
@@ -153,7 +164,15 @@ async function renderReconfigure(
   const row = screen.getByRole('group', { name: `${SELECTED.label} installation` });
   await user.click(within(row).getByRole('button', { name: 'Change location' }));
   const dialog = await screen.findByRole('dialog', { name: 'Change game location' });
-  return { user, dialog, row, calls };
+  return {
+    user,
+    dialog,
+    row,
+    calls,
+    releasePreview: () => {
+      release?.();
+    },
+  };
 }
 
 const review = () => screen.queryByRole('region', { name: /location change review/i });
@@ -407,5 +426,41 @@ describe('installation reconfiguration', () => {
     expect(
       calls.filter(([command]) => command === 'game_reconfigure_preview'),
     ).toHaveLength(2);
+  });
+
+  it('an_apply_refusal_other_than_stale_drops_the_review', async () => {
+    const { user, dialog, calls } = await renderReconfigure({ applyError: 'TargetCollision' });
+    const owner = within(dialog);
+    await user.click(owner.getByRole('button', { name: 'Choose existing folder' }));
+    await user.click(owner.getByRole('button', { name: 'Review change' }));
+    await owner.findByRole('region', { name: /location change review/i });
+
+    await user.click(owner.getByRole('button', { name: 'Apply location change' }));
+
+    const alert = await owner.findByRole('alert');
+    expect(alert).toHaveTextContent('TargetCollision');
+    expect(review()).not.toBeInTheDocument();
+    expect(owner.queryByRole('button', { name: 'Apply location change' })).not.toBeInTheDocument();
+    expect(calls.filter(([command]) => command === 'game_reconfigure_apply')).toHaveLength(1);
+  });
+
+  it('a_late_preview_after_a_mode_change_is_ignored', async () => {
+    const { user, dialog, calls, releasePreview } = await renderReconfigure({ holdPreview: true });
+    const owner = within(dialog);
+    await user.click(owner.getByRole('button', { name: 'Choose existing folder' }));
+    await user.click(owner.getByRole('button', { name: 'Review change' }));
+    await waitFor(() =>
+      expect(calls.filter(([command]) => command === 'game_reconfigure_preview')).toHaveLength(1),
+    );
+
+    await user.click(owner.getByRole('radio', { name: 'Relocate' }));
+    releasePreview();
+    await waitFor(() =>
+      expect(owner.getByRole('button', { name: 'Choose new location' })).toBeEnabled(),
+    );
+
+    expect(review()).not.toBeInTheDocument();
+    expect(owner.queryByRole('button', { name: 'Apply location change' })).not.toBeInTheDocument();
+    expect(owner.getByRole('button', { name: 'Review change' })).toBeDisabled();
   });
 });
