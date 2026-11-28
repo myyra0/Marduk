@@ -49,6 +49,11 @@ import {
   parseSaveEntriesView,
   parseSaveLocationsView,
   parseSelection,
+  parseSupportClearResult,
+  parseSupportDestination,
+  parseSupportExported,
+  parseSupportExportPreview,
+  parseSupportSnapshot,
   parseUnresolvedLaunches,
   parseSnapshot,
   parseWorkspaceStatus,
@@ -178,6 +183,11 @@ export const COMMANDS = [
   'game_reconfigure_preview',
   'game_reconfigure_apply',
   'pick_relocate_destination',
+  'pick_support_export_destination',
+  'support_snapshot',
+  'support_export_preview',
+  'support_export_apply',
+  'support_clear',
 ] as const;
 
 export type Command = (typeof COMMANDS)[number];
@@ -627,6 +637,22 @@ export function createTauriTransport(
         'game_reconfigure_apply',
         { installationId, planId },
         parseReconfigureResult,
+      ),
+    supportSnapshot: () => request('support_snapshot', undefined, parseSupportSnapshot),
+    supportExportPreview: (snapshotId, destination) =>
+      request(
+        'support_export_preview',
+        { snapshotId, destination },
+        parseSupportExportPreview,
+      ),
+    supportExportApply: (planId) =>
+      request('support_export_apply', { planId }, parseSupportExported),
+    supportClear: () => request('support_clear', undefined, parseSupportClearResult),
+    pickSupportExportDestination: () =>
+      request(
+        'pick_support_export_destination',
+        undefined,
+        parseSupportDestination,
       ),
     pickRelocateDestination: () =>
       request('pick_relocate_destination', undefined, (value, field) =>

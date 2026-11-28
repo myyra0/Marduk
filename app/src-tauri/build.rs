@@ -61,6 +61,11 @@ fn main() {
             "save_change_apply",
             "game_reconfigure_preview",
             "game_reconfigure_apply",
+            "pick_support_export_destination",
+            "support_snapshot",
+            "support_export_preview",
+            "support_export_apply",
+            "support_clear",
         ]),
     ))
     .expect("failed to run the Tauri build script");

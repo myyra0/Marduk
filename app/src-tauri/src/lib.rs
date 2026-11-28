@@ -104,6 +104,11 @@ pub fn run() {
             commands::save_change_apply,
             commands::game_reconfigure_preview,
             commands::game_reconfigure_apply,
+            commands::pick_support_export_destination,
+            commands::support_snapshot,
+            commands::support_export_preview,
+            commands::support_export_apply,
+            commands::support_clear,
         ])
         .run(tauri::generate_context!())
         .expect("failed to run the Marduk desktop shell");

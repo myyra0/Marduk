@@ -61,6 +61,20 @@ user path is serialized. Counts are bounded integers, never names or paths.
 - A permission or scan failure is skipped and never blocks startup or reports a
   deletion.
 
+### Frozen session-producer rules
+
+- Every dispatched request appends at most one `<op> <outcome>` record: the wire
+  operation name and either `ok` or the typed refusal code. Arguments, paths,
+  clipboard text and user content never reach the log.
+- A successful `file_index` is deliberately omitted. The inventory read is the
+  non-writing review a later preview anchors to, so it never changes the
+  session-log bytes that a support snapshot would include.
+- `support_clear` is not logged, because its postcondition is that the active
+  writer stays byte-identical.
+- A logging, ownership or rotation failure is discarded and never changes the
+  request result. A same-named file without the owner header is never appended
+  to or rotated.
+
 ### Explicit limitations
 
 - Local only. No remote share, paste, update check, embedded support page or

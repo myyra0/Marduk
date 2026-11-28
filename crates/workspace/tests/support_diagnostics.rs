@@ -245,6 +245,32 @@ fn dispatch_writes_bounded_op_only_log() {
 }
 
 #[test]
+fn successful_file_index_leaves_the_support_log_bytes_unchanged() {
+    let mut fixture = Fixture::new();
+    let status = ok(
+        &mut fixture.workspace,
+        "setup",
+        json!({ "gameDir": fixture.game.to_str().unwrap() }),
+    );
+    let installation = status["installation"]["id"].as_str().unwrap();
+    let profile = status["profile"]["id"].as_str().unwrap();
+    let active = fixture.app.join("logs").join("session.log");
+    let before = read(&active);
+
+    ok(
+        &mut fixture.workspace,
+        "file_index",
+        json!({ "installationId": installation, "profileId": profile }),
+    );
+
+    assert_eq!(
+        read(&active),
+        before,
+        "a successful inventory read is deliberately omitted from the session log"
+    );
+}
+
+#[test]
 fn session_log_rotation_keeps_owned_inactive() {
     let mut fixture = Fixture::new();
     let directory = logs(&fixture);

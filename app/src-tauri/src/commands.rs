@@ -14,7 +14,8 @@ use marduk_workspace::{
     ReconfigurePreview, ReconfigureResult, RemovedProfile, Request, RestoreResult,
     SaveChangeApplied, SaveChangeApplyRequest,
     SaveChangePreview, SaveChangePreviewRequest, SaveEntriesRequest, SaveEntriesView,
-    SaveLocationsView, SaveScope, SelectionId, Snapshot, UnresolvedLaunch, WireError, Workspace,
+    SaveLocationsView, SaveScope, SelectionId, Snapshot, SupportClearResult, SupportExported,
+    SupportExportPreview, SupportSnapshot, UnresolvedLaunch, WireError, Workspace,
     WorkspaceStatus,
 };
 use serde::de::DeserializeOwned;
@@ -169,6 +170,20 @@ pub async fn pick_relocate_destination(
         Ok(false) => finish_pick(&app, Purpose::Relocate, Picked::Path(path)),
         Ok(true) => Envelope::error(WireError::new(Code::TargetCollision)),
         Err(_) => Envelope::error(WireError::new(Code::InvalidPath)),
+    }
+}
+
+/// The only support export destination source. The save dialog returns one
+/// absolute path; it writes nothing and does not bind a plan.
+#[tauri::command]
+pub async fn pick_support_export_destination(app: AppHandle) -> Envelope<Option<String>> {
+    match pick_support_export(&app).await {
+        Picked::Path(path) => match path.to_str() {
+            Some(text) => Envelope::ok(Some(text.to_owned())),
+            None => Envelope::error(WireError::new(Code::InvalidPath)),
+        },
+        Picked::Cancelled => Envelope::ok(None),
+        Picked::Failed(code) => Envelope::error(WireError::new(code)),
     }
 }
 
@@ -784,6 +799,33 @@ pub fn save_change_apply(
     state.dispatch(Request::save_change_apply(&args))
 }
 
+#[tauri::command(async)]
+pub fn support_snapshot(state: State<'_, DesktopState>) -> Envelope<SupportSnapshot> {
+    state.dispatch(Request::support_snapshot())
+}
+
+#[tauri::command(async)]
+pub fn support_export_preview(
+    snapshot_id: String,
+    destination: String,
+    state: State<'_, DesktopState>,
+) -> Envelope<SupportExportPreview> {
+    state.dispatch(Request::support_export_preview(&snapshot_id, &destination))
+}
+
+#[tauri::command(async)]
+pub fn support_export_apply(
+    plan_id: String,
+    state: State<'_, DesktopState>,
+) -> Envelope<SupportExported> {
+    state.dispatch(Request::support_export_apply(&plan_id))
+}
+
+#[tauri::command(async)]
+pub fn support_clear(state: State<'_, DesktopState>) -> Envelope<SupportClearResult> {
+    state.dispatch(Request::support_clear())
+}
+
 enum Picked {
     Path(PathBuf),
     Cancelled,
@@ -835,6 +877,28 @@ async fn pick_new_location(app: &AppHandle) -> Picked {
     app.dialog()
         .file()
         .set_title("Choose the new game folder")
+        .save_file(move |selected| {
+            let _ = sender.send(selected);
+        });
+
+    let selected =
+        tauri::async_runtime::spawn_blocking(move || receiver.recv().ok().flatten()).await;
+    match selected {
+        Ok(Some(file)) => match file.into_path() {
+            Ok(path) => Picked::Path(path),
+            Err(_) => Picked::Failed(Code::InvalidPath),
+        },
+        Ok(None) => Picked::Cancelled,
+        Err(_) => Picked::Failed(Code::InvalidPath),
+    }
+}
+
+async fn pick_support_export(app: &AppHandle) -> Picked {
+    let (sender, receiver) = mpsc::channel();
+    app.dialog()
+        .file()
+        .set_title("Choose where to export the support snapshot")
+        .add_filter("Text file", &["txt"])
         .save_file(move |selected| {
             let _ = sender.send(selected);
         });

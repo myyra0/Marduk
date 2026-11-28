@@ -61,6 +61,11 @@
     "allow-save-change-preview",
     "allow-save-change-apply",
     "allow-game-reconfigure-preview",
-    "allow-game-reconfigure-apply"
+    "allow-game-reconfigure-apply",
+    "allow-pick-support-export-destination",
+    "allow-support-snapshot",
+    "allow-support-export-preview",
+    "allow-support-export-apply",
+    "allow-support-clear"
   ]
 }

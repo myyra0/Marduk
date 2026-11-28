@@ -6,6 +6,12 @@ import type {
   ThemeName,
   WorkspaceData,
 } from '../../data/model';
+import { WorkspaceRequestError } from '../../data/transportApi';
+import type {
+  SupportClearResult,
+  SupportExportPreview,
+  SupportSnapshot,
+} from '../../transport/wire';
 import { Modal } from '../../ui/Modal';
 
 export type SettingsSection =
@@ -37,6 +43,12 @@ const THEMES: Array<{ id: ThemeName; label: string; bg: string; fg: string; acce
   { id: 'nord', label: 'Nord', bg: '#2e3440', fg: '#eceff4', accent: '#88c0d0' },
 ];
 
+function clearText(result: SupportClearResult): string {
+  const removed = `${result.removed} old ${result.removed === 1 ? 'log' : 'logs'}`;
+  const retained = `${result.retained} owned ${result.retained === 1 ? 'log' : 'logs'}`;
+  return `Removed ${removed}; retained ${retained}. The active log is never removed.`;
+}
+
 export const KEYBOARD_SHORTCUTS: Array<[string, string]> = [
   ['Search mods', 'Ctrl+K'],
   ['Add mod', 'Ctrl+I'],
@@ -63,6 +75,13 @@ export function SettingsDialog({
   const { api, mutate, toast } = useWorkspace();
   const [section, setSection] = useState<SettingsSection>(initialSection);
   const [draft, setDraft] = useState<Settings>(data.settings);
+  const [snapshot, setSnapshot] = useState<SupportSnapshot | null>(null);
+  const [exportReview, setExportReview] = useState<SupportExportPreview | null>(null);
+  const [supportNotice, setSupportNotice] = useState<{
+    tone: 'status' | 'alert';
+    text: string;
+  } | null>(null);
+  const [supportBusy, setSupportBusy] = useState(false);
 
   useEffect(() => {
     applySettings(draft);
@@ -84,6 +103,166 @@ export function SettingsDialog({
         action();
       }
     });
+  }
+
+  function unavailable(domain: string) {
+    setSupportNotice({
+      tone: 'alert',
+      text: `${domain} is not available in this window; nothing was changed.`,
+    });
+  }
+
+  function exportRefusal(error: unknown): string {
+    const remedy =
+      error instanceof WorkspaceRequestError
+        ? {
+            StalePlan: 'Create a new snapshot, then review the export again.',
+            UnsupportedTarget: 'Choose a regular file for the export destination.',
+            TargetCollision:
+              'Choose a regular file whose identity has not changed, then review again.',
+            TargetUnavailable: 'Choose a different export destination.',
+            InvalidPath: 'Choose a regular file for the export destination.',
+          }[error.code ?? '']
+        : undefined;
+    const reason =
+      remedy ??
+      (error instanceof Error
+        ? error.message
+        : 'The export review could not be completed.');
+    return `${reason} Nothing was written.`;
+  }
+
+  function clearNotice() {
+    setSupportNotice(null);
+  }
+
+  async function createSnapshot() {
+    const read = api.supportSnapshot;
+    if (read === undefined) {
+      unavailable('Local support diagnostics');
+      return;
+    }
+    setSupportBusy(true);
+    clearNotice();
+    try {
+      const next = await read();
+      setSnapshot(next);
+      setExportReview(null);
+      setSupportNotice({
+        tone: 'status',
+        text: `Snapshot ready: ${next.bytes} bytes.`,
+      });
+    } catch (error) {
+      setSupportNotice({
+        tone: 'alert',
+        text:
+          error instanceof Error
+            ? error.message
+            : 'The support snapshot could not be created.',
+      });
+    } finally {
+      setSupportBusy(false);
+    }
+  }
+
+  async function copySnapshot() {
+    if (snapshot === null) {
+      return;
+    }
+    const clipboard = navigator.clipboard;
+    try {
+      if (clipboard === undefined || typeof clipboard.writeText !== 'function') {
+        throw new Error('Clipboard access is unavailable.');
+      }
+      await clipboard.writeText(snapshot.text);
+      setSupportNotice({ tone: 'status', text: 'Snapshot copied to the clipboard.' });
+    } catch {
+      setSupportNotice({
+        tone: 'alert',
+        text: 'The snapshot could not be copied. The reviewed text is unchanged.',
+      });
+    }
+  }
+
+  async function reviewExport() {
+    if (snapshot === null) {
+      return;
+    }
+    const pick = api.pickSupportExportDestination;
+    const preview = api.supportExportPreview;
+    if (pick === undefined || preview === undefined) {
+      unavailable('Support export');
+      return;
+    }
+    setSupportBusy(true);
+    clearNotice();
+    setExportReview(null);
+    try {
+      const destination = await pick();
+      if (destination === null) {
+        setSupportNotice({
+          tone: 'status',
+          text: 'Export cancelled. Nothing was written.',
+        });
+        return;
+      }
+      setExportReview(await preview(snapshot.snapshotId, destination));
+    } catch (error) {
+      setExportReview(null);
+      setSupportNotice({ tone: 'alert', text: exportRefusal(error) });
+    } finally {
+      setSupportBusy(false);
+    }
+  }
+
+  async function applyExport() {
+    if (exportReview === null) {
+      return;
+    }
+    const apply = api.supportExportApply;
+    if (apply === undefined) {
+      unavailable('Support export');
+      return;
+    }
+    setSupportBusy(true);
+    try {
+      const exported = await apply(exportReview.planId);
+      setExportReview(null);
+      setSupportNotice({
+        tone: 'status',
+        text: `Exported ${exported.bytes} bytes to ${exported.destination}.`,
+      });
+    } catch (error) {
+      setExportReview(null);
+      setSupportNotice({ tone: 'alert', text: exportRefusal(error) });
+    } finally {
+      setSupportBusy(false);
+    }
+  }
+
+  async function clearLogs() {
+    const clear = api.supportClear;
+    if (clear === undefined) {
+      unavailable('Support log clearing');
+      return;
+    }
+    setSupportBusy(true);
+    clearNotice();
+    try {
+      const result = await clear();
+      setSupportNotice({
+        tone: 'status',
+        text: clearText(result),
+      });
+    } catch (error) {
+      setSupportNotice({
+        tone: 'alert',
+        text:
+          error instanceof Error ? error.message : 'The old logs could not be cleared.',
+      });
+    } finally {
+      setSupportBusy(false);
+    }
   }
 
   return (
@@ -549,25 +728,88 @@ export function SettingsDialog({
                   nothing is uploaded.
                 </p>
                 <div className="row">
-                  <button type="button" className="btn">
+                  <button
+                    type="button"
+                    className="btn"
+                    disabled={supportBusy}
+                    onClick={() => void createSnapshot()}
+                  >
                     Create support snapshot
                   </button>
-                  <button type="button" className="btn">
-                    Refresh snapshot
-                  </button>
-                  <button type="button" className="btn">
-                    Copy snapshot
-                  </button>
-                  <button type="button" className="btn">
-                    Export snapshot
-                  </button>
-                  <button type="button" className="btn">
+                  {snapshot !== null && (
+                    <button
+                      type="button"
+                      className="btn"
+                      disabled={supportBusy}
+                      onClick={() => void createSnapshot()}
+                    >
+                      Refresh snapshot
+                    </button>
+                  )}
+                  {snapshot !== null && (
+                    <button
+                      type="button"
+                      className="btn"
+                      disabled={supportBusy}
+                      onClick={() => void copySnapshot()}
+                    >
+                      Copy snapshot
+                    </button>
+                  )}
+                  {snapshot !== null && (
+                    <button
+                      type="button"
+                      className="btn"
+                      disabled={supportBusy}
+                      onClick={() => void reviewExport()}
+                    >
+                      Export snapshot
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="btn"
+                    disabled={supportBusy}
+                    onClick={() => void clearLogs()}
+                  >
                     Clear old logs
                   </button>
                 </div>
-                <p className="caption">
-                  Support tools are not wired yet. Nothing has been read or changed.
-                </p>
+                {supportNotice !== null && (
+                  <p className="caption" role={supportNotice.tone}>
+                    {supportNotice.text}
+                  </p>
+                )}
+                {snapshot !== null && (
+                  <div role="region" aria-label="Support snapshot">
+                    <pre>{snapshot.text}</pre>
+                  </div>
+                )}
+                {exportReview !== null && (
+                  <div role="region" aria-label="Export review" className="stack">
+                    <p>
+                      Destination: <span className="mono">{exportReview.destination}</span>
+                    </p>
+                    <p>Bytes: {exportReview.bytes}</p>
+                    <p>
+                      SHA-256: <span className="mono">{exportReview.sha256}</span>
+                    </p>
+                    <p>
+                      {exportReview.replaces
+                        ? 'This export replaces the reviewed file.'
+                        : 'This export creates a new file.'}
+                    </p>
+                    <p>Nothing is written until Apply.</p>
+                    <button
+                      type="button"
+                      className="btn"
+                      disabled={supportBusy}
+                      onClick={() => void applyExport()}
+                    >
+                      Apply export
+                    </button>
+                  </div>
+                )}
               </Fieldset>
               <Fieldset legend="Cache">
                 <div className="cache-row">

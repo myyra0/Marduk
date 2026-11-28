@@ -117,6 +117,7 @@ describe('desktop capability surface', () => {
       'order',
       'pick_installation',
       'pick_relocate_destination',
+      'pick_support_export_destination',
       'pick_zip',
       'plugin_edit',
       'plugin_view',
@@ -136,6 +137,10 @@ describe('desktop capability surface', () => {
       'select_profile',
       'setup',
       'status',
+      'support_clear',
+      'support_export_apply',
+      'support_export_preview',
+      'support_snapshot',
     ]);
     expect(manifestCommands).toEqual(tsCommands);
     expect(rustCommands).toEqual(tsCommands);
