@@ -248,3 +248,19 @@ Windows VM (`win10-ltsc`, packaged USVFS artifacts, root disk free at the end):
 
 Not run: a real installed game, Steam library or tool; the D-15 empty-directory cleanup (still the
 accepted directory-only residual); Windows runtime beyond the checks above.
+
+## Windows evidence — later packets (2026-11-28)
+
+Commit `ecd090b` (Y04), synced with `git archive` to `C:\marduk`, `cargo clean`
+first (the VM disk had filled with a previous full target; the full workspace
+build does not fit after that). Native Windows results:
+
+| Command | Result |
+|---|---|
+| `cargo test -p marduk-games --locked --test bethesda_content --test local_definitions --test local_definitions_strict --test skyrim_se --no-fail-fast` | bethesda_content 19 passed; local_definitions 11 passed; local_definitions_strict 16 passed; skyrim_se 2 passed; 0 failed |
+| `cargo test -p marduk-workspace --locked --test isolated_saves --test m3_content_edits --test local_reconfigure --test local_reconfigure_safety --test m3_local_wizard --test m3_tools --no-fail-fast` | isolated_saves 14 passed; m3_content_edits 9 passed; reconfigure/wizard/tool targets are Linux-gated (0 tests on Windows); 0 failed |
+
+Not run on Windows: the Linux-gated reconfigure relocation, local tool and
+wizard execution suites; a real installed game; packaged desktop smoke. The VM
+free space was 13.1 GB after the targeted builds and is not sufficient for a
+full-workspace debug target.
