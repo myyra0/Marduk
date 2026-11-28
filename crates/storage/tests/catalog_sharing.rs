@@ -143,7 +143,7 @@ fn catalog_and_journal_share_one_schema() {
     let version: i64 = db
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .unwrap();
-    assert_eq!(version, 13);
+    assert_eq!(version, 14);
 }
 
 fn seed_v10(db: &Connection) {
@@ -188,7 +188,7 @@ fn v10_catalog_upgrades_without_replacing_existing_rows() {
     let _journal = OperationJournal::open(dir.path()).unwrap();
     let db = Connection::open(path).unwrap();
     for (sql, expected) in [
-        ("PRAGMA user_version", 13),
+        ("PRAGMA user_version", 14),
         ("SELECT count(*) FROM file_edit_steps", 0),
         (
             "SELECT count(*) FROM mods WHERE id = 23 AND directory_identity = X'04'",
@@ -247,7 +247,7 @@ fn v11_catalog_keeps_sealed_rows_through_game_root_migration() {
     drop(OperationJournal::open(dir.path()).unwrap());
     let db = Connection::open(path).unwrap();
     for (sql, expected) in [
-        ("PRAGMA user_version", 13),
+        ("PRAGMA user_version", 14),
         ("SELECT count(*) FROM pragma_foreign_key_check", 0),
         (
             "SELECT count(*) FROM deployment_plans WHERE id = 31 AND profile_id = 13",
@@ -330,7 +330,7 @@ fn v12_catalog_keeps_private_view_rows_through_capture_output_migration() {
     drop(OperationJournal::open(dir.path()).unwrap());
     let db = Connection::open(path).unwrap();
     for (sql, expected) in [
-        ("PRAGMA user_version", 13),
+        ("PRAGMA user_version", 14),
         ("SELECT count(*) FROM pragma_foreign_key_check", 0),
         ("SELECT count(*) FROM capture_outputs", 0),
         (

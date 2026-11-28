@@ -33,7 +33,12 @@ use rusqlite::{
 use sha2::{Digest, Sha256};
 
 mod file_edits;
+mod save_changes;
 pub use file_edits::{FileEdit, FileEditBinding};
+pub use save_changes::{
+    SaveChangeKind, SaveError, SaveOutcome, SaveOutcomeReason, SaveOutcomeStatus, SavePlanStep,
+    validate_save_plan,
+};
 
 pub struct OperationJournal {
     root: PathBuf,

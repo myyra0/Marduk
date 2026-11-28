@@ -292,6 +292,9 @@ pub struct Workspace {
     reconfigure_plan: Option<installations::ReconfigurePlan>,
     file_plan: Option<file_index::FileEditPlan>,
     file_edit_error: Option<WireError>,
+    /// The one current local save-change review, if any.
+    save_plan: Option<saves::SavePlan>,
+    save_recovery_error: Option<WireError>,
 }
 
 impl Workspace {
@@ -327,6 +330,8 @@ impl Workspace {
             reconfigure_plan: None,
             file_plan: None,
             file_edit_error: None,
+            save_plan: None,
+            save_recovery_error: None,
         };
         // An interrupted file-edit batch is restored from its recorded
         // pre-images before any command is served.
@@ -336,6 +341,15 @@ impl Workspace {
             .recover_file_edits(&mut workspace.catalog, &guard)
             .err()
             .map(import_error);
+        drop(guard);
+        // An interrupted save change is revalidated from the journal: a
+        // verified target is kept, only a matching source is cleaned, and a
+        // changed source stays with its pending cleanup.
+        workspace.save_recovery_error = workspace
+            .journal
+            .recover_save_changes()
+            .err()
+            .map(saves::save_error);
         Ok(workspace)
     }
 
