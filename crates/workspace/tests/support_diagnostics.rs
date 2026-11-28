@@ -16,6 +16,23 @@ use support::{Fixture, err, expect_code, ok, read};
 /// Every manager-owned session log starts with this line; ownership is proven
 /// by the header, never by a filename or an age.
 const LOG_HEADER: &str = "# marduk session log v1";
+/// Active log rotation threshold in bytes.
+const SESSION_LOG_ROTATE_BYTES: u64 = 1_048_576;
+/// Longest line one dispatch may append: the op name and outcome code.
+const SESSION_LOG_LINE_BYTES: usize = 128;
+
+/// Read the active log and return its records after the owner header.
+fn active_records(fixture: &Fixture) -> Vec<String> {
+    let bytes = read(&fixture.app.join("logs").join("session.log"));
+    let text = String::from_utf8(bytes).expect("session log is UTF-8");
+    let mut lines = text.lines();
+    assert_eq!(
+        lines.next(),
+        Some(LOG_HEADER),
+        "the active log keeps its owner header"
+    );
+    lines.map(str::to_owned).collect()
+}
 
 fn logs(fixture: &Fixture) -> std::path::PathBuf {
     let logs = fixture.app.join("logs");
@@ -198,5 +215,172 @@ fn support_clear_keeps_active_log_and_recovery_journal() {
     );
     assert!(!directory.join("session-1.log").exists());
     assert_eq!(read(&directory.join("session-2.log")), b"user notes\n");
+    assert!(journal.exists(), "clear never removes the recovery journal");
+}
+
+#[test]
+fn dispatch_writes_bounded_op_only_log() {
+    let mut fixture = Fixture::new();
+    ok(&mut fixture.workspace, "status", json!({}));
+    let error = err(
+        &mut fixture.workspace,
+        "status",
+        json!({ "unexpected": "argument" }),
+    );
+    expect_code(&error, "InvalidRequest");
+
+    let records = active_records(&fixture);
+    assert_eq!(records, ["status ok", "status InvalidRequest"]);
+    for record in &records {
+        assert!(
+            record.len() <= SESSION_LOG_LINE_BYTES,
+            "log record exceeds {SESSION_LOG_LINE_BYTES} bytes: {record:?}"
+        );
+        assert_eq!(
+            record.split_whitespace().count(),
+            2,
+            "log record is exactly the op name and outcome code: {record:?}"
+        );
+    }
+}
+
+#[test]
+fn session_log_rotation_keeps_owned_inactive() {
+    let mut fixture = Fixture::new();
+    let directory = logs(&fixture);
+    let active = directory.join("session.log");
+    let filler = "a".repeat(SESSION_LOG_ROTATE_BYTES as usize - LOG_HEADER.len() - 1);
+    write_log(&directory, "session.log", &filler);
+    assert_eq!(
+        fs::metadata(&active).unwrap().len(),
+        SESSION_LOG_ROTATE_BYTES
+    );
+
+    ok(&mut fixture.workspace, "status", json!({}));
+
+    let rotated: Vec<_> = fs::read_dir(&directory)
+        .unwrap()
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| {
+            path.file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| {
+                    name != "session.log" && name.starts_with("session-") && name.ends_with(".log")
+                })
+        })
+        .collect();
+    assert_eq!(rotated.len(), 1, "one active log rotates once");
+    let name = rotated[0].file_name().unwrap().to_str().unwrap();
+    let stamp = name
+        .strip_prefix("session-")
+        .and_then(|rest| rest.strip_suffix(".log"))
+        .expect("rotated log is named session-<unix>.log");
+    assert!(
+        stamp.parse::<u64>().is_ok(),
+        "rotated log carries a unix-second stamp: {name}"
+    );
+    let kept = read(&rotated[0]);
+    assert_eq!(kept.len() as u64, SESSION_LOG_ROTATE_BYTES);
+    assert!(
+        kept.starts_with(format!("{LOG_HEADER}\n").as_bytes()),
+        "the inactive log keeps the owner header"
+    );
+
+    let restarted = read(&active);
+    assert_eq!(
+        restarted,
+        format!("{LOG_HEADER}\nstatus ok\n").as_bytes(),
+        "the new active log keeps the header and appends one bounded record"
+    );
+    assert!((restarted.len() as u64) < SESSION_LOG_ROTATE_BYTES);
+}
+
+#[test]
+fn session_log_never_records_arguments_or_paths() {
+    const SECRET: &str = "sk-live-SESSION-TOPSECRET";
+    let mut fixture = Fixture::new();
+    ok(&mut fixture.workspace, "status", json!({}));
+
+    let snapshot = ok(&mut fixture.workspace, "support_snapshot", json!({}));
+    let snapshot_id = snapshot["snapshotId"].as_str().unwrap();
+    let destination = fixture
+        .temp
+        .path()
+        .join("Private Project")
+        .join(SECRET)
+        .join("save.dat");
+    ok(
+        &mut fixture.workspace,
+        "support_export_preview",
+        json!({
+            "snapshotId": snapshot_id,
+            "destination": destination.to_str().unwrap(),
+        }),
+    );
+
+    let error = err(
+        &mut fixture.workspace,
+        "status",
+        json!({
+            "token": SECRET,
+            "path": destination.to_str().unwrap(),
+            "clipboard": "clipboard-SENTINEL",
+        }),
+    );
+    expect_code(&error, "InvalidRequest");
+
+    let records = active_records(&fixture);
+    assert!(!records.is_empty());
+    for record in &records {
+        assert!(!record.contains(SECRET), "log leaked a token: {record:?}");
+        assert!(
+            !record.contains("Private Project"),
+            "log leaked a path: {record:?}"
+        );
+        assert!(
+            !record.contains("clipboard-SENTINEL"),
+            "log leaked clipboard text: {record:?}"
+        );
+        assert!(
+            !record.contains(fixture.temp.path().to_str().unwrap()),
+            "log leaked the workspace root: {record:?}"
+        );
+        assert!(
+            !record.contains("destination") && !record.contains("snapshotId"),
+            "log names only the op and outcome: {record:?}"
+        );
+    }
+}
+
+#[test]
+fn support_clear_removes_rotated_not_active() {
+    let mut fixture = Fixture::new();
+    let directory = logs(&fixture);
+    write_log(&directory, "session.log", "active-line\n");
+    write_log(&directory, "session-1700000000.log", "rotated-line\n");
+    // A rotated lookalike without the owner header is a user file.
+    fs::write(directory.join("session-1700000001.log"), b"user notes\n").unwrap();
+    let journal = fixture.app.join("catalog.sqlite3");
+    assert!(
+        journal.exists(),
+        "the operation journal exists before clear"
+    );
+
+    let cleared = ok(&mut fixture.workspace, "support_clear", json!({}));
+    assert_eq!(cleared["removed"], 1);
+    assert_eq!(cleared["retained"], 1);
+
+    let active = read(&directory.join("session.log"));
+    assert!(
+        active.starts_with(format!("{LOG_HEADER}\n").as_bytes()),
+        "clear never removes or rewrites the active writer"
+    );
+    assert!(String::from_utf8_lossy(&active).contains("active-line"));
+    assert!(!directory.join("session-1700000000.log").exists());
+    assert_eq!(
+        read(&directory.join("session-1700000001.log")),
+        b"user notes\n"
+    );
     assert!(journal.exists(), "clear never removes the recovery journal");
 }
