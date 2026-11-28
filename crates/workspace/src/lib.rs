@@ -23,6 +23,7 @@ mod outputs;
 mod profiles;
 mod proof;
 mod requests;
+mod saves;
 mod selection;
 mod settings;
 mod wire;
@@ -612,6 +613,10 @@ impl Workspace {
             Op::FileMapExport => json(self.file_map_export(decode(request.args)?)?),
             Op::FileMutationPreview => json(self.file_mutation_preview(decode(request.args)?)?),
             Op::FileMutationApply => json(self.file_mutation_apply(decode(request.args)?, |_| {})?),
+            Op::SaveLocations => json(self.save_locations(decode(request.args)?)?),
+            Op::SaveEntries => json(self.save_entries(decode(request.args)?)?),
+            Op::SaveChangePreview => json(self.save_change_preview(decode(request.args)?)?),
+            Op::SaveChangeApply => json(self.save_change_apply(decode(request.args)?)?),
             Op::OpenFolder => {
                 let args: OpenFolderArgs = decode(request.args)?;
                 Ok(json(self.open_folder(args)?)?)

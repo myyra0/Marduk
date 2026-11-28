@@ -6,7 +6,7 @@ capability availability is not claimed here.
 | Task | Status | Predecessor | Oracle | Worker | Verification |
 |---|---|---|---|---|---|
 | D01.1 | Accepted (`194f172`; DeepSeek part review no blockers) | `8c491a0` | `0c014cd` `test: freeze local save locations` sha256 `44949082…`; `crates/games/tests/saves.rs` | `opencode-go/deepseek-v4.1-flash#high` | saves 6/6, skyrim_se 2/2, settings_binding 2/2; full suite 838+ green |
-| D01.2 | Not started | D01.1 | `crates/workspace/tests/isolated_saves.rs` | unassigned | — |
+| D01.2 | Oracle frozen (`test: freeze checked local save changes`); implementation not started | D01.1 | `crates/workspace/tests/isolated_saves.rs` | unassigned | 9 new cases assertion-red; `recovery_route` 8 passed/2 ignored, `m2_*` 63 passed, `file_edit_recovery` 6 passed |
 | D01.3 | Not started | D01.2 | desktop save screen | unassigned | — |
 
 ## Frozen interface
@@ -33,6 +33,120 @@ impl SaveRoot {
 `SaveLocationRequest` carries `game_key`, `store`, optional `native_documents`,
 `prefix_documents`, `profile` and `manual`. The caller supplies Documents roots
 from platform discovery; the games layer never guesses a user directory.
+
+### D01.2 workspace interface (frozen this commit)
+
+```rust
+// crates/workspace/src/saves.rs — handlers behind the four wire ops.
+pub(crate) fn save_locations(&mut self, scope: SaveScope)
+    -> Result<SaveLocationsView, WireError>;
+pub(crate) fn save_entries(&mut self, args: SaveEntriesRequest)
+    -> Result<SaveEntriesView, WireError>;
+pub(crate) fn save_change_preview(&mut self, args: SaveChangePreviewRequest)
+    -> Result<SaveChangePreview, WireError>;
+pub(crate) fn save_change_apply(&mut self, args: SaveChangeApplyRequest)
+    -> Result<SaveChangeApplied, WireError>;
+```
+
+`SaveScope` is `{installationId, profileId, store, nativeDocuments?,
+prefixDocuments?, manual?}`. `store` is a typed token (`steam|gog|epic|xbox|
+manual`): a path-only Setup carries no store identity, so the client names the
+installation's store and only that store's bundled record can be selected.
+Roots locate inventory; they are never write authority.
+
+`SaveEntryRef` is `{location, relative, revision}`. Revision is an opaque token
+derived from the observed `(relative, bytes, mtime)`. The review identity is the
+enclosing `(installation, profile)` plus this ref. `SaveChange` is `{kind:
+copy|move|remove, source: SaveEntryRef, destination?: locationId}`; Copy/Move
+require a destination location id, Remove refuses one. `SaveChangeApplied`
+returns one `SaveChangeOutcome` per reviewed entry with
+`status: applied|cleanup_pending` and an optional `reason:
+source_changed|cleanup_failed|target_unavailable`.
+
+Apply semantics frozen by the oracle:
+
+- Preview resolves both locations from the same scope, requires them
+  `available`, and refuses an alias whose real path equals the source or lies
+  under another registered profile root (`InvalidPath`).
+- Source entry must still match its revision; a changed destination directory
+  identity refuses the plan (`StalePlan`). Any refusal happens before a write.
+- Only entries named in the review are touched. Duplicate/replayed plans are
+  `StalePlan` and repeat nothing.
+- Copy/Move stage privately in the destination directory, verify bytes, publish
+  the leaf without replacement, then sync. A verified target is the durable
+  commit; source removal is a later journal step. Phase A publishes and confirms
+  every target in the batch; phase B performs source cleanup in review order.
+  The `after_target_confirmed:<n>` cut is still in phase A, so no source has
+  been removed when it fires.
+- A live source-cleanup failure returns `Ok` with that entry
+  `cleanup_pending`, never rolls the target back. Re-applying the retained plan
+  skips applied entries and revalidates only cleanup; it never re-copies.
+- Remove renames the exact reviewed entry to a journal-owned sibling slot,
+  syncs, then deletes the slot. A failure before the rename leaves the source.
+- Source revalidation for cleanup compares recorded object identity and
+  SHA-256, not mtime: restoring the reviewed bytes makes the retained cleanup
+  eligible again without a re-copy.
+
+### D01.2 journal design (to implement in the follow-up commit)
+
+Add migration `crates/storage/migrations/0013_save_changes.sql` (schema version
+14) and `crates/storage/src/operation_journal/save_changes.rs`:
+
+```sql
+CREATE TABLE save_change_batches (
+  id INTEGER PRIMARY KEY,
+  installation_id INTEGER NOT NULL,
+  profile_id INTEGER NOT NULL,
+  created INTEGER NOT NULL DEFAULT (unixepoch())
+);
+CREATE TABLE save_change_steps (
+  batch_id INTEGER NOT NULL,
+  ordinal INTEGER NOT NULL,
+  kind TEXT NOT NULL CHECK (kind IN ('copy','move','remove')),
+  source_directory BLOB NOT NULL,          -- absolute spelling of the reviewed parent
+  source_parent_identity BLOB NOT NULL,    -- directory identity at review
+  source_leaf TEXT NOT NULL,
+  source_identity BLOB NOT NULL,           -- object identity at review
+  source_sha256 BLOB NOT NULL,
+  destination_directory BLOB,              -- null for remove
+  destination_parent_identity BLOB,
+  destination_leaf TEXT,
+  stage_slot TEXT,                         -- journal-owned staging name
+  published_identity BLOB,
+  published_sha256 BLOB,
+  removed_slot TEXT,                       -- journal-owned source cleanup name
+  status TEXT NOT NULL,
+  PRIMARY KEY (batch_id, ordinal)
+);
+```
+
+Statuses: `ready`, `target_staged`, `target_confirmed`, `source_removing`,
+`done`, `cleanup_pending`. Batches are deleted when no step remains.
+
+Recovery on `Workspace::open` (before any command is served, beside
+`recover_file_edits`):
+
+1. Reopen the recorded source/destination directories and compare
+   `directory_identity`; a mismatch leaves the step `cleanup_pending` and
+   writes nothing.
+2. `ready`/`target_staged`: discard only the journal-owned staging name whose
+   identity is recorded, then drop the step. Sources are untouched.
+3. `target_confirmed`: re-verify the published target by identity and SHA-256.
+   Only then clean the source. A missing/changed target keeps the step
+   `cleanup_pending` (`target_unavailable`) and is never re-copied.
+4. Source cleanup: if the live source matches the recorded identity and hash,
+   rename it to the journal-owned slot, sync, then delete the slot
+   (`source_removing` covers a crash inside that pair). A changed source is
+   retained with `source_changed`.
+5. `done`: drop the step. Unresolved `cleanup_pending` rows survive and are
+   revalidated on every open; no client list route exists in this packet (see
+   residuals).
+
+Crash cut seam for witnesses: `MARDUK_TEST_SAVE_CUT_POINT` supports
+`after_target_published:<n>`, `after_target_confirmed:<n>`,
+`before_source_remove:<n>` and `after_source_removed:<n>` and exits 42, matching
+the existing file-edit cut pattern. The live failure seam is
+`Proof::fail_next_save_source_removal(entry)` and is inert in production.
 
 ## Dependency decision
 
@@ -69,9 +183,35 @@ needs the same SHA-256 implementation the rest of the workspace uses.
 - Legacy runtime save redirection writes INI keys and links. D01.1 is inventory
   only: no INI edit, no link, no write authority.
 
+### D01.2 additions
+
+- Legacy profile-save apply records the previous INI value and the applied
+  value, and Restore reverts a key only while it still equals the applied value;
+  an external edit survives. D01.2 applies the same rule to files: a change is
+  authorised only while the source still matches the reviewed object, and a
+  changed source is retained, never overwritten or deleted.
+- Legacy removes a profile saves link only when it still resolves to the exact
+  recorded target, and refuses a pre-existing unrelated link rather than
+  adopting it. D01.2 requires exact recorded directory and object identity
+  before publishing or cleaning up; an alias of profile state is refused
+  (`InvalidPath`) instead of being treated as another save location.
+- Legacy moves a profile save folder by link/rename and restores a legacy backup
+  by `rename`. D01.2 never assumes a cross-volume rename: it copies to an owned
+  stage in the destination directory, verifies and publishes the target, and
+  only then journals source removal. A failure between the two keeps the
+  complete target and reports pending cleanup.
+- Legacy recovers an invalid/missing profile-save state by removing only the
+  override values that still match and preserving the invalid state aside.
+  D01.2 keeps a journal row only for cleanup it can still prove, and leaves an
+  edited source in place with `source_changed` rather than guessing.
+- Legacy's `deploy_profile_saves` creates profile save folders and links during
+  deploy. D01.2 does not implement runtime redirection or deploy-side creation;
+  this packet is local Copy/Move/Remove of reviewed entries only.
+
 ## Red oracle at freeze
 
-Five cases are assertion-red because discovery and entry bodies are skeletons:
+Five D01.1 cases are assertion-red because discovery and entry bodies are
+skeletons:
 
 - `save_discovery_distinguishes_missing_profile_and_live_location`
 - `decoy_title_does_not_authorize_a_save_location`
@@ -82,6 +222,26 @@ Five cases are assertion-red because discovery and entry bodies are skeletons:
 `definition_save_roots_are_data_only_and_reject_unportable_values` is green: it
 freezes the typed declaration and its refusal vocabulary, not discovery
 behaviour.
+
+### D01.2 red oracle at freeze
+
+Nine `crates/workspace/tests/isolated_saves.rs` cases are assertion-red because
+the four workspace handler bodies are skeletons (`save_locations` answers an
+empty view, the other three answer `TargetUnavailable`):
+
+- `save_move_keeps_complete_target_after_partial_source_cleanup` (named)
+- `save_batch_does_not_apply_to_unreviewed_children` (named)
+- `save_move_reports_cleanup_pending_and_retries_without_recopy`
+- `save_change_refuses_a_stale_source_before_writing`
+- `save_change_refuses_a_replaced_destination_before_writing`
+- `save_remove_writes_nothing_on_a_stale_entry`
+- `save_change_refuses_a_cross_profile_path_alias`
+- `workspace_save_locations_preserve_missing_profile_and_live_native`
+- `save_copy_publishes_only_the_reviewed_entry`
+
+`recovery_route` (8 passed, 2 ignored by volume class), `m2_discovery` 9,
+`m2_install` 8, `m2_profiles` 11, `m2_settings` 35 and `file_edit_recovery` 6
+stay green at the freeze commit.
 
 ## Residuals and decisions
 
@@ -103,3 +263,18 @@ behaviour.
 - The requested platform command `cargo test -p marduk-platform --locked --test
   settings` has no target in this checkout; the existing settings suite is
   `settings_binding` and stayed green.
+- D01.2 has no recorded installation store, so `SaveScope.store` is a client
+  input. The M3 client uses the store it selected the installation from; a
+  mismatched token only changes which bundled relative roots are visible, never
+  the roots themselves or write authority.
+- `cleanup_pending` is reported by the live Apply result. After a restart the
+  row is retried on every open, but no client list route exposes it in this
+  packet; the desktop can observe the complete target and retained source. A
+  listing/recover verb, if parity needs it, is a later reviewed route.
+- Copy/Move refuse an existing destination leaf (`TargetCollision`); overwrite
+  review and replacement recovery are not part of local Copy/Move/Remove now.
+- Remove deletes the reviewed save entry; it is not a recoverable trash.
+  Recovery only guarantees that an interrupted Remove either leaves the source
+  or completes the deletion it already staged.
+- Creating a missing profile/manual destination folder is not part of D01.2;
+  a write requires both roots `available`, and a read still creates nothing.

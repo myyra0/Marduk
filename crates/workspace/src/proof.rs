@@ -20,6 +20,10 @@ pub(crate) struct ProofHooks {
     pub(crate) settings: BTreeMap<u64, marduk_platform::steam::SettingsPaths>,
     /// Fail the next live save-back once.
     pub(crate) capture_failure: AtomicBool,
+    /// Fail source cleanup for one one-based save-change entry once. The target
+    /// is already complete, so the caller reports pending cleanup instead of
+    /// rolling it back.
+    pub(crate) save_source_removal_failure: Option<u32>,
     /// Run immediately before a public effect.
     pub(crate) before_effect: Option<fn()>,
     /// Run after a relocation copy is verified and before the recorded pointer
@@ -40,6 +44,7 @@ impl Default for ProofHooks {
             settings_roles: None,
             settings: BTreeMap::new(),
             capture_failure: AtomicBool::new(false),
+            save_source_removal_failure: None,
             before_effect: None,
             before_reconfigure_publish: None,
             folder_opens: None,
@@ -139,6 +144,14 @@ impl Proof<'_> {
     /// Run a hook immediately before a public effect.
     pub fn set_before_effect(&mut self, hook: fn()) {
         self.workspace.proof.before_effect = Some(hook);
+    }
+
+    /// Fail source cleanup for one one-based reviewed save-change entry once.
+    ///
+    /// The verified target is already published, so the witness observes
+    /// `cleanup_pending` rather than a rollback of the only complete copy.
+    pub fn fail_next_save_source_removal(&mut self, entry: u32) {
+        self.workspace.proof.save_source_removal_failure = Some(entry);
     }
 
     /// Run a hook after the verified relocation copy and before the record is

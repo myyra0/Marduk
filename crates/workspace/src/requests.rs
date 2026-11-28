@@ -10,7 +10,8 @@ use serde_json::{Value, json};
 use crate::{
     FileIndexRequest, FileMapExportRequest, FileMutationApplyRequest, FileMutationPreviewRequest,
     GroupApplyRequest, GroupPreviewRequest, Op, ProfileTransferApplyRequest,
-    ProfileTransferPreviewRequest, Request,
+    ProfileTransferPreviewRequest, Request, SaveChangeApplyRequest, SaveChangePreviewRequest,
+    SaveEntriesRequest, SaveScope,
 };
 
 impl Request {
@@ -448,5 +449,21 @@ impl Request {
             op: Op::InstallerClose,
             args: json!({ "sessionId": session_id, "at": at }),
         }
+    }
+
+    pub fn save_locations(scope: &SaveScope) -> Self {
+        Self::new(Op::SaveLocations, json!(scope))
+    }
+
+    pub fn save_entries(args: &SaveEntriesRequest) -> Self {
+        Self::new(Op::SaveEntries, json!(args))
+    }
+
+    pub fn save_change_preview(args: &SaveChangePreviewRequest) -> Self {
+        Self::new(Op::SaveChangePreview, json!(args))
+    }
+
+    pub fn save_change_apply(args: &SaveChangeApplyRequest) -> Self {
+        Self::new(Op::SaveChangeApply, json!(args))
     }
 }

@@ -65,6 +65,10 @@ pub enum Op {
     InstallerPreview,
     InstallerApply,
     InstallerClose,
+    SaveLocations,
+    SaveEntries,
+    SaveChangePreview,
+    SaveChangeApply,
 }
 
 /// One client request: `{op,args}`. Each handler decodes only its own args.
@@ -1363,4 +1367,189 @@ pub struct Progress {
     pub completed: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub total: Option<u64>,
+}
+
+/// Which store's reviewed save-path data applies to one installation. A
+/// path-only setup has no recorded store identity, so the client names it and
+/// only the matching bundled record can be selected.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SaveStore {
+    Steam,
+    Gog,
+    Epic,
+    Xbox,
+    Manual,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SaveLocationKindDto {
+    Native,
+    Prefix,
+    Manual,
+    Profile,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SaveAvailabilityDto {
+    Available,
+    Missing,
+    Unavailable,
+}
+
+/// The discovered roots one save review is allowed to see. The Documents roots
+/// are locators supplied by platform discovery; they locate inventory and never
+/// authorize a write without a reviewed plan bound to these exact rows.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SaveScope {
+    pub installation_id: String,
+    pub profile_id: String,
+    /// The store whose reviewed relative save roots apply.
+    pub store: SaveStore,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub native_documents: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prefix_documents: Option<String>,
+    /// The user's explicit folder. It is never created by a read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub manual: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SaveLocationDto {
+    pub id: String,
+    pub kind: SaveLocationKindDto,
+    pub path: String,
+    /// Observed availability. `missing` is reported, never repaired.
+    pub availability: SaveAvailabilityDto,
+    /// Observed directory identity. A change here makes a reviewed plan stale.
+    pub revision: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SaveLocationsView {
+    pub locations: Vec<SaveLocationDto>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SaveEntriesRequest {
+    pub scope: SaveScope,
+    pub location: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SaveEntryDto {
+    /// Exact file name relative to the location. No separator is synthesized.
+    pub relative: String,
+    /// Observed revision token. A different value means the entry changed.
+    pub revision: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SaveEntriesView {
+    pub location: String,
+    pub availability: SaveAvailabilityDto,
+    pub entries: Vec<SaveEntryDto>,
+}
+
+/// One reviewed entry identity. The installation and profile come from the
+/// enclosing [`SaveScope`]; the location id, leaf name and revision pin the
+/// exact observed object.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SaveEntryRef {
+    pub location: String,
+    pub relative: String,
+    pub revision: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SaveChangeKind {
+    Copy,
+    Move,
+    Remove,
+}
+
+/// One child entry selected for a change. Copy and Move require a destination
+/// location; Remove refuses one.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SaveChange {
+    pub kind: SaveChangeKind,
+    pub source: SaveEntryRef,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub destination: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SaveChangePreviewRequest {
+    pub scope: SaveScope,
+    pub changes: Vec<SaveChange>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SaveChangePreview {
+    pub installation_id: String,
+    pub profile_id: String,
+    pub plan_id: String,
+    /// The normalized review, echoing each selected child and destination.
+    pub changes: Vec<SaveChange>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SaveChangeApplyRequest {
+    pub installation_id: String,
+    pub plan_id: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SaveCleanupStatus {
+    /// The reviewed effect is complete.
+    Applied,
+    /// The target is complete and verified but source cleanup is unresolved.
+    CleanupPending,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SaveCleanupReason {
+    /// The source no longer matches the reviewed object; it is retained.
+    SourceChanged,
+    /// The source could not be moved to owned staging; it is retained.
+    CleanupFailed,
+    /// The published target is gone or changed; no re-copy is attempted.
+    TargetUnavailable,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SaveChangeOutcome {
+    pub kind: SaveChangeKind,
+    pub source: SaveEntryRef,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub destination: Option<String>,
+    pub status: SaveCleanupStatus,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<SaveCleanupReason>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SaveChangeApplied {
+    pub installation_id: String,
+    pub profile_id: String,
+    pub entries: Vec<SaveChangeOutcome>,
 }
