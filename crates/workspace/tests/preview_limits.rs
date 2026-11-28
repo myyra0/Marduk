@@ -18,14 +18,14 @@ use image::GenericImageView as _;
 use marduk_workspace::{
     ArchivePreview, ArchivePreviewEntry, ArchivePreviewFormat, Code, Envelope, FileIndexRequest,
     FileIndexScope, FileIndexView, FileMutation, FileMutationApplyRequest, FileMutationPreview,
-    FileMutationPreviewRequest, FileOriginDto, FilePreview, FilePreviewRequest, ModFile,
-    PreviewContent, PreviewUnavailable, Request, Role, Snapshot, Target,
+    FileMutationPreviewRequest, FileOriginDto, FilePreview, FilePreviewRequest,
     IMAGE_PREVIEW_ENCODED_BYTES, IMAGE_PREVIEW_MAX_DIMENSION, IMAGE_PREVIEW_MAX_PIXELS,
-    IMAGE_PREVIEW_SOURCE_BYTES, TEXT_PREVIEW_BYTES,
+    IMAGE_PREVIEW_SOURCE_BYTES, ModFile, PreviewContent, PreviewUnavailable, Request, Role,
+    Snapshot, TEXT_PREVIEW_BYTES, Target,
 };
 use serde::de::DeserializeOwned;
-use serde_json::{json, Value};
-use support::{expect_ok, ok, read, sha256_hex, Fixture};
+use serde_json::{Value, json};
+use support::{Fixture, expect_ok, ok, read, sha256_hex};
 use zip_fixture::{ClassicZip, Record};
 
 const TEXT_PATH: &str = "docs/readme.txt";
