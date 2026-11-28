@@ -22,6 +22,8 @@ image = { version = "=0.25.10", default-features = false, features = ["png", "jp
 [dev-dependencies]
 flate2 = { version = "=1.1.11", default-features = false, features = ["rust_backend"] }
 rusqlite = { version = "=0.43.0", default-features = false, features = ["bundled"] }
+# Test-only encoder for the non-solid 7z unrelated-block witness.
+sevenz-rust2 = { version = "=0.25.0", default-features = false, features = ["compress"] }
 tempfile = "=3.27.0"
 sha2 = { version = "=0.11.1", default-features = false }
 

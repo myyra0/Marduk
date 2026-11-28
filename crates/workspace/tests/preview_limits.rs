@@ -56,6 +56,7 @@ const NOISY_PATH: &str = "textures/preview/noisy.dds";
 const HUGE_HEADER_DDS_PATH: &str = "textures/preview/huge-header.dds";
 const PNG16_SMALL_PATH: &str = "textures/preview/rgba16-small.png";
 const PNG16_OVER_PATH: &str = "textures/preview/rgba16-over.png";
+const PNG16_RGB_PATH: &str = "textures/preview/rgb16-wide.png";
 const BA2_TEXTURE_PATH: &str = "SyntheticTextures.ba2";
 const BA2_TEXTURE_MEMBER: &str = "textures/oracle/check.dds";
 const IMAGE_ZIP_PATH: &str = "PreviewTextures.zip";
@@ -169,6 +170,44 @@ fn rgba16_png(width: u32, height: u32) -> Vec<u8> {
     bytes.into_inner()
 }
 
+/// A 16-bit RGB PNG at `width` x `height`. Six packed bytes per pixel fit the
+/// decoded budget where the conservative eight-byte RGBA budget does not.
+fn rgb16_png(width: u32, height: u32) -> Vec<u8> {
+    let pixels = image::ImageBuffer::<image::Rgb<u16>, _>::new(width, height);
+    let mut bytes = std::io::Cursor::new(Vec::new());
+    image::DynamicImage::ImageRgb16(pixels)
+        .write_to(&mut bytes, image::ImageFormat::Png)
+        .unwrap();
+    bytes.into_inner()
+}
+
+/// A non-solid 7z whose entries are stored (COPY), so one unrelated block can
+/// be damaged in place without changing the container layout.
+fn stored_sevenz(records: &[(&str, &[u8])]) -> Vec<u8> {
+    let mut writer = sevenz_rust2::ArchiveWriter::new(std::io::Cursor::new(Vec::new())).unwrap();
+    writer.set_encrypt_header(false);
+    writer.set_content_methods(vec![sevenz_rust2::EncoderConfiguration::new(
+        sevenz_rust2::EncoderMethod::COPY,
+    )]);
+    for (name, bytes) in records {
+        writer
+            .push_archive_entry(sevenz_rust2::ArchiveEntry::new_file(name), Some(*bytes))
+            .unwrap();
+    }
+    writer.finish().unwrap().into_inner()
+}
+
+/// Flip one byte of the stored marker, so that member's block CRC no longer
+/// matches while the archive directory stays readable.
+fn corrupt_once(mut bytes: Vec<u8>, marker: &[u8]) -> Vec<u8> {
+    let at = bytes
+        .windows(marker.len())
+        .position(|window| window == marker)
+        .expect("the stored marker is present");
+    bytes[at] ^= 0xff;
+    bytes
+}
+
 /// A zlib stream for a BSA member whose declared expansion is larger than the
 /// source budget.
 fn zlib(bytes: &[u8]) -> Vec<u8> {
@@ -194,6 +233,7 @@ struct Images {
     huge_header_dds: FileOriginDto,
     png16_small: FileOriginDto,
     png16_over: FileOriginDto,
+    png16_rgb: FileOriginDto,
     packed_png: FileOriginDto,
     packed_huge: FileOriginDto,
 }
@@ -279,6 +319,7 @@ impl Lab {
             let huge_header = bc1_header(16_384, 16_384);
             let png16_small = rgba16_png(4, 3);
             let png16_over = rgba16_png(4_096, 2_049);
+            let png16_rgb = rgb16_png(4_096, 2_049);
             let textures = Self::import(
                 &mut fixture,
                 &profile,
@@ -299,6 +340,7 @@ impl Lab {
                     Record::file(HUGE_HEADER_DDS_PATH.as_bytes(), &huge_header),
                     Record::file(PNG16_SMALL_PATH.as_bytes(), &png16_small),
                     Record::file(PNG16_OVER_PATH.as_bytes(), &png16_over),
+                    Record::file(PNG16_RGB_PATH.as_bytes(), &png16_rgb),
                 ],
             );
             let image_zip = ClassicZip::new(&[
@@ -370,6 +412,7 @@ impl Lab {
                 huge_header_dds: origin(HUGE_HEADER_DDS_PATH),
                 png16_small: origin(PNG16_SMALL_PATH),
                 png16_over: origin(PNG16_OVER_PATH),
+                png16_rgb: origin(PNG16_RGB_PATH),
                 packed_png: packed(PACKED_PNG_MEMBER),
                 packed_huge: packed(PACKED_HUGE_MEMBER),
             })
@@ -683,6 +726,40 @@ fn corrupt_unrelated_zip_member_does_not_block_selected_image() {
 }
 
 #[test]
+fn non_solid_sevenz_selected_image_skips_corrupt_unrelated_block() {
+    let mut lab = Lab::with_images();
+    const MARKER: &[u8] = b"marduk-unrelated-block-that-must-not-be-decoded";
+    let stored = stored_sevenz(&[
+        ("textures/preview/corrupt.bin", MARKER),
+        (PACKED_PNG_MEMBER, PIXEL_PNG),
+        ("textures/preview/trailing.txt", b"trailing\n"),
+    ]);
+    let reader = sevenz_rust2::ArchiveReader::new(
+        std::io::Cursor::new(stored.clone()),
+        sevenz_rust2::Password::empty(),
+    )
+    .unwrap();
+    assert!(
+        !reader.archive().is_solid,
+        "the witness archive must stay non-solid"
+    );
+    lab.write_data("CorruptUnrelated.7z", &corrupt_once(stored, MARKER));
+
+    let image = lab.archive_origin("CorruptUnrelated.7z", PACKED_PNG_MEMBER);
+    let (mime, width, height, bytes) = Lab::image_of(&lab.preview_ok(1, &image));
+    assert_eq!(mime, "image/png");
+    assert_eq!((width, height), (4, 3));
+    assert_eq!(
+        image::load_from_memory(&bytes)
+            .unwrap()
+            .to_rgba8()
+            .get_pixel(0, 0)
+            .0,
+        [255, 0, 0, 255]
+    );
+}
+
+#[test]
 fn oversized_game_archive_member_is_refused_without_reading_it_all() {
     let mut lab = Lab::with_images();
     // The member declares more than the source budget. Its compressed payload
@@ -810,6 +887,59 @@ fn unrelated_inventory_change_still_refuses_stale_scope() {
     let renamed = root.join("docs/renamed.txt");
     fs::rename(&added, &renamed).unwrap();
     refusal(lab.preview(3, &text), Code::StalePlan);
+}
+
+#[test]
+fn first_preview_after_selected_loose_file_removed_is_missing() {
+    let mut lab = Lab::new();
+    let origin = lab.text.clone();
+    let file = Lab::mod_file_of(&origin);
+    fs::remove_file(
+        lab.fixture
+            .app
+            .join("mods")
+            .join(&file.mod_id)
+            .join(&file.source),
+    )
+    .unwrap();
+
+    // No preview has run yet: the file index review is what remembers the
+    // reviewed inventory, so its removal is the exact live difference.
+    assert_eq!(
+        Lab::reason_of(&lab.preview_ok(1, &origin)),
+        &PreviewUnavailable::Missing
+    );
+}
+
+#[test]
+fn cached_missing_requires_exact_inventory_difference() {
+    let mut lab = Lab::new();
+    let origin = lab.text.clone();
+    let file = Lab::mod_file_of(&origin);
+    assert_eq!(Lab::text_of(&lab.preview_ok(1, &origin)), "alpha\n");
+
+    // The reviewed file vanishes, but an unrelated file also appears. Only a
+    // removal that exactly explains the inventory difference may report
+    // `Missing`; this review is stale instead.
+    fs::remove_file(
+        lab.fixture
+            .app
+            .join("mods")
+            .join(&file.mod_id)
+            .join(&file.source),
+    )
+    .unwrap();
+    let unrelated = Lab::mod_file_of(&lab.loose_packed);
+    let root = lab.fixture.app.join("mods").join(&unrelated.mod_id);
+    let added = root.join("docs/added.txt");
+    fs::create_dir_all(added.parent().unwrap()).unwrap();
+    fs::write(&added, b"added\n").unwrap();
+    refusal(lab.preview(2, &origin), Code::StalePlan);
+
+    // A rename is still a different inventory, not the selected removal.
+    let renamed = root.join("docs/renamed.txt");
+    fs::rename(&added, &renamed).unwrap();
+    refusal(lab.preview(3, &origin), Code::StalePlan);
 }
 
 #[test]
@@ -999,6 +1129,19 @@ fn sixteen_bit_png_is_normalized_or_limited_without_corrupt() {
     assert!(u64::from(4_096u32) * u64::from(2_049u32) > 8 << 20);
     assert_eq!(
         Lab::reason_of(&lab.preview_ok(2, &over)),
+        &PreviewUnavailable::LimitExceeded {
+            kind: marduk_workspace::LimitKindDto::ImageBytes,
+        }
+    );
+
+    // RGB16 packs six bytes per pixel, which would fit the same dimensions, but
+    // a decoder can still expand a 16-bit source to RGBA16. Budget every
+    // 16-bit PNG at eight bytes so the refusal is a limit, never `Corrupt`.
+    let rgb = lab.images().png16_rgb.clone();
+    assert!(u64::from(4_096u32) * u64::from(2_049u32) * 6 <= IMAGE_PREVIEW_MAX_PIXELS * 4);
+    assert!(u64::from(4_096u32) * u64::from(2_049u32) * 8 > IMAGE_PREVIEW_MAX_PIXELS * 4);
+    assert_eq!(
+        Lab::reason_of(&lab.preview_ok(3, &rgb)),
         &PreviewUnavailable::LimitExceeded {
             kind: marduk_workspace::LimitKindDto::ImageBytes,
         }
