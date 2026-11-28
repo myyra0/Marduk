@@ -80,21 +80,26 @@ pub fn edit_flag(
     let Ok(facts) = crate::skyrim_se::read_plugin_facts(bytes) else {
         return FlagEdit::Skip(FlagSkip::UnreadableHeader);
     };
-    let Ok(form_ids) = crate::skyrim_se::read_local_form_ids(bytes) else {
-        return FlagEdit::Skip(FlagSkip::EligibilityUnavailable);
-    };
-    if form_ids
-        .iter()
-        .any(|form_id| *form_id >= LIGHT_FORM_ID_LIMIT)
-    {
-        return FlagEdit::Skip(FlagSkip::EligibilityUnavailable);
-    }
     if facts.esl == enabled {
         return FlagEdit::Skip(if enabled {
             FlagSkip::AlreadyLight
         } else {
             FlagSkip::AlreadyRegular
         });
+    }
+    // Clearing only removes the header bit; a light plugin may carry master
+    // overrides whose FormIDs are not in the light range.
+    if enabled {
+        let master_count = facts.masters.len();
+        let Ok(form_ids) = crate::skyrim_se::read_local_form_ids(bytes) else {
+            return FlagEdit::Skip(FlagSkip::EligibilityUnavailable);
+        };
+        if !form_ids
+            .iter()
+            .all(|form_id| local_form_id_in_light_range(*form_id, master_count))
+        {
+            return FlagEdit::Skip(FlagSkip::EligibilityUnavailable);
+        }
     }
     let mut replacement = bytes.to_vec();
     let mut word = u32::from_le_bytes([bytes[8], bytes[9], bytes[10], bytes[11]]);
@@ -105,6 +110,20 @@ pub fn edit_flag(
     }
     replacement[8..12].copy_from_slice(&word.to_le_bytes());
     FlagEdit::Edit { bytes: replacement }
+}
+
+/// A record's FormID is a candidate only when it belongs to this plugin.
+/// Master overrides index a master below `master_count`; a local object ID must
+/// sit in the light range. Anything else cannot be proven eligible.
+fn local_form_id_in_light_range(form_id: u32, master_count: usize) -> bool {
+    let master_index = (form_id >> 24) as usize;
+    if master_index < master_count {
+        return true;
+    }
+    if master_index != master_count {
+        return false;
+    }
+    (0x800..LIGHT_FORM_ID_LIMIT).contains(&(form_id & 0x00FF_FFFF))
 }
 
 fn extension(name: &str) -> String {
