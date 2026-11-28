@@ -658,6 +658,29 @@ pub fn fingerprint_path(path: &std::path::Path) -> Result<Fingerprint, RootError
     }
 }
 
+/// Observe a reviewed file the application does not own.
+///
+/// The path must be absolute; no component may be a symbolic link. The leaf
+/// must be a regular file, is read once, and its identity, length and SHA-256
+/// are reported only if the object is stable across the read. Ownership, group
+/// and link count are not constrained, because an installed file may be
+/// root-owned or hard-linked; a setuid or setgid mode is refused. No
+/// filesystem-flag or extended-attribute check applies to a file the app did
+/// not create.
+pub fn observe_external_file(path: &std::path::Path) -> Result<Fingerprint, RootError> {
+    #[cfg(target_os = "linux")]
+    {
+        crate::native::observe_external_file(path)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = path;
+        Err(RootError::UnsupportedTarget(
+            UnsupportedReason::Configuration,
+        ))
+    }
+}
+
 /// Create `destination` as a second name of `source`'s inode without writing
 /// any data. Used for a hardlink-session step pre-image: the target and the
 /// app-owned backup share the deployment's link domain, so the backup retains

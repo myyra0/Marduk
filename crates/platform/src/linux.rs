@@ -1438,6 +1438,64 @@ impl StagingTree {
     }
 }
 
+/// Observe an external reviewed regular file: absolute, with no link followed
+/// at any component, read once, and reported only when its identity, length and
+/// bytes are stable. Installed files may be root-owned or hard-linked, so only
+/// a setuid or setgid mode is refused.
+pub(crate) fn observe_external_file(path: &Path) -> Result<Fingerprint, RootError> {
+    let (_chain, _name, file) = open_absolute(
+        path,
+        (libc::O_RDONLY | libc::O_CLOEXEC | libc::O_NOFOLLOW) as u64,
+    )?;
+    let before = statx_fd(&file)?;
+    if before.stx_mask & libc::STATX_TYPE == 0
+        || before.stx_mode as u32 & libc::S_IFMT != libc::S_IFREG
+    {
+        return Err(RootError::UnsupportedTarget(UnsupportedReason::ObjectKind));
+    }
+    if before.stx_mask & libc::STATX_BASIC_STATS != libc::STATX_BASIC_STATS
+        || before.stx_mode as u32 & 0o6000 != 0
+    {
+        return Err(RootError::UnsupportedTarget(UnsupportedReason::Metadata));
+    }
+
+    let identity = identity_from(&file, &before)?;
+    let mut hasher = Sha256::new();
+    let mut reader = &file;
+    let mut buffer = [0u8; 64 * 1024];
+    let mut len = 0u64;
+    loop {
+        match reader.read(&mut buffer) {
+            Ok(0) => break,
+            Ok(read) => {
+                hasher.update(&buffer[..read]);
+                len += read as u64;
+            }
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(_) => return Err(RootError::Io),
+        }
+    }
+    let after = statx_fd(&file)?;
+    if !same_object(&before, &after) || len != before.stx_size {
+        return Err(RootError::Io);
+    }
+
+    let mut sha256 = [0u8; 32];
+    sha256.copy_from_slice(&hasher.finalize());
+    Ok(Fingerprint {
+        identity,
+        len,
+        sha256,
+        metadata: FileMetadata::Linux {
+            mode: before.stx_mode as u32,
+            uid: before.stx_uid,
+            gid: before.stx_gid,
+            mtime: (before.stx_mtime.tv_sec, before.stx_mtime.tv_nsec),
+            nlink: u64::from(before.stx_nlink),
+        },
+    })
+}
+
 fn open_child_error(error: io::Error) -> RootError {
     match error.raw_os_error() {
         Some(libc::ENOENT) | Some(libc::ENOTDIR) => RootError::MissingParent,

@@ -180,7 +180,7 @@ impl Workspace {
         let marker_live = marker_fingerprint(&marker_path)
             .map_err(|_| WireError::new(Code::MissingPrerequisite))?;
 
-        let destination = approved_destination(&args.destination)?;
+        let destination = super::outputs::approved_name(&args.destination)?;
         let output_root = self.app_data.join("generated").join(&destination);
         super::outputs::refuse_conflict(&output_root, xedit::ARTIFACT, args.conflict)?;
         let collision = match fs::symlink_metadata(output_root.join(xedit::ARTIFACT)) {
@@ -339,17 +339,28 @@ impl Workspace {
         let exit = match outcome {
             Ok(exit) => exit,
             Err(error) => {
-                remove_staging(&stored.staging_root);
+                // Only a refusal that produced no child may remove the view.
+                // A failed observation leaves a live tree it cannot account
+                // for, so the staging directory stays.
+                if matches!(
+                    error,
+                    ToolRunError::ProgramNotAbsolute
+                        | ToolRunError::ProgramMissing
+                        | ToolRunError::Spawn
+                ) {
+                    remove_staging(&stored.staging_root);
+                }
                 return Err(tool_run_error(error));
             }
         };
-        if exit.code != Some(0) {
-            remove_staging(&stored.staging_root);
-            return Err(WireError::new(Code::ToolFailed));
-        }
         if !exit.quiescent {
             // Leave the private view in place: removing it would pull the
-            // directory out from under a tree the tool started.
+            // directory out from under a tree the tool started. This holds
+            // whether or not the direct child exited zero.
+            return Err(WireError::new(Code::ToolFailed));
+        }
+        if exit.code != Some(0) {
+            remove_staging(&stored.staging_root);
             return Err(WireError::new(Code::ToolFailed));
         }
 
@@ -455,7 +466,7 @@ fn tool_run_error(error: ToolRunError) -> WireError {
     }
 }
 
-/// The live fingerprint of a reviewed executable. A relative spelling, a
+/// The live observation of a reviewed executable. A relative spelling, a
 /// redirected leaf, a non-regular object or a non-executable file is nothing.
 fn executable_fingerprint(path: &Path) -> Option<Fingerprint> {
     if !path.is_absolute() {
@@ -465,7 +476,7 @@ fn executable_fingerprint(path: &Path) -> Option<Fingerprint> {
     if !metadata.file_type().is_file() || !is_executable(&metadata) {
         return None;
     }
-    marduk_platform::effects::fingerprint_path(path).ok()
+    marduk_platform::effects::observe_external_file(path).ok()
 }
 
 fn marker_fingerprint(path: &Path) -> Result<Fingerprint, WireError> {
@@ -474,7 +485,7 @@ fn marker_fingerprint(path: &Path) -> Result<Fingerprint, WireError> {
     if !metadata.file_type().is_file() {
         return Err(WireError::new(Code::MissingPrerequisite));
     }
-    marduk_platform::effects::fingerprint_path(path)
+    marduk_platform::effects::observe_external_file(path)
         .map_err(|_| WireError::new(Code::MissingPrerequisite))
 }
 
@@ -487,18 +498,6 @@ fn is_executable(metadata: &fs::Metadata) -> bool {
 #[cfg(not(unix))]
 fn is_executable(_metadata: &fs::Metadata) -> bool {
     true
-}
-
-/// One generated-output directory name: a single reviewed component under the
-/// app-owned generated root.
-fn approved_destination(raw: &str) -> Result<String, WireError> {
-    marduk_storage::validate_name(raw).map_err(|_| WireError::new(Code::InvalidName))?;
-    let trimmed = raw.trim();
-    let relative = RelativePath::parse(trimmed).map_err(|_| WireError::new(Code::InvalidName))?;
-    if relative.as_str().contains('/') {
-        return Err(WireError::new(Code::InvalidName));
-    }
-    Ok(trimmed.to_owned())
 }
 
 fn text(path: &Path) -> Result<String, WireError> {

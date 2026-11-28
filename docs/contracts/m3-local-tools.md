@@ -38,6 +38,45 @@ publication.
 plan, and returns the executed `argv`, `workingDirectory`, `environment`, the
 promoted `artifact` with its `sha256` and `len`, and `stagingRemoved`.
 
+## External file observation
+
+The executable and the Data marker are files the application does not own, so
+neither is observed through the app-owned effect gate. A narrow platform
+observation applies instead, and Apply repeats it:
+
+- The reviewed spelling is absolute and every component is opened without
+  following a symbolic link. The leaf must be a regular file.
+- The file is read once. Its filesystem identity, length and SHA-256 are
+  reported only when the object is unchanged across the read, so a file that
+  grew, shrank or was replaced during the read is refused.
+- Ownership, group and link count are not constrained: an installed executable
+  under a system directory may be root-owned and may be hard-linked, and both
+  are accepted. Ordinary installed files are expected to be outside the user's
+  ownership.
+- A setuid or setgid mode is refused. The app-owned checks on effective-user
+  ownership, exactly one link, filesystem flags and extended attributes do not
+  apply here; they exist to prove objects the app itself created.
+
+At preview, an absent, non-regular, non-executable or refused-mode executable
+is `MissingPrerequisite`; a marker that cannot be observed is also
+`MissingPrerequisite`. At apply, any change to the observed identity, length or
+digest is `StalePlan`.
+
+## Process supervision
+
+The direct child runs in its own process group and with null standard input,
+output and error. Apply waits for the direct child without a timeout and has no
+Stop or cancel operation: a tool that does not exit keeps the reviewed run
+open. After the direct child exits, the route observes the process group. A
+group that is not empty is `ToolFailed`, whether the direct child exited zero
+or not, and the private staging view is retained.
+
+The route observes only the direct child and its process group. A descendant
+that calls `setsid`, changes its own process group, or is reparented out of the
+group cannot be observed by this route; what the picked tool starts and how it
+behaves is trusted. The refusal above detects a remaining group member; it does
+not prove that the whole tree has exited.
+
 ## Command rules
 
 The reviewed command is the executable plus one positional `-d:` argument for
@@ -50,17 +89,19 @@ A relative executable or Data path is never resolved.
 
 1. The recorded installation is still selected, the recorded profile is still
    selected and its revision token still matches `at`.
-2. The executable path is still absolute and a regular file; its identity,
-   length and SHA-256 still match the plan.
+2. The executable path is still absolute and a regular file; a setuid or setgid
+   mode is still refused; its observed identity, length and SHA-256 still match
+   the plan.
 3. The reviewed marker still resolves under the installation Data root and
-   still matches its recorded length and SHA-256.
+   still matches its recorded length and SHA-256 under the same observation.
 4. A fresh app-owned staging directory is created. The marker is copied into
    `staging/Data` through the checked copy helper and must match the reviewed
    length and digest. No other Data file is exposed.
 5. The tool runs once with the planned argv, working directory and environment
    in its own process group.
-6. The direct child's exit code must be `0`, and no process may remain in its
-   process group.
+6. The direct child's process group must be empty, and then its exit code must
+   be `0`. A live group is `ToolFailed` with the staging view retained; a
+   nonzero or signalled exit with a quiescent group is `ToolFailed`.
 7. The named artifact must exist as a regular file in the staging Data view.
 8. Only that artifact is published to `outputRoot` through the checked effect
    path: copy to a unique staging name, verify the copied length and digest,
@@ -74,11 +115,33 @@ A relative executable or Data path is never resolved.
 The reviewed executable, the installation Data root and every other generated
 destination are unchanged by a successful run.
 
+## Collision at review and at publication
+
+A `refuse` review of an occupied destination fails before a plan exists
+(`TargetCollision`). A `replace` review records `collision: replace` and remains
+a live decision at Apply: the review reserves no name, so publication replaces
+whatever regular file holds the reviewed artifact name at that moment, through
+the displacement-preserving exchange, and rereads it. A destination reviewed as
+clear but occupied when Apply publishes is `TargetCollision`; no name is
+overwritten without the reviewed replace choice.
+
+## Failure cleanup
+
+No child was started (a relative program, a missing program or a refused spawn)
+or the direct child exited nonzero with an empty process group: the private
+staging view is removed. A failed observation, a process group that is still
+not empty (after a zero or nonzero exit) and any unknown run error retain the
+view, because removing it could pull a directory out from under a started tree.
+A failure while staging the marker or publishing the artifact after a quiescent
+exit also removes the view. When publication fails after the app-owned
+generated destination directory was created, that directory may remain, empty;
+an empty destination is not a published artifact.
+
 ## Refusals
 
 | Condition | Code | Effect |
 |---|---|---|
-| Executable absent, not a regular file, or not executable | `MissingPrerequisite` | No plan, no process, no download or substitution. |
+| Executable absent, not a regular file, not executable, or setuid/setgid; marker absent, non-regular or unobservable | `MissingPrerequisite` | No plan, no process, no download or substitution. |
 | Executable or marker path relative or malformed | `InvalidPath` | No plan. |
 | Unknown mode token | `InvalidRequest` | No plan. |
 | Destination name invalid | `InvalidName` | No plan. |
