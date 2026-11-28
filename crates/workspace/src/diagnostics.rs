@@ -20,7 +20,7 @@ use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Component, Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use marduk_core::root_identity::Fingerprint;
+use marduk_core::root_identity::{Fingerprint, RootIdentity};
 use sha2::{Digest, Sha256};
 
 use crate::{
@@ -106,6 +106,8 @@ struct ExportPlan {
     sha256: [u8; 32],
     /// `None` when the destination was absent at review.
     existing: Option<Fingerprint>,
+    /// Identity of the reviewed parent directory.
+    parent_identity: RootIdentity,
 }
 
 struct LogRead {
@@ -146,6 +148,8 @@ impl Workspace {
         let sha256: [u8; 32] = Sha256::digest(snapshot.text.as_bytes()).into();
 
         let destination = normalize_destination(&args.destination)?;
+        let parent = validate_destination_parent(&destination)?;
+        let parent_identity = observe_parent(parent)?;
         let destination_text = destination
             .to_str()
             .ok_or_else(|| WireError::new(Code::InvalidPath))?
@@ -168,6 +172,7 @@ impl Workspace {
             bytes,
             sha256,
             existing,
+            parent_identity,
         });
         Ok(SupportExportPreview {
             plan_id: super::decimal(plan_id),
@@ -313,12 +318,12 @@ impl Workspace {
         {
             return Err(WireError::new(Code::StalePlan));
         }
+        let parent = validate_destination_parent(&plan.destination)?;
+        if observe_parent(parent)? != plan.parent_identity {
+            return Err(WireError::new(Code::StalePlan));
+        }
         recheck_destination(plan)?;
 
-        let parent = plan
-            .destination
-            .parent()
-            .ok_or_else(|| WireError::new(Code::InvalidPath))?;
         let leaf = plan
             .destination
             .file_name()
@@ -383,30 +388,53 @@ fn try_record_session_log(app_data: &Path, op: &str, outcome: &str) -> std::io::
     line.truncate(SESSION_LOG_RECORD_BYTES);
     line.push('\n');
 
-    let len = match fs::symlink_metadata(&active) {
-        Ok(metadata) if metadata.file_type().is_file() => metadata.len(),
-        Ok(_) => return Ok(()),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => 0,
-        Err(error) => return Err(error),
-    };
-    if len > 0 && !owned_log(&active) {
-        return Ok(());
+    match fs::symlink_metadata(&active) {
+        Ok(metadata) if metadata.file_type().is_file() => {
+            let len = metadata.len();
+            // An existing empty or headerless file is a user file. Never claim
+            // it by writing a header, append to it, or rotate it.
+            if len == 0 || !owned_log(&active) {
+                return Ok(());
+            }
+            if len.saturating_add(line.len() as u64) >= SESSION_LOG_ROTATE_BYTES {
+                rotate_session_log(&directory, &active)?;
+                return create_session_log(&active, &line);
+            }
+            append_session_line(&active, &line)
+        }
+        Ok(_) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            create_session_log(&active, &line)
+        }
+        Err(error) => Err(error),
     }
-    if len > 0 && len.saturating_add(line.len() as u64) >= SESSION_LOG_ROTATE_BYTES {
-        rotate_session_log(&directory, &active)?;
-    }
+}
 
+/// Create the active log and its owner header. `create_new` proves ownership;
+/// if another writer won the race, this record is dropped instead of being
+/// appended to a file this call did not create.
+fn create_session_log(active: &Path, line: &str) -> std::io::Result<()> {
     let mut options = OpenOptions::new();
-    options.create(true).append(true);
+    options.create_new(true).append(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
         options.mode(0o600);
     }
-    let mut file = options.open(&active)?;
-    if file.metadata()?.len() == 0 {
-        file.write_all(format!("{LOG_HEADER}\n").as_bytes())?;
-    }
+    let mut file = match options.open(active) {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => return Ok(()),
+        Err(error) => return Err(error),
+    };
+    file.write_all(format!("{LOG_HEADER}\n").as_bytes())?;
+    file.write_all(line.as_bytes())?;
+    file.flush()
+}
+
+/// Append to an existing owned log. There is no create here, so a file that
+/// disappears is left absent rather than being silently recreated.
+fn append_session_line(active: &Path, line: &str) -> std::io::Result<()> {
+    let mut file = OpenOptions::new().append(true).open(active)?;
     file.write_all(line.as_bytes())?;
     file.flush()
 }
@@ -446,6 +474,30 @@ fn normalize_destination(value: &str) -> Result<PathBuf, WireError> {
         return Err(WireError::new(Code::InvalidPath));
     }
     Ok(path)
+}
+
+/// Refuse a destination whose parent chain is missing or contains a link.
+///
+/// Every ancestor must be a real directory as reported by `symlink_metadata`,
+/// so no component of the reviewed parent chain is followed.
+fn validate_destination_parent(destination: &Path) -> Result<&Path, WireError> {
+    let parent = destination
+        .parent()
+        .ok_or_else(|| WireError::new(Code::InvalidPath))?;
+    for ancestor in parent.ancestors() {
+        match fs::symlink_metadata(ancestor) {
+            Ok(metadata) if metadata.file_type().is_dir() => {}
+            Ok(_) => return Err(WireError::new(Code::InvalidPath)),
+            Err(_) => return Err(WireError::new(Code::InvalidPath)),
+        }
+    }
+    Ok(parent)
+}
+
+/// Identity of a directory whose chain was just checked without links.
+fn observe_parent(parent: &Path) -> Result<RootIdentity, WireError> {
+    marduk_platform::effects::directory_identity(parent)
+        .map_err(|_| WireError::new(Code::InvalidPath))
 }
 
 /// Refuse a destination whose identity changed, disappeared or appeared after
@@ -519,39 +571,53 @@ fn render_with_budget(
     facts: &SupportFacts,
     budget: usize,
 ) -> (String, SupportLogTail, u64) {
-    let (source, read) = match read_log_tail(path, budget) {
-        Ok(Some(read)) => ("session", Some(read)),
-        Ok(None) => ("none", None),
-        Err(_) => ("none", None),
-    };
-    let (tail, notice, tail_bytes, omitted, truncated, redactions) = match read {
-        Some(read) => {
-            let (content, redactions) = redact_log(&read.content);
-            let truncated = read.omitted_bytes > 0;
-            let notice = if truncated {
-                truncation_notice(read.omitted_bytes)
-            } else {
-                String::new()
-            };
-            (
-                content,
-                notice,
-                read.tail_bytes,
-                read.omitted_bytes,
-                truncated,
-                redactions,
-            )
+    let mut effective = budget;
+    loop {
+        let (source, read) = match read_log_tail(path, effective) {
+            Ok(Some(read)) => ("session", Some(read)),
+            Ok(None) => ("none", None),
+            Err(_) => ("none", None),
+        };
+        let (tail, notice, tail_bytes, omitted, truncated, redactions) = match read {
+            Some(read) => {
+                let (content, redactions) = redact_log(&read.content);
+                let truncated = read.omitted_bytes > 0;
+                let notice = if truncated {
+                    truncation_notice(read.omitted_bytes)
+                } else {
+                    String::new()
+                };
+                (
+                    content,
+                    notice,
+                    read.tail_bytes,
+                    read.omitted_bytes,
+                    truncated,
+                    redactions,
+                )
+            }
+            None => (String::new(), String::new(), 0, 0, false, 0),
+        };
+        // Redaction and lossy decoding can expand the rendered tail beyond the
+        // raw bytes that were read. Shrink the raw read until the notice and
+        // the final rendered tail fit the same budget.
+        if tail.len().saturating_add(notice.len()) > budget && effective > 0 {
+            let overflow = tail.len() + notice.len() - budget;
+            let next = effective.saturating_sub(overflow.max(1));
+            // A large expansion can exceed the whole read at once; halving
+            // keeps a useful suffix instead of collapsing to an empty tail.
+            effective = if next == 0 { effective / 2 } else { next };
+            continue;
         }
-        None => (String::new(), String::new(), 0, 0, false, 0),
-    };
-    let log = SupportLogTail {
-        source: source.to_owned(),
-        tail_bytes,
-        omitted_bytes: omitted,
-        truncated,
-    };
-    let text = render_text(facts, &log, &notice, &tail);
-    (text, log, redactions)
+        let log = SupportLogTail {
+            source: source.to_owned(),
+            tail_bytes,
+            omitted_bytes: omitted,
+            truncated,
+        };
+        let text = render_text(facts, &log, &notice, &tail);
+        return (text, log, redactions);
+    }
 }
 
 /// Read the bounded tail of one log. The tail starts at a UTF-8 scalar

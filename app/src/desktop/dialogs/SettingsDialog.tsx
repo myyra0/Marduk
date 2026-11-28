@@ -112,7 +112,7 @@ export function SettingsDialog({
     });
   }
 
-  function exportRefusal(error: unknown): string {
+  function exportRefusal(error: unknown, mayHaveWritten = false): string {
     const remedy =
       error instanceof WorkspaceRequestError
         ? {
@@ -129,6 +129,9 @@ export function SettingsDialog({
       (error instanceof Error
         ? error.message
         : 'The export review could not be completed.');
+    if (mayHaveWritten && error instanceof WorkspaceRequestError && error.code === 'Io') {
+      return `${reason} The export may have been written; refresh the destination before trying again.`;
+    }
     return `${reason} Nothing was written.`;
   }
 
@@ -234,7 +237,7 @@ export function SettingsDialog({
       });
     } catch (error) {
       setExportReview(null);
-      setSupportNotice({ tone: 'alert', text: exportRefusal(error) });
+      setSupportNotice({ tone: 'alert', text: exportRefusal(error, true) });
     } finally {
       setSupportBusy(false);
     }

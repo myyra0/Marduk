@@ -10,8 +10,8 @@ The local routes below are frozen for implementation. Oracle:
 | Route | Frozen behaviour |
 |---|---|
 | `support_snapshot` | One new immutable snapshot per call: allowlisted facts, bounded workspace counts and a bounded session-log tail, rendered to UTF-8 text and stored by `snapshotId`. Export and Copy use the stored text; a later append, rotation or view filter never changes it. |
-| `support_export_preview` | Binds one stored `snapshotId` and one normalized absolute destination. Records the reviewed byte length and SHA-256, and whether a regular file was present to replace. Writes nothing. |
-| `support_export_apply` | Takes only the plan id. Publishes exactly the reviewed bytes to the reviewed destination. A destination whose identity changed, disappeared or appeared after review is `StalePlan`/`TargetCollision`; neither sentinel is modified. A failed or interrupted publish keeps the prior bytes or a retained pre-image. |
+| `support_export_preview` | Binds one stored `snapshotId` and one normalized absolute destination. Records the reviewed byte length and SHA-256, whether a regular file was present to replace, and the reviewed parent directory identity. Writes nothing. Every parent component must be a real directory, never a link. On desktop, the destination must be the exact path the native picker recorded once. |
+| `support_export_apply` | Takes only the plan id. Publishes exactly the reviewed bytes to the reviewed destination. A parent chain that gained a link, a parent identity that changed, or a destination whose identity changed, disappeared or appeared after review is refused before any destination-side write (`InvalidPath`/`StalePlan`/`TargetCollision`); neither sentinel is modified. A failed or interrupted publish keeps the prior bytes or a retained pre-image. |
 | `support_clear` | Explicit user clear. Removes only inactive manager-owned session logs and returns `removed`/`retained` counts. It never removes the active writer, the recovery journal or a lookalike user file. |
 
 ### Frozen snapshot text
@@ -41,7 +41,9 @@ user path is serialized. Counts are bounded integers, never names or paths.
 ### Frozen limits and redaction
 
 - `SUPPORT_LOG_TAIL_BYTES` = 65 536; `SUPPORT_SNAPSHOT_BYTES` = 131 072; the
-  truncation notice is counted inside both budgets.
+  truncation notice is counted inside both budgets. The tail budget is applied
+  to the rendered bytes after redaction and lossy decoding, not only to the raw
+  bytes read.
 - The tail starts at the largest byte offset that is a UTF-8 scalar boundary; a
   split scalar is trimmed, never replaced with U+FFFD. Interior invalid bytes in
   a corrupt log become U+FFFD.
@@ -57,7 +59,8 @@ user path is serialized. Counts are bounded integers, never names or paths.
 - The active session log is `<app-data>/logs/session.log`; the recovery journal
   is the catalog at the app root and is never a clear candidate.
 - Ownership is proven by the first line `# marduk session log v1`, not by a
-  filename or an age. A same-named file without that header is retained.
+  filename or an age. A same-named file without that header is retained. An
+  existing empty file is never claimed by writing a header.
 - A permission or scan failure is skipped and never blocks startup or reports a
   deletion.
 
@@ -71,6 +74,8 @@ user path is serialized. Counts are bounded integers, never names or paths.
   session-log bytes that a support snapshot would include.
 - `support_clear` is not logged, because its postcondition is that the active
   writer stays byte-identical.
+- `support_export_preview` is not logged: it writes nothing and must leave the
+  active log unchanged for the next snapshot.
 - A logging, ownership or rotation failure is discarded and never changes the
   request result. A same-named file without the owner header is never appended
   to or rotated.

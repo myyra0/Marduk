@@ -480,10 +480,14 @@ impl Workspace {
 
     /// Append the request's wire name and its outcome. Arguments never reach
     /// the log. A clear is not logged because its postcondition is that the
-    /// active writer stays byte-identical, and a successful inventory read is
-    /// not logged because a preview flow treats that read as non-writing.
+    /// active writer stays byte-identical, a successful inventory read is not
+    /// logged because a preview flow treats that read as non-writing, and an
+    /// export preview writes nothing and must leave the reviewed log unchanged.
     fn record_session_entry(&self, op: Op, outcome: &str) {
-        if op == Op::SupportClear || (op == Op::FileIndex && outcome == "ok") {
+        if op == Op::SupportClear
+            || op == Op::SupportExportPreview
+            || (op == Op::FileIndex && outcome == "ok")
+        {
             return;
         }
         if let Ok(Value::String(name)) = serde_json::to_value(op) {

@@ -33,6 +33,9 @@ pub struct DesktopState {
     /// resources. `None` on a platform without the Windows route.
     usvfs_artifacts: Option<PathBuf>,
     workspace: Mutex<Option<Workspace>>,
+    /// The one destination returned by the support export picker. A preview
+    /// accepts only this exact spelling and consumes it.
+    support_export_destination: Mutex<Option<String>>,
 }
 
 /// The renderer-visible selection. The path stays in Rust.
@@ -63,6 +66,24 @@ impl DesktopState {
             app_data,
             usvfs_artifacts,
             workspace: Mutex::new(None),
+            support_export_destination: Mutex::new(None),
+        }
+    }
+
+    /// Record the exact destination text the native picker returned.
+    fn remember_support_export(&self, destination: String) {
+        if let Ok(mut pending) = self.support_export_destination.lock() {
+            *pending = Some(destination);
+        }
+    }
+
+    /// Consume the picker authorization only when the request names exactly
+    /// the recorded destination. Any other spelling (or a second use) is
+    /// refused before a plan exists.
+    fn take_support_export(&self, destination: &str) -> bool {
+        match self.support_export_destination.lock() {
+            Ok(mut pending) => pending.take().as_deref() == Some(destination),
+            Err(_) => false,
         }
     }
 
@@ -179,7 +200,12 @@ pub async fn pick_relocate_destination(
 pub async fn pick_support_export_destination(app: AppHandle) -> Envelope<Option<String>> {
     match pick_support_export(&app).await {
         Picked::Path(path) => match path.to_str() {
-            Some(text) => Envelope::ok(Some(text.to_owned())),
+            Some(text) => {
+                let text = text.to_owned();
+                app.state::<DesktopState>()
+                    .remember_support_export(text.clone());
+                Envelope::ok(Some(text))
+            }
             None => Envelope::error(WireError::new(Code::InvalidPath)),
         },
         Picked::Cancelled => Envelope::ok(None),
@@ -810,6 +836,19 @@ pub fn support_export_preview(
     destination: String,
     state: State<'_, DesktopState>,
 ) -> Envelope<SupportExportPreview> {
+    support_export_preview_authorized(&state, snapshot_id, destination)
+}
+
+/// The desktop preview boundary. The renderer may name only the exact path the
+/// native picker returned, and the authorization is consumed by one preview.
+fn support_export_preview_authorized(
+    state: &DesktopState,
+    snapshot_id: String,
+    destination: String,
+) -> Envelope<SupportExportPreview> {
+    if !state.take_support_export(&destination) {
+        return Envelope::error(WireError::new(Code::InvalidRequest));
+    }
     state.dispatch(Request::support_export_preview(&snapshot_id, &destination))
 }
 

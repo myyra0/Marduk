@@ -10,8 +10,8 @@ use std::fs;
 use std::path::Path;
 
 use marduk_workspace::{SUPPORT_LOG_TAIL_BYTES, SUPPORT_SNAPSHOT_BYTES};
-use serde_json::{json, Value};
-use support::{err, expect_code, ok, read, Fixture};
+use serde_json::{Value, json};
+use support::{Fixture, err, expect_code, ok, read};
 
 /// Every manager-owned session log starts with this line; ownership is proven
 /// by the header, never by a filename or an age.
@@ -500,6 +500,7 @@ fn session_log_never_records_arguments_or_paths() {
         .join("Private Project")
         .join(SECRET)
         .join("save.dat");
+    fs::create_dir_all(destination.parent().unwrap()).unwrap();
     ok(
         &mut fixture.workspace,
         "support_export_preview",

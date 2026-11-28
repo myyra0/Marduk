@@ -560,10 +560,11 @@ pub(crate) fn refuse_conflict(
 ///
 /// The caller names the exact reviewed length and digest. The source is copied
 /// to a temporary name in the destination directory and checked against those
-/// values before any name changes. A refusal or failed check removes only that
-/// temporary; the target name and the source are untouched. Replace uses the
-/// document exchange so the displaced bytes stay retained until the published
-/// name is reread.
+/// values before any name changes. A refusal or failed pre-publication check
+/// removes only that temporary; the target name and the source are untouched.
+/// Replace uses the document exchange so the displaced bytes stay retained
+/// until the published name is reread. An uncertain exchange keeps both the
+/// staging and retained names because either may hold the pre-image.
 pub(crate) fn publish_checked(
     source: &Path,
     directory: &Path,
@@ -653,12 +654,10 @@ pub(crate) fn publish_checked_recorded(
                     .map_err(|_| WireError::new(Code::Io))?;
             }
             marduk_platform::effects::DocumentPublish::Uncertain => {
-                // The destination may or may not hold the reviewed bytes. Keep
-                // a retained pre-image, but remove the staging name only when
-                // the destination is still the old file.
-                if !matches_destination(&destination, len, sha256) {
-                    let _ = fs::remove_file(&temporary_path);
-                }
+                // The destination may or may not hold the reviewed bytes, and
+                // on Linux the exchange may have put the pre-image at the
+                // staging name. Keep both names until a later review decides;
+                // removing either could destroy the only copy of the old file.
                 return Err(WireError::new(Code::Io));
             }
         }
