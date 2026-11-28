@@ -7,8 +7,8 @@ use marduk_core::{
 use marduk_games::skyrim_se::{
     LoadOrderEntry, PluginFacts,
     bethesda::{
-        InspectedPlugin, OrderError, OrderRule, PluginInput, PluginSource, inspect_plugins,
-        propose_order, validate_order,
+        ESL_FLAG, FlagEdit, FlagSkip, InspectedPlugin, OrderError, OrderRule, PluginInput,
+        PluginSource, PluginVariant, edit_flag, inspect_plugins, propose_order, validate_order,
     },
     implicit_plugins, parse_loadorder, render_loadorder,
 };
@@ -600,4 +600,107 @@ fn missing_masters_and_cycles_block_apply() {
         propose_order(&current, &cyclic, &implicit, &[]),
         ["One.esp", "Two.esp"],
     );
+}
+
+/// A reviewed regular plugin with one trailing record after the TES4 body, so
+/// the edit must preserve bytes beyond the header record as well.
+fn reviewed_plugin(flags: u32) -> Vec<u8> {
+    let mut bytes = tes4(flags, &["Skyrim.esm"]);
+    bytes.extend_from_slice(b"GRUPtrailing-record");
+    bytes
+}
+
+fn flag_word(bytes: &[u8]) -> u32 {
+    u32::from_le_bytes(bytes[8..12].try_into().unwrap())
+}
+
+#[test]
+fn esl_flag_edit_changes_only_the_flag_word() {
+    let source = reviewed_plugin(0x801);
+    let FlagEdit::Edit { bytes } = edit_flag(
+        PluginVariant::SkyrimSe,
+        "Eligible.esp",
+        &source,
+        ESL_FLAG,
+        true,
+    ) else {
+        panic!("expected an edit");
+    };
+    assert_eq!(bytes.len(), source.len(), "no byte is added or dropped");
+    assert_eq!(flag_word(&bytes), 0xa01, "only 0x200 joins the flag word");
+    assert_eq!(&bytes[..8], &source[..8]);
+    assert_eq!(&bytes[12..], &source[12..], "every other byte is preserved");
+
+    let FlagEdit::Edit { bytes: cleared } = edit_flag(
+        PluginVariant::SkyrimSe,
+        "Eligible.esp",
+        &bytes,
+        ESL_FLAG,
+        false,
+    ) else {
+        panic!("expected an edit");
+    };
+    assert_eq!(flag_word(&cleared), 0x801, "the master bit survives");
+    assert_eq!(&cleared[..8], &source[..8]);
+    assert_eq!(&cleared[12..], &source[12..]);
+}
+
+#[test]
+fn esl_flag_edit_skips_ineligible_and_unsupported_flags() {
+    let regular = tes4(0, &[]);
+    let light = tes4(0x200, &[]);
+    let outcome = |name: &str, bytes: &[u8], flag: u32, enabled: bool| {
+        edit_flag(PluginVariant::SkyrimSe, name, bytes, flag, enabled)
+    };
+
+    assert_eq!(
+        outcome("Master.esp", &regular, 0x1, true),
+        FlagEdit::Skip(FlagSkip::UnsupportedFlag),
+        "the master flag is not a content edit"
+    );
+    assert_eq!(
+        outcome("Light.esl", &regular, ESL_FLAG, true),
+        FlagEdit::Skip(FlagSkip::AlreadyLight),
+        ".esl is light by extension and is never rewritten"
+    );
+    assert_eq!(
+        outcome("Light.esp", &light, ESL_FLAG, true),
+        FlagEdit::Skip(FlagSkip::AlreadyLight)
+    );
+    assert_eq!(
+        outcome("Regular.esp", &regular, ESL_FLAG, false),
+        FlagEdit::Skip(FlagSkip::AlreadyRegular)
+    );
+    assert_eq!(
+        outcome("Scripts.omwscripts", &regular, ESL_FLAG, true),
+        FlagEdit::Skip(FlagSkip::NotPlugin)
+    );
+    assert_eq!(
+        outcome(
+            "Broken.esp",
+            b"not a TES4 plugin record at all",
+            ESL_FLAG,
+            true
+        ),
+        FlagEdit::Skip(FlagSkip::UnreadableHeader)
+    );
+    assert_eq!(
+        outcome("Truncated.esp", b"TES4", ESL_FLAG, true),
+        FlagEdit::Skip(FlagSkip::UnreadableHeader)
+    );
+}
+
+#[test]
+fn esl_flag_edit_admits_only_the_exact_game_variant() {
+    assert_eq!(
+        PluginVariant::for_game_key("skyrim_se"),
+        Some(PluginVariant::SkyrimSe)
+    );
+    for key in ["skyrim_se_lookalike", "skyrimse", "Skyrim SE", ""] {
+        assert_eq!(
+            PluginVariant::for_game_key(key),
+            None,
+            "{key:?} is not the admitted variant"
+        );
+    }
 }

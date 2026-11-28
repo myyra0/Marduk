@@ -1,10 +1,12 @@
 //! Bethesda plugin inventory and ordering for the selected Skyrim SE settings.
 
+mod esl;
 mod order;
 
 use marduk_core::ids::MemberId;
 
 use super::{PluginError, PluginFacts, read_plugin_facts};
+pub use esl::{ESL_FLAG, FlagEdit, FlagSkip, PluginVariant, edit_flag};
 pub use order::{OrderError, OrderRule, propose_order, validate_order};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

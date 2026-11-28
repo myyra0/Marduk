@@ -1,6 +1,7 @@
 //! Game handlers.
 
 pub mod definitions;
+pub mod openmw;
 pub mod saves;
 pub mod skyrim_se;
 

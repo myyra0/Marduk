@@ -13,6 +13,7 @@ use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 mod base64;
+mod content_edits;
 mod deploy;
 mod errors;
 mod file_index;
@@ -30,6 +31,11 @@ mod selection;
 mod settings;
 mod wire;
 
+pub use content_edits::{
+    ContentEdit, ContentEditApplied, ContentEditApplyRequest, ContentEditDisposition,
+    ContentEditItem, ContentEditPreview, ContentEditPreviewRequest, ContentEditSkip,
+    ContentEditTarget, GroundcoverEditRequest, GroundcoverView,
+};
 use errors::*;
 pub use file_index::{
     ArchiveDiagnostic, ArchiveDiagnosticReason, ArchiveInventoryView, ArchiveSource, PackedEntry,

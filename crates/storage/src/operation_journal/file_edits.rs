@@ -331,6 +331,7 @@ impl OperationJournal {
                 if staged_observed.1 != *expected_sha {
                     return Err(ImportError::Io);
                 }
+                cut("before_publish", Some(ordinal + 1));
                 affected(
                     self.connection
                         .execute(
