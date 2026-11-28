@@ -107,6 +107,10 @@ export function ReconfigureDialog({
       return;
     }
     setMode(next);
+    // Both handles were minted for the abandoned choice; a mode switch makes
+    // every one of them unusable, so neither may survive into the new mode.
+    setSelection(null);
+    setRelocateSelection(null);
     invalidateReview();
   }
 
@@ -115,15 +119,21 @@ export function ReconfigureDialog({
     if (pick === undefined) {
       return;
     }
+    const epoch = reviewEpoch.current;
     setBusy(true);
     try {
       const next = await pick();
+      if (reviewEpoch.current !== epoch) {
+        return;
+      }
       if (next !== null) {
         setSelection(next);
         invalidateReview();
       }
     } catch (error) {
-      setRefusal(refusalFrom(error));
+      if (reviewEpoch.current === epoch) {
+        setRefusal(refusalFrom(error));
+      }
     } finally {
       setBusy(false);
     }
@@ -134,15 +144,21 @@ export function ReconfigureDialog({
     if (pick === undefined) {
       return;
     }
+    const epoch = reviewEpoch.current;
     setBusy(true);
     try {
       const next = await pick();
+      if (reviewEpoch.current !== epoch) {
+        return;
+      }
       if (next !== null) {
         setRelocateSelection(next);
         invalidateReview();
       }
     } catch (error) {
-      setRefusal(refusalFrom(error));
+      if (reviewEpoch.current === epoch) {
+        setRefusal(refusalFrom(error));
+      }
     } finally {
       setBusy(false);
     }

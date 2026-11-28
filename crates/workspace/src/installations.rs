@@ -435,7 +435,21 @@ fn create_destination_root(path: &Path) -> Result<(), WireError> {
     created.map_err(|error| match error.kind() {
         io::ErrorKind::AlreadyExists => WireError::new(Code::TargetCollision),
         _ => WireError::new(Code::Io),
-    })
+    })?;
+    // A filesystem that widens the requested mode must not expose the copy.
+    // Nothing has been written yet, so the empty root is safe to remove.
+    #[cfg(unix)]
+    {
+        let actual = fs::symlink_metadata(path).map_err(|_| {
+            let _ = fs::remove_dir(path);
+            WireError::new(Code::Io)
+        })?;
+        if permission_mode(&actual) & 0o077 != 0 {
+            let _ = fs::remove_dir(path);
+            return Err(WireError::new(Code::UnsupportedTarget));
+        }
+    }
+    Ok(())
 }
 
 /// Best-effort removal of a destination this call created and never adopted.
@@ -829,6 +843,15 @@ impl Workspace {
                     .manifest
                     .as_ref()
                     .ok_or_else(|| WireError::new(Code::StalePlan))?;
+                // The reviewed root mode is part of the plan. Read it before any
+                // bind or traversal so an unreadable or widened source refuses
+                // as stale instead of surfacing a traversal error.
+                let current_root_mode = fs::symlink_metadata(&selected.locator)
+                    .map(|metadata| permission_mode(&metadata))
+                    .map_err(|_| WireError::new(Code::StalePlan))?;
+                if current_root_mode != manifest.root_mode {
+                    return Err(WireError::new(Code::StalePlan));
+                }
                 let source = marduk_platform::bind_installation(&selected.locator, &game.layout)
                     .map_err(root_error)?;
                 if source.identities() != (&selected.installation, &selected.data) {
@@ -891,20 +914,24 @@ impl Workspace {
             &data,
         );
         if let Err(error) = published {
-            // A journal write that never published leaves the destination
-            // unadopted. A read that says the row already names it, or that
-            // cannot be read, is kept: the journal may own it.
-            let owned = self
-                .journal
-                .installation(installation_id)
-                .map(|row| {
-                    row.is_some_and(|row| {
-                        row.locator == locator && row.installation == installation
+            // Only a destination this call created may be removed. A rebind's
+            // locator is the user's existing game tree, never an unadopted copy.
+            if matches!(&plan.destination, ReconfigureTarget::New { .. }) {
+                // A journal write that never published leaves the destination
+                // unadopted. A read that says the row already names it, or that
+                // cannot be read, is kept: the journal may own it.
+                let owned = self
+                    .journal
+                    .installation(installation_id)
+                    .map(|row| {
+                        row.is_some_and(|row| {
+                            row.locator == locator && row.installation == installation
+                        })
                     })
-                })
-                .unwrap_or(true);
-            if !owned {
-                remove_unadopted_tree(&locator);
+                    .unwrap_or(true);
+                if !owned {
+                    remove_unadopted_tree(&locator);
+                }
             }
             return Err(reconfigure_publish_error(error));
         }
