@@ -420,3 +420,125 @@ fn local_wizard_publishes_the_reviewed_map() {
     );
     assert!(staging_leftovers(&wizard.fixture.app).is_empty());
 }
+
+#[test]
+fn local_wizard_publishes_the_gog_release() {
+    let mut wizard = Wizard::new();
+    let gog_dll_bytes: &[u8] = b"inert reviewed gog dll bytes\n";
+    let gog_artifact = wizard.fixture.temp.path().join("supplied/skse64-2.2.6-gog");
+    let gog_files = [
+        (LOADER, FILES[0].1),
+        (GOG_DLL, gog_dll_bytes),
+        (README, FILES[2].1),
+        (WHATSNEW, FILES[3].1),
+    ];
+    write_artifact(&gog_artifact, &gog_files);
+
+    let mut args = wizard.args();
+    args["artifact"] = json!(gog_artifact.clone());
+    args["distribution"] = json!("gog");
+    let plan = expect_ok(wizard.fixture.send("local_wizard_preview", args));
+    assert_eq!(plan["artifact"], json!(gog_artifact));
+    assert_eq!(plan["distribution"], json!("gog"));
+    assert_eq!(plan["runtime"], json!("1.6.1179"));
+    assert_eq!(plan["gameKey"], json!(GAME));
+    assert_eq!(plan["files"][1]["source"], json!(GOG_DLL));
+    assert_eq!(plan["files"][1]["target"], json!(GOG_DLL));
+
+    let applied = wizard.apply(&plan);
+    assert_eq!(applied["distribution"], json!("gog"));
+    assert_eq!(applied["noOp"], json!(false));
+    for (name, bytes) in gog_files {
+        assert_eq!(read(&wizard.destination(name)), bytes, "{name}");
+    }
+    assert!(
+        !wizard.destination(DLL).exists(),
+        "the steam build is not part of the gog release"
+    );
+    assert!(staging_leftovers(&wizard.fixture.app).is_empty());
+}
+
+#[test]
+fn local_wizard_artifact_changed_after_preview_is_stale() {
+    let mut wizard = Wizard::new();
+    let before = artifact_bytes(&wizard);
+    let plan = wizard.preview();
+
+    fs::write(wizard.artifact.join(DLL), b"changed supplied bytes\n").unwrap();
+    let error = wizard.apply_error(&plan);
+    assert_eq!(code(&error), "StalePlan", "{error}");
+    for (name, _) in FILES {
+        assert!(
+            !wizard.destination(name).exists(),
+            "{name} was published from a stale artifact"
+        );
+    }
+    assert!(
+        staging_leftovers(&wizard.fixture.app).is_empty(),
+        "a stale artifact creates no stage"
+    );
+
+    let after = artifact_bytes(&wizard);
+    for (index, (entry, prior)) in FILES.iter().zip(&before).enumerate() {
+        let name = entry.0;
+        if name != DLL {
+            assert_eq!(
+                &after[index].1, &prior.1,
+                "Marduk changed {name} in the supplied artifact"
+            );
+        }
+    }
+}
+
+#[test]
+fn local_wizard_ignores_extra_artifact_directories() {
+    let mut wizard = Wizard::new();
+    let extra = wizard.artifact.join("extras");
+    fs::create_dir_all(extra.join("nested")).unwrap();
+    fs::write(extra.join("unreviewed.bin"), b"never installed\n").unwrap();
+    fs::write(extra.join("nested/deep.bin"), b"never installed\n").unwrap();
+
+    let plan = wizard.preview();
+    let reviewed: Vec<&str> = plan["artifactEntries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|entry| entry["path"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        reviewed,
+        FILES.iter().map(|(name, _)| *name).collect::<Vec<_>>()
+    );
+
+    wizard.apply(&plan);
+    for (name, bytes) in FILES {
+        assert_eq!(read(&wizard.destination(name)), bytes, "{name}");
+    }
+    assert!(
+        !wizard.fixture.game.join("extras").exists(),
+        "an extra artifact directory is not installed"
+    );
+    assert!(!wizard.fixture.game.join("unreviewed.bin").exists());
+    assert!(!wizard.fixture.game.join("nested").exists());
+    assert!(
+        extra.join("nested/deep.bin").exists(),
+        "the supplied directory is never removed"
+    );
+}
+
+#[test]
+fn local_wizard_refuses_a_non_skyrim_detected_title() {
+    let mut wizard = Wizard::new();
+    let database = rusqlite::Connection::open(wizard.fixture.app.join("catalog.sqlite3")).unwrap();
+    database
+        .execute("UPDATE installations SET game_key = 'fallout4'", [])
+        .unwrap();
+    drop(database);
+    wizard.fixture.workspace = wizard.fixture.reopen();
+
+    let args = wizard.args();
+    let error = wizard.preview_error(args);
+    assert_eq!(code(&error), "InvalidRequest", "{error}");
+    assert!(!wizard.fixture.app.join("wizards").exists());
+    assert_eq!(entries(&wizard.fixture.game), ["Data", "SkyrimSE.exe"]);
+}
