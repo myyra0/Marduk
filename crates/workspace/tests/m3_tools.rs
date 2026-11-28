@@ -14,7 +14,7 @@
 #![cfg(target_os = "linux")]
 
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -367,4 +367,133 @@ fn tool_child_outliving_parent_blocks_promotion() {
     assert_eq!(read(&tool.marker()), INPUT);
     // Let the fixture's child exit before the temporary tree is removed.
     std::thread::sleep(Duration::from_millis(1_500));
+}
+
+#[test]
+fn hard_linked_executable_is_accepted() {
+    let mut tool = Tool::new();
+    let source = executable(&tool.fixture.temp.path().join("tools/linked"), "linked", "");
+    let picked = tool.fixture.temp.path().join("picked/xedit-inert");
+    fs::create_dir_all(picked.parent().unwrap()).unwrap();
+    fs::hard_link(&source, &picked).unwrap();
+    assert!(
+        fs::metadata(&picked).unwrap().nlink() > 1,
+        "the picked executable shares its inode"
+    );
+
+    let plan = tool.preview(&picked, "interactive", "Linked", "refuse");
+    assert_eq!(plan["executable"], json!(picked));
+    assert_eq!(plan["executableSha256"], json!(sha256_hex(&read(&picked))));
+    tool.apply(&plan);
+    assert_eq!(read(&tool.output("Linked")), generated("linked"));
+    assert_eq!(read(&tool.marker()), INPUT);
+}
+
+#[test]
+fn hard_linked_marker_is_accepted() {
+    let mut tool = Tool::new();
+    let linked = tool.fixture.temp.path().join("marker-link.txt");
+    fs::hard_link(tool.marker(), &linked).unwrap();
+    assert!(fs::metadata(&linked).unwrap().nlink() > 1);
+
+    let path = executable(&tool.fixture.temp.path().join("tools/marker"), "marker", "");
+    let plan = tool.preview(&path, "interactive", "Marker", "refuse");
+    tool.apply(&plan);
+    assert_eq!(read(&tool.output("Marker")), generated("marker"));
+}
+
+#[test]
+fn nonzero_exit_with_a_lingering_child_retains_staging() {
+    let mut tool = Tool::new();
+    let path = executable(
+        &tool.fixture.temp.path().join("tools/lingering-fail"),
+        "lingering-fail",
+        "(sleep 1) &\nexit 7",
+    );
+    let plan = tool.preview(&path, "interactive", "LingeringFail", "refuse");
+    let staging = plan["stagingData"].as_str().unwrap().to_owned();
+    let error = tool.apply_error(&plan);
+    assert_eq!(code(&error), "ToolFailed", "{error}");
+    assert!(
+        !tool.output("LingeringFail").exists(),
+        "a nonzero exit with a live child promotes nothing"
+    );
+    assert!(
+        Path::new(&staging).join(ARTIFACT).exists(),
+        "the private view is retained while a started tree is still alive"
+    );
+    assert_eq!(read(&tool.marker()), INPUT);
+    // Let the fixture's child exit before the temporary tree is removed.
+    std::thread::sleep(Duration::from_millis(1_500));
+}
+
+#[test]
+fn marker_changed_between_preview_and_apply_is_stale() {
+    let mut tool = Tool::new();
+    let path = executable(&tool.fixture.temp.path().join("tools/marker"), "marker", "");
+    let plan = tool.preview(&path, "interactive", "ChangedMarker", "refuse");
+    fs::write(tool.marker(), b"changed input\n").unwrap();
+
+    let error = tool.apply_error(&plan);
+    assert_eq!(code(&error), "StalePlan", "{error}");
+    assert!(
+        !tool.output("ChangedMarker").exists(),
+        "a changed reviewed marker publishes nothing"
+    );
+}
+
+#[test]
+fn reviewed_paths_must_be_absolute_and_single_component() {
+    let mut tool = Tool::new();
+    let path = executable(&tool.fixture.temp.path().join("tools/paths"), "paths", "");
+
+    let relative = tool.args(
+        Path::new("tools/paths/xedit-inert"),
+        "interactive",
+        "Rel",
+        "refuse",
+    );
+    let error = expect_error(tool.fixture.send("tool_preview", relative));
+    assert_eq!(code(&error), "InvalidPath", "{error}");
+
+    for destination in ["../x", "a/b"] {
+        let args = tool.args(&path, "interactive", destination, "refuse");
+        let error = expect_error(tool.fixture.send("tool_preview", args));
+        assert_eq!(code(&error), "InvalidName", "{error} for {destination:?}");
+    }
+    assert!(!tool.fixture.app.join("generated").exists());
+}
+
+#[test]
+fn missing_non_regular_and_setuid_executables_are_prerequisites() {
+    let mut tool = Tool::new();
+    let directory = tool.fixture.temp.path().join("tools/not-a-file");
+    fs::create_dir_all(directory.join("xedit-inert")).unwrap();
+    let error = tool.fixture.send(
+        "tool_preview",
+        tool.args(
+            &directory.join("xedit-inert"),
+            "interactive",
+            "Directory",
+            "refuse",
+        ),
+    );
+    assert_eq!(code(&expect_error(error)), "MissingPrerequisite");
+
+    let plain = executable(&tool.fixture.temp.path().join("tools/plain"), "plain", "");
+    fs::set_permissions(&plain, fs::Permissions::from_mode(0o644)).unwrap();
+    let error = tool.fixture.send(
+        "tool_preview",
+        tool.args(&plain, "interactive", "Plain", "refuse"),
+    );
+    assert_eq!(code(&expect_error(error)), "MissingPrerequisite");
+
+    let setuid = executable(&tool.fixture.temp.path().join("tools/setuid"), "setuid", "");
+    fs::set_permissions(&setuid, fs::Permissions::from_mode(0o4755)).unwrap();
+    let error = tool.fixture.send(
+        "tool_preview",
+        tool.args(&setuid, "interactive", "Setuid", "refuse"),
+    );
+    assert_eq!(code(&expect_error(error)), "MissingPrerequisite");
+    assert!(!tool.fixture.app.join("generated").exists());
 }
