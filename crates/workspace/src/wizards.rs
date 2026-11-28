@@ -10,17 +10,24 @@
 //! This module owns no download, shell or process route. `docs/contracts/
 //! m3-local-wizards.md` owns the wire behavior; the release table lives in
 //! `marduk_games::tools::skse64`. The oracle for the packet is
-//! `crates/workspace/tests/m3_local_wizard.rs`; the executor is implemented by
-//! the owning execution task.
+//! `crates/workspace/tests/m3_local_wizard.rs`.
 
+use std::fs;
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+
+use marduk_core::ids::{ProfileId, ProfileRevision};
+use marduk_core::targets::RootRole;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
 use marduk_games::tools::skse64;
 
-use super::{Code, Role, WireError, Workspace};
+use super::{
+    Code, Role, WireError, Workspace, decimal, game, hex, import_error, join_relative, parse_id,
+    parse_revision,
+};
 
-// The fields are decoded and frozen by the oracle; the executor reads them.
-#[allow(dead_code)]
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct LocalWizardPreviewArgs {
@@ -36,8 +43,6 @@ pub(crate) struct LocalWizardPreviewArgs {
     pub distribution: String,
 }
 
-// The fields are decoded and frozen by the oracle; the executor reads them.
-#[allow(dead_code)]
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct LocalWizardApplyArgs {
@@ -125,23 +130,502 @@ pub struct LocalWizardApplied {
     pub stage_removed: bool,
 }
 
+/// One supplied entry as Preview observed it, in release order.
+#[derive(Clone, Copy)]
+struct ArtifactDigest {
+    len: u64,
+    sha256: [u8; 32],
+}
+
+/// One in-memory review. A preview writes nothing; Apply consumes it.
+pub(crate) struct LocalWizardRunPlan {
+    installation: u64,
+    profile: u64,
+    at: ProfileRevision,
+    release: &'static skse64::Release,
+    entries: Vec<ArtifactDigest>,
+    pub plan: LocalWizardPlan,
+}
+
+/// Why a supplied artifact directory was not admitted.
+enum ArtifactRefusal {
+    /// The directory or a declared entry is absent or unreadable.
+    Missing,
+    /// An unreviewed regular file, a non-regular declared entry, or a supplied
+    /// file that could not be observed as a stable external regular file.
+    Invalid,
+}
+
+/// One effect this Apply published, recorded in publication order for undo.
+struct PublishedEffect {
+    root: PathBuf,
+    target: String,
+    len: u64,
+    sha256: [u8; 32],
+}
+
 impl Workspace {
     pub(crate) fn local_wizard_preview(
         &mut self,
         args: LocalWizardPreviewArgs,
     ) -> Result<LocalWizardPlan, WireError> {
+        // No qualified physical game-root effect exists off the pinned Linux
+        // witness, so no plan can be bound and nothing is written.
+        if !cfg!(target_os = "linux") {
+            return Err(super::unsupported_effect());
+        }
         // The wizard token is checked before anything else so an unknown name
         // can never be treated as another release.
         if args.wizard != skse64::WIZARD {
             return Err(WireError::new(Code::InvalidRequest));
         }
-        Err(super::unsupported_effect())
+        // A version or distribution outside the reviewed table is refused, not
+        // inferred from the supplied file names.
+        let release = skse64::release(&args.version, &args.distribution)
+            .ok_or_else(|| WireError::new(Code::InvalidRequest))?;
+
+        let installation = parse_id(&args.installation_id)?;
+        let at = parse_revision(&args.at_revision)?;
+        let selected = self.selected_pair()?;
+        if selected.id != installation {
+            return Err(WireError::new(Code::StalePlan));
+        }
+        let profile = self
+            .catalog
+            .selected_profile(installation)
+            .map_err(import_error)?
+            .ok_or_else(|| WireError::new(Code::StalePlan))?;
+        if self
+            .catalog
+            .profile_token(ProfileId::new(profile))
+            .map_err(import_error)?
+            != at
+        {
+            return Err(WireError::new(Code::StalePlan));
+        }
+        if selected.game_key != skse64::GAME {
+            return Err(WireError::with_message(
+                Code::InvalidRequest,
+                "this wizard is not reviewed for the detected title",
+            ));
+        }
+        let layout = game(&selected.game_key)?.layout;
+        let data_root = super::tools::bound_data_root(&selected, &layout)
+            .ok_or_else(|| WireError::new(Code::MissingPrerequisite))?;
+
+        let artifact = Path::new(&args.artifact);
+        if !artifact.is_absolute() {
+            return Err(WireError::new(Code::InvalidPath));
+        }
+        let entries = observe_artifact(artifact, release).map_err(|reason| match reason {
+            ArtifactRefusal::Missing => WireError::new(Code::MissingPrerequisite),
+            ArtifactRefusal::Invalid => WireError::new(Code::InvalidRequest),
+        })?;
+
+        let mut present = 0usize;
+        let mut absent = 0usize;
+        for (entry, supplied) in release.entries.iter().zip(&entries) {
+            let path = role_target(&selected.locator, &data_root, entry.role, entry.target)?;
+            match observe_destination(&path, supplied.len, &supplied.sha256) {
+                Ok(Destination::Same) => present += 1,
+                Ok(Destination::Absent) => absent += 1,
+                Ok(Destination::Different) => return Err(WireError::new(Code::TargetCollision)),
+                Err(error) => return Err(error),
+            }
+        }
+        let state = if present == release.entries.len() {
+            LocalWizardState::Complete
+        } else if absent == release.entries.len() {
+            LocalWizardState::Absent
+        } else {
+            LocalWizardState::Partial
+        };
+
+        let mut artifact_entries = Vec::with_capacity(entries.len());
+        let mut files = Vec::with_capacity(entries.len());
+        for (entry, supplied) in release.entries.iter().zip(&entries) {
+            artifact_entries.push(LocalWizardArtifactEntry {
+                path: entry.source.to_owned(),
+                len: supplied.len,
+                sha256: hex(&supplied.sha256),
+            });
+            files.push(LocalWizardFile {
+                role: Role::of(entry.role)?,
+                source: entry.source.to_owned(),
+                target: entry.target.to_owned(),
+                len: supplied.len,
+                sha256: hex(&supplied.sha256),
+            });
+        }
+
+        let id = self.plans.next_id();
+        let plan = LocalWizardPlan {
+            plan_id: decimal(id),
+            wizard: skse64::WIZARD.to_owned(),
+            version: release.version.to_owned(),
+            distribution: release.distribution.to_owned(),
+            runtime: release.runtime.to_owned(),
+            game_key: selected.game_key.clone(),
+            artifact: text(artifact)?,
+            artifact_entries,
+            files,
+            state,
+            profile_id: decimal(profile),
+            at: at.to_hex(),
+        };
+        self.wizard_plans.insert(
+            id,
+            LocalWizardRunPlan {
+                installation,
+                profile,
+                at,
+                release,
+                entries,
+                plan: plan.clone(),
+            },
+        );
+        Ok(plan)
     }
 
     pub(crate) fn local_wizard_apply(
         &mut self,
-        _args: LocalWizardApplyArgs,
+        args: LocalWizardApplyArgs,
     ) -> Result<LocalWizardApplied, WireError> {
-        Err(super::unsupported_effect())
+        let installation = parse_id(&args.installation_id)?;
+        let plan_id = parse_id(&args.plan_id)?;
+        let stored = match self.wizard_plans.remove(&plan_id) {
+            Some(plan) => plan,
+            None => return Err(WireError::new(Code::StalePlan)),
+        };
+        if stored.installation != installation {
+            return Err(WireError::new(Code::StalePlan));
+        }
+        let selected = self.selected_pair()?;
+        if selected.id != stored.installation {
+            return Err(WireError::new(Code::StalePlan));
+        }
+        if self
+            .catalog
+            .selected_profile(stored.installation)
+            .map_err(import_error)?
+            != Some(stored.profile)
+        {
+            return Err(WireError::new(Code::StalePlan));
+        }
+        if self
+            .catalog
+            .profile_token(ProfileId::new(stored.profile))
+            .map_err(import_error)?
+            != stored.at
+        {
+            return Err(WireError::new(Code::StalePlan));
+        }
+        if selected.game_key != stored.plan.game_key {
+            return Err(WireError::new(Code::StalePlan));
+        }
+        let layout = game(&selected.game_key)?.layout;
+        // Both the game root and the Data root are re-proved through the
+        // recorded installation identity and bound pair.
+        let data_root = super::tools::bound_data_root(&selected, &layout)
+            .ok_or_else(|| WireError::new(Code::StalePlan))?;
+
+        let artifact = PathBuf::from(&stored.plan.artifact);
+        let entries = match observe_artifact(&artifact, stored.release) {
+            Ok(entries)
+                if entries.iter().zip(&stored.entries).all(|(live, reviewed)| {
+                    live.len == reviewed.len && live.sha256 == reviewed.sha256
+                }) =>
+            {
+                entries
+            }
+            _ => return Err(WireError::new(Code::StalePlan)),
+        };
+
+        // Observe every destination before any write. An absent target is a
+        // create, the reviewed bytes are skipped, and anything else is stale.
+        let mut pending = Vec::new();
+        for (index, (entry, supplied)) in stored.release.entries.iter().zip(&entries).enumerate() {
+            let root = role_root(&selected.locator, &data_root, entry.role)?;
+            let path = join_relative(&root, entry.target)?;
+            match observe_destination(&path, supplied.len, &supplied.sha256) {
+                Ok(Destination::Absent) => pending.push((index, *supplied, root)),
+                Ok(Destination::Same) => {}
+                _ => return Err(WireError::new(Code::StalePlan)),
+            }
+        }
+
+        if pending.is_empty() {
+            // An exactly installed release is a no-op: no stage, no write and
+            // no replaced name.
+            return Ok(LocalWizardApplied {
+                plan_id: stored.plan.plan_id,
+                wizard: stored.plan.wizard,
+                version: stored.plan.version,
+                distribution: stored.plan.distribution,
+                game_key: stored.plan.game_key,
+                no_op: true,
+                files: Vec::new(),
+                artifact_kept: true,
+                stage_removed: true,
+            });
+        }
+
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|elapsed| elapsed.as_nanos())
+            .unwrap_or(0);
+        let staging_root = self
+            .app_data
+            .join("wizards")
+            .join(format!("run-{plan_id}-{nonce}"));
+        marduk_platform::open_private_directory(&staging_root)
+            .map_err(|_| WireError::new(Code::Io))?;
+
+        // Stage every pending file as a new app-owned 0600 copy, verified
+        // against the reviewed length and digest before any publication.
+        for (index, reviewed, _) in &pending {
+            let entry = &stored.release.entries[*index];
+            let source = artifact.join(entry.source);
+            let staged = join_relative(&staging_root, entry.target)?;
+            if let Some(parent) = staged.parent() {
+                if parent != staging_root {
+                    if let Err(error) = super::outputs::ensure_parent(&staging_root, parent) {
+                        remove_stage(&staging_root);
+                        return Err(error);
+                    }
+                }
+            }
+            if let Err(error) = copy_staged(&source, &staged, *reviewed) {
+                remove_stage(&staging_root);
+                return Err(error);
+            }
+        }
+
+        let mut published: Vec<PublishedEffect> = Vec::new();
+        let mut files = Vec::with_capacity(pending.len());
+        for (ordinal, (index, reviewed, root)) in pending.iter().enumerate() {
+            let ordinal = ordinal as u32 + 1;
+            let entry = &stored.release.entries[*index];
+            if self.proof.wizard_effect_failure == Some(ordinal) {
+                // The witness forces this publication to fail before it writes.
+                self.proof.wizard_effect_failure = None;
+                return Err(rollback(
+                    &staging_root,
+                    &published,
+                    WireError::new(Code::Io),
+                ));
+            }
+            let staged = join_relative(&staging_root, entry.target)?;
+            if let Err(error) = super::outputs::publish_checked(
+                &staged,
+                root,
+                entry.target,
+                reviewed.len,
+                &reviewed.sha256,
+                super::outputs::OutputConflictChoice::Refuse,
+            ) {
+                return Err(rollback(&staging_root, &published, error));
+            }
+            published.push(PublishedEffect {
+                root: root.clone(),
+                target: entry.target.to_owned(),
+                len: reviewed.len,
+                sha256: reviewed.sha256,
+            });
+            files.push(stored.plan.files[*index].clone());
+        }
+
+        let stage_removed = remove_stage(&staging_root);
+        Ok(LocalWizardApplied {
+            plan_id: stored.plan.plan_id,
+            wizard: stored.plan.wizard,
+            version: stored.plan.version,
+            distribution: stored.plan.distribution,
+            game_key: stored.plan.game_key,
+            no_op: false,
+            files,
+            artifact_kept: true,
+            stage_removed,
+        })
     }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Destination {
+    Absent,
+    Same,
+    Different,
+}
+
+/// Observe one destination leaf without following it. The reviewed bytes are
+/// the only present state Apply may skip; anything else is a difference the
+/// caller refuses.
+fn observe_destination(path: &Path, len: u64, sha256: &[u8; 32]) -> Result<Destination, WireError> {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.file_type().is_file() => Ok(
+            match marduk_platform::effects::observe_external_file(path) {
+                Ok(live) if live.len == len && live.sha256 == *sha256 => Destination::Same,
+                Ok(_) => Destination::Different,
+                Err(_) => Destination::Different,
+            },
+        ),
+        Ok(_) => Ok(Destination::Different),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Destination::Absent),
+        Err(_) => Err(WireError::new(Code::Io)),
+    }
+}
+
+/// The role-relative destination below the verified root for one declared role.
+fn role_root(game_root: &Path, data_root: &Path, role: RootRole) -> Result<PathBuf, WireError> {
+    match role {
+        RootRole::GameRoot => Ok(game_root.to_path_buf()),
+        RootRole::Data => Ok(data_root.to_path_buf()),
+        RootRole::PluginSettings | RootRole::GameIni => Err(super::unsupported_effect()),
+    }
+}
+
+fn role_target(
+    game_root: &Path,
+    data_root: &Path,
+    role: RootRole,
+    target: &str,
+) -> Result<PathBuf, WireError> {
+    join_relative(&role_root(game_root, data_root, role)?, target)
+}
+
+/// The exact declared regular files of one supplied artifact directory, in
+/// release order. Extra regular files and non-regular declared entries are
+/// refused; a missing directory or declared entry is a prerequisite.
+fn observe_artifact(
+    artifact: &Path,
+    release: &skse64::Release,
+) -> Result<Vec<ArtifactDigest>, ArtifactRefusal> {
+    let metadata = fs::symlink_metadata(artifact).map_err(|_| ArtifactRefusal::Missing)?;
+    if !metadata.file_type().is_dir() {
+        return Err(ArtifactRefusal::Missing);
+    }
+
+    let mut observed = Vec::with_capacity(release.entries.len());
+    let mut declared: Vec<&str> = release.entries.iter().map(|entry| entry.source).collect();
+    declared.sort_unstable();
+    for entry in fs::read_dir(artifact).map_err(|_| ArtifactRefusal::Missing)? {
+        let entry = entry.map_err(|_| ArtifactRefusal::Missing)?;
+        let name = entry
+            .file_name()
+            .into_string()
+            .map_err(|_| ArtifactRefusal::Invalid)?;
+        if declared.binary_search(&name.as_str()).is_ok() {
+            continue;
+        }
+        // Only unreviewed regular files (or links that could stand in for one)
+        // are refused; a stray directory is not this operation's payload.
+        let metadata = entry.metadata().map_err(|_| ArtifactRefusal::Missing)?;
+        if metadata.file_type().is_file() || metadata.file_type().is_symlink() {
+            return Err(ArtifactRefusal::Invalid);
+        }
+    }
+
+    for entry in release.entries {
+        let path = artifact.join(entry.source);
+        let metadata = fs::symlink_metadata(&path).map_err(|_| ArtifactRefusal::Missing)?;
+        if !metadata.file_type().is_file() {
+            return Err(ArtifactRefusal::Invalid);
+        }
+        let live =
+            marduk_platform::effects::observe_external_file(&path).map_err(
+                |error| match error {
+                    marduk_core::root_identity::RootError::UnsupportedTarget(_) => {
+                        ArtifactRefusal::Invalid
+                    }
+                    _ => ArtifactRefusal::Missing,
+                },
+            )?;
+        observed.push(ArtifactDigest {
+            len: live.len,
+            sha256: live.sha256,
+        });
+    }
+    Ok(observed)
+}
+
+/// Copy one reviewed supplied file into the app-owned stage as a new 0600
+/// object and verify the copy against the reviewed length and digest.
+fn copy_staged(source: &Path, staged: &Path, reviewed: ArtifactDigest) -> Result<(), WireError> {
+    let mut input = fs::File::open(source).map_err(|_| WireError::new(Code::Io))?;
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut output = options.open(staged).map_err(|_| WireError::new(Code::Io))?;
+    let mut hasher = Sha256::new();
+    let mut len = 0u64;
+    let mut buffer = [0u8; 64 * 1024];
+    let result = (|| {
+        loop {
+            let read = input
+                .read(&mut buffer)
+                .map_err(|_| WireError::new(Code::Io))?;
+            if read == 0 {
+                break;
+            }
+            output
+                .write_all(&buffer[..read])
+                .map_err(|_| WireError::new(Code::Io))?;
+            hasher.update(&buffer[..read]);
+            len += read as u64;
+        }
+        output.flush().map_err(|_| WireError::new(Code::Io))
+    })();
+    if let Err(error) = result {
+        let _ = fs::remove_file(staged);
+        return Err(error);
+    }
+    let sha256: [u8; 32] = hasher.finalize().into();
+    if len != reviewed.len || sha256 != reviewed.sha256 {
+        let _ = fs::remove_file(staged);
+        return Err(WireError::new(Code::StalePlan));
+    }
+    Ok(())
+}
+
+/// Undo every published effect in reverse order, then remove the stage. A
+/// target is removed only while it still holds exactly the recorded bytes; an
+/// undo that cannot prove them keeps the verified stage and reports a recovery
+/// conflict instead of the original failure.
+fn rollback(staging_root: &Path, published: &[PublishedEffect], original: WireError) -> WireError {
+    for effect in published.iter().rev() {
+        let path = match join_relative(&effect.root, &effect.target) {
+            Ok(path) => path,
+            Err(_) => return WireError::new(Code::RecoveryConflict),
+        };
+        let proven = match marduk_platform::effects::fingerprint_path(&path) {
+            Ok(live) => live.len == effect.len && live.sha256 == effect.sha256,
+            Err(_) => false,
+        };
+        if !proven || fs::remove_file(&path).is_err() {
+            return WireError::new(Code::RecoveryConflict);
+        }
+    }
+    remove_stage(staging_root);
+    original
+}
+
+/// Remove one app-owned run stage, then its now-empty parent. A no-op keeps no
+/// stage, so callers report the stage as removed when nothing was created.
+fn remove_stage(root: &Path) -> bool {
+    let removed = fs::remove_dir_all(root).is_ok();
+    if let Some(parent) = root.parent() {
+        // Best effort: a concurrent run leaves the parent populated.
+        let _ = fs::remove_dir(parent);
+    }
+    removed
+}
+
+fn text(path: &Path) -> Result<String, WireError> {
+    path.to_str()
+        .map(ToOwned::to_owned)
+        .ok_or_else(|| WireError::new(Code::InvalidPath))
 }

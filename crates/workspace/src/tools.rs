@@ -535,7 +535,10 @@ fn marker_fingerprint(path: &Path) -> Result<Fingerprint, WireError> {
 /// through that binding. A platform that refuses the pair (a missing, moved or
 /// substituted root, or ambiguous case-insensitive cognates) yields nothing, so
 /// Preview reports a prerequisite and Apply reports a stale plan.
-fn bound_data_root(selected: &SelectedInstallation, layout: &GameLayout) -> Option<PathBuf> {
+pub(crate) fn bound_data_root(
+    selected: &SelectedInstallation,
+    layout: &GameLayout,
+) -> Option<PathBuf> {
     marduk_platform::reopen_installation(
         &selected.locator,
         layout,
