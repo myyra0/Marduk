@@ -21,8 +21,15 @@ pub enum GroundcoverError {
     InvalidDocument,
 }
 
-/// Whether one name may be classified as groundcover.
+/// Whether one name may be classified as groundcover. A selection is one
+/// plugin name, never a path: separators and control characters are ineligible.
 pub fn is_eligible(name: &str) -> bool {
+    if name
+        .chars()
+        .any(|character| character.is_control() || character == '/' || character == '\\')
+    {
+        return false;
+    }
     let Some((stem, extension)) = name.rsplit_once('.') else {
         return false;
     };
@@ -179,4 +186,27 @@ pub fn render_selection(names: &[String]) -> Vec<u8> {
         bytes.push(b'\n');
     }
     bytes
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_eligible;
+
+    #[test]
+    fn eligible_names_are_one_plugin_name_without_separators() {
+        for name in ["Grass.esp", "Trees.esm", "Rocks.omwaddon", "grass.ESP"] {
+            assert!(is_eligible(name), "{name} is an eligible plugin name");
+        }
+        for name in [
+            "Scripts.omwscripts",
+            "Grass.esp/Other.esp",
+            "Grass\\Other.esp",
+            "Grass\n.esp",
+            "Grass\t.esp",
+            "Grass\u{7f}.esp",
+            ".esp",
+        ] {
+            assert!(!is_eligible(name), "{name:?} must not be eligible");
+        }
+    }
 }

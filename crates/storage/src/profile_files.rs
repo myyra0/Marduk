@@ -466,8 +466,8 @@ pub(crate) fn read_pending(
     .map(Some)
 }
 
-/// Write the pending records. `expected_at` is the current document token, or
-/// `None` to create the document when it is absent.
+/// Write the pending records. `expected_at` and `during_create` keep the
+/// meanings [`write_optional_document`] gives them.
 pub(crate) fn write_pending(
     directory: &Path,
     expected_at: Option<&str>,
@@ -475,23 +475,39 @@ pub(crate) fn write_pending(
     during_create: Option<&mut dyn FnMut() -> Result<(), ProfileFileError>>,
 ) -> Result<String, ProfileFileError> {
     let bytes = crate::profile_groups::render_pending(records);
+    write_optional_document(
+        directory,
+        PENDING_TRANSFER_FILE,
+        expected_at,
+        &bytes,
+        during_create,
+    )
+}
+
+/// Write a document that may be absent. `Some(at)` replaces the exact document
+/// holding that token; `None` creates the document only while the name is still
+/// absent. Either way a refusal leaves the prior bytes at their name.
+pub(crate) fn write_optional_document(
+    directory: &Path,
+    name: &str,
+    expected_at: Option<&str>,
+    bytes: &[u8],
+    during_create: Option<&mut dyn FnMut() -> Result<(), ProfileFileError>>,
+) -> Result<String, ProfileFileError> {
     match expected_at {
-        Some(at) => write_document(directory, PENDING_TRANSFER_FILE, at, &bytes),
+        Some(at) => write_document(directory, name, at, bytes),
         None => {
-            if fs::symlink_metadata(directory.join(PENDING_TRANSFER_FILE)).is_ok() {
+            if fs::symlink_metadata(directory.join(name)).is_ok() {
                 return Err(ProfileFileError::Stale);
             }
             let directory_handle = marduk_platform::open_private_directory(directory)
                 .map_err(|_| ProfileFileError::Io)?;
-            let temp = format!(".{PENDING_TRANSFER_FILE}.{}.tmp", nonce());
+            let temp = format!(".{name}.{}.tmp", nonce());
             let temp_path = directory.join(&temp);
-            write_checked_sibling_with_cut(&temp_path, &bytes, during_create)?;
-            if let Err(error) = effects::move_noreplace_in(
-                &directory_handle,
-                directory,
-                &temp,
-                PENDING_TRANSFER_FILE,
-            ) {
+            write_checked_sibling_with_cut(&temp_path, bytes, during_create)?;
+            if let Err(error) =
+                effects::move_noreplace_in(&directory_handle, directory, &temp, name)
+            {
                 let _ = fs::remove_file(&temp_path);
                 return Err(if error.kind() == std::io::ErrorKind::AlreadyExists {
                     ProfileFileError::Stale
@@ -501,7 +517,7 @@ pub(crate) fn write_pending(
             }
             effects::sync_bound_directory(&directory_handle, directory)
                 .map_err(|_| ProfileFileError::Io)?;
-            Ok(sha256_hex(&bytes))
+            Ok(sha256_hex(bytes))
         }
     }
 }

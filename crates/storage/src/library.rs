@@ -1440,6 +1440,36 @@ impl Catalog {
         Ok(())
     }
 
+    /// Publish one profile document by name, checking the caller's exact token
+    /// at the bytes about to be displaced. `expected_at` is `None` only while
+    /// the document is absent, in which case the write creates it.
+    ///
+    /// The caller holds the library lock. A refused token or failed write
+    /// leaves the previous document at its name; nothing is truncated.
+    pub fn write_profile_document(
+        &mut self,
+        profile_id: u64,
+        name: &str,
+        expected_at: Option<&str>,
+        bytes: &[u8],
+    ) -> Result<(), ProfileEditError> {
+        if name.is_empty()
+            || name == "."
+            || name == ".."
+            || name.contains(['/', '\\'])
+            || name.chars().any(char::is_control)
+        {
+            return Err(ProfileEditError::InvalidRequest);
+        }
+        let registration = self.edit_registration(profile_id)?;
+        let directory = self
+            .profile_directory(&registration)
+            .map_err(|_| ProfileEditError::Storage)?;
+        crate::profile_files::write_optional_document(&directory, name, expected_at, bytes, None)
+            .map_err(document_error)?;
+        Ok(())
+    }
+
     /// The scoped token of the profile's current `modlist.toml`.
     pub fn profile_token(&self, profile: ProfileId) -> Result<ProfileRevision, ImportError> {
         let registration = self.registration(profile.get())?;
@@ -3730,6 +3760,14 @@ fn edit_file_error(error: ProfileFileError) -> ProfileEditError {
             retained_output: retained_output.display().to_string(),
         },
         _ => ProfileEditError::Storage,
+    }
+}
+
+/// A stale token on the document write route is an edit plan refusal.
+fn document_error(error: ProfileFileError) -> ProfileEditError {
+    match error {
+        ProfileFileError::Stale => ProfileEditError::StalePlan,
+        other => edit_file_error(other),
     }
 }
 

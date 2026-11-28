@@ -981,7 +981,9 @@ pub(crate) fn checked_origin(
     Ok((mod_id, path))
 }
 
-fn origin_fields(origin: &ModFile) -> Result<(MemberId, ModId, RelativePath), WireError> {
+pub(crate) fn origin_fields(
+    origin: &ModFile,
+) -> Result<(MemberId, ModId, RelativePath), WireError> {
     let member = parse_id(&origin.member_id)?;
     let mod_id = parse_id(&origin.mod_id)?;
     if decimal(member) != origin.member_id || decimal(mod_id) != origin.mod_id {

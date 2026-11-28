@@ -16,19 +16,17 @@
 
 use std::fs;
 
-use marduk_core::{
-    ids::{MemberId, ModId, ProfileId},
-    targets::{RelativePath, RootRole},
-};
+use marduk_core::{ids::ProfileId, targets::RootRole};
 use marduk_games::openmw::{self, GroundcoverError};
 use marduk_games::skyrim_se::bethesda::{FlagEdit, FlagSkip, PluginVariant, edit_flag};
 use marduk_storage::operation_journal::{FileEdit, FileEditBinding};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::file_index::{current_scope, stale};
+use crate::file_index::{current_scope, origin_fields, parse_sha256, stale};
 use crate::{
-    Code, FileIndexScope, ModFile, WireError, Workspace, decimal, hex, import_error, parse_id,
+    Code, FileIndexScope, ModFile, WireError, Workspace, decimal, edit_error, hex, import_error,
+    join_relative, parse_id,
 };
 
 /// The profile-owned groundcover document. Its presence is what makes a
@@ -237,7 +235,7 @@ impl Workspace {
         enabled: bool,
         edits: &mut Vec<FileEdit>,
     ) -> Result<ContentEditDisposition, WireError> {
-        let Some((member, mod_id, source)) = origin_fields(&target.origin) else {
+        let Ok((member, mod_id, source)) = origin_fields(&target.origin) else {
             return Ok(skipped(ContentEditSkip::ContentOwner));
         };
         let owns_path = resolved.entries.iter().any(|entry| {
@@ -257,18 +255,18 @@ impl Workspace {
         if !owns_path {
             return Ok(skipped(ContentEditSkip::ContentOwner));
         }
-        let path = self
+        let mod_path = self
             .catalog
             .mod_path_for(mod_id.get())
-            .map_err(import_error)?
-            .join(source.as_str());
+            .map_err(import_error)?;
+        let path = join_relative(&mod_path, source.as_str())?;
         let bytes = match fs::read(&path) {
             Ok(bytes) => bytes,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Err(stale()),
             Err(_) => return Err(WireError::new(Code::Io)),
         };
         let digest: [u8; 32] = Sha256::digest(&bytes).into();
-        if hex(&digest) != target.expected_sha256 {
+        if digest != parse_sha256(&target.expected_sha256)? {
             return Err(stale());
         }
         Ok(
@@ -288,27 +286,21 @@ impl Workspace {
     }
 
     /// Publish a reviewed flag edit. The reviewed profile must still be the
-    /// installation's selected profile; the reviewed header and complete file
-    /// digest are rechecked before the journal runs.
+    /// installation's selected profile; the journal then rechecks every
+    /// target's identity and original digest before it publishes, so changed
+    /// bytes refuse instead of being overwritten.
     pub fn content_edit_apply(
         &mut self,
         args: ContentEditApplyRequest,
     ) -> Result<ContentEditApplied, WireError> {
         let installation = parse_id(&args.installation_id)?;
-        let valid = self.content_plan.as_ref().is_some_and(|plan| {
-            plan.id == args.plan_id && plan.scope.installation_id == decimal(installation)
-        });
-        if !valid {
+        let Some(plan) = self.content_plan.as_ref() else {
+            return Err(stale());
+        };
+        if plan.id != args.plan_id || plan.scope.installation_id != decimal(installation) {
             return Err(stale());
         }
-        let profile = parse_id(
-            &self
-                .content_plan
-                .as_ref()
-                .expect("checked above")
-                .scope
-                .profile_id,
-        )?;
+        let profile = parse_id(&plan.scope.profile_id)?;
         if self
             .catalog
             .selected_profile(installation)
@@ -322,11 +314,15 @@ impl Workspace {
             .recover_file_edits(&mut self.catalog, &guard)
             .map_err(import_error)?;
         let inputs = self.scoped_inputs(installation, profile)?;
-        let plan = self.content_plan.as_ref().expect("checked above");
+        let Some(plan) = self.content_plan.as_ref() else {
+            return Err(stale());
+        };
         if current_scope(&inputs, installation)? != plan.scope {
             return Err(stale());
         }
-        let plan = self.content_plan.take().expect("checked above");
+        let Some(plan) = self.content_plan.take() else {
+            return Err(stale());
+        };
         self.ensure_sources_idle(&plan.edits)?;
         let result = self.journal.apply_file_edits(
             &mut self.catalog,
@@ -360,7 +356,7 @@ impl Workspace {
         };
         Ok(GroundcoverView {
             profile_id: decimal(profile_id),
-            at: state.as_deref().map(sha256_hex),
+            at: state.as_deref().map(|bytes| hex(&Sha256::digest(bytes))),
             plugins,
         })
     }
@@ -373,6 +369,7 @@ impl Workspace {
         args: GroundcoverEditRequest,
     ) -> Result<GroundcoverView, WireError> {
         let profile = parse_id(&args.profile_id)?;
+        let _guard = self.catalog.lock().map_err(import_error)?;
         let state = self.groundcover_state(profile)?;
         let current = match &state {
             Some(bytes) => openmw::parse_selection(bytes).map_err(groundcover_error)?,
@@ -380,20 +377,17 @@ impl Workspace {
         };
         let plugins =
             openmw::classify(&current, &args.names, args.classified).map_err(groundcover_error)?;
-        let expected = state.as_deref().map(sha256_hex);
+        let expected = state.as_deref().map(|bytes| hex(&Sha256::digest(bytes)));
         if args.at != expected {
             return Err(stale());
         }
-        let directory = self
-            .catalog
-            .profile_path_for(profile)
-            .map_err(import_error)?;
         let bytes = openmw::render_selection(&plugins);
-        fs::write(directory.join(GROUNDCOVER_FILE), &bytes)
-            .map_err(|_| WireError::new(Code::Io))?;
+        self.catalog
+            .write_profile_document(profile, GROUNDCOVER_FILE, expected.as_deref(), &bytes)
+            .map_err(edit_error)?;
         Ok(GroundcoverView {
             profile_id: args.profile_id,
-            at: Some(sha256_hex(&bytes)),
+            at: Some(hex(&Sha256::digest(&bytes))),
             plugins,
         })
     }
@@ -411,16 +405,6 @@ impl Workspace {
             Err(_) => Err(WireError::new(Code::Io)),
         }
     }
-}
-
-fn origin_fields(origin: &ModFile) -> Option<(MemberId, ModId, RelativePath)> {
-    let member = parse_id(&origin.member_id).ok()?;
-    let mod_id = parse_id(&origin.mod_id).ok()?;
-    if decimal(member) != origin.member_id || decimal(mod_id) != origin.mod_id {
-        return None;
-    }
-    let source = RelativePath::parse(&origin.source).ok()?;
-    Some((MemberId::new(member), ModId::new(mod_id), source))
 }
 
 fn skipped(reason: ContentEditSkip) -> ContentEditDisposition {
@@ -442,9 +426,4 @@ fn groundcover_error(error: GroundcoverError) -> WireError {
         GroundcoverError::IneligibleName => WireError::new(Code::UnsupportedTarget),
         GroundcoverError::InvalidDocument => WireError::new(Code::InvalidProfileFile),
     }
-}
-
-fn sha256_hex(bytes: &[u8]) -> String {
-    let digest: [u8; 32] = Sha256::digest(bytes).into();
-    digest.iter().map(|byte| format!("{byte:02x}")).collect()
 }
