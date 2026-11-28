@@ -5,7 +5,7 @@ capability availability is not claimed here.
 
 | Task | Status | Predecessor | Oracle | Worker | Verification |
 |---|---|---|---|---|---|
-| D01.1 | Oracle and skeleton frozen | `8c491a0` | `crates/games/tests/saves.rs` (6 cases, 5 red) | `opencode-go/deepseek-v4.1-flash#high` | `cargo test -p marduk-games --locked --test saves`; `cargo test -p marduk-games --locked --test skyrim_se`; `cargo test -p marduk-platform --locked --test settings_binding`; `cargo fmt --all -- --check` |
+| D01.1 | Accepted (`194f172`; DeepSeek part review no blockers) | `8c491a0` | `0c014cd` `test: freeze local save locations` sha256 `44949082…`; `crates/games/tests/saves.rs` | `opencode-go/deepseek-v4.1-flash#high` | saves 6/6, skyrim_se 2/2, settings_binding 2/2; full suite 838+ green |
 | D01.2 | Not started | D01.1 | `crates/workspace/tests/isolated_saves.rs` | unassigned | — |
 | D01.3 | Not started | D01.2 | desktop save screen | unassigned | — |
 
