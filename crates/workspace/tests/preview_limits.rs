@@ -53,6 +53,9 @@ const OVERSIZED_PATH: &str = "textures/preview/oversized.png";
 const TRUNCATED_PNG_PATH: &str = "textures/preview/truncated.png";
 const BIG_SOURCE_PATH: &str = "textures/preview/over-budget.png";
 const NOISY_PATH: &str = "textures/preview/noisy.dds";
+const HUGE_HEADER_DDS_PATH: &str = "textures/preview/huge-header.dds";
+const PNG16_SMALL_PATH: &str = "textures/preview/rgba16-small.png";
+const PNG16_OVER_PATH: &str = "textures/preview/rgba16-over.png";
 const BA2_TEXTURE_PATH: &str = "SyntheticTextures.ba2";
 const BA2_TEXTURE_MEMBER: &str = "textures/oracle/check.dds";
 const IMAGE_ZIP_PATH: &str = "PreviewTextures.zip";
@@ -154,6 +157,27 @@ fn over_budget_png() -> Vec<u8> {
     bytes
 }
 
+/// A 16-bit RGBA PNG at `width` x `height`, all transparent black so the
+/// source itself stays far below the source budget even when the decoded
+/// allocation is over budget.
+fn rgba16_png(width: u32, height: u32) -> Vec<u8> {
+    let pixels = image::ImageBuffer::<image::Rgba<u16>, _>::new(width, height);
+    let mut bytes = std::io::Cursor::new(Vec::new());
+    image::DynamicImage::ImageRgba16(pixels)
+        .write_to(&mut bytes, image::ImageFormat::Png)
+        .unwrap();
+    bytes.into_inner()
+}
+
+/// A zlib stream for a BSA member whose declared expansion is larger than the
+/// source budget.
+fn zlib(bytes: &[u8]) -> Vec<u8> {
+    use std::io::Write as _;
+    let mut encoder = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
+    encoder.write_all(bytes).unwrap();
+    encoder.finish().unwrap()
+}
+
 struct Images {
     png: FileOriginDto,
     jpeg: FileOriginDto,
@@ -167,6 +191,9 @@ struct Images {
     truncated_png: FileOriginDto,
     big_source: FileOriginDto,
     noisy: FileOriginDto,
+    huge_header_dds: FileOriginDto,
+    png16_small: FileOriginDto,
+    png16_over: FileOriginDto,
     packed_png: FileOriginDto,
     packed_huge: FileOriginDto,
 }
@@ -249,6 +276,9 @@ impl Lab {
         if images {
             let over = over_budget_png();
             let noisy = noisy_bc1();
+            let huge_header = bc1_header(16_384, 16_384);
+            let png16_small = rgba16_png(4, 3);
+            let png16_over = rgba16_png(4_096, 2_049);
             let textures = Self::import(
                 &mut fixture,
                 &profile,
@@ -266,6 +296,9 @@ impl Lab {
                     Record::file(TRUNCATED_PNG_PATH.as_bytes(), TRUNCATED_PNG),
                     Record::file(BIG_SOURCE_PATH.as_bytes(), &over),
                     Record::file(NOISY_PATH.as_bytes(), &noisy),
+                    Record::file(HUGE_HEADER_DDS_PATH.as_bytes(), &huge_header),
+                    Record::file(PNG16_SMALL_PATH.as_bytes(), &png16_small),
+                    Record::file(PNG16_OVER_PATH.as_bytes(), &png16_over),
                 ],
             );
             let image_zip = ClassicZip::new(&[
@@ -334,6 +367,9 @@ impl Lab {
                 truncated_png: origin(TRUNCATED_PNG_PATH),
                 big_source: origin(BIG_SOURCE_PATH),
                 noisy: origin(NOISY_PATH),
+                huge_header_dds: origin(HUGE_HEADER_DDS_PATH),
+                png16_small: origin(PNG16_SMALL_PATH),
+                png16_over: origin(PNG16_OVER_PATH),
                 packed_png: packed(PACKED_PNG_MEMBER),
                 packed_huge: packed(PACKED_HUGE_MEMBER),
             })
@@ -613,6 +649,71 @@ fn archive_metadata_lists_admitted_members_and_refuses_a_foreign_selection() {
 }
 
 #[test]
+fn corrupt_unrelated_zip_member_does_not_block_selected_image() {
+    let mut lab = Lab::with_images();
+    let corrupt = ClassicZip::new(&[
+        Record::deflated(
+            b"textures/preview/corrupt.bin",
+            b"an unrelated member that must not be decoded",
+            b"\xff\xff\xff\xff",
+        ),
+        Record::file(PACKED_PNG_MEMBER.as_bytes(), PIXEL_PNG),
+        Record::file(b"docs/readme.txt", b"read me\n"),
+    ])
+    .bytes;
+    lab.write_data("CorruptUnrelated.zip", &corrupt);
+
+    let image = lab.archive_origin("CorruptUnrelated.zip", PACKED_PNG_MEMBER);
+    let (mime, width, height, bytes) = Lab::image_of(&lab.preview_ok(1, &image));
+    assert_eq!(mime, "image/png");
+    assert_eq!((width, height), (4, 3));
+    assert_eq!(
+        image::load_from_memory(&bytes)
+            .unwrap()
+            .to_rgba8()
+            .get_pixel(0, 0)
+            .0,
+        [255, 0, 0, 255]
+    );
+
+    // Metadata listing reads the admitted directory, not unrelated payloads.
+    let text = lab.archive_origin("CorruptUnrelated.zip", "docs/readme.txt");
+    let preview = lab.preview_ok(2, &text);
+    assert_eq!(Lab::archive_of(&preview).selected.entry, "docs/readme.txt");
+}
+
+#[test]
+fn oversized_game_archive_member_is_refused_without_reading_it_all() {
+    let mut lab = Lab::with_images();
+    // The member declares more than the source budget. Its compressed payload
+    // is only the PNG header, so a reader that copied to EOF would report the
+    // truncated stream as `Corrupt` instead of the budget refusal.
+    let compressed = zlib(PIXEL_PNG);
+    let bsa = archive_fixture::bsa(
+        104,
+        0x3,
+        r"Textures\Oracle",
+        0,
+        &[archive_fixture::BsaMember {
+            file: "Huge.png",
+            hash: 0,
+            toggle_compression: true,
+            expanded_and_codec: Some((IMAGE_PREVIEW_SOURCE_BYTES as u32 + 1, &compressed)),
+            stored: b"",
+        }],
+    );
+    lab.write_data("HugeMember.bsa", &bsa);
+    let origin = lab.archive_origin("HugeMember.bsa", "textures/oracle/huge.png");
+
+    assert_eq!(
+        Lab::reason_of(&lab.preview_ok(1, &origin)),
+        &PreviewUnavailable::LimitExceeded {
+            kind: marduk_workspace::LimitKindDto::ImageBytes,
+        }
+    );
+}
+
+#[test]
 fn packed_member_never_resolves_the_loose_file_of_the_same_name() {
     let mut lab = Lab::new();
     lab.write_data(LOOSE_PACKED_PATH, b"loose\n");
@@ -687,6 +788,28 @@ fn stale_scope_refuses_after_the_reviewed_inventory_changes() {
     )));
 
     refusal(lab.preview(2, &text), Code::StalePlan);
+}
+
+#[test]
+fn unrelated_inventory_change_still_refuses_stale_scope() {
+    let mut lab = Lab::new();
+    let text = lab.text.clone();
+    assert_eq!(Lab::text_of(&lab.preview_ok(1, &text)), "alpha\n");
+
+    // An unrelated mod gains a loose file between generations. The reviewed
+    // scope no longer names the live inventory, so the old review cannot be
+    // served even though the requested origin is untouched.
+    let unrelated = Lab::mod_file_of(&lab.loose_packed);
+    let root = lab.fixture.app.join("mods").join(&unrelated.mod_id);
+    let added = root.join("docs/added.txt");
+    fs::create_dir_all(added.parent().unwrap()).unwrap();
+    fs::write(&added, b"added\n").unwrap();
+    refusal(lab.preview(2, &text), Code::StalePlan);
+
+    // A rename is the same inventory mismatch, not a reviewed-snapshot read.
+    let renamed = root.join("docs/renamed.txt");
+    fs::rename(&added, &renamed).unwrap();
+    refusal(lab.preview(3, &text), Code::StalePlan);
 }
 
 #[test]
@@ -836,6 +959,49 @@ fn dds_bc1_previews_normalize_and_every_other_layout_is_unsupported() {
     assert_eq!(
         Lab::reason_of(&lab.preview_ok(6, &truncated)),
         &PreviewUnavailable::Corrupt
+    );
+}
+
+#[test]
+fn oversized_header_only_dds_is_too_large_not_corrupt() {
+    let mut lab = Lab::with_images();
+    let origin = lab.images().huge_header_dds.clone();
+
+    // The declared edge exceeds the bound and the mip payload is absent. The
+    // dimension check runs before the mip-length check, so this is a size
+    // refusal rather than a corrupt chain.
+    assert_eq!(
+        Lab::reason_of(&lab.preview_ok(1, &origin)),
+        &PreviewUnavailable::ImageTooLarge {
+            width: 16_384,
+            height: 16_384,
+        }
+    );
+}
+
+#[test]
+fn sixteen_bit_png_is_normalized_or_limited_without_corrupt() {
+    let mut lab = Lab::with_images();
+    let small = lab.images().png16_small.clone();
+    let over = lab.images().png16_over.clone();
+
+    // A small 16-bit source decodes and is normalized to an 8-bit PNG.
+    let preview = lab.preview_ok(1, &small);
+    let (mime, width, height, bytes) = Lab::image_of(&preview);
+    assert_eq!(mime, "image/png");
+    assert_eq!((width, height), (4, 3));
+    assert_eq!(&bytes[..8], b"\x89PNG\r\n\x1a\n");
+    assert_eq!(bytes[24], 8, "normalized PNG is 8-bit");
+    assert_eq!(bytes[25], 6, "normalized PNG is RGBA");
+
+    // 4096x2049 16-bit RGBA needs 8 bytes per pixel, over the 64 MiB allocation
+    // budget. It is refused before decode, not reported as corrupt.
+    assert!(u64::from(4_096u32) * u64::from(2_049u32) > 8 << 20);
+    assert_eq!(
+        Lab::reason_of(&lab.preview_ok(2, &over)),
+        &PreviewUnavailable::LimitExceeded {
+            kind: marduk_workspace::LimitKindDto::ImageBytes,
+        }
     );
 }
 

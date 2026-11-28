@@ -569,6 +569,7 @@ name = "marduk-workspace"
 version = "0.1.0"
 dependencies = [
  "dirs",
+ "flate2",
  "image",
  "libc",
  "marduk-archive",

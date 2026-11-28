@@ -16,7 +16,7 @@ function readJson<T>(path: string): T {
 }
 
 const FROZEN_CSP =
-  "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; object-src 'none'; base-uri 'none'; connect-src ipc: http://ipc.localhost";
+  "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'none'; connect-src ipc: http://ipc.localhost";
 
 function matches(source: string, pattern: RegExp, group = 1): string[] {
   return [...source.matchAll(pattern)].map((match) => match[group]);
@@ -200,6 +200,16 @@ describe('desktop capability surface', () => {
     expect(config.identifier).toBe('com.marduk.desktop');
     expect(config.app.security.csp).toBe(FROZEN_CSP);
     expect(config.app.withGlobalTauri).toBeUndefined();
+  });
+
+  it('allows the preview dialog data: image and no remote image origin', () => {
+    for (const csp of [config.app.security.csp, config.app.security.devCsp]) {
+      const image = directives(csp).get('img-src') ?? [];
+      expect(image).toContain('data:');
+      expect(image).toContain("'self'");
+    }
+    expect(directives(config.app.security.csp).get('img-src')).toEqual(["'self'", 'data:']);
+    expect(config.app.security.csp).not.toMatch(/img-src[^;]*(https?:|\*)/);
   });
 
   it('keeps the dev CSP to the frozen policy plus dev origins only', () => {
