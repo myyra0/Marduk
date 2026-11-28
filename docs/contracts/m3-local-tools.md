@@ -44,11 +44,12 @@ The executable and the Data marker are files the application does not own, so
 neither is observed through the app-owned effect gate. A narrow platform
 observation applies instead, and Apply repeats it:
 
-- The reviewed spelling is absolute and every component is opened without
-  following a symbolic link. The leaf must be a regular file.
+- The executable spelling is absolute; the marker is Data-relative and resolved
+  under the installation Data root. Every component is opened without following
+  a symbolic link. The leaf must be a regular file.
 - The file is read once. Its filesystem identity, length and SHA-256 are
-  reported only when the object is unchanged across the read, so a file that
-  grew, shrank or was replaced during the read is refused.
+  reported only when the open object is unchanged across the read, so a file
+  that grew, shrank or was modified in place during the read is refused.
 - Ownership, group and link count are not constrained: an installed executable
   under a system directory may be root-owned and may be hard-linked, and both
   are accepted. Ordinary installed files are expected to be outside the user's
@@ -59,8 +60,8 @@ observation applies instead, and Apply repeats it:
 
 At preview, an absent, non-regular, non-executable or refused-mode executable
 is `MissingPrerequisite`; a marker that cannot be observed is also
-`MissingPrerequisite`. At apply, any change to the observed identity, length or
-digest is `StalePlan`.
+`MissingPrerequisite`. At apply, a change to the executable's identity, length
+or digest, or to the marker's length or digest, is `StalePlan`.
 
 ## Process supervision
 
@@ -83,7 +84,8 @@ The reviewed command is the executable plus one positional `-d:` argument for
 the staging Data view. QuickAutoClean prepends `-quickautoclean` and appends
 `-autoload -autoexit`, in that order. There is no script directory, user
 argument, download, automatic install, PATH search, remote lookup or shell.
-A relative executable or Data path is never resolved.
+A relative executable spelling is refused, and the marker is resolved only
+under the installation Data root.
 
 ## Apply order
 
@@ -132,21 +134,22 @@ or the direct child exited nonzero with an empty process group: the private
 staging view is removed. A failed observation, a process group that is still
 not empty (after a zero or nonzero exit) and any unknown run error retain the
 view, because removing it could pull a directory out from under a started tree.
-A failure while staging the marker or publishing the artifact after a quiescent
-exit also removes the view. When publication fails after the app-owned
-generated destination directory was created, that directory may remain, empty;
-an empty destination is not a published artifact.
+A missing or non-regular artifact, a failure while staging the marker, or a
+failure while publishing the artifact after a quiescent exit also removes the
+view. When publication fails after the app-owned generated destination
+directory was created, that directory may remain, empty; an empty destination
+is not a published artifact.
 
 ## Refusals
 
 | Condition | Code | Effect |
 |---|---|---|
 | Executable absent, not a regular file, not executable, or setuid/setgid; marker absent, non-regular or unobservable | `MissingPrerequisite` | No plan, no process, no download or substitution. |
-| Executable or marker path relative or malformed | `InvalidPath` | No plan. |
+| Executable spelling not absolute, or a malformed marker path | `InvalidPath` | No plan. |
 | Unknown mode token | `InvalidRequest` | No plan. |
 | Destination name invalid | `InvalidName` | No plan. |
 | Destination artifact occupied on a `refuse` review | `TargetCollision` | No plan. |
-| Plan, selection, profile token, executable identity/digest or marker digest changed | `StalePlan` | No process, no promotion. |
+| Plan, selection, profile token, executable identity/length/digest or marker length/digest changed | `StalePlan` | No process, no promotion. |
 | Direct child exits nonzero or on a signal | `ToolFailed` | No promotion. |
 | Direct child exits 0 but the artifact is missing or not a regular file | `ToolFailed` | No promotion; exit code is not artifact evidence. |
 | A process remains in the child's process group after the direct child exits | `ToolFailed` | No promotion; staging is retained so the live tree is not pulled out from under. |

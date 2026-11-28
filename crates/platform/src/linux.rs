@@ -1443,6 +1443,9 @@ impl StagingTree {
 /// bytes are stable. Installed files may be root-owned or hard-linked, so only
 /// a setuid or setgid mode is refused.
 pub(crate) fn observe_external_file(path: &Path) -> Result<Fingerprint, RootError> {
+    if !path.is_absolute() {
+        return Err(RootError::TargetUnavailable);
+    }
     let (_chain, _name, file) = open_absolute(
         path,
         (libc::O_RDONLY | libc::O_CLOEXEC | libc::O_NOFOLLOW) as u64,
@@ -1460,28 +1463,12 @@ pub(crate) fn observe_external_file(path: &Path) -> Result<Fingerprint, RootErro
     }
 
     let identity = identity_from(&file, &before)?;
-    let mut hasher = Sha256::new();
-    let mut reader = &file;
-    let mut buffer = [0u8; 64 * 1024];
-    let mut len = 0u64;
-    loop {
-        match reader.read(&mut buffer) {
-            Ok(0) => break,
-            Ok(read) => {
-                hasher.update(&buffer[..read]);
-                len += read as u64;
-            }
-            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
-            Err(_) => return Err(RootError::Io),
-        }
-    }
+    let (len, sha256) = read_and_hash(&file)?;
     let after = statx_fd(&file)?;
     if !same_object(&before, &after) || len != before.stx_size {
         return Err(RootError::Io);
     }
 
-    let mut sha256 = [0u8; 32];
-    sha256.copy_from_slice(&hasher.finalize());
     Ok(Fingerprint {
         identity,
         len,
@@ -1552,6 +1539,29 @@ fn fingerprint_open_file_with_links(
     }
 
     let identity = identity_from(file, &before)?;
+    let (len, sha256) = read_and_hash(file)?;
+    let after = statx_fd(file)?;
+    if !same_object(&before, &after) || len != before.stx_size || !supported_metadata(file) {
+        return Err(RootError::Io);
+    }
+
+    Ok(Fingerprint {
+        identity,
+        len,
+        sha256,
+        metadata: FileMetadata::Linux {
+            mode: before.stx_mode as u32,
+            uid: before.stx_uid,
+            gid: before.stx_gid,
+            mtime: (before.stx_mtime.tv_sec, before.stx_mtime.tv_nsec),
+            nlink: u64::from(before.stx_nlink),
+        },
+    })
+}
+
+/// Read `file` once from its current offset. Returns the byte count and digest;
+/// the caller's metadata policy decides whether the object may be reported.
+fn read_and_hash(file: &File) -> Result<(u64, [u8; 32]), RootError> {
     let mut hasher = Sha256::new();
     let mut reader = file;
     let mut buffer = [0u8; 64 * 1024];
@@ -1567,25 +1577,9 @@ fn fingerprint_open_file_with_links(
             Err(_) => return Err(RootError::Io),
         }
     }
-    let after = statx_fd(file)?;
-    if !same_object(&before, &after) || len != before.stx_size || !supported_metadata(file) {
-        return Err(RootError::Io);
-    }
-
     let mut sha256 = [0u8; 32];
     sha256.copy_from_slice(&hasher.finalize());
-    Ok(Fingerprint {
-        identity,
-        len,
-        sha256,
-        metadata: FileMetadata::Linux {
-            mode: before.stx_mode as u32,
-            uid: before.stx_uid,
-            gid: before.stx_gid,
-            mtime: (before.stx_mtime.tv_sec, before.stx_mtime.tv_nsec),
-            nlink: u64::from(before.stx_nlink),
-        },
-    })
+    Ok((len, sha256))
 }
 
 // ---------------------------------------------------------------------------

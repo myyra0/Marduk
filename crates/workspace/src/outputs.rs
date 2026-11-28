@@ -532,14 +532,7 @@ fn observe(path: &Path) -> Result<marduk_core::root_identity::Fingerprint, WireE
 
 pub(crate) fn approved_name(name: &str) -> Result<String, WireError> {
     marduk_storage::validate_name(name).map_err(|_| WireError::new(Code::InvalidName))?;
-    let trimmed = name.trim();
-    // A reviewed name is one component, never a path below the destination
-    // root.
-    let relative = RelativePath::parse(trimmed).map_err(|_| WireError::new(Code::InvalidName))?;
-    if relative.as_str().contains('/') {
-        return Err(WireError::new(Code::InvalidName));
-    }
-    Ok(trimmed.to_owned())
+    Ok(name.trim().to_owned())
 }
 
 /// Refuse an existing destination before a plan exists when the reviewed

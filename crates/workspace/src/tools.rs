@@ -180,7 +180,7 @@ impl Workspace {
         let marker_live = marker_fingerprint(&marker_path)
             .map_err(|_| WireError::new(Code::MissingPrerequisite))?;
 
-        let destination = super::outputs::approved_name(&args.destination)?;
+        let destination = approved_component(&args.destination)?;
         let output_root = self.app_data.join("generated").join(&destination);
         super::outputs::refuse_conflict(&output_root, xedit::ARTIFACT, args.conflict)?;
         let collision = match fs::symlink_metadata(output_root.join(xedit::ARTIFACT)) {
@@ -498,6 +498,17 @@ fn is_executable(metadata: &fs::Metadata) -> bool {
 #[cfg(not(unix))]
 fn is_executable(_metadata: &fs::Metadata) -> bool {
     true
+}
+
+/// One generated-output directory name: a single reviewed component under the
+/// app-owned generated root.
+fn approved_component(raw: &str) -> Result<String, WireError> {
+    let name = super::outputs::approved_name(raw)?;
+    let relative = RelativePath::parse(&name).map_err(|_| WireError::new(Code::InvalidName))?;
+    if relative.as_str().contains('/') {
+        return Err(WireError::new(Code::InvalidName));
+    }
+    Ok(name)
 }
 
 fn text(path: &Path) -> Result<String, WireError> {
