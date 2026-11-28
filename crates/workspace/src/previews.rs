@@ -153,7 +153,10 @@ impl Workspace {
                 .preview_generations
                 .recall(&args.scope.index_id)
                 .ok_or_else(crate::file_index::stale)?;
-            if current_inputs.named.snapshot.revision.to_hex() != args.scope.revision
+            // The remembered inventory, not the client's claimed scope, is the
+            // anchor: a revision or rule change since review is stale.
+            if reviewed.named.snapshot.revision.to_hex()
+                != current_inputs.named.snapshot.revision.to_hex()
                 || reviewed.rule_bytes != current_inputs.rule_bytes
             {
                 return Err(crate::file_index::stale());
@@ -688,10 +691,12 @@ fn dds_dimensions(bytes: &[u8]) -> Result<(u32, u32), PreviewUnavailable> {
     let width = u32_at(bytes, 16);
     let depth = u32_at(bytes, 24);
     let declared_mips = u32_at(bytes, 28);
-    if width == 0 || height == 0 || u32_at(bytes, 76) != 32 || u32_at(bytes, 104) & 0x1000 == 0 {
+    // DDS_PIXELFORMAT.dwSize, then DDSCAPS_TEXTURE in dwCaps; dwABitMask sits at
+    // 104 and is not the caps word.
+    if width == 0 || height == 0 || u32_at(bytes, 76) != 32 || u32_at(bytes, 108) & 0x1000 == 0 {
         return Err(PreviewUnavailable::Corrupt);
     }
-    if u32_at(bytes, 108) != 0 || depth > 1 {
+    if u32_at(bytes, 112) != 0 || depth > 1 {
         return Err(PreviewUnavailable::UnsupportedFormat);
     }
 

@@ -216,19 +216,26 @@ compatible, pure Rust, no C toolchain, no network and no `rayon`.
 | `oversized.png` (100000²) | 57 | `4334ce7b385b65f2337bf5cf56f0cdfba442cb8704ee14b29c3d906740392ad0` |
 | `truncated.png` | 53 | `26e7bee45da9edea7b9101e39643c756da34f16efebdb2b757802e9d1333e99f` |
 
+Every fixture uses the standard `DDS_HEADER` layout: `DDS_PIXELFORMAT` at 76
+(`dwFourCC` at 84), `dwCaps` at 108 and `dwCaps2` at 112. `dwCaps` carries
+`0x1000` (plus `0x400008` when mipped); `dwCaps2` is zero except the cubemap
+witness (`0xFE00`). The earlier fixtures and the runtime BC1 header put those
+words at 104/108, which made a real standard-header texture `Corrupt`; the
+header check and every fixture now use 108/112.
+
 Runtime rows: `over-budget.png` is `pixel.png` zero-padded to 16 MiB + 1;
 `noisy.dds` is a 2048×2048 DXT1 header plus a deterministic LCG byte stream.
 
 ## Residuals
 
-- Packed image rows use a ZIP container. BSA/BA2 texture-member reconstruction
-  (the BA2 path synthesizes a DDS header) is not exercised by this oracle and
-  must be covered by the implementation's verification.
+- Packed image rows use a ZIP container and a BA2 v1 DX10 texture member.
+  `ba2_texture_member_image_preview` is the BA2 witness: the archive
+  normalizer's synthesized standard header (dwCaps at 108, dwCaps2 at 112)
+  decodes to an 8×4 PNG, so a standard-header texture member is never
+  `Corrupt`. BSA texture members are still not exercised.
 - The `image` DXT1 path is RGB-only: DXT1 1-bit alpha decodes opaque, and edges
   not divisible by 4 are refused rather than padded.
-- The desktop dialog is a stub with one `load` seam. There is no
-  `filePreview` transport command/parser and no Data/Conflict row entry yet;
-  opening it from the file index is the wiring residual.
+- Not opened from Data/Conflict yet.
 - Zoom/pan/fit are untested presentation; the frozen contract is the rendered
   image, its accessible label, dimensions and typed reasons.
 - An incompressible 4K BC1 texture can exceed the 8 MiB encoded budget and is
