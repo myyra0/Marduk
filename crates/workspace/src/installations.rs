@@ -830,15 +830,14 @@ impl Workspace {
         selected: &SelectedInstallation,
     ) -> Result<(PathBuf, RootIdentity, RootIdentity), WireError> {
         let game = game(&selected.game_key)?;
-        let (locator, installation, data) = match selection {
+        let (locator, installation, data, cli_binding) = match selection {
             Selection::CliPath(path) => {
                 let locator =
                     std::path::absolute(&path).map_err(|_| WireError::new(Code::InvalidPath))?;
                 let binding = marduk_platform::bind_installation(&locator, &game.layout)
                     .map_err(root_error)?;
-                self.marker_owner(&binding)?;
                 let (installation, data) = binding.identities();
-                (locator, installation.clone(), data.clone())
+                (locator, installation.clone(), data.clone(), Some(binding))
             }
             Selection::Desktop(id) => match self.selections.take(id, Purpose::Installation)? {
                 Source::Installation(picked) => {
@@ -851,13 +850,16 @@ impl Workspace {
                         return Err(WireError::new(Code::TargetUnavailable));
                     }
                     self.marker_owner(&binding)?;
-                    (picked.path, picked.installation, picked.data)
+                    (picked.path, picked.installation, picked.data, None)
                 }
                 Source::Archive(_) => return Err(WireError::new(Code::InvalidRequest)),
             },
         };
         if installation != selected.installation || data != selected.data {
             return Err(WireError::new(Code::TargetUnavailable));
+        }
+        if let Some(binding) = &cli_binding {
+            self.marker_owner(binding)?;
         }
         Ok((locator, installation, data))
     }
