@@ -13,6 +13,7 @@
 #![cfg(target_os = "linux")]
 
 use std::fs;
+use std::os::unix::ffi::OsStringExt;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
@@ -141,6 +142,64 @@ fn artifact_bytes(wizard: &Wizard) -> Vec<(String, Vec<u8>)> {
         .iter()
         .map(|(name, _)| ((*name).to_owned(), read(&wizard.artifact.join(name))))
         .collect()
+}
+
+fn installation_revision(wizard: &mut Wizard) -> String {
+    let id = wizard.installation.clone();
+    let rows = expect_ok(wizard.fixture.send("list_installations", json!({})));
+    rows.as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["id"] == json!(id))
+        .unwrap_or_else(|| panic!("installation {id} is not listed"))["revision"]
+        .as_str()
+        .unwrap()
+        .to_owned()
+}
+
+fn relocate_game(wizard: &mut Wizard, destination: &Path) {
+    let id = wizard.installation.clone();
+    let at = installation_revision(wizard);
+    let preview = expect_ok(wizard.fixture.send(
+        "game_reconfigure_preview",
+        json!({
+            "installationId": id,
+            "at": at,
+            "destination": {
+                "kind": "relocate",
+                "gameDir": destination.to_str().unwrap(),
+            },
+        }),
+    ));
+    expect_ok(wizard.fixture.send(
+        "game_reconfigure_apply",
+        json!({ "installationId": id, "planId": preview["id"] }),
+    ));
+}
+
+fn deploy_empty_profile(wizard: &mut Wizard) {
+    let revision = expect_ok(wizard.fixture.send("status", json!({})))["profile"]["revision"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let preview = expect_ok(wizard.fixture.send(
+        "deploy_preview",
+        json!({
+            "atRevision": revision,
+            "mode": "linux_hardlink",
+            "settings": "assets_only",
+        }),
+    ));
+    let operation = expect_ok(
+        wizard
+            .fixture
+            .send("deploy_apply", json!({ "planId": preview["id"] })),
+    );
+    assert_ne!(operation["phase"], json!("prepared"));
+    assert!(
+        expect_ok(wizard.fixture.send("status", json!({})))["activeGenerationId"].is_string(),
+        "the fixture has an active generation"
+    );
 }
 
 #[test]
@@ -541,4 +600,151 @@ fn local_wizard_refuses_a_non_skyrim_detected_title() {
     assert_eq!(code(&error), "InvalidRequest", "{error}");
     assert!(!wizard.fixture.app.join("wizards").exists());
     assert_eq!(entries(&wizard.fixture.game), ["Data", "SkyrimSE.exe"]);
+}
+
+#[test]
+fn local_wizard_rolls_back_a_post_rename_failure() {
+    let mut wizard = Wizard::new();
+    let plan = wizard.preview();
+    assert_eq!(plan["state"], json!("absent"));
+    let expected_artifact = artifact_bytes(&wizard);
+
+    // The first publication completes and is journaled, the second rename
+    // succeeds and is journaled before its post-rename check fails.
+    wizard.fixture.workspace.proof().fail_wizard_post_publish(2);
+    let error = wizard.apply_error(&plan);
+    assert_eq!(code(&error), "Io", "{error}");
+
+    // The just-created target is undone with the earlier one, and no partial
+    // success is reported.
+    assert_eq!(entries(&wizard.fixture.game), ["Data", "SkyrimSE.exe"]);
+    for (name, _) in FILES {
+        assert!(
+            !wizard.destination(name).exists(),
+            "{name} survived a rolled-back post-rename failure"
+        );
+    }
+    assert!(
+        staging_leftovers(&wizard.fixture.app).is_empty(),
+        "a completed rollback leaves no app-owned stage"
+    );
+    assert_eq!(artifact_bytes(&wizard), expected_artifact);
+
+    // The review can be taken again and publishes the complete map.
+    let plan = wizard.preview();
+    assert_eq!(plan["state"], json!("absent"));
+    wizard.apply(&plan);
+    for (name, bytes) in FILES {
+        assert_eq!(read(&wizard.destination(name)), bytes, "{name}");
+    }
+}
+
+#[test]
+fn local_wizard_plan_is_stale_after_relocation() {
+    let mut wizard = Wizard::new();
+    let plan = wizard.preview();
+    assert_eq!(plan["state"], json!("absent"));
+
+    let relocated = wizard.fixture.temp.path().join("relocated game");
+    relocate_game(&mut wizard, &relocated);
+
+    // The plan still names the earlier installation/data binding.
+    let error = wizard.apply_error(&plan);
+    assert_eq!(code(&error), "StalePlan", "{error}");
+    for (name, _) in FILES {
+        assert!(
+            !wizard.destination(name).exists(),
+            "{name} was published into the old root after relocation"
+        );
+        assert!(
+            !relocated.join(name).exists(),
+            "{name} was published into the relocated root from a stale plan"
+        );
+    }
+    assert!(
+        staging_leftovers(&wizard.fixture.app).is_empty(),
+        "a stale plan creates no stage"
+    );
+}
+
+#[test]
+fn local_wizard_presence_changed_after_complete_review_is_stale() {
+    let mut wizard = Wizard::new();
+    let plan = wizard.preview();
+    wizard.apply(&plan);
+
+    let plan = wizard.preview();
+    assert_eq!(plan["state"], json!("complete"));
+
+    // An identical target removed after review is a changed presence, not a
+    // fresh partial install.
+    fs::remove_file(wizard.destination(README)).unwrap();
+    let error = wizard.apply_error(&plan);
+    assert_eq!(code(&error), "StalePlan", "{error}");
+    assert!(!wizard.destination(README).exists());
+    assert!(
+        staging_leftovers(&wizard.fixture.app).is_empty(),
+        "a stale presence creates no stage"
+    );
+
+    // A fresh partial review publishes only the missing file.
+    let plan = wizard.preview();
+    assert_eq!(plan["state"], json!("partial"));
+    let applied = wizard.apply(&plan);
+    assert_eq!(applied["noOp"], json!(false));
+    assert_eq!(applied["files"].as_array().unwrap().len(), 1);
+    assert_eq!(applied["files"][0]["target"], json!(README));
+    assert_eq!(read(&wizard.destination(README)), FILES[2].1);
+}
+
+#[test]
+fn local_wizard_apply_refuses_an_active_deployment() {
+    let mut wizard = Wizard::new();
+    let plan = wizard.preview();
+    assert_eq!(plan["state"], json!("absent"));
+
+    deploy_empty_profile(&mut wizard);
+
+    // A deployment owns the live game root; an absent wizard target must not
+    // be published into it, and no no-op may be inferred from deployed bytes.
+    let error = wizard.apply_error(&plan);
+    assert_eq!(code(&error), "ActiveDeployment", "{error}");
+    for (name, _) in FILES {
+        assert!(
+            !wizard.destination(name).exists(),
+            "{name} was published during an active deployment"
+        );
+    }
+    assert!(
+        staging_leftovers(&wizard.fixture.app).is_empty(),
+        "an active deployment creates no wizard stage"
+    );
+}
+
+#[test]
+fn local_wizard_ignores_non_utf8_extra_directories() {
+    let mut wizard = Wizard::new();
+    let directory_name = std::ffi::OsString::from_vec(vec![b'e', b'x', b't', b'r', b'a', 0x80]);
+    let extra = wizard.artifact.join(&directory_name);
+    fs::create_dir_all(extra.join("nested")).unwrap();
+    fs::write(extra.join("unreviewed.bin"), b"never installed\n").unwrap();
+
+    let plan = wizard.preview();
+    assert_eq!(plan["state"], json!("absent"));
+    wizard.apply(&plan);
+    for (name, bytes) in FILES {
+        assert_eq!(read(&wizard.destination(name)), bytes, "{name}");
+    }
+    assert!(
+        !wizard.fixture.game.join(&directory_name).exists(),
+        "a non-UTF-8 extra directory is not installed"
+    );
+    assert!(extra.join("nested").exists());
+
+    // A non-UTF-8 regular file is still an unreviewed payload.
+    let file_name = std::ffi::OsString::from_vec(vec![b'f', b'i', b'l', b'e', 0x80]);
+    fs::write(wizard.artifact.join(&file_name), b"unreviewed\n").unwrap();
+    let args = wizard.args();
+    let error = wizard.preview_error(args);
+    assert_eq!(code(&error), "InvalidRequest", "{error}");
 }
