@@ -24,6 +24,7 @@ import { OnboardingScreen } from './screens/OnboardingScreen';
 import { OverwriteScreen } from './screens/OverwriteScreen';
 import { ProfilesScreen } from './screens/ProfilesScreen';
 import { RecoveryScreen } from './screens/RecoveryScreen';
+import { SavesScreen } from './screens/SavesScreen';
 
 type ContextState = { id: string; x: number; y: number } | null;
 
@@ -326,6 +327,7 @@ function DesktopShell() {
             {view === 'browse' && <BrowseScreen data={data} />}
             {view === 'collections' && <CollectionsScreen data={data} />}
             {view === 'profiles' && <ProfilesScreen data={data} />}
+            {view === 'saves' && <SavesScreen data={data} />}
             {view === 'overwrite' && <OverwriteScreen data={data} onNavigate={navigate} />}
         </>
       </div>

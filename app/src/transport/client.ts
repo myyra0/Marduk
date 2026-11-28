@@ -89,6 +89,12 @@ import {
   type RemovedProfile,
   type RestoreResult,
   type Revision,
+  type SaveChange,
+  type SaveChangeApplied,
+  type SaveChangePreview,
+  type SaveEntriesView,
+  type SaveLocationsView,
+  type SaveScope,
   type Selection,
   type Snapshot,
   type WorkspaceStatus,
@@ -302,6 +308,14 @@ export interface WorkspaceTransport {
   ): Promise<Envelope<InstallerPreview>>;
   installerApply(planId: Id): Promise<Envelope<InstallerApply>>;
   installerClose(sessionId: Id, at: Revision): Promise<Envelope<InstallerClosed>>;
+  /** Typed save seam; the Tauri command bindings are added with the UI wiring. */
+  saveLocations?(scope: SaveScope): Promise<Envelope<SaveLocationsView>>;
+  saveEntries?(scope: SaveScope, location: string): Promise<Envelope<SaveEntriesView>>;
+  saveChangePreview?(
+    scope: SaveScope,
+    changes: readonly SaveChange[],
+  ): Promise<Envelope<SaveChangePreview>>;
+  saveChangeApply?(installationId: Id, planId: Id): Promise<Envelope<SaveChangeApplied>>;
 }
 
 export type ChannelFactory = <T>() => Channel<T>;

@@ -4,6 +4,7 @@ export type View =
   | 'browse'
   | 'collections'
   | 'profiles'
+  | 'saves'
   | 'overwrite'
   | 'onboarding';
 

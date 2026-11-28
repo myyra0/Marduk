@@ -705,6 +705,110 @@ export type LaunchRecord = {
 
 export type LaunchDiscard = { launchId: Id; discarded: boolean };
 
+/**
+ * Reviewed save roots are located by the caller; the client names the store
+ * whose bundled relative roots apply. Roots locate inventory and never
+ * authorize a write on their own.
+ */
+export const SAVE_STORES = ['steam', 'gog', 'epic', 'xbox', 'manual'] as const;
+export type SaveStore = (typeof SAVE_STORES)[number];
+
+export const SAVE_LOCATION_KINDS = ['native', 'prefix', 'manual', 'profile'] as const;
+export type SaveLocationKind = (typeof SAVE_LOCATION_KINDS)[number];
+
+export const SAVE_AVAILABILITIES = ['available', 'missing', 'unavailable'] as const;
+export type SaveAvailability = (typeof SAVE_AVAILABILITIES)[number];
+
+export type SaveScope = {
+  installationId: Id;
+  profileId: Id;
+  store: SaveStore;
+  nativeDocuments?: string;
+  prefixDocuments?: string;
+  /** The user's explicit folder. A read never creates it. */
+  manual?: string;
+};
+
+export type SaveLocation = {
+  /** Opaque location identity. Requests carry this, never `path`. */
+  id: string;
+  kind: SaveLocationKind;
+  path: string;
+  availability: SaveAvailability;
+  /** Observed directory identity; a change makes a review stale. */
+  revision: string;
+};
+
+export type SaveLocationsView = { locations: SaveLocation[] };
+
+export type SaveEntriesRequest = { scope: SaveScope; location: string };
+
+export type SaveEntry = {
+  /** Exact file name relative to the location. */
+  relative: string;
+  /** Opaque observed token; a different value means the entry changed. */
+  revision: string;
+};
+
+export type SaveEntriesView = {
+  location: string;
+  availability: SaveAvailability;
+  entries: SaveEntry[];
+};
+
+/** One reviewed child identity inside the enclosing save scope. */
+export type SaveEntryRef = {
+  location: string;
+  relative: string;
+  revision: string;
+};
+
+export const SAVE_CHANGE_KINDS = ['copy', 'move', 'remove'] as const;
+export type SaveChangeKind = (typeof SAVE_CHANGE_KINDS)[number];
+
+/** Copy and Move require a destination location id; Remove refuses one. */
+export type SaveChange = {
+  kind: SaveChangeKind;
+  source: SaveEntryRef;
+  destination?: string;
+};
+
+export type SaveChangePreviewRequest = { scope: SaveScope; changes: SaveChange[] };
+
+export type SaveChangePreview = {
+  installationId: Id;
+  profileId: Id;
+  planId: Id;
+  /** The normalized review, echoing each selected child and destination. */
+  changes: SaveChange[];
+};
+
+export type SaveChangeApplyRequest = { installationId: Id; planId: Id };
+
+export const SAVE_CLEANUP_STATUSES = ['applied', 'cleanup_pending'] as const;
+export type SaveCleanupStatus = (typeof SAVE_CLEANUP_STATUSES)[number];
+
+export const SAVE_CLEANUP_REASONS = [
+  'source_changed',
+  'cleanup_failed',
+  'target_unavailable',
+] as const;
+export type SaveCleanupReason = (typeof SAVE_CLEANUP_REASONS)[number];
+
+export type SaveChangeOutcome = {
+  kind: SaveChangeKind;
+  source: SaveEntryRef;
+  destination?: string;
+  status: SaveCleanupStatus;
+  reason?: SaveCleanupReason;
+};
+
+export type SaveChangeApplied = {
+  installationId: Id;
+  profileId: Id;
+  entries: SaveChangeOutcome[];
+};
+
 export class WireFormatError extends Error {
   constructor(message: string) {
     super(message);
@@ -1510,6 +1614,136 @@ export function parseLaunchDiscard(value: unknown, field = 'discard'): LaunchDis
   return {
     launchId: parseId(discard.launchId, `${field}.launchId`),
     discarded: bool(discard.discarded, `${field}.discarded`),
+  };
+}
+
+export function parseSaveScope(value: unknown, field = 'scope'): SaveScope {
+  const scope = record(value, field);
+  return {
+    installationId: parseId(scope.installationId, `${field}.installationId`),
+    profileId: parseId(scope.profileId, `${field}.profileId`),
+    store: oneOf(scope.store, SAVE_STORES, `${field}.store`),
+    ...(scope.nativeDocuments === undefined || scope.nativeDocuments === null
+      ? {}
+      : { nativeDocuments: text(scope.nativeDocuments, `${field}.nativeDocuments`) }),
+    ...(scope.prefixDocuments === undefined || scope.prefixDocuments === null
+      ? {}
+      : { prefixDocuments: text(scope.prefixDocuments, `${field}.prefixDocuments`) }),
+    ...(scope.manual === undefined || scope.manual === null
+      ? {}
+      : { manual: text(scope.manual, `${field}.manual`) }),
+  };
+}
+
+export function parseSaveLocation(value: unknown, field = 'location'): SaveLocation {
+  const location = record(value, field);
+  return {
+    id: text(location.id, `${field}.id`),
+    kind: oneOf(location.kind, SAVE_LOCATION_KINDS, `${field}.kind`),
+    path: text(location.path, `${field}.path`),
+    availability: oneOf(location.availability, SAVE_AVAILABILITIES, `${field}.availability`),
+    revision: text(location.revision, `${field}.revision`),
+  };
+}
+
+export function parseSaveLocationsView(
+  value: unknown,
+  field = 'saveLocations',
+): SaveLocationsView {
+  const view = record(value, field);
+  return {
+    locations: list(view.locations, `${field}.locations`).map((entry, index) =>
+      parseSaveLocation(entry, `${field}.locations[${index}]`),
+    ),
+  };
+}
+
+export function parseSaveEntry(value: unknown, field = 'entry'): SaveEntry {
+  const entry = record(value, field);
+  return {
+    relative: text(entry.relative, `${field}.relative`),
+    revision: text(entry.revision, `${field}.revision`),
+  };
+}
+
+export function parseSaveEntriesView(
+  value: unknown,
+  field = 'saveEntries',
+): SaveEntriesView {
+  const view = record(value, field);
+  return {
+    location: text(view.location, `${field}.location`),
+    availability: oneOf(view.availability, SAVE_AVAILABILITIES, `${field}.availability`),
+    entries: list(view.entries, `${field}.entries`).map((entry, index) =>
+      parseSaveEntry(entry, `${field}.entries[${index}]`),
+    ),
+  };
+}
+
+export function parseSaveEntryRef(value: unknown, field = 'source'): SaveEntryRef {
+  const source = record(value, field);
+  return {
+    location: text(source.location, `${field}.location`),
+    relative: text(source.relative, `${field}.relative`),
+    revision: text(source.revision, `${field}.revision`),
+  };
+}
+
+export function parseSaveChange(value: unknown, field = 'change'): SaveChange {
+  const change = record(value, field);
+  return {
+    kind: oneOf(change.kind, SAVE_CHANGE_KINDS, `${field}.kind`),
+    source: parseSaveEntryRef(change.source, `${field}.source`),
+    ...(change.destination === undefined || change.destination === null
+      ? {}
+      : { destination: text(change.destination, `${field}.destination`) }),
+  };
+}
+
+export function parseSaveChangePreview(
+  value: unknown,
+  field = 'saveChangePreview',
+): SaveChangePreview {
+  const preview = record(value, field);
+  return {
+    installationId: parseId(preview.installationId, `${field}.installationId`),
+    profileId: parseId(preview.profileId, `${field}.profileId`),
+    planId: parseId(preview.planId, `${field}.planId`),
+    changes: list(preview.changes, `${field}.changes`).map((entry, index) =>
+      parseSaveChange(entry, `${field}.changes[${index}]`),
+    ),
+  };
+}
+
+export function parseSaveChangeOutcome(
+  value: unknown,
+  field = 'outcome',
+): SaveChangeOutcome {
+  const outcome = record(value, field);
+  return {
+    kind: oneOf(outcome.kind, SAVE_CHANGE_KINDS, `${field}.kind`),
+    source: parseSaveEntryRef(outcome.source, `${field}.source`),
+    ...(outcome.destination === undefined || outcome.destination === null
+      ? {}
+      : { destination: text(outcome.destination, `${field}.destination`) }),
+    status: oneOf(outcome.status, SAVE_CLEANUP_STATUSES, `${field}.status`),
+    ...(outcome.reason === undefined || outcome.reason === null
+      ? {}
+      : { reason: oneOf(outcome.reason, SAVE_CLEANUP_REASONS, `${field}.reason`) }),
+  };
+}
+
+export function parseSaveChangeApplied(
+  value: unknown,
+  field = 'saveChangeApplied',
+): SaveChangeApplied {
+  const applied = record(value, field);
+  return {
+    installationId: parseId(applied.installationId, `${field}.installationId`),
+    profileId: parseId(applied.profileId, `${field}.profileId`),
+    entries: list(applied.entries, `${field}.entries`).map((entry, index) =>
+      parseSaveChangeOutcome(entry, `${field}.entries[${index}]`),
+    ),
   };
 }
 

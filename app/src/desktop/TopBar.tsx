@@ -473,6 +473,15 @@ export function TopBar({ data, actions, search, onSearch, selectedCount }: Props
           {compact ? <Icon name="download" size={13} /> : 'Downloads'}
         </button>
 
+        <button
+          type="button"
+          className={compact ? 'btn btn--ghost btn--icon' : 'btn btn--ghost'}
+          aria-label={compact ? 'Saves' : undefined}
+          onClick={() => actions.navigate('saves')}
+        >
+          {compact ? <Icon name="folder" size={13} /> : 'Saves'}
+        </button>
+
         {settings.showPlay && (
           <button
             type="button"

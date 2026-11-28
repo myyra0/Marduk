@@ -44,6 +44,8 @@ import type {
   ProfileTransferApplyRequest,
   ProfileTransferScope,
   ProfileView,
+  SaveChange,
+  SaveScope,
   WorkspaceStatus,
 } from '../transport/wire';
 
@@ -833,6 +835,38 @@ export function createTransportApi(transport: WorkspaceTransport): TransportWork
         await apply(installationId, planId),
         'apply file changes',
       );
+    },
+
+    async saveLocations(scope: SaveScope) {
+      const read = transport.saveLocations;
+      if (read === undefined) {
+        return unsupported('Local save inspection');
+      }
+      return resultOf(await read(scope), 'read save locations');
+    },
+
+    async saveEntries(scope: SaveScope, location: string) {
+      const read = transport.saveEntries;
+      if (read === undefined) {
+        return unsupported('Local save entries');
+      }
+      return resultOf(await read(scope, location), 'read save entries');
+    },
+
+    async saveChangePreview(scope: SaveScope, changes: readonly SaveChange[]) {
+      const preview = transport.saveChangePreview;
+      if (preview === undefined) {
+        return unsupported('Local save actions');
+      }
+      return resultOf(await preview(scope, changes), 'review save change');
+    },
+
+    async saveChangeApply(installationId: string, planId: string) {
+      const apply = transport.saveChangeApply;
+      if (apply === undefined) {
+        return unsupported('Local save actions');
+      }
+      return resultOf(await apply(installationId, planId), 'apply save change');
     },
 
     async reviewDeploy(settings = 'assets_only') {

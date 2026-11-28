@@ -21,6 +21,12 @@ import type {
   ProfileTransferOutcome,
   ProfileTransferPreview,
   ProfileTransferScope,
+  SaveChange,
+  SaveChangeApplied,
+  SaveChangePreview,
+  SaveEntriesView,
+  SaveLocationsView,
+  SaveScope,
 } from '../transport/wire';
 import type {
   DownloadStatus,
@@ -90,6 +96,10 @@ export interface WorkspaceApi {
   ): Promise<InstallerPreview>;
   installerApply?(planId: string): Promise<InstallerApply>;
   installerClose?(sessionId: string, at: string): Promise<InstallerClosed>;
+  saveLocations?(scope: SaveScope): Promise<SaveLocationsView>;
+  saveEntries?(scope: SaveScope, location: string): Promise<SaveEntriesView>;
+  saveChangePreview?(scope: SaveScope, changes: readonly SaveChange[]): Promise<SaveChangePreview>;
+  saveChangeApply?(installationId: string, planId: string): Promise<SaveChangeApplied>;
   installDownload(id: string): Promise<WorkspaceData>;
   installCollection(id: string): Promise<WorkspaceData>;
   setDownloadStatus(id: string, status: DownloadStatus): Promise<WorkspaceData>;
@@ -112,4 +122,8 @@ export type TransportWorkspaceApi = WorkspaceApi & {
   installerPreview: NonNullable<WorkspaceApi['installerPreview']>;
   installerApply: NonNullable<WorkspaceApi['installerApply']>;
   installerClose: NonNullable<WorkspaceApi['installerClose']>;
+  saveLocations: NonNullable<WorkspaceApi['saveLocations']>;
+  saveEntries: NonNullable<WorkspaceApi['saveEntries']>;
+  saveChangePreview: NonNullable<WorkspaceApi['saveChangePreview']>;
+  saveChangeApply: NonNullable<WorkspaceApi['saveChangeApply']>;
 };
