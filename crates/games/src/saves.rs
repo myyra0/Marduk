@@ -5,9 +5,12 @@
 //! provenance, and a host-supplied Documents root can only locate an entry, not
 //! authorize a write.
 
+use std::ffi::OsStr;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::time::SystemTime;
+
+use sha2::{Digest, Sha256};
 
 use crate::definitions::StoreKind;
 
@@ -260,22 +263,172 @@ pub fn save_path_records(
 /// Resolve the typed location rows for one request. Nothing is created, and a
 /// missing root is returned as an unavailable row rather than dropped.
 pub fn save_locations(request: &SaveLocationRequest<'_>) -> Vec<SaveLocation> {
-    // D01.1 skeleton: the frozen discovery cases are the oracle for this body.
-    let _ = request;
-    Vec::new()
+    let records: Vec<&'static SavePathRecord> =
+        save_path_records(request.game_key, request.store).collect();
+    // The reviewed extensions of the store's own record also describe a manual
+    // or profile folder: those rows carry saves of the same game.
+    let extensions = records
+        .first()
+        .map(|record| record.root.extensions)
+        .unwrap_or(&[]);
+
+    let mut locations = Vec::new();
+    let mut seen: Vec<PathBuf> = Vec::new();
+
+    // The user's explicit folder leads, then the selected profile's own folder,
+    // then the store roots expanded under each supplied Documents root.
+    if let Some(manual) = request.manual {
+        push_location(
+            &mut locations,
+            &mut seen,
+            SaveLocation {
+                id: SaveLocationId::new(format!("manual:{}", manual.display())),
+                kind: SaveLocationKind::Manual,
+                source: SaveLocationSource::Manual,
+                path: manual.to_path_buf(),
+                availability: availability(manual),
+                extensions,
+            },
+        );
+    }
+
+    if let Some(profile) = request.profile {
+        let path = profile.root.join("Saves");
+        push_location(
+            &mut locations,
+            &mut seen,
+            SaveLocation {
+                id: SaveLocationId::new(format!("profile:{}", profile.id)),
+                kind: SaveLocationKind::Profile,
+                source: SaveLocationSource::Profile,
+                path: path.clone(),
+                availability: availability(&path),
+                extensions,
+            },
+        );
+    }
+
+    for (documents, kind) in [
+        (request.prefix_documents, SaveLocationKind::Prefix),
+        (request.native_documents, SaveLocationKind::Native),
+    ] {
+        let Some(documents) = documents else {
+            continue;
+        };
+        for record in &records {
+            let path = documents.join(record.root.relative);
+            push_location(
+                &mut locations,
+                &mut seen,
+                SaveLocation {
+                    id: record.root.location_identity(kind),
+                    kind,
+                    source: SaveLocationSource::Bundled(record),
+                    path: path.clone(),
+                    availability: availability(&path),
+                    extensions: record.root.extensions,
+                },
+            );
+        }
+    }
+
+    locations
+}
+
+/// Keep one row per real path. The first row keeps its live spelling; later
+/// aliases of the same folder are dropped rather than listed twice.
+fn push_location(
+    locations: &mut Vec<SaveLocation>,
+    seen: &mut Vec<PathBuf>,
+    location: SaveLocation,
+) {
+    let key = real_key(&location.path);
+    if seen.contains(&key) {
+        return;
+    }
+    seen.push(key);
+    locations.push(location);
+}
+
+/// Resolve a path to its physical spelling when it exists, and otherwise fold
+/// `.`/`..` without touching the filesystem.
+fn real_key(path: &Path) -> PathBuf {
+    if let Ok(resolved) = fs::canonicalize(path) {
+        return resolved;
+    }
+    let mut folded = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                folded.pop();
+            }
+            other => folded.push(other.as_os_str()),
+        }
+    }
+    if folded.as_os_str().is_empty() {
+        path.to_path_buf()
+    } else {
+        folded
+    }
 }
 
 /// List bounded regular-file save entries under one location. Subdirectories,
 /// unrelated extensions and symlinks are ignored. Absence is an error, not an
 /// empty directory to create.
 pub fn save_entries(location: &SaveLocation) -> Result<Vec<SaveEntry>, SaveEntryError> {
-    // D01.1 skeleton: the frozen entry cases are the oracle for this body.
-    let _ = location;
-    Err(SaveEntryError::Unavailable)
+    // Read availability live: a row may have been built before the folder was
+    // removed, and listing must never create it.
+    if availability(&location.path) != SaveLocationAvailability::Available {
+        return Err(SaveEntryError::Unavailable);
+    }
+
+    let reader = fs::read_dir(&location.path).map_err(|error| match error.kind() {
+        std::io::ErrorKind::NotFound => SaveEntryError::Unavailable,
+        _ => SaveEntryError::Io,
+    })?;
+
+    let mut entries = Vec::new();
+    for item in reader {
+        let item = item.map_err(|_| SaveEntryError::Io)?;
+        // `file_type` does not follow a link, so links, directories and special
+        // files are dropped here.
+        let file_type = item.file_type().map_err(|_| SaveEntryError::Io)?;
+        if !file_type.is_file() {
+            continue;
+        }
+        let Some(name) = item.file_name().to_str().map(str::to_owned) else {
+            // A non-UTF-8 name has no exact `relative` spelling; skip it.
+            continue;
+        };
+        let extension = Path::new(&name)
+            .extension()
+            .and_then(OsStr::to_str)
+            .unwrap_or_default();
+        if !location
+            .extensions
+            .iter()
+            .any(|allowed| allowed.eq_ignore_ascii_case(extension))
+        {
+            continue;
+        }
+        if entries.len() == SAVE_ENTRY_LIMIT {
+            return Err(SaveEntryError::Bounded);
+        }
+        let metadata = item.metadata().map_err(|_| SaveEntryError::Io)?;
+        entries.push(SaveEntry {
+            relative: name,
+            revision: SaveRevision {
+                bytes: metadata.len(),
+                modified: metadata.modified().ok(),
+            },
+        });
+    }
+    entries.sort_by(|left, right| left.relative.cmp(&right.relative));
+    Ok(entries)
 }
 
 /// Canonical bytes covered by [`SAVE_PATH_DATA_SHA256`].
-#[allow(dead_code)]
 fn canonical_save_path_data() -> String {
     let mut text = format!("schema={}\n", SAVE_PATH_DATA_SCHEMA);
     for record in BUNDLED_SAVE_PATH_DATA {
@@ -293,13 +446,17 @@ fn canonical_save_path_data() -> String {
     text
 }
 
-/// Digest of the bundled save-path data. The frozen assertion fails until this
-/// skeleton body is replaced with the canonical SHA-256.
+/// Digest of the bundled save-path data.
 pub fn save_path_data_digest() -> String {
-    String::new()
+    let digest = Sha256::digest(canonical_save_path_data().as_bytes());
+    let mut hex = String::with_capacity(digest.len() * 2);
+    for byte in digest {
+        use std::fmt::Write as _;
+        let _ = write!(&mut hex, "{byte:02x}");
+    }
+    hex
 }
 
-#[allow(dead_code)]
 fn availability(path: &Path) -> SaveLocationAvailability {
     match fs::metadata(path) {
         Ok(metadata) if metadata.is_dir() => SaveLocationAvailability::Available,
