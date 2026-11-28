@@ -73,6 +73,7 @@ async function renderSaves(
     locations?: SaveLocation[];
     entries?: SaveEntry[];
     previewError?: 'StalePlan' | 'TargetUnavailable';
+    applyError?: 'Io';
     applied?: SaveChangeApplied;
   } = {},
 ) {
@@ -82,6 +83,7 @@ async function renderSaves(
   const locations = options.locations ?? [native, profileLocation];
   const entries = options.entries ?? [saveOne, saveTwo];
   const planId = '71';
+  let applyAttempts = 0;
   const success = <T,>(result: T) => ({ ok: true as const, result });
   const transport: WorkspaceTransport = {
     ...createStubTransport({
@@ -111,6 +113,10 @@ async function renderSaves(
     },
     async saveChangeApply(value, appliedPlanId) {
       calls.push(['save_change_apply', { installationId: value, planId: appliedPlanId }]);
+      applyAttempts += 1;
+      if (options.applyError !== undefined && applyAttempts === 1) {
+        return { ok: false, error: { code: options.applyError } };
+      }
       const reviewed = reviews.get(appliedPlanId) ?? [];
       return success(
         options.applied ?? {
@@ -298,6 +304,38 @@ describe('desktop save inspection and local actions', () => {
       expect(calls.some(([command]) => command === 'save_change_apply')).toBe(false);
     },
   );
+
+  it('keeps a failed apply reviewable for retry without claiming nothing was written', async () => {
+    const { user, calls, planId } = await renderSaves({ applyError: 'Io' });
+    await chooseLocation(user, /native/i);
+    await user.click(await screen.findByRole('checkbox', { name: 'Select Save1.ess' }));
+    await user.click(screen.getByRole('radio', { name: 'Copy' }));
+    await user.selectOptions(
+      screen.getByRole('combobox', { name: 'Destination location' }),
+      'profile',
+    );
+    await user.click(screen.getByRole('button', { name: 'Review copy' }));
+    await screen.findByRole('region', { name: 'Save change review' });
+
+    await user.click(screen.getByRole('button', { name: 'Apply save change' }));
+
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent('Io');
+    expect(alert).not.toHaveTextContent(/nothing was written/i);
+    expect(alert.getAttribute('style') ?? '').toContain('var(--error)');
+    expect(screen.getByRole('region', { name: 'Save change review' })).toBeInTheDocument();
+    const retry = screen.getByRole('button', { name: 'Apply save change' });
+    expect(retry).toBeEnabled();
+    expect(screen.queryByRole('region', { name: 'Save change result' })).not.toBeInTheDocument();
+
+    await user.click(retry);
+    const result = await screen.findByRole('region', { name: 'Save change result' });
+    expect(result).toHaveTextContent(/Save1\.ess.*Applied/);
+    expect(calls.filter(([command]) => command === 'save_change_apply')).toEqual([
+      ['save_change_apply', { installationId, planId }],
+      ['save_change_apply', { installationId, planId }],
+    ]);
+  });
 });
 
 describe('save transport wire', () => {

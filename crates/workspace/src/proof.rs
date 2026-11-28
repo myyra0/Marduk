@@ -36,6 +36,9 @@ pub(crate) struct ProofHooks {
     /// Explicit Steam client roots and evidence for the proof lane.
     pub(crate) steam_clients: Option<Vec<PathBuf>>,
     pub(crate) steam_probe: Option<marduk_platform::steam::SteamProbe>,
+    /// Documents roots platform discovery returns for one installation.
+    /// `None` means the host route has no such root.
+    pub(crate) save_document_roots: BTreeMap<u64, (Option<PathBuf>, Option<PathBuf>)>,
 }
 
 impl Default for ProofHooks {
@@ -51,6 +54,7 @@ impl Default for ProofHooks {
             game_target: None,
             steam_clients: None,
             steam_probe: None,
+            save_document_roots: BTreeMap::new(),
         }
     }
 }
@@ -186,5 +190,20 @@ impl Proof<'_> {
     ) {
         self.workspace.proof.steam_clients = Some(client_roots);
         self.workspace.proof.steam_probe = Some(probe);
+    }
+
+    /// Supply the Documents roots platform discovery resolves for one
+    /// installation. Only the proof lane calls this; no client request carries
+    /// a root, so the derived location rows stay hermetic.
+    pub fn set_save_document_roots(
+        &mut self,
+        installation_id: u64,
+        native_documents: Option<PathBuf>,
+        prefix_documents: Option<PathBuf>,
+    ) {
+        self.workspace
+            .proof
+            .save_document_roots
+            .insert(installation_id, (native_documents, prefix_documents));
     }
 }

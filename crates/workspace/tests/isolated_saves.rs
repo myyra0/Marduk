@@ -21,7 +21,7 @@ use marduk_workspace::{
 };
 use rusqlite::Connection;
 use serde_json::Value;
-use support::{Fixture, expect_code, expect_error, expect_ok, read};
+use support::{Fixture, canonical_id, expect_code, expect_error, expect_ok, read};
 
 struct Saves {
     fixture: Fixture,
@@ -304,6 +304,98 @@ fn workspace_save_locations_preserve_missing_profile_and_live_native() {
             .map(|entry| entry.relative.as_str())
             .collect::<Vec<_>>(),
         vec!["Save1.ess"]
+    );
+}
+
+/// A desktop client sends only installation, profile and store. Platform
+/// discovery must supply the Documents roots itself, so a bare scope still
+/// lists the derived root for the game's reviewed relative save path: prefix
+/// Documents on the Steam/Proton route, native Documents on the Windows host
+/// route, never both and never a guess from the user profile.
+#[test]
+fn bare_scope_derives_native_and_prefix_roots() {
+    let mut saves = Saves::new();
+    let installation = canonical_id(&saves.installation);
+    let steamapps = saves.fixture.temp.path().join("steamapps");
+    let proton_documents = steamapps
+        .join("compatdata/489830/pfx/drive_c/users/steamuser")
+        .join("Documents");
+    let native_documents = saves.fixture.temp.path().join("native-documents");
+    let proton_saves = proton_documents.join("My Games/Skyrim Special Edition/Saves");
+    let native_saves = native_documents.join("My Games/Skyrim Special Edition/Saves");
+    fs::create_dir_all(&proton_saves).unwrap();
+    fs::create_dir_all(&native_saves).unwrap();
+
+    let bare = SaveScope {
+        installation_id: saves.installation.clone(),
+        profile_id: saves.profile.clone(),
+        store: SaveStore::Steam,
+        native_documents: None,
+        prefix_documents: None,
+        manual: None,
+    };
+
+    // Steam/Proton: discovery offers the prefix Documents under the app's
+    // compatibility prefix and no native root.
+    saves.fixture.workspace.proof().set_save_document_roots(
+        installation,
+        None,
+        Some(proton_documents.clone()),
+    );
+    let locations: SaveLocationsView =
+        serde_json::from_value(expect_ok(saves.locations_for(&bare))).unwrap();
+    let prefix = locations
+        .locations
+        .iter()
+        .find(|location| location.kind == SaveLocationKindDto::Prefix)
+        .expect("the prefix root is derived for a bare Steam/Proton scope");
+    assert_eq!(prefix.availability, SaveAvailabilityDto::Available);
+    assert_eq!(Path::new(&prefix.path), proton_saves);
+    assert!(
+        locations
+            .locations
+            .iter()
+            .all(|location| location.kind != SaveLocationKindDto::Native),
+        "a Windows-target game on the Proton route has no native Documents root"
+    );
+    let profile = locations
+        .locations
+        .iter()
+        .find(|location| location.kind == SaveLocationKindDto::Profile)
+        .expect("the profile root is still listed");
+    assert_eq!(profile.availability, SaveAvailabilityDto::Missing);
+
+    // Windows host: discovery offers native Documents and no prefix root.
+    saves.fixture.workspace.proof().set_save_document_roots(
+        installation,
+        Some(native_documents.clone()),
+        None,
+    );
+    let locations: SaveLocationsView =
+        serde_json::from_value(expect_ok(saves.locations_for(&bare))).unwrap();
+    let native = locations
+        .locations
+        .iter()
+        .find(|location| location.kind == SaveLocationKindDto::Native)
+        .expect("the native root is derived for a bare non-Proton scope");
+    assert_eq!(native.availability, SaveAvailabilityDto::Available);
+    assert_eq!(Path::new(&native.path), native_saves);
+    assert!(
+        locations
+            .locations
+            .iter()
+            .all(|location| location.kind != SaveLocationKindDto::Prefix),
+        "a native Windows route has no prefix Documents root"
+    );
+    let profile = locations
+        .locations
+        .iter()
+        .find(|location| location.kind == SaveLocationKindDto::Profile)
+        .expect("the profile root is still listed");
+    assert_eq!(profile.availability, SaveAvailabilityDto::Missing);
+    assert!(
+        !saves.profile_saves.exists(),
+        "deriving roots must not create the missing profile root"
     );
 }
 
