@@ -10,16 +10,16 @@
 #![cfg(target_os = "linux")]
 
 use std::fs;
-use std::os::unix::fs::{PermissionsExt, symlink};
+use std::os::unix::fs::{symlink, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{Mutex, MutexGuard, OnceLock};
 
 use marduk_games::skyrim_se::LAYOUT;
-use marduk_platform::{DEPLOYMENT_MARKER, bind_installation};
+use marduk_platform::{bind_installation, DEPLOYMENT_MARKER};
 use marduk_storage::Catalog;
 use marduk_workspace::{Envelope, Purpose, Workspace};
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use support::{code, expect_ok, message, ok, send};
 
 mod support;
@@ -269,6 +269,30 @@ fn relocate_preserves_empty_directories() {
         b"base\n"
     );
     assert!(source.join("Data/empty").is_dir(), "the source is retained");
+}
+
+#[test]
+fn root_mode_change_after_preview_is_stale() {
+    let mut suite = Suite::new();
+    let source = game_at(&suite.temp.path().join("first"));
+    let id = suite.setup(&source);
+    let before = suite.revision(&id);
+
+    let destination = suite.temp.path().join("relocated");
+    let preview = expect_ok(suite.preview(&id, &before, relocate(&destination)));
+
+    // The reviewed root mode is part of the plan; changing it before Apply is
+    // a binding change, not a request to publish the old review.
+    fs::set_permissions(&source, fs::Permissions::from_mode(0o700)).unwrap();
+
+    let error = support::expect_error(suite.apply(&id, &plan_id(&preview)));
+    assert_eq!(code(&error), "StalePlan", "{error}");
+    assert!(
+        !destination.exists(),
+        "a stale review publishes no destination"
+    );
+    assert_eq!(suite.revision(&id), before, "the record did not move");
+    assert_eq!(mode(&source), 0o700, "the source keeps the caller's mode");
 }
 
 #[test]

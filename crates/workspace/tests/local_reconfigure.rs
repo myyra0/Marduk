@@ -17,7 +17,7 @@ use std::sync::{Mutex, MutexGuard};
 
 use marduk_games::GameTarget;
 use marduk_workspace::{Code, Envelope, Purpose, Workspace};
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use support::{code, expect_ok, message, ok, send};
 use zip_fixture::{ClassicZip, Record};
 
@@ -427,6 +427,64 @@ fn reconfigure_refuses_unresolved_launch() {
     );
     let preview = expect_ok(fixture.preview(&id, &before, rebind(&root)));
     expect_ok(fixture.apply(&id, &plan_id(&preview)));
+}
+
+#[test]
+fn launch_list_is_scoped_to_the_requested_installation() {
+    let mut fixture = Fixture::new();
+    let first = game_at(&fixture.temp.path().join("first"));
+    let first_id = fixture.setup(&first);
+    let wrapper = fake_wrapper(&fixture.temp.path().join("bin"));
+    fixture
+        .workspace
+        .proof()
+        .set_game_target(GameTarget::Native);
+    fixture.workspace.proof().set_settings_roles(Vec::new());
+    fixture.workspace.proof().set_view_wrapper(wrapper);
+    let profile = fixture.token();
+
+    let launch = ok(
+        &mut fixture.workspace,
+        "launch_preview",
+        json!({
+            "installationId": first_id,
+            "atRevision": profile,
+            "executable": { "kind": "game" },
+        }),
+    );
+    let launch_id = launch["launchId"].as_str().unwrap().to_owned();
+
+    // A second registration becomes selected; the first installation's launch
+    // stays recorded and must not appear in the second installation's list.
+    let second = game_at(&fixture.temp.path().join("second"));
+    let second_id = fixture.setup(&second);
+
+    let first_list = ok(
+        &mut fixture.workspace,
+        "launch_list",
+        json!({ "installationId": first_id }),
+    );
+    assert_eq!(
+        first_list,
+        json!([{ "launchId": launch_id, "launch": "prepared", "cleanup": "pending" }]),
+        "the first installation lists its own unresolved launch"
+    );
+    let second_list = ok(
+        &mut fixture.workspace,
+        "launch_list",
+        json!({ "installationId": second_id }),
+    );
+    assert_eq!(
+        second_list,
+        json!([]),
+        "the other installation lists no launch it does not own"
+    );
+    let status = ok(&mut fixture.workspace, "status", json!({}));
+    assert_eq!(
+        status["unresolvedLaunches"],
+        json!([]),
+        "status follows the selected second installation"
+    );
 }
 
 #[test]

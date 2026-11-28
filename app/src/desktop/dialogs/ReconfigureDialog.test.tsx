@@ -78,6 +78,8 @@ async function renderReconfigure(
     applyError?: RefusalCode;
     relocateChoice?: RelocateChoice | null;
     unresolved?: UnresolvedLaunch[];
+    cleanupResult?: { launch: LaunchState; cleanup: CleanupState };
+    previewErrors?: RefusalCode[];
     holdPreview?: boolean;
   } = {},
 ) {
@@ -86,6 +88,7 @@ async function renderReconfigure(
   let unresolved = options.unresolved === undefined ? [] : [...options.unresolved];
   const calls: [string, Record<string, unknown> | undefined][] = [];
   const plans = new Map<string, ReconfigureDestination>();
+  const previewErrors = options.previewErrors === undefined ? null : [...options.previewErrors];
   const ok = <T,>(result: T) => ({ ok: true as const, result });
   let release: (() => void) | null = null;
   const previewGate =
@@ -131,14 +134,18 @@ async function renderReconfigure(
       unresolved = unresolved.filter((entry) => entry.launchId !== launchId);
       return ok({ launchId, discarded: true });
     },
+    async launchList(installationId) {
+      calls.push(['launch_list', { installationId }]);
+      return ok(unresolved.map((entry) => ({ ...entry })));
+    },
     async launchCleanup(launchId) {
       calls.push(['launch_cleanup', { launchId }]);
-      unresolved = unresolved.filter((entry) => entry.launchId !== launchId);
+      const record = fixtureLaunchRecord();
       return ok({
-        ...fixtureLaunchRecord(),
+        ...record,
         launchId,
-        launch: { state: 'exited' as const },
-        cleanup: { state: 'complete' as const },
+        launch: { ...record.launch, state: options.cleanupResult?.launch ?? 'exited' },
+        cleanup: { state: options.cleanupResult?.cleanup ?? 'complete' },
       });
     },
     async reconfigurePreview(installationId, at, destination) {
@@ -146,12 +153,14 @@ async function renderReconfigure(
       if (previewGate !== null) {
         await previewGate;
       }
-      if (options.previewError !== undefined) {
-        const refusal = REFUSALS[options.previewError];
+      const refusalCode =
+        previewErrors !== null ? previewErrors.shift() : options.previewError;
+      if (refusalCode !== undefined) {
+        const refusal = REFUSALS[refusalCode];
         return {
           ok: false,
           error: {
-            code: options.previewError,
+            code: refusalCode,
             ...(refusal.message === undefined ? {} : { message: refusal.message }),
           },
         };
@@ -612,5 +621,70 @@ describe('installation reconfiguration', () => {
     await waitFor(() =>
       expect(within(owner.getByRole('alert')).queryByText('32')).not.toBeInTheDocument(),
     );
+  });
+
+  it('nonterminal_cleanup_keeps_the_launch_visible', async () => {
+    const { user, dialog, calls } = await renderReconfigure({
+      previewError: 'Busy',
+      unresolved: [{ launchId: '32', launch: 'running', cleanup: 'pending' }],
+      cleanupResult: { launch: 'running', cleanup: 'blocked' },
+    });
+    const owner = within(dialog);
+    await user.click(owner.getByRole('button', { name: 'Choose existing folder' }));
+    await user.click(owner.getByRole('button', { name: 'Review change' }));
+
+    const alert = await owner.findByRole('alert');
+    await user.click(within(alert).getByRole('button', { name: /clean ?up launch 32/i }));
+    await waitFor(() =>
+      expect(calls).toContainEqual(['launch_cleanup', { launchId: '32' }]),
+    );
+
+    // A cleanup that cannot finish keeps the launch and the retry action; the
+    // row shows the state the backend returned, not the stale preview.
+    await waitFor(() => {
+      const current = owner.getByRole('alert');
+      expect(current).toHaveTextContent('32');
+      expect(current).toHaveTextContent(/running/);
+      expect(current).toHaveTextContent(/blocked/);
+      expect(
+        within(current).getByRole('button', { name: /clean ?up launch 32/i }),
+      ).toBeInTheDocument();
+    });
+  });
+
+  it('failed_review_consumes_the_picker_handle', async () => {
+    const { user, dialog, calls } = await renderReconfigure({ previewErrors: ['Busy'] });
+    const owner = within(dialog);
+
+    await user.click(owner.getByRole('button', { name: 'Choose existing folder' }));
+    await user.click(owner.getByRole('button', { name: 'Review change' }));
+
+    const alert = await owner.findByRole('alert');
+    expect(alert).toHaveTextContent('Busy');
+    // The refused review consumed the submitted one-use handle.
+    expect(owner.getByRole('button', { name: 'Review change' })).toBeDisabled();
+    expect(calls.filter(([command]) => command === 'game_reconfigure_preview')).toHaveLength(1);
+
+    // A second review needs a fresh pick; the previous handle is never replayed.
+    await user.click(owner.getByRole('button', { name: 'Choose existing folder' }));
+    await waitFor(() =>
+      expect(calls.filter(([command]) => command === 'pick_installation')).toHaveLength(2),
+    );
+    await waitFor(() =>
+      expect(owner.getByRole('button', { name: 'Review change' })).toBeEnabled(),
+    );
+    await user.click(owner.getByRole('button', { name: 'Review change' }));
+    await owner.findByRole('region', { name: /location change review/i });
+
+    // The issued plan stays applicable after the handle was cleared.
+    await user.click(owner.getByRole('button', { name: 'Apply location change' }));
+    await waitFor(() =>
+      expect(calls).toContainEqual([
+        'game_reconfigure_apply',
+        { installationId: SELECTED.id, planId: '71' },
+      ]),
+    );
+    await owner.findByRole('region', { name: /location changed/i });
+    expect(calls.filter(([command]) => command === 'game_reconfigure_preview')).toHaveLength(2);
   });
 });
