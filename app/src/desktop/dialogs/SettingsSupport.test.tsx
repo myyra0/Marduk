@@ -311,6 +311,21 @@ describe('local support section', () => {
     expect(snapshotRegion().textContent).toBe(SNAPSHOT_TEXT);
   });
 
+  it('reports an uncertain export outcome for an Io failure at apply', async () => {
+    const { user } = await renderSupport({ applyRefusal: { code: 'Io' } });
+    await createSnapshot(user);
+
+    await user.click(screen.getByRole('button', { name: 'Export snapshot' }));
+    await screen.findByRole('region', { name: 'Export review' });
+    await user.click(screen.getByRole('button', { name: 'Apply export' }));
+
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent(/may have been written/i);
+    expect(alert).toHaveTextContent(/refresh/i);
+    expect(alert).not.toHaveTextContent(/nothing was written/i);
+    expect(screen.queryByRole('region', { name: 'Export review' })).toBeNull();
+  });
+
   it('drops a stale export plan, keeps the snapshot, and asks for a new review', async () => {
     const { user, calls } = await renderSupport({ applyRefusal: { code: 'StalePlan' } });
     await createSnapshot(user);

@@ -957,6 +957,58 @@ mod tests {
     }
 
     #[test]
+    fn support_export_preview_requires_the_picked_destination_exactly_once() {
+        let (dir, state) = state();
+        let snapshot: SupportSnapshot = match state.dispatch(Request::support_snapshot()) {
+            Envelope::Ok { result } => result,
+            Envelope::Error { error } => panic!("snapshot failed: {}", error.code.as_str()),
+        };
+        let destination = dir.path().join("support.txt");
+        let text = destination.to_str().unwrap().to_owned();
+
+        // A renderer string that was never returned by the picker is refused.
+        let envelope =
+            support_export_preview_authorized(&state, snapshot.snapshot_id.clone(), text.clone());
+        match envelope {
+            Envelope::Error { error } => assert_eq!(error.code, Code::InvalidRequest),
+            Envelope::Ok { .. } => panic!("an unpicked destination must not be reviewed"),
+        }
+
+        // A different spelling does not match the one recorded by the picker,
+        // and consuming it means the recorded destination must be picked again.
+        state.remember_support_export(text.clone());
+        let envelope = support_export_preview_authorized(
+            &state,
+            snapshot.snapshot_id.clone(),
+            format!("{text}-other"),
+        );
+        match envelope {
+            Envelope::Error { error } => assert_eq!(error.code, Code::InvalidRequest),
+            Envelope::Ok { .. } => panic!("a mismatched destination must not be reviewed"),
+        }
+        let envelope =
+            support_export_preview_authorized(&state, snapshot.snapshot_id.clone(), text.clone());
+        match envelope {
+            Envelope::Error { error } => assert_eq!(error.code, Code::InvalidRequest),
+            Envelope::Ok { .. } => panic!("an authorization is consumed once"),
+        }
+
+        // The exact picker result is accepted, and is consumed by the review.
+        state.remember_support_export(text.clone());
+        let envelope =
+            support_export_preview_authorized(&state, snapshot.snapshot_id.clone(), text.clone());
+        assert!(
+            matches!(envelope, Envelope::Ok { .. }),
+            "the exact picked destination must be accepted"
+        );
+        let envelope = support_export_preview_authorized(&state, snapshot.snapshot_id, text);
+        match envelope {
+            Envelope::Error { error } => assert_eq!(error.code, Code::InvalidRequest),
+            Envelope::Ok { .. } => panic!("the picker authorization is one use"),
+        }
+    }
+
+    #[test]
     fn status_result_decodes_into_the_frozen_dto() {
         let (_dir, state) = state();
         let envelope: Envelope<WorkspaceStatus> =

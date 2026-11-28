@@ -10,8 +10,8 @@ use std::fs;
 use std::path::Path;
 
 use marduk_workspace::{SUPPORT_LOG_TAIL_BYTES, SUPPORT_SNAPSHOT_BYTES};
-use serde_json::{Value, json};
-use support::{Fixture, err, expect_code, ok, read};
+use serde_json::{json, Value};
+use support::{err, expect_code, ok, read, Fixture};
 
 /// Every manager-owned session log starts with this line; ownership is proven
 /// by the header, never by a filename or an age.
@@ -189,6 +189,170 @@ fn support_snapshot_caps_multibyte_tail() {
     assert!(snapshot["log"]["tailBytes"].as_u64().unwrap() <= SUPPORT_LOG_TAIL_BYTES as u64);
     assert!(text.contains("END"));
     assert!(text.contains("omitted"));
+}
+
+#[test]
+fn support_export_preview_leaves_the_log_and_destination_unchanged() {
+    let mut fixture = Fixture::new();
+    let directory = logs(&fixture);
+    write_log(&directory, "session.log", "before-preview\n");
+    let destination = fixture.temp.path().join("existing-report.txt");
+    fs::write(&destination, b"sentinel-destination").unwrap();
+
+    let snapshot = ok(&mut fixture.workspace, "support_snapshot", json!({}));
+    let snapshot_id = snapshot["snapshotId"].as_str().unwrap().to_owned();
+    let active = directory.join("session.log");
+    let log_before = read(&active);
+    let destination_before = read(&destination);
+
+    let preview = ok(
+        &mut fixture.workspace,
+        "support_export_preview",
+        json!({
+            "snapshotId": snapshot_id,
+            "destination": destination.to_str().unwrap(),
+        }),
+    );
+    assert_eq!(preview["replaces"], true);
+
+    assert_eq!(
+        read(&active),
+        log_before,
+        "a preview is a non-writing review and is not logged"
+    );
+    assert_eq!(
+        read(&destination),
+        destination_before,
+        "a preview never touches the reviewed destination"
+    );
+}
+
+#[test]
+fn existing_empty_or_headerless_session_log_is_never_claimed() {
+    let mut fixture = Fixture::new();
+    let directory = logs(&fixture);
+    let active = directory.join("session.log");
+
+    fs::write(&active, b"").unwrap();
+    ok(&mut fixture.workspace, "status", json!({}));
+    assert_eq!(
+        read(&active),
+        b"",
+        "an existing zero-byte file is not claimed or given a header"
+    );
+    assert!(
+        !fs::read_dir(&directory)
+            .unwrap()
+            .flatten()
+            .any(|entry| entry.file_name() != "session.log"),
+        "an unowned empty file is not rotated"
+    );
+
+    // A headerless file large enough to cross the rotation threshold is still a
+    // user file: it is neither appended to nor rotated.
+    let filler = "user notes\n".repeat(SESSION_LOG_ROTATE_BYTES as usize / 5);
+    fs::write(&active, filler.as_bytes()).unwrap();
+    let before = read(&active);
+    ok(&mut fixture.workspace, "status", json!({}));
+    assert_eq!(
+        read(&active),
+        before,
+        "a headerless file is left byte-identical"
+    );
+    assert!(
+        !fs::read_dir(&directory)
+            .unwrap()
+            .flatten()
+            .any(|entry| entry.file_name() != "session.log"),
+        "a headerless file is not rotated"
+    );
+}
+
+#[test]
+fn rendered_tail_cap_holds_after_redaction_expansion() {
+    let mut fixture = Fixture::new();
+    let directory = logs(&fixture);
+    // Raw credential records are shorter than their `[redacted]` replacement,
+    // so the redacted tail is larger than the raw tail that was read.
+    write_log(&directory, "session.log", &"token=a\n".repeat(10_000));
+
+    let snapshot = ok(&mut fixture.workspace, "support_snapshot", json!({}));
+    let text = snapshot["text"].as_str().unwrap();
+    let marker = "--- log ---\n";
+    let tail = text
+        .split_once(marker)
+        .map(|(_, tail)| tail)
+        .expect("the snapshot renders a log section");
+    assert!(
+        tail.len() <= SUPPORT_LOG_TAIL_BYTES,
+        "the rendered tail including its notice exceeds the cap: {} bytes",
+        tail.len()
+    );
+    assert_eq!(snapshot["log"]["truncated"], true);
+    assert!(snapshot["log"]["omittedBytes"].as_u64().unwrap() > 0);
+    assert!(text.contains("[redacted]"));
+    assert!(!text.contains("token=a"), "credential records are redacted");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn support_export_refuses_a_symlinked_destination_parent() {
+    let mut fixture = Fixture::new();
+    let real = fixture.temp.path().join("real-parent");
+    fs::create_dir_all(&real).unwrap();
+    let linked = fixture.temp.path().join("linked-parent");
+    std::os::unix::fs::symlink(&real, &linked).unwrap();
+    let destination = linked.join("support.txt");
+
+    let snapshot = ok(&mut fixture.workspace, "support_snapshot", json!({}));
+    let snapshot_id = snapshot["snapshotId"].as_str().unwrap().to_owned();
+    let error = err(
+        &mut fixture.workspace,
+        "support_export_preview",
+        json!({
+            "snapshotId": snapshot_id,
+            "destination": destination.to_str().unwrap(),
+        }),
+    );
+    expect_code(&error, "InvalidPath");
+    assert!(!destination.exists());
+    assert!(!real.join("support.txt").exists());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn support_export_rechecks_the_reviewed_parent_identity_on_apply() {
+    let mut fixture = Fixture::new();
+    let parent = fixture.temp.path().join("reviewed-parent");
+    fs::create_dir_all(&parent).unwrap();
+    let destination = parent.join("support.txt");
+
+    let snapshot = ok(&mut fixture.workspace, "support_snapshot", json!({}));
+    let snapshot_id = snapshot["snapshotId"].as_str().unwrap().to_owned();
+    let preview = ok(
+        &mut fixture.workspace,
+        "support_export_preview",
+        json!({
+            "snapshotId": snapshot_id,
+            "destination": destination.to_str().unwrap(),
+        }),
+    );
+    let plan_id = preview["planId"].as_str().unwrap().to_owned();
+
+    // Replace the reviewed directory with a different real directory at the
+    // same spelling. The chain still has no link, but the identity changed.
+    let moved = fixture.temp.path().join("moved-parent");
+    fs::rename(&parent, &moved).unwrap();
+    fs::create_dir(&parent).unwrap();
+
+    let error = err(
+        &mut fixture.workspace,
+        "support_export_apply",
+        json!({ "planId": plan_id }),
+    );
+    expect_code(&error, "StalePlan");
+    assert!(!destination.exists());
+    assert!(!moved.join("support.txt").exists());
 }
 
 #[test]
