@@ -197,6 +197,54 @@ fn stored_sevenz(records: &[(&str, &[u8])]) -> Vec<u8> {
     writer.finish().unwrap().into_inner()
 }
 
+/// One stored (COPY) solid block holding every record in order.
+fn solid_sevenz(records: &[(&str, &[u8])]) -> Vec<u8> {
+    let mut writer = sevenz_rust2::ArchiveWriter::new(std::io::Cursor::new(Vec::new())).unwrap();
+    writer.set_encrypt_header(false);
+    writer.set_content_methods(vec![sevenz_rust2::EncoderConfiguration::new(
+        sevenz_rust2::EncoderMethod::COPY,
+    )]);
+    let entries = records
+        .iter()
+        .map(|(name, _)| sevenz_rust2::ArchiveEntry::new_file(name))
+        .collect();
+    let readers = records
+        .iter()
+        .map(|(_, bytes)| sevenz_rust2::SourceReader::new(std::io::Cursor::new(bytes.to_vec())))
+        .collect();
+    writer.push_archive_entries(entries, readers).unwrap();
+    writer.finish().unwrap().into_inner()
+}
+
+/// A stored (COPY) solid block followed by one stored block per trailing entry.
+/// The first block holds more than one stream, so the archive reports as solid
+/// while the selected trailing member still lives in its own block.
+fn solid_then_independent_sevenz(
+    solid: &[(&str, &[u8])],
+    independent: &[(&str, &[u8])],
+) -> Vec<u8> {
+    let mut writer = sevenz_rust2::ArchiveWriter::new(std::io::Cursor::new(Vec::new())).unwrap();
+    writer.set_encrypt_header(false);
+    writer.set_content_methods(vec![sevenz_rust2::EncoderConfiguration::new(
+        sevenz_rust2::EncoderMethod::COPY,
+    )]);
+    let entries = solid
+        .iter()
+        .map(|(name, _)| sevenz_rust2::ArchiveEntry::new_file(name))
+        .collect();
+    let readers = solid
+        .iter()
+        .map(|(_, bytes)| sevenz_rust2::SourceReader::new(std::io::Cursor::new(bytes.to_vec())))
+        .collect();
+    writer.push_archive_entries(entries, readers).unwrap();
+    for (name, bytes) in independent {
+        writer
+            .push_archive_entry(sevenz_rust2::ArchiveEntry::new_file(name), Some(*bytes))
+            .unwrap();
+    }
+    writer.finish().unwrap().into_inner()
+}
+
 /// Flip one byte of the stored marker, so that member's block CRC no longer
 /// matches while the archive directory stays readable.
 fn corrupt_once(mut bytes: Vec<u8>, marker: &[u8]) -> Vec<u8> {
@@ -760,6 +808,83 @@ fn non_solid_sevenz_selected_image_skips_corrupt_unrelated_block() {
 }
 
 #[test]
+fn solid_sevenz_selected_image_skips_damaged_earlier_block() {
+    let mut lab = Lab::with_images();
+    const MARKER: &[u8] = b"marduk-solid-prefix-block-that-must-not-be-decoded";
+    // The first block is solid and damaged; the selected image is its own later
+    // block, so reaching it must not decode the earlier block.
+    let stored = solid_then_independent_sevenz(
+        &[
+            ("textures/preview/corrupt-a.bin", MARKER),
+            ("textures/preview/corrupt-b.bin", b"second\n"),
+        ],
+        &[(PACKED_PNG_MEMBER, PIXEL_PNG)],
+    );
+    let reader = sevenz_rust2::ArchiveReader::new(
+        std::io::Cursor::new(stored.clone()),
+        sevenz_rust2::Password::empty(),
+    )
+    .unwrap();
+    assert!(reader.archive().is_solid);
+    assert_eq!(reader.archive().blocks.len(), 2);
+    lab.write_data("SolidEarlier.7z", &corrupt_once(stored, MARKER));
+
+    let image = lab.archive_origin("SolidEarlier.7z", PACKED_PNG_MEMBER);
+    let (mime, width, height, bytes) = Lab::image_of(&lab.preview_ok(1, &image));
+    assert_eq!(mime, "image/png");
+    assert_eq!((width, height), (4, 3));
+    assert_eq!(
+        image::load_from_memory(&bytes)
+            .unwrap()
+            .to_rgba8()
+            .get_pixel(0, 0)
+            .0,
+        [255, 0, 0, 255]
+    );
+}
+
+#[test]
+fn solid_sevenz_decodes_preceding_entries_in_the_selected_block() {
+    let mut lab = Lab::with_images();
+    let stored = solid_sevenz(&[
+        ("textures/preview/prefix.txt", b"prefix\n"),
+        (PACKED_PNG_MEMBER, PIXEL_PNG),
+        ("textures/preview/trailing.txt", b"trailing\n"),
+    ]);
+    lab.write_data("SolidSameBlock.7z", &stored);
+
+    let image = lab.archive_origin("SolidSameBlock.7z", PACKED_PNG_MEMBER);
+    let (mime, width, height, _) = Lab::image_of(&lab.preview_ok(1, &image));
+    assert_eq!(mime, "image/png");
+    assert_eq!((width, height), (4, 3));
+}
+
+#[test]
+fn solid_sevenz_prefix_over_budget_refuses_before_decode() {
+    let mut lab = Lab::with_images();
+    let prefix = vec![0u8; IMAGE_PREVIEW_SOURCE_BYTES as usize + 1];
+    let stored = solid_sevenz(&[
+        ("textures/preview/prefix.bin", prefix.as_slice()),
+        (PACKED_PNG_MEMBER, PIXEL_PNG),
+    ]);
+    let reader = sevenz_rust2::ArchiveReader::new(
+        std::io::Cursor::new(stored.clone()),
+        sevenz_rust2::Password::empty(),
+    )
+    .unwrap();
+    assert!(reader.archive().is_solid);
+    lab.write_data("SolidOverBudget.7z", &stored);
+
+    let image = lab.archive_origin("SolidOverBudget.7z", PACKED_PNG_MEMBER);
+    assert_eq!(
+        Lab::reason_of(&lab.preview_ok(1, &image)),
+        &PreviewUnavailable::LimitExceeded {
+            kind: marduk_workspace::LimitKindDto::ImageBytes,
+        }
+    );
+}
+
+#[test]
 fn oversized_game_archive_member_is_refused_without_reading_it_all() {
     let mut lab = Lab::with_images();
     // The member declares more than the source budget. Its compressed payload
@@ -887,6 +1012,24 @@ fn unrelated_inventory_change_still_refuses_stale_scope() {
     let renamed = root.join("docs/renamed.txt");
     fs::rename(&added, &renamed).unwrap();
     refusal(lab.preview(3, &text), Code::StalePlan);
+}
+
+#[test]
+fn unrelated_conflict_after_cache_is_stale_not_invalid() {
+    let mut lab = Lab::new();
+    let text = lab.text.clone();
+    assert_eq!(Lab::text_of(&lab.preview_ok(1, &text)), "alpha\n");
+
+    // An unrelated mod gains a path below a file another mod already owns.
+    // Live resolution would now refuse the conflicting target shape, but the
+    // reviewed inventory simply stopped matching: this is a stale review.
+    let text_file = Lab::mod_file_of(&text);
+    let root = lab.fixture.app.join("mods").join(&text_file.mod_id);
+    let conflicting = root.join("textures/oracle/witness.nif/child.nif");
+    fs::create_dir_all(conflicting.parent().unwrap()).unwrap();
+    fs::write(&conflicting, b"conflict\n").unwrap();
+
+    refusal(lab.preview(2, &text), Code::StalePlan);
 }
 
 #[test]
