@@ -112,10 +112,22 @@ with its own oracle.
 - The reconnected `operation` receipt now reports the journaled save-back
   `captures`; private-view launch captures are read through the outputs route
   and are not part of the operation receipt.
-- The reconnect receipt skips retained entries whose step root is
-  `PluginSettings` or `GameIni`: their slots live beside the settings root,
-  which the read path cannot prove without the live binding, so it reports no
-  path rather than inventing one. Apply still reports them.
+- The reconnect receipt omits retained entries whose step root is
+  `PluginSettings` or `GameIni`. This is a scope choice, not a proof limit: the
+  read path does not open a settings binding, so it does not derive those
+  slots. Apply still reports them.
+- On Windows the apply receipt names slots under the private root spelling
+  (`\\?\Volume{GUID}\...`) while the reconnect read path builds the path from
+  the app-data spelling. Both name the same object. This is unconditional on
+  Windows, not a symlink-only case.
 - Retained paths are derived from the app data root. If that root is reached
   through a symlink, the read path can spell a slot differently from the live
   port's resolved spelling while naming the same object.
+- The frozen `stdio_reconnect…` case re-reads the claim through `operation` by
+  id, not through a replayed `deploy_apply`. That the replay also reports the
+  receipt is covered transitively by the workflow cases and the shared
+  `recorded_operation` path, not by this oracle.
+- The same case's "no second generation" check counts entries under
+  `revisions/` (import revisions), not deploy generations. The case proves no
+  re-apply through the unchanged game fingerprint and `profiles/1` bytes
+  instead; a deploy generation count is not asserted there.

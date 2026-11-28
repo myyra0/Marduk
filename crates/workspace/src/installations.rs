@@ -1027,8 +1027,9 @@ impl Workspace {
         let id = status.id;
         let steps = self.journal.steps(id).unwrap_or_default();
         let receipts = retained_receipts(id, &status.retained, &steps, |step, at| {
-            // Settings slots live beside their settings root, which this read
-            // path cannot prove, so they are not reported here.
+            // Settings slots live beside their settings root. This read path
+            // opens no settings binding, so reporting them is out of scope;
+            // apply still reports them.
             if step.spec.target.target.root.is_settings() {
                 return None;
             }

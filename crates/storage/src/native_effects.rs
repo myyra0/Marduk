@@ -248,6 +248,18 @@ fn operation_dir(
         })
 }
 
+/// The leaf name of one operation-owned slot. The live adapter and the
+/// app-data reader share this spelling so the two cannot drift.
+fn slot_name(slot: BackupSlot) -> &'static str {
+    match slot {
+        BackupSlot::Original => "original",
+        BackupSlot::Step => "step",
+        BackupSlot::AlternateDisplaced => "alternate",
+        BackupSlot::StageDisplaced => "stage",
+        BackupSlot::Displaced => "displaced",
+    }
+}
+
 /// The operation-owned location of one retained slot for a data or game-root
 /// step, read from the app data root alone.
 ///
@@ -262,16 +274,15 @@ pub fn retained_slot_path(app_data: &Path, at: BackupRef) -> Option<PathBuf> {
         at.ordinal(),
         at.direction(),
     );
-    let slot = |name: &str| {
-        let path = directory.join(name);
+    let slot = |slot: BackupSlot| {
+        let path = directory.join(slot_name(slot));
         fs::symlink_metadata(&path).ok().map(|_| path)
     };
     match at.slot() {
-        BackupSlot::Original => slot("original"),
-        BackupSlot::Step => slot("step"),
-        BackupSlot::AlternateDisplaced => slot("alternate"),
-        BackupSlot::StageDisplaced => slot("stage"),
-        BackupSlot::Displaced => slot("displaced").or_else(|| slot("stage")),
+        BackupSlot::Displaced => {
+            slot(BackupSlot::Displaced).or_else(|| slot(BackupSlot::StageDisplaced))
+        }
+        other => slot(other),
     }
 }
 
@@ -689,13 +700,7 @@ impl NativeEffects {
         } else {
             self.op_dir(at.operation().get(), at.ordinal(), at.direction())
         };
-        match at.slot() {
-            BackupSlot::Original => directory.join("original"),
-            BackupSlot::Step => directory.join("step"),
-            BackupSlot::Displaced => directory.join("displaced"),
-            BackupSlot::AlternateDisplaced => directory.join("alternate"),
-            BackupSlot::StageDisplaced => directory.join("stage"),
-        }
+        directory.join(slot_name(at.slot()))
     }
 
     fn source_path(&self, mod_id: ModId, relative: &RelativePath) -> Result<PathBuf, DeployError> {
