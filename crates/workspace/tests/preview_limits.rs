@@ -53,6 +53,8 @@ const OVERSIZED_PATH: &str = "textures/preview/oversized.png";
 const TRUNCATED_PNG_PATH: &str = "textures/preview/truncated.png";
 const BIG_SOURCE_PATH: &str = "textures/preview/over-budget.png";
 const NOISY_PATH: &str = "textures/preview/noisy.dds";
+const BA2_TEXTURE_PATH: &str = "SyntheticTextures.ba2";
+const BA2_TEXTURE_MEMBER: &str = "textures/oracle/check.dds";
 const IMAGE_ZIP_PATH: &str = "PreviewTextures.zip";
 const PACKED_PNG_MEMBER: &str = "textures/preview/packed.png";
 const PACKED_HUGE_MEMBER: &str = "textures/preview/packed-huge.png";
@@ -109,21 +111,23 @@ fn decode_base64(text: &str) -> Vec<u8> {
     output
 }
 
-/// A DDS BC1 header for the runtime-generated noisy fixture.
+/// A standard DDS BC1 header for the runtime-generated noisy fixture: the
+/// `DDS_PIXELFORMAT` starts at 76, `dwCaps` at 108 and `dwCaps2` at 112.
 fn bc1_header(width: u32, height: u32) -> Vec<u8> {
     let mut header = vec![0u8; 128];
     header[0..4].copy_from_slice(b"DDS ");
     header[4..8].copy_from_slice(&124u32.to_le_bytes());
-    // caps | height | width | pixel format | linear size
+    // caps | height | width | linear size
     header[8..12].copy_from_slice(&0x0008_1007u32.to_le_bytes());
     header[12..16].copy_from_slice(&height.to_le_bytes());
     header[16..20].copy_from_slice(&width.to_le_bytes());
     let top = (width as u64).div_ceil(4) * (height as u64).div_ceil(4) * 8;
     header[20..24].copy_from_slice(&(top as u32).to_le_bytes());
+    header[28..32].copy_from_slice(&1u32.to_le_bytes());
     header[76..80].copy_from_slice(&32u32.to_le_bytes());
     header[80..84].copy_from_slice(&4u32.to_le_bytes());
     header[84..88].copy_from_slice(b"DXT1");
-    header[104..108].copy_from_slice(&0x1000u32.to_le_bytes());
+    header[108..112].copy_from_slice(&0x1000u32.to_le_bytes());
     header
 }
 
@@ -830,6 +834,48 @@ fn dds_bc1_previews_normalize_and_every_other_layout_is_unsupported() {
 }
 
 #[test]
+fn loose_standard_header_dds_previews_independently_of_an_archive() {
+    let mut lab = Lab::with_images();
+
+    // The committed fixture carries the standard DDS_HEADER layout the archive
+    // texture normalizer also writes: DDS_PIXELFORMAT at 76, dwCaps at 108 and
+    // dwCaps2 at 112. A header check at any other offset refuses this source.
+    assert_eq!(&BC1_DDS[0..4], b"DDS ");
+    assert_eq!(u32::from_le_bytes(BC1_DDS[4..8].try_into().unwrap()), 124);
+    assert_eq!(BC1_DDS[84..88], *b"DXT1");
+    assert_eq!(
+        u32::from_le_bytes(BC1_DDS[76..80].try_into().unwrap()),
+        32,
+        "DDS_PIXELFORMAT.dwSize"
+    );
+    assert_eq!(
+        u32::from_le_bytes(BC1_DDS[104..108].try_into().unwrap()),
+        0,
+        "dwABitMask is not dwCaps"
+    );
+    assert_ne!(
+        u32::from_le_bytes(BC1_DDS[108..112].try_into().unwrap()) & 0x1000,
+        0,
+        "DDSCAPS_TEXTURE at 108"
+    );
+    assert_eq!(
+        u32::from_le_bytes(BC1_DDS[112..116].try_into().unwrap()),
+        0,
+        "dwCaps2 at 112"
+    );
+
+    let dds = lab.images().dds.clone();
+    let preview = lab.preview_ok(1, &dds);
+    let (mime, width, height, bytes) = Lab::image_of(&preview);
+    assert_eq!(mime, "image/png");
+    assert_eq!((width, height), (8, 8));
+    assert_eq!(&bytes[..8], b"\x89PNG\r\n\x1a\n");
+    let decoded = image::load_from_memory(&bytes).unwrap().to_rgba8();
+    assert_eq!(decoded.dimensions(), (8, 8));
+    assert_eq!(decoded.get_pixel(0, 0).0, [255, 0, 0, 255]);
+}
+
+#[test]
 fn image_previews_fail_visibly_beyond_their_frozen_budgets() {
     let mut lab = Lab::with_images();
     assert_eq!(IMAGE_PREVIEW_SOURCE_BYTES, 16 << 20);
@@ -926,6 +972,36 @@ fn packed_image_previews_bind_the_admitted_archive_member() {
     assert_eq!(
         Lab::reason_of(&lab.preview_ok(4, &packed)),
         &PreviewUnavailable::Missing
+    );
+}
+
+#[test]
+fn ba2_texture_member_image_preview() {
+    let mut lab = Lab::with_images();
+    // A BA2 v1 DX10 texture member: the archive normalizer synthesizes the
+    // standard DDS header (dwCaps at 108, dwCaps2 at 112) around the mip chain.
+    lab.write_data(BA2_TEXTURE_PATH, &archive_fixture::dx10());
+    let origin = lab.archive_origin(BA2_TEXTURE_PATH, BA2_TEXTURE_MEMBER);
+
+    let preview = lab.preview_ok(1, &origin);
+    assert_eq!(preview.origin, origin);
+    // A standard-header BA2 texture decodes; `image_of` would panic on the
+    // `Corrupt` unavailability the old offset check produced.
+    let (mime, width, height, bytes) = Lab::image_of(&preview);
+    assert_eq!(mime, "image/png");
+    assert_eq!((width, height), (8, 4));
+    assert_eq!(&bytes[..8], b"\x89PNG\r\n\x1a\n");
+    assert_eq!(
+        image::load_from_memory(&bytes).unwrap().dimensions(),
+        (8, 4)
+    );
+
+    // The member stays bound to the packed origin: a foreign selection is
+    // refused instead of falling back to the archive metadata view.
+    let absent = lab.archive_origin(BA2_TEXTURE_PATH, "textures/oracle/absent.dds");
+    assert_eq!(
+        Lab::reason_of(&lab.preview_ok(2, &absent)),
+        &PreviewUnavailable::WrongMember
     );
 }
 

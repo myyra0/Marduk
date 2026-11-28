@@ -207,12 +207,12 @@ compatible, pure Rust, no C toolchain, no network and no `rayon`.
 |---|---|---|
 | `pixel.png` (4×3 RGBA) | 105 | `e2f5a1188ffa28da6736a8c04491dd3c3244d0440f514c4aa62a48720a773e2c` |
 | `pixel.jpg` (8×8) | 664 | `e32915f42593edc22bbdce98ae6bd586fd861e4783800a8f9d2316753e27b621` |
-| `bc1.dds` (8×8, 4 mips) | 184 | `4e8e9f8430b9e8ceefd56b8832150a8e9feafa034a4d4cacc724eb626a1df279` |
-| `bc1-dx10.dds` (4×4, DXGI 71) | 156 | `83dca5231411716833cfe932fa5ffc23e920b973f25282248972c5e1e0fde049` |
-| `bc3.dds` (8×8 DXT5) | 192 | `d3a6ee16d8703b331dbdce0a64738d3a598441f05821cb516f8099b961f9409a` |
-| `bc1-cubemap.dds` | 160 | `ae38096e3f7ab701208fb527254d6d0a2ba34a2185a2e930f71ecfb3e7b48110` |
-| `bc1-truncated.dds` | 144 | `9ccde121d510fd2e1fe8f1919145c801120256d2f393cb1af4c8dd11458bfc50` |
-| `bc1-odd.dds` (10×10) | 200 | `3a35c7d6757b80a402c968c25995b45e780b67f4e4f30d1923e93fb1559c83d5` |
+| `bc1.dds` (8×8, 4 mips) | 184 | `3396b6a8a0eeeaf85208f9d2e7953f878c9445b8bd8901ba4bd9ce23e73aaa28` |
+| `bc1-dx10.dds` (4×4, DXGI 71, 1 mip) | 156 | `0280fd70f53537e4c4f89cbad018be479e022a3b113c0e2f86be638c548c94e3` |
+| `bc3.dds` (8×8 DXT5) | 192 | `d00661cf2243836c6cae7c9702fc91d2e484cec88e8c17e18a42ae24be324ee4` |
+| `bc1-cubemap.dds` (8×8, caps2 `0xFE00`) | 160 | `20bd2ca5a6383f0ef877464671d2bc5fdc4dbc7d4cacc5c9485eeb44549110e9` |
+| `bc1-truncated.dds` | 144 | `2bc63e43dbf1d6e30fb9e234a1f7e8897c34993aa83195378e634d84a705d55f` |
+| `bc1-odd.dds` (10×10) | 200 | `33d35ed5ba2f966020606033c5731d0d992132e43a79af424d7254086d836a56` |
 | `oversized.png` (100000²) | 57 | `4334ce7b385b65f2337bf5cf56f0cdfba442cb8704ee14b29c3d906740392ad0` |
 | `truncated.png` | 53 | `26e7bee45da9edea7b9101e39643c756da34f16efebdb2b757802e9d1333e99f` |
 
