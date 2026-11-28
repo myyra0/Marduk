@@ -81,6 +81,7 @@ async function renderReconfigure(
     cleanupResult?: { launch: LaunchState; cleanup: CleanupState };
     previewErrors?: RefusalCode[];
     holdPreview?: boolean;
+    holdPickCall?: number;
   } = {},
 ) {
   const user = userEvent.setup();
@@ -97,6 +98,14 @@ async function renderReconfigure(
           release = resolve;
         })
       : null;
+  let releasePick: (() => void) | null = null;
+  const pickGate =
+    options.holdPickCall === undefined
+      ? null
+      : new Promise<void>((resolve) => {
+          releasePick = resolve;
+        });
+  let pickCount = 0;
 
   const base = createStubTransport({
     async status() {
@@ -118,6 +127,10 @@ async function renderReconfigure(
     },
     async pickInstallation() {
       calls.push(['pick_installation', undefined]);
+      pickCount += 1;
+      if (pickGate !== null && pickCount === options.holdPickCall) {
+        await pickGate;
+      }
       return ok({ selectionId: PICKED_HANDLE, label: PICKED_LABEL });
     },
     async pickRelocateDestination() {
@@ -225,6 +238,9 @@ async function renderReconfigure(
     calls,
     releasePreview: () => {
       release?.();
+    },
+    releasePick: () => {
+      releasePick?.();
     },
   };
 }
@@ -686,5 +702,64 @@ describe('installation reconfiguration', () => {
     );
     await owner.findByRole('region', { name: /location changed/i });
     expect(calls.filter(([command]) => command === 'game_reconfigure_preview')).toHaveLength(2);
+  });
+
+  it('switching_modes_clears_both_picker_handles', async () => {
+    const { user, dialog, calls } = await renderReconfigure();
+    const owner = within(dialog);
+    const reviewButton = () => owner.getByRole('button', { name: 'Review change' });
+
+    // A Path handle does not survive leaving and re-entering Path.
+    await user.click(owner.getByRole('button', { name: 'Choose existing folder' }));
+    await waitFor(() => expect(reviewButton()).toBeEnabled());
+    await user.click(owner.getByRole('radio', { name: 'Relocate' }));
+    expect(owner.queryByText(PICKED_LABEL)).not.toBeInTheDocument();
+    expect(reviewButton()).toBeDisabled();
+    await user.click(owner.getByRole('radio', { name: 'Path' }));
+    expect(reviewButton()).toBeDisabled();
+    expect(owner.queryByText(PICKED_LABEL)).not.toBeInTheDocument();
+
+    // A fresh pick is required; the old handle is never replayed.
+    await user.click(owner.getByRole('button', { name: 'Choose existing folder' }));
+    await waitFor(() => expect(reviewButton()).toBeEnabled());
+    expect(calls.filter(([command]) => command === 'pick_installation')).toHaveLength(2);
+
+    // A Relocate handle is cleared the same way.
+    await user.click(owner.getByRole('radio', { name: 'Relocate' }));
+    await user.click(owner.getByRole('button', { name: 'Choose new location' }));
+    await waitFor(() => expect(reviewButton()).toBeEnabled());
+    await user.click(owner.getByRole('radio', { name: 'Path' }));
+    await user.click(owner.getByRole('radio', { name: 'Relocate' }));
+    expect(owner.queryByText(RELOCATE_LABEL)).not.toBeInTheDocument();
+    expect(reviewButton()).toBeDisabled();
+    expect(calls.filter(([command]) => command === 'game_reconfigure_preview')).toEqual([]);
+  });
+
+  it('a_picker_result_from_an_earlier_epoch_is_ignored', async () => {
+    const { user, dialog, calls, releasePick } = await renderReconfigure({ holdPickCall: 1 });
+    const owner = within(dialog);
+    const reviewButton = () => owner.getByRole('button', { name: 'Review change' });
+
+    await user.click(owner.getByRole('button', { name: 'Choose existing folder' }));
+    await waitFor(() =>
+      expect(calls.filter(([command]) => command === 'pick_installation')).toHaveLength(1),
+    );
+
+    // The mode changes while the picker is pending; its handle belongs to the
+    // abandoned choice and must not become the new selection.
+    await user.click(owner.getByRole('radio', { name: 'Relocate' }));
+    releasePick();
+    await waitFor(() =>
+      expect(owner.getByRole('button', { name: 'Choose new location' })).toBeEnabled(),
+    );
+    await user.click(owner.getByRole('radio', { name: 'Path' }));
+    expect(owner.queryByText(PICKED_LABEL)).not.toBeInTheDocument();
+    expect(reviewButton()).toBeDisabled();
+
+    // Only a pick issued in the current epoch enables the review.
+    await user.click(owner.getByRole('button', { name: 'Choose existing folder' }));
+    await waitFor(() => expect(reviewButton()).toBeEnabled());
+    expect(calls.filter(([command]) => command === 'pick_installation')).toHaveLength(2);
+    expect(calls.filter(([command]) => command === 'game_reconfigure_preview')).toEqual([]);
   });
 });

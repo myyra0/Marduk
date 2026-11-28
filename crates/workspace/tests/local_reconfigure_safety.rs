@@ -296,6 +296,34 @@ fn root_mode_change_after_preview_is_stale() {
 }
 
 #[test]
+fn unreadable_source_after_preview_is_stale() {
+    let mut suite = Suite::new();
+    let source = game_at(&suite.temp.path().join("first"));
+    let id = suite.setup(&source);
+    let before = suite.revision(&id);
+    let reviewed = mode(&source);
+
+    let destination = suite.temp.path().join("relocated");
+    let preview = expect_ok(suite.preview(&id, &before, relocate(&destination)));
+
+    // The source root became unreadable after the review. Apply must compare
+    // the reviewed root mode before it binds or traverses, not fall through to
+    // a traversal error.
+    fs::set_permissions(&source, fs::Permissions::from_mode(0o000)).unwrap();
+    let error = support::expect_error(suite.apply(&id, &plan_id(&preview)));
+    let outcome = code(&error);
+    fs::set_permissions(&source, fs::Permissions::from_mode(reviewed)).unwrap();
+
+    assert_eq!(outcome, "StalePlan", "{error}");
+    assert!(
+        !destination.exists(),
+        "a stale review creates no destination"
+    );
+    assert_eq!(suite.revision(&id), before, "the record did not move");
+    assert_eq!(mode(&source), reviewed, "Apply did not change the source");
+}
+
+#[test]
 fn relocate_preserves_directory_and_file_modes() {
     let mut suite = Suite::new();
     let source = game_at(&suite.temp.path().join("first"));
