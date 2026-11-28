@@ -216,6 +216,26 @@ fn solid_sevenz(records: &[(&str, &[u8])]) -> Vec<u8> {
     writer.finish().unwrap().into_inner()
 }
 
+/// One solid LZMA2 block encoded as independent multi-threaded chunks. A
+/// decoder given more than one thread reads whole chunks ahead of the member
+/// being returned.
+fn solid_sevenz_mt(records: &[(&str, &[u8])]) -> Vec<u8> {
+    let mut writer = sevenz_rust2::ArchiveWriter::new(std::io::Cursor::new(Vec::new())).unwrap();
+    writer.set_encrypt_header(false);
+    let options = sevenz_rust2::encoder_options::Lzma2Options::from_level_mt(0, 4, 1 << 20);
+    writer.set_content_methods(vec![options.into()]);
+    let entries = records
+        .iter()
+        .map(|(name, _)| sevenz_rust2::ArchiveEntry::new_file(name))
+        .collect();
+    let readers = records
+        .iter()
+        .map(|(_, bytes)| sevenz_rust2::SourceReader::new(std::io::Cursor::new(bytes.to_vec())))
+        .collect();
+    writer.push_archive_entries(entries, readers).unwrap();
+    writer.finish().unwrap().into_inner()
+}
+
 /// A stored (COPY) solid block followed by one stored block per trailing entry.
 /// The first block holds more than one stream, so the archive reports as solid
 /// while the selected trailing member still lives in its own block.
@@ -857,6 +877,40 @@ fn solid_sevenz_decodes_preceding_entries_in_the_selected_block() {
     let (mime, width, height, _) = Lab::image_of(&lab.preview_ok(1, &image));
     assert_eq!(mime, "image/png");
     assert_eq!((width, height), (4, 3));
+}
+
+#[test]
+fn solid_sevenz_mt_selected_image_ignores_large_trailing_member() {
+    let mut lab = Lab::with_images();
+    // The trailing member is larger than the 16 MiB image source budget, so a
+    // selected-member read that drained or accepted trailing block output would
+    // surface as over budget instead of the 4x3 PNG.
+    let trailing = vec![0u8; IMAGE_PREVIEW_SOURCE_BYTES as usize + (8 << 20)];
+    let stored = solid_sevenz_mt(&[
+        (PACKED_PNG_MEMBER, PIXEL_PNG),
+        ("textures/preview/trailing-large.bin", trailing.as_slice()),
+    ]);
+    let reader = sevenz_rust2::ArchiveReader::new(
+        std::io::Cursor::new(stored.clone()),
+        sevenz_rust2::Password::empty(),
+    )
+    .unwrap();
+    assert!(reader.archive().is_solid);
+    assert_eq!(reader.archive().blocks.len(), 1);
+    lab.write_data("SolidMtTrailing.7z", &stored);
+
+    let image = lab.archive_origin("SolidMtTrailing.7z", PACKED_PNG_MEMBER);
+    let (mime, width, height, bytes) = Lab::image_of(&lab.preview_ok(1, &image));
+    assert_eq!(mime, "image/png");
+    assert_eq!((width, height), (4, 3));
+    assert_eq!(
+        image::load_from_memory(&bytes)
+            .unwrap()
+            .to_rgba8()
+            .get_pixel(0, 0)
+            .0,
+        [255, 0, 0, 255]
+    );
 }
 
 #[test]

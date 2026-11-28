@@ -310,8 +310,13 @@ impl<R: Read + Seek> SevenZState<R> {
 
         let mut found = false;
         let mut captured = None;
+        // One thread on the selected-member path: a multi-threaded LZMA2 run
+        // decodes a whole work unit before yielding bytes, so bytes after the
+        // selected member in the same solid block would be decoded and buffered
+        // even though `for_each_entries` returns after it. Full-archive
+        // `stream_entries` reads every member and keeps the available threads.
         let decoder = BlockDecoder::new_with_memory_limit(
-            thread_count(),
+            1,
             SEVENZ_MEMORY_LIMIT_KB,
             block_index,
             archive,

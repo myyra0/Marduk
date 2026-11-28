@@ -270,13 +270,18 @@ assertion in `crates/workspace/tests/preview_limits.rs` or
   `copy_entry_within` resolves the selected member's block from the metadata and
   opens only that block with `BlockDecoder`. A damaged earlier independent block
   is never decoded. Inside a solid block only the preceding entries in that
-  block are decoded, then the read stops after the selected member. The declared
+  block are decoded, then the read stops after the selected member. The block
+  decoder for this selected-member path runs one thread: a multi-threaded LZMA2
+  decode returns whole work units and would decode or buffer chunks after the
+  selected member, while the full-archive `stream_entries` pass keeps the
+  available thread count. The declared
   size of those preceding entries is checked against the caller's prefix budget
   before the decoder opens; over budget is `LimitExceeded { FileBytes }`, which
   the image route reports as `LimitExceeded { ImageBytes }`. The selected
   member's declared-size and CRC checks are unchanged.
   Witnesses: `solid_sevenz_selected_image_skips_damaged_earlier_block`,
   `solid_sevenz_decodes_preceding_entries_in_the_selected_block`,
+  `solid_sevenz_mt_selected_image_ignores_large_trailing_member`,
   `solid_sevenz_prefix_over_budget_refuses_before_decode`, plus the existing
   non-solid witness `non_solid_sevenz_selected_image_skips_corrupt_unrelated_block`.
 
@@ -296,7 +301,13 @@ assertion in `crates/workspace/tests/preview_limits.rs` or
   archive `solid_sevenz_selected_image_skips_damaged_earlier_block`. A synthetic
   non-solid archive whose earlier block fails decoder construction was not
   built: it needs malformed block metadata that admission still accepts, and no
-  generator for that shape is available.
+  generator for that shape is available. The solid LZMA2 witness
+  `solid_sevenz_mt_selected_image_ignores_large_trailing_member` encodes
+  independent multi-threaded chunks and puts a 24 MiB trailing member after the
+  selected PNG; it asserts the selected 4×3 preview, but it cannot observe the
+  old read-ahead by itself, because multi-threaded decoding of the trailing
+  chunk does not fail that preview. The one-thread decoder is the contract, not
+  an assertion that the trailer was left unread.
 - The 16-bit budget is conservative rather than channel-aware: RGB16, gray16
   and a 16-bit source with a tRNS chunk are all charged 8 bytes per pixel even
   where the decoder would allocate less. A generator that emits RGB16+tRNS is
