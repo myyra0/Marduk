@@ -55,6 +55,7 @@ export class WorkspaceRequestError extends Error {
   constructor(
     readonly code: string | null,
     message: string,
+    readonly backendMessage?: string,
   ) {
     super(message);
     this.name = 'WorkspaceRequestError';
@@ -68,6 +69,7 @@ function resultOf<T>(envelope: Envelope<T>, action: string): T {
   throw new WorkspaceRequestError(
     envelope.error.code,
     `${action}: ${describeBlocker(envelope.error)}`,
+    envelope.error.message,
   );
 }
 

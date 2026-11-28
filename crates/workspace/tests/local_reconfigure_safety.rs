@@ -302,6 +302,10 @@ fn root_mode_change_refuses_before_the_work_state_probe() {
     let id = suite.setup(&source);
     let before = suite.revision(&id);
 
+    // Pin the source mode explicitly so the reviewed plan does not depend on
+    // the process umask that created the fixture.
+    fs::set_permissions(&source, fs::Permissions::from_mode(0o755)).unwrap();
+
     let destination = suite.temp.path().join("relocated");
     let preview = expect_ok(suite.preview(&id, &before, relocate(&destination)));
 
@@ -343,6 +347,15 @@ fn relocation_refuses_a_destination_root_that_is_not_exactly_0700() {
 
     let error = support::expect_error(result);
     assert_eq!(code(&error), "UnsupportedTarget", "{error}");
+    let text = message(&error);
+    assert!(
+        text.contains("0700") && text.contains("destination root"),
+        "the refusal names the destination permission reason: {error}"
+    );
+    assert!(
+        !text.to_lowercase().contains("steam"),
+        "the destination permission refusal is not the Steam remedy: {error}"
+    );
     assert!(!destination.exists(), "the non-reviewed root is removed");
     assert_eq!(suite.revision(&id), before, "the record did not move");
 }

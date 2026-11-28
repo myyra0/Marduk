@@ -14,7 +14,7 @@ import { Modal } from '../../ui/Modal';
 
 type Mode = 'path' | 'relocate';
 
-type Refusal = { code: string; message?: string };
+type Refusal = { code: string; message?: string; backendMessage?: string };
 
 const REMEDIES: Record<string, string> = {
   ActiveDeployment:
@@ -30,9 +30,17 @@ const REMEDIES: Record<string, string> = {
 
 function refusalFrom(error: unknown): Refusal {
   if (error instanceof WorkspaceRequestError) {
+    const backendMessage = error.backendMessage;
     return {
       code: error.code ?? 'RequestFailed',
-      message: error.message,
+      // The destination-permission refusal replaces the Steam remedy, so show
+      // the backend's reason directly; every other refusal keeps the composed
+      // action context.
+      message:
+        error.code === 'UnsupportedTarget' && backendMessage !== undefined
+          ? backendMessage
+          : error.message,
+      backendMessage,
     };
   }
   return {
@@ -405,9 +413,10 @@ export function ReconfigureDialog({
           <div className="callout" role="alert">
             <strong>{refusal.code}</strong>
             {refusal.message !== undefined && <p style={{ marginTop: 4 }}>{refusal.message}</p>}
-            {REMEDIES[refusal.code] !== undefined && (
-              <p style={{ marginTop: 4 }}>{REMEDIES[refusal.code]}</p>
-            )}
+            {REMEDIES[refusal.code] !== undefined &&
+              !(refusal.code === 'UnsupportedTarget' && refusal.backendMessage !== undefined) && (
+                <p style={{ marginTop: 4 }}>{REMEDIES[refusal.code]}</p>
+              )}
             {refusal.code === 'Busy' && unresolved.length > 0 && (
               <ul
                 className="stack stack--8"

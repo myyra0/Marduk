@@ -446,9 +446,15 @@ fn create_destination_root(path: &Path) -> Result<(), WireError> {
             let _ = fs::remove_dir(path);
             WireError::new(Code::Io)
         })?;
-        if permission_mode(&actual) != 0o700 {
+        let mode = permission_mode(&actual);
+        if mode != 0o700 {
             let _ = fs::remove_dir(path);
-            return Err(WireError::new(Code::UnsupportedTarget));
+            return Err(WireError::with_message(
+                Code::UnsupportedTarget,
+                format!(
+                    "the destination root is not an exact owner-only 0700 directory (found {mode:04o}); the filesystem or umask does not preserve the relocation permissions"
+                ),
+            ));
         }
     }
     Ok(())

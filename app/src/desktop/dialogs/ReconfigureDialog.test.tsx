@@ -80,6 +80,7 @@ async function renderReconfigure(
     unresolved?: UnresolvedLaunch[];
     cleanupResult?: { launch: LaunchState; cleanup: CleanupState };
     previewErrors?: RefusalCode[];
+    previewMessage?: string;
     holdPreview?: boolean;
     holdPickCall?: number;
   } = {},
@@ -170,11 +171,12 @@ async function renderReconfigure(
         previewErrors !== null ? previewErrors.shift() : options.previewError;
       if (refusalCode !== undefined) {
         const refusal = REFUSALS[refusalCode];
+        const message = options.previewMessage ?? refusal.message;
         return {
           ok: false,
           error: {
             code: refusalCode,
-            ...(refusal.message === undefined ? {} : { message: refusal.message }),
+            ...(message === undefined ? {} : { message }),
           },
         };
       }
@@ -443,6 +445,25 @@ describe('installation reconfiguration', () => {
     },
   );
 
+  it('shows the destination-permission refusal instead of the Steam remedy', async () => {
+    const reason =
+      'the destination root is not an exact owner-only 0700 directory (found 0300); the filesystem or umask does not preserve the relocation permissions';
+    const { user, dialog } = await renderReconfigure({
+      previewError: 'UnsupportedTarget',
+      previewMessage: reason,
+    });
+    const owner = within(dialog);
+    await user.click(owner.getByRole('radio', { name: 'Relocate' }));
+    await user.click(owner.getByRole('button', { name: 'Choose new location' }));
+    await user.click(owner.getByRole('button', { name: 'Review change' }));
+
+    const alert = await owner.findByRole('alert');
+    expect(alert).toHaveTextContent('UnsupportedTarget');
+    expect(alert).toHaveTextContent(reason);
+    expect(alert).not.toHaveTextContent(/Steam/i);
+    expect(owner.queryByRole('button', { name: 'Apply location change' })).not.toBeInTheDocument();
+  });
+
   it('refuses to apply a stale review and refreshes instead', async () => {
     const { user, dialog, calls } = await renderReconfigure({ previewError: 'StalePlan' });
     const owner = within(dialog);
@@ -670,7 +691,7 @@ describe('installation reconfiguration', () => {
 
   it('failed_review_consumes_the_picker_handle', async () => {
     const { user, dialog, calls } = await renderReconfigure({
-      previewErrors: ['TargetCollision'],
+      previewErrors: ['TargetUnavailable'],
     });
     const owner = within(dialog);
 
@@ -678,7 +699,8 @@ describe('installation reconfiguration', () => {
     await user.click(owner.getByRole('button', { name: 'Review change' }));
 
     const alert = await owner.findByRole('alert');
-    expect(alert).toHaveTextContent('TargetCollision');
+    expect(alert).toHaveTextContent('TargetUnavailable');
+    expect(alert).toHaveTextContent(/different physical installation/i);
     // The refused review consumed the submitted one-use handle.
     expect(owner.getByRole('button', { name: 'Review change' })).toBeDisabled();
     expect(calls.filter(([command]) => command === 'game_reconfigure_preview')).toHaveLength(1);
