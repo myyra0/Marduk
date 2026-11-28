@@ -91,7 +91,7 @@ empty `Text` payload:
 
 | Task | Status | Predecessor | Oracle | Worker | Verification |
 |---|---|---|---|---|---|
-| D02.2 freeze | Frozen, not dispatched | D02.1 accepted | `crates/workspace/tests/preview_limits.rs` (6 image cases) + `app/src/desktop/dialogs/FilePreviewDialog.test.tsx` (8 assertions) | planned `opencode-go/deepseek-v4.1-flash#high` | `preview_limits` 9 green / 6 red, `file_workspace` 22, `m3_archive_inventory` 6, `wire_enums` 1 green; `tsc --noEmit` clean; dialog 8 red; `cargo fmt --all -- --check` clean |
+| D02.2 | Accepted at `a5b153f` (final Sol review no blockers) | D02.1 accepted | `fefea4b`, corrected `b221071`/`93b5b42`, `331da93`/`82e9679`, `98630b7`/`7fe635f`, `a5b153f`; `crates/workspace/tests/preview_limits.rs` sha256 `a2705b19…`; dialog `043f4baf…` | `opencode-go/deepseek-v4.1-flash#high`; Sol final review | preview_limits 30, file_workspace 22, archives 27, app 290, Tauri 8, full Rust 914; fmt 0 |
 
 ## Frozen interface
 
