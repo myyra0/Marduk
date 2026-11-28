@@ -429,17 +429,37 @@ fn cut_child() {
 }
 
 fn run_cut(test: &str, app: &Path, point: &str, request: &ContentEditPreviewRequest) -> Output {
-    Command::new(std::env::current_exe().unwrap())
+    let mut command = Command::new(std::env::current_exe().unwrap());
+    command
         .args(["--exact", test])
         .env("MARDUK_TEST_FILE_EDIT_CUT_POINT", point)
         .env("MARDUK_TEST_CONTENT_EDIT_APP", app)
         .env(
             "MARDUK_TEST_CONTENT_EDIT_REQUEST",
             serde_json::to_string(request).unwrap(),
-        )
-        .output()
-        .unwrap()
+        );
+    isolate_child(&mut command);
+    command.output().unwrap()
 }
+
+/// A fork copies every open descriptor, and a copied writer-guard descriptor
+/// keeps its `flock` until the child execs. Closing the inherited descriptors
+/// first keeps this child from holding another test's lock for that window.
+#[cfg(target_os = "linux")]
+fn isolate_child(command: &mut Command) {
+    use std::os::unix::process::CommandExt;
+    // SAFETY: the closure runs in the forked child before `exec` and only calls
+    // async-signal-safe `close_range`.
+    unsafe {
+        command.pre_exec(|| {
+            libc::close_range(3, u32::MAX, 0);
+            Ok(())
+        });
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn isolate_child(_: &mut Command) {}
 
 #[test]
 fn content_edit_restores_after_interruption() {
@@ -609,6 +629,103 @@ fn content_edit_leaves_other_mods_and_profiles_unchanged() {
             .map(|row| (row.target.path.clone(), row.winner.clone()))
             .collect::<Vec<_>>(),
         "the other profile still resolves the same reviewed inventory"
+    );
+}
+
+#[test]
+fn content_edit_clears_a_flag_through_preview_and_apply() {
+    let mut library = Content::new();
+    let original = plugin(0x200, b"");
+    library.import("Light", &[("Light.esp", original.as_slice())]);
+    let view = library.index();
+    let file = winner(row(&view, "Light.esp"));
+    let preview = library
+        .fixture
+        .workspace
+        .content_edit_preview(ContentEditPreviewRequest {
+            scope: view.scope.clone(),
+            edits: vec![ContentEdit::SetFlag {
+                target: library.target(&file),
+                flag: 0x200,
+                enabled: false,
+            }],
+        })
+        .expect("preview");
+    assert_eq!(
+        preview.items[0].disposition,
+        ContentEditDisposition::WouldEdit,
+        "clearing the light bit is a supported edit"
+    );
+    assert_eq!(library.bytes(&file), original, "preview wrote nothing");
+
+    library
+        .fixture
+        .workspace
+        .content_edit_apply(ContentEditApplyRequest {
+            installation_id: library.installation.clone(),
+            plan_id: preview.plan_id,
+        })
+        .expect("apply");
+    let edited = library.bytes(&file);
+    assert_eq!(flags(&edited), 0, "only the light bit was cleared");
+    assert_eq!(&edited[..8], &original[..8]);
+    assert_eq!(&edited[12..], &original[12..]);
+}
+
+#[test]
+fn content_edit_preview_refuses_a_foreign_origin() {
+    let mut library = Content::new();
+    let original = plugin(0, b"");
+    library.import("Alpha", &[("Alpha.esp", original.as_slice())]);
+    let copied = expect_ok(library.fixture.send(
+        "copy_profile",
+        json!({ "profileId": library.profile, "name": "Copy" }),
+    ));
+    let copy = copied["profile"]["id"].as_str().unwrap().to_owned();
+
+    let view = library.index();
+    let file = winner(row(&view, "Alpha.esp"));
+    let copy_file = winner(row(&library.index_for(&copy), "Alpha.esp"));
+    assert_eq!(copy_file.mod_id, file.mod_id);
+    assert_ne!(
+        copy_file.member_id, file.member_id,
+        "another profile owns a different member for the same mod"
+    );
+
+    let before = tree(&library.fixture.app);
+    let preview = library
+        .fixture
+        .workspace
+        .content_edit_preview(ContentEditPreviewRequest {
+            scope: view.scope.clone(),
+            edits: vec![ContentEdit::SetFlag {
+                target: library.target(&copy_file),
+                flag: 0x200,
+                enabled: true,
+            }],
+        })
+        .expect("preview");
+    assert_eq!(
+        preview.items[0].disposition,
+        ContentEditDisposition::Skipped {
+            reason: ContentEditSkip::ContentOwner
+        },
+        "a foreign profile's origin never owns the reviewed Data path"
+    );
+    let applied = library
+        .fixture
+        .workspace
+        .content_edit_apply(ContentEditApplyRequest {
+            installation_id: library.installation.clone(),
+            plan_id: preview.plan_id,
+        })
+        .expect("apply");
+    assert_eq!(applied.items, preview.items);
+    assert_eq!(library.bytes(&file), original);
+    assert_eq!(
+        tree(&library.fixture.app),
+        before,
+        "a refused origin wrote nothing"
     );
 }
 
@@ -807,4 +924,45 @@ fn openmw_groundcover_is_separate_from_content_and_survives_profile_switch() {
     // activation and not a TES4 edit.
     assert_eq!(tree(&library.fixture.app.join("mods")), mods_before);
     assert_eq!(fs::read(&loadorder).unwrap(), loadorder_before);
+}
+
+#[test]
+fn groundcover_corrupt_document_is_invalid() {
+    let mut library = Content::new();
+    let profile = library.byte_profile();
+    let document = library
+        .fixture
+        .app
+        .join("profiles")
+        .join(&library.profile)
+        .join("groundcover.txt");
+    let corrupt = b"Scripts.omwscripts\n".to_vec();
+    fs::write(&document, &corrupt).unwrap();
+    let before = tree(&library.fixture.app);
+
+    let error = library
+        .fixture
+        .workspace
+        .groundcover_view(profile)
+        .expect_err("a malformed document is not a selection");
+    assert_eq!(error.code, Code::InvalidProfileFile);
+
+    let error = library
+        .fixture
+        .workspace
+        .groundcover_edit(GroundcoverEditRequest {
+            profile_id: library.profile.clone(),
+            at: None,
+            names: vec!["Grass.esp".to_owned()],
+            classified: true,
+        })
+        .expect_err("a malformed document refuses the edit");
+    assert_eq!(error.code, Code::InvalidProfileFile);
+
+    assert_eq!(
+        fs::read(&document).unwrap(),
+        corrupt,
+        "the malformed document was not rewritten or truncated"
+    );
+    assert_eq!(tree(&library.fixture.app), before, "nothing was written");
 }
