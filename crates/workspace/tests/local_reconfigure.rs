@@ -13,6 +13,7 @@ mod zip_fixture;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard};
 
 use marduk_games::GameTarget;
 use marduk_workspace::{Code, Envelope, Purpose, Workspace};
@@ -58,10 +59,17 @@ struct Fixture {
     temp: tempfile::TempDir,
     app: PathBuf,
     workspace: Workspace,
+    // The workspace lane is process-wide; parallel siblings can observe a
+    // released lock before this fixture's own state settles.
+    _serial: MutexGuard<'static, ()>,
 }
+
+// One process-wide lane for the suite's fixtures.
+static SERIAL: Mutex<()> = Mutex::new(());
 
 impl Fixture {
     fn new() -> Self {
+        let serial = SERIAL.lock().unwrap_or_else(|poison| poison.into_inner());
         let temp = tempfile::tempdir().unwrap();
         let app = temp.path().join("app");
         let workspace = Workspace::open(&app).unwrap();
@@ -69,6 +77,7 @@ impl Fixture {
             temp,
             app,
             workspace,
+            _serial: serial,
         }
     }
 
