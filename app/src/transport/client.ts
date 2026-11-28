@@ -111,6 +111,10 @@ import {
   type SaveScope,
   type Selection,
   type Snapshot,
+  type SupportClearResult,
+  type SupportExported,
+  type SupportExportPreview,
+  type SupportSnapshot,
   type UnresolvedLaunch,
   type WorkspaceStatus,
 } from './wire';
@@ -344,6 +348,16 @@ export interface WorkspaceTransport {
     changes: readonly SaveChange[],
   ): Promise<Envelope<SaveChangePreview>>;
   saveChangeApply?(installationId: Id, planId: Id): Promise<Envelope<SaveChangeApplied>>;
+  /** Local support seam; the Tauri command bindings are added with the UI wiring. */
+  supportSnapshot?(): Promise<Envelope<SupportSnapshot>>;
+  supportExportPreview?(
+    snapshotId: Id,
+    destination: string,
+  ): Promise<Envelope<SupportExportPreview>>;
+  supportExportApply?(planId: Id): Promise<Envelope<SupportExported>>;
+  supportClear?(): Promise<Envelope<SupportClearResult>>;
+  /** The one native destination picker; it binds nothing until a preview. */
+  pickSupportExportDestination?(): Promise<Envelope<string | null>>;
   /**
    * Reconfiguration seam: review one exact destination and apply only the
    * reviewed plan.

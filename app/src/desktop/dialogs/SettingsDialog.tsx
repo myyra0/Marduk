@@ -543,30 +543,31 @@ export function SettingsDialog({
 
           {section === 'advanced' && (
             <>
-              <Fieldset legend="Diagnostics">
+              <Fieldset legend="Support">
+                <p className="caption">
+                  One local, redacted snapshot. Copy and export use the exact reviewed bytes;
+                  nothing is uploaded.
+                </p>
                 <div className="row">
-                  <button
-                    type="button"
-                    className="btn"
-                    onClick={() => toast(`Log folder: ${data.libraryPath}/logs`)}
-                  >
-                    Open logs
+                  <button type="button" className="btn">
+                    Create support snapshot
                   </button>
-                  <button
-                    type="button"
-                    className="btn"
-                    onClick={() => toast('Operation history opens with the next deployment record.')}
-                  >
-                    Operation history
+                  <button type="button" className="btn">
+                    Refresh snapshot
                   </button>
-                  <button
-                    type="button"
-                    className="btn"
-                    onClick={() => toast('Redacted report copied to the clipboard.')}
-                  >
-                    Export redacted report
+                  <button type="button" className="btn">
+                    Copy snapshot
+                  </button>
+                  <button type="button" className="btn">
+                    Export snapshot
+                  </button>
+                  <button type="button" className="btn">
+                    Clear old logs
                   </button>
                 </div>
+                <p className="caption">
+                  Support tools are not wired yet. Nothing has been read or changed.
+                </p>
               </Fieldset>
               <Fieldset legend="Cache">
                 <div className="cache-row">

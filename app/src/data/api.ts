@@ -33,6 +33,10 @@ import type {
   SaveLocationsView,
   SaveScope,
   Selection,
+  SupportClearResult,
+  SupportExported,
+  SupportExportPreview,
+  SupportSnapshot,
   UnresolvedLaunch,
 } from '../transport/wire';
 import type {
@@ -109,6 +113,16 @@ export interface WorkspaceApi {
   saveEntries?(scope: SaveScope, location: string): Promise<SaveEntriesView>;
   saveChangePreview?(scope: SaveScope, changes: readonly SaveChange[]): Promise<SaveChangePreview>;
   saveChangeApply?(installationId: string, planId: string): Promise<SaveChangeApplied>;
+  /** Local support diagnostics; remote sharing has no route here. */
+  supportSnapshot?(): Promise<SupportSnapshot>;
+  supportExportPreview?(
+    snapshotId: string,
+    destination: string,
+  ): Promise<SupportExportPreview>;
+  supportExportApply?(planId: string): Promise<SupportExported>;
+  supportClear?(): Promise<SupportClearResult>;
+  /** The one explicit export destination picker; it writes nothing. */
+  pickSupportExportDestination?(): Promise<string | null>;
   /** Choose an existing installation; the handle stays opaque to the renderer. */
   pickInstallation?(): Promise<Selection | null>;
   /** Choose an absent relocation destination; returns a one-use handle or null. */
@@ -156,6 +170,11 @@ export type TransportWorkspaceApi = WorkspaceApi & {
   saveEntries: NonNullable<WorkspaceApi['saveEntries']>;
   saveChangePreview: NonNullable<WorkspaceApi['saveChangePreview']>;
   saveChangeApply: NonNullable<WorkspaceApi['saveChangeApply']>;
+  supportSnapshot: NonNullable<WorkspaceApi['supportSnapshot']>;
+  supportExportPreview: NonNullable<WorkspaceApi['supportExportPreview']>;
+  supportExportApply: NonNullable<WorkspaceApi['supportExportApply']>;
+  supportClear: NonNullable<WorkspaceApi['supportClear']>;
+  pickSupportExportDestination: NonNullable<WorkspaceApi['pickSupportExportDestination']>;
   pickInstallation: NonNullable<WorkspaceApi['pickInstallation']>;
   pickRelocateDestination: NonNullable<WorkspaceApi['pickRelocateDestination']>;
   launchDiscard: NonNullable<WorkspaceApi['launchDiscard']>;

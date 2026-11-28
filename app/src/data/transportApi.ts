@@ -47,6 +47,10 @@ import type {
   ReconfigureDestination,
   SaveChange,
   SaveScope,
+  SupportClearResult,
+  SupportExported,
+  SupportExportPreview,
+  SupportSnapshot,
   WorkspaceStatus,
 } from '../transport/wire';
 
@@ -872,6 +876,49 @@ export function createTransportApi(transport: WorkspaceTransport): TransportWork
         return unsupported('Local save actions');
       }
       return resultOf(await apply(installationId, planId), 'apply save change');
+    },
+
+    async supportSnapshot(): Promise<SupportSnapshot> {
+      const read = transport.supportSnapshot;
+      if (read === undefined) {
+        return unsupported('Local support diagnostics');
+      }
+      return resultOf(await read(), 'create support snapshot');
+    },
+
+    async supportExportPreview(
+      snapshotId: string,
+      destination: string,
+    ): Promise<SupportExportPreview> {
+      const preview = transport.supportExportPreview;
+      if (preview === undefined) {
+        return unsupported('Support export');
+      }
+      return resultOf(await preview(snapshotId, destination), 'review support export');
+    },
+
+    async supportExportApply(planId: string): Promise<SupportExported> {
+      const apply = transport.supportExportApply;
+      if (apply === undefined) {
+        return unsupported('Support export');
+      }
+      return resultOf(await apply(planId), 'apply support export');
+    },
+
+    async supportClear(): Promise<SupportClearResult> {
+      const clear = transport.supportClear;
+      if (clear === undefined) {
+        return unsupported('Support log clearing');
+      }
+      return resultOf(await clear(), 'clear old logs');
+    },
+
+    async pickSupportExportDestination(): Promise<string | null> {
+      const pick = transport.pickSupportExportDestination;
+      if (pick === undefined) {
+        return unsupported('Support export destination selection');
+      }
+      return resultOf(await pick(), 'choose export destination');
     },
 
     async pickInstallation() {

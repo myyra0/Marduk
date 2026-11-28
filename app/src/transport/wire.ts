@@ -869,6 +869,71 @@ export type SaveChangeApplied = {
   entries: SaveChangeOutcome[];
 };
 
+/** Allowlisted facts a local support snapshot may disclose. */
+export type SupportFacts = {
+  appVersion?: string;
+  os?: string;
+  arch?: string;
+  /** The app-owned root role only; a resolved user path never crosses the wire. */
+  rootRole: string;
+  installations: number;
+  profiles: number;
+  mods: number;
+  enabledMods: number;
+  pendingOperation: boolean;
+  unresolvedLaunches: number;
+};
+
+export const SUPPORT_LOG_SOURCES = ['session', 'none'] as const;
+export type SupportLogSource = (typeof SUPPORT_LOG_SOURCES)[number];
+
+/** The bounded active-session-log tail inside one snapshot. */
+export type SupportLogTail = {
+  source: SupportLogSource;
+  tailBytes: number;
+  omittedBytes: number;
+  truncated: boolean;
+};
+
+/**
+ * One immutable reviewed snapshot. `text` is the exact UTF-8 shown, copied
+ * and exported; a refresh allocates a new `snapshotId` and never edits this
+ * one.
+ */
+export type SupportSnapshot = {
+  snapshotId: Id;
+  text: string;
+  bytes: number;
+  facts: SupportFacts;
+  log: SupportLogTail;
+  redactions: number;
+};
+
+/** One export review bound to a stored snapshot and destination identity. */
+export type SupportExportPreview = {
+  planId: Id;
+  snapshotId: Id;
+  destination: string;
+  bytes: number;
+  sha256: string;
+  /** A regular file was present and reviewed for replacement. */
+  replaces: boolean;
+};
+
+export type SupportExported = {
+  planId: Id;
+  snapshotId: Id;
+  destination: string;
+  bytes: number;
+  sha256: string;
+};
+
+/** Counts from the explicit clear; the active log is never a candidate. */
+export type SupportClearResult = {
+  removed: number;
+  retained: number;
+};
+
 export class WireFormatError extends Error {
   constructor(message: string) {
     super(message);
@@ -2626,4 +2691,101 @@ export type FileMapExport = { path: string };
 export function parseFileMapExport(value: unknown, field = 'fileMapExport'): FileMapExport {
   const exported = record(value, field);
   return { path: text(exported.path, `${field}.path`) };
+}
+
+export function parseSupportFacts(value: unknown, field = 'facts'): SupportFacts {
+  const facts = record(value, field);
+  return {
+    ...(facts.appVersion === undefined || facts.appVersion === null
+      ? {}
+      : { appVersion: text(facts.appVersion, `${field}.appVersion`) }),
+    ...(facts.os === undefined || facts.os === null
+      ? {}
+      : { os: text(facts.os, `${field}.os`) }),
+    ...(facts.arch === undefined || facts.arch === null
+      ? {}
+      : { arch: text(facts.arch, `${field}.arch`) }),
+    rootRole: text(facts.rootRole, `${field}.rootRole`),
+    installations: integer(facts.installations, `${field}.installations`),
+    profiles: integer(facts.profiles, `${field}.profiles`),
+    mods: integer(facts.mods, `${field}.mods`),
+    enabledMods: integer(facts.enabledMods, `${field}.enabledMods`),
+    pendingOperation: bool(facts.pendingOperation, `${field}.pendingOperation`),
+    unresolvedLaunches: integer(facts.unresolvedLaunches, `${field}.unresolvedLaunches`),
+  };
+}
+
+export function parseSupportLogTail(value: unknown, field = 'log'): SupportLogTail {
+  const log = record(value, field);
+  return {
+    source: oneOf(log.source, SUPPORT_LOG_SOURCES, `${field}.source`),
+    tailBytes: integer(log.tailBytes, `${field}.tailBytes`),
+    omittedBytes: integer(log.omittedBytes, `${field}.omittedBytes`),
+    truncated: bool(log.truncated, `${field}.truncated`),
+  };
+}
+
+export function parseSupportSnapshot(value: unknown, field = 'snapshot'): SupportSnapshot {
+  const snapshot = record(value, field);
+  return {
+    snapshotId: parseId(snapshot.snapshotId, `${field}.snapshotId`),
+    text: text(snapshot.text, `${field}.text`),
+    bytes: integer(snapshot.bytes, `${field}.bytes`),
+    facts: parseSupportFacts(snapshot.facts, `${field}.facts`),
+    log: parseSupportLogTail(snapshot.log, `${field}.log`),
+    redactions: integer(snapshot.redactions, `${field}.redactions`),
+  };
+}
+
+function supportSha(value: unknown, field: string): string {
+  const sha = text(value, field);
+  if (!/^[0-9a-f]{64}$/.test(sha)) {
+    throw new WireFormatError(`${field}: expected lowercase hex`);
+  }
+  return sha;
+}
+
+export function parseSupportExportPreview(
+  value: unknown,
+  field = 'exportPreview',
+): SupportExportPreview {
+  const preview = record(value, field);
+  return {
+    planId: parseId(preview.planId, `${field}.planId`),
+    snapshotId: parseId(preview.snapshotId, `${field}.snapshotId`),
+    destination: text(preview.destination, `${field}.destination`),
+    bytes: integer(preview.bytes, `${field}.bytes`),
+    sha256: supportSha(preview.sha256, `${field}.sha256`),
+    replaces: bool(preview.replaces, `${field}.replaces`),
+  };
+}
+
+export function parseSupportExported(value: unknown, field = 'exported'): SupportExported {
+  const exported = record(value, field);
+  return {
+    planId: parseId(exported.planId, `${field}.planId`),
+    snapshotId: parseId(exported.snapshotId, `${field}.snapshotId`),
+    destination: text(exported.destination, `${field}.destination`),
+    bytes: integer(exported.bytes, `${field}.bytes`),
+    sha256: supportSha(exported.sha256, `${field}.sha256`),
+  };
+}
+
+export function parseSupportClearResult(
+  value: unknown,
+  field = 'clearResult',
+): SupportClearResult {
+  const result = record(value, field);
+  return {
+    removed: integer(result.removed, `${field}.removed`),
+    retained: integer(result.retained, `${field}.retained`),
+  };
+}
+
+/** A native picker's absolute destination, or `null` when it was cancelled. */
+export function parseSupportDestination(
+  value: unknown,
+  field = 'destination',
+): string | null {
+  return value === null ? null : text(value, field);
 }
