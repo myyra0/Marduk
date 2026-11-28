@@ -219,6 +219,75 @@ pub fn read_plugin_facts(bytes: &[u8]) -> Result<PluginFacts, PluginError> {
     })
 }
 
+/// Collect the local FormID of every record after the TES4 header record,
+/// including records nested in `GRUP` blocks.
+///
+/// The supported parse covers the top-level record and group grammar; a shape
+/// this parser cannot walk is `UnsupportedTarget`. The flag rule reports that
+/// as an unavailable eligibility check rather than assuming the plugin is
+/// light-compatible.
+pub fn read_local_form_ids(bytes: &[u8]) -> Result<Vec<u32>, PluginError> {
+    if bytes.len() < 24 || &bytes[0..4] != b"TES4" {
+        return Err(PluginError::UnsupportedTarget);
+    }
+    let size = u32::from_le_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]) as usize;
+    let start = 24usize
+        .checked_add(size)
+        .filter(|start| *start <= bytes.len())
+        .ok_or(PluginError::UnsupportedTarget)?;
+    let mut ids = Vec::new();
+    read_record_region(bytes, start, bytes.len(), &mut ids, 0)?;
+    Ok(ids)
+}
+
+fn read_record_region(
+    bytes: &[u8],
+    mut offset: usize,
+    end: usize,
+    ids: &mut Vec<u32>,
+    depth: usize,
+) -> Result<(), PluginError> {
+    if depth > 32 {
+        return Err(PluginError::UnsupportedTarget);
+    }
+    while offset < end {
+        let header_end = offset
+            .checked_add(24)
+            .filter(|header_end| *header_end <= end)
+            .ok_or(PluginError::UnsupportedTarget)?;
+        let size = u32::from_le_bytes([
+            bytes[offset + 4],
+            bytes[offset + 5],
+            bytes[offset + 6],
+            bytes[offset + 7],
+        ]) as usize;
+        if &bytes[offset..offset + 4] == b"GRUP" {
+            if size < 24 {
+                return Err(PluginError::UnsupportedTarget);
+            }
+            let group_end = offset
+                .checked_add(size)
+                .filter(|group_end| *group_end <= end)
+                .ok_or(PluginError::UnsupportedTarget)?;
+            read_record_region(bytes, header_end, group_end, ids, depth + 1)?;
+            offset = group_end;
+        } else {
+            let data_end = header_end
+                .checked_add(size)
+                .filter(|data_end| *data_end <= end)
+                .ok_or(PluginError::UnsupportedTarget)?;
+            ids.push(u32::from_le_bytes([
+                bytes[offset + 12],
+                bytes[offset + 13],
+                bytes[offset + 14],
+                bytes[offset + 15],
+            ]));
+            offset = data_end;
+        }
+    }
+    Ok(())
+}
+
 /// Generate `plugins.txt` from the reviewed authority inputs.
 ///
 /// `managed` is the reviewed enabled inventory in stable order; `live` is the

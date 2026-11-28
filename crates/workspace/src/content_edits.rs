@@ -96,6 +96,12 @@ pub enum ContentEditSkip {
     AlreadyRegular,
     /// The bytes are not one readable TES4 record.
     UnreadableHeader,
+    /// The plugin's records or local FormIDs cannot be positively checked as
+    /// light-compatible.
+    EligibilityUnavailable,
+    /// The reviewed mod folder is still read by another profile, so rewriting
+    /// this plugin would change bytes that profile also reads.
+    Shared,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -200,8 +206,9 @@ impl Workspace {
                 enabled,
             } = edit;
             let plugin = target.origin.source.clone();
-            let disposition =
-                self.review_flag_edit(&resolved, variant, target, *flag, *enabled, &mut edits)?;
+            let disposition = self.review_flag_edit(
+                profile, &resolved, variant, target, *flag, *enabled, &mut edits,
+            )?;
             items.push(ContentEditItem {
                 plugin,
                 disposition,
@@ -228,6 +235,7 @@ impl Workspace {
 
     fn review_flag_edit(
         &self,
+        profile: u64,
         resolved: &marduk_core::resolve::ResolvedFiles,
         variant: PluginVariant,
         target: &ContentEditTarget,
@@ -254,6 +262,13 @@ impl Workspace {
         });
         if !owns_path {
             return Ok(skipped(ContentEditSkip::ContentOwner));
+        }
+        if self
+            .catalog
+            .mod_shared_with_other_profile(profile, mod_id.get())
+            .map_err(import_error)?
+        {
+            return Ok(skipped(ContentEditSkip::Shared));
         }
         let mod_path = self
             .catalog
@@ -310,6 +325,14 @@ impl Workspace {
             return Err(stale());
         }
         let guard = self.catalog.lock().map_err(import_error)?;
+        if self
+            .catalog
+            .selected_profile(installation)
+            .map_err(import_error)?
+            != Some(profile)
+        {
+            return Err(stale());
+        }
         self.journal
             .recover_file_edits(&mut self.catalog, &guard)
             .map_err(import_error)?;
@@ -323,13 +346,45 @@ impl Workspace {
         let Some(plan) = self.content_plan.take() else {
             return Err(stale());
         };
-        self.ensure_sources_idle(&plan.edits)?;
+        let mut items = plan.items;
+        let mut edits = plan.edits.into_iter();
+        let mut bindings = plan.bindings.into_iter();
+        let mut kept_edits = Vec::new();
+        let mut kept_bindings = Vec::new();
+        for item in &mut items {
+            if item.disposition != ContentEditDisposition::WouldEdit {
+                continue;
+            }
+            let Some(edit) = edits.next() else {
+                return Err(stale());
+            };
+            let Some(binding) = bindings.next() else {
+                return Err(stale());
+            };
+            let shared = match edit.mod_id {
+                Some(mod_id) => self
+                    .catalog
+                    .mod_shared_with_other_profile(profile, mod_id)
+                    .map_err(import_error)?,
+                None => false,
+            };
+            if shared {
+                item.disposition = skipped(ContentEditSkip::Shared);
+            } else {
+                kept_edits.push(edit);
+                kept_bindings.push(binding);
+            }
+        }
+        if edits.next().is_some() || bindings.next().is_some() {
+            return Err(stale());
+        }
+        self.ensure_sources_idle(&kept_edits)?;
         let result = self.journal.apply_file_edits(
             &mut self.catalog,
             &guard,
             profile,
-            &plan.edits,
-            &plan.bindings,
+            &kept_edits,
+            &kept_bindings,
             |_, _, _| {},
         );
         if let Err(error) = result {
@@ -342,7 +397,7 @@ impl Workspace {
         }
         Ok(ContentEditApplied {
             scope: plan.scope,
-            items: plan.items,
+            items,
         })
     }
 
@@ -370,6 +425,18 @@ impl Workspace {
     ) -> Result<GroundcoverView, WireError> {
         let profile = parse_id(&args.profile_id)?;
         let _guard = self.catalog.lock().map_err(import_error)?;
+        let installation = self
+            .catalog
+            .profile_installation_id(profile)
+            .map_err(import_error)?;
+        if self
+            .catalog
+            .selected_profile(installation)
+            .map_err(import_error)?
+            != Some(profile)
+        {
+            return Err(stale());
+        }
         let state = self.groundcover_state(profile)?;
         let current = match &state {
             Some(bytes) => openmw::parse_selection(bytes).map_err(groundcover_error)?,
@@ -418,6 +485,7 @@ fn map_skip(reason: FlagSkip) -> ContentEditSkip {
         FlagSkip::AlreadyLight => ContentEditSkip::AlreadyLight,
         FlagSkip::AlreadyRegular => ContentEditSkip::AlreadyRegular,
         FlagSkip::UnreadableHeader => ContentEditSkip::UnreadableHeader,
+        FlagSkip::EligibilityUnavailable => ContentEditSkip::EligibilityUnavailable,
     }
 }
 

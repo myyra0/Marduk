@@ -26,7 +26,7 @@ pub enum GroundcoverError {
 pub fn is_eligible(name: &str) -> bool {
     if name
         .chars()
-        .any(|character| character.is_control() || character == '/' || character == '\\')
+        .any(|character| character.is_control() || matches!(character, '/' | '\\' | ':'))
     {
         return false;
     }

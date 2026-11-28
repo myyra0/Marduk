@@ -1383,6 +1383,33 @@ impl Catalog {
         Ok(self.registration(profile_id)?.installation_id)
     }
 
+    /// Whether any other registered profile of the same installation still
+    /// names `mod_id`. Mod folders are shared library state: rewriting a file
+    /// another profile reads would change that profile too.
+    pub fn mod_shared_with_other_profile(
+        &self,
+        profile_id: u64,
+        mod_id: u64,
+    ) -> Result<bool, ImportError> {
+        let installation_id = self.registration(profile_id)?.installation_id;
+        for registration in self.registrations(installation_id)? {
+            if registration.id == profile_id {
+                continue;
+            }
+            let directory = self.profile_directory(&registration)?;
+            let modlist = crate::profile_files::read_modlist(&directory).map_err(profile_error)?;
+            if modlist.value.rows.iter().any(|row| {
+                matches!(
+                    row,
+                    crate::profile_files::Row::Mod { mod_id: id, .. } if *id == mod_id
+                )
+            }) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     /// The verified directory of one registered mod folder.
     pub fn mod_path_for(&self, mod_id: u64) -> Result<PathBuf, ImportError> {
         let identity: Vec<u8> = self
@@ -1465,6 +1492,10 @@ impl Catalog {
         let directory = self
             .profile_directory(&registration)
             .map_err(|_| ProfileEditError::Storage)?;
+        let profile = read_profile(&directory).map_err(edit_file_error)?;
+        if profile.value.locked {
+            return Err(ProfileEditError::ProfileLocked);
+        }
         crate::profile_files::write_optional_document(&directory, name, expected_at, bytes, None)
             .map_err(document_error)?;
         Ok(())

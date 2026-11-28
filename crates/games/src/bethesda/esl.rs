@@ -8,6 +8,9 @@
 /// The ESL / light-master bit in the TES4 header flag word.
 pub const ESL_FLAG: u32 = 0x200;
 
+/// Local FormIDs at or above this bound are not in the supported light range.
+const LIGHT_FORM_ID_LIMIT: u32 = 0x1000;
+
 /// A title whose TES4 headers this rule understands. A lookalike game key has
 /// no variant and never reaches the edit rule.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -39,6 +42,10 @@ pub enum FlagSkip {
     AlreadyRegular,
     /// The bytes are not one readable TES4 record.
     UnreadableHeader,
+    /// The plugin's records or local FormIDs cannot be positively checked as
+    /// light-compatible. Full compacted-FormID validation beyond the supported
+    /// record parse is not available, so an unproven plugin is never edited.
+    EligibilityUnavailable,
 }
 
 /// The result of reviewing one plugin.
@@ -73,6 +80,15 @@ pub fn edit_flag(
     let Ok(facts) = crate::skyrim_se::read_plugin_facts(bytes) else {
         return FlagEdit::Skip(FlagSkip::UnreadableHeader);
     };
+    let Ok(form_ids) = crate::skyrim_se::read_local_form_ids(bytes) else {
+        return FlagEdit::Skip(FlagSkip::EligibilityUnavailable);
+    };
+    if form_ids
+        .iter()
+        .any(|form_id| *form_id >= LIGHT_FORM_ID_LIMIT)
+    {
+        return FlagEdit::Skip(FlagSkip::EligibilityUnavailable);
+    }
     if facts.esl == enabled {
         return FlagEdit::Skip(if enabled {
             FlagSkip::AlreadyLight
