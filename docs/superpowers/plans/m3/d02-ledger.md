@@ -4,7 +4,7 @@ Progress, rulings and residuals only. Proof lives in the frozen test.
 
 | Task | Status | Predecessor | Oracle | Worker | Verification |
 |---|---|---|---|---|---|
-| D02.1 | Frozen, not dispatched | D01 accepted | `crates/workspace/tests/preview_limits.rs` | not assigned | `preview_limits` 9 assertion-red; `file_workspace` 22, `m2_discovery` 9, `m2_install` 8, `m2_profiles` 11, `m2_settings` 35, `m3_archive_inventory` 6 green; `cargo fmt --all -- --check` clean |
+| D02.1 | Accepted (`24eb687`; DeepSeek part review accept) | D01 accepted | `5fe5b20` oracle sha256 `a1153e11…`; `crates/workspace/tests/preview_limits.rs` | `opencode-go/deepseek-v4.1-flash#high` | `preview_limits` 9 assertion-red; `file_workspace` 22, `m2_discovery` 9, `m2_install` 8, `m2_profiles` 11, `m2_settings` 35, `m3_archive_inventory` 6 green; `cargo fmt --all -- --check` clean |
 
 ## Frozen interface
 
