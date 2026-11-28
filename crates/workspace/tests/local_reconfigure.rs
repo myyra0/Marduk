@@ -405,11 +405,25 @@ fn reconfigure_refuses_unresolved_launch() {
         message(&error).contains("launch"),
         "the refusal names the unresolved launch: {error}"
     );
+    // Status names the same launch so a client can offer Discard and Cleanup
+    // without guessing an id from the refusal text.
+    let status = ok(&mut fixture.workspace, "status", json!({}));
+    assert_eq!(
+        status["unresolvedLaunches"],
+        json!([{ "launchId": launch_id, "launch": "prepared", "cleanup": "pending" }]),
+        "status lists the unresolved launch: {status}"
+    );
 
     ok(
         &mut fixture.workspace,
         "launch_discard",
         json!({ "launchId": launch_id }),
+    );
+    let status = ok(&mut fixture.workspace, "status", json!({}));
+    assert_eq!(
+        status["unresolvedLaunches"],
+        json!([]),
+        "discarding the launch empties the list: {status}"
     );
     let preview = expect_ok(fixture.preview(&id, &before, rebind(&root)));
     expect_ok(fixture.apply(&id, &plan_id(&preview)));

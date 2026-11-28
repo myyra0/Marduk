@@ -85,6 +85,10 @@ fn refusal_code(envelope: Envelope<Value>) -> Option<String> {
     }
 }
 
+fn mode(path: &Path) -> u32 {
+    fs::symlink_metadata(path).unwrap().permissions().mode() & 0o7777
+}
+
 fn listed_revision(workspace: &mut Workspace, id: &str) -> String {
     ok(workspace, "list_installations", json!({}))
         .as_array()
@@ -265,6 +269,96 @@ fn relocate_preserves_empty_directories() {
         b"base\n"
     );
     assert!(source.join("Data/empty").is_dir(), "the source is retained");
+}
+
+#[test]
+fn relocate_preserves_directory_and_file_modes() {
+    let mut suite = Suite::new();
+    let source = game_at(&suite.temp.path().join("first"));
+    let private = source.join("Data/private");
+    fs::create_dir(&private).unwrap();
+    fs::write(private.join("secret.dds"), b"secret\n").unwrap();
+    fs::set_permissions(&private, fs::Permissions::from_mode(0o700)).unwrap();
+    fs::set_permissions(
+        private.join("secret.dds"),
+        fs::Permissions::from_mode(0o600),
+    )
+    .unwrap();
+    let id = suite.setup(&source);
+    let before = suite.revision(&id);
+
+    let destination = suite.temp.path().join("relocated");
+    let preview = expect_ok(suite.preview(&id, &before, relocate(&destination)));
+    match suite.apply(&id, &plan_id(&preview)) {
+        Envelope::Ok { .. } => {
+            assert_eq!(
+                mode(&destination.join("Data/private")),
+                0o700,
+                "the destination directory keeps its reviewed mode"
+            );
+            assert_eq!(
+                mode(&destination.join("Data/private/secret.dds")),
+                0o600,
+                "the destination file keeps its reviewed mode"
+            );
+        }
+        Envelope::Error { error } => {
+            // A tree whose modes cannot be reproduced is refused, never
+            // published with a widened mode.
+            assert_eq!(
+                error.code.as_str(),
+                "UnsupportedTarget",
+                "an unrepresentable reviewed mode is refused: {error:?}"
+            );
+            assert!(
+                !destination.exists(),
+                "a refused relocation leaves no widened destination"
+            );
+        }
+    }
+    assert_eq!(mode(&private), 0o700, "the source tree is kept as reviewed");
+    assert_eq!(fs::read(private.join("secret.dds")).unwrap(), b"secret\n");
+}
+
+#[test]
+fn relocate_preview_accepts_one_use_selection() {
+    let mut suite = Suite::new();
+    let source = game_at(&suite.temp.path().join("first"));
+    let id = suite.setup(&source);
+    let before = suite.revision(&id);
+
+    let destination = suite.temp.path().join("relocated");
+    let picked = suite
+        .workspace
+        .remember_selection(Purpose::Relocate, destination.clone())
+        .unwrap()
+        .to_string();
+    let review = |suite: &mut Suite| {
+        send(
+            &mut suite.workspace,
+            "game_reconfigure_preview",
+            json!({
+                "installationId": id,
+                "at": before,
+                "destination": { "kind": "relocate", "selectionId": picked.clone() },
+            }),
+        )
+    };
+    let preview = expect_ok(review(&mut suite));
+    assert_eq!(preview["kind"], json!("relocate"));
+    assert_eq!(preview["installationId"], json!(id));
+
+    // The reviewed handle was consumed; a renderer can never replay it.
+    let error = support::expect_error(review(&mut suite));
+    assert_eq!(code(&error), "InvalidRequest", "{error}");
+
+    // The raw path stays on the CLI/direct surface and still names this target.
+    let direct = expect_ok(suite.preview(&id, &before, relocate(&destination)));
+    expect_ok(suite.apply(&id, &plan_id(&direct)));
+    assert_eq!(
+        fs::read(destination.join("Data/textures/base.dds")).unwrap(),
+        b"base\n"
+    );
 }
 
 #[test]

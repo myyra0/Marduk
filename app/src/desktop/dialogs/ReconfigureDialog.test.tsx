@@ -6,22 +6,27 @@ import { createTransportApi } from '../../data/transportApi';
 import {
   createStubTransport,
   fixtureInstallations,
+  fixtureLaunchRecord,
   fixtureStatus,
 } from '../../test/fixtureTransport';
 import type { WorkspaceTransport } from '../../transport/client';
 import type {
+  CleanupState,
+  FolderChoice,
+  LaunchState,
   ListedInstallation,
   ReconfigureDestination,
   ReconfigureManifest,
   ReconfigurePreview,
   ReconfigureResult,
+  WorkspaceStatus,
 } from '../../transport/wire';
 import { DesktopApp } from '../DesktopApp';
 
 const SELECTED = fixtureInstallations()[0]!;
 const PICKED_HANDLE = '9007199254741021';
 const PICKED_LABEL = 'Skyrim Special Edition (picked)';
-const RELOCATE_PATH = '/games/Skyrim SE moved';
+const RELOCATE_HANDLE = '9007199254741023';
 const RELOCATE_LABEL = 'Skyrim SE (moved)';
 const APPLIED_REVISION = 'b'.repeat(64);
 const RELOCATED_REVISION = 'c'.repeat(64);
@@ -29,6 +34,19 @@ const MANIFEST: ReconfigureManifest = {
   files: 42,
   bytes: 1048576,
   sha256: 'a'.repeat(64),
+};
+
+/** The picker mints a one-use handle for an absent destination, never a path. */
+type RelocateChoice = { selectionId: string; label: string };
+
+/**
+ * G02 final status shape: the unsettled launches that block a configuration
+ * change, named so the client can offer Discard and Cleanup per launch.
+ */
+type UnresolvedLaunch = {
+  launchId: string;
+  launch: LaunchState;
+  cleanup: CleanupState;
 };
 
 type RefusalCode =
@@ -58,12 +76,14 @@ async function renderReconfigure(
   options: {
     previewError?: RefusalCode;
     applyError?: RefusalCode;
-    relocatePath?: string | null;
+    relocateChoice?: RelocateChoice | null;
+    unresolved?: UnresolvedLaunch[];
     holdPreview?: boolean;
   } = {},
 ) {
   const user = userEvent.setup();
   let installations: ListedInstallation[] = fixtureInstallations();
+  let unresolved = options.unresolved === undefined ? [] : [...options.unresolved];
   const calls: [string, Record<string, unknown> | undefined][] = [];
   const plans = new Map<string, ReconfigureDestination>();
   const ok = <T,>(result: T) => ({ ok: true as const, result });
@@ -77,7 +97,13 @@ async function renderReconfigure(
 
   const base = createStubTransport({
     async status() {
-      return ok({ ...fixtureStatus(), pending: null });
+      return ok({
+        ...fixtureStatus(),
+        pending: null,
+        // The status parser gains this field with the feature; the shape is
+        // frozen here so the client can name the work it must clear.
+        unresolvedLaunches: unresolved.map((entry) => ({ ...entry })),
+      } as WorkspaceStatus);
     },
   });
 
@@ -93,8 +119,27 @@ async function renderReconfigure(
     },
     async pickRelocateDestination() {
       calls.push(['pick_relocate_destination', undefined]);
-      const path = options.relocatePath === undefined ? RELOCATE_PATH : options.relocatePath;
-      return ok(path === null ? null : { path });
+      const choice =
+        options.relocateChoice === undefined
+          ? { selectionId: RELOCATE_HANDLE, label: RELOCATE_LABEL }
+          : options.relocateChoice;
+      // Frozen G02 shape: the picker returns a one-use handle, not a path.
+      return ok(choice === null ? null : (choice as unknown as FolderChoice));
+    },
+    async launchDiscard(launchId) {
+      calls.push(['launch_discard', { launchId }]);
+      unresolved = unresolved.filter((entry) => entry.launchId !== launchId);
+      return ok({ launchId, discarded: true });
+    },
+    async launchCleanup(launchId) {
+      calls.push(['launch_cleanup', { launchId }]);
+      unresolved = unresolved.filter((entry) => entry.launchId !== launchId);
+      return ok({
+        ...fixtureLaunchRecord(),
+        launchId,
+        launch: { state: 'exited' as const },
+        cleanup: { state: 'complete' as const },
+      });
     },
     async reconfigurePreview(installationId, at, destination) {
       calls.push(['game_reconfigure_preview', { installationId, at, destination }]);
@@ -267,7 +312,7 @@ describe('installation reconfiguration', () => {
       {
         installationId: SELECTED.id,
         at: SELECTED.revision,
-        destination: { kind: 'relocate', gameDir: RELOCATE_PATH },
+        destination: { kind: 'relocate', selectionId: RELOCATE_HANDLE },
       },
     ]);
     expect(plan).toHaveTextContent(SELECTED.label);
@@ -294,7 +339,7 @@ describe('installation reconfiguration', () => {
   });
 
   it('refuses a missing destination without guessing one', async () => {
-    const { user, dialog, calls } = await renderReconfigure({ relocatePath: null });
+    const { user, dialog, calls } = await renderReconfigure({ relocateChoice: null });
     const owner = within(dialog);
 
     const submit = owner.getByRole('button', { name: 'Review change' });
@@ -462,5 +507,110 @@ describe('installation reconfiguration', () => {
     expect(review()).not.toBeInTheDocument();
     expect(owner.queryByRole('button', { name: 'Apply location change' })).not.toBeInTheDocument();
     expect(owner.getByRole('button', { name: 'Review change' })).toBeDisabled();
+  });
+
+  it('rebind_picker_handle_is_cleared_after_review', async () => {
+    const { user, dialog, calls } = await renderReconfigure();
+    const owner = within(dialog);
+
+    await user.click(owner.getByRole('button', { name: 'Choose existing folder' }));
+    await waitFor(() =>
+      expect(calls.filter(([command]) => command === 'pick_installation')).toHaveLength(1),
+    );
+    await user.click(owner.getByRole('button', { name: 'Review change' }));
+    await owner.findByRole('region', { name: /location change review/i });
+
+    // The review consumed the one-use handle: the renderer must not replay it.
+    expect(owner.getByRole('button', { name: 'Review change' })).toBeDisabled();
+    expect(calls.filter(([command]) => command === 'game_reconfigure_preview')).toHaveLength(1);
+
+    // The already-issued plan stays applicable after the handle is cleared.
+    await user.click(owner.getByRole('button', { name: 'Apply location change' }));
+    await waitFor(() =>
+      expect(calls).toContainEqual([
+        'game_reconfigure_apply',
+        { installationId: SELECTED.id, planId: '71' },
+      ]),
+    );
+    await owner.findByRole('region', { name: /location changed/i });
+    expect(calls.filter(([command]) => command === 'game_reconfigure_preview')).toHaveLength(1);
+
+    // Another review needs a fresh picker handle.
+    expect(owner.getByRole('button', { name: 'Review change' })).toBeDisabled();
+    await user.click(owner.getByRole('button', { name: 'Choose existing folder' }));
+    await waitFor(() =>
+      expect(calls.filter(([command]) => command === 'pick_installation')).toHaveLength(2),
+    );
+    await waitFor(() =>
+      expect(owner.getByRole('button', { name: 'Review change' })).toBeEnabled(),
+    );
+    expect(calls.filter(([command]) => command === 'game_reconfigure_preview')).toHaveLength(1);
+  });
+
+  it('relocate_review_sends_a_selection_handle_not_a_raw_path', async () => {
+    const { user, dialog, calls } = await renderReconfigure();
+    const owner = within(dialog);
+
+    await user.click(owner.getByRole('radio', { name: 'Relocate' }));
+    await user.click(owner.getByRole('button', { name: 'Choose new location' }));
+    await waitFor(() =>
+      expect(calls).toContainEqual(['pick_relocate_destination', undefined]),
+    );
+    await user.click(owner.getByRole('button', { name: 'Review change' }));
+    await owner.findByRole('region', { name: /location change review/i });
+
+    expect(calls).toContainEqual([
+      'game_reconfigure_preview',
+      {
+        installationId: SELECTED.id,
+        at: SELECTED.revision,
+        destination: { kind: 'relocate', selectionId: RELOCATE_HANDLE },
+      },
+    ]);
+    const sent = calls.find(([command]) => command === 'game_reconfigure_preview')?.[1];
+    const destination = sent?.destination as Record<string, unknown> | undefined;
+    expect(destination).not.toHaveProperty('gameDir');
+    expect(destination).not.toHaveProperty('path');
+    expect(calls.filter(([command]) => command === 'game_reconfigure_apply')).toEqual([]);
+  });
+
+  it('unresolved_launch_is_listed_with_safe_actions', async () => {
+    const { user, dialog, calls } = await renderReconfigure({
+      previewError: 'Busy',
+      unresolved: [
+        { launchId: '31', launch: 'prepared', cleanup: 'pending' },
+        { launchId: '32', launch: 'running', cleanup: 'pending' },
+      ],
+    });
+    const owner = within(dialog);
+    await user.click(owner.getByRole('button', { name: 'Choose existing folder' }));
+    await user.click(owner.getByRole('button', { name: 'Review change' }));
+
+    const alert = await owner.findByRole('alert');
+    expect(alert).toHaveTextContent('Busy');
+    expect(alert).toHaveTextContent('31');
+    expect(alert).toHaveTextContent('32');
+    const discard = within(alert).getByRole('button', { name: 'Discard launch 31' });
+    const cleanup = within(alert).getByRole('button', { name: /clean ?up launch 32/i });
+    expect(calls.filter(([command]) => command === 'game_reconfigure_apply')).toEqual([]);
+
+    // Discard routes to the typed launch command and clears only that launch.
+    await user.click(discard);
+    await waitFor(() =>
+      expect(calls).toContainEqual(['launch_discard', { launchId: '31' }]),
+    );
+    await waitFor(() => {
+      const current = owner.getByRole('alert');
+      expect(within(current).queryByText('31')).not.toBeInTheDocument();
+      expect(current).toHaveTextContent('32');
+    });
+
+    await user.click(cleanup);
+    await waitFor(() =>
+      expect(calls).toContainEqual(['launch_cleanup', { launchId: '32' }]),
+    );
+    await waitFor(() =>
+      expect(within(owner.getByRole('alert')).queryByText('32')).not.toBeInTheDocument(),
+    );
   });
 });

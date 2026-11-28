@@ -310,6 +310,55 @@ fn invalid_documents_are_refused() {
     }
 }
 
+/// Serde's derived struct visitor also accepts a positional sequence, so a
+/// fully populated JSON array can imitate every record shape. Each one is still
+/// not a definition document and must be refused as `InvalidDocument`.
+#[test]
+fn positional_arrays_are_not_definition_records() {
+    let root = r#"[
+      1, "my_game", "My Game", "bin/MyGame.exe", "Data", "windows",
+      [["steam", "12345"]],
+      [["data", "Data"]],
+      [["game_root", "", [".dll"], [], []]],
+      [["data", [], ["thumbs.db"], []]
+    ]"#;
+    for document in [
+        root.to_owned(),
+        BASE_DOCUMENT.replace(
+            "{\"kind\": \"steam\", \"id\": \"12345\"}",
+            "[\"steam\", \"12345\"]",
+        ),
+        BASE_DOCUMENT.replace(
+            "{\"role\": \"data\", \"path\": \"Data\"}",
+            "[\"data\", \"Data\"]",
+        ),
+        BASE_DOCUMENT.replace(
+            "{\"role\": \"game_root\", \"destination\": \"\", \"extensions\": [\".dll\"]}",
+            "[\"game_root\", \"\", [\".dll\"], [], []]",
+        ),
+        BASE_DOCUMENT.replace(
+            "{\"role\": \"data\", \"filenames\": [\"thumbs.db\"]}",
+            "[\"data\", [], [\"thumbs.db\"], []]",
+        ),
+    ] {
+        expect_error(&document, DefinitionError::InvalidDocument);
+    }
+
+    // Duplicate-field detection is part of the same strict reader and stays in
+    // force for both the document and its nested records.
+    let duplicate_field = format!(
+        "{},\n  \"key\": \"other_game\"\n}}",
+        BASE_DOCUMENT.trim_end_matches('}')
+    );
+    let duplicate_store = BASE_DOCUMENT.replace(
+        "{\"kind\": \"steam\", \"id\": \"12345\"}",
+        "{\"kind\": \"steam\", \"kind\": \"steam\", \"id\": \"12345\"}",
+    );
+    for document in [duplicate_field, duplicate_store] {
+        expect_error(&document, DefinitionError::InvalidDocument);
+    }
+}
+
 #[test]
 fn refused_document_leaves_registry_unchanged() {
     let mut registry = DefinitionRegistry::new();
