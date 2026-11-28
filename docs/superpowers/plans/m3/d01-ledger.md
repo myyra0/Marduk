@@ -7,7 +7,7 @@ capability availability is not claimed here.
 |---|---|---|---|---|---|
 | D01.1 | Accepted (`194f172`; DeepSeek part review no blockers) | `8c491a0` | `0c014cd` `test: freeze local save locations` sha256 `44949082…`; `crates/games/tests/saves.rs` | `opencode-go/deepseek-v4.1-flash#high` | saves 6/6, skyrim_se 2/2, settings_binding 2/2; full suite 838+ green |
 | D01.2 | Accepted (`fd49837`, `6a6b34b`; DeepSeek part review accept, accepted with the residuals below) | D01.1 | `crates/workspace/tests/isolated_saves.rs` sha256 frozen `dc97f0a8…`, post-fix `746bed9f…`; `crates/workspace/tests/recovery_route.rs` sha256 `43ed2cd8…` | `opencode-go/deepseek-v4.1-flash#high` | schema v14; `isolated_saves` 14/14, `recovery_route` 8 passed/2 ignored; full suite `cargo test --locked --no-fail-fast` 858 passed/0 failed/89 ignored; `cargo fmt --all -- --check` clean |
-| D01.3 | Not started | D01.2 | desktop save screen | unassigned | — |
+| D01.3 | Implemented (`8c51073` oracle, `3d681fd` screen, `7b9fb3d` root seam, `fix: derive desktop save roots and keep retries`); independent review pending | D01.2 | `crates/workspace/tests/isolated_saves.rs` sha256 `80176e6d…`; `app/src/desktop/screens/SavesScreen.test.tsx` sha256 `37ecdd40…` | `opencode-go/deepseek-v4.1-flash#high` | `isolated_saves` 15/15, `recovery_route` 8 passed/2 ignored; `tsc` clean; targeted app 96/96; full app 258/258; Tauri 8/8; `cargo fmt --all -- --check` clean |
 
 ## Frozen interface
 
@@ -157,6 +157,51 @@ Crash cut seam for witnesses: `MARDUK_TEST_SAVE_CUT_POINT` supports
 `before_source_remove:<n>` and `after_source_removed:<n>` and exits 42, matching
 the existing file-edit cut pattern. The live failure seam is
 `Proof::fail_next_save_source_removal(entry)` and is inert in production.
+
+### D01.3 desktop save roots and retry handling
+
+- Oracle: `8c51073` froze the desktop save screen; `crates/workspace/tests/isolated_saves.rs`
+  sha256 `80176e6d8400a69eb6e96094550edbd7b293f262190e336b135c8f64d60b37dc` and
+  `app/src/desktop/screens/SavesScreen.test.tsx` sha256
+  `37ecdd40a68931f0c7deb24edf0b9242e0c442d1b42596ca3ac59f7bf2775c7a`. The
+  root-derivation witness and its seam landed in `7b9fb3d`; the fix is
+  `fix: derive desktop save roots and keep retries`.
+- Root derivation: `resolve_save_scope` fills absent `nativeDocuments` /
+  `prefixDocuments` from `Proof::set_save_document_roots(installation_id,
+  native, prefix)` when the proof lane set them, otherwise from
+  `marduk_platform::steam::save_document_roots(selected.steamapps,
+  game.steam_app_id, target)`. A scope-supplied root keeps precedence. The
+  platform helper returns `(native, prefix)`: Linux with a Windows target and a
+  recorded `steamapps` yields prefix Documents under
+  `compatdata/<app_id>/pfx/drive_c/users/steamuser/Documents` and no native root;
+  Windows yields the known-folder Documents root; every other route yields the
+  host's native Documents root. The proof seam is inert in production and
+  carries no authority; discovery still creates nothing and an absent root is
+  reported `Missing`.
+- Desktop retry: an Apply error keeps the reviewed plan rendered and Apply
+  enabled; the review clears only when every returned outcome is `applied`.
+  Preview responses carry a request token and are ignored after any input,
+  location or scope change; review/apply inputs and the store or refresh
+  controls are disabled while a request is in flight.
+- DeepSeek review: an independent reviewer could not be dispatched from this
+  implementation session (nested subagent depth limit), so this row is not
+  accepted here; the orchestrator's independent DeepSeek pass remains required.
+  No writer approval is claimed.
+
+Residuals for D01.3:
+
+- The desktop store defaults to `steam` because an installation records no
+  store identity; a mismatch only changes which bundled relative root is shown,
+  never the root path or write authority.
+- There is no manual folder picker. `SaveScope.manual` remains wire-only and the
+  desktop never supplies it.
+- A post-restart `cleanup_pending` row still has no client list route, so the
+  desktop can observe only the complete target and retained source.
+- The Windows native Documents derivation from the known folder has no runtime
+  evidence yet; it is not `available` on Windows until the Windows VM matrix
+  records it.
+- The profile `Saves` root stays `Missing` and is not created by any read; it
+  remains absent until a write path creates it.
 
 ## Dependency decision
 

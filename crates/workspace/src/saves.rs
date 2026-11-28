@@ -31,7 +31,7 @@ use super::{
     Code, SaveAvailabilityDto, SaveChange, SaveChangeApplied, SaveChangeApplyRequest,
     SaveChangeKind, SaveChangeOutcome, SaveChangePreview, SaveChangePreviewRequest,
     SaveCleanupReason, SaveCleanupStatus, SaveEntriesRequest, SaveEntriesView, SaveLocationDto,
-    SaveLocationKindDto, SaveLocationsView, SaveScope, SaveStore, WireError, Workspace, hex,
+    SaveLocationKindDto, SaveLocationsView, SaveScope, SaveStore, WireError, Workspace, game, hex,
     import_error, parse_id,
 };
 
@@ -211,8 +211,24 @@ impl Workspace {
             .catalog
             .profile_path_for(profile)
             .map_err(import_error)?;
-        let native = scope.native_documents.as_deref().map(PathBuf::from);
-        let prefix = scope.prefix_documents.as_deref().map(PathBuf::from);
+        let mut native = scope.native_documents.as_deref().map(PathBuf::from);
+        let mut prefix = scope.prefix_documents.as_deref().map(PathBuf::from);
+        if native.is_none() || prefix.is_none() {
+            let (derived_native, derived_prefix) =
+                match self.proof.save_document_roots.get(&installation) {
+                    Some((native, prefix)) => (native.clone(), prefix.clone()),
+                    None => {
+                        let definition = game(&selected.game_key)?;
+                        marduk_platform::steam::save_document_roots(
+                            selected.steamapps.as_deref(),
+                            definition.steam_app_id,
+                            definition.target == marduk_games::GameTarget::Windows,
+                        )
+                    }
+                };
+            native = native.or(derived_native);
+            prefix = prefix.or(derived_prefix);
+        }
         let manual = scope.manual.as_deref().map(PathBuf::from);
         let profile_ref = SaveProfileRef {
             id: &scope.profile_id,

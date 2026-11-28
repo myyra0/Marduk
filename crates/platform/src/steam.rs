@@ -206,6 +206,60 @@ pub fn plugin_settings_path(
     Some(plugins)
 }
 
+/// The Documents roots a host offers for one reviewed installation.
+///
+/// Returns `(native, prefix)`. On Linux a Windows target with a recorded
+/// `steamapps` library reads the game's Proton prefix Documents and has no host
+/// native root; every other route resolves the host's own Documents folder and
+/// no prefix. Nothing is created, and a root the host cannot name stays `None`.
+pub fn save_document_roots(
+    steamapps: Option<&Path>,
+    app_id: u32,
+    windows_target: bool,
+) -> (Option<PathBuf>, Option<PathBuf>) {
+    platform_documents(steamapps, app_id, windows_target)
+}
+
+#[cfg(target_os = "linux")]
+fn platform_documents(
+    steamapps: Option<&Path>,
+    app_id: u32,
+    windows_target: bool,
+) -> (Option<PathBuf>, Option<PathBuf>) {
+    if windows_target && let Some(steamapps) = steamapps {
+        let user = steamapps
+            .join("compatdata")
+            .join(app_id.to_string())
+            .join("pfx/drive_c/users/steamuser");
+        return (None, Some(user.join("Documents")));
+    }
+    let native = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .filter(|home| home.is_absolute())
+        .map(|home| home.join("Documents"));
+    (native, None)
+}
+
+#[cfg(windows)]
+fn platform_documents(
+    _steamapps: Option<&Path>,
+    _app_id: u32,
+    _windows_target: bool,
+) -> (Option<PathBuf>, Option<PathBuf>) {
+    use windows_sys::Win32::UI::Shell::FOLDERID_Documents;
+
+    (known_folder(&FOLDERID_Documents), None)
+}
+
+#[cfg(not(any(target_os = "linux", windows)))]
+fn platform_documents(
+    _steamapps: Option<&Path>,
+    _app_id: u32,
+    _windows_target: bool,
+) -> (Option<PathBuf>, Option<PathBuf>) {
+    (None, None)
+}
+
 #[cfg(target_os = "linux")]
 fn platform_settings(
     steamapps: &Path,

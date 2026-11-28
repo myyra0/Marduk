@@ -69,6 +69,7 @@ export function SavesScreen({ data }: { data: WorkspaceData }) {
   const [busy, setBusy] = useState(false);
   const locationRequest = useRef(0);
   const entriesRequest = useRef(0);
+  const previewRequest = useRef(0);
 
   const scope = useMemo<SaveScope>(
     () => ({ installationId, profileId, store }),
@@ -87,6 +88,7 @@ export function SavesScreen({ data }: { data: WorkspaceData }) {
     setEntriesLocationId(null);
     setSelectedEntries([]);
     setDestination('');
+    previewRequest.current += 1;
     setReview(null);
     setApplied(null);
     setAlert(null);
@@ -138,6 +140,7 @@ export function SavesScreen({ data }: { data: WorkspaceData }) {
     setEntriesLocationId(null);
     setSelectedEntries([]);
     setDestination('');
+    previewRequest.current += 1;
     setReview(null);
     setApplied(null);
     setAlert(null);
@@ -170,6 +173,7 @@ export function SavesScreen({ data }: { data: WorkspaceData }) {
         ? current.filter((entry) => entry !== relative)
         : [...current, relative],
     );
+    previewRequest.current += 1;
     setReview(null);
     setApplied(null);
     setAlert(null);
@@ -180,6 +184,7 @@ export function SavesScreen({ data }: { data: WorkspaceData }) {
     if (next === 'remove') {
       setDestination('');
     }
+    previewRequest.current += 1;
     setReview(null);
     setApplied(null);
     setAlert(null);
@@ -202,13 +207,21 @@ export function SavesScreen({ data }: { data: WorkspaceData }) {
       },
       ...(kind === 'remove' ? {} : { destination }),
     }));
+    const request = previewRequest.current + 1;
+    previewRequest.current = request;
     setBusy(true);
     setAlert(null);
     setApplied(null);
     try {
       const view = await read(scope, changes);
+      if (previewRequest.current !== request) {
+        return;
+      }
       setReview(view);
     } catch (error) {
+      if (previewRequest.current !== request) {
+        return;
+      }
       setReview(null);
       const code = codeOf(error);
       setAlert(code === null ? messageOf(error) : `${code}: ${messageOf(error)}`);
@@ -222,14 +235,16 @@ export function SavesScreen({ data }: { data: WorkspaceData }) {
     if (write === undefined || review === null) {
       return;
     }
+    previewRequest.current += 1;
     setBusy(true);
     setAlert(null);
     try {
       const result = await write(review.installationId, review.planId);
       setApplied(result);
-      setReview(null);
+      if (result.entries.every((entry) => entry.status === 'applied')) {
+        setReview(null);
+      }
     } catch (error) {
-      setReview(null);
       const code = codeOf(error);
       setAlert(code === null ? messageOf(error) : `${code}: ${messageOf(error)}`);
     } finally {
@@ -259,6 +274,7 @@ export function SavesScreen({ data }: { data: WorkspaceData }) {
               className="select"
               aria-label="Store"
               value={store}
+              disabled={busy}
               onChange={(event) => setStore(event.target.value as SaveStore)}
             >
               {SAVE_STORES.map((option) => (
@@ -271,6 +287,7 @@ export function SavesScreen({ data }: { data: WorkspaceData }) {
           <button
             type="button"
             className="btn"
+            disabled={busy}
             onClick={() => setReload((current) => current + 1)}
           >
             Refresh save locations
@@ -279,11 +296,8 @@ export function SavesScreen({ data }: { data: WorkspaceData }) {
       </div>
 
       {alert !== null && (
-        <div className="empty" role="alert" style={{ borderColor: 'var(--danger)' }}>
+        <div className="empty" role="alert" style={{ borderColor: 'var(--error)' }}>
           <p>{alert}</p>
-          <p className="caption">
-            Nothing was written. Refresh the reviewed locations, then review again.
-          </p>
         </div>
       )}
 
@@ -318,6 +332,7 @@ export function SavesScreen({ data }: { data: WorkspaceData }) {
                 type="button"
                 className="list-row"
                 aria-pressed={selected}
+                disabled={busy}
                 onClick={() => void chooseLocation(location)}
                 style={{
                   display: 'flex',
@@ -374,6 +389,7 @@ export function SavesScreen({ data }: { data: WorkspaceData }) {
                     type="checkbox"
                     aria-label={`Select ${entry.relative}`}
                     checked={selectedEntries.includes(entry.relative)}
+                    disabled={busy}
                     onChange={() => toggleEntry(entry.relative)}
                   />
                   <span className="mono">{entry.relative}</span>
@@ -395,7 +411,7 @@ export function SavesScreen({ data }: { data: WorkspaceData }) {
                 name="save-change-kind"
                 value={option}
                 checked={kind === option}
-                disabled={!live}
+                disabled={!live || busy}
                 onChange={() => chooseKind(option)}
               />
               {option.charAt(0).toUpperCase() + option.slice(1)}
@@ -409,9 +425,10 @@ export function SavesScreen({ data }: { data: WorkspaceData }) {
               className="select"
               aria-label="Destination location"
               value={destination}
-              disabled={!live}
+              disabled={!live || busy}
               onChange={(event) => {
                 setDestination(event.target.value);
+                previewRequest.current += 1;
                 setReview(null);
                 setApplied(null);
                 setAlert(null);
