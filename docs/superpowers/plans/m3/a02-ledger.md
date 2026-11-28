@@ -5,7 +5,7 @@ Progress, rulings and residuals only. Proof lives in the frozen tests.
 | Task | Status | Predecessor | Oracle | Worker | Verification |
 |---|---|---|---|---|---|
 | A02.1 framing | Accepted at `17c143e` (`1717773` freeze, `0af2c46` serve, `17c143e` bounds clarification) | — | `crates/cli/tests/headless.rs` sha256 `08539846…` | `opencode-go/deepseek-v4.1-flash#high` | `--test headless` 6 green; `cargo fmt` clean |
-| A02.2 end-to-end | Implemented, review pending | A02.1 accepted | `crates/cli/tests/stdio.rs` sha256 `26c87b78…`; `crates/cli/tests/support/mod.rs` sha256 `e01e0331…` | `opencode-go/deepseek-v4.1-flash#high` | `--test stdio` 8 green; `--test headless` 6 green; `--test workflow` 20 green; `--test recovery_route` 8 green / 2 ignored; `--test native_deployment` 11 green with `--ignored` on the `/tmp/opencode` lane; full `cargo test --locked --no-fail-fast` green; `cargo fmt --all -- --check` clean |
+| A02.2 end-to-end | Accepted at `5722074` (final Sol review no blockers; DeepSeek phase reviews accepted) | A02.1 accepted | `crates/cli/tests/stdio.rs` sha256 `26c87b78…`; `crates/cli/tests/support/mod.rs` sha256 `e01e0331…` | `opencode-go/deepseek-v4.1-flash#high` | `--test stdio` 7 green + 2 qualified-ignored; `--test headless` 7 green; `--test workflow` 20 green; `--test recovery_route` 8 green / 2 ignored; `--test native_deployment` 11 green with `--ignored` on the `/tmp/opencode` lane; full `cargo test --locked --no-fail-fast` green; `cargo fmt --all -- --check` clean |
 
 The A02.1 serving surface is already committed, so the end-to-end witnesses
 mostly confirm it rather than exercising a stub. The one red case is the
