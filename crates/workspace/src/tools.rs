@@ -15,7 +15,6 @@
 //! `marduk_games::tools::xedit`.
 
 use std::fs;
-use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
 use marduk_core::ids::{ProfileId, ProfileRevision};
@@ -25,11 +24,10 @@ use marduk_games::tools::xedit;
 use marduk_platform::process::{ToolRun, ToolRunError, run_tool};
 use marduk_storage::operation_journal::SelectedInstallation;
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 
 use super::{
     Code, WireError, Workspace, decimal, game, hex, import_error, join_relative, parse_id,
-    parse_revision,
+    parse_revision, text,
 };
 
 /// The complete reviewed environment. Nothing is inherited and no client value
@@ -326,7 +324,7 @@ impl Workspace {
         marduk_platform::open_private_directory(&stored.staging_data)
             .map_err(|_| WireError::new(Code::Io))?;
         if let Err(error) = stage_marker(&stored, &marker_path) {
-            let _ = fs::remove_dir_all(&stored.staging_root);
+            let _ = super::outputs::remove_stage(&stored.staging_root);
             return Err(error);
         }
 
@@ -355,7 +353,7 @@ impl Workspace {
                         | ToolRunError::ProgramMissing
                         | ToolRunError::Spawn
                 ) {
-                    remove_staging(&stored.staging_root);
+                    super::outputs::remove_stage(&stored.staging_root);
                 }
                 return Err(tool_run_error(error));
             }
@@ -367,7 +365,7 @@ impl Workspace {
             return Err(WireError::new(Code::ToolFailed));
         }
         if exit.code != Some(0) {
-            remove_staging(&stored.staging_root);
+            super::outputs::remove_stage(&stored.staging_root);
             return Err(WireError::new(Code::ToolFailed));
         }
 
@@ -382,7 +380,7 @@ impl Workspace {
         let artifact_live = match artifact_live {
             Ok(live) => live,
             Err(error) => {
-                remove_staging(&stored.staging_root);
+                super::outputs::remove_stage(&stored.staging_root);
                 return Err(error);
             }
         };
@@ -408,10 +406,10 @@ impl Workspace {
                 )
             })
         {
-            remove_staging(&stored.staging_root);
+            super::outputs::remove_stage(&stored.staging_root);
             return Err(error);
         }
-        let staging_removed = remove_staging(&stored.staging_root);
+        let staging_removed = super::outputs::remove_stage(&stored.staging_root);
 
         Ok(ToolApplied {
             plan_id: stored.plan.plan_id,
@@ -447,56 +445,18 @@ fn stage_marker(stored: &ToolRunPlan, marker_path: &Path) -> Result<(), WireErro
     if parent != stored.staging_data {
         super::outputs::ensure_parent(&stored.staging_data, parent)?;
     }
-    let (len, sha256) = match copy_marker(marker_path, &staged) {
-        Ok(copied) => copied,
-        Err(error) => {
-            let _ = fs::remove_file(&staged);
-            return Err(error);
+    super::outputs::stage_copy(
+        marker_path,
+        &staged,
+        stored.marker_len,
+        &stored.marker_sha256,
+    )
+    .map_err(|error| match error {
+        super::outputs::StageCopyError::Source | super::outputs::StageCopyError::Mismatch => {
+            WireError::new(Code::StalePlan)
         }
-    };
-    if len != stored.marker_len || sha256 != stored.marker_sha256 {
-        let _ = fs::remove_file(&staged);
-        return Err(WireError::new(Code::StalePlan));
-    }
-    Ok(())
-}
-
-fn copy_marker(source: &Path, destination: &Path) -> Result<(u64, [u8; 32]), WireError> {
-    let mut input = fs::File::open(source).map_err(|_| WireError::new(Code::StalePlan))?;
-    let mut output = create_staging_file(destination).map_err(|_| WireError::new(Code::Io))?;
-    let mut hasher = Sha256::new();
-    let mut len = 0u64;
-    let mut buffer = [0u8; 64 * 1024];
-    loop {
-        let read = input
-            .read(&mut buffer)
-            .map_err(|_| WireError::new(Code::Io))?;
-        if read == 0 {
-            break;
-        }
-        output
-            .write_all(&buffer[..read])
-            .map_err(|_| WireError::new(Code::Io))?;
-        hasher.update(&buffer[..read]);
-        len += read as u64;
-    }
-    output.flush().map_err(|_| WireError::new(Code::Io))?;
-    Ok((len, hasher.finalize().into()))
-}
-
-fn create_staging_file(path: &Path) -> std::io::Result<fs::File> {
-    let mut options = fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    options.open(path)
-}
-
-fn remove_staging(root: &Path) -> bool {
-    fs::remove_dir_all(root).is_ok()
+        super::outputs::StageCopyError::Io => WireError::new(Code::Io),
+    })
 }
 
 fn tool_run_error(error: ToolRunError) -> WireError {
@@ -598,10 +558,4 @@ fn approved_component(raw: &str) -> Result<String, WireError> {
         return Err(WireError::new(Code::InvalidName));
     }
     Ok(name)
-}
-
-fn text(path: &Path) -> Result<String, WireError> {
-    path.to_str()
-        .map(ToOwned::to_owned)
-        .ok_or_else(|| WireError::new(Code::InvalidPath))
 }

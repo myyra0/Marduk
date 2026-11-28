@@ -13,19 +13,17 @@
 //! `crates/workspace/tests/m3_local_wizard.rs`.
 
 use std::fs;
-use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
 use marduk_core::ids::{ProfileId, ProfileRevision};
 use marduk_core::targets::RootRole;
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 
 use marduk_games::tools::skse64;
 
 use super::{
     Code, Role, WireError, Workspace, decimal, game, hex, import_error, join_relative, parse_id,
-    parse_revision,
+    parse_revision, text,
 };
 
 #[derive(Deserialize)]
@@ -390,14 +388,21 @@ impl Workspace {
             if let Some(parent) = staged.parent() {
                 if parent != staging_root {
                     if let Err(error) = super::outputs::ensure_parent(&staging_root, parent) {
-                        remove_stage(&staging_root);
+                        super::outputs::remove_stage(&staging_root);
                         return Err(error);
                     }
                 }
             }
-            if let Err(error) = copy_staged(&source, &staged, *reviewed) {
-                remove_stage(&staging_root);
-                return Err(error);
+            if let Err(error) =
+                super::outputs::stage_copy(&source, &staged, reviewed.len, &reviewed.sha256)
+            {
+                super::outputs::remove_stage(&staging_root);
+                return Err(match error {
+                    super::outputs::StageCopyError::Source | super::outputs::StageCopyError::Io => {
+                        WireError::new(Code::Io)
+                    }
+                    super::outputs::StageCopyError::Mismatch => WireError::new(Code::StalePlan),
+                });
             }
         }
 
@@ -435,7 +440,7 @@ impl Workspace {
             files.push(stored.plan.files[*index].clone());
         }
 
-        let stage_removed = remove_stage(&staging_root);
+        let stage_removed = super::outputs::remove_stage(&staging_root);
         Ok(LocalWizardApplied {
             plan_id: stored.plan.plan_id,
             wizard: stored.plan.wizard,
@@ -548,49 +553,6 @@ fn observe_artifact(
     Ok(observed)
 }
 
-/// Copy one reviewed supplied file into the app-owned stage as a new 0600
-/// object and verify the copy against the reviewed length and digest.
-fn copy_staged(source: &Path, staged: &Path, reviewed: ArtifactDigest) -> Result<(), WireError> {
-    let mut input = fs::File::open(source).map_err(|_| WireError::new(Code::Io))?;
-    let mut options = fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    let mut output = options.open(staged).map_err(|_| WireError::new(Code::Io))?;
-    let mut hasher = Sha256::new();
-    let mut len = 0u64;
-    let mut buffer = [0u8; 64 * 1024];
-    let result = (|| {
-        loop {
-            let read = input
-                .read(&mut buffer)
-                .map_err(|_| WireError::new(Code::Io))?;
-            if read == 0 {
-                break;
-            }
-            output
-                .write_all(&buffer[..read])
-                .map_err(|_| WireError::new(Code::Io))?;
-            hasher.update(&buffer[..read]);
-            len += read as u64;
-        }
-        output.flush().map_err(|_| WireError::new(Code::Io))
-    })();
-    if let Err(error) = result {
-        let _ = fs::remove_file(staged);
-        return Err(error);
-    }
-    let sha256: [u8; 32] = hasher.finalize().into();
-    if len != reviewed.len || sha256 != reviewed.sha256 {
-        let _ = fs::remove_file(staged);
-        return Err(WireError::new(Code::StalePlan));
-    }
-    Ok(())
-}
-
 /// Undo every published effect in reverse order, then remove the stage. A
 /// target is removed only while it still holds exactly the recorded bytes; an
 /// undo that cannot prove them keeps the verified stage and reports a recovery
@@ -609,23 +571,6 @@ fn rollback(staging_root: &Path, published: &[PublishedEffect], original: WireEr
             return WireError::new(Code::RecoveryConflict);
         }
     }
-    remove_stage(staging_root);
+    super::outputs::remove_stage(staging_root);
     original
-}
-
-/// Remove one app-owned run stage, then its now-empty parent. A no-op keeps no
-/// stage, so callers report the stage as removed when nothing was created.
-fn remove_stage(root: &Path) -> bool {
-    let removed = fs::remove_dir_all(root).is_ok();
-    if let Some(parent) = root.parent() {
-        // Best effort: a concurrent run leaves the parent populated.
-        let _ = fs::remove_dir(parent);
-    }
-    removed
-}
-
-fn text(path: &Path) -> Result<String, WireError> {
-    path.to_str()
-        .map(ToOwned::to_owned)
-        .ok_or_else(|| WireError::new(Code::InvalidPath))
 }

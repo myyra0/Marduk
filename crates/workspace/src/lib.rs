@@ -1136,6 +1136,13 @@ pub(crate) fn join_relative(base: &Path, relative: &str) -> Result<PathBuf, Wire
     Ok(path)
 }
 
+/// One path as its exact wire spelling. A non-UTF-8 path is a typed refusal.
+pub(crate) fn text(path: &Path) -> Result<String, WireError> {
+    path.to_str()
+        .map(ToOwned::to_owned)
+        .ok_or_else(|| WireError::new(Code::InvalidPath))
+}
+
 fn parse_revision(value: &str) -> Result<ProfileRevision, WireError> {
     ProfileRevision::parse_hex(value).ok_or_else(|| WireError::new(Code::InvalidRequest))
 }

@@ -39,14 +39,16 @@ in-memory plan, and returns the published `files`, `noOp`, `artifactKept` and
 ## Supplied artifact admission
 
 The artifact must be an absolute directory. Exactly the regular files declared
-by the reviewed release must exist at the declared artifact-relative paths,
-with no other regular file. A declared path that is a symbolic link or another
-non-regular object is not a supplied file. One absent declared file is
-`MissingPrerequisite`; an unreviewed regular file or a non-regular declared path
-is `InvalidRequest`. A version or distribution outside the reviewed table is
-`InvalidRequest`, never inferred from the supplied names. A supplied file is
-read with external-file observation: exactly one read, and its length and digest
-are reported only if the object is stable across that read.
+by the reviewed release must exist at the declared artifact-relative paths. An
+extra subdirectory is ignored and its contents are never installed; every other
+regular file and every symbolic link is refused. A declared path that is a
+symbolic link or another non-regular object is not a supplied file. One absent
+declared file is `MissingPrerequisite`; an unreviewed regular file or symbolic
+link, or a non-regular declared path, is `InvalidRequest`. A version or
+distribution outside the reviewed table is `InvalidRequest`, never inferred
+from the supplied names. A supplied file is read with external-file
+observation: exactly one read, and its length and digest are reported only if
+the object is stable across that read.
 
 This is an artifact map, not a package identity claim. A same-version artifact
 for another store is a different declared set and is refused; the supplied file
@@ -118,7 +120,8 @@ at Preview, `StalePlan` when it changed after review.
 |---|---|---|
 | Artifact spelling relative, or a malformed path | `InvalidPath` | No plan. |
 | Artifact absent, not a directory, or a declared file absent; game root or Data pair not re-provable | `MissingPrerequisite` | No plan, no download, no substitution. |
-| Unreviewed regular file, non-regular declared entry, or a version/distribution outside the reviewed table, or an unknown wizard token | `InvalidRequest` | No plan. |
+| Unreviewed regular file or symbolic link, non-regular declared entry, a version/distribution outside the reviewed table, or an unknown wizard token | `InvalidRequest` | No plan. |
+| Detected title is not the wizard's reviewed title | `InvalidRequest` | No plan. |
 | Destination occupied by different bytes or a non-regular object at review | `TargetCollision` | No plan, no overwrite. |
 | Plan, selection, profile token, installation/data identity, supplied entry or destination changed | `StalePlan` | No publish. |
 | A publication fails | `Io` | Published effects are rolled back; no partial success. |

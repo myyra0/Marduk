@@ -9,6 +9,7 @@
 //! identity and ownership rules.
 
 use std::fs;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
 use marduk_core::ids::{ProfileId, ProfileRevision};
@@ -17,6 +18,7 @@ use marduk_core::targets::RelativePath;
 use marduk_storage::library::{ModlistEdit, ProfileRowKind};
 use marduk_storage::private_views::{CaptureOutput, PrivateViewRecord};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
 use super::{
     Code, Role, WireError, Workspace, decimal, edit_error, game, hex, import_error, join_relative,
@@ -666,6 +668,74 @@ pub(crate) fn publish_checked(
         return Err(WireError::new(Code::Io));
     }
     Ok(())
+}
+
+/// Why an app-owned stage copy failed.
+pub(crate) enum StageCopyError {
+    /// The reviewed source could not be opened.
+    Source,
+    /// The source, the app-owned copy or its flush failed.
+    Io,
+    /// The copied bytes are not the reviewed length and digest.
+    Mismatch,
+}
+
+/// Copy one reviewed source into a new app-owned file with mode 0600 and verify
+/// the copy against the reviewed length and digest. A failed copy or mismatch
+/// removes the partial file; the source is never removed.
+pub(crate) fn stage_copy(
+    source: &Path,
+    staged: &Path,
+    len: u64,
+    sha256: &[u8; 32],
+) -> Result<(), StageCopyError> {
+    let mut input = fs::File::open(source).map_err(|_| StageCopyError::Source)?;
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut output = options.open(staged).map_err(|_| StageCopyError::Io)?;
+    let mut hasher = Sha256::new();
+    let mut copied = 0u64;
+    let mut buffer = [0u8; 64 * 1024];
+    let result = (|| {
+        loop {
+            let read = input.read(&mut buffer).map_err(|_| StageCopyError::Io)?;
+            if read == 0 {
+                break;
+            }
+            output
+                .write_all(&buffer[..read])
+                .map_err(|_| StageCopyError::Io)?;
+            hasher.update(&buffer[..read]);
+            copied += read as u64;
+        }
+        output.flush().map_err(|_| StageCopyError::Io)
+    })();
+    if let Err(error) = result {
+        let _ = fs::remove_file(staged);
+        return Err(error);
+    }
+    let copied_sha256: [u8; 32] = hasher.finalize().into();
+    if copied != len || copied_sha256 != *sha256 {
+        let _ = fs::remove_file(staged);
+        return Err(StageCopyError::Mismatch);
+    }
+    Ok(())
+}
+
+/// Remove one app-owned run stage, then its now-empty parent. A no-op keeps no
+/// stage, so callers report the stage as removed when nothing was created.
+pub(crate) fn remove_stage(root: &Path) -> bool {
+    let removed = fs::remove_dir_all(root).is_ok();
+    if let Some(parent) = root.parent() {
+        // Best effort: a concurrent run leaves the parent populated.
+        let _ = fs::remove_dir(parent);
+    }
+    removed
 }
 
 /// Create each missing destination parent one component at a time, refusing a
