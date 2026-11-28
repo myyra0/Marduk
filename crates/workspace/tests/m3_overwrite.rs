@@ -507,6 +507,35 @@ fn settings_capture_is_listed_but_not_promoted() {
 }
 
 #[test]
+fn new_output_name_accepts_printable_labels() {
+    let _serial = serial();
+    let mut fixture = Fixture::new();
+    let installation = fixture.setup_steam(&fixture.a.clone());
+    let (revision, _, _) = fixture.base_import();
+    let launch_id = fixture.capture_one(&installation, &revision, false);
+
+    // A new mod's name is a display label, not a path component: non-ASCII
+    // letters and a colon are ordinary printable characters.
+    for name in ["Café Patch", "Half-Life 2: Update"] {
+        let preview = expect_ok(fixture.send(
+            "output_promote_preview",
+            json!({
+                "installationId": installation,
+                "launchId": launch_id,
+                "profileId": "1",
+                "at": revision,
+                "role": "data",
+                "path": "textures/captured.txt",
+                "target": { "kind": "new", "name": name },
+                "conflict": "refuse",
+            }),
+        ));
+        assert_eq!(preview["target"]["kind"], json!("new"), "{name}");
+        assert_eq!(preview["target"]["name"], json!(name), "{name}");
+    }
+}
+
+#[test]
 fn promote_refuses_changed_origin() {
     let _serial = serial();
     let mut fixture = Fixture::new();

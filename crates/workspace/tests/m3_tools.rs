@@ -358,11 +358,16 @@ fn tool_child_outliving_parent_blocks_promotion() {
         "(sleep 1) &\nexit 0",
     );
     let plan = tool.preview(&path, "interactive", "Lingering", "refuse");
+    let staging = plan["stagingData"].as_str().unwrap().to_owned();
     let error = tool.apply_error(&plan);
     assert_eq!(code(&error), "ToolFailed", "{error}");
     assert!(
         !tool.output("Lingering").exists(),
         "a live child keeps its output unpromoted"
+    );
+    assert!(
+        Path::new(&staging).join(ARTIFACT).exists(),
+        "a zero exit still retains the private view while its group is alive"
     );
     assert_eq!(read(&tool.marker()), INPUT);
     // Let the fixture's child exit before the temporary tree is removed.
@@ -440,6 +445,19 @@ fn marker_changed_between_preview_and_apply_is_stale() {
         !tool.output("ChangedMarker").exists(),
         "a changed reviewed marker publishes nothing"
     );
+}
+
+#[test]
+fn setgid_executable_is_a_prerequisite() {
+    let mut tool = Tool::new();
+    let setgid = executable(&tool.fixture.temp.path().join("tools/setgid"), "setgid", "");
+    fs::set_permissions(&setgid, fs::Permissions::from_mode(0o2755)).unwrap();
+    let error = tool.fixture.send(
+        "tool_preview",
+        tool.args(&setgid, "interactive", "Setgid", "refuse"),
+    );
+    assert_eq!(code(&expect_error(error)), "MissingPrerequisite");
+    assert!(!tool.fixture.app.join("generated").exists());
 }
 
 #[test]

@@ -924,3 +924,15 @@ fn filesystem_name(path: &Path) -> Option<String> {
     let end = name.iter().position(|unit| *unit == 0)?;
     String::from_utf16(&name[..end]).ok()
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn observe_external_file_refuses_a_relative_spelling() {
+    // `Cargo.toml` exists relative to the package root, so a resolver would
+    // observe it; the external observation must refuse the spelling instead.
+    let result = marduk_platform::effects::observe_external_file(Path::new("Cargo.toml"));
+    assert!(
+        matches!(result, Err(RootError::TargetUnavailable)),
+        "an external observation must not resolve a relative spelling: {result:?}"
+    );
+}
