@@ -205,10 +205,12 @@ export function ReconfigureDialog({
       setPreview(next);
     } catch (error) {
       const refusal = refusalFrom(error);
-      // A revision mismatch is refused before the backend consumes the handle,
-      // so Refresh review can retry it; every other refusal may have consumed
-      // the handle and requires a fresh pick. A mode switch always clears it.
-      if (reviewEpoch.current !== request || refusal.code !== 'StalePlan') {
+      // A revision mismatch and the work-state guard both refuse before the
+      // backend consumes the handle, so a retry can reuse it. Every other
+      // refusal may have consumed the handle and requires a fresh pick. A mode
+      // switch always clears it.
+      const preserved = refusal.code === 'StalePlan' || refusal.code === 'Busy';
+      if (reviewEpoch.current !== request || !preserved) {
         clearSubmitted();
       }
       if (reviewEpoch.current !== request) {

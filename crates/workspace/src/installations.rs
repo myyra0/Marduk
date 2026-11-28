@@ -436,15 +436,17 @@ fn create_destination_root(path: &Path) -> Result<(), WireError> {
         io::ErrorKind::AlreadyExists => WireError::new(Code::TargetCollision),
         _ => WireError::new(Code::Io),
     })?;
-    // A filesystem that widens the requested mode must not expose the copy.
-    // Nothing has been written yet, so the empty root is safe to remove.
+    // The copy promises exactly owner-only access. A filesystem or a
+    // restrictive umask that yields any other mode (a partial `0300`, a
+    // widened `0755`) must not expose or later publish that root. Nothing has
+    // been written yet, so the empty root is safe to remove.
     #[cfg(unix)]
     {
         let actual = fs::symlink_metadata(path).map_err(|_| {
             let _ = fs::remove_dir(path);
             WireError::new(Code::Io)
         })?;
-        if permission_mode(&actual) & 0o077 != 0 {
+        if permission_mode(&actual) != 0o700 {
             let _ = fs::remove_dir(path);
             return Err(WireError::new(Code::UnsupportedTarget));
         }
@@ -820,6 +822,21 @@ impl Workspace {
         if revision != plan.revision {
             return Err(WireError::new(Code::StalePlan));
         }
+        if matches!(&plan.destination, ReconfigureTarget::New { .. }) {
+            // The reviewed root mode is read before the work-state probe
+            // reopens the source, so a widened or unreadable source refuses as
+            // stale instead of surfacing another refusal or a traversal error.
+            let manifest = plan
+                .manifest
+                .as_ref()
+                .ok_or_else(|| WireError::new(Code::StalePlan))?;
+            let current_root_mode = fs::symlink_metadata(&selected.locator)
+                .map(|metadata| permission_mode(&metadata))
+                .map_err(|_| WireError::new(Code::StalePlan))?;
+            if current_root_mode != manifest.root_mode {
+                return Err(WireError::new(Code::StalePlan));
+            }
+        }
         self.reconfigure_work_state(installation_id, &selected)?;
         let game = game(&plan.game_key)?;
 
@@ -843,15 +860,6 @@ impl Workspace {
                     .manifest
                     .as_ref()
                     .ok_or_else(|| WireError::new(Code::StalePlan))?;
-                // The reviewed root mode is part of the plan. Read it before any
-                // bind or traversal so an unreadable or widened source refuses
-                // as stale instead of surfacing a traversal error.
-                let current_root_mode = fs::symlink_metadata(&selected.locator)
-                    .map(|metadata| permission_mode(&metadata))
-                    .map_err(|_| WireError::new(Code::StalePlan))?;
-                if current_root_mode != manifest.root_mode {
-                    return Err(WireError::new(Code::StalePlan));
-                }
                 let source = marduk_platform::bind_installation(&selected.locator, &game.layout)
                     .map_err(root_error)?;
                 if source.identities() != (&selected.installation, &selected.data) {
