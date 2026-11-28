@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 
 import type { Installation } from '../../data/model';
 import { WorkspaceRequestError } from '../../data/transportApi';
@@ -64,8 +64,12 @@ export function ReconfigureDialog({
   const [applied, setApplied] = useState<ReconfigureResult | null>(null);
   const [refusal, setRefusal] = useState<Refusal | null>(null);
   const [busy, setBusy] = useState(false);
+  // Bumped whenever the reviewed destination is abandoned, so a preview that
+  // resolves afterwards cannot re-render a plan for another mode or path.
+  const reviewEpoch = useRef(0);
 
   function invalidateReview() {
+    reviewEpoch.current += 1;
     setPreview(null);
     setApplied(null);
     setRefusal(null);
@@ -133,14 +137,22 @@ export function ReconfigureDialog({
     if (reviewChange === undefined || destination === null || revision === undefined || busy) {
       return;
     }
+    const request = reviewEpoch.current + 1;
+    reviewEpoch.current = request;
     setPreview(null);
     setApplied(null);
     setRefusal(null);
     setBusy(true);
     try {
       const next = await reviewChange(installation.id, revision, destination);
+      if (reviewEpoch.current !== request) {
+        return;
+      }
       setPreview(next);
     } catch (error) {
+      if (reviewEpoch.current !== request) {
+        return;
+      }
       setRefusal(refusalFrom(error));
     } finally {
       setBusy(false);
@@ -169,11 +181,11 @@ export function ReconfigureDialog({
     });
     setBusy(false);
     if (failure !== null) {
-      const refused = refusalFrom(failure);
-      setRefusal(refused);
-      if (refused.code === 'StalePlan') {
-        setPreview(null);
-      }
+      // The backend consumes a plan before validating it, so any refusal
+      // leaves the reviewed plan unusable; offer a fresh review instead.
+      setPreview(null);
+      setApplied(null);
+      setRefusal(refusalFrom(failure));
       return;
     }
     if (next === null || published.current === null) {

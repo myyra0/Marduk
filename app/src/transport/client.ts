@@ -335,8 +335,8 @@ export interface WorkspaceTransport {
   ): Promise<Envelope<SaveChangePreview>>;
   saveChangeApply?(installationId: Id, planId: Id): Promise<Envelope<SaveChangeApplied>>;
   /**
-   * Typed reconfiguration seam; the Tauri bindings (`game_reconfigure_preview`
-   * and `game_reconfigure_apply`) arrive with the UI wiring.
+   * Reconfiguration seam: review one exact destination and apply only the
+   * reviewed plan.
    */
   reconfigurePreview?(
     installationId: Id,
