@@ -652,6 +652,7 @@ fn ids_and_revisions_serialize_as_exact_decimal_strings() {
         modes: marduk_workspace::host_modes(),
         pending: None,
         active_generation_id: Some(large_id.to_owned()),
+        unresolved_launches: Vec::new(),
         deployment: None,
         reconciliation: marduk_workspace::Reconciliation::default(),
     })

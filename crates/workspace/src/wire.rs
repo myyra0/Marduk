@@ -536,9 +536,23 @@ pub struct WorkspaceStatus {
     pub modes: ModeMatrix,
     pub pending: Option<Operation>,
     pub active_generation_id: Option<String>,
+    /// The selected installation's recorded launches that are not fully
+    /// settled, so a client can offer Discard and Cleanup without guessing an
+    /// id. Empty when nothing is outstanding.
+    pub unresolved_launches: Vec<UnresolvedLaunch>,
     /// The owner of a readable marker, or `null` if no owner could be read.
     pub deployment: Option<DeploymentInfo>,
     pub reconciliation: Reconciliation,
+}
+
+/// One recorded launch that still blocks a configuration change. The tokens are
+/// the store's launch and cleanup states, shown but never parsed.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UnresolvedLaunch {
+    pub launch_id: String,
+    pub launch: String,
+    pub cleanup: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

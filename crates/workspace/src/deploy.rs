@@ -26,8 +26,9 @@ use super::settings::full_settings_unsupported;
 use super::{
     Availability, AvailabilitySet, CaptureView, Code, DeploymentInfo, Installation, ModeMatrix,
     Operation, Preview, PreviewFile, PreviewSetting, Progress, ProgressFeed, RestoreResult, Role,
-    Target, WireError, Workspace, WorkspaceStatus, decimal, deploy_error, game, hex, host_modes,
-    host_platform, import_error, label, physical_unsupported, root_error, unsupported_effect,
+    Target, UnresolvedLaunch, WireError, Workspace, WorkspaceStatus, decimal, deploy_error, game,
+    hex, host_modes, host_platform, import_error, label, physical_unsupported, root_error,
+    unsupported_effect,
 };
 
 pub(crate) fn library_routes(resolved: &ResolvedFiles) -> (Vec<TargetFile>, Vec<ReviewedRoute>) {
@@ -191,6 +192,7 @@ impl Workspace {
         };
         let mut pending = None;
         let mut active_generation_id = None;
+        let mut unresolved_launches = Vec::new();
         let mut deployment = None;
         // Client deploy/restore is available only where the recorded pair still
         // reopens, both roots sit on a volume the record proves, and the app and
@@ -229,6 +231,17 @@ impl Workspace {
             });
             active_generation_id = active_generation.map(decimal);
             pending = pending_status.map(operation);
+            unresolved_launches = self
+                .views
+                .unresolved_launches(id)
+                .map_err(deploy_error)?
+                .into_iter()
+                .map(|launch| UnresolvedLaunch {
+                    launch_id: decimal(launch.id),
+                    launch: launch.launch,
+                    cleanup: launch.cleanup,
+                })
+                .collect();
             active_profile_id = self
                 .journal
                 .active_profile(&selected.data)
@@ -289,6 +302,7 @@ impl Workspace {
             modes: host_modes(),
             pending,
             active_generation_id,
+            unresolved_launches,
             deployment,
             reconciliation: self.reconciliation.clone(),
         })

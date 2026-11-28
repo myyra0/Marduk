@@ -62,6 +62,34 @@ fn route() -> ProtonRoute {
 }
 
 #[test]
+fn completed_cleanup_settles_a_recorded_launch() {
+    let dir = tempfile::tempdir().unwrap();
+    {
+        let mut catalog = Catalog::open(dir.path()).unwrap();
+        catalog.proof_seed_installation();
+        catalog.create_profile(1, "Default", &[]).unwrap();
+    }
+    let mut store = PrivateViewStore::open(dir.path()).unwrap();
+    let (id, _, _) = store.create(&record(None), &[]).unwrap();
+
+    let listed = store.unresolved_launches(1).unwrap();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].id, id);
+    assert_eq!(
+        (listed[0].launch.as_str(), listed[0].cleanup.as_str()),
+        ("prepared", "pending")
+    );
+    assert!(store.unresolved_for_installation(1).unwrap());
+
+    store.mark_complete(id).unwrap();
+    assert!(
+        store.unresolved_launches(1).unwrap().is_empty(),
+        "a finished cleanup is settled whatever its earlier launch state"
+    );
+    assert!(!store.unresolved_for_installation(1).unwrap());
+}
+
+#[test]
 fn steam_route_round_trips_through_the_catalog() {
     let dir = tempfile::tempdir().unwrap();
     {

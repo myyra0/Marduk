@@ -373,6 +373,7 @@ impl Workspace {
     ) -> Result<SelectionId, WireError> {
         match purpose {
             Purpose::Archive => self.selections.insert_archive(path),
+            Purpose::Relocate => Ok(self.selections.insert_relocate(path)),
             Purpose::Installation => {
                 // Make the locator absolute but never resolve its links: the
                 // native binder must see and refuse a redirected picker root,
@@ -1686,6 +1687,7 @@ mod wire_fixture {
                 captures: Vec::new(),
             }),
             active_generation_id: Some("9223372036854775804".to_owned()),
+            unresolved_launches: Vec::new(),
             deployment: Some(DeploymentInfo {
                 owner: "/home/user/.local/share/com.marduk.desktop".to_owned(),
             }),

@@ -95,11 +95,10 @@ impl ReconfigureDestinationArgs {
         };
         match (game_dir, selection_id) {
             (Some(path), None) if !path.is_empty() => Ok(Selection::CliPath(PathBuf::from(path))),
-            // A relocation target does not exist yet, so it can never be an
-            // already-bound installation handle.
-            (None, Some(id)) if matches!(self, Self::Rebind { .. }) => {
-                Ok(Selection::Desktop(SelectionId::parse(id)?))
-            }
+            // A rebind names an existing installation, so its handle is bound by
+            // a picker. A relocation target does not exist yet, so its handle
+            // names one absent path and binds no identity.
+            (None, Some(id)) => Ok(Selection::Desktop(SelectionId::parse(id)?)),
             _ => Err(WireError::new(Code::InvalidRequest)),
         }
     }
@@ -153,12 +152,16 @@ struct ManifestEntry {
     key: String,
     len: u64,
     sha256: [u8; 32],
+    /// The reviewed permission mode. Zero where the platform has no POSIX
+    /// modes; the copy still relies on the platform's own metadata copy.
+    mode: u32,
 }
 
 #[derive(Clone, PartialEq, Eq)]
 struct ManifestDirectory {
     relative: PathBuf,
     key: String,
+    mode: u32,
 }
 
 impl ReviewedManifest {
@@ -312,6 +315,7 @@ fn collect_manifest(
             directories.push(ManifestDirectory {
                 relative: relative.clone(),
                 key,
+                mode: permission_mode(&metadata),
             });
             collect_manifest(&relative, &path, entries, directories)?;
         } else if metadata.is_file() {
@@ -321,6 +325,7 @@ fn collect_manifest(
                 key,
                 len,
                 sha256,
+                mode: permission_mode(&metadata),
             });
         } else {
             return Err(WireError::new(Code::UnsupportedTarget));
@@ -366,26 +371,92 @@ fn manifest_digest(entries: &[ManifestEntry], directories: &[ManifestDirectory])
         hasher.update(entry.key.as_bytes());
         hasher.update(entry.len.to_le_bytes());
         hasher.update(entry.sha256);
+        hasher.update(entry.mode.to_le_bytes());
     }
     for directory in directories {
         hasher.update([b'd']);
         hasher.update((directory.key.len() as u64).to_le_bytes());
         hasher.update(directory.key.as_bytes());
+        hasher.update(directory.mode.to_le_bytes());
     }
     hasher.finalize().into()
 }
 
+/// The permission bits a relocation must reproduce. Windows has no POSIX
+/// modes; its file metadata copy lives in [`marduk_platform::effects::copy_file`],
+/// and directories keep the platform defaults.
+#[cfg(unix)]
+fn permission_mode(metadata: &fs::Metadata) -> u32 {
+    use std::os::unix::fs::MetadataExt;
+    metadata.mode() & 0o7777
+}
+
+#[cfg(not(unix))]
+fn permission_mode(_metadata: &fs::Metadata) -> u32 {
+    0
+}
+
+/// Set an exact mode on a directory the copy owns. A mode the filesystem
+/// refuses is an unrepresentable reviewed tree, never a widened destination.
+#[cfg(unix)]
+fn set_directory_mode(path: &Path, mode: u32) -> Result<(), WireError> {
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(path, fs::Permissions::from_mode(mode))
+        .map_err(|_| WireError::new(Code::UnsupportedTarget))
+}
+
+#[cfg(not(unix))]
+fn set_directory_mode(_path: &Path, _mode: u32) -> Result<(), WireError> {
+    Ok(())
+}
+
+/// Best-effort removal of a destination this call created and never adopted.
+/// Owner write and search are restored first, because the reviewed modes may
+/// have made a directory read-only; a failure is ignored and leaves the
+/// unadopted tree for the next collision check.
+fn remove_unadopted_tree(path: &Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fn make_owner_writable(path: &Path) {
+            let Ok(metadata) = fs::symlink_metadata(path) else {
+                return;
+            };
+            if !metadata.is_dir() {
+                return;
+            }
+            let mode = metadata.permissions().mode() & 0o7777;
+            let _ = fs::set_permissions(path, fs::Permissions::from_mode(mode | 0o700));
+            if let Ok(children) = fs::read_dir(path) {
+                for child in children.flatten() {
+                    make_owner_writable(&child.path());
+                }
+            }
+        }
+        make_owner_writable(path);
+    }
+    let _ = fs::remove_dir_all(path);
+}
+
 /// Copy one reviewed file at a time without following links, then prove the
-/// destination tree is exactly the reviewed manifest. A failure leaves the
-/// partial destination unadopted and the source untouched.
+/// destination tree is exactly the reviewed manifest. Directory modes are
+/// applied after the files exist, deepest first, because a reviewed directory
+/// may be read-only. The root mode is reproduced too, and a tree whose modes
+/// cannot be reproduced is refused. A failure leaves the partial destination
+/// unadopted and the source untouched.
 fn copy_reviewed_tree(
     source: &Path,
     destination: &Path,
     manifest: &ReviewedManifest,
 ) -> Result<(), WireError> {
+    let root_mode =
+        permission_mode(&fs::symlink_metadata(source).map_err(|_| WireError::new(Code::Io))?);
     for directory in &manifest.directories {
-        fs::create_dir_all(destination.join(&directory.relative))
-            .map_err(|_| WireError::new(Code::Io))?;
+        let path = destination.join(&directory.relative);
+        fs::create_dir_all(&path).map_err(|_| WireError::new(Code::Io))?;
+        // Keep the owner able to place the remaining entries; the reviewed mode
+        // is applied once the tree is complete.
+        set_directory_mode(&path, directory.mode | 0o700)?;
     }
     for entry in &manifest.entries {
         let from = source.join(&entry.relative);
@@ -395,8 +466,19 @@ fn copy_reviewed_tree(
             return Err(WireError::new(Code::StalePlan));
         }
     }
+    for directory in manifest.directories.iter().rev() {
+        set_directory_mode(&destination.join(&directory.relative), directory.mode)?;
+    }
+    set_directory_mode(destination, root_mode)?;
+    // The manifest equality is the mode proof: every directory and file mode
+    // was read from the destination and compared with the reviewed one.
     if reviewed_manifest(destination)? != *manifest {
         return Err(WireError::new(Code::StalePlan));
+    }
+    if permission_mode(&fs::symlink_metadata(destination).map_err(|_| WireError::new(Code::Io))?)
+        != root_mode
+    {
+        return Err(WireError::new(Code::UnsupportedTarget));
     }
     sync_tree(destination)?;
     Ok(())
@@ -429,7 +511,9 @@ impl Workspace {
             Selection::CliPath(path) => (path, None),
             Selection::Desktop(id) => match self.selections.take(id, Purpose::Installation)? {
                 Source::Installation(picked) => (picked.path.clone(), Some(picked)),
-                Source::Archive(_) => return Err(WireError::new(Code::InvalidRequest)),
+                Source::Archive(_) | Source::Relocate(_) => {
+                    return Err(WireError::new(Code::InvalidRequest));
+                }
             },
         };
         if path.as_os_str().is_empty() {
@@ -624,8 +708,12 @@ impl Workspace {
                 )
             }
             ReconfigureKind::Relocate => {
-                let Selection::CliPath(path) = selection else {
-                    return Err(WireError::new(Code::InvalidRequest));
+                let path = match selection {
+                    Selection::CliPath(path) => path,
+                    Selection::Desktop(id) => match self.selections.take(id, Purpose::Relocate)? {
+                        Source::Relocate(path) => path,
+                        _ => return Err(WireError::new(Code::InvalidRequest)),
+                    },
                 };
                 // A copied root no longer matches Steam's appmanifest, so a
                 // Steam-managed installation is rebound (same physical root)
@@ -744,7 +832,12 @@ impl Workspace {
                     io::ErrorKind::AlreadyExists => WireError::new(Code::TargetCollision),
                     _ => WireError::new(Code::Io),
                 })?;
-                copy_reviewed_tree(&selected.locator, locator, manifest)?;
+                // A refusal after the destination exists must not leave an
+                // unadopted tree behind; the reviewed source is untouched.
+                if let Err(error) = copy_reviewed_tree(&selected.locator, locator, manifest) {
+                    remove_unadopted_tree(locator);
+                    return Err(error);
+                }
                 // Persist the new directory entry in its parent before the one
                 // owning pointer can name it.
                 marduk_platform::effects::sync_directory(parent_path)
@@ -854,7 +947,9 @@ impl Workspace {
                     self.marker_owner(&binding)?;
                     (picked.path, picked.installation, picked.data, None)
                 }
-                Source::Archive(_) => return Err(WireError::new(Code::InvalidRequest)),
+                Source::Archive(_) | Source::Relocate(_) => {
+                    return Err(WireError::new(Code::InvalidRequest));
+                }
             },
         };
         if installation != selected.installation || data != selected.data {
@@ -930,7 +1025,9 @@ impl Workspace {
             }
             Selection::Desktop(id) => match self.selections.take(id, Purpose::Archive)? {
                 Source::Archive(file) => file,
-                Source::Installation(_) => return Err(WireError::new(Code::InvalidRequest)),
+                Source::Installation(_) | Source::Relocate(_) => {
+                    return Err(WireError::new(Code::InvalidRequest));
+                }
             },
         };
         let plan = BeginImport {
@@ -983,7 +1080,9 @@ impl Workspace {
             }
             Selection::Desktop(id) => match self.selections.take(id, Purpose::Archive)? {
                 Source::Archive(file) => file,
-                Source::Installation(_) => return Err(WireError::new(Code::InvalidRequest)),
+                Source::Installation(_) | Source::Relocate(_) => {
+                    return Err(WireError::new(Code::InvalidRequest));
+                }
             },
         };
         let plan = BeginImport {

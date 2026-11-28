@@ -357,7 +357,7 @@ const REFUSED_EXECUTABLE_NAMES: &[&str] = &[
 
 fn parse_document(bytes: &[u8]) -> Result<GameDefinitionDocument, DefinitionError> {
     // Field-name classification relies on this exact text, hence the pinned serde_json = 1.0.154 in Cargo.toml.
-    serde_json::from_slice(bytes).map_err(|error| {
+    let document: GameDefinitionDocument = serde_json::from_slice(bytes).map_err(|error| {
         let message = error.to_string();
         let Some(rest) = message.strip_prefix("unknown field `") else {
             return DefinitionError::InvalidDocument;
@@ -375,7 +375,28 @@ fn parse_document(bytes: &[u8]) -> Result<GameDefinitionDocument, DefinitionErro
         } else {
             DefinitionError::UnknownField
         }
-    })
+    })?;
+    require_object_records(bytes)?;
+    Ok(document)
+}
+
+/// Serde's derived struct visitor also accepts a positional sequence, so a
+/// fully populated JSON array can imitate a record. The document is only valid
+/// as a named-field object at the root and for every nested record.
+fn require_object_records(bytes: &[u8]) -> Result<(), DefinitionError> {
+    let value: serde_json::Value =
+        serde_json::from_slice(bytes).map_err(|_| DefinitionError::InvalidDocument)?;
+    let root = value.as_object().ok_or(DefinitionError::InvalidDocument)?;
+    for field in ["stores", "roles", "routing", "blacklist"] {
+        let Some(records) = root.get(field) else {
+            continue;
+        };
+        let records = records.as_array().ok_or(DefinitionError::InvalidDocument)?;
+        if records.iter().any(|record| !record.is_object()) {
+            return Err(DefinitionError::InvalidDocument);
+        }
+    }
+    Ok(())
 }
 
 fn is_absolute_path(value: &str) -> bool {

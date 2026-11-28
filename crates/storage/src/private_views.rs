@@ -226,6 +226,14 @@ pub struct PrivateViewRecord {
     pub captured: bool,
 }
 
+/// One recorded launch that is not fully settled, as the store reports it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UnresolvedLaunch {
+    pub id: u64,
+    pub launch: String,
+    pub cleanup: String,
+}
+
 pub struct PrivateViewStore {
     root: PathBuf,
     _root_handle: File,
@@ -599,7 +607,8 @@ impl PrivateViewStore {
     ///
     /// A prepared view, a running or capture-failed launch, an in-flight spawn
     /// and a pending/blocked cleanup all name work that must finish before the
-    /// recorded roots may change.
+    /// recorded roots may change. A completed cleanup is settled whatever its
+    /// earlier launch state, so finishing or discarding a launch clears it.
     pub fn unresolved_for_installation(
         &mut self,
         installation_id: u64,
@@ -608,7 +617,7 @@ impl PrivateViewStore {
         let unresolved: bool = read
             .query_row(
                 "SELECT EXISTS(SELECT 1 FROM private_views \
-                 WHERE installation_id = ?1 AND ( \
+                 WHERE installation_id = ?1 AND cleanup_state != 'complete' AND ( \
                    launch_state IN ('prepared', 'running', 'capture_failed') \
                    OR spawn_state = 'spawning' \
                    OR cleanup_state IN ('pending', 'blocked')))",
@@ -618,6 +627,43 @@ impl PrivateViewStore {
             .map_err(|_| DeployError::Io)?;
         read.commit().map_err(|_| DeployError::Io)?;
         Ok(unresolved)
+    }
+
+    /// Every recorded launch of this installation that is not fully settled,
+    /// in id order. This is a read: it never reconciles or writes a record.
+    pub fn unresolved_launches(
+        &mut self,
+        installation_id: u64,
+    ) -> Result<Vec<UnresolvedLaunch>, DeployError> {
+        let read = self.connection.transaction().map_err(|_| DeployError::Io)?;
+        let mut statement = read
+            .prepare(
+                "SELECT id, launch_state, cleanup_state FROM private_views \
+                 WHERE installation_id = ?1 AND cleanup_state != 'complete' AND ( \
+                   launch_state IN ('prepared', 'running', 'capture_failed') \
+                   OR spawn_state = 'spawning' \
+                   OR cleanup_state IN ('pending', 'blocked')) \
+                 ORDER BY id",
+            )
+            .map_err(|_| DeployError::Io)?;
+        let rows = statement
+            .query_map([sql_id(installation_id)?], |row| {
+                let id: i64 = row.get(0)?;
+                Ok((id, row.get::<_, String>(1)?, row.get::<_, String>(2)?))
+            })
+            .map_err(|_| DeployError::Io)?;
+        let mut launches = Vec::new();
+        for row in rows {
+            let (id, launch, cleanup) = row.map_err(|_| DeployError::Io)?;
+            launches.push(UnresolvedLaunch {
+                id: positive(id)?,
+                launch,
+                cleanup,
+            });
+        }
+        drop(statement);
+        read.commit().map_err(|_| DeployError::Io)?;
+        Ok(launches)
     }
 
     pub fn get(&mut self, id: u64) -> Result<Option<PrivateViewRecord>, DeployError> {

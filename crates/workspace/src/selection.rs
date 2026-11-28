@@ -1,11 +1,13 @@
-//! One-use selections for setup and import.
+//! One-use selections for setup, import and relocation.
 //!
 //! The CLI names a path directly; the desktop shell only ever sees the opaque
 //! [`SelectionId`] minted here. The owning module resolves the handle, so a
 //! renderer can never supply a path, replay a handle or reuse one across
 //! operations. Archive picks are opened immediately and consumed as a file
 //! descriptor; installation picks keep their absolute spelling, so the native
-//! binder sees any redirected link instead of validating its target.
+//! binder sees any redirected link instead of validating its target; a
+//! relocation pick names a destination that does not exist yet, so it binds no
+//! identity.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -22,6 +24,7 @@ use crate::{Code, WireError};
 pub enum Purpose {
     Installation,
     Archive,
+    Relocate,
 }
 
 /// Trusted process-local handle. Only its decimal form crosses the IPC.
@@ -72,6 +75,7 @@ pub(crate) struct PickedInstallation {
 pub(crate) enum Source {
     Installation(PickedInstallation),
     Archive(File),
+    Relocate(PathBuf),
 }
 
 /// Bounds process memory if a client keeps opening pickers without consuming.
@@ -134,6 +138,10 @@ impl SelectionStore {
                 steamapps,
             }),
         ))
+    }
+
+    pub(crate) fn insert_relocate(&mut self, path: PathBuf) -> SelectionId {
+        self.insert(Purpose::Relocate, Source::Relocate(path))
     }
 
     fn insert(&mut self, purpose: Purpose, source: Source) -> SelectionId {
@@ -200,7 +208,7 @@ mod tests {
                 assert_eq!(picked.path, std::path::absolute(&game).unwrap());
                 assert_eq!((picked.installation, picked.data), (root(1), root(2)));
             }
-            Source::Archive(_) => panic!("wrong source kind"),
+            Source::Archive(_) | Source::Relocate(_) => panic!("wrong source kind"),
         }
         assert_eq!(
             store.take(id, Purpose::Installation).unwrap_err(),
