@@ -669,14 +669,16 @@ describe('installation reconfiguration', () => {
   });
 
   it('failed_review_consumes_the_picker_handle', async () => {
-    const { user, dialog, calls } = await renderReconfigure({ previewErrors: ['Busy'] });
+    const { user, dialog, calls } = await renderReconfigure({
+      previewErrors: ['TargetCollision'],
+    });
     const owner = within(dialog);
 
     await user.click(owner.getByRole('button', { name: 'Choose existing folder' }));
     await user.click(owner.getByRole('button', { name: 'Review change' }));
 
     const alert = await owner.findByRole('alert');
-    expect(alert).toHaveTextContent('Busy');
+    expect(alert).toHaveTextContent('TargetCollision');
     // The refused review consumed the submitted one-use handle.
     expect(owner.getByRole('button', { name: 'Review change' })).toBeDisabled();
     expect(calls.filter(([command]) => command === 'game_reconfigure_preview')).toHaveLength(1);
@@ -701,6 +703,26 @@ describe('installation reconfiguration', () => {
       ]),
     );
     await owner.findByRole('region', { name: /location changed/i });
+    expect(calls.filter(([command]) => command === 'game_reconfigure_preview')).toHaveLength(2);
+  });
+
+  it('busy_review_preserves_the_picker_handle', async () => {
+    const { user, dialog, calls } = await renderReconfigure({ previewErrors: ['Busy'] });
+    const owner = within(dialog);
+
+    await user.click(owner.getByRole('button', { name: 'Choose existing folder' }));
+    await user.click(owner.getByRole('button', { name: 'Review change' }));
+
+    const alert = await owner.findByRole('alert');
+    expect(alert).toHaveTextContent('Busy');
+    // The work-state guard refuses before the backend consumes the handle, so
+    // the same pick can be reviewed again.
+    expect(owner.getByRole('button', { name: 'Review change' })).toBeEnabled();
+    await user.click(owner.getByRole('button', { name: 'Review change' }));
+
+    const plan = await owner.findByRole('region', { name: /location change review/i });
+    expect(plan).toHaveTextContent(PICKED_LABEL);
+    expect(calls.filter(([command]) => command === 'pick_installation')).toHaveLength(1);
     expect(calls.filter(([command]) => command === 'game_reconfigure_preview')).toHaveLength(2);
   });
 

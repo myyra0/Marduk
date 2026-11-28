@@ -296,6 +296,58 @@ fn root_mode_change_after_preview_is_stale() {
 }
 
 #[test]
+fn root_mode_change_refuses_before_the_work_state_probe() {
+    let mut suite = Suite::new();
+    let source = game_at(&suite.temp.path().join("first"));
+    let id = suite.setup(&source);
+    let before = suite.revision(&id);
+
+    let destination = suite.temp.path().join("relocated");
+    let preview = expect_ok(suite.preview(&id, &before, relocate(&destination)));
+
+    // Work state and the reviewed root mode both change after the review. The
+    // root mode is part of the plan and refuses as stale before the work-state
+    // probe reopens the source and names the foreign marker.
+    let foreign = suite.temp.path().join("foreign-app");
+    bind_installation(&source, &LAYOUT)
+        .unwrap()
+        .claim_deployment(Catalog::open(&foreign).unwrap().id(), &foreign)
+        .unwrap();
+    fs::set_permissions(&source, fs::Permissions::from_mode(0o750)).unwrap();
+
+    let error = support::expect_error(suite.apply(&id, &plan_id(&preview)));
+    assert_eq!(code(&error), "StalePlan", "{error}");
+    assert!(
+        !destination.exists(),
+        "a stale review publishes no destination"
+    );
+    assert_eq!(suite.revision(&id), before, "the record did not move");
+}
+
+#[test]
+fn relocation_refuses_a_destination_root_that_is_not_exactly_0700() {
+    let mut suite = Suite::new();
+    let source = game_at(&suite.temp.path().join("first"));
+    let id = suite.setup(&source);
+    let before = suite.revision(&id);
+
+    let destination = suite.temp.path().join("relocated");
+    let preview = expect_ok(suite.preview(&id, &before, relocate(&destination)));
+
+    // A umask that clears owner read leaves the created root at `0300`: still
+    // owner-only, but not the exact mode the copy promises, so it is refused
+    // and removed instead of publishing a root with a different mode.
+    let previous = unsafe { libc::umask(0o400) };
+    let result = suite.apply(&id, &plan_id(&preview));
+    unsafe { libc::umask(previous) };
+
+    let error = support::expect_error(result);
+    assert_eq!(code(&error), "UnsupportedTarget", "{error}");
+    assert!(!destination.exists(), "the non-reviewed root is removed");
+    assert_eq!(suite.revision(&id), before, "the record did not move");
+}
+
+#[test]
 fn unreadable_source_after_preview_is_stale() {
     let mut suite = Suite::new();
     let source = game_at(&suite.temp.path().join("first"));
