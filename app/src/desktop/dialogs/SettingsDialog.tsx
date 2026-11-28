@@ -35,6 +35,21 @@ const SECTIONS: Array<{ id: SettingsSection; label: string }> = [
   { id: 'about', label: 'About' },
 ];
 
+/**
+ * Refusals the workspace raises before it starts publishing an export. The
+ * destination is untouched for these codes; every other apply failure is
+ * uncertain because the write may already have happened.
+ */
+const PRE_WRITE_EXPORT_CODES: ReadonlySet<string> = new Set([
+  'StalePlan',
+  'InvalidRequest',
+  'InvalidPath',
+  'TargetCollision',
+  'TargetUnavailable',
+  'UnsupportedTarget',
+  'MissingPrerequisite',
+]);
+
 const THEMES: Array<{ id: ThemeName; label: string; bg: string; fg: string; accent: string }> = [
   { id: 'light', label: 'Light', bg: '#f4f2ee', fg: '#1c2127', accent: '#b4762f' },
   { id: 'dark', label: 'Dark', bg: '#0f1217', fg: '#e6e9ed', accent: '#c08a4e' },
@@ -112,7 +127,7 @@ export function SettingsDialog({
     });
   }
 
-  function exportRefusal(error: unknown, mayHaveWritten = false): string {
+  function exportRefusal(error: unknown, applyFailed = false): string {
     const remedy =
       error instanceof WorkspaceRequestError
         ? {
@@ -129,7 +144,14 @@ export function SettingsDialog({
       (error instanceof Error
         ? error.message
         : 'The export review could not be completed.');
-    if (mayHaveWritten && error instanceof WorkspaceRequestError && error.code === 'Io') {
+    // Only a refusal known to occur before publication may claim nothing was
+    // written. Anything else (a transport fault, an undecodable reply, an Io
+    // failure, an unknown code) leaves the destination in an uncertain state.
+    const refusedBeforeWrite =
+      error instanceof WorkspaceRequestError &&
+      error.code !== null &&
+      PRE_WRITE_EXPORT_CODES.has(error.code);
+    if (applyFailed && !refusedBeforeWrite) {
       return `${reason} The export may have been written; refresh the destination before trying again.`;
     }
     return `${reason} Nothing was written.`;

@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { createTransportApi } from '../../data/transportApi';
 import { WorkspaceProvider } from '../../data/WorkspaceProvider';
 import { createStubTransport } from '../../test/fixtureTransport';
-import type { WorkspaceTransport } from '../../transport/client';
+import { TransportFault, type WorkspaceTransport } from '../../transport/client';
 import type {
   Code,
   SupportClearResult,
@@ -98,6 +98,7 @@ async function renderSupport(
     destination?: string | null;
     previewRefusal?: Refusal;
     applyRefusal?: Refusal;
+    applyFault?: TransportFault;
     clear?: SupportClearResult;
   } = {},
 ) {
@@ -128,6 +129,9 @@ async function renderSupport(
     },
     async supportExportApply(planId) {
       calls.push(['support_export_apply', { planId }]);
+      if (options.applyFault !== undefined) {
+        throw options.applyFault;
+      }
       if (options.applyRefusal !== undefined) {
         return refuse(options.applyRefusal);
       }
@@ -324,6 +328,28 @@ describe('local support section', () => {
     expect(alert).toHaveTextContent(/refresh/i);
     expect(alert).not.toHaveTextContent(/nothing was written/i);
     expect(screen.queryByRole('region', { name: 'Export review' })).toBeNull();
+  });
+
+  it('undecodable_apply_reply_reports_an_uncertain_export', async () => {
+    const { user, calls } = await renderSupport({
+      applyFault: new TransportFault(
+        'invalid-response',
+        'support_export_apply: refused an invalid response',
+      ),
+    });
+    await createSnapshot(user);
+
+    await user.click(screen.getByRole('button', { name: 'Export snapshot' }));
+    await screen.findByRole('region', { name: 'Export review' });
+    await user.click(screen.getByRole('button', { name: 'Apply export' }));
+
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent(/may have been written/i);
+    expect(alert).toHaveTextContent(/refresh the destination/i);
+    expect(alert).not.toHaveTextContent(/nothing was written/i);
+    expect(calls.filter(([command]) => command === 'support_export_apply')).toHaveLength(1);
+    expect(screen.queryByRole('region', { name: 'Export review' })).toBeNull();
+    expect(snapshotRegion().textContent).toBe(SNAPSHOT_TEXT);
   });
 
   it('drops a stale export plan, keeps the snapshot, and asks for a new review', async () => {
