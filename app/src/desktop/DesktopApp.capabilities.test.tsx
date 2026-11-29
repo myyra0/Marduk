@@ -245,6 +245,40 @@ describe('generic desktop capability cutover', () => {
     expect(installation.queryByText(/replacement\.cfg/)).toBeInTheDocument();
   });
 
+  it('keeps the shell inert so the keyboard cannot leave a pending config bind', async () => {
+    const pending = deferred<unknown>();
+    const { user, paths, calls } = await workspace(config, { pendingApply: pending.promise });
+    const installation = await paths();
+    await user.click(installation.getByRole('button', { name: 'Change config file' }));
+    await waitFor(() => expect(bindReview()).toBeInTheDocument());
+    await user.click(within(bindReview()!).getByRole('button', { name: 'Apply' }));
+
+    const settings = screen.getByRole('dialog', { name: 'Settings' });
+    const downloads = screen.getByRole('button', { name: 'Downloads' });
+    const search = screen.getByRole('textbox', { name: 'Search mods' });
+    expect(downloads.closest('[inert]')).not.toBeNull();
+
+    // Ctrl+K must not reach the search field behind the sheet.
+    await user.keyboard('{Control>}k{/Control}');
+    expect(search).not.toHaveFocus();
+    expect(downloads).not.toHaveFocus();
+
+    // Every control is disabled mid-apply, so Tab must stay on the sheet
+    // rather than reaching Downloads and unmounting the review.
+    for (let step = 0; step < 4; step += 1) {
+      await user.tab();
+      expect(settings.contains(document.activeElement)).toBe(true);
+    }
+    await user.keyboard('{Enter}');
+    expect(screen.getByRole('dialog', { name: 'Settings' })).toBeInTheDocument();
+    expect(within(bindReview()!).getByText(picker.label)).toBeInTheDocument();
+    expect(screen.queryByRole('heading', { name: 'Downloads' })).not.toBeInTheDocument();
+    expect(calls()).toEqual([['pick_game_config'], bindPreview, bindApply]);
+
+    await act(async () => pending.resolve(ok(null)));
+    await waitFor(() => expect(bindReview()).not.toBeInTheDocument());
+  });
+
   it('does not review or apply a cancelled config pick', async () => {
     const { user, paths, calls } = await workspace(config, { cancelPick: true });
     const installation = await paths();

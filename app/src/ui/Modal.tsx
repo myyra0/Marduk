@@ -70,14 +70,22 @@ export function Modal({
         (element) => element.offsetParent !== null,
       );
       if (focusable.length === 0) {
+        // Every control may be disabled mid-write. Keep focus on the sheet so
+        // Tab cannot walk into the shell behind the dialog.
+        event.preventDefault();
+        node.focus();
         return;
       }
+      const active = document.activeElement;
       const firstItem = focusable[0];
       const lastItem = focusable[focusable.length - 1];
-      if (event.shiftKey && document.activeElement === firstItem) {
+      if (!node.contains(active)) {
+        event.preventDefault();
+        (event.shiftKey ? lastItem : firstItem).focus();
+      } else if (event.shiftKey && active === firstItem) {
         event.preventDefault();
         lastItem?.focus();
-      } else if (!event.shiftKey && document.activeElement === lastItem) {
+      } else if (!event.shiftKey && active === lastItem) {
         event.preventDefault();
         firstItem?.focus();
       }

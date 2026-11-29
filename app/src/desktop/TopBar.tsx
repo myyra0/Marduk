@@ -48,9 +48,19 @@ type Props = {
   search: string;
   onSearch: (value: string) => void;
   selectedCount: number;
+  /** A dialog owns the keyboard; no shell shortcut may act behind it. */
+  blocked: boolean;
 };
 
-export function TopBar({ data, actions, served, search, onSearch, selectedCount }: Props) {
+export function TopBar({
+  data,
+  actions,
+  served,
+  search,
+  onSearch,
+  selectedCount,
+  blocked,
+}: Props) {
   const { api, mutate, openFolder, toast } = useWorkspace();
   const searchInput = useRef<HTMLInputElement>(null);
   const installation =
@@ -72,6 +82,9 @@ export function TopBar({ data, actions, served, search, onSearch, selectedCount 
     /Linux/i.test(`${navigator.userAgent} ${navigator.platform}`);
 
   useEffect(() => {
+    if (blocked) {
+      return;
+    }
     const onKey = (event: KeyboardEvent) => {
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
         event.preventDefault();
@@ -81,7 +94,7 @@ export function TopBar({ data, actions, served, search, onSearch, selectedCount 
     };
     document.addEventListener('keydown', onKey);
     return () => document.removeEventListener('keydown', onKey);
-  }, []);
+  }, [blocked]);
 
   function submitSearch(event: FormEvent) {
     event.preventDefault();

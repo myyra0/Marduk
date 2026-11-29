@@ -98,6 +98,12 @@ function DesktopShell() {
   const scopeKey = useRef<string | null>(null);
   const programRemembered = useRef(false);
   const initializedProfile = useRef<string | null>(null);
+  // Any open sheet owns the keyboard and focus; the shell behind it is inert.
+  const modalOpen =
+    dialog !== 'none' ||
+    settingsSection !== null ||
+    playReview !== null ||
+    reconfigureId !== null;
 
   useEffect(() => {
     let live = true;
@@ -440,7 +446,7 @@ function DesktopShell() {
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      if (dialog !== 'none' || settingsSection !== null || playReview !== null) {
+      if (modalOpen) {
         return;
       }
       const target = event.target as HTMLElement;
@@ -500,14 +506,12 @@ function DesktopShell() {
   }, [
     capability?.displayName,
     deploy,
-    dialog,
+    modalOpen,
     openMod,
     play,
-    playReview,
     restore,
     restoreServed,
     selectedIds,
-    settingsSection,
     tabs,
     toast,
   ]);
@@ -553,63 +557,66 @@ function DesktopShell() {
   };
   return (
     <div className="app">
-      <TopBar
-        data={data}
-        actions={actions}
-        served={served}
-        search={search}
-        onSearch={(value) => {
-          setSearch(value);
-          if (value !== '' && view !== 'workspace') {
-            setView('workspace');
-          }
-        }}
-        selectedCount={selectedIds.length}
-      />
+      <div className="app__shell" inert={modalOpen}>
+        <TopBar
+          data={data}
+          actions={actions}
+          served={served}
+          search={search}
+          onSearch={(value) => {
+            setSearch(value);
+            if (value !== '' && view !== 'workspace') {
+              setView('workspace');
+            }
+          }}
+          selectedCount={selectedIds.length}
+          blocked={modalOpen}
+        />
 
-      <div className="app__body">
-        <>
-            {view === 'workspace' && (
-              <Workspace
-                data={data}
-                search={search}
-                onClearSearch={() => setSearch('')}
-                selectedIds={selectedIds}
-                onSelectionChange={setSelectedIds}
-                tabs={tabs}
-                tab={activeTab}
-                onTab={setTab}
-                onToggle={toggle}
-                onReorder={reorder}
-                onOpenInfo={openMod}
-                onContextMenu={(id, x, y) => setContext({ id, x, y })}
-                setSelectedEnabled={setSelectedEnabled}
-                showDetail={paneVisible}
-              />
-            )}
-            {view === 'downloads' && (
-              <DownloadsScreen
-                data={data}
-                onNavigate={navigate}
-                onAddMod={() => setDialog('add-mod')}
-              />
-            )}
-            {view === 'browse' && <BrowseScreen data={data} />}
-            {view === 'collections' && <CollectionsScreen data={data} />}
-            {view === 'profiles' && <ProfilesScreen data={data} />}
-            {view === 'saves' && savesServed && <SavesScreen data={data} />}
-            {view === 'overwrite' && <OverwriteScreen data={data} onNavigate={navigate} />}
-        </>
+        <div className="app__body">
+          <>
+              {view === 'workspace' && (
+                <Workspace
+                  data={data}
+                  search={search}
+                  onClearSearch={() => setSearch('')}
+                  selectedIds={selectedIds}
+                  onSelectionChange={setSelectedIds}
+                  tabs={tabs}
+                  tab={activeTab}
+                  onTab={setTab}
+                  onToggle={toggle}
+                  onReorder={reorder}
+                  onOpenInfo={openMod}
+                  onContextMenu={(id, x, y) => setContext({ id, x, y })}
+                  setSelectedEnabled={setSelectedEnabled}
+                  showDetail={paneVisible}
+                />
+              )}
+              {view === 'downloads' && (
+                <DownloadsScreen
+                  data={data}
+                  onNavigate={navigate}
+                  onAddMod={() => setDialog('add-mod')}
+                />
+              )}
+              {view === 'browse' && <BrowseScreen data={data} />}
+              {view === 'collections' && <CollectionsScreen data={data} />}
+              {view === 'profiles' && <ProfilesScreen data={data} />}
+              {view === 'saves' && savesServed && <SavesScreen data={data} />}
+              {view === 'overwrite' && <OverwriteScreen data={data} onNavigate={navigate} />}
+          </>
+        </div>
+
+        {data.settings.showStatusBar && (
+          <footer className="statusbar">
+            <span className="truncate">
+              {installation?.label ?? 'No installation'},{' '}
+              <span className="mono">{installation?.path ?? '—'}</span>
+            </span>
+          </footer>
+        )}
       </div>
-
-      {data.settings.showStatusBar && (
-        <footer className="statusbar">
-          <span className="truncate">
-            {installation?.label ?? 'No installation'},{' '}
-            <span className="mono">{installation?.path ?? '—'}</span>
-          </span>
-        </footer>
-      )}
 
       {settingsSection !== null && (
         <SettingsDialog
