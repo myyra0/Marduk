@@ -1556,9 +1556,12 @@ fn prepared_dto(prepared: PreparedImport) -> Prepared {
 fn map_import(entries: &[RelativePath]) -> Result<ImportMapping, ImportError> {
     // A recognized installer format is a separate session route. It never
     // becomes a plain import by falling through the layout mapper.
-    if marduk_archive::installers::detect_bain(entries)
+    if marduk_archive::installers::detect_fomod_marker(entries)
         .map_err(|_| ImportError::UnsupportedInstaller)?
         .is_some()
+        || marduk_archive::installers::detect_bain(entries)
+            .map_err(|_| ImportError::UnsupportedInstaller)?
+            .is_some()
     {
         return Err(ImportError::UnsupportedInstaller);
     }

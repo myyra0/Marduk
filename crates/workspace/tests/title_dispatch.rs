@@ -94,6 +94,15 @@ fn recognized_installers_do_not_fall_back_to_plain_import() {
                 Record::file(b"01 Optional/textures/bonus.dds", b"bonus"),
             ]),
         ),
+        (
+            // BAIN ignores the marker and the shared wrapper defeats the layout
+            // mapper, so only the marker check itself can refuse this archive.
+            "wrapped-fomod.zip",
+            ClassicZip::new(&[
+                Record::file(b"Wrapper/fomod/ModuleConfig.xml", b"<config/>"),
+                Record::file(b"README.txt", b"readme"),
+            ]),
+        ),
     ];
     let mut observed = Vec::new();
     for (name, zip) in archives {
@@ -117,6 +126,7 @@ fn recognized_installers_do_not_fall_back_to_plain_import() {
         [
             ("fomod.zip", Some(Code::UnsupportedInstaller)),
             ("bain.zip", Some(Code::UnsupportedInstaller)),
+            ("wrapped-fomod.zip", Some(Code::UnsupportedInstaller)),
         ]
     );
 }
@@ -333,6 +343,8 @@ fn production_does_not_name_builtin_titles_or_import_title_policy() {
         "crates/core/src",
         "crates/platform/src",
         "crates/storage/src",
+        "crates/cli/src",
+        "crates/archive/src",
         "app/src",
         "app/src-tauri",
     ] {
@@ -341,8 +353,15 @@ fn production_does_not_name_builtin_titles_or_import_title_policy() {
         assert!(!files.is_empty(), "nothing scanned under {root}");
         files.sort();
         for file in files {
-            let name = file.strip_prefix(&repo).unwrap().to_str().unwrap();
-            offences.extend(scan(name, &fs::read_to_string(&file).unwrap(), &keys));
+            // `read_dir` yields native separators; every guarded path is a
+            // slash identity, as in the P7 guard.
+            let name = file
+                .strip_prefix(&repo)
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .replace('\\', "/");
+            offences.extend(scan(&name, &fs::read_to_string(&file).unwrap(), &keys));
         }
     }
     assert!(
@@ -369,17 +388,20 @@ use marduk_games::{{features::{{
     openmw as hidden_policy,
 }}}};
 use marduk_games::{key}::bethesda::edit_flag;
-fn dispatch(key: &str) -> bool {{ key == r#"{key}"# || key == {named_constant} }}
+fn dispatch(key: &str) -> bool {{
+    key == r#"{key}"# || key == {named_constant} || key == DEFAULT_GAME_KEY
+}}
 fn canonical() {{ marduk_games::titles::registered_titles(); }}
 "###
     );
     let found = scan("app/src-tauri/src/commands.rs", &rust, &keys);
-    assert_eq!(found.len(), 4, "{found:?}");
+    assert_eq!(found.len(), 5, "{found:?}");
     for (line, text) in [
         (6, "openmw"),
         (8, key),
-        (9, key),
-        (9, named_constant.as_str()),
+        (10, key),
+        (10, named_constant.as_str()),
+        (10, "DEFAULT_GAME_KEY"),
     ] {
         assert!(
             found
@@ -645,6 +667,18 @@ fn builtin_word(word: &str, keys: &[&str]) -> bool {
     })
 }
 
+/// The path-only compatibility default: imports, fallbacks, the constant and
+/// the journal selection that keeps a legacy caller working. A comparison or
+/// any other use of the name is title dispatch, not a default.
+fn compatibility_default(line: &str) -> bool {
+    line.starts_with("use marduk_games")
+        || line.starts_with("const DEFAULT_GAME_KEY")
+        || line.contains("unwrap_or(DEFAULT_GAME_KEY)")
+        || line.contains("scan_installations_for(DEFAULT_GAME_KEY")
+        || line.contains("store_verified_installation(locator, DEFAULT_GAME_KEY")
+        || line.contains("installation, data, DEFAULT_GAME_KEY")
+}
+
 fn scan(path: &str, source: &str, keys: &[&str]) -> Vec<String> {
     let rust = path.ends_with(".rs");
     let lines: Vec<_> = source.lines().collect();
@@ -684,7 +718,10 @@ fn scan(path: &str, source: &str, keys: &[&str]) -> Vec<String> {
                             .any(|segment| matches!(segment.split('.').next(), Some("openmw"))))
                     .then_some("openmw")
                 })
-        } else if policy_path || builtin_word(text, keys) {
+        } else if policy_path
+            || builtin_word(text, keys)
+            || (text == "DEFAULT_GAME_KEY" && !compatibility_default(lines[token.line - 1].trim()))
+        {
             Some(text)
         } else {
             None

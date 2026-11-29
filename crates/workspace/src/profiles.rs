@@ -468,10 +468,20 @@ impl Workspace {
         let record = match plan.kind {
             GroupPlanKind::Create { name, members } => {
                 let selected = self.installation(installation)?;
-                let seed = self.group_loadorder_seed(&selected, &members)?;
-                self.catalog
-                    .create_group_profile_seeded(installation, &name, &members, &seed)
-                    .map_err(import_error)?
+                if matches!(
+                    game(&selected.game_key)?.plugins(),
+                    marduk_games::PluginCapability::PluginsTxt
+                ) {
+                    let seed = self.group_loadorder_seed(&selected, &members)?;
+                    self.catalog
+                        .create_group_profile_seeded(installation, &name, &members, &seed)
+                        .map_err(import_error)?
+                } else {
+                    // A content-list title has no text load order to seed.
+                    self.catalog
+                        .create_group_profile(installation, &name, &members)
+                        .map_err(import_error)?
+                }
             }
             GroupPlanKind::Edit { group, expected_at } => {
                 let current = self

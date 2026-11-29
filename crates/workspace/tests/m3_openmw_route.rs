@@ -330,6 +330,63 @@ fn openmw_route_refuses_file_deployment_and_launch() {
 }
 
 #[test]
+fn group_creation_without_a_plugin_text_route_skips_the_plugin_seed() {
+    let mut route = Route::new("Data Files");
+    let profile = route.request.profile_id.to_string();
+    let view = ok(
+        &mut route.workspace,
+        "profile_view",
+        json!({ "profileId": profile }),
+    );
+    let view = ok(
+        &mut route.workspace,
+        "edit_modlist",
+        json!({
+            "profileId": profile,
+            "at": view["modlistAt"],
+            "edit": { "kind": "create_empty", "name": "TES3 content" },
+        }),
+    );
+    let row = view["rows"].as_array().unwrap().last().unwrap().clone();
+    let member = row["memberId"].as_str().unwrap().to_owned();
+    let mod_id = row["modId"].as_str().unwrap().to_owned();
+    let plugin = route.app.join("mods").join(&mod_id).join("Morrowind.esm");
+    fs::create_dir_all(plugin.parent().unwrap()).unwrap();
+    // A TES3 header is not the TES4 header the plugin-text seed parses.
+    fs::write(&plugin, b"TES3\0\0\0\0").unwrap();
+    ok(
+        &mut route.workspace,
+        "edit_modlist",
+        json!({
+            "profileId": profile,
+            "at": view["modlistAt"],
+            "edit": { "kind": "set_enabled", "memberIds": [member], "enabled": true },
+        }),
+    );
+
+    let installation = route.request.installation_id.to_string();
+    let preview = ok(
+        &mut route.workspace,
+        "group_preview",
+        json!({
+            "installationId": installation,
+            "change": { "kind": "create", "name": "Combined", "members": [profile] },
+        }),
+    );
+    let created = ok(
+        &mut route.workspace,
+        "group_apply",
+        json!({ "installationId": installation, "planId": preview["planId"] }),
+    );
+    assert_eq!(created["profile"]["name"], "Combined");
+    let group = created["profile"]["id"].as_str().unwrap();
+    assert_eq!(
+        fs::read(route.app.join("profiles").join(group).join("loadorder.txt")).unwrap(),
+        b""
+    );
+}
+
+#[test]
 fn binds_an_openmw_config_and_projects_from_the_installation() {
     // The OS binding, not a join with the definition's spelling, supplies this path.
     let mut route = Route::new("data files");
