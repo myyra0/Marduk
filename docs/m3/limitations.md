@@ -82,6 +82,7 @@ unproven configuration, not a claim of support. Close a row only with the named 
 | X03.2 pre-v12 settings locator | compatibility boundary | a settings operation recorded before v12 can use the current locator only when it matches the recorded identities; otherwise it refuses | supported upgrade boundary |
 | X03.2 GameRoot existing parents | scope boundary | GameRoot effects require already checked parents; the packet does not create game-root directory trees | future named-role packet if required |
 | D-15 empty created `Data` parents | accepted residual | preview/Restore can leave empty directories; X03.2 did not implement directory cleanup | revised ADR 0012 and a Sol crash-cut oracle |
+| Y04 crash recovery evidence | unverified branches | the durable record, open-time rollback and gating pass the frozen witnesses; the directory-sync-failure and pre-stage-creation branches have no runtime witness, and Windows wizard execution is unqualified | fault-injection hook or native Windows run |
 
 Windows packaged private-view route and the M3 file-edit/group/conflict suites are recorded in
 `docs/research/m3-start-results.md`; they are not repeated here as claims.
