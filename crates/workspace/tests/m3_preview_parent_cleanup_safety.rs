@@ -178,6 +178,13 @@ fn a_discarded_plan_cannot_apply_after_the_profile_returns() {
     let member = deploy.import("Toggle", &["added/deep/file.dds"]);
     let plan = deploy.preview();
     let revision = deploy.revision();
+    let plan_id = PlanId::try_from_u64(plan.parse().unwrap()).unwrap();
+    let journal = OperationJournal::open(&deploy.fixture.app).unwrap();
+    assert!(
+        !journal.preview_parents(plan_id).unwrap().is_empty(),
+        "the witness plan must have created a recorded parent"
+    );
+    drop(journal);
     // Keep the created parent non-empty so the refused Apply's cleanup keeps
     // the tree and the later attempt differs only by the discard record.
     fs::write(deploy.data.join("added/deep/keep.txt"), b"keep\n").unwrap();
@@ -197,6 +204,83 @@ fn a_discarded_plan_cannot_apply_after_the_profile_returns() {
     assert_eq!(read(&deploy.data.join("added/deep/keep.txt")), b"keep\n");
 
     let journal = OperationJournal::open(&deploy.fixture.app).unwrap();
-    let plan_id = PlanId::try_from_u64(plan.parse().unwrap()).unwrap();
     assert!(journal.preview_parents_discarded(plan_id).unwrap());
+}
+
+#[test]
+fn a_settings_only_plan_stays_replayable_after_a_stale_apply() {
+    let mut deploy = Deployment::new();
+    let installation: u64 = deploy.installation.parse().unwrap();
+    let a: u64 = deploy.profile.parse().unwrap();
+    let plugins = deploy.fixture.temp.path().join("settings/PluginSettings");
+    let ini = deploy.fixture.temp.path().join("settings/GameIni");
+    fs::create_dir_all(&plugins).unwrap();
+    fs::create_dir_all(&ini).unwrap();
+    fs::write(plugins.join("plugins.txt"), b"# pre\n").unwrap();
+    deploy
+        .fixture
+        .workspace
+        .proof()
+        .set_settings_paths(installation, plugins.clone(), ini);
+    fs::write(
+        deploy
+            .fixture
+            .app
+            .join("profiles")
+            .join(a.to_string())
+            .join("loadorder.txt"),
+        b"*One.esp\n",
+    )
+    .unwrap();
+
+    let revision = deploy.revision();
+    let plan = expect_ok(deploy.fixture.workspace.dispatch(Request::deploy_preview(
+        &revision,
+        LINUX_HARDLINK,
+        "full",
+    )))["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let plan_id = PlanId::try_from_u64(plan.parse().unwrap()).unwrap();
+    let journal = OperationJournal::open(&deploy.fixture.app).unwrap();
+    assert!(
+        journal.preview_parents(plan_id).unwrap().is_empty(),
+        "a settings-only preview creates no Data parents"
+    );
+    drop(journal);
+
+    let b: u64 = expect_ok(deploy.fixture.send(
+        "create_profile",
+        json!({ "installationId": installation.to_string(), "name": "B" }),
+    ))["profile"]["id"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    expect_ok(deploy.fixture.send(
+        "select_profile",
+        json!({ "installationId": installation.to_string(), "profileId": b.to_string() }),
+    ));
+    assert_eq!(deploy.apply_refusal(&plan), Code::StalePlan);
+
+    // Returning to A restores the exact reviewed revision, and because the
+    // stale Apply had no creation receipts to discard, the plan still applies.
+    expect_ok(deploy.fixture.send(
+        "select_profile",
+        json!({ "installationId": installation.to_string(), "profileId": a.to_string() }),
+    ));
+    assert_eq!(deploy.revision(), revision, "the profile did not return");
+    deploy.apply(&plan);
+    let replay = expect_ok(
+        deploy
+            .fixture
+            .workspace
+            .dispatch(Request::deploy_apply(&plan)),
+    );
+    let replay: Operation = serde_json::from_value(replay).unwrap();
+    assert_completed(replay);
+
+    let journal = OperationJournal::open(&deploy.fixture.app).unwrap();
+    assert!(!journal.preview_parents_discarded(plan_id).unwrap());
 }

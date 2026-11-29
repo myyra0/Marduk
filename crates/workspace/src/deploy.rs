@@ -63,11 +63,16 @@ fn referenced_parent(intents: &[String], directory: &str) -> bool {
 impl Workspace {
     /// A refused stale Apply discards its own creation records, then reclaims
     /// only the directories no other surviving plan on the same root references.
+    /// A plan that recorded no parents has no receipts to lose, so it stays
+    /// replayable instead of being discarded with nothing to reclaim.
     #[cfg(target_os = "linux")]
     fn cleanup_refused_preview_parents(&mut self, plan: PlanId, binding: &InstallationBinding) {
         let Ok(mut parents) = self.journal.preview_parents(plan) else {
             return;
         };
+        if parents.is_empty() {
+            return;
+        }
         if self.journal.discard_preview_parents(plan).is_err() {
             return;
         }
