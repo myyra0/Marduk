@@ -10,6 +10,10 @@
 
 **Spec:** [M3 design](../specs/2026-11-26-m3-offline-parity-design.md) · [scope and packet catalog](2026-11-20-m2-m4-parity-packets.md#m3--offline-parity) · [reference pins](../../research/m3-planning-inputs.md).
 
+Game support architecture and the legacy/MO2 title catalogue are tracked in
+[2026-11-29-game-support](2026-11-29-game-support.md); that plan and its required
+evidence gate M3 completion.
+
 ## Global constraints
 
 - Use the [deployment matrix](../../adr/0013-windows-deployment-is-usvfs-only.md) unchanged. Windows has USVFS only. Linux has Hardlink and private view. No physical Windows fixing, Copy fallback, or new selectable deployment modes.
