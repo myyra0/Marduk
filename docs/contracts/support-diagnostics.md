@@ -63,6 +63,13 @@ user path is serialized. Counts are bounded integers, never names or paths.
   existing empty file is never claimed by writing a header.
 - A permission or scan failure is skipped and never blocks startup or reports a
   deletion.
+- At most `SUPPORT_LOG_HISTORY_KEPT` = 8 manager-owned inactive rotated logs
+  (`session-<unix>.log`) are kept. Retention runs after a successful rotation
+  and once from `Workspace::open`, and removes only the oldest owned rotated
+  logs by the numeric stamp in the name. It never removes the active
+  `session.log`, the recovery journal/catalog, an unowned or headerless
+  lookalike, an unparseable name or a non-file entry. A pruning failure is
+  skipped and never blocks a request or startup.
 
 ### Frozen session-producer rules
 
@@ -88,9 +95,9 @@ user path is serialized. Counts are bounded integers, never names or paths.
   representation (for example CRLF and a terminator); it never produces export
   bytes. Clipboard access stays in the desktop shell; no workspace route takes
   or returns a clipboard.
-- Automatic age-based retention and startup pruning are not in this slice.
-  `support_clear` is the only deletion route, so an inactive owned log survives
-  until the user clears it.
+- Age-based retention is not in this slice. The only automatic deletion is the
+  bounded count above; an inactive owned log survives until the limit is
+  exceeded or the user clears it.
 
 
 ## Pinned routes

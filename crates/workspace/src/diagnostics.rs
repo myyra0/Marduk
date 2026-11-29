@@ -37,6 +37,10 @@ pub const SUPPORT_SNAPSHOT_BYTES: usize = 131_072;
 /// How many reviewed snapshots stay addressable for export. A refresh always
 /// creates a new id; the oldest evicted id is a stale plan.
 pub const SUPPORT_SNAPSHOTS_KEPT: usize = 8;
+/// Manager-owned inactive rotated logs kept on disk. Retention runs after a
+/// successful rotation and once from [`Workspace::open`], and removes only the
+/// oldest owned `session-<unix>.log` files.
+pub const SUPPORT_LOG_HISTORY_KEPT: usize = 8;
 
 /// Every manager-owned session log starts with this line. Ownership is proven
 /// by the header, never by a filename or an age.
@@ -398,6 +402,7 @@ fn try_record_session_log(app_data: &Path, op: &str, outcome: &str) -> std::io::
             }
             if len.saturating_add(line.len() as u64) >= SESSION_LOG_ROTATE_BYTES {
                 rotate_session_log(&directory, &active)?;
+                prune_session_history(app_data);
                 return create_session_log(&active, &line);
             }
             append_session_line(&active, &line)
@@ -438,6 +443,14 @@ fn append_session_line(active: &Path, line: &str) -> std::io::Result<()> {
     file.write_all(line.as_bytes())?;
     file.flush()
 }
+
+/// Keep at most [`SUPPORT_LOG_HISTORY_KEPT`] inactive manager-owned rotated
+/// logs.
+///
+/// Frozen skeleton: the body lands with `tests/support_log_retention.rs`, so
+/// this is deliberately a no-op and the oracle fails on its assertions.
+/// Retention is best-effort and its failure never blocks a request or startup.
+pub(crate) fn prune_session_history(_app_data: &Path) {}
 
 /// Rename the active log to `session-<unix>.log` without replacing an existing
 /// owned log. A colliding stamp moves forward deterministically.

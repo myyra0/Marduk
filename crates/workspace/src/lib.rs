@@ -39,7 +39,10 @@ pub use content_edits::{
     ContentEditItem, ContentEditPreview, ContentEditPreviewRequest, ContentEditSkip,
     ContentEditTarget, GroundcoverEditRequest, GroundcoverView,
 };
-pub use diagnostics::{SUPPORT_LOG_TAIL_BYTES, SUPPORT_SNAPSHOT_BYTES, SUPPORT_SNAPSHOTS_KEPT};
+pub use diagnostics::{
+    SUPPORT_LOG_HISTORY_KEPT, SUPPORT_LOG_TAIL_BYTES, SUPPORT_SNAPSHOT_BYTES,
+    SUPPORT_SNAPSHOTS_KEPT,
+};
 use errors::*;
 pub use file_index::{
     ArchiveDiagnostic, ArchiveDiagnosticReason, ArchiveInventoryView, ArchiveSource, PackedEntry,
@@ -394,6 +397,8 @@ impl Workspace {
             .err()
             .map(saves::save_error);
         workspace.wizard_recovery_error = workspace.recover_local_wizards().err();
+        // Retention is best-effort and never blocks startup.
+        diagnostics::prune_session_history(&workspace.app_data);
         Ok(workspace)
     }
 
