@@ -2,8 +2,8 @@ use marduk_core::root_identity::{GameLayout, MarkerGroup, MarkerRoot};
 
 use crate::saves::{SKYRIM_SE_GOG_ROOT, SKYRIM_SE_STEAM_ROOT};
 use crate::title::{
-    ArchiveCapability, DeployCapability, GameTarget, LaunchCapability, PluginCapability,
-    SaveCapability, SettingsCapability, StoreSpec, Title, ToolKind,
+    ArchiveCapability, DeployCapability, GameTarget, InstallerKind, LaunchCapability,
+    PluginCapability, SaveCapability, SettingsCapability, StoreSpec, Title, ToolKind,
 };
 
 const EXECUTABLE: &str = "SkyrimSE.exe";
@@ -30,4 +30,5 @@ pub(super) const TITLE: Title = Title {
     saves: SaveCapability::Documents(&[SKYRIM_SE_STEAM_ROOT, SKYRIM_SE_GOG_ROOT]),
     archives: ArchiveCapability::Bsa,
     tools: &[ToolKind::Skse64, ToolKind::XEdit],
+    installers: &[InstallerKind::Fomod, InstallerKind::Bain],
 };

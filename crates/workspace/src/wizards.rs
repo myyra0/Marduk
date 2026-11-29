@@ -450,7 +450,9 @@ impl Workspace {
             .installation_revision(installation)
             .map_err(deploy_error)?
             .ok_or_else(|| WireError::new(Code::StalePlan))?;
-        let layout = *game(&selected.game_key)?.layout();
+        let title = game(&selected.game_key)?;
+        super::optional_actions::tool(title.tools(), marduk_games::ToolKind::Skse64)?;
+        let layout = *title.layout();
         let data_root = super::tools::bound_data_root(&selected, &layout)
             .ok_or_else(|| WireError::new(Code::MissingPrerequisite))?;
 

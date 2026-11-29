@@ -248,6 +248,7 @@ impl Workspace {
         RelativePath::parse(entry).map_err(|_| WireError::new(Code::InvalidPath))?;
         let selected = self.installation(installation)?;
         let game = crate::game(&selected.game_key)?;
+        crate::optional_actions::archives(game.archives())?;
         let root = super::tools::bound_data_root(&selected, game.layout())
             .ok_or_else(|| WireError::new(Code::TargetUnavailable))?;
         Ok(ArchivePreviewLocation {

@@ -5,9 +5,8 @@
 
 use marduk_core::targets::RelativePath;
 
-mod plugins;
+pub use crate::features::plugins_txt::*;
 pub use crate::titles::skyrim_se::LAYOUT;
-pub use plugins::*;
 
 const KNOWN_DATA_DIRECTORIES: &[&str] = &[
     "textures",

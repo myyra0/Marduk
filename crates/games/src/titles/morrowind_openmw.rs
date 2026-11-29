@@ -3,8 +3,8 @@ use marduk_core::root_identity::{GameLayout, MarkerGroup, MarkerRoot};
 use crate::features::openmw;
 use crate::title::{
     ArchiveCapability, ConfigFileSpec, ConfigFormat, ConfigSpec, ContentListSpec, DeployCapability,
-    ExternalProgramSpec, GameTarget, LaunchCapability, PluginCapability, SaveCapability,
-    SettingsCapability, StoreSpec, Title,
+    ExternalProgramSpec, GameTarget, InstallerKind, LaunchCapability, PluginCapability,
+    SaveCapability, SettingsCapability, StoreSpec, Title,
 };
 
 const CONFIG: ConfigFileSpec = ConfigFileSpec {
@@ -41,4 +41,5 @@ pub(super) const TITLE: Title = Title {
     saves: SaveCapability::None,
     archives: ArchiveCapability::Bsa,
     tools: &[],
+    installers: &[InstallerKind::Fomod, InstallerKind::Bain],
 };

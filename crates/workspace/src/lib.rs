@@ -25,6 +25,8 @@ mod folders;
 mod installations;
 mod installers;
 mod launch;
+#[doc(hidden)]
+pub mod optional_actions;
 mod outputs;
 mod previews;
 mod profiles;
@@ -340,11 +342,7 @@ pub(crate) fn selected_steam(
 /// The reviewed INI names of the file-settings route, empty for any other
 /// settings capability.
 pub(crate) fn ini_files(title: &Title) -> &'static [&'static str] {
-    match title.settings() {
-        marduk_games::SettingsCapability::Ini(files) => files,
-        marduk_games::SettingsCapability::ConfigFile(_)
-        | marduk_games::SettingsCapability::None => &[],
-    }
+    marduk_games::features::ini::files(title.settings()).unwrap_or_default()
 }
 
 /// The one wire token for a core phase, or nothing when the phase has no

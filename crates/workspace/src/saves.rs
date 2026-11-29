@@ -207,6 +207,8 @@ impl Workspace {
             return Err(WireError::new(Code::InvalidRequest));
         }
         let selected = self.installation(installation)?;
+        let definition = game(&selected.game_key)?;
+        crate::optional_actions::saves(definition.saves())?;
         let profile_root = self
             .catalog
             .profile_path_for(profile)
@@ -218,7 +220,6 @@ impl Workspace {
                 match self.proof.save_document_roots.get(&installation) {
                     Some((native, prefix)) => (native.clone(), prefix.clone()),
                     None => {
-                        let definition = game(&selected.game_key)?;
                         let steam = selected_steam(&selected);
                         marduk_platform::steam::save_document_roots(
                             steam.map(|(steamapps, _)| steamapps),

@@ -194,7 +194,9 @@ impl Workspace {
         if current_scope(&inputs, installation)? != args.scope {
             return Err(stale());
         }
-        let variant = PluginVariant::for_game_key(&self.installation(installation)?.game_key)
+        let selected = self.installation(installation)?;
+        crate::optional_actions::plugins(crate::game(&selected.game_key)?.plugins())?;
+        let variant = PluginVariant::for_game_key(&selected.game_key)
             .ok_or_else(|| WireError::new(Code::UnsupportedTarget))?;
         let (_, _, resolved) = self.resolve_profile_files(ProfileId::new(profile))?;
         let mut edits = Vec::new();

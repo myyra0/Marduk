@@ -1,4 +1,4 @@
-//! Pure Skyrim SE plugin rules: `loadorder.txt`, `plugins.txt`, implicit
+//! `plugins.txt` adapter: `loadorder.txt`, `plugins.txt`, implicit
 //! masters and TES4 header facts.
 //!
 //! No filesystem or process state is read here. The workspace supplies the
@@ -9,6 +9,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 #[path = "../bethesda/mod.rs"]
 pub mod bethesda;
+
+pub const FILE: &str = "plugins.txt";
 
 /// The five base masters every Skyrim SE install loads implicitly.
 pub const BASE_MASTERS: [&str; 5] = [

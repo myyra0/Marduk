@@ -22,6 +22,7 @@ use marduk_core::installer::{
     OptionStateRule, evaluate_installer,
 };
 use marduk_core::targets::RelativePath;
+use marduk_games::InstallerKind;
 use marduk_storage::installer_drafts::{
     DraftError, DraftRevision, InstallPlanId, InstallerArchive, InstallerChild,
     InstallerChildOutcome, InstallerChildReceipt, InstallerChildResult as DraftChildResult,
@@ -762,6 +763,12 @@ pub(crate) fn open(workspace: &mut Workspace, args: Value) -> Result<Value, Wire
     let mut file = open_source(workspace, args.selection()?)?;
     let admitted = admitted_names(&mut file)?;
     let detected = detect_format(&admitted).map_err(crate::installer_error)?;
+    let kind = match &detected {
+        Detected::Fomod => InstallerKind::Fomod,
+        Detected::Bain(_) => InstallerKind::Bain,
+    };
+    let selected = workspace.selected_pair()?;
+    crate::optional_actions::installer(crate::game(&selected.game_key)?.installers(), kind)?;
 
     let mut session = match detected {
         Detected::Fomod => {

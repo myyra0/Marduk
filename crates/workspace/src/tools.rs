@@ -164,6 +164,8 @@ impl Workspace {
             return Err(WireError::new(Code::StalePlan));
         }
 
+        let title = game(&selected.game_key)?;
+        super::optional_actions::tool(title.tools(), marduk_games::ToolKind::XEdit)?;
         let mode =
             xedit::Mode::parse(&args.mode).map_err(|_| WireError::new(Code::InvalidRequest))?;
         let executable = Path::new(&args.executable);
@@ -173,7 +175,7 @@ impl Workspace {
         let executable_live = executable_fingerprint(executable)
             .ok_or_else(|| WireError::new(Code::MissingPrerequisite))?;
 
-        let layout = *game(&selected.game_key)?.layout();
+        let layout = *title.layout();
         let data_root = bound_data_root(&selected, &layout)
             .ok_or_else(|| WireError::new(Code::MissingPrerequisite))?;
         let marker =

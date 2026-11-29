@@ -20,8 +20,8 @@ pub use features::openmw::{
 };
 pub use title::{
     ArchiveCapability, ConfigFileSpec, ConfigFormat, ConfigSpec, ContentListSpec, DeployCapability,
-    ExternalProgramSpec, GameTarget, LaunchCapability, PluginCapability, SaveCapability,
-    SettingsCapability, StoreSpec, Title, ToolKind,
+    ExternalProgramSpec, GameTarget, InstallerKind, LaunchCapability, PluginCapability,
+    SaveCapability, SettingsCapability, StoreSpec, Title, ToolKind,
 };
 
 /// The game a path-based setup binds until a client can choose one.

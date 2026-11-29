@@ -17,7 +17,7 @@ use marduk_core::recovery::{
 };
 use marduk_core::root_identity::{GameLayout, RootIdentity};
 use marduk_core::targets::RelativePath;
-use marduk_games::{DEFAULT_GAME_KEY, DeployCapability, SettingsCapability, Title, titles};
+use marduk_games::{DEFAULT_GAME_KEY, DeployCapability, Title, titles};
 use marduk_platform::steam::{SteamInstall, SteamIssue, SteamIssueKind, scan_libraries};
 use marduk_storage::library::{QuarantineReason, ReconcileReport};
 use marduk_storage::operation_journal::SelectedInstallation;
@@ -808,7 +808,7 @@ impl Workspace {
                     blocker: Some(root_error(error)),
                 },
             };
-            let settings = if !matches!(game.settings(), SettingsCapability::Ini(_)) {
+            let settings = if marduk_games::features::ini::files(game.settings()).is_none() {
                 Availability {
                     available: false,
                     blocker: Some(WireError::with_message(

@@ -12,11 +12,11 @@ use marduk_core::profile_groups::{GroupSpec, compose_group};
 use marduk_core::resolve::ResolvedFiles;
 use marduk_core::targets::{RelativePath, RootRole};
 use marduk_core::{profiles::ProfileSnapshot, resolve::ResolvedInputs};
+use marduk_games::Title;
 use marduk_games::skyrim_se;
 use marduk_games::skyrim_se::bethesda::{
     InspectedPlugin, OrderError, OrderRule, PluginSource, propose_order,
 };
-use marduk_games::{PluginCapability, Title};
 use marduk_storage::operation_journal::{FileEdit, SelectedInstallation};
 use marduk_storage::profile_groups::{
     GroupAdoption, GroupAdoptionSource, GroupSettingsFiles, group_output_path,
@@ -454,10 +454,7 @@ pub(crate) fn read_plugin_header<R: Read>(mut reader: R) -> Result<Vec<u8>, ()> 
 /// through `selected_settings_paths`; the read-only plugin view needs only the
 /// plugin side.
 fn plugin_file(title: &Title) -> Option<&'static str> {
-    match title.plugins() {
-        PluginCapability::PluginsTxt => Some("plugins.txt"),
-        _ => None,
-    }
+    crate::optional_actions::plugins(title.plugins()).ok()
 }
 
 impl Workspace {
@@ -745,15 +742,9 @@ impl Workspace {
         })
     }
 
-    /// Plugin view, edit and sort are the Skyrim profile-settings route. A
-    /// config-only game has no plugin file to read or publish.
+    /// Plugin list operations need the supported profile-settings adapter.
     fn require_plugin_route(&self, selected: &SelectedInstallation) -> Result<(), WireError> {
-        let title = game(&selected.game_key)?;
-        if matches!(title.plugins(), PluginCapability::PluginsTxt) {
-            Ok(())
-        } else {
-            Err(WireError::new(Code::UnsupportedTarget))
-        }
+        crate::optional_actions::plugins(game(&selected.game_key)?.plugins()).map(|_| ())
     }
 
     /// The profile plugin rows and `at` token. It reads only the profile

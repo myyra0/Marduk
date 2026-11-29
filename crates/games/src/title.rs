@@ -125,6 +125,12 @@ pub enum ToolKind {
     XEdit,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InstallerKind {
+    Fomod,
+    Bain,
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct Title {
     pub(crate) key: &'static str,
@@ -140,6 +146,7 @@ pub struct Title {
     pub(crate) saves: SaveCapability,
     pub(crate) archives: ArchiveCapability,
     pub(crate) tools: &'static [ToolKind],
+    pub(crate) installers: &'static [InstallerKind],
 }
 
 impl Title {
@@ -204,6 +211,10 @@ impl Title {
 
     pub const fn tools(&self) -> &'static [ToolKind] {
         self.tools
+    }
+
+    pub const fn installers(&self) -> &'static [InstallerKind] {
+        self.installers
     }
 }
 
