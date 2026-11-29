@@ -466,6 +466,28 @@ fn bain_selection_vets_packages_without_fomod_replay() {
 }
 
 #[test]
+fn scripted_fomod_refusal_does_not_fall_through_to_bain() {
+    let mut fixture = Fixture::new();
+    let archive = fixture.archive(
+        "scripted-and-bain.zip",
+        &[
+            Record::file(b"fomod/script.cs", b"not executed"),
+            Record::file(b"00 Base/textures/base.dds", b"base"),
+            Record::file(b"01 Optional/textures/bonus.dds", b"bonus"),
+        ],
+    );
+    let at = fixture.token();
+    let refused = err(
+        &mut fixture.workspace,
+        "installer_open",
+        json!({ "archive": archive, "profileId": fixture.profile, "at": at }),
+    );
+    assert_eq!(code(&refused), Code::UnsupportedInstaller.as_str());
+    assert_eq!(fixture.member_count(), 0);
+    assert_eq!(fixture.token(), at);
+}
+
+#[test]
 fn undeclared_bundle_is_refused() {
     let mut fixture = Fixture::new();
     // No approved title/layout marker declares these `variant-` folders as a

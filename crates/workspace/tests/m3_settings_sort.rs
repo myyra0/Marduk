@@ -404,6 +404,29 @@ fn sorted_output_keeps_explicit_off_and_implicit_rows() {
 }
 
 #[test]
+fn skyrim_se_sort_ignores_test_file_ini_and_preserves_the_live_list() {
+    let mut fixture = Fixture::new();
+    let ini = fixture.settings.join("GameIni/Skyrim.ini");
+    let ini_bytes = b"[General]\r\nsTestFile1=Off.esp\r\n";
+    let live_bytes = b"Off.esp\n*On.esp\n";
+    fs::write(&ini, ini_bytes).unwrap();
+    fs::write(fixture.live_plugins(), live_bytes).unwrap();
+    fixture.import_plugins(&[("On.esp", plugin(0, &[])), ("Off.esp", plugin(0, &[]))]);
+    fixture.write_loadorder("*On.esp\nOff.esp\n");
+
+    let rules = [rule("Off.esp", "On.esp")];
+    let proposal = fixture.proposal(&rules);
+    assert_eq!(
+        proposal.entries,
+        [row("Off.esp", false), row("On.esp", true)]
+    );
+    assert!(fixture.apply(&rules, &proposal).is_ok());
+    assert_eq!(fixture.loadorder(), b"Off.esp\n*On.esp\n");
+    assert_eq!(fs::read(ini).unwrap(), ini_bytes);
+    assert_eq!(fs::read(fixture.live_plugins()).unwrap(), live_bytes);
+}
+
+#[test]
 fn rule_cannot_move_a_regular_plugin_above_a_master() {
     let mut fixture = Fixture::new();
     fixture.import_plugins(&[
