@@ -16,7 +16,9 @@ Progress and rulings only. Proof lives in the frozen tests, contracts and
 | P7 — Generic config and external-launch lanes | Accepted (`1b0af4d`) | `config_deploy`/`external_launch` capability dispatch; OpenMW format/argv in `games/features/openmw`; OpenMW-named workspace modules removed; architectural + behaviour oracles green. |
 | P6 — Generic desktop cutover | Accepted (`cd220ef`) | OpenMW Settings tab/commands removed; capability-driven tabs/menu/keyboard, Paths config rebinding, save/restore/content-list edge cases, inert shell and shared modal Escape. Accepted residual: toasts paint under the modal backdrop. |
 
-## P11–P18 (Stage 5) — family features
+| P11 — Bethesda/Gamebryo family | Accepted (`c2366c8`) | Research in `docs/research/game-family-bethesda.md`; classic/modern plugin text, timestamp/plain/INI order, TES4 headers, CCC, archive candidates, invalidation plans, edge-case witnesses. Behavioural only; no runtime evidence. |
+
+## P12–P18 (Stage 5) — remaining family features
 
 Generic layer complete. Next, research and implement family feature modules in
 order, each with a `docs/research/` record from legacy + web and an
