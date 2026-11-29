@@ -226,9 +226,10 @@ fn sibling_nonce() -> u128 {
 }
 
 /// Stage the reviewed bytes as one exclusively created, flushed sibling whose
-/// access is no broader than its owner's. The platform helper refuses a
-/// filesystem that cannot store owner-only access, so a broader document is
-/// never published.
+/// access is no broader than its owner's. Publication then reproduces the
+/// displaced document's own mode or ACL on these bytes. The platform helper
+/// refuses a filesystem that cannot store owner-only access, so a broader
+/// document is never staged.
 fn stage_sibling(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let mut file = effects::create_private_document(path)
         .map_err(|_| io::Error::other("owner-only staged document is unavailable"))?;
@@ -303,7 +304,7 @@ impl Workspace {
         let temp_path = parent.join(&temp);
         stage_sibling(&temp_path, &bytes).map_err(|_| refused(Code::Io))?;
 
-        let published = match effects::publish_document(
+        let published = match effects::publish_document_protected(
             &directory,
             &parent,
             OPENMW_CONFIG_NAME,

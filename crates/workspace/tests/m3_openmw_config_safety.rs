@@ -117,6 +117,71 @@ fn preview_and_apply_refuse_a_linked_ancestor() {
 
 #[cfg(unix)]
 #[test]
+fn published_document_keeps_a_read_only_originals_mode() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let temp = tempfile::tempdir().unwrap();
+    let mut workspace = Workspace::open(&temp.path().join("app")).unwrap();
+    let parent = temp.path().join("config");
+    fs::create_dir(&parent).unwrap();
+    let destination = parent.join("openmw.cfg");
+    fs::write(&destination, BEFORE).unwrap();
+    fs::set_permissions(&destination, fs::Permissions::from_mode(0o400)).unwrap();
+    let original = fs::metadata(&destination).unwrap().permissions().mode() & 0o777;
+    assert_eq!(original, 0o400);
+
+    let reviewed = preview(&workspace, &destination);
+    let applied = workspace.openmw_config_apply(reviewed);
+    assert!(applied.is_ok(), "apply refused: {applied:?}");
+    let applied = applied.unwrap();
+
+    let published = fs::metadata(&destination).unwrap().permissions().mode() & 0o777;
+    assert_eq!(
+        published, original,
+        "published mode {published:o} must equal the read-only original {original:o}"
+    );
+    assert_eq!(fs::read(&applied.retained_path).unwrap(), BEFORE);
+}
+
+#[cfg(unix)]
+#[test]
+fn retained_document_is_not_broader_than_the_original() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let temp = tempfile::tempdir().unwrap();
+    let mut workspace = Workspace::open(&temp.path().join("app")).unwrap();
+    let parent = temp.path().join("config");
+    fs::create_dir(&parent).unwrap();
+    let destination = parent.join("openmw.cfg");
+    fs::write(&destination, BEFORE).unwrap();
+    fs::set_permissions(&destination, fs::Permissions::from_mode(0o604)).unwrap();
+    let original = fs::metadata(&destination).unwrap().permissions().mode() & 0o777;
+    assert_eq!(original, 0o604);
+
+    let reviewed = preview(&workspace, &destination);
+    let applied = workspace.openmw_config_apply(reviewed);
+    assert!(applied.is_ok(), "apply refused: {applied:?}");
+    let applied = applied.unwrap();
+
+    let retained = fs::metadata(&applied.retained_path)
+        .unwrap()
+        .permissions()
+        .mode()
+        & 0o777;
+    assert_eq!(
+        retained & !original,
+        0,
+        "retained mode {retained:o} is broader than the original {original:o}"
+    );
+    assert_eq!(
+        retained, original,
+        "retained mode {retained:o} must equal the original {original:o}"
+    );
+    assert_eq!(fs::read(&applied.retained_path).unwrap(), BEFORE);
+}
+
+#[cfg(unix)]
+#[test]
 fn published_document_is_not_broader_than_the_original() {
     use std::os::unix::fs::PermissionsExt;
 
@@ -142,9 +207,8 @@ fn published_document_is_not_broader_than_the_original() {
         "published mode {published:o} is broader than the original {original:o}"
     );
     assert_eq!(
-        published & 0o077,
-        0,
-        "published mode {published:o} grants group or other access"
+        published, original,
+        "published mode {published:o} must equal the original {original:o}"
     );
     let retained = fs::metadata(&applied.retained_path)
         .unwrap()

@@ -189,6 +189,7 @@ mod root {
     use std::io;
     use std::io::Read;
     use std::mem::offset_of;
+    use std::os::windows::ffi::OsStrExt;
     use std::os::windows::io::{AsRawHandle, FromRawHandle};
     use std::path::{Component, Path, PathBuf, Prefix};
     use std::ptr;
@@ -215,6 +216,7 @@ mod root {
         INVALID_HANDLE_VALUE, OBJ_CASE_INSENSITIVE, OBJ_DONT_REPARSE, RtlNtStatusToDosError,
         UNICODE_STRING,
     };
+    use windows_sys::Win32::Security::Authorization::{SE_FILE_OBJECT, SetSecurityInfo};
     use windows_sys::Win32::Security::{
         ACCESS_ALLOWED_ACE, ACE_HEADER, ACL, ACL_REVISION, ACL_SIZE_INFORMATION,
         ATTRIBUTE_SECURITY_INFORMATION, AclSizeInformation, AddAccessAllowedAceEx,
@@ -242,7 +244,7 @@ mod root {
         FileStandardInfo, FileStreamInfo, FindClose, FindFirstFileW, GetFileInformationByHandleEx,
         GetFinalPathNameByHandleW, GetVolumeInformationByHandleW,
         GetVolumeNameForVolumeMountPointW, OPEN_EXISTING, READ_CONTROL, ReOpenFile, SYNCHRONIZE,
-        SetFileInformationByHandle, VOLUME_NAME_GUID, WIN32_FIND_DATAW,
+        SetFileInformationByHandle, VOLUME_NAME_GUID, WIN32_FIND_DATAW, WRITE_DAC,
     };
     use windows_sys::Win32::System::IO::IO_STATUS_BLOCK;
     use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
@@ -1422,6 +1424,51 @@ mod root {
         Ok(sha256)
     }
 
+    /// Digest only the DACL an object carries: the ordered `(type, inheritance
+    /// flags, mask, SIDs)` entries, without owner, group or the protected bit.
+    /// Used to prove a copied DACL grants exactly what the source DID grant.
+    fn dacl_sha256(file: &File) -> Result<[u8; 32], RootError> {
+        let (descriptor, _) = query_security(file, DACL_SECURITY_INFORMATION)?;
+        let base: *mut std::ffi::c_void = descriptor.as_ptr().cast_mut().cast();
+        let mut present = 0;
+        let mut acl: *mut ACL = ptr::null_mut();
+        let mut defaulted = 0;
+        if unsafe { GetSecurityDescriptorDacl(base, &mut present, &mut acl, &mut defaulted) } == 0
+            || present == 0
+            || acl.is_null()
+            || unsafe { IsValidAcl(acl) } == 0
+        {
+            return Err(RootError::Io);
+        }
+        let mut information = ACL_SIZE_INFORMATION::default();
+        if unsafe {
+            GetAclInformation(
+                acl,
+                (&mut information as *mut ACL_SIZE_INFORMATION).cast(),
+                size_of::<ACL_SIZE_INFORMATION>() as u32,
+                AclSizeInformation,
+            )
+        } == 0
+        {
+            return Err(RootError::Io);
+        }
+        let mut hasher = Sha256::new();
+        hasher.update(b"windows-dacl-v1\0");
+        hasher.update(information.AceCount.to_le_bytes());
+        for index in 0..information.AceCount {
+            let mut ace: *mut std::ffi::c_void = ptr::null_mut();
+            if unsafe { GetAce(acl, index, &mut ace) } == 0 || ace.is_null() {
+                return Err(RootError::Io);
+            }
+            let entry = canonical_ace(ace)?;
+            hasher.update((entry.len() as u32).to_le_bytes());
+            hasher.update(entry);
+        }
+        let mut sha256 = [0u8; 32];
+        sha256.copy_from_slice(&hasher.finalize());
+        Ok(sha256)
+    }
+
     fn canonical_sid(sid: PSID) -> Result<Vec<u8>, RootError> {
         if sid.is_null() || unsafe { IsValidSid(sid) } == 0 {
             return Err(RootError::Io);
@@ -2134,6 +2181,64 @@ mod root {
             return Err(RootError::Io);
         }
         Ok(file)
+    }
+
+    /// Reproduce the DACL of the existing document at `original` on the file at
+    /// `destination`.
+    ///
+    /// Both paths are opened no-follow as regular files. The source DACL is
+    /// applied to the destination handle with `SetSecurityInfo`; the stored
+    /// DACL is then re-read and must contain the same ordered entries. Owner,
+    /// group and the protected bit are not copied, so access neither widens nor
+    /// narrows relative to the original. Any missing, linked, unreadable or
+    /// mismatched object is an error and the caller publishes nothing.
+    pub(crate) fn copy_document_protection(
+        original: &Path,
+        destination: &Path,
+    ) -> Result<(), RootError> {
+        let source_text = original.to_str().ok_or(RootError::TargetUnavailable)?;
+        let destination_text = destination.to_str().ok_or(RootError::TargetUnavailable)?;
+        let source = open_shared_path(source_text, READ_CONTROL)
+            .map_err(|_| RootError::TargetUnavailable)?;
+        if is_reparse(&attribute_tag(&source)?) || standard_info(&source)?.Directory {
+            return Err(RootError::TargetUnavailable);
+        }
+        let target = open_shared_path(destination_text, READ_CONTROL | WRITE_DAC)
+            .map_err(|_| RootError::Io)?;
+        if is_reparse(&attribute_tag(&target)?) || standard_info(&target)?.Directory {
+            return Err(RootError::TargetUnavailable);
+        }
+
+        let (descriptor, _) = query_security(&source, DACL_SECURITY_INFORMATION)?;
+        let base: *mut std::ffi::c_void = descriptor.as_ptr().cast_mut().cast();
+        let mut present = 0;
+        let mut acl: *mut ACL = ptr::null_mut();
+        let mut defaulted = 0;
+        if unsafe { GetSecurityDescriptorDacl(base, &mut present, &mut acl, &mut defaulted) } == 0
+            || present == 0
+            || acl.is_null()
+            || unsafe { IsValidAcl(acl) } == 0
+        {
+            return Err(RootError::UnsupportedTarget(UnsupportedReason::Metadata));
+        }
+        let status = unsafe {
+            SetSecurityInfo(
+                target.as_raw_handle() as HANDLE,
+                SE_FILE_OBJECT,
+                DACL_SECURITY_INFORMATION,
+                ptr::null_mut(),
+                ptr::null_mut(),
+                acl,
+                ptr::null(),
+            )
+        };
+        if status != 0 {
+            return Err(RootError::Io);
+        }
+        if dacl_sha256(&source)? != dacl_sha256(&target)? {
+            return Err(RootError::Io);
+        }
+        Ok(())
     }
 
     impl StagingTree {
@@ -3031,8 +3136,8 @@ mod root {
 
 pub(crate) use root::{
     Binding, PrivateFile, ResolvedTarget, StagedDirectory, StagingTree, bind_installation,
-    create_private_file_at, directory_identity, existing_file_leaf, fingerprint_path,
-    observe_target, open_or_create_private_file, open_private_child_directory,
+    copy_document_protection, create_private_file_at, directory_identity, existing_file_leaf,
+    fingerprint_path, observe_target, open_or_create_private_file, open_private_child_directory,
     open_private_child_directory_existing, open_private_directory, open_private_file,
     private_child_path, reopen_installation, resolve_existing_parent, resolve_game_parent,
     staged_entry_is_private, staging_volume_qualified, verify_private_directory, volume_class,

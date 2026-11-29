@@ -1916,6 +1916,39 @@ pub(crate) fn create_private_file_at(path: &Path) -> Result<File, RootError> {
     Ok(file)
 }
 
+/// Reproduce the mode bits of the existing document at `original` on the file
+/// at `destination`.
+///
+/// The original is opened no-follow and must be an ordinary regular file. The
+/// destination handle receives `fchmod` with the original's permission bits,
+/// then its stored mode is re-read and must equal the original. A missing,
+/// linked or mismatched object returns an error and the caller publishes
+/// nothing.
+pub(crate) fn copy_document_protection(
+    original: &Path,
+    destination: &Path,
+) -> Result<(), RootError> {
+    let source = open_file(original)?;
+    let source_mode = statx_fd(&source)?;
+    if source_mode.stx_mode as u32 & libc::S_IFMT != libc::S_IFREG {
+        return Err(RootError::TargetUnavailable);
+    }
+    let mode = source_mode.stx_mode as u32 & 0o777;
+
+    let target = open_file(destination)?;
+    let target_mode = statx_fd(&target)?;
+    if target_mode.stx_mode as u32 & libc::S_IFMT != libc::S_IFREG {
+        return Err(RootError::TargetUnavailable);
+    }
+    if unsafe { libc::fchmod(target.as_raw_fd(), mode) } != 0 {
+        return Err(RootError::Io);
+    }
+    if statx_fd(&target)?.stx_mode as u32 & 0o777 != mode {
+        return Err(RootError::Io);
+    }
+    Ok(())
+}
+
 pub(crate) fn open_private_file(path: &Path) -> Result<File, RootError> {
     let file = open_file(path)?;
     let stx = statx_fd(&file)?;

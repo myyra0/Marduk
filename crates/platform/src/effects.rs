@@ -267,9 +267,8 @@ pub enum DocumentPublish {
 /// Linux exchanges the two names with `renameat2(RENAME_EXCHANGE)` and syncs the
 /// directory, so the old document is at `temp`; Windows performs one
 /// `MoveFileExW(MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)` after
-/// writing a flushed, owner-only pre-image to `retain`. There is no
-/// `MOVEFILE_COPY_ALLOWED`, no writable-attribute change and no multi-step
-/// game-file exchange.
+/// writing a flushed pre-image to `retain`. There is no `MOVEFILE_COPY_ALLOWED`,
+/// no writable-attribute change and no multi-step game-file exchange.
 #[allow(unused_variables)]
 pub fn publish_document<'a>(
     directory: &File,
@@ -302,13 +301,13 @@ pub fn publish_document<'a>(
         let retain_path = directory_path.join(retain);
         // Keep a flushed copy of the document about to be displaced. If this
         // fails nothing has moved and the old document is still published.
-        // The copy is a new owner-only object so a broader parent ACL cannot
-        // make the retained bytes more readable than the document they replace.
         if std::fs::symlink_metadata(&target).is_ok() {
             let keep = (|| -> std::io::Result<()> {
                 let previous = std::fs::read(&target)?;
-                let mut keeper = create_private_document(&retain_path)
-                    .map_err(|_| std::io::Error::other("owner-only retain creation refused"))?;
+                let mut keeper = std::fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(&retain_path)?;
                 keeper.write_all(&previous)?;
                 keeper.sync_all()
             })();
@@ -329,6 +328,99 @@ pub fn publish_document<'a>(
         {
             let _ = unsafe { GetLastError() };
             // The retained pre-image stays; the caller reports and rereads.
+            return Ok((DocumentPublish::Uncertain, retain));
+        }
+        match sync_directory(directory_path) {
+            Ok(()) => Ok((DocumentPublish::Published, retain)),
+            Err(_) => Ok((DocumentPublish::Uncertain, retain)),
+        }
+    }
+}
+
+/// Publish `temp` over `name` inside an already-verified directory while
+/// reproducing the displaced document's own protection on the published bytes
+/// and, on Windows, on the retained pre-image.
+///
+/// This exists for documents whose mode or DACL is meaningful to a reader
+/// outside this process, such as an OpenMW config. The staged sibling is given
+/// the original's protection before the name changes: Linux `fchmod` with the
+/// original mode bits; Windows copies the original DACL with `SetSecurityInfo`.
+/// The copy is verified, and any read, apply or verification failure removes
+/// the staged sibling (and a created pre-image) before the rename, so nothing
+/// is published and no sibling is left behind.
+///
+/// Unlike [`publish_document`], this path refuses when the original document is
+/// absent at publication: there is no protection to reproduce.
+pub fn publish_document_protected<'a>(
+    directory: &File,
+    directory_path: &std::path::Path,
+    name: &str,
+    temp: &'a str,
+    retain: &'a str,
+) -> Result<(DocumentPublish, &'a str), RootError> {
+    #[cfg(target_os = "linux")]
+    {
+        let _ = retain;
+        let target = directory_path.join(name);
+        let temp_path = directory_path.join(temp);
+        if crate::native::copy_document_protection(&target, &temp_path).is_err() {
+            let _ = std::fs::remove_file(&temp_path);
+            return Err(RootError::Io);
+        }
+        crate::native::renameat2(directory, temp, directory, name, libc::RENAME_EXCHANGE)
+            .map_err(|_| RootError::Io)?;
+        match directory.sync_all() {
+            Ok(()) => Ok((DocumentPublish::Published, temp)),
+            Err(_) => Ok((DocumentPublish::Uncertain, temp)),
+        }
+    }
+    #[cfg(windows)]
+    {
+        use std::io::Write as _;
+        use windows_sys::Win32::Foundation::GetLastError;
+        use windows_sys::Win32::Storage::FileSystem::{
+            MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, MoveFileExW,
+        };
+
+        let target = directory_path.join(name);
+        let temp_path = directory_path.join(temp);
+        let retain_path = directory_path.join(retain);
+        // The published name receives staged bytes, so the staged object must
+        // carry the original's DACL before the move.
+        if crate::native::copy_document_protection(&target, &temp_path).is_err() {
+            let _ = std::fs::remove_file(&temp_path);
+            return Err(RootError::Io);
+        }
+        // Keep a flushed copy of the document about to be displaced, with the
+        // same DACL as that document.
+        if std::fs::symlink_metadata(&target).is_ok() {
+            let keep = (|| -> std::io::Result<()> {
+                let previous = std::fs::read(&target)?;
+                let mut keeper = create_private_document(&retain_path)
+                    .map_err(|_| std::io::Error::other("private retain creation refused"))?;
+                keeper.write_all(&previous)?;
+                keeper.sync_all()?;
+                drop(keeper);
+                crate::native::copy_document_protection(&target, &retain_path)
+                    .map_err(|_| std::io::Error::other("retained protection refused"))
+            })();
+            if keep.is_err() {
+                let _ = std::fs::remove_file(&retain_path);
+                let _ = std::fs::remove_file(&temp_path);
+                return Err(RootError::Io);
+            }
+        }
+        let from = wide(&temp_path);
+        let to = wide(&target);
+        if unsafe {
+            MoveFileExW(
+                from.as_ptr(),
+                to.as_ptr(),
+                MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
+            )
+        } == 0
+        {
+            let _ = unsafe { GetLastError() };
             return Ok((DocumentPublish::Uncertain, retain));
         }
         match sync_directory(directory_path) {
