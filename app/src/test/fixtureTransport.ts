@@ -318,8 +318,8 @@ export function createStubTransport(overrides: Partial<WorkspaceTransport> = {})
       record('pick_zip');
       return { ok: true, result: { selectionId: '2', label: 'mods.zip' } };
     },
-    async setup(selectionId) {
-      record('setup', { selectionId });
+    async registerGame(selectionId) {
+      record('register_game', { selectionId });
       return { ok: true, result: currentStatus() };
     },
     async status() {

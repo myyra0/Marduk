@@ -4,7 +4,7 @@ import { useWorkspace } from '../../data/WorkspaceProvider';
 import type { WorkspaceData } from '../../data/model';
 import type { GameCapabilities, InstallationCandidate, Selection } from '../../transport/wire';
 import { Icon } from '../../ui/Icon';
-import { openMwRefusal } from '../dialogs/openmwErrors';
+import { gameConfigRefusal } from '../dialogs/gameConfigErrors';
 
 const STEPS = ['Choose a game', 'Confirm the game folder', 'Set storage and profile', 'Review setup'];
 
@@ -169,7 +169,7 @@ export function OnboardingScreen({
     if (busy || attemptOver) {
       return;
     }
-    const pick = api.pickOpenMwConfig;
+    const pick = api.pickGameConfig;
     if (pick === undefined) {
       setNotice('Config selection is not available in this window.');
       return;
@@ -251,8 +251,8 @@ export function OnboardingScreen({
       }
       const installationId = registered.activeInstallationId;
       if (configSelectionRequired) {
-        const previewBind = api.openmwBindPreview;
-        const applyBind = api.openmwBindApply;
+        const previewBind = api.configBindPreview;
+        const applyBind = api.configBindApply;
         const config = configPick;
         if (previewBind === undefined || applyBind === undefined || config === null) {
           endAttempt(`${BIND_FAILED} Config binding is not available in this window.`);
@@ -272,10 +272,10 @@ export function OnboardingScreen({
       onFinished();
     } catch (error) {
       if (phase === 'bind') {
-        endAttempt(`${BIND_FAILED} ${openMwRefusal(error, 'bind the config file')}`);
+        endAttempt(`${BIND_FAILED} ${gameConfigRefusal(error, 'bind the config file')}`);
       } else if (phase === 'finish') {
         endAttempt(
-          `The installation was added, but setup did not finish. Continue in Settings. ${openMwRefusal(
+          `The installation was added, but setup did not finish. Continue in Settings. ${gameConfigRefusal(
             error,
             'finish setup',
           )}`,

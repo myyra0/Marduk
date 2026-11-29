@@ -37,13 +37,13 @@ async function openSetup(
   });
   const empty = { ...base, pending: null, activeGenerationId: null, activeProfileId: null, installation: null, profile: null };
   const native = desktopCommands([
-    'games', 'scanInstallations', 'pickInstallation', 'setup',
-    'pickOpenMwConfig', 'openmwBindPreview', 'openmwBindApply',
+    'games', 'scanInstallations', 'pickInstallation', 'registerGame',
+    'pickGameConfig', 'configBindPreview', 'configBindApply',
   ], async (command, args) => {
     switch (command) {
       case 'games':
         return catalog;
-      case 'setup':
+      case 'register_game':
         registeredKey = args?.gameKey as string;
         return ok(registered());
       default:
@@ -93,7 +93,7 @@ describe('catalogue onboarding', () => {
     expect(await button(files!.displayName)).toBeEnabled();
     expect(await button(config!.displayName)).toBeEnabled();
     expect(calls.filter(([command]) => command === 'games')).toEqual([['games']]);
-    expect(calls.filter(([command]) => ['setup', 'openmw_bind_apply'].includes(command))).toEqual([]);
+    expect(calls.filter(([command]) => ['register_game', 'config_bind_apply'].includes(command))).toEqual([]);
   });
 
   it.each(['Steam', 'native folder'] as const)('applies only the reviewed file-deploy %s pick', async (source) => {
@@ -113,14 +113,15 @@ describe('catalogue onboarding', () => {
     expect(calls.filter(([command]) => command === 'pick_installation')).toEqual(
       source === 'Steam' ? [] : [['pick_installation', { gameKey: 'skyrim_se' }]],
     );
-    expect(calls.filter(([command]) => command === 'setup' || /openmw/.test(command))).toEqual([]);
+    const configCommands = ['pick_game_config', 'config_bind_preview', 'config_bind_apply'];
+    expect(calls.filter(([command]) => command === 'register_game' || configCommands.includes(command))).toEqual([]);
 
     await user.click(apply);
-    await waitFor(() => expect(calls.filter(([command]) => command === 'setup')).toEqual([
-      ['setup', { selectionId: source === 'Steam' ? '84' : '81', gameKey: 'skyrim_se' }],
+    await waitFor(() => expect(calls.filter(([command]) => command === 'register_game')).toEqual([
+      ['register_game', { selectionId: source === 'Steam' ? '84' : '81', gameKey: 'skyrim_se' }],
     ]));
     expect(await screen.findByRole('button', { name: 'Game installation' })).toHaveTextContent(files!.displayName);
-    expect(calls.some(([command]) => /openmw/.test(command))).toBe(false);
+    expect(calls.some(([command]) => configCommands.includes(command))).toBe(false);
   });
 
   it.each([true, false])('reviews a config title’s folder and config together (binding succeeds: %s)', async (bindSucceeds) => {
@@ -129,9 +130,9 @@ describe('catalogue onboarding', () => {
       switch (command) {
         case 'scan_installations': return scan();
         case 'pick_installation': return ok(configFolder);
-        case 'pick_openmw_config': return ok(configFile);
-        case 'openmw_bind_preview': return ok(bindPlan);
-        case 'openmw_bind_apply': return pendingBind.promise;
+        case 'pick_game_config': return ok(configFile);
+        case 'config_bind_preview': return ok(bindPlan);
+        case 'config_bind_apply': return pendingBind.promise;
         default: throw new Error(`Unexpected ${command}`);
       }
     });
@@ -145,14 +146,14 @@ describe('catalogue onboarding', () => {
     expect(screen.getByText(configFile.label)).toBeInTheDocument();
     expect(calls).toContainEqual(['scan_installations', { gameKey: 'morrowind_openmw' }]);
     expect(calls).toContainEqual(['pick_installation', { gameKey: 'morrowind_openmw' }]);
-    const effects = () => calls.filter(([command]) => command === 'setup' || command.startsWith('openmw_bind'));
+    const effects = () => calls.filter(([command]) => command === 'register_game' || command.startsWith('config_bind'));
     expect(effects()).toEqual([]);
 
     await user.click(apply);
     await waitFor(() => expect(effects()).toEqual([
-      ['setup', { selectionId: '82', gameKey: 'morrowind_openmw' }],
-      ['openmw_bind_preview', { installationId: registered().installation.id, selectionId: '83' }],
-      ['openmw_bind_apply', { planId: '85' }],
+      ['register_game', { selectionId: '82', gameKey: 'morrowind_openmw' }],
+      ['config_bind_preview', { installationId: registered().installation.id, selectionId: '83' }],
+      ['config_bind_apply', { planId: '85' }],
     ]));
     expect(apply).toBeDisabled();
     const close = screen.getByRole('button', { name: 'Close setup' });
@@ -169,10 +170,10 @@ describe('catalogue onboarding', () => {
       expect(notice).toHaveTextContent(/bind it for this installation in settings/i);
       expect(notice).not.toHaveTextContent(/openmw\.cfg|OpenMW/i);
       expect(apply).toBeDisabled();
-      expect(effects().filter(([command]) => command === 'setup')).toHaveLength(1);
+      expect(effects().filter(([command]) => command === 'register_game')).toHaveLength(1);
       const exit = screen.queryByRole('button', { name: 'Close setup' });
       if (exit !== null) await user.click(exit);
-      expect(effects().filter(([command]) => command === 'setup')).toHaveLength(1);
+      expect(effects().filter(([command]) => command === 'register_game')).toHaveLength(1);
     }
     expect(await screen.findByRole('button', { name: 'Game installation' })).toHaveTextContent(config!.displayName);
   });
@@ -182,9 +183,9 @@ describe('catalogue onboarding', () => {
       switch (command) {
         case 'scan_installations': return scan();
         case 'pick_installation': return ok(configFolder);
-        case 'pick_openmw_config': return ok(configFile);
-        case 'openmw_bind_preview': return ok(bindPlan);
-        case 'openmw_bind_apply': return { ok: false, error: { code: 'TargetUnavailable' } };
+        case 'pick_game_config': return ok(configFile);
+        case 'config_bind_preview': return ok(bindPlan);
+        case 'config_bind_apply': return { ok: false, error: { code: 'TargetUnavailable' } };
         default: throw new Error(`Unexpected ${command}`);
       }
     });
@@ -198,7 +199,7 @@ describe('catalogue onboarding', () => {
       await screen.findByText(/installation registered, but the game's config file was not bound/i),
     ).toBeInTheDocument();
 
-    const registrations = () => calls.filter(([command]) => command === 'setup');
+    const registrations = () => calls.filter(([command]) => command === 'register_game');
     expect(registrations()).toHaveLength(1);
 
     // A consumed folder handle cannot be replayed, so no route back exists.
@@ -219,7 +220,7 @@ describe('catalogue onboarding', () => {
       screen.queryByRole('heading', { name: 'Set storage and profile' }),
     ).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /config file/i })).not.toBeInTheDocument();
-    expect(calls.filter(([command]) => command === 'pick_openmw_config')).toHaveLength(1);
+    expect(calls.filter(([command]) => command === 'pick_game_config')).toHaveLength(1);
     expect(registrations()).toHaveLength(1);
 
     expect(screen.getByRole('button', { name: 'Close setup' })).toBeEnabled();
@@ -230,7 +231,7 @@ describe('catalogue onboarding', () => {
       switch (command) {
         case 'scan_installations': return scan();
         case 'pick_installation': return ok(configFolder);
-        case 'pick_openmw_config': return ok(null);
+        case 'pick_game_config': return ok(null);
         default: throw new Error(`Unexpected ${command}`);
       }
     });
@@ -238,10 +239,10 @@ describe('catalogue onboarding', () => {
     await user.click(await button(/^Browse(?: game folder)?$/i));
     await user.click(next());
     await user.click(await button(/^(?:Choose|Browse)(?: for)? (?:a |the )?config(?: file)?$/i));
-    expect(calls).toContainEqual(['pick_openmw_config']);
+    expect(calls).toContainEqual(['pick_game_config']);
     expect(screen.queryByRole('heading', { name: 'Review setup' })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Apply' })).not.toBeInTheDocument();
-    expect(calls.some(([command]) => command === 'setup' || command.startsWith('openmw_bind'))).toBe(false);
+    expect(calls.some(([command]) => command === 'register_game' || command.startsWith('config_bind'))).toBe(false);
   });
 
   it('clears a previous folder pick when the replacement picker is cancelled', async () => {
@@ -265,7 +266,7 @@ describe('catalogue onboarding', () => {
       ['pick_installation', { gameKey: 'skyrim_se' }],
       ['pick_installation', { gameKey: 'skyrim_se' }],
     ]);
-    expect(calls.some(([command]) => command === 'setup')).toBe(false);
+    expect(calls.some(([command]) => command === 'register_game')).toBe(false);
   });
 
   it('drops late Steam and folder picks after a title round trip', async () => {
@@ -303,7 +304,7 @@ describe('catalogue onboarding', () => {
     expect(screen.queryByText(steam.label)).not.toBeInTheDocument();
     expect(screen.queryByText(folder.label)).not.toBeInTheDocument();
     expect(next()).toBeDisabled();
-    expect(calls.some(([command]) => command === 'setup')).toBe(false);
+    expect(calls.some(([command]) => command === 'register_game')).toBe(false);
   });
 
   it('shows distinct labels for two Steam installs of the same title', async () => {

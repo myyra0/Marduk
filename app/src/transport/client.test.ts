@@ -192,7 +192,7 @@ describe('Tauri transport', () => {
     );
     const transport = createTauriTransport(invoke);
 
-    await transport.setup('7');
+    await transport.registerGame('7');
     await transport.importPreview(
       '8',
       '1',
@@ -200,7 +200,7 @@ describe('Tauri transport', () => {
       { kind: 'append', name: 'Textures' },
     );
 
-    expect(invoke).toHaveBeenNthCalledWith(1, 'setup', { selectionId: '7' });
+    expect(invoke).toHaveBeenNthCalledWith(1, 'register_game', { selectionId: '7' });
     expect(invoke).toHaveBeenNthCalledWith(2, 'import_preview', {
       selectionId: '8',
       profileId: '1',

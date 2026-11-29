@@ -850,7 +850,7 @@ describe('transport workspace API', () => {
     await api.addInstallation('Skyrim Special Edition', '/home/user/game');
 
     expect(calls.map((call) => call.command)).toContain('pick_installation');
-    expect(calls.map((call) => call.command)).toContain('setup');
+    expect(calls.map((call) => call.command)).toContain('register_game');
     expect(JSON.stringify(calls)).not.toContain('/home/user/game');
   });
 });

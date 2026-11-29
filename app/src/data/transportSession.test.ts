@@ -157,10 +157,10 @@ describe('transport session', () => {
     expect(result.ok).toBe(true);
     expect(stub.calls.map((call) => call.command)).toEqual([
       'pick_installation',
-      'setup',
+      'register_game',
       'status',
     ]);
-    expect(stub.calls[1]).toEqual({ command: 'setup', args: { selectionId: '1' } });
+    expect(stub.calls[1]).toEqual({ command: 'register_game', args: { selectionId: '1' } });
     if (result.ok) {
       expect(result.value.data.activeInstallationId).toBe(status.installation?.id);
     }
@@ -176,7 +176,7 @@ describe('transport session', () => {
     if (!result.ok) {
       expect(result.failure.kind).toBe('cancelled');
     }
-    expect(stub.calls.some((call) => call.command === 'setup')).toBe(false);
+    expect(stub.calls.some((call) => call.command === 'register_game')).toBe(false);
   });
 
   it('runs the import preview, apply and reload sequence', async () => {

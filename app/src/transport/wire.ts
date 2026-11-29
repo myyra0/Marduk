@@ -1008,33 +1008,32 @@ export type SupportExported = {
   sha256: string;
 };
 
-/** `reviewed` wrote nothing; `attempted` may have reached the destination. */
-export type OpenMwStatus = {
+export type GameConfigStatus = {
   installationId: Id | null;
   profileId: Id | null;
   configLabel: string | null;
   programLabel: string | null;
 };
 
-export type OpenMwBindReview = { planId: Id; label: string; bytes: number };
+export type ConfigBindReview = { planId: Id; label: string; bytes: number };
 
-export type OpenMwCounts = {
+type ConfigProjectCounts = {
   data: number;
   content: number;
   groundcover: number;
   fallbackArchives: number;
 };
 
-export type OpenMwProjectReview = { planId: Id; counts: OpenMwCounts };
+export type ConfigProjectReview = { planId: Id; counts: ConfigProjectCounts };
 
-export type OpenMwLaunchReview = {
+export type ExternalLaunchReview = {
   planId: Id;
   argv: string[];
   cwd: string;
   encoding: 'utf8' | 'unixHex' | 'windowsUtf16Hex';
 };
 
-export type OpenMwStarted = { pid: number };
+export type GameStarted = { pid: number };
 
 export type SupportExportState = 'reviewed' | 'attempted' | 'published' | 'refused';
 
@@ -2960,7 +2959,7 @@ export function onlyNull(value: unknown, field: string): null {
   return null;
 }
 
-export function parseOpenMwStatus(value: unknown, field = 'openmwStatus'): OpenMwStatus {
+export function parseGameConfigStatus(value: unknown, field = 'gameConfigStatus'): GameConfigStatus {
   const status = record(value, field);
   return {
     installationId: optionalWireId(status.installationId, `${field}.installationId`),
@@ -2970,10 +2969,10 @@ export function parseOpenMwStatus(value: unknown, field = 'openmwStatus'): OpenM
   };
 }
 
-export function parseOpenMwBindReview(
+export function parseConfigBindReview(
   value: unknown,
-  field = 'openmwBindReview',
-): OpenMwBindReview {
+  field = 'configBindReview',
+): ConfigBindReview {
   const review = record(value, field);
   return {
     planId: parseId(review.planId, `${field}.planId`),
@@ -2982,7 +2981,7 @@ export function parseOpenMwBindReview(
   };
 }
 
-export function parseOpenMwCounts(value: unknown, field = 'openmwCounts'): OpenMwCounts {
+function parseConfigProjectCounts(value: unknown, field: string): ConfigProjectCounts {
   const counts = record(value, field);
   return {
     data: integer(counts.data, `${field}.data`),
@@ -2992,23 +2991,23 @@ export function parseOpenMwCounts(value: unknown, field = 'openmwCounts'): OpenM
   };
 }
 
-export function parseOpenMwProjectReview(
+export function parseConfigProjectReview(
   value: unknown,
-  field = 'openmwProjectReview',
-): OpenMwProjectReview {
+  field = 'configProjectReview',
+): ConfigProjectReview {
   const review = record(value, field);
   return {
     planId: parseId(review.planId, `${field}.planId`),
-    counts: parseOpenMwCounts(review.counts, `${field}.counts`),
+    counts: parseConfigProjectCounts(review.counts, `${field}.counts`),
   };
 }
 
-const OPENMW_ENCODINGS = ['utf8', 'unixHex', 'windowsUtf16Hex'] as const;
+const NATIVE_ENCODINGS = ['utf8', 'unixHex', 'windowsUtf16Hex'] as const;
 
-export function parseOpenMwLaunchReview(
+export function parseExternalLaunchReview(
   value: unknown,
-  field = 'openmwLaunchReview',
-): OpenMwLaunchReview {
+  field = 'externalLaunchReview',
+): ExternalLaunchReview {
   const review = record(value, field);
   return {
     planId: parseId(review.planId, `${field}.planId`),
@@ -3016,11 +3015,11 @@ export function parseOpenMwLaunchReview(
       text(entry, `${field}.argv[${index}]`),
     ),
     cwd: text(review.cwd, `${field}.cwd`),
-    encoding: oneOf(review.encoding, OPENMW_ENCODINGS, `${field}.encoding`),
+    encoding: oneOf(review.encoding, NATIVE_ENCODINGS, `${field}.encoding`),
   };
 }
 
-export function parseOpenMwStarted(value: unknown, field = 'openmwStarted'): OpenMwStarted {
+export function parseGameStarted(value: unknown, field = 'gameStarted'): GameStarted {
   const started = record(value, field);
   return {
     pid: integer(started.pid, `${field}.pid`, 4_294_967_295),

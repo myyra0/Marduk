@@ -286,25 +286,25 @@ describe('workspace shell', () => {
       ok: true as const,
       result: { selectionId: '7', label: 'Skyrim Special Edition' },
     }));
-    const setup = vi.fn(async () => ({ ok: true as const, result: fixtureStatus() }));
-    await renderReady({ pickInstallation, setup });
+    const registerGame = vi.fn(async () => ({ ok: true as const, result: fixtureStatus() }));
+    await renderReady({ pickInstallation, registerGame });
 
     await user.click(screen.getByRole('button', { name: /Choose game folder/ }));
 
-    await waitFor(() => expect(setup).toHaveBeenCalledWith('7'));
+    await waitFor(() => expect(registerGame).toHaveBeenCalledWith('7'));
     expect(pickInstallation).toHaveBeenCalledTimes(1);
   });
 
   it('reports a cancelled installation pick without calling setup', async () => {
     const user = userEvent.setup();
     const pickInstallation = vi.fn(async () => ({ ok: true as const, result: null }));
-    const setup = vi.fn(async () => ({ ok: true as const, result: fixtureStatus() }));
-    await renderReady({ pickInstallation, setup });
+    const registerGame = vi.fn(async () => ({ ok: true as const, result: fixtureStatus() }));
+    await renderReady({ pickInstallation, registerGame });
 
     await user.click(screen.getByRole('button', { name: /Choose game folder/ }));
 
     expect(await screen.findByText('Installation selection cancelled.')).toBeInTheDocument();
-    expect(setup).not.toHaveBeenCalled();
+    expect(registerGame).not.toHaveBeenCalled();
   });
 
   it('shows a typed installation pick failure and does not call setup', async () => {
@@ -313,13 +313,13 @@ describe('workspace shell', () => {
       ok: false as const,
       error: { code: 'InvalidPath' as const, detail: { reason: 'MissingParent' as const } },
     }));
-    const setup = vi.fn(async () => ({ ok: true as const, result: fixtureStatus() }));
-    await renderReady({ pickInstallation, setup });
+    const registerGame = vi.fn(async () => ({ ok: true as const, result: fixtureStatus() }));
+    await renderReady({ pickInstallation, registerGame });
 
     await user.click(screen.getByRole('button', { name: /Choose game folder/ }));
 
     expect(await screen.findByText(/InvalidPath \(MissingParent\)/)).toBeInTheDocument();
-    expect(setup).not.toHaveBeenCalled();
+    expect(registerGame).not.toHaveBeenCalled();
   });
 
   it('previews an archive at the current revision and enables Apply', async () => {

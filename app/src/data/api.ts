@@ -19,12 +19,11 @@ import type {
   LaunchDiscard,
   LaunchRecord,
   OpenFolderTarget,
-  OpenMwBindReview,
-  OpenMwCounts,
-  OpenMwLaunchReview,
-  OpenMwProjectReview,
-  OpenMwStarted,
-  OpenMwStatus,
+  ConfigBindReview,
+  ExternalLaunchReview,
+  ConfigProjectReview,
+  GameStarted,
+  GameConfigStatus,
   Operation,
   Preview,
   ProfileTransferApplyRequest,
@@ -136,22 +135,18 @@ export interface WorkspaceApi {
   supportClear?(): Promise<SupportClearResult>;
   /** The one explicit export destination picker; it writes nothing. */
   pickSupportExportDestination?(): Promise<string | null>;
-  pickOpenMwInstallation?(): Promise<Selection | null>;
-  pickOpenMwConfig?(): Promise<Selection | null>;
-  pickOpenMwProgram?(): Promise<Selection | null>;
-  openmwStatus?(): Promise<OpenMwStatus>;
-  openmwRegister?(selectionId: string): Promise<WorkspaceData>;
-  openmwBindPreview?(installationId: string, selectionId: string): Promise<OpenMwBindReview>;
-  openmwBindApply?(planId: string): Promise<null>;
-  openmwProjectPreview?(installationId: string, profileId: string): Promise<OpenMwProjectReview>;
-  openmwProjectApply?(planId: string): Promise<OpenMwCounts>;
-  openmwLaunchPreview?(
+  pickGameConfig?(): Promise<Selection | null>;
+  pickExternalProgram?(): Promise<Selection | null>;
+  gameConfigStatus?(): Promise<GameConfigStatus>;
+  configBindPreview?(installationId: string, selectionId: string): Promise<ConfigBindReview>;
+  configBindApply?(planId: string): Promise<null>;
+  configProjectPreview?(installationId: string, profileId: string): Promise<ConfigProjectReview>;
+  externalLaunchPreview?(
     installationId: string,
     selectionId?: string,
-  ): Promise<OpenMwLaunchReview>;
-  openmwLaunchApply?(planId: string): Promise<OpenMwStarted>;
+  ): Promise<ExternalLaunchReview>;
   /** One reviewed external Play: publish the config, then start the game. */
-  gamePlayApply?(projectPlanId: string, launchPlanId: string): Promise<OpenMwStarted>;
+  gamePlayApply?(projectPlanId: string, launchPlanId: string): Promise<GameStarted>;
   /** Discover Steam candidates for the selected catalogue title. */
   scanInstallations?(gameKey: string): Promise<InstallationScan>;
   /** Choose an existing installation for the selected title; the handle stays opaque. */

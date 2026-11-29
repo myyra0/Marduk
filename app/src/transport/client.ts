@@ -30,12 +30,11 @@ import {
   parseLaunchRecord,
   parseListedInstallation,
   parseOperation,
-  parseOpenMwBindReview,
-  parseOpenMwCounts,
-  parseOpenMwLaunchReview,
-  parseOpenMwProjectReview,
-  parseOpenMwStarted,
-  parseOpenMwStatus,
+  parseConfigBindReview,
+  parseExternalLaunchReview,
+  parseConfigProjectReview,
+  parseGameStarted,
+  parseGameConfigStatus,
   onlyNull,
   parseDiscarded,
   parseOpened,
@@ -96,12 +95,11 @@ import {
   type ModlistEdit,
   type Operation,
   type OpenFolderTarget,
-  type OpenMwBindReview,
-  type OpenMwCounts,
-  type OpenMwLaunchReview,
-  type OpenMwProjectReview,
-  type OpenMwStarted,
-  type OpenMwStatus,
+  type ConfigBindReview,
+  type ExternalLaunchReview,
+  type ConfigProjectReview,
+  type GameStarted,
+  type GameConfigStatus,
   type Opened,
   type PhysicalMode,
   type Discarded,
@@ -143,21 +141,17 @@ import {
 
 /** Exact command names accepted by the Rust handler. */
 export const COMMANDS = [
-  'pick_openmw_installation',
-  'pick_openmw_config',
-  'pick_openmw_program',
-  'openmw_status',
-  'openmw_register',
-  'openmw_bind_preview',
-  'openmw_bind_apply',
-  'openmw_project_preview',
-  'openmw_project_apply',
-  'openmw_launch_preview',
-  'openmw_launch_apply',
+  'pick_game_config',
+  'pick_external_program',
+  'game_config_status',
+  'config_bind_preview',
+  'config_bind_apply',
+  'config_project_preview',
+  'external_launch_preview',
   'game_play_apply',
   'pick_installation',
   'pick_zip',
-  'setup',
+  'register_game',
   'status',
   'games',
   'scan_installations',
@@ -249,7 +243,7 @@ export type ProgressFaultHandler = () => void;
 export interface WorkspaceTransport {
   pickInstallation(gameKey?: string): Promise<Envelope<Selection | null>>;
   pickZip(): Promise<Envelope<Selection | null>>;
-  setup(selectionId: Id, gameKey?: string): Promise<Envelope<WorkspaceStatus>>;
+  registerGame(selectionId: Id, gameKey?: string): Promise<Envelope<WorkspaceStatus>>;
   status(): Promise<Envelope<WorkspaceStatus>>;
   /** The declared catalogue; no selection, installation or path is involved. */
   games?(): Promise<Envelope<GameCapabilities[]>>;
@@ -403,22 +397,18 @@ export interface WorkspaceTransport {
   supportClear?(): Promise<Envelope<SupportClearResult>>;
   /** The one native destination picker; it binds nothing until a preview. */
   pickSupportExportDestination?(): Promise<Envelope<string | null>>;
-  pickOpenMwInstallation?(): Promise<Envelope<Selection | null>>;
-  pickOpenMwConfig?(): Promise<Envelope<Selection | null>>;
-  pickOpenMwProgram?(): Promise<Envelope<Selection | null>>;
-  openmwStatus?(): Promise<Envelope<OpenMwStatus>>;
-  openmwRegister?(selectionId: Id): Promise<Envelope<null>>;
-  openmwBindPreview?(installationId: Id, selectionId: Id): Promise<Envelope<OpenMwBindReview>>;
-  openmwBindApply?(planId: Id): Promise<Envelope<null>>;
-  openmwProjectPreview?(installationId: Id, profileId: Id): Promise<Envelope<OpenMwProjectReview>>;
-  openmwProjectApply?(planId: Id): Promise<Envelope<OpenMwCounts>>;
-  openmwLaunchPreview?(
+  pickGameConfig?(): Promise<Envelope<Selection | null>>;
+  pickExternalProgram?(): Promise<Envelope<Selection | null>>;
+  gameConfigStatus?(): Promise<Envelope<GameConfigStatus>>;
+  configBindPreview?(installationId: Id, selectionId: Id): Promise<Envelope<ConfigBindReview>>;
+  configBindApply?(planId: Id): Promise<Envelope<null>>;
+  configProjectPreview?(installationId: Id, profileId: Id): Promise<Envelope<ConfigProjectReview>>;
+  externalLaunchPreview?(
     installationId: Id,
     selectionId?: Id,
-  ): Promise<Envelope<OpenMwLaunchReview>>;
-  openmwLaunchApply?(planId: Id): Promise<Envelope<OpenMwStarted>>;
+  ): Promise<Envelope<ExternalLaunchReview>>;
   /** One reviewed external Play: both reviews are rechecked before publication. */
-  gamePlayApply?(projectPlanId: Id, launchPlanId: Id): Promise<Envelope<OpenMwStarted>>;
+  gamePlayApply?(projectPlanId: Id, launchPlanId: Id): Promise<Envelope<GameStarted>>;
   /**
    * Reconfiguration seam: review one exact destination and apply only the
    * reviewed plan.
@@ -507,9 +497,9 @@ export function createTauriTransport(
         parseSelection,
       ),
     pickZip: () => request('pick_zip', undefined, parseSelection),
-    setup: (selectionId, gameKey) =>
+    registerGame: (selectionId, gameKey) =>
       request(
-        'setup',
+        'register_game',
         gameKey === undefined ? { selectionId } : { selectionId, gameKey },
         parseWorkspaceStatus,
       ),
@@ -722,38 +712,30 @@ export function createTauriTransport(
         undefined,
         parseSupportDestination,
       ),
-    pickOpenMwInstallation: () =>
-      request('pick_openmw_installation', undefined, parseSelection),
-    pickOpenMwConfig: () => request('pick_openmw_config', undefined, parseSelection),
-    pickOpenMwProgram: () => request('pick_openmw_program', undefined, parseSelection),
-    openmwStatus: () => request('openmw_status', undefined, parseOpenMwStatus),
-    openmwRegister: (selectionId) =>
-      request('openmw_register', { selectionId }, onlyNull),
-    openmwBindPreview: (installationId, selectionId) =>
+    pickGameConfig: () => request('pick_game_config', undefined, parseSelection),
+    pickExternalProgram: () => request('pick_external_program', undefined, parseSelection),
+    gameConfigStatus: () => request('game_config_status', undefined, parseGameConfigStatus),
+    configBindPreview: (installationId, selectionId) =>
       request(
-        'openmw_bind_preview',
+        'config_bind_preview',
         { installationId, selectionId },
-        parseOpenMwBindReview,
+        parseConfigBindReview,
       ),
-    openmwBindApply: (planId) => request('openmw_bind_apply', { planId }, onlyNull),
-    openmwProjectPreview: (installationId, profileId) =>
+    configBindApply: (planId) => request('config_bind_apply', { planId }, onlyNull),
+    configProjectPreview: (installationId, profileId) =>
       request(
-        'openmw_project_preview',
+        'config_project_preview',
         { installationId, profileId },
-        parseOpenMwProjectReview,
+        parseConfigProjectReview,
       ),
-    openmwProjectApply: (planId) =>
-      request('openmw_project_apply', { planId }, parseOpenMwCounts),
-    openmwLaunchPreview: (installationId, selectionId) =>
+    externalLaunchPreview: (installationId, selectionId) =>
       request(
-        'openmw_launch_preview',
+        'external_launch_preview',
         selectionId === undefined ? { installationId } : { installationId, selectionId },
-        parseOpenMwLaunchReview,
+        parseExternalLaunchReview,
       ),
-    openmwLaunchApply: (planId) =>
-      request('openmw_launch_apply', { planId }, parseOpenMwStarted),
     gamePlayApply: (projectPlanId, launchPlanId) =>
-      request('game_play_apply', { projectPlanId, launchPlanId }, parseOpenMwStarted),
+      request('game_play_apply', { projectPlanId, launchPlanId }, parseGameStarted),
     pickRelocateDestination: () =>
       request('pick_relocate_destination', undefined, (value, field) =>
         value === null ? null : parseFolderChoice(value, field),

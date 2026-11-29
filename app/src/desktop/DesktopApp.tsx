@@ -8,7 +8,7 @@ import {
   installationTargetAvailable,
   modRows,
 } from '../data/model';
-import type { GameCapabilities, OpenMwLaunchReview, OpenMwProjectReview } from '../transport/wire';
+import type { ConfigProjectReview, ExternalLaunchReview, GameCapabilities } from '../transport/wire';
 import { Toasts } from '../ui/Feedback';
 import { TopBar, type ShellActions } from './TopBar';
 import { fileScopeKey, useInvalidOverride } from './fileConflicts';
@@ -18,7 +18,7 @@ import { ContextMenu } from './dialogs/ContextMenu';
 import { DeployReview } from './dialogs/DeployReview';
 import { GameLaunchReview } from './dialogs/GameLaunchReview';
 import { ModInfoDialog } from './dialogs/ModInfoDialog';
-import { openMwRefusal } from './dialogs/openmwErrors';
+import { gameConfigRefusal } from './dialogs/gameConfigErrors';
 import { ReconfigureDialog } from './dialogs/ReconfigureDialog';
 import { RestoreDialog } from './dialogs/SimpleDialogs';
 import {
@@ -60,8 +60,8 @@ function DesktopShell() {
   const [games, setGames] = useState<GameCapabilities[] | null>(null);
   const [catalogueFailed, setCatalogueFailed] = useState(false);
   const [playReview, setPlayReview] = useState<{
-    project: OpenMwProjectReview;
-    launch: OpenMwLaunchReview;
+    project: ConfigProjectReview;
+    launch: ExternalLaunchReview;
   } | null>(null);
   const scopeGeneration = useRef(0);
   const scopeKey = useRef<string | null>(null);
@@ -200,10 +200,10 @@ function DesktopShell() {
 
   const reviewExternalLaunch = useCallback(
     async (installationId: string, profileId: string) => {
-      const readStatus = api.openmwStatus;
-      const pickProgram = api.pickOpenMwProgram;
-      const previewProject = api.openmwProjectPreview;
-      const previewLaunch = api.openmwLaunchPreview;
+      const readStatus = api.gameConfigStatus;
+      const pickProgram = api.pickExternalProgram;
+      const previewProject = api.configProjectPreview;
+      const previewLaunch = api.externalLaunchPreview;
       if (pickProgram === undefined || previewProject === undefined || previewLaunch === undefined) {
         toast('Launching this game is not available in this window; nothing was started.', 'error');
         return;
@@ -244,7 +244,7 @@ function DesktopShell() {
         }
         // A replaced or missing program is cleared in Rust; ask again next time.
         programRemembered.current = false;
-        toast(openMwRefusal(error, 'review the launch'), 'error');
+        toast(gameConfigRefusal(error, 'review the launch'), 'error');
       }
     },
     [api, toast],

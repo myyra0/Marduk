@@ -484,7 +484,7 @@ export function createTransportSession(
     if (selection === null) {
       return { ok: false, failure: { kind: 'cancelled', selection: 'installation' } };
     }
-    const setup = await call(() => transport.setup(selection.selectionId));
+    const setup = await call(() => transport.registerGame(selection.selectionId));
     if (!setup.ok) {
       return commandFailure(setup);
     }

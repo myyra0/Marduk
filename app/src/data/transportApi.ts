@@ -941,51 +941,34 @@ export function createTransportApi(transport: WorkspaceTransport): TransportWork
       return resultOf(await pick(), 'choose export destination');
     },
 
-    async pickOpenMwInstallation() {
-      const pick = transport.pickOpenMwInstallation;
+    async pickGameConfig() {
+      const pick = transport.pickGameConfig;
       if (pick === undefined) {
-        return unsupported('OpenMW installation selection');
+        return unsupported('Game config selection');
       }
-      return resultOf(await pick(), 'pick OpenMW installation');
+      return resultOf(await pick(), 'pick the config file');
     },
 
-    async pickOpenMwConfig() {
-      const pick = transport.pickOpenMwConfig;
+    async pickExternalProgram() {
+      const pick = transport.pickExternalProgram;
       if (pick === undefined) {
-        return unsupported('OpenMW config selection');
+        return unsupported('Game program selection');
       }
-      return resultOf(await pick(), 'pick openmw.cfg');
+      return resultOf(await pick(), 'pick the game program');
     },
 
-    async pickOpenMwProgram() {
-      const pick = transport.pickOpenMwProgram;
-      if (pick === undefined) {
-        return unsupported('OpenMW program selection');
-      }
-      return resultOf(await pick(), 'pick OpenMW program');
-    },
-
-    async openmwStatus() {
-      const read = transport.openmwStatus;
+    async gameConfigStatus() {
+      const read = transport.gameConfigStatus;
       if (read === undefined) {
-        return unsupported('OpenMW status');
+        return unsupported('Game config status');
       }
-      return resultOf(await read(), 'read OpenMW status');
+      return resultOf(await read(), 'read game config status');
     },
 
-    async openmwRegister(selectionId: string) {
-      const register = transport.openmwRegister;
-      if (register === undefined) {
-        return unsupported('OpenMW registration');
-      }
-      resultOf(await register(selectionId), 'register OpenMW installation');
-      return load();
-    },
-
-    async openmwBindPreview(installationId: string, selectionId: string) {
-      const preview = transport.openmwBindPreview;
+    async configBindPreview(installationId: string, selectionId: string) {
+      const preview = transport.configBindPreview;
       if (preview === undefined) {
-        return unsupported('OpenMW config binding');
+        return unsupported('Game config binding');
       }
       return resultOf(
         await preview(installationId, selectionId),
@@ -993,18 +976,18 @@ export function createTransportApi(transport: WorkspaceTransport): TransportWork
       );
     },
 
-    async openmwBindApply(planId: string) {
-      const apply = transport.openmwBindApply;
+    async configBindApply(planId: string) {
+      const apply = transport.configBindApply;
       if (apply === undefined) {
-        return unsupported('OpenMW config binding');
+        return unsupported('Game config binding');
       }
-      return resultOf(await apply(planId), 'bind openmw.cfg');
+      return resultOf(await apply(planId), 'bind the config file');
     },
 
-    async openmwProjectPreview(installationId: string, profileId: string) {
-      const preview = transport.openmwProjectPreview;
+    async configProjectPreview(installationId: string, profileId: string) {
+      const preview = transport.configProjectPreview;
       if (preview === undefined) {
-        return unsupported('OpenMW profile projection');
+        return unsupported('Game config projection');
       }
       return resultOf(
         await preview(installationId, profileId),
@@ -1012,39 +995,23 @@ export function createTransportApi(transport: WorkspaceTransport): TransportWork
       );
     },
 
-    async openmwProjectApply(planId: string) {
-      const apply = transport.openmwProjectApply;
-      if (apply === undefined) {
-        return unsupported('OpenMW profile projection');
-      }
-      return resultOf(await apply(planId), 'write profile config');
-    },
-
-    async openmwLaunchPreview(installationId: string, selectionId?: string) {
-      const preview = transport.openmwLaunchPreview;
+    async externalLaunchPreview(installationId: string, selectionId?: string) {
+      const preview = transport.externalLaunchPreview;
       if (preview === undefined) {
-        return unsupported('OpenMW launch');
+        return unsupported('External launch');
       }
       return resultOf(
         await preview(installationId, selectionId),
-        'review OpenMW launch',
+        'review external launch',
       );
-    },
-
-    async openmwLaunchApply(planId: string) {
-      const apply = transport.openmwLaunchApply;
-      if (apply === undefined) {
-        return unsupported('OpenMW launch');
-      }
-      return resultOf(await apply(planId), 'launch OpenMW');
     },
 
     async gamePlayApply(projectPlanId: string, launchPlanId: string) {
       const apply = transport.gamePlayApply;
       if (apply === undefined) {
-        return unsupported('OpenMW launch');
+        return unsupported('External launch');
       }
-      return resultOf(await apply(projectPlanId, launchPlanId), 'launch OpenMW');
+      return resultOf(await apply(projectPlanId, launchPlanId), 'start the game');
     },
 
     async pickInstallation(gameKey?: string) {
@@ -1056,7 +1023,7 @@ export function createTransportApi(transport: WorkspaceTransport): TransportWork
     },
 
     async registerInstallation(selectionId, gameKey) {
-      resultOf(await transport.setup(selectionId, gameKey), 'register installation');
+      resultOf(await transport.registerGame(selectionId, gameKey), 'register installation');
       return load();
     },
 

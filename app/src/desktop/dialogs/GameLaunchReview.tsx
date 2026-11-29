@@ -1,9 +1,9 @@
 import { useState } from 'react';
 
 import { useWorkspace } from '../../data/WorkspaceProvider';
-import type { OpenMwLaunchReview, OpenMwProjectReview } from '../../transport/wire';
+import type { ConfigProjectReview, ExternalLaunchReview } from '../../transport/wire';
 import { Modal } from '../../ui/Modal';
-import { isConfigWritten, isUncertainWrite, openMwRefusal } from './openmwErrors';
+import { gameConfigRefusal, isConfigWritten, isUncertainWrite } from './gameConfigErrors';
 
 /**
  * One external-program launch review: the profile write and the process start
@@ -15,8 +15,8 @@ export function GameLaunchReview({
   launch,
   onClose,
 }: {
-  project: OpenMwProjectReview;
-  launch: OpenMwLaunchReview;
+  project: ConfigProjectReview;
+  launch: ExternalLaunchReview;
   onClose: () => void;
 }) {
   const { api, toast } = useWorkspace();
@@ -46,7 +46,7 @@ export function GameLaunchReview({
           : isUncertainWrite(error)
             ? 'The game was not started.'
             : 'The profile config was not written and the game did not start.'
-      } ${openMwRefusal(error, 'start the game')}`;
+      } ${gameConfigRefusal(error, 'start the game')}`;
     } finally {
       setBusy(false);
     }

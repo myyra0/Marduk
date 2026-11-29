@@ -18,10 +18,8 @@ const REFUSAL_REMEDIES: Record<string, string> = {
 };
 
 const IO_REMEDIES: Record<string, string> = {
-  'bind openmw.cfg': 'the config binding was not changed',
   'bind the config file': 'the config binding was not changed',
   'write profile config': 'the profile config was not confirmed written',
-  'launch OpenMW': 'OpenMW was not started',
   'start the game': 'the game was not started',
 };
 
@@ -55,7 +53,7 @@ export function isConfigWritten(error: unknown): boolean {
  * backup warning belongs only to the uncertain-publication message; an
  * ordinary `Io` from binding, projecting or launching kept the previous state.
  */
-export function openMwRefusal(error: unknown, action: string): string {
+export function gameConfigRefusal(error: unknown, action: string): string {
   if (error instanceof WorkspaceRequestError) {
     const code = error.code ?? 'Error';
     const remedy = isUncertainWrite(error)

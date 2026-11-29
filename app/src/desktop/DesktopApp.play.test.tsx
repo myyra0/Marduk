@@ -38,8 +38,8 @@ const uncertainText =
   'could not confirm the write; a backup was retained beside the config file; check before retrying';
 const uncertain = { ok: false, error: { code: 'Io', message: uncertainText } };
 const started = { pid: 4242 };
-const projectRequest = ['openmw_project_preview', { installationId: '101', profileId: firstProfile.id }];
-const launchRequest = ['openmw_launch_preview', { installationId: '101' }];
+const projectRequest = ['config_project_preview', { installationId: '101', profileId: firstProfile.id }];
+const launchRequest = ['external_launch_preview', { installationId: '101' }];
 const playRequest = ['game_play_apply', { projectPlanId: '84', launchPlanId: '86' }];
 
 function renderPlay({
@@ -68,7 +68,7 @@ function renderPlay({
     },
   });
   const native = desktopCommands([
-    'games', 'openmwStatus', 'pickOpenMwProgram', 'openmwProjectPreview', 'openmwLaunchPreview',
+    'games', 'gameConfigStatus', 'pickExternalProgram', 'configProjectPreview', 'externalLaunchPreview',
     'gamePlayApply', 'launchPreview', 'launchApply',
   ], async (command) => {
     switch (command) {
@@ -79,15 +79,15 @@ function renderPlay({
         } finally {
           catalogueReady.resolve(true);
         }
-      case 'openmw_status': return ok({
+      case 'game_config_status': return ok({
         installationId: selectedInstallation.id,
         profileId: selectedProfile.id,
         configLabel: 'player.cfg',
         programLabel: remembered ? program.label : null,
       });
-      case 'pick_openmw_program': return chooseProgram();
-      case 'openmw_project_preview': return ok(project);
-      case 'openmw_launch_preview': {
+      case 'pick_external_program': return chooseProgram();
+      case 'config_project_preview': return ok(project);
+      case 'external_launch_preview': {
         const result = await review();
         remembered = true;
         return result;
@@ -131,7 +131,7 @@ function renderPlay({
     expect(within(dialog!).queryByRole('button', { name: 'Apply' })).toBeEnabled();
     return within(dialog!);
   });
-  const routeCalls = () => native.calls.filter(([command]) => !['openmw_status', 'games'].includes(command));
+  const routeCalls = () => native.calls.filter(([command]) => !['game_config_status', 'games'].includes(command));
   return { user, play, panel, reviewed, routeCalls, catalogue: catalogueReady.promise };
 }
 
@@ -166,9 +166,9 @@ describe('desktop Play', () => {
     expect(args.getAllByRole('listitem').map((arg) => arg.textContent)).toEqual(argv);
     expect(dialog.getByText(`Working directory: ${cwd}`)).toBeInTheDocument();
     const previews = [
-      ['pick_openmw_program'],
+      ['pick_external_program'],
       projectRequest,
-      ['openmw_launch_preview', { installationId: '101', selectionId: '85' }],
+      ['external_launch_preview', { installationId: '101', selectionId: '85' }],
     ];
     expect(routeCalls()).toEqual(previews);
 
@@ -194,9 +194,9 @@ describe('desktop Play', () => {
     await play();
     await reviewed();
     expect(routeCalls()).toEqual([
-      ['pick_openmw_program'],
+      ['pick_external_program'],
       projectRequest,
-      ['openmw_launch_preview', { installationId: '101', selectionId: '85' }],
+      ['external_launch_preview', { installationId: '101', selectionId: '85' }],
       projectRequest,
       launchRequest,
     ]);
@@ -241,7 +241,7 @@ describe('desktop Play', () => {
       remembered: false, chooseProgram: async () => ok(null),
     });
     await play();
-    await waitFor(() => expect(routeCalls()).toEqual([['pick_openmw_program']]));
+    await waitFor(() => expect(routeCalls()).toEqual([['pick_external_program']]));
     expect(panel()).not.toBeInTheDocument();
   });
 
@@ -298,11 +298,12 @@ describe('desktop Play', () => {
   });
 
   it('starts nothing when the catalogue cannot be read', async () => {
-    const { play, panel, routeCalls, catalogue } = renderPlay({ gamesFailure: true });
+    const { user, panel, routeCalls, catalogue } = renderPlay({ gamesFailure: true });
     await act(async () => {
       await catalogue;
     });
-    await play();
+    await screen.findByRole('button', { name: 'Game installation' });
+    await user.keyboard('{Control>}l{/Control}');
     expect(
       await screen.findByText(/game catalogue could not be read; nothing was started/i),
     ).toBeInTheDocument();
@@ -329,11 +330,15 @@ describe('desktop Play', () => {
       report: /not supported; nothing was started/i,
     },
   ])('starts nothing and reports $label', async ({ gameKey, games, report }) => {
-    const { play, panel, routeCalls } = renderPlay({
+    const { user, panel, routeCalls, catalogue } = renderPlay({
       installation: { ...external, gameKey },
       games,
     });
-    await play();
+    await act(async () => {
+      await catalogue;
+    });
+    await screen.findByRole('button', { name: 'Game installation' });
+    await user.keyboard('{Control>}l{/Control}');
     expect(await screen.findByText(report)).toBeInTheDocument();
     expect(panel()).not.toBeInTheDocument();
     expect(routeCalls()).toEqual([]);

@@ -293,7 +293,7 @@ pub fn game_reconfigure_apply(
 }
 
 #[tauri::command(async)]
-pub fn setup(
+pub fn register_game(
     selection_id: String,
     game_key: Option<String>,
     state: State<'_, DesktopState>,
@@ -941,6 +941,7 @@ pub fn support_clear(state: State<'_, DesktopState>) -> Envelope<SupportClearRes
 
 #[derive(Clone, Copy)]
 enum OpenMwPick {
+    #[cfg(test)]
     Installation,
     Config,
     Program,
@@ -949,6 +950,7 @@ enum OpenMwPick {
 impl OpenMwPick {
     fn purpose(self) -> Purpose {
         match self {
+            #[cfg(test)]
             Self::Installation => Purpose::OpenMwInstallation,
             Self::Config => Purpose::OpenMwConfig,
             Self::Program => Purpose::OpenMwProgram,
@@ -958,7 +960,7 @@ impl OpenMwPick {
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct OpenMwStatusDto {
+pub struct GameConfigStatusDto {
     installation_id: Option<String>,
     profile_id: Option<String>,
     config_label: Option<String>,
@@ -967,7 +969,7 @@ pub struct OpenMwStatusDto {
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct OpenMwBindReviewDto {
+pub struct ConfigBindReviewDto {
     plan_id: String,
     label: String,
     bytes: u64,
@@ -975,7 +977,7 @@ pub struct OpenMwBindReviewDto {
 
 #[derive(Clone, Copy, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct OpenMwCountsDto {
+pub struct ConfigProjectCountsDto {
     data: usize,
     content: usize,
     groundcover: usize,
@@ -984,14 +986,14 @@ pub struct OpenMwCountsDto {
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct OpenMwProjectReviewDto {
+pub struct ConfigProjectReviewDto {
     plan_id: String,
-    counts: OpenMwCountsDto,
+    counts: ConfigProjectCountsDto,
 }
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct OpenMwLaunchReviewDto {
+pub struct ExternalLaunchReviewDto {
     plan_id: String,
     argv: Vec<String>,
     cwd: String,
@@ -999,7 +1001,7 @@ pub struct OpenMwLaunchReviewDto {
 }
 
 #[derive(Serialize)]
-pub struct OpenMwStartedDto {
+pub struct GameStartedDto {
     pid: u32,
 }
 
@@ -1016,7 +1018,8 @@ struct OpenMwProjectPlan {
     installation_id: u64,
     generation: u64,
     review: OpenMwConfigProjectPreview,
-    counts: OpenMwCountsDto,
+    #[cfg(test)]
+    counts: ConfigProjectCountsDto,
 }
 
 struct OpenMwLaunchPlan {
@@ -1074,7 +1077,7 @@ impl OpenMwReviews {
         &mut self,
         installation_id: u64,
         review: OpenMwConfigProjectPreview,
-        counts: OpenMwCountsDto,
+        #[cfg(test)] counts: ConfigProjectCountsDto,
     ) -> String {
         let plan_id = self.mint();
         self.project = Some(OpenMwProjectPlan {
@@ -1082,6 +1085,7 @@ impl OpenMwReviews {
             installation_id,
             generation: self.generation,
             review,
+            #[cfg(test)]
             counts,
         });
         plan_id
@@ -1113,6 +1117,7 @@ impl OpenMwReviews {
         Ok(self.bind.take().expect("bind review was just matched"))
     }
 
+    #[cfg(test)]
     fn take_project(&mut self, plan_id: &str) -> Result<OpenMwProjectPlan, WireError> {
         let canonical = SelectionId::parse(plan_id)?;
         if self
@@ -1125,6 +1130,7 @@ impl OpenMwReviews {
         Ok(self.project.take().expect("project review was just matched"))
     }
 
+    #[cfg(test)]
     fn take_launch(&mut self, plan_id: &str) -> Result<OpenMwLaunchPlan, WireError> {
         let canonical = SelectionId::parse(plan_id)?;
         if self
@@ -1172,7 +1178,7 @@ fn openmw_config_error(error: OpenMwConfigError) -> WireError {
         // never receives a native spelling.
         OpenMwConfigError::Uncertain { .. } => WireError::with_message(
             Code::Io,
-            "could not confirm the write; a backup was retained next to openmw.cfg; check before retrying",
+            UNCERTAIN_PLAY_WRITE,
         ),
     }
 }
@@ -1197,8 +1203,8 @@ fn openmw_play_error(error: OpenMwPlayError) -> WireError {
     }
 }
 
-fn counts_dto(counts: OpenMwConfigCounts) -> OpenMwCountsDto {
-    OpenMwCountsDto {
+fn counts_dto(counts: OpenMwConfigCounts) -> ConfigProjectCountsDto {
+    ConfigProjectCountsDto {
         data: counts.data,
         content: counts.content,
         groundcover: counts.groundcover,
@@ -1310,10 +1316,10 @@ impl DesktopState {
         }
     }
 
-    fn openmw_status(&self) -> Envelope<OpenMwStatusDto> {
+    fn openmw_status(&self) -> Envelope<GameConfigStatusDto> {
         self.openmw(|workspace, reviews| {
             let scope = workspace.openmw_scope()?;
-            Ok(OpenMwStatusDto {
+            Ok(GameConfigStatusDto {
                 installation_id: scope.installation_id.map(|id| id.to_string()),
                 profile_id: scope.profile_id.map(|id| id.to_string()),
                 config_label: scope.config_label,
@@ -1325,6 +1331,7 @@ impl DesktopState {
         })
     }
 
+    #[cfg(test)]
     fn openmw_register(&self, selection_id: &str) -> Envelope<()> {
         let selection = match SelectionId::parse(selection_id) {
             Ok(selection) => selection,
@@ -1337,7 +1344,7 @@ impl DesktopState {
         &self,
         installation_id: &str,
         selection_id: &str,
-    ) -> Envelope<OpenMwBindReviewDto> {
+    ) -> Envelope<ConfigBindReviewDto> {
         let installation = match parse_openmw_id(installation_id) {
             Ok(id) => id,
             Err(error) => return Envelope::error(error),
@@ -1362,7 +1369,7 @@ impl DesktopState {
             let label = label(review.destination());
             let bytes = review.bytes();
             let plan_id = reviews.push_bind(installation, review);
-            Ok(OpenMwBindReviewDto {
+            Ok(ConfigBindReviewDto {
                 plan_id,
                 label,
                 bytes,
@@ -1389,7 +1396,7 @@ impl DesktopState {
         &self,
         installation_id: &str,
         profile_id: &str,
-    ) -> Envelope<OpenMwProjectReviewDto> {
+    ) -> Envelope<ConfigProjectReviewDto> {
         let installation = match parse_openmw_id(installation_id) {
             Ok(id) => id,
             Err(error) => return Envelope::error(error),
@@ -1410,12 +1417,18 @@ impl DesktopState {
                 })
                 .map_err(openmw_config_error)?;
             let counts = counts_dto(review.managed());
-            let plan_id = reviews.push_project(installation, review, counts);
-            Ok(OpenMwProjectReviewDto { plan_id, counts })
+            let plan_id = reviews.push_project(
+                installation,
+                review,
+                #[cfg(test)]
+                counts,
+            );
+            Ok(ConfigProjectReviewDto { plan_id, counts })
         })
     }
 
-    fn openmw_project_apply(&self, plan_id: &str) -> Envelope<OpenMwCountsDto> {
+    #[cfg(test)]
+    fn openmw_project_apply(&self, plan_id: &str) -> Envelope<ConfigProjectCountsDto> {
         self.openmw(|workspace, reviews| {
             let plan = reviews.take_project(plan_id)?;
             if plan.generation != reviews.generation
@@ -1434,7 +1447,7 @@ impl DesktopState {
         &self,
         installation_id: &str,
         selection_id: Option<&str>,
-    ) -> Envelope<OpenMwLaunchReviewDto> {
+    ) -> Envelope<ExternalLaunchReviewDto> {
         let installation = match parse_openmw_id(installation_id) {
             Ok(id) => id,
             Err(error) => return Envelope::error(error),
@@ -1463,7 +1476,7 @@ impl DesktopState {
                         reviews.program = None;
                         return Err(WireError::with_message(
                             Code::MissingPrerequisite,
-                            "the remembered OpenMW program changed; choose it again",
+                            "the remembered program changed; choose it again",
                         ));
                     }
                     program.path().to_owned()
@@ -1480,7 +1493,7 @@ impl DesktopState {
             reviews.program = Some(review.program());
             let (argv, cwd, encoding) = launch_payload(&review);
             let plan_id = reviews.push_launch(installation, review);
-            Ok(OpenMwLaunchReviewDto {
+            Ok(ExternalLaunchReviewDto {
                 plan_id,
                 argv,
                 cwd,
@@ -1489,7 +1502,8 @@ impl DesktopState {
         })
     }
 
-    fn openmw_launch_apply(&self, plan_id: &str) -> Envelope<OpenMwStartedDto> {
+    #[cfg(test)]
+    fn openmw_launch_apply(&self, plan_id: &str) -> Envelope<GameStartedDto> {
         self.openmw(|workspace, reviews| {
             let plan = reviews.take_launch(plan_id)?;
             if plan.generation != reviews.generation
@@ -1500,7 +1514,7 @@ impl DesktopState {
             let started = workspace
                 .openmw_launch_apply(plan.review)
                 .map_err(|code| WireError::new(code))?;
-            Ok(OpenMwStartedDto { pid: started.pid })
+            Ok(GameStartedDto { pid: started.pid })
         })
     }
 
@@ -1508,7 +1522,7 @@ impl DesktopState {
         &self,
         project_plan_id: &str,
         launch_plan_id: &str,
-    ) -> Envelope<OpenMwStartedDto> {
+    ) -> Envelope<GameStartedDto> {
         self.openmw(|workspace, reviews| {
             let (project, launch) = reviews.take_play(project_plan_id, launch_plan_id)?;
             if project.generation != reviews.generation
@@ -1521,7 +1535,7 @@ impl DesktopState {
             let started = workspace
                 .openmw_play_apply(project.review, launch.review)
                 .map_err(openmw_play_error)?;
-            Ok(OpenMwStartedDto { pid: started.pid })
+            Ok(GameStartedDto { pid: started.pid })
         })
     }
 }
@@ -1557,73 +1571,52 @@ fn finish_openmw_pick(
 }
 
 #[tauri::command]
-pub async fn pick_openmw_installation(app: AppHandle) -> Envelope<Option<SelectionDto>> {
-    let picked = pick_openmw(&app, OpenMwPick::Installation).await;
-    finish_openmw_pick(&app.state(), OpenMwPick::Installation, picked)
-}
-
-#[tauri::command]
-pub async fn pick_openmw_config(app: AppHandle) -> Envelope<Option<SelectionDto>> {
+pub async fn pick_game_config(app: AppHandle) -> Envelope<Option<SelectionDto>> {
     let picked = pick_openmw(&app, OpenMwPick::Config).await;
     finish_openmw_pick(&app.state(), OpenMwPick::Config, picked)
 }
 
 #[tauri::command]
-pub async fn pick_openmw_program(app: AppHandle) -> Envelope<Option<SelectionDto>> {
+pub async fn pick_external_program(app: AppHandle) -> Envelope<Option<SelectionDto>> {
     let picked = pick_openmw(&app, OpenMwPick::Program).await;
     finish_openmw_pick(&app.state(), OpenMwPick::Program, picked)
 }
 
 #[tauri::command(async)]
-pub fn openmw_status(state: State<'_, DesktopState>) -> Envelope<OpenMwStatusDto> {
+pub fn game_config_status(state: State<'_, DesktopState>) -> Envelope<GameConfigStatusDto> {
     state.openmw_status()
 }
 
 #[tauri::command(async)]
-pub fn openmw_register(selection_id: String, state: State<'_, DesktopState>) -> Envelope<()> {
-    state.openmw_register(&selection_id)
-}
-
-#[tauri::command(async)]
-pub fn openmw_bind_preview(
+pub fn config_bind_preview(
     installation_id: String,
     selection_id: String,
     state: State<'_, DesktopState>,
-) -> Envelope<OpenMwBindReviewDto> {
+) -> Envelope<ConfigBindReviewDto> {
     state.openmw_bind_preview(&installation_id, &selection_id)
 }
 
 #[tauri::command(async)]
-pub fn openmw_bind_apply(plan_id: String, state: State<'_, DesktopState>) -> Envelope<()> {
+pub fn config_bind_apply(plan_id: String, state: State<'_, DesktopState>) -> Envelope<()> {
     state.openmw_bind_apply(&plan_id)
 }
 
 #[tauri::command(async)]
-pub fn openmw_project_preview(
+pub fn config_project_preview(
     installation_id: String,
     profile_id: String,
     state: State<'_, DesktopState>,
-) -> Envelope<OpenMwProjectReviewDto> {
+) -> Envelope<ConfigProjectReviewDto> {
     state.openmw_project_preview(&installation_id, &profile_id)
 }
 
 #[tauri::command(async)]
-pub fn openmw_project_apply(plan_id: String, state: State<'_, DesktopState>) -> Envelope<OpenMwCountsDto> {
-    state.openmw_project_apply(&plan_id)
-}
-
-#[tauri::command(async)]
-pub fn openmw_launch_preview(
+pub fn external_launch_preview(
     installation_id: String,
     selection_id: Option<String>,
     state: State<'_, DesktopState>,
-) -> Envelope<OpenMwLaunchReviewDto> {
+) -> Envelope<ExternalLaunchReviewDto> {
     state.openmw_launch_preview(&installation_id, selection_id.as_deref())
-}
-
-#[tauri::command(async)]
-pub fn openmw_launch_apply(plan_id: String, state: State<'_, DesktopState>) -> Envelope<OpenMwStartedDto> {
-    state.openmw_launch_apply(&plan_id)
 }
 
 #[tauri::command(async)]
@@ -1631,7 +1624,7 @@ pub fn game_play_apply(
     project_plan_id: String,
     launch_plan_id: String,
     state: State<'_, DesktopState>,
-) -> Envelope<OpenMwStartedDto> {
+) -> Envelope<GameStartedDto> {
     state.openmw_play_apply(&project_plan_id, &launch_plan_id)
 }
 
@@ -1673,29 +1666,26 @@ async fn pick(app: &AppHandle, purpose: Purpose) -> Picked {
     await_native(receiver).await
 }
 
-/// The OpenMW pickers only ever return an existing folder or file; the config
-/// and program entries stay absolute native paths inside the workspace.
 async fn pick_openmw(app: &AppHandle, kind: OpenMwPick) -> Picked {
     let (sender, receiver) = mpsc::channel();
     let dialog = app.dialog().file();
     match kind {
+        #[cfg(test)]
         OpenMwPick::Installation => {
-            dialog
-                .set_title("Choose the Morrowind installation folder")
-                .pick_folder(move |selected| {
-                    let _ = sender.send(selected);
-                });
+            dialog.set_title("Choose the game folder").pick_folder(move |selected| {
+                let _ = sender.send(selected);
+            });
         }
         OpenMwPick::Config => {
             dialog
-                .set_title("Choose the openmw.cfg file")
-                .add_filter("OpenMW config", &["cfg"])
+                .set_title("Choose the game config file")
+                .add_filter("Config file", &["cfg"])
                 .pick_file(move |selected| {
                     let _ = sender.send(selected);
                 });
         }
         OpenMwPick::Program => {
-            dialog.set_title("Choose the OpenMW program").pick_file(move |selected| {
+            dialog.set_title("Choose the game program").pick_file(move |selected| {
                 let _ = sender.send(selected);
             });
         }

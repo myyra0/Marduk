@@ -14,7 +14,6 @@ import type {
   SupportSnapshot,
 } from '../../transport/wire';
 import { Modal } from '../../ui/Modal';
-import { OpenMwSettings } from './SettingsOpenMw';
 
 export type SettingsSection =
   | 'appearance'
@@ -23,7 +22,6 @@ export type SettingsSection =
   | 'connections'
   | 'shortcuts'
   | 'paths'
-  | 'openmw'
   | 'advanced'
   | 'about';
 
@@ -34,7 +32,6 @@ const SECTIONS: Array<{ id: SettingsSection; label: string }> = [
   { id: 'connections', label: 'Connections' },
   { id: 'shortcuts', label: 'Shortcuts' },
   { id: 'paths', label: 'Paths' },
-  { id: 'openmw', label: 'OpenMW' },
   { id: 'advanced', label: 'Advanced' },
   { id: 'about', label: 'About' },
 ];
@@ -102,7 +99,6 @@ export function SettingsDialog({
     text: string;
   } | null>(null);
   const [supportBusy, setSupportBusy] = useState(false);
-  const [openmwPending, setOpenmwPending] = useState(false);
 
   useEffect(() => {
     applySettings(draft);
@@ -114,11 +110,6 @@ export function SettingsDialog({
   }
 
   function close() {
-    // A pending OpenMW apply owns this dialog: its settle notice is the only
-    // report of what reached the config and whether a backup was retained.
-    if (openmwPending) {
-      return;
-    }
     void mutate(() => api.saveSettings(draft));
     onClose();
   }
@@ -348,7 +339,6 @@ export function SettingsDialog({
       wide
       label="Settings"
       closeText="Close"
-      closeDisabled={openmwPending}
       footer={undefined}
     >
       <div className="settings-modal">
@@ -360,7 +350,6 @@ export function SettingsDialog({
               role="tab"
               aria-selected={section === entry.id}
               className="tab"
-              disabled={openmwPending}
               onClick={() => setSection(entry.id)}
             >
               {entry.label}
@@ -473,7 +462,7 @@ export function SettingsDialog({
             <>
               <Fieldset legend="What gets written">
                 <Check
-                  label="Deploy settings files (plugins.txt, Skyrim INIs)"
+                  label="Deploy settings files"
                   checked={draft.deploySettingsFiles}
                   onChange={(checked) => update('deploySettingsFiles', checked)}
                 />
@@ -937,15 +926,6 @@ export function SettingsDialog({
             </>
           )}
 
-          {(section === 'openmw' || openmwPending) && (
-            <Fieldset legend="OpenMW">
-              <OpenMwSettings
-                activeInstallationId={data.activeInstallationId}
-                onPendingChange={setOpenmwPending}
-              />
-            </Fieldset>
-          )}
-
           {section === 'about' && (
             <>
               <Fieldset legend="Marduk">
@@ -987,7 +967,7 @@ export function SettingsDialog({
                   <div>
                     <h3>0.0.9 — 3 November 2026</h3>
                     <p className="caption">
-                      Skyrim discovery through Steam, local archive install, conflict reporting.
+                      Game discovery through Steam, local archive install, conflict reporting.
                     </p>
                   </div>
                   <div>

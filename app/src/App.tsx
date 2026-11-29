@@ -375,7 +375,7 @@ export function App({ transport }: Props) {
           setNotice('Installation selection cancelled.');
           return null;
         }
-        return transport.setup(picked.result.selectionId);
+        return transport.registerGame(picked.result.selectionId);
       },
       {
         apply: (next) => {
