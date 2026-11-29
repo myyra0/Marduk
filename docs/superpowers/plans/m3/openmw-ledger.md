@@ -8,6 +8,7 @@ Progress and rulings only. Proof lives in the contracts and frozen tests.
 | OpenMW profile projection | Accepted at `1a631f1` (Sol final) | `557cd3f`; `m3_openmw_project` `d4bb7a43…`; `m3_openmw_project_safety` | Sol oracle; DeepSeek implementation/fix; Sol final | project 6, safety 2, config 4, config-safety 7 |
 | OpenMW installation route and config binding | Accepted at `b72c49e` (Sol final) | `def611e`; `m3_openmw_route` `deaa1e2c…`; `m3_openmw_route_safety` `0b41fe00…` | Sol oracle; DeepSeek implementation/fixes; orchestrator Windows re-export; Sol final | route 5, route-safety 6, config-only deploy/launch/plugin gates, schema v17 binding, Windows external-file observer |
 | OpenMW bound-only projection | Accepted at `b72c49e` (Sol final) | `m3_openmw_project` `9273ca97…`; `m3_openmw_project_safety` `1d2d5cf6…` | DeepSeek implementation; Sol ruling | project 4, safety 6, route 5, route-safety 6, config 6; unbound path removed; fixtures migrated with assertions unchanged |
+| OpenMW native engine launch | Oracle frozen; implementation pending | `m3_openmw_launch` `138e33b4…` and API skeleton | `openai/gpt-6.2-sol#high` oracle | Launch 5 assertion-red; route 5 and project 6 green; Linux fake only |
 
 ## Rulings
 
@@ -23,9 +24,9 @@ Progress and rulings only. Proof lives in the contracts and frozen tests.
 ## Residuals
 
 - No OpenMW discovery, automatic config lookup, launcher/runtime selection, save
-  roots, UI/wire binding or projection, or journal/Restore integration (D-03).
-  Registration is manual: the caller supplies the Morrowind root and the config
-  file path; launch is refused as a missing prerequisite until its own slice.
+  roots, UI/wire binding, projection or launch, or journal/Restore integration
+  (D-03). Registration and engine selection are explicit. Native engine launch
+  does not track exit status or provide timeout/Stop.
 - Windows protection/DACL publication and native OpenMW behaviour are unverified;
   only the Linux suite ran.
 - RAR support is unrelated to this slice and remains blocked (see D-12).

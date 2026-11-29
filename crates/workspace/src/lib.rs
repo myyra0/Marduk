@@ -23,6 +23,7 @@ mod installations;
 mod installers;
 mod launch;
 mod openmw_config;
+mod openmw_launch;
 mod outputs;
 mod previews;
 mod profiles;
@@ -63,6 +64,7 @@ pub use openmw_config::{
     OpenMwConfigBoundProjectRequest, OpenMwConfigCounts, OpenMwConfigError, OpenMwConfigPreview,
     OpenMwConfigPreviewRequest, OpenMwConfigProjectPreview, OpenMwConfigToken,
 };
+pub use openmw_launch::{OpenMwLaunchPreview, OpenMwLaunchRequest, OpenMwLaunchStarted};
 pub use outputs::{
     OutputConflictChoice, OutputEntry, OutputPromoteTarget, OutputPromoted, OutputPromotionFile,
     OutputPromotionPreview, OutputView,
