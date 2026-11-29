@@ -2,7 +2,13 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import type { WorkspaceApi } from '../data/api';
 import { WorkspaceProvider, useWorkspace } from '../data/WorkspaceProvider';
-import { activeProfile, modRows } from '../data/model';
+import {
+  activeProfile,
+  gameCapability,
+  installationTargetAvailable,
+  modRows,
+} from '../data/model';
+import type { GameCapabilities, OpenMwLaunchReview, OpenMwProjectReview } from '../transport/wire';
 import { Toasts } from '../ui/Feedback';
 import { TopBar, type ShellActions } from './TopBar';
 import { fileScopeKey, useInvalidOverride } from './fileConflicts';
@@ -10,7 +16,9 @@ import { Workspace } from './Workspace';
 import { AddModDialog } from './dialogs/AddModDialog';
 import { ContextMenu } from './dialogs/ContextMenu';
 import { DeployReview } from './dialogs/DeployReview';
+import { GameLaunchReview } from './dialogs/GameLaunchReview';
 import { ModInfoDialog } from './dialogs/ModInfoDialog';
+import { openMwRefusal } from './dialogs/openmwErrors';
 import { ReconfigureDialog } from './dialogs/ReconfigureDialog';
 import { RestoreDialog } from './dialogs/SimpleDialogs';
 import {
@@ -49,7 +57,30 @@ function DesktopShell() {
   const [context, setContext] = useState<ContextState>(null);
   const [infoId, setInfoId] = useState<string | null>(null);
   const [paneVisible, setPaneVisible] = useState(true);
+  const [games, setGames] = useState<GameCapabilities[] | null>(null);
+  const [playReview, setPlayReview] = useState<{
+    project: OpenMwProjectReview;
+    launch: OpenMwLaunchReview;
+  } | null>(null);
+  const scopeGeneration = useRef(0);
+  const scopeKey = useRef<string | null>(null);
+  const programRemembered = useRef(false);
   const initializedProfile = useRef<string | null>(null);
+
+  useEffect(() => {
+    let live = true;
+    api
+      .games()
+      .then((catalogue) => {
+        if (live) setGames(catalogue);
+      })
+      .catch(() => {
+        if (live) setGames([]);
+      });
+    return () => {
+      live = false;
+    };
+  }, [api]);
 
   const profile = data === null ? undefined : activeProfile(data);
   const rows = useMemo(() => (data === null ? [] : modRows(data)), [data]);
@@ -83,6 +114,25 @@ function DesktopShell() {
       return;
     }
     document.documentElement.style.zoom = `${data.settings.interfaceScale}%`;
+  }, [data]);
+
+  // A profile or installation change invalidates every pending launch review.
+  // Round-tripping A → B → A must still invalidate, so a generation counter is
+  // used instead of comparing the current scope only.
+  useEffect(() => {
+    if (data === null) {
+      return;
+    }
+    const next = `${data.activeInstallationId}:${data.activeProfileId}`;
+    if (scopeKey.current === next) {
+      return;
+    }
+    const first = scopeKey.current === null;
+    scopeKey.current = next;
+    if (!first) {
+      scopeGeneration.current += 1;
+      setPlayReview(null);
+    }
   }, [data]);
 
   const setSelectedEnabled = useCallback(
@@ -144,12 +194,76 @@ function DesktopShell() {
     setContext(null);
   }, []);
 
+  const reviewExternalLaunch = useCallback(
+    async (installationId: string, profileId: string) => {
+      const readStatus = api.openmwStatus;
+      const pickProgram = api.pickOpenMwProgram;
+      const previewProject = api.openmwProjectPreview;
+      const previewLaunch = api.openmwLaunchPreview;
+      if (pickProgram === undefined || previewProject === undefined || previewLaunch === undefined) {
+        toast('Launching this game is not available in this window; nothing was started.', 'error');
+        return;
+      }
+      const generation = scopeGeneration.current;
+      try {
+        const status = readStatus === undefined ? null : await readStatus();
+        const remembered = programRemembered.current || status?.programLabel != null;
+        if (remembered) {
+          programRemembered.current = true;
+        }
+        let programId: string | undefined;
+        if (!remembered) {
+          const selection = await pickProgram();
+          if (generation !== scopeGeneration.current) {
+            return;
+          }
+          if (selection === null) {
+            return;
+          }
+          programId = selection.selectionId;
+        }
+        const project = await previewProject(installationId, profileId);
+        if (generation !== scopeGeneration.current) {
+          return;
+        }
+        const launch = await previewLaunch(installationId, programId);
+        if (generation !== scopeGeneration.current) {
+          return;
+        }
+        // The reviewed program is remembered in Rust; keep the session flag so
+        // the next Play press skips the picker even before status catches up.
+        programRemembered.current = true;
+        setPlayReview({ project, launch });
+      } catch (error) {
+        if (generation !== scopeGeneration.current) {
+          return;
+        }
+        // A replaced or missing program is cleared in Rust; ask again next time.
+        programRemembered.current = false;
+        toast(openMwRefusal(error, 'review the launch'), 'error');
+      }
+    },
+    [api, toast],
+  );
+
   const play = useCallback(() => {
     if (invalidOverride) {
       return;
     }
     if (profile === undefined) {
       toast('No active profile is selected.', 'error');
+      return;
+    }
+    const installation =
+      data?.installations.find((entry) => entry.id === data.activeInstallationId) ??
+      data?.installations[0];
+    if (installation !== undefined && !installationTargetAvailable(installation)) {
+      return;
+    }
+    if (gameCapability(games, installation?.gameKey)?.launch === 'external_program') {
+      if (installation !== undefined) {
+        void reviewExternalLaunch(installation.id, profile.id);
+      }
       return;
     }
     if (data?.managedMode != null) {
@@ -165,7 +279,16 @@ function DesktopShell() {
       return;
     }
     toast(`Prepared a launch for ${profile.name}. Managed launch is unavailable on this platform.`);
-  }, [api, data?.managedMode, invalidOverride, mutate, profile, toast]);
+  }, [
+    api,
+    data,
+    games,
+    invalidOverride,
+    mutate,
+    profile,
+    reviewExternalLaunch,
+    toast,
+  ]);
 
   const restore = useCallback(() => {
     if (data !== null && !data.settings.confirmRestore) {
@@ -201,7 +324,7 @@ function DesktopShell() {
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      if (dialog !== 'none' || settingsSection !== null) {
+      if (dialog !== 'none' || settingsSection !== null || playReview !== null) {
         return;
       }
       const target = event.target as HTMLElement;
@@ -250,7 +373,7 @@ function DesktopShell() {
     };
     document.addEventListener('keydown', onKey);
     return () => document.removeEventListener('keydown', onKey);
-  }, [dialog, invalidOverride, openMod, play, restore, selectedIds, settingsSection]);
+  }, [dialog, invalidOverride, openMod, play, playReview, restore, selectedIds, settingsSection]);
 
   if (data === null) {
     return (
@@ -265,6 +388,7 @@ function DesktopShell() {
     return (
       <OnboardingScreen
         data={data}
+        games={games}
         onClose={() => setView('workspace')}
         onFinished={() => setView('workspace')}
       />
@@ -388,6 +512,13 @@ function DesktopShell() {
         />
       )}
       {dialog === 'add-mod' && <AddModDialog onClose={() => setDialog('none')} />}
+      {playReview !== null && (
+        <GameLaunchReview
+          project={playReview.project}
+          launch={playReview.launch}
+          onClose={() => setPlayReview(null)}
+        />
+      )}
       {dialog === 'info' && infoId !== null && (
         <ModInfoDialog
           key={infoId}

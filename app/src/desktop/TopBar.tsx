@@ -8,6 +8,7 @@ import { useWorkspace } from '../data/WorkspaceProvider';
 import {
   activeProfile,
   deployedProfile,
+  installationTargetAvailable,
   profileModCount,
   type WorkspaceData,
 } from '../data/model';
@@ -56,6 +57,7 @@ export function TopBar({ data, actions, search, onSearch, selectedCount }: Props
   const invalidOverride = useInvalidOverride(
     fileScopeKey(data.activeInstallationId, data.activeProfileId),
   );
+  const launchBlocked = invalidOverride || !installationTargetAvailable(gameInstallation);
   const isLinux =
     typeof navigator !== 'undefined' &&
     /Linux/i.test(`${navigator.userAgent} ${navigator.platform}`);
@@ -225,7 +227,7 @@ export function TopBar({ data, actions, search, onSearch, selectedCount }: Props
                   Deploy
                 </MenuItem>
                 <MenuItem onClick={() => run(actions.restore)}>Restore deployment</MenuItem>
-                <MenuItem disabled={invalidOverride} onClick={() => run(actions.play)}>
+                <MenuItem disabled={launchBlocked} onClick={() => run(actions.play)}>
                   Launch game
                 </MenuItem>
                 <MenuItem
@@ -487,7 +489,7 @@ export function TopBar({ data, actions, search, onSearch, selectedCount }: Props
             type="button"
             className="btn btn--primary"
             aria-label={compact ? 'Play' : undefined}
-            disabled={invalidOverride}
+            disabled={launchBlocked}
             onClick={actions.play}
           >
             {compact ? <Icon name="play" size={11} /> : 'Play'}

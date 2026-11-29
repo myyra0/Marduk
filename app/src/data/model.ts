@@ -6,7 +6,7 @@
  * of the typed backend without touching a component.
  */
 
-import type { Availability } from '../transport/wire';
+import type { Availability, GameCapabilities } from '../transport/wire';
 
 export type ThemeName = 'dark' | 'light' | 'catppuccin' | 'dracula' | 'nord';
 export type AccentName = 'amber' | 'sage' | 'lavender' | 'coral' | 'blue';
@@ -274,6 +274,19 @@ export type DeployPlan = {
 
 export function activeProfile(data: WorkspaceData): Profile | undefined {
   return data.profiles.find((profile) => profile.id === data.activeProfileId);
+}
+
+/** The declared catalogue entry for a registered installation's title key. */
+export function gameCapability(
+  games: readonly GameCapabilities[] | null | undefined,
+  gameKey: string | undefined,
+): GameCapabilities | undefined {
+  return gameKey === undefined ? undefined : games?.find((game) => game.key === gameKey);
+}
+
+/** A recorded target blocker disables launching; an unknown target stays usable. */
+export function installationTargetAvailable(installation: Installation | undefined): boolean {
+  return installation?.targetAvailability?.available !== false;
 }
 
 export function deployedProfile(data: WorkspaceData): Profile | undefined {

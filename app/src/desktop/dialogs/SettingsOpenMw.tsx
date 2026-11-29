@@ -1,7 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 
 import { useWorkspace } from '../../data/WorkspaceProvider';
-import { WorkspaceRequestError } from '../../data/transportApi';
 import type {
   OpenMwBindReview,
   OpenMwLaunchReview,
@@ -9,6 +8,7 @@ import type {
   OpenMwStatus,
   Selection,
 } from '../../transport/wire';
+import { isUncertainWrite, openMwRefusal as refusal } from './openmwErrors';
 
 type Notice = { tone: 'status' | 'alert'; text: string };
 
@@ -17,53 +17,6 @@ type Setup = { folder: Selection; config: Selection };
 
 /** One Play review: the profile write and the launch apply together. */
 type Launch = { project: OpenMwProjectReview; review: OpenMwLaunchReview };
-
-const UNCERTAIN_WRITE =
-  'could not confirm the write; a backup was retained next to openmw.cfg; check before retrying';
-
-const REFUSAL_REMEDIES: Record<string, string> = {
-  StalePlan: 'review the change again; nothing was applied',
-  MissingPrerequisite: 'check the installation, openmw.cfg and program, then retry',
-  TargetUnavailable: 'check that the installation and openmw.cfg still exist, then retry',
-  UnsupportedTarget: 'choose a supported OpenMW target',
-  InvalidRequest: 'choose the value again with the native picker',
-};
-
-const IO_REMEDIES: Record<string, string> = {
-  'bind openmw.cfg': 'the config binding was not changed',
-  'write profile config': 'the profile config was not confirmed written',
-  'launch OpenMW': 'OpenMW was not started',
-};
-
-/**
- * The profile write reported that publication could not be confirmed; the
- * new bytes may already be in place and a backup was retained.
- */
-function isUncertainWrite(error: unknown): boolean {
-  return (
-    error instanceof WorkspaceRequestError &&
-    error.code === 'Io' &&
-    error.backendMessage === UNCERTAIN_WRITE
-  );
-}
-
-/**
- * Typed refusal with a path-free remedy; the stable code stays visible. The
- * backup warning belongs only to the uncertain-publication message; an
- * ordinary `Io` from binding, projecting or launching kept the previous state.
- */
-function refusal(error: unknown, action: string): string {
-  if (error instanceof WorkspaceRequestError) {
-    const code = error.code ?? 'Error';
-    const remedy = isUncertainWrite(error)
-      ? UNCERTAIN_WRITE
-      : code !== 'Io'
-        ? REFUSAL_REMEDIES[code] ?? error.backendMessage ?? error.message
-        : IO_REMEDIES[action] ?? 'the operation could not be completed';
-    return `${action}: ${code} — ${remedy}`;
-  }
-  return `${action}: ${error instanceof Error ? error.message : 'no result was received.'}`;
-}
 
 function countsLine(label: string, value: number): string {
   return `${label}: ${value}`;
