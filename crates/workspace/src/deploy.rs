@@ -484,6 +484,11 @@ impl Workspace {
         if let Some(error) = &self.file_edit_error {
             return Err(error.clone());
         }
+        // An unresolved wizard recovery owns the game root. A deployment write
+        // must not run beside it.
+        if let Some(error) = &self.wizard_recovery_error {
+            return Err(error.clone());
+        }
         let selected = self.selected_pair()?;
         let binding = self.reopen(&selected)?;
         self.marker_owner(&binding)?;

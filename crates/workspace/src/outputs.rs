@@ -832,7 +832,7 @@ fn copy_error(error: marduk_platform::effects::CopyError) -> WireError {
     }
 }
 
-fn identity_token(identity: &NativeIdentity) -> String {
+pub(crate) fn identity_token(identity: &NativeIdentity) -> String {
     match identity {
         NativeIdentity::Linux {
             fs_magic,

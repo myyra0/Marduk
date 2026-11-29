@@ -14,6 +14,7 @@
 
 use std::ffi::OsStr;
 use std::fs;
+use std::io::{Read as _, Write as _};
 use std::path::{Path, PathBuf};
 
 use marduk_core::ids::{ProfileId, ProfileRevision};
@@ -174,9 +175,163 @@ struct PublishedEffect {
     sha256: [u8; 32],
 }
 
+/// The record file name prefix a non-no-op apply owns. Recovery reads only
+/// these app-owned files; an unrelated file below the directory is left alone.
+const WIZARD_RECORD_PREFIX: &str = "wizard-record-";
+
+/// Records store identifiers and digests for the reviewed effect count, never
+/// artifact bytes or document content. The read cap refuses an oversized file
+/// before decoding, so recovery cannot grow with what a record names.
+const MAX_WIZARD_RECORD_BYTES: u64 = 64 * 1024;
+const MAX_WIZARD_EFFECTS: usize = 64;
+
+/// One durable in-flight publication. It is written before the first effect is
+/// published and removed only once every named effect is resolved.
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct WizardRecoveryRecord {
+    version: u32,
+    plan_id: String,
+    /// Absolute stage directory below this app's `wizards` directory.
+    stage: String,
+    roots: Vec<WizardRecoveryRoot>,
+    effects: Vec<WizardRecoveryEffect>,
+}
+
+/// One participating role root and the directory identity observed when the
+/// record was written.
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct WizardRecoveryRoot {
+    path: String,
+    identity: String,
+}
+
+/// One pending effect: root, role-relative target and the exact published
+/// length and digest.
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct WizardRecoveryEffect {
+    root: String,
+    target: String,
+    len: u64,
+    sha256: String,
+}
+
+impl WizardRecoveryRecord {
+    /// The stage directory, only when it is the direct child of this app's
+    /// `wizards` directory that the record was written under.
+    fn stage_path(&self, directory: &Path) -> Option<PathBuf> {
+        let stage = Path::new(&self.stage);
+        (stage.is_absolute() && stage.parent() == Some(directory)).then(|| stage.to_path_buf())
+    }
+
+    fn effect_count_bounded(&self) -> bool {
+        !self.roots.is_empty()
+            && !self.effects.is_empty()
+            && self.effects.len() <= MAX_WIZARD_EFFECTS
+    }
+}
+
 impl Workspace {
+    /// Undo a publication that failed in this process. An unresolved undo arms
+    /// the same write gate a restart recovery would, so this session cannot
+    /// publish beside the retained record.
+    fn rollback_local_wizard(
+        &mut self,
+        staging_root: &Path,
+        record_path: &Path,
+        published: &[PublishedEffect],
+        original: WireError,
+    ) -> WireError {
+        let error = rollback(staging_root, record_path, published, original);
+        if error.code == Code::RecoveryConflict {
+            self.wizard_recovery_error = Some(error.clone());
+        }
+        error
+    }
+
     pub(crate) fn recover_local_wizards(&self) -> Result<(), WireError> {
-        Ok(())
+        let directory = self.app_data.join("wizards");
+        let entries = match fs::read_dir(&directory) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(_) => return Err(recovery_conflict()),
+        };
+        let mut conflict = false;
+        for entry in entries {
+            let entry = match entry {
+                Ok(entry) => entry,
+                Err(_) => {
+                    conflict = true;
+                    continue;
+                }
+            };
+            let file_type = match entry.file_type() {
+                Ok(file_type) => file_type,
+                Err(_) => {
+                    conflict = true;
+                    continue;
+                }
+            };
+            if !file_type.is_file() {
+                continue;
+            }
+            let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+                continue;
+            };
+            if !name.starts_with(WIZARD_RECORD_PREFIX) || !name.ends_with(".json") {
+                continue;
+            }
+            match resolve_wizard_record(&directory, &name) {
+                Ok(true) => {}
+                Ok(false) | Err(_) => conflict = true,
+            }
+        }
+        if conflict {
+            Err(recovery_conflict())
+        } else {
+            Ok(())
+        }
+    }
+
+    /// Write the one durable record that makes an interrupted publication
+    /// recoverable. The file is 0600, its bytes are flushed, and the containing
+    /// directory is synced before the caller publishes anything.
+    fn write_wizard_record(
+        &self,
+        record: &WizardRecoveryRecord,
+        name: &str,
+    ) -> Result<PathBuf, WireError> {
+        let bytes = serde_json::to_vec(record).map_err(|_| WireError::new(Code::Io))?;
+        if bytes.len() as u64 > MAX_WIZARD_RECORD_BYTES {
+            return Err(WireError::new(Code::Io));
+        }
+        let directory = self.app_data.join("wizards");
+        let handle = marduk_platform::open_private_directory(&directory)
+            .map_err(|_| WireError::new(Code::Io))?;
+        let path = marduk_platform::private_child_path(&handle, name)
+            .map_err(|_| WireError::new(Code::Io))?;
+        let mut options = fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let mut file = options.open(&path).map_err(|_| WireError::new(Code::Io))?;
+        let written = file.write_all(&bytes).and_then(|()| file.sync_all());
+        drop(file);
+        if written.is_err() {
+            let _ = fs::remove_file(&path);
+            return Err(WireError::new(Code::Io));
+        }
+        #[cfg(any(target_os = "linux", windows))]
+        if marduk_platform::effects::sync_bound_directory(&handle, &directory).is_err() {
+            let _ = fs::remove_file(&path);
+            return Err(WireError::new(Code::Io));
+        }
+        Ok(path)
     }
 
     pub(crate) fn local_wizard_preview(
@@ -321,6 +476,11 @@ impl Workspace {
         &mut self,
         args: LocalWizardApplyArgs,
     ) -> Result<LocalWizardApplied, WireError> {
+        // An unresolved restart recovery owns the game root. Nothing may be
+        // staged or published until the record is resolved.
+        if let Some(error) = &self.wizard_recovery_error {
+            return Err(error.clone());
+        }
         let installation = parse_id(&args.installation_id)?;
         let plan_id = parse_id(&args.plan_id)?;
         let stored = match self.wizard_plans.remove(&plan_id) {
@@ -435,6 +595,37 @@ impl Workspace {
             });
         }
 
+        // Every participating role root and the identity observed now, plus
+        // each pending effect's exact length and digest. No artifact bytes and
+        // no user content are recorded.
+        let mut roots: Vec<WizardRecoveryRoot> = Vec::new();
+        let mut root_text = Vec::with_capacity(pending.len());
+        for (_, _, root) in &pending {
+            let path = text(root).map_err(|_| WireError::new(Code::Io))?;
+            if !roots.iter().any(|entry| entry.path == path) {
+                let identity = marduk_platform::effects::directory_identity(root)
+                    .map_err(|_| WireError::new(Code::Io))?;
+                roots.push(WizardRecoveryRoot {
+                    identity: super::outputs::identity_token(identity.evidence()),
+                    path: path.clone(),
+                });
+            }
+            root_text.push(path);
+        }
+        let effects: Vec<WizardRecoveryEffect> = pending
+            .iter()
+            .zip(&root_text)
+            .map(|((index, reviewed, _), root)| WizardRecoveryEffect {
+                root: root.clone(),
+                target: stored.release.entries[*index].target.to_owned(),
+                len: reviewed.len,
+                sha256: hex(&reviewed.sha256),
+            })
+            .collect();
+        if effects.len() > MAX_WIZARD_EFFECTS {
+            return Err(WireError::new(Code::Io));
+        }
+
         let nonce = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|elapsed| elapsed.as_nanos())
@@ -443,19 +634,46 @@ impl Workspace {
             .app_data
             .join("wizards")
             .join(format!("run-{plan_id}-{nonce}"));
+        // Encode the stage spelling before creating it, so a non-UTF-8 app
+        // data path refuses while there is still nothing to remove.
+        let stage_text = text(&staging_root).map_err(|_| WireError::new(Code::Io))?;
         marduk_platform::open_private_directory(&staging_root)
             .map_err(|_| WireError::new(Code::Io))?;
+
+        // One durable record before the first publication. A record that
+        // cannot be written and synced leaves nothing published and no stage.
+        let record = WizardRecoveryRecord {
+            version: 1,
+            plan_id: stored.plan.plan_id.clone(),
+            stage: stage_text,
+            roots,
+            effects,
+        };
+        let record_name = format!("{WIZARD_RECORD_PREFIX}{}-{nonce}.json", stored.plan.plan_id);
+        let record_path = match self.write_wizard_record(&record, &record_name) {
+            Ok(path) => path,
+            Err(error) => {
+                super::outputs::remove_stage(&staging_root);
+                return Err(error);
+            }
+        };
 
         // Stage every pending file as a new app-owned 0600 copy, verified
         // against the reviewed length and digest before any publication.
         for (index, reviewed, _) in &pending {
             let entry = &stored.release.entries[*index];
             let source = artifact.join(entry.source);
-            let staged = join_relative(&staging_root, entry.target)?;
+            let staged = match join_relative(&staging_root, entry.target) {
+                Ok(staged) => staged,
+                Err(error) => {
+                    discard_run(&staging_root, &record_path);
+                    return Err(error);
+                }
+            };
             if let Some(parent) = staged.parent() {
                 if parent != staging_root {
                     if let Err(error) = super::outputs::ensure_parent(&staging_root, parent) {
-                        super::outputs::remove_stage(&staging_root);
+                        discard_run(&staging_root, &record_path);
                         return Err(error);
                     }
                 }
@@ -463,7 +681,7 @@ impl Workspace {
             if let Err(error) =
                 super::outputs::stage_copy(&source, &staged, reviewed.len, &reviewed.sha256)
             {
-                super::outputs::remove_stage(&staging_root);
+                discard_run(&staging_root, &record_path);
                 return Err(match error {
                     super::outputs::StageCopyError::Source | super::outputs::StageCopyError::Io => {
                         WireError::new(Code::Io)
@@ -481,13 +699,22 @@ impl Workspace {
             if self.proof.wizard_effect_failure == Some(ordinal) {
                 // The witness forces this publication to fail before it writes.
                 self.proof.wizard_effect_failure = None;
-                return Err(rollback(
+                let error = self.rollback_local_wizard(
                     &staging_root,
+                    &record_path,
                     &published,
                     WireError::new(Code::Io),
-                ));
+                );
+                return Err(error);
             }
-            let staged = join_relative(&staging_root, entry.target)?;
+            let staged = match join_relative(&staging_root, entry.target) {
+                Ok(staged) => staged,
+                Err(error) => {
+                    let error =
+                        self.rollback_local_wizard(&staging_root, &record_path, &published, error);
+                    return Err(error);
+                }
+            };
             let effect = PublishedEffect {
                 root: root.clone(),
                 target: entry.target.to_owned(),
@@ -521,9 +748,13 @@ impl Workspace {
                 )
             };
             if let Err(error) = result {
-                return Err(rollback(&staging_root, &published, error));
+                let error =
+                    self.rollback_local_wizard(&staging_root, &record_path, &published, error);
+                return Err(error);
             }
             if self.proof.wizard_crash_after == Some(ordinal) {
+                // A process cut: the record and the stage stay exactly as the
+                // interrupted publication left them, and no undo runs.
                 self.proof.wizard_crash_after = None;
                 return Err(WireError::new(Code::Io));
             }
@@ -531,6 +762,12 @@ impl Workspace {
         }
 
         let stage_removed = super::outputs::remove_stage(&staging_root);
+        // A completed publication has no in-flight record. If the removal
+        // fails the apply is reported as failed, so the retained record still
+        // describes work that must be rolled back on the next open.
+        if !remove_wizard_record(&record_path) {
+            return Err(WireError::new(Code::Io));
+        }
         Ok(LocalWizardApplied {
             plan_id: stored.plan.plan_id,
             wizard: stored.plan.wizard,
@@ -648,11 +885,17 @@ fn observe_artifact(
     Ok(observed)
 }
 
-/// Undo every published effect in reverse order, then remove the stage. A
-/// target is removed only while it still holds exactly the recorded bytes; any
-/// undo that cannot prove them leaves that target alone, keeps the verified
-/// stage and reports a recovery conflict instead of the original failure.
-fn rollback(staging_root: &Path, published: &[PublishedEffect], original: WireError) -> WireError {
+/// Undo every published effect in reverse order, then remove the stage and its
+/// record. A target is removed only while it still holds exactly the recorded
+/// bytes; any undo that cannot prove them leaves that target alone, keeps the
+/// verified stage and record, and reports a recovery conflict instead of the
+/// original failure.
+fn rollback(
+    staging_root: &Path,
+    record_path: &Path,
+    published: &[PublishedEffect],
+    original: WireError,
+) -> WireError {
     let mut conflict = false;
     for effect in published.iter().rev() {
         let path = match join_relative(&effect.root, &effect.target) {
@@ -673,6 +916,124 @@ fn rollback(staging_root: &Path, published: &[PublishedEffect], original: WireEr
     if conflict {
         return WireError::new(Code::RecoveryConflict);
     }
-    super::outputs::remove_stage(staging_root);
+    discard_run(staging_root, record_path);
     original
+}
+
+/// Drop an unpublished run stage and its record. Nothing was published, so
+/// removing both cannot lose a target's bytes.
+fn discard_run(staging_root: &Path, record_path: &Path) {
+    super::outputs::remove_stage(staging_root);
+    remove_wizard_record(record_path);
+}
+
+fn remove_wizard_record(path: &Path) -> bool {
+    let removed = match fs::remove_file(path) {
+        Ok(()) => true,
+        Err(error) => error.kind() == std::io::ErrorKind::NotFound,
+    };
+    if removed {
+        // The directory exists only for run stages and records; drop it once
+        // the last one is gone. A concurrent run leaves it populated.
+        if let Some(parent) = path.parent() {
+            let _ = fs::remove_dir(parent);
+        }
+    }
+    removed
+}
+
+fn recovery_conflict() -> WireError {
+    WireError::new(Code::RecoveryConflict)
+}
+
+/// Resolve one recorded run: re-prove every stored root identity, then remove
+/// only the targets whose live length and digest are exactly the recorded ones.
+/// An absent target is already resolved; a mismatch leaves the target alone.
+/// The stage and record are removed only when every effect resolved.
+fn resolve_wizard_record(directory: &Path, name: &str) -> Result<bool, WireError> {
+    let path = directory.join(name);
+    let record = read_wizard_record(&path)?;
+    let Some(stage) = record.stage_path(directory) else {
+        return Ok(false);
+    };
+
+    // A moved, replaced or redirected root leaves every one of its targets
+    // untouched and keeps the run conflicted.
+    for root in &record.roots {
+        let identity = marduk_platform::effects::directory_identity(Path::new(&root.path))
+            .map_err(|_| recovery_conflict())?;
+        if super::outputs::identity_token(identity.evidence()) != root.identity {
+            return Ok(false);
+        }
+    }
+
+    let mut conflict = false;
+    for effect in &record.effects {
+        let Some(root) = record.roots.iter().find(|root| root.path == effect.root) else {
+            conflict = true;
+            continue;
+        };
+        let target = match join_relative(Path::new(&root.path), &effect.target) {
+            Ok(target) => target,
+            Err(_) => {
+                conflict = true;
+                continue;
+            }
+        };
+        match fs::symlink_metadata(&target) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Ok(metadata) if metadata.file_type().is_file() => {
+                let proven = marduk_platform::effects::fingerprint_path(&target)
+                    .is_ok_and(|live| live.len == effect.len && hex(&live.sha256) == effect.sha256);
+                if !proven {
+                    conflict = true;
+                    continue;
+                }
+                if fs::remove_file(&target).is_err() {
+                    conflict = true;
+                }
+            }
+            _ => conflict = true,
+        }
+    }
+    if conflict {
+        return Ok(false);
+    }
+
+    match fs::symlink_metadata(&stage) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Ok(metadata) if metadata.file_type().is_dir() => {
+            if fs::remove_dir_all(&stage).is_err() {
+                return Ok(false);
+            }
+        }
+        _ => return Ok(false),
+    }
+    match fs::remove_file(&path) {
+        Ok(()) => {
+            let _ = fs::remove_dir(directory);
+            Ok(true)
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(true),
+        Err(_) => Ok(false),
+    }
+}
+
+/// Read one bounded record. A malformed, oversized or substituted file is a
+/// recovery conflict rather than an empty record.
+fn read_wizard_record(path: &Path) -> Result<WizardRecoveryRecord, WireError> {
+    let file = marduk_platform::open_private_file(path).map_err(|_| recovery_conflict())?;
+    let mut bytes = Vec::new();
+    file.take(MAX_WIZARD_RECORD_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| recovery_conflict())?;
+    if bytes.len() as u64 > MAX_WIZARD_RECORD_BYTES {
+        return Err(recovery_conflict());
+    }
+    let record: WizardRecoveryRecord =
+        serde_json::from_slice(&bytes).map_err(|_| recovery_conflict())?;
+    if record.version != 1 || !record.effect_count_bounded() {
+        return Err(recovery_conflict());
+    }
+    Ok(record)
 }
