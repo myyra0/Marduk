@@ -12,7 +12,20 @@ The local routes below are frozen for implementation. Oracle:
 | `support_snapshot` | One new immutable snapshot per call: allowlisted facts, bounded workspace counts and a bounded session-log tail, rendered to UTF-8 text and stored by `snapshotId`. Export and Copy use the stored text; a later append, rotation or view filter never changes it. |
 | `support_export_preview` | Binds one stored `snapshotId` and one normalized absolute destination. Records the reviewed byte length and SHA-256, whether a regular file was present to replace, and the reviewed parent directory identity. Writes nothing. Every parent component must be a real directory, never a link. On desktop, the destination must be the exact path the native picker recorded once. |
 | `support_export_apply` | Takes only the plan id. Publishes exactly the reviewed bytes to the reviewed destination. A parent chain that gained a link, a parent identity that changed, or a destination whose identity changed, disappeared or appeared after review is refused before any destination-side write (`InvalidPath`/`StalePlan`/`TargetCollision`); neither sentinel is modified. A failed or interrupted publish keeps the prior bytes or a retained pre-image. |
+| `support_exports` | No arguments and no filesystem read. Returns the bounded in-memory export history, newest first. Process death loses the list. |
 | `support_clear` | Explicit user clear. Removes only inactive manager-owned session logs and returns `removed`/`retained` counts. It never removes the active writer, the recovery journal or a lookalike user file. |
+
+### Export reconciliation
+
+The workspace keeps at most `SUPPORT_EXPORT_HISTORY_KEPT` = 8 export plans,
+newest first: plan id, snapshot id, reviewed destination, byte length, SHA-256
+and state. A preview records or replaces the plan as `reviewed` and writes
+nothing. Apply records `attempted` before the first destination-side write;
+success becomes `published`. A known pre-publication refusal (`StalePlan`,
+`InvalidPath`, `TargetCollision`, `TargetUnavailable`, `InvalidRequest`,
+`UnsupportedTarget`, `MissingPrerequisite`) becomes `refused`. Every other
+apply error, including `Io`, stays `attempted` because the destination may have
+been reached. Oracle: `crates/workspace/tests/support_export_history.rs`.
 
 ### Frozen snapshot text
 

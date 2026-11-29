@@ -9,6 +9,7 @@ import type {
 import { WorkspaceRequestError } from '../../data/transportApi';
 import type {
   SupportClearResult,
+  SupportExportHistoryEntry,
   SupportExportPreview,
   SupportSnapshot,
 } from '../../transport/wire';
@@ -92,6 +93,7 @@ export function SettingsDialog({
   const [draft, setDraft] = useState<Settings>(data.settings);
   const [snapshot, setSnapshot] = useState<SupportSnapshot | null>(null);
   const [exportReview, setExportReview] = useState<SupportExportPreview | null>(null);
+  const [exportHistory, setExportHistory] = useState<SupportExportHistoryEntry[] | null>(null);
   const [supportNotice, setSupportNotice] = useState<{
     tone: 'status' | 'alert';
     text: string;
@@ -260,6 +262,29 @@ export function SettingsDialog({
     } catch (error) {
       setExportReview(null);
       setSupportNotice({ tone: 'alert', text: exportRefusal(error, true) });
+    } finally {
+      setSupportBusy(false);
+    }
+  }
+
+  async function checkExportStatus() {
+    const read = api.supportExports;
+    if (read === undefined) {
+      unavailable('Local support diagnostics');
+      return;
+    }
+    setSupportBusy(true);
+    try {
+      const history = await read();
+      setExportHistory(history.entries);
+    } catch (error) {
+      setSupportNotice({
+        tone: 'alert',
+        text:
+          error instanceof Error
+            ? error.message
+            : 'The export history could not be read.',
+      });
     } finally {
       setSupportBusy(false);
     }
@@ -799,6 +824,14 @@ export function SettingsDialog({
                   >
                     Clear old logs
                   </button>
+                  <button
+                    type="button"
+                    className="btn"
+                    disabled={supportBusy}
+                    onClick={() => void checkExportStatus()}
+                  >
+                    Check export status
+                  </button>
                 </div>
                 {supportNotice !== null && (
                   <p className="caption" role={supportNotice.tone}>
@@ -833,6 +866,27 @@ export function SettingsDialog({
                     >
                       Apply export
                     </button>
+                  </div>
+                )}
+                {exportHistory !== null && (
+                  <div role="region" aria-label="Export history" className="stack">
+                    {exportHistory.length === 0 ? (
+                      <p className="caption">No export plans have been reviewed.</p>
+                    ) : (
+                      <ul>
+                        {exportHistory.map((entry) => (
+                          <li key={entry.planId}>
+                            <span className="mono">{entry.destination}</span>
+                            {' — '}
+                            {entry.state}
+                            {', '}
+                            {entry.bytes} bytes
+                            {', SHA-256 '}
+                            <span className="mono">{entry.sha256}</span>
+                          </li>
+                        ))}
+                      </ul>
+                    )}
                   </div>
                 )}
               </Fieldset>

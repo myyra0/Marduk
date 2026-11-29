@@ -24,9 +24,10 @@ use marduk_core::root_identity::{Fingerprint, RootIdentity};
 use sha2::{Digest, Sha256};
 
 use crate::{
-    Code, SupportClearResult, SupportExportApplyRequest, SupportExportHistory, SupportExportPreview,
-    SupportExportPreviewRequest, SupportExported, SupportFacts, SupportLogTail, SupportSnapshot,
-    WireError, Workspace,
+    Code, SupportClearResult, SupportExportApplyRequest, SupportExportHistory,
+    SupportExportHistoryEntry, SupportExportPreview, SupportExportPreviewRequest,
+    SupportExportState, SupportExported, SupportFacts, SupportLogTail, SupportSnapshot, WireError,
+    Workspace,
 };
 
 /// Largest session-log tail a snapshot includes, in bytes.
@@ -62,6 +63,7 @@ pub(crate) struct SupportState {
     next_plan: u64,
     snapshots: VecDeque<SupportSnapshot>,
     plan: Option<ExportPlan>,
+    history: VecDeque<SupportExportHistoryEntry>,
 }
 
 impl Default for SupportState {
@@ -71,6 +73,7 @@ impl Default for SupportState {
             next_plan: 1,
             snapshots: VecDeque::new(),
             plan: None,
+            history: VecDeque::new(),
         }
     }
 }
@@ -99,6 +102,32 @@ impl SupportState {
         self.snapshots
             .iter()
             .find(|snapshot| snapshot.snapshot_id == id)
+    }
+
+    /// Insert one reviewed plan newest first, replacing an entry for the same
+    /// plan and evicting the oldest beyond the frozen bound.
+    fn record_review(&mut self, entry: SupportExportHistoryEntry) {
+        self.history
+            .retain(|existing| existing.plan_id != entry.plan_id);
+        self.history.push_front(entry);
+        while self.history.len() > SUPPORT_EXPORT_HISTORY_KEPT {
+            self.history.pop_back();
+        }
+    }
+
+    /// Move one recorded plan to a new state. A `published` plan is terminal:
+    /// a repeat apply cannot downgrade a confirmed publication.
+    fn settle(&mut self, plan_id: &str, state: SupportExportState) {
+        let Some(entry) = self
+            .history
+            .iter_mut()
+            .find(|entry| entry.plan_id == plan_id)
+        else {
+            return;
+        };
+        if entry.state != SupportExportState::Published {
+            entry.state = state;
+        }
     }
 }
 
@@ -171,6 +200,7 @@ impl Workspace {
         };
         let replaces = existing.is_some();
         let plan_id = self.support.plan_id();
+        let plan_id_text = super::decimal(plan_id);
         self.support.plan = Some(ExportPlan {
             id: plan_id,
             snapshot_id: args.snapshot_id.clone(),
@@ -181,8 +211,16 @@ impl Workspace {
             existing,
             parent_identity,
         });
+        self.support.record_review(SupportExportHistoryEntry {
+            plan_id: plan_id_text.clone(),
+            snapshot_id: args.snapshot_id.clone(),
+            destination: destination_text.clone(),
+            bytes,
+            sha256: super::hex(&sha256),
+            state: SupportExportState::Reviewed,
+        });
         Ok(SupportExportPreview {
-            plan_id: super::decimal(plan_id),
+            plan_id: plan_id_text,
             snapshot_id: args.snapshot_id,
             destination: destination_text,
             bytes,
@@ -201,13 +239,32 @@ impl Workspace {
             Some(plan) if plan.id == plan_id => plan,
             Some(plan) => {
                 self.support.plan = Some(plan);
+                self.support
+                    .settle(&args.plan_id, SupportExportState::Refused);
                 return Err(WireError::new(Code::StalePlan));
             }
-            None => return Err(WireError::new(Code::StalePlan)),
+            None => {
+                self.support
+                    .settle(&args.plan_id, SupportExportState::Refused);
+                return Err(WireError::new(Code::StalePlan));
+            }
         };
+        // The attempt may reach the destination from here on.
+        self.support
+            .settle(&args.plan_id, SupportExportState::Attempted);
         match self.publish_export(&plan) {
-            Ok(exported) => Ok(exported),
+            Ok(exported) => {
+                self.support
+                    .settle(&args.plan_id, SupportExportState::Published);
+                Ok(exported)
+            }
             Err(error) => {
+                let state = if is_pre_write_refusal(error.code) {
+                    SupportExportState::Refused
+                } else {
+                    SupportExportState::Attempted
+                };
+                self.support.settle(&args.plan_id, state);
                 self.support.plan = Some(plan);
                 Err(error)
             }
@@ -216,11 +273,11 @@ impl Workspace {
 
     /// Read the bounded in-memory export history, newest first.
     ///
-    /// The skeleton returns no entries: recording states arrives with the
-    /// reconciliation implementation. Nothing here reads the filesystem.
+    /// Nothing here reads the filesystem: the list is only what preview and
+    /// apply recorded in this process.
     pub(crate) fn support_exports(&mut self) -> Result<SupportExportHistory, WireError> {
         Ok(SupportExportHistory {
-            entries: Vec::new(),
+            entries: self.support.history.iter().cloned().collect(),
         })
     }
 
@@ -384,6 +441,21 @@ impl Workspace {
             std::process::id()
         ))
     }
+}
+
+/// A refusal the export path raises before it starts publishing. Every other
+/// apply error may have reached the destination and stays `attempted`.
+fn is_pre_write_refusal(code: Code) -> bool {
+    matches!(
+        code,
+        Code::StalePlan
+            | Code::InvalidPath
+            | Code::TargetCollision
+            | Code::TargetUnavailable
+            | Code::InvalidRequest
+            | Code::UnsupportedTarget
+            | Code::MissingPrerequisite
+    )
 }
 
 /// Append one bounded `<op> <outcome>` record to the active session log.
