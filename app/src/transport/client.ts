@@ -52,6 +52,7 @@ import {
   parseSupportClearResult,
   parseSupportDestination,
   parseSupportExported,
+  parseSupportExportHistory,
   parseSupportExportPreview,
   parseSupportSnapshot,
   parseUnresolvedLaunches,
@@ -118,6 +119,7 @@ import {
   type Snapshot,
   type SupportClearResult,
   type SupportExported,
+  type SupportExportHistory,
   type SupportExportPreview,
   type SupportSnapshot,
   type UnresolvedLaunch,
@@ -187,6 +189,7 @@ export const COMMANDS = [
   'support_snapshot',
   'support_export_preview',
   'support_export_apply',
+  'support_exports',
   'support_clear',
 ] as const;
 
@@ -365,6 +368,8 @@ export interface WorkspaceTransport {
     destination: string,
   ): Promise<Envelope<SupportExportPreview>>;
   supportExportApply?(planId: Id): Promise<Envelope<SupportExported>>;
+  /** The bounded in-memory export history; takes no argument and reads no file. */
+  supportExports?(): Promise<Envelope<SupportExportHistory>>;
   supportClear?(): Promise<Envelope<SupportClearResult>>;
   /** The one native destination picker; it binds nothing until a preview. */
   pickSupportExportDestination?(): Promise<Envelope<string | null>>;
@@ -647,6 +652,7 @@ export function createTauriTransport(
       ),
     supportExportApply: (planId) =>
       request('support_export_apply', { planId }, parseSupportExported),
+    supportExports: () => request('support_exports', undefined, parseSupportExportHistory),
     supportClear: () => request('support_clear', undefined, parseSupportClearResult),
     pickSupportExportDestination: () =>
       request(

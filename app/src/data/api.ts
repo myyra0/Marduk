@@ -35,6 +35,7 @@ import type {
   Selection,
   SupportClearResult,
   SupportExported,
+  SupportExportHistory,
   SupportExportPreview,
   SupportSnapshot,
   UnresolvedLaunch,
@@ -120,6 +121,8 @@ export interface WorkspaceApi {
     destination: string,
   ): Promise<SupportExportPreview>;
   supportExportApply?(planId: string): Promise<SupportExported>;
+  /** The bounded in-memory export history; no filesystem read. */
+  supportExports?(): Promise<SupportExportHistory>;
   supportClear?(): Promise<SupportClearResult>;
   /** The one explicit export destination picker; it writes nothing. */
   pickSupportExportDestination?(): Promise<string | null>;
@@ -173,6 +176,7 @@ export type TransportWorkspaceApi = WorkspaceApi & {
   supportSnapshot: NonNullable<WorkspaceApi['supportSnapshot']>;
   supportExportPreview: NonNullable<WorkspaceApi['supportExportPreview']>;
   supportExportApply: NonNullable<WorkspaceApi['supportExportApply']>;
+  supportExports: NonNullable<WorkspaceApi['supportExports']>;
   supportClear: NonNullable<WorkspaceApi['supportClear']>;
   pickSupportExportDestination: NonNullable<WorkspaceApi['pickSupportExportDestination']>;
   pickInstallation: NonNullable<WorkspaceApi['pickInstallation']>;

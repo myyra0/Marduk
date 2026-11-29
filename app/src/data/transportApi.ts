@@ -49,6 +49,7 @@ import type {
   SaveScope,
   SupportClearResult,
   SupportExported,
+  SupportExportHistory,
   SupportExportPreview,
   SupportSnapshot,
   WorkspaceStatus,
@@ -903,6 +904,14 @@ export function createTransportApi(transport: WorkspaceTransport): TransportWork
         return unsupported('Support export');
       }
       return resultOf(await apply(planId), 'apply support export');
+    },
+
+    async supportExports(): Promise<SupportExportHistory> {
+      const read = transport.supportExports;
+      if (read === undefined) {
+        return unsupported('Local support diagnostics');
+      }
+      return resultOf(await read(), 'read support export history');
     },
 
     async supportClear(): Promise<SupportClearResult> {

@@ -140,6 +140,7 @@ describe('desktop capability surface', () => {
       'support_clear',
       'support_export_apply',
       'support_export_preview',
+      'support_exports',
       'support_snapshot',
     ]);
     expect(manifestCommands).toEqual(tsCommands);

@@ -66,6 +66,7 @@
     "allow-support-snapshot",
     "allow-support-export-preview",
     "allow-support-export-apply",
+    "allow-support-exports",
     "allow-support-clear"
   ]
 }

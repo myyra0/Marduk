@@ -108,6 +108,7 @@ pub fn run() {
             commands::support_snapshot,
             commands::support_export_preview,
             commands::support_export_apply,
+            commands::support_exports,
             commands::support_clear,
         ])
         .run(tauri::generate_context!())

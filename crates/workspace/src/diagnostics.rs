@@ -24,7 +24,7 @@ use marduk_core::root_identity::{Fingerprint, RootIdentity};
 use sha2::{Digest, Sha256};
 
 use crate::{
-    Code, SupportClearResult, SupportExportApplyRequest, SupportExportPreview,
+    Code, SupportClearResult, SupportExportApplyRequest, SupportExportHistory, SupportExportPreview,
     SupportExportPreviewRequest, SupportExported, SupportFacts, SupportLogTail, SupportSnapshot,
     WireError, Workspace,
 };
@@ -37,6 +37,9 @@ pub const SUPPORT_SNAPSHOT_BYTES: usize = 131_072;
 /// How many reviewed snapshots stay addressable for export. A refresh always
 /// creates a new id; the oldest evicted id is a stale plan.
 pub const SUPPORT_SNAPSHOTS_KEPT: usize = 8;
+/// How many reviewed export plans the in-memory history keeps, newest first.
+/// Process death loses the whole list.
+pub const SUPPORT_EXPORT_HISTORY_KEPT: usize = 8;
 /// Manager-owned inactive rotated logs kept on disk. Retention runs after a
 /// successful rotation and once from [`Workspace::open`], and removes only the
 /// oldest owned `session-<unix>.log` files.
@@ -209,6 +212,16 @@ impl Workspace {
                 Err(error)
             }
         }
+    }
+
+    /// Read the bounded in-memory export history, newest first.
+    ///
+    /// The skeleton returns no entries: recording states arrives with the
+    /// reconciliation implementation. Nothing here reads the filesystem.
+    pub(crate) fn support_exports(&mut self) -> Result<SupportExportHistory, WireError> {
+        Ok(SupportExportHistory {
+            entries: Vec::new(),
+        })
     }
 
     /// Remove inactive manager-owned session logs; never the active writer.

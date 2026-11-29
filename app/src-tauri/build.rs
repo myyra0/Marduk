@@ -65,6 +65,7 @@ fn main() {
             "support_snapshot",
             "support_export_preview",
             "support_export_apply",
+            "support_exports",
             "support_clear",
         ]),
     ))

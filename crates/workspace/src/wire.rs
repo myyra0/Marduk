@@ -78,6 +78,7 @@ pub enum Op {
     SupportSnapshot,
     SupportExportPreview,
     SupportExportApply,
+    SupportExports,
     SupportClear,
 }
 
@@ -1784,6 +1785,41 @@ pub struct SupportExported {
     pub destination: String,
     pub bytes: u64,
     pub sha256: String,
+}
+
+/// The one state a reviewed export plan can be in.
+///
+/// `Reviewed` is a preview that wrote nothing. `Attempted` means apply started
+/// and may already have reached the destination. `Published` is confirmed.
+/// `Refused` is a known pre-publication refusal. The list is in-memory only,
+/// so a process restart loses it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SupportExportState {
+    Reviewed,
+    Attempted,
+    Published,
+    Refused,
+}
+
+/// One export plan the workspace reviewed, newest first in the history.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SupportExportHistoryEntry {
+    pub plan_id: String,
+    pub snapshot_id: String,
+    pub destination: String,
+    pub bytes: u64,
+    pub sha256: String,
+    pub state: SupportExportState,
+}
+
+/// The bounded in-memory export history. It contains no paths beyond the
+/// reviewed destination text and no clipboard content.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SupportExportHistory {
+    pub entries: Vec<SupportExportHistoryEntry>,
 }
 
 /// The explicit log clear. Only manager-owned inactive logs are removed.

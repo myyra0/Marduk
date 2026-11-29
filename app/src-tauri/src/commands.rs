@@ -15,8 +15,8 @@ use marduk_workspace::{
     SaveChangeApplied, SaveChangeApplyRequest,
     SaveChangePreview, SaveChangePreviewRequest, SaveEntriesRequest, SaveEntriesView,
     SaveLocationsView, SaveScope, SelectionId, Snapshot, SupportClearResult, SupportExported,
-    SupportExportPreview, SupportSnapshot, UnresolvedLaunch, WireError, Workspace,
-    WorkspaceStatus,
+    SupportExportHistory, SupportExportPreview, SupportSnapshot, UnresolvedLaunch, WireError,
+    Workspace, WorkspaceStatus,
 };
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -859,6 +859,11 @@ pub fn support_export_apply(
     state: State<'_, DesktopState>,
 ) -> Envelope<SupportExported> {
     state.dispatch(Request::support_export_apply(&plan_id))
+}
+
+#[tauri::command(async)]
+pub fn support_exports(state: State<'_, DesktopState>) -> Envelope<SupportExportHistory> {
+    state.dispatch(Request::support_exports())
 }
 
 #[tauri::command(async)]

@@ -41,8 +41,8 @@ pub use content_edits::{
     ContentEditTarget, GroundcoverEditRequest, GroundcoverView,
 };
 pub use diagnostics::{
-    SUPPORT_LOG_HISTORY_KEPT, SUPPORT_LOG_TAIL_BYTES, SUPPORT_SNAPSHOT_BYTES,
-    SUPPORT_SNAPSHOTS_KEPT,
+    SUPPORT_EXPORT_HISTORY_KEPT, SUPPORT_LOG_HISTORY_KEPT, SUPPORT_LOG_TAIL_BYTES,
+    SUPPORT_SNAPSHOT_BYTES, SUPPORT_SNAPSHOTS_KEPT,
 };
 use errors::*;
 pub use file_index::{
@@ -756,6 +756,10 @@ impl Workspace {
             Op::SupportExportApply => {
                 let args: SupportExportApplyRequest = decode(request.args)?;
                 Ok(json(self.support_export_apply(args)?)?)
+            }
+            Op::SupportExports => {
+                let _: NoArgs = decode(request.args)?;
+                Ok(json(self.support_exports()?)?)
             }
             Op::SupportClear => {
                 let _: NoArgs = decode(request.args)?;

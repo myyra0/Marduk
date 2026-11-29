@@ -928,6 +928,23 @@ export type SupportExported = {
   sha256: string;
 };
 
+/** `reviewed` wrote nothing; `attempted` may have reached the destination. */
+export type SupportExportState = 'reviewed' | 'attempted' | 'published' | 'refused';
+
+export type SupportExportHistoryEntry = {
+  planId: Id;
+  snapshotId: Id;
+  destination: string;
+  bytes: number;
+  sha256: string;
+  state: SupportExportState;
+};
+
+/** The bounded in-memory history, newest first. Process death loses it. */
+export type SupportExportHistory = {
+  entries: SupportExportHistoryEntry[];
+};
+
 /** Counts from the explicit clear; the active log is never a candidate. */
 export type SupportClearResult = {
   removed: number;
@@ -2768,6 +2785,37 @@ export function parseSupportExported(value: unknown, field = 'exported'): Suppor
     destination: text(exported.destination, `${field}.destination`),
     bytes: integer(exported.bytes, `${field}.bytes`),
     sha256: supportSha(exported.sha256, `${field}.sha256`),
+  };
+}
+
+export function parseSupportExportHistory(
+  value: unknown,
+  field = 'exportHistory',
+): SupportExportHistory {
+  const history = record(value, field);
+  return {
+    entries: list(history.entries, `${field}.entries`).map((entry, index) =>
+      parseSupportExportHistoryEntry(entry, `${field}.entries[${index}]`),
+    ),
+  };
+}
+
+export function parseSupportExportHistoryEntry(
+  value: unknown,
+  field = 'exportHistoryEntry',
+): SupportExportHistoryEntry {
+  const entry = record(value, field);
+  return {
+    planId: parseId(entry.planId, `${field}.planId`),
+    snapshotId: parseId(entry.snapshotId, `${field}.snapshotId`),
+    destination: text(entry.destination, `${field}.destination`),
+    bytes: integer(entry.bytes, `${field}.bytes`),
+    sha256: supportSha(entry.sha256, `${field}.sha256`),
+    state: oneOf(
+      entry.state,
+      ['reviewed', 'attempted', 'published', 'refused'] as const,
+      `${field}.state`,
+    ),
   };
 }
 

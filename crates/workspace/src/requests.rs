@@ -562,6 +562,12 @@ impl Request {
         }
     }
 
+    /// Read the bounded in-memory export history. No argument names a path or
+    /// a snapshot; the entries are what this process already reviewed.
+    pub fn support_exports() -> Self {
+        Self::none(Op::SupportExports)
+    }
+
     pub fn support_clear() -> Self {
         Self::none(Op::SupportClear)
     }
