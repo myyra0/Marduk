@@ -389,8 +389,14 @@ impl Workspace {
         }
         #[cfg(any(target_os = "linux", windows))]
         if marduk_platform::effects::sync_bound_directory(&handle, &directory).is_err() {
-            let _ = fs::remove_file(&directory.join(name));
-            return Err(WireError::new(Code::Io));
+            // The rename may be durable even though its sync failed. A record
+            // that cannot be unlinked is still pending, so the caller gates
+            // this session rather than reporting a plain write failure.
+            return Err(if remove_wizard_record(&directory.join(name)) {
+                WireError::new(Code::Io)
+            } else {
+                recovery_conflict()
+            });
         }
         Ok(RecordWrite::Published(directory.join(name)))
     }
@@ -715,6 +721,11 @@ impl Workspace {
         {
             Ok(RecordWrite::Published(path)) => path,
             Ok(RecordWrite::Held) => return Err(WireError::new(Code::Io)),
+            // A record the writer could not remove stays pending: gate this
+            // session exactly as a restart recovery would.
+            Err(error) if error.code == Code::RecoveryConflict => {
+                return Err(self.arm_wizard_recovery());
+            }
             Err(error) => return Err(error),
         };
 
@@ -1131,10 +1142,19 @@ fn rollback(
 /// so removing both cannot lose a target's bytes. The record is unlinked only
 /// after the stage is gone; a failed stage removal keeps it pending.
 fn discard_run(staging_root: &Path, record_path: &Path) -> bool {
-    if !super::outputs::remove_stage(staging_root) {
+    if !remove_wizard_stage(staging_root) {
         return false;
     }
     remove_wizard_record(record_path)
+}
+
+/// Remove one wizard run stage, treating a stage that was never created as
+/// already removed. Stage creation can fail before the directory exists, and
+/// nothing was published from a stage that is absent.
+fn remove_wizard_stage(staging_root: &Path) -> bool {
+    super::outputs::remove_stage(staging_root)
+        || fs::symlink_metadata(staging_root)
+            .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
 }
 
 fn remove_wizard_record(path: &Path) -> bool {

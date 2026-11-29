@@ -298,12 +298,18 @@ fn tampered_record_filename_never_removes_an_unrelated_directory() {
     fs::write(unrelated.join("keep.txt"), b"keep\n").unwrap();
 
     // Same shape, but the name now claims a nonce the record does not carry.
-    fs::rename(
-        &record,
-        wizard.fixture.app.join("wizards/wizard-record-1-2.json"),
-    )
-    .unwrap();
+    let renamed = wizard.fixture.app.join("wizards/wizard-record-1-2.json");
+    fs::rename(&record, &renamed).unwrap();
     wizard.reopen();
 
     assert_eq!(read(&unrelated.join("keep.txt")), b"keep\n");
+    assert!(
+        renamed.symlink_metadata().is_ok(),
+        "recovery removed a record whose name does not match its contents"
+    );
+    assert_eq!(
+        read(&wizard.destination(LOADER)),
+        FILES[0].1,
+        "recovery removed a published file named only by a mismatched record"
+    );
 }
