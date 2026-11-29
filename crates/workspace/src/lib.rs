@@ -22,6 +22,7 @@ mod folders;
 mod installations;
 mod installers;
 mod launch;
+mod openmw_config;
 mod outputs;
 mod previews;
 mod profiles;
@@ -57,6 +58,10 @@ pub use launch::{
 };
 use launch::{LaunchIdArgs, LaunchPreviewArgs};
 pub use marduk_storage::profile_groups::{GroupAdoption, GroupAdoptionSource, GroupSettingsStatus};
+pub use openmw_config::{
+    OpenMwConfigApplied, OpenMwConfigCounts, OpenMwConfigError, OpenMwConfigPreview,
+    OpenMwConfigPreviewRequest, OpenMwConfigToken,
+};
 pub use outputs::{
     OutputConflictChoice, OutputEntry, OutputPromoteTarget, OutputPromoted, OutputPromotionFile,
     OutputPromotionPreview, OutputView,

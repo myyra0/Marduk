@@ -1,9 +1,11 @@
-//! Pure OpenMW groundcover rules.
+//! Pure OpenMW groundcover and configuration rules.
 //!
 //! Groundcover is a profile classification of eligible plugin names, not a
 //! TES4 edit. The profile document stores the selection; the generated config
 //! keeps `groundcover=` entries separate from ordinary `content=` entries.
 //! Nothing here reads or writes a game install, and no name is activated.
+
+use std::path::PathBuf;
 
 /// Plugin extensions OpenMW admits as groundcover. `.omwscripts` is content,
 /// not groundcover, and is never classified.
@@ -153,6 +155,26 @@ pub fn generate_config(enabled: &[String], selection: &GroundcoverSelection) -> 
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ConfigPlan {
+    pub data_dirs: Vec<PathBuf>,
+    pub enabled_content: Vec<String>,
+    pub groundcover: GroundcoverSelection,
+    pub fallback_archives: Option<Vec<String>>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ConfigRenderError {
+    InvalidRequest,
+    InvalidDocument,
+    UnsupportedTarget,
+}
+
+/// Render the managed-line rewrite described in `docs/contracts/m3-openmw-config.md`.
+pub fn render_config(_existing: &[u8], _plan: &ConfigPlan) -> Result<Vec<u8>, ConfigRenderError> {
+    Err(ConfigRenderError::UnsupportedTarget)
+}
+
 /// Parse a profile groundcover document. One eligible name per line; an empty
 /// document is an explicit empty selection, while an absent document is the
 /// caller's inherited state.
@@ -190,7 +212,196 @@ pub fn render_selection(names: &[String]) -> Vec<u8> {
 
 #[cfg(test)]
 mod tests {
-    use super::is_eligible;
+    use super::{ConfigPlan, ConfigRenderError, GroundcoverSelection, is_eligible, render_config};
+
+    fn config_plan() -> ConfigPlan {
+        ConfigPlan {
+            data_dirs: Vec::new(),
+            enabled_content: Vec::new(),
+            groundcover: GroundcoverSelection::Explicit(Vec::new()),
+            fallback_archives: None,
+        }
+    }
+
+    #[track_caller]
+    fn assert_rendered(existing: &[u8], plan: &ConfigPlan, expected: &[u8]) {
+        assert_eq!(render_config(existing, plan).as_deref(), Ok(expected));
+    }
+
+    #[test]
+    fn openmw_config_preserves_unmanaged_lines_and_replaces_managed_block() {
+        let plan = ConfigPlan {
+            enabled_content: vec!["bLoOdMoOn.esm".into(), "New.esp".into()],
+            fallback_archives: Some(vec![
+                "tribunal.BSA".into(),
+                "First.bsa".into(),
+                "Second.bsa".into(),
+                "first.BSA".into(),
+            ]),
+            ..config_plan()
+        };
+        assert_rendered(
+            b"  # data=\"keep me\"\r\n\
+              music = custom = spelling  \r\
+              \t \r\n\
+              \tDaTa = \"old\"\r\n\
+              content-extra=preserve\r\n\
+              this is not an assignment\r\n\
+              CoNTEnT = Old.esp\r\n\
+              GroundCover=OldGrass.esp\r\n\
+              FALLBACK-ARCHIVE=Old.bsa\r\n\
+              \t \r\n\r\n",
+            &plan,
+            b"  # data=\"keep me\"\n\
+              music = custom = spelling  \n\
+              \t \n\
+              content-extra=preserve\n\
+              this is not an assignment\n\
+              \n\
+              content=Morrowind.esm\n\
+              content=Tribunal.esm\n\
+              content=Bloodmoon.esm\n\
+              content=New.esp\n\
+              fallback-archive=Morrowind.bsa\n\
+              fallback-archive=Tribunal.bsa\n\
+              fallback-archive=Bloodmoon.bsa\n\
+              fallback-archive=First.bsa\n\
+              fallback-archive=Second.bsa\n",
+        );
+    }
+
+    #[test]
+    fn openmw_config_orders_data_and_quotes_paths() {
+        #[cfg(windows)]
+        let (first, second) = (r"C:\Game Files\.\Base", r"D:\Mods\Override");
+        #[cfg(not(windows))]
+        let (first, second) = ("/game files/./base", "/mods/override");
+        let mut plan = ConfigPlan {
+            data_dirs: vec![first.into(), second.into()],
+            ..config_plan()
+        };
+        assert_rendered(
+            b"",
+            &plan,
+            format!(
+                "\ndata=\"{first}\"\ndata=\"{second}\"\n\
+                 content=Morrowind.esm\ncontent=Tribunal.esm\ncontent=Bloodmoon.esm\n"
+            )
+            .as_bytes(),
+        );
+
+        for invalid in [
+            "not/absolute".to_owned(),
+            format!("{first}\"x"),
+            format!("{first}\nx"),
+            format!("{first}\rx"),
+            format!("{first}\0x"),
+        ] {
+            plan.data_dirs = vec![invalid.into()];
+            assert_eq!(
+                render_config(b"", &plan),
+                Err(ConfigRenderError::InvalidRequest)
+            );
+        }
+        #[cfg(unix)]
+        {
+            use std::{ffi::OsString, os::unix::ffi::OsStringExt};
+
+            plan.data_dirs = vec![OsString::from_vec(b"/path/\xff".to_vec()).into()];
+            assert_eq!(
+                render_config(b"", &plan),
+                Err(ConfigRenderError::InvalidRequest)
+            );
+        }
+        assert_eq!(
+            render_config(b"# \xff", &config_plan()),
+            Err(ConfigRenderError::InvalidDocument)
+        );
+    }
+
+    #[test]
+    fn openmw_config_keeps_groundcover_separate_and_excludes_builtin() {
+        let mut plan = ConfigPlan {
+            enabled_content: [
+                "Quest.esp",
+                "BUILTIN.OMWSCRIPTS",
+                "grass.esp",
+                "quest.ESP",
+                "morrowind.ESM",
+                "NewGrass.omwaddon",
+                "Scripts.omwscripts",
+                "After.esm",
+            ]
+            .map(str::to_owned)
+            .into(),
+            groundcover: GroundcoverSelection::Explicit(
+                [
+                    "Grass.esp",
+                    "GRASS.ESP",
+                    "NewGrass.omwaddon",
+                    "Disabled.esp",
+                    "Morrowind.esm",
+                    "Scripts.omwscripts",
+                ]
+                .map(str::to_owned)
+                .into(),
+            ),
+            ..config_plan()
+        };
+        assert_rendered(
+            b"groundcover=Quest.esp\n",
+            &plan,
+            b"\n\
+              content=Morrowind.esm\n\
+              content=Tribunal.esm\n\
+              content=Bloodmoon.esm\n\
+              content=Quest.esp\n\
+              content=Scripts.omwscripts\n\
+              content=After.esm\n\
+              groundcover=Grass.esp\n\
+              groundcover=NewGrass.omwaddon\n",
+        );
+        plan.enabled_content
+            .push("Bad.esp\ncontent=Other.esp".into());
+        assert_eq!(
+            render_config(b"", &plan),
+            Err(ConfigRenderError::InvalidRequest)
+        );
+    }
+
+    #[test]
+    fn openmw_config_inherits_groundcover_and_fallback_when_unspecified() {
+        let mut plan = ConfigPlan {
+            enabled_content: vec!["OLD GRASS.esp".into(), "Quest.esp".into()],
+            groundcover: GroundcoverSelection::Inherited(vec!["NotFromThisConfig.esp".into()]),
+            ..config_plan()
+        };
+        assert_rendered(
+            b"\tFallBack-Archive = \"Old.bsa\"  \r\n\
+              GroundCover= \"Old Grass.esp\" \r\n\
+              groundcover=AlreadyThere.esp\r\n\
+              groundcover=old grass.ESP\r\n\
+              fallback-archive=Old.bsa\r\n\
+              # keep\r\n",
+            &plan,
+            b"# keep\n\
+              \n\
+              content=Morrowind.esm\n\
+              content=Tribunal.esm\n\
+              content=Bloodmoon.esm\n\
+              content=Quest.esp\n\
+              groundcover= \"Old Grass.esp\" \n\
+              groundcover=AlreadyThere.esp\n\
+              groundcover=old grass.ESP\n\
+              \tFallBack-Archive = \"Old.bsa\"  \n\
+              fallback-archive=Old.bsa\n",
+        );
+        plan.fallback_archives = Some(vec!["Bad.bsa\rfallback-archive=Other.bsa".into()]);
+        assert_eq!(
+            render_config(b"", &plan),
+            Err(ConfigRenderError::InvalidRequest)
+        );
+    }
 
     #[test]
     fn eligible_names_are_one_plugin_name_without_separators() {
