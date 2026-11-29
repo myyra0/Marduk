@@ -177,6 +177,54 @@ describe('catalogue onboarding', () => {
     expect(await screen.findByRole('button', { name: 'Game installation' })).toHaveTextContent(config!.displayName);
   });
 
+  it('ends a partially bound config setup without reopening the consumed handles', async () => {
+    const { calls, user, button, choose, review, next } = await openSetup(async (command) => {
+      switch (command) {
+        case 'scan_installations': return scan();
+        case 'pick_installation': return ok(configFolder);
+        case 'pick_openmw_config': return ok(configFile);
+        case 'openmw_bind_preview': return ok(bindPlan);
+        case 'openmw_bind_apply': return { ok: false, error: { code: 'TargetUnavailable' } };
+        default: throw new Error(`Unexpected ${command}`);
+      }
+    });
+    await choose(config);
+    await user.click(await button(/^Browse(?: game folder)?$/i));
+    await user.click(next());
+    await user.click(await button(/^(?:Choose|Browse)(?: for)? (?:a |the )?config(?: file)?$/i));
+    await user.click(next());
+    await user.click(await review());
+    expect(
+      await screen.findByText(/installation registered, but the game's config file was not bound/i),
+    ).toBeInTheDocument();
+
+    const registrations = () => calls.filter(([command]) => command === 'setup');
+    expect(registrations()).toHaveLength(1);
+
+    // A consumed folder handle cannot be replayed, so no route back exists.
+    const back = screen.getByRole('button', { name: 'Back' });
+    expect(back).toBeDisabled();
+    for (const step of [
+      'Choose a game',
+      'Confirm the game folder',
+      'Set storage and profile',
+      'Review setup',
+    ]) {
+      expect(screen.getByRole('button', { name: new RegExp(step) })).toBeDisabled();
+    }
+
+    await user.click(back);
+    await user.click(screen.getByRole('button', { name: /Set storage and profile/ }));
+    expect(
+      screen.queryByRole('heading', { name: 'Set storage and profile' }),
+    ).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /config file/i })).not.toBeInTheDocument();
+    expect(calls.filter(([command]) => command === 'pick_openmw_config')).toHaveLength(1);
+    expect(registrations()).toHaveLength(1);
+
+    expect(screen.getByRole('button', { name: 'Close setup' })).toBeEnabled();
+  });
+
   it('does not review or register a config title when the config picker is cancelled', async () => {
     const { calls, user, button, choose, next } = await openSetup(async (command) => {
       switch (command) {

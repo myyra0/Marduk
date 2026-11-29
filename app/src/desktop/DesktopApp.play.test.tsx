@@ -33,7 +33,9 @@ const launch = { planId: '86', argv, cwd, encoding: 'utf8' };
 const program = { selectionId: '85', label: 'Game engine ; &' };
 const ok = <T,>(result: T) => ({ ok: true, result });
 const failed = { ok: false, error: { code: 'StalePlan' } };
-const uncertainText = 'could not confirm the write; a backup was retained next to player.cfg; check before retrying';
+// The exact remedy the combined Play command returns for an unconfirmed write.
+const uncertainText =
+  'could not confirm the write; a backup was retained beside the config file; check before retrying';
 const uncertain = { ok: false, error: { code: 'Io', message: uncertainText } };
 const started = { pid: 4242 };
 const projectRequest = ['openmw_project_preview', { installationId: '101', profileId: firstProfile.id }];
@@ -202,7 +204,7 @@ describe('desktop Play', () => {
 
   it.each([
     { label: 'refused', reply: failed, message: /profile config was not written/i },
-    { label: 'unconfirmed', reply: uncertain, message: new RegExp(uncertainText.replace('.', '\\.'), 'i') },
+    { label: 'unconfirmed', reply: uncertain, message: /could not confirm the write/i },
   ])('does not start the game after the $label config write', async ({ label, reply, message }) => {
     const { user, play, reviewed, routeCalls } = renderPlay({ apply: async () => reply });
     await play();
@@ -210,7 +212,11 @@ describe('desktop Play', () => {
     const notice = await screen.findByText(message);
     expect(notice).toHaveTextContent(/game (?:did not start|was not started)/i);
     expect(notice).not.toHaveTextContent(/OpenMW|openmw\.cfg/i);
-    if (label === 'unconfirmed') expect(notice).not.toHaveTextContent(/was not written/i);
+    if (label === 'unconfirmed') {
+      // The combined Play remedy comes from the backend verbatim, not a UI copy.
+      expect(notice).toHaveTextContent(uncertainText);
+      expect(notice).not.toHaveTextContent(/was not written/i);
+    }
     expect(routeCalls()).toEqual([projectRequest, launchRequest, playRequest]);
   });
 

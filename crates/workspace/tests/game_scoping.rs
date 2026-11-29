@@ -118,6 +118,47 @@ fn two_steam_installs_of_one_title_have_distinct_labels() {
 }
 
 #[test]
+fn identical_steam_library_leaf_names_stay_distinct() {
+    let temp = tempfile::tempdir().unwrap();
+    let first = temp.path().join("first").join("SteamLibrary");
+    let second = temp.path().join("second").join("SteamLibrary");
+    steam_client(&first, "Skyrim Special Edition", 489830, skyrim_at);
+    steam_client(&second, "Skyrim Special Edition", 489830, skyrim_at);
+    let mut workspace = Workspace::open(&temp.path().join("app")).unwrap();
+
+    let scan = workspace
+        .proof()
+        .scan_installations_for("skyrim_se", &[first, second])
+        .unwrap();
+    let scan = serde_json::to_value(scan).unwrap();
+    let candidates = scan["candidates"].as_array().unwrap();
+    assert_eq!(candidates.len(), 2, "both libraries are offered");
+
+    let labels: Vec<&str> = candidates
+        .iter()
+        .map(|candidate| candidate["label"].as_str().unwrap())
+        .collect();
+    assert_ne!(labels[0], labels[1], "identical leaf names still differ");
+    assert_ne!(
+        candidates[0]["selectionId"], candidates[1]["selectionId"],
+        "Apply still uses the opaque selection id"
+    );
+    // The ordinal follows the scan's root order and stays path-free.
+    let base = "Skyrim Special Edition — SteamLibrary / Skyrim Special Edition";
+    let expected = [format!("{base} (1)"), format!("{base} (2)")];
+    assert_eq!(
+        labels,
+        expected.iter().map(String::as_str).collect::<Vec<_>>()
+    );
+    for label in labels {
+        assert!(
+            !label.contains(temp.path().to_str().unwrap()),
+            "{label} leaks the root"
+        );
+    }
+}
+
+#[test]
 fn manual_pick_binds_each_title_to_its_own_layout() {
     let temp = tempfile::tempdir().unwrap();
     let skyrim = skyrim_at(temp.path().join("Skyrim Special Edition"));

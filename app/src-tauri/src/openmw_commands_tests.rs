@@ -534,3 +534,18 @@ fn a_remembered_program_is_reused_by_launch_preview() {
     let scope = serde_json::to_value(ok(f.state.openmw_status())).unwrap();
     assert!(scope["programLabel"].is_null());
 }
+
+#[test]
+fn combined_play_uncertain_write_reports_a_generic_remedy() {
+    let error = openmw_play_error(OpenMwPlayError::Uncertain {
+        retained_path: PathBuf::from("/native/private/openmw.cfg"),
+    });
+    assert_eq!(error.code, Code::Io);
+    let message = error.message.as_deref().unwrap();
+    assert_eq!(
+        message,
+        "could not confirm the write; a backup was retained beside the config file; check before retrying"
+    );
+    assert!(!message.contains("openmw.cfg"), "{message} names no config file");
+    assert!(!message.contains('/'), "{message} carries no path");
+}

@@ -1177,11 +1177,16 @@ fn openmw_config_error(error: OpenMwConfigError) -> WireError {
     }
 }
 
+/// Combined Play reports an unconfirmed publication without naming the config
+/// file: the renderer only knows the installation, so the remedy stays generic.
+const UNCERTAIN_PLAY_WRITE: &str =
+    "could not confirm the write; a backup was retained beside the config file; check before retrying";
+
 fn openmw_play_error(error: OpenMwPlayError) -> WireError {
     match error {
         OpenMwPlayError::Refused(code) => WireError::new(code),
-        OpenMwPlayError::Uncertain { retained_path } => {
-            openmw_config_error(OpenMwConfigError::Uncertain { retained_path })
+        OpenMwPlayError::Uncertain { .. } => {
+            WireError::with_message(Code::Io, UNCERTAIN_PLAY_WRITE)
         }
         // Publication was confirmed; only the process start failed. The
         // renderer must not claim the config was not written.

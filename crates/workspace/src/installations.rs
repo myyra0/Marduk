@@ -1,5 +1,6 @@
 //! Installation registration, scanning and import staging.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::fs::File;
 use std::io;
@@ -710,12 +711,29 @@ impl Workspace {
         let game = game(game_key)?;
         let (admitted, issues) =
             scan_steam_installations(client_roots, game.layout(), game.steam_app_ids());
-        let mut candidates = Vec::new();
+        // Two installs of one title would otherwise carry identical labels.
+        // Name the library folder and the game folder, leaf names only, so the
+        // picker can tell them apart without exposing a full path. Identical
+        // leaf names in distinct roots (D:\SteamLibrary and E:\SteamLibrary)
+        // still collide, so a duplicate base label gains an ordinal suffix
+        // fixed by this scan's order.
+        let mut counted = Vec::with_capacity(admitted.len());
+        let mut counts: BTreeMap<String, usize> = BTreeMap::new();
         for entry in admitted {
-            // Two installs of one title would otherwise carry identical labels.
-            // Name the library folder and the game folder, leaf names only, so
-            // the picker can tell them apart without exposing a full path.
-            let label = Self::candidate_label(game.display_name(), &entry.install);
+            let base = Self::candidate_label(game.display_name(), &entry.install);
+            *counts.entry(base.clone()).or_default() += 1;
+            counted.push((entry, base));
+        }
+        let mut ordinals: BTreeMap<String, usize> = BTreeMap::new();
+        let mut candidates = Vec::with_capacity(counted.len());
+        for (entry, base) in counted {
+            let label = if counts[&base] > 1 {
+                let ordinal = ordinals.entry(base.clone()).or_default();
+                *ordinal += 1;
+                format!("{base} ({ordinal})")
+            } else {
+                base
+            };
             let selection_id = self.remember_steam_installation(game.key(), entry)?;
             candidates.push(InstallationCandidate {
                 selection_id: selection_id.to_string(),

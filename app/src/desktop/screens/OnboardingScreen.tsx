@@ -94,7 +94,7 @@ export function OnboardingScreen({
           : true;
 
   function selectTitle(key: string) {
-    if (busy) {
+    if (busy || attemptOver) {
       return;
     }
     const entry = games?.find((candidate) => candidate.key === key);
@@ -109,11 +109,10 @@ export function OnboardingScreen({
     setCandidates([]);
     setScanning(false);
     setNotice(null);
-    setAttemptOver(false);
   }
 
   function selectCustom() {
-    if (busy) {
+    if (busy || attemptOver) {
       return;
     }
     scanToken.current += 1;
@@ -127,17 +126,18 @@ export function OnboardingScreen({
     setCandidates([]);
     setScanning(false);
     setNotice(null);
-    setAttemptOver(false);
   }
 
   function selectCandidate(candidate: InstallationCandidate) {
+    if (attemptOver) {
+      return;
+    }
     pickToken.current += 1;
     setFolderPick({ selectionId: candidate.selectionId, label: candidate.label });
-    setAttemptOver(false);
   }
 
   async function browseFolder() {
-    if (busy || title === undefined) {
+    if (busy || attemptOver || title === undefined) {
       return;
     }
     const pick = api.pickInstallation;
@@ -150,7 +150,6 @@ export function OnboardingScreen({
     // leave the previous folder looking chosen.
     setFolderPick(null);
     setNotice(null);
-    setAttemptOver(false);
     try {
       const selection = await pick(title.key);
       if (token !== pickToken.current) {
@@ -167,7 +166,7 @@ export function OnboardingScreen({
   }
 
   async function chooseConfig() {
-    if (busy) {
+    if (busy || attemptOver) {
       return;
     }
     const pick = api.pickOpenMwConfig;
@@ -178,7 +177,6 @@ export function OnboardingScreen({
     const token = ++pickToken.current;
     setConfigPick(null);
     setNotice(null);
-    setAttemptOver(false);
     try {
       const selection = await pick();
       if (token !== pickToken.current) {
@@ -334,7 +332,7 @@ export function OnboardingScreen({
                 <button
                   type="button"
                   className="steps__button"
-                  disabled={index > step || busy}
+                  disabled={index > step || busy || attemptOver}
                   onClick={() => setStep(index)}
                   aria-current={index === step ? 'step' : undefined}
                 >
@@ -639,7 +637,7 @@ export function OnboardingScreen({
               type="button"
               className="btn btn--lg"
               onClick={() => setStep((current) => Math.max(0, current - 1))}
-              disabled={busy}
+              disabled={busy || attemptOver}
             >
               Back
             </button>
