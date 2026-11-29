@@ -90,7 +90,7 @@ pub struct InstallationRecord {
 
 /// The reviewed `openmw.cfg` association of one OpenMW installation.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct OpenMwConfigBinding {
+pub struct ConfigBinding {
     pub destination: PathBuf,
     pub parent_identity: RootIdentity,
 }
@@ -402,12 +402,12 @@ impl OperationJournal {
     }
 
     /// The reviewed config association of one installation, when one exists.
-    pub fn openmw_config_binding(
+    pub fn config_binding(
         &mut self,
         installation_id: u64,
-    ) -> Result<Option<OpenMwConfigBinding>, DeployError> {
+    ) -> Result<Option<ConfigBinding>, DeployError> {
         let read = self.connection.transaction().map_err(|_| DeployError::Io)?;
-        let binding = read_openmw_binding(&read, sql_id(installation_id)?)?;
+        let binding = read_config_binding(&read, sql_id(installation_id)?)?;
         read.commit().map_err(|_| DeployError::Io)?;
         Ok(binding)
     }
@@ -416,11 +416,11 @@ impl OperationJournal {
     /// reviewed installation revision and prior binding in the same immediate
     /// transaction. One row per installation; the old association is replaced,
     /// never duplicated.
-    pub fn bind_openmw_config(
+    pub fn bind_config(
         &mut self,
         installation_id: u64,
         expected_revision: [u8; 32],
-        expected_prior: Option<&OpenMwConfigBinding>,
+        expected_prior: Option<&ConfigBinding>,
         destination: &Path,
         parent_identity: &RootIdentity,
     ) -> Result<(), DeployError> {
@@ -473,7 +473,7 @@ impl OperationJournal {
         if revision != expected_revision {
             return Err(DeployError::StalePlan);
         }
-        let prior = read_openmw_binding(&transaction, id)?;
+        let prior = read_config_binding(&transaction, id)?;
         if prior.as_ref() != expected_prior {
             return Err(DeployError::StalePlan);
         }
@@ -676,10 +676,10 @@ fn read_selected(connection: &Connection) -> Result<Option<SelectedInstallation>
     read_installation(connection, None)
 }
 
-fn read_openmw_binding(
+fn read_config_binding(
     connection: &Connection,
     installation_id: i64,
-) -> Result<Option<OpenMwConfigBinding>, DeployError> {
+) -> Result<Option<ConfigBinding>, DeployError> {
     let row: Option<(Vec<u8>, Vec<u8>)> = connection
         .query_row(
             "SELECT destination, parent_identity FROM openmw_config_bindings \
@@ -690,7 +690,7 @@ fn read_openmw_binding(
         .optional()
         .map_err(|_| DeployError::Io)?;
     row.map(|(destination, parent_identity)| {
-        Ok(OpenMwConfigBinding {
+        Ok(ConfigBinding {
             destination: decode_locator(&destination).ok_or(DeployError::Io)?,
             parent_identity: decode_root(&parent_identity)?,
         })

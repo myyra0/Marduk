@@ -11,10 +11,9 @@ use marduk_core::ids::{ProfileId, ProfileRevision};
 use marduk_core::import::ImportError;
 use marduk_core::profiles::ProfileSnapshot;
 use marduk_core::root_identity::{FileMetadata, NativeIdentity, RootIdentity};
-use marduk_games::openmw::{self, ConfigPlan, GroundcoverSelection, render_config};
-use marduk_games::{ConfigSpec, DeployCapability, PluginCapability};
+use marduk_games::{ConfigCounts, ConfigPlan, ConfigSpec, DeployCapability, GroundcoverSelection};
 use marduk_platform::effects::{self, DocumentPublish};
-use marduk_storage::operation_journal::OpenMwConfigBinding;
+use marduk_storage::operation_journal::ConfigBinding;
 use sha2::{Digest, Sha256};
 
 use crate::{Code, Workspace};
@@ -37,8 +36,6 @@ struct ProjectionRequest {
     destination: PathBuf,
     spec: ConfigSpec,
     fallback_archives: Option<Vec<String>>,
-    content_key: &'static str,
-    groundcover_key: &'static str,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -57,7 +54,7 @@ pub struct ConfigBindPreview {
     file_identity: NativeIdentity,
     token: ConfigToken,
     installation_revision: [u8; 32],
-    prior: Option<OpenMwConfigBinding>,
+    prior: Option<ConfigBinding>,
 }
 
 impl ConfigBindPreview {
@@ -83,7 +80,7 @@ pub struct ConfigProjectRequest {
 #[derive(Debug)]
 struct BoundProjection {
     installation_revision: [u8; 32],
-    binding: OpenMwConfigBinding,
+    binding: ConfigBinding,
 }
 
 /// Opaque profile projection consumed by apply.
@@ -122,14 +119,6 @@ impl ConfigProjectPreview {
 pub struct ConfigToken {
     pub len: u64,
     pub sha256: [u8; 32],
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct ConfigCounts {
-    pub data: usize,
-    pub content: usize,
-    pub groundcover: usize,
-    pub fallback_archives: usize,
 }
 
 /// Opaque reviewed write consumed by apply.
@@ -199,50 +188,6 @@ fn read_document(path: &Path) -> Result<Vec<u8>, ()> {
     let mut bytes = Vec::new();
     file.read_to_end(&mut bytes).map_err(|_| ())?;
     Ok(bytes)
-}
-
-fn managed_counts(bytes: &[u8]) -> ConfigCounts {
-    managed_counts_for(bytes, "content", "groundcover")
-}
-
-fn managed_counts_for(bytes: &[u8], content_key: &str, groundcover_key: &str) -> ConfigCounts {
-    let mut counts = ConfigCounts {
-        data: 0,
-        content: 0,
-        groundcover: 0,
-        fallback_archives: 0,
-    };
-    let Ok(text) = std::str::from_utf8(bytes) else {
-        return counts;
-    };
-    for line in text.split('\n') {
-        let Some((key, _)) = line.split_once('=') else {
-            continue;
-        };
-        let key = key.trim();
-        if key.eq_ignore_ascii_case("data") {
-            counts.data += 1;
-        } else if key.eq_ignore_ascii_case(content_key) {
-            counts.content += 1;
-        } else if key.eq_ignore_ascii_case(groundcover_key) {
-            counts.groundcover += 1;
-        } else if key.eq_ignore_ascii_case("fallback-archive") {
-            counts.fallback_archives += 1;
-        }
-    }
-    counts
-}
-
-/// The exact emitted values under one managed key, in document order.
-fn emitted_names(bytes: &[u8], key: &str) -> Vec<String> {
-    let Ok(text) = std::str::from_utf8(bytes) else {
-        return Vec::new();
-    };
-    text.split('\n')
-        .filter_map(|line| line.strip_prefix(key))
-        .filter_map(|rest| rest.strip_prefix('='))
-        .map(str::to_owned)
-        .collect()
 }
 
 /// The enabled plugin names of a profile `loadorder.txt`: `*Name` is on, a
@@ -456,7 +401,7 @@ fn binding_document(
     ))
 }
 
-fn bound_parent_matches(binding: &OpenMwConfigBinding) -> bool {
+fn bound_parent_matches(binding: &ConfigBinding) -> bool {
     let Some(parent) = binding.destination.parent() else {
         return false;
     };
@@ -465,10 +410,10 @@ fn bound_parent_matches(binding: &OpenMwConfigBinding) -> bool {
             .is_ok_and(|identity| identity == binding.parent_identity)
 }
 
-/// The bound `openmw.cfg` is still a regular file in its reviewed parent. The
+/// The bound config document is still a regular file in its reviewed parent. The
 /// document's bytes and object identity are not part of this check: a normal
 /// config save may replace the file in place.
-pub(crate) fn bound_config_present(binding: &OpenMwConfigBinding) -> bool {
+pub(crate) fn bound_config_present(binding: &ConfigBinding) -> bool {
     bound_parent_matches(binding)
         && fs::symlink_metadata(&binding.destination)
             .is_ok_and(|metadata| metadata.file_type().is_file())
@@ -579,7 +524,11 @@ impl Workspace {
         };
         let groundcover = match &binding.groundcover {
             Some(bytes) => GroundcoverSelection::Explicit(
-                openmw::parse_selection(bytes).map_err(|_| refused(Code::InvalidRequest))?,
+                request
+                    .spec
+                    .format()
+                    .parse_selection(bytes)
+                    .map_err(|_| refused(Code::InvalidRequest))?,
             ),
             None => GroundcoverSelection::Inherited(Vec::new()),
         };
@@ -595,9 +544,8 @@ impl Workspace {
             spec: request.spec,
             plan,
         })?;
-        let content = emitted_names(&write.bytes, request.content_key);
-        let managed =
-            managed_counts_for(&write.bytes, request.content_key, request.groundcover_key);
+        let content = request.spec.format().emitted_names(&write.bytes);
+        let managed = write.managed;
         Ok(Projection {
             data_dirs,
             content,
@@ -631,7 +579,7 @@ impl Workspace {
             .ok_or_else(|| refused(Code::TargetUnavailable))?;
         let prior = self
             .journal
-            .openmw_config_binding(installation_id)
+            .config_binding(installation_id)
             .map_err(|_| refused(Code::TargetUnavailable))?;
         let filename = config.file().filename();
         let (token, file_identity, parent_identity) = binding_document(&destination, filename)?;
@@ -661,7 +609,7 @@ impl Workspace {
         }
         let current_prior = self
             .journal
-            .openmw_config_binding(preview.installation_id)
+            .config_binding(preview.installation_id)
             .map_err(|_| stale())?;
         if current_prior.as_ref() != preview.prior.as_ref() {
             return Err(stale());
@@ -685,7 +633,7 @@ impl Workspace {
         }
 
         self.journal
-            .bind_openmw_config(
+            .bind_config(
                 preview.installation_id,
                 preview.installation_revision,
                 preview.prior.as_ref(),
@@ -710,9 +658,6 @@ impl Workspace {
         let DeployCapability::Config(config) = title.deploy() else {
             return Err(refused(Code::UnsupportedTarget));
         };
-        let PluginCapability::ContentList(content) = title.plugins() else {
-            return Err(refused(Code::UnsupportedTarget));
-        };
         let installation_revision = self
             .journal
             .installation_revision(request.installation_id)
@@ -720,7 +665,7 @@ impl Workspace {
             .ok_or_else(|| refused(Code::TargetUnavailable))?;
         let binding = self
             .journal
-            .openmw_config_binding(request.installation_id)
+            .config_binding(request.installation_id)
             .map_err(|_| refused(Code::TargetUnavailable))?
             .ok_or_else(|| refused(Code::MissingPrerequisite))?;
         if !bound_parent_matches(&binding) {
@@ -743,8 +688,6 @@ impl Workspace {
             destination: binding.destination.clone(),
             spec: config,
             fallback_archives: request.fallback_archives,
-            content_key: content.content_key(),
-            groundcover_key: content.groundcover_key(),
         };
         let profile = self.profile_binding(&projection_request)?;
         let projection = self.build_projection(&projection_request, &profile)?;
@@ -782,7 +725,7 @@ impl Workspace {
         }
         let current_binding = self
             .journal
-            .openmw_config_binding(preview.request.installation_id)
+            .config_binding(preview.request.installation_id)
             .map_err(|_| stale())?;
         if current_binding.as_ref() != Some(&bound.binding) {
             return Err(stale());
@@ -862,9 +805,11 @@ impl Workspace {
         } = request;
         let (current_bytes, parent_identity) =
             existing_document(&destination, spec.file().filename())?;
-        let bytes =
-            render_config(&current_bytes, &plan).map_err(|_| refused(Code::InvalidRequest))?;
-        let managed = managed_counts(&bytes);
+        let bytes = spec
+            .format()
+            .render(&current_bytes, &plan)
+            .map_err(|_| refused(Code::InvalidRequest))?;
+        let managed = spec.format().counts(&bytes);
         Ok(ConfigPreview {
             current: token(&current_bytes),
             rendered: token(&bytes),

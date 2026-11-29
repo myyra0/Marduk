@@ -14,6 +14,7 @@ use std::path::{Path, PathBuf};
 
 mod base64;
 mod config_deploy;
+mod config_scope;
 mod content_edits;
 mod deploy;
 mod diagnostics;
@@ -24,7 +25,6 @@ mod folders;
 mod installations;
 mod installers;
 mod launch;
-mod openmw_desktop;
 mod outputs;
 mod previews;
 mod profiles;
@@ -38,9 +38,10 @@ mod wire;
 mod wizards;
 
 pub use config_deploy::{
-    ConfigApplied, ConfigBindPreview, ConfigBindRequest, ConfigCounts, ConfigError, ConfigPreview,
+    ConfigApplied, ConfigBindPreview, ConfigBindRequest, ConfigError, ConfigPreview,
     ConfigPreviewRequest, ConfigProjectPreview, ConfigProjectRequest, ConfigToken,
 };
+pub use config_scope::GameConfigScope;
 pub use content_edits::{
     ContentEdit, ContentEditApplied, ContentEditApplyRequest, ContentEditDisposition,
     ContentEditItem, ContentEditPreview, ContentEditPreviewRequest, ContentEditSkip,
@@ -67,8 +68,8 @@ pub use launch::{
     LaunchSetting,
 };
 use launch::{LaunchIdArgs, LaunchPreviewArgs};
+pub use marduk_games::ConfigCounts;
 pub use marduk_storage::profile_groups::{GroupAdoption, GroupAdoptionSource, GroupSettingsStatus};
-pub use openmw_desktop::GameConfigScope;
 pub use outputs::{
     OutputConflictChoice, OutputEntry, OutputPromoteTarget, OutputPromoted, OutputPromotionFile,
     OutputPromotionPreview, OutputView,
@@ -521,7 +522,8 @@ impl Workspace {
 
     /// Record a picker result against the title the client selected. Omitting
     /// the key keeps the historical Skyrim default for an ordinary
-    /// installation pick; the OpenMW picker keeps its own title.
+    /// installation pick; a config picker falls back to the first title that
+    /// declares a config deploy route.
     pub fn remember_selection_for(
         &mut self,
         purpose: Purpose,
@@ -535,7 +537,15 @@ impl Workspace {
                 self.remember_installation(game_key.unwrap_or(DEFAULT_GAME_KEY), purpose, path)
             }
             Purpose::ConfigInstallation => {
-                self.remember_installation(openmw_desktop::OPENMW_GAME_KEY, purpose, path)
+                let key = game_key
+                    .or_else(|| {
+                        titles::registered_titles()
+                            .iter()
+                            .find(|title| matches!(title.deploy(), DeployCapability::Config(_)))
+                            .map(Title::key)
+                    })
+                    .ok_or_else(|| WireError::new(Code::UnsupportedTarget))?;
+                self.remember_installation(key, purpose, path)
             }
             Purpose::GameConfig | Purpose::ExternalProgram => {
                 self.selections.insert_picked_file(purpose, path)

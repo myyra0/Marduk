@@ -100,7 +100,7 @@ fn openmw_uses_config_and_external_play_not_file_deploy_or_managed_launch() {
     assert_eq!(config.file(), settings);
     assert_eq!(settings.filename(), "openmw.cfg");
     assert_eq!(
-        program.config_directory_args(),
+        program.config_arguments(),
         ["--replace", "config", "--config"]
     );
     assert_eq!(content.content_key(), "content");

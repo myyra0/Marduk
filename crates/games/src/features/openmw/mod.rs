@@ -7,6 +7,18 @@
 
 use std::path::PathBuf;
 
+use crate::title::ConfigFormat;
+
+/// The reviewed config document of this format.
+pub const CONFIG_FILE: &str = "openmw.cfg";
+
+/// Arguments placed between the picked native program and the bound config
+/// directory.
+pub const CONFIG_DIRECTORY_ARGS: &[&str] = &["--replace", "config", "--config"];
+
+pub const CONTENT_KEY: &str = "content";
+pub const GROUNDCOVER_KEY: &str = "groundcover";
+
 /// Plugin extensions OpenMW admits as groundcover. `.omwscripts` is content,
 /// not groundcover, and is never classified.
 pub const GROUNDCOVER_EXTENSIONS: [&str; 3] = ["esp", "esm", "omwaddon"];
@@ -168,6 +180,93 @@ pub enum ConfigRenderError {
     InvalidRequest,
     InvalidDocument,
     UnsupportedTarget,
+}
+
+/// The managed entries one rendered document carries.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ManagedCounts {
+    pub data: usize,
+    pub content: usize,
+    pub groundcover: usize,
+    pub fallback_archives: usize,
+}
+
+/// Count the managed entries of one rendered document.
+pub fn managed_counts(bytes: &[u8]) -> ManagedCounts {
+    let mut counts = ManagedCounts {
+        data: 0,
+        content: 0,
+        groundcover: 0,
+        fallback_archives: 0,
+    };
+    let Ok(text) = std::str::from_utf8(bytes) else {
+        return counts;
+    };
+    for line in text.split('\n') {
+        let Some((key, _)) = line.split_once('=') else {
+            continue;
+        };
+        let key = key.trim();
+        if key.eq_ignore_ascii_case("data") {
+            counts.data += 1;
+        } else if key.eq_ignore_ascii_case(CONTENT_KEY) {
+            counts.content += 1;
+        } else if key.eq_ignore_ascii_case(GROUNDCOVER_KEY) {
+            counts.groundcover += 1;
+        } else if key.eq_ignore_ascii_case("fallback-archive") {
+            counts.fallback_archives += 1;
+        }
+    }
+    counts
+}
+
+/// The exact emitted values under one managed key, in document order.
+pub fn emitted_names(bytes: &[u8], key: &str) -> Vec<String> {
+    let Ok(text) = std::str::from_utf8(bytes) else {
+        return Vec::new();
+    };
+    text.split('\n')
+        .filter_map(|line| line.strip_prefix(key))
+        .filter_map(|rest| rest.strip_prefix('='))
+        .map(str::to_owned)
+        .collect()
+}
+
+/// Format-specific projection policy, selected by the title's `ConfigSpec`.
+impl ConfigFormat {
+    pub fn render(self, existing: &[u8], plan: &ConfigPlan) -> Result<Vec<u8>, ConfigRenderError> {
+        match self {
+            Self::OpenMw => render_config(existing, plan),
+        }
+    }
+
+    pub fn parse_selection(self, bytes: &[u8]) -> Result<Vec<String>, GroundcoverError> {
+        match self {
+            Self::OpenMw => parse_selection(bytes),
+        }
+    }
+
+    pub const fn content_key(self) -> &'static str {
+        match self {
+            Self::OpenMw => CONTENT_KEY,
+        }
+    }
+
+    pub const fn groundcover_key(self) -> &'static str {
+        match self {
+            Self::OpenMw => GROUNDCOVER_KEY,
+        }
+    }
+
+    pub fn counts(self, bytes: &[u8]) -> ManagedCounts {
+        match self {
+            Self::OpenMw => managed_counts(bytes),
+        }
+    }
+
+    pub fn emitted_names(self, bytes: &[u8]) -> Vec<String> {
+        emitted_names(bytes, self.content_key())
+    }
 }
 
 const VANILLA_BSAS: [&str; 3] = ["Morrowind.bsa", "Tribunal.bsa", "Bloodmoon.bsa"];

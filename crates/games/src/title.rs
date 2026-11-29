@@ -54,13 +54,13 @@ pub enum LaunchCapability {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ExternalProgramSpec {
-    pub(crate) config_directory_args: &'static [&'static str],
+    pub(crate) config_arguments: &'static [&'static str],
 }
 
 impl ExternalProgramSpec {
     /// Arguments placed between the picked native program and the bound config directory.
-    pub const fn config_directory_args(self) -> &'static [&'static str] {
-        self.config_directory_args
+    pub const fn config_arguments(self) -> &'static [&'static str] {
+        self.config_arguments
     }
 }
 

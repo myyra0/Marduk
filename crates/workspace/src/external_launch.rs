@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use marduk_core::root_identity::{Fingerprint, NativeIdentity};
 use marduk_games::LaunchCapability;
-use marduk_storage::operation_journal::OpenMwConfigBinding;
+use marduk_storage::operation_journal::ConfigBinding;
 
 use crate::config_deploy::{ConfigError, ConfigProjectPreview, bound_config_present};
 use crate::{Code, Workspace};
@@ -24,7 +24,7 @@ pub struct ExternalLaunchPreview {
     working_directory: PathBuf,
     installation_id: u64,
     installation_revision: [u8; 32],
-    binding: OpenMwConfigBinding,
+    binding: ConfigBinding,
     executable: PathBuf,
     executable_identity: NativeIdentity,
     executable_len: u64,
@@ -188,7 +188,7 @@ impl Workspace {
             .ok_or(Code::TargetUnavailable)?;
         let binding = self
             .journal
-            .openmw_config_binding(installation_id)
+            .config_binding(installation_id)
             .map_err(|_| Code::TargetUnavailable)?
             .ok_or(Code::MissingPrerequisite)?;
         if !bound_config_present(&binding) {
@@ -211,7 +211,7 @@ impl Workspace {
         let mut argv = vec![executable.clone().into_os_string()];
         argv.extend(
             program
-                .config_directory_args()
+                .config_arguments()
                 .iter()
                 .map(|argument| OsString::from(*argument)),
         );
@@ -242,7 +242,7 @@ impl Workspace {
         }
         let binding = self
             .journal
-            .openmw_config_binding(preview.installation_id)
+            .config_binding(preview.installation_id)
             .map_err(|_| stale())?;
         if binding.as_ref() != Some(&preview.binding) || !bound_config_present(&preview.binding) {
             return Err(stale());

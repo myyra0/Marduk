@@ -25,8 +25,8 @@ pub enum Purpose {
     Installation,
     Archive,
     Relocate,
-    /// The OpenMW registration picker. Its handle is bound to the OpenMW
-    /// layout when it is picked and is refused by ordinary setup.
+    /// The config registration picker. Its handle is bound to the config
+    /// title's layout when it is picked and is refused by ordinary setup.
     ConfigInstallation,
     GameConfig,
     ExternalProgram,

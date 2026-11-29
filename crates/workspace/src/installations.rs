@@ -17,7 +17,7 @@ use marduk_core::recovery::{
 };
 use marduk_core::root_identity::{GameLayout, RootIdentity};
 use marduk_core::targets::RelativePath;
-use marduk_games::{DEFAULT_GAME_KEY, SettingsCapability, Title};
+use marduk_games::{DEFAULT_GAME_KEY, DeployCapability, SettingsCapability, Title, titles};
 use marduk_platform::steam::{SteamInstall, SteamIssue, SteamIssueKind, scan_libraries};
 use marduk_storage::library::{QuarantineReason, ReconcileReport};
 use marduk_storage::operation_journal::SelectedInstallation;
@@ -602,8 +602,8 @@ impl Workspace {
     }
 
     /// The shared registration path. The purpose decides which picker may have
-    /// minted the handle: ordinary setup never accepts an OpenMW registration
-    /// handle, and the OpenMW wrapper never accepts a Skyrim pick.
+    /// minted the handle: ordinary setup never accepts a config registration
+    /// handle, and the config wrapper never accepts an unrelated pick.
     pub(crate) fn setup_as(
         &mut self,
         purpose: Purpose,
@@ -624,9 +624,11 @@ impl Workspace {
             },
         };
         if purpose == Purpose::ConfigInstallation
-            && picked
-                .as_ref()
-                .is_none_or(|picked| picked.game_key != super::openmw_desktop::OPENMW_GAME_KEY)
+            && picked.as_ref().is_none_or(|picked| {
+                titles::title(&picked.game_key).map_or(true, |title| {
+                    !matches!(title.deploy(), DeployCapability::Config(_))
+                })
+            })
         {
             return Err(WireError::new(Code::InvalidRequest));
         }

@@ -1,5 +1,6 @@
 use marduk_core::root_identity::{GameLayout, MarkerGroup, MarkerRoot};
 
+use crate::features::openmw;
 use crate::title::{
     ArchiveCapability, ConfigFileSpec, ConfigFormat, ConfigSpec, ContentListSpec, DeployCapability,
     ExternalProgramSpec, GameTarget, LaunchCapability, PluginCapability, SaveCapability,
@@ -7,7 +8,7 @@ use crate::title::{
 };
 
 const CONFIG: ConfigFileSpec = ConfigFileSpec {
-    filename: "openmw.cfg",
+    filename: openmw::CONFIG_FILE,
 };
 
 pub const LAYOUT: GameLayout = GameLayout::nested(
@@ -29,11 +30,11 @@ pub(super) const TITLE: Title = Title {
         format: ConfigFormat::OpenMw,
     }),
     launch: LaunchCapability::ExternalProgram(ExternalProgramSpec {
-        config_directory_args: &["--replace", "config", "--config"],
+        config_arguments: openmw::CONFIG_DIRECTORY_ARGS,
     }),
     plugins: PluginCapability::ContentList(ContentListSpec {
-        content_key: "content",
-        groundcover_key: "groundcover",
+        content_key: openmw::CONTENT_KEY,
+        groundcover_key: openmw::GROUNDCOVER_KEY,
     }),
     settings: SettingsCapability::ConfigFile(CONFIG),
     settings_directory: "OpenMW",

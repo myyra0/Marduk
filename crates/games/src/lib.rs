@@ -15,6 +15,9 @@ pub use definitions::{
     InstallationIdentity, LoadedDefinition, StoreId, StoreKind, TargetRoute,
 };
 pub use features::openmw;
+pub use features::openmw::{
+    ConfigPlan, ConfigRenderError, GroundcoverSelection, ManagedCounts as ConfigCounts,
+};
 pub use title::{
     ArchiveCapability, ConfigFileSpec, ConfigFormat, ConfigSpec, ContentListSpec, DeployCapability,
     ExternalProgramSpec, GameTarget, LaunchCapability, PluginCapability, SaveCapability,

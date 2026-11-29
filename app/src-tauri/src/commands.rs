@@ -1679,7 +1679,6 @@ async fn pick_game_file(app: &AppHandle, kind: GamePick) -> Picked {
         GamePick::Config => {
             dialog
                 .set_title("Choose the game config file")
-                .add_filter("Config file", &["cfg"])
                 .pick_file(move |selected| {
                     let _ = sender.send(selected);
                 });

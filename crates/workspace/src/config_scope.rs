@@ -1,20 +1,19 @@
-//! Desktop-only OpenMW scope and picker consumption.
+//! Desktop-only config scope and picker consumption.
 //!
-//! The renderer never names a path for the OpenMW route. Picks are minted by
+//! The renderer never names a path for a config route. Picks are minted by
 //! [`Workspace::remember_selection`] and consumed here; registration uses the
-//! shared setup path with the OpenMW-scoped purpose, so an ordinary Skyrim
-//! picker handle can never register a Morrowind root and vice versa.
+//! shared setup path with the config-scoped purpose, so an ordinary picker
+//! handle can never register a config installation and vice versa.
 
 use std::path::{Path, PathBuf};
+
+use marduk_games::DeployCapability;
 
 use crate::selection::Source;
 use crate::{Code, Purpose, Selection, SelectionId, WireError, Workspace};
 
-/// The one game key the desktop OpenMW route registers.
-pub(crate) const OPENMW_GAME_KEY: &str = marduk_games::titles::MORROWIND_OPENMW_KEY;
-
-/// Path-free state for the selected OpenMW installation. All fields are
-/// `None` when the selected installation is not OpenMW.
+/// Path-free state for the selected config installation. All fields are
+/// `None` when the selected installation has no config deploy route.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GameConfigScope {
     pub installation_id: Option<u64>,
@@ -37,7 +36,7 @@ fn config_label(path: &Path) -> Option<String> {
 }
 
 impl Workspace {
-    /// The selected OpenMW installation, its catalog-selected profile (not the
+    /// The selected config installation, its catalog-selected profile (not the
     /// deployed one) and the recorded config association. A label describes
     /// the association; it is not a runtime availability claim.
     pub fn game_config_scope(&mut self) -> Result<GameConfigScope, WireError> {
@@ -48,7 +47,9 @@ impl Workspace {
         else {
             return Ok(empty_scope());
         };
-        if selected.game_key != OPENMW_GAME_KEY {
+        let has_config = crate::titles::title(&selected.game_key)
+            .is_ok_and(|title| matches!(title.deploy(), DeployCapability::Config(_)));
+        if !has_config {
             return Ok(empty_scope());
         }
         let profile = self
@@ -57,7 +58,7 @@ impl Workspace {
             .map_err(crate::import_error)?;
         let binding = self
             .journal
-            .openmw_config_binding(selected.id)
+            .config_binding(selected.id)
             .map_err(crate::deploy_error)?;
         Ok(GameConfigScope {
             installation_id: Some(selected.id),
@@ -68,7 +69,7 @@ impl Workspace {
         })
     }
 
-    /// Register the picked OpenMW installation through the shared setup path.
+    /// Register the picked config installation through the shared setup path.
     /// Setup re-binds the recorded pair, so a renamed or replaced Data
     /// directory refuses instead of being adopted.
     pub fn register_config_installation(
@@ -84,13 +85,13 @@ impl Workspace {
         Ok(())
     }
 
-    /// Consume one openmw.cfg pick. A wrong-purpose handle is refused and
+    /// Consume one config file pick. A wrong-purpose handle is refused and
     /// consumed by the same take.
     pub fn take_game_config(&mut self, selection: SelectionId) -> Result<PathBuf, WireError> {
         self.take_picked_file(selection, Purpose::GameConfig)
     }
 
-    /// Consume one OpenMW program pick.
+    /// Consume one external program pick.
     pub fn take_external_program(&mut self, selection: SelectionId) -> Result<PathBuf, WireError> {
         self.take_picked_file(selection, Purpose::ExternalProgram)
     }
