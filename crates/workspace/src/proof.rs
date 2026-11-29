@@ -40,6 +40,14 @@ pub(crate) struct ProofHooks {
     pub(crate) wizard_post_publish_failure: Option<u32>,
     /// Simulate a process cut after this one-based successful publication.
     pub(crate) wizard_crash_after: Option<u32>,
+    /// Stop before the durable record's rename makes it visible, leaving at
+    /// most the app-owned temporary file.
+    pub(crate) wizard_crash_before_record: bool,
+    /// Simulate a process cut after the staged bytes are verified in the
+    /// anonymous destination file and before it is linked into place.
+    pub(crate) wizard_crash_before_link: Option<u32>,
+    /// Fail the next stage removal once, leaving the pending record.
+    pub(crate) wizard_stage_removal_failure: bool,
     /// The launch target the proof lane selects instead of the game definition.
     pub(crate) game_target: Option<GameTarget>,
     /// Explicit Steam client roots and evidence for the proof lane.
@@ -63,6 +71,9 @@ impl Default for ProofHooks {
             wizard_effect_failure: None,
             wizard_post_publish_failure: None,
             wizard_crash_after: None,
+            wizard_crash_before_record: false,
+            wizard_crash_before_link: None,
+            wizard_stage_removal_failure: false,
             game_target: None,
             steam_clients: None,
             steam_probe: None,
@@ -204,6 +215,24 @@ impl Proof<'_> {
     /// Return an I/O error after this one-based successful publication without undo or cleanup.
     pub fn crash_wizard_after(&mut self, ordinal: u32) {
         self.workspace.proof.wizard_crash_after = Some(ordinal);
+    }
+
+    /// Stop before the record rename is visible, leaving only the owned
+    /// temporary file and no stage.
+    pub fn crash_wizard_before_record(&mut self) {
+        self.workspace.proof.wizard_crash_before_record = true;
+    }
+
+    /// Stop after the one-based publication's anonymous copy is verified and
+    /// before it is linked into the destination, leaving no destination entry.
+    pub fn crash_wizard_before_link(&mut self, ordinal: u32) {
+        self.workspace.proof.wizard_crash_before_link = Some(ordinal);
+    }
+
+    /// Fail the next stage removal once, so the pending record stays and the
+    /// session gate is armed.
+    pub fn fail_wizard_stage_removal(&mut self) {
+        self.workspace.proof.wizard_stage_removal_failure = true;
     }
 
     /// Select the launch target for a synthetic fixture. Production always uses

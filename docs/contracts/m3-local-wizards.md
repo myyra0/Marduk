@@ -76,28 +76,38 @@ are recorded, and the exact declared set is what gates the write.
    `StalePlan`. A destination may not change after review.
 5. When every target is skipped, Apply returns `noOp: true` with no files, no
    stage and no write.
-6. Otherwise an app-owned stage is created under the application data root. Each
-   pending file is copied into it as a new app-owned file with mode 0600 and the
-   copy is verified against the reviewed length and digest. A failed copy
-   removes the stage and publishes nothing.
-7. Only the pending targets are published, in reviewed map order, through the
-   checked effect path: copy to a unique name in the destination directory,
-   verify the copy, publish without replacing an existing name, and reread the
-   destination. A created target is journaled immediately after its rename and
-   before the directory sync and reread.
-8. The stage is removed. A no-op reports `stageRemoved: true` because no stage
-   was created. A failure to remove the stage after a verified result is
-   `stageRemoved: false`; it does not turn a complete publication into a
-   failure.
+6. Otherwise one durable record is written first, under
+   `<app-data>/wizards/wizard-record-<planId>-<nonce>.json`. Its bytes are
+   flushed and synced to the owned temporary
+   `wizard-record-<planId>-<nonce>.json.tmp`, then renamed into place and the
+   directory synced. A cut during that write leaves at most the temporary, which
+   recovery removes; it never leaves a visible record or gates writes. Only after
+   the record is visible is the stage created at
+   `<app-data>/wizards/run-<planId>-<nonce>`, the identity derived from the
+   record file name. Each pending file is copied into the stage as a new
+   app-owned file with mode 0600 and the copy is verified against the reviewed
+   length and digest. A failed copy removes the stage and then the record; a
+   stage removal that fails keeps the record and gates later writes.
+7. Only the pending targets are published, in reviewed map order, through an
+   anonymous `O_TMPFILE` in the verified destination directory: copy the staged
+   bytes, flush and verify the copy, then link it into the destination without
+   replacing an existing name and reread the destination. A cut before the link
+   leaves no destination entry and no named temporary. A created target is
+   journaled immediately after its link and before the directory sync and
+   reread.
+8. The stage is removed first, then the record. A no-op reports
+   `stageRemoved: true` because no stage was created. If either removal fails,
+   the record stays pending, `RecoveryConflict` is reported, and the session's
+   write gate is armed until a restart resolves the same record.
 
 Marduk writes only the reviewed targets. The supplied artifact, the installation
 Data root, the profile and every other game-root file are unchanged.
 
 ## Rollback
 
-Apply maintains an in-process journal of the effects it published: role,
-role-relative path, published length and digest, in publication order. A created
-target is recorded immediately after its rename succeeds, before the directory
+Apply maintains a durable record of the effects it is about to publish: role
+root, role-relative path, published length and digest. A created target is
+journaled in memory immediately after its link succeeds, before the directory
 sync and destination reread, so a failure in either later check still has that
 create in the journal. When a publication fails, every recorded effect is undone
 in reverse order. A target this Apply created is removed only when it still
@@ -106,14 +116,27 @@ place and reported, because it is not this operation's object to delete. Every
 provable undo is attempted; the original failure is returned, and Apply never
 reports partial success.
 
+The record is written before the stage and before the first publication, and it
+is removed only after the stage is gone. If the process dies after the record is
+visible, the next open proves every recorded root identity, removes only targets
+that still hold the recorded bytes, then removes the stage derived from the
+record name and the record itself. An unresolved conflict keeps the stage and
+record and gates deployments and local wizard writes. A death before the record
+rename leaves at most the owned `.json.tmp` file, which recovery removes without
+gating writes. A destination publication uses an anonymous file in the verified
+destination directory, so a death before the link leaves no named temporary and
+therefore nothing for recovery to identify or remove.
+
 The witness forces the second publication to fail through the proof seam and
 observes that the first published file is gone, the remaining map is untouched,
 the supplied artifact is byte-identical, and a later review publishes the
-complete map. A second witness fails immediately after the second rename and
-observes that the just-created target is undone too. Undoing any effect that
-cannot prove the recorded bytes is `RecoveryConflict` and retains the verified
-stage, so the exact bytes remain available; this slice does not claim a
-crash-recovery record for a process that dies between two effects.
+complete map. A second witness fails immediately after the second link and
+observes that the just-created target is undone too. A third witness cuts before
+the record rename and observes no visible record, no stage and no gate. A fourth
+cuts before the anonymous link and observes no destination entry and no staging
+name. Undoing any effect that cannot prove the recorded bytes is
+`RecoveryConflict` and retains the verified stage and record, so the exact bytes
+remain available.
 
 ## Rerun identity
 
@@ -135,8 +158,9 @@ at Preview, `StalePlan` when it changed after review.
 | Destination occupied by different bytes or a non-regular object at review | `TargetCollision` | No plan, no overwrite. |
 | Plan, selection, profile token, installation binding revision or identity pair, supplied entry or reviewed destination presence changed | `StalePlan` | No publish. |
 | Active deployment, pending recovery or a non-vacant ownership marker on the bound root | `ActiveDeployment` / `Busy` | No publish. |
-| A publication fails | `Io` | Every recorded effect, including one created after its rename, is rolled back; no partial success. |
-| A rollback step cannot prove the published bytes | `RecoveryConflict` | Stage retained with the exact bytes. |
+| A publication fails | `Io` | Every recorded effect, including one created after its link, is rolled back; no partial success. |
+| A rollback step cannot prove the published bytes | `RecoveryConflict` | Stage and record retained with the exact bytes. |
+| Stage or record removal fails after a verified result | `RecoveryConflict` | Pending record retained and later game-root writes gated. |
 | No qualified physical game-root effect for this platform | `UnsupportedTarget` | No plan, no write. |
 
 ## Adapted behavior

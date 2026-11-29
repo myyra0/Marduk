@@ -431,6 +431,35 @@ pub fn link_publish(
     crate::native::linkat(stage_dir, stage_name, target_dir, leaf)
 }
 
+/// Open an unnamed 0600 regular file in `directory` with `O_TMPFILE`. Writing
+/// and syncing it leaves no directory entry; [`link_anonymous_into`] gives it
+/// its one name.
+#[cfg(target_os = "linux")]
+pub fn anonymous_private_file(directory: &File) -> Result<File, RootError> {
+    crate::native::open_anonymous_file(directory).map_err(|error| match error.raw_os_error() {
+        Some(libc::EOPNOTSUPP) | Some(libc::EINVAL) => {
+            RootError::UnsupportedTarget(UnsupportedReason::Metadata)
+        }
+        Some(libc::ENOENT) | Some(libc::ENOTDIR) => RootError::TargetUnavailable,
+        _ => RootError::Io,
+    })
+}
+
+/// Link the anonymous file into `directory/leaf` without replacing an existing
+/// entry. A name that appeared fails the call; no temporary name is created.
+#[cfg(target_os = "linux")]
+pub fn link_anonymous_into(file: &File, directory: &File, leaf: &str) -> Result<(), RootError> {
+    crate::native::link_anonymous_file(file, directory, leaf).map_err(|error| {
+        match error.raw_os_error() {
+            Some(libc::EEXIST) => RootError::TargetUnavailable,
+            Some(libc::EXDEV) => RootError::OutsideBoundary,
+            Some(libc::ENOENT) | Some(libc::ENOTDIR) => RootError::MissingParent,
+            Some(libc::EOPNOTSUPP) => RootError::UnsupportedTarget(UnsupportedReason::Metadata),
+            _ => RootError::Io,
+        }
+    })
+}
+
 /// Replace an existing target with a link to the operation-owned stage.
 ///
 /// The target is first moved to the retain slot without replacement, then the

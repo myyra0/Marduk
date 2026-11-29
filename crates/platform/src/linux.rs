@@ -1907,6 +1907,51 @@ pub(crate) fn linkat(from_dir: &File, from: &str, to_dir: &File, to: &str) -> io
     }
 }
 
+/// Open an unnamed regular file inside `directory` with `O_TMPFILE`. The file
+/// has mode 0600 and no name until the caller links it, so a cut before the
+/// link leaves no entry in the directory.
+pub(crate) fn open_anonymous_file(directory: &File) -> io::Result<File> {
+    let name = CString::new(".").map_err(|_| io::Error::from_raw_os_error(libc::EINVAL))?;
+    let fd = unsafe {
+        libc::openat(
+            directory.as_raw_fd(),
+            name.as_ptr(),
+            libc::O_TMPFILE | libc::O_RDWR | libc::O_CLOEXEC,
+            0o600 as libc::mode_t,
+        )
+    };
+    if fd < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(unsafe { File::from_raw_fd(fd) })
+}
+
+/// Give the anonymous file one name in `directory` without replacing an
+/// existing entry. The `/proc/self/fd` spelling is the unprivileged way to name
+/// an `O_TMPFILE` inode.
+pub(crate) fn link_anonymous_file(file: &File, directory: &File, leaf: &str) -> io::Result<()> {
+    if !ordinary_component(leaf) {
+        return Err(io::Error::from_raw_os_error(libc::EINVAL));
+    }
+    let leaf = CString::new(leaf).map_err(|_| io::Error::from_raw_os_error(libc::EINVAL))?;
+    let source = CString::new(format!("/proc/self/fd/{}", file.as_raw_fd()))
+        .map_err(|_| io::Error::from_raw_os_error(libc::EINVAL))?;
+    let result = unsafe {
+        libc::linkat(
+            libc::AT_FDCWD,
+            source.as_ptr(),
+            directory.as_raw_fd(),
+            leaf.as_ptr(),
+            libc::AT_SYMLINK_FOLLOW,
+        )
+    };
+    if result == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
 /// Volume class of the observed root's filesystem. The adapter reports the
 /// class only; `marduk_core::qualification` decides what it is good for.
 fn volume_class(magic: u64) -> VolumeClass {

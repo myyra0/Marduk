@@ -330,6 +330,11 @@ impl Workspace {
         mode: DeploymentMode,
         settings: &'static str,
     ) -> Result<Preview, WireError> {
+        // An unresolved wizard recovery owns the game root. Refuse before
+        // native resolution can create missing Data parents.
+        if let Some(error) = &self.wizard_recovery_error {
+            return Err(error.clone());
+        }
         self.require_native_effects(&selected, binding)?;
         self.ensure_selected_profile_not_group()?;
         let requested =
