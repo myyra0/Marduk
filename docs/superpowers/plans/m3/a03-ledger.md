@@ -6,12 +6,18 @@ Progress and rulings only. Proof lives in the frozen tests and contracts.
 |---|---|---|---|---|
 | A03 support snapshot/export/UI | Accepted at `327c7cc` | `2adc49a`; `support_diagnostics` `9720eff5…`; `SettingsSupport.test` `9e1248c0…` | `opencode-go/deepseek-v4.1-flash#high`; Sol final review | support 15, file_workspace 22, app 301, Tauri 9; full Rust 107 groups |
 | A03 session log producer | Accepted at `327c7cc` | `6d4360b`/`20db814` | `opencode-go/deepseek-v4.1-flash#high` | op/outcome ≤128 bytes, 1MiB rotation, header ownership; `file_index`/`support_clear` omissions pinned |
+| A03 session log producer | Accepted at `327c7cc` | `6d4360b`/`20db814` | `opencode-go/deepseek-v4.1-flash#high` | op/outcome records, 1 MiB rotation, deliberate omissions |
+| A03 bounded log history | Accepted at `33f7164` | `80adb8e`; `support_log_retention` `1af81ad6…`, ext witnesses | `opencode-go/deepseek-v4.1-flash#high` oracle/review; DeepSeek implementation | retention 4, ext 2, support 15, file 22; newest 8 owned rotated logs |
 | A03 installed package smoke | Not run | — | — | required by the plan before a packaged M3 claim |
 
 ## Residuals
 
-- No automatic age retention/startup pruning; `support_clear` is the only
-  deletion route.
+- Retention is count-based (newest 8 manager-owned rotated logs) and best-effort:
+  a log whose owner header cannot be read, or whose removal fails, is skipped, so
+  the bound is not absolute. There is no age-based expiry.
+- A wall clock that steps backwards below the retained stamps can make the fresh
+  rotation numerically oldest, so the same call may prune it; the count contract
+  still holds.
 - Remote share/paste is M4-A03; no network route exists.
 - Clipboard uses `navigator.clipboard`; unavailable browsers report refusal and
   keep the snapshot.
