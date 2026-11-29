@@ -19,8 +19,14 @@ use crate::{GameTarget, Workspace};
 pub enum ConfigWritePoint {
     /// The pending record is committed and output staged; the destination is unchanged.
     BeforePublish,
+    /// The checked exchange has published and retained the pre-image; the
+    /// retained locator was recorded before publication.
+    AfterExchange,
     /// The checked exchange has published and retained the pre-image; no ACK yet.
     BeforeAck,
+    /// Restore exchanged the retained original back; the displaced output has
+    /// not been acknowledged.
+    AfterRestoreExchange,
 }
 
 /// Synthetic inputs the proof lane supplies instead of the live user profile.
@@ -67,8 +73,13 @@ pub(crate) struct ProofHooks {
     pub(crate) save_document_roots: BTreeMap<u64, (Option<PathBuf>, Option<PathBuf>)>,
     /// Runs after the pending config write is committed and the output staged.
     pub(crate) config_before_publish: Option<fn() -> std::io::Result<()>>,
+    /// Runs immediately after the checked exchange and before the retained
+    /// pre-image's identity is recorded.
+    pub(crate) config_after_exchange: Option<fn() -> std::io::Result<()>>,
     /// Runs after the checked exchange and before publication is acknowledged.
     pub(crate) config_before_ack: Option<fn() -> std::io::Result<()>>,
+    /// Runs after Restore exchanged the retained original back and before ACK.
+    pub(crate) config_after_restore_exchange: Option<fn() -> std::io::Result<()>>,
 }
 
 impl Default for ProofHooks {
@@ -92,7 +103,9 @@ impl Default for ProofHooks {
             steam_probe: None,
             save_document_roots: BTreeMap::new(),
             config_before_publish: None,
+            config_after_exchange: None,
             config_before_ack: None,
+            config_after_restore_exchange: None,
         }
     }
 }
@@ -118,8 +131,14 @@ impl Proof<'_> {
             ConfigWritePoint::BeforePublish => {
                 self.workspace.proof.config_before_publish = Some(hook);
             }
+            ConfigWritePoint::AfterExchange => {
+                self.workspace.proof.config_after_exchange = Some(hook);
+            }
             ConfigWritePoint::BeforeAck => {
                 self.workspace.proof.config_before_ack = Some(hook);
+            }
+            ConfigWritePoint::AfterRestoreExchange => {
+                self.workspace.proof.config_after_restore_exchange = Some(hook);
             }
         }
     }

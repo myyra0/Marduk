@@ -1640,9 +1640,11 @@ pub(crate) fn observe_external_file(path: &Path) -> Result<Fingerprint, RootErro
     if !path.is_absolute() {
         return Err(RootError::TargetUnavailable);
     }
+    // `O_NONBLOCK` keeps a FIFO leaf from waiting for a writer; the type check
+    // below still refuses anything that is not a regular file.
     let (_chain, _name, file) = open_absolute(
         path,
-        (libc::O_RDONLY | libc::O_CLOEXEC | libc::O_NOFOLLOW) as u64,
+        (libc::O_RDONLY | libc::O_CLOEXEC | libc::O_NOFOLLOW | libc::O_NONBLOCK) as u64,
     )?;
     let before = statx_fd(&file)?;
     if before.stx_mask & libc::STATX_TYPE == 0
@@ -1984,9 +1986,11 @@ pub(crate) fn open_directory(path: &Path) -> Result<File, RootError> {
 }
 
 pub(crate) fn open_file(path: &Path) -> Result<File, RootError> {
+    // A regular-file check normally precedes this open; `O_NONBLOCK` keeps a
+    // FIFO from blocking here if a caller reopens the leaf after that check.
     let (_chain, _name, file) = open_absolute(
         path,
-        (libc::O_RDONLY | libc::O_CLOEXEC | libc::O_NOFOLLOW) as u64,
+        (libc::O_RDONLY | libc::O_CLOEXEC | libc::O_NOFOLLOW | libc::O_NONBLOCK) as u64,
     )?;
     Ok(file)
 }

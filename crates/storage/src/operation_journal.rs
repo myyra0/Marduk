@@ -118,7 +118,16 @@ pub struct ConfigWriteRecord {
     pub parent_identity: RootIdentity,
     pub original: Option<ConfigDocumentEvidence>,
     pub output: ConfigDocumentEvidence,
-    /// On Linux, the recorded exchange sibling receives the original inode.
+    /// Whether `output` describes an observed staged object. A pre-stage intent
+    /// row carries the rendered length and digest but the live pre-image
+    /// identity as a placeholder, and is never classified from `output`.
+    pub staged: bool,
+    /// The destination-side sibling an interrupted stage may have left.
+    pub staged_path: Option<PathBuf>,
+    /// The retained sibling's own identity, which on Windows differs from the
+    /// live original used for reconciliation.
+    pub retained: Option<ConfigDocumentEvidence>,
+    /// The sibling that holds the displaced pre-image.
     pub retained_path: Option<PathBuf>,
     pub state: ConfigWriteState,
 }
@@ -460,16 +469,26 @@ impl OperationJournal {
         Ok(records)
     }
 
-    /// Commit one pending config write before the destination is touched.
-    pub fn record_config_write(
+    /// Commit one config write intent before any destination-side sibling is
+    /// created. The rendered length and digest are known from the review; the
+    /// output identity stays the original's identity until
+    /// [`Self::set_config_write_staged`] records the observed staged object.
+    /// Both sibling locators are durable here, so an interrupted stage or
+    /// publication never leaves an unjournaled sibling.
+    pub fn record_config_intent(
         &mut self,
         installation_id: u64,
         destination: &Path,
         parent_identity: &RootIdentity,
-        original: Option<&ConfigDocumentEvidence>,
-        output: &ConfigDocumentEvidence,
+        original: &ConfigDocumentEvidence,
+        rendered_len: u64,
+        rendered_sha256: &[u8; 32],
+        staged_path: &Path,
+        retained_path: &Path,
+        retained: Option<&ConfigDocumentEvidence>,
     ) -> Result<u64, DeployError> {
-        if !destination.is_absolute() {
+        if !destination.is_absolute() || !staged_path.is_absolute() || !retained_path.is_absolute()
+        {
             return Err(DeployError::InvalidPath);
         }
         let _guard = self.lock()?;
@@ -479,26 +498,87 @@ impl OperationJournal {
                 "INSERT INTO openmw_config_writes \
                  (installation_id, destination, parent_identity, original_identity, \
                   original_len, original_sha256, output_identity, output_len, \
-                  output_sha256, state) \
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 'pending')",
+                  output_sha256, staged, staged_path, retained_path, retained_identity, \
+                  retained_len, retained_sha256, state) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 0, ?10, ?11, ?12, ?13, ?14, 'pending')",
                 params![
                     sql_id(installation_id)?,
                     encode_locator(destination),
                     encode_root(parent_identity),
-                    original.map(|evidence| encode_identity_blob(&evidence.identity)),
-                    original
+                    encode_identity_blob(&original.identity),
+                    sql_nonnegative(original.len)?,
+                    original.sha256.as_slice(),
+                    encode_identity_blob(&original.identity),
+                    sql_nonnegative(rendered_len)?,
+                    rendered_sha256.as_slice(),
+                    encode_locator(staged_path),
+                    encode_locator(retained_path),
+                    retained.map(|evidence| encode_identity_blob(&evidence.identity)),
+                    retained
                         .map(|evidence| sql_nonnegative(evidence.len))
                         .transpose()?,
-                    original.map(|evidence| evidence.sha256.as_slice()),
-                    encode_identity_blob(&output.identity),
-                    sql_nonnegative(output.len)?,
-                    output.sha256.as_slice(),
+                    retained.map(|evidence| evidence.sha256.as_slice()),
                 ],
             )
             .map_err(|_| DeployError::Io)?;
         let id = positive(transaction.last_insert_rowid())?;
         transaction.commit().map_err(|_| DeployError::Io)?;
         Ok(id)
+    }
+
+    /// Record the observed staged object, making the row's output evidence
+    /// authoritative for confirmation.
+    pub fn set_config_write_staged(
+        &mut self,
+        id: u64,
+        staged: &ConfigDocumentEvidence,
+    ) -> Result<(), DeployError> {
+        let _guard = self.lock()?;
+        let transaction = self.immediate()?;
+        let changed = transaction
+            .execute(
+                "UPDATE openmw_config_writes SET output_identity = ?2, output_len = ?3, \
+                 output_sha256 = ?4, staged = 1 WHERE id = ?1 AND state = 'pending'",
+                params![
+                    sql_id(id)?,
+                    encode_identity_blob(&staged.identity),
+                    sql_nonnegative(staged.len)?,
+                    staged.sha256.as_slice(),
+                ],
+            )
+            .map_err(|_| DeployError::Io)?;
+        if changed != 1 {
+            return Err(DeployError::Io);
+        }
+        transaction.commit().map_err(|_| DeployError::Io)?;
+        Ok(())
+    }
+
+    /// Record the retained sibling's own identity after publication created it.
+    pub fn set_config_write_retained_evidence(
+        &mut self,
+        id: u64,
+        retained: &ConfigDocumentEvidence,
+    ) -> Result<(), DeployError> {
+        let _guard = self.lock()?;
+        let transaction = self.immediate()?;
+        let changed = transaction
+            .execute(
+                "UPDATE openmw_config_writes SET retained_identity = ?2, retained_len = ?3, \
+                 retained_sha256 = ?4 WHERE id = ?1 AND state = 'pending'",
+                params![
+                    sql_id(id)?,
+                    encode_identity_blob(&retained.identity),
+                    sql_nonnegative(retained.len)?,
+                    retained.sha256.as_slice(),
+                ],
+            )
+            .map_err(|_| DeployError::Io)?;
+        if changed != 1 {
+            return Err(DeployError::Io);
+        }
+        transaction.commit().map_err(|_| DeployError::Io)?;
+        Ok(())
     }
 
     /// Record the exchange sibling that now holds the displaced pre-image.
@@ -524,6 +604,23 @@ impl OperationJournal {
         }
         transaction.commit().map_err(|_| DeployError::Io)?;
         Ok(())
+    }
+
+    /// Settle every confirmed generation of one installation as restored in a
+    /// single transaction. A partial settle would leave a generation that the
+    /// next Restore could mistake for the active baseline.
+    pub fn restore_config_writes(&mut self, installation_id: u64) -> Result<usize, DeployError> {
+        let _guard = self.lock()?;
+        let transaction = self.immediate()?;
+        let changed = transaction
+            .execute(
+                "UPDATE openmw_config_writes SET state = 'restored' \
+                 WHERE installation_id = ?1 AND state = 'confirmed'",
+                [sql_id(installation_id)?],
+            )
+            .map_err(|_| DeployError::Io)?;
+        transaction.commit().map_err(|_| DeployError::Io)?;
+        Ok(changed)
     }
 
     /// Move one write record to a settled state.
@@ -843,6 +940,11 @@ type ConfigWriteRow = (
     Vec<u8>,
     Option<Vec<u8>>,
     String,
+    bool,
+    Option<Vec<u8>>,
+    Option<Vec<u8>>,
+    Option<i64>,
+    Option<Vec<u8>>,
 );
 
 fn read_config_writes(
@@ -853,7 +955,8 @@ fn read_config_writes(
         .prepare(
             "SELECT id, installation_id, destination, parent_identity, \
              original_identity, original_len, original_sha256, output_identity, \
-             output_len, output_sha256, retained_path, state \
+             output_len, output_sha256, retained_path, state, staged, staged_path, \
+             retained_identity, retained_len, retained_sha256 \
              FROM openmw_config_writes \
              WHERE (installation_id = ?1) OR (?1 IS NULL AND state = 'pending') \
              ORDER BY id",
@@ -874,6 +977,11 @@ fn read_config_writes(
                 row.get(9)?,
                 row.get(10)?,
                 row.get(11)?,
+                row.get(12)?,
+                row.get(13)?,
+                row.get(14)?,
+                row.get(15)?,
+                row.get(16)?,
             ))
         })
         .map_err(|_| DeployError::Io)?;
@@ -892,8 +1000,22 @@ fn read_config_writes(
             output_sha256,
             retained_path,
             state,
+            staged,
+            staged_path,
+            retained_identity,
+            retained_len,
+            retained_sha256,
         ) = row.map_err(|_| DeployError::Io)?;
         let original = match (original_identity, original_len, original_sha256) {
+            (None, None, None) => None,
+            (Some(identity), Some(len), Some(digest)) => Some(ConfigDocumentEvidence {
+                identity: decode_identity_blob(&identity)?,
+                len: nonnegative(len)?,
+                sha256: sha(&digest)?,
+            }),
+            _ => return Err(DeployError::Io),
+        };
+        let retained = match (retained_identity, retained_len, retained_sha256) {
             (None, None, None) => None,
             (Some(identity), Some(len), Some(digest)) => Some(ConfigDocumentEvidence {
                 identity: decode_identity_blob(&identity)?,
@@ -913,6 +1035,11 @@ fn read_config_writes(
                 len: nonnegative(output_len)?,
                 sha256: sha(&output_sha256)?,
             },
+            staged,
+            staged_path: staged_path
+                .map(|blob| decode_locator(&blob).ok_or(DeployError::Io))
+                .transpose()?,
+            retained,
             retained_path: retained_path
                 .map(|blob| decode_locator(&blob).ok_or(DeployError::Io))
                 .transpose()?,

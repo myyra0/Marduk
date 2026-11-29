@@ -1,6 +1,6 @@
 # OpenMW installation route and managed config (Y01)
 
-The low-level writer rewrites one existing `openmw.cfg` from a supplied plan and path. The selected profile projection instead uses an installation's reviewed locations. Binding, projection and native launch use the desktop commands described below. They have no CLI/list operation and do not integrate with deployment, journal generations or Restore. The retained pre-image is the writer's only recovery artifact; recovery is manual.
+The low-level writer rewrites one existing `openmw.cfg` from a supplied plan and path. The selected profile projection instead uses an installation's reviewed locations. Binding, projection and native launch use the desktop commands described below. They have no CLI/list operation and do not integrate with deployment journal generations; bound config writes keep their own recovery records and Restore settles them. The retained pre-image is the writer's only recovery artifact; recovery of an unbound write is manual.
 
 ## Installation route
 
@@ -31,11 +31,19 @@ Publication reproduces the displaced document's own protection on the new bytes 
 
 The token and parent checks detect changes between review and apply; they do not provide an atomic compare-and-swap against a same-privilege process racing the publication. The slice claims no power-loss guarantee beyond the native publication primitive.
 
+## Config write recovery
+
+A bound config apply commits an intent record before it creates either destination-side sibling. The record carries the staged sibling locator and the sibling that will hold the displaced pre-image, so an interrupted stage or publication cannot leave an unjournaled sibling. It then records the observed staged identity before publication and, after publication, the retained object's own identity. On Linux that retained identity is the exchanged original object; on Windows it is the flushed copy, whose file ID differs from the live original used for reconciliation. A cut immediately after the exchange therefore leaves a pending record whose retained path already locates the pre-image: reopening proves the outcome from the recorded identities, and Restore can still find the original. When the live document proves a write did not apply, the recorded unused siblings are removed as the row settles.
+
+Restore exchanges the verified retained original back into place on Linux, preserving the displaced output at that sibling until ACK instead of publishing a new copy. Windows publishes the retained copy and preserves the displaced output the same way. Every confirmed generation settles as restored in one transaction. A post-exchange ACK failure reports `Uncertain` with the displaced sibling rather than a refusal; retrying after a cut before ACK recognizes that the original is already live and settles the rows.
+
+While a confirmed baseline is active, `openmw_config_bind_apply` refuses a different destination or parent with `RecoveryConflict`. Repeating the same reviewed location is allowed, and a relocation is allowed after Restore settles the baseline. External file observations open with `O_NONBLOCK` on Linux, so a FIFO destination is refused by the regular-file check as a recovery conflict instead of blocking the caller.
+
 ## Installation config binding
 
 `Workspace::openmw_config_bind_preview` takes an installation ID and the absolute native path to an existing `openmw.cfg`. The installation must be registered for OpenMW; another game is `UnsupportedTarget`. Use the path and parent-chain rules from [Review and apply](#review-and-apply); the binding also rejects a multiply linked regular file. Review does not render or require UTF-8. The opaque preview reports the path and binds the installation revision, prior binding or absence, parent directory identity, regular file identity, and byte length and SHA-256. Missing paths are `TargetUnavailable`; links and other wrong kinds are `InvalidPath`.
 
-`Workspace::openmw_config_bind_apply` consumes the preview, compares the reviewed state to the current installation and binding, and rechecks the reviewed parent and file. A mismatch, including replacement by a different inode/file ID with identical bytes, refuses `StalePlan` without changing the previous binding. Success reports the reviewed path and stores only the path and parent identity, one row per installation in catalog schema v17. Neither operation creates directories, modifies config bytes, or retains a sibling. The association survives reopening the catalog. The file identity is not persisted: publication and ordinary OpenMW saves can replace the file within the reviewed directory. Rebinding to another path or parent requires a new review.
+`Workspace::openmw_config_bind_apply` consumes the preview, compares the reviewed state to the current installation and binding, and rechecks the reviewed parent and file. A mismatch, including replacement by a different inode/file ID with identical bytes, refuses `StalePlan` without changing the previous binding. A different destination or parent while a confirmed baseline is active refuses `RecoveryConflict`; see [Config write recovery](#config-write-recovery). Success reports the reviewed path and stores only the path and parent identity, one row per installation in catalog schema v17. Neither operation creates directories, modifies config bytes, or retains a sibling. The association survives reopening the catalog. The file identity is not persisted: publication and ordinary OpenMW saves can replace the file within the reviewed directory. Rebinding to another path or parent requires a new review and, after a managed write, a completed Restore.
 
 ## Selected profile projection
 

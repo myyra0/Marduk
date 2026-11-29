@@ -374,6 +374,14 @@ fn binds_an_openmw_config_and_projects_from_the_installation() {
         .workspace
         .config_project_preview(route.request.clone())
         .unwrap();
+    // A committed baseline owns its destination and parent. Settle it before
+    // moving this installation's association to the new config.
+    assert_eq!(
+        route
+            .workspace
+            .config_restore(route.request.installation_id),
+        Ok(())
+    );
     let request = route.bind_request(&destination);
     let superseded = route.workspace.config_bind_preview(request).unwrap();
     let rebound = route.config_at("new config");
@@ -395,10 +403,10 @@ fn binds_an_openmw_config_and_projects_from_the_installation() {
     assert_eq!(fs::read_dir(rebound.parent().unwrap()).unwrap().count(), 1);
     assert_eq!(
         fs::read_dir(destination.parent().unwrap()).unwrap().count(),
-        2
+        1
     );
     assert_eq!(fs::read_to_string(&rebound).unwrap(), rendered);
-    assert_eq!(fs::read_to_string(&destination).unwrap(), rendered);
+    assert_eq!(fs::read_to_string(&destination).unwrap(), BEFORE);
 
     // Reusing the same config spelling and bytes does not adopt a new directory.
     fs::rename(rebound.parent().unwrap(), route.root.join("former config")).unwrap();

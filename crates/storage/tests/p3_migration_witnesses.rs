@@ -66,7 +66,7 @@ fn v17_steam_rows_gain_their_historical_app_id() {
     assert_eq!(
         db.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))
             .unwrap(),
-        19
+        20
     );
     assert_eq!(app_id(&db, 7), Some(489_830));
     assert_eq!(app_id(&db, 8), Some(22_320));

@@ -196,7 +196,9 @@ enum ConfigWriteVerdict {
 }
 
 /// Classify one unfinished write from its own recorded identities. Unowned
-/// bytes, a changed parent and drift are all conflicts: nothing is adopted.
+/// bytes, a changed parent and drift are all conflicts: nothing is adopted. A
+/// pre-stage intent row has no observed output yet, so only the original can
+/// prove it did not apply.
 fn classify_config_write(record: &ConfigWriteRecord) -> ConfigWriteVerdict {
     let Some(parent) = record.destination.parent() else {
         return ConfigWriteVerdict::Conflict;
@@ -210,7 +212,7 @@ fn classify_config_write(record: &ConfigWriteRecord) -> ConfigWriteVerdict {
     let Ok(live) = effects::observe_external_file(&record.destination) else {
         return ConfigWriteVerdict::Conflict;
     };
-    if records_document(&record.output, &live) {
+    if record.staged && records_document(&record.output, &live) {
         return ConfigWriteVerdict::Confirmed;
     }
     if record
@@ -221,6 +223,28 @@ fn classify_config_write(record: &ConfigWriteRecord) -> ConfigWriteVerdict {
         return ConfigWriteVerdict::NotApplied;
     }
     ConfigWriteVerdict::Conflict
+}
+
+/// Remove destination-side siblings a run created but never published. Called
+/// only once the live destination proves the write did not apply; a retained
+/// pre-image at the same path on Linux still holds the staged bytes then.
+fn discard_unpublished_siblings(record: &ConfigWriteRecord) {
+    for path in [
+        record.staged_path.as_deref(),
+        record.retained_path.as_deref(),
+    ] {
+        if let Some(path) = path {
+            if path != record.destination {
+                let _ = fs::remove_file(path);
+            }
+        }
+    }
+}
+
+/// Whether `bytes` are exactly the evidence's document.
+#[allow(dead_code)]
+fn bytes_are(evidence: &ConfigDocumentEvidence, bytes: &[u8]) -> bool {
+    evidence.len == bytes.len() as u64 && evidence.sha256 == <[u8; 32]>::from(Sha256::digest(bytes))
 }
 
 fn token(bytes: &[u8]) -> ConfigToken {
@@ -670,6 +694,22 @@ impl Workspace {
         if current_prior.as_ref() != preview.prior.as_ref() {
             return Err(stale());
         }
+        // A committed baseline owns the destination and its parent. Moving the
+        // association elsewhere while that generation is active would strand
+        // Restore; rebinding is allowed only at the same reviewed location, or
+        // after Restore settled the baseline.
+        let active = self
+            .journal
+            .config_writes(preview.installation_id)
+            .map_err(|_| stale())?;
+        let relocates = active.iter().any(|record| {
+            record.state == ConfigWriteState::Confirmed
+                && (record.destination != preview.destination
+                    || record.parent_identity != preview.parent_identity)
+        });
+        if relocates {
+            return Err(conflict());
+        }
 
         let Some(parent) = preview.destination.parent() else {
             return Err(stale());
@@ -864,6 +904,9 @@ impl Workspace {
                 ConfigWriteVerdict::NotApplied => ConfigWriteState::NotApplied,
                 ConfigWriteVerdict::Conflict => continue,
             };
+            if state == ConfigWriteState::NotApplied {
+                discard_unpublished_siblings(&record);
+            }
             let _ = self.journal.set_config_write_state(record.id, state);
         }
     }
@@ -884,6 +927,9 @@ impl Workspace {
                 ConfigWriteVerdict::NotApplied => ConfigWriteState::NotApplied,
                 ConfigWriteVerdict::Conflict => return Err(conflict()),
             };
+            if state == ConfigWriteState::NotApplied {
+                discard_unpublished_siblings(record);
+            }
             self.journal
                 .set_config_write_state(record.id, state)
                 .map_err(|_| refused(Code::Io))?;
@@ -893,6 +939,12 @@ impl Workspace {
 
     /// Restore the first committed baseline when the live document is still
     /// this installation's recorded output, or already the recorded original.
+    ///
+    /// Linux exchanges the retained original object back into place, so the
+    /// destination keeps that inode's bytes and mode; the displaced output stays
+    /// at the exchange sibling until ACK. Every confirmed generation settles in
+    /// one transaction, so a cut before ACK leaves a retryable original-live
+    /// shape rather than a partial generation list.
     pub fn config_restore(&mut self, installation_id: u64) -> Result<(), ConfigError> {
         self.config_write_gate(installation_id)?;
         let records = self
@@ -924,71 +976,167 @@ impl Workspace {
         let live_is_current = records_document(&current.output, &live);
         let original = baseline.original.ok_or_else(conflict)?;
         let live_is_original = records_document(&original, &live);
-        if !live_is_current && !live_is_original {
-            return Err(conflict());
-        }
+        // A Windows Restore publishes a copy, so a cut after publication but
+        // before ACK leaves the original bytes under a new file ID. The
+        // displaced output at the retained sibling is what proves that shape;
+        // a bare same-bytes replacement has no such sibling and stays a
+        // conflict.
+        #[cfg(windows)]
+        let live_is_restored_copy = !live_is_current
+            && live.len == original.len
+            && live.sha256 == original.sha256
+            && baseline.retained_path.as_deref().is_some_and(|path| {
+                effects::observe_external_file(path).is_ok_and(|observed| {
+                    observed.len == current.output.len && observed.sha256 == current.output.sha256
+                })
+            });
+        #[cfg(not(windows))]
+        let live_is_restored_copy = false;
 
         // The recorded original is already live (for example it was moved
         // back). Nothing needs publishing, and that move may have consumed the
-        // retained path.
-        if live_is_original {
-            self.mark_config_restored(installation_id)?;
+        // retained path. A displaced output left by an interrupted exchange is
+        // still removed once the outcome is acknowledged here.
+        if live_is_original || live_is_restored_copy {
+            self.settle_config_restored(installation_id)?;
+            if let Some(path) = baseline.retained_path.as_deref() {
+                if effects::observe_external_file(path).is_ok_and(|observed| {
+                    observed.len == current.output.len && observed.sha256 == current.output.sha256
+                }) {
+                    let _ = fs::remove_file(path);
+                }
+            }
             return Ok(());
+        }
+        if !live_is_current {
+            return Err(conflict());
         }
 
         let retained_path = baseline.retained_path.clone().ok_or_else(conflict)?;
-        let retained_bytes = read_document(&retained_path).map_err(|_| conflict())?;
+        if retained_path.parent() != Some(parent) {
+            return Err(conflict());
+        }
         let retained = effects::observe_external_file(&retained_path).map_err(|_| conflict())?;
-        if !records_document(&original, &retained) {
+        if let Some(evidence) = baseline.retained.as_ref() {
+            if !records_document(evidence, &retained) {
+                return Err(conflict());
+            }
+        }
+        if retained.len != original.len || retained.sha256 != original.sha256 {
             return Err(conflict());
         }
 
         let Some(filename) = current.destination.file_name().and_then(OsStr::to_str) else {
             return Err(conflict());
         };
+        let Some(retained_name) = retained_path.file_name().and_then(OsStr::to_str) else {
+            return Err(conflict());
+        };
         let directory = effects::open_directory(parent).map_err(|_| conflict())?;
-        let nonce = sibling_nonce();
-        let temp = format!(".{filename}.{nonce}.tmp");
-        let retain = format!(".{filename}.{nonce}.old");
-        let temp_path = parent.join(&temp);
-        stage_sibling(&temp_path, &retained_bytes).map_err(|_| refused(Code::Io))?;
-        let (published, retained_name) =
-            match effects::publish_document_protected(&directory, parent, filename, &temp, &retain)
-            {
-                Ok(published) => published,
+
+        #[cfg(target_os = "linux")]
+        {
+            let published = effects::exchange_documents(&directory, filename, retained_name)
+                .map_err(|_| refused(Code::Io))?;
+            let displaced_path = retained_path.clone();
+            if published == DocumentPublish::Uncertain {
+                return Err(ConfigError::Uncertain {
+                    retained_path: displaced_path,
+                });
+            }
+            if let Some(hook) = self.proof.config_after_restore_exchange {
+                if hook().is_err() {
+                    return Err(ConfigError::Uncertain {
+                        retained_path: displaced_path,
+                    });
+                }
+            }
+            let restored = effects::observe_external_file(&current.destination)
+                .is_ok_and(|observed| records_document(&original, &observed));
+            if !restored {
+                return Err(ConfigError::Uncertain {
+                    retained_path: displaced_path,
+                });
+            }
+            if let Some(hook) = self.proof.config_before_ack {
+                if hook().is_err() {
+                    return Err(ConfigError::Uncertain {
+                        retained_path: displaced_path,
+                    });
+                }
+            }
+            self.settle_config_restored(installation_id)
+                .map_err(|_| ConfigError::Uncertain {
+                    retained_path: displaced_path.clone(),
+                })?;
+            let _ = effects::discard_document_retain(&directory, parent, retained_name);
+            return Ok(());
+        }
+
+        #[cfg(windows)]
+        {
+            let retained_bytes = read_document(&retained_path).map_err(|_| conflict())?;
+            let nonce = sibling_nonce();
+            let temp = format!(".{filename}.{nonce}.tmp");
+            let retain = format!(".{filename}.{nonce}.old");
+            let temp_path = parent.join(&temp);
+            stage_sibling(&temp_path, &retained_bytes).map_err(|_| refused(Code::Io))?;
+            let (published, displaced_name) = match effects::publish_document_protected(
+                &directory, parent, filename, &temp, &retain,
+            ) {
+                Ok(outcome) => outcome,
                 Err(_) => {
                     let _ = fs::remove_file(&temp_path);
                     return Err(refused(Code::Io));
                 }
             };
-        let exchange_path = parent.join(retained_name);
-        let restored = read_document(&current.destination).is_ok_and(|read| read == retained_bytes);
-        if published == DocumentPublish::Uncertain || !restored {
-            return Err(ConfigError::Uncertain {
-                retained_path: exchange_path,
-            });
+            let displaced_path = parent.join(displaced_name);
+            if published == DocumentPublish::Uncertain {
+                return Err(ConfigError::Uncertain {
+                    retained_path: displaced_path,
+                });
+            }
+            if let Some(hook) = self.proof.config_after_restore_exchange {
+                if hook().is_err() {
+                    return Err(ConfigError::Uncertain {
+                        retained_path: displaced_path,
+                    });
+                }
+            }
+            let restored =
+                read_document(&current.destination).is_ok_and(|read| bytes_are(&original, &read));
+            if !restored {
+                return Err(ConfigError::Uncertain {
+                    retained_path: displaced_path,
+                });
+            }
+            if let Some(hook) = self.proof.config_before_ack {
+                if hook().is_err() {
+                    return Err(ConfigError::Uncertain {
+                        retained_path: displaced_path,
+                    });
+                }
+            }
+            self.settle_config_restored(installation_id)
+                .map_err(|_| ConfigError::Uncertain {
+                    retained_path: displaced_path.clone(),
+                })?;
+            let _ = effects::discard_document_retain(&directory, parent, displaced_name);
+            return Ok(());
         }
-        // The exchange sibling holds the displaced output, not the recorded
-        // baseline; the baseline retain stays untouched for a later restore.
-        let _ = effects::discard_document_retain(&directory, parent, retained_name);
-        self.mark_config_restored(installation_id)?;
-        Ok(())
+
+        #[cfg(not(any(target_os = "linux", windows)))]
+        {
+            let _ = (&directory, filename, retained_name);
+            Err(refused(Code::UnsupportedTarget))
+        }
     }
 
-    fn mark_config_restored(&mut self, installation_id: u64) -> Result<(), ConfigError> {
-        let records = self
-            .journal
-            .config_writes(installation_id)
-            .map_err(|_| refused(Code::Io))?;
-        for record in records
-            .iter()
-            .filter(|record| record.state == ConfigWriteState::Confirmed)
-        {
-            self.journal
-                .set_config_write_state(record.id, ConfigWriteState::Restored)
-                .map_err(|_| refused(Code::Io))?;
-        }
-        Ok(())
+    fn settle_config_restored(&mut self, installation_id: u64) -> Result<(), ConfigError> {
+        self.journal
+            .restore_config_writes(installation_id)
+            .map(|_| ())
+            .map_err(|_| refused(Code::Io))
     }
 
     pub fn config_preview(
@@ -1070,45 +1218,88 @@ impl Workspace {
         let temp = format!(".{filename}.{nonce}.tmp");
         let retain = format!(".{filename}.{nonce}.old");
         let temp_path = parent.join(&temp);
-        stage_sibling(&temp_path, &bytes).map_err(|_| refused(Code::Io))?;
+        let predicted_retained_name = effects::document_retain_name(&temp, &retain).to_owned();
+        let retained_path = parent.join(&predicted_retained_name);
 
-        // The journal record is durable before the destination object changes.
-        // A refusal here removes the staged sibling and writes nothing else.
+        // The intent, including both destination-side sibling locators, is
+        // durable before either sibling exists. A cut during staging therefore
+        // leaves a recorded path, never an unjournaled sibling.
         let record = match installation_id {
             Some(installation_id) => {
-                let staged = match effects::observe_external_file(&temp_path) {
-                    Ok(fingerprint)
-                        if fingerprint.len == rendered.len
-                            && fingerprint.sha256 == rendered.sha256 =>
-                    {
-                        document_evidence(&fingerprint)
-                    }
-                    _ => {
-                        let _ = fs::remove_file(&temp_path);
-                        return Err(refused(Code::Io));
-                    }
+                let Some(original_evidence) = original.as_ref() else {
+                    return Err(refused(Code::Io));
                 };
-                let recorded = self.journal.record_config_write(
+                #[cfg(target_os = "linux")]
+                let retained_evidence = Some(original_evidence);
+                #[cfg(not(target_os = "linux"))]
+                let retained_evidence: Option<&ConfigDocumentEvidence> = None;
+                match self.journal.record_config_intent(
                     installation_id,
                     &destination,
                     &parent_identity,
-                    original.as_ref(),
-                    &staged,
-                );
-                match recorded {
+                    original_evidence,
+                    rendered.len,
+                    &rendered.sha256,
+                    &temp_path,
+                    &retained_path,
+                    retained_evidence,
+                ) {
                     Ok(id) => Some(id),
-                    Err(_) => {
-                        let _ = fs::remove_file(&temp_path);
-                        return Err(refused(Code::Io));
-                    }
+                    Err(_) => return Err(refused(Code::Io)),
                 }
             }
             None => None,
         };
 
+        if stage_sibling(&temp_path, &bytes).is_err() {
+            let _ = fs::remove_file(&temp_path);
+            if let Some(record) = record {
+                let _ = self
+                    .journal
+                    .set_config_write_state(record, ConfigWriteState::NotApplied);
+            }
+            return Err(refused(Code::Io));
+        }
+
+        // The staged object's identity is recorded before it can be published.
+        let staged = match effects::observe_external_file(&temp_path) {
+            Ok(fingerprint)
+                if fingerprint.len == rendered.len && fingerprint.sha256 == rendered.sha256 =>
+            {
+                document_evidence(&fingerprint)
+            }
+            _ => {
+                let _ = fs::remove_file(&temp_path);
+                if let Some(record) = record {
+                    let _ = self
+                        .journal
+                        .set_config_write_state(record, ConfigWriteState::NotApplied);
+                }
+                return Err(refused(Code::Io));
+            }
+        };
+        if let Some(record) = record {
+            if self
+                .journal
+                .set_config_write_staged(record, &staged)
+                .is_err()
+            {
+                let _ = fs::remove_file(&temp_path);
+                let _ = self
+                    .journal
+                    .set_config_write_state(record, ConfigWriteState::NotApplied);
+                return Err(refused(Code::Io));
+            }
+        }
+
         if let Some(hook) = self.proof.config_before_publish {
             if hook().is_err() {
                 let _ = fs::remove_file(&temp_path);
+                if let Some(record) = record {
+                    let _ = self
+                        .journal
+                        .set_config_write_state(record, ConfigWriteState::NotApplied);
+                }
                 return Err(refused(Code::Io));
             }
         }
@@ -1119,16 +1310,38 @@ impl Workspace {
             Ok(outcome) => outcome,
             Err(_) => {
                 let _ = fs::remove_file(&temp_path);
+                let _ = fs::remove_file(&retained_path);
+                if let Some(record) = record {
+                    let _ = self
+                        .journal
+                        .set_config_write_state(record, ConfigWriteState::NotApplied);
+                }
                 return Err(refused(Code::Io));
             }
         };
-        let (published, retained) = published;
-        let retained_path = parent.join(retained);
+        let (published, retained_name) = published;
+        let retained_path = parent.join(retained_name);
+        debug_assert_eq!(retained_path, parent.join(&predicted_retained_name));
 
+        if let Some(hook) = self.proof.config_after_exchange {
+            if hook().is_err() {
+                return Err(ConfigError::Uncertain { retained_path });
+            }
+        }
+
+        // Record the retained pre-image's own identity. Linux retained the
+        // original object; Windows retains a copy whose file ID differs from
+        // the live original used for reconciliation.
         if let Some(record) = record {
+            let observed = match effects::observe_external_file(&retained_path) {
+                Ok(fingerprint) => document_evidence(&fingerprint),
+                Err(_) => {
+                    return Err(ConfigError::Uncertain { retained_path });
+                }
+            };
             if self
                 .journal
-                .set_config_write_retained(record, &retained_path)
+                .set_config_write_retained_evidence(record, &observed)
                 .is_err()
             {
                 return Err(ConfigError::Uncertain { retained_path });

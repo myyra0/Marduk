@@ -430,6 +430,56 @@ pub fn publish_document_protected<'a>(
     }
 }
 
+/// The sibling name [`publish_document_protected`] leaves the displaced
+/// document at, given the staged and retain spellings a caller chose.
+///
+/// Linux keeps the pre-image at the exchanged staged name; Windows writes it to
+/// the retain name. A caller records this prediction before publication so the
+/// pre-image has a durable locator even if the process stops immediately after
+/// the exchange.
+pub fn document_retain_name<'a>(temp: &'a str, retain: &'a str) -> &'a str {
+    #[cfg(target_os = "linux")]
+    {
+        let _ = retain;
+        temp
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        retain
+    }
+}
+
+/// Exchange two existing sibling names in an already-verified directory.
+///
+/// Used by config Restore on Linux to put the retained original object back,
+/// rather than publishing a copy: the destination receives that exact inode and
+/// the displaced output stays at the other name until the caller acknowledges.
+/// A failed exchange changes neither name. The directory is synced after the
+/// exchange; a sync failure reports [`DocumentPublish::Uncertain`] with both
+/// names already exchanged.
+#[allow(unused_variables)]
+pub fn exchange_documents(
+    directory: &File,
+    first: &str,
+    second: &str,
+) -> Result<DocumentPublish, RootError> {
+    #[cfg(target_os = "linux")]
+    {
+        crate::native::renameat2(directory, first, directory, second, libc::RENAME_EXCHANGE)
+            .map_err(|_| RootError::Io)?;
+        match directory.sync_all() {
+            Ok(()) => Ok(DocumentPublish::Published),
+            Err(_) => Ok(DocumentPublish::Uncertain),
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        Err(RootError::UnsupportedTarget(
+            UnsupportedReason::Configuration,
+        ))
+    }
+}
+
 /// Remove a retained document pre-image after the published bytes were reread.
 pub fn discard_document_retain(
     directory: &File,
