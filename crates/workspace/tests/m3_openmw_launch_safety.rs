@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use marduk_workspace::{Code, OpenMwConfigBindRequest, OpenMwLaunchRequest};
+use marduk_workspace::{Code, ConfigBindRequest, ExternalLaunchRequest};
 use serde_json::json;
 use support::{Fixture, canonical_id, ok};
 
@@ -27,7 +27,7 @@ exit 0
 
 struct Launch {
     fixture: Fixture,
-    request: OpenMwLaunchRequest,
+    request: ExternalLaunchRequest,
 }
 
 impl Launch {
@@ -51,7 +51,7 @@ impl Launch {
 
         let mut launch = Self {
             fixture,
-            request: OpenMwLaunchRequest {
+            request: ExternalLaunchRequest {
                 installation_id,
                 executable,
             },
@@ -63,18 +63,18 @@ impl Launch {
     fn bind(&mut self, destination: PathBuf) {
         let workspace = &mut self.fixture.workspace;
         let preview = workspace
-            .openmw_config_bind_preview(OpenMwConfigBindRequest {
+            .config_bind_preview(ConfigBindRequest {
                 installation_id: self.request.installation_id,
                 destination,
             })
             .unwrap();
-        workspace.openmw_config_bind_apply(preview).unwrap();
+        workspace.config_bind_apply(preview).unwrap();
     }
 
-    fn preview_result(&mut self) -> Result<marduk_workspace::OpenMwLaunchPreview, Code> {
+    fn preview_result(&mut self) -> Result<marduk_workspace::ExternalLaunchPreview, Code> {
         self.fixture
             .workspace
-            .openmw_launch_preview(self.request.clone())
+            .external_launch_preview(self.request.clone())
     }
 
     #[track_caller]
@@ -142,7 +142,7 @@ fn launch_apply_returns_a_pid_and_leaves_no_zombie() {
     let started = launch
         .fixture
         .workspace
-        .openmw_launch_apply(preview)
+        .external_launch_apply(preview)
         .expect("launch apply");
     assert!(started.started);
     assert!(started.pid > 0);

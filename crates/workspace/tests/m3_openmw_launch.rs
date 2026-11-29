@@ -11,8 +11,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use marduk_workspace::{
-    Code, OpenMwConfigBindRequest, OpenMwConfigBoundProjectRequest, OpenMwConfigProjectPreview,
-    OpenMwLaunchPreview, OpenMwLaunchRequest, OpenMwPlayError,
+    Code, ConfigBindRequest, ConfigProjectPreview, ConfigProjectRequest, ExternalLaunchPreview,
+    ExternalLaunchRequest, ExternalPlayError,
 };
 use serde_json::json;
 use support::{Fixture, canonical_id, ok};
@@ -41,7 +41,7 @@ struct Launch {
     root: PathBuf,
     config: PathBuf,
     profile_id: u64,
-    request: OpenMwLaunchRequest,
+    request: ExternalLaunchRequest,
 }
 
 impl Launch {
@@ -68,7 +68,7 @@ impl Launch {
             root,
             config,
             profile_id,
-            request: OpenMwLaunchRequest {
+            request: ExternalLaunchRequest {
                 installation_id,
                 executable,
             },
@@ -82,36 +82,37 @@ impl Launch {
     fn bind(&mut self, destination: PathBuf) {
         let workspace = &mut self.fixture.workspace;
         let preview = workspace
-            .openmw_config_bind_preview(OpenMwConfigBindRequest {
+            .config_bind_preview(ConfigBindRequest {
                 installation_id: self.request.installation_id,
                 destination,
             })
             .unwrap();
-        workspace.openmw_config_bind_apply(preview).unwrap();
+        workspace.config_bind_apply(preview).unwrap();
     }
 
-    fn preview_result(&mut self) -> Result<OpenMwLaunchPreview, Code> {
+    fn preview_result(&mut self) -> Result<ExternalLaunchPreview, Code> {
         self.fixture
             .workspace
-            .openmw_launch_preview(self.request.clone())
+            .external_launch_preview(self.request.clone())
     }
 
     #[track_caller]
-    fn preview(&mut self) -> OpenMwLaunchPreview {
+    fn preview(&mut self) -> ExternalLaunchPreview {
         let preview = self.preview_result();
         assert!(preview.is_ok(), "launch preview refused: {preview:?}");
         preview.unwrap()
     }
 
     #[track_caller]
-    fn project_preview(&mut self) -> OpenMwConfigProjectPreview {
-        let preview = self.fixture.workspace.openmw_config_project_bound_preview(
-            OpenMwConfigBoundProjectRequest {
+    fn project_preview(&mut self) -> ConfigProjectPreview {
+        let preview = self
+            .fixture
+            .workspace
+            .config_project_preview(ConfigProjectRequest {
                 installation_id: self.request.installation_id,
                 profile_id: self.profile_id,
                 fallback_archives: None,
-            },
-        );
+            });
         assert!(preview.is_ok(), "projection preview refused: {preview:?}");
         preview.unwrap()
     }
@@ -173,7 +174,7 @@ fn launch_apply_spawns_with_the_reviewed_argv_and_cwd() {
     let saved = launch.config.with_extension("new");
     fs::write(&saved, b"# saved after review\n").unwrap();
     fs::rename(saved, &launch.config).unwrap();
-    let applied = launch.fixture.workspace.openmw_launch_apply(preview);
+    let applied = launch.fixture.workspace.external_launch_apply(preview);
     assert!(applied.is_ok(), "launch apply refused: {applied:?}");
     let applied = applied.unwrap();
     let base = launch.fixture.temp.path();
@@ -212,7 +213,7 @@ fn launch_apply_spawns_with_the_reviewed_argv_and_cwd() {
     fs::write(&invalid.request.executable, b"#!/nonexistent/interpreter\n").unwrap();
     let preview = invalid.preview();
     assert_eq!(
-        invalid.fixture.workspace.openmw_launch_apply(preview),
+        invalid.fixture.workspace.external_launch_apply(preview),
         Err(Code::Io)
     );
 }
@@ -278,7 +279,7 @@ fn launch_apply_refuses_a_changed_executable_or_binding() {
         let preview = launch.preview();
         change(&mut launch);
         assert_eq!(
-            launch.fixture.workspace.openmw_launch_apply(preview),
+            launch.fixture.workspace.external_launch_apply(preview),
             Err(Code::StalePlan),
             "{reason}"
         );
@@ -330,8 +331,11 @@ fn play_apply_rechecks_the_executable_before_writing_the_config() {
     fs::rename(&replacement, &launch.request.executable).unwrap();
 
     assert_eq!(
-        launch.fixture.workspace.openmw_play_apply(project, review),
-        Err(OpenMwPlayError::Refused(Code::StalePlan))
+        launch
+            .fixture
+            .workspace
+            .external_play_apply(project, review),
+        Err(ExternalPlayError::Refused(Code::StalePlan))
     );
     launch.assert_not_spawned();
     assert_eq!(fs::read(&launch.config).unwrap(), before);

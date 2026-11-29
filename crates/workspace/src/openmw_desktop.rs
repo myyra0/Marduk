@@ -16,14 +16,14 @@ pub(crate) const OPENMW_GAME_KEY: &str = marduk_games::titles::MORROWIND_OPENMW_
 /// Path-free state for the selected OpenMW installation. All fields are
 /// `None` when the selected installation is not OpenMW.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct OpenMwScope {
+pub struct GameConfigScope {
     pub installation_id: Option<u64>,
     pub profile_id: Option<u64>,
     pub config_label: Option<String>,
 }
 
-fn empty_scope() -> OpenMwScope {
-    OpenMwScope {
+fn empty_scope() -> GameConfigScope {
+    GameConfigScope {
         installation_id: None,
         profile_id: None,
         config_label: None,
@@ -40,7 +40,7 @@ impl Workspace {
     /// The selected OpenMW installation, its catalog-selected profile (not the
     /// deployed one) and the recorded config association. A label describes
     /// the association; it is not a runtime availability claim.
-    pub fn openmw_scope(&mut self) -> Result<OpenMwScope, WireError> {
+    pub fn game_config_scope(&mut self) -> Result<GameConfigScope, WireError> {
         let Some(selected) = self
             .journal
             .selected_installation()
@@ -59,7 +59,7 @@ impl Workspace {
             .journal
             .openmw_config_binding(selected.id)
             .map_err(crate::deploy_error)?;
-        Ok(OpenMwScope {
+        Ok(GameConfigScope {
             installation_id: Some(selected.id),
             profile_id: profile,
             config_label: binding
@@ -71,9 +71,12 @@ impl Workspace {
     /// Register the picked OpenMW installation through the shared setup path.
     /// Setup re-binds the recorded pair, so a renamed or replaced Data
     /// directory refuses instead of being adopted.
-    pub fn register_openmw(&mut self, selection: SelectionId) -> Result<(), WireError> {
+    pub fn register_config_installation(
+        &mut self,
+        selection: SelectionId,
+    ) -> Result<(), WireError> {
         self.setup_as(
-            Purpose::OpenMwInstallation,
+            Purpose::ConfigInstallation,
             Selection::Desktop(selection),
             None,
             None,
@@ -83,16 +86,16 @@ impl Workspace {
 
     /// Consume one openmw.cfg pick. A wrong-purpose handle is refused and
     /// consumed by the same take.
-    pub fn take_openmw_config(&mut self, selection: SelectionId) -> Result<PathBuf, WireError> {
-        self.take_openmw_file(selection, Purpose::OpenMwConfig)
+    pub fn take_game_config(&mut self, selection: SelectionId) -> Result<PathBuf, WireError> {
+        self.take_picked_file(selection, Purpose::GameConfig)
     }
 
     /// Consume one OpenMW program pick.
-    pub fn take_openmw_program(&mut self, selection: SelectionId) -> Result<PathBuf, WireError> {
-        self.take_openmw_file(selection, Purpose::OpenMwProgram)
+    pub fn take_external_program(&mut self, selection: SelectionId) -> Result<PathBuf, WireError> {
+        self.take_picked_file(selection, Purpose::ExternalProgram)
     }
 
-    fn take_openmw_file(
+    fn take_picked_file(
         &mut self,
         selection: SelectionId,
         purpose: Purpose,

@@ -1,7 +1,7 @@
 use marduk_core::root_identity::{GameLayout, MarkerGroup, MarkerRoot};
 
 use crate::title::{
-    ArchiveCapability, ConfigFileSpec, ConfigSpec, ContentListSpec, DeployCapability,
+    ArchiveCapability, ConfigFileSpec, ConfigFormat, ConfigSpec, ContentListSpec, DeployCapability,
     ExternalProgramSpec, GameTarget, LaunchCapability, PluginCapability, SaveCapability,
     SettingsCapability, StoreSpec, Title,
 };
@@ -24,7 +24,10 @@ pub(super) const TITLE: Title = Title {
     stores: &[StoreSpec::Steam(22320), StoreSpec::Manual],
     layout: LAYOUT,
     installation_target: GameTarget::Windows,
-    deploy: DeployCapability::Config(ConfigSpec { file: CONFIG }),
+    deploy: DeployCapability::Config(ConfigSpec {
+        file: CONFIG,
+        format: ConfigFormat::OpenMw,
+    }),
     launch: LaunchCapability::ExternalProgram(ExternalProgramSpec {
         config_directory_args: &["--replace", "config", "--config"],
     }),

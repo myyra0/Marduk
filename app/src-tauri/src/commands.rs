@@ -12,10 +12,10 @@ use marduk_workspace::{
     LaunchDiscard, LaunchIntent, LaunchRecord, ListedInstallation, Opened, Operation, PluginView,
     Prepared, Preview, ProfileHeader, ProfileTransferApplyRequest, ProfileTransferOutcome,
     ProfileTransferPreview, ProfileTransferPreviewRequest, ProfileView, Progress, Purpose,
-    OpenMwConfigBindPreview, OpenMwConfigBindRequest, OpenMwConfigBoundProjectRequest,
-    OpenMwConfigCounts, OpenMwConfigError, OpenMwConfigProjectPreview, OpenMwLaunchPreview,
-    OpenMwLaunchRequest, OpenMwPlayError, OpenMwProgram,
-    openmw_program_identity,
+    ConfigBindPreview, ConfigBindRequest, ConfigProjectRequest,
+    ConfigCounts, ConfigError, ConfigProjectPreview, ExternalLaunchPreview,
+    ExternalLaunchRequest, ExternalPlayError, ExternalProgram,
+    external_program_identity,
     ReconfigurePreview, ReconfigureResult, RemovedProfile, Request, RestoreResult,
     SaveChangeApplied, SaveChangeApplyRequest,
     SaveChangePreview, SaveChangePreviewRequest, SaveEntriesRequest, SaveEntriesView,
@@ -43,7 +43,7 @@ pub struct DesktopState {
     support_export_destination: Mutex<Option<String>>,
     /// Opaque OpenMW reviews. Always locked while the workspace guard is held,
     /// so a preview and its apply cannot interleave.
-    openmw_reviews: Mutex<OpenMwReviews>,
+    game_reviews: Mutex<GameReviews>,
 }
 
 /// The renderer-visible selection. The path stays in Rust.
@@ -76,7 +76,7 @@ impl DesktopState {
             usvfs_artifacts,
             workspace: Mutex::new(None),
             support_export_destination: Mutex::new(None),
-            openmw_reviews: Mutex::new(OpenMwReviews::default()),
+            game_reviews: Mutex::new(GameReviews::default()),
         }
     }
 
@@ -153,7 +153,7 @@ impl DesktopState {
         // A command such as setup or select_installation may have changed the
         // selected installation; review applies must then refuse even if the
         // old installation is selected again later.
-        self.observe_openmw_selection(workspace);
+        self.observe_game_selection(workspace);
         match outcome {
             Envelope::Ok { result } => match serde_json::from_value::<T>(result) {
                 Ok(dto) => Envelope::ok(dto),
@@ -163,9 +163,9 @@ impl DesktopState {
         }
     }
 
-    fn observe_openmw_selection(&self, workspace: &mut Workspace) {
-        let selection = selected_openmw_scope(workspace);
-        if let Ok(mut reviews) = self.openmw_reviews.lock() {
+    fn observe_game_selection(&self, workspace: &mut Workspace) {
+        let selection = selected_config_scope(workspace);
+        if let Ok(mut reviews) = self.game_reviews.lock() {
             reviews.observe(selection);
         }
     }
@@ -189,8 +189,8 @@ impl DesktopState {
 
     /// Keep the picked engine for later Play presses. A file that cannot be
     /// fingerprinted is not remembered; the launch preview refuses it instead.
-    fn remember_openmw_program(&self, program: OpenMwProgram) {
-        if let Ok(mut reviews) = self.openmw_reviews.lock() {
+    fn remember_external_program(&self, program: ExternalProgram) {
+        if let Ok(mut reviews) = self.game_reviews.lock() {
             reviews.program = Some(program);
         }
     }
@@ -940,20 +940,20 @@ pub fn support_clear(state: State<'_, DesktopState>) -> Envelope<SupportClearRes
 }
 
 #[derive(Clone, Copy)]
-enum OpenMwPick {
+enum GamePick {
     #[cfg(test)]
     Installation,
     Config,
     Program,
 }
 
-impl OpenMwPick {
+impl GamePick {
     fn purpose(self) -> Purpose {
         match self {
             #[cfg(test)]
-            Self::Installation => Purpose::OpenMwInstallation,
-            Self::Config => Purpose::OpenMwConfig,
-            Self::Program => Purpose::OpenMwProgram,
+            Self::Installation => Purpose::ConfigInstallation,
+            Self::Config => Purpose::GameConfig,
+            Self::Program => Purpose::ExternalProgram,
         }
     }
 }
@@ -1006,27 +1006,27 @@ pub struct GameStartedDto {
 }
 
 /// One reviewed config binding, held until Apply or replacement.
-struct OpenMwBindPlan {
+struct ConfigBindPlan {
     plan_id: String,
     installation_id: u64,
     generation: u64,
-    review: OpenMwConfigBindPreview,
+    review: ConfigBindPreview,
 }
 
-struct OpenMwProjectPlan {
+struct ConfigProjectPlan {
     plan_id: String,
     installation_id: u64,
     generation: u64,
-    review: OpenMwConfigProjectPreview,
+    review: ConfigProjectPreview,
     #[cfg(test)]
     counts: ConfigProjectCountsDto,
 }
 
-struct OpenMwLaunchPlan {
+struct ExternalLaunchPlan {
     plan_id: String,
     installation_id: u64,
     generation: u64,
-    review: OpenMwLaunchPreview,
+    review: ExternalLaunchPreview,
 }
 
 /// The process-local OpenMW reviews. One slot per kind bounds memory: a new
@@ -1037,19 +1037,19 @@ struct OpenMwLaunchPlan {
 /// An apply from a different generation is `StalePlan` even when the selected
 /// installation id matches again.
 #[derive(Default)]
-struct OpenMwReviews {
+struct GameReviews {
     next: u64,
     selection: Option<u64>,
     generation: u64,
-    bind: Option<OpenMwBindPlan>,
-    project: Option<OpenMwProjectPlan>,
-    launch: Option<OpenMwLaunchPlan>,
+    bind: Option<ConfigBindPlan>,
+    project: Option<ConfigProjectPlan>,
+    launch: Option<ExternalLaunchPlan>,
     /// The engine the user picked or last reviewed. Process-local, like the
     /// reviews; `None` means Play must ask for a program.
-    program: Option<OpenMwProgram>,
+    program: Option<ExternalProgram>,
 }
 
-impl OpenMwReviews {
+impl GameReviews {
     fn mint(&mut self) -> String {
         self.next += 1;
         self.next.to_string()
@@ -1062,9 +1062,9 @@ impl OpenMwReviews {
         }
     }
 
-    fn push_bind(&mut self, installation_id: u64, review: OpenMwConfigBindPreview) -> String {
+    fn push_bind(&mut self, installation_id: u64, review: ConfigBindPreview) -> String {
         let plan_id = self.mint();
-        self.bind = Some(OpenMwBindPlan {
+        self.bind = Some(ConfigBindPlan {
             plan_id: plan_id.clone(),
             installation_id,
             generation: self.generation,
@@ -1076,11 +1076,11 @@ impl OpenMwReviews {
     fn push_project(
         &mut self,
         installation_id: u64,
-        review: OpenMwConfigProjectPreview,
+        review: ConfigProjectPreview,
         #[cfg(test)] counts: ConfigProjectCountsDto,
     ) -> String {
         let plan_id = self.mint();
-        self.project = Some(OpenMwProjectPlan {
+        self.project = Some(ConfigProjectPlan {
             plan_id: plan_id.clone(),
             installation_id,
             generation: self.generation,
@@ -1091,9 +1091,9 @@ impl OpenMwReviews {
         plan_id
     }
 
-    fn push_launch(&mut self, installation_id: u64, review: OpenMwLaunchPreview) -> String {
+    fn push_launch(&mut self, installation_id: u64, review: ExternalLaunchPreview) -> String {
         let plan_id = self.mint();
-        self.launch = Some(OpenMwLaunchPlan {
+        self.launch = Some(ExternalLaunchPlan {
             plan_id: plan_id.clone(),
             installation_id,
             generation: self.generation,
@@ -1102,7 +1102,7 @@ impl OpenMwReviews {
         plan_id
     }
 
-    fn take_bind(&mut self, plan_id: &str) -> Result<OpenMwBindPlan, WireError> {
+    fn take_bind(&mut self, plan_id: &str) -> Result<ConfigBindPlan, WireError> {
         // A malformed id is a request fault; a well-formed id that does not
         // name the outstanding bind review is stale, and leaves that review
         // intact for its own correct apply.
@@ -1118,7 +1118,7 @@ impl OpenMwReviews {
     }
 
     #[cfg(test)]
-    fn take_project(&mut self, plan_id: &str) -> Result<OpenMwProjectPlan, WireError> {
+    fn take_project(&mut self, plan_id: &str) -> Result<ConfigProjectPlan, WireError> {
         let canonical = SelectionId::parse(plan_id)?;
         if self
             .project
@@ -1131,7 +1131,7 @@ impl OpenMwReviews {
     }
 
     #[cfg(test)]
-    fn take_launch(&mut self, plan_id: &str) -> Result<OpenMwLaunchPlan, WireError> {
+    fn take_launch(&mut self, plan_id: &str) -> Result<ExternalLaunchPlan, WireError> {
         let canonical = SelectionId::parse(plan_id)?;
         if self
             .launch
@@ -1150,7 +1150,7 @@ impl OpenMwReviews {
         &mut self,
         project_id: &str,
         launch_id: &str,
-    ) -> Result<(OpenMwProjectPlan, OpenMwLaunchPlan), WireError> {
+    ) -> Result<(ConfigProjectPlan, ExternalLaunchPlan), WireError> {
         let project = SelectionId::parse(project_id)?;
         let launch = SelectionId::parse(launch_id)?;
         if self
@@ -1171,12 +1171,12 @@ impl OpenMwReviews {
     }
 }
 
-fn openmw_config_error(error: OpenMwConfigError) -> WireError {
+fn config_error(error: ConfigError) -> WireError {
     match error {
-        OpenMwConfigError::Refused(code) => WireError::new(code),
+        ConfigError::Refused(code) => WireError::new(code),
         // The path-free remedy stands in for the retained sibling: the renderer
         // never receives a native spelling.
-        OpenMwConfigError::Uncertain { .. } => WireError::with_message(
+        ConfigError::Uncertain { .. } => WireError::with_message(
             Code::Io,
             UNCERTAIN_PLAY_WRITE,
         ),
@@ -1188,22 +1188,22 @@ fn openmw_config_error(error: OpenMwConfigError) -> WireError {
 const UNCERTAIN_PLAY_WRITE: &str =
     "could not confirm the write; a backup was retained beside the config file; check before retrying";
 
-fn openmw_play_error(error: OpenMwPlayError) -> WireError {
+fn external_play_error(error: ExternalPlayError) -> WireError {
     match error {
-        OpenMwPlayError::Refused(code) => WireError::new(code),
-        OpenMwPlayError::Uncertain { .. } => {
+        ExternalPlayError::Refused(code) => WireError::new(code),
+        ExternalPlayError::Uncertain { .. } => {
             WireError::with_message(Code::Io, UNCERTAIN_PLAY_WRITE)
         }
         // Publication was confirmed; only the process start failed. The
         // renderer must not claim the config was not written.
-        OpenMwPlayError::NotStarted { code } => WireError::with_message(
+        ExternalPlayError::NotStarted { code } => WireError::with_message(
             code,
             "the profile config was written, but the game did not start",
         ),
     }
 }
 
-fn counts_dto(counts: OpenMwConfigCounts) -> ConfigProjectCountsDto {
+fn counts_dto(counts: ConfigCounts) -> ConfigProjectCountsDto {
     ConfigProjectCountsDto {
         data: counts.data,
         content: counts.content,
@@ -1212,9 +1212,9 @@ fn counts_dto(counts: OpenMwConfigCounts) -> ConfigProjectCountsDto {
     }
 }
 
-fn selected_openmw(workspace: &mut Workspace) -> Result<u64, WireError> {
+fn selected_config_installation(workspace: &mut Workspace) -> Result<u64, WireError> {
     workspace
-        .openmw_scope()?
+        .game_config_scope()?
         .installation_id
         .ok_or_else(|| WireError::new(Code::StalePlan))
 }
@@ -1222,14 +1222,14 @@ fn selected_openmw(workspace: &mut Workspace) -> Result<u64, WireError> {
 /// The selected installation identity, or `None` when the selection is not an
 /// OpenMW installation. Used only to advance the process-local review
 /// generation; a scope read failure leaves the previous generation in place.
-fn selected_openmw_scope(workspace: &mut Workspace) -> Option<u64> {
+fn selected_config_scope(workspace: &mut Workspace) -> Option<u64> {
     workspace
-        .openmw_scope()
+        .game_config_scope()
         .ok()
         .and_then(|scope| scope.installation_id)
 }
 
-fn parse_openmw_id(value: &str) -> Result<u64, WireError> {
+fn parse_review_id(value: &str) -> Result<u64, WireError> {
     SelectionId::parse(value).map(|id| id.get())
 }
 
@@ -1262,7 +1262,7 @@ const NATIVE_ENCODING: &str = "unixHex";
 #[cfg(windows)]
 const NATIVE_ENCODING: &str = "windowsUtf16Hex";
 
-fn launch_payload(review: &OpenMwLaunchPreview) -> (Vec<String>, String, &'static str) {
+fn launch_payload(review: &ExternalLaunchPreview) -> (Vec<String>, String, &'static str) {
     let utf8_argv: Option<Vec<&str>> = review
         .argv()
         .iter()
@@ -1290,9 +1290,9 @@ impl DesktopState {
     /// Run one OpenMW operation under the workspace lock, with the review
     /// store locked inside it. Keeping the workspace guard for the whole
     /// preview/apply makes review consumption and the backend check atomic.
-    fn openmw<T>(
+    fn with_game_reviews<T>(
         &self,
-        run: impl FnOnce(&mut Workspace, &mut OpenMwReviews) -> Result<T, WireError>,
+        run: impl FnOnce(&mut Workspace, &mut GameReviews) -> Result<T, WireError>,
     ) -> Envelope<T> {
         let mut guard = match self.open_workspace() {
             Ok(guard) => guard,
@@ -1301,24 +1301,24 @@ impl DesktopState {
         let Some(workspace) = guard.as_mut() else {
             return Envelope::error(WireError::new(Code::Storage));
         };
-        let mut reviews = match self.openmw_reviews.lock() {
+        let mut reviews = match self.game_reviews.lock() {
             Ok(reviews) => reviews,
             Err(_) => return Envelope::error(WireError::new(Code::Storage)),
         };
         // Bring the generation up to date before the closure mints a plan, and
         // again afterwards so a registration's selection change is recorded.
-        reviews.observe(selected_openmw_scope(workspace));
+        reviews.observe(selected_config_scope(workspace));
         let outcome = run(workspace, &mut reviews);
-        reviews.observe(selected_openmw_scope(workspace));
+        reviews.observe(selected_config_scope(workspace));
         match outcome {
             Ok(result) => Envelope::ok(result),
             Err(error) => Envelope::error(error),
         }
     }
 
-    fn openmw_status(&self) -> Envelope<GameConfigStatusDto> {
-        self.openmw(|workspace, reviews| {
-            let scope = workspace.openmw_scope()?;
+    fn config_status(&self) -> Envelope<GameConfigStatusDto> {
+        self.with_game_reviews(|workspace, reviews| {
+            let scope = workspace.game_config_scope()?;
             Ok(GameConfigStatusDto {
                 installation_id: scope.installation_id.map(|id| id.to_string()),
                 profile_id: scope.profile_id.map(|id| id.to_string()),
@@ -1332,20 +1332,20 @@ impl DesktopState {
     }
 
     #[cfg(test)]
-    fn openmw_register(&self, selection_id: &str) -> Envelope<()> {
+    fn register_config_installation(&self, selection_id: &str) -> Envelope<()> {
         let selection = match SelectionId::parse(selection_id) {
             Ok(selection) => selection,
             Err(error) => return Envelope::error(error),
         };
-        self.openmw(|workspace, _| workspace.register_openmw(selection))
+        self.with_game_reviews(|workspace, _| workspace.register_config_installation(selection))
     }
 
-    fn openmw_bind_preview(
+    fn review_config_bind(
         &self,
         installation_id: &str,
         selection_id: &str,
     ) -> Envelope<ConfigBindReviewDto> {
-        let installation = match parse_openmw_id(installation_id) {
+        let installation = match parse_review_id(installation_id) {
             Ok(id) => id,
             Err(error) => return Envelope::error(error),
         };
@@ -1353,19 +1353,19 @@ impl DesktopState {
             Ok(selection) => selection,
             Err(error) => return Envelope::error(error),
         };
-        self.openmw(|workspace, reviews| {
-            if selected_openmw(workspace)? != installation {
+        self.with_game_reviews(|workspace, reviews| {
+            if selected_config_installation(workspace)? != installation {
                 return Err(WireError::new(Code::StalePlan));
             }
             // Consumed before the backend preview: a refused pick is not
             // replayable, and a second preview of the same handle is invalid.
-            let destination = workspace.take_openmw_config(selection)?;
+            let destination = workspace.take_game_config(selection)?;
             let review = workspace
-                .openmw_config_bind_preview(OpenMwConfigBindRequest {
+                .config_bind_preview(ConfigBindRequest {
                     installation_id: installation,
                     destination,
                 })
-                .map_err(openmw_config_error)?;
+                .map_err(config_error)?;
             let label = label(review.destination());
             let bytes = review.bytes();
             let plan_id = reviews.push_bind(installation, review);
@@ -1377,45 +1377,45 @@ impl DesktopState {
         })
     }
 
-    fn openmw_bind_apply(&self, plan_id: &str) -> Envelope<()> {
-        self.openmw(|workspace, reviews| {
+    fn apply_config_bind(&self, plan_id: &str) -> Envelope<()> {
+        self.with_game_reviews(|workspace, reviews| {
             let plan = reviews.take_bind(plan_id)?;
             if plan.generation != reviews.generation
-                || selected_openmw(workspace)? != plan.installation_id
+                || selected_config_installation(workspace)? != plan.installation_id
             {
                 return Err(WireError::new(Code::StalePlan));
             }
             workspace
-                .openmw_config_bind_apply(plan.review)
-                .map_err(openmw_config_error)?;
+                .config_bind_apply(plan.review)
+                .map_err(config_error)?;
             Ok(())
         })
     }
 
-    fn openmw_project_preview(
+    fn review_config_project(
         &self,
         installation_id: &str,
         profile_id: &str,
     ) -> Envelope<ConfigProjectReviewDto> {
-        let installation = match parse_openmw_id(installation_id) {
+        let installation = match parse_review_id(installation_id) {
             Ok(id) => id,
             Err(error) => return Envelope::error(error),
         };
-        let profile = match parse_openmw_id(profile_id) {
+        let profile = match parse_review_id(profile_id) {
             Ok(id) => id,
             Err(error) => return Envelope::error(error),
         };
-        self.openmw(|workspace, reviews| {
-            if selected_openmw(workspace)? != installation {
+        self.with_game_reviews(|workspace, reviews| {
+            if selected_config_installation(workspace)? != installation {
                 return Err(WireError::new(Code::StalePlan));
             }
             let review = workspace
-                .openmw_config_project_bound_preview(OpenMwConfigBoundProjectRequest {
+                .config_project_preview(ConfigProjectRequest {
                     installation_id: installation,
                     profile_id: profile,
                     fallback_archives: None,
                 })
-                .map_err(openmw_config_error)?;
+                .map_err(config_error)?;
             let counts = counts_dto(review.managed());
             let plan_id = reviews.push_project(
                 installation,
@@ -1428,27 +1428,27 @@ impl DesktopState {
     }
 
     #[cfg(test)]
-    fn openmw_project_apply(&self, plan_id: &str) -> Envelope<ConfigProjectCountsDto> {
-        self.openmw(|workspace, reviews| {
+    fn apply_config_project(&self, plan_id: &str) -> Envelope<ConfigProjectCountsDto> {
+        self.with_game_reviews(|workspace, reviews| {
             let plan = reviews.take_project(plan_id)?;
             if plan.generation != reviews.generation
-                || selected_openmw(workspace)? != plan.installation_id
+                || selected_config_installation(workspace)? != plan.installation_id
             {
                 return Err(WireError::new(Code::StalePlan));
             }
             workspace
-                .openmw_config_project_apply(plan.review)
-                .map_err(openmw_config_error)?;
+                .config_project_apply(plan.review)
+                .map_err(config_error)?;
             Ok(plan.counts)
         })
     }
 
-    fn openmw_launch_preview(
+    fn review_external_launch(
         &self,
         installation_id: &str,
         selection_id: Option<&str>,
     ) -> Envelope<ExternalLaunchReviewDto> {
-        let installation = match parse_openmw_id(installation_id) {
+        let installation = match parse_review_id(installation_id) {
             Ok(id) => id,
             Err(error) => return Envelope::error(error),
         };
@@ -1459,20 +1459,20 @@ impl DesktopState {
             },
             None => None,
         };
-        self.openmw(|workspace, reviews| {
-            if selected_openmw(workspace)? != installation {
+        self.with_game_reviews(|workspace, reviews| {
+            if selected_config_installation(workspace)? != installation {
                 return Err(WireError::new(Code::StalePlan));
             }
             let executable = match selection {
                 // The pick handle is consumed by its review.
-                Some(selection) => workspace.take_openmw_program(selection)?,
+                Some(selection) => workspace.take_external_program(selection)?,
                 None => {
                     let Some(program) = reviews.program.clone() else {
                         return Err(WireError::new(Code::MissingPrerequisite));
                     };
                     // A replaced engine is not the reviewed one; make the user
                     // pick it again instead of starting a different file.
-                    if !workspace.openmw_program_current(&program) {
+                    if !workspace.external_program_current(&program) {
                         reviews.program = None;
                         return Err(WireError::with_message(
                             Code::MissingPrerequisite,
@@ -1483,7 +1483,7 @@ impl DesktopState {
                 }
             };
             let review = workspace
-                .openmw_launch_preview(OpenMwLaunchRequest {
+                .external_launch_preview(ExternalLaunchRequest {
                     installation_id: installation,
                     executable,
                 })
@@ -1503,46 +1503,46 @@ impl DesktopState {
     }
 
     #[cfg(test)]
-    fn openmw_launch_apply(&self, plan_id: &str) -> Envelope<GameStartedDto> {
-        self.openmw(|workspace, reviews| {
+    fn apply_external_launch(&self, plan_id: &str) -> Envelope<GameStartedDto> {
+        self.with_game_reviews(|workspace, reviews| {
             let plan = reviews.take_launch(plan_id)?;
             if plan.generation != reviews.generation
-                || selected_openmw(workspace)? != plan.installation_id
+                || selected_config_installation(workspace)? != plan.installation_id
             {
                 return Err(WireError::new(Code::StalePlan));
             }
             let started = workspace
-                .openmw_launch_apply(plan.review)
+                .external_launch_apply(plan.review)
                 .map_err(|code| WireError::new(code))?;
             Ok(GameStartedDto { pid: started.pid })
         })
     }
 
-    fn openmw_play_apply(
+    fn apply_external_play(
         &self,
         project_plan_id: &str,
         launch_plan_id: &str,
     ) -> Envelope<GameStartedDto> {
-        self.openmw(|workspace, reviews| {
+        self.with_game_reviews(|workspace, reviews| {
             let (project, launch) = reviews.take_play(project_plan_id, launch_plan_id)?;
             if project.generation != reviews.generation
                 || launch.generation != reviews.generation
                 || project.installation_id != launch.installation_id
-                || selected_openmw(workspace)? != project.installation_id
+                || selected_config_installation(workspace)? != project.installation_id
             {
                 return Err(WireError::new(Code::StalePlan));
             }
             let started = workspace
-                .openmw_play_apply(project.review, launch.review)
-                .map_err(openmw_play_error)?;
+                .external_play_apply(project.review, launch.review)
+                .map_err(external_play_error)?;
             Ok(GameStartedDto { pid: started.pid })
         })
     }
 }
 
-fn finish_openmw_pick(
+fn finish_game_pick(
     state: &DesktopState,
-    kind: OpenMwPick,
+    kind: GamePick,
     picked: Picked,
 ) -> Envelope<Option<SelectionDto>> {
     let path = match picked {
@@ -1551,15 +1551,15 @@ fn finish_openmw_pick(
         Picked::Failed(code) => return Envelope::error(WireError::new(code)),
     };
     let selected_label = label(&path);
-    let program = if matches!(kind, OpenMwPick::Program) {
-        openmw_program_identity(&path).ok()
+    let program = if matches!(kind, GamePick::Program) {
+        external_program_identity(&path).ok()
     } else {
         None
     };
     match state.remember(kind.purpose(), path) {
         Ok(selection_id) => {
             if let Some(program) = program {
-                state.remember_openmw_program(program);
+                state.remember_external_program(program);
             }
             Envelope::ok(Some(SelectionDto {
                 selection_id: selection_id.to_string(),
@@ -1572,19 +1572,19 @@ fn finish_openmw_pick(
 
 #[tauri::command]
 pub async fn pick_game_config(app: AppHandle) -> Envelope<Option<SelectionDto>> {
-    let picked = pick_openmw(&app, OpenMwPick::Config).await;
-    finish_openmw_pick(&app.state(), OpenMwPick::Config, picked)
+    let picked = pick_game_file(&app, GamePick::Config).await;
+    finish_game_pick(&app.state(), GamePick::Config, picked)
 }
 
 #[tauri::command]
 pub async fn pick_external_program(app: AppHandle) -> Envelope<Option<SelectionDto>> {
-    let picked = pick_openmw(&app, OpenMwPick::Program).await;
-    finish_openmw_pick(&app.state(), OpenMwPick::Program, picked)
+    let picked = pick_game_file(&app, GamePick::Program).await;
+    finish_game_pick(&app.state(), GamePick::Program, picked)
 }
 
 #[tauri::command(async)]
 pub fn game_config_status(state: State<'_, DesktopState>) -> Envelope<GameConfigStatusDto> {
-    state.openmw_status()
+    state.config_status()
 }
 
 #[tauri::command(async)]
@@ -1593,12 +1593,12 @@ pub fn config_bind_preview(
     selection_id: String,
     state: State<'_, DesktopState>,
 ) -> Envelope<ConfigBindReviewDto> {
-    state.openmw_bind_preview(&installation_id, &selection_id)
+    state.review_config_bind(&installation_id, &selection_id)
 }
 
 #[tauri::command(async)]
 pub fn config_bind_apply(plan_id: String, state: State<'_, DesktopState>) -> Envelope<()> {
-    state.openmw_bind_apply(&plan_id)
+    state.apply_config_bind(&plan_id)
 }
 
 #[tauri::command(async)]
@@ -1607,7 +1607,7 @@ pub fn config_project_preview(
     profile_id: String,
     state: State<'_, DesktopState>,
 ) -> Envelope<ConfigProjectReviewDto> {
-    state.openmw_project_preview(&installation_id, &profile_id)
+    state.review_config_project(&installation_id, &profile_id)
 }
 
 #[tauri::command(async)]
@@ -1616,7 +1616,7 @@ pub fn external_launch_preview(
     selection_id: Option<String>,
     state: State<'_, DesktopState>,
 ) -> Envelope<ExternalLaunchReviewDto> {
-    state.openmw_launch_preview(&installation_id, selection_id.as_deref())
+    state.review_external_launch(&installation_id, selection_id.as_deref())
 }
 
 #[tauri::command(async)]
@@ -1625,7 +1625,7 @@ pub fn game_play_apply(
     launch_plan_id: String,
     state: State<'_, DesktopState>,
 ) -> Envelope<GameStartedDto> {
-    state.openmw_play_apply(&project_plan_id, &launch_plan_id)
+    state.apply_external_play(&project_plan_id, &launch_plan_id)
 }
 
 #[cfg(test)]
@@ -1659,24 +1659,24 @@ async fn pick(app: &AppHandle, purpose: Purpose) -> Picked {
                 });
         }
         Purpose::Relocate
-        | Purpose::OpenMwInstallation
-        | Purpose::OpenMwConfig
-        | Purpose::OpenMwProgram => return Picked::Failed(Code::InvalidRequest),
+        | Purpose::ConfigInstallation
+        | Purpose::GameConfig
+        | Purpose::ExternalProgram => return Picked::Failed(Code::InvalidRequest),
     }
     await_native(receiver).await
 }
 
-async fn pick_openmw(app: &AppHandle, kind: OpenMwPick) -> Picked {
+async fn pick_game_file(app: &AppHandle, kind: GamePick) -> Picked {
     let (sender, receiver) = mpsc::channel();
     let dialog = app.dialog().file();
     match kind {
         #[cfg(test)]
-        OpenMwPick::Installation => {
+        GamePick::Installation => {
             dialog.set_title("Choose the game folder").pick_folder(move |selected| {
                 let _ = sender.send(selected);
             });
         }
-        OpenMwPick::Config => {
+        GamePick::Config => {
             dialog
                 .set_title("Choose the game config file")
                 .add_filter("Config file", &["cfg"])
@@ -1684,7 +1684,7 @@ async fn pick_openmw(app: &AppHandle, kind: OpenMwPick) -> Picked {
                     let _ = sender.send(selected);
                 });
         }
-        OpenMwPick::Program => {
+        GamePick::Program => {
             dialog.set_title("Choose the game program").pick_file(move |selected| {
                 let _ = sender.send(selected);
             });

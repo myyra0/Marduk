@@ -1,4 +1,4 @@
-//! Pure OpenMW groundcover and configuration rules.
+//! Pure OpenMW configuration policy.
 //!
 //! Groundcover is a profile classification of eligible plugin names, not a
 //! TES4 edit. The profile document stores the selection; the generated config

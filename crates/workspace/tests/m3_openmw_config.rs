@@ -1,9 +1,9 @@
 use std::{collections::BTreeSet, ffi::OsString, fs, path::Path};
 
+use marduk_games::DeployCapability;
 use marduk_games::openmw::{ConfigPlan, GroundcoverSelection};
 use marduk_workspace::{
-    Code, OpenMwConfigCounts, OpenMwConfigError, OpenMwConfigPreview, OpenMwConfigPreviewRequest,
-    OpenMwConfigToken, Workspace,
+    Code, ConfigCounts, ConfigError, ConfigPreview, ConfigPreviewRequest, ConfigToken, Workspace,
 };
 use sha2::{Digest, Sha256};
 
@@ -19,9 +19,14 @@ const AFTER: &[u8] = b"# keep  \n\n\
     fallback-archive=Bloodmoon.bsa\n\
     fallback-archive=Extra.bsa\n";
 
-fn request(destination: &Path) -> OpenMwConfigPreviewRequest {
-    OpenMwConfigPreviewRequest {
+fn request(destination: &Path) -> ConfigPreviewRequest {
+    let title = marduk_games::titles::title("morrowind_openmw").unwrap();
+    let DeployCapability::Config(spec) = title.deploy() else {
+        panic!("expected config deploy");
+    };
+    ConfigPreviewRequest {
         destination: destination.to_owned(),
+        spec,
         plan: ConfigPlan {
             data_dirs: Vec::new(),
             enabled_content: vec!["Quest.esp".into(), "Grass.esp".into()],
@@ -31,8 +36,8 @@ fn request(destination: &Path) -> OpenMwConfigPreviewRequest {
     }
 }
 
-fn token(bytes: &[u8]) -> OpenMwConfigToken {
-    OpenMwConfigToken {
+fn token(bytes: &[u8]) -> ConfigToken {
+    ConfigToken {
         len: bytes.len() as u64,
         sha256: Sha256::digest(bytes).into(),
     }
@@ -46,8 +51,8 @@ fn names(parent: &Path) -> BTreeSet<OsString> {
 }
 
 #[track_caller]
-fn preview(workspace: &Workspace, destination: &Path) -> OpenMwConfigPreview {
-    let result = workspace.openmw_config_preview(request(destination));
+fn preview(workspace: &Workspace, destination: &Path) -> ConfigPreview {
+    let result = workspace.config_preview(request(destination));
     assert!(result.is_ok(), "preview refused: {result:?}");
     result.unwrap()
 }
@@ -66,7 +71,7 @@ fn openmw_config_preview_writes_nothing() {
     let data_dir = temp.path().join("User Mods");
     let mut args = request(&destination);
     args.plan.data_dirs.push(data_dir.clone());
-    let report = workspace.openmw_config_preview(args);
+    let report = workspace.config_preview(args);
     assert!(report.is_ok(), "preview refused: {report:?}");
     let report = report.unwrap();
     let mut rendered =
@@ -76,7 +81,7 @@ fn openmw_config_preview_writes_nothing() {
     assert_eq!(report.rendered(), token(&rendered));
     assert_eq!(
         report.managed(),
-        OpenMwConfigCounts {
+        ConfigCounts {
             data: 1,
             content: 4,
             groundcover: 1,
@@ -108,8 +113,8 @@ fn openmw_config_apply_refuses_a_changed_document() {
     assert_eq!(changed.len(), BEFORE.len());
     fs::write(&destination, changed).unwrap();
     assert_eq!(
-        workspace.openmw_config_apply(reviewed),
-        Err(OpenMwConfigError::Refused(Code::StalePlan))
+        workspace.config_apply(reviewed),
+        Err(ConfigError::Refused(Code::StalePlan))
     );
     assert_eq!(fs::read(&destination).unwrap(), changed);
     assert_eq!(names(&parent), siblings);
@@ -120,8 +125,8 @@ fn openmw_config_apply_refuses_a_changed_document() {
     fs::create_dir(&parent).unwrap();
     fs::write(&destination, changed).unwrap();
     assert_eq!(
-        workspace.openmw_config_apply(reviewed),
-        Err(OpenMwConfigError::Refused(Code::StalePlan))
+        workspace.config_apply(reviewed),
+        Err(ConfigError::Refused(Code::StalePlan))
     );
     assert_eq!(fs::read(&destination).unwrap(), changed);
     assert_eq!(fs::read(moved.join("openmw.cfg")).unwrap(), changed);
@@ -131,8 +136,8 @@ fn openmw_config_apply_refuses_a_changed_document() {
     let reviewed = preview(&workspace, &destination);
     fs::remove_file(&destination).unwrap();
     assert_eq!(
-        workspace.openmw_config_apply(reviewed),
-        Err(OpenMwConfigError::Refused(Code::StalePlan))
+        workspace.config_apply(reviewed),
+        Err(ConfigError::Refused(Code::StalePlan))
     );
     assert!(names(&parent).is_empty());
 }
@@ -150,7 +155,7 @@ fn openmw_config_apply_keeps_the_pre_image_and_normalizes_lines() {
     let mut siblings = names(&parent);
 
     let reviewed = preview(&workspace, &destination);
-    let applied = workspace.openmw_config_apply(reviewed);
+    let applied = workspace.config_apply(reviewed);
     assert!(applied.is_ok(), "apply refused: {applied:?}");
     let applied = applied.unwrap();
     assert_eq!(applied.document, token(AFTER));
@@ -173,8 +178,8 @@ fn openmw_config_refuses_invalid_utf8_a_link_or_a_missing_document() {
 
     let refused = |path: &Path, code| {
         assert_eq!(
-            workspace.openmw_config_preview(request(path)).unwrap_err(),
-            OpenMwConfigError::Refused(code),
+            workspace.config_preview(request(path)).unwrap_err(),
+            ConfigError::Refused(code),
             "{path:?}"
         );
     };

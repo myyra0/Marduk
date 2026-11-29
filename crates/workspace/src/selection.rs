@@ -27,9 +27,9 @@ pub enum Purpose {
     Relocate,
     /// The OpenMW registration picker. Its handle is bound to the OpenMW
     /// layout when it is picked and is refused by ordinary setup.
-    OpenMwInstallation,
-    OpenMwConfig,
-    OpenMwProgram,
+    ConfigInstallation,
+    GameConfig,
+    ExternalProgram,
 }
 
 /// Trusted process-local handle. Only its decimal form crosses the IPC.

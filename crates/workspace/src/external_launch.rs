@@ -1,4 +1,4 @@
-//! Native OpenMW engine launch. See `docs/contracts/m3-openmw-config.md`.
+//! Reviewed external program launch. See `docs/contracts/m3-openmw-config.md`.
 
 use std::ffi::OsString;
 use std::fs;
@@ -9,17 +9,17 @@ use marduk_core::root_identity::{Fingerprint, NativeIdentity};
 use marduk_games::LaunchCapability;
 use marduk_storage::operation_journal::OpenMwConfigBinding;
 
-use crate::openmw_config::{OpenMwConfigError, OpenMwConfigProjectPreview, bound_config_present};
+use crate::config_deploy::{ConfigError, ConfigProjectPreview, bound_config_present};
 use crate::{Code, Workspace};
 
 #[derive(Clone, Debug)]
-pub struct OpenMwLaunchRequest {
+pub struct ExternalLaunchRequest {
     pub installation_id: u64,
     pub executable: PathBuf,
 }
 
 #[derive(Debug)]
-pub struct OpenMwLaunchPreview {
+pub struct ExternalLaunchPreview {
     argv: Vec<OsString>,
     working_directory: PathBuf,
     installation_id: u64,
@@ -31,7 +31,7 @@ pub struct OpenMwLaunchPreview {
     executable_sha256: [u8; 32],
 }
 
-impl OpenMwLaunchPreview {
+impl ExternalLaunchPreview {
     pub fn argv(&self) -> &[OsString] {
         &self.argv
     }
@@ -49,8 +49,8 @@ impl OpenMwLaunchPreview {
     }
 
     /// The reviewed engine, for desktop state to remember between Play presses.
-    pub fn program(&self) -> OpenMwProgram {
-        OpenMwProgram {
+    pub fn program(&self) -> ExternalProgram {
+        ExternalProgram {
             path: self.executable.clone(),
             identity: self.executable_identity,
             len: self.executable_len,
@@ -63,14 +63,14 @@ impl OpenMwLaunchPreview {
 /// reviewed. Desktop state keeps it for the process lifetime so a later Play
 /// skips the picker; reuse rechecks the evidence first.
 #[derive(Clone, Debug)]
-pub struct OpenMwProgram {
+pub struct ExternalProgram {
     path: PathBuf,
     identity: NativeIdentity,
     len: u64,
     sha256: [u8; 32],
 }
 
-impl OpenMwProgram {
+impl ExternalProgram {
     pub fn path(&self) -> &Path {
         &self.path
     }
@@ -86,7 +86,7 @@ impl OpenMwProgram {
 }
 
 #[derive(Debug, PartialEq, Eq)]
-pub struct OpenMwLaunchStarted {
+pub struct ExternalLaunchStarted {
     pub pid: u32,
     pub started: bool,
 }
@@ -95,17 +95,17 @@ pub struct OpenMwLaunchStarted {
 /// unstarted; `Uncertain` means publication may already have happened.
 /// `NotStarted` means publication was confirmed and only the spawn failed.
 #[derive(Debug, PartialEq, Eq)]
-pub enum OpenMwPlayError {
+pub enum ExternalPlayError {
     Refused(Code),
     Uncertain { retained_path: PathBuf },
     NotStarted { code: Code },
 }
 
-impl From<OpenMwConfigError> for OpenMwPlayError {
-    fn from(error: OpenMwConfigError) -> Self {
+impl From<ConfigError> for ExternalPlayError {
+    fn from(error: ConfigError) -> Self {
         match error {
-            OpenMwConfigError::Refused(code) => Self::Refused(code),
-            OpenMwConfigError::Uncertain { retained_path } => Self::Uncertain { retained_path },
+            ConfigError::Refused(code) => Self::Refused(code),
+            ConfigError::Uncertain { retained_path } => Self::Uncertain { retained_path },
         }
     }
 }
@@ -141,9 +141,9 @@ fn stale() -> Code {
 
 /// Observe a picked engine without spawning it. A path that cannot be
 /// fingerprinted is not remembered; the launch preview still refuses it later.
-pub fn openmw_program_identity(path: &Path) -> Result<OpenMwProgram, Code> {
+pub fn external_program_identity(path: &Path) -> Result<ExternalProgram, Code> {
     let fingerprint = executable_fingerprint(path)?;
-    Ok(OpenMwProgram::from_fingerprint(
+    Ok(ExternalProgram::from_fingerprint(
         path.to_owned(),
         fingerprint,
     ))
@@ -152,7 +152,7 @@ pub fn openmw_program_identity(path: &Path) -> Result<OpenMwProgram, Code> {
 impl Workspace {
     /// True when the remembered engine is still exactly the file that was
     /// picked or reviewed.
-    pub fn openmw_program_current(&self, program: &OpenMwProgram) -> bool {
+    pub fn external_program_current(&self, program: &ExternalProgram) -> bool {
         match executable_fingerprint(&program.path) {
             Ok(fingerprint) => {
                 fingerprint.identity == program.identity
@@ -163,11 +163,11 @@ impl Workspace {
         }
     }
 
-    pub fn openmw_launch_preview(
+    pub fn external_launch_preview(
         &mut self,
-        request: OpenMwLaunchRequest,
-    ) -> Result<OpenMwLaunchPreview, Code> {
-        let OpenMwLaunchRequest {
+        request: ExternalLaunchRequest,
+    ) -> Result<ExternalLaunchPreview, Code> {
+        let ExternalLaunchRequest {
             installation_id,
             executable,
         } = request;
@@ -216,7 +216,7 @@ impl Workspace {
                 .map(|argument| OsString::from(*argument)),
         );
         argv.push(working_directory.clone().into_os_string());
-        Ok(OpenMwLaunchPreview {
+        Ok(ExternalLaunchPreview {
             argv,
             working_directory,
             installation_id,
@@ -231,7 +231,7 @@ impl Workspace {
 
     /// Recheck every reviewed launch input without spawning. The combined
     /// external-play Apply runs this before it writes anything.
-    fn validate_launch(&mut self, preview: &OpenMwLaunchPreview) -> Result<(), Code> {
+    fn validate_launch(&mut self, preview: &ExternalLaunchPreview) -> Result<(), Code> {
         let revision = self
             .journal
             .installation_revision(preview.installation_id)
@@ -274,10 +274,10 @@ impl Workspace {
         Ok(())
     }
 
-    pub fn openmw_launch_apply(
+    pub fn external_launch_apply(
         &mut self,
-        preview: OpenMwLaunchPreview,
-    ) -> Result<OpenMwLaunchStarted, Code> {
+        preview: ExternalLaunchPreview,
+    ) -> Result<ExternalLaunchStarted, Code> {
         self.validate_launch(&preview)?;
         spawn_launch(&preview)
     }
@@ -286,28 +286,28 @@ impl Workspace {
     /// launch are rechecked before anything is written, the config is then
     /// published, and the reviewed program is spawned only after confirmed
     /// publication.
-    pub fn openmw_play_apply(
+    pub fn external_play_apply(
         &mut self,
-        projection: OpenMwConfigProjectPreview,
-        launch: OpenMwLaunchPreview,
-    ) -> Result<OpenMwLaunchStarted, OpenMwPlayError> {
+        projection: ConfigProjectPreview,
+        launch: ExternalLaunchPreview,
+    ) -> Result<ExternalLaunchStarted, ExternalPlayError> {
         if projection.installation_id() != launch.installation_id() {
-            return Err(OpenMwPlayError::Refused(stale()));
+            return Err(ExternalPlayError::Refused(stale()));
         }
         self.validate_launch(&launch)
-            .map_err(OpenMwPlayError::Refused)?;
+            .map_err(ExternalPlayError::Refused)?;
         // Revalidates the projection inputs before publishing the config.
-        self.openmw_config_project_apply(projection)?;
-        spawn_launch(&launch).map_err(|code| OpenMwPlayError::NotStarted { code })
+        self.config_project_apply(projection)?;
+        spawn_launch(&launch).map_err(|code| ExternalPlayError::NotStarted { code })
     }
 }
 
-fn spawn_launch(preview: &OpenMwLaunchPreview) -> Result<OpenMwLaunchStarted, Code> {
+fn spawn_launch(preview: &ExternalLaunchPreview) -> Result<ExternalLaunchStarted, Code> {
     let pid = marduk_platform::external::spawn_external(
         &preview.executable,
         &preview.argv,
         &preview.working_directory,
     )
     .map_err(|_| Code::Io)?;
-    Ok(OpenMwLaunchStarted { pid, started: true })
+    Ok(ExternalLaunchStarted { pid, started: true })
 }

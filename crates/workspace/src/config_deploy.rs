@@ -1,4 +1,4 @@
-//! API-only OpenMW config review and publication. See `docs/contracts/m3-openmw-config.md`.
+//! Config review and publication. See `docs/contracts/m3-openmw-config.md`.
 
 use std::ffi::OsStr;
 use std::fs;
@@ -12,19 +12,19 @@ use marduk_core::import::ImportError;
 use marduk_core::profiles::ProfileSnapshot;
 use marduk_core::root_identity::{FileMetadata, NativeIdentity, RootIdentity};
 use marduk_games::openmw::{self, ConfigPlan, GroundcoverSelection, render_config};
-use marduk_games::{DeployCapability, PluginCapability};
+use marduk_games::{ConfigSpec, DeployCapability, PluginCapability};
 use marduk_platform::effects::{self, DocumentPublish};
 use marduk_storage::operation_journal::OpenMwConfigBinding;
 use sha2::{Digest, Sha256};
 
 use crate::{Code, Workspace};
 
-const OPENMW_CONFIG_NAME: &str = "openmw.cfg";
 const GROUNDCOVER_FILE: &str = "groundcover.txt";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct OpenMwConfigPreviewRequest {
+pub struct ConfigPreviewRequest {
     pub destination: PathBuf,
+    pub spec: ConfigSpec,
     pub plan: ConfigPlan,
 }
 
@@ -35,31 +35,32 @@ struct ProjectionRequest {
     profile_id: u64,
     data_dir: PathBuf,
     destination: PathBuf,
+    spec: ConfigSpec,
     fallback_archives: Option<Vec<String>>,
     content_key: &'static str,
     groundcover_key: &'static str,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct OpenMwConfigBindRequest {
+pub struct ConfigBindRequest {
     pub installation_id: u64,
     pub destination: PathBuf,
 }
 
 /// Opaque config binding review consumed by apply.
 #[derive(Debug)]
-pub struct OpenMwConfigBindPreview {
+pub struct ConfigBindPreview {
     installation_id: u64,
     destination: PathBuf,
     filename: &'static str,
     parent_identity: RootIdentity,
     file_identity: NativeIdentity,
-    token: OpenMwConfigToken,
+    token: ConfigToken,
     installation_revision: [u8; 32],
     prior: Option<OpenMwConfigBinding>,
 }
 
-impl OpenMwConfigBindPreview {
+impl ConfigBindPreview {
     pub fn destination(&self) -> &Path {
         &self.destination
     }
@@ -72,7 +73,7 @@ impl OpenMwConfigBindPreview {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct OpenMwConfigBoundProjectRequest {
+pub struct ConfigProjectRequest {
     pub installation_id: u64,
     pub profile_id: u64,
     pub fallback_archives: Option<Vec<String>>,
@@ -87,24 +88,24 @@ struct BoundProjection {
 
 /// Opaque profile projection consumed by apply.
 #[derive(Debug)]
-pub struct OpenMwConfigProjectPreview {
+pub struct ConfigProjectPreview {
     request: ProjectionRequest,
     revision: ProfileRevision,
-    loadorder: OpenMwConfigToken,
-    groundcover: Option<OpenMwConfigToken>,
-    managed: OpenMwConfigCounts,
+    loadorder: ConfigToken,
+    groundcover: Option<ConfigToken>,
+    managed: ConfigCounts,
     data_dirs: Vec<PathBuf>,
     content: Vec<String>,
-    write: OpenMwConfigPreview,
+    write: ConfigPreview,
     bound: BoundProjection,
 }
 
-impl OpenMwConfigProjectPreview {
+impl ConfigProjectPreview {
     pub fn installation_id(&self) -> u64 {
         self.request.installation_id
     }
 
-    pub fn managed(&self) -> OpenMwConfigCounts {
+    pub fn managed(&self) -> ConfigCounts {
         self.managed
     }
 
@@ -118,13 +119,13 @@ impl OpenMwConfigProjectPreview {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct OpenMwConfigToken {
+pub struct ConfigToken {
     pub len: u64,
     pub sha256: [u8; 32],
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct OpenMwConfigCounts {
+pub struct ConfigCounts {
     pub data: usize,
     pub content: usize,
     pub groundcover: usize,
@@ -133,52 +134,52 @@ pub struct OpenMwConfigCounts {
 
 /// Opaque reviewed write consumed by apply.
 #[derive(Debug)]
-pub struct OpenMwConfigPreview {
-    current: OpenMwConfigToken,
-    rendered: OpenMwConfigToken,
-    managed: OpenMwConfigCounts,
+pub struct ConfigPreview {
+    current: ConfigToken,
+    rendered: ConfigToken,
+    managed: ConfigCounts,
     destination: PathBuf,
     parent: PathBuf,
     parent_identity: RootIdentity,
     bytes: Vec<u8>,
 }
 
-impl OpenMwConfigPreview {
-    pub fn current(&self) -> OpenMwConfigToken {
+impl ConfigPreview {
+    pub fn current(&self) -> ConfigToken {
         self.current
     }
 
-    pub fn rendered(&self) -> OpenMwConfigToken {
+    pub fn rendered(&self) -> ConfigToken {
         self.rendered
     }
 
-    pub fn managed(&self) -> OpenMwConfigCounts {
+    pub fn managed(&self) -> ConfigCounts {
         self.managed
     }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct OpenMwConfigApplied {
-    pub document: OpenMwConfigToken,
+pub struct ConfigApplied {
+    pub document: ConfigToken,
     pub retained_path: PathBuf,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum OpenMwConfigError {
+pub enum ConfigError {
     Refused(Code),
     Uncertain { retained_path: PathBuf },
 }
 
-fn refused(code: Code) -> OpenMwConfigError {
-    OpenMwConfigError::Refused(code)
+fn refused(code: Code) -> ConfigError {
+    ConfigError::Refused(code)
 }
 
-fn stale() -> OpenMwConfigError {
+fn stale() -> ConfigError {
     refused(Code::StalePlan)
 }
 
-fn token(bytes: &[u8]) -> OpenMwConfigToken {
-    OpenMwConfigToken {
+fn token(bytes: &[u8]) -> ConfigToken {
+    ConfigToken {
         len: bytes.len() as u64,
         sha256: Sha256::digest(bytes).into(),
     }
@@ -200,16 +201,12 @@ fn read_document(path: &Path) -> Result<Vec<u8>, ()> {
     Ok(bytes)
 }
 
-fn managed_counts(bytes: &[u8]) -> OpenMwConfigCounts {
+fn managed_counts(bytes: &[u8]) -> ConfigCounts {
     managed_counts_for(bytes, "content", "groundcover")
 }
 
-fn managed_counts_for(
-    bytes: &[u8],
-    content_key: &str,
-    groundcover_key: &str,
-) -> OpenMwConfigCounts {
-    let mut counts = OpenMwConfigCounts {
+fn managed_counts_for(bytes: &[u8], content_key: &str, groundcover_key: &str) -> ConfigCounts {
+    let mut counts = ConfigCounts {
         data: 0,
         content: 0,
         groundcover: 0,
@@ -250,7 +247,7 @@ fn emitted_names(bytes: &[u8], key: &str) -> Vec<String> {
 
 /// The enabled plugin names of a profile `loadorder.txt`: `*Name` is on, a
 /// bare row is off, and blank and `#` lines are ignored.
-fn enabled_plugins(bytes: &[u8]) -> Result<Vec<String>, OpenMwConfigError> {
+fn enabled_plugins(bytes: &[u8]) -> Result<Vec<String>, ConfigError> {
     let text = std::str::from_utf8(bytes).map_err(|_| refused(Code::InvalidRequest))?;
     let mut names = Vec::new();
     for line in text.lines() {
@@ -265,7 +262,7 @@ fn enabled_plugins(bytes: &[u8]) -> Result<Vec<String>, OpenMwConfigError> {
     Ok(names)
 }
 
-fn profile_error(error: ImportError) -> OpenMwConfigError {
+fn profile_error(error: ImportError) -> ConfigError {
     match error {
         ImportError::UnknownProfile | ImportError::StalePlan => stale(),
         ImportError::TargetUnavailable => refused(Code::TargetUnavailable),
@@ -275,7 +272,7 @@ fn profile_error(error: ImportError) -> OpenMwConfigError {
     }
 }
 
-fn folder_error(error: ImportError) -> OpenMwConfigError {
+fn folder_error(error: ImportError) -> ConfigError {
     match error {
         ImportError::TargetUnavailable | ImportError::UnknownProfile | ImportError::StalePlan => {
             refused(Code::TargetUnavailable)
@@ -293,7 +290,7 @@ fn has_bsa_extension(name: &OsStr) -> bool {
 
 /// Immediate regular `.bsa` files of the enabled folders, in data order, with
 /// names sorted ASCII-folded and then exactly within each folder.
-fn discovered_archives(folders: &[PathBuf]) -> Result<Vec<String>, OpenMwConfigError> {
+fn discovered_archives(folders: &[PathBuf]) -> Result<Vec<String>, ConfigError> {
     let mut archives = Vec::new();
     for folder in folders {
         let mut local = Vec::new();
@@ -333,15 +330,15 @@ struct ProfileBinding {
 struct Projection {
     data_dirs: Vec<PathBuf>,
     content: Vec<String>,
-    managed: OpenMwConfigCounts,
-    write: OpenMwConfigPreview,
+    managed: ConfigCounts,
+    write: ConfigPreview,
 }
 
 /// Refuse a parent chain with any link, junction or `..` component. The walk is
 /// component-by-component because `symlink_metadata` only refuses to follow the
 /// final component; each ancestor is checked at its own spelling, without
 /// creating anything.
-fn checked_directory_chain(parent: &Path) -> Result<(), OpenMwConfigError> {
+fn checked_directory_chain(parent: &Path) -> Result<(), ConfigError> {
     let mut walked = PathBuf::new();
     for component in parent.components() {
         match component {
@@ -362,7 +359,7 @@ fn checked_directory_chain(parent: &Path) -> Result<(), OpenMwConfigError> {
     Ok(())
 }
 
-fn checked_directory(path: &Path) -> Result<(), OpenMwConfigError> {
+fn checked_directory(path: &Path) -> Result<(), ConfigError> {
     let metadata = match fs::symlink_metadata(path) {
         Ok(metadata) => metadata,
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
@@ -387,7 +384,7 @@ fn checked_directory(path: &Path) -> Result<(), OpenMwConfigError> {
 
 /// The reviewed parent chain identity, after every ancestor component passed
 /// the no-link check.
-fn checked_parent_identity(parent: &Path) -> Result<RootIdentity, OpenMwConfigError> {
+fn checked_parent_identity(parent: &Path) -> Result<RootIdentity, ConfigError> {
     checked_directory_chain(parent)?;
     effects::directory_identity(parent).map_err(|_| refused(Code::InvalidPath))
 }
@@ -397,7 +394,7 @@ fn checked_parent_identity(parent: &Path) -> Result<RootIdentity, OpenMwConfigEr
 fn existing_document(
     destination: &Path,
     filename: &str,
-) -> Result<(Vec<u8>, RootIdentity), OpenMwConfigError> {
+) -> Result<(Vec<u8>, RootIdentity), ConfigError> {
     if !destination.is_absolute() || destination.file_name() != Some(OsStr::new(filename)) {
         return Err(refused(Code::InvalidPath));
     }
@@ -434,7 +431,7 @@ fn single_link(metadata: &FileMetadata) -> bool {
 fn binding_document(
     destination: &Path,
     filename: &str,
-) -> Result<(OpenMwConfigToken, NativeIdentity, RootIdentity), OpenMwConfigError> {
+) -> Result<(ConfigToken, NativeIdentity, RootIdentity), ConfigError> {
     let (_, parent_identity) = existing_document(destination, filename)?;
     // An external config may carry filesystem labels (for example SELinux
     // xattrs, NTFS compression or extended attributes) that an app-owned file
@@ -450,7 +447,7 @@ fn binding_document(
         return Err(refused(Code::InvalidPath));
     }
     Ok((
-        OpenMwConfigToken {
+        ConfigToken {
             len: fingerprint.len,
             sha256: fingerprint.sha256,
         },
@@ -512,7 +509,7 @@ impl Workspace {
     fn profile_binding(
         &mut self,
         request: &ProjectionRequest,
-    ) -> Result<ProfileBinding, OpenMwConfigError> {
+    ) -> Result<ProfileBinding, ConfigError> {
         let owner = self
             .catalog
             .profile_installation_id(request.profile_id)
@@ -559,7 +556,7 @@ impl Workspace {
         &mut self,
         request: &ProjectionRequest,
         binding: &ProfileBinding,
-    ) -> Result<Projection, OpenMwConfigError> {
+    ) -> Result<Projection, ConfigError> {
         let mut data_dirs = Vec::with_capacity(1 + binding.snapshot.members.len());
         data_dirs.push(request.data_dir.clone());
         let mut folders = Vec::new();
@@ -593,8 +590,9 @@ impl Workspace {
             groundcover,
             fallback_archives: Some(fallback_archives),
         };
-        let write = self.openmw_config_preview(OpenMwConfigPreviewRequest {
+        let write = self.config_preview(ConfigPreviewRequest {
             destination: request.destination.clone(),
+            spec: request.spec,
             plan,
         })?;
         let content = emitted_names(&write.bytes, request.content_key);
@@ -608,11 +606,11 @@ impl Workspace {
         })
     }
 
-    pub fn openmw_config_bind_preview(
+    pub fn config_bind_preview(
         &mut self,
-        request: OpenMwConfigBindRequest,
-    ) -> Result<OpenMwConfigBindPreview, OpenMwConfigError> {
-        let OpenMwConfigBindRequest {
+        request: ConfigBindRequest,
+    ) -> Result<ConfigBindPreview, ConfigError> {
+        let ConfigBindRequest {
             installation_id,
             destination,
         } = request;
@@ -637,7 +635,7 @@ impl Workspace {
             .map_err(|_| refused(Code::TargetUnavailable))?;
         let filename = config.file().filename();
         let (token, file_identity, parent_identity) = binding_document(&destination, filename)?;
-        Ok(OpenMwConfigBindPreview {
+        Ok(ConfigBindPreview {
             installation_id,
             destination,
             filename,
@@ -649,10 +647,10 @@ impl Workspace {
         })
     }
 
-    pub fn openmw_config_bind_apply(
+    pub fn config_bind_apply(
         &mut self,
-        preview: OpenMwConfigBindPreview,
-    ) -> Result<PathBuf, OpenMwConfigError> {
+        preview: ConfigBindPreview,
+    ) -> Result<PathBuf, ConfigError> {
         let current_revision = self
             .journal
             .installation_revision(preview.installation_id)
@@ -698,10 +696,10 @@ impl Workspace {
         Ok(preview.destination)
     }
 
-    pub fn openmw_config_project_bound_preview(
+    pub fn config_project_preview(
         &mut self,
-        request: OpenMwConfigBoundProjectRequest,
-    ) -> Result<OpenMwConfigProjectPreview, OpenMwConfigError> {
+        request: ConfigProjectRequest,
+    ) -> Result<ConfigProjectPreview, ConfigError> {
         let installation = self
             .journal
             .installation(request.installation_id)
@@ -743,13 +741,14 @@ impl Workspace {
             profile_id: request.profile_id,
             data_dir: live.data_path(),
             destination: binding.destination.clone(),
+            spec: config,
             fallback_archives: request.fallback_archives,
             content_key: content.content_key(),
             groundcover_key: content.groundcover_key(),
         };
         let profile = self.profile_binding(&projection_request)?;
         let projection = self.build_projection(&projection_request, &profile)?;
-        Ok(OpenMwConfigProjectPreview {
+        Ok(ConfigProjectPreview {
             request: projection_request,
             revision: profile.snapshot.revision,
             loadorder: token(&profile.loadorder),
@@ -765,10 +764,10 @@ impl Workspace {
         })
     }
 
-    pub fn openmw_config_project_apply(
+    pub fn config_project_apply(
         &mut self,
-        preview: OpenMwConfigProjectPreview,
-    ) -> Result<OpenMwConfigApplied, OpenMwConfigError> {
+        preview: ConfigProjectPreview,
+    ) -> Result<ConfigApplied, ConfigError> {
         // A projection is stale when the installation or its config
         // association moved since the review, even if the old config still
         // exists and renders the same bytes.
@@ -839,7 +838,7 @@ impl Workspace {
         let projection = self
             .build_projection(&preview.request, &binding)
             .map_err(|error| match error {
-                OpenMwConfigError::Refused(Code::InvalidRequest) => stale(),
+                ConfigError::Refused(Code::InvalidRequest) => stale(),
                 other => other,
             })?;
         if projection.write.current() != preview.write.current()
@@ -849,19 +848,24 @@ impl Workspace {
             return Err(stale());
         }
 
-        self.openmw_config_apply(preview.write)
+        self.config_apply(preview.write)
     }
 
-    pub fn openmw_config_preview(
+    pub fn config_preview(
         &self,
-        request: OpenMwConfigPreviewRequest,
-    ) -> Result<OpenMwConfigPreview, OpenMwConfigError> {
-        let OpenMwConfigPreviewRequest { destination, plan } = request;
-        let (current_bytes, parent_identity) = existing_document(&destination, OPENMW_CONFIG_NAME)?;
+        request: ConfigPreviewRequest,
+    ) -> Result<ConfigPreview, ConfigError> {
+        let ConfigPreviewRequest {
+            destination,
+            spec,
+            plan,
+        } = request;
+        let (current_bytes, parent_identity) =
+            existing_document(&destination, spec.file().filename())?;
         let bytes =
             render_config(&current_bytes, &plan).map_err(|_| refused(Code::InvalidRequest))?;
         let managed = managed_counts(&bytes);
-        Ok(OpenMwConfigPreview {
+        Ok(ConfigPreview {
             current: token(&current_bytes),
             rendered: token(&bytes),
             managed,
@@ -875,11 +879,8 @@ impl Workspace {
         })
     }
 
-    pub fn openmw_config_apply(
-        &mut self,
-        preview: OpenMwConfigPreview,
-    ) -> Result<OpenMwConfigApplied, OpenMwConfigError> {
-        let OpenMwConfigPreview {
+    pub fn config_apply(&mut self, preview: ConfigPreview) -> Result<ConfigApplied, ConfigError> {
+        let ConfigPreview {
             current,
             rendered,
             managed: _,
@@ -931,9 +932,9 @@ impl Workspace {
         // the actual retained pre-image.
         let confirmed = read_document(&destination).is_ok_and(|read| read == bytes);
         if published == DocumentPublish::Uncertain || !confirmed {
-            return Err(OpenMwConfigError::Uncertain { retained_path });
+            return Err(ConfigError::Uncertain { retained_path });
         }
-        Ok(OpenMwConfigApplied {
+        Ok(ConfigApplied {
             document: rendered,
             retained_path,
         })

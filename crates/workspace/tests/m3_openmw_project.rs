@@ -6,9 +6,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use marduk_workspace::{
-    Code, GroundcoverEditRequest, OpenMwConfigApplied, OpenMwConfigBindRequest,
-    OpenMwConfigBoundProjectRequest, OpenMwConfigCounts, OpenMwConfigError,
-    OpenMwConfigProjectPreview,
+    Code, ConfigApplied, ConfigBindRequest, ConfigCounts, ConfigError, ConfigProjectPreview,
+    ConfigProjectRequest, GroundcoverEditRequest,
 };
 use serde_json::{Value, json};
 use support::{Fixture, expect_ok};
@@ -18,7 +17,7 @@ const VANILLA: [&str; 3] = ["Morrowind.esm", "Tribunal.esm", "Bloodmoon.esm"];
 
 struct Project {
     fixture: Fixture,
-    request: OpenMwConfigBoundProjectRequest,
+    request: ConfigProjectRequest,
     data_dir: PathBuf,
     destination: PathBuf,
 }
@@ -39,18 +38,15 @@ impl Project {
         fs::create_dir(&config_dir).unwrap();
         let destination = config_dir.join("openmw.cfg");
         fs::write(&destination, BEFORE).unwrap();
-        let request = OpenMwConfigBindRequest {
+        let request = ConfigBindRequest {
             installation_id: id("installation"),
             destination: destination.clone(),
         };
-        let review = fixture
-            .workspace
-            .openmw_config_bind_preview(request)
-            .unwrap();
-        fixture.workspace.openmw_config_bind_apply(review).unwrap();
+        let review = fixture.workspace.config_bind_preview(request).unwrap();
+        fixture.workspace.config_bind_apply(review).unwrap();
         Self {
             fixture,
-            request: OpenMwConfigBoundProjectRequest {
+            request: ConfigProjectRequest {
                 installation_id: id("installation"),
                 profile_id: id("profile"),
                 fallback_archives: None,
@@ -96,20 +92,17 @@ impl Project {
     }
 
     #[track_caller]
-    fn preview(&mut self) -> OpenMwConfigProjectPreview {
+    fn preview(&mut self) -> ConfigProjectPreview {
         let result = self
             .fixture
             .workspace
-            .openmw_config_project_bound_preview(self.request.clone());
+            .config_project_preview(self.request.clone());
         assert!(result.is_ok(), "projection preview refused: {result:?}");
         result.unwrap()
     }
 
-    fn apply(
-        &mut self,
-        preview: OpenMwConfigProjectPreview,
-    ) -> Result<OpenMwConfigApplied, OpenMwConfigError> {
-        self.fixture.workspace.openmw_config_project_apply(preview)
+    fn apply(&mut self, preview: ConfigProjectPreview) -> Result<ConfigApplied, ConfigError> {
+        self.fixture.workspace.config_project_apply(preview)
     }
 
     fn config(&self) -> String {
@@ -320,7 +313,7 @@ fn project_preview_reports_without_writing() {
     assert_eq!(preview.content(), &VANILLA);
     assert_eq!(
         preview.managed(),
-        OpenMwConfigCounts {
+        ConfigCounts {
             data: 2,
             content: 3,
             groundcover: 1,
@@ -390,7 +383,7 @@ fn project_apply_refuses_a_changed_profile_or_config() {
         }
         assert_eq!(
             project.apply(preview),
-            Err(OpenMwConfigError::Refused(Code::StalePlan)),
+            Err(ConfigError::Refused(Code::StalePlan)),
             "changed {input}"
         );
         project.assert_only_config(if matches!(input, "config" | "selection") {
@@ -402,11 +395,8 @@ fn project_apply_refuses_a_changed_profile_or_config() {
     let result = project
         .fixture
         .workspace
-        .openmw_config_project_bound_preview(project.request.clone());
-    assert_eq!(
-        result.unwrap_err(),
-        OpenMwConfigError::Refused(Code::StalePlan)
-    );
+        .config_project_preview(project.request.clone());
+    assert_eq!(result.unwrap_err(), ConfigError::Refused(Code::StalePlan));
 }
 
 #[test]
@@ -418,10 +408,10 @@ fn project_refuses_a_missing_mod_folder() {
     let result = project
         .fixture
         .workspace
-        .openmw_config_project_bound_preview(project.request.clone());
+        .config_project_preview(project.request.clone());
     assert_eq!(
         result.unwrap_err(),
-        OpenMwConfigError::Refused(Code::TargetUnavailable)
+        ConfigError::Refused(Code::TargetUnavailable)
     );
     project.assert_only_config(BEFORE);
 
@@ -431,7 +421,7 @@ fn project_refuses_a_missing_mod_folder() {
     fs::remove_dir(&missing).unwrap();
     assert_eq!(
         project.apply(preview),
-        Err(OpenMwConfigError::Refused(Code::TargetUnavailable))
+        Err(ConfigError::Refused(Code::TargetUnavailable))
     );
     project.assert_only_config(BEFORE);
 }

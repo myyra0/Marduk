@@ -27,12 +27,22 @@ pub enum DeployCapability {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ConfigSpec {
     pub(crate) file: ConfigFileSpec,
+    pub(crate) format: ConfigFormat,
 }
 
 impl ConfigSpec {
     pub const fn file(self) -> ConfigFileSpec {
         self.file
     }
+
+    pub const fn format(self) -> ConfigFormat {
+        self.format
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ConfigFormat {
+    OpenMw,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

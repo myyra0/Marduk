@@ -1,8 +1,8 @@
 //! Game handlers.
 
 pub mod definitions;
+pub mod features;
 pub mod morrowind_openmw;
-pub mod openmw;
 pub mod saves;
 pub mod skyrim_se;
 pub mod title;
@@ -14,8 +14,9 @@ pub use definitions::{
     DefinitionRevision, DefinitionRole, DefinitionSource, GameDefinitionDocument, GameKey,
     InstallationIdentity, LoadedDefinition, StoreId, StoreKind, TargetRoute,
 };
+pub use features::openmw;
 pub use title::{
-    ArchiveCapability, ConfigFileSpec, ConfigSpec, ContentListSpec, DeployCapability,
+    ArchiveCapability, ConfigFileSpec, ConfigFormat, ConfigSpec, ContentListSpec, DeployCapability,
     ExternalProgramSpec, GameTarget, LaunchCapability, PluginCapability, SaveCapability,
     SettingsCapability, StoreSpec, Title, ToolKind,
 };

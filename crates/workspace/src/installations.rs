@@ -623,7 +623,7 @@ impl Workspace {
                 }
             },
         };
-        if purpose == Purpose::OpenMwInstallation
+        if purpose == Purpose::ConfigInstallation
             && picked
                 .as_ref()
                 .is_none_or(|picked| picked.game_key != super::openmw_desktop::OPENMW_GAME_KEY)
@@ -1345,9 +1345,9 @@ impl Workspace {
     ) {
         if before.map(|selected| selected.id) != Some(after.id) {
             self.selections.discard(Purpose::Installation);
-            self.selections.discard(Purpose::OpenMwInstallation);
-            self.selections.discard(Purpose::OpenMwConfig);
-            self.selections.discard(Purpose::OpenMwProgram);
+            self.selections.discard(Purpose::ConfigInstallation);
+            self.selections.discard(Purpose::GameConfig);
+            self.selections.discard(Purpose::ExternalProgram);
         }
     }
 

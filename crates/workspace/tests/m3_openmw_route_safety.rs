@@ -7,8 +7,8 @@ use std::path::{Path, PathBuf};
 
 use marduk_core::ids::ProfileRevision;
 use marduk_workspace::{
-    Code, Envelope, OpenMwConfigBindRequest, OpenMwConfigBoundProjectRequest, OpenMwConfigError,
-    OpenMwConfigProjectPreview, SortProposal, Workspace,
+    Code, ConfigBindRequest, ConfigError, ConfigProjectPreview, ConfigProjectRequest, Envelope,
+    SortProposal, Workspace,
 };
 use serde_json::{Value, json};
 use support::{expect_ok, send};
@@ -74,19 +74,19 @@ impl Route {
     fn bind(&mut self, destination: &Path) {
         let preview = self
             .workspace
-            .openmw_config_bind_preview(OpenMwConfigBindRequest {
+            .config_bind_preview(ConfigBindRequest {
                 installation_id: self.installation_id,
                 destination: destination.to_path_buf(),
             })
             .expect("reviewing the config binding");
         self.workspace
-            .openmw_config_bind_apply(preview)
+            .config_bind_apply(preview)
             .expect("binding the reviewed config");
     }
 
-    fn bound_preview(&mut self) -> OpenMwConfigProjectPreview {
+    fn bound_preview(&mut self) -> ConfigProjectPreview {
         self.workspace
-            .openmw_config_project_bound_preview(OpenMwConfigBoundProjectRequest {
+            .config_project_preview(ConfigProjectRequest {
                 installation_id: self.installation_id,
                 profile_id: self.profile_id,
                 fallback_archives: None,
@@ -188,8 +188,8 @@ fn bound_apply_refuses_a_replaced_data_root() {
     let spelling_drift = route.bound_preview();
     fs::rename(route.root.join("Data Files"), route.root.join("data files")).unwrap();
     assert_eq!(
-        route.workspace.openmw_config_project_apply(spelling_drift),
-        Err(OpenMwConfigError::Refused(Code::StalePlan))
+        route.workspace.config_project_apply(spelling_drift),
+        Err(ConfigError::Refused(Code::StalePlan))
     );
     fs::rename(route.root.join("data files"), route.root.join("Data Files")).unwrap();
 
@@ -199,8 +199,8 @@ fn bound_apply_refuses_a_replaced_data_root() {
     fs::rename(&route.data, route.root.join("retired data")).unwrap();
     fs::create_dir(&route.data).unwrap();
     assert_eq!(
-        route.workspace.openmw_config_project_apply(replaced),
-        Err(OpenMwConfigError::Refused(Code::StalePlan))
+        route.workspace.config_project_apply(replaced),
+        Err(ConfigError::Refused(Code::StalePlan))
     );
     assert_eq!(fs::read_to_string(&destination).unwrap(), BEFORE);
 }
@@ -302,13 +302,13 @@ fn binding_accepts_a_config_with_a_user_xattr() {
 
     let preview = route
         .workspace
-        .openmw_config_bind_preview(OpenMwConfigBindRequest {
+        .config_bind_preview(ConfigBindRequest {
             installation_id: route.installation_id,
             destination: destination.clone(),
         })
         .expect("an external config may carry a filesystem label");
     assert_eq!(
-        route.workspace.openmw_config_bind_apply(preview),
+        route.workspace.config_bind_apply(preview),
         Ok(destination.clone())
     );
     assert_eq!(fs::read_to_string(&destination).unwrap(), BEFORE);

@@ -13,18 +13,18 @@ use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 mod base64;
+mod config_deploy;
 mod content_edits;
 mod deploy;
 mod diagnostics;
 mod errors;
+mod external_launch;
 mod file_index;
 mod folders;
 mod installations;
 mod installers;
 mod launch;
-mod openmw_config;
 mod openmw_desktop;
-mod openmw_launch;
 mod outputs;
 mod previews;
 mod profiles;
@@ -37,6 +37,10 @@ mod tools;
 mod wire;
 mod wizards;
 
+pub use config_deploy::{
+    ConfigApplied, ConfigBindPreview, ConfigBindRequest, ConfigCounts, ConfigError, ConfigPreview,
+    ConfigPreviewRequest, ConfigProjectPreview, ConfigProjectRequest, ConfigToken,
+};
 pub use content_edits::{
     ContentEdit, ContentEditApplied, ContentEditApplyRequest, ContentEditDisposition,
     ContentEditItem, ContentEditPreview, ContentEditPreviewRequest, ContentEditSkip,
@@ -47,6 +51,10 @@ pub use diagnostics::{
     SUPPORT_SNAPSHOT_BYTES, SUPPORT_SNAPSHOTS_KEPT,
 };
 use errors::*;
+pub use external_launch::{
+    ExternalLaunchPreview, ExternalLaunchRequest, ExternalLaunchStarted, ExternalPlayError,
+    ExternalProgram, external_program_identity,
+};
 pub use file_index::{
     ArchiveDiagnostic, ArchiveDiagnosticReason, ArchiveInventoryView, ArchiveSource, PackedEntry,
     file_index_view, game_archive_inventory,
@@ -60,16 +68,7 @@ pub use launch::{
 };
 use launch::{LaunchIdArgs, LaunchPreviewArgs};
 pub use marduk_storage::profile_groups::{GroupAdoption, GroupAdoptionSource, GroupSettingsStatus};
-pub use openmw_config::{
-    OpenMwConfigApplied, OpenMwConfigBindPreview, OpenMwConfigBindRequest,
-    OpenMwConfigBoundProjectRequest, OpenMwConfigCounts, OpenMwConfigError, OpenMwConfigPreview,
-    OpenMwConfigPreviewRequest, OpenMwConfigProjectPreview, OpenMwConfigToken,
-};
-pub use openmw_desktop::OpenMwScope;
-pub use openmw_launch::{
-    OpenMwLaunchPreview, OpenMwLaunchRequest, OpenMwLaunchStarted, OpenMwPlayError, OpenMwProgram,
-    openmw_program_identity,
-};
+pub use openmw_desktop::GameConfigScope;
 pub use outputs::{
     OutputConflictChoice, OutputEntry, OutputPromoteTarget, OutputPromoted, OutputPromotionFile,
     OutputPromotionPreview, OutputView,
@@ -535,10 +534,10 @@ impl Workspace {
             Purpose::Installation => {
                 self.remember_installation(game_key.unwrap_or(DEFAULT_GAME_KEY), purpose, path)
             }
-            Purpose::OpenMwInstallation => {
+            Purpose::ConfigInstallation => {
                 self.remember_installation(openmw_desktop::OPENMW_GAME_KEY, purpose, path)
             }
-            Purpose::OpenMwConfig | Purpose::OpenMwProgram => {
+            Purpose::GameConfig | Purpose::ExternalProgram => {
                 self.selections.insert_picked_file(purpose, path)
             }
         }

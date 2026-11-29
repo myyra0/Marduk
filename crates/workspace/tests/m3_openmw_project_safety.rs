@@ -7,8 +7,7 @@ use std::fs;
 use std::path::PathBuf;
 
 use marduk_workspace::{
-    Code, OpenMwConfigBindRequest, OpenMwConfigBoundProjectRequest, OpenMwConfigError,
-    OpenMwConfigProjectPreview,
+    Code, ConfigBindRequest, ConfigError, ConfigProjectPreview, ConfigProjectRequest,
 };
 use serde_json::{Value, json};
 use support::{Fixture, expect_ok};
@@ -17,7 +16,7 @@ const BEFORE: &str = "# keep  \r\ncontent=Old.esp\r\nfallback-archive=Old.bsa\r\
 
 struct Project {
     fixture: Fixture,
-    request: OpenMwConfigBoundProjectRequest,
+    request: ConfigProjectRequest,
     destination: PathBuf,
 }
 
@@ -37,18 +36,15 @@ impl Project {
         fs::create_dir(&config_dir).unwrap();
         let destination = config_dir.join("openmw.cfg");
         fs::write(&destination, BEFORE).unwrap();
-        let request = OpenMwConfigBindRequest {
+        let request = ConfigBindRequest {
             installation_id: id("installation"),
             destination: destination.clone(),
         };
-        let review = fixture
-            .workspace
-            .openmw_config_bind_preview(request)
-            .unwrap();
-        fixture.workspace.openmw_config_bind_apply(review).unwrap();
+        let review = fixture.workspace.config_bind_preview(request).unwrap();
+        fixture.workspace.config_bind_apply(review).unwrap();
         Self {
             fixture,
-            request: OpenMwConfigBoundProjectRequest {
+            request: ConfigProjectRequest {
                 installation_id: id("installation"),
                 profile_id: id("profile"),
                 fallback_archives: None,
@@ -87,27 +83,27 @@ impl Project {
     }
 
     #[track_caller]
-    fn preview(&mut self) -> OpenMwConfigProjectPreview {
+    fn preview(&mut self) -> ConfigProjectPreview {
         let result = self
             .fixture
             .workspace
-            .openmw_config_project_bound_preview(self.request.clone());
+            .config_project_preview(self.request.clone());
         assert!(result.is_ok(), "projection preview refused: {result:?}");
         result.unwrap()
     }
 
-    fn fresh_preview_error(&mut self) -> OpenMwConfigError {
+    fn fresh_preview_error(&mut self) -> ConfigError {
         self.fixture
             .workspace
-            .openmw_config_project_bound_preview(self.request.clone())
+            .config_project_preview(self.request.clone())
             .unwrap_err()
     }
 
     #[track_caller]
-    fn apply(&mut self, preview: OpenMwConfigProjectPreview) -> OpenMwConfigError {
+    fn apply(&mut self, preview: ConfigProjectPreview) -> ConfigError {
         self.fixture
             .workspace
-            .openmw_config_project_apply(preview)
+            .config_project_apply(preview)
             .expect_err("apply must refuse a projection that drifted after preview")
     }
 
@@ -125,8 +121,8 @@ impl Project {
 }
 
 #[track_caller]
-fn assert_stale(error: OpenMwConfigError) {
-    assert_eq!(error, OpenMwConfigError::Refused(Code::StalePlan));
+fn assert_stale(error: ConfigError) {
+    assert_eq!(error, ConfigError::Refused(Code::StalePlan));
 }
 
 #[test]
@@ -140,7 +136,7 @@ fn apply_refuses_a_profile_that_became_malformed_after_preview() {
     fs::write(&modlist, "this is not a modlist document\n").unwrap();
     assert_eq!(
         project.fresh_preview_error(),
-        OpenMwConfigError::Refused(Code::Io)
+        ConfigError::Refused(Code::Io)
     );
     assert_stale(project.apply(preview));
     project.assert_only_config();
@@ -150,7 +146,7 @@ fn apply_refuses_a_profile_that_became_malformed_after_preview() {
     fs::remove_file(project.profile_path("loadorder.txt")).unwrap();
     assert_eq!(
         project.fresh_preview_error(),
-        OpenMwConfigError::Refused(Code::Io)
+        ConfigError::Refused(Code::Io)
     );
     assert_stale(project.apply(preview));
     project.assert_only_config();
@@ -166,7 +162,7 @@ fn apply_refuses_a_newly_added_bsa_name_as_stale() {
     fs::write(folder.join(" New.bsa"), b"").unwrap();
     assert_eq!(
         project.fresh_preview_error(),
-        OpenMwConfigError::Refused(Code::InvalidRequest)
+        ConfigError::Refused(Code::InvalidRequest)
     );
     assert_stale(project.apply(preview));
     project.assert_only_config();

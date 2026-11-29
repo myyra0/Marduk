@@ -1,15 +1,19 @@
 use std::{collections::BTreeSet, ffi::OsString, fs, path::Path};
 
+use marduk_games::DeployCapability;
 use marduk_games::openmw::{ConfigPlan, GroundcoverSelection};
-use marduk_workspace::{
-    Code, OpenMwConfigError, OpenMwConfigPreview, OpenMwConfigPreviewRequest, Workspace,
-};
+use marduk_workspace::{Code, ConfigError, ConfigPreview, ConfigPreviewRequest, Workspace};
 
 const BEFORE: &[u8] = b"# keep\r\nContent = Old.esp\r\n";
 
-fn request(destination: &Path) -> OpenMwConfigPreviewRequest {
-    OpenMwConfigPreviewRequest {
+fn request(destination: &Path) -> ConfigPreviewRequest {
+    let title = marduk_games::titles::title("morrowind_openmw").unwrap();
+    let DeployCapability::Config(spec) = title.deploy() else {
+        panic!("expected config deploy");
+    };
+    ConfigPreviewRequest {
         destination: destination.to_owned(),
+        spec,
         plan: ConfigPlan {
             data_dirs: Vec::new(),
             enabled_content: vec!["Quest.esp".into()],
@@ -27,8 +31,8 @@ fn names(parent: &Path) -> BTreeSet<OsString> {
 }
 
 #[track_caller]
-fn preview(workspace: &Workspace, destination: &Path) -> OpenMwConfigPreview {
-    let result = workspace.openmw_config_preview(request(destination));
+fn preview(workspace: &Workspace, destination: &Path) -> ConfigPreview {
+    let result = workspace.config_preview(request(destination));
     assert!(result.is_ok(), "preview refused: {result:?}");
     result.unwrap()
 }
@@ -51,8 +55,8 @@ fn apply_refuses_a_fifo_without_writing() {
     let spelling = std::ffi::CString::new(destination.as_os_str().as_bytes()).unwrap();
     assert_eq!(unsafe { libc::mkfifo(spelling.as_ptr(), 0o600) }, 0);
     assert_eq!(
-        workspace.openmw_config_apply(reviewed),
-        Err(OpenMwConfigError::Refused(Code::StalePlan))
+        workspace.config_apply(reviewed),
+        Err(ConfigError::Refused(Code::StalePlan))
     );
     assert!(
         fs::symlink_metadata(&destination)
@@ -83,17 +87,17 @@ fn preview_and_apply_refuse_a_linked_ancestor() {
     symlink(&real, &alias).unwrap();
     assert_eq!(
         workspace
-            .openmw_config_preview(request(&alias.join("config").join("openmw.cfg")))
+            .config_preview(request(&alias.join("config").join("openmw.cfg")))
             .unwrap_err(),
-        OpenMwConfigError::Refused(Code::InvalidPath)
+        ConfigError::Refused(Code::InvalidPath)
     );
     assert_eq!(
         workspace
-            .openmw_config_preview(request(
+            .config_preview(request(
                 &config.join("..").join("config").join("openmw.cfg")
             ))
             .unwrap_err(),
-        OpenMwConfigError::Refused(Code::InvalidPath)
+        ConfigError::Refused(Code::InvalidPath)
     );
 
     // The immediate parent is untouched; only a higher ancestor becomes a link.
@@ -102,8 +106,8 @@ fn preview_and_apply_refuse_a_linked_ancestor() {
     fs::rename(&real, &moved).unwrap();
     symlink(&moved, &real).unwrap();
     assert_eq!(
-        workspace.openmw_config_apply(reviewed),
-        Err(OpenMwConfigError::Refused(Code::StalePlan))
+        workspace.config_apply(reviewed),
+        Err(ConfigError::Refused(Code::StalePlan))
     );
     assert_eq!(
         fs::read(moved.join("config").join("openmw.cfg")).unwrap(),
@@ -131,7 +135,7 @@ fn published_document_keeps_a_read_only_originals_mode() {
     assert_eq!(original, 0o400);
 
     let reviewed = preview(&workspace, &destination);
-    let applied = workspace.openmw_config_apply(reviewed);
+    let applied = workspace.config_apply(reviewed);
     assert!(applied.is_ok(), "apply refused: {applied:?}");
     let applied = applied.unwrap();
 
@@ -159,7 +163,7 @@ fn retained_document_is_not_broader_than_the_original() {
     assert_eq!(original, 0o604);
 
     let reviewed = preview(&workspace, &destination);
-    let applied = workspace.openmw_config_apply(reviewed);
+    let applied = workspace.config_apply(reviewed);
     assert!(applied.is_ok(), "apply refused: {applied:?}");
     let applied = applied.unwrap();
 
@@ -196,7 +200,7 @@ fn published_document_is_not_broader_than_the_original() {
     assert_eq!(original, 0o640);
 
     let reviewed = preview(&workspace, &destination);
-    let applied = workspace.openmw_config_apply(reviewed);
+    let applied = workspace.config_apply(reviewed);
     assert!(applied.is_ok(), "apply refused: {applied:?}");
     let applied = applied.unwrap();
 
@@ -267,8 +271,8 @@ fn published_document_refuses_a_different_owner_or_group() {
 
     let reviewed = preview(&workspace, &destination);
     assert_eq!(
-        workspace.openmw_config_apply(reviewed),
-        Err(OpenMwConfigError::Refused(Code::Io))
+        workspace.config_apply(reviewed),
+        Err(ConfigError::Refused(Code::Io))
     );
     assert_eq!(fs::read(&destination).unwrap(), BEFORE);
     assert_eq!(
@@ -342,8 +346,8 @@ fn published_document_refuses_an_extended_access_acl() {
 
     let reviewed = preview(&workspace, &destination);
     assert_eq!(
-        workspace.openmw_config_apply(reviewed),
-        Err(OpenMwConfigError::Refused(Code::Io))
+        workspace.config_apply(reviewed),
+        Err(ConfigError::Refused(Code::Io))
     );
     assert_eq!(fs::read(&destination).unwrap(), BEFORE);
     assert_eq!(

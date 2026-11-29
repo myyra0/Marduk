@@ -1,7 +1,7 @@
 use std::fs;
 use std::path::Path;
 
-use marduk_workspace::{ListedInstallation, Op, OpenMwConfigBindRequest, WorkspaceStatus};
+use marduk_workspace::{ListedInstallation, Op, ConfigBindRequest, WorkspaceStatus};
 use serde_json::{json, Value};
 
 use super::*;
@@ -50,16 +50,16 @@ impl Fixture {
         let mut guard = self.state.open_workspace().unwrap();
         let workspace = guard.as_mut().unwrap();
         let reviewed = workspace
-            .openmw_config_bind_preview(OpenMwConfigBindRequest {
+            .config_bind_preview(ConfigBindRequest {
                 installation_id: installation.parse().unwrap(),
                 destination: config.into(),
             })
             .unwrap();
-        workspace.openmw_config_bind_apply(reviewed).unwrap();
+        workspace.config_bind_apply(reviewed).unwrap();
     }
 
-    fn pick(&self, kind: OpenMwPick, path: PathBuf, expected_label: &str) -> String {
-        let selection = ok(finish_openmw_pick(&self.state, kind, Picked::Path(path))).unwrap();
+    fn pick(&self, kind: GamePick, path: PathBuf, expected_label: &str) -> String {
+        let selection = ok(finish_game_pick(&self.state, kind, Picked::Path(path))).unwrap();
         assert_eq!(
             serde_json::to_value(&selection).unwrap(),
             json!({ "selectionId": selection.selection_id, "label": expected_label })
@@ -92,11 +92,11 @@ fn registration_uses_only_the_openmw_folder_pick_and_rechecks_its_pair() {
     fs::create_dir_all(skyrim.join("Data")).unwrap();
     fs::write(skyrim.join("SkyrimSE.exe"), b"inert marker").unwrap();
     refusal(
-        f.state.openmw_register(root.to_str().unwrap()),
+        f.state.register_config_installation(root.to_str().unwrap()),
         Code::InvalidRequest,
     );
     refusal(
-        f.state.openmw_register(
+        f.state.register_config_installation(
             &f.state
                 .remember(Purpose::Installation, skyrim)
                 .unwrap()
@@ -104,33 +104,33 @@ fn registration_uses_only_the_openmw_folder_pick_and_rechecks_its_pair() {
         ),
         Code::InvalidRequest,
     );
-    assert!(ok(finish_openmw_pick(
+    assert!(ok(finish_game_pick(
         &f.state,
-        OpenMwPick::Installation,
+        GamePick::Installation,
         Picked::Cancelled
     ))
     .is_none());
 
-    let stale = f.pick(OpenMwPick::Installation, root.clone(), "Morrowind");
+    let stale = f.pick(GamePick::Installation, root.clone(), "Morrowind");
     fs::rename(root.join("Data Files"), root.join("old")).unwrap();
     fs::create_dir(root.join("Data Files")).unwrap();
-    refusal(f.state.openmw_register(&stale), Code::TargetUnavailable);
+    refusal(f.state.register_config_installation(&stale), Code::TargetUnavailable);
     let listed: Vec<ListedInstallation> = ok(f.state.dispatch(Request::list_installations()));
     assert!(listed.is_empty());
 
-    let ordinary_setup = f.pick(OpenMwPick::Installation, root.clone(), "Morrowind");
+    let ordinary_setup = f.pick(GamePick::Installation, root.clone(), "Morrowind");
     refusal(
         f.state
             .dispatch::<WorkspaceStatus>(Request::setup_from_selection(&ordinary_setup)),
         Code::InvalidRequest,
     );
-    let selected = f.pick(OpenMwPick::Installation, root, "Morrowind");
-    ok(f.state.openmw_register(&selected));
-    refusal(f.state.openmw_register(&selected), Code::InvalidRequest);
+    let selected = f.pick(GamePick::Installation, root, "Morrowind");
+    ok(f.state.register_config_installation(&selected));
+    refusal(f.state.register_config_installation(&selected), Code::InvalidRequest);
     let listed: Vec<ListedInstallation> = ok(f.state.dispatch(Request::list_installations()));
     assert_eq!(listed.len(), 1);
     assert_eq!(listed[0].game_key, GAME);
-    let scope = serde_json::to_value(ok(f.state.openmw_status())).unwrap();
+    let scope = serde_json::to_value(ok(f.state.config_status())).unwrap();
     assert_eq!(scope["installationId"], listed[0].id);
     assert!(scope["profileId"].is_string());
     assert!(scope["configLabel"].is_null());
@@ -144,41 +144,41 @@ fn bind_requires_the_config_pick_and_applies_only_the_reviewed_file() {
     let config = f.config();
     refusal(
         f.state
-            .openmw_bind_preview(&installation, config.to_str().unwrap()),
+            .review_config_bind(&installation, config.to_str().unwrap()),
         Code::InvalidRequest,
     );
-    let wrong = f.pick(OpenMwPick::Program, config.clone(), "openmw.cfg");
+    let wrong = f.pick(GamePick::Program, config.clone(), "openmw.cfg");
     refusal(
-        f.state.openmw_bind_preview(&installation, &wrong),
+        f.state.review_config_bind(&installation, &wrong),
         Code::InvalidRequest,
     );
-    let selected = f.pick(OpenMwPick::Config, config.clone(), "openmw.cfg");
-    let review = ok(f.state.openmw_bind_preview(&installation, &selected));
+    let selected = f.pick(GamePick::Config, config.clone(), "openmw.cfg");
+    let review = ok(f.state.review_config_bind(&installation, &selected));
     refusal(
-        f.state.openmw_bind_preview(&installation, &selected),
+        f.state.review_config_bind(&installation, &selected),
         Code::InvalidRequest,
     );
     assert_eq!(
         serde_json::to_value(&review).unwrap(),
         json!({ "planId": review.plan_id, "label": "openmw.cfg", "bytes": ORIGINAL.len() })
     );
-    let status = serde_json::to_value(ok(f.state.openmw_status())).unwrap();
+    let status = serde_json::to_value(ok(f.state.config_status())).unwrap();
     assert_eq!(
         status,
         json!({ "installationId": installation, "profileId": profile, "configLabel": null, "programLabel": null })
     );
     refusal(
-        f.state.openmw_project_apply(&review.plan_id),
+        f.state.apply_config_project(&review.plan_id),
         Code::StalePlan,
     );
-    ok(f.state.openmw_bind_apply(&review.plan_id));
-    refusal(f.state.openmw_bind_apply(&review.plan_id), Code::StalePlan);
+    ok(f.state.apply_config_bind(&review.plan_id));
+    refusal(f.state.apply_config_bind(&review.plan_id), Code::StalePlan);
     assert_eq!(fs::read(&config).unwrap(), ORIGINAL);
     assert_eq!(fs::read_dir(config.parent().unwrap()).unwrap().count(), 1);
 
     let reopened = DesktopState::new(f.state.app_data.clone(), None);
     assert_eq!(
-        serde_json::to_value(ok(reopened.openmw_status())).unwrap(),
+        serde_json::to_value(ok(reopened.config_status())).unwrap(),
         json!({ "installationId": installation, "profileId": profile, "configLabel": "openmw.cfg", "programLabel": null })
     );
 }
@@ -188,23 +188,23 @@ fn bind_refusal_preserves_backend_code_and_consumes_review() {
     let f = Fixture::new();
     let (installation, _) = f.seed(&f.morrowind(), GAME);
     let missing = f.dir.path().join("missing").join("openmw.cfg");
-    let selected = f.pick(OpenMwPick::Config, missing, "openmw.cfg");
+    let selected = f.pick(GamePick::Config, missing, "openmw.cfg");
     refusal(
-        f.state.openmw_bind_preview(&installation, &selected),
+        f.state.review_config_bind(&installation, &selected),
         Code::TargetUnavailable,
     );
     refusal(
-        f.state.openmw_bind_preview(&installation, &selected),
+        f.state.review_config_bind(&installation, &selected),
         Code::InvalidRequest,
     );
     let config = f.config();
-    let selected = f.pick(OpenMwPick::Config, config.clone(), "openmw.cfg");
-    let plan = ok(f.state.openmw_bind_preview(&installation, &selected)).plan_id;
+    let selected = f.pick(GamePick::Config, config.clone(), "openmw.cfg");
+    let plan = ok(f.state.review_config_bind(&installation, &selected)).plan_id;
     fs::write(&config, b"# changed\n").unwrap();
-    refusal(f.state.openmw_bind_apply(&plan), Code::StalePlan);
+    refusal(f.state.apply_config_bind(&plan), Code::StalePlan);
     fs::write(&config, ORIGINAL).unwrap();
-    refusal(f.state.openmw_bind_apply(&plan), Code::StalePlan);
-    let status = serde_json::to_value(ok(f.state.openmw_status())).unwrap();
+    refusal(f.state.apply_config_bind(&plan), Code::StalePlan);
+    let status = serde_json::to_value(ok(f.state.config_status())).unwrap();
     assert!(status["configLabel"].is_null());
 }
 
@@ -214,17 +214,17 @@ fn projection_reviews_the_selected_profile_and_publishes_only_once() {
     let root = f.morrowind();
     let (installation, profile) = f.seed(&root, GAME);
     refusal(
-        f.state.openmw_project_preview(&installation, &profile),
+        f.state.review_config_project(&installation, &profile),
         Code::MissingPrerequisite,
     );
     let config = f.config();
     f.seed_binding(&installation, &config);
     refusal(
         f.state
-            .openmw_project_preview(&installation, "9223372036854775807"),
+            .review_config_project(&installation, "9223372036854775807"),
         Code::StalePlan,
     );
-    let review = ok(f.state.openmw_project_preview(&installation, &profile));
+    let review = ok(f.state.review_config_project(&installation, &profile));
     let counts = json!({ "data": 1, "content": 3, "groundcover": 0, "fallbackArchives": 3 });
     assert_eq!(
         serde_json::to_value(&review).unwrap(),
@@ -232,12 +232,12 @@ fn projection_reviews_the_selected_profile_and_publishes_only_once() {
     );
     assert_eq!(fs::read(&config).unwrap(), ORIGINAL);
     refusal(
-        f.state.openmw_project_apply("9223372036854775807"),
+        f.state.apply_config_project("9223372036854775807"),
         Code::StalePlan,
     );
     assert_eq!(fs::read(&config).unwrap(), ORIGINAL);
     assert_eq!(
-        serde_json::to_value(ok(f.state.openmw_project_apply(&review.plan_id))).unwrap(),
+        serde_json::to_value(ok(f.state.apply_config_project(&review.plan_id))).unwrap(),
         counts
     );
     let projected = fs::read_to_string(&config).unwrap();
@@ -257,7 +257,7 @@ fn projection_reviews_the_selected_profile_and_publishes_only_once() {
     assert_eq!(retained.len(), 1);
     assert_eq!(fs::read(&retained[0]).unwrap(), ORIGINAL);
     refusal(
-        f.state.openmw_project_apply(&review.plan_id),
+        f.state.apply_config_project(&review.plan_id),
         Code::StalePlan,
     );
 }
@@ -268,12 +268,12 @@ fn changing_selected_installation_refuses_a_reviewed_projection() {
     let (installation, profile) = f.seed(&f.morrowind(), GAME);
     let config = f.config();
     f.seed_binding(&installation, &config);
-    let plan = ok(f.state.openmw_project_preview(&installation, &profile)).plan_id;
+    let plan = ok(f.state.review_config_project(&installation, &profile)).plan_id;
     let second = f.dir.path().join("Another Morrowind");
     fs::create_dir_all(second.join("Data Files")).unwrap();
     fs::write(second.join("Morrowind.exe"), b"inert marker").unwrap();
     f.seed(&second, GAME);
-    refusal(f.state.openmw_project_apply(&plan), Code::StalePlan);
+    refusal(f.state.apply_config_project(&plan), Code::StalePlan);
     assert_eq!(fs::read(config).unwrap(), ORIGINAL);
 }
 
@@ -283,7 +283,7 @@ fn a_review_survives_an_installation_round_trip_only_with_the_same_generation() 
     let (installation, profile) = f.seed(&f.morrowind(), GAME);
     let config = f.config();
     f.seed_binding(&installation, &config);
-    let plan = ok(f.state.openmw_project_preview(&installation, &profile)).plan_id;
+    let plan = ok(f.state.review_config_project(&installation, &profile)).plan_id;
 
     let second = f.dir.path().join("Another Morrowind");
     fs::create_dir_all(second.join("Data Files")).unwrap();
@@ -295,12 +295,12 @@ fn a_review_survives_an_installation_round_trip_only_with_the_same_generation() 
     assert_eq!(selected.installation.unwrap().id, installation);
 
     // The id matches the reviewed one again, but the selection changed twice.
-    refusal(f.state.openmw_project_apply(&plan), Code::StalePlan);
+    refusal(f.state.apply_config_project(&plan), Code::StalePlan);
     assert_eq!(fs::read(&config).unwrap(), ORIGINAL);
 
     // A review from the current generation still applies.
-    let plan = ok(f.state.openmw_project_preview(&installation, &profile)).plan_id;
-    ok(f.state.openmw_project_apply(&plan));
+    let plan = ok(f.state.review_config_project(&installation, &profile)).plan_id;
+    ok(f.state.apply_config_project(&plan));
 }
 
 #[cfg(target_os = "linux")]
@@ -332,19 +332,19 @@ printf '%s\000' "$0" "$@" "$(pwd -P)" "$$" > "$base/argv.tmp"
 
     refusal(
         f.state
-            .openmw_launch_preview(&installation, Some(executable.to_str().unwrap())),
+            .review_external_launch(&installation, Some(executable.to_str().unwrap())),
         Code::InvalidRequest,
     );
-    let unrelated = f.pick(OpenMwPick::Config, config.clone(), "openmw.cfg");
+    let unrelated = f.pick(GamePick::Config, config.clone(), "openmw.cfg");
     refusal(
         f.state
-            .openmw_launch_preview(&installation, Some(&unrelated)),
+            .review_external_launch(&installation, Some(&unrelated)),
         Code::InvalidRequest,
     );
-    let pick = f.pick(OpenMwPick::Program, executable.clone(), "fake OpenMW ; &");
-    let review = ok(f.state.openmw_launch_preview(&installation, Some(&pick)));
+    let pick = f.pick(GamePick::Program, executable.clone(), "fake OpenMW ; &");
+    let review = ok(f.state.review_external_launch(&installation, Some(&pick)));
     refusal(
-        f.state.openmw_launch_preview(&installation, Some(&pick)),
+        f.state.review_external_launch(&installation, Some(&pick)),
         Code::InvalidRequest,
     );
     let cwd = config.parent().unwrap().to_str().unwrap();
@@ -361,19 +361,19 @@ printf '%s\000' "$0" "$@" "$(pwd -P)" "$$" > "$base/argv.tmp"
     );
     let observed = f.dir.path().join("argv");
     refusal(
-        f.state.openmw_launch_apply("9223372036854775807"),
+        f.state.apply_external_launch("9223372036854775807"),
         Code::StalePlan,
     );
     std::thread::sleep(Duration::from_millis(150));
     assert!(!observed.exists());
     assert!(!f.dir.path().join("argv.tmp").exists());
     let started: Value =
-        serde_json::to_value(ok(f.state.openmw_launch_apply(&review.plan_id))).unwrap();
+        serde_json::to_value(ok(f.state.apply_external_launch(&review.plan_id))).unwrap();
     let pid = started["pid"].as_u64().unwrap();
     assert_ne!(pid, 0);
     assert_eq!(started, json!({ "pid": pid }));
     refusal(
-        f.state.openmw_launch_apply(&review.plan_id),
+        f.state.apply_external_launch(&review.plan_id),
         Code::StalePlan,
     );
     let deadline = Instant::now() + Duration::from_secs(5);
@@ -412,8 +412,8 @@ fn launch_reviews_non_utf8_cwd_losslessly_and_refuses_executable_drift() {
     f.seed_binding(&installation, &config);
     let executable = f.dir.path().join("engine");
     fake_program(&executable, b"#!/bin/sh\nexit 0\n");
-    let pick = f.pick(OpenMwPick::Program, executable.clone(), "engine");
-    let review = ok(f.state.openmw_launch_preview(&installation, Some(&pick)));
+    let pick = f.pick(GamePick::Program, executable.clone(), "engine");
+    let review = ok(f.state.review_external_launch(&installation, Some(&pick)));
     assert_eq!(
         serde_json::to_value(&review).unwrap(),
         json!({
@@ -428,12 +428,12 @@ fn launch_reviews_non_utf8_cwd_losslessly_and_refuses_executable_drift() {
     );
     fake_program(&executable, b"#!/bin/sh\n: > must-not-run\n");
     refusal(
-        f.state.openmw_launch_apply(&review.plan_id),
+        f.state.apply_external_launch(&review.plan_id),
         Code::StalePlan,
     );
     fake_program(&executable, b"#!/bin/sh\nexit 0\n");
     refusal(
-        f.state.openmw_launch_apply(&review.plan_id),
+        f.state.apply_external_launch(&review.plan_id),
         Code::StalePlan,
     );
     assert!(!cwd.join("must-not-run").exists());
@@ -442,20 +442,20 @@ fn launch_reviews_non_utf8_cwd_losslessly_and_refuses_executable_drift() {
 #[test]
 fn setup_bind_failure_keeps_the_registration_and_reports_it() {
     let f = Fixture::new();
-    let folder = f.pick(OpenMwPick::Installation, f.morrowind(), "Morrowind");
-    ok(f.state.openmw_register(&folder));
-    let scope = serde_json::to_value(ok(f.state.openmw_status())).unwrap();
+    let folder = f.pick(GamePick::Installation, f.morrowind(), "Morrowind");
+    ok(f.state.register_config_installation(&folder));
+    let scope = serde_json::to_value(ok(f.state.config_status())).unwrap();
     let installation = scope["installationId"].as_str().unwrap().to_owned();
 
     // The desktop setup applies the registration before the config review, so
     // a refused config leaves exactly the registered, unbound installation.
     let missing = f.dir.path().join("missing").join("openmw.cfg");
-    let config = f.pick(OpenMwPick::Config, missing, "openmw.cfg");
+    let config = f.pick(GamePick::Config, missing, "openmw.cfg");
     refusal(
-        f.state.openmw_bind_preview(&installation, &config),
+        f.state.review_config_bind(&installation, &config),
         Code::TargetUnavailable,
     );
-    let scope = serde_json::to_value(ok(f.state.openmw_status())).unwrap();
+    let scope = serde_json::to_value(ok(f.state.config_status())).unwrap();
     assert_eq!(scope["installationId"], installation);
     assert!(scope["configLabel"].is_null());
     let listed: Vec<ListedInstallation> = ok(f.state.dispatch(Request::list_installations()));
@@ -463,10 +463,10 @@ fn setup_bind_failure_keeps_the_registration_and_reports_it() {
     assert_eq!(listed[0].id, installation);
 
     // The retry completes the binding without registering again.
-    let config = f.pick(OpenMwPick::Config, f.config(), "openmw.cfg");
-    let review = ok(f.state.openmw_bind_preview(&installation, &config));
-    ok(f.state.openmw_bind_apply(&review.plan_id));
-    let scope = serde_json::to_value(ok(f.state.openmw_status())).unwrap();
+    let config = f.pick(GamePick::Config, f.config(), "openmw.cfg");
+    let review = ok(f.state.review_config_bind(&installation, &config));
+    ok(f.state.apply_config_bind(&review.plan_id));
+    let scope = serde_json::to_value(ok(f.state.config_status())).unwrap();
     assert_eq!(scope["configLabel"], "openmw.cfg");
 }
 
@@ -479,13 +479,13 @@ fn combined_play_consumes_both_reviews_and_rechecks_the_executable() {
     f.seed_binding(&installation, &config);
     let executable = f.dir.path().join("engine");
     fake_program(&executable, b"#!/bin/sh\nexit 0\n");
-    let pick = f.pick(OpenMwPick::Program, executable.clone(), "engine");
-    let project = ok(f.state.openmw_project_preview(&installation, &profile));
-    let launch = ok(f.state.openmw_launch_preview(&installation, Some(&pick)));
+    let pick = f.pick(GamePick::Program, executable.clone(), "engine");
+    let project = ok(f.state.review_config_project(&installation, &profile));
+    let launch = ok(f.state.review_external_launch(&installation, Some(&pick)));
 
     fake_program(&executable, b"#!/bin/sh\n: > must-not-run\n");
     refusal(
-        f.state.openmw_play_apply(&project.plan_id, &launch.plan_id),
+        f.state.apply_external_play(&project.plan_id, &launch.plan_id),
         Code::StalePlan,
     );
     assert_eq!(fs::read(&config).unwrap(), ORIGINAL);
@@ -493,7 +493,7 @@ fn combined_play_consumes_both_reviews_and_rechecks_the_executable() {
 
     // One Apply consumes both reviews, even when it refuses.
     refusal(
-        f.state.openmw_play_apply(&project.plan_id, &launch.plan_id),
+        f.state.apply_external_play(&project.plan_id, &launch.plan_id),
         Code::StalePlan,
     );
 }
@@ -509,12 +509,12 @@ fn a_remembered_program_is_reused_by_launch_preview() {
     fake_program(&executable, b"#!/bin/sh\nexit 0\n");
 
     // The pick itself is remembered, before any review exists.
-    let pick = f.pick(OpenMwPick::Program, executable.clone(), "engine");
-    let scope = serde_json::to_value(ok(f.state.openmw_status())).unwrap();
+    let pick = f.pick(GamePick::Program, executable.clone(), "engine");
+    let scope = serde_json::to_value(ok(f.state.config_status())).unwrap();
     assert_eq!(scope["programLabel"], "engine");
 
-    let reviewed = ok(f.state.openmw_launch_preview(&installation, Some(&pick)));
-    let reused = ok(f.state.openmw_launch_preview(&installation, None));
+    let reviewed = ok(f.state.review_external_launch(&installation, Some(&pick)));
+    let reused = ok(f.state.review_external_launch(&installation, None));
     assert_eq!(
         serde_json::to_value(&reused).unwrap(),
         json!({
@@ -527,17 +527,17 @@ fn a_remembered_program_is_reused_by_launch_preview() {
 
     // Reuse is refused, and the memory cleared, once the file is replaced.
     fake_program(&executable, b"#!/bin/sh\nexit 1\n");
-    match f.state.openmw_launch_preview(&installation, None) {
+    match f.state.review_external_launch(&installation, None) {
         Envelope::Error { error } => assert_eq!(error.code, Code::MissingPrerequisite),
         Envelope::Ok { .. } => panic!("a replaced program must not be reviewed"),
     }
-    let scope = serde_json::to_value(ok(f.state.openmw_status())).unwrap();
+    let scope = serde_json::to_value(ok(f.state.config_status())).unwrap();
     assert!(scope["programLabel"].is_null());
 }
 
 #[test]
 fn combined_play_uncertain_write_reports_a_generic_remedy() {
-    let error = openmw_play_error(OpenMwPlayError::Uncertain {
+    let error = external_play_error(ExternalPlayError::Uncertain {
         retained_path: PathBuf::from("/native/private/openmw.cfg"),
     });
     assert_eq!(error.code, Code::Io);
