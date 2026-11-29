@@ -195,6 +195,18 @@ enum ConfigWriteVerdict {
     Conflict,
 }
 
+/// What the confirmed rows and the live files say about a cut Restore.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RestoreGate {
+    /// No interrupted Restore: the confirmed rows are an active baseline.
+    Clear,
+    /// The original is live and the displaced output was proven and settled.
+    Settled,
+    /// The original is live but its displaced output is missing or altered, so
+    /// the rows are neither an active baseline nor a completed Restore.
+    Unproven,
+}
+
 /// Classify one unfinished write from its own recorded identities. Unowned
 /// bytes, a changed parent and drift are all conflicts: nothing is adopted. A
 /// pre-stage intent row has no observed output yet, so only the original can
@@ -744,7 +756,9 @@ impl Workspace {
         &mut self,
         request: ConfigProjectRequest,
     ) -> Result<ConfigProjectPreview, ConfigError> {
-        let _ = self.config_write_gate(request.installation_id)?;
+        if self.config_write_gate(request.installation_id)? == RestoreGate::Unproven {
+            return Err(conflict());
+        }
         let installation = self
             .journal
             .installation(request.installation_id)
@@ -808,7 +822,9 @@ impl Workspace {
         &mut self,
         preview: ConfigProjectPreview,
     ) -> Result<ConfigApplied, ConfigError> {
-        let _ = self.config_write_gate(preview.request.installation_id)?;
+        if self.config_write_gate(preview.request.installation_id)? == RestoreGate::Unproven {
+            return Err(conflict());
+        }
         // A projection is stale when the installation or its config
         // association moved since the review, even if the old config still
         // exists and renders the same bytes.
@@ -914,9 +930,11 @@ impl Workspace {
     /// Settle this installation's pending writes and refuse when any of them is
     /// an unprovable conflict. Preference and restore both pass through here.
     ///
-    /// Returns true when the gate settled an interrupted Restore, whose rows the
-    /// caller must treat as already restored rather than as an active baseline.
-    fn config_write_gate(&mut self, installation_id: u64) -> Result<bool, ConfigError> {
+    /// `Settled` means the interrupted Restore's rows are already restored, not
+    /// an active baseline; `Unproven` means the original is live but its
+    /// displaced output cannot be proven, so a projection must refuse rather
+    /// than move that original under the old row.
+    fn config_write_gate(&mut self, installation_id: u64) -> Result<RestoreGate, ConfigError> {
         let records = self
             .journal
             .config_writes(installation_id)
@@ -946,7 +964,10 @@ impl Workspace {
     /// live. Detect that exact pair and settle the rows through the same ACK a
     /// completed Restore uses; otherwise a new projection would record the live
     /// original again and move it away from the first baseline's sibling.
-    fn settle_interrupted_restore(&mut self, installation_id: u64) -> Result<bool, ConfigError> {
+    fn settle_interrupted_restore(
+        &mut self,
+        installation_id: u64,
+    ) -> Result<RestoreGate, ConfigError> {
         let records = self
             .journal
             .config_writes(installation_id)
@@ -958,36 +979,39 @@ impl Workspace {
         let (Some(baseline), Some(current)) =
             (confirmed.first().copied(), confirmed.last().copied())
         else {
-            return Ok(false);
+            return Ok(RestoreGate::Clear);
         };
         if baseline.destination != current.destination {
-            return Ok(false);
+            return Ok(RestoreGate::Clear);
         }
         let (Some(original), Some(displaced)) = (
             baseline.original.as_ref(),
             baseline.retained_path.as_deref(),
         ) else {
-            return Ok(false);
+            return Ok(RestoreGate::Clear);
         };
         let Some(parent) = current.destination.parent() else {
-            return Ok(false);
+            return Ok(RestoreGate::Clear);
         };
         if checked_directory_chain(parent).is_err()
             || !effects::directory_identity(parent).is_ok_and(|identity| {
                 identity == baseline.parent_identity && identity == current.parent_identity
             })
         {
-            return Ok(false);
+            return Ok(RestoreGate::Clear);
         }
         // Both halves of the exchange must be the recorded objects: the live
         // original's own inode, and the exact output displaced to the baseline
-        // sibling. A same-byte replacement proves nothing and stays a conflict.
+        // sibling. A same-byte replacement proves nothing and stays unproven.
         let live_is_original = effects::observe_external_file(&current.destination)
             .is_ok_and(|live| records_document(original, &live));
+        if !live_is_original {
+            return Ok(RestoreGate::Clear);
+        }
         let displaced_is_output = effects::observe_external_file(displaced)
             .is_ok_and(|observed| records_document(&current.output, &observed));
-        if !live_is_original || !displaced_is_output {
-            return Ok(false);
+        if !displaced_is_output {
+            return Ok(RestoreGate::Unproven);
         }
 
         self.settle_config_restored(installation_id)
@@ -995,7 +1019,7 @@ impl Workspace {
                 retained_path: displaced.to_owned(),
             })?;
         let _ = fs::remove_file(displaced);
-        Ok(true)
+        Ok(RestoreGate::Settled)
     }
 
     /// Restore the first committed baseline when the live document is still
@@ -1007,7 +1031,7 @@ impl Workspace {
     /// one transaction, so a cut before ACK leaves a retryable original-live
     /// shape rather than a partial generation list.
     pub fn config_restore(&mut self, installation_id: u64) -> Result<(), ConfigError> {
-        if self.config_write_gate(installation_id)? {
+        if self.config_write_gate(installation_id)? == RestoreGate::Settled {
             return Ok(());
         }
         let records = self

@@ -369,6 +369,59 @@ fn projection_after_a_crash_before_ack_settles_the_baseline_first() {
 }
 
 #[test]
+fn projections_refuse_an_unproven_displaced_output_without_moving_the_original() {
+    for missing in [true, false] {
+        cut_child();
+        let mut project = Project::new();
+        let original = evidence(&project.destination, BASELINE);
+        let applied = project.apply(FIRST).unwrap();
+        // A review taken while the baseline is still provable; apply must
+        // refuse on the recovery gate before it judges this stale.
+        let reviewed = project.preview(SECOND);
+        project.cut(
+            "projections_refuse_an_unproven_displaced_output_without_moving_the_original",
+            "after_restore_exchange",
+            FIRST,
+        );
+
+        // The cut left the recorded original live and the displaced output at
+        // the baseline sibling; remove or alter that proof.
+        let displaced = applied.retained_path.clone();
+        assert_bytes(&project.destination, BASELINE);
+        assert_bytes(&displaced, &project.output(FIRST));
+        let damaged: &[u8] = b"altered displaced output";
+        if missing {
+            fs::remove_file(&displaced).unwrap();
+        } else {
+            fs::write(&displaced, damaged).unwrap();
+        }
+
+        let preview = project
+            .fixture
+            .workspace
+            .config_project_preview(project.request(SECOND));
+        assert_eq!(preview.unwrap_err(), CONFLICT, "missing={missing}");
+        let applied_again = project.fixture.workspace.config_project_apply(reviewed);
+        assert_eq!(applied_again, Err(CONFLICT), "missing={missing}");
+
+        // Neither entry point moved the original or recorded a new intent.
+        assert_eq!(evidence(&project.destination, BASELINE), original);
+        if missing {
+            assert!(!displaced.exists());
+        } else {
+            assert_bytes(&displaced, damaged);
+        }
+        let records = project.records();
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].state, ConfigWriteState::Confirmed);
+        assert_eq!(
+            records[0].retained_path.as_deref(),
+            Some(displaced.as_path())
+        );
+    }
+}
+
+#[test]
 fn a_projection_whose_restore_ack_fails_publishes_nothing() {
     cut_child();
     let mut project = Project::new();
