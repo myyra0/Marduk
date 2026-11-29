@@ -170,6 +170,14 @@ fn cleanup_preview_parents(app: &Path, plan: PlanId, binding: &InstallationBindi
 }
 
 impl Workspace {
+    #[cfg(target_os = "linux")]
+    fn cleanup_restored_preview_parents(
+        &mut self,
+        _deploy: OperationId,
+        _binding: &InstallationBinding,
+    ) {
+    }
+
     pub(crate) fn status(&mut self) -> Result<WorkspaceStatus, WireError> {
         let selected = self.journal.selected_installation().map_err(deploy_error)?;
         self.status_from(selected)
@@ -662,6 +670,8 @@ impl Workspace {
         ) {
             Ok(status) => {
                 if status.phase == Phase::Completed {
+                    #[cfg(target_os = "linux")]
+                    self.cleanup_restored_preview_parents(record.deploy, &binding);
                     self.clear_marker(&binding)?;
                     feed.emit(StepEvent::terminal(&status).expect("completed restore"));
                 }

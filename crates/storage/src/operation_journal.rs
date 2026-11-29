@@ -33,8 +33,10 @@ use rusqlite::{
 use sha2::{Digest, Sha256};
 
 mod file_edits;
+mod preview_parents;
 mod save_changes;
 pub use file_edits::{FileEdit, FileEditBinding};
+pub use preview_parents::PreviewParent;
 pub use save_changes::{
     SaveChangeKind, SaveError, SaveOutcome, SaveOutcomeReason, SaveOutcomeStatus, SavePlanStep,
     validate_save_plan,
