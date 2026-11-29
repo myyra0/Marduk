@@ -13,7 +13,8 @@ use marduk_workspace::{
     ProfileTransferPreview, ProfileTransferPreviewRequest, ProfileView, Progress, Purpose,
     OpenMwConfigBindPreview, OpenMwConfigBindRequest, OpenMwConfigBoundProjectRequest,
     OpenMwConfigCounts, OpenMwConfigError, OpenMwConfigProjectPreview, OpenMwLaunchPreview,
-    OpenMwLaunchRequest,
+    OpenMwLaunchRequest, OpenMwProgram,
+    openmw_program_identity,
     ReconfigurePreview, ReconfigureResult, RemovedProfile, Request, RestoreResult,
     SaveChangeApplied, SaveChangeApplyRequest,
     SaveChangePreview, SaveChangePreviewRequest, SaveEntriesRequest, SaveEntriesView,
@@ -174,6 +175,14 @@ impl DesktopState {
             return Err(WireError::new(Code::Storage));
         };
         workspace.remember_selection(purpose, path)
+    }
+
+    /// Keep the picked engine for later Play presses. A file that cannot be
+    /// fingerprinted is not remembered; the launch preview refuses it instead.
+    fn remember_openmw_program(&self, program: OpenMwProgram) {
+        if let Ok(mut reviews) = self.openmw_reviews.lock() {
+            reviews.program = Some(program);
+        }
     }
 }
 
@@ -913,6 +922,7 @@ pub struct OpenMwStatusDto {
     installation_id: Option<String>,
     profile_id: Option<String>,
     config_label: Option<String>,
+    program_label: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -991,6 +1001,9 @@ struct OpenMwReviews {
     bind: Option<OpenMwBindPlan>,
     project: Option<OpenMwProjectPlan>,
     launch: Option<OpenMwLaunchPlan>,
+    /// The engine the user picked or last reviewed. Process-local, like the
+    /// reviews; `None` means Play must ask for a program.
+    program: Option<OpenMwProgram>,
 }
 
 impl OpenMwReviews {
@@ -1211,12 +1224,16 @@ impl DesktopState {
     }
 
     fn openmw_status(&self) -> Envelope<OpenMwStatusDto> {
-        self.openmw(|workspace, _| {
+        self.openmw(|workspace, reviews| {
             let scope = workspace.openmw_scope()?;
             Ok(OpenMwStatusDto {
                 installation_id: scope.installation_id.map(|id| id.to_string()),
                 profile_id: scope.profile_id.map(|id| id.to_string()),
                 config_label: scope.config_label,
+                program_label: reviews
+                    .program
+                    .as_ref()
+                    .map(|program| label(program.path())),
             })
         })
     }
@@ -1329,29 +1346,51 @@ impl DesktopState {
     fn openmw_launch_preview(
         &self,
         installation_id: &str,
-        selection_id: &str,
+        selection_id: Option<&str>,
     ) -> Envelope<OpenMwLaunchReviewDto> {
         let installation = match parse_openmw_id(installation_id) {
             Ok(id) => id,
             Err(error) => return Envelope::error(error),
         };
-        let selection = match SelectionId::parse(selection_id) {
-            Ok(selection) => selection,
-            Err(error) => return Envelope::error(error),
+        let selection = match selection_id {
+            Some(value) => match SelectionId::parse(value) {
+                Ok(selection) => Some(selection),
+                Err(error) => return Envelope::error(error),
+            },
+            None => None,
         };
         self.openmw(|workspace, reviews| {
             if selected_openmw(workspace)? != installation {
                 return Err(WireError::new(Code::StalePlan));
             }
-            // The program pick is consumed by its review, so another Play
-            // needs another pick.
-            let executable = workspace.take_openmw_program(selection)?;
+            let executable = match selection {
+                // The pick handle is consumed by its review.
+                Some(selection) => workspace.take_openmw_program(selection)?,
+                None => {
+                    let Some(program) = reviews.program.clone() else {
+                        return Err(WireError::new(Code::MissingPrerequisite));
+                    };
+                    // A replaced engine is not the reviewed one; make the user
+                    // pick it again instead of starting a different file.
+                    if !workspace.openmw_program_current(&program) {
+                        reviews.program = None;
+                        return Err(WireError::with_message(
+                            Code::MissingPrerequisite,
+                            "the remembered OpenMW program changed; choose it again",
+                        ));
+                    }
+                    program.path().to_owned()
+                }
+            };
             let review = workspace
                 .openmw_launch_preview(OpenMwLaunchRequest {
                     installation_id: installation,
                     executable,
                 })
                 .map_err(|code| WireError::new(code))?;
+            // Remember the engine that was actually reviewed, so a later Play
+            // reuses it without a picker.
+            reviews.program = Some(review.program());
             let (argv, cwd, encoding) = launch_payload(&review);
             let plan_id = reviews.push_launch(installation, review);
             Ok(OpenMwLaunchReviewDto {
@@ -1390,11 +1429,21 @@ fn finish_openmw_pick(
         Picked::Failed(code) => return Envelope::error(WireError::new(code)),
     };
     let selected_label = label(&path);
+    let program = if matches!(kind, OpenMwPick::Program) {
+        openmw_program_identity(&path).ok()
+    } else {
+        None
+    };
     match state.remember(kind.purpose(), path) {
-        Ok(selection_id) => Envelope::ok(Some(SelectionDto {
-            selection_id: selection_id.to_string(),
-            label: selected_label,
-        })),
+        Ok(selection_id) => {
+            if let Some(program) = program {
+                state.remember_openmw_program(program);
+            }
+            Envelope::ok(Some(SelectionDto {
+                selection_id: selection_id.to_string(),
+                label: selected_label,
+            }))
+        }
         Err(error) => Envelope::error(error),
     }
 }
@@ -1458,10 +1507,10 @@ pub fn openmw_project_apply(plan_id: String, state: State<'_, DesktopState>) -> 
 #[tauri::command(async)]
 pub fn openmw_launch_preview(
     installation_id: String,
-    selection_id: String,
+    selection_id: Option<String>,
     state: State<'_, DesktopState>,
 ) -> Envelope<OpenMwLaunchReviewDto> {
-    state.openmw_launch_preview(&installation_id, &selection_id)
+    state.openmw_launch_preview(&installation_id, selection_id.as_deref())
 }
 
 #[tauri::command(async)]

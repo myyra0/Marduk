@@ -406,7 +406,10 @@ export interface WorkspaceTransport {
   openmwBindApply?(planId: Id): Promise<Envelope<null>>;
   openmwProjectPreview?(installationId: Id, profileId: Id): Promise<Envelope<OpenMwProjectReview>>;
   openmwProjectApply?(planId: Id): Promise<Envelope<OpenMwCounts>>;
-  openmwLaunchPreview?(installationId: Id, selectionId: Id): Promise<Envelope<OpenMwLaunchReview>>;
+  openmwLaunchPreview?(
+    installationId: Id,
+    selectionId?: Id,
+  ): Promise<Envelope<OpenMwLaunchReview>>;
   openmwLaunchApply?(planId: Id): Promise<Envelope<OpenMwStarted>>;
   /**
    * Reconfiguration seam: review one exact destination and apply only the
@@ -720,7 +723,7 @@ export function createTauriTransport(
     openmwLaunchPreview: (installationId, selectionId) =>
       request(
         'openmw_launch_preview',
-        { installationId, selectionId },
+        selectionId === undefined ? { installationId } : { installationId, selectionId },
         parseOpenMwLaunchReview,
       ),
     openmwLaunchApply: (planId) =>

@@ -42,6 +42,42 @@ impl OpenMwLaunchPreview {
     pub fn environment(&self) -> &[(OsString, OsString)] {
         &[]
     }
+
+    /// The reviewed engine, for desktop state to remember between Play presses.
+    pub fn program(&self) -> OpenMwProgram {
+        OpenMwProgram {
+            path: self.executable.clone(),
+            identity: self.executable_identity,
+            len: self.executable_len,
+            sha256: self.executable_sha256,
+        }
+    }
+}
+
+/// An engine path with the native evidence recorded when it was picked or
+/// reviewed. Desktop state keeps it for the process lifetime so a later Play
+/// skips the picker; reuse rechecks the evidence first.
+#[derive(Clone, Debug)]
+pub struct OpenMwProgram {
+    path: PathBuf,
+    identity: NativeIdentity,
+    len: u64,
+    sha256: [u8; 32],
+}
+
+impl OpenMwProgram {
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    fn from_fingerprint(path: PathBuf, fingerprint: Fingerprint) -> Self {
+        Self {
+            path,
+            identity: fingerprint.identity,
+            len: fingerprint.len,
+            sha256: fingerprint.sha256,
+        }
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -79,7 +115,30 @@ fn stale() -> Code {
     Code::StalePlan
 }
 
+/// Observe a picked engine without spawning it. A path that cannot be
+/// fingerprinted is not remembered; the launch preview still refuses it later.
+pub fn openmw_program_identity(path: &Path) -> Result<OpenMwProgram, Code> {
+    let fingerprint = executable_fingerprint(path)?;
+    Ok(OpenMwProgram::from_fingerprint(
+        path.to_owned(),
+        fingerprint,
+    ))
+}
+
 impl Workspace {
+    /// True when the remembered engine is still exactly the file that was
+    /// picked or reviewed.
+    pub fn openmw_program_current(&self, program: &OpenMwProgram) -> bool {
+        match executable_fingerprint(&program.path) {
+            Ok(fingerprint) => {
+                fingerprint.identity == program.identity
+                    && fingerprint.len == program.len
+                    && fingerprint.sha256 == program.sha256
+            }
+            Err(_) => false,
+        }
+    }
+
     pub fn openmw_launch_preview(
         &mut self,
         request: OpenMwLaunchRequest,

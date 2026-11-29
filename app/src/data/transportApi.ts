@@ -1009,7 +1009,7 @@ export function createTransportApi(transport: WorkspaceTransport): TransportWork
       return resultOf(await apply(planId), 'write profile config');
     },
 
-    async openmwLaunchPreview(installationId: string, selectionId: string) {
+    async openmwLaunchPreview(installationId: string, selectionId?: string) {
       const preview = transport.openmwLaunchPreview;
       if (preview === undefined) {
         return unsupported('OpenMW launch');

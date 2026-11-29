@@ -66,7 +66,10 @@ pub use openmw_config::{
     OpenMwConfigPreviewRequest, OpenMwConfigProjectPreview, OpenMwConfigToken,
 };
 pub use openmw_desktop::OpenMwScope;
-pub use openmw_launch::{OpenMwLaunchPreview, OpenMwLaunchRequest, OpenMwLaunchStarted};
+pub use openmw_launch::{
+    OpenMwLaunchPreview, OpenMwLaunchRequest, OpenMwLaunchStarted, OpenMwProgram,
+    openmw_program_identity,
+};
 pub use outputs::{
     OutputConflictChoice, OutputEntry, OutputPromoteTarget, OutputPromoted, OutputPromotionFile,
     OutputPromotionPreview, OutputView,

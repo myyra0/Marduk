@@ -8,7 +8,13 @@ import { createStubTransport } from '../../test/fixtureTransport';
 import { createTauriTransport, type InvokeFn } from '../../transport/client';
 import { SettingsDialog } from './SettingsDialog';
 
-const scope = { installationId: '101', profileId: '102', configLabel: null };
+const empty = {
+  installationId: null,
+  profileId: null,
+  configLabel: null,
+  programLabel: null,
+};
+const scope = { installationId: '101', profileId: '102', configLabel: null, programLabel: null };
 const bound = { ...scope, configLabel: 'openmw.cfg' };
 const counts = { data: 3, content: 5, groundcover: 2, fallbackArchives: 4 };
 const cwd = '/test/a config directory';
@@ -17,6 +23,12 @@ const argv = ['/test/OpenMW ; &', '--replace', 'config', '--config', cwd];
 type Reply = { ok: true; result: unknown } | { ok: false; error: { code: string; message?: string } };
 const ok = (result: unknown): Reply => ({ ok: true, result });
 type Call = [command: string, args?: Record<string, unknown>];
+type Status = {
+  installationId: string | null;
+  profileId: string | null;
+  configLabel: string | null;
+  programLabel: string | null;
+};
 
 async function openSettings(invoke: InvokeFn) {
   const user = userEvent.setup();
@@ -40,13 +52,15 @@ async function openSettings(invoke: InvokeFn) {
   return { user, group, button };
 }
 
-function native(respond: (command: string) => Reply | Promise<Reply>) {
+function native(
+  respond: (command: string, args: Record<string, unknown> | undefined) => Reply | Promise<Reply>,
+) {
   const calls: Call[] = [];
   return {
     calls,
     invoke: (async (command, args) => {
       calls.push(args === undefined ? [command] : [command, args]);
-      return respond(command);
+      return respond(command, args);
     }) satisfies InvokeFn,
   };
 }
@@ -57,10 +71,13 @@ function reply(table: Record<string, Reply>, command: string): Reply {
   return result;
 }
 
+/** The command stream without the status reads that bracket each flow. */
+function payloads(calls: Call[]): Call[] {
+  return calls.filter(([command]) => command !== 'openmw_status');
+}
+
 const add = 'Add Morrowind (OpenMW)';
-const chooseConfig = 'Choose openmw.cfg';
-const writeConfig = 'Write profile config';
-const chooseProgram = 'Choose OpenMW program';
+const changeConfig = 'Change openmw.cfg';
 const play = 'Play';
 
 function review(name: string) {
@@ -68,47 +85,139 @@ function review(name: string) {
 }
 
 describe('OpenMW Settings', () => {
-  it('disables dependent operations until the selected installation is registered', async () => {
-    const { calls, invoke } = native((command) =>
-      reply({ openmw_status: ok({ installationId: null, profileId: null, configLabel: null }) }, command),
-    );
+  it('offers only Add until the selected installation is registered', async () => {
+    const { calls, invoke } = native(() => ok(empty));
     const { button, group } = await openSettings(invoke);
     expect(await group().findByText('No OpenMW installation selected.')).toBeInTheDocument();
     expect(button(add)).toBeEnabled();
-    for (const name of [chooseConfig, writeConfig, chooseProgram, play]) {
-      expect(button(name)).toBeDisabled();
+    for (const name of [changeConfig, play]) {
+      expect(group().queryByRole('button', { name })).not.toBeInTheDocument();
     }
     expect(group().queryByRole('textbox')).not.toBeInTheDocument();
     expect(calls).toEqual([['openmw_status']]);
   });
 
-  it('registers only the opaque native folder pick and only after Apply', async () => {
+  it('composes the folder pick, the config pick and one review into one Apply', async () => {
+    let registered = false;
+    let bound = false;
+    const { calls, invoke } = native((command) => {
+      if (command === 'openmw_register') registered = true;
+      if (command === 'openmw_bind_apply') bound = true;
+      const status: Status = registered ? { ...scope, configLabel: bound ? 'openmw.cfg' : null } : empty;
+      return reply({
+        openmw_status: ok(status),
+        pick_openmw_installation: ok({ selectionId: '81', label: 'Morrowind folder' }),
+        pick_openmw_config: ok({ selectionId: '82', label: 'openmw.cfg' }),
+        openmw_register: ok(null),
+        openmw_bind_preview: ok({ planId: '83', label: 'openmw.cfg', bytes: 37 }),
+        openmw_bind_apply: ok(null),
+      }, command);
+    });
+    const { user, group, button } = await openSettings(invoke);
+    await group().findByText('No OpenMW installation selected.');
+
+    await user.click(button(add));
+    const setup = review('OpenMW setup review');
+    expect(await setup.findByText('Morrowind folder')).toBeInTheDocument();
+    expect(setup.getByText('openmw.cfg')).toBeInTheDocument();
+    expect(payloads(calls)).toEqual([
+      ['pick_openmw_installation'],
+      ['pick_openmw_config'],
+    ]);
+
+    await user.click(setup.getByRole('button', { name: 'Apply' }));
+    expect(
+      await group().findByText('Registered Morrowind (OpenMW) and bound openmw.cfg.'),
+    ).toBeInTheDocument();
+    expect(group().queryByRole('region', { name: 'OpenMW setup review' })).not.toBeInTheDocument();
+    expect(group().getByText('Bound config: openmw.cfg')).toBeInTheDocument();
+    expect(button(play)).toBeEnabled();
+    expect(payloads(calls)).toEqual([
+      ['pick_openmw_installation'],
+      ['pick_openmw_config'],
+      ['openmw_register', { selectionId: '81' }],
+      ['openmw_bind_preview', { installationId: '101', selectionId: '82' }],
+      ['openmw_bind_apply', { planId: '83' }],
+    ]);
+  });
+
+  it('reports a binding failure after registration without losing the installation', async () => {
     let registered = false;
     const { calls, invoke } = native((command) => {
       if (command === 'openmw_register') registered = true;
       return reply({
-        openmw_status: ok(registered ? scope : { installationId: null, profileId: null, configLabel: null }),
+        openmw_status: ok(registered ? scope : empty),
         pick_openmw_installation: ok({ selectionId: '81', label: 'Morrowind folder' }),
+        pick_openmw_config: ok({ selectionId: '82', label: 'openmw.cfg' }),
         openmw_register: ok(null),
+        openmw_bind_preview: { ok: false, error: { code: 'TargetUnavailable' } },
       }, command);
     });
     const { user, group, button } = await openSettings(invoke);
     await group().findByText('No OpenMW installation selected.');
     await user.click(button(add));
-    const panel = review('OpenMW registration review');
-    expect(panel.getByText('Morrowind folder')).toBeInTheDocument();
-    expect(calls).toEqual([['openmw_status'], ['pick_openmw_installation']]);
-    await user.click(panel.getByRole('button', { name: 'Apply' }));
-    expect(await group().findByText('No openmw.cfg bound.')).toBeInTheDocument();
-    expect(calls).toEqual([
-      ['openmw_status'],
+    const first = review('OpenMW setup review');
+    expect(await first.findByText('Morrowind folder')).toBeInTheDocument();
+    await user.click(first.getByRole('button', { name: 'Apply' }));
+
+    const alert = await group().findByRole('alert');
+    expect(alert).toHaveTextContent(
+      'Installation registered, but the config was not bound.',
+    );
+    expect(alert).toHaveTextContent('TargetUnavailable');
+    expect(group().getByText('No openmw.cfg bound.')).toBeInTheDocument();
+    expect(group().getByRole('button', { name: changeConfig })).toBeEnabled();
+    expect(group().getByRole('button', { name: play })).toBeDisabled();
+    expect(payloads(calls)).toEqual([
       ['pick_openmw_installation'],
+      ['pick_openmw_config'],
       ['openmw_register', { selectionId: '81' }],
-      ['openmw_status'],
+      ['openmw_bind_preview', { installationId: '101', selectionId: '82' }],
     ]);
   });
 
-  it('reviews the config label and byte count before binding an opaque plan', async () => {
+  it('cancels an add without registering when either picker is cancelled', async () => {
+    const { calls, invoke } = native((command) =>
+      reply({
+        openmw_status: ok(empty),
+        pick_openmw_installation: ok({ selectionId: '81', label: 'Morrowind folder' }),
+        pick_openmw_config: ok(null),
+      }, command),
+    );
+    const { user, group } = await openSettings(invoke);
+    await group().findByText('No OpenMW installation selected.');
+    await user.click(group().getByRole('button', { name: add }));
+    expect(
+      await group().findByText('Selection cancelled. Nothing was registered.'),
+    ).toBeInTheDocument();
+    expect(group().queryByRole('region', { name: 'OpenMW setup review' })).not.toBeInTheDocument();
+    expect(payloads(calls)).toEqual([
+      ['pick_openmw_installation'],
+      ['pick_openmw_config'],
+    ]);
+  });
+
+  it('clears the setup review on Cancel without a request', async () => {
+    const { calls, invoke } = native((command) =>
+      reply({
+        openmw_status: ok(empty),
+        pick_openmw_installation: ok({ selectionId: '81', label: 'Morrowind folder' }),
+        pick_openmw_config: ok({ selectionId: '82', label: 'openmw.cfg' }),
+      }, command),
+    );
+    const { user, group } = await openSettings(invoke);
+    await group().findByText('No OpenMW installation selected.');
+    await user.click(group().getByRole('button', { name: add }));
+    const setup = review('OpenMW setup review');
+    await user.click(await setup.findByRole('button', { name: 'Cancel' }));
+    expect(group().queryByRole('region', { name: 'OpenMW setup review' })).not.toBeInTheDocument();
+    expect(payloads(calls)).toEqual([
+      ['pick_openmw_installation'],
+      ['pick_openmw_config'],
+    ]);
+  });
+
+  it('rebinds a changed config through the picker and its review', async () => {
     let applied = false;
     const { calls, invoke } = native((command) => {
       if (command === 'openmw_bind_apply') applied = true;
@@ -121,129 +230,210 @@ describe('OpenMW Settings', () => {
     });
     const { user, group, button } = await openSettings(invoke);
     await group().findByText('No openmw.cfg bound.');
-    expect(button(chooseConfig)).toBeEnabled();
-    expect(button(writeConfig)).toBeDisabled();
-    expect(button(play)).toBeDisabled();
-    await user.click(button(chooseConfig));
+    await user.click(button(changeConfig));
     const panel = review('OpenMW config binding review');
-    expect(panel.getByText('openmw.cfg')).toBeInTheDocument();
+    expect(await panel.findByText('openmw.cfg')).toBeInTheDocument();
     expect(panel.getByText('37 bytes')).toBeInTheDocument();
-    expect(calls).toEqual([
-      ['openmw_status'],
+    await user.click(panel.getByRole('button', { name: 'Apply' }));
+    expect(await group().findByText('Bound openmw.cfg.')).toBeInTheDocument();
+    expect(group().getByText('Bound config: openmw.cfg')).toBeInTheDocument();
+    expect(payloads(calls)).toEqual([
       ['pick_openmw_config'],
       ['openmw_bind_preview', { installationId: '101', selectionId: '82' }],
+      ['openmw_bind_apply', { planId: '83' }],
     ]);
-    await user.click(panel.getByRole('button', { name: 'Apply' }));
-    expect(await group().findByText('Bound config: openmw.cfg')).toBeInTheDocument();
-    expect(button(writeConfig)).toBeEnabled();
-    expect(calls.slice(3)).toEqual([['openmw_bind_apply', { planId: '83' }], ['openmw_status']]);
   });
 
-  it('does not preview or bind a cancelled native file pick', async () => {
+  it('does not bind a cancelled config pick', async () => {
     const { calls, invoke } = native((command) =>
-      reply({ openmw_status: ok(scope), pick_openmw_config: ok(null) }, command),
+      reply({ openmw_status: ok(bound), pick_openmw_config: ok(null) }, command),
     );
     const { user, group, button } = await openSettings(invoke);
-    await group().findByText('No openmw.cfg bound.');
-    await user.click(button(chooseConfig));
-    expect(button(chooseConfig)).toBeEnabled();
-    expect(button(writeConfig)).toBeDisabled();
-    expect(group().queryByRole('button', { name: 'Apply' })).not.toBeInTheDocument();
-    expect(calls).toEqual([['openmw_status'], ['pick_openmw_config']]);
-  });
-
-  it('projects only the selected profile and never applies a cancelled review', async () => {
-    const { calls, invoke } = native((command) => reply({
-      openmw_status: ok(bound),
-      openmw_project_preview: ok({ planId: '84', counts }),
-      openmw_project_apply: ok(counts),
-    }, command));
-    const { user, group, button } = await openSettings(invoke);
     await group().findByText('Bound config: openmw.cfg');
-    await user.click(button(writeConfig));
-    const panel = review('OpenMW profile config review');
-    for (const line of ['Data: 3', 'Content: 5', 'Groundcover: 2', 'Fallback archives: 4']) {
-      expect(panel.getByText(line)).toBeInTheDocument();
-    }
-    const preview = ['openmw_project_preview', { installationId: '101', profileId: '102' }];
-    expect(calls).toEqual([['openmw_status'], preview]);
-    await user.click(panel.getByRole('button', { name: 'Cancel' }));
+    await user.click(button(changeConfig));
+    expect(
+      await group().findByText('Selection cancelled. Nothing was bound.'),
+    ).toBeInTheDocument();
     expect(group().queryByRole('button', { name: 'Apply' })).not.toBeInTheDocument();
-    expect(calls).toEqual([['openmw_status'], preview]);
-    await user.click(button(writeConfig));
-    await user.click(review('OpenMW profile config review').getByRole('button', { name: 'Apply' }));
-    expect(await group().findByText('Profile config written.')).toBeInTheDocument();
-    expect(calls).toEqual([
-      ['openmw_status'], preview, preview, ['openmw_project_apply', { planId: '84' }],
-    ]);
+    expect(payloads(calls)).toEqual([['pick_openmw_config']]);
   });
 
-  it('disables writes without a selected profile even when config is bound', async () => {
+  it('plays only after a profile exists and the config is bound', async () => {
     const { invoke } = native((command) =>
       reply({ openmw_status: ok({ ...bound, profileId: null }) }, command),
     );
     const { group, button } = await openSettings(invoke);
     await group().findByText('Bound config: openmw.cfg');
-    expect(button(writeConfig)).toBeDisabled();
-    expect(button(chooseConfig)).toBeEnabled();
-    expect(button(chooseProgram)).toBeEnabled();
+    expect(button(changeConfig)).toBeEnabled();
     expect(button(play)).toBeDisabled();
   });
 
-  it('shows each exact argv entry and cwd, then submits only the launch review ID', async () => {
-    const { calls, invoke } = native((command) => reply({
-      openmw_status: ok(bound),
-      pick_openmw_program: ok({ selectionId: '85', label: 'OpenMW ; &' }),
-      openmw_launch_preview: ok({ planId: '86', argv, cwd, encoding: 'utf8' }),
-      openmw_launch_apply: ok({ pid: 4242 }),
-    }, command));
-    const { user, group, button } = await openSettings(invoke);
-    await group().findByText('Bound config: openmw.cfg');
-    expect(button(play)).toBeDisabled();
-    await user.click(button(chooseProgram));
-    expect(button(play)).toBeEnabled();
-    expect(calls).toEqual([['openmw_status'], ['pick_openmw_program']]);
-    await user.click(button(play));
-    const panel = review('OpenMW launch review');
-    const args = within(panel.getByRole('list', { name: 'Arguments' }));
-    expect(args.getAllByRole('listitem').map((item) => item.textContent)).toEqual(argv);
-    expect(panel.getByText(`Working directory: ${cwd}`)).toBeInTheDocument();
-    expect(calls).toEqual([
-      ['openmw_status'],
-      ['pick_openmw_program'],
-      ['openmw_launch_preview', { installationId: '101', selectionId: '85' }],
-    ]);
-    await user.click(panel.getByRole('button', { name: 'Apply' }));
-    expect(await group().findByText('Started OpenMW (PID 4242).')).toBeInTheDocument();
-    expect(calls.slice(3)).toEqual([['openmw_launch_apply', { planId: '86' }]]);
-    expect(button(play)).toBeDisabled();
-  });
-
-  it('disables competing writes while Apply is pending and reports a typed refusal', async () => {
-    let resolveApply: (reply: Reply) => void = () => {};
-    const pendingApply = new Promise<Reply>((resolve) => { resolveApply = resolve; });
+  it('picks one program, reviews counts and exact argv, and applies nothing before Apply', async () => {
+    let remembered = false;
     const { calls, invoke } = native((command) => {
-      if (command === 'openmw_project_apply') return pendingApply;
+      if (command === 'openmw_launch_preview') remembered = true;
       return reply({
-        openmw_status: ok(bound), openmw_project_preview: ok({ planId: '84', counts }),
+        openmw_status: ok(remembered ? { ...bound, programLabel: 'OpenMW ; &' } : bound),
+        pick_openmw_program: ok({ selectionId: '85', label: 'OpenMW ; &' }),
+        openmw_project_preview: ok({ planId: '84', counts }),
+        openmw_launch_preview: ok({ planId: '86', argv, cwd, encoding: 'utf8' }),
+        openmw_project_apply: ok(counts),
+        openmw_launch_apply: ok({ pid: 4242 }),
       }, command);
     });
     const { user, group, button } = await openSettings(invoke);
     await group().findByText('Bound config: openmw.cfg');
-    await user.click(button(writeConfig));
-    const apply = review('OpenMW profile config review').getByRole('button', { name: 'Apply' });
+    expect(button(play)).toBeEnabled();
+    await user.click(button(play));
+
+    const panel = review('OpenMW launch review');
+    for (const line of ['Data: 3', 'Content: 5', 'Groundcover: 2', 'Fallback archives: 4']) {
+      expect(await panel.findByText(line)).toBeInTheDocument();
+    }
+    const args = within(panel.getByRole('list', { name: 'Arguments' }));
+    expect(args.getAllByRole('listitem').map((item) => item.textContent)).toEqual(argv);
+    expect(panel.getByText(`Working directory: ${cwd}`)).toBeInTheDocument();
+    expect(payloads(calls)).toEqual([
+      ['pick_openmw_program'],
+      ['openmw_project_preview', { installationId: '101', profileId: '102' }],
+      ['openmw_launch_preview', { installationId: '101', selectionId: '85' }],
+    ]);
+    expect(
+      group().queryByText('Profile config written. Started OpenMW (PID 4242).'),
+    ).not.toBeInTheDocument();
+
+    await user.click(panel.getByRole('button', { name: 'Apply' }));
+    expect(
+      await group().findByText('Profile config written. Started OpenMW (PID 4242).'),
+    ).toBeInTheDocument();
+    expect(payloads(calls)).toEqual([
+      ['pick_openmw_program'],
+      ['openmw_project_preview', { installationId: '101', profileId: '102' }],
+      ['openmw_launch_preview', { installationId: '101', selectionId: '85' }],
+      ['openmw_project_apply', { planId: '84' }],
+      ['openmw_launch_apply', { planId: '86' }],
+    ]);
+    expect(group().getByText('Bound config: openmw.cfg')).toBeInTheDocument();
+  });
+
+  it('reuses the remembered program and drops a pending binding review', async () => {
+    const { calls, invoke } = native((command) =>
+      reply({
+        openmw_status: ok({ ...bound, programLabel: 'OpenMW ; &' }),
+        pick_openmw_config: ok({ selectionId: '82', label: 'openmw.cfg' }),
+        openmw_bind_preview: ok({ planId: '83', label: 'openmw.cfg', bytes: 37 }),
+        openmw_project_preview: ok({ planId: '84', counts }),
+        openmw_launch_preview: ok({ planId: '86', argv, cwd, encoding: 'utf8' }),
+      }, command),
+    );
+    const { user, group, button } = await openSettings(invoke);
+    await group().findByText('Bound config: openmw.cfg');
+    await user.click(button(changeConfig));
+    expect(await screen.findByRole('region', { name: 'OpenMW config binding review' })).toBeInTheDocument();
+
+    await user.click(button(play));
+    expect(
+      await screen.findByRole('region', { name: 'OpenMW launch review' }),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole('region', { name: 'OpenMW config binding review' }),
+    ).not.toBeInTheDocument();
+    expect(payloads(calls)).toEqual([
+      ['pick_openmw_config'],
+      ['openmw_bind_preview', { installationId: '101', selectionId: '82' }],
+      ['openmw_project_preview', { installationId: '101', profileId: '102' }],
+      ['openmw_launch_preview', { installationId: '101' }],
+    ]);
+  });
+
+  it('starts nothing when the profile write fails', async () => {
+    const { calls, invoke } = native((command) =>
+      reply({
+        openmw_status: ok({ ...bound, programLabel: 'OpenMW ; &' }),
+        openmw_project_preview: ok({ planId: '84', counts }),
+        openmw_launch_preview: ok({ planId: '86', argv, cwd, encoding: 'utf8' }),
+        openmw_project_apply: { ok: false, error: { code: 'StalePlan' } },
+        openmw_launch_apply: ok({ pid: 4242 }),
+      }, command),
+    );
+    const { user, group, button } = await openSettings(invoke);
+    await group().findByText('Bound config: openmw.cfg');
+    await user.click(button(play));
+    const panel = review('OpenMW launch review');
+    await user.click(await panel.findByRole('button', { name: 'Apply' }));
+
+    const alert = await group().findByRole('alert');
+    expect(alert).toHaveTextContent('The profile config was not written and OpenMW was not started.');
+    expect(alert).toHaveTextContent('StalePlan');
+    expect(group().queryByRole('region', { name: 'OpenMW launch review' })).not.toBeInTheDocument();
+    expect(payloads(calls)).toEqual([
+      ['openmw_project_preview', { installationId: '101', profileId: '102' }],
+      ['openmw_launch_preview', { installationId: '101' }],
+      ['openmw_project_apply', { planId: '84' }],
+    ]);
+    expect(button(play)).toBeEnabled();
+  });
+
+  it('reports a launch failure after the profile write', async () => {
+    const { calls, invoke } = native((command) =>
+      reply({
+        openmw_status: ok({ ...bound, programLabel: 'OpenMW ; &' }),
+        openmw_project_preview: ok({ planId: '84', counts }),
+        openmw_launch_preview: ok({ planId: '86', argv, cwd, encoding: 'utf8' }),
+        openmw_project_apply: ok(counts),
+        openmw_launch_apply: { ok: false, error: { code: 'Io' } },
+      }, command),
+    );
+    const { user, group, button } = await openSettings(invoke);
+    await group().findByText('Bound config: openmw.cfg');
+    await user.click(button(play));
+    const panel = review('OpenMW launch review');
+    await user.click(await panel.findByRole('button', { name: 'Apply' }));
+
+    const alert = await group().findByRole('alert');
+    expect(alert).toHaveTextContent('The profile config was written, but OpenMW did not start.');
+    expect(alert).toHaveTextContent('OpenMW was not started');
+    expect(payloads(calls)).toEqual([
+      ['openmw_project_preview', { installationId: '101', profileId: '102' }],
+      ['openmw_launch_preview', { installationId: '101' }],
+      ['openmw_project_apply', { planId: '84' }],
+      ['openmw_launch_apply', { planId: '86' }],
+    ]);
+  });
+
+  it('disables competing actions while Apply is pending and reports a typed refusal', async () => {
+    let resolveApply: (reply: Reply) => void = () => {};
+    const pendingApply = new Promise<Reply>((resolve) => {
+      resolveApply = resolve;
+    });
+    const { calls, invoke } = native((command) => {
+      if (command === 'openmw_project_apply') return pendingApply;
+      return reply({
+        openmw_status: ok({ ...bound, programLabel: 'OpenMW ; &' }),
+        openmw_project_preview: ok({ planId: '84', counts }),
+        openmw_launch_preview: ok({ planId: '86', argv, cwd, encoding: 'utf8' }),
+      }, command);
+    });
+    const { user, group, button } = await openSettings(invoke);
+    await group().findByText('Bound config: openmw.cfg');
+    await user.click(button(play));
+    const panel = review('OpenMW launch review');
+    const apply = await panel.findByRole('button', { name: 'Apply' });
     await user.click(apply);
     expect(apply).toBeDisabled();
-    for (const name of [add, chooseConfig, writeConfig, chooseProgram, play]) {
+    for (const name of [changeConfig, play]) {
       expect(button(name)).toBeDisabled();
     }
+    expect(panel.getByRole('button', { name: 'Cancel' })).toBeDisabled();
+
     resolveApply({ ok: false, error: { code: 'StalePlan' } });
     expect(await group().findByRole('alert')).toHaveTextContent('StalePlan');
-    expect(group().queryByRole('button', { name: 'Apply' })).not.toBeInTheDocument();
-    expect(button(writeConfig)).toBeEnabled();
-    expect(calls).toEqual([
-      ['openmw_status'],
+    expect(group().queryByRole('region', { name: 'OpenMW launch review' })).not.toBeInTheDocument();
+    expect(button(changeConfig)).toBeEnabled();
+    expect(button(play)).toBeEnabled();
+    expect(payloads(calls)).toEqual([
       ['openmw_project_preview', { installationId: '101', profileId: '102' }],
+      ['openmw_launch_preview', { installationId: '101' }],
       ['openmw_project_apply', { planId: '84' }],
     ]);
   });

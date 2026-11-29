@@ -12,12 +12,18 @@ import type {
 
 type Notice = { tone: 'status' | 'alert'; text: string };
 
+/** Both picks made by the add flow; Apply registers, then binds. */
+type Setup = { folder: Selection; config: Selection };
+
+/** One Play review: the profile write and the launch apply together. */
+type Launch = { project: OpenMwProjectReview; review: OpenMwLaunchReview };
+
 const UNCERTAIN_WRITE =
   'could not confirm the write; a backup was retained next to openmw.cfg; check before retrying';
 
 const REFUSAL_REMEDIES: Record<string, string> = {
   StalePlan: 'review the change again; nothing was applied',
-  MissingPrerequisite: 'choose the installation and openmw.cfg again, then retry',
+  MissingPrerequisite: 'check the installation, openmw.cfg and program, then retry',
   TargetUnavailable: 'check that the installation and openmw.cfg still exist, then retry',
   UnsupportedTarget: 'choose a supported OpenMW target',
   InvalidRequest: 'choose the value again with the native picker',
@@ -53,23 +59,27 @@ function countsLine(label: string, value: number): string {
 }
 
 /**
- * The OpenMW Settings section. Native picks mint opaque handles in Rust; the
- * renderer sees labels, review ids and counts only. Nothing is written or
- * started until Apply, and a Cancel sends no request.
+ * The OpenMW Settings section: add a folder and its openmw.cfg in one review,
+ * or Play, which reviews the profile write and the launch together. Native
+ * picks mint opaque handles in Rust; the renderer sees labels, review ids and
+ * counts only. Nothing is written or started until Apply, and Cancel sends no
+ * request.
+ *
+ * There is deliberately no standalone projection review: the profile write is
+ * reviewed and applied only inside the launch review, so a projection cannot
+ * be applied while a launch review waits to start the engine.
  */
 export function OpenMwSettings({ activeInstallationId }: { activeInstallationId: string }) {
   const { api, mutate } = useWorkspace();
   const [status, setStatus] = useState<OpenMwStatus | null>(null);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<Notice | null>(null);
-  const [registration, setRegistration] = useState<Selection | null>(null);
+  const [setup, setSetup] = useState<Setup | null>(null);
   const [binding, setBinding] = useState<OpenMwBindReview | null>(null);
-  const [projection, setProjection] = useState<OpenMwProjectReview | null>(null);
-  const [program, setProgram] = useState<Selection | null>(null);
-  const [launch, setLaunch] = useState<OpenMwLaunchReview | null>(null);
+  const [launch, setLaunch] = useState<Launch | null>(null);
   const lastInstallation = useRef<string | null>(null);
 
-  async function readStatus(): Promise<void> {
+  async function readStatus(): Promise<OpenMwStatus | null> {
     const read = api.openmwStatus;
     if (read === undefined) {
       setStatus(null);
@@ -77,21 +87,22 @@ export function OpenMwSettings({ activeInstallationId }: { activeInstallationId:
         tone: 'alert',
         text: 'OpenMW status is not available in this window; nothing was changed.',
       });
-      return;
+      return null;
     }
     try {
-      setStatus(await read());
+      const next = await read();
+      setStatus(next);
+      return next;
     } catch (error) {
       setStatus(null);
       setNotice({ tone: 'alert', text: refusal(error, 'read OpenMW status') });
+      return null;
     }
   }
 
   function clearReviews(): void {
-    setRegistration(null);
+    setSetup(null);
     setBinding(null);
-    setProjection(null);
-    setProgram(null);
     setLaunch(null);
   }
 
@@ -106,20 +117,16 @@ export function OpenMwSettings({ activeInstallationId }: { activeInstallationId:
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeInstallationId]);
 
-  async function refreshStatus(): Promise<void> {
-    lastInstallation.current = activeInstallationId;
-    await readStatus();
-  }
-
   const installationId = status?.installationId ?? null;
   const hasInstallation = installationId !== null;
-  const canWrite =
-    hasInstallation && status?.profileId !== null && status?.configLabel !== null;
-  const canPlay = hasInstallation && status?.configLabel !== null && program !== null;
+  const profileId = status?.profileId ?? null;
+  const isBound = status !== null && status.configLabel !== null;
+  const canPlay = hasInstallation && isBound && profileId !== null;
 
-  async function pickInstallation(): Promise<void> {
-    const pick = api.pickOpenMwInstallation;
-    if (pick === undefined) {
+  async function addOpenMw(): Promise<void> {
+    const pickFolder = api.pickOpenMwInstallation;
+    const pickConfig = api.pickOpenMwConfig;
+    if (pickFolder === undefined || pickConfig === undefined) {
       setNotice({
         tone: 'alert',
         text: 'OpenMW installation selection is not available in this window.',
@@ -129,60 +136,97 @@ export function OpenMwSettings({ activeInstallationId }: { activeInstallationId:
     setBusy(true);
     setNotice(null);
     clearReviews();
+    let action = 'choose OpenMW installation';
     try {
-      const selection = await pick();
-      if (selection === null) {
+      const folder = await pickFolder();
+      if (folder === null) {
         setNotice({ tone: 'status', text: 'Selection cancelled. Nothing was registered.' });
         return;
       }
-      setRegistration(selection);
+      action = 'choose openmw.cfg';
+      const config = await pickConfig();
+      if (config === null) {
+        setNotice({ tone: 'status', text: 'Selection cancelled. Nothing was registered.' });
+        return;
+      }
+      setSetup({ folder, config });
     } catch (error) {
-      setNotice({ tone: 'alert', text: refusal(error, 'choose OpenMW installation') });
+      setNotice({ tone: 'alert', text: refusal(error, action) });
     } finally {
       setBusy(false);
     }
   }
 
-  async function applyRegistration(): Promise<void> {
-    if (registration === null) {
+  async function applySetup(): Promise<void> {
+    if (setup === null) {
       return;
     }
     const register = api.openmwRegister;
-    if (register === undefined) {
+    const preview = api.openmwBindPreview;
+    const bind = api.openmwBindApply;
+    if (register === undefined || preview === undefined || bind === undefined) {
       setNotice({
         tone: 'alert',
-        text: 'OpenMW registration is not available in this window.',
+        text: 'OpenMW setup is not available in this window; nothing was changed.',
       });
       return;
     }
-    let failure: unknown = null;
     setBusy(true);
-    // Mutating through the provider replaces the workspace data, so the
-    // Games tab lists the new installation immediately.
-    const next = await mutate(async () => {
-      try {
-        await register(registration.selectionId);
-      } catch (error) {
-        failure = error;
-        throw error;
+    setNotice(null);
+    try {
+      let failure: unknown = null;
+      // Mutating through the provider replaces the workspace data, so the
+      // Games tab lists the new installation immediately.
+      const next = await mutate(async () => {
+        try {
+          return await register(setup.folder.selectionId);
+        } catch (error) {
+          failure = error;
+          throw error;
+        }
+      });
+      if (failure !== null) {
+        setSetup(null);
+        setNotice({ tone: 'alert', text: refusal(failure, 'register OpenMW installation') });
+        return;
       }
-      return api.load();
-    });
-    setBusy(false);
-    setRegistration(null);
-    if (failure !== null) {
-      setNotice({ tone: 'alert', text: refusal(failure, 'register OpenMW installation') });
-      return;
+      if (next === null) {
+        setSetup(null);
+        return;
+      }
+      const scope = await readStatus();
+      const registered = scope?.installationId ?? null;
+      if (registered === null) {
+        setSetup(null);
+        setNotice({
+          tone: 'alert',
+          text: 'Installation registered, but the config was not bound: the registered installation could not be read. Change openmw.cfg to retry.',
+        });
+        return;
+      }
+      const review = await preview(registered, setup.config.selectionId);
+      await bind(review.planId);
+      setSetup(null);
+      setNotice({
+        tone: 'status',
+        text: 'Registered Morrowind (OpenMW) and bound openmw.cfg.',
+      });
+      await readStatus();
+    } catch (error) {
+      setSetup(null);
+      setNotice({
+        tone: 'alert',
+        text: `Installation registered, but the config was not bound. ${refusal(
+          error,
+          'bind openmw.cfg',
+        )}`,
+      });
+    } finally {
+      setBusy(false);
     }
-    if (next === null) {
-      return;
-    }
-    clearReviews();
-    setNotice({ tone: 'status', text: 'Registered Morrowind (OpenMW).' });
-    await refreshStatus();
   }
 
-  async function pickConfig(): Promise<void> {
+  async function changeConfig(): Promise<void> {
     const pick = api.pickOpenMwConfig;
     const preview = api.openmwBindPreview;
     if (pick === undefined || preview === undefined) {
@@ -198,7 +242,6 @@ export function OpenMwSettings({ activeInstallationId }: { activeInstallationId:
     setBusy(true);
     setNotice(null);
     setBinding(null);
-    setProjection(null);
     setLaunch(null);
     try {
       const selection = await pick();
@@ -230,10 +273,10 @@ export function OpenMwSettings({ activeInstallationId }: { activeInstallationId:
     try {
       await apply(binding.planId);
       setBinding(null);
-      setProjection(null);
+      // A new binding supersedes any reviewed launch of the old config.
       setLaunch(null);
       setNotice({ tone: 'status', text: 'Bound openmw.cfg.' });
-      await refreshStatus();
+      await readStatus();
     } catch (error) {
       setBinding(null);
       setNotice({ tone: 'alert', text: refusal(error, 'bind openmw.cfg') });
@@ -242,105 +285,49 @@ export function OpenMwSettings({ activeInstallationId }: { activeInstallationId:
     }
   }
 
-  async function reviewProjection(): Promise<void> {
-    const preview = api.openmwProjectPreview;
-    if (preview === undefined) {
+  async function play(): Promise<void> {
+    const pickProgram = api.pickOpenMwProgram;
+    const previewProject = api.openmwProjectPreview;
+    const previewLaunch = api.openmwLaunchPreview;
+    if (
+      pickProgram === undefined ||
+      previewProject === undefined ||
+      previewLaunch === undefined
+    ) {
       setNotice({
         tone: 'alert',
-        text: 'OpenMW profile projection is not available in this window.',
+        text: 'OpenMW launch is not available in this window; nothing was started.',
       });
       return;
     }
-    if (installationId === null || status?.profileId === null || status?.profileId === undefined) {
+    if (installationId === null || profileId === null) {
       return;
     }
+    const remembered = status?.programLabel ?? null;
     setBusy(true);
     setNotice(null);
-    setProjection(null);
-    setLaunch(null);
+    // Play reviews a fresh write and launch; nothing pending may survive it.
+    clearReviews();
     try {
-      setProjection(await preview(installationId, status.profileId));
-    } catch (error) {
-      setNotice({ tone: 'alert', text: refusal(error, 'review profile config') });
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function applyProjection(): Promise<void> {
-    if (projection === null) {
-      return;
-    }
-    const apply = api.openmwProjectApply;
-    if (apply === undefined) {
-      setNotice({
-        tone: 'alert',
-        text: 'OpenMW profile projection is not available in this window.',
-      });
-      return;
-    }
-    setBusy(true);
-    try {
-      await apply(projection.planId);
-      setProjection(null);
-      setNotice({ tone: 'status', text: 'Profile config written.' });
-    } catch (error) {
-      setProjection(null);
-      setNotice({ tone: 'alert', text: refusal(error, 'write profile config') });
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function pickProgram(): Promise<void> {
-    const pick = api.pickOpenMwProgram;
-    if (pick === undefined) {
-      setNotice({
-        tone: 'alert',
-        text: 'OpenMW program selection is not available in this window.',
-      });
-      return;
-    }
-    setBusy(true);
-    setNotice(null);
-    setProgram(null);
-    setLaunch(null);
-    try {
-      const selection = await pick();
-      if (selection === null) {
-        setNotice({ tone: 'status', text: 'Selection cancelled. Nothing will start.' });
-        return;
+      let programId: string | undefined;
+      if (remembered === null) {
+        const selection = await pickProgram();
+        if (selection === null) {
+          setNotice({ tone: 'status', text: 'Selection cancelled. Nothing will start.' });
+          return;
+        }
+        programId = selection.selectionId;
       }
-      setProgram(selection);
+      const project = await previewProject(installationId, profileId);
+      const review = await previewLaunch(installationId, programId);
+      setLaunch({ project, review });
+      // The pick is remembered in Rust once it is reviewed; read it back so
+      // the next Play press skips the picker.
+      await readStatus();
     } catch (error) {
-      setNotice({ tone: 'alert', text: refusal(error, 'choose OpenMW program') });
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function reviewLaunch(): Promise<void> {
-    const preview = api.openmwLaunchPreview;
-    if (preview === undefined) {
-      setNotice({
-        tone: 'alert',
-        text: 'OpenMW launch is not available in this window.',
-      });
-      return;
-    }
-    if (installationId === null || program === null) {
-      return;
-    }
-    setBusy(true);
-    setNotice(null);
-    setLaunch(null);
-    try {
-      setLaunch(await preview(installationId, program.selectionId));
-      // The program pick was consumed by the review; another Play needs
-      // another pick.
-      setProgram(null);
-    } catch (error) {
-      setProgram(null);
+      // A replaced remembered program is cleared in Rust; refresh so the next
+      // Play press asks for one again.
+      await readStatus();
       setNotice({ tone: 'alert', text: refusal(error, 'review OpenMW launch') });
     } finally {
       setBusy(false);
@@ -351,22 +338,47 @@ export function OpenMwSettings({ activeInstallationId }: { activeInstallationId:
     if (launch === null) {
       return;
     }
-    const apply = api.openmwLaunchApply;
-    if (apply === undefined) {
+    const applyProject = api.openmwProjectApply;
+    const applyLaunchReview = api.openmwLaunchApply;
+    if (applyProject === undefined || applyLaunchReview === undefined) {
       setNotice({
         tone: 'alert',
-        text: 'OpenMW launch is not available in this window.',
+        text: 'OpenMW launch is not available in this window; nothing was started.',
       });
       return;
     }
     setBusy(true);
     try {
-      const started = await apply(launch.planId);
-      setLaunch(null);
-      setNotice({ tone: 'status', text: `Started OpenMW (PID ${started.pid}).` });
-    } catch (error) {
-      setLaunch(null);
-      setNotice({ tone: 'alert', text: refusal(error, 'launch OpenMW') });
+      try {
+        await applyProject(launch.project.planId);
+      } catch (error) {
+        setLaunch(null);
+        setNotice({
+          tone: 'alert',
+          text: `The profile config was not written and OpenMW was not started. ${refusal(
+            error,
+            'write profile config',
+          )}`,
+        });
+        return;
+      }
+      try {
+        const started = await applyLaunchReview(launch.review.planId);
+        setLaunch(null);
+        setNotice({
+          tone: 'status',
+          text: `Profile config written. Started OpenMW (PID ${started.pid}).`,
+        });
+      } catch (error) {
+        setLaunch(null);
+        setNotice({
+          tone: 'alert',
+          text: `The profile config was written, but OpenMW did not start. ${refusal(
+            error,
+            'launch OpenMW',
+          )}`,
+        });
+      }
     } finally {
       setBusy(false);
     }
@@ -375,46 +387,35 @@ export function OpenMwSettings({ activeInstallationId }: { activeInstallationId:
   return (
     <>
       <div className="row">
-        <button
-          type="button"
-          className="btn"
-          disabled={busy}
-          onClick={() => void pickInstallation()}
-        >
-          Add Morrowind (OpenMW)
-        </button>
-        <button
-          type="button"
-          className="btn"
-          disabled={busy || !hasInstallation}
-          onClick={() => void pickConfig()}
-        >
-          Choose openmw.cfg
-        </button>
-        <button
-          type="button"
-          className="btn"
-          disabled={busy || !canWrite}
-          onClick={() => void reviewProjection()}
-        >
-          Write profile config
-        </button>
-        <button
-          type="button"
-          className="btn"
-          disabled={busy || !hasInstallation}
-          onClick={() => void pickProgram()}
-        >
-          Choose OpenMW program
-        </button>
-        <button
-          type="button"
-          className="btn"
-          disabled={busy || !canPlay}
-          onClick={() => void reviewLaunch()}
-        >
-          Play
-        </button>
+        {hasInstallation ? (
+          <>
+            <button
+              type="button"
+              className="btn"
+              disabled={busy}
+              onClick={() => void changeConfig()}
+            >
+              Change openmw.cfg
+            </button>
+            <button
+              type="button"
+              className="btn btn--primary"
+              disabled={busy || !canPlay}
+              onClick={() => void play()}
+            >
+              Play
+            </button>
+          </>
+        ) : (
+          <button
+            type="button"
+            className="btn"
+            disabled={busy}
+            onClick={() => void addOpenMw()}
+          >
+            Add Morrowind (OpenMW)
+          </button>
+        )}
       </div>
 
       {status !== null && status.installationId === null && (
@@ -429,16 +430,17 @@ export function OpenMwSettings({ activeInstallationId }: { activeInstallationId:
 
       {notice !== null && <p role={notice.tone}>{notice.text}</p>}
 
-      {registration !== null && (
-        <div role="region" aria-label="OpenMW registration review" className="stack">
-          <p>{registration.label}</p>
-          <p className="caption">Registration binds this folder as Morrowind (OpenMW).</p>
+      {setup !== null && (
+        <div role="region" aria-label="OpenMW setup review" className="stack">
+          <p>{setup.folder.label}</p>
+          <p>{setup.config.label}</p>
+          <p className="caption">Apply registers the folder, then binds openmw.cfg.</p>
           <div className="row">
             <button
               type="button"
               className="btn"
               disabled={busy}
-              onClick={() => void applyRegistration()}
+              onClick={() => void applySetup()}
             >
               Apply
             </button>
@@ -446,7 +448,7 @@ export function OpenMwSettings({ activeInstallationId }: { activeInstallationId:
               type="button"
               className="btn"
               disabled={busy}
-              onClick={() => setRegistration(null)}
+              onClick={() => setSetup(null)}
             >
               Cancel
             </button>
@@ -480,50 +482,26 @@ export function OpenMwSettings({ activeInstallationId }: { activeInstallationId:
         </div>
       )}
 
-      {projection !== null && (
-        <div role="region" aria-label="OpenMW profile config review" className="stack">
-          <p>{countsLine('Data', projection.counts.data)}</p>
-          <p>{countsLine('Content', projection.counts.content)}</p>
-          <p>{countsLine('Groundcover', projection.counts.groundcover)}</p>
-          <p>{countsLine('Fallback archives', projection.counts.fallbackArchives)}</p>
-          <p className="caption">Nothing is written until Apply.</p>
-          <div className="row">
-            <button
-              type="button"
-              className="btn"
-              disabled={busy}
-              onClick={() => void applyProjection()}
-            >
-              Apply
-            </button>
-            <button
-              type="button"
-              className="btn"
-              disabled={busy}
-              onClick={() => setProjection(null)}
-            >
-              Cancel
-            </button>
-          </div>
-        </div>
-      )}
-
       {launch !== null && (
         <div role="region" aria-label="OpenMW launch review" className="stack">
+          <p>{countsLine('Data', launch.project.counts.data)}</p>
+          <p>{countsLine('Content', launch.project.counts.content)}</p>
+          <p>{countsLine('Groundcover', launch.project.counts.groundcover)}</p>
+          <p>{countsLine('Fallback archives', launch.project.counts.fallbackArchives)}</p>
           <ul aria-label="Arguments">
-            {launch.argv.map((argument, index) => (
+            {launch.review.argv.map((argument, index) => (
               <li key={index} className="mono">
                 {argument}
               </li>
             ))}
           </ul>
-          <p>Working directory: {launch.cwd}</p>
-          {launch.encoding !== 'utf8' && (
+          <p>Working directory: {launch.review.cwd}</p>
+          {launch.review.encoding !== 'utf8' && (
             <p className="caption">
-              Arguments and the working directory are shown as {launch.encoding} values.
+              Arguments and the working directory are shown as {launch.review.encoding} values.
             </p>
           )}
-          <p className="caption">Nothing starts until Apply.</p>
+          <p className="caption">Apply writes the profile config, then starts OpenMW.</p>
           <div className="row">
             <button
               type="button"

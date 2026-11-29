@@ -933,6 +933,7 @@ export type OpenMwStatus = {
   installationId: Id | null;
   profileId: Id | null;
   configLabel: string | null;
+  programLabel: string | null;
 };
 
 export type OpenMwBindReview = { planId: Id; label: string; bytes: number };
@@ -2885,6 +2886,7 @@ export function parseOpenMwStatus(value: unknown, field = 'openmwStatus'): OpenM
     installationId: optionalWireId(status.installationId, `${field}.installationId`),
     profileId: optionalWireId(status.profileId, `${field}.profileId`),
     configLabel: optionalWireText(status.configLabel, `${field}.configLabel`),
+    programLabel: optionalWireText(status.programLabel, `${field}.programLabel`),
   };
 }
 

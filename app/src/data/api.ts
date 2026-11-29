@@ -141,7 +141,10 @@ export interface WorkspaceApi {
   openmwBindApply?(planId: string): Promise<null>;
   openmwProjectPreview?(installationId: string, profileId: string): Promise<OpenMwProjectReview>;
   openmwProjectApply?(planId: string): Promise<OpenMwCounts>;
-  openmwLaunchPreview?(installationId: string, selectionId: string): Promise<OpenMwLaunchReview>;
+  openmwLaunchPreview?(
+    installationId: string,
+    selectionId?: string,
+  ): Promise<OpenMwLaunchReview>;
   openmwLaunchApply?(planId: string): Promise<OpenMwStarted>;
   /** Choose an existing installation; the handle stays opaque to the renderer. */
   pickInstallation?(): Promise<Selection | null>;

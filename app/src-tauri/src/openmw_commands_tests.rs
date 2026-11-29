@@ -134,6 +134,7 @@ fn registration_uses_only_the_openmw_folder_pick_and_rechecks_its_pair() {
     assert_eq!(scope["installationId"], listed[0].id);
     assert!(scope["profileId"].is_string());
     assert!(scope["configLabel"].is_null());
+    assert!(scope["programLabel"].is_null());
 }
 
 #[test]
@@ -164,7 +165,7 @@ fn bind_requires_the_config_pick_and_applies_only_the_reviewed_file() {
     let status = serde_json::to_value(ok(f.state.openmw_status())).unwrap();
     assert_eq!(
         status,
-        json!({ "installationId": installation, "profileId": profile, "configLabel": null })
+        json!({ "installationId": installation, "profileId": profile, "configLabel": null, "programLabel": null })
     );
     refusal(
         f.state.openmw_project_apply(&review.plan_id),
@@ -178,7 +179,7 @@ fn bind_requires_the_config_pick_and_applies_only_the_reviewed_file() {
     let reopened = DesktopState::new(f.state.app_data.clone(), None);
     assert_eq!(
         serde_json::to_value(ok(reopened.openmw_status())).unwrap(),
-        json!({ "installationId": installation, "profileId": profile, "configLabel": "openmw.cfg" })
+        json!({ "installationId": installation, "profileId": profile, "configLabel": "openmw.cfg", "programLabel": null })
     );
 }
 
@@ -331,18 +332,19 @@ printf '%s\000' "$0" "$@" "$(pwd -P)" "$$" > "$base/argv.tmp"
 
     refusal(
         f.state
-            .openmw_launch_preview(&installation, executable.to_str().unwrap()),
+            .openmw_launch_preview(&installation, Some(executable.to_str().unwrap())),
         Code::InvalidRequest,
     );
     let unrelated = f.pick(OpenMwPick::Config, config.clone(), "openmw.cfg");
     refusal(
-        f.state.openmw_launch_preview(&installation, &unrelated),
+        f.state
+            .openmw_launch_preview(&installation, Some(&unrelated)),
         Code::InvalidRequest,
     );
     let pick = f.pick(OpenMwPick::Program, executable.clone(), "fake OpenMW ; &");
-    let review = ok(f.state.openmw_launch_preview(&installation, &pick));
+    let review = ok(f.state.openmw_launch_preview(&installation, Some(&pick)));
     refusal(
-        f.state.openmw_launch_preview(&installation, &pick),
+        f.state.openmw_launch_preview(&installation, Some(&pick)),
         Code::InvalidRequest,
     );
     let cwd = config.parent().unwrap().to_str().unwrap();
@@ -411,7 +413,7 @@ fn launch_reviews_non_utf8_cwd_losslessly_and_refuses_executable_drift() {
     let executable = f.dir.path().join("engine");
     fake_program(&executable, b"#!/bin/sh\nexit 0\n");
     let pick = f.pick(OpenMwPick::Program, executable.clone(), "engine");
-    let review = ok(f.state.openmw_launch_preview(&installation, &pick));
+    let review = ok(f.state.openmw_launch_preview(&installation, Some(&pick)));
     assert_eq!(
         serde_json::to_value(&review).unwrap(),
         json!({
@@ -435,4 +437,72 @@ fn launch_reviews_non_utf8_cwd_losslessly_and_refuses_executable_drift() {
         Code::StalePlan,
     );
     assert!(!cwd.join("must-not-run").exists());
+}
+
+#[test]
+fn setup_bind_failure_keeps_the_registration_and_reports_it() {
+    let f = Fixture::new();
+    let folder = f.pick(OpenMwPick::Installation, f.morrowind(), "Morrowind");
+    ok(f.state.openmw_register(&folder));
+    let scope = serde_json::to_value(ok(f.state.openmw_status())).unwrap();
+    let installation = scope["installationId"].as_str().unwrap().to_owned();
+
+    // The desktop setup applies the registration before the config review, so
+    // a refused config leaves exactly the registered, unbound installation.
+    let missing = f.dir.path().join("missing").join("openmw.cfg");
+    let config = f.pick(OpenMwPick::Config, missing, "openmw.cfg");
+    refusal(
+        f.state.openmw_bind_preview(&installation, &config),
+        Code::TargetUnavailable,
+    );
+    let scope = serde_json::to_value(ok(f.state.openmw_status())).unwrap();
+    assert_eq!(scope["installationId"], installation);
+    assert!(scope["configLabel"].is_null());
+    let listed: Vec<ListedInstallation> = ok(f.state.dispatch(Request::list_installations()));
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].id, installation);
+
+    // The retry completes the binding without registering again.
+    let config = f.pick(OpenMwPick::Config, f.config(), "openmw.cfg");
+    let review = ok(f.state.openmw_bind_preview(&installation, &config));
+    ok(f.state.openmw_bind_apply(&review.plan_id));
+    let scope = serde_json::to_value(ok(f.state.openmw_status())).unwrap();
+    assert_eq!(scope["configLabel"], "openmw.cfg");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_remembered_program_is_reused_by_launch_preview() {
+    let f = Fixture::new();
+    let (installation, _) = f.seed(&f.morrowind(), GAME);
+    let config = f.config();
+    f.seed_binding(&installation, &config);
+    let executable = f.dir.path().join("engine");
+    fake_program(&executable, b"#!/bin/sh\nexit 0\n");
+
+    // The pick itself is remembered, before any review exists.
+    let pick = f.pick(OpenMwPick::Program, executable.clone(), "engine");
+    let scope = serde_json::to_value(ok(f.state.openmw_status())).unwrap();
+    assert_eq!(scope["programLabel"], "engine");
+
+    let reviewed = ok(f.state.openmw_launch_preview(&installation, Some(&pick)));
+    let reused = ok(f.state.openmw_launch_preview(&installation, None));
+    assert_eq!(
+        serde_json::to_value(&reused).unwrap(),
+        json!({
+            "planId": reused.plan_id,
+            "argv": reviewed.argv,
+            "cwd": reviewed.cwd,
+            "encoding": "utf8",
+        })
+    );
+
+    // Reuse is refused, and the memory cleared, once the file is replaced.
+    fake_program(&executable, b"#!/bin/sh\nexit 1\n");
+    match f.state.openmw_launch_preview(&installation, None) {
+        Envelope::Error { error } => assert_eq!(error.code, Code::MissingPrerequisite),
+        Envelope::Ok { .. } => panic!("a replaced program must not be reviewed"),
+    }
+    let scope = serde_json::to_value(ok(f.state.openmw_status())).unwrap();
+    assert!(scope["programLabel"].is_null());
 }
