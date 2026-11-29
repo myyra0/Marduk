@@ -329,6 +329,64 @@ pub fn reopen_installation(
         .map(|inner| InstallationBinding { inner })
 }
 
+/// The strict result of probing a recorded installation's source path.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SourceMove {
+    /// The path opens and both recorded identities still match.
+    StillBound,
+    /// The path is gone, or opens with a different installation or data identity.
+    Moved,
+    /// The path could not be opened and compared for any other reason.
+    Unverifiable,
+}
+
+/// Decide whether a recorded installation source is still its recorded pair,
+/// has moved, or cannot be proved either way.
+///
+/// A failed [`reopen_installation`] alone is not evidence of a move: both
+/// platform adapters collapse permission and sharing failures into
+/// `TargetUnavailable`. Only an absent path or a different identity is
+/// `Moved`; any other failure is `Unverifiable`.
+#[cfg(any(target_os = "linux", windows))]
+pub fn probe_installation_move(
+    location: &Path,
+    layout: &GameLayout,
+    installation: &RootIdentity,
+    data: &RootIdentity,
+) -> SourceMove {
+    if reopen_installation(location, layout, installation, data).is_ok() {
+        return SourceMove::StillBound;
+    }
+    match std::fs::symlink_metadata(location) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return SourceMove::Moved,
+        Err(_) => return SourceMove::Unverifiable,
+        Ok(metadata) if !metadata.is_dir() || metadata.file_type().is_symlink() => {
+            return SourceMove::Moved;
+        }
+        Ok(_) => {}
+    }
+    let Ok(current_installation) = effects::directory_identity(location) else {
+        return SourceMove::Unverifiable;
+    };
+    if current_installation != *installation {
+        return SourceMove::Moved;
+    }
+    let data_path = location.join(layout.data);
+    match std::fs::symlink_metadata(&data_path) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return SourceMove::Moved,
+        Err(_) => return SourceMove::Unverifiable,
+        Ok(metadata) if !metadata.is_dir() || metadata.file_type().is_symlink() => {
+            return SourceMove::Moved;
+        }
+        Ok(_) => {}
+    }
+    match effects::directory_identity(&data_path) {
+        Ok(current_data) if current_data == *data => SourceMove::Unverifiable,
+        Ok(_) => SourceMove::Moved,
+        Err(_) => SourceMove::Unverifiable,
+    }
+}
+
 /// Resolve every parent component under the verified data root and retain the
 /// single matching leaf spelling, or the planned spelling when nothing exists.
 pub fn resolve_existing_parent<'a>(

@@ -14,7 +14,7 @@ use marduk_core::import::{
 use marduk_core::recovery::{
     BackupRef, BackupSlot, Journal, PreparedStep, StepDirection, StepRecord,
 };
-use marduk_core::root_identity::{RootError, RootIdentity};
+use marduk_core::root_identity::RootIdentity;
 use marduk_core::targets::RelativePath;
 use marduk_games::{DEFAULT_GAME_KEY, GameDefinition};
 use marduk_storage::library::{QuarantineReason, ReconcileReport};
@@ -213,23 +213,27 @@ fn launch_refusal() -> WireError {
 /// The recorded root must be gone or hold different identities before a moved
 /// folder may replace it. A root that still reopens as its recorded pair is a
 /// rebind, and a reopen that fails for another reason is not evidence of a
-/// move. `TargetUnavailable` covers both absence and an identity mismatch.
+/// move. `TargetUnavailable` covers both an unreadable source and a root that
+/// still binds.
 fn require_unavailable_source(
     selected: &SelectedInstallation,
     game: &GameDefinition,
 ) -> Result<(), WireError> {
-    match marduk_platform::reopen_installation(
+    match marduk_platform::probe_installation_move(
         &selected.locator,
         &game.layout,
         &selected.installation,
         &selected.data,
     ) {
-        Ok(_) => Err(WireError::with_message(
+        marduk_platform::SourceMove::Moved => Ok(()),
+        marduk_platform::SourceMove::StillBound => Err(WireError::with_message(
             Code::TargetUnavailable,
             "the recorded installation still binds; use Path to rebind it instead of replacing it",
         )),
-        Err(RootError::TargetUnavailable) => Ok(()),
-        Err(error) => Err(root_error(error)),
+        marduk_platform::SourceMove::Unverifiable => Err(WireError::with_message(
+            Code::TargetUnavailable,
+            "the recorded installation could not be proved moved; no replacement was published",
+        )),
     }
 }
 
@@ -923,6 +927,32 @@ impl Workspace {
                     return Err(WireError::new(Code::StalePlan));
                 }
                 self.require_vacant_destination(&current)?;
+                // The source must still be absent or hold different identities:
+                // a root that came back is a rebind now, and an unreadable root
+                // is not proof of a move.
+                match marduk_platform::probe_installation_move(
+                    &selected.locator,
+                    &game.layout,
+                    &selected.installation,
+                    &selected.data,
+                ) {
+                    marduk_platform::SourceMove::Moved => {}
+                    marduk_platform::SourceMove::StillBound => {
+                        return Err(WireError::new(Code::StalePlan));
+                    }
+                    marduk_platform::SourceMove::Unverifiable => {
+                        return Err(WireError::new(Code::TargetUnavailable));
+                    }
+                }
+                // A Steam row must still have a live manifest naming this exact
+                // destination before the reviewed plan may publish it.
+                if let Some(steamapps) = steamapps.as_deref() {
+                    let rechecked = verify_steam_library(steamapps, installation, &game)
+                        .map_err(|_| WireError::new(Code::StalePlan))?;
+                    if rechecked != steamapps {
+                        return Err(WireError::new(Code::StalePlan));
+                    }
+                }
                 (
                     locator.clone(),
                     installation.clone(),

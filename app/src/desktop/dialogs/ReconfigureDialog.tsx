@@ -184,17 +184,37 @@ export function ReconfigureDialog({
     }
   }
 
+  const canReplace = !installation.detected;
+  // A refresh can make the row available while Replace is selected. That mode
+  // has no visible control then, so it must not build a destination until the
+  // effect below clears the abandoned replacement selection.
+  const replaceBlocked = mode === 'replace' && !canReplace;
+  const shownMode: Mode = replaceBlocked ? 'path' : mode;
+
+  useEffect(() => {
+    if (!replaceBlocked) {
+      return;
+    }
+    reviewEpoch.current += 1;
+    setMode('path');
+    setSelection(null);
+    setRelocateSelection(null);
+    setPreview(null);
+  }, [replaceBlocked]);
+
   const destination: ReconfigureDestination | null =
-    mode === 'relocate'
-      ? relocateSelection === null
-        ? null
-        : { kind: 'relocate', selectionId: relocateSelection.selectionId }
-      : selection === null
-        ? null
-        : {
-            kind: mode === 'replace' ? 'replace' : 'rebind',
-            selectionId: selection.selectionId,
-          };
+    replaceBlocked
+      ? null
+      : mode === 'relocate'
+        ? relocateSelection === null
+          ? null
+          : { kind: 'relocate', selectionId: relocateSelection.selectionId }
+        : selection === null
+          ? null
+          : {
+              kind: mode === 'replace' ? 'replace' : 'rebind',
+              selectionId: selection.selectionId,
+            };
 
   const revision = installation.revision;
 
@@ -338,9 +358,6 @@ export function ReconfigureDialog({
   }
 
   const canReview = !busy && destination !== null && revision !== undefined;
-  // A moved folder can only replace a registration whose recorded root no
-  // longer binds; an available row is rebound instead.
-  const canReplace = !installation.detected;
 
   return (
     <Modal
@@ -366,7 +383,7 @@ export function ReconfigureDialog({
               <input
                 type="radio"
                 name="reconfigure-mode"
-                checked={mode === 'path'}
+                checked={shownMode === 'path'}
                 onChange={() => chooseMode('path')}
               />
               Path
@@ -375,7 +392,7 @@ export function ReconfigureDialog({
               <input
                 type="radio"
                 name="reconfigure-mode"
-                checked={mode === 'relocate'}
+                checked={shownMode === 'relocate'}
                 onChange={() => chooseMode('relocate')}
               />
               Relocate
@@ -385,7 +402,7 @@ export function ReconfigureDialog({
                 <input
                   type="radio"
                   name="reconfigure-mode"
-                  checked={mode === 'replace'}
+                  checked={shownMode === 'replace'}
                   onChange={() => chooseMode('replace')}
                 />
                 Replace moved folder
@@ -393,7 +410,7 @@ export function ReconfigureDialog({
             )}
           </div>
 
-          {mode === 'relocate' ? (
+          {shownMode === 'relocate' ? (
             <div className="stack stack--8">
               <p className="caption">
                 The new location does not exist yet; Marduk creates it and copies the game during
@@ -414,7 +431,7 @@ export function ReconfigureDialog({
           ) : (
             <div className="stack stack--8">
               <p className="caption">
-                {mode === 'replace'
+                {shownMode === 'replace'
                   ? 'Nothing is copied. Pick the folder Steam already moved this installation to; it must already hold the same Steam game. The old folder is not removed.'
                   : 'Use an existing folder that already holds this game. Nothing moves.'}
               </p>
