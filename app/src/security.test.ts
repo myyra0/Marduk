@@ -92,6 +92,7 @@ describe('desktop capability surface', () => {
       'file_preview',
       'game_reconfigure_apply',
       'game_reconfigure_preview',
+      'games',
       'group_apply',
       'group_preview',
       'import_apply',

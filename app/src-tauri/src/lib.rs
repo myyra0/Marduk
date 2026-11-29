@@ -52,6 +52,7 @@ pub fn run() {
             commands::pick_relocate_destination,
             commands::setup,
             commands::status,
+            commands::games,
             commands::scan_installations,
             commands::list_installations,
             commands::select_installation,

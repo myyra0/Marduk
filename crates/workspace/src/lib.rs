@@ -155,6 +155,15 @@ pub fn host_platform() -> Platform {
     }
 }
 
+/// The built-in catalogue in registration order. It opens no storage, resolves
+/// no installation and grants no write authority.
+pub fn game_catalog() -> Vec<GameCapabilities> {
+    titles::registered_titles()
+        .iter()
+        .map(GameCapabilities::from)
+        .collect()
+}
+
 /// The modes this platform supports, one per kind of work.
 ///
 /// The status matrix narrows this by the selected title's independent
@@ -637,11 +646,7 @@ impl Workspace {
             }
             Op::Games => {
                 let _: NoArgs = decode(request.args)?;
-                let catalog: Vec<_> = marduk_games::titles::registered_titles()
-                    .iter()
-                    .map(GameCapabilities::from)
-                    .collect();
-                json(catalog)
+                json(game_catalog())
             }
             Op::ScanInstallations => {
                 let _: NoArgs = decode(request.args)?;

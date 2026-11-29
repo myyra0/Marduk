@@ -34,6 +34,7 @@ import type {
   Envelope,
   FileIndexScope,
   FileMutation,
+  GameCapabilities,
   GroupChange,
   HeaderPatch,
   ListedInstallation,
@@ -555,6 +556,14 @@ export function createTransportApi(transport: WorkspaceTransport): TransportWork
 
   return {
     load,
+
+    async games(): Promise<GameCapabilities[]> {
+      const catalog = transport.games;
+      if (catalog === undefined) {
+        return unsupported('The game catalogue');
+      }
+      return resultOf(await catalog(), 'read game catalogue');
+    },
 
     async selectInstallation(installationId) {
       resultOf(

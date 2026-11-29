@@ -19,6 +19,8 @@ import snapshotFixture from './fixtures/snapshot.json';
 import statusFixture from './fixtures/status.json';
 import {
   parseEnvelope,
+  parseGameCapabilities,
+  parseGameCatalog,
   parseInstallationScan,
   parseInstallerPreview,
   parseListedInstallation,
@@ -385,5 +387,66 @@ describe('Rust-generated wire fixtures', () => {
     for (const [name, value, parse] of cases) {
       expect(() => parseEnvelope(value, parse), name).toThrow(WireFormatError);
     }
+  });
+});
+
+describe('game catalogue wire', () => {
+  const catalog = [
+    {
+      key: 'skyrim_se',
+      displayName: 'Skyrim Special Edition',
+      deploy: 'files',
+      launch: 'in_root',
+      plugin: 'plugins_txt',
+      settings: 'ini',
+      save: 'documents',
+      archive: 'bsa',
+      availability: 'not_evaluated',
+    },
+    {
+      key: 'morrowind_openmw',
+      displayName: 'Morrowind (OpenMW)',
+      deploy: 'config',
+      launch: 'external_program',
+      plugin: 'content_list',
+      settings: 'config_file',
+      save: 'none',
+      archive: 'bsa',
+      availability: 'not_evaluated',
+    },
+  ];
+
+  it('parses the frozen two-title catalogue golden', () => {
+    expect(parseGameCatalog(catalog)).toEqual(catalog);
+    expect(parseGameCapabilities(catalog[0])).toEqual(catalog[0]);
+  });
+
+  it.each([
+    ['deploy', 'archive'],
+    ['launch', 'in_process'],
+    ['plugin', 'load_order'],
+    ['settings', 'registry'],
+    ['save', 'cloud'],
+    ['archive', 'pak'],
+    ['availability', 'available'],
+  ])('refuses an unknown %s kind', (field, value) => {
+    expect(() =>
+      parseGameCapabilities(draft(catalog[0], (entry) => {
+        entry[field] = value;
+      })),
+    ).toThrow(WireFormatError);
+  });
+
+  it('refuses a missing field or an unknown field', () => {
+    expect(() =>
+      parseGameCapabilities(draft(catalog[0], (entry) => {
+        delete entry.displayName;
+      })),
+    ).toThrow(WireFormatError);
+    expect(() =>
+      parseGameCapabilities(draft(catalog[0], (entry) => {
+        entry.extra = true;
+      })),
+    ).toThrow(WireFormatError);
   });
 });

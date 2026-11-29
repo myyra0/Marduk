@@ -10,6 +10,7 @@
     "allow-pick-relocate-destination",
     "allow-setup",
     "allow-status",
+    "allow-games",
     "allow-scan-installations",
     "allow-list-installations",
     "allow-select-installation",

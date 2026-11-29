@@ -6,6 +6,7 @@ use marduk_workspace::{
     Code, Envelope, FileIndexRequest, FileIndexView, FileMapExport, FileMapExportRequest,
     FileMutationApplied, FileMutationApplyRequest, FileMutationPreview, FileMutationPreviewRequest,
     FilePreview, FilePreviewRequest,
+    GameCapabilities,
     GroupApplyRequest, GroupPreview, GroupPreviewRequest, GroupPublished, InstallationScan,
     InstallerApply, InstallerClosed, InstallerOptionId, InstallerPreview, InstallerSession,
     LaunchDiscard, LaunchIntent, LaunchRecord, ListedInstallation, Opened, Operation, PluginView,
@@ -282,6 +283,13 @@ pub fn setup(selection_id: String, state: State<'_, DesktopState>) -> Envelope<W
 #[tauri::command(async)]
 pub fn status(state: State<'_, DesktopState>) -> Envelope<WorkspaceStatus> {
     state.dispatch(Request::status())
+}
+
+/// The declared catalogue. It takes no arguments and needs no installation or
+/// workspace root: no selection is read and nothing is written.
+#[tauri::command(async)]
+pub fn games() -> Envelope<Vec<GameCapabilities>> {
+    Envelope::ok(marduk_workspace::game_catalog())
 }
 
 /// Read Steam's observations and mint one-use handles for the candidates.
@@ -1666,6 +1674,42 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let state = DesktopState::new(dir.path().to_path_buf(), None);
         (dir, state)
+    }
+
+    #[test]
+    fn games_returns_the_frozen_catalog_without_an_installation() {
+        let envelope = games();
+        let value = serde_json::to_value(envelope).unwrap();
+        assert_eq!(
+            value,
+            json!({
+                "ok": true,
+                "result": [
+                    {
+                        "key": "skyrim_se",
+                        "displayName": "Skyrim Special Edition",
+                        "deploy": "files",
+                        "launch": "in_root",
+                        "plugin": "plugins_txt",
+                        "settings": "ini",
+                        "save": "documents",
+                        "archive": "bsa",
+                        "availability": "not_evaluated"
+                    },
+                    {
+                        "key": "morrowind_openmw",
+                        "displayName": "Morrowind (OpenMW)",
+                        "deploy": "config",
+                        "launch": "external_program",
+                        "plugin": "content_list",
+                        "settings": "config_file",
+                        "save": "none",
+                        "archive": "bsa",
+                        "availability": "not_evaluated"
+                    }
+                ]
+            })
+        );
     }
 
     #[test]

@@ -9,6 +9,7 @@ fn main() {
             "pick_relocate_destination",
             "setup",
             "status",
+            "games",
             "scan_installations",
             "list_installations",
             "select_installation",

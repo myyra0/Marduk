@@ -10,10 +10,36 @@ import type { WorkspaceApi } from './api';
 import { initialWorkspace } from './demo';
 import type {
   ClientDeploySettings,
+  GameCapabilities,
   OpenFolderTarget,
   Operation,
   Preview,
 } from '../transport/wire';
+
+const DEMO_GAMES: readonly GameCapabilities[] = [
+  {
+    key: 'skyrim_se',
+    displayName: 'Skyrim Special Edition',
+    deploy: 'files',
+    launch: 'in_root',
+    plugin: 'plugins_txt',
+    settings: 'ini',
+    save: 'documents',
+    archive: 'bsa',
+    availability: 'not_evaluated',
+  },
+  {
+    key: 'morrowind_openmw',
+    displayName: 'Morrowind (OpenMW)',
+    deploy: 'config',
+    launch: 'external_program',
+    plugin: 'content_list',
+    settings: 'config_file',
+    save: 'none',
+    archive: 'bsa',
+    availability: 'not_evaluated',
+  },
+];
 
 const copy = (data: WorkspaceData): WorkspaceData => structuredClone(data);
 
@@ -114,6 +140,10 @@ export function createDemoApi(seed: WorkspaceData = initialWorkspace()): Workspa
   return {
     async load() {
       return copy(current);
+    },
+
+    async games() {
+      return DEMO_GAMES.map((entry) => ({ ...entry }));
     },
 
     async selectProfile(profileId) {

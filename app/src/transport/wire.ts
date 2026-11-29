@@ -135,6 +135,86 @@ export function parseModeMatrix(value: unknown, field = 'modes'): ModeMatrix {
   };
 }
 
+/** One declared capability set from the built-in catalogue. */
+export const GAME_DEPLOY_KINDS = ['files', 'config', 'none'] as const;
+export type GameDeployKind = (typeof GAME_DEPLOY_KINDS)[number];
+
+export const GAME_LAUNCH_KINDS = ['in_root', 'external_program', 'none'] as const;
+export type GameLaunchKind = (typeof GAME_LAUNCH_KINDS)[number];
+
+export const GAME_PLUGIN_KINDS = ['plugins_txt', 'content_list', 'none'] as const;
+export type GamePluginKind = (typeof GAME_PLUGIN_KINDS)[number];
+
+export const GAME_SETTINGS_KINDS = ['ini', 'config_file', 'none'] as const;
+export type GameSettingsKind = (typeof GAME_SETTINGS_KINDS)[number];
+
+export const GAME_SAVE_KINDS = ['documents', 'game_relative', 'none'] as const;
+export type GameSaveKind = (typeof GAME_SAVE_KINDS)[number];
+
+export const GAME_ARCHIVE_KINDS = ['bsa', 'bsa_ba2', 'none'] as const;
+export type GameArchiveKind = (typeof GAME_ARCHIVE_KINDS)[number];
+
+export const GAME_CATALOG_AVAILABILITIES = ['not_evaluated'] as const;
+export type GameCatalogAvailability = (typeof GAME_CATALOG_AVAILABILITIES)[number];
+
+/** Declared capabilities only; no installation, path or write authority. */
+export type GameCapabilities = {
+  key: string;
+  displayName: string;
+  deploy: GameDeployKind;
+  launch: GameLaunchKind;
+  plugin: GamePluginKind;
+  settings: GameSettingsKind;
+  save: GameSaveKind;
+  archive: GameArchiveKind;
+  availability: GameCatalogAvailability;
+};
+
+const GAME_CAPABILITY_FIELDS = [
+  'key',
+  'displayName',
+  'deploy',
+  'launch',
+  'plugin',
+  'settings',
+  'save',
+  'archive',
+  'availability',
+] as const;
+
+export function parseGameCapabilities(value: unknown, field = 'game'): GameCapabilities {
+  const game = record(value, field);
+  for (const key of GAME_CAPABILITY_FIELDS) {
+    if (!(key in game)) {
+      throw new WireFormatError(`${field}.${key}: missing`);
+    }
+  }
+  if (Object.keys(game).length !== GAME_CAPABILITY_FIELDS.length) {
+    throw new WireFormatError(`${field}: unexpected keys`);
+  }
+  return {
+    key: text(game.key, `${field}.key`),
+    displayName: text(game.displayName, `${field}.displayName`),
+    deploy: oneOf(game.deploy, GAME_DEPLOY_KINDS, `${field}.deploy`),
+    launch: oneOf(game.launch, GAME_LAUNCH_KINDS, `${field}.launch`),
+    plugin: oneOf(game.plugin, GAME_PLUGIN_KINDS, `${field}.plugin`),
+    settings: oneOf(game.settings, GAME_SETTINGS_KINDS, `${field}.settings`),
+    save: oneOf(game.save, GAME_SAVE_KINDS, `${field}.save`),
+    archive: oneOf(game.archive, GAME_ARCHIVE_KINDS, `${field}.archive`),
+    availability: oneOf(
+      game.availability,
+      GAME_CATALOG_AVAILABILITIES,
+      `${field}.availability`,
+    ),
+  };
+}
+
+export function parseGameCatalog(value: unknown, field = 'games'): GameCapabilities[] {
+  return list(value, field).map((entry, index) =>
+    parseGameCapabilities(entry, `${field}[${index}]`),
+  );
+}
+
 export type Member = {
   id: Id;
   modId: Id;

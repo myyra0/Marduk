@@ -17,6 +17,7 @@ import {
   parseFileMutationPreview,
   parseFilePreview,
   parseFolderChoice,
+  parseGameCatalog,
   parseGroupPreview,
   parseGroupPublished,
   parseInstallationScan,
@@ -76,6 +77,7 @@ import {
   type FileMutationPreview,
   type FilePreview,
   type FilePreviewRequest,
+  type GameCapabilities,
   type GroupChange,
   type GroupPreview,
   type GroupPublished,
@@ -156,6 +158,7 @@ export const COMMANDS = [
   'pick_zip',
   'setup',
   'status',
+  'games',
   'scan_installations',
   'list_installations',
   'select_installation',
@@ -247,6 +250,8 @@ export interface WorkspaceTransport {
   pickZip(): Promise<Envelope<Selection | null>>;
   setup(selectionId: Id): Promise<Envelope<WorkspaceStatus>>;
   status(): Promise<Envelope<WorkspaceStatus>>;
+  /** The declared catalogue; no selection, installation or path is involved. */
+  games?(): Promise<Envelope<GameCapabilities[]>>;
   /** Read-only Steam scan; candidates carry one-use picker handles. */
   scanInstallations(): Promise<Envelope<InstallationScan>>;
   listInstallations(): Promise<Envelope<ListedInstallation[]>>;
@@ -496,6 +501,7 @@ export function createTauriTransport(
     pickZip: () => request('pick_zip', undefined, parseSelection),
     setup: (selectionId) => request('setup', { selectionId }, parseWorkspaceStatus),
     status: () => request('status', undefined, parseWorkspaceStatus),
+    games: () => request('games', undefined, parseGameCatalog),
     scanInstallations: () => request('scan_installations', undefined, parseInstallationScan),
     listInstallations: () =>
       request('list_installations', undefined, (value, field) =>

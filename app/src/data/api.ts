@@ -6,6 +6,7 @@ import type {
   FileMutation,
   FileMutationApplied,
   FileMutationPreview,
+  GameCapabilities,
   GroupChange,
   GroupPreview,
   InstallerApply,
@@ -64,6 +65,8 @@ export type ReconfigureApplied = { result: ReconfigureResult; data: WorkspaceDat
  */
 export interface WorkspaceApi {
   load(): Promise<WorkspaceData>;
+  /** The declared built-in catalogue; no installation is required. */
+  games(): Promise<GameCapabilities[]>;
   selectInstallation(installationId: string): Promise<WorkspaceData>;
   selectProfile(profileId: string): Promise<WorkspaceData>;
   updateMods(
