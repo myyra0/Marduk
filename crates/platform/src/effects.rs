@@ -267,8 +267,9 @@ pub enum DocumentPublish {
 /// Linux exchanges the two names with `renameat2(RENAME_EXCHANGE)` and syncs the
 /// directory, so the old document is at `temp`; Windows performs one
 /// `MoveFileExW(MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)` after
-/// writing a flushed pre-image to `retain`. There is no `MOVEFILE_COPY_ALLOWED`,
-/// no writable-attribute change and no multi-step game-file exchange.
+/// writing a flushed, owner-only pre-image to `retain`. There is no
+/// `MOVEFILE_COPY_ALLOWED`, no writable-attribute change and no multi-step
+/// game-file exchange.
 #[allow(unused_variables)]
 pub fn publish_document<'a>(
     directory: &File,
@@ -301,13 +302,13 @@ pub fn publish_document<'a>(
         let retain_path = directory_path.join(retain);
         // Keep a flushed copy of the document about to be displaced. If this
         // fails nothing has moved and the old document is still published.
+        // The copy is a new owner-only object so a broader parent ACL cannot
+        // make the retained bytes more readable than the document they replace.
         if std::fs::symlink_metadata(&target).is_ok() {
             let keep = (|| -> std::io::Result<()> {
                 let previous = std::fs::read(&target)?;
-                let mut keeper = std::fs::OpenOptions::new()
-                    .write(true)
-                    .create_new(true)
-                    .open(&retain_path)?;
+                let mut keeper = create_private_document(&retain_path)
+                    .map_err(|_| std::io::Error::other("owner-only retain creation refused"))?;
                 keeper.write_all(&previous)?;
                 keeper.sync_all()
             })();
