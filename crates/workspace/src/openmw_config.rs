@@ -35,6 +35,31 @@ pub struct OpenMwConfigProjectRequest {
     pub fallback_archives: Option<Vec<String>>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OpenMwConfigBindRequest {
+    pub installation_id: u64,
+    pub destination: PathBuf,
+}
+
+/// Opaque config binding review consumed by apply.
+#[derive(Debug)]
+pub struct OpenMwConfigBindPreview {
+    destination: PathBuf,
+}
+
+impl OpenMwConfigBindPreview {
+    pub fn destination(&self) -> &Path {
+        &self.destination
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OpenMwConfigBoundProjectRequest {
+    pub installation_id: u64,
+    pub profile_id: u64,
+    pub fallback_archives: Option<Vec<String>>,
+}
+
 /// Opaque profile projection consumed by apply.
 #[derive(Debug)]
 pub struct OpenMwConfigProjectPreview {
@@ -481,6 +506,27 @@ impl Workspace {
             content,
             write,
         })
+    }
+
+    pub fn openmw_config_bind_preview(
+        &mut self,
+        _request: OpenMwConfigBindRequest,
+    ) -> Result<OpenMwConfigBindPreview, OpenMwConfigError> {
+        Err(refused(Code::UnsupportedTarget))
+    }
+
+    pub fn openmw_config_bind_apply(
+        &mut self,
+        _preview: OpenMwConfigBindPreview,
+    ) -> Result<PathBuf, OpenMwConfigError> {
+        Err(refused(Code::UnsupportedTarget))
+    }
+
+    pub fn openmw_config_project_bound_preview(
+        &mut self,
+        _request: OpenMwConfigBoundProjectRequest,
+    ) -> Result<OpenMwConfigProjectPreview, OpenMwConfigError> {
+        Err(refused(Code::UnsupportedTarget))
     }
 
     pub fn openmw_config_project_preview(

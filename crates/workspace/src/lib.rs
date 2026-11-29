@@ -59,7 +59,8 @@ pub use launch::{
 use launch::{LaunchIdArgs, LaunchPreviewArgs};
 pub use marduk_storage::profile_groups::{GroupAdoption, GroupAdoptionSource, GroupSettingsStatus};
 pub use openmw_config::{
-    OpenMwConfigApplied, OpenMwConfigCounts, OpenMwConfigError, OpenMwConfigPreview,
+    OpenMwConfigApplied, OpenMwConfigBindPreview, OpenMwConfigBindRequest,
+    OpenMwConfigBoundProjectRequest, OpenMwConfigCounts, OpenMwConfigError, OpenMwConfigPreview,
     OpenMwConfigPreviewRequest, OpenMwConfigProjectPreview, OpenMwConfigProjectRequest,
     OpenMwConfigToken,
 };
