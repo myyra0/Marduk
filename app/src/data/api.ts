@@ -150,6 +150,8 @@ export interface WorkspaceApi {
     selectionId?: string,
   ): Promise<OpenMwLaunchReview>;
   openmwLaunchApply?(planId: string): Promise<OpenMwStarted>;
+  /** One reviewed external Play: publish the config, then start the game. */
+  gamePlayApply?(projectPlanId: string, launchPlanId: string): Promise<OpenMwStarted>;
   /** Discover Steam candidates for the selected catalogue title. */
   scanInstallations?(gameKey: string): Promise<InstallationScan>;
   /** Choose an existing installation for the selected title; the handle stays opaque. */

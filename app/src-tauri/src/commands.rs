@@ -14,7 +14,7 @@ use marduk_workspace::{
     ProfileTransferPreview, ProfileTransferPreviewRequest, ProfileView, Progress, Purpose,
     OpenMwConfigBindPreview, OpenMwConfigBindRequest, OpenMwConfigBoundProjectRequest,
     OpenMwConfigCounts, OpenMwConfigError, OpenMwConfigProjectPreview, OpenMwLaunchPreview,
-    OpenMwLaunchRequest, OpenMwProgram,
+    OpenMwLaunchRequest, OpenMwPlayError, OpenMwProgram,
     openmw_program_identity,
     ReconfigurePreview, ReconfigureResult, RemovedProfile, Request, RestoreResult,
     SaveChangeApplied, SaveChangeApplyRequest,
@@ -1136,6 +1136,33 @@ impl OpenMwReviews {
         }
         Ok(self.launch.take().expect("launch review was just matched"))
     }
+
+    /// Consume the projection and launch reviews as one Play plan. Both ids
+    /// are checked before either review is taken, so a mismatched pair leaves
+    /// the outstanding reviews intact.
+    fn take_play(
+        &mut self,
+        project_id: &str,
+        launch_id: &str,
+    ) -> Result<(OpenMwProjectPlan, OpenMwLaunchPlan), WireError> {
+        let project = SelectionId::parse(project_id)?;
+        let launch = SelectionId::parse(launch_id)?;
+        if self
+            .project
+            .as_ref()
+            .is_none_or(|plan| plan.plan_id != project.to_string())
+            || self
+                .launch
+                .as_ref()
+                .is_none_or(|plan| plan.plan_id != launch.to_string())
+        {
+            return Err(WireError::new(Code::StalePlan));
+        }
+        Ok((
+            self.project.take().expect("project review was just matched"),
+            self.launch.take().expect("launch review was just matched"),
+        ))
+    }
 }
 
 fn openmw_config_error(error: OpenMwConfigError) -> WireError {
@@ -1146,6 +1173,21 @@ fn openmw_config_error(error: OpenMwConfigError) -> WireError {
         OpenMwConfigError::Uncertain { .. } => WireError::with_message(
             Code::Io,
             "could not confirm the write; a backup was retained next to openmw.cfg; check before retrying",
+        ),
+    }
+}
+
+fn openmw_play_error(error: OpenMwPlayError) -> WireError {
+    match error {
+        OpenMwPlayError::Refused(code) => WireError::new(code),
+        OpenMwPlayError::Uncertain { retained_path } => {
+            openmw_config_error(OpenMwConfigError::Uncertain { retained_path })
+        }
+        // Publication was confirmed; only the process start failed. The
+        // renderer must not claim the config was not written.
+        OpenMwPlayError::NotStarted { code } => WireError::with_message(
+            code,
+            "the profile config was written, but the game did not start",
         ),
     }
 }
@@ -1456,6 +1498,27 @@ impl DesktopState {
             Ok(OpenMwStartedDto { pid: started.pid })
         })
     }
+
+    fn openmw_play_apply(
+        &self,
+        project_plan_id: &str,
+        launch_plan_id: &str,
+    ) -> Envelope<OpenMwStartedDto> {
+        self.openmw(|workspace, reviews| {
+            let (project, launch) = reviews.take_play(project_plan_id, launch_plan_id)?;
+            if project.generation != reviews.generation
+                || launch.generation != reviews.generation
+                || project.installation_id != launch.installation_id
+                || selected_openmw(workspace)? != project.installation_id
+            {
+                return Err(WireError::new(Code::StalePlan));
+            }
+            let started = workspace
+                .openmw_play_apply(project.review, launch.review)
+                .map_err(openmw_play_error)?;
+            Ok(OpenMwStartedDto { pid: started.pid })
+        })
+    }
 }
 
 fn finish_openmw_pick(
@@ -1556,6 +1619,15 @@ pub fn openmw_launch_preview(
 #[tauri::command(async)]
 pub fn openmw_launch_apply(plan_id: String, state: State<'_, DesktopState>) -> Envelope<OpenMwStartedDto> {
     state.openmw_launch_apply(&plan_id)
+}
+
+#[tauri::command(async)]
+pub fn game_play_apply(
+    project_plan_id: String,
+    launch_plan_id: String,
+    state: State<'_, DesktopState>,
+) -> Envelope<OpenMwStartedDto> {
+    state.openmw_play_apply(&project_plan_id, &launch_plan_id)
 }
 
 #[cfg(test)]

@@ -79,6 +79,7 @@ fn main() {
             "openmw_project_apply",
             "openmw_launch_preview",
             "openmw_launch_apply",
+            "game_play_apply",
         ]),
     ))
     .expect("failed to run the Tauri build script");

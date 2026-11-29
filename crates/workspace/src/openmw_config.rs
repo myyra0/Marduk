@@ -100,6 +100,10 @@ pub struct OpenMwConfigProjectPreview {
 }
 
 impl OpenMwConfigProjectPreview {
+    pub fn installation_id(&self) -> u64 {
+        self.request.installation_id
+    }
+
     pub fn managed(&self) -> OpenMwConfigCounts {
         self.managed
     }

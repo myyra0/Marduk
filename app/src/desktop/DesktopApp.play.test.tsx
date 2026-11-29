@@ -38,15 +38,13 @@ const uncertain = { ok: false, error: { code: 'Io', message: uncertainText } };
 const started = { pid: 4242 };
 const projectRequest = ['openmw_project_preview', { installationId: '101', profileId: firstProfile.id }];
 const launchRequest = ['openmw_launch_preview', { installationId: '101' }];
-const writeRequest = ['openmw_project_apply', { planId: '84' }];
-const spawnRequest = ['openmw_launch_apply', { planId: '86' }];
+const playRequest = ['game_play_apply', { projectPlanId: '84', launchPlanId: '86' }];
 
 function renderPlay({
   installation = external,
   remembered = true,
-  publish = async (): Promise<unknown> => ok(counts),
   review = async (): Promise<unknown> => ok(launch),
-  start = async (): Promise<unknown> => ok(started),
+  apply = async (): Promise<unknown> => ok(started),
   chooseProgram = async (): Promise<unknown> => ok(program),
   targetAvailable = true,
   games = catalog,
@@ -67,7 +65,7 @@ function renderPlay({
   });
   const native = desktopCommands([
     'games', 'openmwStatus', 'pickOpenMwProgram', 'openmwProjectPreview', 'openmwLaunchPreview',
-    'openmwProjectApply', 'openmwLaunchApply', 'launchPreview', 'launchApply',
+    'gamePlayApply', 'launchPreview', 'launchApply',
   ], async (command) => {
     switch (command) {
       case 'games': return games;
@@ -84,8 +82,7 @@ function renderPlay({
         remembered = true;
         return result;
       }
-      case 'openmw_project_apply': return publish();
-      case 'openmw_launch_apply': return start();
+      case 'game_play_apply': return apply();
       case 'launch_preview': return ok(fixtureLaunchIntent());
       case 'launch_apply': return ok(fixtureLaunchRecord());
       default: throw new Error(`Unexpected ${command}`);
@@ -144,10 +141,10 @@ describe('desktop Play', () => {
     expect(panel()).not.toBeInTheDocument();
   });
 
-  it('picks a program, reviews exact counts and argv/cwd, then writes before starting', async () => {
-    const pendingWrite = deferred<unknown>();
+  it('picks a program, reviews exact counts and argv/cwd, then applies once', async () => {
+    const pendingApply = deferred<unknown>();
     const { user, play, panel, reviewed, routeCalls } = renderPlay({
-      remembered: false, publish: () => pendingWrite.promise,
+      remembered: false, apply: () => pendingApply.promise,
     });
     await play();
     const dialog = await reviewed();
@@ -172,10 +169,10 @@ describe('desktop Play', () => {
     expect(dialog.getByRole('button', { name: 'Cancel' })).toBeDisabled();
     await user.keyboard('{Escape}');
     expect(panel()).toBeInTheDocument();
-    expect(routeCalls()).toEqual([...previews, writeRequest]);
+    expect(routeCalls()).toEqual([...previews, playRequest]);
 
-    await act(async () => pendingWrite.resolve(ok(counts)));
-    await waitFor(() => expect(routeCalls()).toEqual([...previews, writeRequest, spawnRequest]));
+    await act(async () => pendingApply.resolve(ok(started)));
+    await waitFor(() => expect(routeCalls()).toEqual([...previews, playRequest]));
     await waitFor(() => expect(panel()).not.toBeInTheDocument());
   });
 
@@ -199,23 +196,29 @@ describe('desktop Play', () => {
     { label: 'refused', reply: failed, message: /profile config was not written/i },
     { label: 'unconfirmed', reply: uncertain, message: new RegExp(uncertainText.replace('.', '\\.'), 'i') },
   ])('does not start the game after the $label config write', async ({ label, reply, message }) => {
-    const { user, play, reviewed, routeCalls } = renderPlay({ publish: async () => reply });
+    const { user, play, reviewed, routeCalls } = renderPlay({ apply: async () => reply });
     await play();
     await user.click((await reviewed()).getByRole('button', { name: 'Apply' }));
     const notice = await screen.findByText(message);
     expect(notice).toHaveTextContent(/game (?:did not start|was not started)/i);
     if (label === 'unconfirmed') expect(notice).not.toHaveTextContent(/was not written/i);
-    expect(routeCalls()).toEqual([projectRequest, launchRequest, writeRequest]);
+    expect(routeCalls()).toEqual([projectRequest, launchRequest, playRequest]);
   });
 
   it('reports the written config when process launch subsequently fails', async () => {
     const { user, play, reviewed, routeCalls } = renderPlay({
-      start: async () => ({ ok: false, error: { code: 'LaunchFailed' } }),
+      apply: async () => ({
+        ok: false,
+        error: {
+          code: 'Io',
+          message: 'the profile config was written, but the game did not start',
+        },
+      }),
     });
     await play();
     await user.click((await reviewed()).getByRole('button', { name: 'Apply' }));
     expect(await screen.findByText(/profile config was written, but the game did not start/i)).toBeInTheDocument();
-    expect(routeCalls()).toEqual([projectRequest, launchRequest, writeRequest, spawnRequest]);
+    expect(routeCalls()).toEqual([projectRequest, launchRequest, playRequest]);
   });
 
   it('starts no review when the program picker is cancelled', async () => {

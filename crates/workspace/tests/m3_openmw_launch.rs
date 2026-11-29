@@ -10,7 +10,10 @@ use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use marduk_workspace::{Code, OpenMwConfigBindRequest, OpenMwLaunchPreview, OpenMwLaunchRequest};
+use marduk_workspace::{
+    Code, OpenMwConfigBindRequest, OpenMwConfigBoundProjectRequest, OpenMwConfigProjectPreview,
+    OpenMwLaunchPreview, OpenMwLaunchRequest, OpenMwPlayError,
+};
 use serde_json::json;
 use support::{Fixture, canonical_id, ok};
 
@@ -37,6 +40,7 @@ struct Launch {
     fixture: Fixture,
     root: PathBuf,
     config: PathBuf,
+    profile_id: u64,
     request: OpenMwLaunchRequest,
 }
 
@@ -46,7 +50,7 @@ impl Launch {
         let root = fixture.temp.path().join("Morrowind");
         fs::create_dir_all(root.join("Data Files")).unwrap();
         fs::write(root.join("Morrowind.exe"), b"inert admission marker").unwrap();
-        let installation_id = register(&mut fixture, &root);
+        let (installation_id, profile_id) = register(&mut fixture, &root);
 
         let config = fixture
             .temp
@@ -63,6 +67,7 @@ impl Launch {
             fixture,
             root,
             config,
+            profile_id,
             request: OpenMwLaunchRequest {
                 installation_id,
                 executable,
@@ -98,6 +103,19 @@ impl Launch {
         preview.unwrap()
     }
 
+    #[track_caller]
+    fn project_preview(&mut self) -> OpenMwConfigProjectPreview {
+        let preview = self.fixture.workspace.openmw_config_project_bound_preview(
+            OpenMwConfigBoundProjectRequest {
+                installation_id: self.request.installation_id,
+                profile_id: self.profile_id,
+                fallback_archives: None,
+            },
+        );
+        assert!(preview.is_ok(), "projection preview refused: {preview:?}");
+        preview.unwrap()
+    }
+
     fn cwd(&self) -> &Path {
         self.config.parent().unwrap()
     }
@@ -125,13 +143,16 @@ impl Launch {
     }
 }
 
-fn register(fixture: &mut Fixture, root: &Path) -> u64 {
+fn register(fixture: &mut Fixture, root: &Path) -> (u64, u64) {
     let status = ok(
         &mut fixture.workspace,
         "setup",
         json!({ "gameKey": GAME, "gameDir": root }),
     );
-    canonical_id(status["installation"]["id"].as_str().unwrap())
+    (
+        canonical_id(status["installation"]["id"].as_str().unwrap()),
+        canonical_id(status["profile"]["id"].as_str().unwrap()),
+    )
 }
 
 #[test]
@@ -247,7 +268,7 @@ fn launch_apply_refuses_a_changed_executable_or_binding() {
             let moved = launch.root.with_file_name("moved Morrowind");
             fs::rename(&launch.root, &moved).unwrap();
             assert_eq!(
-                register(&mut launch.fixture, &moved),
+                register(&mut launch.fixture, &moved).0,
                 launch.request.installation_id
             );
         }),
@@ -284,6 +305,41 @@ fn launch_refuses_an_unbound_or_non_openmw_installation() {
         )
     );
     launch.assert_not_spawned();
+}
+
+#[test]
+fn play_apply_rechecks_the_executable_before_writing_the_config() {
+    let mut launch = Launch::new(true);
+    let project = launch.project_preview();
+    let review = launch.preview();
+    let before = fs::read(&launch.config).unwrap();
+    let history = |launch: &Launch| {
+        let mut names: Vec<_> = fs::read_dir(launch.cwd())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        names.sort();
+        names
+    };
+    let before_history = history(&launch);
+
+    // The engine is replaced after both reviews, before Apply.
+    let replacement = launch.request.executable.with_extension("new");
+    fs::write(&replacement, b"#!/bin/sh\nexit 0\n").unwrap();
+    fs::set_permissions(&replacement, fs::Permissions::from_mode(0o700)).unwrap();
+    fs::rename(&replacement, &launch.request.executable).unwrap();
+
+    assert_eq!(
+        launch.fixture.workspace.openmw_play_apply(project, review),
+        Err(OpenMwPlayError::Refused(Code::StalePlan))
+    );
+    launch.assert_not_spawned();
+    assert_eq!(fs::read(&launch.config).unwrap(), before);
+    assert_eq!(
+        history(&launch),
+        before_history,
+        "a stale launch must not leave a retained config sibling"
+    );
 }
 
 #[test]

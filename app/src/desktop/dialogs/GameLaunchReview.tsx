@@ -3,7 +3,7 @@ import { useState } from 'react';
 import { useWorkspace } from '../../data/WorkspaceProvider';
 import type { OpenMwLaunchReview, OpenMwProjectReview } from '../../transport/wire';
 import { Modal } from '../../ui/Modal';
-import { isUncertainWrite, openMwRefusal } from './openmwErrors';
+import { isConfigWritten, isUncertainWrite, openMwRefusal } from './openmwErrors';
 
 /**
  * One external-program launch review: the profile write and the process start
@@ -26,37 +26,27 @@ export function GameLaunchReview({
     if (busy) {
       return;
     }
-    const writeProject = api.openmwProjectApply;
-    const startLaunch = api.openmwLaunchApply;
-    if (writeProject === undefined || startLaunch === undefined) {
+    const applyPlay = api.gamePlayApply;
+    if (applyPlay === undefined) {
       toast('Launching this game is not available in this window; nothing was started.', 'error');
       return;
     }
     setBusy(true);
     let failure: string | null = null;
     try {
-      try {
-        await writeProject(project.planId);
-      } catch (error) {
-        // An uncertain publication may already have installed the new config;
-        // claiming it was not written would contradict the retained backup.
-        failure = `${
-          isUncertainWrite(error)
+      await applyPlay(project.planId, launch.planId);
+      toast('Profile config written. Started the game.');
+    } catch (error) {
+      // The combined Apply rechecks both reviews before writing. An uncertain
+      // publication may already have installed the new config; a confirmed
+      // write followed by a spawn failure must say the config is in place.
+      failure = `${
+        isConfigWritten(error)
+          ? 'The profile config was written, but the game did not start.'
+          : isUncertainWrite(error)
             ? 'The game was not started.'
             : 'The profile config was not written and the game did not start.'
-        } ${openMwRefusal(error, 'write profile config')}`;
-      }
-      if (failure === null) {
-        try {
-          await startLaunch(launch.planId);
-          toast('Profile config written. Started the game.');
-        } catch (error) {
-          failure = `The profile config was written, but the game did not start. ${openMwRefusal(
-            error,
-            'start the game',
-          )}`;
-        }
-      }
+      } ${openMwRefusal(error, 'start the game')}`;
     } finally {
       setBusy(false);
     }

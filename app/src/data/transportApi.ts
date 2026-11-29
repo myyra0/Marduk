@@ -1039,6 +1039,14 @@ export function createTransportApi(transport: WorkspaceTransport): TransportWork
       return resultOf(await apply(planId), 'launch OpenMW');
     },
 
+    async gamePlayApply(projectPlanId: string, launchPlanId: string) {
+      const apply = transport.gamePlayApply;
+      if (apply === undefined) {
+        return unsupported('OpenMW launch');
+      }
+      return resultOf(await apply(projectPlanId, launchPlanId), 'launch OpenMW');
+    },
+
     async pickInstallation(gameKey?: string) {
       return resultOf(await transport.pickInstallation(gameKey), 'pick installation');
     },

@@ -37,7 +37,7 @@ async function openSettings(invoke: InvokeFn) {
     // Keep workspace loading real through the fixture, but record real
     // OpenMW transport payloads at the native invoke boundary.
     ...Object.fromEntries(
-      Object.entries(createTauriTransport(invoke)).filter(([method]) => /OpenMw|^openmw/.test(method)),
+      Object.entries(createTauriTransport(invoke)).filter(([method]) => /OpenMw|^openmw|^gamePlay/.test(method)),
     ),
   });
   const data = await api.load();
@@ -277,8 +277,7 @@ describe('OpenMW Settings', () => {
         pick_openmw_program: ok({ selectionId: '85', label: 'OpenMW ; &' }),
         openmw_project_preview: ok({ planId: '84', counts }),
         openmw_launch_preview: ok({ planId: '86', argv, cwd, encoding: 'utf8' }),
-        openmw_project_apply: ok(counts),
-        openmw_launch_apply: ok({ pid: 4242 }),
+        game_play_apply: ok({ pid: 4242 }),
       }, command);
     });
     const { user, group, button } = await openSettings(invoke);
@@ -310,8 +309,7 @@ describe('OpenMW Settings', () => {
       ['pick_openmw_program'],
       ['openmw_project_preview', { installationId: '101', profileId: '102' }],
       ['openmw_launch_preview', { installationId: '101', selectionId: '85' }],
-      ['openmw_project_apply', { planId: '84' }],
-      ['openmw_launch_apply', { planId: '86' }],
+      ['game_play_apply', { projectPlanId: '84', launchPlanId: '86' }],
     ]);
     expect(group().getByText('Bound config: openmw.cfg')).toBeInTheDocument();
   });
@@ -352,8 +350,7 @@ describe('OpenMW Settings', () => {
         openmw_status: ok({ ...bound, programLabel: 'OpenMW ; &' }),
         openmw_project_preview: ok({ planId: '84', counts }),
         openmw_launch_preview: ok({ planId: '86', argv, cwd, encoding: 'utf8' }),
-        openmw_project_apply: { ok: false, error: { code: 'StalePlan' } },
-        openmw_launch_apply: ok({ pid: 4242 }),
+        game_play_apply: { ok: false, error: { code: 'StalePlan' } },
       }, command),
     );
     const { user, group, button } = await openSettings(invoke);
@@ -369,7 +366,7 @@ describe('OpenMW Settings', () => {
     expect(payloads(calls)).toEqual([
       ['openmw_project_preview', { installationId: '101', profileId: '102' }],
       ['openmw_launch_preview', { installationId: '101' }],
-      ['openmw_project_apply', { planId: '84' }],
+      ['game_play_apply', { projectPlanId: '84', launchPlanId: '86' }],
     ]);
     expect(button(play)).toBeEnabled();
   });
@@ -382,8 +379,7 @@ describe('OpenMW Settings', () => {
         openmw_status: ok({ ...bound, programLabel: 'OpenMW ; &' }),
         openmw_project_preview: ok({ planId: '84', counts }),
         openmw_launch_preview: ok({ planId: '86', argv, cwd, encoding: 'utf8' }),
-        openmw_project_apply: { ok: false, error: { code: 'Io', message: uncertain } },
-        openmw_launch_apply: ok({ pid: 4242 }),
+        game_play_apply: { ok: false, error: { code: 'Io', message: uncertain } },
       }, command),
     );
     const { user, group, button } = await openSettings(invoke);
@@ -400,7 +396,7 @@ describe('OpenMW Settings', () => {
     expect(payloads(calls)).toEqual([
       ['openmw_project_preview', { installationId: '101', profileId: '102' }],
       ['openmw_launch_preview', { installationId: '101' }],
-      ['openmw_project_apply', { planId: '84' }],
+      ['game_play_apply', { projectPlanId: '84', launchPlanId: '86' }],
     ]);
     expect(button(play)).toBeEnabled();
   });
@@ -411,8 +407,13 @@ describe('OpenMW Settings', () => {
         openmw_status: ok({ ...bound, programLabel: 'OpenMW ; &' }),
         openmw_project_preview: ok({ planId: '84', counts }),
         openmw_launch_preview: ok({ planId: '86', argv, cwd, encoding: 'utf8' }),
-        openmw_project_apply: ok(counts),
-        openmw_launch_apply: { ok: false, error: { code: 'Io' } },
+        game_play_apply: {
+          ok: false,
+          error: {
+            code: 'Io',
+            message: 'the profile config was written, but the game did not start',
+          },
+        },
       }, command),
     );
     const { user, group, button } = await openSettings(invoke);
@@ -427,8 +428,7 @@ describe('OpenMW Settings', () => {
     expect(payloads(calls)).toEqual([
       ['openmw_project_preview', { installationId: '101', profileId: '102' }],
       ['openmw_launch_preview', { installationId: '101' }],
-      ['openmw_project_apply', { planId: '84' }],
-      ['openmw_launch_apply', { planId: '86' }],
+      ['game_play_apply', { projectPlanId: '84', launchPlanId: '86' }],
     ]);
   });
 
@@ -438,7 +438,7 @@ describe('OpenMW Settings', () => {
       resolveApply = resolve;
     });
     const { calls, invoke } = native((command) => {
-      if (command === 'openmw_project_apply') return pendingApply;
+      if (command === 'game_play_apply') return pendingApply;
       return reply({
         openmw_status: ok({ ...bound, programLabel: 'OpenMW ; &' }),
         openmw_project_preview: ok({ planId: '84', counts }),
@@ -465,7 +465,7 @@ describe('OpenMW Settings', () => {
     expect(payloads(calls)).toEqual([
       ['openmw_project_preview', { installationId: '101', profileId: '102' }],
       ['openmw_launch_preview', { installationId: '101' }],
-      ['openmw_project_apply', { planId: '84' }],
+      ['game_play_apply', { projectPlanId: '84', launchPlanId: '86' }],
     ]);
   });
 
@@ -477,7 +477,7 @@ describe('OpenMW Settings', () => {
       resolveApply = resolve;
     });
     const { invoke } = native((command) => {
-      if (command === 'openmw_project_apply') return pendingApply;
+      if (command === 'game_play_apply') return pendingApply;
       return reply({
         openmw_status: ok({ ...bound, programLabel: 'OpenMW ; &' }),
         openmw_project_preview: ok({ planId: '84', counts }),

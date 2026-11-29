@@ -154,6 +154,7 @@ export const COMMANDS = [
   'openmw_project_apply',
   'openmw_launch_preview',
   'openmw_launch_apply',
+  'game_play_apply',
   'pick_installation',
   'pick_zip',
   'setup',
@@ -416,6 +417,8 @@ export interface WorkspaceTransport {
     selectionId?: Id,
   ): Promise<Envelope<OpenMwLaunchReview>>;
   openmwLaunchApply?(planId: Id): Promise<Envelope<OpenMwStarted>>;
+  /** One reviewed external Play: both reviews are rechecked before publication. */
+  gamePlayApply?(projectPlanId: Id, launchPlanId: Id): Promise<Envelope<OpenMwStarted>>;
   /**
    * Reconfiguration seam: review one exact destination and apply only the
    * reviewed plan.
@@ -749,6 +752,8 @@ export function createTauriTransport(
       ),
     openmwLaunchApply: (planId) =>
       request('openmw_launch_apply', { planId }, parseOpenMwStarted),
+    gamePlayApply: (projectPlanId, launchPlanId) =>
+      request('game_play_apply', { projectPlanId, launchPlanId }, parseOpenMwStarted),
     pickRelocateDestination: () =>
       request('pick_relocate_destination', undefined, (value, field) =>
         value === null ? null : parseFolderChoice(value, field),

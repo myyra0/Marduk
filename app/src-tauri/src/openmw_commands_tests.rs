@@ -472,6 +472,34 @@ fn setup_bind_failure_keeps_the_registration_and_reports_it() {
 
 #[cfg(target_os = "linux")]
 #[test]
+fn combined_play_consumes_both_reviews_and_rechecks_the_executable() {
+    let f = Fixture::new();
+    let (installation, profile) = f.seed(&f.morrowind(), GAME);
+    let config = f.config();
+    f.seed_binding(&installation, &config);
+    let executable = f.dir.path().join("engine");
+    fake_program(&executable, b"#!/bin/sh\nexit 0\n");
+    let pick = f.pick(OpenMwPick::Program, executable.clone(), "engine");
+    let project = ok(f.state.openmw_project_preview(&installation, &profile));
+    let launch = ok(f.state.openmw_launch_preview(&installation, Some(&pick)));
+
+    fake_program(&executable, b"#!/bin/sh\n: > must-not-run\n");
+    refusal(
+        f.state.openmw_play_apply(&project.plan_id, &launch.plan_id),
+        Code::StalePlan,
+    );
+    assert_eq!(fs::read(&config).unwrap(), ORIGINAL);
+    assert!(!f.dir.path().join("must-not-run").exists());
+
+    // One Apply consumes both reviews, even when it refuses.
+    refusal(
+        f.state.openmw_play_apply(&project.plan_id, &launch.plan_id),
+        Code::StalePlan,
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
 fn a_remembered_program_is_reused_by_launch_preview() {
     let f = Fixture::new();
     let (installation, _) = f.seed(&f.morrowind(), GAME);

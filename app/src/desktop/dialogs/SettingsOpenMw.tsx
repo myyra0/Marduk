@@ -8,7 +8,7 @@ import type {
   OpenMwStatus,
   Selection,
 } from '../../transport/wire';
-import { isUncertainWrite, openMwRefusal as refusal } from './openmwErrors';
+import { isConfigWritten, isUncertainWrite, openMwRefusal as refusal } from './openmwErrors';
 
 type Notice = { tone: 'status' | 'alert'; text: string };
 
@@ -318,9 +318,8 @@ export function OpenMwSettings({
     if (launch === null) {
       return;
     }
-    const applyProject = api.openmwProjectApply;
-    const applyLaunchReview = api.openmwLaunchApply;
-    if (applyProject === undefined || applyLaunchReview === undefined) {
+    const applyPlay = api.gamePlayApply;
+    if (applyPlay === undefined) {
       setNotice({
         tone: 'alert',
         text: 'OpenMW launch is not available in this window; nothing was started.',
@@ -329,39 +328,27 @@ export function OpenMwSettings({
     }
     setBusy(true);
     try {
-      try {
-        await applyProject(launch.project.planId);
-      } catch (error) {
-        setLaunch(null);
-        // An uncertain publication may already have installed the new config;
-        // claiming it was not written would contradict the retained backup.
-        setNotice({
-          tone: 'alert',
-          text: `${
-            isUncertainWrite(error)
+      const started = await applyPlay(launch.project.planId, launch.review.planId);
+      setLaunch(null);
+      setNotice({
+        tone: 'status',
+        text: `Profile config written. Started OpenMW (PID ${started.pid}).`,
+      });
+    } catch (error) {
+      setLaunch(null);
+      // The combined Apply rechecks both reviews before writing. An uncertain
+      // publication may already have installed the new config; a confirmed
+      // write followed by a spawn failure must say the config is in place.
+      setNotice({
+        tone: 'alert',
+        text: `${
+          isConfigWritten(error)
+            ? 'The profile config was written, but OpenMW did not start.'
+            : isUncertainWrite(error)
               ? 'OpenMW did not start.'
               : 'The profile config was not written and OpenMW was not started.'
-          } ${refusal(error, 'write profile config')}`,
-        });
-        return;
-      }
-      try {
-        const started = await applyLaunchReview(launch.review.planId);
-        setLaunch(null);
-        setNotice({
-          tone: 'status',
-          text: `Profile config written. Started OpenMW (PID ${started.pid}).`,
-        });
-      } catch (error) {
-        setLaunch(null);
-        setNotice({
-          tone: 'alert',
-          text: `The profile config was written, but OpenMW did not start. ${refusal(
-            error,
-            'launch OpenMW',
-          )}`,
-        });
-      }
+        } ${refusal(error, 'launch OpenMW')}`,
+      });
     } finally {
       setBusy(false);
     }

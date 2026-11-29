@@ -122,6 +122,7 @@ pub fn run() {
             commands::openmw_project_apply,
             commands::openmw_launch_preview,
             commands::openmw_launch_apply,
+            commands::game_play_apply,
         ])
         .run(tauri::generate_context!())
         .expect("failed to run the Marduk desktop shell");

@@ -9,7 +9,7 @@ use marduk_core::root_identity::{Fingerprint, NativeIdentity};
 use marduk_games::LaunchCapability;
 use marduk_storage::operation_journal::OpenMwConfigBinding;
 
-use crate::openmw_config::bound_config_present;
+use crate::openmw_config::{OpenMwConfigError, OpenMwConfigProjectPreview, bound_config_present};
 use crate::{Code, Workspace};
 
 #[derive(Clone, Debug)]
@@ -42,6 +42,10 @@ impl OpenMwLaunchPreview {
 
     pub fn environment(&self) -> &[(OsString, OsString)] {
         &[]
+    }
+
+    pub fn installation_id(&self) -> u64 {
+        self.installation_id
     }
 
     /// The reviewed engine, for desktop state to remember between Play presses.
@@ -85,6 +89,25 @@ impl OpenMwProgram {
 pub struct OpenMwLaunchStarted {
     pub pid: u32,
     pub started: bool,
+}
+
+/// A refused combined Play. `Refused` and `Uncertain` leave the process
+/// unstarted; `Uncertain` means publication may already have happened.
+/// `NotStarted` means publication was confirmed and only the spawn failed.
+#[derive(Debug, PartialEq, Eq)]
+pub enum OpenMwPlayError {
+    Refused(Code),
+    Uncertain { retained_path: PathBuf },
+    NotStarted { code: Code },
+}
+
+impl From<OpenMwConfigError> for OpenMwPlayError {
+    fn from(error: OpenMwConfigError) -> Self {
+        match error {
+            OpenMwConfigError::Refused(code) => Self::Refused(code),
+            OpenMwConfigError::Uncertain { retained_path } => Self::Uncertain { retained_path },
+        }
+    }
 }
 
 /// The reviewed executable must be an absolute regular native program. No
@@ -206,10 +229,9 @@ impl Workspace {
         })
     }
 
-    pub fn openmw_launch_apply(
-        &mut self,
-        preview: OpenMwLaunchPreview,
-    ) -> Result<OpenMwLaunchStarted, Code> {
+    /// Recheck every reviewed launch input without spawning. The combined
+    /// external-play Apply runs this before it writes anything.
+    fn validate_launch(&mut self, preview: &OpenMwLaunchPreview) -> Result<(), Code> {
         let revision = self
             .journal
             .installation_revision(preview.installation_id)
@@ -249,13 +271,43 @@ impl Workspace {
         {
             return Err(stale());
         }
-
-        let pid = marduk_platform::external::spawn_external(
-            &preview.executable,
-            &preview.argv,
-            &preview.working_directory,
-        )
-        .map_err(|_| Code::Io)?;
-        Ok(OpenMwLaunchStarted { pid, started: true })
+        Ok(())
     }
+
+    pub fn openmw_launch_apply(
+        &mut self,
+        preview: OpenMwLaunchPreview,
+    ) -> Result<OpenMwLaunchStarted, Code> {
+        self.validate_launch(&preview)?;
+        spawn_launch(&preview)
+    }
+
+    /// One reviewed external-play Apply: both the profile projection and the
+    /// launch are rechecked before anything is written, the config is then
+    /// published, and the reviewed program is spawned only after confirmed
+    /// publication.
+    pub fn openmw_play_apply(
+        &mut self,
+        projection: OpenMwConfigProjectPreview,
+        launch: OpenMwLaunchPreview,
+    ) -> Result<OpenMwLaunchStarted, OpenMwPlayError> {
+        if projection.installation_id() != launch.installation_id() {
+            return Err(OpenMwPlayError::Refused(stale()));
+        }
+        self.validate_launch(&launch)
+            .map_err(OpenMwPlayError::Refused)?;
+        // Revalidates the projection inputs before publishing the config.
+        self.openmw_config_project_apply(projection)?;
+        spawn_launch(&launch).map_err(|code| OpenMwPlayError::NotStarted { code })
+    }
+}
+
+fn spawn_launch(preview: &OpenMwLaunchPreview) -> Result<OpenMwLaunchStarted, Code> {
+    let pid = marduk_platform::external::spawn_external(
+        &preview.executable,
+        &preview.argv,
+        &preview.working_directory,
+    )
+    .map_err(|_| Code::Io)?;
+    Ok(OpenMwLaunchStarted { pid, started: true })
 }

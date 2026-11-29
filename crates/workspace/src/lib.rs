@@ -67,7 +67,7 @@ pub use openmw_config::{
 };
 pub use openmw_desktop::OpenMwScope;
 pub use openmw_launch::{
-    OpenMwLaunchPreview, OpenMwLaunchRequest, OpenMwLaunchStarted, OpenMwProgram,
+    OpenMwLaunchPreview, OpenMwLaunchRequest, OpenMwLaunchStarted, OpenMwPlayError, OpenMwProgram,
     openmw_program_identity,
 };
 pub use outputs::{

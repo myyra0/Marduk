@@ -90,6 +90,7 @@ describe('desktop capability surface', () => {
       'file_mutation_apply',
       'file_mutation_preview',
       'file_preview',
+      'game_play_apply',
       'game_reconfigure_apply',
       'game_reconfigure_preview',
       'games',

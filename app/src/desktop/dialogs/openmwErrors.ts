@@ -5,6 +5,7 @@ export const UNCERTAIN_OPENMW_WRITE =
   'could not confirm the write; a backup was retained next to openmw.cfg; check before retrying';
 
 const UNCERTAIN_PREFIX = 'could not confirm the write; a backup was retained';
+const CONFIG_WRITTEN_PREFIX = 'the profile config was written';
 
 const REFUSAL_REMEDIES: Record<string, string> = {
   StalePlan: 'review the change again; nothing was applied',
@@ -18,6 +19,7 @@ const IO_REMEDIES: Record<string, string> = {
   'bind openmw.cfg': 'the config binding was not changed',
   'write profile config': 'the profile config was not confirmed written',
   'launch OpenMW': 'OpenMW was not started',
+  'start the game': 'the game was not started',
 };
 
 /**
@@ -30,6 +32,18 @@ export function isUncertainWrite(error: unknown): boolean {
     error.code === 'Io' &&
     typeof error.backendMessage === 'string' &&
     error.backendMessage.startsWith(UNCERTAIN_PREFIX)
+  );
+}
+
+/**
+ * The combined Play confirmed publication and then failed to start the
+ * process; the config must be reported as written.
+ */
+export function isConfigWritten(error: unknown): boolean {
+  return (
+    error instanceof WorkspaceRequestError &&
+    typeof error.backendMessage === 'string' &&
+    error.backendMessage.startsWith(CONFIG_WRITTEN_PREFIX)
   );
 }
 
