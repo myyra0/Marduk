@@ -389,8 +389,8 @@ mod root {
     }
 
     /// Classify a recorded source with the same no-follow, single-match lookups
-    /// as [`bind_pair`]: an absent entry or a changed recorded identity is a
-    /// move, and everything else that cannot reproduce the pair is
+    /// as [`bind_pair`]. An entry absent from a parent this walk verified, or a
+    /// changed recorded identity, is a move; every other failure is
     /// unverifiable.
     pub(crate) fn probe_installation_move(
         location: &Path,
@@ -403,8 +403,10 @@ mod root {
         if reopen_installation(location, layout, installation, data).is_ok() {
             return SourceMove::StillBound;
         }
-        let Ok(mut chain) = open_selection(location, false) else {
-            return crate::unopened_source(location);
+        let mut chain = match probe_open_selection(location) {
+            Ok(chain) => chain,
+            Err(ProbeSelection::Absent) => return SourceMove::Moved,
+            Err(ProbeSelection::Unverifiable) => return SourceMove::Unverifiable,
         };
         let Some(current) = chain.pop() else {
             return SourceMove::Unverifiable;
@@ -684,6 +686,60 @@ mod root {
             }
         }
         Ok(chain)
+    }
+
+    enum ProbeSelection {
+        /// The component's parent was opened and verified as a directory, and
+        /// the entry is gone.
+        Absent,
+        /// Anything else: a link, an access failure, an ambiguous spelling or a
+        /// parent that could not be opened.
+        Unverifiable,
+    }
+
+    /// Walk one prefix at a time so an absent entry is reported only when the
+    /// previous prefix opened as a verified directory. Every other failure
+    /// stays unverifiable.
+    fn probe_open_selection(path: &Path) -> Result<Vec<RootDir>, ProbeSelection> {
+        let absolute = std::path::absolute(path).map_err(|_| ProbeSelection::Unverifiable)?;
+        let mut parts = absolute.components();
+        let Some(Component::Prefix(prefix)) = parts.next() else {
+            return Err(ProbeSelection::Unverifiable);
+        };
+        if parts.next() != Some(Component::RootDir) {
+            return Err(ProbeSelection::Unverifiable);
+        }
+        let mut root = PathBuf::from(prefix.as_os_str());
+        root.push(Component::RootDir.as_os_str());
+        let mut names = Vec::new();
+        for part in parts {
+            match part {
+                Component::Normal(name) => names.push(name.to_owned()),
+                _ => return Err(ProbeSelection::Unverifiable),
+            }
+        }
+        let mut previous =
+            open_selection(&root, false).map_err(|_| ProbeSelection::Unverifiable)?;
+        if names.is_empty() {
+            return Ok(previous);
+        }
+        let mut prefix_path = root;
+        for (index, name) in names.iter().enumerate() {
+            prefix_path.push(name);
+            match open_selection(&prefix_path, false) {
+                Ok(chain) if index + 1 == names.len() => return Ok(chain),
+                Ok(chain) => previous = chain,
+                Err(_) => {
+                    let parent = previous.last().expect("volume root is pinned");
+                    let name = name.to_str().ok_or(ProbeSelection::Unverifiable)?;
+                    return Err(match leaf_match(parent, name) {
+                        Ok(None) => ProbeSelection::Absent,
+                        _ => ProbeSelection::Unverifiable,
+                    });
+                }
+            }
+        }
+        Err(ProbeSelection::Unverifiable)
     }
 
     fn create_directory(parent: &RootDir, name: &str) -> Result<(), RootError> {

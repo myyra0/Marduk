@@ -224,6 +224,34 @@ fn replace_refuses_a_case_variant_data_directory_as_unverifiable() {
 }
 
 #[test]
+fn replace_refuses_a_symlinked_recorded_location_as_unverifiable() {
+    let mut f = Fixture::new();
+    f.park_source();
+    let target = f.destination();
+    let review = expect_ok(f.review(&target));
+
+    // The recorded path returns as a link to a different directory. The
+    // no-follow walk refuses to follow it, so neither the old identity nor an
+    // absent entry is proved and the replacement must not publish.
+    let other = f.temp.path().join("other");
+    game_at(&other);
+    std::os::unix::fs::symlink(&other, &f.source).unwrap();
+
+    let error = expect_error(f.apply(&review));
+    f.refuse_without_write(&error, "TargetUnavailable");
+    assert_eq!(fs::read(other.join(ASSET)).unwrap(), b"base\n");
+
+    // Preview refuses for the same reason and leaves the plan unminted.
+    let error = expect_error(f.review(&target));
+    f.refuse_without_write(&error, "TargetUnavailable");
+    assert!(
+        message(&error).contains("proved moved"),
+        "the refusal must name the unproved move, not still-binding: {error}"
+    );
+    assert_eq!(listed(&mut f.workspace)[0]["target"]["available"], false);
+}
+
+#[test]
 fn replace_apply_rechecks_a_returning_source() {
     let mut f = Fixture::new();
     let parked = f.park_source();

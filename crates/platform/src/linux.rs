@@ -397,8 +397,8 @@ pub(crate) fn reopen_installation(
 }
 
 /// Classify a recorded source with the same no-follow, single-match lookups as
-/// [`bind_pair`]: an absent entry or a changed recorded identity is a move, and
-/// everything else that cannot reproduce the pair is unverifiable.
+/// [`bind_pair`]. An entry absent from a parent this walk verified, or a changed
+/// recorded identity, is a move; every other failure is unverifiable.
 pub(crate) fn probe_installation_move(
     location: &Path,
     layout: &GameLayout,
@@ -410,8 +410,10 @@ pub(crate) fn probe_installation_move(
     if reopen_installation(location, layout, installation, data).is_ok() {
         return SourceMove::StillBound;
     }
-    let Ok((_, _, installation_file)) = open_absolute(location, DIRECTORY_FLAGS) else {
-        return crate::unopened_source(location);
+    let installation_file = match open_absolute_for_probe(location) {
+        Ok(file) => file,
+        Err(ProbeLookup::Absent) => return SourceMove::Moved,
+        Err(ProbeLookup::Unverifiable) => return SourceMove::Unverifiable,
     };
     let Ok(current) = verify_root(installation_file) else {
         return SourceMove::Unverifiable;
@@ -767,6 +769,50 @@ fn open_absolute(
         )
     };
     Ok((chain, name, file))
+}
+
+enum ProbeLookup {
+    /// The component's parent was opened as a directory and the entry is gone.
+    Absent,
+    /// Anything else: a link, an access failure, an ambiguous spelling or a
+    /// parent that could not be opened.
+    Unverifiable,
+}
+
+/// Open the recorded path no-follow for the move probe. Only a lookup that
+/// returns `ENOENT` from a parent this walk already opened is proof of an
+/// absent entry; every other failure stays unverifiable.
+fn open_absolute_for_probe(path: &Path) -> Result<File, ProbeLookup> {
+    let path = std::path::absolute(path).map_err(|_| ProbeLookup::Unverifiable)?;
+    let anchor = File::open("/").map_err(|_| ProbeLookup::Unverifiable)?;
+    let mut chain = DirectoryChain::new(anchor);
+    let mut components = path.components().skip(1).peekable();
+    let mut file = None;
+    while let Some(component) = components.next() {
+        let Component::Normal(name) = component else {
+            return Err(ProbeLookup::Unverifiable);
+        };
+        let flags = if components.peek().is_none() {
+            DIRECTORY_FLAGS
+        } else {
+            ANCESTOR_FLAGS
+        };
+        match openat2(chain.parent().as_raw_fd(), name, flags, NO_LINKS) {
+            Ok(child) if components.peek().is_none() => file = Some(child),
+            Ok(child) => chain.children.push((name.to_owned(), child)),
+            Err(error) if error.raw_os_error() == Some(libc::ENOENT) => {
+                return Err(ProbeLookup::Absent);
+            }
+            Err(_) => return Err(ProbeLookup::Unverifiable),
+        }
+    }
+    match file {
+        Some(file) => Ok(file),
+        None => chain
+            .anchor
+            .try_clone()
+            .map_err(|_| ProbeLookup::Unverifiable),
+    }
 }
 
 fn open_component(parent: &File, name: &str) -> Result<File, RootError> {

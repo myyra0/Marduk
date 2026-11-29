@@ -334,7 +334,8 @@ pub fn reopen_installation(
 pub enum SourceMove {
     /// The path opens and both recorded identities still match.
     StillBound,
-    /// The path is gone, or opens with a different installation or data identity.
+    /// A verified parent has no matching entry, or the path opens with a
+    /// different installation or data identity.
     Moved,
     /// The path could not be opened and compared for any other reason.
     Unverifiable,
@@ -345,11 +346,13 @@ pub enum SourceMove {
 ///
 /// A failed [`reopen_installation`] alone is not evidence of a move: both
 /// platform adapters collapse permission and sharing failures into
-/// `TargetUnavailable`. Only an absent path or a different identity is
-/// `Moved`, and both adapters resolve the recorded data spelling the way
-/// [`bind_installation`] does, so a case-variant directory that still holds the
-/// recorded identity is `StillBound`, never `Moved`. Every other failure is
-/// `Unverifiable`.
+/// `TargetUnavailable`. `Moved` requires either an absent entry under a parent
+/// the no-follow walk already opened and verified, or a different identity
+/// read from an opened root. Links, access failures and ambiguous names are
+/// never proof of absence and are `Unverifiable`. Both adapters resolve the
+/// recorded data spelling the way [`bind_installation`] does, so a case-variant
+/// directory that still holds the recorded identity is `StillBound`, never
+/// `Moved`.
 #[cfg(any(target_os = "linux", windows))]
 pub fn probe_installation_move(
     location: &Path,
@@ -358,19 +361,6 @@ pub fn probe_installation_move(
     data: &RootIdentity,
 ) -> SourceMove {
     native::probe_installation_move(location, layout, installation, data)
-}
-
-/// The probe result when the recorded path cannot be opened at all: an absent
-/// entry (or one that is no longer a directory) is the only such move.
-#[cfg(any(target_os = "linux", windows))]
-fn unopened_source(location: &Path) -> SourceMove {
-    match std::fs::symlink_metadata(location) {
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => SourceMove::Moved,
-        Ok(metadata) if !metadata.is_dir() || metadata.file_type().is_symlink() => {
-            SourceMove::Moved
-        }
-        _ => SourceMove::Unverifiable,
-    }
 }
 
 /// Resolve every parent component under the verified data root and retain the
