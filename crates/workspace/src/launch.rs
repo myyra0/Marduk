@@ -45,8 +45,9 @@ use {
 
 #[cfg(any(target_os = "linux", windows))]
 use super::{
-    Detail, ReasonDto, UnresolvedLaunch, decimal, deploy, deploy_error, game, import_error,
-    parse_id, parse_revision, root_error, steam_app_id,
+    Detail, PrimaryLaunch, ReasonDto, UnresolvedLaunch, decimal, deploy, deploy_error,
+    engine_modes, game, host_platform, import_error, parse_id, parse_revision, root_error,
+    steam_app_id,
 };
 
 /// The explicit launch route for one reviewed intent. A refusal never falls
@@ -173,9 +174,11 @@ impl Workspace {
             return Err(WireError::new(Code::StalePlan));
         }
         let definition = game(&selected.game_key)?;
-        // A config-only route has no in-root executable; refuse before any view
-        // is prepared instead of resolving a missing target.
-        if !matches!(definition.launch(), LaunchCapability::InRoot(_)) {
+        // An external program or no launch lane has no in-root executable;
+        // refuse before any view is prepared instead of resolving a missing
+        // target.
+        let modes = engine_modes(definition.deploy(), definition.launch(), host_platform());
+        if modes.primary_launch != Some(PrimaryLaunch::Managed) {
             return Err(WireError::new(Code::MissingPrerequisite));
         }
         // Re-prove the selected pair and refuse while a physical generation owns

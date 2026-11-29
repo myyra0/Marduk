@@ -103,7 +103,7 @@ use marduk_core::ids::{MemberId, ProfileId, ProfileRevision};
 use marduk_core::import::{ImportId, ImportTarget};
 use marduk_core::targets::RelativePath;
 use marduk_games::titles;
-use marduk_games::{DEFAULT_GAME_KEY, GameTarget, Title};
+use marduk_games::{DEFAULT_GAME_KEY, DeployCapability, GameTarget, LaunchCapability, Title};
 use marduk_storage::Catalog;
 use marduk_storage::operation_journal::OperationJournal;
 use marduk_storage::private_views::PrivateViewStore;
@@ -157,8 +157,9 @@ pub fn host_platform() -> Platform {
 
 /// The modes this platform supports, one per kind of work.
 ///
-/// The status matrix narrows this by the selected game: a config-only game
-/// offers neither entry.
+/// The status matrix narrows this by the selected title's independent
+/// capabilities: a title without file deployment advertises no physical mode,
+/// and a title without an in-root executable advertises no managed mode.
 ///
 /// `physical` is the mode `deploy_preview` accepts for Deploy/Restore;
 /// `managed` is the route managed Play/tool uses. A missing entry is an
@@ -194,6 +195,66 @@ impl ModeMatrix {
 /// The matrix for the platform this client is running on.
 pub fn host_modes() -> ModeMatrix {
     ModeMatrix::for_platform(host_platform())
+}
+
+/// Which primary launch lane a title declares.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PrimaryLaunch {
+    /// An in-root executable run under the managed view.
+    Managed,
+    /// An external engine program launched against the projected config.
+    External,
+}
+
+/// The modes one title offers on one host, derived from independent
+/// capabilities rather than from the title key or another capability.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct EngineModes {
+    pub(crate) physical: Option<String>,
+    pub(crate) managed: Option<String>,
+    pub(crate) primary_launch: Option<PrimaryLaunch>,
+}
+
+impl EngineModes {
+    pub(crate) fn matrix(&self) -> ModeMatrix {
+        ModeMatrix {
+            physical: self.physical.clone(),
+            managed: self.managed.clone(),
+        }
+    }
+}
+
+/// Derive file deployment, managed Play and primary launch independently.
+///
+/// `physical` needs [`DeployCapability::Files`] and a physical route on this
+/// host. `managed` needs [`LaunchCapability::InRoot`] and a managed route on
+/// this host. A config projection or an external program borrows neither mode,
+/// and `primary_launch` names the declared lane so an external program is still
+/// a primary route without being a managed one.
+pub(crate) fn engine_modes(
+    deploy: DeployCapability,
+    launch: LaunchCapability,
+    platform: Platform,
+) -> EngineModes {
+    let host = ModeMatrix::for_platform(platform);
+    let physical = match deploy {
+        DeployCapability::Files => host.physical,
+        DeployCapability::Config(_) | DeployCapability::None => None,
+    };
+    let managed = match launch {
+        LaunchCapability::InRoot(_) => host.managed,
+        LaunchCapability::ExternalProgram(_) | LaunchCapability::None => None,
+    };
+    let primary_launch = match launch {
+        LaunchCapability::InRoot(_) => Some(PrimaryLaunch::Managed),
+        LaunchCapability::ExternalProgram(_) => Some(PrimaryLaunch::External),
+        LaunchCapability::None => None,
+    };
+    EngineModes {
+        physical,
+        managed,
+        primary_launch,
+    }
 }
 
 /// The physical mode a client may request, or the typed reason none exists.
@@ -1375,6 +1436,97 @@ fn hex(bytes: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn linux(deploy: DeployCapability, launch: LaunchCapability) -> EngineModes {
+        engine_modes(deploy, launch, Platform::Linux)
+    }
+
+    fn tokens(modes: &EngineModes) -> (Option<&str>, Option<&str>, Option<PrimaryLaunch>) {
+        (
+            modes.physical.as_deref(),
+            modes.managed.as_deref(),
+            modes.primary_launch,
+        )
+    }
+
+    #[test]
+    fn engine_modes_derive_each_lane_from_its_own_capability() {
+        let files = DeployCapability::Files;
+        let in_root = LaunchCapability::InRoot("game");
+        let openmw = titles::title("morrowind_openmw").unwrap();
+        let config = openmw.deploy();
+        let external = openmw.launch();
+
+        assert_eq!(
+            tokens(&linux(files, LaunchCapability::None)),
+            (Some(LINUX_HARDLINK), None, None),
+            "file deployment without an in-root executable has no managed mode"
+        );
+        assert_eq!(
+            tokens(&linux(config, in_root)),
+            (None, Some(LINUX_PRIVATE_VIEW), Some(PrimaryLaunch::Managed)),
+            "a managed launch does not require file deployment"
+        );
+        assert_eq!(
+            tokens(&linux(DeployCapability::None, in_root)),
+            (None, Some(LINUX_PRIVATE_VIEW), Some(PrimaryLaunch::Managed)),
+            "a managed launch does not require any deployment capability"
+        );
+        assert_eq!(
+            tokens(&linux(files, in_root)),
+            (
+                Some(LINUX_HARDLINK),
+                Some(LINUX_PRIVATE_VIEW),
+                Some(PrimaryLaunch::Managed)
+            ),
+            "both independent lanes are advertised"
+        );
+        assert_eq!(
+            tokens(&linux(config, external)),
+            (None, None, Some(PrimaryLaunch::External)),
+            "an external program is a primary launch, not a managed one"
+        );
+        assert_eq!(
+            tokens(&linux(DeployCapability::None, LaunchCapability::None)),
+            (None, None, None),
+            "neither capability advertises a mode"
+        );
+
+        assert_eq!(
+            tokens(&engine_modes(files, in_root, Platform::Windows)),
+            (None, Some(WINDOWS_USVFS), Some(PrimaryLaunch::Managed)),
+            "Windows keeps only its managed USVFS route"
+        );
+    }
+
+    #[test]
+    fn builtin_titles_keep_their_frozen_mode_outcomes() {
+        let skyrim = titles::title("skyrim_se").unwrap();
+        let skyrim_modes = engine_modes(skyrim.deploy(), skyrim.launch(), Platform::Linux);
+        assert_eq!(
+            tokens(&skyrim_modes),
+            (
+                Some(LINUX_HARDLINK),
+                Some(LINUX_PRIVATE_VIEW),
+                Some(PrimaryLaunch::Managed)
+            )
+        );
+
+        let openmw = titles::title("morrowind_openmw").unwrap();
+        let openmw_modes = engine_modes(openmw.deploy(), openmw.launch(), Platform::Linux);
+        assert_eq!(
+            tokens(&openmw_modes),
+            (None, None, Some(PrimaryLaunch::External)),
+            "the config/external route advertises neither deploy nor managed Play"
+        );
+        assert_eq!(
+            openmw_modes.matrix(),
+            ModeMatrix {
+                physical: None,
+                managed: None,
+            }
+        );
+    }
 
     fn backup(slot: BackupSlot) -> BackupRef {
         BackupRef::from_record(

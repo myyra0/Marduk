@@ -22,9 +22,9 @@ use super::settings::full_settings_unsupported;
 use super::{
     Availability, AvailabilitySet, CaptureView, Code, DeploymentInfo, Installation, ModeMatrix,
     Operation, Preview, PreviewFile, PreviewSetting, Progress, ProgressFeed, RestoreResult, Role,
-    Target, UnresolvedLaunch, WireError, Workspace, WorkspaceStatus, decimal, deploy_error, game,
-    hex, host_modes, host_platform, import_error, label, physical_unsupported, root_error,
-    unsupported_effect,
+    Target, UnresolvedLaunch, WireError, Workspace, WorkspaceStatus, decimal, deploy_error,
+    engine_modes, game, hex, host_modes, host_platform, import_error, label, physical_unsupported,
+    root_error, unsupported_effect,
 };
 
 pub(crate) fn library_routes(resolved: &ResolvedFiles) -> (Vec<TargetFile>, Vec<ReviewedRoute>) {
@@ -60,22 +60,20 @@ fn require_deployable_game(selected: &SelectedInstallation) -> Result<(), WireEr
     }
 }
 
-/// The selected game is projected through its own document, with neither a
-/// deployable game root nor a managed launch.
-fn config_only_game(selected: &SelectedInstallation) -> bool {
-    game(&selected.game_key).is_ok_and(|title| !matches!(title.deploy(), DeployCapability::Files))
+/// Whether the selected title declares file deployment, independent of its
+/// launch lane.
+fn deploys_files(selected: &SelectedInstallation) -> bool {
+    game(&selected.game_key).is_ok_and(|title| matches!(title.deploy(), DeployCapability::Files))
 }
 
-/// The modes the selected game offers on this platform. A game capability is
-/// decided before the platform matrix: a config-only game has no mode to offer,
-/// so neither entry is advertised and the absence is not an installation fault.
+/// The modes the selected title offers on this platform, derived from its
+/// independent capabilities. A title with neither file deployment nor an
+/// in-root executable advertises neither entry, and that absence is a title
+/// capability rather than an installation fault.
 fn game_modes(selected: Option<&SelectedInstallation>) -> ModeMatrix {
-    match selected {
-        Some(selected) if config_only_game(selected) => ModeMatrix {
-            physical: None,
-            managed: None,
-        },
-        _ => host_modes(),
+    match selected.and_then(|selected| game(&selected.game_key).ok()) {
+        Some(title) => engine_modes(title.deploy(), title.launch(), host_platform()).matrix(),
+        None => host_modes(),
     }
 }
 
@@ -717,8 +715,8 @@ impl Workspace {
                 Some(deployment_info(&owner)),
             ),
             Ok(owner) => {
-                let blocker = if config_only_game(selected) {
-                    // The game capability is decided before the platform
+                let blocker = if !deploys_files(selected) {
+                    // The title capability is decided before the platform
                     // fallback: no physical mode exists for this route, and
                     // naming a platform limitation would be the wrong fact.
                     Some(unsupported_effect())

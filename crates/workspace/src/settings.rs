@@ -16,7 +16,7 @@ use marduk_games::skyrim_se;
 use marduk_games::skyrim_se::bethesda::{
     InspectedPlugin, OrderError, OrderRule, PluginSource, propose_order,
 };
-use marduk_games::{PluginCapability, Title};
+use marduk_games::{PluginCapability, SettingsCapability, Title};
 use marduk_storage::operation_journal::{FileEdit, SelectedInstallation};
 use marduk_storage::profile_groups::{
     GroupAdoption, GroupAdoptionSource, GroupSettingsFiles, group_output_path,
@@ -446,11 +446,15 @@ pub(crate) fn read_plugin_header<R: Read>(mut reader: R) -> Result<Vec<u8>, ()> 
     Ok(bytes)
 }
 
-/// The reviewed plugin list name of the plugins.txt route.
-fn plugin_file(title: &Title) -> &'static str {
-    match title.plugins() {
-        PluginCapability::PluginsTxt => "plugins.txt",
-        PluginCapability::ContentList(_) | PluginCapability::None => "",
+/// The reviewed plugin list name a full settings transfer writes.
+///
+/// `None` means this title has no plugins.txt route: its settings are not
+/// INI-based, or its plugin format is not text. Callers refuse
+/// `UnsupportedTarget` instead of resolving an empty path.
+fn plugin_file(title: &Title) -> Option<&'static str> {
+    match (title.settings(), title.plugins()) {
+        (SettingsCapability::Ini(_), PluginCapability::PluginsTxt) => Some("plugins.txt"),
+        _ => None,
     }
 }
 
@@ -657,10 +661,12 @@ impl Workspace {
         let implicit = skyrim_se::implicit_plugins(ccc).map_err(plugin_error)?;
         let managed = self.managed_plugins(snapshot, inputs, resolved)?;
 
+        let plugin_name =
+            plugin_file(title).ok_or_else(|| WireError::new(Code::UnsupportedTarget))?;
         let live_path = binding
             .resolve_leaf(
                 RootRole::PluginSettings,
-                &RelativePath::parse(plugin_file(title)).unwrap(),
+                &RelativePath::parse(plugin_name).unwrap(),
             )
             .map_err(root_error)?
             .path;
@@ -678,7 +684,7 @@ impl Workspace {
         let mut files = Vec::new();
         files.push(settings_file(
             RootRole::PluginSettings,
-            plugin_file(title),
+            plugin_name,
             generated.bytes,
         ));
         for (name, bytes) in &sources.ini {
@@ -796,8 +802,10 @@ impl Workspace {
         let directory = self
             .settings_plugin_dir_for(selected.id, selected.steamapps.as_deref(), game)
             .ok_or_else(full_settings_unsupported)?;
-        let live_path = marduk_platform::settings::live_leaf(&directory, plugin_file(game))
-            .map_err(root_error)?;
+        let plugin_name =
+            plugin_file(game).ok_or_else(|| WireError::new(Code::UnsupportedTarget))?;
+        let live_path =
+            marduk_platform::settings::live_leaf(&directory, plugin_name).map_err(root_error)?;
         let live = match fs::read(&live_path) {
             Ok(bytes) => {
                 let parsed = skyrim_se::parse_plugins_txt(&bytes).map_err(plugin_error)?;

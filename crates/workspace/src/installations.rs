@@ -16,7 +16,7 @@ use marduk_core::recovery::{
 };
 use marduk_core::root_identity::RootIdentity;
 use marduk_core::targets::RelativePath;
-use marduk_games::{DEFAULT_GAME_KEY, DeployCapability, Title};
+use marduk_games::{DEFAULT_GAME_KEY, SettingsCapability, Title};
 use marduk_storage::library::{QuarantineReason, ReconcileReport};
 use marduk_storage::operation_journal::SelectedInstallation;
 use serde::Deserialize;
@@ -743,12 +743,12 @@ impl Workspace {
                     blocker: Some(root_error(error)),
                 },
             };
-            let settings = if !matches!(game.deploy(), DeployCapability::Files) {
+            let settings = if !matches!(game.settings(), SettingsCapability::Ini(_)) {
                 Availability {
                     available: false,
                     blocker: Some(WireError::with_message(
-                        Code::TargetUnavailable,
-                        "the OpenMW route has no settings roles; mods are projected through the bound config",
+                        Code::UnsupportedTarget,
+                        "the selected title has no INI settings route",
                     )),
                 }
             } else {
