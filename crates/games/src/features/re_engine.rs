@@ -4,6 +4,10 @@ use std::path::{Path, PathBuf};
 
 use marduk_core::targets::RelativePath;
 
+/// REFramework keeps its persistent settings in a fixed file name, independent
+/// of the title.
+const FRAMEWORK_CONFIG: &str = "re2_fw_config.txt";
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Edition {
     Retail,
@@ -87,13 +91,42 @@ pub enum Refusal {
     LoaderNotReady,
 }
 
+fn same_ascii(left: &str, right: &str) -> bool {
+    left.eq_ignore_ascii_case(right)
+}
+
+fn ends_with_ascii(name: &str, suffix: &str) -> bool {
+    name.len() >= suffix.len() && same_ascii(&name[name.len() - suffix.len()..], suffix)
+}
+
+fn canonical(path: &RelativePath) -> String {
+    path.as_str().to_ascii_lowercase()
+}
+
+/// Require a reviewed build whose flavour and edition the title policy admits,
+/// and independent evidence for any explicitly required DLC.
 pub fn gate_variant(
-    _policy: &TitlePolicy,
-    _required: VariantRequirement,
-    _build: Option<Build>,
-    _reviewed_dlc: &[u32],
+    policy: &TitlePolicy,
+    required: VariantRequirement,
+    build: Option<Build>,
+    reviewed_dlc: &[u32],
 ) -> Result<(), Refusal> {
-    Err(Refusal::UnreviewedBuild)
+    let Some(build) = build else {
+        return Err(Refusal::UnreviewedBuild);
+    };
+    if !policy.editions.contains(&build.edition) || !policy.flavors.contains(&build.flavor) {
+        return Err(Refusal::WrongVariant);
+    }
+    if build.edition != required.edition {
+        return Err(Refusal::WrongVariant);
+    }
+    if required.flavor.is_some_and(|flavor| flavor != build.flavor) {
+        return Err(Refusal::WrongVariant);
+    }
+    if required.dlc.is_some_and(|dlc| !reviewed_dlc.contains(&dlc)) {
+        return Err(Refusal::MissingDlc);
+    }
+    Ok(())
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -113,14 +146,115 @@ pub struct Placement {
     pub role: MemberRole,
 }
 
+/// The member path below the selected package root, preserving its spelling.
+fn below_root<'a>(root: &RelativePath, member: &'a str) -> Option<&'a str> {
+    let root = root.as_str();
+    let rest = member.get(..root.len())?;
+    if !same_ascii(rest, root) {
+        return None;
+    }
+    let tail = &member[root.len()..];
+    tail.strip_prefix('/').filter(|tail| !tail.is_empty())
+}
+
 /// `None` selects the package root. A placement is a relative candidate, not
 /// permission to write or a claim about file bytes.
 pub fn classify_member(
-    _policy: &TitlePolicy,
-    _selected_root: Option<&RelativePath>,
-    _member: &RelativePath,
+    policy: &TitlePolicy,
+    selected_root: Option<&RelativePath>,
+    member: &RelativePath,
 ) -> Option<Placement> {
-    None
+    let relative = match selected_root {
+        Some(root) => below_root(root, member.as_str())?,
+        None => member.as_str(),
+    };
+    let mut components = relative.split('/');
+    let first = components.next()?;
+    let rest: Vec<&str> = components.collect();
+    let root_level = rest.is_empty();
+
+    let (destination, role) = if same_ascii(first, "natives") {
+        (relative.to_owned(), MemberRole::Native)
+    } else if same_ascii(first, "reframework") {
+        (relative.to_owned(), MemberRole::Framework)
+    } else if root_level && same_ascii(first, "dinput8.dll") {
+        ("dinput8.dll".to_owned(), MemberRole::Proxy)
+    } else if root_level && ends_with_ascii(first, ".lua") && policy.loose_lua {
+        (
+            format!("reframework/autorun/{first}"),
+            MemberRole::Framework,
+        )
+    } else if root_level && ends_with_ascii(first, ".json") && policy.loose_quest_json {
+        (format!("reframework/quests/{first}"), MemberRole::Framework)
+    } else if !root_level && same_ascii(first, "quests") && policy.loose_quest_json {
+        (
+            format!("reframework/quests/{}", rest.join("/")),
+            MemberRole::Framework,
+        )
+    } else if root_level
+        && ends_with_ascii(first, ".pak")
+        && policy.pak_mode == PakMode::FrameworkDirectory
+    {
+        (
+            format!("pak_mods/{}", pak_name(first)),
+            MemberRole::FrameworkPak,
+        )
+    } else if root_level && policy.pak_mode == PakMode::NativePatch && is_native_patch_name(first) {
+        (first.to_owned(), MemberRole::NativePatchPak)
+    } else if !root_level
+        && policy.pak_mode == PakMode::FrameworkDirectory
+        && same_ascii(first, "pak_mods")
+    {
+        let name = *rest.last()?;
+        if ends_with_ascii(name, ".patch_metadata.json") {
+            (relative.to_owned(), MemberRole::PakMetadata)
+        } else if ends_with_ascii(name, ".pak") {
+            (relative.to_owned(), MemberRole::FrameworkPak)
+        } else {
+            return None;
+        }
+    } else {
+        return None;
+    };
+
+    Some(Placement {
+        source: member.clone(),
+        path: RelativePath::parse(&destination).ok()?,
+        role,
+    })
+}
+
+/// Keep the stem spelling and give the file the route's portable `.pak` suffix.
+fn pak_name(name: &str) -> String {
+    match name.rfind('.') {
+        Some(index) => format!("{}.pak", &name[..index]),
+        None => name.to_owned(),
+    }
+}
+
+/// Numbered native patch slot names (`re_chunk_000.pak.patch_001.pak`), which
+/// are inputs to the native patch route, not a free slot to assign.
+fn is_native_patch_name(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    let Some(rest) = lower.strip_prefix("re_chunk_") else {
+        return false;
+    };
+    let Some((chunk, tail)) = rest.split_once(".pak") else {
+        return false;
+    };
+    if chunk.is_empty() || !chunk.bytes().all(|byte| byte.is_ascii_digit()) {
+        return false;
+    }
+    let Some(slot) = tail
+        .strip_prefix(".patch_")
+        .or_else(|| tail.strip_prefix(".sub_"))
+    else {
+        return false;
+    };
+    let Some((number, end)) = slot.split_once(".pak") else {
+        return false;
+    };
+    end.is_empty() && !number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit())
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -131,11 +265,48 @@ pub struct NativeAsset {
 
 /// Derive a destination and any required conversion from a reviewed build.
 pub fn remap_native(
-    _policy: &TitlePolicy,
-    _build: Option<Build>,
-    _source: &RelativePath,
+    policy: &TitlePolicy,
+    build: Option<Build>,
+    source: &RelativePath,
 ) -> Result<NativeAsset, Refusal> {
-    Err(Refusal::UnreviewedBuild)
+    let Some(build) = build else {
+        return Err(Refusal::UnreviewedBuild);
+    };
+    if !policy.editions.contains(&build.edition) || !policy.flavors.contains(&build.flavor) {
+        return Err(Refusal::WrongVariant);
+    }
+
+    let mut components: Vec<String> = source.as_str().split('/').map(str::to_owned).collect();
+    if !components
+        .first()
+        .is_some_and(|component| same_ascii(component, "natives"))
+    {
+        return Err(Refusal::WrongVariant);
+    }
+    components[0] = "natives".to_owned();
+
+    let remap = policy.rt_remap && build.flavor == BuildFlavor::RayTracing;
+    if remap {
+        if let Some(second) = components.get_mut(1) {
+            if same_ascii(second, "x64") {
+                *second = "STM".to_owned();
+            }
+        }
+    }
+
+    let mut convert_tex = false;
+    if remap {
+        if let Some(last) = components.last_mut() {
+            if ends_with_ascii(last, ".tex.10") {
+                let stem = &last[..last.len() - ".tex.10".len()];
+                *last = format!("{stem}.tex.34");
+                convert_tex = true;
+            }
+        }
+    }
+
+    let path = RelativePath::parse(&components.join("/")).map_err(|_| Refusal::WrongVariant)?;
+    Ok(NativeAsset { path, convert_tex })
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -151,9 +322,57 @@ pub struct OrderInputs {
     pub paks: Vec<OrderedMember>,
 }
 
-/// Use final destinations, after any build-specific remap.
-pub fn order_inputs(_low_to_high: &[&[Placement]]) -> Result<OrderInputs, Refusal> {
-    Err(Refusal::AmbiguousDestination)
+fn is_pak_role(role: MemberRole) -> bool {
+    matches!(role, MemberRole::FrameworkPak | MemberRole::NativePatchPak)
+}
+
+/// Use final destinations, after any build-specific remap. Later file
+/// placements win a shared portable destination; ordered PAK inputs stay
+/// separate, so a shared PAK destination is ambiguous instead of an override.
+pub fn order_inputs(low_to_high: &[&[Placement]]) -> Result<OrderInputs, Refusal> {
+    let mut files: Vec<OrderedMember> = Vec::new();
+    let mut paks: Vec<OrderedMember> = Vec::new();
+
+    for (package, placements) in low_to_high.iter().enumerate() {
+        for placement in placements.iter() {
+            let key = canonical(&placement.path);
+            if is_pak_role(placement.role) {
+                if paks
+                    .iter()
+                    .any(|member| canonical(&member.placement.path) == key)
+                {
+                    return Err(Refusal::AmbiguousDestination);
+                }
+                paks.push(OrderedMember {
+                    package,
+                    placement: placement.clone(),
+                });
+                continue;
+            }
+            if files
+                .iter()
+                .any(|member| member.package == package && canonical(&member.placement.path) == key)
+            {
+                return Err(Refusal::AmbiguousDestination);
+            }
+            match files
+                .iter_mut()
+                .find(|member| canonical(&member.placement.path) == key)
+            {
+                Some(existing) => {
+                    existing.package = package;
+                    existing.placement = placement.clone();
+                }
+                None => files.push(OrderedMember {
+                    package,
+                    placement: placement.clone(),
+                }),
+            }
+        }
+    }
+
+    files.sort_by_key(|member| member.package);
+    Ok(OrderInputs { files, paks })
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -212,17 +431,167 @@ pub struct InvalidationPlan {
     pub physical_archives: Vec<ArchiveEffect>,
 }
 
+fn inventory_refusal(archives: &[OriginalPak<'_>]) -> Option<Refusal> {
+    if archives
+        .iter()
+        .any(|archive| archive.layout == PakLayout::Unsupported)
+    {
+        return Some(Refusal::UnsupportedArchive);
+    }
+    for (index, archive) in archives.iter().enumerate() {
+        let key = canonical(&archive.path);
+        if archives[..index]
+            .iter()
+            .any(|earlier| canonical(&earlier.path) == key)
+        {
+            return Some(Refusal::AmbiguousArchive);
+        }
+    }
+    None
+}
+
+fn inventory_order<'a>(archives: &'a [OriginalPak<'a>]) -> Vec<&'a OriginalPak<'a>> {
+    let mut ordered: Vec<&OriginalPak<'a>> = archives.iter().collect();
+    ordered.sort_by(|left, right| {
+        archive_rank(left.kind)
+            .cmp(&archive_rank(right.kind))
+            .then_with(|| canonical(&left.path).cmp(&canonical(&right.path)))
+    });
+    ordered
+}
+
+/// Patch slots descending, then the base archive, then DLC archives.
+fn archive_rank(kind: PakKind) -> (u8, u32) {
+    match kind {
+        PakKind::Patch(index) => (0, u32::MAX - index),
+        PakKind::Base => (1, 0),
+        PakKind::Dlc => (2, 0),
+    }
+}
+
+fn same_inventory(left: &[OriginalPak<'_>], right: &[OriginalPak<'_>]) -> bool {
+    if left.len() != right.len() {
+        return false;
+    }
+    let mut left = inventory_order(left);
+    let mut right = inventory_order(right);
+    left.sort_by_key(|archive| canonical(&archive.path));
+    right.sort_by_key(|archive| canonical(&archive.path));
+
+    left.iter().zip(right.iter()).all(|(left, right)| {
+        canonical(&left.path) == canonical(&right.path)
+            && left.kind == right.kind
+            && left.revision == right.revision
+            && left.layout == right.layout
+            && left.entries.len() == right.entries.len()
+            && left
+                .entries
+                .iter()
+                .zip(right.entries.iter())
+                .all(|(left_entry, right_entry)| {
+                    canonical(&left_entry.asset) == canonical(&right_entry.asset)
+                        && left_entry.hash_offset == right_entry.hash_offset
+                })
+    })
+}
+
 /// Describe the archive side of a private loose placement, without reading
 /// archives, publishing files or constructing a rollback journal.
 pub fn plan_invalidation(
-    _policy: &TitlePolicy,
-    _mode: LoadingMode,
-    _reviewed: InstallEvidence<'_>,
-    _current: InstallEvidence<'_>,
-    _placed: &[Placement],
-    _loader: Option<LoaderEvidence>,
+    policy: &TitlePolicy,
+    mode: LoadingMode,
+    reviewed: InstallEvidence<'_>,
+    current: InstallEvidence<'_>,
+    placed: &[Placement],
+    loader: Option<LoaderEvidence>,
 ) -> Result<InvalidationPlan, Refusal> {
-    Err(Refusal::UnreviewedBuild)
+    if !policy.loose_modes.contains(&mode) {
+        return Err(Refusal::UnsupportedMode);
+    }
+
+    let natives: Vec<&Placement> = placed
+        .iter()
+        .filter(|placement| placement.role == MemberRole::Native)
+        .collect();
+    if natives.is_empty() {
+        return Ok(InvalidationPlan {
+            private_natives: Vec::new(),
+            physical_archives: Vec::new(),
+        });
+    }
+
+    let private_natives: Vec<RelativePath> = natives
+        .iter()
+        .map(|placement| placement.path.clone())
+        .collect();
+
+    match mode {
+        LoadingMode::FrameworkLoose => {
+            let Some(loader) = loader else {
+                return Err(Refusal::LoaderNotReady);
+            };
+            if !loader.loose_files_enabled
+                || reviewed.build != Some(loader.build)
+                || current.build.is_some_and(|build| build != loader.build)
+            {
+                return Err(Refusal::LoaderNotReady);
+            }
+            Ok(InvalidationPlan {
+                private_natives,
+                physical_archives: Vec::new(),
+            })
+        }
+        LoadingMode::Hybrid => {
+            let Some(reviewed_build) = reviewed.build else {
+                return Err(Refusal::UnreviewedBuild);
+            };
+            let Some(current_build) = current.build else {
+                return Err(Refusal::UnreviewedBuild);
+            };
+            if !reviewed.complete || !current.complete {
+                return Err(Refusal::IncompleteArchives);
+            }
+            if reviewed.archives.is_empty() {
+                return Err(Refusal::IncompleteArchives);
+            }
+            if reviewed_build != current_build {
+                return Err(Refusal::BuildDrift);
+            }
+            if let Some(refusal) =
+                inventory_refusal(reviewed.archives).or_else(|| inventory_refusal(current.archives))
+            {
+                return Err(refusal);
+            }
+            if !same_inventory(reviewed.archives, current.archives) {
+                return Err(Refusal::ArchiveDrift);
+            }
+
+            let mut physical_archives = Vec::new();
+            for archive in inventory_order(reviewed.archives) {
+                let mut hash_offsets = Vec::new();
+                for entry in archive.entries {
+                    if natives
+                        .iter()
+                        .any(|native| same_ascii(entry.asset.as_str(), native.path.as_str()))
+                    {
+                        hash_offsets.push(entry.hash_offset);
+                    }
+                }
+                if !hash_offsets.is_empty() {
+                    physical_archives.push(ArchiveEffect {
+                        path: archive.path.clone(),
+                        expected_revision: archive.revision,
+                        hash_offsets,
+                    });
+                }
+            }
+
+            Ok(InvalidationPlan {
+                private_natives,
+                physical_archives,
+            })
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -257,13 +626,78 @@ pub struct UserRootCandidates {
     pub saves: Option<SaveCandidate>,
 }
 
+/// Only a single account component may be joined below the Microsoft `wgs`
+/// directory; anything deeper is not a candidate.
+fn single_component(path: &RelativePath) -> Option<&str> {
+    let mut components = path.as_str().split('/');
+    let only = components.next()?;
+    components.next().is_none().then_some(only)
+}
+
+/// Candidate locations from explicit caller inputs. No probing, prefix or
+/// account guessing, creation, or new save/config authority.
 pub fn user_root_candidates(
-    _policy: &TitlePolicy,
-    _inputs: UserRootInputs<'_>,
+    policy: &TitlePolicy,
+    inputs: UserRootInputs<'_>,
 ) -> UserRootCandidates {
+    let game_config = match (inputs.install, policy.game_config) {
+        (Some(install), Some(config)) if install.is_absolute() => Some(install.join(config)),
+        _ => None,
+    };
+    let framework_config = match inputs.framework_persistent {
+        Some(directory) if directory.is_absolute() => Some(directory.join(FRAMEWORK_CONFIG)),
+        _ => None,
+    };
+
+    let saves = match inputs.saves {
+        Some(SaveSource::Steam { userdata, account }) if userdata.is_absolute() => {
+            let remote = userdata
+                .join(account.to_string())
+                .join(policy.steam_app.to_string())
+                .join("remote");
+            match policy.steam_save {
+                SteamSave::Remote => Some(SaveCandidate {
+                    directory: remote,
+                    extension: None,
+                }),
+                SteamSave::Win64 => Some(SaveCandidate {
+                    directory: remote.join("win64_save"),
+                    extension: None,
+                }),
+                SteamSave::Win64Bin => Some(SaveCandidate {
+                    directory: remote.join("win64_save"),
+                    extension: Some("bin"),
+                }),
+            }
+        }
+        Some(SaveSource::Microsoft {
+            local_app_data,
+            account,
+        }) if local_app_data.is_absolute() => policy.microsoft_save.and_then(|microsoft| {
+            let root = local_app_data
+                .join("Packages")
+                .join(microsoft.package)
+                .join("SystemAppData")
+                .join("wgs");
+            if microsoft.account_subdir {
+                let account = single_component(account?)?;
+                Some(SaveCandidate {
+                    directory: root.join(account),
+                    extension: None,
+                })
+            } else {
+                Some(SaveCandidate {
+                    directory: root,
+                    extension: None,
+                })
+            }
+        }),
+        _ => None,
+    };
+
     UserRootCandidates {
-        game_config: None,
-        framework_config: None,
-        saves: None,
+        game_config,
+        framework_config,
+        saves,
     }
 }
