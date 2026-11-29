@@ -33,6 +33,7 @@ mod profiles;
 mod proof;
 mod requests;
 mod saves;
+mod selected_definitions;
 mod selection;
 mod settings;
 mod tools;
@@ -85,6 +86,9 @@ pub use previews::{
 };
 #[doc(hidden)]
 pub use proof::ConfigWritePoint;
+pub use selected_definitions::{
+    DefinitionChangeReview, DefinitionInput, DefinitionPin, DefinitionStatus,
+};
 pub use selection::{Purpose, Selection, SelectionId};
 use selection::{SelectionStore, Source};
 pub use settings::{
