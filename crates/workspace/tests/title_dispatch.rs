@@ -391,17 +391,19 @@ use marduk_games::{key}::bethesda::edit_flag;
 fn dispatch(key: &str) -> bool {{
     key == r#"{key}"# || key == {named_constant} || key == DEFAULT_GAME_KEY
 }}
+fn fallback(key: Option<&str>) -> bool {{ key.unwrap_or(DEFAULT_GAME_KEY) == DEFAULT_GAME_KEY }}
 fn canonical() {{ marduk_games::titles::registered_titles(); }}
 "###
     );
     let found = scan("app/src-tauri/src/commands.rs", &rust, &keys);
-    assert_eq!(found.len(), 5, "{found:?}");
+    assert_eq!(found.len(), 7, "{found:?}");
     for (line, text) in [
         (6, "openmw"),
         (8, key),
         (10, key),
         (10, named_constant.as_str()),
         (10, "DEFAULT_GAME_KEY"),
+        (12, "DEFAULT_GAME_KEY"),
     ] {
         assert!(
             found
@@ -410,6 +412,14 @@ fn canonical() {{ marduk_games::titles::registered_titles(); }}
             "missing {line}: {text} in {found:?}"
         );
     }
+    assert_eq!(
+        found
+            .iter()
+            .filter(|error| error.contains(":12: DEFAULT_GAME_KEY"))
+            .count(),
+        2,
+        "both default-key tokens in the comparison must be reported: {found:?}"
+    );
 
     let frontend = format!(
         "import {{ check }} from '../policy/{key}';\n\
@@ -667,18 +677,6 @@ fn builtin_word(word: &str, keys: &[&str]) -> bool {
     })
 }
 
-/// The path-only compatibility default: imports, fallbacks, the constant and
-/// the journal selection that keeps a legacy caller working. A comparison or
-/// any other use of the name is title dispatch, not a default.
-fn compatibility_default(line: &str) -> bool {
-    line.starts_with("use marduk_games")
-        || line.starts_with("const DEFAULT_GAME_KEY")
-        || line.contains("unwrap_or(DEFAULT_GAME_KEY)")
-        || line.contains("scan_installations_for(DEFAULT_GAME_KEY")
-        || line.contains("store_verified_installation(locator, DEFAULT_GAME_KEY")
-        || line.contains("installation, data, DEFAULT_GAME_KEY")
-}
-
 fn scan(path: &str, source: &str, keys: &[&str]) -> Vec<String> {
     let rust = path.ends_with(".rs");
     let lines: Vec<_> = source.lines().collect();
@@ -718,10 +716,7 @@ fn scan(path: &str, source: &str, keys: &[&str]) -> Vec<String> {
                             .any(|segment| matches!(segment.split('.').next(), Some("openmw"))))
                     .then_some("openmw")
                 })
-        } else if policy_path
-            || builtin_word(text, keys)
-            || (text == "DEFAULT_GAME_KEY" && !compatibility_default(lines[token.line - 1].trim()))
-        {
+        } else if policy_path || builtin_word(text, keys) || text == "DEFAULT_GAME_KEY" {
             Some(text)
         } else {
             None
@@ -735,9 +730,58 @@ fn scan(path: &str, source: &str, keys: &[&str]) -> Vec<String> {
     offences
 }
 
+/// Exact call-site allowlist. Every `DEFAULT_GAME_KEY` token must name a
+/// compatibility-default call by its precise path and trimmed line; the same
+/// name anywhere else, including a comparison on an otherwise allowed line, is
+/// title dispatch.
 fn allowed_identity(path: &str, line: &str, token: &str) -> bool {
     match (path, line, token) {
-        ("app/src/data/demoApi.ts", "key: 'skyrim_se',", "'skyrim_se'")
+        (
+            "crates/workspace/src/lib.rs",
+            "use marduk_games::{DEFAULT_GAME_KEY, DeployCapability, GameTarget, LaunchCapability, Title};",
+            "DEFAULT_GAME_KEY",
+        )
+        | (
+            "crates/workspace/src/lib.rs",
+            "self.remember_installation(game_key.unwrap_or(DEFAULT_GAME_KEY), purpose, path)",
+            "DEFAULT_GAME_KEY",
+        )
+        | (
+            "crates/workspace/src/lib.rs",
+            "let game_key = args.game_key.as_deref().unwrap_or(DEFAULT_GAME_KEY);",
+            "DEFAULT_GAME_KEY",
+        )
+        | (
+            "crates/workspace/src/installations.rs",
+            "use marduk_games::{DEFAULT_GAME_KEY, DeployCapability, Title, titles};",
+            "DEFAULT_GAME_KEY",
+        )
+        | (
+            "crates/workspace/src/installations.rs",
+            "|| game_key.unwrap_or(DEFAULT_GAME_KEY).to_owned(),",
+            "DEFAULT_GAME_KEY",
+        )
+        | (
+            "crates/workspace/src/installations.rs",
+            "self.scan_installations_for(DEFAULT_GAME_KEY, client_roots)",
+            "DEFAULT_GAME_KEY",
+        )
+        | (
+            "crates/storage/src/operation_journal.rs",
+            "const DEFAULT_GAME_KEY: &str = \"skyrim_se\";",
+            "DEFAULT_GAME_KEY",
+        )
+        | (
+            "crates/storage/src/operation_journal.rs",
+            "self.store_verified_installation(locator, DEFAULT_GAME_KEY, None, None, installation, data)",
+            "DEFAULT_GAME_KEY",
+        )
+        | (
+            "crates/storage/src/operation_journal.rs",
+            "params![empty_locator(), installation, data, DEFAULT_GAME_KEY],",
+            "DEFAULT_GAME_KEY",
+        )
+        | ("app/src/data/demoApi.ts", "key: 'skyrim_se',", "'skyrim_se'")
         | ("app/src/data/demoApi.ts", "key: 'morrowind_openmw',", "'morrowind_openmw'")
         | ("app/src/data/demo.ts", "gameKey: 'skyrim_se',", "'skyrim_se'")
         | ("app/src/transport/fixtures/games.json", "\"key\": \"skyrim_se\",", "\"skyrim_se\"")
