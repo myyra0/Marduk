@@ -7,7 +7,14 @@ Progress and rulings only. Proof lives in the frozen tests, contracts and
 |---|---|---|
 | P1 — Stage 2 audit | Complete | Read-only audit at `68094f9`: `title_capabilities` 4/4, `games_catalog` 2/2, `m2_settings` 35/35, `m3_openmw_route` 5/5, `m3_openmw_route_safety` 6/6. Port is faithful for the two built-ins; deltas below. |
 | P2 — Independent typed engine routes | Dispatched | Closes: managed mode derived from deploy instead of launch; settings availability keyed on deploy; `plugin_file` empty-string panic path; no injectable matrix oracle. `m3_openmw_route` oracle sha256 `bbd7ca1c…`, strengthened (not weakened) so the OpenMW settings blocker code is pinned to `UnsupportedTarget`; `plugin_file` now keys on the plugin capability alone, the INI prerequisite staying with `selected_settings_paths`, and the generic settings blocker message no longer names Steam or one title. |
-| P3 — Checked layout, marker and Steam identity | Pending | Marker groups/alternatives, nested vs install-as-data, multiple Steam IDs/libraries. |
+| P3 — Checked layout, marker and Steam identity | Accepted (`b197f6c`) | Install/Child/Alternatives layout, scoped marker groups, multi-AppID scan/dedupe, schema v18 AppID persistence with v17 backfill, same-pair conflict refusal; Sol final no blockers. Windows runtime unverified. |
+
+## P4–P6 (Stage 3) — generic desktop
+
+Next: catalogue command/DTO in the desktop, catalogue-driven onboarding with
+title-scoped Steam/manual picks, one reviewed Play action, and removal of the
+OpenMW Settings tab and OpenMW-named IPC. Internals stay OpenMW-backed until
+Stage 4.
 
 ## P1 findings carried forward
 
