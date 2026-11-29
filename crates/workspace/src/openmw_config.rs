@@ -507,8 +507,12 @@ impl Workspace {
     ) -> Result<OpenMwConfigApplied, OpenMwConfigError> {
         // Bound tokens and the selection are judged before folder validation:
         // a changed profile or config refuses as stale, never as an input that
-        // happens to have vanished.
-        let binding = self.profile_binding(&preview.request)?;
+        // happens to have vanished. A document edited into a shape that cannot
+        // be read is that same drift, so no re-establishment failure is
+        // reported as an I/O or input fault here.
+        let binding = self
+            .profile_binding(&preview.request)
+            .map_err(|_| stale())?;
         if binding.snapshot.revision != preview.revision
             || token(&binding.loadorder) != preview.loadorder
             || binding.groundcover.as_deref().map(token) != preview.groundcover
@@ -524,8 +528,14 @@ impl Workspace {
         }
 
         // Recompute the projection. A changed rendered output (for example a
-        // new archive name) is also stale.
-        let projection = self.build_projection(&preview.request, &binding)?;
+        // new archive name) is also stale, and so is a plan the renderer now
+        // refuses for the same reason; folder refusals keep their own code.
+        let projection = self
+            .build_projection(&preview.request, &binding)
+            .map_err(|error| match error {
+                OpenMwConfigError::Refused(Code::InvalidRequest) => stale(),
+                other => other,
+            })?;
         if projection.write.current() != preview.write.current()
             || projection.write.rendered() != preview.write.rendered()
             || projection.write.parent_identity != preview.write.parent_identity
