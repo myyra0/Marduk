@@ -110,6 +110,17 @@ pub fn run() {
             commands::support_export_apply,
             commands::support_exports,
             commands::support_clear,
+            commands::pick_openmw_installation,
+            commands::pick_openmw_config,
+            commands::pick_openmw_program,
+            commands::openmw_status,
+            commands::openmw_register,
+            commands::openmw_bind_preview,
+            commands::openmw_bind_apply,
+            commands::openmw_project_preview,
+            commands::openmw_project_apply,
+            commands::openmw_launch_preview,
+            commands::openmw_launch_apply,
         ])
         .run(tauri::generate_context!())
         .expect("failed to run the Marduk desktop shell");

@@ -67,6 +67,17 @@
     "allow-support-export-preview",
     "allow-support-export-apply",
     "allow-support-exports",
-    "allow-support-clear"
+    "allow-support-clear",
+    "allow-pick-openmw-installation",
+    "allow-pick-openmw-config",
+    "allow-pick-openmw-program",
+    "allow-openmw-status",
+    "allow-openmw-register",
+    "allow-openmw-bind-preview",
+    "allow-openmw-bind-apply",
+    "allow-openmw-project-preview",
+    "allow-openmw-project-apply",
+    "allow-openmw-launch-preview",
+    "allow-openmw-launch-apply"
   ]
 }

@@ -22,6 +22,7 @@ export type SettingsSection =
   | 'connections'
   | 'shortcuts'
   | 'paths'
+  | 'openmw'
   | 'advanced'
   | 'about';
 
@@ -32,6 +33,7 @@ const SECTIONS: Array<{ id: SettingsSection; label: string }> = [
   { id: 'connections', label: 'Connections' },
   { id: 'shortcuts', label: 'Shortcuts' },
   { id: 'paths', label: 'Paths' },
+  { id: 'openmw', label: 'OpenMW' },
   { id: 'advanced', label: 'Advanced' },
   { id: 'about', label: 'About' },
 ];
@@ -925,6 +927,8 @@ export function SettingsDialog({
               </Fieldset>
             </>
           )}
+
+          {section === 'openmw' && <Fieldset legend="OpenMW">{null}</Fieldset>}
 
           {section === 'about' && (
             <>

@@ -87,6 +87,12 @@ import {
   type ModlistEdit,
   type Operation,
   type OpenFolderTarget,
+  type OpenMwBindReview,
+  type OpenMwCounts,
+  type OpenMwLaunchReview,
+  type OpenMwProjectReview,
+  type OpenMwStarted,
+  type OpenMwStatus,
   type Opened,
   type PhysicalMode,
   type Discarded,
@@ -128,6 +134,17 @@ import {
 
 /** Exact command names accepted by the Rust handler. */
 export const COMMANDS = [
+  'pick_openmw_installation',
+  'pick_openmw_config',
+  'pick_openmw_program',
+  'openmw_status',
+  'openmw_register',
+  'openmw_bind_preview',
+  'openmw_bind_apply',
+  'openmw_project_preview',
+  'openmw_project_apply',
+  'openmw_launch_preview',
+  'openmw_launch_apply',
   'pick_installation',
   'pick_zip',
   'setup',
@@ -373,6 +390,17 @@ export interface WorkspaceTransport {
   supportClear?(): Promise<Envelope<SupportClearResult>>;
   /** The one native destination picker; it binds nothing until a preview. */
   pickSupportExportDestination?(): Promise<Envelope<string | null>>;
+  pickOpenMwInstallation?(): Promise<Envelope<Selection | null>>;
+  pickOpenMwConfig?(): Promise<Envelope<Selection | null>>;
+  pickOpenMwProgram?(): Promise<Envelope<Selection | null>>;
+  openmwStatus?(): Promise<Envelope<OpenMwStatus>>;
+  openmwRegister?(selectionId: Id): Promise<Envelope<null>>;
+  openmwBindPreview?(installationId: Id, selectionId: Id): Promise<Envelope<OpenMwBindReview>>;
+  openmwBindApply?(planId: Id): Promise<Envelope<null>>;
+  openmwProjectPreview?(installationId: Id, profileId: Id): Promise<Envelope<OpenMwProjectReview>>;
+  openmwProjectApply?(planId: Id): Promise<Envelope<OpenMwCounts>>;
+  openmwLaunchPreview?(installationId: Id, selectionId: Id): Promise<Envelope<OpenMwLaunchReview>>;
+  openmwLaunchApply?(planId: Id): Promise<Envelope<OpenMwStarted>>;
   /**
    * Reconfiguration seam: review one exact destination and apply only the
    * reviewed plan.

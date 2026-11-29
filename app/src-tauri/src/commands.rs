@@ -871,6 +871,176 @@ pub fn support_clear(state: State<'_, DesktopState>) -> Envelope<SupportClearRes
     state.dispatch(Request::support_clear())
 }
 
+#[derive(Clone, Copy)]
+enum OpenMwPick {
+    Installation,
+    Config,
+    Program,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OpenMwStatusDto {
+    installation_id: Option<String>,
+    profile_id: Option<String>,
+    config_label: Option<String>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OpenMwBindReviewDto {
+    plan_id: String,
+    label: String,
+    bytes: u64,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OpenMwCountsDto {
+    data: usize,
+    content: usize,
+    groundcover: usize,
+    fallback_archives: usize,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OpenMwProjectReviewDto {
+    plan_id: String,
+    counts: OpenMwCountsDto,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OpenMwLaunchReviewDto {
+    plan_id: String,
+    argv: Vec<String>,
+    cwd: String,
+    encoding: &'static str,
+}
+
+#[derive(Serialize)]
+pub struct OpenMwStartedDto {
+    pid: u32,
+}
+
+fn openmw_stub<T>() -> Envelope<T> {
+    Envelope::error(WireError::new(Code::UnsupportedTarget))
+}
+
+impl DesktopState {
+    fn openmw_status(&self) -> Envelope<OpenMwStatusDto> {
+        openmw_stub()
+    }
+
+    fn openmw_register(&self, _selection_id: &str) -> Envelope<()> {
+        openmw_stub()
+    }
+
+    fn openmw_bind_preview(&self, _installation_id: &str, _selection_id: &str) -> Envelope<OpenMwBindReviewDto> {
+        openmw_stub()
+    }
+
+    fn openmw_bind_apply(&self, _plan_id: &str) -> Envelope<()> {
+        openmw_stub()
+    }
+
+    fn openmw_project_preview(&self, _installation_id: &str, _profile_id: &str) -> Envelope<OpenMwProjectReviewDto> {
+        openmw_stub()
+    }
+
+    fn openmw_project_apply(&self, _plan_id: &str) -> Envelope<OpenMwCountsDto> {
+        openmw_stub()
+    }
+
+    fn openmw_launch_preview(&self, _installation_id: &str, _selection_id: &str) -> Envelope<OpenMwLaunchReviewDto> {
+        openmw_stub()
+    }
+
+    fn openmw_launch_apply(&self, _plan_id: &str) -> Envelope<OpenMwStartedDto> {
+        openmw_stub()
+    }
+}
+
+fn finish_openmw_pick(
+    _state: &DesktopState,
+    _kind: OpenMwPick,
+    _picked: Picked,
+) -> Envelope<Option<SelectionDto>> {
+    openmw_stub()
+}
+
+#[tauri::command]
+pub async fn pick_openmw_installation(app: AppHandle) -> Envelope<Option<SelectionDto>> {
+    finish_openmw_pick(&app.state(), OpenMwPick::Installation, Picked::Failed(Code::UnsupportedTarget))
+}
+
+#[tauri::command]
+pub async fn pick_openmw_config(app: AppHandle) -> Envelope<Option<SelectionDto>> {
+    finish_openmw_pick(&app.state(), OpenMwPick::Config, Picked::Failed(Code::UnsupportedTarget))
+}
+
+#[tauri::command]
+pub async fn pick_openmw_program(app: AppHandle) -> Envelope<Option<SelectionDto>> {
+    finish_openmw_pick(&app.state(), OpenMwPick::Program, Picked::Failed(Code::UnsupportedTarget))
+}
+
+#[tauri::command(async)]
+pub fn openmw_status(state: State<'_, DesktopState>) -> Envelope<OpenMwStatusDto> {
+    state.openmw_status()
+}
+
+#[tauri::command(async)]
+pub fn openmw_register(selection_id: String, state: State<'_, DesktopState>) -> Envelope<()> {
+    state.openmw_register(&selection_id)
+}
+
+#[tauri::command(async)]
+pub fn openmw_bind_preview(
+    installation_id: String,
+    selection_id: String,
+    state: State<'_, DesktopState>,
+) -> Envelope<OpenMwBindReviewDto> {
+    state.openmw_bind_preview(&installation_id, &selection_id)
+}
+
+#[tauri::command(async)]
+pub fn openmw_bind_apply(plan_id: String, state: State<'_, DesktopState>) -> Envelope<()> {
+    state.openmw_bind_apply(&plan_id)
+}
+
+#[tauri::command(async)]
+pub fn openmw_project_preview(
+    installation_id: String,
+    profile_id: String,
+    state: State<'_, DesktopState>,
+) -> Envelope<OpenMwProjectReviewDto> {
+    state.openmw_project_preview(&installation_id, &profile_id)
+}
+
+#[tauri::command(async)]
+pub fn openmw_project_apply(plan_id: String, state: State<'_, DesktopState>) -> Envelope<OpenMwCountsDto> {
+    state.openmw_project_apply(&plan_id)
+}
+
+#[tauri::command(async)]
+pub fn openmw_launch_preview(
+    installation_id: String,
+    selection_id: String,
+    state: State<'_, DesktopState>,
+) -> Envelope<OpenMwLaunchReviewDto> {
+    state.openmw_launch_preview(&installation_id, &selection_id)
+}
+
+#[tauri::command(async)]
+pub fn openmw_launch_apply(plan_id: String, state: State<'_, DesktopState>) -> Envelope<OpenMwStartedDto> {
+    state.openmw_launch_apply(&plan_id)
+}
+
+#[cfg(test)]
+#[path = "openmw_commands_tests.rs"]
+mod openmw_commands_tests;
+
 enum Picked {
     Path(PathBuf),
     Cancelled,

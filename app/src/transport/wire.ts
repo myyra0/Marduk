@@ -929,6 +929,32 @@ export type SupportExported = {
 };
 
 /** `reviewed` wrote nothing; `attempted` may have reached the destination. */
+export type OpenMwStatus = {
+  installationId: Id | null;
+  profileId: Id | null;
+  configLabel: string | null;
+};
+
+export type OpenMwBindReview = { planId: Id; label: string; bytes: number };
+
+export type OpenMwCounts = {
+  data: number;
+  content: number;
+  groundcover: number;
+  fallbackArchives: number;
+};
+
+export type OpenMwProjectReview = { planId: Id; counts: OpenMwCounts };
+
+export type OpenMwLaunchReview = {
+  planId: Id;
+  argv: string[];
+  cwd: string;
+  encoding: 'utf8' | 'unixHex' | 'windowsUtf16Hex';
+};
+
+export type OpenMwStarted = { pid: number };
+
 export type SupportExportState = 'reviewed' | 'attempted' | 'published' | 'refused';
 
 export type SupportExportHistoryEntry = {

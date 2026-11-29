@@ -17,6 +17,12 @@ import type {
   LaunchDiscard,
   LaunchRecord,
   OpenFolderTarget,
+  OpenMwBindReview,
+  OpenMwCounts,
+  OpenMwLaunchReview,
+  OpenMwProjectReview,
+  OpenMwStarted,
+  OpenMwStatus,
   Operation,
   Preview,
   ProfileTransferApplyRequest,
@@ -126,6 +132,17 @@ export interface WorkspaceApi {
   supportClear?(): Promise<SupportClearResult>;
   /** The one explicit export destination picker; it writes nothing. */
   pickSupportExportDestination?(): Promise<string | null>;
+  pickOpenMwInstallation?(): Promise<Selection | null>;
+  pickOpenMwConfig?(): Promise<Selection | null>;
+  pickOpenMwProgram?(): Promise<Selection | null>;
+  openmwStatus?(): Promise<OpenMwStatus>;
+  openmwRegister?(selectionId: string): Promise<WorkspaceData>;
+  openmwBindPreview?(installationId: string, selectionId: string): Promise<OpenMwBindReview>;
+  openmwBindApply?(planId: string): Promise<null>;
+  openmwProjectPreview?(installationId: string, profileId: string): Promise<OpenMwProjectReview>;
+  openmwProjectApply?(planId: string): Promise<OpenMwCounts>;
+  openmwLaunchPreview?(installationId: string, selectionId: string): Promise<OpenMwLaunchReview>;
+  openmwLaunchApply?(planId: string): Promise<OpenMwStarted>;
   /** Choose an existing installation; the handle stays opaque to the renderer. */
   pickInstallation?(): Promise<Selection | null>;
   /** Choose an absent relocation destination; returns a one-use handle or null. */

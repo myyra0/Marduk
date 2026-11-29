@@ -67,6 +67,17 @@ fn main() {
             "support_export_apply",
             "support_exports",
             "support_clear",
+            "pick_openmw_installation",
+            "pick_openmw_config",
+            "pick_openmw_program",
+            "openmw_status",
+            "openmw_register",
+            "openmw_bind_preview",
+            "openmw_bind_apply",
+            "openmw_project_preview",
+            "openmw_project_apply",
+            "openmw_launch_preview",
+            "openmw_launch_apply",
         ]),
     ))
     .expect("failed to run the Tauri build script");
