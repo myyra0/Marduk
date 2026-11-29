@@ -265,6 +265,12 @@ impl Workspace {
             marduk_platform::bind_installation(&selected.locator, admitted.title.layout())
                 .map_err(root_error)?;
         let (installation, data) = candidate.identities();
+        // A directory substituted at the recorded path is another installation,
+        // not this row's. Publishing it would give this row that installation's
+        // install-wide marker, so the review is refused instead.
+        if installation != &selected.installation {
+            return Err(WireError::new(Code::TargetUnavailable));
+        }
         let id = self.next_definition_review();
         let pin = admitted.pin.clone();
         self.definition_plan = Some(DefinitionReviewPlan {

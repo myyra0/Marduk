@@ -767,6 +767,64 @@ fn replacing_the_candidate_directory_after_review_is_stale() {
 }
 
 #[test]
+fn preview_refuses_a_substituted_installation_at_the_recorded_path() {
+    let mut f = Fixture::new();
+    let id = f.local(KEY);
+    let before = accepted(f.workspace.definition_status(id)).pin;
+
+    // Move A aside and place a different installation at A's recorded path,
+    // registered under the same pin.
+    let moved = f.temp.path().join("game-a");
+    fs::rename(&f.game, &moved).unwrap();
+    game_at(&f.game);
+    let other = document(KEY, OLD, 1);
+    let other_path = f.source("other.json", &other);
+    let other_id = accepted(f.workspace.setup_with_definition(
+        &f.game,
+        DefinitionInput::UserLocal(&other_path),
+        KEY,
+        digest(&other),
+    ));
+    assert_ne!(other_id, id);
+    assert_eq!(
+        ok(&mut f.workspace, "list_installations", json!({}))
+            .as_array()
+            .unwrap()
+            .len(),
+        2,
+    );
+
+    // The candidate would bind to B's root, so the review is refused and no
+    // plan is held for Apply.
+    let next = document("next_title", NEW, 1);
+    let next_path = f.source("next.json", &next);
+    refused(
+        preview(
+            &mut f.workspace,
+            id,
+            DefinitionInput::UserLocal(&next_path),
+            "next_title",
+            digest(&next),
+        ),
+        Code::TargetUnavailable,
+    );
+    refused(f.workspace.apply_definition_change(id, 1), Code::StalePlan);
+
+    // Neither route nor registration changed.
+    assert_eq!(accepted(f.workspace.definition_status(id)).pin, before);
+    let other_status = accepted(f.workspace.definition_status(other_id));
+    assert_eq!(other_status.pin.key, KEY);
+    assert_eq!(other_status.pin.sha256, digest(&other));
+    assert_eq!(
+        ok(&mut f.workspace, "list_installations", json!({}))
+            .as_array()
+            .unwrap()
+            .len(),
+        2,
+    );
+}
+
+#[test]
 fn nested_executable_and_data_root_bind_and_map() {
     let mut f = Fixture::new();
     fs::create_dir_all(f.game.join("bin")).unwrap();
