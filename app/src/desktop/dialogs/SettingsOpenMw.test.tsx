@@ -374,6 +374,37 @@ describe('OpenMW Settings', () => {
     expect(button(play)).toBeEnabled();
   });
 
+  it('describes an uncertain profile write without claiming it was not written', async () => {
+    const uncertain =
+      'could not confirm the write; a backup was retained next to openmw.cfg; check before retrying';
+    const { calls, invoke } = native((command) =>
+      reply({
+        openmw_status: ok({ ...bound, programLabel: 'OpenMW ; &' }),
+        openmw_project_preview: ok({ planId: '84', counts }),
+        openmw_launch_preview: ok({ planId: '86', argv, cwd, encoding: 'utf8' }),
+        openmw_project_apply: { ok: false, error: { code: 'Io', message: uncertain } },
+        openmw_launch_apply: ok({ pid: 4242 }),
+      }, command),
+    );
+    const { user, group, button } = await openSettings(invoke);
+    await group().findByText('Bound config: openmw.cfg');
+    await user.click(button(play));
+    const panel = review('OpenMW launch review');
+    await user.click(await panel.findByRole('button', { name: 'Apply' }));
+
+    const alert = await group().findByRole('alert');
+    expect(alert).toHaveTextContent('OpenMW did not start.');
+    expect(alert).toHaveTextContent(uncertain);
+    expect(alert).not.toHaveTextContent('was not written');
+    expect(group().queryByRole('region', { name: 'OpenMW launch review' })).not.toBeInTheDocument();
+    expect(payloads(calls)).toEqual([
+      ['openmw_project_preview', { installationId: '101', profileId: '102' }],
+      ['openmw_launch_preview', { installationId: '101' }],
+      ['openmw_project_apply', { planId: '84' }],
+    ]);
+    expect(button(play)).toBeEnabled();
+  });
+
   it('reports a launch failure after the profile write', async () => {
     const { calls, invoke } = native((command) =>
       reply({

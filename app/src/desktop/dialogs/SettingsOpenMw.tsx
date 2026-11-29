@@ -36,6 +36,18 @@ const IO_REMEDIES: Record<string, string> = {
 };
 
 /**
+ * The profile write reported that publication could not be confirmed; the
+ * new bytes may already be in place and a backup was retained.
+ */
+function isUncertainWrite(error: unknown): boolean {
+  return (
+    error instanceof WorkspaceRequestError &&
+    error.code === 'Io' &&
+    error.backendMessage === UNCERTAIN_WRITE
+  );
+}
+
+/**
  * Typed refusal with a path-free remedy; the stable code stays visible. The
  * backup warning belongs only to the uncertain-publication message; an
  * ordinary `Io` from binding, projecting or launching kept the previous state.
@@ -43,12 +55,11 @@ const IO_REMEDIES: Record<string, string> = {
 function refusal(error: unknown, action: string): string {
   if (error instanceof WorkspaceRequestError) {
     const code = error.code ?? 'Error';
-    const remedy =
-      code !== 'Io'
+    const remedy = isUncertainWrite(error)
+      ? UNCERTAIN_WRITE
+      : code !== 'Io'
         ? REFUSAL_REMEDIES[code] ?? error.backendMessage ?? error.message
-        : error.backendMessage === UNCERTAIN_WRITE
-          ? UNCERTAIN_WRITE
-          : IO_REMEDIES[action] ?? 'the operation could not be completed';
+        : IO_REMEDIES[action] ?? 'the operation could not be completed';
     return `${action}: ${code} — ${remedy}`;
   }
   return `${action}: ${error instanceof Error ? error.message : 'no result was received.'}`;
@@ -353,12 +364,15 @@ export function OpenMwSettings({ activeInstallationId }: { activeInstallationId:
         await applyProject(launch.project.planId);
       } catch (error) {
         setLaunch(null);
+        // An uncertain publication may already have installed the new config;
+        // claiming it was not written would contradict the retained backup.
         setNotice({
           tone: 'alert',
-          text: `The profile config was not written and OpenMW was not started. ${refusal(
-            error,
-            'write profile config',
-          )}`,
+          text: `${
+            isUncertainWrite(error)
+              ? 'OpenMW did not start.'
+              : 'The profile config was not written and OpenMW was not started.'
+          } ${refusal(error, 'write profile config')}`,
         });
         return;
       }
