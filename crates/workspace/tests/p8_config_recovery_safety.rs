@@ -26,6 +26,7 @@ use support::{Fixture, expect_ok};
 
 const BASELINE: &[u8] = b"# user settings  \r\ncontent=User.esp\r\n";
 const FIRST: &str = "First.bsa";
+const SECOND: &str = "Second.bsa";
 const CUT_EXIT: i32 = 42;
 const CONFLICT: ConfigError = ConfigError::Refused(Code::RecoveryConflict);
 
@@ -320,6 +321,79 @@ fn restore_retries_after_a_crash_before_ack() {
         project.restore(),
         Err(ConfigError::Refused(Code::NoActiveDeployment))
     );
+}
+
+#[test]
+fn projection_after_a_crash_before_ack_settles_the_baseline_first() {
+    cut_child();
+    let mut project = Project::new();
+    let original = evidence(&project.destination, BASELINE);
+    let applied = project.apply(FIRST).unwrap();
+    project.cut(
+        "projection_after_a_crash_before_ack_settles_the_baseline_first",
+        "after_restore_exchange",
+        FIRST,
+    );
+
+    // The restore's exchange put the exact original object back and left the
+    // displaced output at the baseline sibling, but the ACK never landed.
+    assert_bytes(&project.destination, BASELINE);
+    assert_eq!(evidence(&project.destination, BASELINE), original);
+    assert_bytes(&applied.retained_path, &project.output(FIRST));
+    project.only_record(ConfigWriteState::Confirmed);
+
+    // A new projection settles that Restore before recording its own intent.
+    // Without that, it moves the still-live original to a new sibling and the
+    // first baseline's sibling no longer holds it.
+    let redeployed = project.apply(SECOND);
+    assert!(
+        redeployed.is_ok(),
+        "projection after a cut before ACK: {redeployed:?}"
+    );
+    let redeployed = redeployed.unwrap();
+    assert_bytes(&project.destination, &project.output(SECOND));
+    assert_bytes(&redeployed.retained_path, BASELINE);
+    assert_eq!(evidence(&redeployed.retained_path, BASELINE), original);
+
+    // The settled projection is the new baseline, and Restore still recovers
+    // the exact original object.
+    project.reopen();
+    assert_eq!(project.restore(), Ok(()));
+    assert_bytes(&project.destination, BASELINE);
+    assert_eq!(evidence(&project.destination, BASELINE), original);
+    project.reopen();
+    assert_eq!(
+        project.restore(),
+        Err(ConfigError::Refused(Code::NoActiveDeployment))
+    );
+}
+
+#[test]
+fn a_projection_whose_restore_ack_fails_publishes_nothing() {
+    cut_child();
+    let mut project = Project::new();
+    let original = evidence(&project.destination, BASELINE);
+    let applied = project.apply(FIRST).unwrap();
+    project.cut(
+        "a_projection_whose_restore_ack_fails_publishes_nothing",
+        "after_restore_exchange",
+        FIRST,
+    );
+
+    // Hold the journal's write lock so the settlement ACK cannot commit.
+    let db = rusqlite::Connection::open(project.fixture.app.join("catalog.sqlite3")).unwrap();
+    db.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let request = project.request(SECOND);
+    let result = project.fixture.workspace.config_project_preview(request);
+    db.execute_batch("ROLLBACK").unwrap();
+
+    let Err(ConfigError::Uncertain { retained_path }) = result else {
+        panic!("a failed settlement ACK must be uncertain: {result:?}");
+    };
+    assert_eq!(retained_path, applied.retained_path);
+    assert_bytes(&project.destination, BASELINE);
+    assert_eq!(evidence(&project.destination, BASELINE), original);
+    assert_bytes(&applied.retained_path, &project.output(FIRST));
 }
 
 #[test]

@@ -744,7 +744,7 @@ impl Workspace {
         &mut self,
         request: ConfigProjectRequest,
     ) -> Result<ConfigProjectPreview, ConfigError> {
-        self.config_write_gate(request.installation_id)?;
+        let _ = self.config_write_gate(request.installation_id)?;
         let installation = self
             .journal
             .installation(request.installation_id)
@@ -808,7 +808,7 @@ impl Workspace {
         &mut self,
         preview: ConfigProjectPreview,
     ) -> Result<ConfigApplied, ConfigError> {
-        self.config_write_gate(preview.request.installation_id)?;
+        let _ = self.config_write_gate(preview.request.installation_id)?;
         // A projection is stale when the installation or its config
         // association moved since the review, even if the old config still
         // exists and renders the same bytes.
@@ -913,7 +913,10 @@ impl Workspace {
 
     /// Settle this installation's pending writes and refuse when any of them is
     /// an unprovable conflict. Preference and restore both pass through here.
-    fn config_write_gate(&mut self, installation_id: u64) -> Result<(), ConfigError> {
+    ///
+    /// Returns true when the gate settled an interrupted Restore, whose rows the
+    /// caller must treat as already restored rather than as an active baseline.
+    fn config_write_gate(&mut self, installation_id: u64) -> Result<bool, ConfigError> {
         let records = self
             .journal
             .config_writes(installation_id)
@@ -934,7 +937,65 @@ impl Workspace {
                 .set_config_write_state(record.id, state)
                 .map_err(|_| refused(Code::Io))?;
         }
-        Ok(())
+        self.settle_interrupted_restore(installation_id)
+    }
+
+    /// A Restore exchanges the recorded original back and preserves the
+    /// displaced output at the baseline sibling until its ACK. A cut in that
+    /// window leaves every row confirmed even though the original is already
+    /// live. Detect that exact pair and settle the rows through the same ACK a
+    /// completed Restore uses; otherwise a new projection would record the live
+    /// original again and move it away from the first baseline's sibling.
+    fn settle_interrupted_restore(&mut self, installation_id: u64) -> Result<bool, ConfigError> {
+        let records = self
+            .journal
+            .config_writes(installation_id)
+            .map_err(|_| refused(Code::Io))?;
+        let confirmed: Vec<&ConfigWriteRecord> = records
+            .iter()
+            .filter(|record| record.state == ConfigWriteState::Confirmed)
+            .collect();
+        let (Some(baseline), Some(current)) =
+            (confirmed.first().copied(), confirmed.last().copied())
+        else {
+            return Ok(false);
+        };
+        if baseline.destination != current.destination {
+            return Ok(false);
+        }
+        let (Some(original), Some(displaced)) = (
+            baseline.original.as_ref(),
+            baseline.retained_path.as_deref(),
+        ) else {
+            return Ok(false);
+        };
+        let Some(parent) = current.destination.parent() else {
+            return Ok(false);
+        };
+        if checked_directory_chain(parent).is_err()
+            || !effects::directory_identity(parent).is_ok_and(|identity| {
+                identity == baseline.parent_identity && identity == current.parent_identity
+            })
+        {
+            return Ok(false);
+        }
+        // Both halves of the exchange must be the recorded objects: the live
+        // original's own inode, and the exact output displaced to the baseline
+        // sibling. A same-byte replacement proves nothing and stays a conflict.
+        let live_is_original = effects::observe_external_file(&current.destination)
+            .is_ok_and(|live| records_document(original, &live));
+        let displaced_is_output = effects::observe_external_file(displaced)
+            .is_ok_and(|observed| records_document(&current.output, &observed));
+        if !live_is_original || !displaced_is_output {
+            return Ok(false);
+        }
+
+        self.settle_config_restored(installation_id)
+            .map_err(|_| ConfigError::Uncertain {
+                retained_path: displaced.to_owned(),
+            })?;
+        let _ = fs::remove_file(displaced);
+        Ok(true)
     }
 
     /// Restore the first committed baseline when the live document is still
@@ -946,7 +1007,9 @@ impl Workspace {
     /// one transaction, so a cut before ACK leaves a retryable original-live
     /// shape rather than a partial generation list.
     pub fn config_restore(&mut self, installation_id: u64) -> Result<(), ConfigError> {
-        self.config_write_gate(installation_id)?;
+        if self.config_write_gate(installation_id)? {
+            return Ok(());
+        }
         let records = self
             .journal
             .config_writes(installation_id)
