@@ -10,13 +10,14 @@ Progress and rulings only. Proof lives in the frozen tests, contracts and
 | P3 — Checked layout, marker and Steam identity | Accepted (`b197f6c`) | Install/Child/Alternatives layout, scoped marker groups, multi-AppID scan/dedupe, schema v18 AppID persistence with v17 backfill, same-pair conflict refusal; Sol final no blockers. Windows runtime unverified. |
 | P4 — Catalogue and generic onboarding surface | Accepted (`05d5b47`) | Stateless `games` command, generated wire enums/fixtures, strict TS parser, pure action state, title-scoped scan/picker/setup with cross-title refusal. |
 | P5 — Catalogue onboarding and reviewed Play | Accepted (`7f11e56`) | Catalogue onboarding (Steam/manual, config step only when needed), one setup review, fail-closed Play, one combined external-play apply that validates both reviews before writing, duplicate Steam labels, partial-bind dead end closed. |
+| P6 — Generic desktop cutover | Accepted (`cd220ef`) | OpenMW Settings tab/commands removed; capability-driven tabs/menu/keyboard, Paths config rebinding, save/restore/content-list edge cases, inert shell and shared modal Escape. Accepted residual: toasts paint under the modal backdrop. |
 
-## P6 (Stage 3) — generic detail navigation and IPC cutover
+## P7–P10 (Stage 4) — reusable lanes
 
-Next: remove the OpenMW Settings tab and OpenMW-named commands/permissions,
-drive Plugins/Saves/Archives/Deploy visibility from capabilities, and run the
-two-title UI matrix. Internals stay OpenMW-backed until Stage 4 renames the
-workspace lanes.
+Next: extract `config_deploy` and `external_launch`, move OpenMW format/argv
+into `games/features/openmw`, add journaled config publication/Restore, make
+optional sockets capability-dispatched with a real production guard, and route
+local/cached definitions through the same authority.
 
 ## P1 findings carried forward
 
