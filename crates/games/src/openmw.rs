@@ -170,9 +170,215 @@ pub enum ConfigRenderError {
     UnsupportedTarget,
 }
 
+const VANILLA_BSAS: [&str; 3] = ["Morrowind.bsa", "Tribunal.bsa", "Bloodmoon.bsa"];
+const BUILTIN_SCRIPTS: &str = "builtin.omwscripts";
+
 /// Render the managed-line rewrite described in `docs/contracts/m3-openmw-config.md`.
-pub fn render_config(_existing: &[u8], _plan: &ConfigPlan) -> Result<Vec<u8>, ConfigRenderError> {
-    Err(ConfigRenderError::UnsupportedTarget)
+pub fn render_config(existing: &[u8], plan: &ConfigPlan) -> Result<Vec<u8>, ConfigRenderError> {
+    let text = std::str::from_utf8(existing).map_err(|_| ConfigRenderError::InvalidDocument)?;
+    validate_plan(plan)?;
+
+    let mut unmanaged: Vec<&str> = Vec::new();
+    let mut existing_groundcover: Vec<&str> = Vec::new();
+    let mut existing_fallback: Vec<&str> = Vec::new();
+    for line in lines(text) {
+        match managed_key(line) {
+            Some("data") => {}
+            Some("content") => {}
+            Some("groundcover") => existing_groundcover.push(after_equals(line)),
+            Some("fallback-archive") => existing_fallback.push(line),
+            _ => unmanaged.push(line),
+        }
+    }
+    while unmanaged.last().is_some_and(|line| line.trim().is_empty()) {
+        unmanaged.pop();
+    }
+
+    let groundcover = match &plan.groundcover {
+        GroundcoverSelection::Explicit(names) => names
+            .iter()
+            .filter(|name| {
+                is_eligible(name)
+                    && !is_vanilla(name)
+                    && plan
+                        .enabled_content
+                        .iter()
+                        .any(|enabled| enabled.eq_ignore_ascii_case(name))
+            })
+            .fold(Vec::new(), |mut kept: Vec<&String>, name| {
+                if !kept.iter().any(|seen| seen.eq_ignore_ascii_case(name)) {
+                    kept.push(name);
+                }
+                kept
+            }),
+        GroundcoverSelection::Inherited(_) => Vec::new(),
+    };
+    let inherited_values: Vec<String> = match &plan.groundcover {
+        GroundcoverSelection::Explicit(_) => Vec::new(),
+        GroundcoverSelection::Inherited(_) => existing_groundcover
+            .iter()
+            .map(|value| clean_groundcover_value(value))
+            .collect(),
+    };
+
+    let mut content: Vec<&str> = VANILLA_MASTERS.to_vec();
+    for name in &plan.enabled_content {
+        if name.eq_ignore_ascii_case(BUILTIN_SCRIPTS) {
+            continue;
+        }
+        let excluded = groundcover.iter().any(|on| on.eq_ignore_ascii_case(name))
+            || inherited_values
+                .iter()
+                .any(|on| on.eq_ignore_ascii_case(name));
+        if !excluded && !content.iter().any(|on| on.eq_ignore_ascii_case(name)) {
+            content.push(name);
+        }
+    }
+
+    let fallback: Vec<&str> = match &plan.fallback_archives {
+        None => existing_fallback,
+        Some(names) => {
+            let mut kept: Vec<&str> = VANILLA_BSAS.to_vec();
+            for name in names {
+                if !kept.iter().any(|seen| seen.eq_ignore_ascii_case(name)) {
+                    kept.push(name);
+                }
+            }
+            kept
+        }
+    };
+
+    let mut output = Vec::new();
+    for line in unmanaged {
+        output.extend_from_slice(line.as_bytes());
+        output.push(b'\n');
+    }
+    output.push(b'\n');
+    for path in &plan.data_dirs {
+        let path = path.to_str().ok_or(ConfigRenderError::InvalidRequest)?;
+        output.extend_from_slice(b"data=\"");
+        output.extend_from_slice(path.as_bytes());
+        output.extend_from_slice(b"\"\n");
+    }
+    for name in content {
+        write_line(&mut output, "content", name);
+    }
+    match &plan.groundcover {
+        GroundcoverSelection::Explicit(_) => {
+            for name in groundcover {
+                write_line(&mut output, "groundcover", name);
+            }
+        }
+        GroundcoverSelection::Inherited(_) => {
+            for value in existing_groundcover {
+                write_line(&mut output, "groundcover", value);
+            }
+        }
+    }
+    match &plan.fallback_archives {
+        None => {
+            for line in fallback {
+                output.extend_from_slice(line.as_bytes());
+                output.push(b'\n');
+            }
+        }
+        Some(_) => {
+            for name in fallback {
+                write_line(&mut output, "fallback-archive", name);
+            }
+        }
+    }
+    Ok(output)
+}
+
+fn validate_plan(plan: &ConfigPlan) -> Result<(), ConfigRenderError> {
+    for path in &plan.data_dirs {
+        if !path.is_absolute() {
+            return Err(ConfigRenderError::InvalidRequest);
+        }
+        let Some(path) = path.to_str() else {
+            return Err(ConfigRenderError::InvalidRequest);
+        };
+        if path
+            .bytes()
+            .any(|byte| matches!(byte, b'"' | b'\r' | b'\n' | 0))
+        {
+            return Err(ConfigRenderError::InvalidRequest);
+        }
+    }
+    let line_breaking =
+        |value: &String| value.bytes().any(|byte| matches!(byte, b'\r' | b'\n' | 0));
+    if plan.enabled_content.iter().any(line_breaking)
+        || plan
+            .fallback_archives
+            .as_ref()
+            .is_some_and(|names| names.iter().any(line_breaking))
+    {
+        return Err(ConfigRenderError::InvalidRequest);
+    }
+    Ok(())
+}
+
+/// Lines split after CRLF and lone CR are normalized to LF. A trailing
+/// terminator does not invent a final line.
+fn lines(text: &str) -> Vec<&str> {
+    let mut lines = Vec::new();
+    let bytes = text.as_bytes();
+    let mut start = 0;
+    let mut index = 0;
+    while index < bytes.len() {
+        match bytes[index] {
+            b'\n' => {
+                lines.push(&text[start..index]);
+                index += 1;
+                start = index;
+            }
+            b'\r' => {
+                lines.push(&text[start..index]);
+                index += if bytes.get(index + 1) == Some(&b'\n') {
+                    2
+                } else {
+                    1
+                };
+                start = index;
+            }
+            _ => index += 1,
+        }
+    }
+    if start < bytes.len() {
+        lines.push(&text[start..]);
+    }
+    lines
+}
+
+fn managed_key(line: &str) -> Option<&str> {
+    let (key, _) = line.split_once('=')?;
+    let key = key.trim();
+    ["data", "content", "groundcover", "fallback-archive"]
+        .into_iter()
+        .find(|managed| key.eq_ignore_ascii_case(managed))
+}
+
+fn after_equals(line: &str) -> &str {
+    line.split_once('=').map_or("", |(_, value)| value)
+}
+
+/// The comparison form of an inherited `groundcover=` value: surrounding
+/// whitespace removed and one surrounding quote pair stripped.
+fn clean_groundcover_value(value: &str) -> String {
+    let value = value.trim();
+    let value = value
+        .strip_prefix('"')
+        .and_then(|rest| rest.strip_suffix('"'))
+        .unwrap_or(value);
+    value.to_owned()
+}
+
+fn write_line(output: &mut Vec<u8>, key: &str, value: &str) {
+    output.extend_from_slice(key.as_bytes());
+    output.push(b'=');
+    output.extend_from_slice(value.as_bytes());
+    output.push(b'\n');
 }
 
 /// Parse a profile groundcover document. One eligible name per line; an empty
