@@ -36,6 +36,8 @@ use super::{
 
 #[cfg(all(test, any(target_os = "linux", windows)))]
 mod p3_tests;
+#[cfg(all(test, any(target_os = "linux", windows)))]
+mod p3_witness_tests;
 
 /// One reviewed installation change. `at` is the recorded binding revision the
 /// client last read; a changed row or destination identity is `StalePlan`.
@@ -651,7 +653,11 @@ impl Workspace {
         }
         let steam = match (picked.as_ref(), steam_library) {
             (Some(picked), _) => picked.steam.clone(),
-            (None, Some(library)) => Some(verify_steam_library(library, installation, game)?),
+            (None, Some(library)) => Some(verify_steam_library(
+                library,
+                installation,
+                game.steam_app_ids(),
+            )?),
             (None, None) => None,
         };
         let previous = self.journal.selected_installation().map_err(deploy_error)?;
@@ -986,8 +992,9 @@ impl Workspace {
                 // A Steam row must still have a live manifest naming this exact
                 // destination before the reviewed plan may publish it.
                 if let Some((steamapps, app_id)) = steam {
-                    let rechecked = verify_steam_library(steamapps, installation, &game)
-                        .map_err(|_| WireError::new(Code::StalePlan))?;
+                    let rechecked =
+                        verify_steam_library(steamapps, installation, game.steam_app_ids())
+                            .map_err(|_| WireError::new(Code::StalePlan))?;
                     if rechecked.0 != *steamapps || rechecked.1 != *app_id {
                         return Err(WireError::new(Code::StalePlan));
                     }
@@ -1201,7 +1208,11 @@ impl Workspace {
                     .parent()
                     .and_then(Path::parent)
                     .ok_or_else(|| WireError::new(Code::TargetUnavailable))?;
-                Some(verify_steam_library(library, installation, game)?)
+                Some(verify_steam_library(
+                    library,
+                    installation,
+                    game.steam_app_ids(),
+                )?)
             }
             None => None,
         };
@@ -1676,7 +1687,7 @@ fn scan_steam_installations(
 fn verify_steam_library(
     steamapps: &Path,
     installation: &RootIdentity,
-    game: &Title,
+    app_ids: impl IntoIterator<Item = u32>,
 ) -> Result<(PathBuf, u32), WireError> {
     // Absolutize a relative spelling before any identity or scan check, the
     // same way the game path is resolved. A missing/mismatched manifest still
@@ -1692,23 +1703,22 @@ fn verify_steam_library(
         .ok_or_else(|| WireError::new(Code::TargetUnavailable))?;
     // The verified Steam reader owns manifest parsing. The parent is the client
     // root whose `steamapps` child is the user-named library. Every declared id
-    // is scanned so the matched id is the one that named this installation.
+    // is scanned, and an id only admits when both its library and its game root
+    // match this registration; a first id pointing at another install in the
+    // same library must not stop the search.
     let mut install = None;
-    for app_id in game.steam_app_ids() {
+    for app_id in app_ids {
         let scan = marduk_platform::steam::scan_libraries(&[parent.to_path_buf()], app_id);
         if let Some(found) = scan.installs.into_iter().find(|install| {
             marduk_platform::effects::directory_identity(&install.steamapps)
                 .is_ok_and(|identity| identity == library_identity)
+                && marduk_platform::effects::directory_identity(&install.root)
+                    .is_ok_and(|identity| identity == *installation)
         }) {
             install = Some(found);
             break;
         }
     }
     let install = install.ok_or_else(|| WireError::new(Code::TargetUnavailable))?;
-    let root_identity = marduk_platform::effects::directory_identity(&install.root)
-        .map_err(|_| WireError::new(Code::TargetUnavailable))?;
-    if root_identity != *installation {
-        return Err(WireError::new(Code::TargetUnavailable));
-    }
     Ok((install.steamapps, install.app_id))
 }

@@ -855,8 +855,7 @@ mod root {
 
         match layout.data {
             DataRoot::Child(name) => {
-                let entry =
-                    leaf_match(&installation.file, name)?.ok_or(RootError::MissingParent)?;
+                let entry = leaf_match(installation, name)?.ok_or(RootError::MissingParent)?;
                 Ok(entry.name)
             }
             DataRoot::Alternatives(names) => {
