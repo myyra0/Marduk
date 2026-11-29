@@ -62,7 +62,7 @@ fn referenced_parent(intents: &[String], directory: &str) -> bool {
 
 impl Workspace {
     /// A refused stale Apply discards its own creation records, then reclaims
-    /// only the directories no other surviving plan on the same root references.
+    /// only the directories no other unclaimed plan on the same root references.
     /// A plan that recorded no parents has no receipts to lose, so it stays
     /// replayable instead of being discarded with nothing to reclaim.
     #[cfg(target_os = "linux")]
@@ -77,7 +77,9 @@ impl Workspace {
             return;
         }
         let data = binding.identities().1;
-        let Ok(intents) = self.journal.live_preview_intents(data, plan, false) else {
+        // A claimed plan cannot Apply again, so its historical intents no
+        // longer bind a directory. Only unclaimed plans still need one kept.
+        let Ok(intents) = self.journal.live_preview_intents(data, plan, true) else {
             return;
         };
         parents.sort_by_key(|parent| {

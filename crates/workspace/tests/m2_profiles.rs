@@ -1071,7 +1071,11 @@ fn removing_an_active_profile_is_refused() {
         Code::StalePlan.as_str(),
     );
     assert_eq!(error["code"].as_str(), Some(Code::StalePlan.as_str()));
-    assert_eq!(tree(&fixture.game), game_before);
+    // The refused plan reclaims the empty parent its preview created. Nothing
+    // else in the game tree changes.
+    let mut expected = game_before;
+    expected.retain(|(path, _)| path.as_path() != Path::new("Data/textures"));
+    assert_eq!(tree(&fixture.game), expected);
     assert_eq!(
         ok(workspace, "status", json!({}))["activeGenerationId"],
         Value::Null

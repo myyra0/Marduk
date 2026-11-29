@@ -34,10 +34,13 @@ the plan's own transaction: role `data`, relative path and native identity. The
 set is all-or-nothing under a frozen budget (4096 entries, 1 MiB of path bytes).
 A preview that exceeds the budget stores no records rather than a partial claim.
 
-A refused stale Apply marks the plan in `plan_preview_discards` and deletes its
-creation records, then removes the recorded directories deepest-first, skipping
-any directory referenced by another unclaimed, non-discarded plan on the same
-`Data` root. The comparison is case-folded and component-wise: a plan intent at
+A refused stale Apply reclaims a plan's creation records only when it recorded
+any. With receipts, it marks the plan in `plan_preview_discards` and deletes
+those records in one transaction, then removes the recorded directories
+deepest-first, skipping any directory referenced by another unclaimed,
+non-discarded plan on the same `Data` root. A plan that recorded no parents has
+no receipts to lose, so it is neither discarded nor reclaimed and stays
+replayable. The comparison is case-folded and component-wise: a plan intent at
 `Textures/Shared/leaf.dds` keeps the recorded directory `textures` and
 `textures/shared`. A discarded plan can no longer Apply; its next attempt is
 `StalePlan`, because it would write files whose parents can no longer be
@@ -47,9 +50,8 @@ A successful Restore removes the deploying plan's recorded directories
 deepest-first under the same veto and only when the live directory is still the
 recorded identity and is empty (the kernel checks emptiness in `unlinkat`). The
 veto applies to parents bound by another unclaimed, non-discarded plan; a
-vetoed directory is left in place and its receipt is retained so that plan's own
-Restore can reclaim it later. A missing, changed or non-empty directory is left
-in place and never fails Restore.
+vetoed directory is left in place and its receipt is retained. A missing,
+changed or non-empty directory is left in place and never fails Restore.
 
 Schema version 16 adds `plan_preview_discards`; a version 15 catalog, which
 already has `plan_preview_parents`, gains it on open. Windows keeps neither the
@@ -62,9 +64,11 @@ creation step nor the cleanup.
   from the earlier "preview writes nothing" rule; the path is contained and no
   file byte is written.
 - Empty directories are harmless to Skyrim and cost only namespace entries.
-- The cleanup is best-effort, not a second transaction. A failed removal leaves
-  the directory and its receipt; it never removes a directory by name alone
-  without re-proving identity and containment.
+- The cleanup is best-effort, not a second transaction. A failed removal during
+  Restore leaves the directory and its receipt; a failed removal during a
+  refused Apply happens after the discard commit deleted the receipts, so it
+  leaves the directory without one. Cleanup never removes a directory by name
+  alone without re-proving identity and containment.
 
 Residuals:
 
@@ -72,6 +76,14 @@ Residuals:
   recovery route and does not run the directory cleanup, so it can leave the
   recorded empty parents behind (`crates/workspace/src/deploy.rs`,
   `recover_pending`).
+- A crash after the refused Apply's discard commit but before removal, or after
+  Restore completes but before its cleanup runs, leaves directories with no
+  cleanup retry: the discarded plan can no longer Apply, and a settled Restore
+  is not run again.
+- A directory vetoed during Restore keeps only the restoring plan's receipt. A
+  later Restore of the other plan reads only that plan's own receipts and never
+  reclaims it, and the restoring plan cannot Restore again, so the directory
+  remains. The veto is not a promise that some later operation reclaims it.
 - A crash or power loss after `mkdirat` but before the plan transaction commits,
   and any preview whose parent set exceeds the record budget, leave directories
   with no receipt. A later Apply or Restore cannot reclaim them.

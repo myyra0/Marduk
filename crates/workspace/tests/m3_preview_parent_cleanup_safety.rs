@@ -208,6 +208,56 @@ fn a_discarded_plan_cannot_apply_after_the_profile_returns() {
 }
 
 #[test]
+fn refused_apply_ignores_a_claimed_plans_intent() {
+    let mut deploy = Deployment::new();
+    deploy.import("Shared", &["shared/deep/file.dds"]);
+    let first = deploy.preview();
+    deploy.apply(&first);
+    deploy.restore();
+
+    let parent = deploy.data.join("shared/deep");
+    assert!(!parent.exists(), "Restore left the recorded parent behind");
+
+    let second = deploy.preview();
+    assert!(
+        parent.is_dir(),
+        "Preview did not recreate the shared parent"
+    );
+    let second_id = PlanId::try_from_u64(second.parse().unwrap()).unwrap();
+    let journal = OperationJournal::open(&deploy.fixture.app).unwrap();
+    let recorded = journal.preview_parents(second_id).unwrap();
+    assert!(
+        recorded
+            .iter()
+            .any(|record| record.path.as_str() == "shared/deep"),
+        "{recorded:?}"
+    );
+    drop(journal);
+
+    // The deployed plan is claimed and can never Apply again, so its intent
+    // must not hold the directory the new preview recreated.
+    let installation: u64 = deploy.installation.parse().unwrap();
+    let other: u64 = expect_ok(deploy.fixture.send(
+        "create_profile",
+        json!({ "installationId": installation.to_string(), "name": "Other" }),
+    ))["profile"]["id"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    expect_ok(deploy.fixture.send(
+        "select_profile",
+        json!({ "installationId": installation.to_string(), "profileId": other.to_string() }),
+    ));
+
+    assert_eq!(deploy.apply_refusal(&second), Code::StalePlan);
+    assert!(
+        !parent.exists(),
+        "refused Apply kept a parent only a claimed plan referenced"
+    );
+}
+
+#[test]
 fn a_settings_only_plan_stays_replayable_after_a_stale_apply() {
     let mut deploy = Deployment::new();
     let installation: u64 = deploy.installation.parse().unwrap();
