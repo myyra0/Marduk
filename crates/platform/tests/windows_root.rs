@@ -8,10 +8,12 @@ use marduk_core::root_identity::{GameLayout, RootError};
 use marduk_core::targets::RelativePath;
 use marduk_platform::{bind_installation, observe_target, resolve_existing_parent};
 
-const LAYOUT: GameLayout = GameLayout {
-    data: "Data",
-    markers: &["fixture.marker"],
-};
+const LAYOUT: GameLayout = GameLayout::nested(
+    "Data",
+    &[marduk_core::root_identity::MarkerGroup::install(&[
+        "fixture.marker",
+    ])],
+);
 
 #[test]
 fn ancestor_rename_does_not_authorize_observation() {

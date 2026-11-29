@@ -14,9 +14,10 @@ use marduk_core::import::{
 use marduk_core::recovery::{
     BackupRef, BackupSlot, Journal, PreparedStep, StepDirection, StepRecord,
 };
-use marduk_core::root_identity::RootIdentity;
+use marduk_core::root_identity::{GameLayout, RootIdentity};
 use marduk_core::targets::RelativePath;
 use marduk_games::{DEFAULT_GAME_KEY, SettingsCapability, Title};
+use marduk_platform::steam::{SteamInstall, SteamIssue, SteamIssueKind, scan_libraries};
 use marduk_storage::library::{QuarantineReason, ReconcileReport};
 use marduk_storage::operation_journal::SelectedInstallation;
 use serde::Deserialize;
@@ -32,6 +33,9 @@ use super::{
     WireError, Workspace, decimal, deploy_error, game, hex, import_error, io_error, label,
     parse_id, parse_revision, root_error, steam_app_id,
 };
+
+#[cfg(all(test, any(target_os = "linux", windows)))]
+mod p3_tests;
 
 /// One reviewed installation change. `at` is the recorded binding revision the
 /// client last read; a changed row or destination identity is `StalePlan`.
@@ -645,22 +649,32 @@ impl Workspace {
         {
             return Err(WireError::new(Code::TargetUnavailable));
         }
-        let steamapps = match (picked.as_ref(), steam_library) {
-            (Some(picked), _) => picked.steamapps.clone(),
-            (None, Some(library)) => Some(verify_steam_library(library, installation, game)?),
+        let steam = match (picked.as_ref(), steam_library) {
+            (Some(picked), _) => picked.steam.clone(),
+            (None, Some(library)) => Some((
+                verify_steam_library(library, installation, game)?,
+                steam_app_id(game)?,
+            )),
             (None, None) => None,
         };
         let previous = self.journal.selected_installation().map_err(deploy_error)?;
-        let selected = self
-            .journal
-            .select_verified_game_installation(
+        let selected = match steam.as_ref() {
+            Some((steamapps, app_id)) => self.journal.select_verified_steam_installation(
                 &selection,
                 &game_key,
-                steamapps.as_deref(),
+                (steamapps, *app_id),
                 installation,
                 data,
-            )
-            .map_err(deploy_error)?;
+            ),
+            None => self.journal.select_verified_game_installation(
+                &selection,
+                &game_key,
+                None,
+                installation,
+                data,
+            ),
+        }
+        .map_err(deploy_error)?;
         self.selection_changed(previous.as_ref(), &selected);
         self.ensure_default_profile(&selected)?;
         Ok(selected)
@@ -673,52 +687,42 @@ impl Workspace {
         client_roots: &[PathBuf],
     ) -> Result<InstallationScan, WireError> {
         let game = game(DEFAULT_GAME_KEY)?;
-        let scan = marduk_platform::steam::scan_libraries(client_roots, steam_app_id(game)?);
+        let (admitted, issues) =
+            scan_steam_installations(client_roots, game.layout(), game.steam_app_ids());
         let mut candidates = Vec::new();
-        let mut pairs: Vec<(RootIdentity, RootIdentity)> = Vec::new();
-        for install in scan.installs {
-            if candidates.len() >= selection::MAX_SELECTIONS {
-                break;
-            }
-            let Ok(binding) = marduk_platform::bind_installation(&install.root, game.layout())
-            else {
-                continue;
-            };
-            let (installation, data) = binding.identities();
-            if pairs
-                .iter()
-                .any(|(known, known_data)| known == installation && known_data == data)
-            {
-                continue;
-            }
-            let selection_id = self.selections.insert_installation_for(
-                game.key(),
-                install.root,
-                installation.clone(),
-                data.clone(),
-                Some(install.steamapps),
-            )?;
-            pairs.push((installation.clone(), data.clone()));
+        for entry in admitted {
+            let selection_id = self.remember_steam_installation(game.key(), entry)?;
             candidates.push(InstallationCandidate {
                 selection_id: selection_id.to_string(),
                 game_key: game.key().to_owned(),
                 label: game.display_name().to_owned(),
             });
         }
-        let issues = scan
-            .issues
+        let issues = issues
             .into_iter()
             .map(|issue| InstallationIssue {
                 label: issue.path.display().to_string(),
                 kind: match issue.kind {
-                    marduk_platform::steam::SteamIssueKind::Unreadable => ScanIssueKind::Unreadable,
-                    marduk_platform::steam::SteamIssueKind::InvalidMetadata => {
-                        ScanIssueKind::InvalidMetadata
-                    }
+                    SteamIssueKind::Unreadable => ScanIssueKind::Unreadable,
+                    SteamIssueKind::InvalidMetadata => ScanIssueKind::InvalidMetadata,
                 },
             })
             .collect();
         Ok(InstallationScan { candidates, issues })
+    }
+
+    fn remember_steam_installation(
+        &mut self,
+        game_key: &str,
+        entry: SteamAdmission,
+    ) -> Result<SelectionId, WireError> {
+        self.selections.insert_installation_for(
+            game_key,
+            entry.install.root,
+            entry.installation,
+            entry.data,
+            Some((entry.install.steamapps, entry.install.app_id)),
+        )
     }
 
     /// Every registration in stable id order. Availability is observed now and
@@ -755,7 +759,7 @@ impl Workspace {
                 match record.steamapps.as_deref().and_then(|steamapps| {
                     marduk_platform::steam::settings_paths(
                         steamapps,
-                        game.steam_app_id()?,
+                        record.steam_app_id.or_else(|| game.steam_app_id())?,
                         game.settings_directory(),
                     )
                 }) {
@@ -1617,6 +1621,45 @@ fn phase(phase: Phase) -> &'static str {
         Phase::RolledBack => "rolled_back",
         Phase::Cancelled => "cancelled",
     }
+}
+
+struct SteamAdmission {
+    install: SteamInstall,
+    installation: RootIdentity,
+    data: RootIdentity,
+}
+
+fn scan_steam_installations(
+    client_roots: &[PathBuf],
+    layout: &GameLayout,
+    app_ids: impl IntoIterator<Item = u32>,
+) -> (Vec<SteamAdmission>, Vec<SteamIssue>) {
+    let Some(app_id) = app_ids.into_iter().next() else {
+        return (Vec::new(), Vec::new());
+    };
+    let scan = scan_libraries(client_roots, app_id);
+    let mut admitted = Vec::<SteamAdmission>::new();
+    for install in scan.installs {
+        if admitted.len() >= selection::MAX_SELECTIONS {
+            break;
+        }
+        let Ok(binding) = marduk_platform::bind_installation(&install.root, layout) else {
+            continue;
+        };
+        let (installation, data) = binding.identities();
+        if admitted
+            .iter()
+            .any(|entry| &entry.installation == installation && &entry.data == data)
+        {
+            continue;
+        }
+        admitted.push(SteamAdmission {
+            install,
+            installation: installation.clone(),
+            data: data.clone(),
+        });
+    }
+    (admitted, scan.issues)
 }
 
 /// Verify a user-named `steamapps` directory against the bound game root.

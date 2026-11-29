@@ -17,10 +17,12 @@ const FS_VERITY_FL: libc::c_long = 0x0010_0000;
 const FS_NOCOW_FL: libc::c_long = 0x0080_0000;
 const FS_DAX_FL: libc::c_long = 0x0200_0000;
 
-const LAYOUT: GameLayout = GameLayout {
-    data: "Data",
-    markers: &["fixture.marker"],
-};
+const LAYOUT: GameLayout = GameLayout::nested(
+    "Data",
+    &[marduk_core::root_identity::MarkerGroup::install(&[
+        "fixture.marker",
+    ])],
+);
 
 fn scratch() -> TempDir {
     if let Some(parent) = std::env::var_os("MARDUK_M1_GAME_SCRATCH") {

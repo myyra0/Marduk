@@ -117,10 +117,57 @@ pub enum TargetObservation {
     Unsupported { reason: UnsupportedReason },
 }
 
-/// Neutral game description consumed by the platform adapter. The adapter
-/// never branches on a game name.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DataRoot {
+    Install,
+    Child(&'static str),
+    Alternatives(&'static [&'static str]),
+}
+
+impl DataRoot {
+    pub const fn child_name(self) -> Option<&'static str> {
+        match self {
+            Self::Child(name) => Some(name),
+            _ => None,
+        }
+    }
+}
+
+pub const MAX_DATA_ALTERNATIVES: usize = 8;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MarkerRoot {
+    Install,
+    Data,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MarkerGroup {
+    pub root: MarkerRoot,
+    pub any_of: &'static [&'static str],
+}
+
+impl MarkerGroup {
+    pub const fn install(any_of: &'static [&'static str]) -> Self {
+        Self {
+            root: MarkerRoot::Install,
+            any_of,
+        }
+    }
+}
+
+/// Descriptor consumed by the platform's installation binder.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct GameLayout {
-    pub data: &'static str,
-    pub markers: &'static [&'static str],
+    pub data: DataRoot,
+    pub markers: &'static [MarkerGroup],
+}
+
+impl GameLayout {
+    pub const fn nested(data: &'static str, markers: &'static [MarkerGroup]) -> Self {
+        Self {
+            data: DataRoot::Child(data),
+            markers,
+        }
+    }
 }

@@ -5,7 +5,10 @@ mod support;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use marduk_core::{ids::ProfileId, root_identity::GameLayout};
+use marduk_core::{
+    ids::ProfileId,
+    root_identity::{GameLayout, MarkerGroup},
+};
 use marduk_storage::{library::Catalog, operation_journal::OperationJournal};
 use marduk_workspace::{
     Code, Envelope, OpenMwConfigBindRequest, OpenMwConfigBoundProjectRequest, OpenMwConfigError,
@@ -99,14 +102,9 @@ impl Route {
         let workspace = Workspace::open(&app).unwrap();
         // Seed through the existing storage API so a broken setup cannot mask
         // the independent launch, deployment, binding or projection failures.
-        let binding = marduk_platform::bind_installation(
-            &root,
-            &GameLayout {
-                data: "Data Files",
-                markers: &["Morrowind.exe"],
-            },
-        )
-        .unwrap();
+        const LAYOUT: GameLayout =
+            GameLayout::nested("Data Files", &[MarkerGroup::install(&["Morrowind.exe"])]);
+        let binding = marduk_platform::bind_installation(&root, &LAYOUT).unwrap();
         let (installation, data_identity) = binding.identities();
         let selected = OperationJournal::open(&app)
             .unwrap()

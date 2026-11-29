@@ -420,7 +420,10 @@ mod root {
         if current.identity != *installation {
             return SourceMove::Moved;
         }
-        let current_data = match pin_directory(&current, layout.data) {
+        let Some(name) = layout.data.child_name() else {
+            return SourceMove::Unverifiable;
+        };
+        let current_data = match pin_directory(&current, name) {
             Ok(current_data) => current_data,
             Err(RootError::MissingParent) => return SourceMove::Moved,
             Err(_) => return SourceMove::Unverifiable,
@@ -434,8 +437,9 @@ mod root {
     fn bind_pair(location: &Path, layout: &GameLayout) -> Result<Binding, RootError> {
         let mut ancestors = open_selection(location, false)?;
         let installation = ancestors.pop().expect("volume root is pinned");
-        let data = pin_directory(&installation, layout.data)
-            .map_err(|_| RootError::UnsupportedTarget(UnsupportedReason::Configuration))?;
+        let unsupported = RootError::UnsupportedTarget(UnsupportedReason::Configuration);
+        let name = layout.data.child_name().ok_or(unsupported)?;
+        let data = pin_directory(&installation, name).map_err(|_| unsupported)?;
         Ok(Binding {
             ancestors,
             installation,
@@ -1200,10 +1204,21 @@ mod root {
     }
 
     fn has_marker(installation: &RootDir, layout: &GameLayout) -> Result<bool, RootError> {
+        use marduk_core::root_identity::{MarkerGroup, MarkerRoot};
+
+        let [
+            MarkerGroup {
+                root: MarkerRoot::Install,
+                any_of,
+            },
+        ] = layout.markers
+        else {
+            return Ok(false);
+        };
         // Name, attributes and reparse state come from the pinned installation
         // directory enumeration; no game binary is opened.
         let entries = read_directory(&installation.file)?;
-        for marker in layout.markers {
+        for marker in *any_of {
             if !ordinary_component(marker) {
                 continue;
             }

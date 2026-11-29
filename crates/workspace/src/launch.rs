@@ -213,6 +213,13 @@ impl Workspace {
             .join("profiles")
             .join(decimal(profile.get()))
             .join("output");
+        let data_root = selected.locator.join(
+            definition
+                .layout()
+                .data
+                .child_name()
+                .ok_or_else(|| WireError::new(Code::UnsupportedTarget))?,
+        );
         let record = NewPrivateView {
             installation_id: selected.id,
             locator: selected.locator.clone(),
@@ -226,7 +233,7 @@ impl Workspace {
             executable: executable.clone(),
             working_directory: selected.locator.clone(),
             game_root: selected.locator.clone(),
-            data_root: selected.locator.join(definition.layout().data),
+            data_root,
             output_directory: output_directory.clone(),
             runtime,
             runtime_hash,
@@ -248,7 +255,7 @@ impl Workspace {
             },
             working_directory: display(&selected.locator),
             game_root: display(&selected.locator),
-            data_root: display(&selected.locator.join(definition.layout().data)),
+            data_root: display(&record.data_root),
             settings: mappings
                 .iter()
                 .map(|mapping| LaunchSetting {
@@ -341,7 +348,7 @@ impl Workspace {
         if binding != record.binding {
             return Err(WireError::new(Code::StalePlan));
         }
-        let plan = self.view_plan(&record, definition.layout().data, overlay)?;
+        let plan = self.view_plan(&record, overlay)?;
 
         let manifest = match view::prepare(&plan) {
             Ok(manifest) => manifest,
@@ -415,7 +422,6 @@ impl Workspace {
             .view_root
             .clone()
             .ok_or_else(|| WireError::new(Code::Io))?;
-        let definition = game(&record.game_key)?;
         match record.spawn_state {
             // A refused spawn left no participating child. A previewed launch
             // never spawned.
@@ -449,7 +455,7 @@ impl Workspace {
                     // Capture reads only the recorded view, manifest and output
                     // role. It must not consult the live library or selection:
                     // the reviewed overlay is already materialised in the view.
-                    let plan = self.view_plan(&record, definition.layout().data, Vec::new())?;
+                    let plan = self.view_plan(&record, Vec::new())?;
                     let manifest: Vec<view::ManifestEntry> = record
                         .manifest
                         .iter()
@@ -573,12 +579,16 @@ impl Workspace {
     fn view_plan(
         &self,
         record: &PrivateViewRecord,
-        data_name: &str,
         overlay: Vec<view::OverlayFile>,
     ) -> Result<view::ViewPlan, WireError> {
         Ok(view::ViewPlan {
             game_root: record.game_root.clone(),
-            data_name: data_name.to_owned(),
+            data_name: record
+                .data_root
+                .file_name()
+                .and_then(|name| name.to_str())
+                .ok_or_else(|| WireError::new(Code::TargetUnavailable))?
+                .to_owned(),
             working_directory: record.working_directory.clone(),
             executable: record.executable.clone(),
             #[cfg(target_os = "linux")]
@@ -753,10 +763,10 @@ fn preview_route(
             let install = SteamInstall {
                 root: selected.locator.clone(),
                 steamapps: steamapps.to_path_buf(),
+                app_id: steam_app_id(definition)?,
             };
-            let route =
-                steam::discover_proton_route(&clients, &install, steam_app_id(definition)?, &probe)
-                    .map_err(proton_error)?;
+            let route = steam::discover_proton_route(&clients, &install, install.app_id, &probe)
+                .map_err(proton_error)?;
             Ok((None, None, LaunchRoute::Proton(route)))
         }
     }

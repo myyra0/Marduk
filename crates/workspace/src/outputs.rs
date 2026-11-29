@@ -21,7 +21,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use super::{
-    Code, Role, WireError, Workspace, decimal, edit_error, game, hex, import_error, join_relative,
+    Code, Role, WireError, Workspace, decimal, edit_error, hex, import_error, join_relative,
     parse_id, parse_revision,
 };
 
@@ -522,7 +522,10 @@ fn source_path(record: &PrivateViewRecord, capture: &CaptureOutput) -> Result<Pa
     if capture.role != "data" {
         return Err(WireError::new(Code::UnsupportedTarget));
     }
-    let directory = game(&record.game_key)?.layout().data.to_owned();
+    let directory = record
+        .data_root
+        .file_name()
+        .ok_or_else(|| WireError::new(Code::TargetUnavailable))?;
     join_relative(&record.output_directory.join(directory), &capture.path)
 }
 

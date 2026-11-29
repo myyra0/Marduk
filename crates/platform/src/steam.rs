@@ -22,6 +22,7 @@ const MAX_DEPTH: usize = 8;
 pub struct SteamInstall {
     pub root: PathBuf,
     pub steamapps: PathBuf,
+    pub app_id: u32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -157,6 +158,7 @@ pub fn scan_libraries(client_roots: &[PathBuf], app_id: u32) -> SteamScan {
             Ok(installdir) => scan.installs.push(SteamInstall {
                 root: steamapps.join("common").join(installdir),
                 steamapps,
+                app_id,
             }),
             Err(kind) => scan.issues.push(SteamIssue {
                 path: manifest,

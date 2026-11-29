@@ -146,7 +146,11 @@ impl Title {
     }
 
     pub fn steam_app_id(&self) -> Option<u32> {
-        self.stores().iter().find_map(|store| match store {
+        self.steam_app_ids().next()
+    }
+
+    pub fn steam_app_ids(&self) -> impl Iterator<Item = u32> + '_ {
+        self.stores().iter().filter_map(|store| match store {
             StoreSpec::Steam(id) => Some(*id),
             StoreSpec::Manual => None,
         })
@@ -190,5 +194,25 @@ impl Title {
 
     pub const fn tools(&self) -> &'static [ToolKind] {
         self.tools
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{StoreSpec, Title};
+
+    #[test]
+    fn a_title_can_admit_manual_selection_and_multiple_steam_app_ids() {
+        let title = Title {
+            stores: &[
+                StoreSpec::Steam(91),
+                StoreSpec::Manual,
+                StoreSpec::Steam(92),
+            ],
+            ..*crate::titles::title(crate::DEFAULT_GAME_KEY).unwrap()
+        };
+
+        assert_eq!(title.steam_app_ids().collect::<Vec<_>>(), [91, 92]);
+        assert!(title.stores().contains(&StoreSpec::Manual));
     }
 }

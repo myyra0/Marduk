@@ -1,4 +1,4 @@
-use marduk_core::root_identity::GameLayout;
+use marduk_core::root_identity::{GameLayout, MarkerGroup, MarkerRoot};
 
 use crate::title::{
     ArchiveCapability, ConfigFileSpec, ConfigSpec, ContentListSpec, DeployCapability,
@@ -10,10 +10,13 @@ const CONFIG: ConfigFileSpec = ConfigFileSpec {
     filename: "openmw.cfg",
 };
 
-pub const LAYOUT: GameLayout = GameLayout {
-    data: "Data Files",
-    markers: &["Morrowind.exe"],
-};
+pub const LAYOUT: GameLayout = GameLayout::nested(
+    "Data Files",
+    &[MarkerGroup {
+        root: MarkerRoot::Install,
+        any_of: &["Morrowind.exe"],
+    }],
+);
 
 pub(super) const TITLE: Title = Title {
     key: "morrowind_openmw",

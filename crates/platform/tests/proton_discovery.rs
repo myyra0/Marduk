@@ -107,6 +107,7 @@ impl Layout {
 
     fn install(&self) -> SteamInstall {
         SteamInstall {
+            app_id: APP,
             root: self.game.clone(),
             steamapps: self.steamapps.clone(),
         }

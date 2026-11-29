@@ -11,10 +11,12 @@ use windows_sys::Wdk::Storage::FileSystem::NtSetEaFile;
 use windows_sys::Win32::Storage::FileSystem::GetShortPathNameW;
 use windows_sys::Win32::System::IO::IO_STATUS_BLOCK;
 
-const LAYOUT: GameLayout = GameLayout {
-    data: "Data",
-    markers: &["fixture.marker"],
-};
+const LAYOUT: GameLayout = GameLayout::nested(
+    "Data",
+    &[marduk_core::root_identity::MarkerGroup::install(&[
+        "fixture.marker",
+    ])],
+);
 
 fn layout(install: &Path) {
     fs::create_dir_all(install.join("Data")).unwrap();

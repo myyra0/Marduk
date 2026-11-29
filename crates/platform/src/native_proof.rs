@@ -81,8 +81,6 @@ pub struct ProofGuard(#[allow(dead_code)] WriterGuard);
 
 /// Synthetic, operation-owned proof session.
 pub struct ProofSession {
-    location: PathBuf,
-    layout: GameLayout,
     binding: native::Binding,
     private: PathBuf,
     library: PathBuf,
@@ -116,8 +114,6 @@ impl ProofSession {
         let library_gate =
             WriterGate::open(private.join("library-gate")).map_err(|_| RootError::Io)?;
         Ok(Self {
-            location: location.to_path_buf(),
-            layout: *layout,
             binding,
             private: private.to_path_buf(),
             library: library.to_path_buf(),
@@ -173,7 +169,7 @@ impl ProofSession {
             .split('/')
             .collect::<Vec<_>>();
         components.pop();
-        let mut path = self.location.join(self.layout.data);
+        let mut path = self.binding.data_path();
         for component in components {
             path.push(component);
         }

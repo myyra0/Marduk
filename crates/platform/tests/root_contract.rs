@@ -13,10 +13,12 @@ use marduk_platform::{
     bind_installation, observe_target, reopen_installation, resolve_existing_parent,
 };
 
-const LAYOUT: GameLayout = GameLayout {
-    data: "Data",
-    markers: &["fixture.marker"],
-};
+const LAYOUT: GameLayout = GameLayout::nested(
+    "Data",
+    &[marduk_core::root_identity::MarkerGroup::install(&[
+        "fixture.marker",
+    ])],
+);
 
 fn scratch() -> tempfile::TempDir {
     let prefix = "marduk-r01-private-";

@@ -1,4 +1,4 @@
-use marduk_core::root_identity::GameLayout;
+use marduk_core::root_identity::{GameLayout, MarkerGroup, MarkerRoot};
 
 use crate::saves::{SKYRIM_SE_GOG_ROOT, SKYRIM_SE_STEAM_ROOT};
 use crate::title::{
@@ -8,10 +8,13 @@ use crate::title::{
 
 const EXECUTABLE: &str = "SkyrimSE.exe";
 
-pub const LAYOUT: GameLayout = GameLayout {
-    data: "Data",
-    markers: &["SkyrimSELauncher.exe", EXECUTABLE],
-};
+pub const LAYOUT: GameLayout = GameLayout::nested(
+    "Data",
+    &[MarkerGroup {
+        root: MarkerRoot::Install,
+        any_of: &["SkyrimSELauncher.exe", EXECUTABLE],
+    }],
+);
 
 pub(super) const TITLE: Title = Title {
     key: "skyrim_se",

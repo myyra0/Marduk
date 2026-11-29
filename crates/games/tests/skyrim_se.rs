@@ -3,7 +3,7 @@
 use std::fs;
 use std::path::Path;
 
-use marduk_core::root_identity::{GameLayout, RootError, UnsupportedReason};
+use marduk_core::root_identity::{DataRoot, GameLayout, RootError, UnsupportedReason};
 use marduk_games::skyrim_se::LAYOUT;
 use marduk_platform::bind_installation;
 
@@ -21,7 +21,7 @@ fn scratch() -> tempfile::TempDir {
 #[test]
 fn layout_accepts_either_inert_marker_in_the_selected_installation() {
     let layout: &GameLayout = &LAYOUT;
-    assert_eq!(layout.data, "Data");
+    assert_eq!(layout.data, DataRoot::Child("Data"));
     let scratch = scratch();
     for (name, marker) in [
         ("launcher", "SkyrimSELauncher.exe"),

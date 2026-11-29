@@ -25,10 +25,12 @@ use marduk_platform::native_proof::{Checkpoint, Fault, ProofSession};
 
 use scratch::scratch;
 
-const LAYOUT: GameLayout = GameLayout {
-    data: "Data",
-    markers: &["fixture.marker"],
-};
+const LAYOUT: GameLayout = GameLayout::nested(
+    "Data",
+    &[marduk_core::root_identity::MarkerGroup::install(&[
+        "fixture.marker",
+    ])],
+);
 const WINNER: &str = "textures/winner.dds";
 const NEW: &str = "textures/new.dds";
 const SOURCE: &str = "winner.dds";

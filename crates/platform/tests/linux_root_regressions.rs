@@ -11,10 +11,12 @@ use marduk_platform::{
     open_private_directory, reopen_installation, resolve_existing_parent, verify_private_directory,
 };
 
-const LAYOUT: GameLayout = GameLayout {
-    data: "Data",
-    markers: &["fixture.marker"],
-};
+const LAYOUT: GameLayout = GameLayout::nested(
+    "Data",
+    &[marduk_core::root_identity::MarkerGroup::install(&[
+        "fixture.marker",
+    ])],
+);
 
 #[test]
 #[ignore = "requires two mount views exposing the same filesystem and objects"]

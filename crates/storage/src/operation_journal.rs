@@ -67,6 +67,7 @@ pub struct SelectedInstallation {
     pub game_key: String,
     /// The library that owned the verified Steam manifest, when one was bound.
     pub steamapps: Option<PathBuf>,
+    pub steam_app_id: Option<u32>,
     pub pending: Option<OperationStatus>,
     pub active_generation: Option<u64>,
 }
@@ -80,6 +81,7 @@ pub struct InstallationRecord {
     pub data: RootIdentity,
     pub game_key: String,
     pub steamapps: Option<PathBuf>,
+    pub steam_app_id: Option<u32>,
     pub selected: bool,
     /// Opaque revision of the recorded binding. A reviewed change is refused
     /// when this token no longer matches the row it was previewed against.
@@ -149,6 +151,17 @@ impl OperationJournal {
         data: &RootIdentity,
     ) -> Result<SelectedInstallation, DeployError> {
         self.select_verified_game_installation(locator, DEFAULT_GAME_KEY, None, installation, data)
+    }
+
+    pub fn select_verified_steam_installation(
+        &mut self,
+        locator: &Path,
+        game_key: &str,
+        steam: (&Path, u32),
+        installation: &RootIdentity,
+        data: &RootIdentity,
+    ) -> Result<SelectedInstallation, DeployError> {
+        self.select_verified_game_installation(locator, game_key, Some(steam.0), installation, data)
     }
 
     /// Persist a verified Setup pair with its game key and optional verified
@@ -291,6 +304,7 @@ impl OperationJournal {
                 data: decode_root(&data)?,
                 game_key,
                 steamapps,
+                steam_app_id: None,
                 selected: selected == 1,
                 revision,
             });
@@ -681,6 +695,7 @@ fn read_installation(
         steamapps: steamapps
             .map(|blob| decode_locator(&blob).ok_or(DeployError::Io))
             .transpose()?,
+        steam_app_id: None,
         pending,
         active_generation,
     }))

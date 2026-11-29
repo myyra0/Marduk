@@ -115,6 +115,7 @@ pub(super) fn deploy_error(error: DeployError) -> WireError {
         DeployError::ActiveDeployment => WireError::new(Code::ActiveDeployment),
         DeployError::Busy => WireError::new(Code::Busy),
         DeployError::TargetUnavailable => WireError::new(Code::TargetUnavailable),
+        DeployError::InstallationConflict => WireError::new(Code::TargetCollision),
         DeployError::UnsupportedTarget => WireError::new(Code::UnsupportedTarget),
         DeployError::InvalidPath => WireError::new(Code::InvalidPath),
         DeployError::InvalidOrder => WireError::new(Code::InvalidOrder),

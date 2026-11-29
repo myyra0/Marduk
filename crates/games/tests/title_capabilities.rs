@@ -2,6 +2,7 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use marduk_core::root_identity::{DataRoot, MarkerGroup, MarkerRoot};
 use marduk_games::title::{
     ArchiveCapability, DeployCapability, GameTarget, LaunchCapability, PluginCapability,
     SaveCapability, SettingsCapability, StoreSpec, ToolKind,
@@ -34,10 +35,13 @@ fn skyrim_uses_files_in_root_play_plugins_txt_and_documents_saves() {
         &[StoreSpec::Steam(489830), StoreSpec::Manual]
     );
     assert_eq!(title.steam_app_id(), Some(489830));
-    assert_eq!(title.layout().data, "Data");
+    assert_eq!(title.layout().data, DataRoot::Child("Data"));
     assert_eq!(
         title.layout().markers,
-        &["SkyrimSELauncher.exe", "SkyrimSE.exe"]
+        &[MarkerGroup {
+            root: MarkerRoot::Install,
+            any_of: &["SkyrimSELauncher.exe", "SkyrimSE.exe"],
+        }]
     );
     assert_eq!(title.installation_target(), GameTarget::Windows);
     assert_eq!(title.deploy(), DeployCapability::Files);
@@ -72,8 +76,14 @@ fn openmw_uses_config_and_external_play_not_file_deploy_or_managed_launch() {
         &[StoreSpec::Steam(22320), StoreSpec::Manual]
     );
     assert_eq!(title.steam_app_id(), Some(22320));
-    assert_eq!(title.layout().data, "Data Files");
-    assert_eq!(title.layout().markers, &["Morrowind.exe"]);
+    assert_eq!(title.layout().data, DataRoot::Child("Data Files"));
+    assert_eq!(
+        title.layout().markers,
+        &[MarkerGroup {
+            root: MarkerRoot::Install,
+            any_of: &["Morrowind.exe"],
+        }]
+    );
     assert_eq!(title.installation_target(), GameTarget::Windows);
     let DeployCapability::Config(config) = title.deploy() else {
         panic!("OpenMW must not enter file deployment");

@@ -78,7 +78,7 @@ pub(crate) struct PickedInstallation {
     pub path: PathBuf,
     pub installation: RootIdentity,
     pub data: RootIdentity,
-    pub steamapps: Option<PathBuf>,
+    pub steam: Option<(PathBuf, u32)>,
 }
 
 #[derive(Debug)]
@@ -123,7 +123,7 @@ impl SelectionStore {
         path: PathBuf,
         installation: RootIdentity,
         data: RootIdentity,
-        steamapps: Option<PathBuf>,
+        steam: Option<(PathBuf, u32)>,
     ) -> Result<SelectionId, WireError> {
         self.insert_installation_as(
             Purpose::Installation,
@@ -131,7 +131,7 @@ impl SelectionStore {
             path,
             installation,
             data,
-            steamapps,
+            steam,
         )
     }
 
@@ -142,7 +142,7 @@ impl SelectionStore {
         path: PathBuf,
         installation: RootIdentity,
         data: RootIdentity,
-        steamapps: Option<PathBuf>,
+        steam: Option<(PathBuf, u32)>,
     ) -> Result<SelectionId, WireError> {
         let absolute = std::path::absolute(&path).map_err(|_| WireError::new(Code::InvalidPath))?;
         Ok(self.insert(
@@ -152,7 +152,7 @@ impl SelectionStore {
                 path: absolute,
                 installation,
                 data,
-                steamapps,
+                steam,
             }),
         ))
     }

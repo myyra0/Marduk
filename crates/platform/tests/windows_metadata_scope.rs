@@ -17,10 +17,12 @@ use marduk_core::root_identity::{GameLayout, TargetObservation, UnsupportedReaso
 use marduk_core::targets::RelativePath;
 use marduk_platform::{bind_installation, observe_target, resolve_existing_parent};
 
-const LAYOUT: GameLayout = GameLayout {
-    data: "Data",
-    markers: &["fixture.marker"],
-};
+const LAYOUT: GameLayout = GameLayout::nested(
+    "Data",
+    &[marduk_core::root_identity::MarkerGroup::install(&[
+        "fixture.marker",
+    ])],
+);
 
 fn scratch() -> (tempfile::TempDir, PathBuf) {
     let temp = tempfile::tempdir().unwrap();

@@ -433,10 +433,14 @@ pub(crate) fn probe_installation_move(
     if current.identity != *installation {
         return SourceMove::Moved;
     }
-    if !ordinary_component(layout.data) {
+    let Some(data_name) = layout
+        .data
+        .child_name()
+        .filter(|name| ordinary_component(name))
+    else {
         return SourceMove::Unverifiable;
-    }
-    let name = match single_match(&current.file, layout.data) {
+    };
+    let name = match single_match(&current.file, data_name) {
         Ok(name) => name,
         Err(RootError::MissingParent) => return SourceMove::Moved,
         Err(_) => return SourceMove::Unverifiable,
@@ -458,10 +462,12 @@ fn bind_pair(location: &Path, layout: &GameLayout) -> Result<Binding, RootError>
         open_absolute(location, DIRECTORY_FLAGS)?;
     let installation = verify_root(installation_file)?;
     let unsupported = RootError::UnsupportedTarget(UnsupportedReason::Configuration);
-    if !ordinary_component(layout.data) {
-        return Err(unsupported);
-    }
-    let data_name = single_match(&installation.file, layout.data).map_err(|_| unsupported)?;
+    let name = layout
+        .data
+        .child_name()
+        .filter(|name| ordinary_component(name))
+        .ok_or(unsupported)?;
+    let data_name = single_match(&installation.file, name).map_err(|_| unsupported)?;
     let data_file = open_component(&installation.file, &data_name).map_err(|_| unsupported)?;
     let data = verify_root(data_file).map_err(|_| unsupported)?;
     if !same_domain(&installation, &data) {
@@ -2217,7 +2223,18 @@ fn group_is_current(gid: u32) -> bool {
 }
 
 fn has_marker(directory: &File, layout: &GameLayout) -> Result<bool, RootError> {
-    for marker in layout.markers {
+    use marduk_core::root_identity::{MarkerGroup, MarkerRoot};
+
+    let [
+        MarkerGroup {
+            root: MarkerRoot::Install,
+            any_of,
+        },
+    ] = layout.markers
+    else {
+        return Ok(false);
+    };
+    for marker in *any_of {
         if !ordinary_component(marker) {
             continue;
         }

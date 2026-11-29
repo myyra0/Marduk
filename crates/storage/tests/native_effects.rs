@@ -27,10 +27,12 @@ use rusqlite::{Connection, params};
 use sha2::{Digest, Sha256};
 use tempfile::TempDir;
 
-const LAYOUT: GameLayout = GameLayout {
-    data: "Data",
-    markers: &["SkyrimSE.exe"],
-};
+const LAYOUT: GameLayout = GameLayout::nested(
+    "Data",
+    &[marduk_core::root_identity::MarkerGroup::install(&[
+        "SkyrimSE.exe",
+    ])],
+);
 const BASE: &[u8] = b"base\n";
 const POST: &[u8] = b"b\n";
 const ONLY: &[u8] = b"only-a\n";

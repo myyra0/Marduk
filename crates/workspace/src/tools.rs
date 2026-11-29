@@ -499,43 +499,18 @@ pub(crate) fn bound_data_root(
     selected: &SelectedInstallation,
     layout: &GameLayout,
 ) -> Option<PathBuf> {
-    marduk_platform::reopen_installation(
+    let binding = marduk_platform::reopen_installation(
         &selected.locator,
         layout,
         &selected.installation,
         &selected.data,
     )
     .ok()?;
-    data_root_spelling(&selected.locator, layout.data, &selected.data)
-}
-
-/// The on-disk spelling of the bound Data directory. The layout name is only a
-/// case-insensitive hint: the entry must also carry the verified data identity,
-/// and exactly one such entry may exist. A platform that lists both `Data` and
-/// `data` as different directories is not the reviewed root.
-fn data_root_spelling(locator: &Path, data: &str, identity: &RootIdentity) -> Option<PathBuf> {
-    let mut matched = None;
-    for entry in fs::read_dir(locator).ok()?.flatten() {
-        let Ok(name) = entry.file_name().into_string() else {
-            continue;
-        };
-        if !name.eq_ignore_ascii_case(data) {
-            continue;
-        }
-        let path = entry.path();
-        if marduk_platform::effects::directory_identity(&path)
-            .ok()
-            .as_ref()
-            != Some(identity)
-        {
-            continue;
-        }
-        if matched.is_some() {
-            return None;
-        }
-        matched = Some(path);
+    if selected.data == selected.installation {
+        Some(selected.locator.clone())
+    } else {
+        Some(selected.locator.join(binding.data_path().file_name()?))
     }
-    matched
 }
 
 #[cfg(unix)]

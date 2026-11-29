@@ -36,10 +36,12 @@ use marduk_storage::native_effects::NativeEffects;
 use marduk_storage::operation_journal::OperationJournal;
 use sha2::{Digest, Sha256};
 
-const LAYOUT: GameLayout = GameLayout {
-    data: "Data",
-    markers: &["SkyrimSE.exe"],
-};
+const LAYOUT: GameLayout = GameLayout::nested(
+    "Data",
+    &[marduk_core::root_identity::MarkerGroup::install(&[
+        "SkyrimSE.exe",
+    ])],
+);
 
 fn volume_serial(identity: &RootIdentity) -> u64 {
     match identity.evidence() {
