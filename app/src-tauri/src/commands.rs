@@ -58,6 +58,7 @@ pub struct SelectionDto {
 enum ReconfigureDestinationDto {
     Rebind { selection_id: String },
     Relocate { selection_id: String },
+    Replace { selection_id: String },
 }
 
 impl DesktopState {

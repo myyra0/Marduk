@@ -333,9 +333,10 @@ impl OperationJournal {
     ///
     /// The expected revision, the pending/active lease state and the new
     /// locator/identities are checked and written in one immediate transaction.
-    /// The row keeps its stable id, game key and Steam metadata; the selection
-    /// bit is not part of the revision. A different physical installation that
-    /// another row already owns is refused.
+    /// The row keeps its stable id and game key; the caller supplies the
+    /// binding's `steamapps` so a moved Steam root records its new library.
+    /// The selection bit is not part of the revision. A different physical
+    /// installation that another row already owns is refused.
     pub fn reconfigure_installation(
         &mut self,
         id: u64,
@@ -343,6 +344,7 @@ impl OperationJournal {
         locator: &Path,
         installation: &RootIdentity,
         data: &RootIdentity,
+        steamapps: Option<&Path>,
     ) -> Result<SelectedInstallation, DeployError> {
         let _guard = self.lock()?;
         let id = sql_id(id)?;
@@ -383,7 +385,7 @@ impl OperationJournal {
             recorded_installation,
             recorded_data,
             game_key,
-            steamapps,
+            recorded_steamapps,
             pending,
             active,
         )) = row
@@ -391,7 +393,7 @@ impl OperationJournal {
             return Err(DeployError::TargetUnavailable);
         };
         let recorded_id = positive(id)?;
-        let steamapps = steamapps
+        let recorded_steamapps = recorded_steamapps
             .map(|blob| decode_locator(&blob).ok_or(DeployError::Io))
             .transpose()?;
         let revision = installation_revision(
@@ -400,7 +402,7 @@ impl OperationJournal {
             &recorded_installation,
             &recorded_data,
             &game_key,
-            steamapps.as_deref(),
+            recorded_steamapps.as_deref(),
         );
         if revision != expected_revision {
             return Err(DeployError::StalePlan);
@@ -414,14 +416,16 @@ impl OperationJournal {
         let location = encode_locator(locator);
         let installation = encode_root(installation);
         let data = encode_root(data);
+        let steamapps = steamapps.map(encode_locator);
         transaction
             .execute(
-                "UPDATE installations SET location = ?1, installation = ?2, data = ?3 \
-                 WHERE id = ?4",
+                "UPDATE installations SET location = ?1, installation = ?2, data = ?3, \
+                 steamapps = ?4 WHERE id = ?5",
                 params![
                     location.as_slice(),
                     installation.as_slice(),
                     data.as_slice(),
+                    steamapps.as_deref(),
                     id
                 ],
             )

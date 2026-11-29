@@ -14,7 +14,7 @@ use marduk_core::import::{
 use marduk_core::recovery::{
     BackupRef, BackupSlot, Journal, PreparedStep, StepDirection, StepRecord,
 };
-use marduk_core::root_identity::RootIdentity;
+use marduk_core::root_identity::{RootError, RootIdentity};
 use marduk_core::targets::RelativePath;
 use marduk_games::{DEFAULT_GAME_KEY, GameDefinition};
 use marduk_storage::library::{QuarantineReason, ReconcileReport};
@@ -134,6 +134,12 @@ enum ReconfigureTarget {
         installation: RootIdentity,
         data: RootIdentity,
     },
+    Replace {
+        locator: PathBuf,
+        installation: RootIdentity,
+        data: RootIdentity,
+        steamapps: Option<PathBuf>,
+    },
     New {
         locator: PathBuf,
         parent: RootIdentity,
@@ -202,6 +208,29 @@ fn launch_refusal() -> WireError {
         Code::Busy,
         "this installation has an unresolved launch; finish or discard it, then retry",
     )
+}
+
+/// The recorded root must be gone or hold different identities before a moved
+/// folder may replace it. A root that still reopens as its recorded pair is a
+/// rebind, and a reopen that fails for another reason is not evidence of a
+/// move. `TargetUnavailable` covers both absence and an identity mismatch.
+fn require_unavailable_source(
+    selected: &SelectedInstallation,
+    game: &GameDefinition,
+) -> Result<(), WireError> {
+    match marduk_platform::reopen_installation(
+        &selected.locator,
+        &game.layout,
+        &selected.installation,
+        &selected.data,
+    ) {
+        Ok(_) => Err(WireError::with_message(
+            Code::TargetUnavailable,
+            "the recorded installation still binds; use Path to rebind it instead of replacing it",
+        )),
+        Err(RootError::TargetUnavailable) => Ok(()),
+        Err(error) => Err(root_error(error)),
+    }
 }
 
 fn reconfigure_publish_error(error: marduk_core::deployment::DeployError) -> WireError {
@@ -783,11 +812,15 @@ impl Workspace {
                 let manifest = reviewed_manifest(&selected.locator)?;
                 (ReconfigureTarget::New { locator, parent }, Some(manifest))
             }
-            ReconfigureKind::Replace => return Err(WireError::new(Code::UnsupportedTarget)),
+            ReconfigureKind::Replace => (
+                self.resolve_replace_target(selection, &selected, game)?,
+                None,
+            ),
         };
 
         let destination_label = match &destination {
             ReconfigureTarget::Existing { locator, .. }
+            | ReconfigureTarget::Replace { locator, .. }
             | ReconfigureTarget::New { locator, .. } => label(locator),
         };
         let id = self.plans.next_id();
@@ -853,7 +886,7 @@ impl Workspace {
         self.reconfigure_work_state(installation_id, &selected)?;
         let game = game(&plan.game_key)?;
 
-        let (locator, installation, data) = match &plan.destination {
+        let (locator, installation, data, steamapps) = match &plan.destination {
             ReconfigureTarget::Existing {
                 locator,
                 installation,
@@ -866,7 +899,36 @@ impl Workspace {
                 {
                     return Err(WireError::new(Code::StalePlan));
                 }
-                (locator.clone(), installation.clone(), data.clone())
+                (
+                    locator.clone(),
+                    installation.clone(),
+                    data.clone(),
+                    selected.steamapps.clone(),
+                )
+            }
+            ReconfigureTarget::Replace {
+                locator,
+                installation,
+                data,
+                steamapps,
+            } => {
+                // The reviewed destination is re-proved by binding it again;
+                // an absent, replaced or relabelled root is a stale plan.
+                let current = marduk_platform::bind_installation(locator, &game.layout)
+                    .map_err(|_| WireError::new(Code::StalePlan))?;
+                if current.identities() != (installation, data) {
+                    return Err(WireError::new(Code::StalePlan));
+                }
+                if current.identities() == (&selected.installation, &selected.data) {
+                    return Err(WireError::new(Code::StalePlan));
+                }
+                self.require_vacant_destination(&current)?;
+                (
+                    locator.clone(),
+                    installation.clone(),
+                    data.clone(),
+                    steamapps.clone(),
+                )
             }
             ReconfigureTarget::New { locator, parent } => {
                 let manifest = plan
@@ -923,7 +985,12 @@ impl Workspace {
                     }
                 };
                 let (installation, data) = binding.identities();
-                (locator.clone(), installation.clone(), data.clone())
+                (
+                    locator.clone(),
+                    installation.clone(),
+                    data.clone(),
+                    selected.steamapps.clone(),
+                )
             }
         };
 
@@ -933,6 +1000,7 @@ impl Workspace {
             &locator,
             &installation,
             &data,
+            steamapps.as_deref(),
         );
         if let Err(error) = published {
             // Only a destination this call created may be removed. A rebind's
@@ -1012,6 +1080,66 @@ impl Workspace {
             self.marker_owner(&binding)?;
         }
         Ok(())
+    }
+
+    /// Bind a moved Steam installation that replaces an unavailable
+    /// registration. The recorded root must no longer bind its recorded pair,
+    /// and the picked destination must bind as the same game with a matching
+    /// live Steam manifest. Nothing is copied or removed.
+    fn resolve_replace_target(
+        &mut self,
+        selection: Selection,
+        selected: &SelectedInstallation,
+        game: &GameDefinition,
+    ) -> Result<ReconfigureTarget, WireError> {
+        let (locator, picked) = match selection {
+            Selection::CliPath(path) => (
+                std::path::absolute(&path).map_err(|_| WireError::new(Code::InvalidPath))?,
+                None,
+            ),
+            Selection::Desktop(id) => match self.selections.take(id, Purpose::Installation)? {
+                Source::Installation(picked) => {
+                    if picked.game_key != selected.game_key {
+                        return Err(WireError::new(Code::TargetUnavailable));
+                    }
+                    (picked.path.clone(), Some(picked))
+                }
+                Source::Archive(_) | Source::Relocate(_) => {
+                    return Err(WireError::new(Code::InvalidRequest));
+                }
+            },
+        };
+        let binding = marduk_platform::bind_installation(&locator, &game.layout)
+            .map_err(|_| WireError::new(Code::TargetUnavailable))?;
+        let (installation, data) = binding.identities();
+        if picked
+            .as_ref()
+            .is_some_and(|picked| picked.installation != *installation || picked.data != *data)
+        {
+            return Err(WireError::new(Code::TargetUnavailable));
+        }
+        if *installation == selected.installation && *data == selected.data {
+            // The same physical pair is a rebind, not a replacement.
+            return Err(WireError::new(Code::TargetUnavailable));
+        }
+        require_unavailable_source(selected, game)?;
+        self.require_vacant_destination(&binding)?;
+        let steamapps = match selected.steamapps {
+            Some(_) => {
+                let library = locator
+                    .parent()
+                    .and_then(Path::parent)
+                    .ok_or_else(|| WireError::new(Code::TargetUnavailable))?;
+                Some(verify_steam_library(library, installation, game)?)
+            }
+            None => None,
+        };
+        Ok(ReconfigureTarget::Replace {
+            locator,
+            installation: installation.clone(),
+            data: data.clone(),
+            steamapps,
+        })
     }
 
     fn resolve_rebind_target(

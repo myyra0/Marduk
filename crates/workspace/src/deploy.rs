@@ -21,7 +21,7 @@ use marduk_platform::{DeploymentOwner, InstallationBinding};
 use marduk_storage::native_effects::{NativeEffects, inspect_installation_target};
 use marduk_storage::operation_journal::SelectedInstallation;
 
-use super::installations::{operation, retained_receipts, snapshot_dto};
+use super::installations::{active_deployment_refusal, operation, retained_receipts, snapshot_dto};
 use super::settings::full_settings_unsupported;
 use super::{
     Availability, AvailabilitySet, CaptureView, Code, DeploymentInfo, Installation, ModeMatrix,
@@ -745,6 +745,24 @@ impl Workspace {
         {
             DeploymentOwner::Foreign(owner) => Err(foreign_deployment(&owner)),
             owner => Ok(owner),
+        }
+    }
+
+    /// A replacement destination must be vacant. Either this catalog's marker
+    /// (an active target of its own deployment) or another catalog's marker
+    /// blocks the binding change until Restore clears it.
+    pub(crate) fn require_vacant_destination(
+        &self,
+        binding: &InstallationBinding,
+    ) -> Result<(), WireError> {
+        match binding
+            .deployment_owner(self.catalog.id())
+            .map_err(deploy_error)?
+        {
+            DeploymentOwner::Vacant => Ok(()),
+            DeploymentOwner::Owned(_) | DeploymentOwner::Foreign(_) => {
+                Err(active_deployment_refusal())
+            }
         }
     }
 

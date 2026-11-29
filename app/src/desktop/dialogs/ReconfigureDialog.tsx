@@ -12,7 +12,7 @@ import type {
 } from '../../transport/wire';
 import { Modal } from '../../ui/Modal';
 
-type Mode = 'path' | 'relocate';
+type Mode = 'path' | 'relocate' | 'replace';
 
 type RefusalPhase = 'preview' | 'apply';
 
@@ -24,6 +24,10 @@ type Refusal = {
   // Steam-managed installation and keeps the Steam remedy.
   overrideRemedy?: boolean;
 };
+
+function changeLabel(kind: 'rebind' | 'relocate' | 'replace'): string {
+  return kind === 'relocate' ? 'Relocate' : kind === 'replace' ? 'Replace' : 'Path';
+}
 
 const REMEDIES: Record<string, string> = {
   ActiveDeployment:
@@ -181,13 +185,16 @@ export function ReconfigureDialog({
   }
 
   const destination: ReconfigureDestination | null =
-    mode === 'path'
-      ? selection === null
+    mode === 'relocate'
+      ? relocateSelection === null
         ? null
-        : { kind: 'rebind', selectionId: selection.selectionId }
-      : relocateSelection === null
+        : { kind: 'relocate', selectionId: relocateSelection.selectionId }
+      : selection === null
         ? null
-        : { kind: 'relocate', selectionId: relocateSelection.selectionId };
+        : {
+            kind: mode === 'replace' ? 'replace' : 'rebind',
+            selectionId: selection.selectionId,
+          };
 
   const revision = installation.revision;
 
@@ -198,10 +205,10 @@ export function ReconfigureDialog({
     }
     const submitted = destination;
     const clearSubmitted = () => {
-      if (submitted.kind === 'rebind') {
-        setSelection(null);
-      } else {
+      if (submitted.kind === 'relocate') {
         setRelocateSelection(null);
+      } else {
+        setSelection(null);
       }
     };
     const request = reviewEpoch.current + 1;
@@ -331,6 +338,9 @@ export function ReconfigureDialog({
   }
 
   const canReview = !busy && destination !== null && revision !== undefined;
+  // A moved folder can only replace a registration whose recorded root no
+  // longer binds; an available row is rebound instead.
+  const canReplace = !installation.detected;
 
   return (
     <Modal
@@ -370,24 +380,20 @@ export function ReconfigureDialog({
               />
               Relocate
             </label>
+            {canReplace && (
+              <label className="row" style={{ gap: 6 }}>
+                <input
+                  type="radio"
+                  name="reconfigure-mode"
+                  checked={mode === 'replace'}
+                  onChange={() => chooseMode('replace')}
+                />
+                Replace moved folder
+              </label>
+            )}
           </div>
 
-          {mode === 'path' ? (
-            <div className="stack stack--8">
-              <p className="caption">
-                Use an existing folder that already holds this game. Nothing moves.
-              </p>
-              <button
-                type="button"
-                className="btn"
-                onClick={() => void chooseExistingFolder()}
-                disabled={busy}
-              >
-                Choose existing folder
-              </button>
-              {selection !== null && <p className="caption">{selection.label}</p>}
-            </div>
-          ) : (
+          {mode === 'relocate' ? (
             <div className="stack stack--8">
               <p className="caption">
                 The new location does not exist yet; Marduk creates it and copies the game during
@@ -404,6 +410,23 @@ export function ReconfigureDialog({
               {relocateSelection !== null && (
                 <p className="caption mono">{relocateSelection.label}</p>
               )}
+            </div>
+          ) : (
+            <div className="stack stack--8">
+              <p className="caption">
+                {mode === 'replace'
+                  ? 'Nothing is copied. Pick the folder Steam already moved this installation to; it must already hold the same Steam game. The old folder is not removed.'
+                  : 'Use an existing folder that already holds this game. Nothing moves.'}
+              </p>
+              <button
+                type="button"
+                className="btn"
+                onClick={() => void chooseExistingFolder()}
+                disabled={busy}
+              >
+                Choose existing folder
+              </button>
+              {selection !== null && <p className="caption">{selection.label}</p>}
             </div>
           )}
 
@@ -482,7 +505,7 @@ export function ReconfigureDialog({
               <dt>Destination</dt>
               <dd>{preview.destinationLabel}</dd>
               <dt>Change</dt>
-              <dd>{preview.kind === 'relocate' ? 'Relocate' : 'Path'}</dd>
+              <dd>{changeLabel(preview.kind)}</dd>
               <dt>Reviewed revision</dt>
               <dd className="mono">{preview.at}</dd>
               <dt>Source</dt>
@@ -519,7 +542,7 @@ export function ReconfigureDialog({
               <dt>Revision</dt>
               <dd className="mono">{applied.at}</dd>
               <dt>Change</dt>
-              <dd>{applied.kind === 'relocate' ? 'Relocate' : 'Path'}</dd>
+              <dd>{changeLabel(applied.kind)}</dd>
               <dt>Source</dt>
               <dd>{applied.sourceKept ? 'source kept' : 'source removed'}</dd>
               {applied.manifest !== undefined && (
