@@ -439,19 +439,13 @@ impl Workspace {
         {
             return Err(WireError::new(Code::StalePlan));
         }
-        if selected.game_key != skse64::GAME {
-            return Err(WireError::with_message(
-                Code::InvalidRequest,
-                "this wizard is not reviewed for the detected title",
-            ));
-        }
+        let title = game(&selected.game_key).map_err(|_| WireError::new(Code::InvalidRequest))?;
+        super::optional_actions::tool(title.tools(), marduk_games::ToolKind::Skse64)?;
         let installation_revision = self
             .journal
             .installation_revision(installation)
             .map_err(deploy_error)?
             .ok_or_else(|| WireError::new(Code::StalePlan))?;
-        let title = game(&selected.game_key)?;
-        super::optional_actions::tool(title.tools(), marduk_games::ToolKind::Skse64)?;
         let layout = *title.layout();
         let data_root = super::tools::bound_data_root(&selected, &layout)
             .ok_or_else(|| WireError::new(Code::MissingPrerequisite))?;

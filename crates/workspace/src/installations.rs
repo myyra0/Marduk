@@ -1554,8 +1554,16 @@ fn prepared_dto(prepared: PreparedImport) -> Prepared {
 /// The game-owned layout rules, expressed as the adapter-neutral mapping the
 /// staging seam consumes.
 fn map_import(entries: &[RelativePath]) -> Result<ImportMapping, ImportError> {
-    use marduk_games::skyrim_se::LayoutError;
-    match marduk_games::skyrim_se::map_layout(entries) {
+    // A recognized installer format is a separate session route. It never
+    // becomes a plain import by falling through the layout mapper.
+    if marduk_archive::installers::detect_bain(entries)
+        .map_err(|_| ImportError::UnsupportedInstaller)?
+        .is_some()
+    {
+        return Err(ImportError::UnsupportedInstaller);
+    }
+    use marduk_games::features::layout::LayoutError;
+    match marduk_games::features::layout::map_layout(entries) {
         Ok(layout) => {
             let mut files = layout.files;
             files.sort_by_key(|file| file.source);

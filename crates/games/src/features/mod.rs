@@ -1,3 +1,5 @@
+pub mod groundcover;
 pub mod ini;
+pub mod layout;
 pub mod openmw;
 pub mod plugins_txt;

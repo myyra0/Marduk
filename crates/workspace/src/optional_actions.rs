@@ -13,22 +13,32 @@ pub fn plugins(capability: PluginCapability) -> Result<&'static str, WireError> 
     }
 }
 
-// These sockets preserve admission while their refusal oracles are frozen.
-pub fn saves(_capability: SaveCapability) -> Result<(), WireError> {
-    Ok(())
+pub fn saves(capability: SaveCapability) -> Result<(), WireError> {
+    match capability {
+        SaveCapability::Documents(_) => Ok(()),
+        SaveCapability::GameRelative(_) | SaveCapability::None => {
+            Err(WireError::new(Code::UnsupportedTarget))
+        }
+    }
 }
 
-pub fn archives(_capability: ArchiveCapability) -> Result<(), WireError> {
-    Ok(())
+pub fn archives(capability: ArchiveCapability) -> Result<(), WireError> {
+    match capability {
+        ArchiveCapability::Bsa | ArchiveCapability::BsaBa2 => Ok(()),
+        ArchiveCapability::None => Err(WireError::new(Code::UnsupportedTarget)),
+    }
 }
 
-pub fn tool(_capabilities: &[ToolKind], _requested: ToolKind) -> Result<(), WireError> {
-    Ok(())
+pub fn tool(capabilities: &[ToolKind], requested: ToolKind) -> Result<(), WireError> {
+    capabilities
+        .contains(&requested)
+        .then_some(())
+        .ok_or_else(|| WireError::new(Code::UnsupportedTarget))
 }
 
-pub fn installer(
-    _capabilities: &[InstallerKind],
-    _detected: InstallerKind,
-) -> Result<(), WireError> {
-    Ok(())
+pub fn installer(capabilities: &[InstallerKind], detected: InstallerKind) -> Result<(), WireError> {
+    capabilities
+        .contains(&detected)
+        .then_some(())
+        .ok_or_else(|| WireError::new(Code::UnsupportedInstaller))
 }

@@ -13,8 +13,8 @@ use marduk_core::resolve::ResolvedFiles;
 use marduk_core::targets::{RelativePath, RootRole};
 use marduk_core::{profiles::ProfileSnapshot, resolve::ResolvedInputs};
 use marduk_games::Title;
-use marduk_games::skyrim_se;
-use marduk_games::skyrim_se::bethesda::{
+use marduk_games::features::plugins_txt;
+use marduk_games::features::plugins_txt::bethesda::{
     InspectedPlugin, OrderError, OrderRule, PluginSource, propose_order,
 };
 use marduk_storage::operation_journal::{FileEdit, SelectedInstallation};
@@ -41,10 +41,8 @@ struct SettingsSources {
 }
 
 /// Upper bound on the TES4 record body read from a managed plugin.
-///
-/// Managed plugin facts are the header flags and `MAST` subrecords. A declared
-/// body above this bound is refused instead of read.
-pub(crate) const MAX_PLUGIN_RECORD_BYTES: u64 = 16 * 1024 * 1024;
+#[cfg(test)]
+pub(crate) use marduk_games::features::plugins_txt::MAX_PLUGIN_RECORD_BYTES;
 
 /// One explicit local precedence rule supplied by the caller: `before` loads
 /// above `after`. No rule corpus, network or external executable is consulted.
@@ -132,17 +130,17 @@ impl Workspace {
         selected: &SelectedInstallation,
         members: &[u64],
     ) -> Result<Vec<u8>, WireError> {
-        let ccc = match fs::read(selected.locator.join("Skyrim.ccc")) {
+        let ccc = match fs::read(selected.locator.join(plugins_txt::IMPLICIT_FILE)) {
             Ok(bytes) => bytes,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
-            Err(error) => return Err(io_error("read Skyrim.ccc", &error)),
+            Err(error) => return Err(io_error("read the implicit plugin list", &error)),
         };
-        let implicit: BTreeSet<_> = skyrim_se::implicit_plugins(&ccc)
+        let implicit: BTreeSet<_> = plugins_txt::implicit_plugins(&ccc)
             .map_err(plugin_error)?
             .into_iter()
             .map(|name| name.to_ascii_lowercase())
             .collect();
-        let mut merged: Vec<skyrim_se::LoadOrderEntry> = Vec::new();
+        let mut merged: Vec<plugins_txt::LoadOrderEntry> = Vec::new();
         let mut positions: BTreeMap<String, usize> = BTreeMap::new();
         let mut unlisted = Vec::new();
         let mut unlisted_names = BTreeSet::new();
@@ -150,7 +148,7 @@ impl Workspace {
             let profile = ProfileId::new(member);
             let (named, inputs, resolved) = self.resolve_profile_files(profile)?;
             let bytes = self.catalog.read_loadorder(member).map_err(import_error)?;
-            let order = skyrim_se::parse_loadorder(&bytes).map_err(plugin_error)?;
+            let order = plugins_txt::parse_loadorder(&bytes).map_err(plugin_error)?;
             let managed = self.managed_plugins(&named.snapshot, &inputs, &resolved)?;
             let mut eligible: BTreeSet<_> = managed
                 .iter()
@@ -215,15 +213,15 @@ impl Workspace {
             }
             let (owner, relative) = winners.get(&key).ok_or_else(invalid)?;
             let mod_id = mods.get(owner).ok_or_else(invalid)?;
-            winner_plugins.push(skyrim_se::ManagedPlugin {
+            winner_plugins.push(plugins_txt::ManagedPlugin {
                 name,
                 facts: self.mod_plugin_facts(*mod_id, relative)?,
             });
         }
         merged.extend(
-            skyrim_se::effective_plugins(&[], &winner_plugins, &[])
+            plugins_txt::effective_plugins(&[], &winner_plugins, &[])
                 .into_iter()
-                .map(|plugin| skyrim_se::LoadOrderEntry {
+                .map(|plugin| plugins_txt::LoadOrderEntry {
                     name: plugin.name,
                     enabled: plugin.enabled,
                 }),
@@ -246,7 +244,7 @@ impl Workspace {
                 if let Some(rows) = loadorder {
                     let entries: Vec<_> = rows
                         .into_iter()
-                        .map(|row| skyrim_se::LoadOrderEntry {
+                        .map(|row| plugins_txt::LoadOrderEntry {
                             name: row.name,
                             enabled: row.enabled,
                         })
@@ -403,11 +401,11 @@ impl Workspace {
 }
 
 fn checked_group_loadorder(
-    entries: &[skyrim_se::LoadOrderEntry],
-) -> Result<Vec<u8>, skyrim_se::PluginError> {
-    let bytes = skyrim_se::render_loadorder(entries);
-    if skyrim_se::parse_loadorder(&bytes)? != entries {
-        return Err(skyrim_se::PluginError::InvalidOrder);
+    entries: &[plugins_txt::LoadOrderEntry],
+) -> Result<Vec<u8>, plugins_txt::PluginError> {
+    let bytes = plugins_txt::render_loadorder(entries);
+    if plugins_txt::parse_loadorder(&bytes)? != entries {
+        return Err(plugins_txt::PluginError::InvalidOrder);
     }
     Ok(bytes)
 }
@@ -427,23 +425,8 @@ pub struct SortProposal {
 }
 
 /// Read the TES4 header and its declared record body, nothing after it.
-pub(crate) fn read_plugin_header<R: Read>(mut reader: R) -> Result<Vec<u8>, ()> {
-    let mut header = [0u8; 24];
-    reader.read_exact(&mut header).map_err(|_| ())?;
-    if &header[..4] != b"TES4" {
-        return Err(());
-    }
-    let size = u32::from_le_bytes([header[4], header[5], header[6], header[7]]) as u64;
-    if size > MAX_PLUGIN_RECORD_BYTES {
-        return Err(());
-    }
-    let mut bytes = Vec::with_capacity((24 + size) as usize);
-    bytes.extend_from_slice(&header);
-    reader.take(size).read_to_end(&mut bytes).map_err(|_| ())?;
-    if bytes.len() as u64 != 24 + size {
-        return Err(());
-    }
-    Ok(bytes)
+pub(crate) fn read_plugin_header<R: Read>(reader: R) -> Result<Vec<u8>, ()> {
+    plugins_txt::read_plugin_header(reader)
 }
 
 /// The reviewed plugin list name a text plugin route writes or reads.
@@ -595,10 +578,10 @@ impl Workspace {
             .catalog
             .read_loadorder(profile.get())
             .map_err(import_error)?;
-        let ccc = match fs::read(selected.locator.join("Skyrim.ccc")) {
+        let ccc = match fs::read(selected.locator.join(plugins_txt::IMPLICIT_FILE)) {
             Ok(bytes) => Some(bytes),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-            Err(error) => return Err(io_error("read Skyrim.ccc", &error)),
+            Err(error) => return Err(io_error("read the implicit plugin list", &error)),
         };
         let directory = self
             .catalog
@@ -653,9 +636,9 @@ impl Workspace {
             ini: binding.identities().1.clone(),
         };
         let sources = self.read_settings_sources(selected, title, profile)?;
-        let loadorder = skyrim_se::parse_loadorder(&sources.loadorder).map_err(plugin_error)?;
+        let loadorder = plugins_txt::parse_loadorder(&sources.loadorder).map_err(plugin_error)?;
         let ccc = sources.ccc.as_deref().unwrap_or(&[]);
-        let implicit = skyrim_se::implicit_plugins(ccc).map_err(plugin_error)?;
+        let implicit = plugins_txt::implicit_plugins(ccc).map_err(plugin_error)?;
         let managed = self.managed_plugins(snapshot, inputs, resolved)?;
 
         let plugin_name =
@@ -668,14 +651,16 @@ impl Workspace {
             .map_err(root_error)?
             .path;
         let live = match fs::read(&live_path) {
-            Ok(bytes) => skyrim_se::parse_plugins_txt(&bytes).map_err(plugin_error)?,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => skyrim_se::LivePlugins {
-                entries: Vec::new(),
-                ignored: Vec::new(),
-            },
+            Ok(bytes) => plugins_txt::parse_plugins_txt(&bytes).map_err(plugin_error)?,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                plugins_txt::LivePlugins {
+                    entries: Vec::new(),
+                    ignored: Vec::new(),
+                }
+            }
             Err(error) => return Err(io_error("read the live plugin list", &error)),
         };
-        let generated = skyrim_se::generate_plugins_txt(&loadorder, &managed, &live, &implicit)
+        let generated = plugins_txt::generate_plugins_txt(&loadorder, &managed, &live, &implicit)
             .map_err(plugin_error)?;
 
         let mut files = Vec::new();
@@ -719,7 +704,7 @@ impl Workspace {
         &self,
         mod_id: ModId,
         relative: &RelativePath,
-    ) -> Result<skyrim_se::PluginFacts, WireError> {
+    ) -> Result<plugins_txt::PluginFacts, WireError> {
         let path = self.mod_plugin_path(mod_id, relative)?;
         let name = relative.as_str();
         let file = File::open(&path).map_err(|_| {
@@ -734,7 +719,7 @@ impl Workspace {
                 format!("the reviewed plugin {name} has no readable TES4 header"),
             )
         })?;
-        skyrim_se::read_plugin_facts(&bytes).map_err(|_| {
+        plugins_txt::read_plugin_facts(&bytes).map_err(|_| {
             WireError::with_message(
                 Code::UnsupportedTarget,
                 format!("the reviewed plugin {name} has no readable TES4 header"),
@@ -760,13 +745,13 @@ impl Workspace {
             .catalog
             .read_loadorder(profile_id)
             .map_err(import_error)?;
-        let loadorder = skyrim_se::parse_loadorder(&loadorder_bytes).map_err(plugin_error)?;
-        let ccc = match fs::read(selected.locator.join("Skyrim.ccc")) {
+        let loadorder = plugins_txt::parse_loadorder(&loadorder_bytes).map_err(plugin_error)?;
+        let ccc = match fs::read(selected.locator.join(plugins_txt::IMPLICIT_FILE)) {
             Ok(bytes) => bytes,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
-            Err(error) => return Err(io_error("read Skyrim.ccc", &error)),
+            Err(error) => return Err(io_error("read the implicit plugin list", &error)),
         };
-        let implicit = skyrim_se::implicit_plugins(&ccc).map_err(plugin_error)?;
+        let implicit = plugins_txt::implicit_plugins(&ccc).map_err(plugin_error)?;
         let managed = self.managed_plugins(&named.snapshot, &inputs, &resolved)?;
         Ok((
             sha256_hex(&loadorder_bytes),
@@ -799,7 +784,7 @@ impl Workspace {
             marduk_platform::settings::live_leaf(&directory, plugin_name).map_err(root_error)?;
         let live = match fs::read(&live_path) {
             Ok(bytes) => {
-                let parsed = skyrim_se::parse_plugins_txt(&bytes).map_err(plugin_error)?;
+                let parsed = plugins_txt::parse_plugins_txt(&bytes).map_err(plugin_error)?;
                 PluginLive {
                     absent: false,
                     entries: parsed
@@ -869,7 +854,7 @@ impl Workspace {
             if implicit_names.contains(&key) || !seen.insert(key.clone()) {
                 return Err(WireError::new(Code::InvalidOrder));
             }
-            ordered.push(skyrim_se::LoadOrderEntry {
+            ordered.push(plugins_txt::LoadOrderEntry {
                 name: entry.name.clone(),
                 enabled: entry.enabled,
             });
@@ -877,7 +862,7 @@ impl Workspace {
         if seen != expected {
             return Err(WireError::new(Code::InvalidOrder));
         }
-        let bytes = skyrim_se::render_loadorder(&ordered);
+        let bytes = plugins_txt::render_loadorder(&ordered);
         self.catalog
             .write_loadorder(profile_id, at, &bytes)
             .map_err(edit_error)?;
@@ -956,12 +941,12 @@ impl Workspace {
         let entries: Vec<_> = state
             .entries
             .into_iter()
-            .map(|row| skyrim_se::LoadOrderEntry {
+            .map(|row| plugins_txt::LoadOrderEntry {
                 name: row.name,
                 enabled: row.enabled,
             })
             .collect();
-        let bytes = skyrim_se::render_loadorder(&entries);
+        let bytes = plugins_txt::render_loadorder(&entries);
         self.catalog
             .write_loadorder(profile_id, &proposal.profile_token, &bytes)
             .map_err(edit_error)?;
@@ -992,13 +977,13 @@ impl Workspace {
             .catalog
             .read_loadorder(profile_id)
             .map_err(import_error)?;
-        let loadorder = skyrim_se::parse_loadorder(&loadorder_bytes).map_err(plugin_error)?;
-        let ccc = match fs::read(selected.locator.join("Skyrim.ccc")) {
+        let loadorder = plugins_txt::parse_loadorder(&loadorder_bytes).map_err(plugin_error)?;
+        let ccc = match fs::read(selected.locator.join(plugins_txt::IMPLICIT_FILE)) {
             Ok(bytes) => bytes,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
-            Err(error) => return Err(io_error("read Skyrim.ccc", &error)),
+            Err(error) => return Err(io_error("read the implicit plugin list", &error)),
         };
-        let implicit = skyrim_se::implicit_plugins(&ccc).map_err(plugin_error)?;
+        let implicit = plugins_txt::implicit_plugins(&ccc).map_err(plugin_error)?;
         let managed = self.managed_plugins(&named.snapshot, &inputs, &resolved)?;
         let inspected = inspected_plugins(&managed, &loadorder, &implicit, &resolved);
         let implicit_keys: std::collections::BTreeSet<String> = implicit
@@ -1009,11 +994,11 @@ impl Workspace {
         let proposed = propose_order(&loadorder, &inspected, &implicit, &order_rules(rules));
         let (entries, diagnostics) = match proposed {
             Ok(entries) => {
-                let entries: Vec<skyrim_se::LoadOrderEntry> = entries
+                let entries: Vec<plugins_txt::LoadOrderEntry> = entries
                     .into_iter()
                     .filter(|entry| !implicit_keys.contains(&entry.name.to_ascii_lowercase()))
                     .collect();
-                if skyrim_se::parse_loadorder(&skyrim_se::render_loadorder(&entries)).as_ref()
+                if plugins_txt::parse_loadorder(&plugins_txt::render_loadorder(&entries)).as_ref()
                     != Ok(&entries)
                 {
                     return Err(WireError::new(Code::InvalidOrder));
@@ -1022,19 +1007,19 @@ impl Workspace {
                     .iter()
                     .map(|plugin| plugin.name.to_ascii_lowercase())
                     .collect();
-                let generated = skyrim_se::generate_plugins_txt(
+                let generated = plugins_txt::generate_plugins_txt(
                     &entries,
                     &managed,
-                    &skyrim_se::LivePlugins {
+                    &plugins_txt::LivePlugins {
                         entries: Vec::new(),
                         ignored: Vec::new(),
                     },
                     &implicit,
                 )
                 .map_err(plugin_error)?;
-                let text = skyrim_se::decode_cp1252(&generated.bytes).map_err(plugin_error)?;
-                let generated_round_trips =
-                    skyrim_se::parse_loadorder(text.as_bytes()).is_ok_and(|parsed| {
+                let text = plugins_txt::decode_cp1252(&generated.bytes).map_err(plugin_error)?;
+                let generated_round_trips = plugins_txt::parse_loadorder(text.as_bytes())
+                    .is_ok_and(|parsed| {
                         parsed
                             .iter()
                             .map(|entry| (entry.name.as_str(), entry.enabled))
@@ -1092,7 +1077,7 @@ impl Workspace {
         snapshot: &ProfileSnapshot,
         inputs: &ResolvedInputs,
         resolved: &ResolvedFiles,
-    ) -> Result<Vec<skyrim_se::ManagedPlugin>, WireError> {
+    ) -> Result<Vec<plugins_txt::ManagedPlugin>, WireError> {
         let winners = plugin_winners(resolved);
         let mut managed = Vec::new();
         let mut seen = std::collections::BTreeSet::new();
@@ -1112,7 +1097,7 @@ impl Workspace {
                 if winners.get(&key) != Some(&member.id.get()) || !seen.insert(key) {
                     continue;
                 }
-                managed.push(skyrim_se::ManagedPlugin {
+                managed.push(plugins_txt::ManagedPlugin {
                     name: name.to_owned(),
                     facts: self.mod_plugin_facts(member.mod_id, &target.relative)?,
                 });
@@ -1129,16 +1114,16 @@ struct SortState {
     rules: String,
     entries: Vec<SortRow>,
     diagnostics: Vec<SortDiagnostic>,
-    managed: Vec<skyrim_se::ManagedPlugin>,
+    managed: Vec<plugins_txt::ManagedPlugin>,
     implicit: Vec<String>,
 }
 
 fn effective_plugin_rows(
-    loadorder: &[skyrim_se::LoadOrderEntry],
-    managed: &[skyrim_se::ManagedPlugin],
+    loadorder: &[plugins_txt::LoadOrderEntry],
+    managed: &[plugins_txt::ManagedPlugin],
     implicit: &[String],
 ) -> Vec<PluginEntry> {
-    skyrim_se::effective_plugins(loadorder, managed, implicit)
+    plugins_txt::effective_plugins(loadorder, managed, implicit)
         .into_iter()
         .map(|row| PluginEntry {
             name: row.name,
@@ -1174,8 +1159,8 @@ fn plugin_winners(resolved: &ResolvedFiles) -> BTreeMap<String, u64> {
 /// managed source stays fixed where it is, so an explicit Off row survives the
 /// proposal unchanged instead of disappearing from the sequence.
 fn inspected_plugins(
-    managed: &[skyrim_se::ManagedPlugin],
-    loadorder: &[skyrim_se::LoadOrderEntry],
+    managed: &[plugins_txt::ManagedPlugin],
+    loadorder: &[plugins_txt::LoadOrderEntry],
     implicit: &[String],
     resolved: &ResolvedFiles,
 ) -> Vec<InspectedPlugin> {
@@ -1215,7 +1200,7 @@ fn inspected_plugins(
 }
 
 fn unchanged_rows(
-    entries: &[skyrim_se::LoadOrderEntry],
+    entries: &[plugins_txt::LoadOrderEntry],
     implicit: &BTreeSet<String>,
 ) -> Vec<SortRow> {
     entries
@@ -1323,11 +1308,11 @@ fn sha256_hex(bytes: &[u8]) -> String {
     hex(&sha256(bytes))
 }
 
-fn plugin_error(error: skyrim_se::PluginError) -> WireError {
+fn plugin_error(error: plugins_txt::PluginError) -> WireError {
     match error {
-        skyrim_se::PluginError::InvalidOrder => WireError::new(Code::InvalidOrder),
-        skyrim_se::PluginError::MissingPrerequisite => WireError::new(Code::MissingPrerequisite),
-        skyrim_se::PluginError::UnsupportedTarget => WireError::new(Code::UnsupportedTarget),
+        plugins_txt::PluginError::InvalidOrder => WireError::new(Code::InvalidOrder),
+        plugins_txt::PluginError::MissingPrerequisite => WireError::new(Code::MissingPrerequisite),
+        plugins_txt::PluginError::UnsupportedTarget => WireError::new(Code::UnsupportedTarget),
     }
 }
 

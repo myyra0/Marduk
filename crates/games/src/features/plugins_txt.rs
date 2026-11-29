@@ -6,11 +6,51 @@
 //! the frozen grammar, grouping and legality rules.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::io::Read;
+
+use crate::PluginCapability;
 
 #[path = "../bethesda/mod.rs"]
 pub mod bethesda;
 
 pub const FILE: &str = "plugins.txt";
+
+/// The implicit-plugin document the plugin adapter reads before generation.
+pub const IMPLICIT_FILE: &str = "Skyrim.ccc";
+
+/// Upper bound on the TES4 record body read from a managed plugin.
+pub const MAX_PLUGIN_RECORD_BYTES: u64 = 16 * 1024 * 1024;
+
+/// The content-flag variant a plugin capability binds.
+///
+/// Only a text plugin list names a Bethesda TES4 plugin family. A content-list
+/// title has no content-flag rule and returns `None`.
+pub fn flag_variant(capability: PluginCapability) -> Option<bethesda::PluginVariant> {
+    match capability {
+        PluginCapability::PluginsTxt => Some(bethesda::PluginVariant::SkyrimSe),
+        PluginCapability::ContentList(_) | PluginCapability::None => None,
+    }
+}
+
+/// Read the TES4 header and its declared record body, nothing after it.
+pub fn read_plugin_header<R: Read>(mut reader: R) -> Result<Vec<u8>, ()> {
+    let mut header = [0u8; 24];
+    reader.read_exact(&mut header).map_err(|_| ())?;
+    if &header[..4] != b"TES4" {
+        return Err(());
+    }
+    let size = u32::from_le_bytes([header[4], header[5], header[6], header[7]]) as u64;
+    if size > MAX_PLUGIN_RECORD_BYTES {
+        return Err(());
+    }
+    let mut bytes = Vec::with_capacity((24 + size) as usize);
+    bytes.extend_from_slice(&header);
+    reader.take(size).read_to_end(&mut bytes).map_err(|_| ())?;
+    if bytes.len() as u64 != 24 + size {
+        return Err(());
+    }
+    Ok(bytes)
+}
 
 /// The five base masters every Skyrim SE install loads implicitly.
 pub const BASE_MASTERS: [&str; 5] = [

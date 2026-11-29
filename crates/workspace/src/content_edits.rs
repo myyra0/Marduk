@@ -10,15 +10,15 @@
 //! Groundcover is a separate profile classification. It writes a profile
 //! selection only: the plugin bytes, the load order and every other profile are
 //! untouched, and an explicit empty selection is not the inherited state.
-//! Emitting `groundcover=` and ordinary `content=` is the pure
-//! [`marduk_games::openmw::generate_config`] rule; writing a native
-//! `openmw.cfg` route remains a later game-config concern.
+//! Emitting `groundcover=` and ordinary `content=` is the pure games feature
+//! config rule; writing a native `openmw.cfg` route remains a later
+//! game-config concern.
 
 use std::fs;
 
 use marduk_core::{ids::ProfileId, targets::RootRole};
-use marduk_games::openmw::{self, GroundcoverError};
-use marduk_games::skyrim_se::bethesda::{FlagEdit, FlagSkip, PluginVariant, edit_flag};
+use marduk_games::features::groundcover::{self, GroundcoverError};
+use marduk_games::features::plugins_txt::bethesda::{FlagEdit, FlagSkip, PluginVariant, edit_flag};
 use marduk_storage::operation_journal::{FileEdit, FileEditBinding};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -195,8 +195,8 @@ impl Workspace {
             return Err(stale());
         }
         let selected = self.installation(installation)?;
-        crate::optional_actions::plugins(crate::game(&selected.game_key)?.plugins())?;
-        let variant = PluginVariant::for_game_key(&selected.game_key)
+        let capability = crate::game(&selected.game_key)?.plugins();
+        let variant = marduk_games::features::plugins_txt::flag_variant(capability)
             .ok_or_else(|| WireError::new(Code::UnsupportedTarget))?;
         let (_, _, resolved) = self.resolve_profile_files(ProfileId::new(profile))?;
         let mut edits = Vec::new();
@@ -408,7 +408,7 @@ impl Workspace {
     pub fn groundcover_view(&mut self, profile_id: u64) -> Result<GroundcoverView, WireError> {
         let state = self.groundcover_state(profile_id)?;
         let plugins = match &state {
-            Some(bytes) => openmw::parse_selection(bytes).map_err(groundcover_error)?,
+            Some(bytes) => groundcover::parse_selection(bytes).map_err(groundcover_error)?,
             None => Vec::new(),
         };
         Ok(GroundcoverView {
@@ -441,16 +441,16 @@ impl Workspace {
         }
         let state = self.groundcover_state(profile)?;
         let current = match &state {
-            Some(bytes) => openmw::parse_selection(bytes).map_err(groundcover_error)?,
+            Some(bytes) => groundcover::parse_selection(bytes).map_err(groundcover_error)?,
             None => Vec::new(),
         };
-        let plugins =
-            openmw::classify(&current, &args.names, args.classified).map_err(groundcover_error)?;
+        let plugins = groundcover::classify(&current, &args.names, args.classified)
+            .map_err(groundcover_error)?;
         let expected = state.as_deref().map(|bytes| hex(&Sha256::digest(bytes)));
         if args.at != expected {
             return Err(stale());
         }
-        let bytes = openmw::render_selection(&plugins);
+        let bytes = groundcover::render_selection(&plugins);
         self.catalog
             .write_profile_document(profile, GROUNDCOVER_FILE, expected.as_deref(), &bytes)
             .map_err(edit_error)?;
