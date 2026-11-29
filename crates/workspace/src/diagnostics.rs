@@ -445,12 +445,55 @@ fn append_session_line(active: &Path, line: &str) -> std::io::Result<()> {
 }
 
 /// Keep at most [`SUPPORT_LOG_HISTORY_KEPT`] inactive manager-owned rotated
-/// logs.
+/// logs, oldest numeric stamp first.
 ///
-/// Frozen skeleton: the body lands with `tests/support_log_retention.rs`, so
-/// this is deliberately a no-op and the oracle fails on its assertions.
-/// Retention is best-effort and its failure never blocks a request or startup.
-pub(crate) fn prune_session_history(_app_data: &Path) {}
+/// Only a regular `session-<digits>.log` file that carries the owner header is
+/// a candidate; the active writer, lookalikes, unparseable or overflowing
+/// names and non-file entries are never removed. Retention is best-effort: a
+/// scan or removal failure is skipped and never blocks a request or startup.
+pub(crate) fn prune_session_history(app_data: &Path) {
+    let directory = app_data.join("logs");
+    let Ok(entries) = fs::read_dir(&directory) else {
+        return;
+    };
+    let mut owned: Vec<(u64, PathBuf)> = Vec::new();
+    for entry in entries.flatten() {
+        let Ok(file_type) = entry.file_type() else {
+            continue;
+        };
+        // `file_type` does not follow a link, so a symlink or directory is
+        // never a candidate even when its name matches.
+        if !file_type.is_file() {
+            continue;
+        }
+        let Some(stamp) = entry.file_name().to_str().and_then(rotated_stamp) else {
+            continue;
+        };
+        let path = entry.path();
+        if owned_log(&path) {
+            owned.push((stamp, path));
+        }
+    }
+    if owned.len() <= SUPPORT_LOG_HISTORY_KEPT {
+        return;
+    }
+    // Numeric order, then the name, so equal stamps prune deterministically.
+    owned.sort_by(|left, right| left.0.cmp(&right.0).then_with(|| left.1.cmp(&right.1)));
+    let excess = owned.len() - SUPPORT_LOG_HISTORY_KEPT;
+    for (_, path) in owned.into_iter().take(excess) {
+        let _ = fs::remove_file(path);
+    }
+}
+
+/// The numeric stamp of a rotated log name, or `None` for any other spelling
+/// and for a value that does not fit `u64`.
+fn rotated_stamp(name: &str) -> Option<u64> {
+    let stamp = name.strip_prefix("session-")?.strip_suffix(".log")?;
+    if stamp.is_empty() || !stamp.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    stamp.parse().ok()
+}
 
 /// Rename the active log to `session-<unix>.log` without replacing an existing
 /// owned log. A colliding stamp moves forward deterministically.
