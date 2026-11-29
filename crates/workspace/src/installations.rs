@@ -31,7 +31,7 @@ use super::{
     ReconfigureManifest, ReconfigurePreview, ReconfigureResult, ReinstallPreviewArgs, Retained,
     RetainedFile, Role, ScanIssueKind, Selection, SelectionId, Slot, Snapshot, Source, Target,
     WireError, Workspace, decimal, deploy_error, game, hex, import_error, io_error, label,
-    parse_id, parse_revision, root_error, steam_app_id,
+    parse_id, parse_revision, root_error,
 };
 
 #[cfg(all(test, any(target_os = "linux", windows)))]
@@ -142,7 +142,7 @@ enum ReconfigureTarget {
         locator: PathBuf,
         installation: RootIdentity,
         data: RootIdentity,
-        steamapps: Option<PathBuf>,
+        steam: Option<(PathBuf, u32)>,
     },
     New {
         locator: PathBuf,
@@ -651,10 +651,7 @@ impl Workspace {
         }
         let steam = match (picked.as_ref(), steam_library) {
             (Some(picked), _) => picked.steam.clone(),
-            (None, Some(library)) => Some((
-                verify_steam_library(library, installation, game)?,
-                steam_app_id(game)?,
-            )),
+            (None, Some(library)) => Some(verify_steam_library(library, installation, game)?),
             (None, None) => None,
         };
         let previous = self.journal.selected_installation().map_err(deploy_error)?;
@@ -756,13 +753,17 @@ impl Workspace {
                     )),
                 }
             } else {
-                match record.steamapps.as_deref().and_then(|steamapps| {
-                    marduk_platform::steam::settings_paths(
-                        steamapps,
-                        record.steam_app_id.or_else(|| game.steam_app_id())?,
-                        game.settings_directory(),
-                    )
-                }) {
+                match record
+                    .steamapps
+                    .as_deref()
+                    .zip(record.steam_app_id)
+                    .and_then(|(steamapps, app_id)| {
+                        marduk_platform::steam::settings_paths(
+                            steamapps,
+                            app_id,
+                            game.settings_directory(),
+                        )
+                    }) {
                     Some(_) => Availability {
                         available: true,
                         blocker: None,
@@ -928,7 +929,7 @@ impl Workspace {
         self.reconfigure_work_state(installation_id, &selected)?;
         let game = game(&plan.game_key)?;
 
-        let (locator, installation, data, steamapps) = match &plan.destination {
+        let (locator, installation, data, steam) = match &plan.destination {
             ReconfigureTarget::Existing {
                 locator,
                 installation,
@@ -945,14 +946,14 @@ impl Workspace {
                     locator.clone(),
                     installation.clone(),
                     data.clone(),
-                    selected.steamapps.clone(),
+                    selected.steamapps.clone().zip(selected.steam_app_id),
                 )
             }
             ReconfigureTarget::Replace {
                 locator,
                 installation,
                 data,
-                steamapps,
+                steam,
             } => {
                 // The reviewed destination is re-proved by binding it again;
                 // an absent, replaced or relabelled root is a stale plan.
@@ -984,10 +985,10 @@ impl Workspace {
                 }
                 // A Steam row must still have a live manifest naming this exact
                 // destination before the reviewed plan may publish it.
-                if let Some(steamapps) = steamapps.as_deref() {
+                if let Some((steamapps, app_id)) = steam {
                     let rechecked = verify_steam_library(steamapps, installation, &game)
                         .map_err(|_| WireError::new(Code::StalePlan))?;
-                    if rechecked != steamapps {
+                    if rechecked.0 != *steamapps || rechecked.1 != *app_id {
                         return Err(WireError::new(Code::StalePlan));
                     }
                 }
@@ -995,7 +996,7 @@ impl Workspace {
                     locator.clone(),
                     installation.clone(),
                     data.clone(),
-                    steamapps.clone(),
+                    steam.clone(),
                 )
             }
             ReconfigureTarget::New { locator, parent } => {
@@ -1057,7 +1058,7 @@ impl Workspace {
                     locator.clone(),
                     installation.clone(),
                     data.clone(),
-                    selected.steamapps.clone(),
+                    selected.steamapps.clone().zip(selected.steam_app_id),
                 )
             }
         };
@@ -1068,7 +1069,9 @@ impl Workspace {
             &locator,
             &installation,
             &data,
-            steamapps.as_deref(),
+            steam
+                .as_ref()
+                .map(|(steamapps, app_id)| (steamapps.as_path(), *app_id)),
         );
         if let Err(error) = published {
             // Only a destination this call created may be removed. A rebind's
@@ -1192,7 +1195,7 @@ impl Workspace {
         }
         require_unavailable_source(selected, game)?;
         self.require_vacant_destination(&binding)?;
-        let steamapps = match selected.steamapps {
+        let steam = match selected.steamapps {
             Some(_) => {
                 let library = locator
                     .parent()
@@ -1206,7 +1209,7 @@ impl Workspace {
             locator,
             installation: installation.clone(),
             data: data.clone(),
-            steamapps,
+            steam,
         })
     }
 
@@ -1634,32 +1637,35 @@ fn scan_steam_installations(
     layout: &GameLayout,
     app_ids: impl IntoIterator<Item = u32>,
 ) -> (Vec<SteamAdmission>, Vec<SteamIssue>) {
-    let Some(app_id) = app_ids.into_iter().next() else {
-        return (Vec::new(), Vec::new());
-    };
-    let scan = scan_libraries(client_roots, app_id);
     let mut admitted = Vec::<SteamAdmission>::new();
-    for install in scan.installs {
-        if admitted.len() >= selection::MAX_SELECTIONS {
-            break;
+    let mut issues = Vec::<SteamIssue>::new();
+    for app_id in app_ids {
+        let scan = scan_libraries(client_roots, app_id);
+        // A malformed manifest for one declared id is reported and does not
+        // discard candidates another id admitted.
+        issues.extend(scan.issues);
+        for install in scan.installs {
+            if admitted.len() >= selection::MAX_SELECTIONS {
+                continue;
+            }
+            let Ok(binding) = marduk_platform::bind_installation(&install.root, layout) else {
+                continue;
+            };
+            let (installation, data) = binding.identities();
+            if admitted
+                .iter()
+                .any(|entry| &entry.installation == installation && &entry.data == data)
+            {
+                continue;
+            }
+            admitted.push(SteamAdmission {
+                install,
+                installation: installation.clone(),
+                data: data.clone(),
+            });
         }
-        let Ok(binding) = marduk_platform::bind_installation(&install.root, layout) else {
-            continue;
-        };
-        let (installation, data) = binding.identities();
-        if admitted
-            .iter()
-            .any(|entry| &entry.installation == installation && &entry.data == data)
-        {
-            continue;
-        }
-        admitted.push(SteamAdmission {
-            install,
-            installation: installation.clone(),
-            data: data.clone(),
-        });
     }
-    (admitted, scan.issues)
+    (admitted, issues)
 }
 
 /// Verify a user-named `steamapps` directory against the bound game root.
@@ -1671,7 +1677,7 @@ fn verify_steam_library(
     steamapps: &Path,
     installation: &RootIdentity,
     game: &Title,
-) -> Result<PathBuf, WireError> {
+) -> Result<(PathBuf, u32), WireError> {
     // Absolutize a relative spelling before any identity or scan check, the
     // same way the game path is resolved. A missing/mismatched manifest still
     // refuses below, and nothing is registered on refusal.
@@ -1685,20 +1691,24 @@ fn verify_steam_library(
         .parent()
         .ok_or_else(|| WireError::new(Code::TargetUnavailable))?;
     // The verified Steam reader owns manifest parsing. The parent is the client
-    // root whose `steamapps` child is the user-named library.
-    let scan = marduk_platform::steam::scan_libraries(&[parent.to_path_buf()], steam_app_id(game)?);
-    let install = scan
-        .installs
-        .into_iter()
-        .find(|install| {
+    // root whose `steamapps` child is the user-named library. Every declared id
+    // is scanned so the matched id is the one that named this installation.
+    let mut install = None;
+    for app_id in game.steam_app_ids() {
+        let scan = marduk_platform::steam::scan_libraries(&[parent.to_path_buf()], app_id);
+        if let Some(found) = scan.installs.into_iter().find(|install| {
             marduk_platform::effects::directory_identity(&install.steamapps)
                 .is_ok_and(|identity| identity == library_identity)
-        })
-        .ok_or_else(|| WireError::new(Code::TargetUnavailable))?;
+        }) {
+            install = Some(found);
+            break;
+        }
+    }
+    let install = install.ok_or_else(|| WireError::new(Code::TargetUnavailable))?;
     let root_identity = marduk_platform::effects::directory_identity(&install.root)
         .map_err(|_| WireError::new(Code::TargetUnavailable))?;
     if root_identity != *installation {
         return Err(WireError::new(Code::TargetUnavailable));
     }
-    Ok(install.steamapps)
+    Ok((install.steamapps, install.app_id))
 }

@@ -233,7 +233,9 @@ pub(crate) struct Binding {
     installation_name: OsString,
     installation: RootDir,
     data: RootDir,
-    data_name: String,
+    /// The bound child spelling, or `None` when the data root is the
+    /// installation root itself.
+    data_name: Option<String>,
 }
 
 impl Binding {
@@ -257,7 +259,9 @@ impl Binding {
         if !self.installation_name.is_empty() {
             path.push(&self.installation_name);
         }
-        path.push(&self.data_name);
+        if let Some(name) = &self.data_name {
+            path.push(name);
+        }
         path
     }
 
@@ -269,12 +273,15 @@ impl Binding {
             &self.installation.file,
             NO_LINKS,
         )?;
-        check_directory(
-            &self.installation.file,
-            self.data_name.as_ref(),
-            &self.data.file,
-            OPEN_RESOLVE,
-        )
+        match &self.data_name {
+            Some(name) => check_directory(
+                &self.installation.file,
+                name.as_ref(),
+                &self.data.file,
+                OPEN_RESOLVE,
+            ),
+            None => Ok(()),
+        }
     }
 }
 
@@ -367,8 +374,10 @@ impl ResolvedTarget<'_> {
         if !self.binding.installation_name.is_empty() {
             path.push(&self.binding.installation_name);
         }
-        if !self.game_root {
-            path.push(&self.binding.data_name);
+        if !self.game_root
+            && let Some(name) = &self.binding.data_name
+        {
+            path.push(name);
         }
         for (name, _) in &self.parents.children {
             path.push(name);
@@ -383,7 +392,7 @@ pub(crate) fn bind_installation(
     layout: &GameLayout,
 ) -> Result<Binding, RootError> {
     let binding = bind_pair(selection, layout)?;
-    if !has_marker(&binding.installation.file, layout)? {
+    if !has_marker(&binding, layout)? {
         return Err(RootError::UnsupportedTarget(
             UnsupportedReason::Configuration,
         ));
@@ -433,14 +442,12 @@ pub(crate) fn probe_installation_move(
     if current.identity != *installation {
         return SourceMove::Moved;
     }
-    let Some(data_name) = layout
-        .data
-        .child_name()
-        .filter(|name| ordinary_component(name))
-    else {
+    if matches!(layout.data, marduk_core::root_identity::DataRoot::Install) {
+        // A failed reopen already proved some other property (chain pin or
+        // identity) changed; the shared root itself cannot name a second move.
         return SourceMove::Unverifiable;
-    };
-    let name = match single_match(&current.file, data_name) {
+    }
+    let name = match data_child(&current, layout) {
         Ok(name) => name,
         Err(RootError::MissingParent) => return SourceMove::Moved,
         Err(_) => return SourceMove::Unverifiable,
@@ -458,18 +465,30 @@ pub(crate) fn probe_installation_move(
 }
 
 fn bind_pair(location: &Path, layout: &GameLayout) -> Result<Binding, RootError> {
+    layout.validate()?;
     let (ancestors, installation_name, installation_file) =
         open_absolute(location, DIRECTORY_FLAGS)?;
     let installation = verify_root(installation_file)?;
     let unsupported = RootError::UnsupportedTarget(UnsupportedReason::Configuration);
-    let name = layout
-        .data
-        .child_name()
-        .filter(|name| ordinary_component(name))
-        .ok_or(unsupported)?;
-    let data_name = single_match(&installation.file, name).map_err(|_| unsupported)?;
-    let data_file = open_component(&installation.file, &data_name).map_err(|_| unsupported)?;
-    let data = verify_root(data_file).map_err(|_| unsupported)?;
+    let (data, data_name) = match layout.data {
+        marduk_core::root_identity::DataRoot::Install => (reopen_root(&installation)?, None),
+        marduk_core::root_identity::DataRoot::Child(name) => {
+            if !ordinary_component(name) {
+                return Err(unsupported);
+            }
+            let data_name = single_match(&installation.file, name).map_err(|_| unsupported)?;
+            let data_file =
+                open_component(&installation.file, &data_name).map_err(|_| unsupported)?;
+            let data = verify_root(data_file).map_err(|_| unsupported)?;
+            (data, Some(data_name))
+        }
+        marduk_core::root_identity::DataRoot::Alternatives(_) => {
+            let name = data_child(&installation, layout)?;
+            let data_file = open_component(&installation.file, &name).map_err(|_| unsupported)?;
+            let data = verify_root(data_file).map_err(|_| unsupported)?;
+            (data, Some(name))
+        }
+    };
     if !same_domain(&installation, &data) {
         return Err(unsupported);
     }
@@ -482,6 +501,63 @@ fn bind_pair(location: &Path, layout: &GameLayout) -> Result<Binding, RootError>
     };
     binding.check_roots()?;
     Ok(binding)
+}
+
+/// A second descriptor for the same verified directory, used when the data
+/// root is the installation root.
+fn reopen_root(root: &RootDir) -> Result<RootDir, RootError> {
+    Ok(RootDir {
+        file: root.file.try_clone().map_err(|_| RootError::Io)?,
+        dev_major: root.dev_major,
+        dev_minor: root.dev_minor,
+        mnt_id: root.mnt_id,
+        tree_id: root.tree_id,
+        identity: root.identity.clone(),
+    })
+}
+
+/// The single declared child spelling for a nested or alternatives layout.
+///
+/// Every declared alternative is matched against the directory's listed
+/// entries. Zero matches is a layout refusal; more than one entry is ambiguous
+/// even when the spellings differ only by case.
+fn data_child(installation: &RootDir, layout: &GameLayout) -> Result<String, RootError> {
+    use marduk_core::root_identity::DataRoot;
+
+    match layout.data {
+        DataRoot::Child(name) => {
+            if !ordinary_component(name) {
+                return Err(RootError::UnsupportedTarget(
+                    UnsupportedReason::Configuration,
+                ));
+            }
+            single_match(&installation.file, name)
+        }
+        DataRoot::Alternatives(names) => {
+            let listed = read_directory(&installation.file)?;
+            let mut matched: Option<&str> = None;
+            for name in &listed {
+                if !names
+                    .iter()
+                    .any(|declared| name.eq_ignore_ascii_case(declared))
+                {
+                    continue;
+                }
+                if matched.is_some() {
+                    return Err(RootError::AmbiguousName);
+                }
+                matched = Some(name);
+            }
+            matched
+                .map(str::to_owned)
+                .ok_or(RootError::UnsupportedTarget(
+                    UnsupportedReason::Configuration,
+                ))
+        }
+        DataRoot::Install => Err(RootError::UnsupportedTarget(
+            UnsupportedReason::Configuration,
+        )),
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -2222,19 +2298,26 @@ fn group_is_current(gid: u32) -> bool {
             .any(|group| *group as u32 == gid)
 }
 
-fn has_marker(directory: &File, layout: &GameLayout) -> Result<bool, RootError> {
-    use marduk_core::root_identity::{MarkerGroup, MarkerRoot};
+fn has_marker(binding: &Binding, layout: &GameLayout) -> Result<bool, RootError> {
+    use marduk_core::root_identity::MarkerRoot;
 
-    let [
-        MarkerGroup {
-            root: MarkerRoot::Install,
-            any_of,
-        },
-    ] = layout.markers
-    else {
+    if layout.markers.is_empty() {
         return Ok(false);
-    };
-    for marker in *any_of {
+    }
+    for group in layout.markers {
+        let directory = match group.root {
+            MarkerRoot::Install => &binding.installation.file,
+            MarkerRoot::Data => &binding.data.file,
+        };
+        if !any_marker(directory, group.any_of)? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+fn any_marker(directory: &File, any_of: &[&str]) -> Result<bool, RootError> {
+    for marker in any_of {
         if !ordinary_component(marker) {
             continue;
         }

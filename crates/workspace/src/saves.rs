@@ -32,7 +32,7 @@ use super::{
     SaveChangeKind, SaveChangeOutcome, SaveChangePreview, SaveChangePreviewRequest,
     SaveCleanupReason, SaveCleanupStatus, SaveEntriesRequest, SaveEntriesView, SaveLocationDto,
     SaveLocationKindDto, SaveLocationsView, SaveScope, SaveStore, WireError, Workspace, game, hex,
-    import_error, parse_id, steam_app_id,
+    import_error, parse_id, selected_steam,
 };
 
 /// In-memory review. A preview writes no journal row; an unknown plan is stale.
@@ -219,9 +219,10 @@ impl Workspace {
                     Some((native, prefix)) => (native.clone(), prefix.clone()),
                     None => {
                         let definition = game(&selected.game_key)?;
+                        let steam = selected_steam(&selected);
                         marduk_platform::steam::save_document_roots(
-                            selected.steamapps.as_deref(),
-                            steam_app_id(definition)?,
+                            steam.map(|(steamapps, _)| steamapps),
+                            steam.map_or(0, |(_, app_id)| app_id),
                             definition.installation_target() == marduk_games::GameTarget::Windows,
                         )
                     }

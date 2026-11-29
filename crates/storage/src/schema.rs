@@ -18,7 +18,7 @@ pub(crate) const ROOT_LOCK_FILE: &str = "root.lock";
 /// Cross-client lease for private-launch records. It never blocks a physical
 /// deployment lease; the two record kinds own different work.
 pub(crate) const VIEW_LOCK_FILE: &str = "views.lock";
-pub(crate) const MIGRATION_VERSION: i64 = 17;
+pub(crate) const MIGRATION_VERSION: i64 = 18;
 
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 const SCHEMA_V1: &str = include_str!("../migrations/0001_library.sql");
@@ -41,6 +41,7 @@ const SCHEMA_V14: &str = include_str!("../migrations/0013_save_changes.sql");
 const SCHEMA_V15: &str = include_str!("../migrations/0014_preview_parents.sql");
 const SCHEMA_V16: &str = include_str!("../migrations/0015_preview_discards.sql");
 const SCHEMA_V17: &str = include_str!("../migrations/0016_openmw_config_bindings.sql");
+const SCHEMA_V18: &str = include_str!("../migrations/0017_steam_app_id.sql");
 /// Additive recovery records that are re-applied on every open. The script
 /// must stay idempotent (`IF NOT EXISTS`, guarded copies) because it is not
 /// version-gated; the schema version stays at 2.
@@ -88,7 +89,7 @@ pub(crate) fn verify_pinned(
 
 /// Whether this file is a catalog this build may own.
 ///
-/// Versions 10 through 15 are admitted predecessors; version 9 remains refused.
+/// Versions 10 through 18 are admitted predecessors; version 9 remains refused.
 fn admit_layout(connection: &Connection) -> Result<(), SchemaError> {
     let version = user_version(connection)?;
     if (10..=MIGRATION_VERSION).contains(&version) {
@@ -242,6 +243,11 @@ fn migrate(connection: &Connection) -> Result<(), SchemaError> {
     if version < 17 {
         connection.execute_batch(SCHEMA_V17)?;
         connection.pragma_update(None, "user_version", 17)?;
+    }
+
+    if version < 18 {
+        connection.execute_batch(SCHEMA_V18)?;
+        connection.pragma_update(None, "user_version", 18)?;
     }
 
     if user_version(connection)? != MIGRATION_VERSION {

@@ -2114,10 +2114,10 @@ fn baseline_skips_owned_settings_and_reports_malformed_modlist() {
     let steamapps_alias = library_a.join("steamapps/.");
     marduk_storage::operation_journal::OperationJournal::open(&app)
         .unwrap()
-        .select_verified_game_installation(
+        .select_verified_steam_installation(
             &game_b,
             "skyrim_se",
-            Some(&steamapps_alias),
+            (&steamapps_alias, 489830),
             &installation_b,
             &data_b,
         )

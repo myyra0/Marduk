@@ -47,7 +47,7 @@ use {
 use super::{
     Detail, PrimaryLaunch, ReasonDto, UnresolvedLaunch, decimal, deploy, deploy_error,
     engine_modes, game, host_platform, import_error, parse_id, parse_revision, root_error,
-    steam_app_id,
+    selected_steam,
 };
 
 /// The explicit launch route for one reviewed intent. A refusal never falls
@@ -674,14 +674,12 @@ impl Workspace {
         if let Some(roles) = &self.proof.settings_roles {
             return Ok(roles.clone());
         }
-        let Some(steamapps) = &selected.steamapps else {
+        let Some((steamapps, app_id)) = selected_steam(selected) else {
             return Err(settings_unavailable());
         };
-        let Some(paths) = marduk_platform::steam::settings_paths(
-            steamapps,
-            steam_app_id(title)?,
-            title.settings_directory(),
-        ) else {
+        let Some(paths) =
+            marduk_platform::steam::settings_paths(steamapps, app_id, title.settings_directory())
+        else {
             return Err(settings_unavailable());
         };
         Ok(vec![
@@ -735,7 +733,7 @@ impl Workspace {
 fn preview_route(
     workspace: &Workspace,
     selected: &SelectedInstallation,
-    definition: &Title,
+    _definition: &Title,
     target: marduk_games::GameTarget,
 ) -> Result<(Option<PathBuf>, Option<String>, LaunchRoute), WireError> {
     match target {
@@ -744,7 +742,7 @@ fn preview_route(
             Ok((None, None, LaunchRoute::Native))
         }
         marduk_games::GameTarget::Windows => {
-            let steamapps = selected.steamapps.as_deref().ok_or_else(|| {
+            let (steamapps, app_id) = selected_steam(selected).ok_or_else(|| {
                 unqualified_route("the installation has no verified Steam library")
             })?;
             let clients = workspace
@@ -763,9 +761,9 @@ fn preview_route(
             let install = SteamInstall {
                 root: selected.locator.clone(),
                 steamapps: steamapps.to_path_buf(),
-                app_id: steam_app_id(definition)?,
+                app_id,
             };
-            let route = steam::discover_proton_route(&clients, &install, install.app_id, &probe)
+            let route = steam::discover_proton_route(&clients, &install, app_id, &probe)
                 .map_err(proton_error)?;
             Ok((None, None, LaunchRoute::Proton(route)))
         }

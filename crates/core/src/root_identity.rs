@@ -170,4 +170,20 @@ impl GameLayout {
             markers,
         }
     }
+
+    /// Whether the descriptor's declared breadth is within the model's bounds.
+    ///
+    /// A layout wider than [`MAX_DATA_ALTERNATIVES`] is refused before any
+    /// filesystem observation, so a caller cannot admit a target just because
+    /// its first declared child happens to exist.
+    pub fn validate(&self) -> Result<(), RootError> {
+        if let DataRoot::Alternatives(names) = self.data
+            && (names.is_empty() || names.len() > MAX_DATA_ALTERNATIVES)
+        {
+            return Err(RootError::UnsupportedTarget(
+                UnsupportedReason::Configuration,
+            ));
+        }
+        Ok(())
+    }
 }

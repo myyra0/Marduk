@@ -31,7 +31,7 @@ use super::{
     ProfileTransferApplyRequest, ProfileTransferKind, ProfileTransferOutcome,
     ProfileTransferPreview, ProfileTransferPreviewRequest, ProfileTransferScope, ProfileView,
     RemovedProfile, Role, Snapshot, WireError, Workspace, decimal, deploy_error, edit_error, game,
-    import_error, ini_files, io_error, parse_id, parse_revision, root_error, steam_app_id,
+    import_error, ini_files, io_error, parse_id, parse_revision, root_error, selected_steam,
 };
 
 /// In-memory review plans. A preview writes nothing, so its plan lives exactly
@@ -916,14 +916,12 @@ impl Workspace {
             Ok(binding) => binding,
             Err(_) => return Ok(Vec::new()),
         };
-        let Some(steamapps) = selected.steamapps.as_deref() else {
+        let Some((steamapps, app_id)) = selected_steam(selected) else {
             return Ok(Vec::new());
         };
-        let Some(paths) = marduk_platform::steam::settings_paths(
-            steamapps,
-            steam_app_id(game)?,
-            game.settings_directory(),
-        ) else {
+        let Some(paths) =
+            marduk_platform::steam::settings_paths(steamapps, app_id, game.settings_directory())
+        else {
             return Ok(Vec::new());
         };
 
@@ -1040,12 +1038,12 @@ impl Workspace {
             let Ok(definition) = game(&record.game_key) else {
                 continue;
             };
-            let Some(steamapps) = record.steamapps.as_deref() else {
+            let Some(steamapps) = record.steamapps.as_deref().zip(record.steam_app_id) else {
                 continue;
             };
             let Some(paths) = marduk_platform::steam::settings_paths(
-                steamapps,
-                steam_app_id(definition)?,
+                steamapps.0,
+                steamapps.1,
                 definition.settings_directory(),
             ) else {
                 continue;

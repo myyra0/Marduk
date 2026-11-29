@@ -11,7 +11,7 @@ use marduk_storage::operation_journal::SelectedInstallation;
 use super::settings::full_settings_unsupported;
 use super::{
     Code, OpenFolderArgs, OpenFolderKind, Opened, WireError, Workspace, deploy_error, game,
-    import_error, parse_id, root_error,
+    import_error, parse_id, root_error, selected_steam,
 };
 
 impl Workspace {
@@ -87,7 +87,7 @@ impl Workspace {
                 if selected.active_generation.is_some() && active == Some(ProfileId::new(profile)) {
                     let game = game(&selected.game_key)?;
                     let directory = self
-                        .settings_plugin_dir_for(selected.id, selected.steamapps.as_deref(), game)
+                        .settings_plugin_dir_for(selected.id, selected_steam(&selected), game)
                         .ok_or_else(full_settings_unsupported)?;
                     openable_directory(directory)?
                 } else {

@@ -372,7 +372,7 @@ mod root {
         layout: &GameLayout,
     ) -> Result<Binding, RootError> {
         let binding = bind_pair(selection, layout)?;
-        if !has_marker(&binding.installation, layout)? {
+        if !has_marker(&binding, layout)? {
             return Err(RootError::UnsupportedTarget(
                 UnsupportedReason::Configuration,
             ));
@@ -420,10 +420,15 @@ mod root {
         if current.identity != *installation {
             return SourceMove::Moved;
         }
-        let Some(name) = layout.data.child_name() else {
+        if matches!(layout.data, marduk_core::root_identity::DataRoot::Install) {
             return SourceMove::Unverifiable;
+        }
+        let name = match data_child(&current, layout) {
+            Ok(name) => name,
+            Err(RootError::MissingParent) => return SourceMove::Moved,
+            Err(_) => return SourceMove::Unverifiable,
         };
-        let current_data = match pin_directory(&current, name) {
+        let current_data = match pin_directory(&current, &name) {
             Ok(current_data) => current_data,
             Err(RootError::MissingParent) => return SourceMove::Moved,
             Err(_) => return SourceMove::Unverifiable,
@@ -435,11 +440,20 @@ mod root {
     }
 
     fn bind_pair(location: &Path, layout: &GameLayout) -> Result<Binding, RootError> {
+        layout.validate()?;
         let mut ancestors = open_selection(location, false)?;
         let installation = ancestors.pop().expect("volume root is pinned");
         let unsupported = RootError::UnsupportedTarget(UnsupportedReason::Configuration);
-        let name = layout.data.child_name().ok_or(unsupported)?;
-        let data = pin_directory(&installation, name).map_err(|_| unsupported)?;
+        let data = match layout.data {
+            marduk_core::root_identity::DataRoot::Install => reopen_root(&installation)?,
+            marduk_core::root_identity::DataRoot::Child(name) => {
+                pin_directory(&installation, name).map_err(|_| unsupported)?
+            }
+            marduk_core::root_identity::DataRoot::Alternatives(_) => {
+                let name = data_child(&installation, layout)?;
+                pin_directory(&installation, &name).map_err(|_| unsupported)?
+            }
+        };
         Ok(Binding {
             ancestors,
             installation,
@@ -820,6 +834,54 @@ mod root {
         }
         check_locator(parent)?;
         Ok(file)
+    }
+
+    fn reopen_root(root: &RootDir) -> Result<RootDir, RootError> {
+        Ok(RootDir {
+            file: root.file.try_clone().map_err(|_| RootError::Io)?,
+            final_path: root.final_path.clone(),
+            volume: root.volume,
+            identity: root.identity.clone(),
+        })
+    }
+
+    /// The single declared child spelling for a nested or alternatives layout.
+    ///
+    /// Every declared alternative is matched against the directory's listed
+    /// entries. Zero matches is a layout refusal; more than one entry is
+    /// ambiguous even when the spellings differ only by case.
+    fn data_child(installation: &RootDir, layout: &GameLayout) -> Result<String, RootError> {
+        use marduk_core::root_identity::DataRoot;
+
+        match layout.data {
+            DataRoot::Child(name) => {
+                let entry =
+                    leaf_match(&installation.file, name)?.ok_or(RootError::MissingParent)?;
+                Ok(entry.name)
+            }
+            DataRoot::Alternatives(names) => {
+                let entries = read_directory(&installation.file)?;
+                let mut matched: Option<String> = None;
+                for entry in entries {
+                    if !names
+                        .iter()
+                        .any(|declared| entry.name.eq_ignore_ascii_case(declared))
+                    {
+                        continue;
+                    }
+                    if matched.is_some() {
+                        return Err(RootError::AmbiguousName);
+                    }
+                    matched = Some(entry.name);
+                }
+                matched.ok_or(RootError::UnsupportedTarget(
+                    UnsupportedReason::Configuration,
+                ))
+            }
+            DataRoot::Install => Err(RootError::UnsupportedTarget(
+                UnsupportedReason::Configuration,
+            )),
+        }
     }
 
     fn pin_directory(parent: &RootDir, name: &str) -> Result<RootDir, RootError> {
@@ -1203,35 +1265,45 @@ mod root {
         }
     }
 
-    fn has_marker(installation: &RootDir, layout: &GameLayout) -> Result<bool, RootError> {
-        use marduk_core::root_identity::{MarkerGroup, MarkerRoot};
+    fn has_marker(binding: &Binding, layout: &GameLayout) -> Result<bool, RootError> {
+        use marduk_core::root_identity::MarkerRoot;
 
-        let [
-            MarkerGroup {
-                root: MarkerRoot::Install,
-                any_of,
-            },
-        ] = layout.markers
-        else {
+        if layout.markers.is_empty() {
             return Ok(false);
-        };
-        // Name, attributes and reparse state come from the pinned installation
-        // directory enumeration; no game binary is opened.
-        let entries = read_directory(&installation.file)?;
-        for marker in *any_of {
-            if !ordinary_component(marker) {
-                continue;
-            }
-            if entries.iter().any(|entry| {
-                entry.name.eq_ignore_ascii_case(marker)
-                    && entry.attributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)
-                        == 0
-                    && entry.reparse_tag == 0
+        }
+        let mut installation_entries: Option<Vec<DirectoryEntry>> = None;
+        let mut data_entries: Option<Vec<DirectoryEntry>> = None;
+        // Name, attributes and reparse state come from the pinned directory
+        // enumeration; no game binary is opened.
+        for group in layout.markers {
+            let entries = match group.root {
+                MarkerRoot::Install => {
+                    if installation_entries.is_none() {
+                        installation_entries = Some(read_directory(&binding.installation.file)?);
+                    }
+                    installation_entries.as_deref().unwrap_or_default()
+                }
+                MarkerRoot::Data => {
+                    if data_entries.is_none() {
+                        data_entries = Some(read_directory(&binding.data.file)?);
+                    }
+                    data_entries.as_deref().unwrap_or_default()
+                }
+            };
+            if !group.any_of.iter().any(|marker| {
+                ordinary_component(marker)
+                    && entries.iter().any(|entry| {
+                        entry.name.eq_ignore_ascii_case(marker)
+                            && entry.attributes
+                                & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)
+                                == 0
+                            && entry.reparse_tag == 0
+                    })
             }) {
-                return Ok(true);
+                return Ok(false);
             }
         }
-        Ok(false)
+        Ok(true)
     }
 
     fn ordinary_component(name: &str) -> bool {

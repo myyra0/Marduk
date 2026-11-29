@@ -28,7 +28,7 @@ use super::profiles::group_error;
 use super::{
     Code, Detail, PluginEntry, PluginEntryArgs, PluginLive, PluginView, ReasonDto, WireError,
     Workspace, decimal, deploy_error, edit_error, game, hex, import_error, ini_files, io_error,
-    label, root_error,
+    label, root_error, selected_steam,
 };
 
 /// The exact reviewed bytes behind one settings seal. The same values are read
@@ -466,7 +466,7 @@ impl Workspace {
     fn settings_paths_for(
         &self,
         installation_id: u64,
-        steamapps: Option<&Path>,
+        steam: Option<(&Path, u32)>,
         title: &Title,
     ) -> Option<marduk_platform::steam::SettingsPaths> {
         if let Some(paths) = self.proof.settings.get(&installation_id) {
@@ -485,12 +485,8 @@ impl Workspace {
                 return Some(marduk_platform::steam::SettingsPaths { plugins, ini });
             }
         }
-        steamapps.and_then(|steamapps| {
-            marduk_platform::steam::settings_paths(
-                steamapps,
-                title.steam_app_id()?,
-                title.settings_directory(),
-            )
+        steam.and_then(|(steamapps, app_id)| {
+            marduk_platform::steam::settings_paths(steamapps, app_id, title.settings_directory())
         })
     }
 
@@ -499,7 +495,7 @@ impl Workspace {
         selected: &SelectedInstallation,
         title: &Title,
     ) -> Result<marduk_platform::steam::SettingsPaths, WireError> {
-        self.settings_paths_for(selected.id, selected.steamapps.as_deref(), title)
+        self.settings_paths_for(selected.id, selected_steam(selected), title)
             .ok_or_else(full_settings_unsupported)
     }
 
@@ -513,7 +509,7 @@ impl Workspace {
         selected: &SelectedInstallation,
         title: &Title,
     ) -> Result<marduk_platform::steam::SettingsPaths, WireError> {
-        self.settings_paths_for(selected.id, selected.steamapps.as_deref(), title)
+        self.settings_paths_for(selected.id, selected_steam(selected), title)
             .ok_or_else(|| WireError::new(Code::TargetUnavailable))
     }
 
@@ -522,7 +518,7 @@ impl Workspace {
     pub(crate) fn settings_plugin_dir_for(
         &self,
         installation_id: u64,
-        steamapps: Option<&Path>,
+        steam: Option<(&Path, u32)>,
         title: &Title,
     ) -> Option<PathBuf> {
         if let Some(paths) = self.proof.settings.get(&installation_id) {
@@ -534,10 +530,10 @@ impl Workspace {
                 .find(|(name, _)| name == "PluginSettings")
                 .map(|(_, path)| path.clone());
         }
-        steamapps.and_then(|steamapps| {
+        steam.and_then(|(steamapps, app_id)| {
             marduk_platform::steam::plugin_settings_path(
                 steamapps,
-                title.steam_app_id()?,
+                app_id,
                 title.settings_directory(),
             )
         })
@@ -565,9 +561,11 @@ impl Workspace {
             let Ok(definition) = game(&record.game_key) else {
                 continue;
             };
-            let Some(other) =
-                self.settings_paths_for(record.id, record.steamapps.as_deref(), definition)
-            else {
+            let Some(other) = self.settings_paths_for(
+                record.id,
+                record.steamapps.as_deref().zip(record.steam_app_id),
+                definition,
+            ) else {
                 continue;
             };
             let other_plugins = marduk_platform::effects::directory_identity(&other.plugins).ok();
@@ -802,7 +800,7 @@ impl Workspace {
         let game = game(&selected.game_key)?;
         let (at, profile) = self.plugin_rows(&selected, profile_id)?;
         let directory = self
-            .settings_plugin_dir_for(selected.id, selected.steamapps.as_deref(), game)
+            .settings_plugin_dir_for(selected.id, selected_steam(&selected), game)
             .ok_or_else(full_settings_unsupported)?;
         let plugin_name =
             plugin_file(game).ok_or_else(|| WireError::new(Code::UnsupportedTarget))?;

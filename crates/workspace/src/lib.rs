@@ -317,11 +317,13 @@ fn game(key: &str) -> Result<&'static Title, WireError> {
     titles::title(key).map_err(|_| WireError::new(Code::TargetUnavailable))
 }
 
-/// The Steam identity a registered title declares. A title without one has no
-/// Steam scan, settings or save route.
-pub(crate) fn steam_app_id(game: &Title) -> Result<u32, WireError> {
-    game.steam_app_id()
-        .ok_or_else(|| WireError::new(Code::TargetUnavailable))
+/// The registered Steam pair: the library that admitted this installation and
+/// the app id its manifest carried. An existing registration never substitutes
+/// the title's first declared id.
+pub(crate) fn selected_steam(
+    selected: &marduk_storage::operation_journal::SelectedInstallation,
+) -> Option<(&Path, u32)> {
+    selected.steamapps.as_deref().zip(selected.steam_app_id)
 }
 
 /// The reviewed INI names of the file-settings route, empty for any other

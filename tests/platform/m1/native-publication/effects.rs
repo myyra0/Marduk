@@ -11,7 +11,9 @@ use marduk_core::recovery::{
     Artifact, BackupSlot, BarrierOutcome, CopyEffects, EffectOutcome, Observation, PreImage,
     PreparedStep, StepDirection, StepOutput, StepSpec, matches_post,
 };
-use marduk_core::root_identity::{Fingerprint, GameLayout, RootError};
+use marduk_core::root_identity::{
+    DataRoot, Fingerprint, GameLayout, MarkerGroup, MarkerRoot, RootError,
+};
 use marduk_core::targets::{RelativePath, RootRole, TargetFile};
 use marduk_platform::native_proof::{Checkpoint, Fault, ProofSession};
 use marduk_platform::{bind_installation, observe_target, resolve_existing_parent};
@@ -19,8 +21,11 @@ use marduk_platform::{bind_installation, observe_target, resolve_existing_parent
 use scratch::{Worker, pause, scratch};
 
 const LAYOUT: GameLayout = GameLayout {
-    data: "Data",
-    markers: &["fixture.marker"],
+    data: DataRoot::Child("Data"),
+    markers: &[MarkerGroup {
+        root: MarkerRoot::Install,
+        any_of: &["fixture.marker"],
+    }],
 };
 const WINNER: &str = "textures/winner.dds";
 const NEW: &str = "textures/new.dds";
