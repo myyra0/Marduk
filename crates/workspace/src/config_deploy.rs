@@ -794,6 +794,10 @@ impl Workspace {
         self.config_apply(preview.write)
     }
 
+    pub fn config_restore(&mut self, _installation_id: u64) -> Result<(), ConfigError> {
+        Err(refused(Code::NoActiveDeployment))
+    }
+
     pub fn config_preview(
         &self,
         request: ConfigPreviewRequest,

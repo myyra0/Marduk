@@ -81,6 +81,8 @@ pub use previews::{
     IMAGE_PREVIEW_MAX_DIMENSION, IMAGE_PREVIEW_MAX_PIXELS, IMAGE_PREVIEW_SOURCE_BYTES,
     TEXT_PREVIEW_BYTES,
 };
+#[doc(hidden)]
+pub use proof::ConfigWritePoint;
 pub use selection::{Purpose, Selection, SelectionId};
 use selection::{SelectionStore, Source};
 pub use settings::{

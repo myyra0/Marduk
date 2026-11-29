@@ -95,6 +95,34 @@ pub struct ConfigBinding {
     pub parent_identity: RootIdentity,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ConfigDocumentEvidence {
+    pub identity: NativeIdentity,
+    pub len: u64,
+    pub sha256: [u8; 32],
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ConfigWriteState {
+    Pending,
+    Confirmed,
+    NotApplied,
+    Restored,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ConfigWriteRecord {
+    pub id: u64,
+    pub installation_id: u64,
+    pub destination: PathBuf,
+    pub parent_identity: RootIdentity,
+    pub original: Option<ConfigDocumentEvidence>,
+    pub output: ConfigDocumentEvidence,
+    /// On Linux, the recorded exchange sibling receives the original inode.
+    pub retained_path: Option<PathBuf>,
+    pub state: ConfigWriteState,
+}
+
 /// Game key used by the path-only selection shape. A scanned registration
 /// passes its verified key through the metadata call instead.
 const DEFAULT_GAME_KEY: &str = "skyrim_se";
@@ -410,6 +438,14 @@ impl OperationJournal {
         let binding = read_config_binding(&read, sql_id(installation_id)?)?;
         read.commit().map_err(|_| DeployError::Io)?;
         Ok(binding)
+    }
+
+    /// Read an installation's config write records in increasing ID order.
+    pub fn config_writes(
+        &mut self,
+        _installation_id: u64,
+    ) -> Result<Vec<ConfigWriteRecord>, DeployError> {
+        Ok(Vec::new())
     }
 
     /// Replace one installation's config association after comparing the

@@ -14,6 +14,15 @@ use marduk_core::ids::ProfileRevision;
 use crate::wire::{InstallationScan, Operation, Preview, RestoreResult, WireError};
 use crate::{GameTarget, Workspace};
 
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ConfigWritePoint {
+    /// The pending record is committed and output staged; the destination is unchanged.
+    BeforePublish,
+    /// The checked exchange has published and retained the pre-image; no ACK yet.
+    BeforeAck,
+}
+
 /// Synthetic inputs the proof lane supplies instead of the live user profile.
 pub(crate) struct ProofHooks {
     pub(crate) settings_roles: Option<Vec<(String, PathBuf)>>,
@@ -94,6 +103,13 @@ impl<'a> Proof<'a> {
 }
 
 impl Proof<'_> {
+    pub fn set_config_write_hook(
+        &mut self,
+        _point: ConfigWritePoint,
+        _hook: fn() -> std::io::Result<()>,
+    ) {
+    }
+
     /// Synthetic scan with explicit client roots.
     pub fn scan_installations(
         &mut self,
