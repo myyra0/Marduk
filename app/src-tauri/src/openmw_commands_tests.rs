@@ -276,6 +276,32 @@ fn changing_selected_installation_refuses_a_reviewed_projection() {
     assert_eq!(fs::read(config).unwrap(), ORIGINAL);
 }
 
+#[test]
+fn a_review_survives_an_installation_round_trip_only_with_the_same_generation() {
+    let f = Fixture::new();
+    let (installation, profile) = f.seed(&f.morrowind(), GAME);
+    let config = f.config();
+    f.seed_binding(&installation, &config);
+    let plan = ok(f.state.openmw_project_preview(&installation, &profile)).plan_id;
+
+    let second = f.dir.path().join("Another Morrowind");
+    fs::create_dir_all(second.join("Data Files")).unwrap();
+    fs::write(second.join("Morrowind.exe"), b"inert marker").unwrap();
+    f.seed(&second, GAME);
+    let selected: WorkspaceStatus = ok(f
+        .state
+        .dispatch(Request::select_installation(&installation)));
+    assert_eq!(selected.installation.unwrap().id, installation);
+
+    // The id matches the reviewed one again, but the selection changed twice.
+    refusal(f.state.openmw_project_apply(&plan), Code::StalePlan);
+    assert_eq!(fs::read(&config).unwrap(), ORIGINAL);
+
+    // A review from the current generation still applies.
+    let plan = ok(f.state.openmw_project_preview(&installation, &profile)).plan_id;
+    ok(f.state.openmw_project_apply(&plan));
+}
+
 #[cfg(target_os = "linux")]
 fn fake_program(path: &Path, bytes: &[u8]) {
     use std::os::unix::fs::PermissionsExt;

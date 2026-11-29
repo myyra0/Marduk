@@ -10,6 +10,7 @@ Progress and rulings only. Proof lives in the contracts and frozen tests.
 | OpenMW reviewed launch | Accepted at `eda7130` (Sol final) | `299809d`; `m3_openmw_launch` `138e33b4…`; `m3_openmw_launch_safety` | Sol oracle; DeepSeek implementation/fixes; Sol final | launch 5, safety 3, route 5; exact documented argv, effective-user execute check, direct execve/CreateProcessW, no shell, no zombies |
 | OpenMW bound-only projection | Accepted at `b72c49e` (Sol final) | `m3_openmw_project` `9273ca97…`; `m3_openmw_project_safety` `1d2d5cf6…` | DeepSeek implementation; Sol ruling | project 4, safety 6, route 5, route-safety 6, config 6; unbound path removed; fixtures migrated with assertions unchanged |
 | OpenMW native engine launch | Oracle frozen; implementation pending | `m3_openmw_launch` `138e33b4…` and API skeleton | `openai/gpt-6.2-sol#high` oracle | Launch 5 assertion-red; route 5 and project 6 green; Linux fake only |
+| OpenMW desktop exposure | Implemented; review findings fixed in `fix: scope OpenMW desktop reviews to the live selection` | `openmw_commands_tests.rs` (including the A→B→A generation witness); `SettingsOpenMw.test.tsx`; `SettingsSupport.test.tsx`; `security.test.ts` | DeepSeek V4.1 Flash 1017 (`opencode-go/deepseek-v4.1-flash#high`) | typed Rust suite plus `tsc`, focused Vitest and the full Vitest run |
 
 ## Rulings
 
@@ -25,9 +26,14 @@ Progress and rulings only. Proof lives in the contracts and frozen tests.
 ## Residuals
 
 - No OpenMW discovery, automatic config lookup, launcher/runtime selection, save
-  roots, UI/wire binding, projection or launch, or journal/Restore integration
+  roots, first-run onboarding, CLI operation, or journal/Restore integration
   (D-03). Registration and engine selection are explicit. Native engine launch
   does not track exit status or provide timeout/Stop.
+- The desktop pickers use the locked dialog plugin, which reports Cancel when
+  its Linux or Windows backend cannot represent a selected non-UTF-8 name; such
+  a name can appear cancelled before Marduk receives a path. A path that does
+  arrive is kept losslessly, and a failed conversion is a typed `InvalidPath`.
 - Windows protection/DACL publication and native OpenMW behaviour are unverified;
-  only the Linux suite ran.
+  only the Linux suite ran, and launch evidence is an inert Linux fake rather
+  than the real engine.
 - RAR support is unrelated to this slice and remains blocked (see D-12).

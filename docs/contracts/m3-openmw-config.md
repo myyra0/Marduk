@@ -1,6 +1,6 @@
 # OpenMW installation route and managed config (Y01)
 
-The low-level writer rewrites one existing `openmw.cfg` from a supplied plan and path. The selected profile projection instead uses an installation's reviewed locations. Binding, projection and native launch have no wire/UI commands and do not integrate with deployment, journal generations or Restore. The retained pre-image is the writer's only recovery artifact; recovery is manual.
+The low-level writer rewrites one existing `openmw.cfg` from a supplied plan and path. The selected profile projection instead uses an installation's reviewed locations. Binding, projection and native launch are reachable from the desktop Settings section described below. They have no CLI/list operation and do not integrate with deployment, journal generations or Restore. The retained pre-image is the writer's only recovery artifact; recovery is manual.
 
 ## Installation route
 
@@ -57,3 +57,13 @@ Preview does not write. The opaque result exposes the emitted counts, native dat
 Preview spawns nothing. The opaque `OpenMwLaunchPreview` binds the installation revision, config path and parent identity, and executable length, SHA-256, native identity and executability. It exposes the exact native argv `[executable, "--replace", "config", "--config", config_directory]` from [OpenMW's profile launch documentation](https://openmw.readthedocs.io/en/stable/reference/modding/paths.html#custom-configuration-directories), the config directory's bound spelling as the working directory, and an empty list of environment overrides. It does not project a profile or bind the config's bytes or file identity: a normal save may replace the document in the reviewed directory.
 
 `Workspace::openmw_launch_apply` consumes the preview and rechecks each bound value and prerequisite. Drift refuses `StalePlan` before spawn. Spawn the reviewed executable directly with those arguments and working directory, inheriting the environment without a shell or batch-file fallback and without waiting for exit. A spawn failure is `Io`; success returns `OpenMwLaunchStarted { pid, started: true }`, which reports spawn, not engine readiness. The recheck detects drift before spawn, not a same-privilege race between recheck and spawn. No timeout, Stop or exit status is provided. The frozen launch witnesses use an inert Linux fake, not the real engine; Windows launch has no runtime evidence in this slice.
+
+## Desktop surface
+
+The Tauri Settings dialog exposes one OpenMW section over the same typed `Workspace` methods: register a folder, bind an existing `openmw.cfg`, write the selected profile projection, and Play a reviewed executable. The renderer receives basename labels, opaque one-use selection ids and opaque plan ids; native paths and previews stay in Rust. Every write and spawn happens only through Apply, and Cancel sends no request.
+
+Each pick and review consumes a typed selection: a handler from another picker and a second use of the same handle are `InvalidRequest`. Bind, project and launch previews record the process-local selection generation at review time. The generation advances on every actual selected-installation change, so an A→B→A round trip refuses a review minted before the trip with `StalePlan` even though the id matches again. A new pick or review flow clears the pending reviews it supersedes.
+
+A typed refusal keeps its stable code and a path-free remedy. The “backup was retained next to openmw.cfg; check before retrying” text is shown only for `OpenMwConfigError::Uncertain` from projection publication; an ordinary `Io` from binding, projection or launching carries action-specific text instead.
+
+Residual: the locked dialog plugin reports cancellation when its Linux or Windows backend cannot represent a selected name, so a non-UTF-8 config or program name can appear as Cancel before Marduk receives a path. A path that does arrive is converted with `FilePath::into_path()`, and a failed conversion is a typed `InvalidPath` rather than a panic. Launch argv and cwd remain lossless for whatever path arrives (hex-encoded when not UTF-8). The desktop section does not provide first-run onboarding, CLI operations, save roots, journal/Restore integration, native Windows runtime evidence or a real-engine run; the only launch evidence is the inert Linux fake.

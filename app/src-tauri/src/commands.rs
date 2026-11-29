@@ -147,12 +147,24 @@ impl DesktopState {
         let Some(workspace) = guard.as_mut() else {
             return Envelope::error(WireError::new(Code::Storage));
         };
-        match run(workspace) {
+        let outcome = run(workspace);
+        // A command such as setup or select_installation may have changed the
+        // selected installation; review applies must then refuse even if the
+        // old installation is selected again later.
+        self.observe_openmw_selection(workspace);
+        match outcome {
             Envelope::Ok { result } => match serde_json::from_value::<T>(result) {
                 Ok(dto) => Envelope::ok(dto),
                 Err(_) => Envelope::error(WireError::new(Code::Storage)),
             },
             Envelope::Error { error } => Envelope::error(error),
+        }
+    }
+
+    fn observe_openmw_selection(&self, workspace: &mut Workspace) {
+        let selection = selected_openmw_scope(workspace);
+        if let Ok(mut reviews) = self.openmw_reviews.lock() {
+            reviews.observe(selection);
         }
     }
 
@@ -945,12 +957,14 @@ pub struct OpenMwStartedDto {
 struct OpenMwBindPlan {
     plan_id: String,
     installation_id: u64,
+    generation: u64,
     review: OpenMwConfigBindPreview,
 }
 
 struct OpenMwProjectPlan {
     plan_id: String,
     installation_id: u64,
+    generation: u64,
     review: OpenMwConfigProjectPreview,
     counts: OpenMwCountsDto,
 }
@@ -958,14 +972,22 @@ struct OpenMwProjectPlan {
 struct OpenMwLaunchPlan {
     plan_id: String,
     installation_id: u64,
+    generation: u64,
     review: OpenMwLaunchPreview,
 }
 
 /// The process-local OpenMW reviews. One slot per kind bounds memory: a new
 /// preview replaces an unconsumed one of the same kind.
+///
+/// `generation` advances on each actual selection change (including an A→B→A
+/// round trip), and every plan records the generation current at preview time.
+/// An apply from a different generation is `StalePlan` even when the selected
+/// installation id matches again.
 #[derive(Default)]
 struct OpenMwReviews {
     next: u64,
+    selection: Option<u64>,
+    generation: u64,
     bind: Option<OpenMwBindPlan>,
     project: Option<OpenMwProjectPlan>,
     launch: Option<OpenMwLaunchPlan>,
@@ -977,11 +999,19 @@ impl OpenMwReviews {
         self.next.to_string()
     }
 
+    fn observe(&mut self, selection: Option<u64>) {
+        if self.selection != selection {
+            self.selection = selection;
+            self.generation += 1;
+        }
+    }
+
     fn push_bind(&mut self, installation_id: u64, review: OpenMwConfigBindPreview) -> String {
         let plan_id = self.mint();
         self.bind = Some(OpenMwBindPlan {
             plan_id: plan_id.clone(),
             installation_id,
+            generation: self.generation,
             review,
         });
         plan_id
@@ -997,6 +1027,7 @@ impl OpenMwReviews {
         self.project = Some(OpenMwProjectPlan {
             plan_id: plan_id.clone(),
             installation_id,
+            generation: self.generation,
             review,
             counts,
         });
@@ -1008,6 +1039,7 @@ impl OpenMwReviews {
         self.launch = Some(OpenMwLaunchPlan {
             plan_id: plan_id.clone(),
             installation_id,
+            generation: self.generation,
             review,
         });
         plan_id
@@ -1079,6 +1111,16 @@ fn selected_openmw(workspace: &mut Workspace) -> Result<u64, WireError> {
         .openmw_scope()?
         .installation_id
         .ok_or_else(|| WireError::new(Code::StalePlan))
+}
+
+/// The selected installation identity, or `None` when the selection is not an
+/// OpenMW installation. Used only to advance the process-local review
+/// generation; a scope read failure leaves the previous generation in place.
+fn selected_openmw_scope(workspace: &mut Workspace) -> Option<u64> {
+    workspace
+        .openmw_scope()
+        .ok()
+        .and_then(|scope| scope.installation_id)
 }
 
 fn parse_openmw_id(value: &str) -> Result<u64, WireError> {
@@ -1157,7 +1199,12 @@ impl DesktopState {
             Ok(reviews) => reviews,
             Err(_) => return Envelope::error(WireError::new(Code::Storage)),
         };
-        match run(workspace, &mut reviews) {
+        // Bring the generation up to date before the closure mints a plan, and
+        // again afterwards so a registration's selection change is recorded.
+        reviews.observe(selected_openmw_scope(workspace));
+        let outcome = run(workspace, &mut reviews);
+        reviews.observe(selected_openmw_scope(workspace));
+        match outcome {
             Ok(result) => Envelope::ok(result),
             Err(error) => Envelope::error(error),
         }
@@ -1222,7 +1269,9 @@ impl DesktopState {
     fn openmw_bind_apply(&self, plan_id: &str) -> Envelope<()> {
         self.openmw(|workspace, reviews| {
             let plan = reviews.take_bind(plan_id)?;
-            if selected_openmw(workspace)? != plan.installation_id {
+            if plan.generation != reviews.generation
+                || selected_openmw(workspace)? != plan.installation_id
+            {
                 return Err(WireError::new(Code::StalePlan));
             }
             workspace
@@ -1265,7 +1314,9 @@ impl DesktopState {
     fn openmw_project_apply(&self, plan_id: &str) -> Envelope<OpenMwCountsDto> {
         self.openmw(|workspace, reviews| {
             let plan = reviews.take_project(plan_id)?;
-            if selected_openmw(workspace)? != plan.installation_id {
+            if plan.generation != reviews.generation
+                || selected_openmw(workspace)? != plan.installation_id
+            {
                 return Err(WireError::new(Code::StalePlan));
             }
             workspace
@@ -1315,7 +1366,9 @@ impl DesktopState {
     fn openmw_launch_apply(&self, plan_id: &str) -> Envelope<OpenMwStartedDto> {
         self.openmw(|workspace, reviews| {
             let plan = reviews.take_launch(plan_id)?;
-            if selected_openmw(workspace)? != plan.installation_id {
+            if plan.generation != reviews.generation
+                || selected_openmw(workspace)? != plan.installation_id
+            {
                 return Err(WireError::new(Code::StalePlan));
             }
             let started = workspace

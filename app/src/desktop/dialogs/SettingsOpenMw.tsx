@@ -12,20 +12,37 @@ import type {
 
 type Notice = { tone: 'status' | 'alert'; text: string };
 
+const UNCERTAIN_WRITE =
+  'could not confirm the write; a backup was retained next to openmw.cfg; check before retrying';
+
 const REFUSAL_REMEDIES: Record<string, string> = {
   StalePlan: 'review the change again; nothing was applied',
   MissingPrerequisite: 'choose the installation and openmw.cfg again, then retry',
   TargetUnavailable: 'check that the installation and openmw.cfg still exist, then retry',
   UnsupportedTarget: 'choose a supported OpenMW target',
   InvalidRequest: 'choose the value again with the native picker',
-  Io: 'could not confirm the write; a backup is next to openmw.cfg, so check before retrying',
 };
 
-/** Typed refusal with a path-free remedy; the stable code stays visible. */
+const IO_REMEDIES: Record<string, string> = {
+  'bind openmw.cfg': 'the config binding was not changed',
+  'write profile config': 'the profile config was not confirmed written',
+  'launch OpenMW': 'OpenMW was not started',
+};
+
+/**
+ * Typed refusal with a path-free remedy; the stable code stays visible. The
+ * backup warning belongs only to the uncertain-publication message; an
+ * ordinary `Io` from binding, projecting or launching kept the previous state.
+ */
 function refusal(error: unknown, action: string): string {
   if (error instanceof WorkspaceRequestError) {
     const code = error.code ?? 'Error';
-    const remedy = REFUSAL_REMEDIES[code] ?? error.backendMessage ?? error.message;
+    const remedy =
+      code !== 'Io'
+        ? REFUSAL_REMEDIES[code] ?? error.backendMessage ?? error.message
+        : error.backendMessage === UNCERTAIN_WRITE
+          ? UNCERTAIN_WRITE
+          : IO_REMEDIES[action] ?? 'the operation could not be completed';
     return `${action}: ${code} — ${remedy}`;
   }
   return `${action}: ${error instanceof Error ? error.message : 'no result was received.'}`;
@@ -41,7 +58,7 @@ function countsLine(label: string, value: number): string {
  * started until Apply, and a Cancel sends no request.
  */
 export function OpenMwSettings({ activeInstallationId }: { activeInstallationId: string }) {
-  const { api } = useWorkspace();
+  const { api, mutate } = useWorkspace();
   const [status, setStatus] = useState<OpenMwStatus | null>(null);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<Notice | null>(null);
@@ -111,6 +128,7 @@ export function OpenMwSettings({ activeInstallationId }: { activeInstallationId:
     }
     setBusy(true);
     setNotice(null);
+    clearReviews();
     try {
       const selection = await pick();
       if (selection === null) {
@@ -137,18 +155,31 @@ export function OpenMwSettings({ activeInstallationId }: { activeInstallationId:
       });
       return;
     }
+    let failure: unknown = null;
     setBusy(true);
-    try {
-      await register(registration.selectionId);
-      setRegistration(null);
-      setNotice({ tone: 'status', text: 'Registered Morrowind (OpenMW).' });
-      await refreshStatus();
-    } catch (error) {
-      setRegistration(null);
-      setNotice({ tone: 'alert', text: refusal(error, 'register OpenMW installation') });
-    } finally {
-      setBusy(false);
+    // Mutating through the provider replaces the workspace data, so the
+    // Games tab lists the new installation immediately.
+    const next = await mutate(async () => {
+      try {
+        await register(registration.selectionId);
+      } catch (error) {
+        failure = error;
+        throw error;
+      }
+      return api.load();
+    });
+    setBusy(false);
+    setRegistration(null);
+    if (failure !== null) {
+      setNotice({ tone: 'alert', text: refusal(failure, 'register OpenMW installation') });
+      return;
     }
+    if (next === null) {
+      return;
+    }
+    clearReviews();
+    setNotice({ tone: 'status', text: 'Registered Morrowind (OpenMW).' });
+    await refreshStatus();
   }
 
   async function pickConfig(): Promise<void> {
@@ -167,6 +198,8 @@ export function OpenMwSettings({ activeInstallationId }: { activeInstallationId:
     setBusy(true);
     setNotice(null);
     setBinding(null);
+    setProjection(null);
+    setLaunch(null);
     try {
       const selection = await pick();
       if (selection === null) {
@@ -197,6 +230,8 @@ export function OpenMwSettings({ activeInstallationId }: { activeInstallationId:
     try {
       await apply(binding.planId);
       setBinding(null);
+      setProjection(null);
+      setLaunch(null);
       setNotice({ tone: 'status', text: 'Bound openmw.cfg.' });
       await refreshStatus();
     } catch (error) {
@@ -222,6 +257,7 @@ export function OpenMwSettings({ activeInstallationId }: { activeInstallationId:
     setBusy(true);
     setNotice(null);
     setProjection(null);
+    setLaunch(null);
     try {
       setProjection(await preview(installationId, status.profileId));
     } catch (error) {
@@ -267,6 +303,8 @@ export function OpenMwSettings({ activeInstallationId }: { activeInstallationId:
     }
     setBusy(true);
     setNotice(null);
+    setProgram(null);
+    setLaunch(null);
     try {
       const selection = await pick();
       if (selection === null) {
