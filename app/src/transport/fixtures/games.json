@@ -1,0 +1,27 @@
+{
+  "ok": true,
+  "result": [
+    {
+      "archive": "bsa",
+      "availability": "not_evaluated",
+      "deploy": "files",
+      "displayName": "Skyrim Special Edition",
+      "key": "skyrim_se",
+      "launch": "in_root",
+      "plugin": "plugins_txt",
+      "save": "documents",
+      "settings": "ini"
+    },
+    {
+      "archive": "bsa",
+      "availability": "not_evaluated",
+      "deploy": "config",
+      "displayName": "Morrowind (OpenMW)",
+      "key": "morrowind_openmw",
+      "launch": "external_program",
+      "plugin": "content_list",
+      "save": "none",
+      "settings": "config_file"
+    }
+  ]
+}

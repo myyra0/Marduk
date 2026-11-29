@@ -102,6 +102,16 @@ impl Proof<'_> {
         self.workspace.scan_installations_at(client_roots)
     }
 
+    /// Synthetic scan for one selected title.
+    pub fn scan_installations_for(
+        &mut self,
+        game_key: &str,
+        client_roots: &[PathBuf],
+    ) -> Result<InstallationScan, WireError> {
+        self.workspace
+            .scan_installations_for(game_key, client_roots)
+    }
+
     /// Proof-lane preview that bypasses the client availability gate.
     ///
     /// Client deploy and restore are available where the record proves the

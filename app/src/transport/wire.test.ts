@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import errorInvalidPath from './fixtures/error-invalid-path.json';
 import errorLimit from './fixtures/error-limit.json';
 import errorStalePlan from './fixtures/error-stale-plan.json';
+import gamesFixture from './fixtures/games.json';
 import installationScanFixture from './fixtures/installation-scan.json';
 import installationsFixture from './fixtures/installations.json';
 import operationFixture from './fixtures/operation.json';
@@ -391,32 +392,9 @@ describe('Rust-generated wire fixtures', () => {
 });
 
 describe('game catalogue wire', () => {
-  const catalog = [
-    {
-      key: 'skyrim_se',
-      displayName: 'Skyrim Special Edition',
-      deploy: 'files',
-      launch: 'in_root',
-      plugin: 'plugins_txt',
-      settings: 'ini',
-      save: 'documents',
-      archive: 'bsa',
-      availability: 'not_evaluated',
-    },
-    {
-      key: 'morrowind_openmw',
-      displayName: 'Morrowind (OpenMW)',
-      deploy: 'config',
-      launch: 'external_program',
-      plugin: 'content_list',
-      settings: 'config_file',
-      save: 'none',
-      archive: 'bsa',
-      availability: 'not_evaluated',
-    },
-  ];
+  const catalog = gamesFixture.result;
 
-  it('parses the frozen two-title catalogue golden', () => {
+  it('parses the frozen two-title catalogue fixture', () => {
     expect(parseGameCatalog(catalog)).toEqual(catalog);
     expect(parseGameCapabilities(catalog[0])).toEqual(catalog[0]);
   });

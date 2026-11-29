@@ -16,6 +16,7 @@ import type {
   Preview,
 } from '../transport/wire';
 
+/** Demo-only capability literals. The Rust catalogue fixture is authoritative. */
 const DEMO_GAMES: readonly GameCapabilities[] = [
   {
     key: 'skyrim_se',

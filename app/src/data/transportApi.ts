@@ -1037,8 +1037,8 @@ export function createTransportApi(transport: WorkspaceTransport): TransportWork
       return resultOf(await apply(planId), 'launch OpenMW');
     },
 
-    async pickInstallation() {
-      return resultOf(await transport.pickInstallation(), 'pick installation');
+    async pickInstallation(gameKey?: string) {
+      return resultOf(await transport.pickInstallation(gameKey), 'pick installation');
     },
 
     async pickRelocateDestination() {

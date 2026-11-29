@@ -29,6 +29,15 @@ impl Request {
         }
     }
 
+    /// The desktop route with the title the client selected. The handle stays
+    /// bound to its own title; this key only lets setup refuse a mismatch.
+    pub fn setup_from_selection_for(selection_id: &str, game_key: &str) -> Self {
+        Self {
+            op: Op::Setup,
+            args: json!({ "selectionId": selection_id, "gameKey": game_key }),
+        }
+    }
+
     /// The CLI names a path; the desktop handle route is
     /// [`Self::setup_from_selection`].
     pub fn setup_from_path(game_dir: &str, steam_library: Option<&str>) -> Self {
@@ -52,6 +61,14 @@ impl Request {
 
     pub fn scan_installations() -> Self {
         Self::none(Op::ScanInstallations)
+    }
+
+    /// Scope the read-only Steam scan to one catalogue title.
+    pub fn scan_installations_for(game_key: &str) -> Self {
+        Self {
+            op: Op::ScanInstallations,
+            args: json!({ "gameKey": game_key }),
+        }
     }
 
     pub fn list_installations() -> Self {

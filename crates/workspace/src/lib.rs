@@ -517,10 +517,24 @@ impl Workspace {
         purpose: Purpose,
         path: PathBuf,
     ) -> Result<SelectionId, WireError> {
+        self.remember_selection_for(purpose, None, path)
+    }
+
+    /// Record a picker result against the title the client selected. Omitting
+    /// the key keeps the historical Skyrim default for an ordinary
+    /// installation pick; the OpenMW picker keeps its own title.
+    pub fn remember_selection_for(
+        &mut self,
+        purpose: Purpose,
+        game_key: Option<&str>,
+        path: PathBuf,
+    ) -> Result<SelectionId, WireError> {
         match purpose {
             Purpose::Archive => self.selections.insert_archive(path),
             Purpose::Relocate => Ok(self.selections.insert_relocate(path)),
-            Purpose::Installation => self.remember_installation(DEFAULT_GAME_KEY, purpose, path),
+            Purpose::Installation => {
+                self.remember_installation(game_key.unwrap_or(DEFAULT_GAME_KEY), purpose, path)
+            }
             Purpose::OpenMwInstallation => {
                 self.remember_installation(openmw_desktop::OPENMW_GAME_KEY, purpose, path)
             }
@@ -649,9 +663,10 @@ impl Workspace {
                 json(game_catalog())
             }
             Op::ScanInstallations => {
-                let _: NoArgs = decode(request.args)?;
+                let args: ScanInstallationsArgs = decode(request.args)?;
+                let game_key = args.game_key.as_deref().unwrap_or(DEFAULT_GAME_KEY);
                 let roots = marduk_platform::steam::client_roots();
-                Ok(json(self.scan_installations_at(&roots)?)?)
+                Ok(json(self.scan_installations_for(game_key, &roots)?)?)
             }
             Op::ListInstallations => {
                 let _: NoArgs = decode(request.args)?;
@@ -973,15 +988,24 @@ impl SetupArgs {
                 steam_library,
                 self.game_key.clone(),
             )),
-            // The desktop route already carries its reviewed game key on the
-            // one-use handle; an explicit key or a second library is refused
-            // rather than merged.
-            (None, Some(id)) if steam_library.is_none() && self.game_key.is_none() => {
-                Ok((Selection::Desktop(SelectionId::parse(id)?), None, None))
-            }
+            // The desktop route carries its reviewed game key on the one-use
+            // handle. An explicit key is accepted only to check the caller's
+            // selected title against that handle; setup refuses a mismatch.
+            (None, Some(id)) if steam_library.is_none() => Ok((
+                Selection::Desktop(SelectionId::parse(id)?),
+                None,
+                self.game_key.clone(),
+            )),
             _ => Err(WireError::new(Code::InvalidRequest)),
         }
     }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ScanInstallationsArgs {
+    #[serde(default)]
+    game_key: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -1876,6 +1900,7 @@ mod wire_fixture {
         vec![
             ("status.json", ok(status_fixture())),
             ("snapshot.json", ok(snapshot_fixture())),
+            ("games.json", ok(game_catalog())),
             ("installation-scan.json", ok(installation_scan_fixture())),
             ("installations.json", ok(installations_fixture())),
             ("profile-headers.json", ok(profile_headers_fixture())),

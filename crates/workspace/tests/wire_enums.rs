@@ -9,7 +9,10 @@ use std::fs;
 use std::path::PathBuf;
 
 use marduk_storage::library::QuarantineReason;
-use marduk_workspace::{Code, LimitKindDto, ReasonDto};
+use marduk_workspace::{
+    Code, GameArchiveKind, GameCatalogAvailability, GameDeployKind, GameLaunchKind, GamePluginKind,
+    GameSaveKind, GameSettingsKind, LimitKindDto, ReasonDto,
+};
 use serde_json::{Value, json};
 
 const CODES: [Code; 40] = [
@@ -83,6 +86,45 @@ const QUARANTINE_REASONS: [QuarantineReason; 4] = [
     QuarantineReason::Published,
 ];
 
+const GAME_DEPLOY_KINDS: [GameDeployKind; 3] = [
+    GameDeployKind::Files,
+    GameDeployKind::Config,
+    GameDeployKind::None,
+];
+
+const GAME_LAUNCH_KINDS: [GameLaunchKind; 3] = [
+    GameLaunchKind::InRoot,
+    GameLaunchKind::ExternalProgram,
+    GameLaunchKind::None,
+];
+
+const GAME_PLUGIN_KINDS: [GamePluginKind; 3] = [
+    GamePluginKind::PluginsTxt,
+    GamePluginKind::ContentList,
+    GamePluginKind::None,
+];
+
+const GAME_SETTINGS_KINDS: [GameSettingsKind; 3] = [
+    GameSettingsKind::Ini,
+    GameSettingsKind::ConfigFile,
+    GameSettingsKind::None,
+];
+
+const GAME_SAVE_KINDS: [GameSaveKind; 3] = [
+    GameSaveKind::Documents,
+    GameSaveKind::GameRelative,
+    GameSaveKind::None,
+];
+
+const GAME_ARCHIVE_KINDS: [GameArchiveKind; 3] = [
+    GameArchiveKind::Bsa,
+    GameArchiveKind::BsaBa2,
+    GameArchiveKind::None,
+];
+
+const GAME_CATALOG_AVAILABILITIES: [GameCatalogAvailability; 1] =
+    [GameCatalogAvailability::NotEvaluated];
+
 fn fixture_path() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../../app/src/transport/fixtures/wire-enums.json")
@@ -104,6 +146,16 @@ fn expected() -> Value {
         "quarantineReasons": QUARANTINE_REASONS
             .into_iter()
             .map(|reason| reason.as_str())
+            .collect::<Vec<_>>(),
+        "gameDeployKinds": GAME_DEPLOY_KINDS.into_iter().map(serde_token).collect::<Vec<_>>(),
+        "gameLaunchKinds": GAME_LAUNCH_KINDS.into_iter().map(serde_token).collect::<Vec<_>>(),
+        "gamePluginKinds": GAME_PLUGIN_KINDS.into_iter().map(serde_token).collect::<Vec<_>>(),
+        "gameSettingsKinds": GAME_SETTINGS_KINDS.into_iter().map(serde_token).collect::<Vec<_>>(),
+        "gameSaveKinds": GAME_SAVE_KINDS.into_iter().map(serde_token).collect::<Vec<_>>(),
+        "gameArchiveKinds": GAME_ARCHIVE_KINDS.into_iter().map(serde_token).collect::<Vec<_>>(),
+        "gameCatalogAvailabilities": GAME_CATALOG_AVAILABILITIES
+            .into_iter()
+            .map(serde_token)
             .collect::<Vec<_>>(),
     })
 }

@@ -28,7 +28,7 @@ export type ActionState = {
   deploy: ActionPresentation | null;
   /** Null when the title declares no launch route. */
   play: PlayPresentation | null;
-  /** Null when the title has no plugin format; Saves/Archives follow suit. */
+  /** Null when the title declares no plugin format. */
   plugins: ActionPresentation | null;
   saves: ActionPresentation | null;
   archives: ActionPresentation | null;

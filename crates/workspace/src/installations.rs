@@ -629,6 +629,15 @@ impl Workspace {
         {
             return Err(WireError::new(Code::InvalidRequest));
         }
+        // A handle is bound to the title whose layout proved it. An explicit
+        // client key may only confirm that title; it can never retarget the
+        // handle, and a mismatch registers nothing.
+        if purpose == Purpose::Installation
+            && let (Some(requested), Some(picked)) = (game_key, picked.as_ref())
+            && picked.game_key != requested
+        {
+            return Err(WireError::new(Code::TargetUnavailable));
+        }
         if path.as_os_str().is_empty() {
             return Err(WireError::new(Code::InvalidRequest));
         }
@@ -689,7 +698,16 @@ impl Workspace {
         &mut self,
         client_roots: &[PathBuf],
     ) -> Result<InstallationScan, WireError> {
-        let game = game(DEFAULT_GAME_KEY)?;
+        self.scan_installations_for(DEFAULT_GAME_KEY, client_roots)
+    }
+
+    /// The title-scoped scan. Unknown keys are refused before Steam is read.
+    pub(crate) fn scan_installations_for(
+        &mut self,
+        game_key: &str,
+        client_roots: &[PathBuf],
+    ) -> Result<InstallationScan, WireError> {
+        let game = game(game_key)?;
         let (admitted, issues) =
             scan_steam_installations(client_roots, game.layout(), game.steam_app_ids());
         let mut candidates = Vec::new();

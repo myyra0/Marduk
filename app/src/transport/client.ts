@@ -246,14 +246,14 @@ export type ProgressHandler = (progress: Progress) => void;
 export type ProgressFaultHandler = () => void;
 
 export interface WorkspaceTransport {
-  pickInstallation(): Promise<Envelope<Selection | null>>;
+  pickInstallation(gameKey?: string): Promise<Envelope<Selection | null>>;
   pickZip(): Promise<Envelope<Selection | null>>;
-  setup(selectionId: Id): Promise<Envelope<WorkspaceStatus>>;
+  setup(selectionId: Id, gameKey?: string): Promise<Envelope<WorkspaceStatus>>;
   status(): Promise<Envelope<WorkspaceStatus>>;
   /** The declared catalogue; no selection, installation or path is involved. */
   games?(): Promise<Envelope<GameCapabilities[]>>;
-  /** Read-only Steam scan; candidates carry one-use picker handles. */
-  scanInstallations(): Promise<Envelope<InstallationScan>>;
+  /** Read-only Steam scan scoped to the selected title. */
+  scanInstallations(gameKey?: string): Promise<Envelope<InstallationScan>>;
   listInstallations(): Promise<Envelope<ListedInstallation[]>>;
   selectInstallation(installationId: Id): Promise<Envelope<WorkspaceStatus>>;
   importPreview(
@@ -497,12 +497,27 @@ export function createTauriTransport(
   }
 
   return {
-    pickInstallation: () => request('pick_installation', undefined, parseSelection),
+    pickInstallation: (gameKey) =>
+      request(
+        'pick_installation',
+        gameKey === undefined ? undefined : { gameKey },
+        parseSelection,
+      ),
     pickZip: () => request('pick_zip', undefined, parseSelection),
-    setup: (selectionId) => request('setup', { selectionId }, parseWorkspaceStatus),
+    setup: (selectionId, gameKey) =>
+      request(
+        'setup',
+        gameKey === undefined ? { selectionId } : { selectionId, gameKey },
+        parseWorkspaceStatus,
+      ),
     status: () => request('status', undefined, parseWorkspaceStatus),
     games: () => request('games', undefined, parseGameCatalog),
-    scanInstallations: () => request('scan_installations', undefined, parseInstallationScan),
+    scanInstallations: (gameKey) =>
+      request(
+        'scan_installations',
+        gameKey === undefined ? undefined : { gameKey },
+        parseInstallationScan,
+      ),
     listInstallations: () =>
       request('list_installations', undefined, (value, field) =>
         array(value, field).map((entry, index) =>

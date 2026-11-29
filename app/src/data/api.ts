@@ -149,8 +149,8 @@ export interface WorkspaceApi {
     selectionId?: string,
   ): Promise<OpenMwLaunchReview>;
   openmwLaunchApply?(planId: string): Promise<OpenMwStarted>;
-  /** Choose an existing installation; the handle stays opaque to the renderer. */
-  pickInstallation?(): Promise<Selection | null>;
+  /** Choose an existing installation for the selected title; the handle stays opaque. */
+  pickInstallation?(gameKey?: string): Promise<Selection | null>;
   /** Choose an absent relocation destination; returns a one-use handle or null. */
   pickRelocateDestination?(): Promise<Selection | null>;
   /** Discard one recorded launch by its typed id. */

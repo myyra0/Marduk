@@ -171,11 +171,20 @@ impl DesktopState {
     }
 
     fn remember(&self, purpose: Purpose, path: PathBuf) -> Result<SelectionId, WireError> {
+        self.remember_for(purpose, None, path)
+    }
+
+    fn remember_for(
+        &self,
+        purpose: Purpose,
+        game_key: Option<&str>,
+        path: PathBuf,
+    ) -> Result<SelectionId, WireError> {
         let mut guard = self.open_workspace()?;
         let Some(workspace) = guard.as_mut() else {
             return Err(WireError::new(Code::Storage));
         };
-        workspace.remember_selection(purpose, path)
+        workspace.remember_selection_for(purpose, game_key, path)
     }
 
     /// Keep the picked engine for later Play presses. A file that cannot be
@@ -190,15 +199,23 @@ impl DesktopState {
 // Workspace commands are async so the single workspace mutex and its disk I/O
 // run on Tauri's async runtime, never on the main thread that owns the window.
 #[tauri::command]
-pub async fn pick_installation(app: AppHandle) -> Envelope<Option<SelectionDto>> {
+pub async fn pick_installation(
+    app: AppHandle,
+    game_key: Option<String>,
+) -> Envelope<Option<SelectionDto>> {
     let picked = pick(&app, Purpose::Installation).await;
-    finish_pick(&app, Purpose::Installation, picked)
+    finish_pick(
+        &app,
+        Purpose::Installation,
+        game_key.as_deref(),
+        picked,
+    )
 }
 
 #[tauri::command]
 pub async fn pick_zip(app: AppHandle) -> Envelope<Option<SelectionDto>> {
     let picked = pick(&app, Purpose::Archive).await;
-    finish_pick(&app, Purpose::Archive, picked)
+    finish_pick(&app, Purpose::Archive, None, picked)
 }
 
 /// Choose a directory that does not exist yet for a relocation. An existing
@@ -218,7 +235,7 @@ pub async fn pick_relocate_destination(
         return Envelope::error(WireError::new(Code::InvalidPath));
     }
     match path.try_exists() {
-        Ok(false) => finish_pick(&app, Purpose::Relocate, Picked::Path(path)),
+        Ok(false) => finish_pick(&app, Purpose::Relocate, None, Picked::Path(path)),
         Ok(true) => Envelope::error(WireError::new(Code::TargetCollision)),
         Err(_) => Envelope::error(WireError::new(Code::InvalidPath)),
     }
@@ -276,8 +293,17 @@ pub fn game_reconfigure_apply(
 }
 
 #[tauri::command(async)]
-pub fn setup(selection_id: String, state: State<'_, DesktopState>) -> Envelope<WorkspaceStatus> {
-    state.dispatch(Request::setup_from_selection(&selection_id))
+pub fn setup(
+    selection_id: String,
+    game_key: Option<String>,
+    state: State<'_, DesktopState>,
+) -> Envelope<WorkspaceStatus> {
+    match game_key.as_deref() {
+        Some(game_key) => {
+            state.dispatch(Request::setup_from_selection_for(&selection_id, game_key))
+        }
+        None => state.dispatch(Request::setup_from_selection(&selection_id)),
+    }
 }
 
 #[tauri::command(async)]
@@ -295,8 +321,14 @@ pub fn games() -> Envelope<Vec<GameCapabilities>> {
 /// Read Steam's observations and mint one-use handles for the candidates.
 /// Nothing is registered or selected.
 #[tauri::command(async)]
-pub fn scan_installations(state: State<'_, DesktopState>) -> Envelope<InstallationScan> {
-    state.dispatch(Request::scan_installations())
+pub fn scan_installations(
+    game_key: Option<String>,
+    state: State<'_, DesktopState>,
+) -> Envelope<InstallationScan> {
+    match game_key.as_deref() {
+        Some(game_key) => state.dispatch(Request::scan_installations_for(game_key)),
+        None => state.dispatch(Request::scan_installations()),
+    }
 }
 
 #[tauri::command(async)]
@@ -1542,7 +1574,7 @@ async fn pick(app: &AppHandle, purpose: Purpose) -> Picked {
         Purpose::Installation => {
             app.dialog()
                 .file()
-                .set_title("Choose the Skyrim SE installation folder")
+                .set_title("Choose the game installation folder")
                 .pick_folder(move |selected| {
                     let _ = sender.send(selected);
                 });
@@ -1638,6 +1670,7 @@ async fn await_native(receiver: mpsc::Receiver<Option<FilePath>>) -> Picked {
 fn finish_pick(
     app: &AppHandle,
     purpose: Purpose,
+    game_key: Option<&str>,
     picked: Picked,
 ) -> Envelope<Option<SelectionDto>> {
     let path = match picked {
@@ -1647,7 +1680,7 @@ fn finish_pick(
     };
     let label = label(&path);
     let state = app.state::<DesktopState>();
-    match state.remember(purpose, path) {
+    match state.remember_for(purpose, game_key, path) {
         Ok(selection_id) => Envelope::ok(Some(SelectionDto {
             selection_id: selection_id.to_string(),
             label,

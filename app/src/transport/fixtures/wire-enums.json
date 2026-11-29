@@ -41,6 +41,39 @@
     "ProfileLocked",
     "ProfileInUse"
   ],
+  "gameArchiveKinds": [
+    "bsa",
+    "bsa_ba2",
+    "none"
+  ],
+  "gameCatalogAvailabilities": [
+    "not_evaluated"
+  ],
+  "gameDeployKinds": [
+    "files",
+    "config",
+    "none"
+  ],
+  "gameLaunchKinds": [
+    "in_root",
+    "external_program",
+    "none"
+  ],
+  "gamePluginKinds": [
+    "plugins_txt",
+    "content_list",
+    "none"
+  ],
+  "gameSaveKinds": [
+    "documents",
+    "game_relative",
+    "none"
+  ],
+  "gameSettingsKinds": [
+    "ini",
+    "config_file",
+    "none"
+  ],
   "limitKinds": [
     "ArchiveBytes",
     "DirectoryBytes",
