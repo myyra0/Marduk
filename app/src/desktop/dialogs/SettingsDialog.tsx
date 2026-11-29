@@ -14,6 +14,7 @@ import type {
   SupportSnapshot,
 } from '../../transport/wire';
 import { Modal } from '../../ui/Modal';
+import { OpenMwSettings } from './SettingsOpenMw';
 
 export type SettingsSection =
   | 'appearance'
@@ -928,7 +929,11 @@ export function SettingsDialog({
             </>
           )}
 
-          {section === 'openmw' && <Fieldset legend="OpenMW">{null}</Fieldset>}
+          {section === 'openmw' && (
+            <Fieldset legend="OpenMW">
+              <OpenMwSettings activeInstallationId={data.activeInstallationId} />
+            </Fieldset>
+          )}
 
           {section === 'about' && (
             <>

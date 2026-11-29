@@ -59,6 +59,12 @@ impl OpenMwConfigBindPreview {
     pub fn destination(&self) -> &Path {
         &self.destination
     }
+
+    /// The reviewed document length, read from the token the review already
+    /// holds. No second filesystem observation is made.
+    pub fn bytes(&self) -> u64 {
+        self.token.len
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

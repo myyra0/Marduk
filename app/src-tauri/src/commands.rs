@@ -11,6 +11,9 @@ use marduk_workspace::{
     LaunchDiscard, LaunchIntent, LaunchRecord, ListedInstallation, Opened, Operation, PluginView,
     Prepared, Preview, ProfileHeader, ProfileTransferApplyRequest, ProfileTransferOutcome,
     ProfileTransferPreview, ProfileTransferPreviewRequest, ProfileView, Progress, Purpose,
+    OpenMwConfigBindPreview, OpenMwConfigBindRequest, OpenMwConfigBoundProjectRequest,
+    OpenMwConfigCounts, OpenMwConfigError, OpenMwConfigProjectPreview, OpenMwLaunchPreview,
+    OpenMwLaunchRequest,
     ReconfigurePreview, ReconfigureResult, RemovedProfile, Request, RestoreResult,
     SaveChangeApplied, SaveChangeApplyRequest,
     SaveChangePreview, SaveChangePreviewRequest, SaveEntriesRequest, SaveEntriesView,
@@ -23,7 +26,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tauri::ipc::Channel;
 use tauri::{AppHandle, Manager, State};
-use tauri_plugin_dialog::DialogExt;
+use tauri_plugin_dialog::{DialogExt, FilePath};
 
 /// Shared desktop state. The catalog root is resolved once by
 /// `marduk_workspace::app_data_root()`; no client input can change it.
@@ -36,6 +39,9 @@ pub struct DesktopState {
     /// The one destination returned by the support export picker. A preview
     /// accepts only this exact spelling and consumes it.
     support_export_destination: Mutex<Option<String>>,
+    /// Opaque OpenMW reviews. Always locked while the workspace guard is held,
+    /// so a preview and its apply cannot interleave.
+    openmw_reviews: Mutex<OpenMwReviews>,
 }
 
 /// The renderer-visible selection. The path stays in Rust.
@@ -68,6 +74,7 @@ impl DesktopState {
             usvfs_artifacts,
             workspace: Mutex::new(None),
             support_export_destination: Mutex::new(None),
+            openmw_reviews: Mutex::new(OpenMwReviews::default()),
         }
     }
 
@@ -878,6 +885,16 @@ enum OpenMwPick {
     Program,
 }
 
+impl OpenMwPick {
+    fn purpose(self) -> Purpose {
+        match self {
+            Self::Installation => Purpose::OpenMwInstallation,
+            Self::Config => Purpose::OpenMwConfig,
+            Self::Program => Purpose::OpenMwProgram,
+        }
+    }
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OpenMwStatusDto {
@@ -894,7 +911,7 @@ pub struct OpenMwBindReviewDto {
     bytes: u64,
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Copy, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OpenMwCountsDto {
     data: usize,
@@ -924,65 +941,427 @@ pub struct OpenMwStartedDto {
     pid: u32,
 }
 
-fn openmw_stub<T>() -> Envelope<T> {
-    Envelope::error(WireError::new(Code::UnsupportedTarget))
+/// One reviewed config binding, held until Apply or replacement.
+struct OpenMwBindPlan {
+    plan_id: String,
+    installation_id: u64,
+    review: OpenMwConfigBindPreview,
+}
+
+struct OpenMwProjectPlan {
+    plan_id: String,
+    installation_id: u64,
+    review: OpenMwConfigProjectPreview,
+    counts: OpenMwCountsDto,
+}
+
+struct OpenMwLaunchPlan {
+    plan_id: String,
+    installation_id: u64,
+    review: OpenMwLaunchPreview,
+}
+
+/// The process-local OpenMW reviews. One slot per kind bounds memory: a new
+/// preview replaces an unconsumed one of the same kind.
+#[derive(Default)]
+struct OpenMwReviews {
+    next: u64,
+    bind: Option<OpenMwBindPlan>,
+    project: Option<OpenMwProjectPlan>,
+    launch: Option<OpenMwLaunchPlan>,
+}
+
+impl OpenMwReviews {
+    fn mint(&mut self) -> String {
+        self.next += 1;
+        self.next.to_string()
+    }
+
+    fn push_bind(&mut self, installation_id: u64, review: OpenMwConfigBindPreview) -> String {
+        let plan_id = self.mint();
+        self.bind = Some(OpenMwBindPlan {
+            plan_id: plan_id.clone(),
+            installation_id,
+            review,
+        });
+        plan_id
+    }
+
+    fn push_project(
+        &mut self,
+        installation_id: u64,
+        review: OpenMwConfigProjectPreview,
+        counts: OpenMwCountsDto,
+    ) -> String {
+        let plan_id = self.mint();
+        self.project = Some(OpenMwProjectPlan {
+            plan_id: plan_id.clone(),
+            installation_id,
+            review,
+            counts,
+        });
+        plan_id
+    }
+
+    fn push_launch(&mut self, installation_id: u64, review: OpenMwLaunchPreview) -> String {
+        let plan_id = self.mint();
+        self.launch = Some(OpenMwLaunchPlan {
+            plan_id: plan_id.clone(),
+            installation_id,
+            review,
+        });
+        plan_id
+    }
+
+    fn take_bind(&mut self, plan_id: &str) -> Result<OpenMwBindPlan, WireError> {
+        // A malformed id is a request fault; a well-formed id that does not
+        // name the outstanding bind review is stale, and leaves that review
+        // intact for its own correct apply.
+        let canonical = SelectionId::parse(plan_id)?;
+        if self
+            .bind
+            .as_ref()
+            .is_none_or(|plan| plan.plan_id != canonical.to_string())
+        {
+            return Err(WireError::new(Code::StalePlan));
+        }
+        Ok(self.bind.take().expect("bind review was just matched"))
+    }
+
+    fn take_project(&mut self, plan_id: &str) -> Result<OpenMwProjectPlan, WireError> {
+        let canonical = SelectionId::parse(plan_id)?;
+        if self
+            .project
+            .as_ref()
+            .is_none_or(|plan| plan.plan_id != canonical.to_string())
+        {
+            return Err(WireError::new(Code::StalePlan));
+        }
+        Ok(self.project.take().expect("project review was just matched"))
+    }
+
+    fn take_launch(&mut self, plan_id: &str) -> Result<OpenMwLaunchPlan, WireError> {
+        let canonical = SelectionId::parse(plan_id)?;
+        if self
+            .launch
+            .as_ref()
+            .is_none_or(|plan| plan.plan_id != canonical.to_string())
+        {
+            return Err(WireError::new(Code::StalePlan));
+        }
+        Ok(self.launch.take().expect("launch review was just matched"))
+    }
+}
+
+fn openmw_config_error(error: OpenMwConfigError) -> WireError {
+    match error {
+        OpenMwConfigError::Refused(code) => WireError::new(code),
+        // The path-free remedy stands in for the retained sibling: the renderer
+        // never receives a native spelling.
+        OpenMwConfigError::Uncertain { .. } => WireError::with_message(
+            Code::Io,
+            "could not confirm the write; a backup was retained next to openmw.cfg; check before retrying",
+        ),
+    }
+}
+
+fn counts_dto(counts: OpenMwConfigCounts) -> OpenMwCountsDto {
+    OpenMwCountsDto {
+        data: counts.data,
+        content: counts.content,
+        groundcover: counts.groundcover,
+        fallback_archives: counts.fallback_archives,
+    }
+}
+
+fn selected_openmw(workspace: &mut Workspace) -> Result<u64, WireError> {
+    workspace
+        .openmw_scope()?
+        .installation_id
+        .ok_or_else(|| WireError::new(Code::StalePlan))
+}
+
+fn parse_openmw_id(value: &str) -> Result<u64, WireError> {
+    SelectionId::parse(value).map(|id| id.get())
+}
+
+/// Lower-case hex of the native bytes. A Linux path may not be UTF-8, and the
+/// review must stay reversible without a lossy substitution.
+#[cfg(unix)]
+fn native_hex(value: &std::ffi::OsStr) -> String {
+    use std::os::unix::ffi::OsStrExt;
+
+    value
+        .as_bytes()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+/// Four-digit lower-case hex per UTF-16 code unit; unpaired surrogates survive.
+#[cfg(windows)]
+fn native_hex(value: &std::ffi::OsStr) -> String {
+    use std::os::windows::ffi::OsStrExt;
+
+    value
+        .encode_wide()
+        .map(|unit| format!("{unit:04x}"))
+        .collect()
+}
+
+#[cfg(unix)]
+const NATIVE_ENCODING: &str = "unixHex";
+#[cfg(windows)]
+const NATIVE_ENCODING: &str = "windowsUtf16Hex";
+
+fn launch_payload(review: &OpenMwLaunchPreview) -> (Vec<String>, String, &'static str) {
+    let utf8_argv: Option<Vec<&str>> = review
+        .argv()
+        .iter()
+        .map(|arg| arg.to_str())
+        .collect();
+    if let (Some(argv), Some(cwd)) = (utf8_argv, review.working_directory().to_str()) {
+        return (
+            argv.into_iter().map(str::to_owned).collect(),
+            cwd.to_owned(),
+            "utf8",
+        );
+    }
+    (
+        review
+            .argv()
+            .iter()
+            .map(|arg| native_hex(arg.as_os_str()))
+            .collect(),
+        native_hex(review.working_directory().as_os_str()),
+        NATIVE_ENCODING,
+    )
 }
 
 impl DesktopState {
+    /// Run one OpenMW operation under the workspace lock, with the review
+    /// store locked inside it. Keeping the workspace guard for the whole
+    /// preview/apply makes review consumption and the backend check atomic.
+    fn openmw<T>(
+        &self,
+        run: impl FnOnce(&mut Workspace, &mut OpenMwReviews) -> Result<T, WireError>,
+    ) -> Envelope<T> {
+        let mut guard = match self.open_workspace() {
+            Ok(guard) => guard,
+            Err(error) => return Envelope::error(error),
+        };
+        let Some(workspace) = guard.as_mut() else {
+            return Envelope::error(WireError::new(Code::Storage));
+        };
+        let mut reviews = match self.openmw_reviews.lock() {
+            Ok(reviews) => reviews,
+            Err(_) => return Envelope::error(WireError::new(Code::Storage)),
+        };
+        match run(workspace, &mut reviews) {
+            Ok(result) => Envelope::ok(result),
+            Err(error) => Envelope::error(error),
+        }
+    }
+
     fn openmw_status(&self) -> Envelope<OpenMwStatusDto> {
-        openmw_stub()
+        self.openmw(|workspace, _| {
+            let scope = workspace.openmw_scope()?;
+            Ok(OpenMwStatusDto {
+                installation_id: scope.installation_id.map(|id| id.to_string()),
+                profile_id: scope.profile_id.map(|id| id.to_string()),
+                config_label: scope.config_label,
+            })
+        })
     }
 
-    fn openmw_register(&self, _selection_id: &str) -> Envelope<()> {
-        openmw_stub()
+    fn openmw_register(&self, selection_id: &str) -> Envelope<()> {
+        let selection = match SelectionId::parse(selection_id) {
+            Ok(selection) => selection,
+            Err(error) => return Envelope::error(error),
+        };
+        self.openmw(|workspace, _| workspace.register_openmw(selection))
     }
 
-    fn openmw_bind_preview(&self, _installation_id: &str, _selection_id: &str) -> Envelope<OpenMwBindReviewDto> {
-        openmw_stub()
+    fn openmw_bind_preview(
+        &self,
+        installation_id: &str,
+        selection_id: &str,
+    ) -> Envelope<OpenMwBindReviewDto> {
+        let installation = match parse_openmw_id(installation_id) {
+            Ok(id) => id,
+            Err(error) => return Envelope::error(error),
+        };
+        let selection = match SelectionId::parse(selection_id) {
+            Ok(selection) => selection,
+            Err(error) => return Envelope::error(error),
+        };
+        self.openmw(|workspace, reviews| {
+            if selected_openmw(workspace)? != installation {
+                return Err(WireError::new(Code::StalePlan));
+            }
+            // Consumed before the backend preview: a refused pick is not
+            // replayable, and a second preview of the same handle is invalid.
+            let destination = workspace.take_openmw_config(selection)?;
+            let review = workspace
+                .openmw_config_bind_preview(OpenMwConfigBindRequest {
+                    installation_id: installation,
+                    destination,
+                })
+                .map_err(openmw_config_error)?;
+            let label = label(review.destination());
+            let bytes = review.bytes();
+            let plan_id = reviews.push_bind(installation, review);
+            Ok(OpenMwBindReviewDto {
+                plan_id,
+                label,
+                bytes,
+            })
+        })
     }
 
-    fn openmw_bind_apply(&self, _plan_id: &str) -> Envelope<()> {
-        openmw_stub()
+    fn openmw_bind_apply(&self, plan_id: &str) -> Envelope<()> {
+        self.openmw(|workspace, reviews| {
+            let plan = reviews.take_bind(plan_id)?;
+            if selected_openmw(workspace)? != plan.installation_id {
+                return Err(WireError::new(Code::StalePlan));
+            }
+            workspace
+                .openmw_config_bind_apply(plan.review)
+                .map_err(openmw_config_error)?;
+            Ok(())
+        })
     }
 
-    fn openmw_project_preview(&self, _installation_id: &str, _profile_id: &str) -> Envelope<OpenMwProjectReviewDto> {
-        openmw_stub()
+    fn openmw_project_preview(
+        &self,
+        installation_id: &str,
+        profile_id: &str,
+    ) -> Envelope<OpenMwProjectReviewDto> {
+        let installation = match parse_openmw_id(installation_id) {
+            Ok(id) => id,
+            Err(error) => return Envelope::error(error),
+        };
+        let profile = match parse_openmw_id(profile_id) {
+            Ok(id) => id,
+            Err(error) => return Envelope::error(error),
+        };
+        self.openmw(|workspace, reviews| {
+            if selected_openmw(workspace)? != installation {
+                return Err(WireError::new(Code::StalePlan));
+            }
+            let review = workspace
+                .openmw_config_project_bound_preview(OpenMwConfigBoundProjectRequest {
+                    installation_id: installation,
+                    profile_id: profile,
+                    fallback_archives: None,
+                })
+                .map_err(openmw_config_error)?;
+            let counts = counts_dto(review.managed());
+            let plan_id = reviews.push_project(installation, review, counts);
+            Ok(OpenMwProjectReviewDto { plan_id, counts })
+        })
     }
 
-    fn openmw_project_apply(&self, _plan_id: &str) -> Envelope<OpenMwCountsDto> {
-        openmw_stub()
+    fn openmw_project_apply(&self, plan_id: &str) -> Envelope<OpenMwCountsDto> {
+        self.openmw(|workspace, reviews| {
+            let plan = reviews.take_project(plan_id)?;
+            if selected_openmw(workspace)? != plan.installation_id {
+                return Err(WireError::new(Code::StalePlan));
+            }
+            workspace
+                .openmw_config_project_apply(plan.review)
+                .map_err(openmw_config_error)?;
+            Ok(plan.counts)
+        })
     }
 
-    fn openmw_launch_preview(&self, _installation_id: &str, _selection_id: &str) -> Envelope<OpenMwLaunchReviewDto> {
-        openmw_stub()
+    fn openmw_launch_preview(
+        &self,
+        installation_id: &str,
+        selection_id: &str,
+    ) -> Envelope<OpenMwLaunchReviewDto> {
+        let installation = match parse_openmw_id(installation_id) {
+            Ok(id) => id,
+            Err(error) => return Envelope::error(error),
+        };
+        let selection = match SelectionId::parse(selection_id) {
+            Ok(selection) => selection,
+            Err(error) => return Envelope::error(error),
+        };
+        self.openmw(|workspace, reviews| {
+            if selected_openmw(workspace)? != installation {
+                return Err(WireError::new(Code::StalePlan));
+            }
+            // The program pick is consumed by its review, so another Play
+            // needs another pick.
+            let executable = workspace.take_openmw_program(selection)?;
+            let review = workspace
+                .openmw_launch_preview(OpenMwLaunchRequest {
+                    installation_id: installation,
+                    executable,
+                })
+                .map_err(|code| WireError::new(code))?;
+            let (argv, cwd, encoding) = launch_payload(&review);
+            let plan_id = reviews.push_launch(installation, review);
+            Ok(OpenMwLaunchReviewDto {
+                plan_id,
+                argv,
+                cwd,
+                encoding,
+            })
+        })
     }
 
-    fn openmw_launch_apply(&self, _plan_id: &str) -> Envelope<OpenMwStartedDto> {
-        openmw_stub()
+    fn openmw_launch_apply(&self, plan_id: &str) -> Envelope<OpenMwStartedDto> {
+        self.openmw(|workspace, reviews| {
+            let plan = reviews.take_launch(plan_id)?;
+            if selected_openmw(workspace)? != plan.installation_id {
+                return Err(WireError::new(Code::StalePlan));
+            }
+            let started = workspace
+                .openmw_launch_apply(plan.review)
+                .map_err(|code| WireError::new(code))?;
+            Ok(OpenMwStartedDto { pid: started.pid })
+        })
     }
 }
 
 fn finish_openmw_pick(
-    _state: &DesktopState,
-    _kind: OpenMwPick,
-    _picked: Picked,
+    state: &DesktopState,
+    kind: OpenMwPick,
+    picked: Picked,
 ) -> Envelope<Option<SelectionDto>> {
-    openmw_stub()
+    let path = match picked {
+        Picked::Path(path) => path,
+        Picked::Cancelled => return Envelope::ok(None),
+        Picked::Failed(code) => return Envelope::error(WireError::new(code)),
+    };
+    let selected_label = label(&path);
+    match state.remember(kind.purpose(), path) {
+        Ok(selection_id) => Envelope::ok(Some(SelectionDto {
+            selection_id: selection_id.to_string(),
+            label: selected_label,
+        })),
+        Err(error) => Envelope::error(error),
+    }
 }
 
 #[tauri::command]
 pub async fn pick_openmw_installation(app: AppHandle) -> Envelope<Option<SelectionDto>> {
-    finish_openmw_pick(&app.state(), OpenMwPick::Installation, Picked::Failed(Code::UnsupportedTarget))
+    let picked = pick_openmw(&app, OpenMwPick::Installation).await;
+    finish_openmw_pick(&app.state(), OpenMwPick::Installation, picked)
 }
 
 #[tauri::command]
 pub async fn pick_openmw_config(app: AppHandle) -> Envelope<Option<SelectionDto>> {
-    finish_openmw_pick(&app.state(), OpenMwPick::Config, Picked::Failed(Code::UnsupportedTarget))
+    let picked = pick_openmw(&app, OpenMwPick::Config).await;
+    finish_openmw_pick(&app.state(), OpenMwPick::Config, picked)
 }
 
 #[tauri::command]
 pub async fn pick_openmw_program(app: AppHandle) -> Envelope<Option<SelectionDto>> {
-    finish_openmw_pick(&app.state(), OpenMwPick::Program, Picked::Failed(Code::UnsupportedTarget))
+    let picked = pick_openmw(&app, OpenMwPick::Program).await;
+    finish_openmw_pick(&app.state(), OpenMwPick::Program, picked)
 }
 
 #[tauri::command(async)]
@@ -1067,21 +1446,42 @@ async fn pick(app: &AppHandle, purpose: Purpose) -> Picked {
                     let _ = sender.send(selected);
                 });
         }
-        Purpose::Relocate => return Picked::Failed(Code::InvalidRequest),
+        Purpose::Relocate
+        | Purpose::OpenMwInstallation
+        | Purpose::OpenMwConfig
+        | Purpose::OpenMwProgram => return Picked::Failed(Code::InvalidRequest),
     }
+    await_native(receiver).await
+}
 
-    // The dialog callback runs on the main thread; waiting on a blocking pool
-    // thread keeps the async command off the UI thread without a busy loop.
-    let selected =
-        tauri::async_runtime::spawn_blocking(move || receiver.recv().ok().flatten()).await;
-    match selected {
-        Ok(Some(file)) => match file.into_path() {
-            Ok(path) => Picked::Path(path),
-            Err(_) => Picked::Failed(Code::InvalidPath),
-        },
-        Ok(None) => Picked::Cancelled,
-        Err(_) => Picked::Failed(Code::InvalidPath),
+/// The OpenMW pickers only ever return an existing folder or file; the config
+/// and program entries stay absolute native paths inside the workspace.
+async fn pick_openmw(app: &AppHandle, kind: OpenMwPick) -> Picked {
+    let (sender, receiver) = mpsc::channel();
+    let dialog = app.dialog().file();
+    match kind {
+        OpenMwPick::Installation => {
+            dialog
+                .set_title("Choose the Morrowind installation folder")
+                .pick_folder(move |selected| {
+                    let _ = sender.send(selected);
+                });
+        }
+        OpenMwPick::Config => {
+            dialog
+                .set_title("Choose the openmw.cfg file")
+                .add_filter("OpenMW config", &["cfg"])
+                .pick_file(move |selected| {
+                    let _ = sender.send(selected);
+                });
+        }
+        OpenMwPick::Program => {
+            dialog.set_title("Choose the OpenMW program").pick_file(move |selected| {
+                let _ = sender.send(selected);
+            });
+        }
     }
+    await_native(receiver).await
 }
 
 /// A save dialog names a path that need not exist. It is the native way to
@@ -1095,17 +1495,7 @@ async fn pick_new_location(app: &AppHandle) -> Picked {
         .save_file(move |selected| {
             let _ = sender.send(selected);
         });
-
-    let selected =
-        tauri::async_runtime::spawn_blocking(move || receiver.recv().ok().flatten()).await;
-    match selected {
-        Ok(Some(file)) => match file.into_path() {
-            Ok(path) => Picked::Path(path),
-            Err(_) => Picked::Failed(Code::InvalidPath),
-        },
-        Ok(None) => Picked::Cancelled,
-        Err(_) => Picked::Failed(Code::InvalidPath),
-    }
+    await_native(receiver).await
 }
 
 async fn pick_support_export(app: &AppHandle) -> Picked {
@@ -1117,7 +1507,12 @@ async fn pick_support_export(app: &AppHandle) -> Picked {
         .save_file(move |selected| {
             let _ = sender.send(selected);
         });
+    await_native(receiver).await
+}
 
+/// The dialog callback runs on the main thread; waiting on a blocking pool
+/// thread keeps the async command off the UI thread without a busy loop.
+async fn await_native(receiver: mpsc::Receiver<Option<FilePath>>) -> Picked {
     let selected =
         tauri::async_runtime::spawn_blocking(move || receiver.recv().ok().flatten()).await;
     match selected {

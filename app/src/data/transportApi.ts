@@ -930,6 +930,104 @@ export function createTransportApi(transport: WorkspaceTransport): TransportWork
       return resultOf(await pick(), 'choose export destination');
     },
 
+    async pickOpenMwInstallation() {
+      const pick = transport.pickOpenMwInstallation;
+      if (pick === undefined) {
+        return unsupported('OpenMW installation selection');
+      }
+      return resultOf(await pick(), 'pick OpenMW installation');
+    },
+
+    async pickOpenMwConfig() {
+      const pick = transport.pickOpenMwConfig;
+      if (pick === undefined) {
+        return unsupported('OpenMW config selection');
+      }
+      return resultOf(await pick(), 'pick openmw.cfg');
+    },
+
+    async pickOpenMwProgram() {
+      const pick = transport.pickOpenMwProgram;
+      if (pick === undefined) {
+        return unsupported('OpenMW program selection');
+      }
+      return resultOf(await pick(), 'pick OpenMW program');
+    },
+
+    async openmwStatus() {
+      const read = transport.openmwStatus;
+      if (read === undefined) {
+        return unsupported('OpenMW status');
+      }
+      return resultOf(await read(), 'read OpenMW status');
+    },
+
+    async openmwRegister(selectionId: string) {
+      const register = transport.openmwRegister;
+      if (register === undefined) {
+        return unsupported('OpenMW registration');
+      }
+      resultOf(await register(selectionId), 'register OpenMW installation');
+      return load();
+    },
+
+    async openmwBindPreview(installationId: string, selectionId: string) {
+      const preview = transport.openmwBindPreview;
+      if (preview === undefined) {
+        return unsupported('OpenMW config binding');
+      }
+      return resultOf(
+        await preview(installationId, selectionId),
+        'review config binding',
+      );
+    },
+
+    async openmwBindApply(planId: string) {
+      const apply = transport.openmwBindApply;
+      if (apply === undefined) {
+        return unsupported('OpenMW config binding');
+      }
+      return resultOf(await apply(planId), 'bind openmw.cfg');
+    },
+
+    async openmwProjectPreview(installationId: string, profileId: string) {
+      const preview = transport.openmwProjectPreview;
+      if (preview === undefined) {
+        return unsupported('OpenMW profile projection');
+      }
+      return resultOf(
+        await preview(installationId, profileId),
+        'review profile config',
+      );
+    },
+
+    async openmwProjectApply(planId: string) {
+      const apply = transport.openmwProjectApply;
+      if (apply === undefined) {
+        return unsupported('OpenMW profile projection');
+      }
+      return resultOf(await apply(planId), 'write profile config');
+    },
+
+    async openmwLaunchPreview(installationId: string, selectionId: string) {
+      const preview = transport.openmwLaunchPreview;
+      if (preview === undefined) {
+        return unsupported('OpenMW launch');
+      }
+      return resultOf(
+        await preview(installationId, selectionId),
+        'review OpenMW launch',
+      );
+    },
+
+    async openmwLaunchApply(planId: string) {
+      const apply = transport.openmwLaunchApply;
+      if (apply === undefined) {
+        return unsupported('OpenMW launch');
+      }
+      return resultOf(await apply(planId), 'launch OpenMW');
+    },
+
     async pickInstallation() {
       return resultOf(await transport.pickInstallation(), 'pick installation');
     },

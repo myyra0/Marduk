@@ -591,15 +591,38 @@ impl Workspace {
         steam_library: Option<&Path>,
         game_key: Option<&str>,
     ) -> Result<SelectedInstallation, WireError> {
+        self.setup_as(Purpose::Installation, selection, steam_library, game_key)
+    }
+
+    /// The shared registration path. The purpose decides which picker may have
+    /// minted the handle: ordinary setup never accepts an OpenMW registration
+    /// handle, and the OpenMW wrapper never accepts a Skyrim pick.
+    pub(crate) fn setup_as(
+        &mut self,
+        purpose: Purpose,
+        selection: Selection,
+        steam_library: Option<&Path>,
+        game_key: Option<&str>,
+    ) -> Result<SelectedInstallation, WireError> {
+        if purpose != Purpose::Installation && !matches!(selection, Selection::Desktop(_)) {
+            return Err(WireError::new(Code::InvalidRequest));
+        }
         let (path, picked) = match selection {
             Selection::CliPath(path) => (path, None),
-            Selection::Desktop(id) => match self.selections.take(id, Purpose::Installation)? {
+            Selection::Desktop(id) => match self.selections.take(id, purpose)? {
                 Source::Installation(picked) => (picked.path.clone(), Some(picked)),
-                Source::Archive(_) | Source::Relocate(_) => {
+                Source::Archive(_) | Source::Relocate(_) | Source::PickedFile(_) => {
                     return Err(WireError::new(Code::InvalidRequest));
                 }
             },
         };
+        if purpose == Purpose::OpenMwInstallation
+            && picked
+                .as_ref()
+                .is_none_or(|picked| picked.game_key != super::openmw_desktop::OPENMW_GAME_KEY)
+        {
+            return Err(WireError::new(Code::InvalidRequest));
+        }
         if path.as_os_str().is_empty() {
             return Err(WireError::new(Code::InvalidRequest));
         }
@@ -1145,7 +1168,7 @@ impl Workspace {
                     }
                     (picked.path.clone(), Some(picked))
                 }
-                Source::Archive(_) | Source::Relocate(_) => {
+                Source::Archive(_) | Source::Relocate(_) | Source::PickedFile(_) => {
                     return Err(WireError::new(Code::InvalidRequest));
                 }
             },
@@ -1211,7 +1234,7 @@ impl Workspace {
                     self.marker_owner(&binding)?;
                     (picked.path, picked.installation, picked.data, None)
                 }
-                Source::Archive(_) | Source::Relocate(_) => {
+                Source::Archive(_) | Source::Relocate(_) | Source::PickedFile(_) => {
                     return Err(WireError::new(Code::InvalidRequest));
                 }
             },
@@ -1248,6 +1271,9 @@ impl Workspace {
     ) {
         if before.map(|selected| selected.id) != Some(after.id) {
             self.selections.discard(Purpose::Installation);
+            self.selections.discard(Purpose::OpenMwInstallation);
+            self.selections.discard(Purpose::OpenMwConfig);
+            self.selections.discard(Purpose::OpenMwProgram);
         }
     }
 
@@ -1289,7 +1315,7 @@ impl Workspace {
             }
             Selection::Desktop(id) => match self.selections.take(id, Purpose::Archive)? {
                 Source::Archive(file) => file,
-                Source::Installation(_) | Source::Relocate(_) => {
+                Source::Installation(_) | Source::Relocate(_) | Source::PickedFile(_) => {
                     return Err(WireError::new(Code::InvalidRequest));
                 }
             },
@@ -1344,7 +1370,7 @@ impl Workspace {
             }
             Selection::Desktop(id) => match self.selections.take(id, Purpose::Archive)? {
                 Source::Archive(file) => file,
-                Source::Installation(_) | Source::Relocate(_) => {
+                Source::Installation(_) | Source::Relocate(_) | Source::PickedFile(_) => {
                     return Err(WireError::new(Code::InvalidRequest));
                 }
             },

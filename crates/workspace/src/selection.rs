@@ -25,6 +25,11 @@ pub enum Purpose {
     Installation,
     Archive,
     Relocate,
+    /// The OpenMW registration picker. Its handle is bound to the OpenMW
+    /// layout when it is picked and is refused by ordinary setup.
+    OpenMwInstallation,
+    OpenMwConfig,
+    OpenMwProgram,
 }
 
 /// Trusted process-local handle. Only its decimal form crosses the IPC.
@@ -44,6 +49,11 @@ impl SelectionId {
             .filter(|id| *id > 0 && *id <= i64::MAX as u64)
             .map(Self)
             .ok_or_else(|| WireError::new(Code::InvalidRequest))
+    }
+
+    /// The decimal value behind the handle.
+    pub fn get(self) -> u64 {
+        self.0
     }
 }
 
@@ -76,6 +86,9 @@ pub(crate) enum Source {
     Installation(PickedInstallation),
     Archive(File),
     Relocate(PathBuf),
+    /// One existing native file retained by spelling. Config and program picks
+    /// use it; the purpose recorded with the handle decides which one is which.
+    PickedFile(PathBuf),
 }
 
 /// Bounds process memory if a client keeps opening pickers without consuming.
@@ -104,21 +117,6 @@ impl SelectionStore {
         Ok(self.insert(Purpose::Archive, source))
     }
 
-    pub(crate) fn insert_installation(
-        &mut self,
-        path: PathBuf,
-        installation: RootIdentity,
-        data: RootIdentity,
-    ) -> Result<SelectionId, WireError> {
-        self.insert_installation_for(
-            marduk_games::DEFAULT_GAME_KEY,
-            path,
-            installation,
-            data,
-            None,
-        )
-    }
-
     pub(crate) fn insert_installation_for(
         &mut self,
         game_key: &str,
@@ -127,9 +125,28 @@ impl SelectionStore {
         data: RootIdentity,
         steamapps: Option<PathBuf>,
     ) -> Result<SelectionId, WireError> {
+        self.insert_installation_as(
+            Purpose::Installation,
+            game_key,
+            path,
+            installation,
+            data,
+            steamapps,
+        )
+    }
+
+    pub(crate) fn insert_installation_as(
+        &mut self,
+        purpose: Purpose,
+        game_key: &str,
+        path: PathBuf,
+        installation: RootIdentity,
+        data: RootIdentity,
+        steamapps: Option<PathBuf>,
+    ) -> Result<SelectionId, WireError> {
         let absolute = std::path::absolute(&path).map_err(|_| WireError::new(Code::InvalidPath))?;
         Ok(self.insert(
-            Purpose::Installation,
+            purpose,
             Source::Installation(PickedInstallation {
                 game_key: game_key.to_owned(),
                 path: absolute,
@@ -138,6 +155,15 @@ impl SelectionStore {
                 steamapps,
             }),
         ))
+    }
+
+    pub(crate) fn insert_picked_file(
+        &mut self,
+        purpose: Purpose,
+        path: PathBuf,
+    ) -> Result<SelectionId, WireError> {
+        let absolute = std::path::absolute(&path).map_err(|_| WireError::new(Code::InvalidPath))?;
+        Ok(self.insert(purpose, Source::PickedFile(absolute)))
     }
 
     pub(crate) fn insert_relocate(&mut self, path: PathBuf) -> SelectionId {
@@ -201,14 +227,22 @@ mod tests {
         let mut store = SelectionStore::new();
 
         let id = store
-            .insert_installation(game.clone(), root(1), root(2))
+            .insert_installation_for(
+                marduk_games::DEFAULT_GAME_KEY,
+                game.clone(),
+                root(1),
+                root(2),
+                None,
+            )
             .unwrap();
         match store.take(id, Purpose::Installation).unwrap() {
             Source::Installation(picked) => {
                 assert_eq!(picked.path, std::path::absolute(&game).unwrap());
                 assert_eq!((picked.installation, picked.data), (root(1), root(2)));
             }
-            Source::Archive(_) | Source::Relocate(_) => panic!("wrong source kind"),
+            Source::Archive(_) | Source::Relocate(_) | Source::PickedFile(_) => {
+                panic!("wrong source kind")
+            }
         }
         assert_eq!(
             store.take(id, Purpose::Installation).unwrap_err(),

@@ -1,0 +1,107 @@
+//! Desktop-only OpenMW scope and picker consumption.
+//!
+//! The renderer never names a path for the OpenMW route. Picks are minted by
+//! [`Workspace::remember_selection`] and consumed here; registration uses the
+//! shared setup path with the OpenMW-scoped purpose, so an ordinary Skyrim
+//! picker handle can never register a Morrowind root and vice versa.
+
+use std::path::{Path, PathBuf};
+
+use crate::selection::Source;
+use crate::{Code, Purpose, Selection, SelectionId, WireError, Workspace};
+
+/// The one game key the desktop OpenMW route registers.
+pub(crate) const OPENMW_GAME_KEY: &str = "morrowind_openmw";
+
+/// Path-free state for the selected OpenMW installation. All fields are
+/// `None` when the selected installation is not OpenMW.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OpenMwScope {
+    pub installation_id: Option<u64>,
+    pub profile_id: Option<u64>,
+    pub config_label: Option<String>,
+}
+
+fn empty_scope() -> OpenMwScope {
+    OpenMwScope {
+        installation_id: None,
+        profile_id: None,
+        config_label: None,
+    }
+}
+
+fn config_label(path: &Path) -> Option<String> {
+    path.file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .filter(|name| !name.is_empty())
+}
+
+impl Workspace {
+    /// The selected OpenMW installation, its catalog-selected profile (not the
+    /// deployed one) and the recorded config association. A label describes
+    /// the association; it is not a runtime availability claim.
+    pub fn openmw_scope(&mut self) -> Result<OpenMwScope, WireError> {
+        let Some(selected) = self
+            .journal
+            .selected_installation()
+            .map_err(crate::deploy_error)?
+        else {
+            return Ok(empty_scope());
+        };
+        if selected.game_key != OPENMW_GAME_KEY {
+            return Ok(empty_scope());
+        }
+        let profile = self
+            .catalog
+            .selected_profile(selected.id)
+            .map_err(crate::import_error)?;
+        let binding = self
+            .journal
+            .openmw_config_binding(selected.id)
+            .map_err(crate::deploy_error)?;
+        Ok(OpenMwScope {
+            installation_id: Some(selected.id),
+            profile_id: profile,
+            config_label: binding
+                .as_ref()
+                .and_then(|binding| config_label(&binding.destination)),
+        })
+    }
+
+    /// Register the picked OpenMW installation through the shared setup path.
+    /// Setup re-binds the recorded pair, so a renamed or replaced Data
+    /// directory refuses instead of being adopted.
+    pub fn register_openmw(&mut self, selection: SelectionId) -> Result<(), WireError> {
+        self.setup_as(
+            Purpose::OpenMwInstallation,
+            Selection::Desktop(selection),
+            None,
+            None,
+        )?;
+        Ok(())
+    }
+
+    /// Consume one openmw.cfg pick. A wrong-purpose handle is refused and
+    /// consumed by the same take.
+    pub fn take_openmw_config(&mut self, selection: SelectionId) -> Result<PathBuf, WireError> {
+        self.take_openmw_file(selection, Purpose::OpenMwConfig)
+    }
+
+    /// Consume one OpenMW program pick.
+    pub fn take_openmw_program(&mut self, selection: SelectionId) -> Result<PathBuf, WireError> {
+        self.take_openmw_file(selection, Purpose::OpenMwProgram)
+    }
+
+    fn take_openmw_file(
+        &mut self,
+        selection: SelectionId,
+        purpose: Purpose,
+    ) -> Result<PathBuf, WireError> {
+        match self.selections.take(selection, purpose)? {
+            Source::PickedFile(path) => Ok(path),
+            Source::Installation(_) | Source::Archive(_) | Source::Relocate(_) => {
+                Err(WireError::new(Code::InvalidRequest))
+            }
+        }
+    }
+}

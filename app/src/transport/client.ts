@@ -29,6 +29,13 @@ import {
   parseLaunchRecord,
   parseListedInstallation,
   parseOperation,
+  parseOpenMwBindReview,
+  parseOpenMwCounts,
+  parseOpenMwLaunchReview,
+  parseOpenMwProjectReview,
+  parseOpenMwStarted,
+  parseOpenMwStatus,
+  onlyNull,
   parseDiscarded,
   parseOpened,
   parsePluginView,
@@ -688,6 +695,36 @@ export function createTauriTransport(
         undefined,
         parseSupportDestination,
       ),
+    pickOpenMwInstallation: () =>
+      request('pick_openmw_installation', undefined, parseSelection),
+    pickOpenMwConfig: () => request('pick_openmw_config', undefined, parseSelection),
+    pickOpenMwProgram: () => request('pick_openmw_program', undefined, parseSelection),
+    openmwStatus: () => request('openmw_status', undefined, parseOpenMwStatus),
+    openmwRegister: (selectionId) =>
+      request('openmw_register', { selectionId }, onlyNull),
+    openmwBindPreview: (installationId, selectionId) =>
+      request(
+        'openmw_bind_preview',
+        { installationId, selectionId },
+        parseOpenMwBindReview,
+      ),
+    openmwBindApply: (planId) => request('openmw_bind_apply', { planId }, onlyNull),
+    openmwProjectPreview: (installationId, profileId) =>
+      request(
+        'openmw_project_preview',
+        { installationId, profileId },
+        parseOpenMwProjectReview,
+      ),
+    openmwProjectApply: (planId) =>
+      request('openmw_project_apply', { planId }, parseOpenMwCounts),
+    openmwLaunchPreview: (installationId, selectionId) =>
+      request(
+        'openmw_launch_preview',
+        { installationId, selectionId },
+        parseOpenMwLaunchReview,
+      ),
+    openmwLaunchApply: (planId) =>
+      request('openmw_launch_apply', { planId }, parseOpenMwStarted),
     pickRelocateDestination: () =>
       request('pick_relocate_destination', undefined, (value, field) =>
         value === null ? null : parseFolderChoice(value, field),

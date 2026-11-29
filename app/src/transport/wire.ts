@@ -2863,3 +2863,84 @@ export function parseSupportDestination(
 ): string | null {
   return value === null ? null : text(value, field);
 }
+
+function optionalWireId(value: unknown, field: string): Id | null {
+  return value === null || value === undefined ? null : parseId(value, field);
+}
+
+function optionalWireText(value: unknown, field: string): string | null {
+  return value === null || value === undefined ? null : text(value, field);
+}
+
+export function onlyNull(value: unknown, field: string): null {
+  if (value !== null) {
+    throw new WireFormatError(`${field}: expected null`);
+  }
+  return null;
+}
+
+export function parseOpenMwStatus(value: unknown, field = 'openmwStatus'): OpenMwStatus {
+  const status = record(value, field);
+  return {
+    installationId: optionalWireId(status.installationId, `${field}.installationId`),
+    profileId: optionalWireId(status.profileId, `${field}.profileId`),
+    configLabel: optionalWireText(status.configLabel, `${field}.configLabel`),
+  };
+}
+
+export function parseOpenMwBindReview(
+  value: unknown,
+  field = 'openmwBindReview',
+): OpenMwBindReview {
+  const review = record(value, field);
+  return {
+    planId: parseId(review.planId, `${field}.planId`),
+    label: text(review.label, `${field}.label`),
+    bytes: integer(review.bytes, `${field}.bytes`),
+  };
+}
+
+export function parseOpenMwCounts(value: unknown, field = 'openmwCounts'): OpenMwCounts {
+  const counts = record(value, field);
+  return {
+    data: integer(counts.data, `${field}.data`),
+    content: integer(counts.content, `${field}.content`),
+    groundcover: integer(counts.groundcover, `${field}.groundcover`),
+    fallbackArchives: integer(counts.fallbackArchives, `${field}.fallbackArchives`),
+  };
+}
+
+export function parseOpenMwProjectReview(
+  value: unknown,
+  field = 'openmwProjectReview',
+): OpenMwProjectReview {
+  const review = record(value, field);
+  return {
+    planId: parseId(review.planId, `${field}.planId`),
+    counts: parseOpenMwCounts(review.counts, `${field}.counts`),
+  };
+}
+
+const OPENMW_ENCODINGS = ['utf8', 'unixHex', 'windowsUtf16Hex'] as const;
+
+export function parseOpenMwLaunchReview(
+  value: unknown,
+  field = 'openmwLaunchReview',
+): OpenMwLaunchReview {
+  const review = record(value, field);
+  return {
+    planId: parseId(review.planId, `${field}.planId`),
+    argv: list(review.argv, `${field}.argv`).map((entry, index) =>
+      text(entry, `${field}.argv[${index}]`),
+    ),
+    cwd: text(review.cwd, `${field}.cwd`),
+    encoding: oneOf(review.encoding, OPENMW_ENCODINGS, `${field}.encoding`),
+  };
+}
+
+export function parseOpenMwStarted(value: unknown, field = 'openmwStarted'): OpenMwStarted {
+  const started = record(value, field);
+  return {
+    pid: integer(started.pid, `${field}.pid`, 4_294_967_295),
+  };
+}

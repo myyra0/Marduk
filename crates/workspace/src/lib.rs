@@ -23,6 +23,7 @@ mod installations;
 mod installers;
 mod launch;
 mod openmw_config;
+mod openmw_desktop;
 mod openmw_launch;
 mod outputs;
 mod previews;
@@ -64,6 +65,7 @@ pub use openmw_config::{
     OpenMwConfigBoundProjectRequest, OpenMwConfigCounts, OpenMwConfigError, OpenMwConfigPreview,
     OpenMwConfigPreviewRequest, OpenMwConfigProjectPreview, OpenMwConfigToken,
 };
+pub use openmw_desktop::OpenMwScope;
 pub use openmw_launch::{OpenMwLaunchPreview, OpenMwLaunchRequest, OpenMwLaunchStarted};
 pub use outputs::{
     OutputConflictChoice, OutputEntry, OutputPromoteTarget, OutputPromoted, OutputPromotionFile,
@@ -425,20 +427,38 @@ impl Workspace {
         match purpose {
             Purpose::Archive => self.selections.insert_archive(path),
             Purpose::Relocate => Ok(self.selections.insert_relocate(path)),
-            Purpose::Installation => {
-                // Make the locator absolute but never resolve its links: the
-                // native binder must see and refuse a redirected picker root,
-                // and consumption re-binds this same spelling.
-                let resolved =
-                    std::path::absolute(&path).map_err(|_| WireError::new(Code::InvalidPath))?;
-                let layout = game(DEFAULT_GAME_KEY)?.layout;
-                let binding =
-                    marduk_platform::bind_installation(&resolved, &layout).map_err(root_error)?;
-                let (installation, data) = binding.identities();
-                self.selections
-                    .insert_installation(resolved, installation.clone(), data.clone())
+            Purpose::Installation => self.remember_installation(DEFAULT_GAME_KEY, purpose, path),
+            Purpose::OpenMwInstallation => {
+                self.remember_installation(openmw_desktop::OPENMW_GAME_KEY, purpose, path)
+            }
+            Purpose::OpenMwConfig | Purpose::OpenMwProgram => {
+                self.selections.insert_picked_file(purpose, path)
             }
         }
+    }
+
+    /// Bind one picked installation against an exact game layout now, so
+    /// consumption re-proves the same identity pair. The locator is made
+    /// absolute but never resolved: the native binder must see and refuse a
+    /// redirected picker root.
+    fn remember_installation(
+        &mut self,
+        game_key: &str,
+        purpose: Purpose,
+        path: PathBuf,
+    ) -> Result<SelectionId, WireError> {
+        let resolved = std::path::absolute(&path).map_err(|_| WireError::new(Code::InvalidPath))?;
+        let layout = game(game_key)?.layout;
+        let binding = marduk_platform::bind_installation(&resolved, &layout).map_err(root_error)?;
+        let (installation, data) = binding.identities();
+        self.selections.insert_installation_as(
+            purpose,
+            game_key,
+            resolved,
+            installation.clone(),
+            data.clone(),
+            None,
+        )
     }
 
     /// Dispatch one request. One result per invocation.

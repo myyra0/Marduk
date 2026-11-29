@@ -728,7 +728,7 @@ fn open_source(workspace: &mut Workspace, selection: crate::Selection) -> Result
         }
         crate::Selection::Desktop(id) => match workspace.selections.take(id, Purpose::Archive)? {
             Source::Archive(file) => Ok(file),
-            Source::Installation(_) | Source::Relocate(_) => {
+            Source::Installation(_) | Source::Relocate(_) | Source::PickedFile(_) => {
                 Err(WireError::new(Code::InvalidRequest))
             }
         },
@@ -954,7 +954,7 @@ pub(crate) fn resume(workspace: &mut Workspace, args: Value) -> Result<Value, Wi
             .take(SelectionId::parse(id)?, Purpose::Archive)?
         {
             Source::Archive(file) => Some(file),
-            Source::Installation(_) | Source::Relocate(_) => {
+            Source::Installation(_) | Source::Relocate(_) | Source::PickedFile(_) => {
                 return Err(WireError::new(Code::InvalidRequest));
             }
         },
