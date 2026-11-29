@@ -495,11 +495,13 @@ impl Workspace {
     /// Append the request's wire name and its outcome. Arguments never reach
     /// the log. A clear is not logged because its postcondition is that the
     /// active writer stays byte-identical, a successful inventory read is not
-    /// logged because a preview flow treats that read as non-writing, and an
-    /// export preview writes nothing and must leave the reviewed log unchanged.
+    /// logged because a preview flow treats that read as non-writing, an
+    /// export preview writes nothing and must leave the reviewed log unchanged,
+    /// and the export-history read touches no filesystem at all.
     fn record_session_entry(&self, op: Op, outcome: &str) {
         if op == Op::SupportClear
             || op == Op::SupportExportPreview
+            || op == Op::SupportExports
             || (op == Op::FileIndex && outcome == "ok")
         {
             return;

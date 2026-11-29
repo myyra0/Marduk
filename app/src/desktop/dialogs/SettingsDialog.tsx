@@ -255,6 +255,23 @@ export function SettingsDialog({
     try {
       const exported = await apply(exportReview.planId);
       setExportReview(null);
+      // The apply reply is the recorded outcome. Settle the visible row from it
+      // so the status check is not needed to see `published`.
+      setExportHistory((current) =>
+        current === null
+          ? current
+          : current.map((entry) =>
+              entry.planId === exported.planId
+                ? {
+                    ...entry,
+                    destination: exported.destination,
+                    bytes: exported.bytes,
+                    sha256: exported.sha256,
+                    state: 'published',
+                  }
+                : entry,
+            ),
+      );
       setSupportNotice({
         tone: 'status',
         text: `Exported ${exported.bytes} bytes to ${exported.destination}.`,

@@ -27,6 +27,16 @@ success becomes `published`. A known pre-publication refusal (`StalePlan`,
 apply error, including `Io`, stays `attempted` because the destination may have
 been reached. Oracle: `crates/workspace/tests/support_export_history.rs`.
 
+Residuals (2026-11-29): `TargetCollision` belongs to the pre-write refusal set
+yet can in principle be returned after the publish attempt started, so such an
+apply may read `refused` though a write was attempted. A stale apply settles a
+matching entry to `refused`, so an earlier `attempted` row can move to `refused`
+even though its own outcome stayed unknown, and a `published` row is terminal.
+`support_exports` is the only route that reconciles an uncertain apply; the list
+is in-memory, lost on restart, and an apply that faults before the attempt is
+recorded leaves no entry. The pre-write code list is duplicated in the
+workspace, the UI and this section and can drift.
+
 ### Frozen snapshot text
 
 ```text
@@ -96,6 +106,8 @@ user path is serialized. Counts are bounded integers, never names or paths.
   writer stays byte-identical.
 - `support_export_preview` is not logged: it writes nothing and must leave the
   active log unchanged for the next snapshot.
+- `support_exports` is not logged: the status read is in-memory only, so a
+  read-only check neither grows nor rotates the log it would report on.
 - A logging, ownership or rotation failure is discarded and never changes the
   request result. A same-named file without the owner header is never appended
   to or rotated.

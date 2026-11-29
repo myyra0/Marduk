@@ -23,6 +23,17 @@ Progress and rulings only. Proof lives in the frozen tests and contracts.
   keep the snapshot.
 - Windows support-diagnostics evidence was not run.
 - A failed Apply reply with an unknown/transport fault is reported as a possible
-  write and requires refresh; no local list route reconciles it.
+  write and requires `support_exports` to reconcile it. That status read is
+  in-memory only: the list is lost on restart, and an apply that faults before
+  the workspace records the attempt leaves no history entry at all.
+- `TargetCollision` is a known pre-write refusal, but it can in principle be
+  returned after the publish attempt has started; such an apply would then read
+  `refused` though a destination write may have happened.
+- A stale Apply (a plan id the workspace no longer holds) settles a matching
+  history entry to `refused`, so an earlier `attempted` row can move to
+  `refused` even though its own outcome was unknown.
+- The pre-write refusal code list exists in three places — workspace
+  `is_pre_write_refusal`, the UI `PRE_WRITE_EXPORT_CODES` set and this
+  contract — and can drift if a code is added to only one of them.
 - The installed package smoke (network unavailable, local archive picker/drop,
   native Play/Deploy/Restore, `smoke:desktop`) is still not run.
