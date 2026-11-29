@@ -27,13 +27,14 @@ pub struct OpenMwConfigPreviewRequest {
     pub plan: ConfigPlan,
 }
 
+/// Inputs resolved from one registered installation and its config binding.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct OpenMwConfigProjectRequest {
-    pub installation_id: u64,
-    pub profile_id: u64,
-    pub morrowind_data_dir: PathBuf,
-    pub destination: PathBuf,
-    pub fallback_archives: Option<Vec<String>>,
+struct ProjectionRequest {
+    installation_id: u64,
+    profile_id: u64,
+    data_dir: PathBuf,
+    destination: PathBuf,
+    fallback_archives: Option<Vec<String>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -77,7 +78,7 @@ struct BoundProjection {
 /// Opaque profile projection consumed by apply.
 #[derive(Debug)]
 pub struct OpenMwConfigProjectPreview {
-    request: OpenMwConfigProjectRequest,
+    request: ProjectionRequest,
     revision: ProfileRevision,
     loadorder: OpenMwConfigToken,
     groundcover: Option<OpenMwConfigToken>,
@@ -85,7 +86,7 @@ pub struct OpenMwConfigProjectPreview {
     data_dirs: Vec<PathBuf>,
     content: Vec<String>,
     write: OpenMwConfigPreview,
-    bound: Option<BoundProjection>,
+    bound: BoundProjection,
 }
 
 impl OpenMwConfigProjectPreview {
@@ -475,7 +476,7 @@ impl Workspace {
     /// its installation owner are checked before any document is read.
     fn profile_binding(
         &mut self,
-        request: &OpenMwConfigProjectRequest,
+        request: &ProjectionRequest,
     ) -> Result<ProfileBinding, OpenMwConfigError> {
         let owner = self
             .catalog
@@ -521,11 +522,11 @@ impl Workspace {
     /// unbound enabled folders are refused here, after the token checks.
     fn build_projection(
         &mut self,
-        request: &OpenMwConfigProjectRequest,
+        request: &ProjectionRequest,
         binding: &ProfileBinding,
     ) -> Result<Projection, OpenMwConfigError> {
         let mut data_dirs = Vec::with_capacity(1 + binding.snapshot.members.len());
-        data_dirs.push(request.morrowind_data_dir.clone());
+        data_dirs.push(request.data_dir.clone());
         let mut folders = Vec::new();
         for member in binding
             .snapshot
@@ -691,10 +692,10 @@ impl Workspace {
             &installation.data,
         )
         .map_err(|_| refused(Code::TargetUnavailable))?;
-        let projection_request = OpenMwConfigProjectRequest {
+        let projection_request = ProjectionRequest {
             installation_id: request.installation_id,
             profile_id: request.profile_id,
-            morrowind_data_dir: live.data_path(),
+            data_dir: live.data_path(),
             destination: binding.destination.clone(),
             fallback_archives: request.fallback_archives,
         };
@@ -709,29 +710,10 @@ impl Workspace {
             data_dirs: projection.data_dirs,
             content: projection.content,
             write: projection.write,
-            bound: Some(BoundProjection {
+            bound: BoundProjection {
                 installation_revision,
                 binding,
-            }),
-        })
-    }
-
-    pub fn openmw_config_project_preview(
-        &mut self,
-        request: OpenMwConfigProjectRequest,
-    ) -> Result<OpenMwConfigProjectPreview, OpenMwConfigError> {
-        let binding = self.profile_binding(&request)?;
-        let projection = self.build_projection(&request, &binding)?;
-        Ok(OpenMwConfigProjectPreview {
-            request,
-            revision: binding.snapshot.revision,
-            loadorder: token(&binding.loadorder),
-            groundcover: binding.groundcover.as_deref().map(token),
-            managed: projection.write.managed(),
-            data_dirs: projection.data_dirs,
-            content: projection.content,
-            write: projection.write,
-            bound: None,
+            },
         })
     }
 
@@ -739,44 +721,43 @@ impl Workspace {
         &mut self,
         preview: OpenMwConfigProjectPreview,
     ) -> Result<OpenMwConfigApplied, OpenMwConfigError> {
-        // A bound projection is stale when the installation or its config
+        // A projection is stale when the installation or its config
         // association moved since the review, even if the old config still
         // exists and renders the same bytes.
-        if let Some(bound) = &preview.bound {
-            let current_revision = self
-                .journal
-                .installation_revision(preview.request.installation_id)
-                .map_err(|_| stale())?
-                .ok_or_else(stale)?;
-            if current_revision != bound.installation_revision {
-                return Err(stale());
-            }
-            let current_binding = self
-                .journal
-                .openmw_config_binding(preview.request.installation_id)
-                .map_err(|_| stale())?;
-            if current_binding.as_ref() != Some(&bound.binding) {
-                return Err(stale());
-            }
-            // The installation revision does not change when its Data directory
-            // is replaced. Reopen the recorded pair and re-read the native data
-            // spelling so a substituted or renamed root is stale, not published.
-            let installation = self
-                .journal
-                .installation(preview.request.installation_id)
-                .map_err(|_| stale())?
-                .ok_or_else(stale)?;
-            let definition = crate::definition(&installation.game_key).ok_or_else(stale)?;
-            let live = marduk_platform::reopen_installation(
-                &installation.locator,
-                &definition.layout,
-                &installation.installation,
-                &installation.data,
-            )
+        let bound = &preview.bound;
+        let current_revision = self
+            .journal
+            .installation_revision(preview.request.installation_id)
+            .map_err(|_| stale())?
+            .ok_or_else(stale)?;
+        if current_revision != bound.installation_revision {
+            return Err(stale());
+        }
+        let current_binding = self
+            .journal
+            .openmw_config_binding(preview.request.installation_id)
             .map_err(|_| stale())?;
-            if live.data_path() != preview.request.morrowind_data_dir {
-                return Err(stale());
-            }
+        if current_binding.as_ref() != Some(&bound.binding) {
+            return Err(stale());
+        }
+        // The installation revision does not change when its Data directory
+        // is replaced. Reopen the recorded pair and re-read the native data
+        // spelling so a substituted or renamed root is stale, not published.
+        let installation = self
+            .journal
+            .installation(preview.request.installation_id)
+            .map_err(|_| stale())?
+            .ok_or_else(stale)?;
+        let definition = crate::definition(&installation.game_key).ok_or_else(stale)?;
+        let live = marduk_platform::reopen_installation(
+            &installation.locator,
+            &definition.layout,
+            &installation.installation,
+            &installation.data,
+        )
+        .map_err(|_| stale())?;
+        if live.data_path() != preview.request.data_dir {
+            return Err(stale());
         }
         // Bound tokens and the selection are judged before folder validation:
         // a changed profile or config refuses as stale, never as an input that

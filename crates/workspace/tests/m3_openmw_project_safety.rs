@@ -7,7 +7,8 @@ use std::fs;
 use std::path::PathBuf;
 
 use marduk_workspace::{
-    Code, OpenMwConfigError, OpenMwConfigProjectPreview, OpenMwConfigProjectRequest,
+    Code, OpenMwConfigBindRequest, OpenMwConfigBoundProjectRequest, OpenMwConfigError,
+    OpenMwConfigProjectPreview,
 };
 use serde_json::{Value, json};
 use support::{Fixture, expect_ok};
@@ -16,29 +17,43 @@ const BEFORE: &str = "# keep  \r\ncontent=Old.esp\r\nfallback-archive=Old.bsa\r\
 
 struct Project {
     fixture: Fixture,
-    request: OpenMwConfigProjectRequest,
+    request: OpenMwConfigBoundProjectRequest,
+    destination: PathBuf,
 }
 
 impl Project {
     fn new() -> Self {
         let mut fixture = Fixture::new();
-        let status = expect_ok(fixture.send("setup", json!({ "gameDir": fixture.game })));
+        let root = fixture.temp.path().join("Morrowind");
+        let data_dir = root.join("Data Files");
+        fs::create_dir_all(&data_dir).unwrap();
+        fs::write(root.join("Morrowind.exe"), b"morrowind marker").unwrap();
+        let status = expect_ok(fixture.send(
+            "setup",
+            json!({ "gameKey": "morrowind_openmw", "gameDir": root }),
+        ));
         let id = |kind: &str| status[kind]["id"].as_str().unwrap().parse::<u64>().unwrap();
-        let morrowind_data_dir = fixture.temp.path().join("Morrowind Data Files");
         let config_dir = fixture.temp.path().join("config");
-        fs::create_dir(&morrowind_data_dir).unwrap();
         fs::create_dir(&config_dir).unwrap();
         let destination = config_dir.join("openmw.cfg");
         fs::write(&destination, BEFORE).unwrap();
+        let request = OpenMwConfigBindRequest {
+            installation_id: id("installation"),
+            destination: destination.clone(),
+        };
+        let review = fixture
+            .workspace
+            .openmw_config_bind_preview(request)
+            .unwrap();
+        fixture.workspace.openmw_config_bind_apply(review).unwrap();
         Self {
             fixture,
-            request: OpenMwConfigProjectRequest {
+            request: OpenMwConfigBoundProjectRequest {
                 installation_id: id("installation"),
                 profile_id: id("profile"),
-                morrowind_data_dir,
-                destination,
                 fallback_archives: None,
             },
+            destination,
         }
     }
 
@@ -76,7 +91,7 @@ impl Project {
         let result = self
             .fixture
             .workspace
-            .openmw_config_project_preview(self.request.clone());
+            .openmw_config_project_bound_preview(self.request.clone());
         assert!(result.is_ok(), "projection preview refused: {result:?}");
         result.unwrap()
     }
@@ -84,7 +99,7 @@ impl Project {
     fn fresh_preview_error(&mut self) -> OpenMwConfigError {
         self.fixture
             .workspace
-            .openmw_config_project_preview(self.request.clone())
+            .openmw_config_project_bound_preview(self.request.clone())
             .unwrap_err()
     }
 
@@ -98,12 +113,9 @@ impl Project {
 
     #[track_caller]
     fn assert_only_config(&self) {
+        assert_eq!(fs::read_to_string(&self.destination).unwrap(), BEFORE);
         assert_eq!(
-            fs::read_to_string(&self.request.destination).unwrap(),
-            BEFORE
-        );
-        assert_eq!(
-            fs::read_dir(self.request.destination.parent().unwrap())
+            fs::read_dir(self.destination.parent().unwrap())
                 .unwrap()
                 .map(|entry| entry.unwrap().file_name())
                 .collect::<Vec<_>>(),

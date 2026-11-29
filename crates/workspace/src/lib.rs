@@ -61,8 +61,7 @@ pub use marduk_storage::profile_groups::{GroupAdoption, GroupAdoptionSource, Gro
 pub use openmw_config::{
     OpenMwConfigApplied, OpenMwConfigBindPreview, OpenMwConfigBindRequest,
     OpenMwConfigBoundProjectRequest, OpenMwConfigCounts, OpenMwConfigError, OpenMwConfigPreview,
-    OpenMwConfigPreviewRequest, OpenMwConfigProjectPreview, OpenMwConfigProjectRequest,
-    OpenMwConfigToken,
+    OpenMwConfigPreviewRequest, OpenMwConfigProjectPreview, OpenMwConfigToken,
 };
 pub use outputs::{
     OutputConflictChoice, OutputEntry, OutputPromoteTarget, OutputPromoted, OutputPromotionFile,

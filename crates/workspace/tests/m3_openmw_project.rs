@@ -6,8 +6,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use marduk_workspace::{
-    Code, GroundcoverEditRequest, OpenMwConfigApplied, OpenMwConfigCounts, OpenMwConfigError,
-    OpenMwConfigProjectPreview, OpenMwConfigProjectRequest,
+    Code, GroundcoverEditRequest, OpenMwConfigApplied, OpenMwConfigBindRequest,
+    OpenMwConfigBoundProjectRequest, OpenMwConfigCounts, OpenMwConfigError,
+    OpenMwConfigProjectPreview,
 };
 use serde_json::{Value, json};
 use support::{Fixture, expect_ok};
@@ -17,29 +18,45 @@ const VANILLA: [&str; 3] = ["Morrowind.esm", "Tribunal.esm", "Bloodmoon.esm"];
 
 struct Project {
     fixture: Fixture,
-    request: OpenMwConfigProjectRequest,
+    request: OpenMwConfigBoundProjectRequest,
+    data_dir: PathBuf,
+    destination: PathBuf,
 }
 
 impl Project {
     fn new() -> Self {
         let mut fixture = Fixture::new();
-        let status = expect_ok(fixture.send("setup", json!({ "gameDir": fixture.game })));
+        let root = fixture.temp.path().join("Morrowind");
+        let data_dir = root.join("Data Files");
+        fs::create_dir_all(&data_dir).unwrap();
+        fs::write(root.join("Morrowind.exe"), b"morrowind marker").unwrap();
+        let status = expect_ok(fixture.send(
+            "setup",
+            json!({ "gameKey": "morrowind_openmw", "gameDir": root }),
+        ));
         let id = |kind: &str| status[kind]["id"].as_str().unwrap().parse::<u64>().unwrap();
-        let morrowind_data_dir = fixture.temp.path().join("Morrowind Data Files");
         let config_dir = fixture.temp.path().join("config");
-        fs::create_dir(&morrowind_data_dir).unwrap();
         fs::create_dir(&config_dir).unwrap();
         let destination = config_dir.join("openmw.cfg");
         fs::write(&destination, BEFORE).unwrap();
+        let request = OpenMwConfigBindRequest {
+            installation_id: id("installation"),
+            destination: destination.clone(),
+        };
+        let review = fixture
+            .workspace
+            .openmw_config_bind_preview(request)
+            .unwrap();
+        fixture.workspace.openmw_config_bind_apply(review).unwrap();
         Self {
             fixture,
-            request: OpenMwConfigProjectRequest {
+            request: OpenMwConfigBoundProjectRequest {
                 installation_id: id("installation"),
                 profile_id: id("profile"),
-                morrowind_data_dir,
-                destination,
                 fallback_archives: None,
             },
+            data_dir,
+            destination,
         }
     }
 
@@ -83,7 +100,7 @@ impl Project {
         let result = self
             .fixture
             .workspace
-            .openmw_config_project_preview(self.request.clone());
+            .openmw_config_project_bound_preview(self.request.clone());
         assert!(result.is_ok(), "projection preview refused: {result:?}");
         result.unwrap()
     }
@@ -96,13 +113,13 @@ impl Project {
     }
 
     fn config(&self) -> String {
-        fs::read_to_string(&self.request.destination).unwrap()
+        fs::read_to_string(&self.destination).unwrap()
     }
 
     fn assert_only_config(&self, expected: &str) {
         assert_eq!(self.config(), expected);
         assert_eq!(
-            fs::read_dir(self.request.destination.parent().unwrap())
+            fs::read_dir(self.destination.parent().unwrap())
                 .unwrap()
                 .map(|entry| entry.unwrap().file_name())
                 .collect::<Vec<_>>(),
@@ -131,15 +148,11 @@ fn projects_enabled_mods_in_priority_order_with_vanilla_first() {
     let view = project.edit_modlist(json!({ "kind": "add_separator", "name": "Group" }));
     let separator = view["rows"][2]["memberId"].clone();
     project.edit_modlist(json!({ "kind": "reorder", "memberIds": [lower, separator, upper] }));
-    let vanilla = project.request.morrowind_data_dir.clone();
+    let vanilla = project.data_dir.clone();
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(
-            &project.request.destination,
-            fs::Permissions::from_mode(0o640),
-        )
-        .unwrap();
+        fs::set_permissions(&project.destination, fs::Permissions::from_mode(0o640)).unwrap();
     }
 
     let preview = project.preview();
@@ -160,7 +173,7 @@ fn projects_enabled_mods_in_priority_order_with_vanilla_first() {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        for path in [&project.request.destination, &applied.retained_path] {
+        for path in [&project.destination, &applied.retained_path] {
             assert_eq!(
                 fs::metadata(path).unwrap().permissions().mode() & 0o777,
                 0o640
@@ -185,7 +198,7 @@ fn project_skips_disabled_mods_and_keeps_plugin_order() {
     let preview = project.preview();
     assert_eq!(
         preview.data_dirs(),
-        &[project.request.morrowind_data_dir.clone(), enabled.clone()]
+        &[project.data_dir.clone(), enabled.clone()]
     );
     let content = [
         "Morrowind.esm",
@@ -200,10 +213,7 @@ fn project_skips_disabled_mods_and_keeps_plugin_order() {
     assert_eq!(assignments(&config, "content"), content);
     assert_eq!(
         assignments(&config, "data"),
-        [
-            data_line(&project.request.morrowind_data_dir),
-            data_line(&enabled)
-        ]
+        [data_line(&project.data_dir), data_line(&enabled)]
     );
     assert_eq!(
         assignments(&config, "fallback-archive"),
@@ -235,7 +245,7 @@ fn project_separates_groundcover_and_collects_mod_bsas() {
     fs::create_dir(high.join("Directory.bsa")).unwrap();
     project.loadorder("*Grass.esp\n*Quest.esp\nOffGrass.esp\n");
     fs::write(
-        &project.request.destination,
+        &project.destination,
         format!("{BEFORE}groundcover=Old Grass.esp\n"),
     )
     .unwrap();
@@ -298,18 +308,15 @@ fn project_preview_reports_without_writing() {
     let loadorder = "*Grass.esp\n";
     project.loadorder(loadorder);
     let before = format!("{BEFORE}groundcover=Grass.esp\n");
-    fs::write(&project.request.destination, &before).unwrap();
-    let modified = fs::metadata(&project.request.destination)
+    fs::write(&project.destination, &before).unwrap();
+    let modified = fs::metadata(&project.destination)
         .unwrap()
         .modified()
         .unwrap();
     let modlist = fs::read(project.profile_path("modlist.toml")).unwrap();
 
     let preview = project.preview();
-    assert_eq!(
-        preview.data_dirs(),
-        &[project.request.morrowind_data_dir.clone(), folder]
-    );
+    assert_eq!(preview.data_dirs(), &[project.data_dir.clone(), folder]);
     assert_eq!(preview.content(), &VANILLA);
     assert_eq!(
         preview.managed(),
@@ -322,7 +329,7 @@ fn project_preview_reports_without_writing() {
     );
     project.assert_only_config(&before);
     assert_eq!(
-        fs::metadata(&project.request.destination)
+        fs::metadata(&project.destination)
             .unwrap()
             .modified()
             .unwrap(),
@@ -367,7 +374,7 @@ fn project_apply_refuses_a_changed_profile_or_config() {
             "loadorder" => project.loadorder("*Quest.esp\n# same enabled rows\n"),
             "groundcover" => fs::write(project.profile_path("groundcover.txt"), b"").unwrap(),
             "archives" => fs::write(folder.join("New.bsa"), b"").unwrap(),
-            "config" => fs::write(&project.request.destination, &changed_config).unwrap(),
+            "config" => fs::write(&project.destination, &changed_config).unwrap(),
             "selection" => {
                 let installation = project.request.installation_id.to_string();
                 let other = expect_ok(project.fixture.send(
@@ -395,7 +402,7 @@ fn project_apply_refuses_a_changed_profile_or_config() {
     let result = project
         .fixture
         .workspace
-        .openmw_config_project_preview(project.request.clone());
+        .openmw_config_project_bound_preview(project.request.clone());
     assert_eq!(
         result.unwrap_err(),
         OpenMwConfigError::Refused(Code::StalePlan)
@@ -411,7 +418,7 @@ fn project_refuses_a_missing_mod_folder() {
     let result = project
         .fixture
         .workspace
-        .openmw_config_project_preview(project.request.clone());
+        .openmw_config_project_bound_preview(project.request.clone());
     assert_eq!(
         result.unwrap_err(),
         OpenMwConfigError::Refused(Code::TargetUnavailable)

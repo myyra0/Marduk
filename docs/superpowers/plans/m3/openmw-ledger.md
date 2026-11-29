@@ -7,6 +7,7 @@ Progress and rulings only. Proof lives in the contracts and frozen tests.
 | OpenMW managed-line writer | Accepted at `e6877bb` (Sol final) | `ce30a2b`; `m3_openmw_config` `c1f7e4da…`; `m3_openmw_config_safety` | `openai/gpt-6.2-sol#high` oracle; `opencode-go.deepseek-v4.1-flash#high` implementation/fixes; Sol final | config 6, safety 7, file 22, recovery 5; `&` escaping, OpenMW name semantics, FIFO/link refusals, original mode/DACL preserved |
 | OpenMW profile projection | Accepted at `1a631f1` (Sol final) | `557cd3f`; `m3_openmw_project` `d4bb7a43…`; `m3_openmw_project_safety` | Sol oracle; DeepSeek implementation/fix; Sol final | project 6, safety 2, config 4, config-safety 7 |
 | OpenMW installation route and config binding | Oracle frozen; implementation pending | `m3_openmw_route` `417c114e…`, typed API skeleton and unwired v17 DDL in the same commit | Sol oracle | Five assertion reds; projection 6, local reconfigure 13, discovery 9, games 66 passed |
+| OpenMW bound-only projection | Correction; unbound path removed | `m3_openmw_project` `9273ca97…`; `m3_openmw_project_safety` `1d2d5cf6…` | DeepSeek implementation; Sol ruling | project 6, safety 2, route 5, route-safety 6, config 4; fixtures registered `morrowind_openmw` and bound `openmw.cfg`; assertions unchanged |
 
 ## Registration implementation handoff
 
