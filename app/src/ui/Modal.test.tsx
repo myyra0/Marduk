@@ -35,4 +35,28 @@ describe('Modal', () => {
 
     expect(onClose).toHaveBeenCalledTimes(1);
   });
+
+  it('keeps the native dialog open when the owner refuses the close', async () => {
+    const user = userEvent.setup();
+    const onClose = vi.fn();
+    render(<Sheet onClose={onClose} />);
+    const seen: boolean[] = [];
+    const watch = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        seen.push(event.defaultPrevented);
+      }
+    };
+    document.addEventListener('keydown', watch);
+
+    try {
+      await user.keyboard('{Escape}');
+    } finally {
+      document.removeEventListener('keydown', watch);
+    }
+
+    expect(seen).toEqual([true]);
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole('dialog', { name: 'Example' })).toHaveAttribute('open');
+    expect(isModalOpen()).toBe(true);
+  });
 });

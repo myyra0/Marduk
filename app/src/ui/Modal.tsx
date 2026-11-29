@@ -79,6 +79,9 @@ export function Modal({
     first?.focus();
     const onKey = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
+        // Escape is a close request, not a dismissal: cancel the native close
+        // so a sheet whose owner refuses stays open and visible.
+        event.preventDefault();
         event.stopPropagation();
         closeRef.current();
         return;

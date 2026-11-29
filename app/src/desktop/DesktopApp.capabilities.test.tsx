@@ -279,6 +279,25 @@ describe('generic desktop capability cutover', () => {
     await waitFor(() => expect(bindReview()).not.toBeInTheDocument());
   });
 
+  it('keeps the pending config bind review open when Escape asks to dismiss it', async () => {
+    const pending = deferred<unknown>();
+    const { user, paths } = await workspace(config, { pendingApply: pending.promise });
+    const installation = await paths();
+    await user.click(installation.getByRole('button', { name: 'Change config file' }));
+    await waitFor(() => expect(bindReview()).toBeInTheDocument());
+    await user.click(within(bindReview()!).getByRole('button', { name: 'Apply' }));
+
+    await user.keyboard('{Escape}');
+
+    expect(screen.getByRole('dialog', { name: 'Settings' })).toBeInTheDocument();
+    const review = within(bindReview()!);
+    expect(review.getByRole('button', { name: 'Cancel' })).toBeInTheDocument();
+    expect(review.getByRole('button', { name: 'Applying…' })).toBeInTheDocument();
+
+    await act(async () => pending.resolve(ok(null)));
+    await waitFor(() => expect(bindReview()).not.toBeInTheDocument());
+  });
+
   it('does not review or apply a cancelled config pick', async () => {
     const { user, paths, calls } = await workspace(config, { cancelPick: true });
     const installation = await paths();
