@@ -231,6 +231,24 @@ pub fn sync_bound_directory(directory: &File, path: &std::path::Path) -> Result<
     sync_directory(path)
 }
 
+/// Create a new regular file at `path` with owner-only access and return the
+/// open handle. An existing name is refused, never replaced, and a final link is
+/// not followed.
+///
+/// Linux creates it with mode `0600`; Windows passes a protected DACL that names
+/// only the current user, then rereads the stored descriptor. A filesystem that
+/// cannot store owner-only access is refused and the partial file is removed.
+pub fn create_private_document(path: &std::path::Path) -> Result<File, RootError> {
+    #[cfg(target_os = "linux")]
+    {
+        crate::native::create_private_file_at(path)
+    }
+    #[cfg(windows)]
+    {
+        crate::native::create_private_file_at(path)
+    }
+}
+
 /// How a complete sibling document replacement ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DocumentPublish {

@@ -2095,6 +2095,47 @@ mod root {
         }
     }
 
+    /// Create a new regular file at an absolute path with a protected DACL
+    /// naming only the current user. An existing name, including a reparse
+    /// point, is refused. The created object is re-read; a filesystem that did
+    /// not store the owner-only DACL is refused and the partial file is removed.
+    pub(crate) fn create_private_file_at(path: &Path) -> Result<File, RootError> {
+        use windows_sys::Win32::Security::SECURITY_ATTRIBUTES;
+
+        let security = private_security_descriptor(false)?;
+        let attributes = SECURITY_ATTRIBUTES {
+            nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
+            lpSecurityDescriptor: security.as_ptr().cast_mut().cast(),
+            bInheritHandle: 0,
+        };
+        let wide: Vec<u16> = path
+            .as_os_str()
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        let handle = unsafe {
+            CreateFileW(
+                wide.as_ptr(),
+                STAGE_FILE_ACCESS,
+                STAGE_SHARE,
+                &attributes,
+                CREATE_NEW,
+                FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT,
+                ptr::null_mut(),
+            )
+        };
+        if handle == INVALID_HANDLE_VALUE {
+            return Err(RootError::Io);
+        }
+        let file = unsafe { File::from_raw_handle(handle.cast()) };
+        if !private_dacl(&file).unwrap_or(false) {
+            drop(file);
+            let _ = std::fs::remove_file(path);
+            return Err(RootError::Io);
+        }
+        Ok(file)
+    }
+
     impl StagingTree {
         pub(crate) fn open(root: &Path) -> Result<Self, RootError> {
             let text = root.to_str().ok_or(RootError::TargetUnavailable)?;
@@ -2990,8 +3031,8 @@ mod root {
 
 pub(crate) use root::{
     Binding, PrivateFile, ResolvedTarget, StagedDirectory, StagingTree, bind_installation,
-    directory_identity, existing_file_leaf, fingerprint_path, observe_target,
-    open_or_create_private_file, open_private_child_directory,
+    create_private_file_at, directory_identity, existing_file_leaf, fingerprint_path,
+    observe_target, open_or_create_private_file, open_private_child_directory,
     open_private_child_directory_existing, open_private_directory, open_private_file,
     private_child_path, reopen_installation, resolve_existing_parent, resolve_game_parent,
     staged_entry_is_private, staging_volume_qualified, verify_private_directory, volume_class,
@@ -3029,4 +3070,19 @@ pub(crate) fn deploy_volume_qualified(root: &Path) -> bool {
         Os::Windows,
         volume_class(root),
     )
+}
+
+#[cfg(test)]
+mod private_file_at_shape {
+    use super::create_private_file_at;
+    use marduk_core::root_identity::RootError;
+    use std::fs::File;
+    use std::path::Path;
+
+    /// Compile-time shape check; the behaviour runs in the Windows evidence job.
+    #[test]
+    fn creator_takes_a_path_and_returns_a_file() {
+        fn assert_shape(_: fn(&Path) -> Result<File, RootError>) {}
+        assert_shape(create_private_file_at);
+    }
 }

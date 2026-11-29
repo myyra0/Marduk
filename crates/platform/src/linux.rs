@@ -1886,6 +1886,36 @@ pub(crate) fn open_file(path: &Path) -> Result<File, RootError> {
     Ok(file)
 }
 
+/// Create a new regular file at an absolute path with mode `0600`. `O_EXCL`
+/// refuses an existing name, including a link, so nothing is replaced or
+/// followed. A filesystem that stores broader permissions is refused and the
+/// created name is removed.
+pub(crate) fn create_private_file_at(path: &Path) -> Result<File, RootError> {
+    use std::os::unix::fs::OpenOptionsExt;
+
+    let file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+        .open(path)
+        .map_err(|_| RootError::Io)?;
+    let stx = match statx_fd(&file) {
+        Ok(stx) => stx,
+        Err(error) => {
+            drop(file);
+            let _ = std::fs::remove_file(path);
+            return Err(error);
+        }
+    };
+    if stx.stx_mode as u32 & libc::S_IFMT != libc::S_IFREG || stx.stx_mode as u32 & 0o077 != 0 {
+        drop(file);
+        let _ = std::fs::remove_file(path);
+        return Err(RootError::Io);
+    }
+    Ok(file)
+}
+
 pub(crate) fn open_private_file(path: &Path) -> Result<File, RootError> {
     let file = open_file(path)?;
     let stx = statx_fd(&file)?;

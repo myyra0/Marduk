@@ -1,7 +1,7 @@
 //! API-only OpenMW config review and publication. See `docs/contracts/m3-openmw-config.md`.
 
 use std::ffi::OsStr;
-use std::fs::{self, OpenOptions};
+use std::fs;
 use std::io::{self, Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -225,45 +225,15 @@ fn sibling_nonce() -> u128 {
     nanos ^ (u128::from(std::process::id()) << 64) ^ count
 }
 
-#[cfg(unix)]
-fn is_owner_only(file: &fs::File) -> io::Result<bool> {
-    use std::os::unix::fs::PermissionsExt;
-
-    Ok(file.metadata()?.permissions().mode() & 0o077 == 0)
-}
-
-#[cfg(not(unix))]
-fn is_owner_only(_: &fs::File) -> io::Result<bool> {
-    // Win32 has no owner-only creation mode: the object inherits the parent
-    // directory ACL. Narrowing that ACL is not attempted here.
-    Ok(true)
-}
-
 /// Stage the reviewed bytes as one exclusively created, flushed sibling whose
-/// access is no broader than its owner's. A filesystem that ignores the mode is
-/// refused rather than publishing a broader document.
+/// access is no broader than its owner's. The platform helper refuses a
+/// filesystem that cannot store owner-only access, so a broader document is
+/// never published.
 fn stage_sibling(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    let mut options = OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-
-        options.mode(0o600);
-    }
-    let mut file = options.open(path)?;
-    let written = is_owner_only(&file)
-        .and_then(|owner_only| {
-            if owner_only {
-                Ok(())
-            } else {
-                Err(io::Error::new(
-                    io::ErrorKind::PermissionDenied,
-                    "staged document grants access beyond its owner",
-                ))
-            }
-        })
-        .and_then(|()| file.write_all(bytes))
+    let mut file = effects::create_private_document(path)
+        .map_err(|_| io::Error::other("owner-only staged document is unavailable"))?;
+    let written = file
+        .write_all(bytes)
         .and_then(|()| file.flush())
         .and_then(|()| file.sync_all());
     if written.is_err() {
