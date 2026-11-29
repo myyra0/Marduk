@@ -7,14 +7,18 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use marduk_core::ids::{ProfileId, ProfileRevision};
+use marduk_core::import::ImportError;
+use marduk_core::profiles::ProfileSnapshot;
 use marduk_core::root_identity::RootIdentity;
-use marduk_games::openmw::{ConfigPlan, render_config};
+use marduk_games::openmw::{self, ConfigPlan, GroundcoverSelection, render_config};
 use marduk_platform::effects::{self, DocumentPublish};
 use sha2::{Digest, Sha256};
 
 use crate::{Code, Workspace};
 
 const OPENMW_CONFIG_NAME: &str = "openmw.cfg";
+const GROUNDCOVER_FILE: &str = "groundcover.txt";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OpenMwConfigPreviewRequest {
@@ -34,9 +38,14 @@ pub struct OpenMwConfigProjectRequest {
 /// Opaque profile projection consumed by apply.
 #[derive(Debug)]
 pub struct OpenMwConfigProjectPreview {
+    request: OpenMwConfigProjectRequest,
+    revision: ProfileRevision,
+    loadorder: OpenMwConfigToken,
+    groundcover: Option<OpenMwConfigToken>,
     managed: OpenMwConfigCounts,
     data_dirs: Vec<PathBuf>,
     content: Vec<String>,
+    write: OpenMwConfigPreview,
 }
 
 impl OpenMwConfigProjectPreview {
@@ -164,6 +173,106 @@ fn managed_counts(bytes: &[u8]) -> OpenMwConfigCounts {
     counts
 }
 
+/// The exact emitted values under one managed key, in document order.
+fn emitted_names(bytes: &[u8], key: &str) -> Vec<String> {
+    let Ok(text) = std::str::from_utf8(bytes) else {
+        return Vec::new();
+    };
+    text.split('\n')
+        .filter_map(|line| line.strip_prefix(key))
+        .filter_map(|rest| rest.strip_prefix('='))
+        .map(str::to_owned)
+        .collect()
+}
+
+/// The enabled plugin names of a profile `loadorder.txt`: `*Name` is on, a
+/// bare row is off, and blank and `#` lines are ignored.
+fn enabled_plugins(bytes: &[u8]) -> Result<Vec<String>, OpenMwConfigError> {
+    let text = std::str::from_utf8(bytes).map_err(|_| refused(Code::InvalidRequest))?;
+    let mut names = Vec::new();
+    for line in text.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        if let Some(name) = line.strip_prefix('*') {
+            names.push(name.trim().to_owned());
+        }
+    }
+    Ok(names)
+}
+
+fn profile_error(error: ImportError) -> OpenMwConfigError {
+    match error {
+        ImportError::UnknownProfile | ImportError::StalePlan => stale(),
+        ImportError::TargetUnavailable => refused(Code::TargetUnavailable),
+        ImportError::InvalidPath => refused(Code::InvalidPath),
+        ImportError::InvalidRequest => refused(Code::InvalidRequest),
+        _ => refused(Code::Io),
+    }
+}
+
+fn folder_error(error: ImportError) -> OpenMwConfigError {
+    match error {
+        ImportError::TargetUnavailable | ImportError::UnknownProfile | ImportError::StalePlan => {
+            refused(Code::TargetUnavailable)
+        }
+        _ => refused(Code::Io),
+    }
+}
+
+fn has_bsa_extension(name: &OsStr) -> bool {
+    let bytes = name.as_encoded_bytes();
+    bytes.len() > 4
+        && bytes[bytes.len() - 4] == b'.'
+        && bytes[bytes.len() - 3..].eq_ignore_ascii_case(b"bsa")
+}
+
+/// Immediate regular `.bsa` files of the enabled folders, in data order, with
+/// names sorted ASCII-folded and then exactly within each folder.
+fn discovered_archives(folders: &[PathBuf]) -> Result<Vec<String>, OpenMwConfigError> {
+    let mut archives = Vec::new();
+    for folder in folders {
+        let mut local = Vec::new();
+        let entries = fs::read_dir(folder).map_err(|_| refused(Code::Io))?;
+        for entry in entries {
+            let entry = entry.map_err(|_| refused(Code::Io))?;
+            let file_type = entry.file_type().map_err(|_| refused(Code::Io))?;
+            if !file_type.is_file() {
+                continue;
+            }
+            let name = entry.file_name();
+            if !has_bsa_extension(&name) {
+                continue;
+            }
+            let name = name.to_str().ok_or_else(|| refused(Code::InvalidRequest))?;
+            local.push(name.to_owned());
+        }
+        local.sort_by(|left, right| {
+            left.to_ascii_lowercase()
+                .cmp(&right.to_ascii_lowercase())
+                .then_with(|| left.cmp(right))
+        });
+        archives.extend(local);
+    }
+    Ok(archives)
+}
+
+/// The profile documents one projection reads, before folders are validated.
+struct ProfileBinding {
+    snapshot: ProfileSnapshot,
+    loadorder: Vec<u8>,
+    groundcover: Option<Vec<u8>>,
+}
+
+/// The projection recomputed from current profile documents, plus the writer
+/// review that binds the destination.
+struct Projection {
+    data_dirs: Vec<PathBuf>,
+    content: Vec<String>,
+    write: OpenMwConfigPreview,
+}
+
 /// Refuse a parent chain with any link, junction or `..` component. The walk is
 /// component-by-component because `symlink_metadata` only refuses to follow the
 /// final component; each ancestor is checked at its own spelling, without
@@ -276,18 +385,155 @@ fn stage_sibling(path: &Path, bytes: &[u8]) -> io::Result<()> {
 }
 
 impl Workspace {
+    /// Read the profile documents a projection binds. The selected profile and
+    /// its installation owner are checked before any document is read.
+    fn profile_binding(
+        &mut self,
+        request: &OpenMwConfigProjectRequest,
+    ) -> Result<ProfileBinding, OpenMwConfigError> {
+        let owner = self
+            .catalog
+            .profile_installation_id(request.profile_id)
+            .map_err(|_| stale())?;
+        if owner != request.installation_id {
+            return Err(stale());
+        }
+        let selected = self
+            .catalog
+            .selected_profile(request.installation_id)
+            .map_err(|_| stale())?;
+        if selected != Some(request.profile_id) {
+            return Err(stale());
+        }
+
+        let snapshot = self
+            .catalog
+            .named_profile(ProfileId::new(request.profile_id))
+            .map_err(profile_error)?
+            .snapshot;
+        let loadorder = self
+            .catalog
+            .read_loadorder(request.profile_id)
+            .map_err(profile_error)?;
+        let directory = self
+            .catalog
+            .profile_path_for(request.profile_id)
+            .map_err(profile_error)?;
+        let groundcover = match fs::read(directory.join(GROUNDCOVER_FILE)) {
+            Ok(bytes) => Some(bytes),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+            Err(_) => return Err(refused(Code::Io)),
+        };
+        Ok(ProfileBinding {
+            snapshot,
+            loadorder,
+            groundcover,
+        })
+    }
+
+    /// Build the render plan and writer review from one binding. Missing or
+    /// unbound enabled folders are refused here, after the token checks.
+    fn build_projection(
+        &mut self,
+        request: &OpenMwConfigProjectRequest,
+        binding: &ProfileBinding,
+    ) -> Result<Projection, OpenMwConfigError> {
+        let mut data_dirs = Vec::with_capacity(1 + binding.snapshot.members.len());
+        data_dirs.push(request.morrowind_data_dir.clone());
+        let mut folders = Vec::new();
+        for member in binding
+            .snapshot
+            .members
+            .iter()
+            .filter(|member| member.enabled)
+        {
+            let folder = self
+                .catalog
+                .mod_path_for(member.mod_id.get())
+                .map_err(folder_error)?;
+            data_dirs.push(folder.clone());
+            folders.push(folder);
+        }
+        let fallback_archives = match &request.fallback_archives {
+            Some(names) => names.clone(),
+            None => discovered_archives(&folders)?,
+        };
+        let groundcover = match &binding.groundcover {
+            Some(bytes) => GroundcoverSelection::Explicit(
+                openmw::parse_selection(bytes).map_err(|_| refused(Code::InvalidRequest))?,
+            ),
+            None => GroundcoverSelection::Inherited(Vec::new()),
+        };
+
+        let plan = ConfigPlan {
+            data_dirs: data_dirs.clone(),
+            enabled_content: enabled_plugins(&binding.loadorder)?,
+            groundcover,
+            fallback_archives: Some(fallback_archives),
+        };
+        let write = self.openmw_config_preview(OpenMwConfigPreviewRequest {
+            destination: request.destination.clone(),
+            plan,
+        })?;
+        let content = emitted_names(&write.bytes, "content");
+        Ok(Projection {
+            data_dirs,
+            content,
+            write,
+        })
+    }
+
     pub fn openmw_config_project_preview(
         &mut self,
-        _request: OpenMwConfigProjectRequest,
+        request: OpenMwConfigProjectRequest,
     ) -> Result<OpenMwConfigProjectPreview, OpenMwConfigError> {
-        Err(refused(Code::UnsupportedTarget))
+        let binding = self.profile_binding(&request)?;
+        let projection = self.build_projection(&request, &binding)?;
+        Ok(OpenMwConfigProjectPreview {
+            request,
+            revision: binding.snapshot.revision,
+            loadorder: token(&binding.loadorder),
+            groundcover: binding.groundcover.as_deref().map(token),
+            managed: projection.write.managed(),
+            data_dirs: projection.data_dirs,
+            content: projection.content,
+            write: projection.write,
+        })
     }
 
     pub fn openmw_config_project_apply(
         &mut self,
-        _preview: OpenMwConfigProjectPreview,
+        preview: OpenMwConfigProjectPreview,
     ) -> Result<OpenMwConfigApplied, OpenMwConfigError> {
-        Err(refused(Code::UnsupportedTarget))
+        // Bound tokens and the selection are judged before folder validation:
+        // a changed profile or config refuses as stale, never as an input that
+        // happens to have vanished.
+        let binding = self.profile_binding(&preview.request)?;
+        if binding.snapshot.revision != preview.revision
+            || token(&binding.loadorder) != preview.loadorder
+            || binding.groundcover.as_deref().map(token) != preview.groundcover
+        {
+            return Err(stale());
+        }
+        let (current, parent_identity) =
+            existing_document(&preview.request.destination).map_err(|_| stale())?;
+        if token(&current) != preview.write.current()
+            || parent_identity != preview.write.parent_identity
+        {
+            return Err(stale());
+        }
+
+        // Recompute the projection. A changed rendered output (for example a
+        // new archive name) is also stale.
+        let projection = self.build_projection(&preview.request, &binding)?;
+        if projection.write.current() != preview.write.current()
+            || projection.write.rendered() != preview.write.rendered()
+            || projection.write.parent_identity != preview.write.parent_identity
+        {
+            return Err(stale());
+        }
+
+        self.openmw_config_apply(preview.write)
     }
 
     pub fn openmw_config_preview(
