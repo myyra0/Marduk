@@ -14,6 +14,7 @@ import {
 } from '../data/model';
 import { Dropdown, MenuItem, MenuLabel, MenuSeparator } from '../ui/Dropdown';
 import { Icon } from '../ui/Icon';
+import { isModalOpen } from '../ui/Modal';
 import { useInvalidOverride, fileScopeKey } from './fileConflicts';
 import type { SettingsSection } from './dialogs/SettingsDialog';
 import type { View } from './navigation';
@@ -86,6 +87,9 @@ export function TopBar({
       return;
     }
     const onKey = (event: KeyboardEvent) => {
+      if (isModalOpen()) {
+        return;
+      }
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
         event.preventDefault();
         searchInput.current?.focus();

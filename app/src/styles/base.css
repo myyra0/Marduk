@@ -535,6 +535,30 @@ ul {
   background: rgba(0, 0, 0, 0.55);
 }
 
+/* The sheet is a native modal <dialog>: reset the UA frame so it keeps the
+   overlay look, and stay hidden until showModal() (or the test fallback) opens it. */
+dialog.overlay {
+  width: 100%;
+  height: 100%;
+  max-width: none;
+  max-height: none;
+  margin: 0;
+  border: 0;
+  color: inherit;
+}
+
+dialog.overlay[open] {
+  display: grid;
+}
+
+dialog.overlay:not([open]) {
+  display: none;
+}
+
+dialog.overlay::backdrop {
+  background: transparent;
+}
+
 .sheet {
   display: flex;
   flex-direction: column;

@@ -11,6 +11,7 @@ import {
 } from '../data/model';
 import type { ConfigProjectReview, ExternalLaunchReview, GameCapabilities } from '../transport/wire';
 import { Toasts } from '../ui/Feedback';
+import { isModalOpen } from '../ui/Modal';
 import { TopBar, type ServedActions, type ShellActions } from './TopBar';
 import { fileScopeKey, useInvalidOverride } from './fileConflicts';
 import { Workspace } from './Workspace';
@@ -446,7 +447,7 @@ function DesktopShell() {
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      if (modalOpen) {
+      if (modalOpen || isModalOpen()) {
         return;
       }
       const target = event.target as HTMLElement;
