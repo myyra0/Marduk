@@ -336,6 +336,22 @@ impl OperationJournal {
         let steamapps_blob = steamapps.map(encode_locator);
 
         let transaction = self.immediate()?;
+        // One physical installation is one registration. Its data directory is
+        // a derived view, not a second owner: a definition that declares a
+        // different data root under the same installation cannot add a row,
+        // because the install-wide deployment marker would have two claimants.
+        let second_data_root: Option<Vec<u8>> = transaction
+            .query_row(
+                "SELECT data FROM installations \
+                 WHERE installation = ?1 AND data != ?2",
+                params![installation_blob.as_slice(), data_blob.as_slice()],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|_| DeployError::Io)?;
+        if second_data_root.is_some() {
+            return Err(DeployError::InstallationConflict);
+        }
         // One title owns a physical pair. A different title claiming it is a
         // registration conflict, decided before the selection bit changes so
         // the existing row and the current selection stay untouched.

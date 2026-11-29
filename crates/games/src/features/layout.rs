@@ -88,7 +88,7 @@ pub fn map_layout_named(
 
     match data_state(&current, data_root) {
         DataState::All => {
-            current = strip_data(&current);
+            current = strip_data(&current, data_root);
             mapping = LayoutMapping::Data;
         }
         DataState::Mixed => return Err(LayoutError::InvalidPath),
@@ -97,12 +97,12 @@ pub fn map_layout_named(
                 if installs_fomod(&stripped) {
                     return Err(LayoutError::UnsupportedInstaller);
                 }
-                if looks_like_data(&stripped, data_root) {
+                if recognized_wrapper(&stripped, data_root) {
                     current = stripped;
                     mapping = LayoutMapping::Wrapper;
                     match data_state(&current, data_root) {
                         DataState::All => {
-                            current = strip_data(&current);
+                            current = strip_data(&current, data_root);
                             mapping = LayoutMapping::WrapperData;
                         }
                         DataState::Mixed => return Err(LayoutError::InvalidPath),
@@ -137,13 +137,14 @@ enum DataState {
 }
 
 fn data_state(entries: &[String], data_root: &str) -> DataState {
-    if entries.is_empty() {
+    let root = root_components(data_root);
+    if entries.is_empty() || root.is_empty() {
         return DataState::None;
     }
     let mut all = true;
     let mut none = true;
     for entry in entries {
-        if leading(entry).is_some_and(|component| component.eq_ignore_ascii_case(data_root)) {
+        if has_root_prefix(entry, &root) {
             none = false;
         } else {
             all = false;
@@ -158,15 +159,41 @@ fn data_state(entries: &[String], data_root: &str) -> DataState {
     }
 }
 
-fn strip_data(entries: &[String]) -> Vec<String> {
+fn root_components(data_root: &str) -> Vec<&str> {
+    data_root
+        .split('/')
+        .filter(|component| !component.is_empty())
+        .collect()
+}
+
+fn has_root_prefix(entry: &str, root: &[&str]) -> bool {
+    let mut components = entry.split('/');
+    !root.is_empty()
+        && root.iter().all(|root| {
+            components
+                .next()
+                .is_some_and(|part| part.eq_ignore_ascii_case(root))
+        })
+}
+
+fn strip_data(entries: &[String], data_root: &str) -> Vec<String> {
+    let depth = root_components(data_root).len();
     entries
         .iter()
-        .map(|entry| {
-            entry
-                .split_once('/')
-                .map_or_else(String::new, |(_, rest)| rest.to_owned())
-        })
+        .map(|entry| entry.split('/').skip(depth).collect::<Vec<_>>().join("/"))
         .collect()
+}
+
+/// A wrapper is recognized only when stripping it exposes the selected
+/// definition's declared root. The compiled `Data` root keeps the broader data
+/// directory heuristics; another declared root never treats a literal `Data`
+/// directory as a wrapper.
+fn recognized_wrapper(entries: &[String], data_root: &str) -> bool {
+    if data_root.eq_ignore_ascii_case("Data") {
+        looks_like_data(entries, data_root)
+    } else {
+        matches!(data_state(entries, data_root), DataState::All)
+    }
 }
 
 /// One outer directory, shared by every file, that is not itself a known Data
@@ -242,4 +269,46 @@ fn validate_targets(entries: &[String]) -> Result<(), LayoutError> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn mapped(entries: &[&str], root: &str) -> Vec<String> {
+        let entries = entries
+            .iter()
+            .map(|entry| RelativePath::parse(entry).unwrap())
+            .collect::<Vec<_>>();
+        map_layout_named(&entries, root)
+            .unwrap()
+            .files
+            .into_iter()
+            .map(|file| file.target.as_str().to_owned())
+            .collect()
+    }
+
+    #[test]
+    fn a_literal_data_directory_stays_when_another_root_is_declared() {
+        assert_eq!(
+            mapped(&["Data/textures/a.dds"], "Assets"),
+            ["Data/textures/a.dds"]
+        );
+    }
+
+    #[test]
+    fn a_wrapper_around_the_declared_root_is_stripped() {
+        assert_eq!(
+            mapped(&["Wrapper/Assets/textures/b.dds"], "Assets"),
+            ["textures/b.dds"]
+        );
+    }
+
+    #[test]
+    fn a_nested_declared_root_is_stripped_component_wise() {
+        assert_eq!(
+            mapped(&["Assets/Content/textures/c.dds"], "Assets/Content"),
+            ["textures/c.dds"]
+        );
+    }
 }

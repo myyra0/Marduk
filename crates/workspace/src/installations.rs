@@ -655,7 +655,10 @@ impl Workspace {
             || game_key.unwrap_or(DEFAULT_GAME_KEY).to_owned(),
             |picked| picked.game_key.clone(),
         );
-        let game = self.game(&game_key)?;
+        // Ordinary setup registers a compiled title only. A data-only
+        // definition carries its own pin and must go through
+        // `setup_with_definition`, or a deployment would skip drift checks.
+        let game = titles::title(&game_key).map_err(|_| WireError::new(Code::TargetUnavailable))?;
         let binding =
             marduk_platform::bind_installation(&selection, game.layout()).map_err(root_error)?;
         let (installation, data) = binding.identities();

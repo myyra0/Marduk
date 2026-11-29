@@ -484,13 +484,8 @@ fn bind_pair(location: &Path, layout: &GameLayout) -> Result<Binding, RootError>
     let (data, data_name) = match layout.data {
         marduk_core::root_identity::DataRoot::Install => (reopen_root(&installation)?, None),
         marduk_core::root_identity::DataRoot::Child(name) => {
-            if !ordinary_component(name) {
-                return Err(unsupported);
-            }
-            let data_name = single_match(&installation.file, name).map_err(|_| unsupported)?;
-            let data_file =
-                open_component(&installation.file, &data_name).map_err(|_| unsupported)?;
-            let data = verify_root(data_file).map_err(|_| unsupported)?;
+            let (data, data_name) =
+                pin_declared_directory(&installation, name).map_err(|_| unsupported)?;
             (data, Some(data_name))
         }
         marduk_core::root_identity::DataRoot::Alternatives(_) => {
@@ -527,6 +522,32 @@ fn reopen_root(root: &RootDir) -> Result<RootDir, RootError> {
     })
 }
 
+/// Resolve one declared relative directory one checked component at a time.
+///
+/// The declaration may itself be nested, so the leaf-only child lookup cannot
+/// bind it. Returns the pinned directory and the matched spelling of the path.
+fn pin_declared_directory(root: &RootDir, path: &str) -> Result<(RootDir, String), RootError> {
+    let mut current = reopen_root(root)?;
+    let mut bound = Vec::new();
+    for component in path.split('/') {
+        if !ordinary_component(component) {
+            return Err(RootError::UnsupportedTarget(
+                UnsupportedReason::Configuration,
+            ));
+        }
+        let matched = single_match(&current.file, component)?;
+        let file = open_component(&current.file, &matched)?;
+        current = verify_root(file)?;
+        bound.push(matched);
+    }
+    if bound.is_empty() {
+        return Err(RootError::UnsupportedTarget(
+            UnsupportedReason::Configuration,
+        ));
+    }
+    Ok((current, bound.join("/")))
+}
+
 /// The single declared child spelling for a nested or alternatives layout.
 ///
 /// Every declared alternative is matched against the directory's listed
@@ -537,12 +558,8 @@ fn data_child(installation: &RootDir, layout: &GameLayout) -> Result<String, Roo
 
     match layout.data {
         DataRoot::Child(name) => {
-            if !ordinary_component(name) {
-                return Err(RootError::UnsupportedTarget(
-                    UnsupportedReason::Configuration,
-                ));
-            }
-            single_match(&installation.file, name)
+            let (_, bound) = pin_declared_directory(installation, name)?;
+            Ok(bound)
         }
         DataRoot::Alternatives(names) => {
             let listed = read_directory(&installation.file)?;
@@ -2333,13 +2350,39 @@ fn has_marker(binding: &Binding, layout: &GameLayout) -> Result<bool, RootError>
 
 fn any_marker(directory: &File, any_of: &[&str]) -> Result<bool, RootError> {
     for marker in any_of {
-        if !ordinary_component(marker) {
-            continue;
-        }
-        let Some(name) = leaf_matches(directory, marker)? else {
+        let components = marker.split('/').collect::<Vec<_>>();
+        let Some((leaf, parents)) = components.split_last() else {
             continue;
         };
-        match statx_at(directory.as_raw_fd(), &name, libc::AT_SYMLINK_NOFOLLOW) {
+        if components
+            .iter()
+            .any(|component| !ordinary_component(component))
+        {
+            continue;
+        }
+        let mut current = directory.try_clone().map_err(|_| RootError::Io)?;
+        let mut missing = false;
+        for component in parents {
+            match single_match(&current, component).and_then(|name| open_component(&current, &name))
+            {
+                Ok(next) => current = next,
+                Err(RootError::MissingParent)
+                | Err(RootError::TargetUnavailable)
+                | Err(RootError::OutsideBoundary)
+                | Err(RootError::AmbiguousName) => {
+                    missing = true;
+                    break;
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        if missing {
+            continue;
+        }
+        let Some(name) = leaf_matches(&current, leaf)? else {
+            continue;
+        };
+        match statx_at(current.as_raw_fd(), &name, libc::AT_SYMLINK_NOFOLLOW) {
             Ok(stx) if stx.stx_mode as u32 & libc::S_IFMT == libc::S_IFREG => return Ok(true),
             Ok(_) => continue,
             Err(error)

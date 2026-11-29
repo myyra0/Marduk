@@ -7,6 +7,9 @@
 //! of an installation, so a revision change never rewrites which install was
 //! discovered.
 
+use std::collections::HashMap;
+use std::sync::{Mutex, OnceLock};
+
 use marduk_core::root_identity::{DataRoot, GameLayout, MarkerGroup, MarkerRoot};
 use marduk_core::targets::{RelativePath, RootRole};
 use serde::Deserialize;
@@ -21,7 +24,7 @@ use crate::title::{
 pub const CURRENT_DEFINITION_REVISION: u32 = 1;
 
 /// Where an active definition came from.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum DefinitionSource {
     /// Compiled into the static registration table.
     BuiltIn,
@@ -252,21 +255,25 @@ pub fn load_definition(
 ///
 /// A definition supplies file deployment on its one declared data role and
 /// nothing else: launch, settings, plugins, saves and archives stay absent even
-/// when a built-in title with a similar key declares them. The title owns the
-/// document's strings for the process lifetime; callers cache one per key.
+/// when a built-in title with a similar key declares them. Routing and
+/// blacklist rules are refused because this lane has no effect that honors
+/// them; dropping them silently would change what the document declares.
 pub fn title_from_document(document: &GameDefinitionDocument) -> Result<Title, DefinitionError> {
+    if !document.routing.is_empty() || !document.blacklist.is_empty() {
+        return Err(DefinitionError::UnsupportedRule);
+    }
     let data = document
         .roles
         .iter()
         .find(|binding| binding.role == DefinitionRole::Data)
         .ok_or(DefinitionError::InvalidPath)?;
-    if data.path != document.data_root {
+    if portable(&data.path) != portable(&document.data_root) {
         return Err(DefinitionError::InvalidPath);
     }
     let key: &'static str = Box::leak(document.key.clone().into_boxed_str());
     let display_name: &'static str = Box::leak(document.display_name.clone().into_boxed_str());
-    let data_root: &'static str = Box::leak(document.data_root.clone().into_boxed_str());
-    let executable: &'static str = Box::leak(document.executable.clone().into_boxed_str());
+    let data_root: &'static str = Box::leak(portable(&document.data_root).into_boxed_str());
+    let executable: &'static str = Box::leak(portable(&document.executable).into_boxed_str());
     let any_of: &'static [&'static str] = Box::leak(vec![executable].into_boxed_slice());
     let markers: &'static [MarkerGroup] = Box::leak(
         vec![MarkerGroup {
@@ -294,6 +301,37 @@ pub fn title_from_document(document: &GameDefinitionDocument) -> Result<Title, D
         tools: &[],
         installers: &[],
     })
+}
+
+fn portable(path: &str) -> String {
+    path.replace('\\', "/")
+}
+
+/// One admitted descriptor per source, key and digest for the process lifetime.
+///
+/// Reopening a catalog or reviewing a candidate reuses the same `'static`
+/// title instead of leaking another copy. The cache is bounded by unique
+/// admitted definitions; it never evicts during the process.
+type TitleCache = HashMap<(DefinitionSource, String, [u8; 32]), &'static Title>;
+
+pub fn cached_title_from_document(
+    source: DefinitionSource,
+    key: &str,
+    sha256: [u8; 32],
+    document: &GameDefinitionDocument,
+) -> Result<&'static Title, DefinitionError> {
+    static CACHE: OnceLock<Mutex<TitleCache>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    let mut cache = cache
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let cache_key = (source, key.to_owned(), sha256);
+    if let Some(title) = cache.get(&cache_key) {
+        return Ok(*title);
+    }
+    let title: &'static Title = Box::leak(Box::new(title_from_document(document)?));
+    cache.insert(cache_key, title);
+    Ok(title)
 }
 
 /// Active user-local and verified-cached definitions. Built-ins stay in the
@@ -371,6 +409,8 @@ pub enum DefinitionError {
     DuplicateRole,
     /// A declared path is empty or malformed.
     InvalidPath,
+    /// The document declares routing or blacklist rules this lane cannot honor.
+    UnsupportedRule,
 }
 
 /// Fields that would make one document derive its shape or identity from
@@ -593,4 +633,56 @@ fn validate_document(document: &GameDefinitionDocument) -> Result<(), Definition
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const DOCUMENT: &[u8] = br#"{
+        "schema": 1,
+        "key": "cache_witness",
+        "display_name": "Cache witness",
+        "executable": "bin/MyGame.exe",
+        "data_root": "Assets",
+        "target": "native",
+        "stores": [{"kind": "manual", "id": "cache"}],
+        "roles": [{"role": "data", "path": "Assets"}]
+    }"#;
+
+    #[test]
+    fn admitted_titles_are_reused_for_one_source_key_and_digest() {
+        let loaded = load_definition(DefinitionSource::UserLocal, DOCUMENT).unwrap();
+        let first = cached_title_from_document(
+            DefinitionSource::UserLocal,
+            "cache_witness",
+            [7; 32],
+            &loaded.document,
+        )
+        .unwrap();
+        let second = cached_title_from_document(
+            DefinitionSource::UserLocal,
+            "cache_witness",
+            [7; 32],
+            &loaded.document,
+        )
+        .unwrap();
+        assert!(std::ptr::eq(first, second));
+    }
+
+    #[test]
+    fn title_materialization_refuses_rules_the_lane_cannot_honor() {
+        let mut document: GameDefinitionDocument = serde_json::from_slice(DOCUMENT).unwrap();
+        document.routing.push(RoutingRule {
+            role: DefinitionRole::GameRoot,
+            destination: String::new(),
+            extensions: vec![".dll".to_owned()],
+            filenames: Vec::new(),
+            folders: Vec::new(),
+        });
+        assert_eq!(
+            title_from_document(&document).unwrap_err(),
+            DefinitionError::UnsupportedRule
+        );
+    }
 }

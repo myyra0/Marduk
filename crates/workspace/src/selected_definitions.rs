@@ -8,9 +8,10 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use marduk_core::root_identity::RootIdentity;
 use marduk_games::{
     DefinitionError, DefinitionRegistry, DefinitionSource, Title, bundled_definition_digest,
-    load_definition, title_from_document, titles,
+    cached_title_from_document, load_definition, titles,
 };
 use marduk_storage::operation_journal::{StoredDefinition, StoredDefinitionSource};
 use sha2::{Digest, Sha256};
@@ -66,6 +67,8 @@ pub(crate) struct DefinitionReviewPlan {
     selection_generation: u64,
     pin: DefinitionPin,
     locator: Option<PathBuf>,
+    installation: RootIdentity,
+    data: RootIdentity,
 }
 
 fn digest(bytes: &[u8]) -> [u8; 32] {
@@ -102,6 +105,7 @@ fn definition_error(error: DefinitionError) -> WireError {
     match error {
         DefinitionError::UnknownRevision => WireError::new(Code::UnsupportedCatalog),
         DefinitionError::DuplicateKey => WireError::new(Code::TargetCollision),
+        DefinitionError::UnsupportedRule => WireError::new(Code::UnsupportedCatalog),
         DefinitionError::AbsolutePath
         | DefinitionError::ParentTraversal
         | DefinitionError::InvalidPath => WireError::new(Code::InvalidPath),
@@ -255,6 +259,12 @@ impl Workspace {
         }
         self.reconfigure_work_state(installation_id, &selected)?;
         let admitted = self.admit_definition(input, key, sha256, Some(installation_id))?;
+        // Bind the reviewed candidate now. Apply compares this pair again, so
+        // replacing the directory between review and publication is stale.
+        let candidate =
+            marduk_platform::bind_installation(&selected.locator, admitted.title.layout())
+                .map_err(root_error)?;
+        let (installation, data) = candidate.identities();
         let id = self.next_definition_review();
         let pin = admitted.pin.clone();
         self.definition_plan = Some(DefinitionReviewPlan {
@@ -264,6 +274,8 @@ impl Workspace {
             selection_generation: self.selection_generation,
             pin: pin.clone(),
             locator: admitted.locator,
+            installation: installation.clone(),
+            data: data.clone(),
         });
         Ok(DefinitionChangeReview { id, pin })
     }
@@ -297,6 +309,9 @@ impl Workspace {
             marduk_platform::bind_installation(&selected.locator, admitted.title.layout())
                 .map_err(root_error)?;
         let (installation, data) = binding.identities();
+        if installation != &plan.installation || data != &plan.data {
+            return Err(WireError::new(Code::StalePlan));
+        }
         let previous_key = self
             .journal
             .installation_definition(installation_id)
@@ -325,7 +340,17 @@ impl Workspace {
         if let Some(previous) = previous_key
             && previous != admitted.pin.key
         {
-            self.definitions.remove(&previous);
+            // The old title still serves any other installation on the same
+            // pin. Drop the entry only once no record references it.
+            let referenced = self
+                .journal
+                .definitions()
+                .map_err(deploy_error)?
+                .iter()
+                .any(|record| record.key == previous);
+            if !referenced {
+                self.definitions.remove(&previous);
+            }
         }
         self.definitions
             .insert(admitted.pin.key.clone(), admitted.title);
@@ -342,9 +367,13 @@ impl Workspace {
             };
             let loaded = load_definition(definition_source(record.source), bytes)
                 .map_err(definition_error)?;
-            let title = Box::leak(Box::new(
-                title_from_document(&loaded.document).map_err(definition_error)?,
-            ));
+            let title = cached_title_from_document(
+                definition_source(record.source),
+                &record.key,
+                record.sha256,
+                &loaded.document,
+            )
+            .map_err(definition_error)?;
             self.definitions.insert(record.key, title);
         }
         Ok(())
@@ -463,9 +492,8 @@ impl Workspace {
                 if loaded.document.key != key {
                     return Err(WireError::new(Code::TargetUnavailable));
                 }
-                let title = Box::leak(Box::new(
-                    title_from_document(&loaded.document).map_err(definition_error)?,
-                ));
+                let title = cached_title_from_document(source, key, sha256, &loaded.document)
+                    .map_err(definition_error)?;
                 self.require_definition_key_free(key, source, sha256, existing_installation)?;
                 let locator =
                     std::path::absolute(path).map_err(|_| WireError::new(Code::InvalidPath))?;

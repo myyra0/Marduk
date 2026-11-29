@@ -12,8 +12,8 @@ pub mod tools;
 pub use definitions::{
     CURRENT_DEFINITION_REVISION, DefinitionCandidate, DefinitionError, DefinitionRegistry,
     DefinitionRevision, DefinitionRole, DefinitionSource, GameDefinitionDocument, GameKey,
-    InstallationIdentity, LoadedDefinition, StoreId, StoreKind, TargetRoute, load_definition,
-    title_from_document,
+    InstallationIdentity, LoadedDefinition, StoreId, StoreKind, TargetRoute,
+    cached_title_from_document, load_definition, title_from_document,
 };
 pub use features::openmw;
 pub use features::openmw::{

@@ -428,8 +428,8 @@ mod root {
             Err(RootError::MissingParent) => return SourceMove::Moved,
             Err(_) => return SourceMove::Unverifiable,
         };
-        let current_data = match pin_directory(&current, &name) {
-            Ok(current_data) => current_data,
+        let current_data = match pin_declared_directory(&current, &name) {
+            Ok((current_data, _)) => current_data,
             Err(RootError::MissingParent) => return SourceMove::Moved,
             Err(_) => return SourceMove::Unverifiable,
         };
@@ -447,7 +447,9 @@ mod root {
         let data = match layout.data {
             marduk_core::root_identity::DataRoot::Install => reopen_root(&installation)?,
             marduk_core::root_identity::DataRoot::Child(name) => {
-                pin_directory(&installation, name).map_err(|_| unsupported)?
+                let (data, _) =
+                    pin_declared_directory(&installation, name).map_err(|_| unsupported)?;
+                data
             }
             marduk_core::root_identity::DataRoot::Alternatives(_) => {
                 let name = data_child(&installation, layout)?;
@@ -845,6 +847,32 @@ mod root {
         })
     }
 
+    /// Resolve one declared relative directory one checked component at a time.
+    ///
+    /// The declaration may itself be nested, so the leaf-only child lookup
+    /// cannot bind it. Returns the pinned directory and the matched spelling of
+    /// the path.
+    fn pin_declared_directory(root: &RootDir, path: &str) -> Result<(RootDir, String), RootError> {
+        let mut current = reopen_root(root)?;
+        let mut bound = Vec::new();
+        for component in path.split('/') {
+            if !ordinary_component(component) {
+                return Err(RootError::UnsupportedTarget(
+                    UnsupportedReason::Configuration,
+                ));
+            }
+            let entry = leaf_match(&current, component)?.ok_or(RootError::MissingParent)?;
+            current = pin_directory(&current, &entry.name)?;
+            bound.push(entry.name);
+        }
+        if bound.is_empty() {
+            return Err(RootError::UnsupportedTarget(
+                UnsupportedReason::Configuration,
+            ));
+        }
+        Ok((current, bound.join("/")))
+    }
+
     /// The single declared child spelling for a nested or alternatives layout.
     ///
     /// Every declared alternative is matched against the directory's listed
@@ -855,8 +883,8 @@ mod root {
 
         match layout.data {
             DataRoot::Child(name) => {
-                let entry = leaf_match(installation, name)?.ok_or(RootError::MissingParent)?;
-                Ok(entry.name)
+                let (_, bound) = pin_declared_directory(installation, name)?;
+                Ok(bound)
             }
             DataRoot::Alternatives(names) => {
                 let entries = read_directory(&installation.file)?;
@@ -1270,39 +1298,62 @@ mod root {
         if layout.markers.is_empty() {
             return Ok(false);
         }
-        let mut installation_entries: Option<Vec<DirectoryEntry>> = None;
-        let mut data_entries: Option<Vec<DirectoryEntry>> = None;
         // Name, attributes and reparse state come from the pinned directory
         // enumeration; no game binary is opened.
         for group in layout.markers {
-            let entries = match group.root {
-                MarkerRoot::Install => {
-                    if installation_entries.is_none() {
-                        installation_entries = Some(read_directory(&binding.installation.file)?);
-                    }
-                    installation_entries.as_deref().unwrap_or_default()
-                }
-                MarkerRoot::Data => {
-                    if data_entries.is_none() {
-                        data_entries = Some(read_directory(&binding.data.file)?);
-                    }
-                    data_entries.as_deref().unwrap_or_default()
-                }
+            let root = match group.root {
+                MarkerRoot::Install => &binding.installation,
+                MarkerRoot::Data => &binding.data,
             };
-            if !group.any_of.iter().any(|marker| {
-                ordinary_component(marker)
-                    && entries.iter().any(|entry| {
-                        entry.name.eq_ignore_ascii_case(marker)
-                            && entry.attributes
-                                & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)
-                                == 0
-                            && entry.reparse_tag == 0
-                    })
-            }) {
+            if !any_marker(root, group.any_of)? {
                 return Ok(false);
             }
         }
         Ok(true)
+    }
+
+    fn any_marker(root: &RootDir, any_of: &[&str]) -> Result<bool, RootError> {
+        for marker in any_of {
+            let components = marker.split('/').collect::<Vec<_>>();
+            let Some((leaf, parents)) = components.split_last() else {
+                continue;
+            };
+            if components
+                .iter()
+                .any(|component| !ordinary_component(component))
+            {
+                continue;
+            }
+            let mut current = reopen_root(root).map_err(|_| RootError::Io)?;
+            let mut missing = false;
+            for component in parents {
+                match pin_directory(&current, component) {
+                    Ok(next) => current = next,
+                    Err(RootError::MissingParent)
+                    | Err(RootError::TargetUnavailable)
+                    | Err(RootError::OutsideBoundary)
+                    | Err(RootError::AmbiguousName)
+                    | Err(RootError::UnsupportedTarget(_)) => {
+                        missing = true;
+                        break;
+                    }
+                    Err(error) => return Err(error),
+                }
+            }
+            if missing {
+                continue;
+            }
+            let entries = read_directory(&current.file)?;
+            if entries.iter().any(|entry| {
+                entry.name.eq_ignore_ascii_case(leaf)
+                    && entry.attributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)
+                        == 0
+                    && entry.reparse_tag == 0
+            }) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     fn ordinary_component(name: &str) -> bool {

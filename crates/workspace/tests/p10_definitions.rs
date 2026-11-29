@@ -656,3 +656,234 @@ fn interruption_before_definition_publication_preserves_the_old_route() {
     assert_eq!(after["target"]["available"], true);
     assert_eq!(profile(&mut f.workspace)["id"], before_profile["id"]);
 }
+
+#[test]
+fn ordinary_setup_cannot_register_a_loaded_definition() {
+    let mut f = Fixture::new();
+    let id = f.local(KEY);
+    let before = accepted(f.workspace.definition_status(id)).pin;
+    let other = game_at(&f.temp.path().join("other"));
+    expect_code(
+        &err(
+            &mut f.workspace,
+            "setup",
+            json!({ "gameDir": other, "gameKey": KEY }),
+        ),
+        "TargetUnavailable",
+    );
+    assert_eq!(
+        ok(&mut f.workspace, "list_installations", json!({}))
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(accepted(f.workspace.definition_status(id)).pin, before);
+}
+
+#[test]
+fn a_second_installation_on_the_same_pin_keeps_the_old_title() {
+    let mut f = Fixture::new();
+    let id = f.local(KEY);
+    let path = f.temp.path().join(format!("{KEY}.json"));
+    let other = game_at(&f.temp.path().join("other"));
+    let other_id = accepted(f.workspace.setup_with_definition(
+        &other,
+        DefinitionInput::UserLocal(&path),
+        KEY,
+        digest(&document(KEY, OLD, 1)),
+    ));
+    let next = document("next_title", NEW, 1);
+    let next_path = f.source("next.json", &next);
+    let proposal = accepted(preview(
+        &mut f.workspace,
+        id,
+        DefinitionInput::UserLocal(&next_path),
+        "next_title",
+        digest(&next),
+    ));
+    accepted(f.workspace.apply_definition_change(id, proposal.id));
+
+    let status = accepted(f.workspace.definition_status(other_id));
+    assert_eq!(status.pin.key, KEY);
+    assert_eq!(status.issue, None);
+    let restored = ok(
+        &mut f.workspace,
+        "restore",
+        json!({ "installationId": other_id.to_string() }),
+    );
+    assert_eq!(restored["outcome"], "noActiveDeployment", "{restored}");
+}
+
+#[test]
+fn a_second_registration_of_one_installation_is_refused_across_data_roots() {
+    let mut f = Fixture::new();
+    let first = document(KEY, OLD, 1);
+    let first_path = f.source("first.json", &first);
+    let id = accepted(f.workspace.setup_with_definition(
+        &f.game,
+        DefinitionInput::UserLocal(&first_path),
+        KEY,
+        digest(&first),
+    ));
+    let second = document("second_title", NEW, 1);
+    let second_path = f.source("second.json", &second);
+    refused(
+        f.workspace.setup_with_definition(
+            &f.game,
+            DefinitionInput::UserLocal(&second_path),
+            "second_title",
+            digest(&second),
+        ),
+        Code::TargetCollision,
+    );
+    let rows = ok(&mut f.workspace, "list_installations", json!({}));
+    assert_eq!(rows.as_array().unwrap().len(), 1, "{rows}");
+    assert_eq!(rows[0]["id"], json!(id.to_string()));
+}
+
+#[test]
+fn replacing_the_candidate_directory_after_review_is_stale() {
+    let mut f = Fixture::new();
+    let id = f.local(KEY);
+    let before = accepted(f.workspace.definition_status(id)).pin;
+    let next = document("next_title", NEW, 1);
+    let path = f.source("next.json", &next);
+    let proposal = accepted(preview(
+        &mut f.workspace,
+        id,
+        DefinitionInput::UserLocal(&path),
+        "next_title",
+        digest(&next),
+    ));
+    let backup = f.temp.path().join("game-before");
+    fs::rename(&f.game, &backup).unwrap();
+    game_at(&f.game);
+    refused(
+        f.workspace.apply_definition_change(id, proposal.id),
+        Code::StalePlan,
+    );
+    assert_eq!(accepted(f.workspace.definition_status(id)).pin, before);
+}
+
+#[test]
+fn nested_executable_and_data_root_bind_and_map() {
+    let mut f = Fixture::new();
+    fs::create_dir_all(f.game.join("bin")).unwrap();
+    fs::write(f.game.join("bin/MyGame.exe"), b"marker").unwrap();
+    fs::create_dir_all(f.game.join("Content/Data")).unwrap();
+    let mut definition: Value = serde_json::from_slice(&document(KEY, OLD, 1)).unwrap();
+    definition["executable"] = json!("bin/MyGame.exe");
+    definition["data_root"] = json!("Content/Data");
+    definition["roles"][0]["path"] = json!("Content/Data");
+    let bytes = serde_json::to_vec(&definition).unwrap();
+    let path = f.source("nested.json", &bytes);
+    let id = accepted(f.workspace.setup_with_definition(
+        &f.game,
+        DefinitionInput::UserLocal(&path),
+        KEY,
+        digest(&bytes),
+    ));
+    let status = accepted(f.workspace.definition_status(id));
+    assert_eq!(status.issue, None);
+
+    let profile = profile(&mut f.workspace);
+    let archive = f.source(
+        "nested.zip",
+        &ClassicZip::new(&[Record::file(b"sample.dds", MOD)]).bytes,
+    );
+    let prepared = ok(
+        &mut f.workspace,
+        "import_preview",
+        json!({
+            "archive": archive.to_str().unwrap(),
+            "profileId": profile["id"],
+            "at": profile["revision"],
+            "target": { "kind": "append", "name": "Nested" },
+        }),
+    );
+    assert_eq!(
+        prepared["files"],
+        json!([{ "role": "data", "path": "sample.dds" }]),
+        "{prepared}"
+    );
+}
+
+#[test]
+fn routing_rules_the_lane_cannot_honor_are_refused() {
+    for (field, rule) in [
+        (
+            "routing",
+            json!([{ "role": "game_root", "destination": "", "extensions": [".dll"] }]),
+        ),
+        (
+            "blacklist",
+            json!([{ "role": "data", "filenames": ["thumbs.db"] }]),
+        ),
+    ] {
+        let mut f = Fixture::new();
+        let mut definition: Value = serde_json::from_slice(&document(KEY, OLD, 1)).unwrap();
+        definition[field] = rule;
+        let bytes = serde_json::to_vec(&definition).unwrap();
+        let path = f.source("rules.json", &bytes);
+        refused(
+            f.workspace.setup_with_definition(
+                &f.game,
+                DefinitionInput::UserLocal(&path),
+                KEY,
+                digest(&bytes),
+            ),
+            Code::UnsupportedCatalog,
+        );
+        assert_eq!(
+            ok(&mut f.workspace, "list_installations", json!({})),
+            json!([])
+        );
+    }
+}
+
+#[test]
+fn a_literal_data_directory_is_not_a_wrapper_for_another_root() {
+    let mut f = Fixture::new();
+    f.local(KEY);
+    let profile = profile(&mut f.workspace);
+    let archive = f.source(
+        "literal.zip",
+        &ClassicZip::new(&[Record::file(b"Data/textures/a.dds", MOD)]).bytes,
+    );
+    let prepared = ok(
+        &mut f.workspace,
+        "import_preview",
+        json!({
+            "archive": archive.to_str().unwrap(),
+            "profileId": profile["id"],
+            "at": profile["revision"],
+            "target": { "kind": "append", "name": "Literal" },
+        }),
+    );
+    assert_eq!(
+        prepared["files"],
+        json!([{ "role": "data", "path": "Data/textures/a.dds" }]),
+        "{prepared}"
+    );
+
+    let wrapped = f.source(
+        "wrapped.zip",
+        &ClassicZip::new(&[Record::file(b"Wrapper/Assets/textures/b.dds", MOD)]).bytes,
+    );
+    let prepared = ok(
+        &mut f.workspace,
+        "import_preview",
+        json!({
+            "archive": wrapped.to_str().unwrap(),
+            "profileId": profile["id"],
+            "at": profile["revision"],
+            "target": { "kind": "append", "name": "Wrapped" },
+        }),
+    );
+    assert_eq!(
+        prepared["files"],
+        json!([{ "role": "data", "path": "textures/b.dds" }]),
+        "{prepared}"
+    );
+}
