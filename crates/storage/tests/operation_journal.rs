@@ -165,7 +165,7 @@ fn migrates_v1_catalog_in_place_and_reopens() {
     let dir = fixture_v1();
     drop(open_fixture(&dir));
     let check = Connection::open(dir.path().join(DB)).unwrap();
-    assert_eq!(scalar(&check, "PRAGMA user_version"), 18);
+    assert_eq!(scalar(&check, "PRAGMA user_version"), 19);
     assert_eq!(
         scalar(&check, "SELECT count(*) FROM profiles WHERE removed = 0"),
         1

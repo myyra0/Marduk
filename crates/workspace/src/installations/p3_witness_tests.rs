@@ -113,7 +113,8 @@ fn v17_steam_registration_keeps_resolving_settings_launch_and_saves() {
     let connection = rusqlite::Connection::open(app.join("catalog.sqlite3")).unwrap();
     connection
         .execute_batch(
-            "ALTER TABLE installations DROP COLUMN steam_app_id; PRAGMA user_version = 17;",
+            "ALTER TABLE installations DROP COLUMN steam_app_id; \
+             DROP TABLE openmw_config_writes; PRAGMA user_version = 17;",
         )
         .unwrap();
     drop(connection);

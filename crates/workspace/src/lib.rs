@@ -505,6 +505,10 @@ impl Workspace {
             .err()
             .map(saves::save_error);
         workspace.wizard_recovery_error = workspace.recover_local_wizards().err();
+        // A cut config publication is settled from its recorded identities
+        // before any command is served. An unprovable one stays pending and
+        // keeps gating its installation.
+        workspace.reconcile_config_writes();
         // Retention is best-effort and never blocks startup.
         diagnostics::prune_session_history(&workspace.app_data);
         Ok(workspace)

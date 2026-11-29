@@ -10,10 +10,12 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use marduk_core::ids::{ProfileId, ProfileRevision};
 use marduk_core::import::ImportError;
 use marduk_core::profiles::ProfileSnapshot;
-use marduk_core::root_identity::{FileMetadata, NativeIdentity, RootIdentity};
+use marduk_core::root_identity::{FileMetadata, Fingerprint, NativeIdentity, RootIdentity};
 use marduk_games::{ConfigCounts, ConfigPlan, ConfigSpec, DeployCapability, GroundcoverSelection};
 use marduk_platform::effects::{self, DocumentPublish};
-use marduk_storage::operation_journal::ConfigBinding;
+use marduk_storage::operation_journal::{
+    ConfigBinding, ConfigDocumentEvidence, ConfigWriteRecord, ConfigWriteState,
+};
 use sha2::{Digest, Sha256};
 
 use crate::{Code, Workspace};
@@ -165,6 +167,60 @@ fn refused(code: Code) -> ConfigError {
 
 fn stale() -> ConfigError {
     refused(Code::StalePlan)
+}
+
+fn conflict() -> ConfigError {
+    refused(Code::RecoveryConflict)
+}
+
+fn document_evidence(fingerprint: &Fingerprint) -> ConfigDocumentEvidence {
+    ConfigDocumentEvidence {
+        identity: fingerprint.identity,
+        len: fingerprint.len,
+        sha256: fingerprint.sha256,
+    }
+}
+
+/// One observed file is the recorded object only when its identity and content
+/// both match. Identical bytes in a replacement inode are not this write.
+fn records_document(evidence: &ConfigDocumentEvidence, fingerprint: &Fingerprint) -> bool {
+    evidence.identity == fingerprint.identity
+        && evidence.len == fingerprint.len
+        && evidence.sha256 == fingerprint.sha256
+}
+
+enum ConfigWriteVerdict {
+    Confirmed,
+    NotApplied,
+    Conflict,
+}
+
+/// Classify one unfinished write from its own recorded identities. Unowned
+/// bytes, a changed parent and drift are all conflicts: nothing is adopted.
+fn classify_config_write(record: &ConfigWriteRecord) -> ConfigWriteVerdict {
+    let Some(parent) = record.destination.parent() else {
+        return ConfigWriteVerdict::Conflict;
+    };
+    if checked_directory_chain(parent).is_err()
+        || !effects::directory_identity(parent)
+            .is_ok_and(|identity| identity == record.parent_identity)
+    {
+        return ConfigWriteVerdict::Conflict;
+    }
+    let Ok(live) = effects::observe_external_file(&record.destination) else {
+        return ConfigWriteVerdict::Conflict;
+    };
+    if records_document(&record.output, &live) {
+        return ConfigWriteVerdict::Confirmed;
+    }
+    if record
+        .original
+        .as_ref()
+        .is_some_and(|original| records_document(original, &live))
+    {
+        return ConfigWriteVerdict::NotApplied;
+    }
+    ConfigWriteVerdict::Conflict
 }
 
 fn token(bytes: &[u8]) -> ConfigToken {
@@ -648,6 +704,7 @@ impl Workspace {
         &mut self,
         request: ConfigProjectRequest,
     ) -> Result<ConfigProjectPreview, ConfigError> {
+        self.config_write_gate(request.installation_id)?;
         let installation = self
             .journal
             .installation(request.installation_id)
@@ -711,6 +768,7 @@ impl Workspace {
         &mut self,
         preview: ConfigProjectPreview,
     ) -> Result<ConfigApplied, ConfigError> {
+        self.config_write_gate(preview.request.installation_id)?;
         // A projection is stale when the installation or its config
         // association moved since the review, even if the old config still
         // exists and renders the same bytes.
@@ -791,11 +849,146 @@ impl Workspace {
             return Err(stale());
         }
 
-        self.config_apply(preview.write)
+        self.apply_config(preview.write, Some(preview.request.installation_id))
     }
 
-    pub fn config_restore(&mut self, _installation_id: u64) -> Result<(), ConfigError> {
-        Err(refused(Code::NoActiveDeployment))
+    /// Reconcile every unfinished config write once per open. A conflict stays
+    /// pending and keeps gating its installation; proven outcomes settle.
+    pub(crate) fn reconcile_config_writes(&mut self) {
+        let Ok(records) = self.journal.pending_config_writes() else {
+            return;
+        };
+        for record in records {
+            let state = match classify_config_write(&record) {
+                ConfigWriteVerdict::Confirmed => ConfigWriteState::Confirmed,
+                ConfigWriteVerdict::NotApplied => ConfigWriteState::NotApplied,
+                ConfigWriteVerdict::Conflict => continue,
+            };
+            let _ = self.journal.set_config_write_state(record.id, state);
+        }
+    }
+
+    /// Settle this installation's pending writes and refuse when any of them is
+    /// an unprovable conflict. Preference and restore both pass through here.
+    fn config_write_gate(&mut self, installation_id: u64) -> Result<(), ConfigError> {
+        let records = self
+            .journal
+            .config_writes(installation_id)
+            .map_err(|_| refused(Code::Io))?;
+        for record in records
+            .iter()
+            .filter(|record| record.state == ConfigWriteState::Pending)
+        {
+            let state = match classify_config_write(record) {
+                ConfigWriteVerdict::Confirmed => ConfigWriteState::Confirmed,
+                ConfigWriteVerdict::NotApplied => ConfigWriteState::NotApplied,
+                ConfigWriteVerdict::Conflict => return Err(conflict()),
+            };
+            self.journal
+                .set_config_write_state(record.id, state)
+                .map_err(|_| refused(Code::Io))?;
+        }
+        Ok(())
+    }
+
+    /// Restore the first committed baseline when the live document is still
+    /// this installation's recorded output, or already the recorded original.
+    pub fn config_restore(&mut self, installation_id: u64) -> Result<(), ConfigError> {
+        self.config_write_gate(installation_id)?;
+        let records = self
+            .journal
+            .config_writes(installation_id)
+            .map_err(|_| refused(Code::Io))?;
+        let confirmed: Vec<&ConfigWriteRecord> = records
+            .iter()
+            .filter(|record| record.state == ConfigWriteState::Confirmed)
+            .collect();
+        let Some(baseline) = confirmed.first().copied() else {
+            return Err(refused(Code::NoActiveDeployment));
+        };
+        let current = confirmed.last().copied().unwrap();
+
+        if current.destination != baseline.destination {
+            return Err(conflict());
+        }
+        let Some(parent) = current.destination.parent() else {
+            return Err(conflict());
+        };
+        checked_directory_chain(parent).map_err(|_| conflict())?;
+        let identity = effects::directory_identity(parent).map_err(|_| conflict())?;
+        if identity != current.parent_identity || identity != baseline.parent_identity {
+            return Err(conflict());
+        }
+
+        let live = effects::observe_external_file(&current.destination).map_err(|_| conflict())?;
+        let live_is_current = records_document(&current.output, &live);
+        let original = baseline.original.ok_or_else(conflict)?;
+        let live_is_original = records_document(&original, &live);
+        if !live_is_current && !live_is_original {
+            return Err(conflict());
+        }
+
+        // The recorded original is already live (for example it was moved
+        // back). Nothing needs publishing, and that move may have consumed the
+        // retained path.
+        if live_is_original {
+            self.mark_config_restored(installation_id)?;
+            return Ok(());
+        }
+
+        let retained_path = baseline.retained_path.clone().ok_or_else(conflict)?;
+        let retained_bytes = read_document(&retained_path).map_err(|_| conflict())?;
+        let retained = effects::observe_external_file(&retained_path).map_err(|_| conflict())?;
+        if !records_document(&original, &retained) {
+            return Err(conflict());
+        }
+
+        let Some(filename) = current.destination.file_name().and_then(OsStr::to_str) else {
+            return Err(conflict());
+        };
+        let directory = effects::open_directory(parent).map_err(|_| conflict())?;
+        let nonce = sibling_nonce();
+        let temp = format!(".{filename}.{nonce}.tmp");
+        let retain = format!(".{filename}.{nonce}.old");
+        let temp_path = parent.join(&temp);
+        stage_sibling(&temp_path, &retained_bytes).map_err(|_| refused(Code::Io))?;
+        let (published, retained_name) =
+            match effects::publish_document_protected(&directory, parent, filename, &temp, &retain)
+            {
+                Ok(published) => published,
+                Err(_) => {
+                    let _ = fs::remove_file(&temp_path);
+                    return Err(refused(Code::Io));
+                }
+            };
+        let exchange_path = parent.join(retained_name);
+        let restored = read_document(&current.destination).is_ok_and(|read| read == retained_bytes);
+        if published == DocumentPublish::Uncertain || !restored {
+            return Err(ConfigError::Uncertain {
+                retained_path: exchange_path,
+            });
+        }
+        // The exchange sibling holds the displaced output, not the recorded
+        // baseline; the baseline retain stays untouched for a later restore.
+        let _ = effects::discard_document_retain(&directory, parent, retained_name);
+        self.mark_config_restored(installation_id)?;
+        Ok(())
+    }
+
+    fn mark_config_restored(&mut self, installation_id: u64) -> Result<(), ConfigError> {
+        let records = self
+            .journal
+            .config_writes(installation_id)
+            .map_err(|_| refused(Code::Io))?;
+        for record in records
+            .iter()
+            .filter(|record| record.state == ConfigWriteState::Confirmed)
+        {
+            self.journal
+                .set_config_write_state(record.id, ConfigWriteState::Restored)
+                .map_err(|_| refused(Code::Io))?;
+        }
+        Ok(())
     }
 
     pub fn config_preview(
@@ -829,6 +1022,14 @@ impl Workspace {
     }
 
     pub fn config_apply(&mut self, preview: ConfigPreview) -> Result<ConfigApplied, ConfigError> {
+        self.apply_config(preview, None)
+    }
+
+    fn apply_config(
+        &mut self,
+        preview: ConfigPreview,
+        installation_id: Option<u64>,
+    ) -> Result<ConfigApplied, ConfigError> {
         let ConfigPreview {
             current,
             rendered,
@@ -858,11 +1059,59 @@ impl Workspace {
             return Err(stale());
         }
 
+        let original = match installation_id {
+            Some(_) => Some(document_evidence(
+                &effects::observe_external_file(&destination).map_err(|_| refused(Code::Io))?,
+            )),
+            None => None,
+        };
+
         let nonce = sibling_nonce();
         let temp = format!(".{filename}.{nonce}.tmp");
         let retain = format!(".{filename}.{nonce}.old");
         let temp_path = parent.join(&temp);
         stage_sibling(&temp_path, &bytes).map_err(|_| refused(Code::Io))?;
+
+        // The journal record is durable before the destination object changes.
+        // A refusal here removes the staged sibling and writes nothing else.
+        let record = match installation_id {
+            Some(installation_id) => {
+                let staged = match effects::observe_external_file(&temp_path) {
+                    Ok(fingerprint)
+                        if fingerprint.len == rendered.len
+                            && fingerprint.sha256 == rendered.sha256 =>
+                    {
+                        document_evidence(&fingerprint)
+                    }
+                    _ => {
+                        let _ = fs::remove_file(&temp_path);
+                        return Err(refused(Code::Io));
+                    }
+                };
+                let recorded = self.journal.record_config_write(
+                    installation_id,
+                    &destination,
+                    &parent_identity,
+                    original.as_ref(),
+                    &staged,
+                );
+                match recorded {
+                    Ok(id) => Some(id),
+                    Err(_) => {
+                        let _ = fs::remove_file(&temp_path);
+                        return Err(refused(Code::Io));
+                    }
+                }
+            }
+            None => None,
+        };
+
+        if let Some(hook) = self.proof.config_before_publish {
+            if hook().is_err() {
+                let _ = fs::remove_file(&temp_path);
+                return Err(refused(Code::Io));
+            }
+        }
 
         let published = match effects::publish_document_protected(
             &directory, &parent, filename, &temp, &retain,
@@ -876,12 +1125,37 @@ impl Workspace {
         let (published, retained) = published;
         let retained_path = parent.join(retained);
 
+        if let Some(record) = record {
+            if self
+                .journal
+                .set_config_write_retained(record, &retained_path)
+                .is_err()
+            {
+                return Err(ConfigError::Uncertain { retained_path });
+            }
+        }
+
+        if let Some(hook) = self.proof.config_before_ack {
+            if hook().is_err() {
+                return Err(ConfigError::Uncertain { retained_path });
+            }
+        }
+
         // Nothing is rolled back. A reread that misses the reviewed bytes, or a
         // helper that did not confirm publication, is an uncertain outcome with
         // the actual retained pre-image.
         let confirmed = read_document(&destination).is_ok_and(|read| read == bytes);
         if published == DocumentPublish::Uncertain || !confirmed {
             return Err(ConfigError::Uncertain { retained_path });
+        }
+        if let Some(record) = record {
+            if self
+                .journal
+                .set_config_write_state(record, ConfigWriteState::Confirmed)
+                .is_err()
+            {
+                return Err(ConfigError::Uncertain { retained_path });
+            }
         }
         Ok(ConfigApplied {
             document: rendered,

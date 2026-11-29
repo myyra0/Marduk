@@ -443,9 +443,108 @@ impl OperationJournal {
     /// Read an installation's config write records in increasing ID order.
     pub fn config_writes(
         &mut self,
-        _installation_id: u64,
+        installation_id: u64,
     ) -> Result<Vec<ConfigWriteRecord>, DeployError> {
-        Ok(Vec::new())
+        let read = self.connection.transaction().map_err(|_| DeployError::Io)?;
+        let records = read_config_writes(&read, Some(sql_id(installation_id)?))?;
+        read.commit().map_err(|_| DeployError::Io)?;
+        Ok(records)
+    }
+
+    /// Every unresolved config write, across installations, in increasing ID
+    /// order. Restart reconciliation uses this before any command is served.
+    pub fn pending_config_writes(&mut self) -> Result<Vec<ConfigWriteRecord>, DeployError> {
+        let read = self.connection.transaction().map_err(|_| DeployError::Io)?;
+        let records = read_config_writes(&read, None)?;
+        read.commit().map_err(|_| DeployError::Io)?;
+        Ok(records)
+    }
+
+    /// Commit one pending config write before the destination is touched.
+    pub fn record_config_write(
+        &mut self,
+        installation_id: u64,
+        destination: &Path,
+        parent_identity: &RootIdentity,
+        original: Option<&ConfigDocumentEvidence>,
+        output: &ConfigDocumentEvidence,
+    ) -> Result<u64, DeployError> {
+        if !destination.is_absolute() {
+            return Err(DeployError::InvalidPath);
+        }
+        let _guard = self.lock()?;
+        let transaction = self.immediate()?;
+        transaction
+            .execute(
+                "INSERT INTO openmw_config_writes \
+                 (installation_id, destination, parent_identity, original_identity, \
+                  original_len, original_sha256, output_identity, output_len, \
+                  output_sha256, state) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 'pending')",
+                params![
+                    sql_id(installation_id)?,
+                    encode_locator(destination),
+                    encode_root(parent_identity),
+                    original.map(|evidence| encode_identity_blob(&evidence.identity)),
+                    original
+                        .map(|evidence| sql_nonnegative(evidence.len))
+                        .transpose()?,
+                    original.map(|evidence| evidence.sha256.as_slice()),
+                    encode_identity_blob(&output.identity),
+                    sql_nonnegative(output.len)?,
+                    output.sha256.as_slice(),
+                ],
+            )
+            .map_err(|_| DeployError::Io)?;
+        let id = positive(transaction.last_insert_rowid())?;
+        transaction.commit().map_err(|_| DeployError::Io)?;
+        Ok(id)
+    }
+
+    /// Record the exchange sibling that now holds the displaced pre-image.
+    pub fn set_config_write_retained(
+        &mut self,
+        id: u64,
+        retained_path: &Path,
+    ) -> Result<(), DeployError> {
+        if !retained_path.is_absolute() {
+            return Err(DeployError::InvalidPath);
+        }
+        let _guard = self.lock()?;
+        let transaction = self.immediate()?;
+        let changed = transaction
+            .execute(
+                "UPDATE openmw_config_writes SET retained_path = ?2 \
+                 WHERE id = ?1 AND state = 'pending'",
+                params![sql_id(id)?, encode_locator(retained_path)],
+            )
+            .map_err(|_| DeployError::Io)?;
+        if changed != 1 {
+            return Err(DeployError::Io);
+        }
+        transaction.commit().map_err(|_| DeployError::Io)?;
+        Ok(())
+    }
+
+    /// Move one write record to a settled state.
+    pub fn set_config_write_state(
+        &mut self,
+        id: u64,
+        state: ConfigWriteState,
+    ) -> Result<(), DeployError> {
+        let _guard = self.lock()?;
+        let transaction = self.immediate()?;
+        let changed = transaction
+            .execute(
+                "UPDATE openmw_config_writes SET state = ?2 WHERE id = ?1",
+                params![sql_id(id)?, config_write_state_text(state)],
+            )
+            .map_err(|_| DeployError::Io)?;
+        if changed != 1 {
+            return Err(DeployError::Io);
+        }
+        transaction.commit().map_err(|_| DeployError::Io)?;
+        Ok(())
     }
 
     /// Replace one installation's config association after comparing the
@@ -710,6 +809,117 @@ impl OperationJournal {
 
 fn read_selected(connection: &Connection) -> Result<Option<SelectedInstallation>, DeployError> {
     read_installation(connection, None)
+}
+
+fn config_write_state_text(state: ConfigWriteState) -> &'static str {
+    match state {
+        ConfigWriteState::Pending => "pending",
+        ConfigWriteState::Confirmed => "confirmed",
+        ConfigWriteState::NotApplied => "not_applied",
+        ConfigWriteState::Restored => "restored",
+    }
+}
+
+fn parse_config_write_state(value: &str) -> Result<ConfigWriteState, DeployError> {
+    match value {
+        "pending" => Ok(ConfigWriteState::Pending),
+        "confirmed" => Ok(ConfigWriteState::Confirmed),
+        "not_applied" => Ok(ConfigWriteState::NotApplied),
+        "restored" => Ok(ConfigWriteState::Restored),
+        _ => Err(DeployError::Io),
+    }
+}
+
+type ConfigWriteRow = (
+    i64,
+    i64,
+    Vec<u8>,
+    Vec<u8>,
+    Option<Vec<u8>>,
+    Option<i64>,
+    Option<Vec<u8>>,
+    Vec<u8>,
+    i64,
+    Vec<u8>,
+    Option<Vec<u8>>,
+    String,
+);
+
+fn read_config_writes(
+    connection: &Connection,
+    installation_id: Option<i64>,
+) -> Result<Vec<ConfigWriteRecord>, DeployError> {
+    let mut statement = connection
+        .prepare(
+            "SELECT id, installation_id, destination, parent_identity, \
+             original_identity, original_len, original_sha256, output_identity, \
+             output_len, output_sha256, retained_path, state \
+             FROM openmw_config_writes \
+             WHERE (installation_id = ?1) OR (?1 IS NULL AND state = 'pending') \
+             ORDER BY id",
+        )
+        .map_err(|_| DeployError::Io)?;
+    let rows = statement
+        .query_map([installation_id], |row| {
+            Ok::<ConfigWriteRow, rusqlite::Error>((
+                row.get(0)?,
+                row.get(1)?,
+                row.get(2)?,
+                row.get(3)?,
+                row.get(4)?,
+                row.get(5)?,
+                row.get(6)?,
+                row.get(7)?,
+                row.get(8)?,
+                row.get(9)?,
+                row.get(10)?,
+                row.get(11)?,
+            ))
+        })
+        .map_err(|_| DeployError::Io)?;
+    let mut records = Vec::new();
+    for row in rows {
+        let (
+            id,
+            installation_id,
+            destination,
+            parent_identity,
+            original_identity,
+            original_len,
+            original_sha256,
+            output_identity,
+            output_len,
+            output_sha256,
+            retained_path,
+            state,
+        ) = row.map_err(|_| DeployError::Io)?;
+        let original = match (original_identity, original_len, original_sha256) {
+            (None, None, None) => None,
+            (Some(identity), Some(len), Some(digest)) => Some(ConfigDocumentEvidence {
+                identity: decode_identity_blob(&identity)?,
+                len: nonnegative(len)?,
+                sha256: sha(&digest)?,
+            }),
+            _ => return Err(DeployError::Io),
+        };
+        records.push(ConfigWriteRecord {
+            id: positive(id)?,
+            installation_id: positive(installation_id)?,
+            destination: decode_locator(&destination).ok_or(DeployError::Io)?,
+            parent_identity: decode_root(&parent_identity)?,
+            original,
+            output: ConfigDocumentEvidence {
+                identity: decode_identity_blob(&output_identity)?,
+                len: nonnegative(output_len)?,
+                sha256: sha(&output_sha256)?,
+            },
+            retained_path: retained_path
+                .map(|blob| decode_locator(&blob).ok_or(DeployError::Io))
+                .transpose()?,
+            state: parse_config_write_state(&state)?,
+        });
+    }
+    Ok(records)
 }
 
 fn read_config_binding(

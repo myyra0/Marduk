@@ -65,6 +65,10 @@ pub(crate) struct ProofHooks {
     /// Documents roots platform discovery returns for one installation.
     /// `None` means the host route has no such root.
     pub(crate) save_document_roots: BTreeMap<u64, (Option<PathBuf>, Option<PathBuf>)>,
+    /// Runs after the pending config write is committed and the output staged.
+    pub(crate) config_before_publish: Option<fn() -> std::io::Result<()>>,
+    /// Runs after the checked exchange and before publication is acknowledged.
+    pub(crate) config_before_ack: Option<fn() -> std::io::Result<()>>,
 }
 
 impl Default for ProofHooks {
@@ -87,6 +91,8 @@ impl Default for ProofHooks {
             steam_clients: None,
             steam_probe: None,
             save_document_roots: BTreeMap::new(),
+            config_before_publish: None,
+            config_before_ack: None,
         }
     }
 }
@@ -105,9 +111,17 @@ impl<'a> Proof<'a> {
 impl Proof<'_> {
     pub fn set_config_write_hook(
         &mut self,
-        _point: ConfigWritePoint,
-        _hook: fn() -> std::io::Result<()>,
+        point: ConfigWritePoint,
+        hook: fn() -> std::io::Result<()>,
     ) {
+        match point {
+            ConfigWritePoint::BeforePublish => {
+                self.workspace.proof.config_before_publish = Some(hook);
+            }
+            ConfigWritePoint::BeforeAck => {
+                self.workspace.proof.config_before_ack = Some(hook);
+            }
+        }
     }
 
     /// Synthetic scan with explicit client roots.

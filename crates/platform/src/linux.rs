@@ -74,15 +74,26 @@ impl WriterGate {
             return Err(GateError::Unavailable);
         }
 
-        let result = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
-        if result == 0 {
-            return Ok(WriterGuard { _file: file });
+        // A child forked by this process briefly inherits every open file
+        // description, including a held lock, until `exec` closes its
+        // close-on-exec copy. Bridge that window; a lock that stays held is
+        // still refused as Busy.
+        const BUSY_RETRIES: u32 = 50;
+        const BUSY_RETRY_DELAY: std::time::Duration = std::time::Duration::from_millis(10);
+        for attempt in 0..=BUSY_RETRIES {
+            let result = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
+            if result == 0 {
+                return Ok(WriterGuard { _file: file });
+            }
+            match io::Error::last_os_error().raw_os_error() {
+                Some(libc::EWOULDBLOCK) if attempt < BUSY_RETRIES => {
+                    std::thread::sleep(BUSY_RETRY_DELAY);
+                }
+                Some(libc::EWOULDBLOCK) => return Err(GateError::Busy),
+                _ => return Err(GateError::Io),
+            }
         }
-
-        match io::Error::last_os_error().raw_os_error() {
-            Some(libc::EWOULDBLOCK) => Err(GateError::Busy),
-            _ => Err(GateError::Io),
-        }
+        Err(GateError::Busy)
     }
 }
 
