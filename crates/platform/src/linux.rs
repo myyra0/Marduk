@@ -249,6 +249,18 @@ impl Binding {
         (&self.installation.identity, &self.data.identity)
     }
 
+    pub(crate) fn data_path(&self) -> PathBuf {
+        let mut path = PathBuf::from("/");
+        for (name, _) in &self.ancestors.children {
+            path.push(name);
+        }
+        if !self.installation_name.is_empty() {
+            path.push(&self.installation_name);
+        }
+        path.push(&self.data_name);
+        path
+    }
+
     pub(crate) fn check_roots(&self) -> Result<(), RootError> {
         let parent = self.ancestors.check(NO_LINKS)?;
         check_directory(

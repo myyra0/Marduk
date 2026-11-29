@@ -171,6 +171,11 @@ impl Workspace {
             return Err(WireError::new(Code::StalePlan));
         }
         let definition = game(&selected.game_key)?;
+        // A config-only route has no in-root executable; refuse before any view
+        // is prepared instead of resolving a missing target.
+        if definition.config_only {
+            return Err(WireError::new(Code::MissingPrerequisite));
+        }
         // Re-prove the selected pair and refuse while a physical generation owns
         // the root or another catalog's marker claims it. A private route does
         // not auto-Restore.
@@ -944,7 +949,10 @@ fn resolve_executable(
             if executable.id.is_some() {
                 return Err(WireError::new(Code::InvalidRequest));
             }
-            let path = locator.join(definition.executable);
+            let Some(executable) = definition.executable else {
+                return Err(WireError::new(Code::MissingPrerequisite));
+            };
+            let path = locator.join(executable);
             let metadata = std::fs::symlink_metadata(&path)
                 .map_err(|_| WireError::new(Code::TargetUnavailable))?;
             let executable_bit = target == marduk_games::GameTarget::Native;
@@ -972,7 +980,10 @@ fn resolve_executable(
             if executable.id.is_some() {
                 return Err(WireError::new(Code::InvalidRequest));
             }
-            let path = locator.join(definition.executable);
+            let Some(executable) = definition.executable else {
+                return Err(WireError::new(Code::MissingPrerequisite));
+            };
+            let path = locator.join(executable);
             let metadata = std::fs::symlink_metadata(&path)
                 .map_err(|_| WireError::new(Code::TargetUnavailable))?;
             if !metadata.file_type().is_file() {

@@ -86,6 +86,13 @@ pub struct InstallationRecord {
     pub revision: [u8; 32],
 }
 
+/// The reviewed `openmw.cfg` association of one OpenMW installation.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OpenMwConfigBinding {
+    pub destination: PathBuf,
+    pub parent_identity: RootIdentity,
+}
+
 /// Game key used by the path-only selection shape. A scanned registration
 /// passes its verified key through the metadata call instead.
 const DEFAULT_GAME_KEY: &str = "skyrim_se";
@@ -331,6 +338,91 @@ impl OperationJournal {
         )))
     }
 
+    /// The reviewed config association of one installation, when one exists.
+    pub fn openmw_config_binding(
+        &mut self,
+        installation_id: u64,
+    ) -> Result<Option<OpenMwConfigBinding>, DeployError> {
+        let read = self.connection.transaction().map_err(|_| DeployError::Io)?;
+        let binding = read_openmw_binding(&read, sql_id(installation_id)?)?;
+        read.commit().map_err(|_| DeployError::Io)?;
+        Ok(binding)
+    }
+
+    /// Replace one installation's config association after comparing the
+    /// reviewed installation revision and prior binding in the same immediate
+    /// transaction. One row per installation; the old association is replaced,
+    /// never duplicated.
+    pub fn bind_openmw_config(
+        &mut self,
+        installation_id: u64,
+        expected_revision: [u8; 32],
+        expected_prior: Option<&OpenMwConfigBinding>,
+        destination: &Path,
+        parent_identity: &RootIdentity,
+    ) -> Result<(), DeployError> {
+        if !destination.is_absolute() {
+            return Err(DeployError::InvalidPath);
+        }
+        let _guard = self.lock()?;
+        let id = sql_id(installation_id)?;
+        let transaction = self.immediate()?;
+        let row: Option<(Vec<u8>, Vec<u8>, Vec<u8>, String, Option<Vec<u8>>)> = transaction
+            .query_row(
+                "SELECT location, installation, data, game_key, steamapps \
+                 FROM installations WHERE id = ?1",
+                [id],
+                |row| {
+                    Ok((
+                        row.get(0)?,
+                        row.get(1)?,
+                        row.get(2)?,
+                        row.get(3)?,
+                        row.get(4)?,
+                    ))
+                },
+            )
+            .optional()
+            .map_err(|_| DeployError::Io)?;
+        let Some((location, installation, data, game_key, steamapps)) = row else {
+            return Err(DeployError::TargetUnavailable);
+        };
+        let steamapps = steamapps
+            .map(|blob| decode_locator(&blob).ok_or(DeployError::Io))
+            .transpose()?;
+        let revision = installation_revision(
+            installation_id,
+            &location,
+            &installation,
+            &data,
+            &game_key,
+            steamapps.as_deref(),
+        );
+        if revision != expected_revision {
+            return Err(DeployError::StalePlan);
+        }
+        let prior = read_openmw_binding(&transaction, id)?;
+        if prior.as_ref() != expected_prior {
+            return Err(DeployError::StalePlan);
+        }
+        transaction
+            .execute(
+                "INSERT INTO openmw_config_bindings \
+                 (installation_id, destination, parent_identity) VALUES (?1, ?2, ?3) \
+                 ON CONFLICT (installation_id) DO UPDATE SET \
+                   destination = excluded.destination, \
+                   parent_identity = excluded.parent_identity",
+                params![
+                    id,
+                    encode_locator(destination),
+                    encode_root(parent_identity)
+                ],
+            )
+            .map_err(|_| DeployError::Io)?;
+        transaction.commit().map_err(|_| DeployError::Io)?;
+        Ok(())
+    }
+
     /// Publish one reviewed installation binding change.
     ///
     /// The expected revision, the pending/active lease state and the new
@@ -504,6 +596,28 @@ impl OperationJournal {
 
 fn read_selected(connection: &Connection) -> Result<Option<SelectedInstallation>, DeployError> {
     read_installation(connection, None)
+}
+
+fn read_openmw_binding(
+    connection: &Connection,
+    installation_id: i64,
+) -> Result<Option<OpenMwConfigBinding>, DeployError> {
+    let row: Option<(Vec<u8>, Vec<u8>)> = connection
+        .query_row(
+            "SELECT destination, parent_identity FROM openmw_config_bindings \
+             WHERE installation_id = ?1",
+            [installation_id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()
+        .map_err(|_| DeployError::Io)?;
+    row.map(|(destination, parent_identity)| {
+        Ok(OpenMwConfigBinding {
+            destination: decode_locator(&destination).ok_or(DeployError::Io)?,
+            parent_identity: decode_root(&parent_identity)?,
+        })
+    })
+    .transpose()
 }
 
 fn read_installation(

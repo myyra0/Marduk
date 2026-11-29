@@ -589,6 +589,7 @@ impl Workspace {
         &mut self,
         selection: Selection,
         steam_library: Option<&Path>,
+        game_key: Option<&str>,
     ) -> Result<SelectedInstallation, WireError> {
         let (path, picked) = match selection {
             Selection::CliPath(path) => (path, None),
@@ -608,7 +609,7 @@ impl Workspace {
         let selection =
             std::path::absolute(&path).map_err(|_| WireError::new(Code::InvalidPath))?;
         let game_key = picked.as_ref().map_or_else(
-            || DEFAULT_GAME_KEY.to_owned(),
+            || game_key.unwrap_or(DEFAULT_GAME_KEY).to_owned(),
             |picked| picked.game_key.clone(),
         );
         let game = game(&game_key)?;
@@ -719,24 +720,34 @@ impl Workspace {
                     blocker: Some(root_error(error)),
                 },
             };
-            let settings = match record.steamapps.as_deref().and_then(|steamapps| {
-                marduk_platform::steam::settings_paths(
-                    steamapps,
-                    game.steam_app_id,
-                    game.settings_directory,
-                )
-            }) {
-                Some(_) => Availability {
-                    available: true,
-                    blocker: None,
-                },
-                None => Availability {
+            let settings = if game.config_only {
+                Availability {
                     available: false,
                     blocker: Some(WireError::with_message(
                         Code::TargetUnavailable,
-                        "settings paths are unavailable; run Skyrim once from Steam and retry registration",
+                        "the OpenMW route has no settings roles; mods are projected through the bound config",
                     )),
-                },
+                }
+            } else {
+                match record.steamapps.as_deref().and_then(|steamapps| {
+                    marduk_platform::steam::settings_paths(
+                        steamapps,
+                        game.steam_app_id,
+                        game.settings_directory,
+                    )
+                }) {
+                    Some(_) => Availability {
+                        available: true,
+                        blocker: None,
+                    },
+                    None => Availability {
+                        available: false,
+                        blocker: Some(WireError::with_message(
+                            Code::TargetUnavailable,
+                            "settings paths are unavailable; run Skyrim once from Steam and retry registration",
+                        )),
+                    },
+                }
             };
             listed.push(ListedInstallation {
                 id: decimal(record.id),

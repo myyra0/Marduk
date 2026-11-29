@@ -288,6 +288,9 @@ impl Workspace {
         settings: &'static str,
     ) -> Result<Preview, WireError> {
         let selected = self.selected_pair()?;
+        if game(&selected.game_key)?.config_only {
+            return Err(WireError::new(Code::UnsupportedTarget));
+        }
         let binding = self.reopen(&selected)?;
         self.marker_owner(&binding)?;
         // The client surface accepts only the one physical mode this platform

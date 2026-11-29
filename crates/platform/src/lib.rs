@@ -257,6 +257,12 @@ impl InstallationBinding {
         self.inner.identities()
     }
 
+    /// The verified native spelling of the direct data directory. A layout name
+    /// that differs only by case must not replace the bound entry's spelling.
+    pub fn data_path(&self) -> std::path::PathBuf {
+        self.inner.data_path()
+    }
+
     /// Re-prove the live installation/data pair through its pinned handles. A
     /// renamed, replaced or redirected root is refused; no replacement binding
     /// is adopted.

@@ -516,8 +516,9 @@ impl Workspace {
         match request.op {
             Op::Setup => {
                 let args: SetupArgs = decode(request.args)?;
-                let (selection, steam_library) = args.selection()?;
-                let selected = self.setup(selection, steam_library.as_deref())?;
+                let (selection, steam_library, game_key) = args.selection()?;
+                let selected =
+                    self.setup(selection, steam_library.as_deref(), game_key.as_deref())?;
                 let status = self.status_from(Some(selected))?;
                 self.status_value(status)
             }
@@ -834,24 +835,28 @@ struct SetupArgs {
     selection_id: Option<String>,
     #[serde(default)]
     steam_library: Option<String>,
+    #[serde(default)]
+    game_key: Option<String>,
 }
 
 impl SetupArgs {
-    fn selection(&self) -> Result<(Selection, Option<PathBuf>), WireError> {
+    fn selection(&self) -> Result<(Selection, Option<PathBuf>, Option<String>), WireError> {
         let steam_library = match &self.steam_library {
             Some(path) if path.is_empty() => return Err(WireError::new(Code::InvalidRequest)),
             Some(path) => Some(PathBuf::from(path)),
             None => None,
         };
         match (&self.game_dir, &self.selection_id) {
-            (Some(path), None) if !path.is_empty() => {
-                Ok((Selection::CliPath(PathBuf::from(path)), steam_library))
-            }
-            // The desktop route already carries a verified library on its
-            // one-use handle; a second explicit library is refused rather than
-            // merged.
-            (None, Some(id)) if steam_library.is_none() => {
-                Ok((Selection::Desktop(SelectionId::parse(id)?), None))
+            (Some(path), None) if !path.is_empty() => Ok((
+                Selection::CliPath(PathBuf::from(path)),
+                steam_library,
+                self.game_key.clone(),
+            )),
+            // The desktop route already carries its reviewed game key on the
+            // one-use handle; an explicit key or a second library is refused
+            // rather than merged.
+            (None, Some(id)) if steam_library.is_none() && self.game_key.is_none() => {
+                Ok((Selection::Desktop(SelectionId::parse(id)?), None, None))
             }
             _ => Err(WireError::new(Code::InvalidRequest)),
         }

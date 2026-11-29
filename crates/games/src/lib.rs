@@ -1,6 +1,7 @@
 //! Game handlers.
 
 pub mod definitions;
+pub mod morrowind_openmw;
 pub mod openmw;
 pub mod saves;
 pub mod skyrim_se;
@@ -39,8 +40,12 @@ pub struct GameDefinition {
     pub steam_app_id: u32,
     /// How the reviewed executable runs.
     pub target: GameTarget,
-    /// The reviewed game executable, relative to the installation root.
-    pub executable: &'static str,
+    /// The reviewed game executable, relative to the installation root. A route
+    /// with no in-root executable has no launch target.
+    pub executable: Option<&'static str>,
+    /// Whether the route deploys files into the installation at all. A config-only
+    /// route is projected through its own document instead.
+    pub config_only: bool,
     /// Directory name under the platform settings roots.
     pub settings_directory: &'static str,
     pub plugin_file: &'static str,
@@ -56,11 +61,26 @@ pub(crate) const SKYRIM_SE: GameDefinition = GameDefinition {
     layout: skyrim_se::LAYOUT,
     steam_app_id: 489830,
     target: GameTarget::Windows,
-    executable: "SkyrimSE.exe",
+    executable: Some("SkyrimSE.exe"),
+    config_only: false,
     settings_directory: "Skyrim Special Edition",
     plugin_file: "plugins.txt",
     ini_files: &["Skyrim.ini", "SkyrimPrefs.ini", "SkyrimCustom.ini"],
     save_roots: &[&saves::SKYRIM_SE_STEAM_ROOT, &saves::SKYRIM_SE_GOG_ROOT],
+};
+
+pub(crate) const MORROWIND_OPENMW: GameDefinition = GameDefinition {
+    key: "morrowind_openmw",
+    display_name: "Morrowind (OpenMW)",
+    layout: morrowind_openmw::LAYOUT,
+    steam_app_id: 22320,
+    target: GameTarget::Windows,
+    executable: None,
+    config_only: true,
+    settings_directory: "OpenMW",
+    plugin_file: "",
+    ini_files: &[],
+    save_roots: &[],
 };
 
 /// The game a path-based setup binds until a client can choose one.

@@ -535,7 +535,7 @@ fn validate_document(document: &GameDefinitionDocument) -> Result<(), Definition
 /// Ordered built-in registration table. The existing Skyrim SE definition is
 /// first; an unknown key is never substituted and a local document never
 /// replaces a built-in.
-static BUILT_IN_DEFINITIONS: [GameDefinition; 1] = [crate::SKYRIM_SE];
+static BUILT_IN_DEFINITIONS: [GameDefinition; 2] = [crate::SKYRIM_SE, crate::MORROWIND_OPENMW];
 
 pub fn registered_definitions() -> &'static [GameDefinition] {
     &BUILT_IN_DEFINITIONS

@@ -10,9 +10,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use marduk_core::ids::{ProfileId, ProfileRevision};
 use marduk_core::import::ImportError;
 use marduk_core::profiles::ProfileSnapshot;
-use marduk_core::root_identity::RootIdentity;
+use marduk_core::root_identity::{FileMetadata, NativeIdentity, RootIdentity};
 use marduk_games::openmw::{self, ConfigPlan, GroundcoverSelection, render_config};
 use marduk_platform::effects::{self, DocumentPublish};
+use marduk_storage::operation_journal::OpenMwConfigBinding;
 use sha2::{Digest, Sha256};
 
 use crate::{Code, Workspace};
@@ -44,7 +45,13 @@ pub struct OpenMwConfigBindRequest {
 /// Opaque config binding review consumed by apply.
 #[derive(Debug)]
 pub struct OpenMwConfigBindPreview {
+    installation_id: u64,
     destination: PathBuf,
+    parent_identity: RootIdentity,
+    file_identity: NativeIdentity,
+    token: OpenMwConfigToken,
+    installation_revision: [u8; 32],
+    prior: Option<OpenMwConfigBinding>,
 }
 
 impl OpenMwConfigBindPreview {
@@ -60,6 +67,13 @@ pub struct OpenMwConfigBoundProjectRequest {
     pub fallback_archives: Option<Vec<String>>,
 }
 
+/// The association one bound projection was reviewed against.
+#[derive(Debug)]
+struct BoundProjection {
+    installation_revision: [u8; 32],
+    binding: OpenMwConfigBinding,
+}
+
 /// Opaque profile projection consumed by apply.
 #[derive(Debug)]
 pub struct OpenMwConfigProjectPreview {
@@ -71,6 +85,7 @@ pub struct OpenMwConfigProjectPreview {
     data_dirs: Vec<PathBuf>,
     content: Vec<String>,
     write: OpenMwConfigPreview,
+    bound: Option<BoundProjection>,
 }
 
 impl OpenMwConfigProjectPreview {
@@ -380,6 +395,44 @@ fn existing_document(destination: &Path) -> Result<(Vec<u8>, RootIdentity), Open
     Ok((bytes, parent_identity))
 }
 
+fn single_link(metadata: &FileMetadata) -> bool {
+    match metadata {
+        FileMetadata::Linux { nlink, .. } => *nlink == 1,
+        FileMetadata::Windows { links, .. } => *links == 1,
+    }
+}
+
+/// The reviewed regular `openmw.cfg`: its exact bytes, object identity and the
+/// identity of the directory that holds it. A multiply linked file is refused:
+/// the association names one document, not every name of its inode.
+fn binding_document(
+    destination: &Path,
+) -> Result<(OpenMwConfigToken, NativeIdentity, RootIdentity), OpenMwConfigError> {
+    let (_, parent_identity) = existing_document(destination)?;
+    let fingerprint =
+        effects::fingerprint_path(destination).map_err(|_| refused(Code::InvalidPath))?;
+    if !single_link(&fingerprint.metadata) {
+        return Err(refused(Code::InvalidPath));
+    }
+    Ok((
+        OpenMwConfigToken {
+            len: fingerprint.len,
+            sha256: fingerprint.sha256,
+        },
+        fingerprint.identity,
+        parent_identity,
+    ))
+}
+
+fn bound_parent_matches(binding: &OpenMwConfigBinding) -> bool {
+    let Some(parent) = binding.destination.parent() else {
+        return false;
+    };
+    checked_directory_chain(parent).is_ok()
+        && effects::directory_identity(parent)
+            .is_ok_and(|identity| identity == binding.parent_identity)
+}
+
 fn sibling_nonce() -> u128 {
     static COUNTER: AtomicU64 = AtomicU64::new(0);
     let nanos = SystemTime::now()
@@ -510,23 +563,149 @@ impl Workspace {
 
     pub fn openmw_config_bind_preview(
         &mut self,
-        _request: OpenMwConfigBindRequest,
+        request: OpenMwConfigBindRequest,
     ) -> Result<OpenMwConfigBindPreview, OpenMwConfigError> {
-        Err(refused(Code::UnsupportedTarget))
+        let OpenMwConfigBindRequest {
+            installation_id,
+            destination,
+        } = request;
+        let installation = self
+            .journal
+            .installation(installation_id)
+            .map_err(|_| refused(Code::TargetUnavailable))?
+            .ok_or_else(|| refused(Code::TargetUnavailable))?;
+        let definition = crate::definition(&installation.game_key)
+            .ok_or_else(|| refused(Code::TargetUnavailable))?;
+        if !definition.config_only {
+            return Err(refused(Code::UnsupportedTarget));
+        }
+        let installation_revision = self
+            .journal
+            .installation_revision(installation_id)
+            .map_err(|_| refused(Code::TargetUnavailable))?
+            .ok_or_else(|| refused(Code::TargetUnavailable))?;
+        let prior = self
+            .journal
+            .openmw_config_binding(installation_id)
+            .map_err(|_| refused(Code::TargetUnavailable))?;
+        let (token, file_identity, parent_identity) = binding_document(&destination)?;
+        Ok(OpenMwConfigBindPreview {
+            installation_id,
+            destination,
+            parent_identity,
+            file_identity,
+            token,
+            installation_revision,
+            prior,
+        })
     }
 
     pub fn openmw_config_bind_apply(
         &mut self,
-        _preview: OpenMwConfigBindPreview,
+        preview: OpenMwConfigBindPreview,
     ) -> Result<PathBuf, OpenMwConfigError> {
-        Err(refused(Code::UnsupportedTarget))
+        let current_revision = self
+            .journal
+            .installation_revision(preview.installation_id)
+            .map_err(|_| stale())?
+            .ok_or_else(stale)?;
+        if current_revision != preview.installation_revision {
+            return Err(stale());
+        }
+        let current_prior = self
+            .journal
+            .openmw_config_binding(preview.installation_id)
+            .map_err(|_| stale())?;
+        if current_prior.as_ref() != preview.prior.as_ref() {
+            return Err(stale());
+        }
+
+        let Some(parent) = preview.destination.parent() else {
+            return Err(stale());
+        };
+        checked_directory_chain(parent).map_err(|_| stale())?;
+        let parent_identity = effects::directory_identity(parent).map_err(|_| stale())?;
+        if parent_identity != preview.parent_identity {
+            return Err(stale());
+        }
+        let (token, file_identity, reviewed_parent) =
+            binding_document(&preview.destination).map_err(|_| stale())?;
+        if token != preview.token
+            || file_identity != preview.file_identity
+            || reviewed_parent != preview.parent_identity
+        {
+            return Err(stale());
+        }
+
+        self.journal
+            .bind_openmw_config(
+                preview.installation_id,
+                preview.installation_revision,
+                preview.prior.as_ref(),
+                &preview.destination,
+                &preview.parent_identity,
+            )
+            .map_err(|_| stale())?;
+        Ok(preview.destination)
     }
 
     pub fn openmw_config_project_bound_preview(
         &mut self,
-        _request: OpenMwConfigBoundProjectRequest,
+        request: OpenMwConfigBoundProjectRequest,
     ) -> Result<OpenMwConfigProjectPreview, OpenMwConfigError> {
-        Err(refused(Code::UnsupportedTarget))
+        let installation = self
+            .journal
+            .installation(request.installation_id)
+            .map_err(|_| refused(Code::TargetUnavailable))?
+            .ok_or_else(|| refused(Code::TargetUnavailable))?;
+        let definition = crate::definition(&installation.game_key)
+            .ok_or_else(|| refused(Code::TargetUnavailable))?;
+        if !definition.config_only {
+            return Err(refused(Code::UnsupportedTarget));
+        }
+        let installation_revision = self
+            .journal
+            .installation_revision(request.installation_id)
+            .map_err(|_| refused(Code::TargetUnavailable))?
+            .ok_or_else(|| refused(Code::TargetUnavailable))?;
+        let binding = self
+            .journal
+            .openmw_config_binding(request.installation_id)
+            .map_err(|_| refused(Code::TargetUnavailable))?
+            .ok_or_else(|| refused(Code::MissingPrerequisite))?;
+        if !bound_parent_matches(&binding) {
+            return Err(refused(Code::TargetUnavailable));
+        }
+        let live = marduk_platform::reopen_installation(
+            &installation.locator,
+            &definition.layout,
+            &installation.installation,
+            &installation.data,
+        )
+        .map_err(|_| refused(Code::TargetUnavailable))?;
+        let projection_request = OpenMwConfigProjectRequest {
+            installation_id: request.installation_id,
+            profile_id: request.profile_id,
+            morrowind_data_dir: live.data_path(),
+            destination: binding.destination.clone(),
+            fallback_archives: request.fallback_archives,
+        };
+        let profile = self.profile_binding(&projection_request)?;
+        let projection = self.build_projection(&projection_request, &profile)?;
+        Ok(OpenMwConfigProjectPreview {
+            request: projection_request,
+            revision: profile.snapshot.revision,
+            loadorder: token(&profile.loadorder),
+            groundcover: profile.groundcover.as_deref().map(token),
+            managed: projection.write.managed(),
+            data_dirs: projection.data_dirs,
+            content: projection.content,
+            write: projection.write,
+            bound: Some(BoundProjection {
+                installation_revision,
+                binding,
+            }),
+        })
     }
 
     pub fn openmw_config_project_preview(
@@ -544,6 +723,7 @@ impl Workspace {
             data_dirs: projection.data_dirs,
             content: projection.content,
             write: projection.write,
+            bound: None,
         })
     }
 
@@ -551,6 +731,26 @@ impl Workspace {
         &mut self,
         preview: OpenMwConfigProjectPreview,
     ) -> Result<OpenMwConfigApplied, OpenMwConfigError> {
+        // A bound projection is stale when the installation or its config
+        // association moved since the review, even if the old config still
+        // exists and renders the same bytes.
+        if let Some(bound) = &preview.bound {
+            let current_revision = self
+                .journal
+                .installation_revision(preview.request.installation_id)
+                .map_err(|_| stale())?
+                .ok_or_else(stale)?;
+            if current_revision != bound.installation_revision {
+                return Err(stale());
+            }
+            let current_binding = self
+                .journal
+                .openmw_config_binding(preview.request.installation_id)
+                .map_err(|_| stale())?;
+            if current_binding.as_ref() != Some(&bound.binding) {
+                return Err(stale());
+            }
+        }
         // Bound tokens and the selection are judged before folder validation:
         // a changed profile or config refuses as stale, never as an input that
         // happens to have vanished. A document edited into a shape that cannot

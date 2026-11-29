@@ -288,6 +288,10 @@ mod root {
             (&self.installation.identity, &self.data.identity)
         }
 
+        pub(crate) fn data_path(&self) -> PathBuf {
+            PathBuf::from(&self.data.final_path)
+        }
+
         pub(crate) fn check_roots(&self) -> Result<(), RootError> {
             for root in self
                 .ancestors

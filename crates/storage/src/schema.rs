@@ -18,7 +18,7 @@ pub(crate) const ROOT_LOCK_FILE: &str = "root.lock";
 /// Cross-client lease for private-launch records. It never blocks a physical
 /// deployment lease; the two record kinds own different work.
 pub(crate) const VIEW_LOCK_FILE: &str = "views.lock";
-pub(crate) const MIGRATION_VERSION: i64 = 16;
+pub(crate) const MIGRATION_VERSION: i64 = 17;
 
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 const SCHEMA_V1: &str = include_str!("../migrations/0001_library.sql");
@@ -40,6 +40,7 @@ const SCHEMA_V13: &str = include_str!("../migrations/0012_capture_outputs.sql");
 const SCHEMA_V14: &str = include_str!("../migrations/0013_save_changes.sql");
 const SCHEMA_V15: &str = include_str!("../migrations/0014_preview_parents.sql");
 const SCHEMA_V16: &str = include_str!("../migrations/0015_preview_discards.sql");
+const SCHEMA_V17: &str = include_str!("../migrations/0016_openmw_config_bindings.sql");
 /// Additive recovery records that are re-applied on every open. The script
 /// must stay idempotent (`IF NOT EXISTS`, guarded copies) because it is not
 /// version-gated; the schema version stays at 2.
@@ -236,6 +237,11 @@ fn migrate(connection: &Connection) -> Result<(), SchemaError> {
     if version < 16 {
         connection.execute_batch(SCHEMA_V16)?;
         connection.pragma_update(None, "user_version", 16)?;
+    }
+
+    if version < 17 {
+        connection.execute_batch(SCHEMA_V17)?;
+        connection.pragma_update(None, "user_version", 17)?;
     }
 
     if user_version(connection)? != MIGRATION_VERSION {
