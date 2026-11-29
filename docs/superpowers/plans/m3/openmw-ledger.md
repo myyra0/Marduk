@@ -31,6 +31,13 @@ Progress and rulings only. Proof lives in the contracts and frozen tests.
   accepts an optional selection and reuses the remembered engine otherwise.
   This ruling rewrites the frozen `SettingsOpenMw.test.tsx` oracle to
   `cd596add…`; the `openmw_commands_tests.rs` assertions are kept and extended.
+- Owner approved (2026-11-29) one UI oracle correction: the Settings host holds
+  the OpenMW in-flight flag, so tab changes and every close path (Close button,
+  Escape, backdrop) are refused while a request is pending and the panel stays
+  mounted until it settles; the settled notice, including the retained-backup
+  warning, is therefore never discarded. New oracle
+  `SettingsOpenMw.test.tsx` `248d3240…` supersedes `cd596add…` and adds
+  `blocks_tab_changes_and_close_until_the_openmw_apply_settles`.
 
 ## Residuals
 

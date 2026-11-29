@@ -102,6 +102,7 @@ export function SettingsDialog({
     text: string;
   } | null>(null);
   const [supportBusy, setSupportBusy] = useState(false);
+  const [openmwPending, setOpenmwPending] = useState(false);
 
   useEffect(() => {
     applySettings(draft);
@@ -113,6 +114,11 @@ export function SettingsDialog({
   }
 
   function close() {
+    // A pending OpenMW apply owns this dialog: its settle notice is the only
+    // report of what reached the config and whether a backup was retained.
+    if (openmwPending) {
+      return;
+    }
     void mutate(() => api.saveSettings(draft));
     onClose();
   }
@@ -342,6 +348,7 @@ export function SettingsDialog({
       wide
       label="Settings"
       closeText="Close"
+      closeDisabled={openmwPending}
       footer={undefined}
     >
       <div className="settings-modal">
@@ -353,6 +360,7 @@ export function SettingsDialog({
               role="tab"
               aria-selected={section === entry.id}
               className="tab"
+              disabled={openmwPending}
               onClick={() => setSection(entry.id)}
             >
               {entry.label}
@@ -929,9 +937,12 @@ export function SettingsDialog({
             </>
           )}
 
-          {section === 'openmw' && (
+          {(section === 'openmw' || openmwPending) && (
             <Fieldset legend="OpenMW">
-              <OpenMwSettings activeInstallationId={data.activeInstallationId} />
+              <OpenMwSettings
+                activeInstallationId={data.activeInstallationId}
+                onPendingChange={setOpenmwPending}
+              />
             </Fieldset>
           )}
 

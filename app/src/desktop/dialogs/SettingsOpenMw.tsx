@@ -80,15 +80,31 @@ function countsLine(label: string, value: number): string {
  * reviewed and applied only inside the launch review, so a projection cannot
  * be applied while a launch review waits to start the engine.
  */
-export function OpenMwSettings({ activeInstallationId }: { activeInstallationId: string }) {
+export function OpenMwSettings({
+  activeInstallationId,
+  onPendingChange,
+}: {
+  activeInstallationId: string;
+  /**
+   * Reports every in-flight request. The Settings host blocks its own
+   * navigation and close paths while pending, so this panel stays mounted and
+   * the settled notice (including a retained-backup warning) is not lost.
+   */
+  onPendingChange?: (pending: boolean) => void;
+}) {
   const { api, mutate } = useWorkspace();
   const [status, setStatus] = useState<OpenMwStatus | null>(null);
-  const [busy, setBusy] = useState(false);
+  const [busy, setBusyState] = useState(false);
   const [notice, setNotice] = useState<Notice | null>(null);
   const [setup, setSetup] = useState<Setup | null>(null);
   const [binding, setBinding] = useState<OpenMwBindReview | null>(null);
   const [launch, setLaunch] = useState<Launch | null>(null);
   const lastInstallation = useRef<string | null>(null);
+
+  function setBusy(pending: boolean): void {
+    setBusyState(pending);
+    onPendingChange?.(pending);
+  }
 
   async function readStatus(): Promise<OpenMwStatus | null> {
     const read = api.openmwStatus;

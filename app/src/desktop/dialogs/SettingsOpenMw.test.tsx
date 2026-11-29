@@ -468,4 +468,47 @@ describe('OpenMW Settings', () => {
       ['openmw_project_apply', { planId: '84' }],
     ]);
   });
+
+  it('blocks tab changes and close until the OpenMW apply settles', async () => {
+    const uncertain =
+      'could not confirm the write; a backup was retained next to openmw.cfg; check before retrying';
+    let resolveApply: (reply: Reply) => void = () => {};
+    const pendingApply = new Promise<Reply>((resolve) => {
+      resolveApply = resolve;
+    });
+    const { invoke } = native((command) => {
+      if (command === 'openmw_project_apply') return pendingApply;
+      return reply({
+        openmw_status: ok({ ...bound, programLabel: 'OpenMW ; &' }),
+        openmw_project_preview: ok({ planId: '84', counts }),
+        openmw_launch_preview: ok({ planId: '86', argv, cwd, encoding: 'utf8' }),
+      }, command);
+    });
+    const { user, group, button } = await openSettings(invoke);
+    await group().findByText('Bound config: openmw.cfg');
+    await user.click(button(play));
+    const panel = review('OpenMW launch review');
+    await user.click(await panel.findByRole('button', { name: 'Apply' }));
+
+    const openmwTab = screen.getByRole('tab', { name: 'OpenMW' });
+    const otherTab = screen.getByRole('tab', { name: 'Appearance' });
+    expect(otherTab).toBeDisabled();
+    await user.click(otherTab);
+    expect(openmwTab).toHaveAttribute('aria-selected', 'true');
+    expect(group().getByText('Bound config: openmw.cfg')).toBeInTheDocument();
+    expect(button(play)).toBeDisabled();
+
+    const close = screen.getByRole('button', { name: 'Close' });
+    expect(close).toBeDisabled();
+    await user.click(close);
+    await user.keyboard('{Escape}');
+    expect(screen.getByRole('dialog', { name: 'Settings' })).toBeInTheDocument();
+
+    resolveApply({ ok: false, error: { code: 'Io', message: uncertain } });
+    expect(await group().findByRole('alert')).toHaveTextContent(uncertain);
+    expect(otherTab).toBeEnabled();
+    await user.click(otherTab);
+    expect(screen.getByRole('tab', { name: 'Appearance' })).toHaveAttribute('aria-selected', 'true');
+    expect(screen.queryByRole('group', { name: 'OpenMW' })).not.toBeInTheDocument();
+  });
 });

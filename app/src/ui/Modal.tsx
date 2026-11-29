@@ -24,6 +24,7 @@ export function Modal({
   label,
   className = '',
   closeText,
+  closeDisabled = false,
 }: {
   title: ReactNode;
   subtitle?: ReactNode;
@@ -35,6 +36,8 @@ export function Modal({
   label?: string;
   className?: string;
   closeText?: string;
+  /** Disables the header close control; Escape and the backdrop still call `onClose`. */
+  closeDisabled?: boolean;
 }) {
   const sheet = useRef<HTMLDivElement>(null);
   const returnTo = useRef<HTMLElement | null>(null);
@@ -115,11 +118,22 @@ export function Modal({
             {subtitle !== undefined && <div className="caption">{subtitle}</div>}
           </div>
           {closeText === undefined ? (
-            <button type="button" className="close" aria-label="Close" onClick={onClose}>
+            <button
+              type="button"
+              className="close"
+              aria-label="Close"
+              disabled={closeDisabled}
+              onClick={onClose}
+            >
               <Icon name="close" size={16} />
             </button>
           ) : (
-            <button type="button" className="btn btn--sm" onClick={onClose}>
+            <button
+              type="button"
+              className="btn btn--sm"
+              disabled={closeDisabled}
+              onClick={onClose}
+            >
               {closeText}
             </button>
           )}
