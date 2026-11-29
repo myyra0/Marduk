@@ -9,6 +9,7 @@ import type {
   GameCapabilities,
   GroupChange,
   GroupPreview,
+  InstallationScan,
   InstallerApply,
   InstallerClosed,
   InstallerOptionId,
@@ -149,8 +150,12 @@ export interface WorkspaceApi {
     selectionId?: string,
   ): Promise<OpenMwLaunchReview>;
   openmwLaunchApply?(planId: string): Promise<OpenMwStarted>;
+  /** Discover Steam candidates for the selected catalogue title. */
+  scanInstallations?(gameKey: string): Promise<InstallationScan>;
   /** Choose an existing installation for the selected title; the handle stays opaque. */
   pickInstallation?(gameKey?: string): Promise<Selection | null>;
+  /** Register the reviewed folder handle for its title. */
+  registerInstallation?(selectionId: string, gameKey: string): Promise<WorkspaceData>;
   /** Choose an absent relocation destination; returns a one-use handle or null. */
   pickRelocateDestination?(): Promise<Selection | null>;
   /** Discard one recorded launch by its typed id. */
@@ -202,7 +207,9 @@ export type TransportWorkspaceApi = WorkspaceApi & {
   supportExports: NonNullable<WorkspaceApi['supportExports']>;
   supportClear: NonNullable<WorkspaceApi['supportClear']>;
   pickSupportExportDestination: NonNullable<WorkspaceApi['pickSupportExportDestination']>;
+  scanInstallations: NonNullable<WorkspaceApi['scanInstallations']>;
   pickInstallation: NonNullable<WorkspaceApi['pickInstallation']>;
+  registerInstallation: NonNullable<WorkspaceApi['registerInstallation']>;
   pickRelocateDestination: NonNullable<WorkspaceApi['pickRelocateDestination']>;
   launchDiscard: NonNullable<WorkspaceApi['launchDiscard']>;
   launchList: NonNullable<WorkspaceApi['launchList']>;

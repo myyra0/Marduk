@@ -1,0 +1,253 @@
+import { act, render, screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { describe, expect, it } from 'vitest';
+
+import { createTransportApi } from '../../data/transportApi';
+import { deferred, desktopCommands } from '../../test/desktopCommands';
+import { createStubTransport, fixtureInstallations, fixtureStatus } from '../../test/fixtureTransport';
+import type { InvokeFn } from '../../transport/client';
+import catalog from '../../transport/fixtures/games.json';
+import { DesktopApp } from '../DesktopApp';
+
+const [files, config] = catalog.result;
+const ok = <T,>(result: T) => ({ ok: true as const, result });
+const scan = (candidates: { selectionId: string; gameKey: string; label: string }[] = []) =>
+  ok({ candidates, issues: [] });
+const folder = { selectionId: '81', label: 'Second library folder' };
+const configFolder = { selectionId: '82', label: 'Game data root' };
+const configFile = { selectionId: '83', label: 'player.cfg' };
+const steam = { selectionId: '84', label: 'First Steam library', gameKey: files!.key };
+const bindPlan = { planId: '85', label: configFile.label, bytes: 37 };
+
+async function openSetup(
+  respond: InvokeFn = async (command) => { throw new Error(`Unexpected ${command}`); },
+) {
+  let registeredKey: string | null = null;
+  const base = fixtureStatus();
+  const registered = () => ({
+    ...base,
+    pending: null,
+    activeGenerationId: null,
+    activeProfileId: null,
+    installation: {
+      id: base.installation!.id,
+      label: catalog.result.find(({ key }) => key === registeredKey)!.displayName,
+    },
+  });
+  const empty = { ...base, pending: null, activeGenerationId: null, activeProfileId: null, installation: null, profile: null };
+  const native = desktopCommands([
+    'games', 'scanInstallations', 'pickInstallation', 'setup',
+    'pickOpenMwConfig', 'openmwBindPreview', 'openmwBindApply',
+  ], async (command, args) => {
+    switch (command) {
+      case 'games':
+        return catalog;
+      case 'setup':
+        registeredKey = args?.gameKey as string;
+        return ok(registered());
+      default:
+        return respond(command, args);
+    }
+  });
+  const stub = createStubTransport({
+    ...native.transport,
+    async status() { return ok(registeredKey === null ? empty : registered()); },
+    async listInstallations() {
+      return ok(registeredKey === null ? [] : [{
+        ...fixtureInstallations()[0]!,
+        gameKey: registeredKey,
+        label: registered().installation.label,
+      }]);
+    },
+  });
+  const user = userEvent.setup();
+  render(<DesktopApp api={createTransportApi(stub.transport)} />);
+  await user.click(await screen.findByRole('button', { name: 'Game installation' }));
+  await user.click(screen.getByRole('menuitem', { name: 'Add installation' }));
+
+  const button = (name: string | RegExp) => waitFor(() => {
+    const target = screen.queryByRole('button', { name });
+    expect(target, `visible button: ${name}`).toBeInTheDocument();
+    return target!;
+  });
+  const next = () => screen.getByRole('button', { name: 'Continue' });
+  const choose = async (title: typeof files) => {
+    await user.click(await button(title!.displayName));
+    await user.click(next());
+  };
+  const review = async (applyName: string | RegExp = 'Apply') => {
+    // The storage/profile step can remain between the picks and the review.
+    if (screen.queryByRole('heading', { name: 'Set storage and profile' })) {
+      await user.click(next());
+    }
+    expect(await screen.findByRole('heading', { name: 'Review setup' })).toBeInTheDocument();
+    return button(applyName);
+  };
+  return { ...native, user, button, next, choose, review, registered };
+}
+
+describe('catalogue onboarding', () => {
+  it('shows both catalogue titles with no discovered or registered installations', async () => {
+    const { calls, button } = await openSetup();
+    expect(await button(files!.displayName)).toBeEnabled();
+    expect(await button(config!.displayName)).toBeEnabled();
+    expect(calls.filter(([command]) => command === 'games')).toEqual([['games']]);
+    expect(calls.filter(([command]) => ['setup', 'openmw_bind_apply'].includes(command))).toEqual([]);
+  });
+
+  it.each(['Steam', 'native folder'] as const)('applies only the reviewed file-deploy %s pick', async (source) => {
+    const { calls, user, button, choose, review, next } = await openSetup(async (command) => {
+      if (command === 'scan_installations') return scan([steam]);
+      if (command === 'pick_installation') return ok(folder);
+      throw new Error(`Unexpected ${command}`);
+    });
+    await choose(files);
+    const candidate = await screen.findByText(steam.label);
+    if (source === 'Steam') await user.click(candidate);
+    else await user.click(await button(/^Browse(?: game folder)?$/i));
+    await user.click(next());
+    const apply = await review(/^(?:Apply|Open workspace)$/);
+    expect(screen.getByText(source === 'Steam' ? steam.label : folder.label)).toBeInTheDocument();
+    expect(calls).toContainEqual(['scan_installations', { gameKey: files!.key }]);
+    expect(calls.filter(([command]) => command === 'pick_installation')).toEqual(
+      source === 'Steam' ? [] : [['pick_installation', { gameKey: 'skyrim_se' }]],
+    );
+    expect(calls.filter(([command]) => command === 'setup' || /openmw/.test(command))).toEqual([]);
+
+    await user.click(apply);
+    await waitFor(() => expect(calls.filter(([command]) => command === 'setup')).toEqual([
+      ['setup', { selectionId: source === 'Steam' ? '84' : '81', gameKey: 'skyrim_se' }],
+    ]));
+    expect(await screen.findByRole('button', { name: 'Game installation' })).toHaveTextContent(files!.displayName);
+    expect(calls.some(([command]) => /openmw/.test(command))).toBe(false);
+  });
+
+  it.each([true, false])('reviews a config title’s folder and config together (binding succeeds: %s)', async (bindSucceeds) => {
+    const pendingBind = deferred<unknown>();
+    const { calls, user, button, choose, review, next, registered } = await openSetup(async (command) => {
+      switch (command) {
+        case 'scan_installations': return scan();
+        case 'pick_installation': return ok(configFolder);
+        case 'pick_openmw_config': return ok(configFile);
+        case 'openmw_bind_preview': return ok(bindPlan);
+        case 'openmw_bind_apply': return pendingBind.promise;
+        default: throw new Error(`Unexpected ${command}`);
+      }
+    });
+    await choose(config);
+    await user.click(await button(/^Browse(?: game folder)?$/i));
+    await user.click(next());
+    await user.click(await button(/^(?:Choose|Browse)(?: for)? (?:a |the )?config(?: file)?$/i));
+    await user.click(next());
+    const apply = await review();
+    expect(screen.getByText(configFolder.label)).toBeInTheDocument();
+    expect(screen.getByText(configFile.label)).toBeInTheDocument();
+    expect(calls).toContainEqual(['scan_installations', { gameKey: 'morrowind_openmw' }]);
+    expect(calls).toContainEqual(['pick_installation', { gameKey: 'morrowind_openmw' }]);
+    const effects = () => calls.filter(([command]) => command === 'setup' || command.startsWith('openmw_bind'));
+    expect(effects()).toEqual([]);
+
+    await user.click(apply);
+    await waitFor(() => expect(effects()).toEqual([
+      ['setup', { selectionId: '82', gameKey: 'morrowind_openmw' }],
+      ['openmw_bind_preview', { installationId: registered().installation.id, selectionId: '83' }],
+      ['openmw_bind_apply', { planId: '85' }],
+    ]));
+    expect(apply).toBeDisabled();
+    const close = screen.getByRole('button', { name: 'Close setup' });
+    expect(close).toBeDisabled();
+    await user.click(close);
+    expect(close).toBeInTheDocument();
+    await act(async () => pendingBind.resolve(
+      bindSucceeds ? ok(null) : { ok: false, error: { code: 'TargetUnavailable' } },
+    ));
+    if (!bindSucceeds) {
+      expect(await screen.findByText(/installation registered, but the config was not bound/i)).toBeInTheDocument();
+      const exit = screen.queryByRole('button', { name: 'Close setup' });
+      if (exit !== null) await user.click(exit);
+      expect(effects().filter(([command]) => command === 'setup')).toHaveLength(1);
+    }
+    expect(await screen.findByRole('button', { name: 'Game installation' })).toHaveTextContent(config!.displayName);
+  });
+
+  it('does not review or register a config title when the config picker is cancelled', async () => {
+    const { calls, user, button, choose, next } = await openSetup(async (command) => {
+      switch (command) {
+        case 'scan_installations': return scan();
+        case 'pick_installation': return ok(configFolder);
+        case 'pick_openmw_config': return ok(null);
+        default: throw new Error(`Unexpected ${command}`);
+      }
+    });
+    await choose(config);
+    await user.click(await button(/^Browse(?: game folder)?$/i));
+    await user.click(next());
+    await user.click(await button(/^(?:Choose|Browse)(?: for)? (?:a |the )?config(?: file)?$/i));
+    expect(calls).toContainEqual(['pick_openmw_config']);
+    expect(screen.queryByRole('heading', { name: 'Review setup' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Apply' })).not.toBeInTheDocument();
+    expect(calls.some(([command]) => command === 'setup' || command.startsWith('openmw_bind'))).toBe(false);
+  });
+
+  it('clears a previous folder pick when the replacement picker is cancelled', async () => {
+    let firstPick = true;
+    const { calls, user, button, choose, next } = await openSetup(async (command) => {
+      if (command === 'scan_installations') return scan();
+      if (command === 'pick_installation') {
+        const result = firstPick ? folder : null;
+        firstPick = false;
+        return ok(result);
+      }
+      throw new Error(`Unexpected ${command}`);
+    });
+    await choose(files);
+    const browse = await button(/^Browse(?: game folder)?$/i);
+    await user.click(browse);
+    expect(next()).toBeEnabled();
+    await user.click(browse);
+    expect(next()).toBeDisabled();
+    expect(calls.filter(([command]) => command === 'pick_installation')).toEqual([
+      ['pick_installation', { gameKey: 'skyrim_se' }],
+      ['pick_installation', { gameKey: 'skyrim_se' }],
+    ]);
+    expect(calls.some(([command]) => command === 'setup')).toBe(false);
+  });
+
+  it('drops late Steam and folder picks after a title round trip', async () => {
+    const oldScan = deferred<ReturnType<typeof scan>>();
+    const oldFolder = deferred<ReturnType<typeof ok<typeof folder>>>();
+    let firstScan = true;
+    const { calls, user, button, choose, next } = await openSetup(async (command, args) => {
+      if (command === 'pick_installation') return oldFolder.promise;
+      if (command === 'scan_installations') {
+        if (args?.gameKey === files!.key && firstScan) {
+          firstScan = false;
+          return oldScan.promise;
+        }
+        return scan();
+      }
+      throw new Error(`Unexpected ${command}`);
+    });
+    await choose(files);
+    await user.click(await button(/^Browse(?: game folder)?$/i));
+    await user.click(await button('Back'));
+    await choose(config);
+    await user.click(await button('Back'));
+    await choose(files);
+    await act(async () => {
+      oldScan.resolve(scan([steam]));
+      oldFolder.resolve(ok(folder));
+    });
+
+    const scans = calls.filter(([command]) => command === 'scan_installations');
+    expect(scans).toEqual([
+      ['scan_installations', { gameKey: 'skyrim_se' }],
+      ['scan_installations', { gameKey: 'morrowind_openmw' }],
+      ['scan_installations', { gameKey: 'skyrim_se' }],
+    ]);
+    expect(screen.queryByText(steam.label)).not.toBeInTheDocument();
+    expect(screen.queryByText(folder.label)).not.toBeInTheDocument();
+    expect(next()).toBeDisabled();
+    expect(calls.some(([command]) => command === 'setup')).toBe(false);
+  });
+});

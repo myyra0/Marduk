@@ -6,6 +6,8 @@
  * of the typed backend without touching a component.
  */
 
+import type { Availability } from '../transport/wire';
+
 export type ThemeName = 'dark' | 'light' | 'catppuccin' | 'dracula' | 'nord';
 export type AccentName = 'amber' | 'sage' | 'lavender' | 'coral' | 'blue';
 export type Density = 'comfortable' | 'compact';
@@ -44,6 +46,8 @@ export type Installation = {
   version: string;
   monogram: string;
   detected: boolean;
+  gameKey?: string;
+  targetAvailability?: Availability;
   /** The recorded binding token; absent when only a status projection exists. */
   revision?: string;
 };

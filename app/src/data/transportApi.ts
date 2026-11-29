@@ -167,6 +167,8 @@ function installationFromListed(listed: ListedInstallation): Installation {
     version: '',
     monogram: monogram(listed.label),
     detected: listed.target.available,
+    gameKey: listed.gameKey,
+    targetAvailability: listed.target,
     revision: listed.revision,
   };
 }
@@ -1039,6 +1041,15 @@ export function createTransportApi(transport: WorkspaceTransport): TransportWork
 
     async pickInstallation(gameKey?: string) {
       return resultOf(await transport.pickInstallation(gameKey), 'pick installation');
+    },
+
+    async scanInstallations(gameKey) {
+      return resultOf(await transport.scanInstallations(gameKey), 'scan for game installations');
+    },
+
+    async registerInstallation(selectionId, gameKey) {
+      resultOf(await transport.setup(selectionId, gameKey), 'register installation');
+      return load();
     },
 
     async pickRelocateDestination() {
