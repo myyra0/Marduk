@@ -415,11 +415,6 @@ impl NativeEffects {
         self.preview_parents = Some(Vec::new());
     }
 
-    #[cfg(target_os = "linux")]
-    pub fn take_preview_parents(&mut self) -> Option<Vec<(RelativePath, RootIdentity)>> {
-        self.preview_parents.take()
-    }
-
     /// Borrow the proof seams. Only tests call this.
     #[doc(hidden)]
     pub fn proof(&mut self) -> Proof<'_> {
@@ -2850,6 +2845,17 @@ impl DeploymentInputs for NativeEffects {
             sha256: live.sha256,
             len: live.len,
         })
+    }
+
+    fn take_preview_parents(&mut self) -> Vec<(RelativePath, RootIdentity)> {
+        #[cfg(target_os = "linux")]
+        {
+            self.preview_parents.take().unwrap_or_default()
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            Vec::new()
+        }
     }
 }
 

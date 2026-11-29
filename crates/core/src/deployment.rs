@@ -421,6 +421,11 @@ pub trait DeploymentInputs: CopyEffects {
         Ok(None)
     }
     fn source(&mut self, mod_id: ModId, path: &RelativePath) -> Result<SourceRef, DeployError>;
+    /// Take the empty Data parents this preview created, in creation order. A
+    /// synthetic port creates nothing.
+    fn take_preview_parents(&mut self) -> Vec<(RelativePath, RootIdentity)> {
+        Vec::new()
+    }
     /// Verify both settings roots by native identity. Synthetic ports that never
     /// write settings accept the recorded roots.
     fn verify_settings(&mut self, _roots: &SettingsRoots) -> Result<(), DeployError> {
@@ -854,7 +859,7 @@ fn preview_resolved<J: Journal, P: DeploymentInputs>(
         None => (None, None),
     };
 
-    journal.save_plan_full(
+    journal.save_plan_full_with_preview_parents(
         profile.id,
         profile.revision,
         inventory,
@@ -865,6 +870,7 @@ fn preview_resolved<J: Journal, P: DeploymentInputs>(
         mode,
         settings,
         intents,
+        port.take_preview_parents(),
     )
 }
 

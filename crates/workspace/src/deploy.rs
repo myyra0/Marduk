@@ -2,8 +2,6 @@
 
 use std::path::Path;
 use std::sync::Arc;
-#[cfg(target_os = "linux")]
-use std::{collections::BTreeSet, path::PathBuf, sync::Mutex};
 
 use marduk_core::deployment::{
     DeployError, DeploymentMode, DeploymentSettings, IntentPayload, OperationId, OperationKind,
@@ -14,8 +12,6 @@ use marduk_core::recovery::{CopyEffects, Journal};
 use marduk_core::resolve::{ResolvedFiles, ReviewedRoute, RouteReason};
 use marduk_core::root_identity::{NativeIdentity, RootIdentity};
 use marduk_core::targets::{RootRole, TargetFile};
-#[cfg(target_os = "linux")]
-use marduk_core::{deployment::DeploymentPlan, targets::RelativePath};
 use marduk_games::{GameDefinition, GameTarget};
 use marduk_platform::{DeploymentOwner, InstallationBinding};
 use marduk_storage::native_effects::{NativeEffects, inspect_installation_target};
@@ -55,127 +51,81 @@ pub(crate) fn library_routes(resolved: &ResolvedFiles) -> (Vec<TargetFile>, Vec<
 }
 
 #[cfg(target_os = "linux")]
-struct PreviewParents {
-    app: PathBuf,
-    plan: PlanId,
-    data: RootIdentity,
-    referenced: BTreeSet<String>,
-    created: Vec<(RelativePath, RootIdentity)>,
-}
-
-// Once a live reference is lost, later previews cannot make cleanup safe again.
-#[cfg(target_os = "linux")]
-static PREVIEW_PARENTS: Mutex<Option<Vec<PreviewParents>>> = Mutex::new(Some(Vec::new()));
-
-#[cfg(target_os = "linux")]
-fn remember_preview_parents(
-    registry: &mut Option<Vec<PreviewParents>>,
-    app: &Path,
-    plan: &DeploymentPlan,
-    created: Option<Vec<(RelativePath, RootIdentity)>>,
-) {
-    const MAX_PREVIEWS: usize = 32;
-    const MAX_PARENTS: usize = 4096;
-    const MAX_PATH_BYTES: usize = 1024 * 1024;
-
-    let Some(records) = registry.as_mut() else {
-        return;
-    };
-    let Some(created) = created else {
-        *registry = None;
-        return;
-    };
-    let bytes = created
-        .iter()
-        .map(|(path, _)| path.as_str().len())
-        .fold(0, usize::saturating_add);
-    let Some(mut budget) = MAX_PATH_BYTES
-        .checked_sub(bytes)
-        .filter(|_| created.len() <= MAX_PARENTS)
-    else {
-        *registry = None;
-        return;
-    };
-    let mut referenced = BTreeSet::new();
-    for intent in &plan.intents {
-        if intent.target.target.root != RootRole::Data {
-            continue;
-        }
-        let mut path = intent.target.target.relative.as_str();
-        while let Some((parent, _)) = path.rsplit_once('/') {
-            if !referenced.insert(parent.to_ascii_lowercase()) {
-                break;
-            }
-            if referenced.len() > MAX_PARENTS || parent.len() > budget {
-                *registry = None;
-                return;
-            }
-            budget -= parent.len();
-            path = parent;
-        }
-    }
-    if referenced.is_empty() {
-        return;
-    }
-    if records.len() == MAX_PREVIEWS {
-        *registry = None;
-        return;
-    }
-    records.push(PreviewParents {
-        app: app.to_path_buf(),
-        plan: plan.id,
-        data: plan.data.clone(),
-        referenced,
-        created,
-    });
-}
-
-#[cfg(target_os = "linux")]
-fn forget_preview_parents(app: &Path, plan: PlanId) {
-    if let Ok(mut registry) = PREVIEW_PARENTS.lock()
-        && let Some(records) = registry.as_mut()
-    {
-        records.retain(|entry| !(entry.app == app && entry.plan == plan));
-    }
-}
-
-#[cfg(target_os = "linux")]
-fn cleanup_preview_parents(app: &Path, plan: PlanId, binding: &InstallationBinding) {
-    let Ok(mut registry) = PREVIEW_PARENTS.lock() else {
-        return;
-    };
-    let Some(paths) = registry.as_mut() else {
-        return;
-    };
-    let data = binding.identities().1;
-    let Some(index) = paths
-        .iter()
-        .position(|entry| entry.app == app && entry.plan == plan && &entry.data == data)
-    else {
-        return;
-    };
-    let mut created = paths.swap_remove(index).created;
-    created.sort_by_key(|(path, _)| {
-        std::cmp::Reverse(path.as_str().bytes().filter(|b| *b == b'/').count())
-    });
-    for (directory, identity) in created {
-        let key = directory.as_str().to_ascii_lowercase();
-        if !paths
-            .iter()
-            .any(|entry| &entry.data == data && entry.referenced.contains(&key))
-        {
-            let _ = binding.remove_preview_parent(&directory, &identity);
-        }
-    }
+fn referenced_parent(intents: &[String], directory: &str) -> bool {
+    let directory = directory.to_ascii_lowercase();
+    intents.iter().any(|intent| {
+        intent.len() > directory.len()
+            && intent.starts_with(&directory)
+            && intent.as_bytes()[directory.len()] == b'/'
+    })
 }
 
 impl Workspace {
+    /// A refused stale Apply discards its own creation records, then reclaims
+    /// only the directories no other surviving plan on the same root references.
+    #[cfg(target_os = "linux")]
+    fn cleanup_refused_preview_parents(&mut self, plan: PlanId, binding: &InstallationBinding) {
+        let Ok(mut parents) = self.journal.preview_parents(plan) else {
+            return;
+        };
+        if self.journal.discard_preview_parents(plan).is_err() {
+            return;
+        }
+        let data = binding.identities().1;
+        let Ok(intents) = self.journal.live_preview_intents(data, plan) else {
+            return;
+        };
+        parents.sort_by_key(|parent| {
+            std::cmp::Reverse(
+                parent
+                    .path
+                    .as_str()
+                    .bytes()
+                    .filter(|byte| *byte == b'/')
+                    .count(),
+            )
+        });
+        for parent in parents {
+            if referenced_parent(&intents, parent.path.as_str()) {
+                continue;
+            }
+            let _ = binding.remove_preview_parent(&parent.path, &parent.identity);
+        }
+    }
+
+    /// After the restored files are durable, reclaim this plan's recorded
+    /// parents deepest-first. A missing, changed or non-empty directory is
+    /// left in place and does not fail Restore.
     #[cfg(target_os = "linux")]
     fn cleanup_restored_preview_parents(
         &mut self,
-        _deploy: OperationId,
-        _binding: &InstallationBinding,
+        deploy: OperationId,
+        binding: &InstallationBinding,
     ) {
+        let Ok(Some(plan)) = self.journal.preview_parent_plan(deploy) else {
+            return;
+        };
+        let Ok(mut parents) = self.journal.preview_parents(plan) else {
+            return;
+        };
+        parents.sort_by_key(|parent| {
+            std::cmp::Reverse(
+                parent
+                    .path
+                    .as_str()
+                    .bytes()
+                    .filter(|byte| *byte == b'/')
+                    .count(),
+            )
+        });
+        for parent in parents {
+            if binding
+                .remove_preview_parent(&parent.path, &parent.identity)
+                .is_ok()
+            {
+                let _ = self.journal.remove_preview_parent(plan, &parent);
+            }
+        }
     }
 
     pub(crate) fn status(&mut self) -> Result<WorkspaceStatus, WireError> {
@@ -377,13 +327,8 @@ impl Workspace {
         } else {
             (None, Vec::new())
         };
-        // Keep cleanup from running between native resolution and registration.
         #[cfg(target_os = "linux")]
-        let mut tracking = PREVIEW_PARENTS.lock().ok();
-        #[cfg(target_os = "linux")]
-        if tracking.as_deref().is_some_and(Option::is_some) {
-            port.record_preview_parents();
-        }
+        port.record_preview_parents();
         let plan = marduk_core::deployment::preview_deployment_with_resolution(
             &mut self.journal,
             &mut port,
@@ -397,12 +342,6 @@ impl Workspace {
             &resolved,
         )
         .map_err(deploy_error)?;
-        #[cfg(target_os = "linux")]
-        if let Some(ref mut registry) = tracking {
-            remember_preview_parents(registry, &self.app_data, &plan, port.take_preview_parents());
-        }
-        #[cfg(target_os = "linux")]
-        drop(tracking);
         let files = plan
             .intents
             .iter()
@@ -487,8 +426,6 @@ impl Workspace {
         let mut feed = ProgressFeed::new(progress);
         // A recorded claim is a durable answer, independent of the live root.
         if let Some(status) = self.journal.claimed(plan).map_err(deploy_error)? {
-            #[cfg(target_os = "linux")]
-            forget_preview_parents(&self.app_data, plan);
             if let Some(event) = StepEvent::terminal(&status) {
                 feed.emit(event);
             }
@@ -515,7 +452,7 @@ impl Workspace {
                 .root_state(binding.identities().1)
                 .is_ok_and(|state| state.pending.is_none() && state.active.is_none())
         {
-            cleanup_preview_parents(&self.app_data, plan, &binding);
+            self.cleanup_refused_preview_parents(plan, &binding);
         }
         result
     }
@@ -582,8 +519,6 @@ impl Workspace {
         );
         self.clear_marker_if_idle(binding, selected)?;
         let status = committed.map_err(deploy_error)?;
-        #[cfg(target_os = "linux")]
-        forget_preview_parents(&self.app_data, plan);
         self.operation_with_reports(status, &mut port)
     }
 
@@ -1076,114 +1011,5 @@ fn marker_owner(owner: DeploymentOwner) -> Option<DeploymentInfo> {
         DeploymentOwner::Owned(owner) | DeploymentOwner::Foreign(owner) => {
             Some(deployment_info(&owner))
         }
-    }
-}
-
-#[cfg(all(test, target_os = "linux"))]
-mod tests {
-    use super::*;
-    use marduk_core::deployment::{BoundTarget, FileIntent, SettingsPayload};
-    use marduk_core::root_identity::NativeIdentity;
-    use marduk_core::targets::{RelativePath, TargetFile};
-
-    fn root(id: u8) -> RootIdentity {
-        RootIdentity::from_adapter_evidence(NativeIdentity::Linux {
-            fs_magic: 0,
-            fs_id: [id; 16],
-            tree_id: None,
-            ino: u64::from(id),
-            birth: (0, 0),
-        })
-    }
-
-    fn intent(path: &str) -> FileIntent {
-        FileIntent {
-            target: BoundTarget {
-                target: TargetFile {
-                    root: RootRole::Data,
-                    relative: RelativePath::parse(path).unwrap(),
-                },
-                parent: root(3),
-                leaf: "leaf".to_owned(),
-            },
-            payload: IntentPayload::Settings(SettingsPayload {
-                bytes: Vec::new(),
-                sha256: [0; 32],
-                len: 0,
-            }),
-            original: PreState::Absent,
-        }
-    }
-
-    fn plan(id: u64, intents: Vec<FileIntent>) -> DeploymentPlan {
-        DeploymentPlan {
-            id: PlanId::try_from_u64(id).unwrap(),
-            profile: ProfileId::new(1),
-            revision: ProfileRevision::from_u64(7),
-            inventory: None,
-            installation: root(1),
-            data: root(2),
-            mode: DeploymentMode::Copy,
-            settings: DeploymentSettings::AssetsOnly,
-            settings_roots: None,
-            settings_seal: None,
-            intents,
-        }
-    }
-
-    fn remember(registry: &mut Option<Vec<PreviewParents>>, plan: &DeploymentPlan) -> bool {
-        remember_preview_parents(registry, Path::new("/app"), plan, Some(Vec::new()));
-        registry.is_some()
-    }
-
-    /// Every cleanup budget is all-or-nothing: once a preview cannot be
-    /// remembered safely, the whole registry is dropped and no later preview
-    /// re-admits cleanup for an already-lost reference.
-    #[test]
-    fn exceeded_cleanup_budgets_drop_eligibility_permanently() {
-        let small = plan(1, vec![intent("textures/a.dds")]);
-
-        // Preview count: 32 fit, the 33rd drops every record.
-        let mut registry = Some(Vec::new());
-        for id in 1..=32 {
-            assert!(remember(
-                &mut registry,
-                &plan(id, vec![intent("textures/a.dds")])
-            ));
-        }
-        assert_eq!(registry.as_ref().unwrap().len(), 32);
-        assert!(!remember(
-            &mut registry,
-            &plan(33, vec![intent("textures/a.dds")])
-        ));
-        assert!(!remember(&mut registry, &small));
-
-        // Parent count: one more than the budget drops it.
-        let mut registry = Some(Vec::new());
-        let many = (0..=4096)
-            .map(|index| intent(&format!("p{index}/f.dds")))
-            .collect();
-        assert!(!remember(&mut registry, &plan(1, many)));
-        assert!(!remember(&mut registry, &small));
-
-        // Created path bytes beyond the budget drop it.
-        let mut registry = Some(Vec::new());
-        let huge = RelativePath::parse(&"a".repeat(1024 * 1024 + 1)).unwrap();
-        remember_preview_parents(
-            &mut registry,
-            Path::new("/app"),
-            &plan(1, vec![intent("textures/a.dds")]),
-            Some(vec![(huge, root(4))]),
-        );
-        assert!(registry.is_none());
-        assert!(!remember(&mut registry, &small));
-
-        // Referenced parent bytes: exhausting the budget on one parent leaves no
-        // room for the next distinct parent.
-        let mut registry = Some(Vec::new());
-        let long = "a".repeat(1024 * 1024);
-        let intents = vec![intent(&format!("{long}/f.dds")), intent("b/g.dds")];
-        assert!(!remember(&mut registry, &plan(1, intents)));
-        assert!(!remember(&mut registry, &small));
     }
 }

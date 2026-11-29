@@ -454,6 +454,38 @@ pub trait Journal {
         intents: Vec<FileIntent>,
     ) -> Result<DeploymentPlan, DeployError>;
 
+    /// Same as [`Journal::save_plan_full`], also recording the empty Data
+    /// parents a native preview created, in the plan's own commit. A journal
+    /// that cannot record them keeps the plan without cleanup records.
+    #[allow(clippy::too_many_arguments)]
+    fn save_plan_full_with_preview_parents(
+        &mut self,
+        profile: ProfileId,
+        revision: ProfileRevision,
+        inventory: Option<[u8; 32]>,
+        installation: RootIdentity,
+        data: RootIdentity,
+        settings_roots: Option<SettingsRoots>,
+        settings_seal: Option<[u8; 32]>,
+        mode: crate::deployment::DeploymentMode,
+        settings: crate::deployment::DeploymentSettings,
+        intents: Vec<FileIntent>,
+        _preview_parents: Vec<(crate::targets::RelativePath, RootIdentity)>,
+    ) -> Result<DeploymentPlan, DeployError> {
+        self.save_plan_full(
+            profile,
+            revision,
+            inventory,
+            installation,
+            data,
+            settings_roots,
+            settings_seal,
+            mode,
+            settings,
+            intents,
+        )
+    }
+
     fn plan(&mut self, id: PlanId) -> Result<Option<DeploymentPlan>, DeployError>;
 
     /// The settings roots and deployed profile recorded for one operation.

@@ -698,7 +698,37 @@ impl Journal for OperationJournal {
         settings_seal: Option<[u8; 32]>,
         mode: DeploymentMode,
         settings: DeploymentSettings,
+        intents: Vec<FileIntent>,
+    ) -> Result<DeploymentPlan, DeployError> {
+        self.save_plan_full_with_preview_parents(
+            profile,
+            revision,
+            inventory,
+            installation,
+            data,
+            settings_roots,
+            settings_seal,
+            mode,
+            settings,
+            intents,
+            Vec::new(),
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn save_plan_full_with_preview_parents(
+        &mut self,
+        profile: ProfileId,
+        revision: ProfileRevision,
+        inventory: Option<[u8; 32]>,
+        installation: RootIdentity,
+        data: RootIdentity,
+        settings_roots: Option<SettingsRoots>,
+        settings_seal: Option<[u8; 32]>,
+        mode: DeploymentMode,
+        settings: DeploymentSettings,
         mut intents: Vec<FileIntent>,
+        preview_parents: Vec<(RelativePath, RootIdentity)>,
     ) -> Result<DeploymentPlan, DeployError> {
         intents.sort_by_cached_key(|intent| {
             let target = &intent.target.target;
@@ -778,6 +808,7 @@ impl Journal for OperationJournal {
                 params![plan_value, plan_digest(&plan)?.as_slice()],
             )
             .map_err(|_| DeployError::Io)?;
+        preview_parents::record_plan_preview_parents(&transaction, plan_value, &preview_parents)?;
         transaction.commit().map_err(|_| DeployError::Io)?;
 
         Ok(plan)
