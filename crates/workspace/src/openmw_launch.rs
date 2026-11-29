@@ -4,7 +4,6 @@ use std::ffi::OsString;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use marduk_core::root_identity::{Fingerprint, NativeIdentity};
 use marduk_storage::operation_journal::OpenMwConfigBinding;
@@ -67,13 +66,11 @@ fn executable_fingerprint(path: &Path) -> Result<Fingerprint, Code> {
     if !metadata.file_type().is_file() {
         return Err(Code::MissingPrerequisite);
     }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-
-        if metadata.permissions().mode() & 0o111 == 0 {
-            return Err(Code::MissingPrerequisite);
-        }
+    // The effective user must be able to start the file as itself: Windows
+    // accepts only a native `.exe`, and Linux asks for effective-user execute
+    // access rather than accepting any execute bit.
+    if !marduk_platform::external::native_program_executable(path).map_err(|_| Code::Io)? {
+        return Err(Code::MissingPrerequisite);
     }
     marduk_platform::effects::observe_external_file(path).map_err(|_| Code::Io)
 }
@@ -192,14 +189,12 @@ impl Workspace {
             return Err(stale());
         }
 
-        let child = Command::new(&preview.executable)
-            .args(preview.argv.iter().skip(1))
-            .current_dir(&preview.working_directory)
-            .spawn()
-            .map_err(|_| Code::Io)?;
-        Ok(OpenMwLaunchStarted {
-            pid: child.id(),
-            started: true,
-        })
+        let pid = marduk_platform::external::spawn_external(
+            &preview.executable,
+            &preview.argv,
+            &preview.working_directory,
+        )
+        .map_err(|_| Code::Io)?;
+        Ok(OpenMwLaunchStarted { pid, started: true })
     }
 }

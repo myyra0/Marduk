@@ -66,6 +66,7 @@ use windows as native;
 
 mod deployment_marker;
 pub mod effects;
+pub mod external;
 mod instance;
 pub use deployment_marker::{DEPLOYMENT_MARKER, DeploymentOwner};
 pub mod library_stage;
