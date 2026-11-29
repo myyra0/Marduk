@@ -936,3 +936,57 @@ fn observe_external_file_refuses_a_relative_spelling() {
         "an external observation must not resolve a relative spelling: {result:?}"
     );
 }
+
+/// Shape only until the Windows 10 NTFS VM runs it. An external document may
+/// carry a label the app-owned fingerprint refuses; the observer must still
+/// report its bytes.
+#[cfg(windows)]
+#[test]
+fn observe_external_file_accepts_a_file_with_an_extended_attribute() {
+    use std::mem::offset_of;
+    use std::os::windows::io::AsRawHandle;
+
+    use windows_sys::Wdk::Storage::FileSystem::{FILE_FULL_EA_INFORMATION, NtSetEaFile};
+    use windows_sys::Win32::System::IO::IO_STATUS_BLOCK;
+
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("openmw.cfg");
+    fs::write(&path, STAGED).unwrap();
+
+    let name = b"marduk-test";
+    let value = b"x";
+    let start = offset_of!(FILE_FULL_EA_INFORMATION, EaName);
+    let mut raw = vec![0u8; start + name.len() + 1 + value.len()];
+    unsafe {
+        std::ptr::write_unaligned(
+            raw.as_mut_ptr().cast::<FILE_FULL_EA_INFORMATION>(),
+            FILE_FULL_EA_INFORMATION {
+                EaNameLength: name.len() as u8,
+                EaValueLength: value.len() as u16,
+                ..Default::default()
+            },
+        );
+    }
+    raw[start..start + name.len()].copy_from_slice(name);
+    raw[start + name.len()] = 0;
+    raw[start + name.len() + 1..].copy_from_slice(value);
+
+    {
+        let file = File::options().write(true).open(&path).unwrap();
+        let mut io = IO_STATUS_BLOCK::default();
+        let status = unsafe {
+            NtSetEaFile(
+                file.as_raw_handle(),
+                &mut io,
+                raw.as_ptr().cast(),
+                raw.len() as u32,
+            )
+        };
+        assert_eq!(status, 0, "setting a test extended attribute failed");
+    }
+
+    let fingerprint = marduk_platform::effects::observe_external_file(&path)
+        .expect("an external file may carry filesystem labels");
+    assert_eq!(fingerprint.len, STAGED.len() as u64);
+    assert_eq!(fs::read(&path).unwrap(), STAGED);
+}

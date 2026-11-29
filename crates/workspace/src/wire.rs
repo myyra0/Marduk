@@ -548,8 +548,10 @@ pub struct WorkspaceStatus {
     /// current selection.
     pub active_profile_id: Option<String>,
     pub availability: AvailabilitySet,
-    /// The supported mode matrix for this platform. Clients show this instead
-    /// of a method picker; Copy never appears here.
+    /// The supported mode matrix for this platform and the selected game. A
+    /// game with no such route reports its mode as absent, exactly as a platform
+    /// without one does. Clients show this instead of a method picker; Copy
+    /// never appears here.
     pub modes: ModeMatrix,
     pub pending: Option<Operation>,
     pub active_generation_id: Option<String>,

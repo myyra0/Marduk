@@ -60,6 +60,25 @@ fn require_deployable_game(selected: &SelectedInstallation) -> Result<(), WireEr
     }
 }
 
+/// The selected game is projected through its own document, with neither a
+/// deployable game root nor a managed launch.
+fn config_only_game(selected: &SelectedInstallation) -> bool {
+    game(&selected.game_key).is_ok_and(|definition| definition.config_only)
+}
+
+/// The modes the selected game offers on this platform. A game capability is
+/// decided before the platform matrix: a config-only game has no mode to offer,
+/// so neither entry is advertised and the absence is not an installation fault.
+fn game_modes(selected: Option<&SelectedInstallation>) -> ModeMatrix {
+    match selected {
+        Some(selected) if config_only_game(selected) => ModeMatrix {
+            physical: None,
+            managed: None,
+        },
+        _ => host_modes(),
+    }
+}
+
 #[cfg(target_os = "linux")]
 fn referenced_parent(intents: &[String], directory: &str) -> bool {
     let directory = directory.to_ascii_lowercase();
@@ -181,6 +200,8 @@ impl Workspace {
         let mut active_generation_id = None;
         let mut unresolved_launches = Vec::new();
         let mut deployment = None;
+        // The selected game's own modes come before the platform matrix.
+        let modes = game_modes(selected.as_ref());
         // Client deploy/restore is available only where the recorded pair still
         // reopens, both roots sit on a volume the record proves, and the app and
         // game roots share a rename domain. The locator's volume class alone is
@@ -282,7 +303,7 @@ impl Workspace {
                 deploy: effects.clone(),
                 restore: effects,
             },
-            modes: host_modes(),
+            modes,
             pending,
             active_generation_id,
             unresolved_launches,
@@ -696,7 +717,12 @@ impl Workspace {
                 Some(deployment_info(&owner)),
             ),
             Ok(owner) => {
-                let blocker = if ModeMatrix::for_platform(host_platform()).physical.is_none() {
+                let blocker = if config_only_game(selected) {
+                    // The game capability is decided before the platform
+                    // fallback: no physical mode exists for this route, and
+                    // naming a platform limitation would be the wrong fact.
+                    Some(unsupported_effect())
+                } else if ModeMatrix::for_platform(host_platform()).physical.is_none() {
                     Some(physical_unsupported())
                 } else {
                     self.require_native_effects(selected, binding).err()

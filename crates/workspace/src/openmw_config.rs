@@ -410,12 +410,13 @@ fn binding_document(
 ) -> Result<(OpenMwConfigToken, NativeIdentity, RootIdentity), OpenMwConfigError> {
     let (_, parent_identity) = existing_document(destination)?;
     // An external config may carry filesystem labels (for example SELinux
-    // xattrs) that an app-owned file may not. Observe it as an ordinary
-    // external regular file, then refuse a multiply linked inode here.
-    #[cfg(target_os = "linux")]
+    // xattrs, NTFS compression or extended attributes) that an app-owned file
+    // may not. Observe it as an ordinary external regular file, then refuse a
+    // multiply linked inode here.
+    #[cfg(any(target_os = "linux", windows))]
     let fingerprint =
         effects::observe_external_file(destination).map_err(|_| refused(Code::InvalidPath))?;
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(any(target_os = "linux", windows)))]
     let fingerprint =
         effects::fingerprint_path(destination).map_err(|_| refused(Code::InvalidPath))?;
     if !single_link(&fingerprint.metadata) {

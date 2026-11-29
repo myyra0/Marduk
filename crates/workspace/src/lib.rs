@@ -150,6 +150,9 @@ pub fn host_platform() -> Platform {
 
 /// The modes this platform supports, one per kind of work.
 ///
+/// The status matrix narrows this by the selected game: a config-only game
+/// offers neither entry.
+///
 /// `physical` is the mode `deploy_preview` accepts for Deploy/Restore;
 /// `managed` is the route managed Play/tool uses. A missing entry is an
 /// explained absence, never a substitute: Copy is not a mode on any platform.

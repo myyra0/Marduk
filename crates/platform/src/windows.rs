@@ -1606,6 +1606,26 @@ mod root {
         )
     }
 
+    fn read_sha256(mut reader: impl Read) -> Result<(u64, [u8; 32]), RootError> {
+        let mut hasher = Sha256::new();
+        let mut buffer = [0u8; 64 * 1024];
+        let mut len = 0u64;
+        loop {
+            match reader.read(&mut buffer) {
+                Ok(0) => break,
+                Ok(read) => {
+                    hasher.update(&buffer[..read]);
+                    len += read as u64;
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(_) => return Err(RootError::Io),
+            }
+        }
+        let mut sha256 = [0u8; 32];
+        sha256.copy_from_slice(&hasher.finalize());
+        Ok((len, sha256))
+    }
+
     /// Fingerprint an already open regular file. The caller owns the boundary
     /// decision; this helper only proves the object's own shape, metadata,
     /// bytes and stability across the read.
@@ -1620,29 +1640,13 @@ mod root {
             return Err(RootError::UnsupportedTarget(UnsupportedReason::Metadata));
         };
 
-        let mut hasher = Sha256::new();
-        let mut reader = file;
-        let mut buffer = [0u8; 64 * 1024];
-        let mut len = 0u64;
-        loop {
-            match reader.read(&mut buffer) {
-                Ok(0) => break,
-                Ok(read) => {
-                    hasher.update(&buffer[..read]);
-                    len += read as u64;
-                }
-                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
-                Err(_) => return Err(RootError::Io),
-            }
-        }
+        let (len, sha256) = read_sha256(file)?;
         check_original(file, &identity, &basic, &standard)?;
         if len != standard.EndOfFile as u64
             || eligible_metadata(file, &basic, &standard) != Some(security_sha256)
         {
             return Err(RootError::Io);
         }
-        let mut sha256 = [0u8; 32];
-        sha256.copy_from_slice(&hasher.finalize());
         Ok(Fingerprint {
             identity,
             len,
@@ -1668,6 +1672,52 @@ mod root {
             }
         })?;
         fingerprint_open_file(&file)
+    }
+
+    /// Observe a reviewed external regular file: absolute, with no link
+    /// followed at the leaf, read once, and reported only when its identity,
+    /// length and bytes are stable. An installed file may sit in a compressed
+    /// directory or carry extended attributes and alternate data streams, so
+    /// the app-owned metadata policy does not apply; that includes link count,
+    /// which the caller checks against its own boundary.
+    pub(crate) fn observe_external_file(path: &Path) -> Result<Fingerprint, RootError> {
+        if !path.is_absolute() {
+            return Err(RootError::TargetUnavailable);
+        }
+        let text = path.to_str().ok_or(RootError::TargetUnavailable)?;
+        let file = open_path(text, GENERIC_READ).map_err(|code| {
+            if matches!(code, ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND) {
+                RootError::TargetUnavailable
+            } else if is_sharing(code) {
+                RootError::UnsupportedTarget(UnsupportedReason::Sharing)
+            } else {
+                RootError::Io
+            }
+        })?;
+        let standard = standard_info(&file)?;
+        if is_reparse(&attribute_tag(&file)?) || standard.Directory || standard.DeletePending {
+            return Err(RootError::UnsupportedTarget(UnsupportedReason::ObjectKind));
+        }
+        let basic = basic_info(&file)?;
+        let identity = identity(&file)?;
+        let (len, sha256) = read_sha256(&file)?;
+        check_original(&file, &identity, &basic, &standard)?;
+        if len != standard.EndOfFile as u64 {
+            return Err(RootError::Io);
+        }
+        Ok(Fingerprint {
+            identity,
+            len,
+            sha256,
+            metadata: FileMetadata::Windows {
+                attributes: basic.FileAttributes,
+                last_write_100ns: basic.LastWriteTime,
+                links: standard.NumberOfLinks,
+                // External observation records no security descriptor; the
+                // caller owns its own boundary.
+                security_sha256: [0u8; 32],
+            },
+        })
     }
 
     pub(crate) struct PrivateFile {

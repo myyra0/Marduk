@@ -122,6 +122,39 @@ fn status_does_not_offer_deploy_for_a_config_only_game() {
 }
 
 #[test]
+fn status_omits_unsupported_modes_without_hiding_the_installation() {
+    let mut route = Route::new();
+    let status = expect_ok(send(&mut route.workspace, "status", json!({})));
+    assert_eq!(
+        status["modes"],
+        json!({}),
+        "a config-only game offers neither a physical nor a managed mode"
+    );
+    assert_eq!(
+        status["installation"]["id"],
+        json!(route.installation_id.to_string()),
+        "omitting modes does not hide the bound installation"
+    );
+    assert_eq!(
+        status["availability"]["target"]["available"],
+        json!(true),
+        "the installation itself stays available"
+    );
+    for action in ["deploy", "restore"] {
+        assert_eq!(
+            status["availability"][action]["available"],
+            json!(false),
+            "{action} has no mode to offer"
+        );
+        assert_eq!(
+            status["availability"][action]["blocker"]["code"],
+            json!("UnsupportedTarget"),
+            "{action} names the game capability, not a platform limit"
+        );
+    }
+}
+
+#[test]
 fn planning_refuses_a_config_only_deployment_before_effects() {
     let mut route = Route::new();
     let revision = ProfileRevision::parse_hex(&route.revision).expect("status token");
