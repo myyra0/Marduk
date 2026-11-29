@@ -188,6 +188,42 @@ fn replace_refuses_when_the_source_probe_is_unverifiable() {
 }
 
 #[test]
+fn replace_refuses_a_case_variant_data_directory_as_unverifiable() {
+    let mut f = Fixture::new();
+    let target = f.destination();
+
+    // A reviewed replacement exists while the source is away.
+    let parked = f.park_source();
+    let review = expect_ok(f.review(&target));
+
+    // The source comes back with both recorded identities intact, but its data
+    // directory is spelled `data` and cannot be opened. Neither identity
+    // changed, so the literal `Data` join must not be read as a move: Apply
+    // and Preview must both refuse.
+    fs::rename(&parked, &f.source).unwrap();
+    let data = f.source.join("data");
+    fs::rename(f.source.join("Data"), &data).unwrap();
+    let _restore = RestoreMode {
+        path: data.clone(),
+        mode: 0o755,
+    };
+    fs::set_permissions(&data, fs::Permissions::from_mode(0o000)).unwrap();
+
+    let error = expect_error(f.apply(&review));
+    f.refuse_without_write(&error, "TargetUnavailable");
+    assert!(fs::symlink_metadata(&data).unwrap().file_type().is_dir());
+
+    // Preview refuses for the same reason and mints no plan.
+    let error = expect_error(f.review(&target));
+    f.refuse_without_write(&error, "TargetUnavailable");
+    assert!(
+        message(&error).contains("proved moved"),
+        "the refusal must name the unproved move, not still-binding: {error}"
+    );
+    assert_eq!(listed(&mut f.workspace)[0]["target"]["available"], false);
+}
+
+#[test]
 fn replace_apply_rechecks_a_returning_source() {
     let mut f = Fixture::new();
     let parked = f.park_source();

@@ -36,83 +36,115 @@ function installationFrom(row: ListedInstallation): Installation {
   };
 }
 
+/// The same recorded row as a later refresh would report it.
+function refreshed(row: ListedInstallation): Installation {
+  return installationFrom({ ...row, target: { available: true } });
+}
+
+function replacementTransport(row: ListedInstallation, calls: [string, Record<string, unknown>?][]) {
+  let planId = '0';
+  const planKinds = new Map<string, ReconfigureDestination['kind']>();
+  const { transport: base } = createStubTransport({
+    async status() {
+      return { ok: true, result: { ...fixtureStatus(), pending: null } };
+    },
+  });
+  const transport: WorkspaceTransport = {
+    ...base,
+    async pickInstallation() {
+      calls.push(['pick_installation']);
+      return { ok: true, result: { selectionId: PICKED_HANDLE, label: PICKED_LABEL } };
+    },
+    async reconfigurePreview(installationId, at, destination) {
+      calls.push(['game_reconfigure_preview', { installationId, at, destination }]);
+      planId = String(Number(planId) + 1);
+      planKinds.set(planId, destination.kind);
+      const preview: ReconfigurePreview = {
+        id: planId,
+        installationId,
+        at,
+        kind: destination.kind,
+        currentLabel: row.label,
+        destinationLabel: PICKED_LABEL,
+        gameKey: row.gameKey,
+        sourceKept: true,
+      };
+      return { ok: true, result: preview };
+    },
+    async reconfigureApply(installationId, id) {
+      calls.push(['game_reconfigure_apply', { installationId, planId: id }]);
+      const result: ReconfigureResult = {
+        installationId,
+        at: APPLIED_REVISION,
+        kind: planKinds.get(id) ?? 'rebind',
+        label: PICKED_LABEL,
+        sourceKept: true,
+      };
+      return { ok: true, result };
+    },
+  };
+  return transport;
+}
+
+function setup(row: ListedInstallation) {
+  const calls: [string, Record<string, unknown>?][] = [];
+  const api = createTransportApi(replacementTransport(row, calls));
+  const state = { current: installationFrom(row) };
+  function Harness() {
+    return (
+      <WorkspaceProvider api={api}>
+        <ReconfigureDialog installation={state.current} onClose={() => {}} />
+      </WorkspaceProvider>
+    );
+  }
+  const { rerender } = render(<Harness />);
+  return { calls, state, rerender: () => rerender(<Harness />) };
+}
+
 describe('replacement mode after an availability refresh', () => {
-  it('availability_refresh_exits_replace_mode_and_clears_the_preview', async () => {
+  it('availability_refresh_exits_replace_mode_and_clears_an_unsubmitted_selection', async () => {
     const user = userEvent.setup();
-    const rows = fixtureInstallations();
-    const unavailable = rows[1]!;
-    const available = rows[0]!;
-    const current: Installation = installationFrom(unavailable);
-    const calls: [string, Record<string, unknown>?][] = [];
-    let planId = '0';
-    const planKinds = new Map<string, ReconfigureDestination['kind']>();
-
-    const { transport: base } = createStubTransport({
-      async status() {
-        return { ok: true, result: { ...fixtureStatus(), pending: null } };
-      },
-    });
-    const transport: WorkspaceTransport = {
-      ...base,
-      async pickInstallation() {
-        calls.push(['pick_installation']);
-        return { ok: true, result: { selectionId: PICKED_HANDLE, label: PICKED_LABEL } };
-      },
-      async reconfigurePreview(installationId, at, destination) {
-        calls.push(['game_reconfigure_preview', { installationId, at, destination }]);
-        planId = String(Number(planId) + 1);
-        planKinds.set(planId, destination.kind);
-        const preview: ReconfigurePreview = {
-          id: planId,
-          installationId,
-          at,
-          kind: destination.kind,
-          currentLabel: unavailable.label,
-          destinationLabel: PICKED_LABEL,
-          gameKey: unavailable.gameKey,
-          sourceKept: true,
-        };
-        return { ok: true, result: preview };
-      },
-      async reconfigureApply(installationId, id) {
-        calls.push(['game_reconfigure_apply', { installationId, planId: id }]);
-        const result: ReconfigureResult = {
-          installationId,
-          at: APPLIED_REVISION,
-          kind: planKinds.get(id) ?? 'rebind',
-          label: PICKED_LABEL,
-          sourceKept: true,
-        };
-        return { ok: true, result };
-      },
-    };
-    const api = createTransportApi(transport);
-
-    const state = { current };
-    function Harness() {
-      return (
-        <WorkspaceProvider api={api}>
-          <ReconfigureDialog installation={state.current} onClose={() => {}} />
-        </WorkspaceProvider>
-      );
-    }
-    const { rerender } = render(<Harness />);
+    const unavailable = fixtureInstallations()[1]!;
+    const { calls, state, rerender } = setup(unavailable);
     const dialog = await screen.findByRole('dialog', { name: 'Change game location' });
     const owner = within(dialog);
     const reviewButton = () => owner.getByRole('button', { name: 'Review change' });
 
-    const replace = owner.getByRole('radio', { name: 'Replace moved folder' });
-    await user.click(replace);
-    expect(replace).toBeChecked();
+    await user.click(owner.getByRole('radio', { name: 'Replace moved folder' }));
+    await user.click(owner.getByRole('button', { name: 'Choose existing folder' }));
+    expect(owner.getByText(PICKED_LABEL)).toBeTruthy();
+    expect(reviewButton()).toBeEnabled();
+
+    // The same id becomes available before the selection is reviewed. Replace
+    // has no visible radio now, so its pending selection must not survive.
+    state.current = refreshed(unavailable);
+    rerender();
+
+    const path = owner.getByRole('radio', { name: 'Path' });
+    await waitFor(() => expect(path).toBeChecked());
+    expect(owner.queryByRole('radio', { name: 'Replace moved folder' })).not.toBeInTheDocument();
+    expect(owner.queryByText(PICKED_LABEL)).not.toBeInTheDocument();
+    expect(reviewButton()).toBeDisabled();
+    await user.click(reviewButton());
+    expect(calls.filter(([command]) => command === 'game_reconfigure_preview')).toHaveLength(0);
+  });
+
+  it('availability_refresh_exits_replace_mode_and_drops_a_pending_review', async () => {
+    const user = userEvent.setup();
+    const unavailable = fixtureInstallations()[1]!;
+    const { calls, state, rerender } = setup(unavailable);
+    const dialog = await screen.findByRole('dialog', { name: 'Change game location' });
+    const owner = within(dialog);
+    const reviewButton = () => owner.getByRole('button', { name: 'Review change' });
+
+    await user.click(owner.getByRole('radio', { name: 'Replace moved folder' }));
     await user.click(owner.getByRole('button', { name: 'Choose existing folder' }));
     await waitFor(() => expect(reviewButton()).toBeEnabled());
     await user.click(reviewButton());
     expect(await owner.findByRole('region', { name: 'Location change review' })).toBeTruthy();
 
-    // A refresh makes the recorded row available. Replace has no visible
-    // radio now, so the dialog must leave the mode and drop the review.
-    state.current = installationFrom(available);
-    rerender(<Harness />);
+    state.current = refreshed(unavailable);
+    rerender();
 
     const path = owner.getByRole('radio', { name: 'Path' });
     await waitFor(() => expect(path).toBeChecked());
@@ -121,9 +153,17 @@ describe('replacement mode after an availability refresh', () => {
     expect(reviewButton()).toBeDisabled();
     await user.click(reviewButton());
     expect(calls.filter(([command]) => command === 'game_reconfigure_preview')).toHaveLength(1);
+  });
 
-    // Path still works after the reset, and its completed result survives a
-    // later refresh.
+  it('a_completed_replacement_survives_an_availability_refresh', async () => {
+    const user = userEvent.setup();
+    const unavailable = fixtureInstallations()[1]!;
+    const { state, rerender } = setup(unavailable);
+    const dialog = await screen.findByRole('dialog', { name: 'Change game location' });
+    const owner = within(dialog);
+    const reviewButton = () => owner.getByRole('button', { name: 'Review change' });
+
+    await user.click(owner.getByRole('radio', { name: 'Replace moved folder' }));
     await user.click(owner.getByRole('button', { name: 'Choose existing folder' }));
     await waitFor(() => expect(reviewButton()).toBeEnabled());
     await user.click(reviewButton());
@@ -131,9 +171,23 @@ describe('replacement mode after an availability refresh', () => {
     await user.click(owner.getByRole('button', { name: 'Apply location change' }));
     const done = await owner.findByRole('region', { name: 'Location changed' });
     expect(done).toHaveTextContent(PICKED_LABEL);
+    expect(done).toHaveTextContent('Replace');
 
-    state.current = installationFrom({ ...available, revision: APPLIED_REVISION });
-    rerender(<Harness />);
-    expect(owner.getByRole('region', { name: 'Location changed' })).toHaveTextContent(PICKED_LABEL);
+    // The applied replacement moved the row to its new location; the update
+    // must not discard the completed Replace result.
+    state.current = installationFrom({
+      ...unavailable,
+      revision: APPLIED_REVISION,
+      target: { available: true },
+    });
+    rerender();
+
+    await waitFor(() =>
+      expect(owner.getByRole('radio', { name: 'Path' })).toBeChecked(),
+    );
+    expect(owner.queryByRole('radio', { name: 'Replace moved folder' })).not.toBeInTheDocument();
+    const survived = owner.getByRole('region', { name: 'Location changed' });
+    expect(survived).toHaveTextContent(PICKED_LABEL);
+    expect(survived).toHaveTextContent('Replace');
   });
 });

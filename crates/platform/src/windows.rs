@@ -388,6 +388,41 @@ mod root {
         Ok(reopened)
     }
 
+    /// Classify a recorded source with the same no-follow, single-match lookups
+    /// as [`bind_pair`]: an absent entry or a changed recorded identity is a
+    /// move, and everything else that cannot reproduce the pair is
+    /// unverifiable.
+    pub(crate) fn probe_installation_move(
+        location: &Path,
+        layout: &GameLayout,
+        installation: &RootIdentity,
+        data: &RootIdentity,
+    ) -> crate::SourceMove {
+        use crate::SourceMove;
+
+        if reopen_installation(location, layout, installation, data).is_ok() {
+            return SourceMove::StillBound;
+        }
+        let Ok(mut chain) = open_selection(location, false) else {
+            return crate::unopened_source(location);
+        };
+        let Some(current) = chain.pop() else {
+            return SourceMove::Unverifiable;
+        };
+        if current.identity != *installation {
+            return SourceMove::Moved;
+        }
+        let current_data = match pin_directory(&current, layout.data) {
+            Ok(current_data) => current_data,
+            Err(RootError::MissingParent) => return SourceMove::Moved,
+            Err(_) => return SourceMove::Unverifiable,
+        };
+        if current_data.identity != *data {
+            return SourceMove::Moved;
+        }
+        SourceMove::Unverifiable
+    }
+
     fn bind_pair(location: &Path, layout: &GameLayout) -> Result<Binding, RootError> {
         let mut ancestors = open_selection(location, false)?;
         let installation = ancestors.pop().expect("volume root is pinned");

@@ -396,6 +396,49 @@ pub(crate) fn reopen_installation(
     Ok(reopened)
 }
 
+/// Classify a recorded source with the same no-follow, single-match lookups as
+/// [`bind_pair`]: an absent entry or a changed recorded identity is a move, and
+/// everything else that cannot reproduce the pair is unverifiable.
+pub(crate) fn probe_installation_move(
+    location: &Path,
+    layout: &GameLayout,
+    installation: &RootIdentity,
+    data: &RootIdentity,
+) -> crate::SourceMove {
+    use crate::SourceMove;
+
+    if reopen_installation(location, layout, installation, data).is_ok() {
+        return SourceMove::StillBound;
+    }
+    let Ok((_, _, installation_file)) = open_absolute(location, DIRECTORY_FLAGS) else {
+        return crate::unopened_source(location);
+    };
+    let Ok(current) = verify_root(installation_file) else {
+        return SourceMove::Unverifiable;
+    };
+    if current.identity != *installation {
+        return SourceMove::Moved;
+    }
+    if !ordinary_component(layout.data) {
+        return SourceMove::Unverifiable;
+    }
+    let name = match single_match(&current.file, layout.data) {
+        Ok(name) => name,
+        Err(RootError::MissingParent) => return SourceMove::Moved,
+        Err(_) => return SourceMove::Unverifiable,
+    };
+    let Ok(data_file) = open_component(&current.file, &name) else {
+        return SourceMove::Unverifiable;
+    };
+    let Ok(current_data) = verify_root(data_file) else {
+        return SourceMove::Unverifiable;
+    };
+    if current_data.identity != *data {
+        return SourceMove::Moved;
+    }
+    SourceMove::Unverifiable
+}
+
 fn bind_pair(location: &Path, layout: &GameLayout) -> Result<Binding, RootError> {
     let (ancestors, installation_name, installation_file) =
         open_absolute(location, DIRECTORY_FLAGS)?;

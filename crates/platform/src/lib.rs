@@ -346,7 +346,10 @@ pub enum SourceMove {
 /// A failed [`reopen_installation`] alone is not evidence of a move: both
 /// platform adapters collapse permission and sharing failures into
 /// `TargetUnavailable`. Only an absent path or a different identity is
-/// `Moved`; any other failure is `Unverifiable`.
+/// `Moved`, and both adapters resolve the recorded data spelling the way
+/// [`bind_installation`] does, so a case-variant directory that still holds the
+/// recorded identity is `StillBound`, never `Moved`. Every other failure is
+/// `Unverifiable`.
 #[cfg(any(target_os = "linux", windows))]
 pub fn probe_installation_move(
     location: &Path,
@@ -354,36 +357,19 @@ pub fn probe_installation_move(
     installation: &RootIdentity,
     data: &RootIdentity,
 ) -> SourceMove {
-    if reopen_installation(location, layout, installation, data).is_ok() {
-        return SourceMove::StillBound;
-    }
+    native::probe_installation_move(location, layout, installation, data)
+}
+
+/// The probe result when the recorded path cannot be opened at all: an absent
+/// entry (or one that is no longer a directory) is the only such move.
+#[cfg(any(target_os = "linux", windows))]
+fn unopened_source(location: &Path) -> SourceMove {
     match std::fs::symlink_metadata(location) {
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return SourceMove::Moved,
-        Err(_) => return SourceMove::Unverifiable,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => SourceMove::Moved,
         Ok(metadata) if !metadata.is_dir() || metadata.file_type().is_symlink() => {
-            return SourceMove::Moved;
+            SourceMove::Moved
         }
-        Ok(_) => {}
-    }
-    let Ok(current_installation) = effects::directory_identity(location) else {
-        return SourceMove::Unverifiable;
-    };
-    if current_installation != *installation {
-        return SourceMove::Moved;
-    }
-    let data_path = location.join(layout.data);
-    match std::fs::symlink_metadata(&data_path) {
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return SourceMove::Moved,
-        Err(_) => return SourceMove::Unverifiable,
-        Ok(metadata) if !metadata.is_dir() || metadata.file_type().is_symlink() => {
-            return SourceMove::Moved;
-        }
-        Ok(_) => {}
-    }
-    match effects::directory_identity(&data_path) {
-        Ok(current_data) if current_data == *data => SourceMove::Unverifiable,
-        Ok(_) => SourceMove::Moved,
-        Err(_) => SourceMove::Unverifiable,
+        _ => SourceMove::Unverifiable,
     }
 }
 
