@@ -20,7 +20,9 @@ Progress and rulings only. Proof lives in the frozen tests, contracts and
 
 | P12 — OpenMW family | Accepted (`62ed964`) | Research in `docs/research/game-family-openmw.md`; variant gate, nested data candidates, BAIN boundary, user data roots, reviewed-engine launch; 10 witnesses. Production wiring deferred. |
 
-## P13–P18 (Stage 5) — remaining family features
+| P13 — RE Engine family | Accepted (`237b2e2`) | Research in `docs/research/game-family-re-engine.md`; package routing, edition/DLC/build gates, RT/TEX remap, loose/pak order, natives invalidation, loader readiness, user roots; 13 witnesses. No byte-level PAK/TEX wiring. |
+
+## P14–P18 (Stage 5) — remaining family features
 
 Generic layer complete. Next, research and implement family feature modules in
 order, each with a `docs/research/` record from legacy + web and an
