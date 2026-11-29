@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import type { WorkspaceApi } from '../data/api';
 import { WorkspaceProvider, useWorkspace } from '../data/WorkspaceProvider';
+import { deriveActionState } from '../data/actionState';
 import {
   activeProfile,
   gameCapability,
@@ -10,7 +11,7 @@ import {
 } from '../data/model';
 import type { ConfigProjectReview, ExternalLaunchReview, GameCapabilities } from '../transport/wire';
 import { Toasts } from '../ui/Feedback';
-import { TopBar, type ShellActions } from './TopBar';
+import { TopBar, type ServedActions, type ShellActions } from './TopBar';
 import { fileScopeKey, useInvalidOverride } from './fileConflicts';
 import { Workspace } from './Workspace';
 import { AddModDialog } from './dialogs/AddModDialog';
@@ -26,6 +27,7 @@ import {
   type SettingsSection,
 } from './dialogs/SettingsDialog';
 import type { DetailTab, DialogKind, View } from './navigation';
+import { visibleDetailTabs } from './navigation';
 import { BrowseScreen } from './screens/BrowseScreen';
 import { CollectionsScreen } from './screens/CollectionsScreen';
 import { DownloadsScreen } from './screens/DownloadsScreen';
@@ -36,6 +38,29 @@ import { RecoveryScreen } from './screens/RecoveryScreen';
 import { SavesScreen } from './screens/SavesScreen';
 
 type ContextState = { id: string; x: number; y: number } | null;
+
+const TAB_KINDS: Partial<Record<DetailTab, string>> = {
+  plugins: 'plugin lists',
+  archives: 'archives',
+  saves: 'saves',
+};
+
+/** A refused keyboard route names the action and why the title does not serve it. */
+function tabRefusal(tab: DetailTab, title: string | undefined): string {
+  const kind = TAB_KINDS[tab] ?? tab;
+  return title === undefined
+    ? `This installation declares no ${kind}; ${kind} are not available.`
+    : `${title}: ${kind} are not supported for this title.`;
+}
+
+function deployRefusal(title: string | undefined, kind: GameCapabilities['deploy']): string {
+  if (title === undefined) {
+    return 'File deploy is not available for this installation; nothing was changed.';
+  }
+  return kind === 'config'
+    ? `File deploy is not supported for ${title}; Play writes its config instead.`
+    : `File deploy is not supported for ${title}; nothing was changed.`;
+}
 
 export function DesktopApp({ api }: { api: WorkspaceApi }) {
   return (
@@ -93,6 +118,29 @@ function DesktopShell() {
   const invalidOverride = useInvalidOverride(
     data === null ? '' : fileScopeKey(data.activeInstallationId, data.activeProfileId),
   );
+
+  // One capability read drives every detail, menu and keyboard route below.
+  const installation =
+    data?.installations.find((entry) => entry.id === data.activeInstallationId) ??
+    data?.installations[0];
+  const capability = gameCapability(games, installation?.gameKey);
+  const actionState = useMemo(
+    () =>
+      capability === undefined
+        ? null
+        : deriveActionState(capability, installation?.targetAvailability ?? { available: true }),
+    [capability, installation?.targetAvailability],
+  );
+  const tabs = useMemo(() => visibleDetailTabs(actionState), [actionState]);
+  // A pane the current title does not serve is closed during render, so a
+  // switch can never leave the previous title's pane selected.
+  const activeTab = tabs.some((entry) => entry.id === tab) ? tab : 'conflicts';
+
+  useEffect(() => {
+    if (activeTab !== tab) {
+      setTab(activeTab);
+    }
+  }, [activeTab, tab]);
 
   useEffect(() => {
     setSelectedIds((current) => current.filter((id) => rows.some((row) => row.mod.id === id)));
@@ -317,6 +365,33 @@ function DesktopShell() {
     toast,
   ]);
 
+  const deploy = useCallback(() => {
+    if (invalidOverride) {
+      return;
+    }
+    if (games === null) {
+      toast('The game catalogue is still loading; nothing was changed.', 'error');
+      return;
+    }
+    if (catalogueFailed) {
+      toast('The game catalogue could not be read; nothing was changed.', 'error');
+      return;
+    }
+    const current =
+      data?.installations.find((entry) => entry.id === data.activeInstallationId) ??
+      data?.installations[0];
+    const deployed = gameCapability(games, current?.gameKey);
+    if (deployed === undefined) {
+      toast('This installation is not in the game catalogue; nothing was changed.', 'error');
+      return;
+    }
+    if (deployed.deploy !== 'files') {
+      toast(deployRefusal(deployed.displayName, deployed.deploy), 'error');
+      return;
+    }
+    setDialog('deploy');
+  }, [catalogueFailed, data, games, invalidOverride, toast]);
+
   const restore = useCallback(() => {
     if (data !== null && !data.settings.confirmRestore) {
       void mutate(() => api.restore()).then((next) => {
@@ -334,11 +409,7 @@ function DesktopShell() {
       navigate,
       addMod: () => setDialog('add-mod'),
       play,
-      deploy: () => {
-        if (!invalidOverride) {
-          setDialog('deploy');
-        }
-      },
+      deploy,
       restore,
       setup: () => navigate('onboarding'),
       openSettings,
@@ -346,7 +417,7 @@ function DesktopShell() {
       selectAll: () => setSelectedIds(rows.map((row) => row.mod.id)),
       clearSelection: () => setSelectedIds([]),
     }),
-    [invalidOverride, navigate, openSettings, play, restore, rows, selectedIds, setSelectedEnabled],
+    [deploy, invalidOverride, navigate, openSettings, play, restore, rows, selectedIds, setSelectedEnabled],
   );
 
   useEffect(() => {
@@ -365,8 +436,8 @@ function DesktopShell() {
         event.preventDefault();
         if (event.shiftKey) {
           restore();
-        } else if (!invalidOverride) {
-          setDialog('deploy');
+        } else {
+          deploy();
         }
       } else if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'l') {
         event.preventDefault();
@@ -392,6 +463,10 @@ function DesktopShell() {
         ];
         if (next !== undefined) {
           event.preventDefault();
+          if (!tabs.some((entry) => entry.id === next)) {
+            toast(tabRefusal(next, capability?.displayName), 'error');
+            return;
+          }
           setView('workspace');
           setTab(next);
           setPaneVisible(true);
@@ -400,9 +475,21 @@ function DesktopShell() {
     };
     document.addEventListener('keydown', onKey);
     return () => document.removeEventListener('keydown', onKey);
-  }, [dialog, invalidOverride, openMod, play, playReview, restore, selectedIds, settingsSection]);
+  }, [
+    capability?.displayName,
+    deploy,
+    dialog,
+    openMod,
+    play,
+    playReview,
+    restore,
+    selectedIds,
+    settingsSection,
+    tabs,
+    toast,
+  ]);
 
-  if (data === null) {
+  if (data === null || games === null) {
     return (
       <div className="loading">
         <span className="brand-mark">M</span>
@@ -435,14 +522,17 @@ function DesktopShell() {
     );
   }
 
-  const installation =
-    data.installations.find((entry) => entry.id === data.activeInstallationId) ??
-    data.installations[0];
+  const served: ServedActions = {
+    deploy: capability?.deploy === 'files',
+    play: actionState?.play != null,
+    saves: actionState?.saves != null,
+  };
   return (
     <div className="app">
       <TopBar
         data={data}
         actions={actions}
+        served={served}
         search={search}
         onSearch={(value) => {
           setSearch(value);
@@ -462,7 +552,8 @@ function DesktopShell() {
                 onClearSearch={() => setSearch('')}
                 selectedIds={selectedIds}
                 onSelectionChange={setSelectedIds}
-                tab={tab}
+                tabs={tabs}
+                tab={activeTab}
                 onTab={setTab}
                 onToggle={toggle}
                 onReorder={reorder}
@@ -500,6 +591,7 @@ function DesktopShell() {
         <SettingsDialog
           key={settingsSection}
           data={data}
+          games={games}
           initialSection={settingsSection}
           onClose={() => setSettingsSection(null)}
           onSetup={() => {

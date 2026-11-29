@@ -5,6 +5,7 @@
 
 import installationScanFixture from '../transport/fixtures/installation-scan.json';
 import installationsFixture from '../transport/fixtures/installations.json';
+import gamesFixture from '../transport/fixtures/games.json';
 import operationFixture from '../transport/fixtures/operation.json';
 import launchDiscardFixture from '../transport/fixtures/launch-discard.json';
 import launchIntentFixture from '../transport/fixtures/launch-intent.json';
@@ -22,6 +23,7 @@ import statusFixture from '../transport/fixtures/status.json';
 import type { Command, WorkspaceTransport } from '../transport/client';
 import {
   parseEnvelope,
+  parseGameCatalog,
   parseInstallationScan,
   parseLaunchDiscard,
   parseLaunchIntent,
@@ -93,6 +95,7 @@ function fixtureArray<T>(
 
 export const fixtureStatus = (): WorkspaceStatus =>
   fixtureResult(statusFixture, parseWorkspaceStatus);
+export const fixtureGames = () => fixtureResult(gamesFixture, parseGameCatalog);
 export const fixtureSnapshot = (): Snapshot => fixtureResult(snapshotFixture, parseSnapshot);
 export const fixtureInstallations = (): ListedInstallation[] =>
   fixtureArray(installationsFixture, parseListedInstallation);
@@ -310,6 +313,10 @@ export function createStubTransport(overrides: Partial<WorkspaceTransport> = {})
   }
 
   const transport: WorkspaceTransport = {
+    async games() {
+      record('games');
+      return { ok: true, result: fixtureGames() };
+    },
     async pickInstallation() {
       record('pick_installation');
       return { ok: true, result: { selectionId: '1', label: 'Skyrim Special Edition' } };

@@ -1,19 +1,23 @@
-import { useEffect, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 
 import { applySettings, useWorkspace } from '../../data/WorkspaceProvider';
-import type {
-  Settings,
-  ThemeName,
-  WorkspaceData,
+import {
+  gameCapability,
+  type Settings,
+  type ThemeName,
+  type WorkspaceData,
 } from '../../data/model';
 import { WorkspaceRequestError } from '../../data/transportApi';
 import type {
+  ConfigBindReview,
+  GameCapabilities,
   SupportClearResult,
   SupportExportHistoryEntry,
   SupportExportPreview,
   SupportSnapshot,
 } from '../../transport/wire';
 import { Modal } from '../../ui/Modal';
+import { gameConfigRefusal } from './gameConfigErrors';
 
 export type SettingsSection =
   | 'appearance'
@@ -77,12 +81,14 @@ export const KEYBOARD_SHORTCUTS: Array<[string, string]> = [
 
 export function SettingsDialog({
   data,
+  games,
   initialSection = 'appearance',
   onClose,
   onSetup,
   onReconfigure,
 }: {
   data: WorkspaceData;
+  games: readonly GameCapabilities[];
   initialSection?: SettingsSection;
   onClose: () => void;
   onSetup: () => void;
@@ -99,6 +105,98 @@ export function SettingsDialog({
     text: string;
   } | null>(null);
   const [supportBusy, setSupportBusy] = useState(false);
+  const [configLabel, setConfigLabel] = useState<string | null>(null);
+  const [bindReview, setBindReview] = useState<
+    (ConfigBindReview & { installationId: string }) | null
+  >(null);
+  const [bindBusy, setBindBusy] = useState(false);
+
+  const installation =
+    data.installations.find((entry) => entry.id === data.activeInstallationId) ??
+    data.installations[0];
+  const configDeploy = gameCapability(games, installation?.gameKey)?.deploy === 'config';
+  const installScope = useRef(installation?.id ?? '');
+  installScope.current = installation?.id ?? '';
+
+  useEffect(() => {
+    setBindReview(null);
+    setConfigLabel(null);
+    if (section !== 'paths' || !configDeploy || installation === undefined) {
+      return;
+    }
+    const read = api.gameConfigStatus;
+    if (read === undefined) {
+      return;
+    }
+    const scope = installation.id;
+    let live = true;
+    void read()
+      .then((status) => {
+        if (live) {
+          setConfigLabel(status.installationId === scope ? status.configLabel : null);
+        }
+      })
+      .catch(() => {
+        if (live) {
+          setConfigLabel(null);
+        }
+      });
+    return () => {
+      live = false;
+    };
+    // The read is scoped to the installed title; `installation` is recreated
+    // by every workspace load, so its id and the deploy kind are the stable keys.
+  }, [api, configDeploy, installation?.id, section]);
+
+  useEffect(() => {
+    setBindReview(null);
+  }, [installation?.id]);
+
+  async function changeConfig() {
+    const pick = api.pickGameConfig;
+    const preview = api.configBindPreview;
+    if (pick === undefined || preview === undefined || installation === undefined) {
+      toast('Changing the game config file is not available in this window; nothing was changed.', 'error');
+      return;
+    }
+    const scope = installation.id;
+    try {
+      const selection = await pick();
+      if (selection === null || installScope.current !== scope) {
+        return;
+      }
+      const review = await preview(scope, selection.selectionId);
+      if (installScope.current !== scope) {
+        return;
+      }
+      setBindReview({ ...review, installationId: scope });
+    } catch (error) {
+      toast(gameConfigRefusal(error, 'bind the config file'), 'error');
+    }
+  }
+
+  async function applyConfigBind() {
+    if (bindReview === null || bindBusy) {
+      return;
+    }
+    const apply = api.configBindApply;
+    if (apply === undefined) {
+      toast('Binding the game config file is not available in this window; nothing was changed.', 'error');
+      return;
+    }
+    setBindBusy(true);
+    try {
+      await apply(bindReview.planId);
+      if (installScope.current === bindReview.installationId) {
+        setConfigLabel(bindReview.label);
+      }
+      setBindReview(null);
+    } catch (error) {
+      toast(gameConfigRefusal(error, 'bind the config file'), 'error');
+    } finally {
+      setBindBusy(false);
+    }
+  }
 
   useEffect(() => {
     applySettings(draft);
@@ -110,6 +208,11 @@ export function SettingsDialog({
   }
 
   function close() {
+    // A binding review owns the dialog until it is applied or cancelled, so
+    // Escape cannot dismiss the Settings sheet mid-write.
+    if (bindReview !== null) {
+      return;
+    }
     void mutate(() => api.saveSettings(draft));
     onClose();
   }
@@ -755,31 +858,77 @@ export function SettingsDialog({
                 ))}
               </Fieldset>
               <Fieldset legend="Installations">
-                {data.installations.map((installation) => (
+                {data.installations.map((listed) => (
                   <div
-                    key={installation.id}
+                    key={listed.id}
                     className="path-row"
                     role="group"
-                    aria-label={`${installation.label} installation`}
+                    aria-label={`${listed.label} installation`}
                   >
                     <span className="path-row__label">
-                      {installation.label}
-                      {installation.id === data.activeInstallationId && (
+                      {listed.label}
+                      {listed.id === data.activeInstallationId && (
                         <span className="caption"> · Selected</span>
                       )}
                     </span>
                     <span className="path-row__value mono">
-                      revision {installation.revision ?? '—'}
+                      revision {listed.revision ?? '—'}
                     </span>
                     <button
                       type="button"
                       className="btn btn--sm"
-                      onClick={() => saveThen(() => onReconfigure(installation.id))}
+                      onClick={() => saveThen(() => onReconfigure(listed.id))}
                     >
                       Change location
                     </button>
+                    {configDeploy && listed.id === installation?.id && (
+                      <div className="path-row">
+                        <span className="path-row__label">Game config</span>
+                        <span className="path-row__value mono">{configLabel ?? '—'}</span>
+                        <button
+                          type="button"
+                          className="btn btn--sm"
+                          disabled={bindBusy}
+                          onClick={() => void changeConfig()}
+                        >
+                          Change config file
+                        </button>
+                      </div>
+                    )}
                   </div>
                 ))}
+                {bindReview !== null && (
+                  <section
+                    role="region"
+                    aria-label="Config binding review"
+                    className="stack"
+                    style={{ gap: 6 }}
+                  >
+                    <h4 className="section-title">Config binding review</h4>
+                    <p>
+                      Bind <span className="mono">{bindReview.label}</span> ({bindReview.bytes}{' '}
+                      bytes) for {installation?.label ?? 'this installation'}.
+                    </p>
+                    <div className="row" style={{ gap: 6 }}>
+                      <button
+                        type="button"
+                        className="btn btn--sm"
+                        disabled={bindBusy}
+                        onClick={() => setBindReview(null)}
+                      >
+                        Cancel
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn--sm btn--primary"
+                        disabled={bindBusy}
+                        onClick={() => void applyConfigBind()}
+                      >
+                        {bindBusy ? 'Applying…' : 'Apply'}
+                      </button>
+                    </div>
+                  </section>
+                )}
                 <button type="button" className="btn" onClick={() => saveThen(onSetup)}>
                   Set up another game
                 </button>

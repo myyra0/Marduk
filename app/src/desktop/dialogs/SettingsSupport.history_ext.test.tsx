@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest';
 
 import { createTransportApi } from '../../data/transportApi';
 import { WorkspaceProvider } from '../../data/WorkspaceProvider';
-import { createStubTransport } from '../../test/fixtureTransport';
+import { createStubTransport, fixtureGames } from '../../test/fixtureTransport';
 import type { WorkspaceTransport } from '../../transport/client';
 import type {
   Code,
@@ -142,6 +142,7 @@ async function renderSupport(options: { applyRefusal?: Code } = {}) {
     <WorkspaceProvider api={api}>
       <SettingsDialog
         data={data}
+        games={fixtureGames()}
         initialSection="advanced"
         onClose={() => undefined}
         onSetup={() => undefined}

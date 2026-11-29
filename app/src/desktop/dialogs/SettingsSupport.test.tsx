@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 
 import { createTransportApi } from '../../data/transportApi';
 import { WorkspaceProvider } from '../../data/WorkspaceProvider';
-import { createStubTransport } from '../../test/fixtureTransport';
+import { createStubTransport, fixtureGames } from '../../test/fixtureTransport';
 import { TransportFault, type WorkspaceTransport } from '../../transport/client';
 import type {
   Code,
@@ -156,6 +156,7 @@ async function renderSupport(
     <WorkspaceProvider api={api}>
       <SettingsDialog
         data={data}
+        games={fixtureGames()}
         initialSection="advanced"
         onClose={() => undefined}
         onSetup={() => undefined}
@@ -201,6 +202,7 @@ describe('local support section', () => {
       <WorkspaceProvider api={api}>
         <SettingsDialog
           data={refreshed}
+          games={fixtureGames()}
           initialSection="advanced"
           onClose={() => undefined}
           onSetup={() => undefined}

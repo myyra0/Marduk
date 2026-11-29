@@ -32,6 +32,7 @@ const INSTALLATIONS: Installation[] = [
     version: '1.6.1170',
     monogram: 'SE',
     detected: true,
+    gameKey: 'skyrim_se',
   },
   {
     id: 'fallout-4',

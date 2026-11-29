@@ -39,22 +39,14 @@ import {
   recordInvalidOverride,
   targetRoleLabel,
 } from './fileConflicts';
-import type { DetailTab } from './navigation';
+import type { DetailTab, DetailTabEntry } from './navigation';
 import { ModInfoDialog } from './dialogs/ModInfoDialog';
-
-const TABS: Array<{ id: DetailTab; label: string }> = [
-  { id: 'plugins', label: 'Plugins' },
-  { id: 'conflicts', label: 'Conflicts' },
-  { id: 'data', label: 'Data' },
-  { id: 'archives', label: 'Archives' },
-  { id: 'saves', label: 'Saves' },
-  { id: 'tools', label: 'Tools' },
-];
 
 type Props = {
   data: WorkspaceData;
   rows: ModRow[];
   selectedIds: string[];
+  tabs: DetailTabEntry[];
   tab: DetailTab;
   onTab: (tab: DetailTab) => void;
 };
@@ -152,6 +144,7 @@ export function DetailPanel({
   data,
   rows,
   selectedIds,
+  tabs,
   tab,
   onTab,
 }: Props) {
@@ -211,7 +204,7 @@ export function DetailPanel({
   return (
     <aside className="detail" aria-label="Mod details">
       <div className="tabs" role="tablist" aria-label="Detail views">
-        {TABS.map((entry) => (
+        {tabs.map((entry) => (
           <button
             key={entry.id}
             type="button"

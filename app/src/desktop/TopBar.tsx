@@ -33,15 +33,23 @@ export type ShellActions = {
   clearSelection: () => void;
 };
 
+/** The actions the selected title serves; an absent one is not rendered. */
+export type ServedActions = {
+  deploy: boolean;
+  play: boolean;
+  saves: boolean;
+};
+
 type Props = {
   data: WorkspaceData;
   actions: ShellActions;
+  served: ServedActions;
   search: string;
   onSearch: (value: string) => void;
   selectedCount: number;
 };
 
-export function TopBar({ data, actions, search, onSearch, selectedCount }: Props) {
+export function TopBar({ data, actions, served, search, onSearch, selectedCount }: Props) {
   const { api, mutate, openFolder, toast } = useWorkspace();
   const searchInput = useRef<HTMLInputElement>(null);
   const installation =
@@ -223,13 +231,17 @@ export function TopBar({ data, actions, search, onSearch, selectedCount }: Props
             };
             return (
               <>
-                <MenuItem disabled={invalidOverride} onClick={() => run(actions.deploy)}>
-                  Deploy
-                </MenuItem>
+                {served.deploy && (
+                  <MenuItem disabled={invalidOverride} onClick={() => run(actions.deploy)}>
+                    Deploy
+                  </MenuItem>
+                )}
                 <MenuItem onClick={() => run(actions.restore)}>Restore deployment</MenuItem>
-                <MenuItem disabled={launchBlocked} onClick={() => run(actions.play)}>
-                  Launch game
-                </MenuItem>
+                {served.play && (
+                  <MenuItem disabled={launchBlocked} onClick={() => run(actions.play)}>
+                    Launch game
+                  </MenuItem>
+                )}
                 <MenuItem
                   onClick={() =>
                     run(() => toast('Installing external tools is not wired yet.'))
@@ -475,16 +487,18 @@ export function TopBar({ data, actions, search, onSearch, selectedCount }: Props
           {compact ? <Icon name="download" size={13} /> : 'Downloads'}
         </button>
 
-        <button
-          type="button"
-          className={compact ? 'btn btn--ghost btn--icon' : 'btn btn--ghost'}
-          aria-label={compact ? 'Saves' : undefined}
-          onClick={() => actions.navigate('saves')}
-        >
-          {compact ? <Icon name="folder" size={13} /> : 'Saves'}
-        </button>
+        {served.saves && (
+          <button
+            type="button"
+            className={compact ? 'btn btn--ghost btn--icon' : 'btn btn--ghost'}
+            aria-label={compact ? 'Saves' : undefined}
+            onClick={() => actions.navigate('saves')}
+          >
+            {compact ? <Icon name="folder" size={13} /> : 'Saves'}
+          </button>
+        )}
 
-        {settings.showPlay && (
+        {settings.showPlay && served.play && (
           <button
             type="button"
             className="btn btn--primary"

@@ -9,7 +9,7 @@ import {
 } from '../data/model';
 import { DetailPanel } from './DetailPanel';
 import { ModTable } from './ModTable';
-import type { DetailTab } from './navigation';
+import type { DetailTab, DetailTabEntry } from './navigation';
 
 type Props = {
   data: WorkspaceData;
@@ -17,6 +17,7 @@ type Props = {
   onClearSearch: () => void;
   selectedIds: string[];
   onSelectionChange: (ids: string[]) => void;
+  tabs: DetailTabEntry[];
   tab: DetailTab;
   onTab: (tab: DetailTab) => void;
   onToggle: (id: string) => void;
@@ -33,6 +34,7 @@ export function Workspace({
   onClearSearch,
   selectedIds,
   onSelectionChange,
+  tabs,
   tab,
   onTab,
   onToggle,
@@ -113,6 +115,7 @@ export function Workspace({
           data={data}
           rows={allRows}
           selectedIds={selectedIds}
+          tabs={tabs}
           tab={tab}
           onTab={onTab}
         />
