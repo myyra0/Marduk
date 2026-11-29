@@ -767,7 +767,7 @@ impl Workspace {
                         available: false,
                         blocker: Some(WireError::with_message(
                             Code::TargetUnavailable,
-                            "settings paths are unavailable; run Skyrim once from Steam and retry registration",
+                            "settings paths are unavailable for this installation; re-register with the settings location",
                         )),
                     },
                 }

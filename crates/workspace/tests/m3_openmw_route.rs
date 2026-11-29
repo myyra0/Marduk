@@ -61,6 +61,10 @@ fn registers_a_morrowind_install_as_openmw() {
     assert_eq!(listed[0]["gameKey"], GAME);
     assert_eq!(listed[0]["target"]["available"], true);
     assert_eq!(listed[0]["settings"]["available"], false);
+    assert_eq!(
+        listed[0]["settings"]["blocker"]["code"],
+        json!("UnsupportedTarget")
+    );
     let game = marduk_games::titles::title(GAME).unwrap();
     assert_eq!(game.steam_app_id(), Some(22320));
     assert!(!matches!(

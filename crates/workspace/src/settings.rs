@@ -16,7 +16,7 @@ use marduk_games::skyrim_se;
 use marduk_games::skyrim_se::bethesda::{
     InspectedPlugin, OrderError, OrderRule, PluginSource, propose_order,
 };
-use marduk_games::{PluginCapability, SettingsCapability, Title};
+use marduk_games::{PluginCapability, Title};
 use marduk_storage::operation_journal::{FileEdit, SelectedInstallation};
 use marduk_storage::profile_groups::{
     GroupAdoption, GroupAdoptionSource, GroupSettingsFiles, group_output_path,
@@ -446,14 +446,16 @@ pub(crate) fn read_plugin_header<R: Read>(mut reader: R) -> Result<Vec<u8>, ()> 
     Ok(bytes)
 }
 
-/// The reviewed plugin list name a full settings transfer writes.
+/// The reviewed plugin list name a text plugin route writes or reads.
 ///
-/// `None` means this title has no plugins.txt route: its settings are not
-/// INI-based, or its plugin format is not text. Callers refuse
-/// `UnsupportedTarget` instead of resolving an empty path.
+/// `None` means this title's plugin format is not text. Callers refuse
+/// `UnsupportedTarget` instead of resolving an empty path. The INI prerequisite
+/// belongs to the full settings transfer, which refuses before this accessor
+/// through `selected_settings_paths`; the read-only plugin view needs only the
+/// plugin side.
 fn plugin_file(title: &Title) -> Option<&'static str> {
-    match (title.settings(), title.plugins()) {
-        (SettingsCapability::Ini(_), PluginCapability::PluginsTxt) => Some("plugins.txt"),
+    match title.plugins() {
+        PluginCapability::PluginsTxt => Some("plugins.txt"),
         _ => None,
     }
 }
