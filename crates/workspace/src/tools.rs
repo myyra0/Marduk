@@ -26,7 +26,7 @@ use marduk_storage::operation_journal::SelectedInstallation;
 use serde::{Deserialize, Serialize};
 
 use super::{
-    Code, WireError, Workspace, decimal, game, hex, import_error, join_relative, parse_id,
+    Code, WireError, Workspace, decimal, hex, import_error, join_relative, parse_id,
     parse_revision, text,
 };
 
@@ -164,7 +164,7 @@ impl Workspace {
             return Err(WireError::new(Code::StalePlan));
         }
 
-        let title = game(&selected.game_key)?;
+        let title = self.game(&selected.game_key)?;
         super::optional_actions::tool(title.tools(), marduk_games::ToolKind::XEdit)?;
         let mode =
             xedit::Mode::parse(&args.mode).map_err(|_| WireError::new(Code::InvalidRequest))?;
@@ -292,7 +292,7 @@ impl Workspace {
         {
             return Err(WireError::new(Code::StalePlan));
         }
-        let layout = *game(&selected.game_key)?.layout();
+        let layout = *self.game(&selected.game_key)?.layout();
         if selected.data != stored.data_identity {
             return Err(WireError::new(Code::StalePlan));
         }

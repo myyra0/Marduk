@@ -27,8 +27,8 @@ use sha2::{Digest, Sha256};
 use super::profiles::group_error;
 use super::{
     Code, Detail, PluginEntry, PluginEntryArgs, PluginLive, PluginView, ReasonDto, WireError,
-    Workspace, decimal, deploy_error, edit_error, game, hex, import_error, ini_files, io_error,
-    label, root_error, selected_steam,
+    Workspace, decimal, deploy_error, edit_error, hex, import_error, ini_files, io_error, label,
+    root_error, selected_steam,
 };
 
 /// The exact reviewed bytes behind one settings seal. The same values are read
@@ -538,7 +538,7 @@ impl Workspace {
             if record.id == selected.id {
                 continue;
             }
-            let Ok(definition) = game(&record.game_key) else {
+            let Ok(definition) = self.game(&record.game_key) else {
                 continue;
             };
             let Some(other) = self.settings_paths_for(
@@ -729,7 +729,7 @@ impl Workspace {
 
     /// Plugin list operations need the supported profile-settings adapter.
     fn require_plugin_route(&self, selected: &SelectedInstallation) -> Result<(), WireError> {
-        crate::optional_actions::plugins(game(&selected.game_key)?.plugins()).map(|_| ())
+        crate::optional_actions::plugins(self.game(&selected.game_key)?.plugins()).map(|_| ())
     }
 
     /// The profile plugin rows and `at` token. It reads only the profile
@@ -773,7 +773,7 @@ impl Workspace {
         if view.header.installation_id != installation_id {
             return Err(WireError::new(Code::InvalidRequest));
         }
-        let game = game(&selected.game_key)?;
+        let game = self.game(&selected.game_key)?;
         let (at, profile) = self.plugin_rows(&selected, profile_id)?;
         let directory = self
             .settings_plugin_dir_for(selected.id, selected_steam(&selected), game)

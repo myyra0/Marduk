@@ -9,6 +9,7 @@
 //! reachable because a crash can leave recorded pending work that must be
 //! reconciled.
 
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
@@ -334,6 +335,21 @@ fn game(key: &str) -> Result<&'static Title, WireError> {
     titles::title(key).map_err(|_| WireError::new(Code::TargetUnavailable))
 }
 
+impl Workspace {
+    /// Resolve a recorded game key against compiled titles and the selected
+    /// data-only definitions this catalog holds. A data-only key never resolves
+    /// through a built-in title with a similar name.
+    pub(crate) fn game(&self, key: &str) -> Result<&'static Title, WireError> {
+        if let Ok(title) = titles::title(key) {
+            return Ok(title);
+        }
+        self.definitions
+            .get(key)
+            .copied()
+            .ok_or_else(|| WireError::new(Code::TargetUnavailable))
+    }
+}
+
 /// The registered Steam pair: the library that admitted this installation and
 /// the app id its manifest carried. An existing registration never substitutes
 /// the title's first declared id.
@@ -434,6 +450,15 @@ pub struct Workspace {
     wizard_recovery_error: Option<WireError>,
     /// The one current installation reconfiguration review, if any.
     reconfigure_plan: Option<installations::ReconfigurePlan>,
+    /// Data-only titles this catalog holds, keyed by their pinned game key.
+    definitions: BTreeMap<String, &'static Title>,
+    /// The one current selected-definition review, if any.
+    definition_plan: Option<selected_definitions::DefinitionReviewPlan>,
+    /// Monotonic review id for selected-definition changes.
+    definition_review_seq: u64,
+    /// Monotonic selection generation. A definition review is bound to it so a
+    /// selection change, even A to B and back, cannot replay a stale review.
+    selection_generation: u64,
     file_plan: Option<file_index::FileEditPlan>,
     /// The one current reviewed content-flag batch, if any.
     content_plan: Option<content_edits::ContentPlan>,
@@ -481,6 +506,10 @@ impl Workspace {
             wizard_plans: std::collections::BTreeMap::new(),
             wizard_recovery_error: None,
             reconfigure_plan: None,
+            definitions: BTreeMap::new(),
+            definition_plan: None,
+            definition_review_seq: 0,
+            selection_generation: 0,
             file_plan: None,
             content_plan: None,
             file_edit_error: None,
@@ -489,6 +518,10 @@ impl Workspace {
             save_recovery_error: None,
             support: diagnostics::SupportState::default(),
         };
+        // Rebuild the admitted view of every recorded data-only definition
+        // before any command is served. The stored document is the last
+        // known-good route; the source is revalidated separately.
+        workspace.load_definitions()?;
         // An interrupted file-edit batch is restored from its recorded
         // pre-images before any command is served.
         let guard = workspace.catalog.lock().map_err(import_error)?;

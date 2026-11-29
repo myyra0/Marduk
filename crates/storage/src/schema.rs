@@ -48,6 +48,9 @@ const SCHEMA_V20: &str = include_str!("../migrations/0019_config_write_intent.sq
 /// must stay idempotent (`IF NOT EXISTS`, guarded copies) because it is not
 /// version-gated; the schema version stays at 2.
 const RECOVERY_PROOFS: &str = include_str!("../migrations/v2_recovery_proofs.sql");
+/// Additive definition records. Idempotent, so a schema-20 catalog gains the
+/// table on open without a layout-version change.
+const DEFINITION_RECORDS: &str = include_str!("../migrations/installation_definitions.sql");
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SchemaError {
     /// The file is a catalog written by a layout this build does not own.
@@ -72,6 +75,7 @@ pub(crate) fn prepare(connection: &mut Connection) -> Result<[u8; 16], SchemaErr
     let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
     migrate(&transaction)?;
     transaction.execute_batch(RECOVERY_PROOFS)?;
+    transaction.execute_batch(DEFINITION_RECORDS)?;
     let id = catalog_id(&transaction)?;
     transaction.commit()?;
     verify_pragmas(connection)?;

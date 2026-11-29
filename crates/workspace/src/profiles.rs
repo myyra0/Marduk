@@ -30,7 +30,7 @@ use super::{
     ProfileHeader, ProfileRow, ProfileRowKind, ProfileTransferApplyAction,
     ProfileTransferApplyRequest, ProfileTransferKind, ProfileTransferOutcome,
     ProfileTransferPreview, ProfileTransferPreviewRequest, ProfileTransferScope, ProfileView,
-    RemovedProfile, Role, Snapshot, WireError, Workspace, decimal, deploy_error, edit_error, game,
+    RemovedProfile, Role, Snapshot, WireError, Workspace, decimal, deploy_error, edit_error,
     import_error, ini_files, io_error, parse_id, parse_revision, root_error, selected_steam,
 };
 
@@ -469,7 +469,7 @@ impl Workspace {
             GroupPlanKind::Create { name, members } => {
                 let selected = self.installation(installation)?;
                 if matches!(
-                    game(&selected.game_key)?.plugins(),
+                    self.game(&selected.game_key)?.plugins(),
                     marduk_games::PluginCapability::PluginsTxt
                 ) {
                     let seed = self.group_loadorder_seed(&selected, &members)?;
@@ -535,7 +535,7 @@ impl Workspace {
             .group_settings_files(group)
             .map_err(import_error)?;
         let selected = self.installation(record.header.installation_id)?;
-        let game = game(&selected.game_key)?;
+        let game = self.game(&selected.game_key)?;
         let members = record
             .members
             .iter()
@@ -908,7 +908,7 @@ impl Workspace {
         &mut self,
         selected: &SelectedInstallation,
     ) -> Result<Vec<(String, Vec<u8>)>, WireError> {
-        let game = game(&selected.game_key)?;
+        let game = self.game(&selected.game_key)?;
         let inis = ini_files(game);
         // A config-file route publishes through its bound document, not the
         // profile INI seed.
@@ -1045,7 +1045,7 @@ impl Workspace {
         target_plugins: &marduk_core::root_identity::RootIdentity,
     ) -> Result<bool, WireError> {
         for record in self.journal.installations().map_err(deploy_error)? {
-            let Ok(definition) = game(&record.game_key) else {
+            let Ok(definition) = self.game(&record.game_key) else {
                 continue;
             };
             let Some(steamapps) = record.steamapps.as_deref().zip(record.steam_app_id) else {

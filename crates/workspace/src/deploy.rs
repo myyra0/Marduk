@@ -23,7 +23,7 @@ use super::{
     Availability, AvailabilitySet, CaptureView, Code, DeploymentInfo, Installation, ModeMatrix,
     Operation, Preview, PreviewFile, PreviewSetting, Progress, ProgressFeed, RestoreResult, Role,
     Target, UnresolvedLaunch, WireError, Workspace, WorkspaceStatus, decimal, deploy_error,
-    engine_modes, game, hex, host_modes, host_platform, import_error, label, physical_unsupported,
+    engine_modes, hex, host_modes, host_platform, import_error, label, physical_unsupported,
     root_error, unsupported_effect,
 };
 
@@ -52,28 +52,34 @@ pub(crate) fn library_routes(resolved: &ResolvedFiles) -> (Vec<TargetFile>, Vec<
 
 /// A config-only route is projected through its own document; it has no game
 /// root a deployment may write into.
-fn require_deployable_game(selected: &SelectedInstallation) -> Result<(), WireError> {
-    if matches!(game(&selected.game_key)?.deploy(), DeployCapability::Files) {
-        Ok(())
-    } else {
-        Err(unsupported_effect())
+impl Workspace {
+    fn require_deployable_game(&self, selected: &SelectedInstallation) -> Result<(), WireError> {
+        if matches!(
+            self.game(&selected.game_key)?.deploy(),
+            DeployCapability::Files
+        ) {
+            Ok(())
+        } else {
+            Err(unsupported_effect())
+        }
     }
-}
 
-/// Whether the selected title declares file deployment, independent of its
-/// launch lane.
-fn deploys_files(selected: &SelectedInstallation) -> bool {
-    game(&selected.game_key).is_ok_and(|title| matches!(title.deploy(), DeployCapability::Files))
-}
+    /// Whether the selected title declares file deployment, independent of its
+    /// launch lane.
+    fn deploys_files(&self, selected: &SelectedInstallation) -> bool {
+        self.game(&selected.game_key)
+            .is_ok_and(|title| matches!(title.deploy(), DeployCapability::Files))
+    }
 
-/// The modes the selected title offers on this platform, derived from its
-/// independent capabilities. A title with neither file deployment nor an
-/// in-root executable advertises neither entry, and that absence is a title
-/// capability rather than an installation fault.
-fn game_modes(selected: Option<&SelectedInstallation>) -> ModeMatrix {
-    match selected.and_then(|selected| game(&selected.game_key).ok()) {
-        Some(title) => engine_modes(title.deploy(), title.launch(), host_platform()).matrix(),
-        None => host_modes(),
+    /// The modes the selected title offers on this platform, derived from its
+    /// independent capabilities. A title with neither file deployment nor an
+    /// in-root executable advertises neither entry, and that absence is a title
+    /// capability rather than an installation fault.
+    fn game_modes(&self, selected: Option<&SelectedInstallation>) -> ModeMatrix {
+        match selected.and_then(|selected| self.game(&selected.game_key).ok()) {
+            Some(title) => engine_modes(title.deploy(), title.launch(), host_platform()).matrix(),
+            None => host_modes(),
+        }
     }
 }
 
@@ -199,7 +205,7 @@ impl Workspace {
         let mut unresolved_launches = Vec::new();
         let mut deployment = None;
         // The selected game's own modes come before the platform matrix.
-        let modes = game_modes(selected.as_ref());
+        let modes = self.game_modes(selected.as_ref());
         // Client deploy/restore is available only where the recorded pair still
         // reopens, both roots sit on a volume the record proves, and the app and
         // game roots share a rename domain. The locator's volume class alone is
@@ -317,7 +323,8 @@ impl Workspace {
         settings: &'static str,
     ) -> Result<Preview, WireError> {
         let selected = self.selected_pair()?;
-        require_deployable_game(&selected)?;
+        self.require_definition_current(&selected)?;
+        self.require_deployable_game(&selected)?;
         let binding = self.reopen(&selected)?;
         self.marker_owner(&binding)?;
         // The client surface accepts only the one physical mode this platform
@@ -346,7 +353,7 @@ impl Workspace {
         self.ensure_selected_profile_not_group()?;
         let requested =
             DeploymentSettings::parse(settings).ok_or_else(full_settings_unsupported)?;
-        let game = game(&selected.game_key)?;
+        let game = self.game(&selected.game_key)?;
         let settings_paths = if requested == DeploymentSettings::Full {
             Some(self.selected_settings_paths(&selected, game)?)
         } else {
@@ -498,6 +505,7 @@ impl Workspace {
             return Err(error.clone());
         }
         let selected = self.selected_pair()?;
+        self.require_definition_current(&selected)?;
         let binding = self.reopen(&selected)?;
         self.marker_owner(&binding)?;
         self.require_native_effects(&selected, &binding)?;
@@ -542,7 +550,7 @@ impl Workspace {
         if current != stored.profile.get() {
             return Err(WireError::new(Code::StalePlan));
         }
-        let game = game(&selected.game_key)?;
+        let game = self.game(&selected.game_key)?;
         let settings_paths = if stored.settings == DeploymentSettings::Full {
             let paths = self.recorded_settings_paths(selected, game)?;
             if let Some(label) = self.settings_shared_label(selected, &paths)? {
@@ -715,7 +723,7 @@ impl Workspace {
                 Some(deployment_info(&owner)),
             ),
             Ok(owner) => {
-                let blocker = if !deploys_files(selected) {
+                let blocker = if !self.deploys_files(selected) {
                     // The title capability is decided before the platform
                     // fallback: no physical mode exists for this route, and
                     // naming a platform limitation would be the wrong fact.
@@ -810,7 +818,7 @@ impl Workspace {
         selected: &SelectedInstallation,
         binding: &InstallationBinding,
     ) -> Result<(), WireError> {
-        require_deployable_game(selected)?;
+        self.require_deployable_game(selected)?;
         if !marduk_platform::deploy_volume_qualified(&self.app_data)
             || !marduk_platform::deploy_volume_qualified(&selected.locator)
         {
@@ -828,7 +836,7 @@ impl Workspace {
         &self,
         selected: &SelectedInstallation,
     ) -> Result<Arc<InstallationBinding>, WireError> {
-        let game = game(&selected.game_key)?;
+        let game = self.game(&selected.game_key)?;
         marduk_platform::reopen_installation(
             &selected.locator,
             game.layout(),
@@ -852,7 +860,7 @@ impl Workspace {
         mode: DeploymentMode,
         settings: Option<marduk_platform::steam::SettingsPaths>,
     ) -> Result<NativeEffects, WireError> {
-        let game = game(&selected.game_key)?;
+        let game = self.game(&selected.game_key)?;
         let mut port = match binding {
             Some(binding) => NativeEffects::from_binding(
                 &self.app_data,
@@ -897,7 +905,7 @@ impl Workspace {
             Some(paths) => Ok(paths),
             // Older operations only stored identities. The native port checks
             // both before accepting the live route as a locator.
-            None => self.recorded_settings_paths(selected, game(&selected.game_key)?),
+            None => self.recorded_settings_paths(selected, self.game(&selected.game_key)?),
         }
     }
 

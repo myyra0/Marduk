@@ -28,8 +28,8 @@ use sha2::{Digest, Sha256};
 
 use super::installations::{active_deployment_refusal, recovery_refusal};
 use super::{
-    Code, Role, WireError, Workspace, decimal, deploy_error, game, hex, import_error,
-    join_relative, parse_id, parse_revision, text,
+    Code, Role, WireError, Workspace, decimal, deploy_error, hex, import_error, join_relative,
+    parse_id, parse_revision, text,
 };
 
 #[derive(Deserialize)]
@@ -439,7 +439,9 @@ impl Workspace {
         {
             return Err(WireError::new(Code::StalePlan));
         }
-        let title = game(&selected.game_key).map_err(|_| WireError::new(Code::InvalidRequest))?;
+        let title = self
+            .game(&selected.game_key)
+            .map_err(|_| WireError::new(Code::InvalidRequest))?;
         super::optional_actions::tool(title.tools(), marduk_games::ToolKind::Skse64)?;
         let installation_revision = self
             .journal
@@ -602,7 +604,7 @@ impl Workspace {
         if matches!(self.marker_owner(&binding)?, DeploymentOwner::Owned(_)) {
             return Err(active_deployment_refusal());
         }
-        let layout = *game(&selected.game_key)?.layout();
+        let layout = *self.game(&selected.game_key)?.layout();
         // Both the game root and the Data root are re-proved through the
         // recorded installation identity and bound pair.
         let data_root = super::tools::bound_data_root(&selected, &layout)

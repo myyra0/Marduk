@@ -768,7 +768,7 @@ pub(crate) fn open(workspace: &mut Workspace, args: Value) -> Result<Value, Wire
         Detected::Bain(_) => InstallerKind::Bain,
     };
     let selected = workspace.selected_pair()?;
-    crate::optional_actions::installer(crate::game(&selected.game_key)?.installers(), kind)?;
+    crate::optional_actions::installer(workspace.game(&selected.game_key)?.installers(), kind)?;
 
     let mut session = match detected {
         Detected::Fomod => {

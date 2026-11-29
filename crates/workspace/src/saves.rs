@@ -31,7 +31,7 @@ use super::{
     Code, SaveAvailabilityDto, SaveChange, SaveChangeApplied, SaveChangeApplyRequest,
     SaveChangeKind, SaveChangeOutcome, SaveChangePreview, SaveChangePreviewRequest,
     SaveCleanupReason, SaveCleanupStatus, SaveEntriesRequest, SaveEntriesView, SaveLocationDto,
-    SaveLocationKindDto, SaveLocationsView, SaveScope, SaveStore, WireError, Workspace, game, hex,
+    SaveLocationKindDto, SaveLocationsView, SaveScope, SaveStore, WireError, Workspace, hex,
     import_error, parse_id, selected_steam,
 };
 
@@ -207,7 +207,7 @@ impl Workspace {
             return Err(WireError::new(Code::InvalidRequest));
         }
         let selected = self.installation(installation)?;
-        let definition = game(&selected.game_key)?;
+        let definition = self.game(&selected.game_key)?;
         crate::optional_actions::saves(definition.saves())?;
         let profile_root = self
             .catalog

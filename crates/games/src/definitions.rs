@@ -7,10 +7,14 @@
 //! of an installation, so a revision change never rewrites which install was
 //! discovered.
 
+use marduk_core::root_identity::{DataRoot, GameLayout, MarkerGroup, MarkerRoot};
 use marduk_core::targets::{RelativePath, RootRole};
 use serde::Deserialize;
 
-use crate::GameTarget;
+use crate::title::{
+    ArchiveCapability, DeployCapability, GameTarget, LaunchCapability, PluginCapability,
+    SaveCapability, SettingsCapability, Title,
+};
 
 /// The document revision this build understands. A future or unknown revision
 /// is refused rather than interpreted with today's field meanings.
@@ -227,6 +231,71 @@ impl LoadedDefinition {
     }
 }
 
+/// Parse and validate one document without registering it. The registry uses
+/// this for admission; reopening a persisted definition uses it to rebuild the
+/// admitted view without consulting the source again.
+pub fn load_definition(
+    source: DefinitionSource,
+    bytes: &[u8],
+) -> Result<LoadedDefinition, DefinitionError> {
+    let document = parse_document(bytes)?;
+    validate_document(&document)?;
+    let revision = DefinitionRevision::new(document.schema);
+    Ok(LoadedDefinition {
+        document,
+        source,
+        revision,
+    })
+}
+
+/// The data-only title a validated document declares.
+///
+/// A definition supplies file deployment on its one declared data role and
+/// nothing else: launch, settings, plugins, saves and archives stay absent even
+/// when a built-in title with a similar key declares them. The title owns the
+/// document's strings for the process lifetime; callers cache one per key.
+pub fn title_from_document(document: &GameDefinitionDocument) -> Result<Title, DefinitionError> {
+    let data = document
+        .roles
+        .iter()
+        .find(|binding| binding.role == DefinitionRole::Data)
+        .ok_or(DefinitionError::InvalidPath)?;
+    if data.path != document.data_root {
+        return Err(DefinitionError::InvalidPath);
+    }
+    let key: &'static str = Box::leak(document.key.clone().into_boxed_str());
+    let display_name: &'static str = Box::leak(document.display_name.clone().into_boxed_str());
+    let data_root: &'static str = Box::leak(document.data_root.clone().into_boxed_str());
+    let executable: &'static str = Box::leak(document.executable.clone().into_boxed_str());
+    let any_of: &'static [&'static str] = Box::leak(vec![executable].into_boxed_slice());
+    let markers: &'static [MarkerGroup] = Box::leak(
+        vec![MarkerGroup {
+            root: MarkerRoot::Install,
+            any_of,
+        }]
+        .into_boxed_slice(),
+    );
+    Ok(Title {
+        key,
+        display_name,
+        stores: &[],
+        layout: GameLayout {
+            data: DataRoot::Child(data_root),
+            markers,
+        },
+        installation_target: document.target.into(),
+        deploy: DeployCapability::Files,
+        launch: LaunchCapability::None,
+        plugins: PluginCapability::None,
+        settings: SettingsCapability::None,
+        settings_directory: "",
+        saves: SaveCapability::None,
+        archives: ArchiveCapability::None,
+        tools: &[],
+        installers: &[],
+    })
+}
+
 /// Active user-local and verified-cached definitions. Built-ins stay in the
 /// static table and are looked up by [`crate::definition`].
 #[derive(Default)]
@@ -246,23 +315,17 @@ impl DefinitionRegistry {
         source: DefinitionSource,
         bytes: &[u8],
     ) -> Result<&LoadedDefinition, DefinitionError> {
-        let document = parse_document(bytes)?;
-        validate_document(&document)?;
-        if crate::titles::title(&document.key).is_ok()
+        let definition = load_definition(source, bytes)?;
+        if crate::titles::title(&definition.document.key).is_ok()
             || self
                 .definitions
                 .iter()
-                .any(|definition| definition.key() == document.key)
+                .any(|active| active.key() == definition.key())
         {
             return Err(DefinitionError::DuplicateKey);
         }
-        let revision = DefinitionRevision::new(document.schema);
         let index = self.definitions.len();
-        self.definitions.push(LoadedDefinition {
-            document,
-            source,
-            revision,
-        });
+        self.definitions.push(definition);
         Ok(&self.definitions[index])
     }
 

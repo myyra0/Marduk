@@ -46,7 +46,7 @@ use {
 #[cfg(any(target_os = "linux", windows))]
 use super::{
     Detail, PrimaryLaunch, ReasonDto, UnresolvedLaunch, decimal, deploy, deploy_error,
-    engine_modes, game, host_platform, import_error, parse_id, parse_revision, root_error,
+    engine_modes, host_platform, import_error, parse_id, parse_revision, root_error,
     selected_steam,
 };
 
@@ -173,7 +173,7 @@ impl Workspace {
         if selected.id != installation_id {
             return Err(WireError::new(Code::StalePlan));
         }
-        let definition = game(&selected.game_key)?;
+        let definition = self.game(&selected.game_key)?;
         // An external program or no launch lane has no in-root executable;
         // refuse before any view is prepared instead of resolving a missing
         // target.
@@ -309,7 +309,7 @@ impl Workspace {
             return Err(WireError::new(Code::StalePlan));
         }
 
-        let definition = game(&record.game_key)?;
+        let definition = self.game(&record.game_key)?;
         let binding = marduk_platform::reopen_installation(
             &record.locator,
             definition.layout(),

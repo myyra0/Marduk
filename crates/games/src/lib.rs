@@ -12,7 +12,8 @@ pub mod tools;
 pub use definitions::{
     CURRENT_DEFINITION_REVISION, DefinitionCandidate, DefinitionError, DefinitionRegistry,
     DefinitionRevision, DefinitionRole, DefinitionSource, GameDefinitionDocument, GameKey,
-    InstallationIdentity, LoadedDefinition, StoreId, StoreKind, TargetRoute,
+    InstallationIdentity, LoadedDefinition, StoreId, StoreKind, TargetRoute, load_definition,
+    title_from_document,
 };
 pub use features::openmw;
 pub use features::openmw::{
@@ -23,6 +24,7 @@ pub use title::{
     ExternalProgramSpec, GameTarget, InstallerKind, LaunchCapability, PluginCapability,
     SaveCapability, SettingsCapability, StoreSpec, Title, ToolKind,
 };
+pub use titles::bundled_definition_digest;
 
 /// The game a path-based setup binds until a client can choose one.
 pub const DEFAULT_GAME_KEY: &str = titles::DEFAULT_GAME_KEY;

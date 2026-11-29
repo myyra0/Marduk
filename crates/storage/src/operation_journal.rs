@@ -88,6 +88,49 @@ pub struct InstallationRecord {
     pub revision: [u8; 32],
 }
 
+/// Where a recorded definition was selected from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StoredDefinitionSource {
+    BuiltIn,
+    UserLocal,
+    VerifiedCache,
+}
+
+impl StoredDefinitionSource {
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::BuiltIn => "built_in",
+            Self::UserLocal => "user_local",
+            Self::VerifiedCache => "verified_cache",
+        }
+    }
+
+    fn parse(value: &str) -> Result<Self, DeployError> {
+        match value {
+            "built_in" => Ok(Self::BuiltIn),
+            "user_local" => Ok(Self::UserLocal),
+            "verified_cache" => Ok(Self::VerifiedCache),
+            _ => Err(DeployError::Io),
+        }
+    }
+}
+
+/// The selected definition pin and the admitted document retained beside it.
+///
+/// The pin is exact identity: source, key and content digest. The locator is
+/// only the source revalidation input, and `document` is the bytes admitted at
+/// selection, so a later drift or disappearance preserves the last known-good
+/// route without adopting the new source.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StoredDefinition {
+    pub installation_id: u64,
+    pub source: StoredDefinitionSource,
+    pub key: String,
+    pub sha256: [u8; 32],
+    pub locator: Option<PathBuf>,
+    pub document: Option<Vec<u8>>,
+}
+
 /// The reviewed `openmw.cfg` association of one OpenMW installation.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ConfigBinding {
@@ -190,6 +233,27 @@ impl OperationJournal {
         self.store_verified_installation(locator, DEFAULT_GAME_KEY, None, None, installation, data)
     }
 
+    #[allow(clippy::too_many_arguments)]
+    fn store_verified_installation(
+        &mut self,
+        locator: &Path,
+        game_key: &str,
+        steamapps: Option<&Path>,
+        steam_app_id: Option<u32>,
+        installation: &RootIdentity,
+        data: &RootIdentity,
+    ) -> Result<SelectedInstallation, DeployError> {
+        self.store_verified_installation_definition(
+            locator,
+            game_key,
+            steamapps,
+            steam_app_id,
+            installation,
+            data,
+            None,
+        )
+    }
+
     pub fn select_verified_steam_installation(
         &mut self,
         locator: &Path,
@@ -198,13 +262,36 @@ impl OperationJournal {
         installation: &RootIdentity,
         data: &RootIdentity,
     ) -> Result<SelectedInstallation, DeployError> {
-        self.store_verified_installation(
+        self.store_verified_installation_definition(
             locator,
             game_key,
             Some(steam.0),
             Some(steam.1),
             installation,
             data,
+            None,
+        )
+    }
+
+    /// Persist a verified Setup pair together with the exact selected
+    /// definition in one transaction. A refused definition leaves no row.
+    pub fn select_verified_definition_installation(
+        &mut self,
+        locator: &Path,
+        game_key: &str,
+        steamapps: Option<&Path>,
+        installation: &RootIdentity,
+        data: &RootIdentity,
+        definition: &StoredDefinition,
+    ) -> Result<SelectedInstallation, DeployError> {
+        self.store_verified_installation_definition(
+            locator,
+            game_key,
+            steamapps,
+            None,
+            installation,
+            data,
+            Some(definition),
         )
     }
 
@@ -220,10 +307,19 @@ impl OperationJournal {
         installation: &RootIdentity,
         data: &RootIdentity,
     ) -> Result<SelectedInstallation, DeployError> {
-        self.store_verified_installation(locator, game_key, steamapps, None, installation, data)
+        self.store_verified_installation_definition(
+            locator,
+            game_key,
+            steamapps,
+            None,
+            installation,
+            data,
+            None,
+        )
     }
 
-    fn store_verified_installation(
+    #[allow(clippy::too_many_arguments)]
+    fn store_verified_installation_definition(
         &mut self,
         locator: &Path,
         game_key: &str,
@@ -231,6 +327,7 @@ impl OperationJournal {
         steam_app_id: Option<u32>,
         installation: &RootIdentity,
         data: &RootIdentity,
+        definition: Option<&StoredDefinition>,
     ) -> Result<SelectedInstallation, DeployError> {
         let _guard = self.lock()?;
         let installation_blob = encode_root(installation);
@@ -328,6 +425,9 @@ impl OperationJournal {
                 .map_err(|_| DeployError::Io)?;
         }
         let selected = read_selected(&transaction)?.ok_or(DeployError::Io)?;
+        if let Some(definition) = definition {
+            write_definition(&transaction, selected.id, definition)?;
+        }
         transaction.commit().map_err(|_| DeployError::Io)?;
         Ok(selected)
     }
@@ -337,9 +437,11 @@ impl OperationJournal {
         let read = self.connection.transaction().map_err(|_| DeployError::Io)?;
         let mut statement = read
             .prepare(
-                "SELECT id, location, installation, data, game_key, steamapps, selected, \
-                 steam_app_id \
-                 FROM installations ORDER BY id",
+                "SELECT i.id, i.location, i.installation, i.data, i.game_key, i.steamapps, \
+                 i.selected, i.steam_app_id, d.source, d.key, d.sha256 \
+                 FROM installations AS i \
+                 LEFT JOIN installation_definitions AS d ON d.installation_id = i.id \
+                 ORDER BY i.id",
             )
             .map_err(|_| DeployError::Io)?;
         let rows = statement
@@ -353,18 +455,33 @@ impl OperationJournal {
                     row.get::<_, Option<Vec<u8>>>(5)?,
                     row.get::<_, i64>(6)?,
                     row.get::<_, Option<i64>>(7)?,
+                    row.get::<_, Option<String>>(8)?,
+                    row.get::<_, Option<String>>(9)?,
+                    row.get::<_, Option<Vec<u8>>>(10)?,
                 ))
             })
             .map_err(|_| DeployError::Io)?;
         let mut records = Vec::new();
         for row in rows {
-            let (id, location, installation, data, game_key, steamapps, selected, steam_app_id) =
-                row.map_err(|_| DeployError::Io)?;
+            let (
+                id,
+                location,
+                installation,
+                data,
+                game_key,
+                steamapps,
+                selected,
+                steam_app_id,
+                source,
+                key,
+                sha256,
+            ) = row.map_err(|_| DeployError::Io)?;
             let id = positive(id)?;
             let steamapps = steamapps
                 .map(|blob| decode_locator(&blob).ok_or(DeployError::Io))
                 .transpose()?;
             let steam_app_id = optional_steam_app_id(steam_app_id)?;
+            let definition = decode_definition_identity(source, key, sha256)?;
             let revision = installation_revision(
                 id,
                 &location,
@@ -373,6 +490,9 @@ impl OperationJournal {
                 &game_key,
                 steamapps.as_deref(),
                 steam_app_id,
+                definition
+                    .as_ref()
+                    .map(|(source, key, sha)| (source.as_str(), key.as_str(), sha)),
             );
             records.push(InstallationRecord {
                 id,
@@ -402,10 +522,16 @@ impl OperationJournal {
             String,
             Option<Vec<u8>>,
             Option<i64>,
+            Option<String>,
+            Option<String>,
+            Option<Vec<u8>>,
         )> = read
             .query_row(
-                "SELECT location, installation, data, game_key, steamapps, steam_app_id \
-                 FROM installations WHERE id = ?1",
+                "SELECT i.location, i.installation, i.data, i.game_key, i.steamapps, \
+                 i.steam_app_id, d.source, d.key, d.sha256 \
+                 FROM installations AS i \
+                 LEFT JOIN installation_definitions AS d ON d.installation_id = i.id \
+                 WHERE i.id = ?1",
                 [sql_id(id)?],
                 |row| {
                     Ok((
@@ -415,18 +541,33 @@ impl OperationJournal {
                         row.get(3)?,
                         row.get(4)?,
                         row.get(5)?,
+                        row.get(6)?,
+                        row.get(7)?,
+                        row.get(8)?,
                     ))
                 },
             )
             .optional()
             .map_err(|_| DeployError::Io)?;
         read.commit().map_err(|_| DeployError::Io)?;
-        let Some((location, installation, data, game_key, steamapps, steam_app_id)) = row else {
+        let Some((
+            location,
+            installation,
+            data,
+            game_key,
+            steamapps,
+            steam_app_id,
+            source,
+            key,
+            sha256,
+        )) = row
+        else {
             return Ok(None);
         };
         let steamapps = steamapps
             .map(|blob| decode_locator(&blob).ok_or(DeployError::Io))
             .transpose()?;
+        let definition = decode_definition_identity(source, key, sha256)?;
         Ok(Some(installation_revision(
             id,
             &location,
@@ -435,7 +576,76 @@ impl OperationJournal {
             &game_key,
             steamapps.as_deref(),
             optional_steam_app_id(steam_app_id)?,
+            definition
+                .as_ref()
+                .map(|(source, key, sha)| (source.as_str(), key.as_str(), sha)),
         )))
+    }
+
+    /// The selected definition of one installation, when one was recorded.
+    pub fn installation_definition(
+        &mut self,
+        installation_id: u64,
+    ) -> Result<Option<StoredDefinition>, DeployError> {
+        let read = self.connection.transaction().map_err(|_| DeployError::Io)?;
+        let definition = read_definition(&read, sql_id(installation_id)?)?;
+        read.commit().map_err(|_| DeployError::Io)?;
+        Ok(definition)
+    }
+
+    /// Every recorded selected definition, ordered by installation id.
+    pub fn definitions(&mut self) -> Result<Vec<StoredDefinition>, DeployError> {
+        let read = self.connection.transaction().map_err(|_| DeployError::Io)?;
+        let mut statement = read
+            .prepare(
+                "SELECT installation_id, source, key, sha256, locator, document \
+                 FROM installation_definitions ORDER BY installation_id",
+            )
+            .map_err(|_| DeployError::Io)?;
+        let rows = statement
+            .query_map([], definition_from_row)
+            .map_err(|_| DeployError::Io)?;
+        let mut definitions = Vec::new();
+        for row in rows {
+            definitions.push(row.map_err(|_| DeployError::Io)?);
+        }
+        drop(statement);
+        read.commit().map_err(|_| DeployError::Io)?;
+        Ok(definitions)
+    }
+
+    /// Publish a reviewed definition for an existing installation, updating the
+    /// game key and re-proved identity pair in the same transaction.
+    pub fn publish_definition(
+        &mut self,
+        installation_id: u64,
+        game_key: &str,
+        installation: &RootIdentity,
+        data: &RootIdentity,
+        definition: &StoredDefinition,
+    ) -> Result<(), DeployError> {
+        let _guard = self.lock()?;
+        let transaction = self.immediate()?;
+        let installation_blob = encode_root(installation);
+        let data_blob = encode_root(data);
+        let changed = transaction
+            .execute(
+                "UPDATE installations SET game_key = ?1, installation = ?2, data = ?3 \
+                 WHERE id = ?4",
+                params![
+                    game_key,
+                    installation_blob.as_slice(),
+                    data_blob.as_slice(),
+                    sql_id(installation_id)?
+                ],
+            )
+            .map_err(|_| DeployError::Io)?;
+        if changed != 1 {
+            return Err(DeployError::TargetUnavailable);
+        }
+        write_definition(&transaction, installation_id, definition)?;
+        transaction.commit().map_err(|_| DeployError::Io)?;
+        Ok(())
     }
 
     /// The reviewed config association of one installation, when one exists.
@@ -693,6 +903,7 @@ impl OperationJournal {
         let steamapps = steamapps
             .map(|blob| decode_locator(&blob).ok_or(DeployError::Io))
             .transpose()?;
+        let definition = read_definition(&transaction, id)?;
         let revision = installation_revision(
             installation_id,
             &location,
@@ -701,6 +912,13 @@ impl OperationJournal {
             &game_key,
             steamapps.as_deref(),
             optional_steam_app_id(steam_app_id)?,
+            definition.as_ref().map(|definition| {
+                (
+                    definition.source.as_str(),
+                    definition.key.as_str(),
+                    &definition.sha256,
+                )
+            }),
         );
         if revision != expected_revision {
             return Err(DeployError::StalePlan);
@@ -797,6 +1015,7 @@ impl OperationJournal {
         let recorded_steamapps = recorded_steamapps
             .map(|blob| decode_locator(&blob).ok_or(DeployError::Io))
             .transpose()?;
+        let definition = read_definition(&transaction, id)?;
         let revision = installation_revision(
             recorded_id,
             &location,
@@ -805,6 +1024,13 @@ impl OperationJournal {
             &game_key,
             recorded_steamapps.as_deref(),
             optional_steam_app_id(steam_app_id)?,
+            definition.as_ref().map(|definition| {
+                (
+                    definition.source.as_str(),
+                    definition.key.as_str(),
+                    &definition.sha256,
+                )
+            }),
         );
         if revision != expected_revision {
             return Err(DeployError::StalePlan);
@@ -3809,6 +4035,7 @@ fn sha(blob: &[u8]) -> Result<[u8; 32], DeployError> {
 /// Revision of one recorded installation binding, over the exact stored
 /// columns. The selection bit is not part of it: selecting a row is not a
 /// configuration change.
+#[allow(clippy::too_many_arguments)]
 fn installation_revision(
     id: u64,
     location: &[u8],
@@ -3817,6 +4044,7 @@ fn installation_revision(
     game_key: &str,
     steamapps: Option<&Path>,
     steam_app_id: Option<u32>,
+    definition: Option<(&str, &str, &[u8; 32])>,
 ) -> [u8; 32] {
     let mut hasher = Sha256::new();
     hasher.update(b"marduk.installation.v1\0");
@@ -3843,7 +4071,120 @@ fn installation_revision(
         }
         None => hasher.update([0u8]),
     }
+    match definition {
+        Some((source, key, sha256)) => {
+            hasher.update([1u8]);
+            for value in [source, key] {
+                hasher.update((value.len() as u64).to_le_bytes());
+                hasher.update(value.as_bytes());
+            }
+            hasher.update(sha256);
+        }
+        None => hasher.update([0u8]),
+    }
     hasher.finalize().into()
+}
+
+fn decode_definition_identity(
+    source: Option<String>,
+    key: Option<String>,
+    sha256: Option<Vec<u8>>,
+) -> Result<Option<(StoredDefinitionSource, String, [u8; 32])>, DeployError> {
+    match (source, key, sha256) {
+        (None, None, None) => Ok(None),
+        (Some(source), Some(key), Some(sha256)) => Ok(Some((
+            StoredDefinitionSource::parse(&source)?,
+            key,
+            sha(&sha256)?,
+        ))),
+        _ => Err(DeployError::Io),
+    }
+}
+
+fn write_definition(
+    connection: &Connection,
+    installation_id: u64,
+    definition: &StoredDefinition,
+) -> Result<(), DeployError> {
+    let existing: Option<(String, Vec<u8>)> = connection
+        .query_row(
+            "SELECT source, sha256 FROM installation_definitions \
+             WHERE key = ?1 AND installation_id != ?2",
+            params![definition.key, sql_id(installation_id)?],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()
+        .map_err(|_| DeployError::Io)?;
+    if let Some((source, sha256)) = existing
+        && (source != definition.source.as_str() || sha(&sha256)? != definition.sha256)
+    {
+        return Err(DeployError::InstallationConflict);
+    }
+    connection
+        .execute(
+            "INSERT INTO installation_definitions \
+             (installation_id, source, key, sha256, locator, document) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6) \
+             ON CONFLICT (installation_id) DO UPDATE SET \
+               source = excluded.source, key = excluded.key, sha256 = excluded.sha256, \
+               locator = excluded.locator, document = excluded.document",
+            params![
+                sql_id(installation_id)?,
+                definition.source.as_str(),
+                definition.key,
+                definition.sha256.as_slice(),
+                definition.locator.as_deref().map(encode_locator).as_deref(),
+                definition.document.as_deref(),
+            ],
+        )
+        .map_err(|_| DeployError::Io)?;
+    Ok(())
+}
+
+fn definition_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<StoredDefinition> {
+    let installation_id: i64 = row.get(0)?;
+    if installation_id <= 0 {
+        return Err(rusqlite::Error::IntegralValueOutOfRange(0, installation_id));
+    }
+    let source: String = row.get(1)?;
+    let sha256: Vec<u8> = row.get(3)?;
+    let locator: Option<Vec<u8>> = row.get(4)?;
+    let source = StoredDefinitionSource::parse(&source).map_err(|_| {
+        rusqlite::Error::InvalidColumnType(1, "source".into(), rusqlite::types::Type::Text)
+    })?;
+    let sha256 = sha(&sha256).map_err(|_| {
+        rusqlite::Error::InvalidColumnType(3, "sha256".into(), rusqlite::types::Type::Blob)
+    })?;
+    let locator = locator
+        .map(|blob| {
+            decode_locator(&blob).ok_or_else(|| {
+                rusqlite::Error::InvalidColumnType(4, "locator".into(), rusqlite::types::Type::Blob)
+            })
+        })
+        .transpose()?;
+    Ok(StoredDefinition {
+        installation_id: installation_id as u64,
+        source,
+        key: row.get(2)?,
+        sha256,
+        locator,
+        document: row.get(5)?,
+    })
+}
+
+fn read_definition(
+    connection: &Connection,
+    installation_id: i64,
+) -> Result<Option<StoredDefinition>, DeployError> {
+    connection
+        .query_row(
+            "SELECT installation_id, source, key, sha256, locator, document \
+             FROM installation_definitions WHERE installation_id = ?1",
+            [installation_id],
+            definition_from_row,
+        )
+        .optional()
+        .map_err(|_| DeployError::Io)
 }
 
 #[cfg(unix)]

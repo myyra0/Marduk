@@ -24,6 +24,8 @@ use marduk_storage::operation_journal::SelectedInstallation;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
+#[cfg(test)]
+use super::game;
 use super::selection;
 use super::{
     Availability, Blocker, Code, Direction, ImportApplyArgs, InstallationCandidate,
@@ -31,8 +33,8 @@ use super::{
     OperationArgs, Prepared, Purpose, QuarantinedLeftover, Reconciliation, ReconfigureKind,
     ReconfigureManifest, ReconfigurePreview, ReconfigureResult, ReinstallPreviewArgs, Retained,
     RetainedFile, Role, ScanIssueKind, Selection, SelectionId, Slot, Snapshot, Source, Target,
-    WireError, Workspace, decimal, deploy_error, game, hex, import_error, io_error, label,
-    parse_id, parse_revision, root_error,
+    WireError, Workspace, decimal, deploy_error, hex, import_error, io_error, label, parse_id,
+    parse_revision, root_error,
 };
 
 #[cfg(all(test, any(target_os = "linux", windows)))]
@@ -653,7 +655,7 @@ impl Workspace {
             || game_key.unwrap_or(DEFAULT_GAME_KEY).to_owned(),
             |picked| picked.game_key.clone(),
         );
-        let game = game(&game_key)?;
+        let game = self.game(&game_key)?;
         let binding =
             marduk_platform::bind_installation(&selection, game.layout()).map_err(root_error)?;
         let (installation, data) = binding.identities();
@@ -710,7 +712,7 @@ impl Workspace {
         game_key: &str,
         client_roots: &[PathBuf],
     ) -> Result<InstallationScan, WireError> {
-        let game = game(game_key)?;
+        let game = self.game(game_key)?;
         let (admitted, issues) =
             scan_steam_installations(client_roots, game.layout(), game.steam_app_ids());
         // Two installs of one title would otherwise carry identical labels.
@@ -792,7 +794,7 @@ impl Workspace {
         let records = self.journal.installations().map_err(deploy_error)?;
         let mut listed = Vec::with_capacity(records.len());
         for record in records {
-            let game = game(&record.game_key)?;
+            let game = self.game(&record.game_key)?;
             let target = match marduk_platform::reopen_installation(
                 &record.locator,
                 game.layout(),
@@ -879,7 +881,7 @@ impl Workspace {
         }
         self.reconfigure_work_state(installation_id, &selected)?;
 
-        let game = game(&selected.game_key)?;
+        let game = self.game(&selected.game_key)?;
         let (destination, manifest) = match kind {
             ReconfigureKind::Rebind => {
                 let (locator, installation, data) =
@@ -991,7 +993,7 @@ impl Workspace {
             }
         }
         self.reconfigure_work_state(installation_id, &selected)?;
-        let game = game(&plan.game_key)?;
+        let game = self.game(&plan.game_key)?;
 
         let (locator, installation, data, steam) = match &plan.destination {
             ReconfigureTarget::Existing {
@@ -1175,7 +1177,7 @@ impl Workspace {
         })
     }
 
-    fn reconfigure_work_state(
+    pub(crate) fn reconfigure_work_state(
         &mut self,
         installation_id: u64,
         selected: &SelectedInstallation,
@@ -1206,7 +1208,7 @@ impl Workspace {
         }
         // Another catalog's marker owns the live root. Mirror deploy/launch and
         // name that owner; an unavailable recorded root is not a marker read.
-        let game = game(&selected.game_key)?;
+        let game = self.game(&selected.game_key)?;
         if let Ok(binding) = marduk_platform::reopen_installation(
             &selected.locator,
             game.layout(),
@@ -1287,7 +1289,7 @@ impl Workspace {
         selection: Selection,
         selected: &SelectedInstallation,
     ) -> Result<(PathBuf, RootIdentity, RootIdentity), WireError> {
-        let game = game(&selected.game_key)?;
+        let game = self.game(&selected.game_key)?;
         let (locator, installation, data, cli_binding) = match selection {
             Selection::CliPath(path) => {
                 let locator =
@@ -1340,11 +1342,14 @@ impl Workspace {
         Ok(selected)
     }
 
-    fn selection_changed(
+    pub(crate) fn selection_changed(
         &mut self,
         before: Option<&SelectedInstallation>,
         after: &SelectedInstallation,
     ) {
+        // Every selection change invalidates reviewed work bound to the old
+        // selection, including a change away and back to the same row.
+        self.selection_generation = self.selection_generation.wrapping_add(1);
         if before.map(|selected| selected.id) != Some(after.id) {
             self.selections.discard(Purpose::Installation);
             self.selections.discard(Purpose::ConfigInstallation);
@@ -1401,9 +1406,13 @@ impl Workspace {
             expected_revision: revision,
             target,
         };
+        // A data-only definition names its own data root; `Data` inside its
+        // archive is literal, not this project's Bethesda wrapper. A compiled
+        // title keeps the existing layout rules.
+        let data_root = self.selected_definition_data_root()?;
         let prepared = self
             .catalog
-            .prepare_import_mapped(input, plan, map_import)
+            .prepare_import_mapped(input, plan, |entries| map_import(entries, data_root))
             .map_err(import_error)?;
         Ok(prepared_dto(prepared))
     }
@@ -1456,9 +1465,12 @@ impl Workspace {
             expected_revision: revision,
             target: ImportTarget::Replace { member },
         };
+        let data_root = self.selected_definition_data_root()?;
         let prepared = self
             .catalog
-            .prepare_reinstall_mapped(input, plan, expected, map_import)
+            .prepare_reinstall_mapped(input, plan, expected, |entries| {
+                map_import(entries, data_root)
+            })
             .map_err(import_error)?;
         Ok(prepared_dto(prepared))
     }
@@ -1553,7 +1565,10 @@ fn prepared_dto(prepared: PreparedImport) -> Prepared {
 
 /// The game-owned layout rules, expressed as the adapter-neutral mapping the
 /// staging seam consumes.
-fn map_import(entries: &[RelativePath]) -> Result<ImportMapping, ImportError> {
+fn map_import(
+    entries: &[RelativePath],
+    data_root: Option<&str>,
+) -> Result<ImportMapping, ImportError> {
     // A recognized installer format is a separate session route. It never
     // becomes a plain import by falling through the layout mapper.
     if marduk_archive::installers::detect_fomod_marker(entries)
@@ -1565,8 +1580,12 @@ fn map_import(entries: &[RelativePath]) -> Result<ImportMapping, ImportError> {
     {
         return Err(ImportError::UnsupportedInstaller);
     }
-    use marduk_games::features::layout::LayoutError;
-    match marduk_games::features::layout::map_layout(entries) {
+    use marduk_games::features::layout::{LayoutError, map_layout, map_layout_named};
+    let layout = match data_root {
+        Some(data_root) => map_layout_named(entries, data_root),
+        None => map_layout(entries),
+    };
+    match layout {
         Ok(layout) => {
             let mut files = layout.files;
             files.sort_by_key(|file| file.source);

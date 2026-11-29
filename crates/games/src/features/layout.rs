@@ -61,6 +61,17 @@ pub enum LayoutError {
 /// The returned files preserve the admitted source index; mapping never
 /// reorders or drops a file.
 pub fn map_layout(entries: &[RelativePath]) -> Result<MappedLayout, LayoutError> {
+    map_layout_named(entries, "Data")
+}
+
+/// Select one layout relative to a declared data root name.
+///
+/// A data-only definition declares its own data root. `Data` inside such an
+/// archive is an ordinary literal directory, not a wrapper to strip.
+pub fn map_layout_named(
+    entries: &[RelativePath],
+    data_root: &str,
+) -> Result<MappedLayout, LayoutError> {
     if entries.iter().any(|entry| {
         entry
             .as_str()
@@ -75,7 +86,7 @@ pub fn map_layout(entries: &[RelativePath]) -> Result<MappedLayout, LayoutError>
         .map(|entry| entry.as_str().to_owned())
         .collect();
 
-    match data_state(&current) {
+    match data_state(&current, data_root) {
         DataState::All => {
             current = strip_data(&current);
             mapping = LayoutMapping::Data;
@@ -86,10 +97,10 @@ pub fn map_layout(entries: &[RelativePath]) -> Result<MappedLayout, LayoutError>
                 if installs_fomod(&stripped) {
                     return Err(LayoutError::UnsupportedInstaller);
                 }
-                if looks_like_data(&stripped) {
+                if looks_like_data(&stripped, data_root) {
                     current = stripped;
                     mapping = LayoutMapping::Wrapper;
-                    match data_state(&current) {
+                    match data_state(&current, data_root) {
                         DataState::All => {
                             current = strip_data(&current);
                             mapping = LayoutMapping::WrapperData;
@@ -125,14 +136,14 @@ enum DataState {
     None,
 }
 
-fn data_state(entries: &[String]) -> DataState {
+fn data_state(entries: &[String], data_root: &str) -> DataState {
     if entries.is_empty() {
         return DataState::None;
     }
     let mut all = true;
     let mut none = true;
     for entry in entries {
-        if leading(entry).is_some_and(|component| component.eq_ignore_ascii_case("Data")) {
+        if leading(entry).is_some_and(|component| component.eq_ignore_ascii_case(data_root)) {
             none = false;
         } else {
             all = false;
@@ -179,10 +190,10 @@ fn wrapper_candidate(entries: &[String]) -> Option<Vec<String>> {
     Some(stripped)
 }
 
-fn looks_like_data(entries: &[String]) -> bool {
+fn looks_like_data(entries: &[String], data_root: &str) -> bool {
     entries.iter().any(|entry| {
         let component = leading(entry).unwrap_or(entry.as_str());
-        component.eq_ignore_ascii_case("Data")
+        component.eq_ignore_ascii_case(data_root)
             || KNOWN_DATA_DIRECTORIES
                 .iter()
                 .any(|known| component.eq_ignore_ascii_case(known))
