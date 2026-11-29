@@ -2,8 +2,8 @@
 
 use std::ffi::OsStr;
 use std::fs::{self, OpenOptions};
-use std::io::{Read, Write};
-use std::path::{Path, PathBuf};
+use std::io::{self, Read, Write};
+use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -90,6 +90,12 @@ fn token(bytes: &[u8]) -> OpenMwConfigToken {
 }
 
 fn read_document(path: &Path) -> Result<Vec<u8>, ()> {
+    // The no-follow kind check runs before the open: opening a FIFO read-only
+    // blocks until a writer appears, even though it would be refused after.
+    let metadata = fs::symlink_metadata(path).map_err(|_| ())?;
+    if metadata.file_type().is_symlink() || !metadata.is_file() {
+        return Err(());
+    }
     let mut file = effects::open_file(path).map_err(|_| ())?;
     if !file.metadata().map_err(|_| ())?.is_file() {
         return Err(());
@@ -127,6 +133,61 @@ fn managed_counts(bytes: &[u8]) -> OpenMwConfigCounts {
     counts
 }
 
+/// Refuse a parent chain with any link, junction or `..` component. The walk is
+/// component-by-component because `symlink_metadata` only refuses to follow the
+/// final component; each ancestor is checked at its own spelling, without
+/// creating anything.
+fn checked_directory_chain(parent: &Path) -> Result<(), OpenMwConfigError> {
+    let mut walked = PathBuf::new();
+    for component in parent.components() {
+        match component {
+            Component::Prefix(prefix) => walked.push(prefix.as_os_str()),
+            Component::RootDir => {
+                walked.push(component.as_os_str());
+                checked_directory(&walked)?;
+            }
+            Component::Normal(name) => {
+                walked.push(name);
+                checked_directory(&walked)?;
+            }
+            Component::CurDir | Component::ParentDir => {
+                return Err(refused(Code::InvalidPath));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn checked_directory(path: &Path) -> Result<(), OpenMwConfigError> {
+    let metadata = match fs::symlink_metadata(path) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            return Err(refused(Code::TargetUnavailable));
+        }
+        Err(_) => return Err(refused(Code::Io)),
+    };
+    if metadata.file_type().is_symlink() || !metadata.is_dir() {
+        return Err(refused(Code::InvalidPath));
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+        if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return Err(refused(Code::InvalidPath));
+        }
+    }
+    Ok(())
+}
+
+/// The reviewed parent chain identity, after every ancestor component passed
+/// the no-link check.
+fn checked_parent_identity(parent: &Path) -> Result<RootIdentity, OpenMwConfigError> {
+    checked_directory_chain(parent)?;
+    effects::directory_identity(parent).map_err(|_| refused(Code::InvalidPath))
+}
+
 /// The destination is one existing `openmw.cfg` reached through an unlinked
 /// parent chain; the review records its exact bytes and parent identity.
 fn existing_document(destination: &Path) -> Result<(Vec<u8>, RootIdentity), OpenMwConfigError> {
@@ -137,19 +198,7 @@ fn existing_document(destination: &Path) -> Result<(Vec<u8>, RootIdentity), Open
     let Some(parent) = destination.parent() else {
         return Err(refused(Code::InvalidPath));
     };
-    let parent_metadata = match fs::symlink_metadata(parent) {
-        Ok(metadata) => metadata,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            return Err(refused(Code::TargetUnavailable));
-        }
-        Err(_) => return Err(refused(Code::Io)),
-    };
-    if parent_metadata.file_type().is_symlink() || !parent_metadata.is_dir() {
-        return Err(refused(Code::InvalidPath));
-    }
-    // A link anywhere in the chain makes the identity lookup fail.
-    let parent_identity =
-        effects::directory_identity(parent).map_err(|_| refused(Code::InvalidPath))?;
+    let parent_identity = checked_parent_identity(parent)?;
 
     let metadata = match fs::symlink_metadata(destination) {
         Ok(metadata) => metadata,
@@ -176,14 +225,49 @@ fn sibling_nonce() -> u128 {
     nanos ^ (u128::from(std::process::id()) << 64) ^ count
 }
 
-/// Stage the reviewed bytes as one exclusively created, flushed sibling.
-fn stage_sibling(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    let mut file = OpenOptions::new().write(true).create_new(true).open(path)?;
-    let written = file
-        .write_all(bytes)
+#[cfg(unix)]
+fn is_owner_only(file: &fs::File) -> io::Result<bool> {
+    use std::os::unix::fs::PermissionsExt;
+
+    Ok(file.metadata()?.permissions().mode() & 0o077 == 0)
+}
+
+#[cfg(not(unix))]
+fn is_owner_only(_: &fs::File) -> io::Result<bool> {
+    // Win32 has no owner-only creation mode: the object inherits the parent
+    // directory ACL. Narrowing that ACL is not attempted here.
+    Ok(true)
+}
+
+/// Stage the reviewed bytes as one exclusively created, flushed sibling whose
+/// access is no broader than its owner's. A filesystem that ignores the mode is
+/// refused rather than publishing a broader document.
+fn stage_sibling(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+
+        options.mode(0o600);
+    }
+    let mut file = options.open(path)?;
+    let written = is_owner_only(&file)
+        .and_then(|owner_only| {
+            if owner_only {
+                Ok(())
+            } else {
+                Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "staged document grants access beyond its owner",
+                ))
+            }
+        })
+        .and_then(|()| file.write_all(bytes))
         .and_then(|()| file.flush())
         .and_then(|()| file.sync_all());
     if written.is_err() {
+        drop(file);
         let _ = fs::remove_file(path);
     }
     written
@@ -229,6 +313,7 @@ impl Workspace {
 
         // Revalidate the parent chain and its identity before anything is
         // written.
+        checked_directory_chain(&parent).map_err(|_| stale())?;
         let directory = effects::open_directory(&parent).map_err(|_| stale())?;
         let identity = effects::directory_identity(&parent).map_err(|_| stale())?;
         if identity != parent_identity {

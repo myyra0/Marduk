@@ -213,11 +213,13 @@ pub fn render_config(existing: &[u8], plan: &ConfigPlan) -> Result<Vec<u8>, Conf
             }),
         GroundcoverSelection::Inherited(_) => Vec::new(),
     };
-    let inherited_values: Vec<String> = match &plan.groundcover {
+    let inherited_values: Vec<&str> = match &plan.groundcover {
         GroundcoverSelection::Explicit(_) => Vec::new(),
+        // Quotes stay literal: OpenMW does not treat them as syntax here, so a
+        // `groundcover="Old Grass.esp"` value does not name `Old Grass.esp`.
         GroundcoverSelection::Inherited(_) => existing_groundcover
             .iter()
-            .map(|value| clean_groundcover_value(value))
+            .map(|value| value.trim())
             .collect(),
     };
 
@@ -257,7 +259,14 @@ pub fn render_config(existing: &[u8], plan: &ConfigPlan) -> Result<Vec<u8>, Conf
     for path in &plan.data_dirs {
         let path = path.to_str().ok_or(ConfigRenderError::InvalidRequest)?;
         output.extend_from_slice(b"data=\"");
-        output.extend_from_slice(path.as_bytes());
+        // `&` is OpenMW's escape character, so one literal `&` is written as
+        // two. Without this a path containing `&` would be read back escaped.
+        for byte in path.bytes() {
+            if byte == b'&' {
+                output.push(b'&');
+            }
+            output.push(byte);
+        }
         output.extend_from_slice(b"\"\n");
     }
     for name in content {
@@ -306,13 +315,23 @@ fn validate_plan(plan: &ConfigPlan) -> Result<(), ConfigRenderError> {
             return Err(ConfigRenderError::InvalidRequest);
         }
     }
-    let line_breaking =
-        |value: &String| value.bytes().any(|byte| matches!(byte, b'\r' | b'\n' | 0));
-    if plan.enabled_content.iter().any(line_breaking)
+    // A caller-supplied name is one whole name: empty or edge-whitespace
+    // spelling is refused rather than normalized, and it may not add a line.
+    let invalid_name = |name: &String| {
+        name.is_empty()
+            || name.trim() != name
+            || name.bytes().any(|byte| matches!(byte, b'\r' | b'\n' | 0))
+    };
+    let explicit_groundcover = match &plan.groundcover {
+        GroundcoverSelection::Explicit(names) => names.as_slice(),
+        GroundcoverSelection::Inherited(_) => &[],
+    };
+    if plan.enabled_content.iter().any(invalid_name)
+        || explicit_groundcover.iter().any(invalid_name)
         || plan
             .fallback_archives
             .as_ref()
-            .is_some_and(|names| names.iter().any(line_breaking))
+            .is_some_and(|names| names.iter().any(invalid_name))
     {
         return Err(ConfigRenderError::InvalidRequest);
     }
@@ -361,17 +380,6 @@ fn managed_key(line: &str) -> Option<&str> {
 
 fn after_equals(line: &str) -> &str {
     line.split_once('=').map_or("", |(_, value)| value)
-}
-
-/// The comparison form of an inherited `groundcover=` value: surrounding
-/// whitespace removed and one surrounding quote pair stripped.
-fn clean_groundcover_value(value: &str) -> String {
-    let value = value.trim();
-    let value = value
-        .strip_prefix('"')
-        .and_then(|rest| rest.strip_suffix('"'))
-        .unwrap_or(value);
-    value.to_owned()
 }
 
 fn write_line(output: &mut Vec<u8>, key: &str, value: &str) {
@@ -522,6 +530,95 @@ mod tests {
         assert_eq!(
             render_config(b"# \xff", &config_plan()),
             Err(ConfigRenderError::InvalidDocument)
+        );
+    }
+
+    #[test]
+    fn openmw_config_escapes_ampersands_in_data_paths() {
+        #[cfg(windows)]
+        let base = std::path::PathBuf::from(r"C:\mods");
+        #[cfg(not(windows))]
+        let base = std::path::PathBuf::from("/mods");
+        let path = base.join("Mods & Tools");
+        let plan = ConfigPlan {
+            data_dirs: vec![path.clone()],
+            ..config_plan()
+        };
+        let spelling = path.to_str().unwrap();
+        assert_rendered(
+            b"",
+            &plan,
+            format!(
+                "\ndata=\"{}\"\n\
+                 content=Morrowind.esm\ncontent=Tribunal.esm\ncontent=Bloodmoon.esm\n",
+                spelling.replace('&', "&&")
+            )
+            .as_bytes(),
+        );
+        // One literal `&` is written as two; the unescaped spelling would be
+        // read back as an escape sequence by OpenMW.
+        let rendered = String::from_utf8(render_config(b"", &plan).unwrap()).unwrap();
+        assert!(rendered.contains(&format!("data=\"{}\"", spelling.replace('&', "&&"))));
+        assert_ne!(spelling.replace('&', "&&"), spelling);
+        assert!(!rendered.contains(&format!("data=\"{spelling}\"")));
+    }
+
+    #[test]
+    fn openmw_config_refuses_empty_or_padded_caller_names() {
+        let padded = ["", " Padded.esp", "Padded.esp ", "\tPadded.esp"];
+        for name in padded {
+            let plans = [
+                ConfigPlan {
+                    enabled_content: vec![name.into()],
+                    ..config_plan()
+                },
+                ConfigPlan {
+                    groundcover: GroundcoverSelection::Explicit(vec![name.into()]),
+                    ..config_plan()
+                },
+                ConfigPlan {
+                    fallback_archives: Some(vec![name.into()]),
+                    ..config_plan()
+                },
+            ];
+            for plan in plans {
+                assert_eq!(
+                    render_config(b"", &plan),
+                    Err(ConfigRenderError::InvalidRequest),
+                    "{name:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn openmw_config_inherited_groundcover_quotes_stay_literal() {
+        let plan = ConfigPlan {
+            enabled_content: vec!["Old Grass.esp".into()],
+            groundcover: GroundcoverSelection::Inherited(Vec::new()),
+            ..config_plan()
+        };
+        // The quoted inherited value is not the plugin name, so the ordinary
+        // content line survives; an unquoted spelling still suppresses it
+        // case-insensitively.
+        assert_rendered(
+            b"groundcover=\"Old Grass.esp\"\n",
+            &plan,
+            b"\n\
+              content=Morrowind.esm\n\
+              content=Tribunal.esm\n\
+              content=Bloodmoon.esm\n\
+              content=Old Grass.esp\n\
+              groundcover=\"Old Grass.esp\"\n",
+        );
+        assert_rendered(
+            b"groundcover=old grass.ESP\n",
+            &plan,
+            b"\n\
+              content=Morrowind.esm\n\
+              content=Tribunal.esm\n\
+              content=Bloodmoon.esm\n\
+              groundcover=old grass.ESP\n",
         );
     }
 
