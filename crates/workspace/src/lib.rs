@@ -318,6 +318,7 @@ pub struct Workspace {
     tool_plans: std::collections::BTreeMap<u64, tools::ToolRunPlan>,
     /// Reviewed local wizard installs, keyed by plan. A preview writes none.
     wizard_plans: std::collections::BTreeMap<u64, wizards::LocalWizardRunPlan>,
+    wizard_recovery_error: Option<WireError>,
     /// The one current installation reconfiguration review, if any.
     reconfigure_plan: Option<installations::ReconfigurePlan>,
     file_plan: Option<file_index::FileEditPlan>,
@@ -365,6 +366,7 @@ impl Workspace {
             output_plan: None,
             tool_plans: std::collections::BTreeMap::new(),
             wizard_plans: std::collections::BTreeMap::new(),
+            wizard_recovery_error: None,
             reconfigure_plan: None,
             file_plan: None,
             content_plan: None,
@@ -391,6 +393,7 @@ impl Workspace {
             .recover_save_changes()
             .err()
             .map(saves::save_error);
+        workspace.wizard_recovery_error = workspace.recover_local_wizards().err();
         Ok(workspace)
     }
 

@@ -38,6 +38,8 @@ pub(crate) struct ProofHooks {
     /// before the directory sync and destination reread, so the witness observes
     /// that the just-created target is recorded and undone too.
     pub(crate) wizard_post_publish_failure: Option<u32>,
+    /// Simulate a process cut after this one-based successful publication.
+    pub(crate) wizard_crash_after: Option<u32>,
     /// The launch target the proof lane selects instead of the game definition.
     pub(crate) game_target: Option<GameTarget>,
     /// Explicit Steam client roots and evidence for the proof lane.
@@ -60,6 +62,7 @@ impl Default for ProofHooks {
             folder_opens: None,
             wizard_effect_failure: None,
             wizard_post_publish_failure: None,
+            wizard_crash_after: None,
             game_target: None,
             steam_clients: None,
             steam_probe: None,
@@ -196,6 +199,11 @@ impl Proof<'_> {
     /// every earlier effect.
     pub fn fail_wizard_post_publish(&mut self, ordinal: u32) {
         self.workspace.proof.wizard_post_publish_failure = Some(ordinal);
+    }
+
+    /// Return an I/O error after this one-based successful publication without undo or cleanup.
+    pub fn crash_wizard_after(&mut self, ordinal: u32) {
+        self.workspace.proof.wizard_crash_after = Some(ordinal);
     }
 
     /// Select the launch target for a synthetic fixture. Production always uses

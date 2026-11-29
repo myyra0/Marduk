@@ -175,6 +175,10 @@ struct PublishedEffect {
 }
 
 impl Workspace {
+    pub(crate) fn recover_local_wizards(&self) -> Result<(), WireError> {
+        Ok(())
+    }
+
     pub(crate) fn local_wizard_preview(
         &mut self,
         args: LocalWizardPreviewArgs,
@@ -518,6 +522,10 @@ impl Workspace {
             };
             if let Err(error) = result {
                 return Err(rollback(&staging_root, &published, error));
+            }
+            if self.proof.wizard_crash_after == Some(ordinal) {
+                self.proof.wizard_crash_after = None;
+                return Err(WireError::new(Code::Io));
             }
             files.push(stored.plan.files[*index].clone());
         }
