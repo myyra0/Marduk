@@ -184,6 +184,11 @@ pub fn classify_member(
             format!("reframework/autorun/{first}"),
             MemberRole::Framework,
         )
+    } else if root_level && ends_with_ascii(first, ".patch_metadata.json") {
+        if policy.pak_mode != PakMode::FrameworkDirectory {
+            return None;
+        }
+        (format!("pak_mods/{first}"), MemberRole::PakMetadata)
     } else if root_level && ends_with_ascii(first, ".json") && policy.loose_quest_json {
         (format!("reframework/quests/{first}"), MemberRole::Framework)
     } else if !root_level && same_ascii(first, "quests") && policy.loose_quest_json {
@@ -209,7 +214,10 @@ pub fn classify_member(
         if ends_with_ascii(name, ".patch_metadata.json") {
             (relative.to_owned(), MemberRole::PakMetadata)
         } else if ends_with_ascii(name, ".pak") {
-            (relative.to_owned(), MemberRole::FrameworkPak)
+            let mut destination = relative.to_owned();
+            destination.truncate(destination.len() - name.len());
+            destination.push_str(&pak_name(name));
+            (destination, MemberRole::FrameworkPak)
         } else {
             return None;
         }

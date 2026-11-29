@@ -730,3 +730,26 @@ fn save_and_config_candidates_keep_install_account_and_framework_roots_separate(
         None
     );
 }
+
+#[test]
+fn root_pak_metadata_follows_the_pak_route_not_the_quest_route() {
+    let source = "Body.patch_metadata.json";
+    assert_eq!(
+        classify_member(&WILDS, None, &rel(source)),
+        Some(placement(
+            source,
+            "pak_mods/Body.patch_metadata.json",
+            MemberRole::PakMetadata
+        ))
+    );
+    assert_eq!(classify_member(&RISE, None, &rel(source)), None);
+    assert_eq!(classify_member(&VILLAGE, None, &rel(source)), None);
+}
+
+#[test]
+fn nested_pak_destination_takes_the_route_suffix_spelling() {
+    let got =
+        classify_member(&WILDS, None, &rel("pak_mods/Foo.PAK")).expect("nested PAK is placed");
+    assert_eq!(got.role, MemberRole::FrameworkPak);
+    assert_eq!(got.path.as_str(), "pak_mods/Foo.pak");
+}
