@@ -559,34 +559,38 @@ function PluginsPanel({ data }: { data: WorkspaceData }) {
           >
             <Icon name="folder" size={12} />
           </button>
-          <button
-            type="button"
-            className="btn btn--icon btn--ghost"
-            aria-label="Refresh plugins"
-            onClick={() => {
-              void mutate(() => api.load());
-            }}
-          >
-            <Icon name="refresh" size={12} />
-          </button>
-          <button
-            type="button"
-            className="btn btn--icon btn--ghost"
-            aria-label="Move plugin up"
-            disabled={!canMove(-1)}
-            onClick={() => move(-1)}
-          >
-            <Icon name="arrow-up" size={12} />
-          </button>
-          <button
-            type="button"
-            className="btn btn--icon btn--ghost"
-            aria-label="Move plugin down"
-            disabled={!canMove(1)}
-            onClick={() => move(1)}
-          >
-            <Icon name="arrow-down" size={12} />
-          </button>
+          {data.pluginError === null && (
+            <>
+              <button
+                type="button"
+                className="btn btn--icon btn--ghost"
+                aria-label="Refresh plugins"
+                onClick={() => {
+                  void mutate(() => api.load());
+                }}
+              >
+                <Icon name="refresh" size={12} />
+              </button>
+              <button
+                type="button"
+                className="btn btn--icon btn--ghost"
+                aria-label="Move plugin up"
+                disabled={!canMove(-1)}
+                onClick={() => move(-1)}
+              >
+                <Icon name="arrow-up" size={12} />
+              </button>
+              <button
+                type="button"
+                className="btn btn--icon btn--ghost"
+                aria-label="Move plugin down"
+                disabled={!canMove(1)}
+                onClick={() => move(1)}
+              >
+                <Icon name="arrow-down" size={12} />
+              </button>
+            </>
+          )}
         </div>
       </div>
 

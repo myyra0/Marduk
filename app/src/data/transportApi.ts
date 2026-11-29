@@ -130,6 +130,9 @@ function unsupported(domain: string): never {
   );
 }
 
+const CONTENT_LIST_PLUGIN_MESSAGE =
+  'This title uses a content-list plugin format; plugin rows are unavailable in this window.';
+
 export type ProjectionInput = {
   status: WorkspaceStatus;
   installations: ListedInstallation[];
@@ -454,23 +457,43 @@ export function createTransportApi(transport: WorkspaceTransport): TransportWork
     }
     // Plugin rows are an additional projection: an unavailable settings route
     // or a failed read degrades to no rows and a visible reason instead of
-    // failing the workspace.
+    // failing the workspace. Only a plugins.txt title has a plugin_view route;
+    // a declared content-list pane must say so instead of calling it.
     let pluginView: PluginView | null = null;
     let pluginError: string | null = null;
     const selectedProfileId = status.profile?.id;
-    if (installationId !== undefined && selectedProfileId !== undefined) {
+    const listed = installations.find((entry) => entry.id === installationId);
+    let pluginKind: string | null = null;
+    const readGames = transport.games;
+    if (listed !== undefined && readGames !== undefined) {
       try {
-        const outcome = await transport.pluginView(installationId, selectedProfileId);
-        if (outcome.ok) {
-          pluginView = outcome.result;
-        } else {
-          pluginError = describeBlocker(outcome.error);
+        const catalogue = await readGames();
+        if (catalogue.ok) {
+          pluginKind = catalogue.result.find((game) => game.key === listed.gameKey)?.plugin ?? null;
         }
-      } catch (error) {
-        pluginError =
-          error instanceof Error && error.message.length > 0
-            ? error.message
-            : 'The plugin view could not be read.';
+      } catch {
+        pluginKind = null;
+      }
+    }
+    if (installationId !== undefined && selectedProfileId !== undefined) {
+      if (pluginKind === 'plugins_txt') {
+        try {
+          const outcome = await transport.pluginView(installationId, selectedProfileId);
+          if (outcome.ok) {
+            pluginView = outcome.result;
+          } else {
+            pluginError = describeBlocker(outcome.error);
+          }
+        } catch (error) {
+          pluginError =
+            error instanceof Error && error.message.length > 0
+              ? error.message
+              : 'The plugin view could not be read.';
+        }
+      } else if (pluginKind === 'content_list') {
+        pluginError = CONTENT_LIST_PLUGIN_MESSAGE;
+      } else {
+        pluginError = 'The plugin format could not be read; plugin rows are unavailable.';
       }
     } else {
       // With no selected profile the plugin tab must say why it is empty, not

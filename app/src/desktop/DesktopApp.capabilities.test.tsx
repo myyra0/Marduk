@@ -26,11 +26,15 @@ async function workspace(installation: typeof files, {
 } = {}) {
   const user = userEvent.setup();
   const base = fixtureStatus();
+  const saveReads: unknown[] = [];
   let selected = installation;
   let configLabel = 'current-player.cfg';
   const status = () => ({
     ...base,
     pending: null,
+    // The config-only fixture has no deployment to restore; a title that only
+    // writes config never produces one.
+    activeGenerationId: selected.id === config.id ? null : base.activeGenerationId,
     installation: { id: selected.id, label: selected.label },
     profile: { ...base.profile!, installationId: selected.id },
   });
@@ -68,6 +72,10 @@ async function workspace(installation: typeof files, {
   });
   const stub = createStubTransport({
     ...native.transport,
+    async saveLocations(scope) {
+      saveReads.push(scope);
+      return ok({ locations: [] });
+    },
     async status() { return ok(status()); },
     async listInstallations() {
       return ok([files, installation.id === config.id ? installation : config].map((entry) => ({
@@ -88,7 +96,7 @@ async function workspace(installation: typeof files, {
     return within(screen.getByRole('group', { name: `${selected.label} installation` }));
   };
   const calls = () => native.calls.filter(([command]) => command !== 'games' && command !== 'game_config_status');
-  return { user, tools, paths, calls, stub };
+  return { user, tools, paths, calls, stub, saveReads };
 }
 
 const detail = () => within(screen.getByRole('tablist', { name: 'Detail views' }));
@@ -115,12 +123,16 @@ describe('generic desktop capability cutover', () => {
   });
 
   it('serves content-list Plugins, Archives and Play but omits unsupported Saves and file Deploy', async () => {
-    const { user, tools, paths } = await workspace(config);
+    const { user, tools, paths, stub } = await workspace(config);
     expect(detail().getByRole('tab', { name: 'Plugins' })).toBeEnabled();
     expect(detail().getByRole('tab', { name: 'Archives' })).toBeEnabled();
     expect.soft(detail().queryByRole('tab', { name: 'Saves' })).not.toBeInTheDocument();
     expect.soft(screen.queryByRole('button', { name: 'Saves' })).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Play' })).toBeEnabled();
+    await user.click(detail().getByRole('tab', { name: 'Plugins' }));
+    expect(screen.getByText(/content-list plugin format/i)).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Refresh plugins' })).not.toBeInTheDocument();
+    expect(stub.calls.some(({ command }) => command === 'plugin_view')).toBe(false);
     await tools();
     expect(screen.getByRole('menuitem', { name: 'Launch game' })).toBeEnabled();
     expect.soft(screen.queryByRole('menuitem', { name: 'Deploy' })).not.toBeInTheDocument();
@@ -131,7 +143,7 @@ describe('generic desktop capability cutover', () => {
   });
 
   it('guards keyboard routes and gives a reason for absent actions', async () => {
-    const { user, stub } = await workspace(config);
+    const { user, tools, stub } = await workspace(config);
     await user.keyboard('{Control>}5{/Control}');
     expect.soft(screen.queryByRole('heading', { name: 'Saves' })).not.toBeInTheDocument();
     expect.soft(stub.calls.some(({ command }) => command === 'save_locations' || command === 'save_entries')).toBe(false);
@@ -141,6 +153,13 @@ describe('generic desktop capability cutover', () => {
     expect.soft(deployReview()).not.toBeInTheDocument();
     expect(screen.queryByText(/(?:file deploy|deploy.*files).*(?:not supported|not available)|config.*instead/i))
       .toBeInTheDocument();
+    await tools();
+    expect.soft(screen.queryByRole('menuitem', { name: 'Restore deployment' })).not.toBeInTheDocument();
+    await user.keyboard('{Escape}');
+    await user.keyboard('{Control>}{Shift>}d{/Shift}{/Control}');
+    expect.soft(screen.queryByRole('dialog', { name: 'Restore deployment' })).not.toBeInTheDocument();
+    expect(screen.getByText(/restore.*no deployment is recorded/i)).toBeInTheDocument();
+    expect(stub.calls.some(({ command }) => command === 'restore')).toBe(false);
   });
 
   it('routes menu and keyboard Play into the same reviewed external launch without applying it', async () => {
@@ -170,13 +189,18 @@ describe('generic desktop capability cutover', () => {
     expect(screen.queryByRole('menuitem', { name: 'Launch game' })).not.toBeInTheDocument();
   });
 
-  it('does not keep a stale Saves pane selected after switching from files to config', async () => {
-    const { user } = await workspace(files);
+  it('does not keep a stale Saves pane or screen after switching from files to config', async () => {
+    const { user, saveReads } = await workspace(files);
     await user.click(detail().getByRole('tab', { name: 'Saves' }));
+    await user.click(screen.getByRole('button', { name: 'Saves' }));
+    await waitFor(() => expect(saveReads).toHaveLength(1));
     await user.click(screen.getByRole('button', { name: 'Game installation' }));
     await user.click(screen.getByRole('menuitem', { name: /External installation/ }));
     await waitFor(() => expect(screen.getByRole('button', { name: 'Game installation' })).toHaveTextContent(config.label));
     expect.soft(screen.queryByRole('heading', { name: 'Saves' })).not.toBeInTheDocument();
+    expect(screen.getByRole('listbox', { name: /mods, low priority to high priority/i })).toBeInTheDocument();
+    // Unmounting the screen must not start another location read for the new title.
+    expect(saveReads).toHaveLength(1);
     const selectedTab = detail().queryByRole('tab', { selected: true });
     expect(selectedTab).toBeInTheDocument();
     expect(screen.getByRole('tabpanel')).toHaveAttribute('aria-labelledby', selectedTab?.id);
@@ -201,9 +225,20 @@ describe('generic desktop capability cutover', () => {
     await user.click(action!);
     await waitFor(() => expect(bindReview()).toBeInTheDocument());
     await user.click(within(bindReview()!).getByRole('button', { name: 'Apply' }));
+    const settings = screen.getByRole('dialog', { name: 'Settings' });
+    expect(screen.getByRole('button', { name: 'Close' })).toBeDisabled();
+    expect(within(settings).getByRole('tab', { name: 'Appearance' })).toBeDisabled();
+    expect(within(settings).getByRole('tab', { name: 'Paths' })).toHaveAttribute('aria-selected', 'true');
+    const changeLocation = installation.getByRole('button', { name: 'Change location' });
+    const setup = screen.getByRole('button', { name: 'Set up another game' });
+    expect(changeLocation).toBeDisabled();
+    expect(setup).toBeDisabled();
+    await user.click(changeLocation);
+    await user.click(setup);
     await user.keyboard('{Escape}');
     expect(screen.getByRole('dialog', { name: 'Settings' })).toBeInTheDocument();
     expect(installation.queryByText(/current-player\.cfg/)).toBeInTheDocument();
+    expect(within(bindReview()!).getByText(picker.label)).toBeInTheDocument();
     expect(calls()).toEqual([['pick_game_config'], bindPreview, ['pick_game_config'], bindPreview, bindApply]);
     await act(async () => pending.resolve(ok(null)));
     await waitFor(() => expect(bindReview()).not.toBeInTheDocument());

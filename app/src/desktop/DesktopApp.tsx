@@ -62,6 +62,12 @@ function deployRefusal(title: string | undefined, kind: GameCapabilities['deploy
     : `File deploy is not supported for ${title}; nothing was changed.`;
 }
 
+function restoreRefusal(title: string | undefined): string {
+  return title === undefined
+    ? 'Restore is not available for this installation; no deployment is recorded.'
+    : `Restore is not available for ${title}; no deployment is recorded.`;
+}
+
 export function DesktopApp({ api }: { api: WorkspaceApi }) {
   return (
     <WorkspaceProvider api={api}>
@@ -132,6 +138,10 @@ function DesktopShell() {
     [capability, installation?.targetAvailability],
   );
   const tabs = useMemo(() => visibleDetailTabs(actionState), [actionState]);
+  const savesServed = actionState?.saves != null;
+  // A recorded active deployment is the only thing Restore can undo; the
+  // capability alone does not prove one exists.
+  const restoreServed = data?.lastDeployedAt != null;
   // A pane the current title does not serve is closed during render, so a
   // switch can never leave the previous title's pane selected.
   const activeTab = tabs.some((entry) => entry.id === tab) ? tab : 'conflicts';
@@ -141,6 +151,14 @@ function DesktopShell() {
       setTab(activeTab);
     }
   }, [activeTab, tab]);
+
+  // The toolbar Saves screen outlives the detail pane; leave it when the
+  // selected title stops serving saves so it cannot keep reading old scopes.
+  useEffect(() => {
+    if (view === 'saves' && !savesServed) {
+      setView('workspace');
+    }
+  }, [savesServed, view]);
 
   useEffect(() => {
     setSelectedIds((current) => current.filter((id) => rows.some((row) => row.mod.id === id)));
@@ -435,6 +453,10 @@ function DesktopShell() {
       } else if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'd') {
         event.preventDefault();
         if (event.shiftKey) {
+          if (!restoreServed) {
+            toast(restoreRefusal(capability?.displayName), 'error');
+            return;
+          }
           restore();
         } else {
           deploy();
@@ -483,6 +505,7 @@ function DesktopShell() {
     play,
     playReview,
     restore,
+    restoreServed,
     selectedIds,
     settingsSection,
     tabs,
@@ -525,7 +548,8 @@ function DesktopShell() {
   const served: ServedActions = {
     deploy: capability?.deploy === 'files',
     play: actionState?.play != null,
-    saves: actionState?.saves != null,
+    saves: savesServed,
+    restore: restoreServed,
   };
   return (
     <div className="app">
@@ -573,7 +597,7 @@ function DesktopShell() {
             {view === 'browse' && <BrowseScreen data={data} />}
             {view === 'collections' && <CollectionsScreen data={data} />}
             {view === 'profiles' && <ProfilesScreen data={data} />}
-            {view === 'saves' && <SavesScreen data={data} />}
+            {view === 'saves' && savesServed && <SavesScreen data={data} />}
             {view === 'overwrite' && <OverwriteScreen data={data} onNavigate={navigate} />}
         </>
       </div>

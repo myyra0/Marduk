@@ -209,8 +209,9 @@ export function SettingsDialog({
 
   function close() {
     // A binding review owns the dialog until it is applied or cancelled, so
-    // Escape cannot dismiss the Settings sheet mid-write.
-    if (bindReview !== null) {
+    // Escape cannot dismiss the Settings sheet mid-write. The busy check is
+    // direct because switching sections clears the review while Apply settles.
+    if (bindReview !== null || bindBusy) {
       return;
     }
     void mutate(() => api.saveSettings(draft));
@@ -442,6 +443,7 @@ export function SettingsDialog({
       wide
       label="Settings"
       closeText="Close"
+      closeDisabled={bindBusy}
       footer={undefined}
     >
       <div className="settings-modal">
@@ -453,6 +455,7 @@ export function SettingsDialog({
               role="tab"
               aria-selected={section === entry.id}
               className="tab"
+              disabled={bindBusy}
               onClick={() => setSection(entry.id)}
             >
               {entry.label}
@@ -877,6 +880,7 @@ export function SettingsDialog({
                     <button
                       type="button"
                       className="btn btn--sm"
+                      disabled={bindBusy}
                       onClick={() => saveThen(() => onReconfigure(listed.id))}
                     >
                       Change location
@@ -929,7 +933,12 @@ export function SettingsDialog({
                     </div>
                   </section>
                 )}
-                <button type="button" className="btn" onClick={() => saveThen(onSetup)}>
+                <button
+                  type="button"
+                  className="btn"
+                  disabled={bindBusy}
+                  onClick={() => saveThen(onSetup)}
+                >
                   Set up another game
                 </button>
               </Fieldset>

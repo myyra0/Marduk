@@ -38,6 +38,7 @@ export type ServedActions = {
   deploy: boolean;
   play: boolean;
   saves: boolean;
+  restore: boolean;
 };
 
 type Props = {
@@ -236,7 +237,9 @@ export function TopBar({ data, actions, served, search, onSearch, selectedCount 
                     Deploy
                   </MenuItem>
                 )}
-                <MenuItem onClick={() => run(actions.restore)}>Restore deployment</MenuItem>
+                {served.restore && (
+                  <MenuItem onClick={() => run(actions.restore)}>Restore deployment</MenuItem>
+                )}
                 {served.play && (
                   <MenuItem disabled={launchBlocked} onClick={() => run(actions.play)}>
                     Launch game
