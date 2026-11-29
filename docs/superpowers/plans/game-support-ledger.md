@@ -10,17 +10,17 @@ Progress and rulings only. Proof lives in the frozen tests, contracts and
 | P3 — Checked layout, marker and Steam identity | Accepted (`b197f6c`) | Install/Child/Alternatives layout, scoped marker groups, multi-AppID scan/dedupe, schema v18 AppID persistence with v17 backfill, same-pair conflict refusal; Sol final no blockers. Windows runtime unverified. |
 | P4 — Catalogue and generic onboarding surface | Accepted (`05d5b47`) | Stateless `games` command, generated wire enums/fixtures, strict TS parser, pure action state, title-scoped scan/picker/setup with cross-title refusal. |
 | P5 — Catalogue onboarding and reviewed Play | Accepted (`7f11e56`) | Catalogue onboarding (Steam/manual, config step only when needed), one setup review, fail-closed Play, one combined external-play apply that validates both reviews before writing, duplicate Steam labels, partial-bind dead end closed. |
+| P10 — Selected data-only definitions | Accepted (`fe5ba7f`) | Exact source/key/digest pin, data-only capability mapping, collision/drift refusal, reviewed switching, nested paths, candidate identity binding; 23 witnesses. Descriptor cache never evicts (accepted limitation). |
 | P9 — Optional sockets and dispatch guard | Accepted (`fd62632`) | Independent gates for plugins/saves/archives/tools/installers; Skyrim policy behind games adapters; guard scans Rust/TS/Tauri/CLI/archive with exact exemptions and a negative fixture. |
 | P8 — Journaled config write and Restore | Accepted (`4367370`) | Durable pre-publication record, schema v20, open reconciliation, atomic Restore exchange, drift/unproven refusal, rebind guard, FIFO nonblock; P8 11, safety 8. Windows runtime unverified. |
 | P7 — Generic config and external-launch lanes | Accepted (`1b0af4d`) | `config_deploy`/`external_launch` capability dispatch; OpenMW format/argv in `games/features/openmw`; OpenMW-named workspace modules removed; architectural + behaviour oracles green. |
 | P6 — Generic desktop cutover | Accepted (`cd220ef`) | OpenMW Settings tab/commands removed; capability-driven tabs/menu/keyboard, Paths config rebinding, save/restore/content-list edge cases, inert shell and shared modal Escape. Accepted residual: toasts paint under the modal backdrop. |
 
-## P7–P10 (Stage 4) — reusable lanes
+## P11–P18 (Stage 5) — family features
 
-Next: extract `config_deploy` and `external_launch`, move OpenMW format/argv
-into `games/features/openmw`, add journaled config publication/Restore, make
-optional sockets capability-dispatched with a real production guard, and route
-local/cached definitions through the same authority.
+Generic layer complete. Next, research and implement family feature modules in
+order, each with a `docs/research/` record from legacy + web and an
+implementation witness, before any catalogue batch.
 
 ## P1 findings carried forward
 
