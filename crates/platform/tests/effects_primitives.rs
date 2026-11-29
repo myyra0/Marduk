@@ -149,6 +149,86 @@ fn remove_attribute_write_denial(path: &Path) {
     );
 }
 
+/// Deny `FILE_EXECUTE` to Everyone on `path`. Returns false when this
+/// environment cannot enforce the denial, so a witness skips rather than
+/// asserting on a token that still holds the right.
+#[cfg(windows)]
+fn deny_execute(path: &Path) -> bool {
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::process::Command;
+    use windows_sys::Win32::Storage::FileSystem::FILE_EXECUTE;
+
+    let acl = |arguments: &[&str]| {
+        Command::new("icacls")
+            .arg(path)
+            .args(arguments)
+            .status()
+            .is_ok_and(|status| status.success())
+    };
+    if !acl(&["/deny", "*S-1-1-0:(X)"]) {
+        return false;
+    }
+    if std::fs::OpenOptions::new()
+        .access_mode(FILE_EXECUTE)
+        .open(path)
+        .is_ok()
+    {
+        assert!(acl(&["/remove:d", "*S-1-1-0"]));
+        return false;
+    }
+    true
+}
+
+#[cfg(windows)]
+fn remove_execute_denial(path: &Path) {
+    use std::process::Command;
+
+    assert!(
+        Command::new("icacls")
+            .arg(path)
+            .args(["/remove:d", "*S-1-1-0"])
+            .status()
+            .is_ok_and(|status| status.success()),
+        "could not remove the execute denial"
+    );
+}
+
+/// Execute is an ACL right, not a file attribute: a readable `.exe` whose ACL
+/// withholds execute must be refused at review, and the check must not keep a
+/// handle open on the file.
+#[cfg(windows)]
+#[test]
+fn native_program_needs_execute_access_not_only_the_exe_suffix() {
+    use marduk_platform::external::native_program_executable;
+
+    let directory = tempfile::tempdir().unwrap();
+    let program = directory.path().join("openmw.exe");
+    fs::write(&program, STAGED).unwrap();
+    assert!(native_program_executable(&program).unwrap());
+    // A kept handle would outlive the check and block this removal.
+    fs::remove_file(&program).expect("the review handle must be closed");
+
+    fs::write(&program, STAGED).unwrap();
+    let plain = directory.path().join("openmw.dat");
+    fs::write(&plain, STAGED).unwrap();
+    assert!(
+        !native_program_executable(&plain).unwrap(),
+        "the native program form is still the .exe suffix"
+    );
+
+    if !deny_execute(&program) {
+        eprintln!("skipped: this environment cannot deny FILE_EXECUTE");
+        return;
+    }
+    assert!(
+        !native_program_executable(&program).unwrap(),
+        "a readable program without execute access is not executable"
+    );
+
+    remove_execute_denial(&program);
+    assert!(native_program_executable(&program).unwrap());
+}
+
 /// A target that denies attribute writes must fail the exchange before either
 /// name moves. The read handle still works, so a preview can admit the file;
 /// only the timestamp authority is withheld.

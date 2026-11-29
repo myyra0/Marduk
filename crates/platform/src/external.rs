@@ -25,8 +25,9 @@ use marduk_core::root_identity::RootError;
 ///
 /// Linux asks the kernel with `faccessat2(AT_EACCESS, X_OK)`, so an execute bit
 /// that belongs only to another user, group or ACL entry does not count.
-/// Windows has one native program form, so the name must end in `.exe`. This is
-/// the review check; the start itself still asks the operating system.
+/// Windows has one native program form, so the name must end in `.exe` and the
+/// exact path must open with execute access. This is the review check; the start
+/// itself still asks the operating system.
 pub fn native_program_executable(path: &Path) -> Result<bool, RootError> {
     #[cfg(target_os = "linux")]
     {
@@ -34,7 +35,7 @@ pub fn native_program_executable(path: &Path) -> Result<bool, RootError> {
     }
     #[cfg(windows)]
     {
-        Ok(windows::native_executable(path))
+        windows::native_executable(path)
     }
     #[cfg(not(any(target_os = "linux", windows)))]
     {
@@ -338,14 +339,57 @@ mod windows {
     use std::path::Path;
 
     use marduk_core::root_identity::RootError;
-    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::Foundation::{
+        CloseHandle, ERROR_ACCESS_DENIED, ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND, GetLastError,
+        INVALID_HANDLE_VALUE,
+    };
+    use windows_sys::Win32::Storage::FileSystem::{
+        CreateFileW, FILE_EXECUTE, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ,
+        FILE_SHARE_WRITE, OPEN_EXISTING,
+    };
     use windows_sys::Win32::System::Threading::{
         CreateProcessW, PROCESS_INFORMATION, STARTUPINFOW,
     };
 
-    pub(super) fn native_executable(path: &Path) -> bool {
-        path.extension()
+    /// Execute is an access right in the NTFS ACL, not a file attribute: a
+    /// readable program with execute denied otherwise passes a suffix check and
+    /// fails only at `CreateProcessW`.
+    const EXECUTE_ACCESS: u32 = FILE_EXECUTE | FILE_READ_ATTRIBUTES;
+    // The check must not take the file away from an ordinary read or save.
+    const EXECUTE_SHARE: u32 = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
+
+    /// Whether the effective token may start the exact `path` as a native
+    /// program. The suffix is the native program form and the open asks the ACL
+    /// for execute access; the handle is closed before returning.
+    pub(super) fn native_executable(path: &Path) -> Result<bool, RootError> {
+        if !path
+            .extension()
             .is_some_and(|extension| extension.eq_ignore_ascii_case("exe"))
+        {
+            return Ok(false);
+        }
+        let application = wide_null(path.as_os_str())?;
+        let handle = unsafe {
+            CreateFileW(
+                application.as_ptr(),
+                EXECUTE_ACCESS,
+                EXECUTE_SHARE,
+                std::ptr::null(),
+                OPEN_EXISTING,
+                0,
+                std::ptr::null_mut(),
+            )
+        };
+        if handle == INVALID_HANDLE_VALUE {
+            return match unsafe { GetLastError() } {
+                // A path that vanished after the caller's metadata check or a
+                // token without execute is "not executable", not a native fault.
+                ERROR_ACCESS_DENIED | ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND => Ok(false),
+                _ => Err(RootError::Io),
+            };
+        }
+        unsafe { CloseHandle(handle) };
+        Ok(true)
     }
 
     pub(super) fn spawn(
