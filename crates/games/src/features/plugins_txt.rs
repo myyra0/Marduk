@@ -196,18 +196,46 @@ pub fn parse_plugins_txt(bytes: &[u8]) -> Result<LivePlugins, PluginError> {
     Ok(LivePlugins { entries, ignored })
 }
 
-/// The implicit set: the five base masters plus every non-empty `Skyrim.ccc`
-/// line, case-insensitively deduplicated with the first spelling kept.
-pub fn implicit_plugins(ccc: &[u8]) -> Result<Vec<String>, PluginError> {
-    let ccc = ccc.strip_prefix(b"\xef\xbb\xbf".as_slice()).unwrap_or(ccc);
-    let text = std::str::from_utf8(ccc).map_err(|_| PluginError::UnsupportedTarget)?;
+/// Parse a classic active-only `plugins.txt`. UTF-8 is tried first, then
+/// CP1252; every non-comment line is active and a leading `*` is not syntax.
+pub fn parse_active_plugins_txt(bytes: &[u8]) -> Result<LivePlugins, PluginError> {
+    let bytes = bytes
+        .strip_prefix(b"\xef\xbb\xbf".as_slice())
+        .unwrap_or(bytes);
+    let text = match std::str::from_utf8(bytes) {
+        Ok(text) => text.to_owned(),
+        Err(_) => decode_cp1252(bytes)?,
+    };
+    let mut entries = Vec::new();
+    let mut ignored = Vec::new();
+    for line in text.lines() {
+        let raw = line.trim();
+        if raw.is_empty() {
+            continue;
+        }
+        if raw.starts_with('#') {
+            ignored.push(raw.to_owned());
+            continue;
+        }
+        validate_plugin_name(raw)?;
+        entries.push(LiveEntry {
+            name: raw.to_owned(),
+            enabled: true,
+        });
+    }
+    Ok(LivePlugins { entries, ignored })
+}
+
+/// Parse a CCC manifest: one name per line, comments and blanks ignored,
+/// case-insensitively deduplicated with the first spelling kept. No title base
+/// masters are implied.
+pub fn parse_ccc_manifest(bytes: &[u8]) -> Result<Vec<String>, PluginError> {
+    let bytes = bytes
+        .strip_prefix(b"\xef\xbb\xbf".as_slice())
+        .unwrap_or(bytes);
+    let text = std::str::from_utf8(bytes).map_err(|_| PluginError::UnsupportedTarget)?;
     let mut names = Vec::new();
     let mut seen = BTreeSet::new();
-    for name in BASE_MASTERS {
-        if seen.insert(name.to_ascii_lowercase()) {
-            names.push(name.to_owned());
-        }
-    }
     for line in text.lines() {
         let line = line.trim_end_matches('\r').trim();
         if line.is_empty() || line.starts_with('#') {
@@ -221,19 +249,47 @@ pub fn implicit_plugins(ccc: &[u8]) -> Result<Vec<String>, PluginError> {
     Ok(names)
 }
 
+/// The implicit set: the five base masters plus every non-empty `Skyrim.ccc`
+/// line, case-insensitively deduplicated with the first spelling kept.
+pub fn implicit_plugins(ccc: &[u8]) -> Result<Vec<String>, PluginError> {
+    let mut names = Vec::new();
+    let mut seen = BTreeSet::new();
+    for name in BASE_MASTERS {
+        if seen.insert(name.to_ascii_lowercase()) {
+            names.push(name.to_owned());
+        }
+    }
+    for name in parse_ccc_manifest(ccc)? {
+        if seen.insert(name.to_ascii_lowercase()) {
+            names.push(name);
+        }
+    }
+    Ok(names)
+}
+
 /// Read the TES4 header flag word and `MAST` subrecords.
 pub fn read_plugin_facts(bytes: &[u8]) -> Result<PluginFacts, PluginError> {
-    if bytes.len() < 24 || &bytes[0..4] != b"TES4" {
+    read_tes4_facts(bytes, 24)
+}
+
+/// Read a classic TES4 record header, whose form-version word is absent, and
+/// its `MAST` subrecords.
+pub fn read_classic_plugin_facts(bytes: &[u8]) -> Result<PluginFacts, PluginError> {
+    read_tes4_facts(bytes, 20)
+}
+
+fn read_tes4_facts(bytes: &[u8], header: usize) -> Result<PluginFacts, PluginError> {
+    if bytes.len() < header || &bytes[0..4] != b"TES4" {
         return Err(PluginError::UnsupportedTarget);
     }
     let flags = u32::from_le_bytes([bytes[8], bytes[9], bytes[10], bytes[11]]);
     let size = u32::from_le_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]) as usize;
-    let end = 24usize
+    let end = header
         .checked_add(size)
         .filter(|end| *end <= bytes.len())
         .ok_or(PluginError::UnsupportedTarget)?;
     let mut masters = Vec::new();
-    let mut offset = 24usize;
+    let mut offset = header;
     while offset < end {
         if offset + 6 > end {
             return Err(PluginError::UnsupportedTarget);
@@ -340,6 +396,61 @@ pub fn generate_plugins_txt(
     live: &LivePlugins,
     implicit: &[String],
 ) -> Result<Generated, PluginError> {
+    let (entries, ignored_live) = resolve_entries(load_order, managed, live, implicit)?;
+    let mut output = Vec::new();
+    for entry in &entries {
+        if entry.enabled {
+            output.push(b'*');
+        }
+        output.extend_from_slice(&encode_cp1252(&entry.name)?);
+        output.push(b'\n');
+    }
+    Ok(Generated {
+        bytes: output,
+        entries,
+        ignored_live,
+    })
+}
+
+/// Generate an unstarred, active-only list. CP1252 is preferred; when a name
+/// does not fit it, the whole list is written as UTF-8 for the class reader.
+pub fn generate_active_plugins_txt(
+    load_order: &[LoadOrderEntry],
+    managed: &[ManagedPlugin],
+    live: &LivePlugins,
+    implicit: &[String],
+) -> Result<Generated, PluginError> {
+    let (entries, ignored_live) = resolve_entries(load_order, managed, live, implicit)?;
+    let active: Vec<&EffectivePlugin> = entries.iter().filter(|entry| entry.enabled).collect();
+    let encoded = match active
+        .iter()
+        .map(|entry| encode_cp1252(&entry.name))
+        .collect::<Result<Vec<_>, _>>()
+    {
+        Ok(lines) => lines,
+        Err(_) => active
+            .iter()
+            .map(|entry| entry.name.as_bytes().to_vec())
+            .collect(),
+    };
+    let mut output = Vec::new();
+    for line in encoded {
+        output.extend_from_slice(&line);
+        output.push(b'\n');
+    }
+    Ok(Generated {
+        bytes: output,
+        entries,
+        ignored_live,
+    })
+}
+
+fn resolve_entries(
+    load_order: &[LoadOrderEntry],
+    managed: &[ManagedPlugin],
+    live: &LivePlugins,
+    implicit: &[String],
+) -> Result<(Vec<EffectivePlugin>, Vec<String>), PluginError> {
     let implicit_keys: BTreeSet<String> = implicit
         .iter()
         .map(|name| name.to_ascii_lowercase())
@@ -530,19 +641,7 @@ pub fn generate_plugins_txt(
             implicit: false,
         });
     }
-    let mut output = Vec::new();
-    for entry in &entries {
-        if entry.enabled {
-            output.push(b'*');
-        }
-        output.extend_from_slice(&encode_cp1252(&entry.name)?);
-        output.push(b'\n');
-    }
-    Ok(Generated {
-        bytes: output,
-        entries,
-        ignored_live,
-    })
+    Ok((entries, ignored_live))
 }
 
 /// The effective non-implicit order a `plugin_view` reports: implicit entries
@@ -696,7 +795,7 @@ fn extension(name: &str) -> String {
         .unwrap_or_default()
 }
 
-fn validate_plugin_name(name: &str) -> Result<(), PluginError> {
+pub(crate) fn validate_plugin_name(name: &str) -> Result<(), PluginError> {
     if name.is_empty()
         || name.len() > 260
         || name == "."
