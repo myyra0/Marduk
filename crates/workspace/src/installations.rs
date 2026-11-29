@@ -50,8 +50,7 @@ impl ReconfigurePreviewArgs {
     }
 }
 
-/// The destination is either the same physical installation under another
-/// locator (`rebind`) or a new path Marduk creates and records (`relocate`).
+/// The destination for a reviewed installation change.
 #[derive(Deserialize)]
 #[serde(
     tag = "kind",
@@ -72,6 +71,9 @@ pub(crate) enum ReconfigureDestinationArgs {
         #[serde(default)]
         selection_id: Option<String>,
     },
+    Replace {
+        selection_id: String,
+    },
 }
 
 impl ReconfigureDestinationArgs {
@@ -79,6 +81,7 @@ impl ReconfigureDestinationArgs {
         match self {
             Self::Rebind { .. } => ReconfigureKind::Rebind,
             Self::Relocate { .. } => ReconfigureKind::Relocate,
+            Self::Replace { .. } => ReconfigureKind::Replace,
         }
     }
 
@@ -92,6 +95,9 @@ impl ReconfigureDestinationArgs {
                 game_dir,
                 selection_id,
             } => (game_dir, selection_id),
+            Self::Replace { selection_id } => {
+                return Ok(Selection::Desktop(SelectionId::parse(selection_id)?));
+            }
         };
         match (game_dir, selection_id) {
             (Some(path), None) if !path.is_empty() => Ok(Selection::CliPath(PathBuf::from(path))),
@@ -777,6 +783,7 @@ impl Workspace {
                 let manifest = reviewed_manifest(&selected.locator)?;
                 (ReconfigureTarget::New { locator, parent }, Some(manifest))
             }
+            ReconfigureKind::Replace => return Err(WireError::new(Code::UnsupportedTarget)),
         };
 
         let destination_label = match &destination {

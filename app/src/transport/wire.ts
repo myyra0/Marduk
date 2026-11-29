@@ -515,7 +515,7 @@ export type ListedInstallation = {
   revision: Revision;
 };
 
-export const RECONFIGURE_KINDS = ['rebind', 'relocate'] as const;
+export const RECONFIGURE_KINDS = ['rebind', 'relocate', 'replace'] as const;
 export type ReconfigureKind = (typeof RECONFIGURE_KINDS)[number];
 
 /** The exact reviewed source tree a relocation copies. */
@@ -526,12 +526,12 @@ export type ReconfigureManifest = {
 };
 
 /**
- * The desktop destination for a review. Both arms name an opaque picker
- * handle; the CLI-only `gameDir` spelling never crosses the desktop wire.
+ * A desktop review names an opaque picker handle, not a path.
  */
 export type ReconfigureDestination =
   | { kind: 'rebind'; selectionId: Id }
-  | { kind: 'relocate'; selectionId: Id };
+  | { kind: 'relocate'; selectionId: Id }
+  | { kind: 'replace'; selectionId: Id };
 
 /** The reviewed installation change. Nothing is written before Apply. */
 export type ReconfigurePreview = {

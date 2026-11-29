@@ -833,3 +833,121 @@ describe('installation reconfiguration', () => {
     expect(calls.filter(([command]) => command === 'game_reconfigure_preview')).toEqual([]);
   });
 });
+
+it('offers replacement only for an unavailable row and submits only the picked, reviewed change', async () => {
+  const user = userEvent.setup();
+  let installations = fixtureInstallations();
+  const unavailable = installations[1]!;
+  const destinationLabel = 'Skyrim SE (new Steam library)';
+  const planId = '83';
+  const calls: [string, Record<string, unknown>?][] = [];
+  const { transport: base } = createStubTransport({
+    async status() {
+      return { ok: true, result: { ...fixtureStatus(), pending: null } };
+    },
+  });
+  const transport: WorkspaceTransport = {
+    ...base,
+    async listInstallations() {
+      return { ok: true, result: installations };
+    },
+    async pickInstallation() {
+      calls.push(['pick_installation']);
+      return { ok: true, result: { selectionId: PICKED_HANDLE, label: destinationLabel } };
+    },
+    async reconfigurePreview(installationId, at, destination) {
+      calls.push(['game_reconfigure_preview', { installationId, at, destination }]);
+      return {
+        ok: true,
+        result: {
+          id: planId,
+          installationId,
+          at,
+          kind: 'replace',
+          currentLabel: unavailable.label,
+          destinationLabel,
+          gameKey: unavailable.gameKey,
+          sourceKept: true,
+        },
+      };
+    },
+    async reconfigureApply(installationId, planId) {
+      calls.push(['game_reconfigure_apply', { installationId, planId }]);
+      installations = installations.map((row) =>
+        row.id === installationId
+          ? { ...row, label: destinationLabel, revision: APPLIED_REVISION, target: { available: true } }
+          : row,
+      );
+      return {
+        ok: true,
+        result: {
+          installationId,
+          at: APPLIED_REVISION,
+          kind: 'replace',
+          label: destinationLabel,
+          sourceKept: true,
+        },
+      };
+    },
+  };
+  render(<DesktopApp api={createTransportApi(transport)} />);
+  await screen.findByRole('option', { name: /Weather overhaul/i });
+
+  async function open(installation: ListedInstallation) {
+    await user.click(screen.getByRole('button', { name: 'Settings' }));
+    await user.click(screen.getByRole('tab', { name: 'Paths' }));
+    const row = screen.getByRole('group', { name: `${installation.label} installation` });
+    await user.click(within(row).getByRole('button', { name: 'Change location' }));
+    return within(await screen.findByRole('dialog', { name: 'Change game location' }));
+  }
+
+  const mode = { name: 'Replace moved folder' };
+  const reviewButton = { name: 'Review change' };
+  const applyButton = { name: 'Apply location change' };
+  const availableDialog = await open(SELECTED);
+  expect(availableDialog.queryByRole('radio', mode)).not.toBeInTheDocument();
+  await user.click(availableDialog.getByRole('button', { name: 'Close' }));
+
+  const owner = await open(unavailable);
+  const replace = owner.queryByRole('radio', mode);
+  expect(replace).not.toBeNull();
+  await user.click(replace!);
+  expect(replace).toBeChecked();
+  expect(owner.getByRole('region', { name: 'Location change mode' })).toHaveTextContent(
+    /nothing (?:is|will be) copied/i,
+  );
+  expect(owner.getByRole('region', { name: 'Location change mode' })).toHaveTextContent(
+    /same Steam game/i,
+  );
+  expect(owner.getByRole('button', reviewButton)).toBeDisabled();
+  expect(owner.queryByRole('button', applyButton)).not.toBeInTheDocument();
+  expect(calls).toEqual([]);
+
+  await user.click(owner.getByRole('button', { name: 'Choose existing folder' }));
+  await waitFor(() => expect(owner.getByRole('button', reviewButton)).toBeEnabled());
+  expect(calls).toEqual([['pick_installation']]);
+  expect(owner.queryByRole('button', applyButton)).not.toBeInTheDocument();
+
+  await user.click(owner.getByRole('button', reviewButton));
+  const reviewed = await owner.findByRole('region', { name: 'Location change review' });
+  expect(reviewed).toHaveTextContent(destinationLabel);
+  expect(calls).toEqual([
+    ['pick_installation'],
+    [
+      'game_reconfigure_preview',
+      {
+        installationId: unavailable.id,
+        at: unavailable.revision,
+        destination: { kind: 'replace', selectionId: PICKED_HANDLE },
+      },
+    ],
+  ]);
+
+  await user.click(owner.getByRole('button', applyButton));
+  expect(await owner.findByRole('region', { name: 'Location changed' })).toHaveTextContent(
+    destinationLabel,
+  );
+  expect(calls.slice(2)).toEqual([
+    ['game_reconfigure_apply', { installationId: unavailable.id, planId }],
+  ]);
+});

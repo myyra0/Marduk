@@ -396,6 +396,7 @@ pub struct ListedInstallation {
 pub enum ReconfigureKind {
     Rebind,
     Relocate,
+    Replace,
 }
 
 /// The exact reviewed source tree a relocation copies. `sha256` is the
