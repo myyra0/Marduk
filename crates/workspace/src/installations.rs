@@ -712,11 +712,15 @@ impl Workspace {
             scan_steam_installations(client_roots, game.layout(), game.steam_app_ids());
         let mut candidates = Vec::new();
         for entry in admitted {
+            // Two installs of one title would otherwise carry identical labels.
+            // Name the library folder and the game folder, leaf names only, so
+            // the picker can tell them apart without exposing a full path.
+            let label = Self::candidate_label(game.display_name(), &entry.install);
             let selection_id = self.remember_steam_installation(game.key(), entry)?;
             candidates.push(InstallationCandidate {
                 selection_id: selection_id.to_string(),
                 game_key: game.key().to_owned(),
-                label: game.display_name().to_owned(),
+                label,
             });
         }
         let issues = issues
@@ -730,6 +734,22 @@ impl Workspace {
             })
             .collect();
         Ok(InstallationScan { candidates, issues })
+    }
+
+    /// A picker label that distinguishes two Steam installs of the same title
+    /// without revealing the full library path.
+    fn candidate_label(display_name: &str, install: &SteamInstall) -> String {
+        let leaf = |path: &Path| {
+            path.file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+        };
+        match (
+            install.steamapps.parent().and_then(leaf),
+            leaf(&install.root),
+        ) {
+            (Some(library), Some(folder)) => format!("{display_name} — {library} / {folder}"),
+            _ => display_name.to_owned(),
+        }
     }
 
     fn remember_steam_installation(

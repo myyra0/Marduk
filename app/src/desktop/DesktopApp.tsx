@@ -58,6 +58,7 @@ function DesktopShell() {
   const [infoId, setInfoId] = useState<string | null>(null);
   const [paneVisible, setPaneVisible] = useState(true);
   const [games, setGames] = useState<GameCapabilities[] | null>(null);
+  const [catalogueFailed, setCatalogueFailed] = useState(false);
   const [playReview, setPlayReview] = useState<{
     project: OpenMwProjectReview;
     launch: OpenMwLaunchReview;
@@ -75,7 +76,10 @@ function DesktopShell() {
         if (live) setGames(catalogue);
       })
       .catch(() => {
-        if (live) setGames([]);
+        if (live) {
+          setGames([]);
+          setCatalogueFailed(true);
+        }
       });
     return () => {
       live = false;
@@ -254,16 +258,38 @@ function DesktopShell() {
       toast('No active profile is selected.', 'error');
       return;
     }
-    const installation =
-      data?.installations.find((entry) => entry.id === data.activeInstallationId) ??
-      data?.installations[0];
-    if (installation !== undefined && !installationTargetAvailable(installation)) {
+    const installation = data?.installations.find(
+      (entry) => entry.id === data.activeInstallationId,
+    );
+    if (installation === undefined) {
+      toast('No game installation is selected.', 'error');
       return;
     }
-    if (gameCapability(games, installation?.gameKey)?.launch === 'external_program') {
-      if (installation !== undefined) {
-        void reviewExternalLaunch(installation.id, profile.id);
-      }
+    if (!installationTargetAvailable(installation)) {
+      return;
+    }
+    if (games === null) {
+      toast('The game catalogue is still loading; nothing was started.', 'error');
+      return;
+    }
+    if (catalogueFailed) {
+      toast('The game catalogue could not be read; nothing was started.', 'error');
+      return;
+    }
+    const capability = gameCapability(games, installation.gameKey);
+    if (capability === undefined) {
+      toast(
+        'This installation is not in the game catalogue; nothing was started.',
+        'error',
+      );
+      return;
+    }
+    if (capability.launch === 'external_program') {
+      void reviewExternalLaunch(installation.id, profile.id);
+      return;
+    }
+    if (capability.launch !== 'in_root') {
+      toast(`Starting ${capability.displayName} is not supported; nothing was started.`, 'error');
       return;
     }
     if (data?.managedMode != null) {
@@ -281,6 +307,7 @@ function DesktopShell() {
     toast(`Prepared a launch for ${profile.name}. Managed launch is unavailable on this platform.`);
   }, [
     api,
+    catalogueFailed,
     data,
     games,
     invalidOverride,
@@ -388,6 +415,7 @@ function DesktopShell() {
     return (
       <OnboardingScreen
         data={data}
+        catalogueFailed={catalogueFailed}
         games={games}
         onClose={() => setView('workspace')}
         onFinished={() => setView('workspace')}

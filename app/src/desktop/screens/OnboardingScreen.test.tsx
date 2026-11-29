@@ -2,6 +2,7 @@ import { act, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it } from 'vitest';
 
+import { createDemoApi } from '../../data/demoApi';
 import { createTransportApi } from '../../data/transportApi';
 import { deferred, desktopCommands } from '../../test/desktopCommands';
 import { createStubTransport, fixtureInstallations, fixtureStatus } from '../../test/fixtureTransport';
@@ -162,7 +163,13 @@ describe('catalogue onboarding', () => {
       bindSucceeds ? ok(null) : { ok: false, error: { code: 'TargetUnavailable' } },
     ));
     if (!bindSucceeds) {
-      expect(await screen.findByText(/installation registered, but the config was not bound/i)).toBeInTheDocument();
+      const notice = await screen.findByText(
+        /installation registered, but the game's config file was not bound/i,
+      );
+      expect(notice).toHaveTextContent(/bind it for this installation in settings/i);
+      expect(notice).not.toHaveTextContent(/openmw\.cfg|OpenMW/i);
+      expect(apply).toBeDisabled();
+      expect(effects().filter(([command]) => command === 'setup')).toHaveLength(1);
       const exit = screen.queryByRole('button', { name: 'Close setup' });
       if (exit !== null) await user.click(exit);
       expect(effects().filter(([command]) => command === 'setup')).toHaveLength(1);
@@ -249,5 +256,56 @@ describe('catalogue onboarding', () => {
     expect(screen.queryByText(folder.label)).not.toBeInTheDocument();
     expect(next()).toBeDisabled();
     expect(calls.some(([command]) => command === 'setup')).toBe(false);
+  });
+
+  it('shows distinct labels for two Steam installs of the same title', async () => {
+    const firstLabel = 'Skyrim Special Edition — SteamLibrary-A / Skyrim Special Edition';
+    const secondLabel = 'Skyrim Special Edition — SteamLibrary-B / Skyrim Special Edition';
+    const { choose } = await openSetup(async (command) => {
+      if (command === 'scan_installations') {
+        return ok({
+          candidates: [
+            { selectionId: '84', gameKey: files!.key, label: firstLabel },
+            { selectionId: '86', gameKey: files!.key, label: secondLabel },
+          ],
+          issues: [],
+        });
+      }
+      throw new Error(`Unexpected ${command}`);
+    });
+    await choose(files);
+    expect(await screen.findByText(firstLabel)).toBeInTheDocument();
+    expect(screen.getByText(secondLabel)).toBeInTheDocument();
+  });
+
+  it('offers no manual path entry when native pickers exist', async () => {
+    const { choose } = await openSetup(async (command) => {
+      if (command === 'scan_installations') return scan([steam]);
+      throw new Error(`Unexpected ${command}`);
+    });
+    await choose(files);
+    expect(screen.queryByLabelText('Game name')).not.toBeInTheDocument();
+    expect(screen.queryByLabelText('Game folder path')).not.toBeInTheDocument();
+  });
+
+  it('keeps the manual name and path entry in demo data only', async () => {
+    const user = userEvent.setup();
+    render(<DesktopApp api={createDemoApi()} />);
+    await user.click(await screen.findByRole('button', { name: 'Game installation' }));
+    await user.click(screen.getByRole('menuitem', { name: 'Add installation' }));
+    await user.click(await screen.findByRole('button', { name: /Add a game manually/i }));
+    await user.click(screen.getByRole('button', { name: 'Continue' }));
+    await user.type(screen.getByLabelText('Game name'), 'Custom Game');
+    await user.type(screen.getByLabelText('Game folder path'), '/demo/custom-game');
+    await user.click(screen.getByRole('button', { name: 'Continue' }));
+    await user.click(screen.getByRole('button', { name: 'Continue' }));
+    expect(await screen.findByRole('heading', { name: 'Review setup' })).toBeInTheDocument();
+    expect(screen.getByText('/demo/custom-game')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Apply' }));
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Game installation' })).toHaveTextContent(
+        'Custom Game',
+      ),
+    );
   });
 });

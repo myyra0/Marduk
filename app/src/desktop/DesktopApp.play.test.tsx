@@ -48,8 +48,10 @@ function renderPlay({
   chooseProgram = async (): Promise<unknown> => ok(program),
   targetAvailable = true,
   games = catalog,
+  gamesFailure = false,
 } = {}) {
   const user = userEvent.setup();
+  const catalogueReady = deferred<boolean>();
   let selectedInstallation = installation;
   let selectedProfile = firstProfile;
   const status = () => ({
@@ -68,7 +70,13 @@ function renderPlay({
     'gamePlayApply', 'launchPreview', 'launchApply',
   ], async (command) => {
     switch (command) {
-      case 'games': return games;
+      case 'games':
+        try {
+          if (gamesFailure) throw new Error('catalogue unavailable');
+          return games;
+        } finally {
+          catalogueReady.resolve(true);
+        }
       case 'openmw_status': return ok({
         installationId: selectedInstallation.id,
         profileId: selectedProfile.id,
@@ -122,7 +130,7 @@ function renderPlay({
     return within(dialog!);
   });
   const routeCalls = () => native.calls.filter(([command]) => !['openmw_status', 'games'].includes(command));
-  return { user, play, panel, reviewed, routeCalls };
+  return { user, play, panel, reviewed, routeCalls, catalogue: catalogueReady.promise };
 }
 
 describe('desktop Play', () => {
@@ -201,6 +209,7 @@ describe('desktop Play', () => {
     await user.click((await reviewed()).getByRole('button', { name: 'Apply' }));
     const notice = await screen.findByText(message);
     expect(notice).toHaveTextContent(/game (?:did not start|was not started)/i);
+    expect(notice).not.toHaveTextContent(/OpenMW|openmw\.cfg/i);
     if (label === 'unconfirmed') expect(notice).not.toHaveTextContent(/was not written/i);
     expect(routeCalls()).toEqual([projectRequest, launchRequest, playRequest]);
   });
@@ -280,5 +289,47 @@ describe('desktop Play', () => {
     await play();
     await reviewed();
     expect(routeCalls()).toEqual([projectRequest, launchRequest]);
+  });
+
+  it('starts nothing when the catalogue cannot be read', async () => {
+    const { play, panel, routeCalls, catalogue } = renderPlay({ gamesFailure: true });
+    await act(async () => {
+      await catalogue;
+    });
+    await play();
+    expect(
+      await screen.findByText(/game catalogue could not be read; nothing was started/i),
+    ).toBeInTheDocument();
+    expect(panel()).not.toBeInTheDocument();
+    expect(routeCalls()).toEqual([]);
+  });
+
+  it.each([
+    {
+      label: 'an unknown title key',
+      gameKey: 'fixture_unknown',
+      games: catalog,
+      report: /not in the game catalogue; nothing was started/i,
+    },
+    {
+      label: 'a declared none launch kind',
+      gameKey: external.gameKey,
+      games: {
+        ...catalog,
+        result: catalog.result.map((entry) =>
+          entry.key === external.gameKey ? { ...entry, launch: 'none' } : entry,
+        ),
+      },
+      report: /not supported; nothing was started/i,
+    },
+  ])('starts nothing and reports $label', async ({ gameKey, games, report }) => {
+    const { play, panel, routeCalls } = renderPlay({
+      installation: { ...external, gameKey },
+      games,
+    });
+    await play();
+    expect(await screen.findByText(report)).toBeInTheDocument();
+    expect(panel()).not.toBeInTheDocument();
+    expect(routeCalls()).toEqual([]);
   });
 });

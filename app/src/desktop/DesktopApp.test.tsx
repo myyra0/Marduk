@@ -17,6 +17,7 @@ import {
   fixtureStatus,
 } from '../test/fixtureTransport';
 import { createTauriTransport, type InvokeFn } from '../transport/client';
+import catalog from '../transport/fixtures/games.json';
 import type {
   FileIndexView,
   FileMutation,
@@ -312,6 +313,8 @@ async function renderFileWorkspace(options: {
       }
       case 'list_installations':
         return ok(fixtureInstallations());
+      case 'games':
+        return ok(catalog.result);
       case 'list_profiles':
         return ok([a.profile, b.profile]);
       case 'profile_view':

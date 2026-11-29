@@ -1,22 +1,25 @@
 import { WorkspaceRequestError } from '../../data/transportApi';
 
 /** The retained-backup wording used when the backend sends no message. */
-export const UNCERTAIN_OPENMW_WRITE =
-  'could not confirm the write; a backup was retained next to openmw.cfg; check before retrying';
+export const UNCERTAIN_CONFIG_WRITE =
+  "could not confirm the write; a backup was retained next to the game's config file; check before retrying";
 
 const UNCERTAIN_PREFIX = 'could not confirm the write; a backup was retained';
 const CONFIG_WRITTEN_PREFIX = 'the profile config was written';
 
 const REFUSAL_REMEDIES: Record<string, string> = {
   StalePlan: 'review the change again; nothing was applied',
-  MissingPrerequisite: 'check the installation, openmw.cfg and program, then retry',
-  TargetUnavailable: 'check that the installation and openmw.cfg still exist, then retry',
-  UnsupportedTarget: 'choose a supported OpenMW target',
+  MissingPrerequisite:
+    "check the installation, the game's config file and program, then retry",
+  TargetUnavailable:
+    "check that the installation and the game's config file still exist, then retry",
+  UnsupportedTarget: 'choose a supported launch target',
   InvalidRequest: 'choose the value again with the native picker',
 };
 
 const IO_REMEDIES: Record<string, string> = {
   'bind openmw.cfg': 'the config binding was not changed',
+  'bind the config file': 'the config binding was not changed',
   'write profile config': 'the profile config was not confirmed written',
   'launch OpenMW': 'OpenMW was not started',
   'start the game': 'the game was not started',
@@ -56,7 +59,7 @@ export function openMwRefusal(error: unknown, action: string): string {
   if (error instanceof WorkspaceRequestError) {
     const code = error.code ?? 'Error';
     const remedy = isUncertainWrite(error)
-      ? (error.backendMessage ?? UNCERTAIN_OPENMW_WRITE)
+      ? (error.backendMessage ?? UNCERTAIN_CONFIG_WRITE)
       : code !== 'Io'
         ? REFUSAL_REMEDIES[code] ?? error.backendMessage ?? error.message
         : IO_REMEDIES[action] ?? 'the operation could not be completed';

@@ -8,13 +8,18 @@ import { openMwRefusal } from '../dialogs/openmwErrors';
 
 const STEPS = ['Choose a game', 'Confirm the game folder', 'Set storage and profile', 'Review setup'];
 
+const BIND_FAILED =
+  "Installation registered, but the game's config file was not bound. Bind it for this installation in Settings before playing.";
+
 export function OnboardingScreen({
   data,
+  catalogueFailed,
   games,
   onClose,
   onFinished,
 }: {
   data: WorkspaceData;
+  catalogueFailed: boolean;
   games: GameCapabilities[] | null;
   onClose: () => void;
   onFinished: () => void;
@@ -22,6 +27,9 @@ export function OnboardingScreen({
   const { api, mutate, toast } = useWorkspace();
   const [step, setStep] = useState(0);
   const [titleKey, setTitleKey] = useState<string | null>(null);
+  const [custom, setCustom] = useState(false);
+  const [gameName, setGameName] = useState('');
+  const [gamePath, setGamePath] = useState('');
   const [folderPick, setFolderPick] = useState<Selection | null>(null);
   const [configPick, setConfigPick] = useState<Selection | null>(null);
   const [candidates, setCandidates] = useState<InstallationCandidate[]>([]);
@@ -30,12 +38,22 @@ export function OnboardingScreen({
   const [libraryPath] = useState(data.libraryPath);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
+  // A consumed setup handle cannot be replayed, so a partial run ends here.
+  const [attemptOver, setAttemptOver] = useState(false);
   // A title change must drop results from an older Steam scan or folder pick.
   const scanToken = useRef(0);
   const pickToken = useRef(0);
 
   const title = games?.find((entry) => entry.key === titleKey);
-  const configDeploy = title?.deploy === 'config';
+  // The browser preview has no native pickers, so it keeps the manual name/path
+  // entry in its in-memory demo data. Production always provides the pickers,
+  // so a renderer-supplied path is never accepted there.
+  const manualSetup =
+    api.scanInstallations === undefined &&
+    api.pickInstallation === undefined &&
+    api.registerInstallation === undefined;
+  const configSelectionRequired = title?.deploy === 'config' && !manualSetup;
+  const folderReady = manualSetup ? gamePath.trim() !== '' : folderPick !== null;
 
   useEffect(() => {
     if (step !== 1 || titleKey === null) {
@@ -68,30 +86,54 @@ export function OnboardingScreen({
 
   const valid =
     step === 0
-      ? title !== undefined
+      ? title !== undefined || (manualSetup && custom)
       : step === 1
-        ? folderPick !== null
+        ? folderReady && (!custom || gameName.trim() !== '')
         : step === 2
-          ? profileName.trim() !== '' && (!configDeploy || configPick !== null)
+          ? profileName.trim() !== '' && (!configSelectionRequired || configPick !== null)
           : true;
 
   function selectTitle(key: string) {
     if (busy) {
       return;
     }
+    const entry = games?.find((candidate) => candidate.key === key);
     scanToken.current += 1;
     pickToken.current += 1;
     setTitleKey(key);
+    setCustom(false);
+    setGameName(entry?.displayName ?? '');
+    setGamePath('');
     setFolderPick(null);
     setConfigPick(null);
     setCandidates([]);
     setScanning(false);
     setNotice(null);
+    setAttemptOver(false);
+  }
+
+  function selectCustom() {
+    if (busy) {
+      return;
+    }
+    scanToken.current += 1;
+    pickToken.current += 1;
+    setTitleKey(null);
+    setCustom(true);
+    setGameName('');
+    setGamePath('');
+    setFolderPick(null);
+    setConfigPick(null);
+    setCandidates([]);
+    setScanning(false);
+    setNotice(null);
+    setAttemptOver(false);
   }
 
   function selectCandidate(candidate: InstallationCandidate) {
     pickToken.current += 1;
     setFolderPick({ selectionId: candidate.selectionId, label: candidate.label });
+    setAttemptOver(false);
   }
 
   async function browseFolder() {
@@ -108,6 +150,7 @@ export function OnboardingScreen({
     // leave the previous folder looking chosen.
     setFolderPick(null);
     setNotice(null);
+    setAttemptOver(false);
     try {
       const selection = await pick(title.key);
       if (token !== pickToken.current) {
@@ -135,6 +178,7 @@ export function OnboardingScreen({
     const token = ++pickToken.current;
     setConfigPick(null);
     setNotice(null);
+    setAttemptOver(false);
     try {
       const selection = await pick();
       if (token !== pickToken.current) {
@@ -150,11 +194,48 @@ export function OnboardingScreen({
     }
   }
 
-  async function apply() {
-    if (busy || title === undefined || titleKey === null || folderPick === null) {
+  function endAttempt(message: string) {
+    setNotice(message);
+    setAttemptOver(true);
+  }
+
+  async function applyManual() {
+    if (gameName.trim() === '' || gamePath.trim() === '') {
       return;
     }
-    if (configDeploy && configPick === null) {
+    setBusy(true);
+    setNotice(null);
+    try {
+      const added = await mutate(() => api.addInstallation(gameName.trim(), gamePath.trim()));
+      if (added === null) {
+        return;
+      }
+      const finished = await mutate(() =>
+        api.finishSetup(added.activeInstallationId, profileName),
+      );
+      if (finished !== null) {
+        toast(`Workspace ready for ${gameName.trim()}.`);
+        onFinished();
+      } else {
+        endAttempt('The game was added, but setup did not finish. Continue in Settings.');
+      }
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function apply() {
+    if (busy || attemptOver) {
+      return;
+    }
+    if (manualSetup) {
+      await applyManual();
+      return;
+    }
+    if (title === undefined || titleKey === null || folderPick === null) {
+      return;
+    }
+    if (configSelectionRequired && configPick === null) {
       return;
     }
     const register = api.registerInstallation;
@@ -164,38 +245,41 @@ export function OnboardingScreen({
     }
     setBusy(true);
     setNotice(null);
-    let phase: 'register' | 'bind' = 'register';
+    let phase: 'register' | 'bind' | 'finish' = 'register';
     try {
       const registered = await mutate(() => register(folderPick.selectionId, title.key));
       if (registered === null) {
         return;
       }
       const installationId = registered.activeInstallationId;
-      if (configDeploy) {
+      if (configSelectionRequired) {
         const previewBind = api.openmwBindPreview;
         const applyBind = api.openmwBindApply;
         const config = configPick;
         if (previewBind === undefined || applyBind === undefined || config === null) {
-          setNotice(
-            'Installation registered, but the config was not bound: config binding is not available in this window.',
-          );
+          endAttempt(`${BIND_FAILED} Config binding is not available in this window.`);
           return;
         }
         phase = 'bind';
         const review = await previewBind(installationId, config.selectionId);
         await applyBind(review.planId);
       }
+      phase = 'finish';
       const finished = await mutate(() => api.finishSetup(installationId, profileName));
-      if (finished !== null) {
-        toast(`Workspace ready for ${title.displayName}.`);
-        onFinished();
+      if (finished === null) {
+        endAttempt('The installation was added, but setup did not finish. Continue in Settings.');
+        return;
       }
+      toast(`Workspace ready for ${title.displayName}.`);
+      onFinished();
     } catch (error) {
       if (phase === 'bind') {
-        setNotice(
-          `Installation registered, but the config was not bound. ${openMwRefusal(
+        endAttempt(`${BIND_FAILED} ${openMwRefusal(error, 'bind the config file')}`);
+      } else if (phase === 'finish') {
+        endAttempt(
+          `The installation was added, but setup did not finish. Continue in Settings. ${openMwRefusal(
             error,
-            'bind openmw.cfg',
+            'finish setup',
           )}`,
         );
       } else {
@@ -207,7 +291,7 @@ export function OnboardingScreen({
   }
 
   function next() {
-    if (busy) {
+    if (busy || attemptOver) {
       return;
     }
     if (step === 3) {
@@ -273,7 +357,11 @@ export function OnboardingScreen({
               <p className="caption">
                 Pick the game you want to manage. You’ll confirm its folder next.
               </p>
-              {games === null ? (
+              {catalogueFailed ? (
+                <p className="caption">
+                  The game catalogue could not be read. Close setup and try again.
+                </p>
+              ) : games === null ? (
                 <p className="caption">Reading the game catalogue…</p>
               ) : games.length === 0 ? (
                 <p className="caption">No games are available in this window.</p>
@@ -312,6 +400,21 @@ export function OnboardingScreen({
                   ))}
                 </div>
               )}
+              {manualSetup && (
+                <button
+                  type="button"
+                  className={custom ? 'game-card game-card--selected' : 'game-card'}
+                  aria-pressed={custom}
+                  onClick={selectCustom}
+                  disabled={busy}
+                >
+                  <span className={custom ? 'radio radio--selected' : 'radio'} />
+                  <span className="grow stack" style={{ gap: 2, textAlign: 'left' }}>
+                    <span style={{ fontWeight: 500 }}>Add a game manually</span>
+                    <span className="caption">Browser preview only</span>
+                  </span>
+                </button>
+              )}
               <p className="caption">
                 You can add another installation later in Settings.
               </p>
@@ -321,63 +424,99 @@ export function OnboardingScreen({
           {step === 1 && (
             <>
               <p className="caption">
-                Point Marduk at the folder that contains {title?.displayName ?? 'the game'} and
-                its data. Choose a discovered folder or browse for it yourself.
+                Point Marduk at the folder that contains{' '}
+                {title?.displayName ?? (gameName || 'the game')} and its data.
+                {manualSetup
+                  ? ' Enter it below.'
+                  : ' Choose a discovered folder or browse for it yourself.'}
               </p>
-              <div className="field">
-                <label htmlFor="setup-folder">Game folder</label>
-                <div className="row">
-                  <input
-                    id="setup-folder"
-                    className="input input--lg grow mono"
-                    value={folderPick?.label ?? ''}
-                    readOnly
-                    placeholder="Choose a folder"
-                  />
-                  <button
-                    type="button"
-                    className="btn btn--lg"
-                    onClick={() => void browseFolder()}
-                    disabled={busy}
-                  >
-                    Browse
-                  </button>
-                </div>
-              </div>
-              {scanning && <p className="caption">Looking for Steam installations…</p>}
-              {candidates.length > 0 && (
-                <div className="game-cards">
-                  {candidates.map((candidate) => (
-                    <button
-                      key={candidate.selectionId}
-                      type="button"
-                      className={
-                        folderPick?.selectionId === candidate.selectionId
-                          ? 'game-card game-card--selected'
-                          : 'game-card'
-                      }
-                      aria-pressed={folderPick?.selectionId === candidate.selectionId}
-                      onClick={() => selectCandidate(candidate)}
+              {manualSetup ? (
+                <>
+                  <div className="field">
+                    <label htmlFor="setup-game-name">Game name</label>
+                    <input
+                      id="setup-game-name"
+                      className="input input--lg"
+                      value={gameName}
+                      onChange={(event) => setGameName(event.target.value)}
+                      placeholder="Game name"
                       disabled={busy}
-                    >
-                      <span className="monogram monogram--ghost">
-                        <Icon name="folder" size={14} />
-                      </span>
-                      <span className="grow stack" style={{ gap: 2, textAlign: 'left' }}>
-                        <span style={{ fontWeight: 500 }}>{candidate.label}</span>
-                        <span className="caption">Found in Steam</span>
-                      </span>
-                    </button>
-                  ))}
-                </div>
+                    />
+                  </div>
+                  <div className="field">
+                    <label htmlFor="setup-game-path">Game folder path</label>
+                    <input
+                      id="setup-game-path"
+                      className="input input--lg mono"
+                      value={gamePath}
+                      onChange={(event) => setGamePath(event.target.value)}
+                      placeholder="/path/to/game"
+                      disabled={busy}
+                    />
+                  </div>
+                  <p className="caption">
+                    The browser preview keeps this game in demo data. The desktop app asks for
+                    the folder with the native picker instead.
+                  </p>
+                </>
+              ) : (
+                <>
+                  <div className="field">
+                    <label htmlFor="setup-folder">Game folder</label>
+                    <div className="row">
+                      <input
+                        id="setup-folder"
+                        className="input input--lg grow mono"
+                        value={folderPick?.label ?? ''}
+                        readOnly
+                        placeholder="Choose a folder"
+                      />
+                      <button
+                        type="button"
+                        className="btn btn--lg"
+                        onClick={() => void browseFolder()}
+                        disabled={busy}
+                      >
+                        Browse
+                      </button>
+                    </div>
+                  </div>
+                  {scanning && <p className="caption">Looking for Steam installations…</p>}
+                  {candidates.length > 0 && (
+                    <div className="game-cards">
+                      {candidates.map((candidate) => (
+                        <button
+                          key={candidate.selectionId}
+                          type="button"
+                          className={
+                            folderPick?.selectionId === candidate.selectionId
+                              ? 'game-card game-card--selected'
+                              : 'game-card'
+                          }
+                          aria-pressed={folderPick?.selectionId === candidate.selectionId}
+                          onClick={() => selectCandidate(candidate)}
+                          disabled={busy}
+                        >
+                          <span className="monogram monogram--ghost">
+                            <Icon name="folder" size={14} />
+                          </span>
+                          <span className="grow stack" style={{ gap: 2, textAlign: 'left' }}>
+                            <span style={{ fontWeight: 500 }}>{candidate.label}</span>
+                            <span className="caption">Found in Steam</span>
+                          </span>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </>
               )}
               <div className="checks">
                 <span className="field-label">Checks</span>
                 {['Game executable found', 'Data folder found', 'Folder is writable'].map((check) => (
                   <div key={check} className="checks__row">
-                    <span className={folderPick !== null ? 'dot dot--success' : 'dot'} />
+                    <span className={folderReady ? 'dot dot--success' : 'dot'} />
                     <span>{check}</span>
-                    {folderPick === null && (
+                    {!folderReady && (
                       <span className="caption">runs when a folder is chosen</span>
                     )}
                   </div>
@@ -391,7 +530,7 @@ export function OnboardingScreen({
               <p className="caption">
                 Where Marduk keeps its library, and the name of your first profile.
               </p>
-              {configDeploy && (
+              {configSelectionRequired && (
                 <div className="field">
                   <label htmlFor="setup-config">Config file</label>
                   <div className="row">
@@ -400,7 +539,7 @@ export function OnboardingScreen({
                       className="input input--lg grow mono"
                       value={configPick?.label ?? ''}
                       readOnly
-                      placeholder="openmw.cfg"
+                      placeholder="The game's config file"
                     />
                     <button
                       type="button"
@@ -454,10 +593,12 @@ export function OnboardingScreen({
               <p className="caption">Review the summary. You can change any of this later in Settings.</p>
               <dl className="kv setup-summary">
                 <dt>Game</dt>
-                <dd>{title?.displayName ?? '—'}</dd>
+                <dd>{custom ? gameName || '—' : (title?.displayName ?? '—')}</dd>
                 <dt>Folder</dt>
-                <dd className="mono">{folderPick?.label ?? '—'}</dd>
-                {configDeploy && (
+                <dd className="mono">
+                  {manualSetup ? gamePath || '—' : (folderPick?.label ?? '—')}
+                </dd>
+                {configSelectionRequired && (
                   <>
                     <dt>Config</dt>
                     <dd className="mono">{configPick?.label ?? '—'}</dd>
@@ -469,7 +610,7 @@ export function OnboardingScreen({
                 <dd className="mono">{libraryPath || '—'}</dd>
                 <dt>Checks</dt>
                 <dd>
-                  {folderPick !== null ? (
+                  {folderReady ? (
                     <span className="row" style={{ gap: 6 }}>
                       <span className="dot dot--success" />
                       Passed
@@ -509,7 +650,7 @@ export function OnboardingScreen({
             type="button"
             className="btn btn--primary btn--lg"
             onClick={next}
-            disabled={!valid || busy}
+            disabled={!valid || busy || attemptOver}
           >
             {step === 3 ? (busy ? 'Applying…' : 'Apply') : 'Continue'}
           </button>
