@@ -522,7 +522,7 @@ fn source_path(record: &PrivateViewRecord, capture: &CaptureOutput) -> Result<Pa
     if capture.role != "data" {
         return Err(WireError::new(Code::UnsupportedTarget));
     }
-    let directory = game(&record.game_key)?.layout.data.to_owned();
+    let directory = game(&record.game_key)?.layout().data.to_owned();
     join_relative(&record.output_directory.join(directory), &capture.path)
 }
 

@@ -102,7 +102,8 @@ use marduk_core::deployment::{DeploymentMode, OperationId, Phase, PlanId, StepEv
 use marduk_core::ids::{MemberId, ProfileId, ProfileRevision};
 use marduk_core::import::{ImportId, ImportTarget};
 use marduk_core::targets::RelativePath;
-use marduk_games::{DEFAULT_GAME_KEY, GameDefinition, GameTarget, definition};
+use marduk_games::titles;
+use marduk_games::{DEFAULT_GAME_KEY, GameTarget, Title};
 use marduk_storage::Catalog;
 use marduk_storage::operation_journal::OperationJournal;
 use marduk_storage::private_views::PrivateViewStore;
@@ -251,8 +252,25 @@ pub fn app_data_root() -> Result<PathBuf, WireError> {
 
 /// Resolve a persisted game key. An unknown key is a typed refusal, never a
 /// substitution with the default game.
-fn game(key: &str) -> Result<&'static GameDefinition, WireError> {
-    definition(key).ok_or_else(|| WireError::new(Code::TargetUnavailable))
+fn game(key: &str) -> Result<&'static Title, WireError> {
+    titles::title(key).map_err(|_| WireError::new(Code::TargetUnavailable))
+}
+
+/// The Steam identity a registered title declares. A title without one has no
+/// Steam scan, settings or save route.
+pub(crate) fn steam_app_id(game: &Title) -> Result<u32, WireError> {
+    game.steam_app_id()
+        .ok_or_else(|| WireError::new(Code::TargetUnavailable))
+}
+
+/// The reviewed INI names of the file-settings route, empty for any other
+/// settings capability.
+pub(crate) fn ini_files(title: &Title) -> &'static [&'static str] {
+    match title.settings() {
+        marduk_games::SettingsCapability::Ini(files) => files,
+        marduk_games::SettingsCapability::ConfigFile(_)
+        | marduk_games::SettingsCapability::None => &[],
+    }
 }
 
 /// The one wire token for a core phase, or nothing when the phase has no
@@ -451,7 +469,7 @@ impl Workspace {
         path: PathBuf,
     ) -> Result<SelectionId, WireError> {
         let resolved = std::path::absolute(&path).map_err(|_| WireError::new(Code::InvalidPath))?;
-        let layout = game(game_key)?.layout;
+        let layout = *game(game_key)?.layout();
         let binding = marduk_platform::bind_installation(&resolved, &layout).map_err(root_error)?;
         let (installation, data) = binding.identities();
         self.selections.insert_installation_as(

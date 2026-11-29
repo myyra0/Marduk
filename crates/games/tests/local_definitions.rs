@@ -1,6 +1,7 @@
+use marduk_games::titles::{registered_titles, title};
 use marduk_games::{
     CURRENT_DEFINITION_REVISION, DefinitionError, DefinitionRegistry, DefinitionRevision,
-    DefinitionSource, TargetRoute, definition, registered_definitions,
+    DefinitionSource, TargetRoute,
 };
 
 const BASE_DOCUMENT: &str = r#"{
@@ -74,18 +75,18 @@ fn local_definition_validates_and_unknown_revision_preserves_active() {
     assert!(registry.local("my_game").is_some());
     assert!(registry.local("skyrim_se").is_none());
 
-    let before = definition("skyrim_se").expect("built-in Skyrim SE is callable");
+    let before = title("skyrim_se").expect("built-in Skyrim SE is callable");
     let snapshot = (
-        before.key,
-        before.display_name,
-        before.layout.data,
-        before.layout.markers,
-        before.steam_app_id,
-        before.target,
-        before.executable,
-        before.settings_directory,
-        before.plugin_file,
-        before.ini_files,
+        before.key(),
+        before.display_name(),
+        before.layout().data,
+        before.layout().markers,
+        before.steam_app_id(),
+        before.installation_target(),
+        before.launch(),
+        before.settings_directory(),
+        before.plugins(),
+        before.settings(),
     );
 
     let future = BASE_DOCUMENT.replace("\"schema\": 1", "\"schema\": 2");
@@ -96,20 +97,20 @@ fn local_definition_validates_and_unknown_revision_preserves_active() {
     ));
     assert!(future_registry.local("my_game").is_none());
 
-    let after = definition("skyrim_se").expect("the active built-in still resolves");
+    let after = title("skyrim_se").expect("the active built-in still resolves");
     assert!(std::ptr::eq(before, after));
     assert_eq!(
         (
-            after.key,
-            after.display_name,
-            after.layout.data,
-            after.layout.markers,
-            after.steam_app_id,
-            after.target,
-            after.executable,
-            after.settings_directory,
-            after.plugin_file,
-            after.ini_files,
+            after.key(),
+            after.display_name(),
+            after.layout().data,
+            after.layout().markers,
+            after.steam_app_id(),
+            after.installation_target(),
+            after.launch(),
+            after.settings_directory(),
+            after.plugins(),
+            after.settings(),
         ),
         snapshot
     );
@@ -139,21 +140,18 @@ fn two_store_variants_remain_distinct() {
 
 #[test]
 fn built_in_table_keeps_skyrim_first_and_never_substitutes() {
-    let table = registered_definitions();
+    let table = registered_titles();
     assert_eq!(
-        table.first().map(|definition| definition.key),
+        table.first().map(|title| title.key()),
         Some("skyrim_se"),
-        "the existing Skyrim SE definition is the first static entry"
+        "the existing Skyrim SE title is the first static entry"
     );
-    assert_eq!(
-        definition("skyrim_se").map(|definition| definition.key),
-        Some("skyrim_se")
-    );
+    assert_eq!(title("skyrim_se").map(|title| title.key()), Ok("skyrim_se"));
     assert!(
-        definition("my_game").is_none(),
+        title("my_game").is_err(),
         "an unknown key is never filled from a local candidate"
     );
-    assert!(definition("Skyrim_SE").is_none());
+    assert!(title("Skyrim_SE").is_err());
 }
 
 #[test]

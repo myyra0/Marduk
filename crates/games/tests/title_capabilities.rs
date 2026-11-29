@@ -1,11 +1,12 @@
 use std::collections::BTreeSet;
+use std::fs;
+use std::path::{Path, PathBuf};
 
 use marduk_games::title::{
     ArchiveCapability, DeployCapability, GameTarget, LaunchCapability, PluginCapability,
     SaveCapability, SettingsCapability, StoreSpec, ToolKind,
 };
 use marduk_games::titles::{UnknownTitle, registered_titles, title};
-use marduk_games::{definition, registered_definitions};
 
 #[test]
 fn registry_contains_each_builtin_once_and_rejects_unknown_keys() {
@@ -99,25 +100,139 @@ fn openmw_uses_config_and_external_play_not_file_deploy_or_managed_launch() {
     assert!(title.tools().is_empty());
 }
 
+/// Title keys may only be declared behind the built-in title registry.
+///
+/// Product code asks for a title by the key a client supplied; it never compares
+/// that key to a built-in spelling. Fixtures under `app/src/transport/fixtures`
+/// are wire examples for the client tests, not engine decisions, so they are
+/// allowed to spell a key.
+const GUARDED_ROOTS: &[&str] = &["crates/workspace/src", "app/src"];
+const FIXTURE_EXCEPTION: &str = "app/src/transport/fixtures";
+const BUILT_IN_KEYS: &[&str] = &["skyrim_se", "morrowind_openmw"];
+const ALLOWED_TITLE_MODULES: &[(&str, &str)] = &[
+    ("crates/games/src/titles/skyrim_se.rs", "skyrim_se"),
+    (
+        "crates/games/src/titles/morrowind_openmw.rs",
+        "morrowind_openmw",
+    ),
+];
+
 #[test]
-fn compatibility_table_keeps_existing_routes_and_uses_registered_titles() {
-    let definitions = registered_definitions();
-    assert_eq!(definitions.len(), registered_titles().len());
-    for (legacy, title) in definitions.iter().zip(registered_titles()) {
-        assert_eq!(legacy.key, title.key());
-        assert_eq!(legacy.layout.data, title.layout().data);
-        assert_eq!(legacy.layout.markers, title.layout().markers);
-        assert_eq!(legacy.steam_app_id, title.steam_app_id().unwrap());
-        assert!(std::ptr::eq(definition(title.key()).unwrap(), legacy));
+fn builtin_title_keys_stay_behind_the_title_registry() {
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    for (module, key) in ALLOWED_TITLE_MODULES {
+        let text = fs::read_to_string(repo.join(module))
+            .unwrap_or_else(|_| panic!("the allowed title module {module} exists"));
+        assert!(
+            text.contains(&format!("\"{key}\"")),
+            "{module} declares the {key} title key"
+        );
     }
-    let skyrim = definition("skyrim_se").unwrap();
-    assert!(!skyrim.config_only);
-    assert_eq!(skyrim.executable, Some("SkyrimSE.exe"));
-    assert_eq!(skyrim.plugin_file, "plugins.txt");
-    let openmw = definition("morrowind_openmw").unwrap();
-    assert!(openmw.config_only);
-    assert_eq!(openmw.executable, None);
-    assert_eq!(openmw.settings_directory, "OpenMW");
-    assert_eq!(openmw.plugin_file, "");
-    assert!(definition("unknown").is_none());
+
+    let mut offences = Vec::new();
+    let mut scanned = 0usize;
+    for root in GUARDED_ROOTS {
+        let root = repo.join(root);
+        let mut files = Vec::new();
+        collect_files(&root, &mut files);
+        for file in files {
+            let relative = file.strip_prefix(&repo).unwrap_or(&file);
+            let relative = relative.to_string_lossy().replace('\\', "/");
+            if is_test_path(&relative) || relative.starts_with(FIXTURE_EXCEPTION) {
+                continue;
+            }
+            let Ok(text) = fs::read_to_string(&file) else {
+                continue;
+            };
+            scanned += 1;
+            let text = if relative.ends_with(".rs") {
+                strip_test_modules(&text)
+            } else {
+                text
+            };
+            for (number, line) in text.lines().enumerate() {
+                let trimmed = line.trim_start();
+                if trimmed.starts_with("//") || trimmed.starts_with('*') {
+                    continue;
+                }
+                for key in BUILT_IN_KEYS {
+                    if line.contains(&format!("\"{key}\"")) {
+                        offences.push(format!("{relative}:{}: {key}", number + 1));
+                    }
+                }
+            }
+        }
+    }
+    assert!(scanned > 0, "the guard must inspect the guarded trees");
+    assert!(
+        offences.is_empty(),
+        "built-in title keys escaped the title registry:\n{}",
+        offences.join("\n")
+    );
+}
+
+fn is_test_path(relative: &str) -> bool {
+    relative.contains("/tests/")
+        || relative.ends_with("_tests.rs")
+        || relative.ends_with(".test.ts")
+        || relative.ends_with(".test.tsx")
+        || relative.ends_with(".spec.ts")
+        || relative.ends_with(".spec.tsx")
+}
+
+fn collect_files(directory: &Path, files: &mut Vec<PathBuf>) {
+    let Ok(entries) = fs::read_dir(directory) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            collect_files(&path, files);
+        } else if matches!(
+            path.extension().and_then(|extension| extension.to_str()),
+            Some("rs" | "ts" | "tsx" | "js" | "jsx" | "json")
+        ) {
+            files.push(path);
+        }
+    }
+}
+
+/// Drop `#[cfg(test)] mod ... { ... }` blocks so product text is judged alone.
+fn strip_test_modules(text: &str) -> String {
+    let lines: Vec<&str> = text.lines().collect();
+    let mut out = String::new();
+    let mut index = 0;
+    let mut in_test = false;
+    let mut depth = 0i32;
+    while index < lines.len() {
+        let line = lines[index];
+        if in_test {
+            depth += line.matches('{').count() as i32 - line.matches('}').count() as i32;
+            if depth <= 0 {
+                in_test = false;
+                depth = 0;
+            }
+            index += 1;
+            continue;
+        }
+        if line.trim() == "#[cfg(test)]" {
+            let mut next = index + 1;
+            while next < lines.len() && lines[next].trim().is_empty() {
+                next += 1;
+            }
+            if next < lines.len()
+                && lines[next].trim_start().starts_with("mod ")
+                && lines[next].contains('{')
+            {
+                in_test = true;
+                depth = 0;
+                index = next;
+                continue;
+            }
+        }
+        out.push_str(line);
+        out.push('\n');
+        index += 1;
+    }
+    out
 }

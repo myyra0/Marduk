@@ -31,7 +31,7 @@ use super::{
     ProfileTransferApplyRequest, ProfileTransferKind, ProfileTransferOutcome,
     ProfileTransferPreview, ProfileTransferPreviewRequest, ProfileTransferScope, ProfileView,
     RemovedProfile, Role, Snapshot, WireError, Workspace, decimal, deploy_error, edit_error, game,
-    import_error, io_error, parse_id, parse_revision, root_error,
+    import_error, ini_files, io_error, parse_id, parse_revision, root_error, steam_app_id,
 };
 
 /// In-memory review plans. A preview writes nothing, so its plan lives exactly
@@ -537,7 +537,8 @@ impl Workspace {
                     .map_err(import_error)
             })
             .collect::<Result<Vec<_>, _>>()?;
-        let change = self.review_group_settings(&record.members, game.ini_files, &files, change)?;
+        let change =
+            self.review_group_settings(&record.members, ini_files(game), &files, change)?;
         let proposed = change.proposed();
         let id = self.plans.next_id();
         self.plans.group_settings = Some((
@@ -898,11 +899,17 @@ impl Workspace {
         selected: &SelectedInstallation,
     ) -> Result<Vec<(String, Vec<u8>)>, WireError> {
         let game = game(&selected.game_key)?;
+        let inis = ini_files(game);
+        // A config-file route publishes through its bound document, not the
+        // profile INI seed.
+        if inis.is_empty() {
+            return Ok(Vec::new());
+        }
         let baselines_path = self.app_data.join("profiles/baselines");
         let name = decimal(selected.id);
         let baseline_path = baselines_path.join(&name);
         if baseline_path.is_dir() {
-            return Ok(read_baseline(&baseline_path, game.ini_files));
+            return Ok(read_baseline(&baseline_path, inis));
         }
         // An unavailable binding is not permission to capture.
         let binding = match self.reopen(selected) {
@@ -914,8 +921,8 @@ impl Workspace {
         };
         let Some(paths) = marduk_platform::steam::settings_paths(
             steamapps,
-            game.steam_app_id,
-            game.settings_directory,
+            steam_app_id(game)?,
+            game.settings_directory(),
         ) else {
             return Ok(Vec::new());
         };
@@ -923,7 +930,7 @@ impl Workspace {
         let _root = self.catalog.root_lock().map_err(import_error)?;
         let _library = self.catalog.lock().map_err(import_error)?;
         if baseline_path.is_dir() {
-            return Ok(read_baseline(&baseline_path, game.ini_files));
+            return Ok(read_baseline(&baseline_path, inis));
         }
         let Ok(ini_identity) = marduk_platform::effects::directory_identity(&paths.ini) else {
             return Ok(Vec::new());
@@ -989,7 +996,7 @@ impl Workspace {
             }
         };
         let mut seeded = Vec::new();
-        for ini in game.ini_files {
+        for ini in inis {
             let source = paths.ini.join(ini);
             if let Ok(bytes) = fs::read(&source) {
                 if let Err(error) = write_seed(&staged, ini, &bytes) {
@@ -1038,8 +1045,8 @@ impl Workspace {
             };
             let Some(paths) = marduk_platform::steam::settings_paths(
                 steamapps,
-                definition.steam_app_id,
-                definition.settings_directory,
+                steam_app_id(definition)?,
+                definition.settings_directory(),
             ) else {
                 continue;
             };
@@ -1055,7 +1062,7 @@ impl Workspace {
             }
             let Ok(binding) = marduk_platform::reopen_installation(
                 &record.locator,
-                &definition.layout,
+                definition.layout(),
                 &record.installation,
                 &record.data,
             ) else {

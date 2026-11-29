@@ -6,6 +6,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use marduk_core::root_identity::{Fingerprint, NativeIdentity};
+use marduk_games::LaunchCapability;
 use marduk_storage::operation_journal::OpenMwConfigBinding;
 
 use crate::openmw_config::bound_config_present;
@@ -152,11 +153,11 @@ impl Workspace {
             .installation(installation_id)
             .map_err(|_| Code::TargetUnavailable)?
             .ok_or(Code::TargetUnavailable)?;
-        let definition =
-            crate::definition(&installation.game_key).ok_or(Code::TargetUnavailable)?;
-        if !definition.config_only {
+        let title =
+            crate::titles::title(&installation.game_key).map_err(|_| Code::TargetUnavailable)?;
+        let LaunchCapability::ExternalProgram(program) = title.launch() else {
             return Err(Code::UnsupportedTarget);
-        }
+        };
         let installation_revision = self
             .journal
             .installation_revision(installation_id)
@@ -172,7 +173,7 @@ impl Workspace {
         }
         marduk_platform::reopen_installation(
             &installation.locator,
-            &definition.layout,
+            title.layout(),
             &installation.installation,
             &installation.data,
         )
@@ -184,13 +185,14 @@ impl Workspace {
             .parent()
             .ok_or(Code::TargetUnavailable)?
             .to_owned();
-        let argv = vec![
-            executable.clone().into_os_string(),
-            OsString::from("--replace"),
-            OsString::from("config"),
-            OsString::from("--config"),
-            working_directory.clone().into_os_string(),
-        ];
+        let mut argv = vec![executable.clone().into_os_string()];
+        argv.extend(
+            program
+                .config_directory_args()
+                .iter()
+                .map(|argument| OsString::from(*argument)),
+        );
+        argv.push(working_directory.clone().into_os_string());
         Ok(OpenMwLaunchPreview {
             argv,
             working_directory,
@@ -228,13 +230,13 @@ impl Workspace {
             .installation(preview.installation_id)
             .map_err(|_| stale())?
             .ok_or_else(stale)?;
-        let definition = crate::definition(&installation.game_key).ok_or_else(stale)?;
-        if !definition.config_only {
+        let title = crate::titles::title(&installation.game_key).map_err(|_| stale())?;
+        if !matches!(title.launch(), LaunchCapability::ExternalProgram(_)) {
             return Err(stale());
         }
         marduk_platform::reopen_installation(
             &installation.locator,
-            &definition.layout,
+            title.layout(),
             &installation.installation,
             &installation.data,
         )

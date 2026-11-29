@@ -248,7 +248,7 @@ impl Workspace {
         RelativePath::parse(entry).map_err(|_| WireError::new(Code::InvalidPath))?;
         let selected = self.installation(installation)?;
         let game = crate::game(&selected.game_key)?;
-        let root = selected.locator.join(game.layout.data);
+        let root = selected.locator.join(game.layout().data);
         Ok(ArchivePreviewLocation {
             target: archive.clone(),
             path: root.join(target.relative.as_str()),

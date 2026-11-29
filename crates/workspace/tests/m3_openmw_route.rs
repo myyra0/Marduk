@@ -61,10 +61,13 @@ fn registers_a_morrowind_install_as_openmw() {
     assert_eq!(listed[0]["gameKey"], GAME);
     assert_eq!(listed[0]["target"]["available"], true);
     assert_eq!(listed[0]["settings"]["available"], false);
-    let game = marduk_games::definition(GAME).unwrap();
-    assert_eq!(game.steam_app_id, 22320);
-    assert!(game.ini_files.is_empty());
-    assert!(game.save_roots.is_empty());
+    let game = marduk_games::titles::title(GAME).unwrap();
+    assert_eq!(game.steam_app_id(), Some(22320));
+    assert!(!matches!(
+        game.settings(),
+        marduk_games::SettingsCapability::Ini(_)
+    ));
+    assert_eq!(game.saves(), marduk_games::SaveCapability::None);
 
     fs::rename(root.join("Data Files"), root.join("retired")).unwrap();
     fs::create_dir(root.join("Data Files")).unwrap();

@@ -3,13 +3,14 @@
 pub(crate) mod morrowind_openmw;
 pub(crate) mod skyrim_se;
 
-use std::sync::LazyLock;
-
-use crate::{GameDefinition, title::Title};
+use crate::title::Title;
 
 static TITLES: [Title; 2] = [skyrim_se::TITLE, morrowind_openmw::TITLE];
 
 pub(crate) const DEFAULT_GAME_KEY: &str = skyrim_se::TITLE.key();
+
+/// The reviewed OpenMW route the desktop scope names.
+pub const MORROWIND_OPENMW_KEY: &str = morrowind_openmw::TITLE.key();
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct UnknownTitle;
@@ -23,10 +24,4 @@ pub fn title(key: &str) -> Result<&'static Title, UnknownTitle> {
         .iter()
         .find(|title| title.key() == key)
         .ok_or(UnknownTitle)
-}
-
-pub(crate) fn registered_definitions() -> &'static [GameDefinition] {
-    static COMPATIBILITY: LazyLock<[GameDefinition; TITLES.len()]> =
-        LazyLock::new(|| TITLES.map(|title| GameDefinition::from_title(&title)));
-    &*COMPATIBILITY
 }

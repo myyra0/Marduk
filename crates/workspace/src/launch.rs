@@ -17,6 +17,8 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use marduk_games::{LaunchCapability, Title};
+
 use super::{Code, WireError, Workspace};
 
 #[cfg(target_os = "linux")]
@@ -44,7 +46,7 @@ use {
 #[cfg(any(target_os = "linux", windows))]
 use super::{
     Detail, ReasonDto, UnresolvedLaunch, decimal, deploy, deploy_error, game, import_error,
-    parse_id, parse_revision, root_error,
+    parse_id, parse_revision, root_error, steam_app_id,
 };
 
 /// The explicit launch route for one reviewed intent. A refusal never falls
@@ -173,7 +175,7 @@ impl Workspace {
         let definition = game(&selected.game_key)?;
         // A config-only route has no in-root executable; refuse before any view
         // is prepared instead of resolving a missing target.
-        if definition.config_only {
+        if !matches!(definition.launch(), LaunchCapability::InRoot(_)) {
             return Err(WireError::new(Code::MissingPrerequisite));
         }
         // Re-prove the selected pair and refuse while a physical generation owns
@@ -221,7 +223,7 @@ impl Workspace {
             executable: executable.clone(),
             working_directory: selected.locator.clone(),
             game_root: selected.locator.clone(),
-            data_root: selected.locator.join(definition.layout.data),
+            data_root: selected.locator.join(definition.layout().data),
             output_directory: output_directory.clone(),
             runtime,
             runtime_hash,
@@ -243,7 +245,7 @@ impl Workspace {
             },
             working_directory: display(&selected.locator),
             game_root: display(&selected.locator),
-            data_root: display(&selected.locator.join(definition.layout.data)),
+            data_root: display(&selected.locator.join(definition.layout().data)),
             settings: mappings
                 .iter()
                 .map(|mapping| LaunchSetting {
@@ -300,7 +302,7 @@ impl Workspace {
         let definition = game(&record.game_key)?;
         let binding = marduk_platform::reopen_installation(
             &record.locator,
-            &definition.layout,
+            definition.layout(),
             &record.installation,
             &record.data,
         )
@@ -336,7 +338,7 @@ impl Workspace {
         if binding != record.binding {
             return Err(WireError::new(Code::StalePlan));
         }
-        let plan = self.view_plan(&record, definition.layout.data, overlay)?;
+        let plan = self.view_plan(&record, definition.layout().data, overlay)?;
 
         let manifest = match view::prepare(&plan) {
             Ok(manifest) => manifest,
@@ -444,7 +446,7 @@ impl Workspace {
                     // Capture reads only the recorded view, manifest and output
                     // role. It must not consult the live library or selection:
                     // the reviewed overlay is already materialised in the view.
-                    let plan = self.view_plan(&record, definition.layout.data, Vec::new())?;
+                    let plan = self.view_plan(&record, definition.layout().data, Vec::new())?;
                     let manifest: Vec<view::ManifestEntry> = record
                         .manifest
                         .iter()
@@ -654,7 +656,7 @@ impl Workspace {
     fn launch_settings(
         &self,
         selected: &SelectedInstallation,
-        definition: &marduk_games::GameDefinition,
+        title: &Title,
     ) -> Result<Vec<(String, PathBuf)>, WireError> {
         if let Some(roles) = &self.proof.settings_roles {
             return Ok(roles.clone());
@@ -664,8 +666,8 @@ impl Workspace {
         };
         let Some(paths) = marduk_platform::steam::settings_paths(
             steamapps,
-            definition.steam_app_id,
-            definition.settings_directory,
+            steam_app_id(title)?,
+            title.settings_directory(),
         ) else {
             return Err(settings_unavailable());
         };
@@ -720,7 +722,7 @@ impl Workspace {
 fn preview_route(
     workspace: &Workspace,
     selected: &SelectedInstallation,
-    definition: &marduk_games::GameDefinition,
+    definition: &Title,
     target: marduk_games::GameTarget,
 ) -> Result<(Option<PathBuf>, Option<String>, LaunchRoute), WireError> {
     match target {
@@ -750,7 +752,7 @@ fn preview_route(
                 steamapps: steamapps.to_path_buf(),
             };
             let route =
-                steam::discover_proton_route(&clients, &install, definition.steam_app_id, &probe)
+                steam::discover_proton_route(&clients, &install, steam_app_id(definition)?, &probe)
                     .map_err(proton_error)?;
             Ok((None, None, LaunchRoute::Proton(route)))
         }
@@ -761,7 +763,7 @@ fn preview_route(
 fn preview_route(
     workspace: &Workspace,
     _selected: &SelectedInstallation,
-    _definition: &marduk_games::GameDefinition,
+    _definition: &Title,
     _target: marduk_games::GameTarget,
 ) -> Result<(Option<PathBuf>, Option<String>, LaunchRoute), WireError> {
     let directory = workspace.usvfs_artifacts.clone().ok_or_else(|| {
@@ -777,7 +779,7 @@ fn preview_route(
 fn apply_route(
     workspace: &Workspace,
     record: &PrivateViewRecord,
-    definition: &marduk_games::GameDefinition,
+    definition: &Title,
 ) -> Result<LaunchRoute, WireError> {
     if let Some(route) = &record.steam_route {
         let probe = workspace
@@ -801,7 +803,7 @@ fn apply_route(
 fn apply_route(
     _workspace: &Workspace,
     _record: &PrivateViewRecord,
-    _definition: &marduk_games::GameDefinition,
+    _definition: &Title,
 ) -> Result<LaunchRoute, WireError> {
     Ok(LaunchRoute::Native)
 }
@@ -935,10 +937,18 @@ fn parse_sha256(value: &str) -> Option<[u8; 32]> {
     Some(out)
 }
 
+/// The reviewed in-root executable for the managed route, if the title has one.
+fn in_root_executable(title: &Title) -> Option<&'static str> {
+    match title.launch() {
+        LaunchCapability::InRoot(executable) => Some(executable),
+        LaunchCapability::ExternalProgram(_) | LaunchCapability::None => None,
+    }
+}
+
 #[cfg(target_os = "linux")]
 fn resolve_executable(
     locator: &Path,
-    definition: &marduk_games::GameDefinition,
+    definition: &Title,
     executable: &LaunchExecutableArg,
     target: marduk_games::GameTarget,
 ) -> Result<(String, PathBuf), WireError> {
@@ -949,7 +959,7 @@ fn resolve_executable(
             if executable.id.is_some() {
                 return Err(WireError::new(Code::InvalidRequest));
             }
-            let Some(executable) = definition.executable else {
+            let Some(executable) = in_root_executable(definition) else {
                 return Err(WireError::new(Code::MissingPrerequisite));
             };
             let path = locator.join(executable);
@@ -971,7 +981,7 @@ fn resolve_executable(
 #[cfg(windows)]
 fn resolve_executable(
     locator: &Path,
-    definition: &marduk_games::GameDefinition,
+    definition: &Title,
     executable: &LaunchExecutableArg,
     _target: marduk_games::GameTarget,
 ) -> Result<(String, PathBuf), WireError> {
@@ -980,7 +990,7 @@ fn resolve_executable(
             if executable.id.is_some() {
                 return Err(WireError::new(Code::InvalidRequest));
             }
-            let Some(executable) = definition.executable else {
+            let Some(executable) = in_root_executable(definition) else {
                 return Err(WireError::new(Code::MissingPrerequisite));
             };
             let path = locator.join(executable);

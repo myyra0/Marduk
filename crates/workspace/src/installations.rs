@@ -16,7 +16,7 @@ use marduk_core::recovery::{
 };
 use marduk_core::root_identity::RootIdentity;
 use marduk_core::targets::RelativePath;
-use marduk_games::{DEFAULT_GAME_KEY, GameDefinition};
+use marduk_games::{DEFAULT_GAME_KEY, DeployCapability, Title};
 use marduk_storage::library::{QuarantineReason, ReconcileReport};
 use marduk_storage::operation_journal::SelectedInstallation;
 use serde::Deserialize;
@@ -30,7 +30,7 @@ use super::{
     ReconfigureManifest, ReconfigurePreview, ReconfigureResult, ReinstallPreviewArgs, Retained,
     RetainedFile, Role, ScanIssueKind, Selection, SelectionId, Slot, Snapshot, Source, Target,
     WireError, Workspace, decimal, deploy_error, game, hex, import_error, io_error, label,
-    parse_id, parse_revision, root_error,
+    parse_id, parse_revision, root_error, steam_app_id,
 };
 
 /// One reviewed installation change. `at` is the recorded binding revision the
@@ -217,11 +217,11 @@ fn launch_refusal() -> WireError {
 /// still binds.
 fn require_unavailable_source(
     selected: &SelectedInstallation,
-    game: &GameDefinition,
+    game: &Title,
 ) -> Result<(), WireError> {
     match marduk_platform::probe_installation_move(
         &selected.locator,
-        &game.layout,
+        game.layout(),
         &selected.installation,
         &selected.data,
     ) {
@@ -637,7 +637,7 @@ impl Workspace {
         );
         let game = game(&game_key)?;
         let binding =
-            marduk_platform::bind_installation(&selection, &game.layout).map_err(root_error)?;
+            marduk_platform::bind_installation(&selection, game.layout()).map_err(root_error)?;
         let (installation, data) = binding.identities();
         if picked
             .as_ref()
@@ -673,14 +673,14 @@ impl Workspace {
         client_roots: &[PathBuf],
     ) -> Result<InstallationScan, WireError> {
         let game = game(DEFAULT_GAME_KEY)?;
-        let scan = marduk_platform::steam::scan_libraries(client_roots, game.steam_app_id);
+        let scan = marduk_platform::steam::scan_libraries(client_roots, steam_app_id(game)?);
         let mut candidates = Vec::new();
         let mut pairs: Vec<(RootIdentity, RootIdentity)> = Vec::new();
         for install in scan.installs {
             if candidates.len() >= selection::MAX_SELECTIONS {
                 break;
             }
-            let Ok(binding) = marduk_platform::bind_installation(&install.root, &game.layout)
+            let Ok(binding) = marduk_platform::bind_installation(&install.root, game.layout())
             else {
                 continue;
             };
@@ -692,7 +692,7 @@ impl Workspace {
                 continue;
             }
             let selection_id = self.selections.insert_installation_for(
-                game.key,
+                game.key(),
                 install.root,
                 installation.clone(),
                 data.clone(),
@@ -701,8 +701,8 @@ impl Workspace {
             pairs.push((installation.clone(), data.clone()));
             candidates.push(InstallationCandidate {
                 selection_id: selection_id.to_string(),
-                game_key: game.key.to_owned(),
-                label: game.display_name.to_owned(),
+                game_key: game.key().to_owned(),
+                label: game.display_name().to_owned(),
             });
         }
         let issues = scan
@@ -730,7 +730,7 @@ impl Workspace {
             let game = game(&record.game_key)?;
             let target = match marduk_platform::reopen_installation(
                 &record.locator,
-                &game.layout,
+                game.layout(),
                 &record.installation,
                 &record.data,
             ) {
@@ -743,7 +743,7 @@ impl Workspace {
                     blocker: Some(root_error(error)),
                 },
             };
-            let settings = if game.config_only {
+            let settings = if !matches!(game.deploy(), DeployCapability::Files) {
                 Availability {
                     available: false,
                     blocker: Some(WireError::with_message(
@@ -755,8 +755,8 @@ impl Workspace {
                 match record.steamapps.as_deref().and_then(|steamapps| {
                     marduk_platform::steam::settings_paths(
                         steamapps,
-                        game.steam_app_id,
-                        game.settings_directory,
+                        game.steam_app_id()?,
+                        game.settings_directory(),
                     )
                 }) {
                     Some(_) => Availability {
@@ -842,7 +842,7 @@ impl Workspace {
                     ));
                 }
                 let (locator, parent) = resolve_relocation_target(&path, &selected)?;
-                let source = marduk_platform::bind_installation(&selected.locator, &game.layout)
+                let source = marduk_platform::bind_installation(&selected.locator, game.layout())
                     .map_err(root_error)?;
                 if source.identities() != (&selected.installation, &selected.data) {
                     return Err(WireError::new(Code::TargetUnavailable));
@@ -930,7 +930,7 @@ impl Workspace {
                 installation,
                 data,
             } => {
-                let current = marduk_platform::bind_installation(locator, &game.layout)
+                let current = marduk_platform::bind_installation(locator, game.layout())
                     .map_err(root_error)?;
                 if current.identities() != (installation, data)
                     || current.identities() != (&selected.installation, &selected.data)
@@ -952,7 +952,7 @@ impl Workspace {
             } => {
                 // The reviewed destination is re-proved by binding it again;
                 // an absent, replaced or relabelled root is a stale plan.
-                let current = marduk_platform::bind_installation(locator, &game.layout)
+                let current = marduk_platform::bind_installation(locator, game.layout())
                     .map_err(|_| WireError::new(Code::StalePlan))?;
                 if current.identities() != (installation, data) {
                     return Err(WireError::new(Code::StalePlan));
@@ -966,7 +966,7 @@ impl Workspace {
                 // is not proof of a move.
                 match marduk_platform::probe_installation_move(
                     &selected.locator,
-                    &game.layout,
+                    game.layout(),
                     &selected.installation,
                     &selected.data,
                 ) {
@@ -999,7 +999,7 @@ impl Workspace {
                     .manifest
                     .as_ref()
                     .ok_or_else(|| WireError::new(Code::StalePlan))?;
-                let source = marduk_platform::bind_installation(&selected.locator, &game.layout)
+                let source = marduk_platform::bind_installation(&selected.locator, game.layout())
                     .map_err(root_error)?;
                 if source.identities() != (&selected.installation, &selected.data) {
                     return Err(WireError::new(Code::StalePlan));
@@ -1041,7 +1041,7 @@ impl Workspace {
                 if let Some(hook) = self.proof.before_reconfigure_publish {
                     hook();
                 }
-                let binding = match marduk_platform::bind_installation(locator, &game.layout) {
+                let binding = match marduk_platform::bind_installation(locator, game.layout()) {
                     Ok(binding) => binding,
                     Err(error) => {
                         remove_unadopted_tree(locator);
@@ -1137,7 +1137,7 @@ impl Workspace {
         let game = game(&selected.game_key)?;
         if let Ok(binding) = marduk_platform::reopen_installation(
             &selected.locator,
-            &game.layout,
+            game.layout(),
             &selected.installation,
             &selected.data,
         ) {
@@ -1154,7 +1154,7 @@ impl Workspace {
         &mut self,
         selection: Selection,
         selected: &SelectedInstallation,
-        game: &GameDefinition,
+        game: &Title,
     ) -> Result<ReconfigureTarget, WireError> {
         let (locator, picked) = match selection {
             Selection::CliPath(path) => (
@@ -1173,7 +1173,7 @@ impl Workspace {
                 }
             },
         };
-        let binding = marduk_platform::bind_installation(&locator, &game.layout)
+        let binding = marduk_platform::bind_installation(&locator, game.layout())
             .map_err(|_| WireError::new(Code::TargetUnavailable))?;
         let (installation, data) = binding.identities();
         if picked
@@ -1216,7 +1216,7 @@ impl Workspace {
             Selection::CliPath(path) => {
                 let locator =
                     std::path::absolute(&path).map_err(|_| WireError::new(Code::InvalidPath))?;
-                let binding = marduk_platform::bind_installation(&locator, &game.layout)
+                let binding = marduk_platform::bind_installation(&locator, game.layout())
                     .map_err(root_error)?;
                 let (installation, data) = binding.identities();
                 (locator, installation.clone(), data.clone(), Some(binding))
@@ -1226,7 +1226,7 @@ impl Workspace {
                     if picked.game_key != selected.game_key {
                         return Err(WireError::new(Code::TargetUnavailable));
                     }
-                    let binding = marduk_platform::bind_installation(&picked.path, &game.layout)
+                    let binding = marduk_platform::bind_installation(&picked.path, game.layout())
                         .map_err(root_error)?;
                     if binding.identities() != (&picked.installation, &picked.data) {
                         return Err(WireError::new(Code::TargetUnavailable));
@@ -1627,7 +1627,7 @@ fn phase(phase: Phase) -> &'static str {
 fn verify_steam_library(
     steamapps: &Path,
     installation: &RootIdentity,
-    game: &GameDefinition,
+    game: &Title,
 ) -> Result<PathBuf, WireError> {
     // Absolutize a relative spelling before any identity or scan check, the
     // same way the game path is resolved. A missing/mismatched manifest still
@@ -1643,7 +1643,7 @@ fn verify_steam_library(
         .ok_or_else(|| WireError::new(Code::TargetUnavailable))?;
     // The verified Steam reader owns manifest parsing. The parent is the client
     // root whose `steamapps` child is the user-named library.
-    let scan = marduk_platform::steam::scan_libraries(&[parent.to_path_buf()], game.steam_app_id);
+    let scan = marduk_platform::steam::scan_libraries(&[parent.to_path_buf()], steam_app_id(game)?);
     let install = scan
         .installs
         .into_iter()

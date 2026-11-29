@@ -9,7 +9,8 @@ use marduk_games::saves::{
     SaveRoot, SaveRootError, save_entries, save_locations, save_path_data_digest,
     save_path_records,
 };
-use marduk_games::{StoreKind, definition};
+use marduk_games::titles::title;
+use marduk_games::{SaveCapability, StoreKind};
 
 fn scratch() -> tempfile::TempDir {
     tempfile::tempdir().unwrap()
@@ -245,13 +246,16 @@ fn bundled_save_path_data_is_versioned_with_provenance_and_hash() {
 
 #[test]
 fn definition_save_roots_are_data_only_and_reject_unportable_values() {
-    let definition = definition("skyrim_se").expect("the built-in definition exists");
-    assert!(!definition.save_roots.is_empty(), "save roots are declared");
-    for root in definition.save_roots {
+    let title = title("skyrim_se").expect("the built-in title exists");
+    let SaveCapability::Documents(save_roots) = title.saves() else {
+        panic!("Skyrim saves belong under Documents");
+    };
+    assert!(!save_roots.is_empty(), "save roots are declared");
+    for root in save_roots {
         root.validate().expect("the declared root is portable");
     }
 
-    let identity = definition.save_roots[0].location_identity(SaveLocationKind::Native);
+    let identity = save_roots[0].location_identity(SaveLocationKind::Native);
     assert_eq!(
         identity.as_str(),
         "native:My Games/Skyrim Special Edition/Saves",

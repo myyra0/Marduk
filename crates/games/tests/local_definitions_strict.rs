@@ -1,4 +1,5 @@
-use marduk_games::{DefinitionError, DefinitionRegistry, DefinitionSource, definition};
+use marduk_games::titles::title;
+use marduk_games::{DefinitionError, DefinitionRegistry, DefinitionSource};
 
 const BASE_DOCUMENT: &str = r#"{
   "schema": 1,
@@ -268,10 +269,7 @@ fn local_key_cannot_shadow_built_in() {
     );
     assert_eq!(result.err(), Some(DefinitionError::DuplicateKey));
     assert!(registry.local("skyrim_se").is_none());
-    assert_eq!(
-        definition("skyrim_se").map(|definition| definition.key),
-        Some("skyrim_se")
-    );
+    assert_eq!(title("skyrim_se").map(|title| title.key()), Ok("skyrim_se"));
 }
 
 #[test]

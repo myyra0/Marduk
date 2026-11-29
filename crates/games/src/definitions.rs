@@ -10,7 +10,7 @@
 use marduk_core::targets::{RelativePath, RootRole};
 use serde::Deserialize;
 
-use crate::{GameDefinition, GameTarget};
+use crate::GameTarget;
 
 /// The document revision this build understands. A future or unknown revision
 /// is refused rather than interpreted with today's field meanings.
@@ -530,8 +530,4 @@ fn validate_document(document: &GameDefinitionDocument) -> Result<(), Definition
         }
     }
     Ok(())
-}
-
-pub fn registered_definitions() -> &'static [GameDefinition] {
-    crate::titles::registered_definitions()
 }

@@ -12,6 +12,7 @@ use marduk_core::import::ImportError;
 use marduk_core::profiles::ProfileSnapshot;
 use marduk_core::root_identity::{FileMetadata, NativeIdentity, RootIdentity};
 use marduk_games::openmw::{self, ConfigPlan, GroundcoverSelection, render_config};
+use marduk_games::{DeployCapability, PluginCapability};
 use marduk_platform::effects::{self, DocumentPublish};
 use marduk_storage::operation_journal::OpenMwConfigBinding;
 use sha2::{Digest, Sha256};
@@ -35,6 +36,8 @@ struct ProjectionRequest {
     data_dir: PathBuf,
     destination: PathBuf,
     fallback_archives: Option<Vec<String>>,
+    content_key: &'static str,
+    groundcover_key: &'static str,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -48,6 +51,7 @@ pub struct OpenMwConfigBindRequest {
 pub struct OpenMwConfigBindPreview {
     installation_id: u64,
     destination: PathBuf,
+    filename: &'static str,
     parent_identity: RootIdentity,
     file_identity: NativeIdentity,
     token: OpenMwConfigToken,
@@ -193,6 +197,14 @@ fn read_document(path: &Path) -> Result<Vec<u8>, ()> {
 }
 
 fn managed_counts(bytes: &[u8]) -> OpenMwConfigCounts {
+    managed_counts_for(bytes, "content", "groundcover")
+}
+
+fn managed_counts_for(
+    bytes: &[u8],
+    content_key: &str,
+    groundcover_key: &str,
+) -> OpenMwConfigCounts {
     let mut counts = OpenMwConfigCounts {
         data: 0,
         content: 0,
@@ -209,9 +221,9 @@ fn managed_counts(bytes: &[u8]) -> OpenMwConfigCounts {
         let key = key.trim();
         if key.eq_ignore_ascii_case("data") {
             counts.data += 1;
-        } else if key.eq_ignore_ascii_case("content") {
+        } else if key.eq_ignore_ascii_case(content_key) {
             counts.content += 1;
-        } else if key.eq_ignore_ascii_case("groundcover") {
+        } else if key.eq_ignore_ascii_case(groundcover_key) {
             counts.groundcover += 1;
         } else if key.eq_ignore_ascii_case("fallback-archive") {
             counts.fallback_archives += 1;
@@ -317,6 +329,7 @@ struct ProfileBinding {
 struct Projection {
     data_dirs: Vec<PathBuf>,
     content: Vec<String>,
+    managed: OpenMwConfigCounts,
     write: OpenMwConfigPreview,
 }
 
@@ -375,11 +388,13 @@ fn checked_parent_identity(parent: &Path) -> Result<RootIdentity, OpenMwConfigEr
     effects::directory_identity(parent).map_err(|_| refused(Code::InvalidPath))
 }
 
-/// The destination is one existing `openmw.cfg` reached through an unlinked
+/// The destination is the reviewed config document reached through an unlinked
 /// parent chain; the review records its exact bytes and parent identity.
-fn existing_document(destination: &Path) -> Result<(Vec<u8>, RootIdentity), OpenMwConfigError> {
-    if !destination.is_absolute() || destination.file_name() != Some(OsStr::new(OPENMW_CONFIG_NAME))
-    {
+fn existing_document(
+    destination: &Path,
+    filename: &str,
+) -> Result<(Vec<u8>, RootIdentity), OpenMwConfigError> {
+    if !destination.is_absolute() || destination.file_name() != Some(OsStr::new(filename)) {
         return Err(refused(Code::InvalidPath));
     }
     let Some(parent) = destination.parent() else {
@@ -409,13 +424,14 @@ fn single_link(metadata: &FileMetadata) -> bool {
     }
 }
 
-/// The reviewed regular `openmw.cfg`: its exact bytes, object identity and the
-/// identity of the directory that holds it. A multiply linked file is refused:
-/// the association names one document, not every name of its inode.
+/// The reviewed regular config document: its exact bytes, object identity and
+/// the identity of the directory that holds it. A multiply linked file is
+/// refused: the association names one document, not every name of its inode.
 fn binding_document(
     destination: &Path,
+    filename: &str,
 ) -> Result<(OpenMwConfigToken, NativeIdentity, RootIdentity), OpenMwConfigError> {
-    let (_, parent_identity) = existing_document(destination)?;
+    let (_, parent_identity) = existing_document(destination, filename)?;
     // An external config may carry filesystem labels (for example SELinux
     // xattrs, NTFS compression or extended attributes) that an app-owned file
     // may not. Observe it as an ordinary external regular file, then refuse a
@@ -577,10 +593,13 @@ impl Workspace {
             destination: request.destination.clone(),
             plan,
         })?;
-        let content = emitted_names(&write.bytes, "content");
+        let content = emitted_names(&write.bytes, request.content_key);
+        let managed =
+            managed_counts_for(&write.bytes, request.content_key, request.groundcover_key);
         Ok(Projection {
             data_dirs,
             content,
+            managed,
             write,
         })
     }
@@ -598,11 +617,11 @@ impl Workspace {
             .installation(installation_id)
             .map_err(|_| refused(Code::TargetUnavailable))?
             .ok_or_else(|| refused(Code::TargetUnavailable))?;
-        let definition = crate::definition(&installation.game_key)
-            .ok_or_else(|| refused(Code::TargetUnavailable))?;
-        if !definition.config_only {
+        let title = crate::titles::title(&installation.game_key)
+            .map_err(|_| refused(Code::TargetUnavailable))?;
+        let DeployCapability::Config(config) = title.deploy() else {
             return Err(refused(Code::UnsupportedTarget));
-        }
+        };
         let installation_revision = self
             .journal
             .installation_revision(installation_id)
@@ -612,10 +631,12 @@ impl Workspace {
             .journal
             .openmw_config_binding(installation_id)
             .map_err(|_| refused(Code::TargetUnavailable))?;
-        let (token, file_identity, parent_identity) = binding_document(&destination)?;
+        let filename = config.file().filename();
+        let (token, file_identity, parent_identity) = binding_document(&destination, filename)?;
         Ok(OpenMwConfigBindPreview {
             installation_id,
             destination,
+            filename,
             parent_identity,
             file_identity,
             token,
@@ -653,7 +674,7 @@ impl Workspace {
             return Err(stale());
         }
         let (token, file_identity, reviewed_parent) =
-            binding_document(&preview.destination).map_err(|_| stale())?;
+            binding_document(&preview.destination, preview.filename).map_err(|_| stale())?;
         if token != preview.token
             || file_identity != preview.file_identity
             || reviewed_parent != preview.parent_identity
@@ -682,11 +703,14 @@ impl Workspace {
             .installation(request.installation_id)
             .map_err(|_| refused(Code::TargetUnavailable))?
             .ok_or_else(|| refused(Code::TargetUnavailable))?;
-        let definition = crate::definition(&installation.game_key)
-            .ok_or_else(|| refused(Code::TargetUnavailable))?;
-        if !definition.config_only {
+        let title = crate::titles::title(&installation.game_key)
+            .map_err(|_| refused(Code::TargetUnavailable))?;
+        let DeployCapability::Config(config) = title.deploy() else {
             return Err(refused(Code::UnsupportedTarget));
-        }
+        };
+        let PluginCapability::ContentList(content) = title.plugins() else {
+            return Err(refused(Code::UnsupportedTarget));
+        };
         let installation_revision = self
             .journal
             .installation_revision(request.installation_id)
@@ -700,9 +724,12 @@ impl Workspace {
         if !bound_parent_matches(&binding) {
             return Err(refused(Code::TargetUnavailable));
         }
+        if binding.destination.file_name() != Some(OsStr::new(config.file().filename())) {
+            return Err(refused(Code::TargetUnavailable));
+        }
         let live = marduk_platform::reopen_installation(
             &installation.locator,
-            &definition.layout,
+            title.layout(),
             &installation.installation,
             &installation.data,
         )
@@ -713,6 +740,8 @@ impl Workspace {
             data_dir: live.data_path(),
             destination: binding.destination.clone(),
             fallback_archives: request.fallback_archives,
+            content_key: content.content_key(),
+            groundcover_key: content.groundcover_key(),
         };
         let profile = self.profile_binding(&projection_request)?;
         let projection = self.build_projection(&projection_request, &profile)?;
@@ -721,7 +750,7 @@ impl Workspace {
             revision: profile.snapshot.revision,
             loadorder: token(&profile.loadorder),
             groundcover: profile.groundcover.as_deref().map(token),
-            managed: projection.write.managed(),
+            managed: projection.managed,
             data_dirs: projection.data_dirs,
             content: projection.content,
             write: projection.write,
@@ -763,10 +792,13 @@ impl Workspace {
             .installation(preview.request.installation_id)
             .map_err(|_| stale())?
             .ok_or_else(stale)?;
-        let definition = crate::definition(&installation.game_key).ok_or_else(stale)?;
+        let title = crate::titles::title(&installation.game_key).map_err(|_| stale())?;
+        let DeployCapability::Config(config) = title.deploy() else {
+            return Err(stale());
+        };
         let live = marduk_platform::reopen_installation(
             &installation.locator,
-            &definition.layout,
+            title.layout(),
             &installation.installation,
             &installation.data,
         )
@@ -789,7 +821,8 @@ impl Workspace {
             return Err(stale());
         }
         let (current, parent_identity) =
-            existing_document(&preview.request.destination).map_err(|_| stale())?;
+            existing_document(&preview.request.destination, config.file().filename())
+                .map_err(|_| stale())?;
         if token(&current) != preview.write.current()
             || parent_identity != preview.write.parent_identity
         {
@@ -820,7 +853,7 @@ impl Workspace {
         request: OpenMwConfigPreviewRequest,
     ) -> Result<OpenMwConfigPreview, OpenMwConfigError> {
         let OpenMwConfigPreviewRequest { destination, plan } = request;
-        let (current_bytes, parent_identity) = existing_document(&destination)?;
+        let (current_bytes, parent_identity) = existing_document(&destination, OPENMW_CONFIG_NAME)?;
         let bytes =
             render_config(&current_bytes, &plan).map_err(|_| refused(Code::InvalidRequest))?;
         let managed = managed_counts(&bytes);
@@ -851,6 +884,9 @@ impl Workspace {
             parent_identity,
             bytes,
         } = preview;
+        let Some(filename) = destination.file_name().and_then(OsStr::to_str) else {
+            return Err(stale());
+        };
 
         // Revalidate the parent chain and its identity before anything is
         // written.
@@ -869,17 +905,13 @@ impl Workspace {
         }
 
         let nonce = sibling_nonce();
-        let temp = format!(".{OPENMW_CONFIG_NAME}.{nonce}.tmp");
-        let retain = format!(".{OPENMW_CONFIG_NAME}.{nonce}.old");
+        let temp = format!(".{filename}.{nonce}.tmp");
+        let retain = format!(".{filename}.{nonce}.old");
         let temp_path = parent.join(&temp);
         stage_sibling(&temp_path, &bytes).map_err(|_| refused(Code::Io))?;
 
         let published = match effects::publish_document_protected(
-            &directory,
-            &parent,
-            OPENMW_CONFIG_NAME,
-            &temp,
-            &retain,
+            &directory, &parent, filename, &temp, &retain,
         ) {
             Ok(outcome) => outcome,
             Err(_) => {

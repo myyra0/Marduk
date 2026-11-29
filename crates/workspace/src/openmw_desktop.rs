@@ -11,7 +11,7 @@ use crate::selection::Source;
 use crate::{Code, Purpose, Selection, SelectionId, WireError, Workspace};
 
 /// The one game key the desktop OpenMW route registers.
-pub(crate) const OPENMW_GAME_KEY: &str = "morrowind_openmw";
+pub(crate) const OPENMW_GAME_KEY: &str = marduk_games::titles::MORROWIND_OPENMW_KEY;
 
 /// Path-free state for the selected OpenMW installation. All fields are
 /// `None` when the selected installation is not OpenMW.

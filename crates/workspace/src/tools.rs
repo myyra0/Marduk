@@ -173,7 +173,7 @@ impl Workspace {
         let executable_live = executable_fingerprint(executable)
             .ok_or_else(|| WireError::new(Code::MissingPrerequisite))?;
 
-        let layout = game(&selected.game_key)?.layout;
+        let layout = *game(&selected.game_key)?.layout();
         let data_root = bound_data_root(&selected, &layout)
             .ok_or_else(|| WireError::new(Code::MissingPrerequisite))?;
         let marker =
@@ -290,7 +290,7 @@ impl Workspace {
         {
             return Err(WireError::new(Code::StalePlan));
         }
-        let layout = game(&selected.game_key)?.layout;
+        let layout = *game(&selected.game_key)?.layout();
         if selected.data != stored.data_identity {
             return Err(WireError::new(Code::StalePlan));
         }

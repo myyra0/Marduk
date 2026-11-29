@@ -12,7 +12,7 @@ use marduk_core::recovery::{CopyEffects, Journal};
 use marduk_core::resolve::{ResolvedFiles, ReviewedRoute, RouteReason};
 use marduk_core::root_identity::{NativeIdentity, RootIdentity};
 use marduk_core::targets::{RootRole, TargetFile};
-use marduk_games::{GameDefinition, GameTarget};
+use marduk_games::{DeployCapability, GameTarget, Title};
 use marduk_platform::{DeploymentOwner, InstallationBinding};
 use marduk_storage::native_effects::{NativeEffects, inspect_installation_target};
 use marduk_storage::operation_journal::SelectedInstallation;
@@ -53,17 +53,17 @@ pub(crate) fn library_routes(resolved: &ResolvedFiles) -> (Vec<TargetFile>, Vec<
 /// A config-only route is projected through its own document; it has no game
 /// root a deployment may write into.
 fn require_deployable_game(selected: &SelectedInstallation) -> Result<(), WireError> {
-    if game(&selected.game_key)?.config_only {
-        Err(unsupported_effect())
-    } else {
+    if matches!(game(&selected.game_key)?.deploy(), DeployCapability::Files) {
         Ok(())
+    } else {
+        Err(unsupported_effect())
     }
 }
 
 /// The selected game is projected through its own document, with neither a
 /// deployable game root nor a managed launch.
 fn config_only_game(selected: &SelectedInstallation) -> bool {
-    game(&selected.game_key).is_ok_and(|definition| definition.config_only)
+    game(&selected.game_key).is_ok_and(|title| !matches!(title.deploy(), DeployCapability::Files))
 }
 
 /// The modes the selected game offers on this platform. A game capability is
@@ -833,7 +833,7 @@ impl Workspace {
         let game = game(&selected.game_key)?;
         marduk_platform::reopen_installation(
             &selected.locator,
-            &game.layout,
+            game.layout(),
             &selected.installation,
             &selected.data,
         )
@@ -859,7 +859,7 @@ impl Workspace {
             Some(binding) => NativeEffects::from_binding(
                 &self.app_data,
                 &selected.locator,
-                game.layout,
+                *game.layout(),
                 Arc::clone(binding),
                 mode,
                 settings,
@@ -867,7 +867,7 @@ impl Workspace {
             None => NativeEffects::open_with_mode_and_settings(
                 &self.app_data,
                 &selected.locator,
-                game.layout,
+                *game.layout(),
                 mode,
                 settings,
             ),
@@ -960,9 +960,11 @@ impl Workspace {
         }
     }
 
-    /// The launch target for this definition, including the proof override.
-    pub(crate) fn launch_target(&self, definition: &GameDefinition) -> GameTarget {
-        self.proof.game_target.unwrap_or(definition.target)
+    /// The launch target for this title, including the proof override.
+    pub(crate) fn launch_target(&self, title: &Title) -> GameTarget {
+        self.proof
+            .game_target
+            .unwrap_or(title.installation_target())
     }
 
     /// Build the client operation DTO plus the operation-owned locations of

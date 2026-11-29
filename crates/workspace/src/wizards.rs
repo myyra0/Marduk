@@ -450,7 +450,7 @@ impl Workspace {
             .installation_revision(installation)
             .map_err(deploy_error)?
             .ok_or_else(|| WireError::new(Code::StalePlan))?;
-        let layout = game(&selected.game_key)?.layout;
+        let layout = *game(&selected.game_key)?.layout();
         let data_root = super::tools::bound_data_root(&selected, &layout)
             .ok_or_else(|| WireError::new(Code::MissingPrerequisite))?;
 
@@ -606,7 +606,7 @@ impl Workspace {
         if matches!(self.marker_owner(&binding)?, DeploymentOwner::Owned(_)) {
             return Err(active_deployment_refusal());
         }
-        let layout = game(&selected.game_key)?.layout;
+        let layout = *game(&selected.game_key)?.layout();
         // Both the game root and the Data root are re-proved through the
         // recorded installation identity and bound pair.
         let data_root = super::tools::bound_data_root(&selected, &layout)

@@ -12,11 +12,11 @@ use marduk_core::profile_groups::{GroupSpec, compose_group};
 use marduk_core::resolve::ResolvedFiles;
 use marduk_core::targets::{RelativePath, RootRole};
 use marduk_core::{profiles::ProfileSnapshot, resolve::ResolvedInputs};
-use marduk_games::GameDefinition;
 use marduk_games::skyrim_se;
 use marduk_games::skyrim_se::bethesda::{
     InspectedPlugin, OrderError, OrderRule, PluginSource, propose_order,
 };
+use marduk_games::{PluginCapability, Title};
 use marduk_storage::operation_journal::{FileEdit, SelectedInstallation};
 use marduk_storage::profile_groups::{
     GroupAdoption, GroupAdoptionSource, GroupSettingsFiles, group_output_path,
@@ -27,8 +27,8 @@ use sha2::{Digest, Sha256};
 use super::profiles::group_error;
 use super::{
     Code, Detail, PluginEntry, PluginEntryArgs, PluginLive, PluginView, ReasonDto, WireError,
-    Workspace, decimal, deploy_error, edit_error, game, hex, import_error, io_error, label,
-    root_error,
+    Workspace, decimal, deploy_error, edit_error, game, hex, import_error, ini_files, io_error,
+    label, root_error,
 };
 
 /// The exact reviewed bytes behind one settings seal. The same values are read
@@ -446,6 +446,14 @@ pub(crate) fn read_plugin_header<R: Read>(mut reader: R) -> Result<Vec<u8>, ()> 
     Ok(bytes)
 }
 
+/// The reviewed plugin list name of the plugins.txt route.
+fn plugin_file(title: &Title) -> &'static str {
+    match title.plugins() {
+        PluginCapability::PluginsTxt => "plugins.txt",
+        PluginCapability::ContentList(_) | PluginCapability::None => "",
+    }
+}
+
 impl Workspace {
     /// The verified settings directories for one registration, preferring the
     /// proof lane's explicit pair over the live Steam route.
@@ -453,7 +461,7 @@ impl Workspace {
         &self,
         installation_id: u64,
         steamapps: Option<&Path>,
-        game: &GameDefinition,
+        title: &Title,
     ) -> Option<marduk_platform::steam::SettingsPaths> {
         if let Some(paths) = self.proof.settings.get(&installation_id) {
             return Some(paths.clone());
@@ -474,8 +482,8 @@ impl Workspace {
         steamapps.and_then(|steamapps| {
             marduk_platform::steam::settings_paths(
                 steamapps,
-                game.steam_app_id,
-                game.settings_directory,
+                title.steam_app_id()?,
+                title.settings_directory(),
             )
         })
     }
@@ -483,9 +491,9 @@ impl Workspace {
     pub(crate) fn selected_settings_paths(
         &self,
         selected: &SelectedInstallation,
-        game: &GameDefinition,
+        title: &Title,
     ) -> Result<marduk_platform::steam::SettingsPaths, WireError> {
-        self.settings_paths_for(selected.id, selected.steamapps.as_deref(), game)
+        self.settings_paths_for(selected.id, selected.steamapps.as_deref(), title)
             .ok_or_else(full_settings_unsupported)
     }
 
@@ -497,9 +505,9 @@ impl Workspace {
     pub(crate) fn recorded_settings_paths(
         &self,
         selected: &SelectedInstallation,
-        game: &GameDefinition,
+        title: &Title,
     ) -> Result<marduk_platform::steam::SettingsPaths, WireError> {
-        self.settings_paths_for(selected.id, selected.steamapps.as_deref(), game)
+        self.settings_paths_for(selected.id, selected.steamapps.as_deref(), title)
             .ok_or_else(|| WireError::new(Code::TargetUnavailable))
     }
 
@@ -509,7 +517,7 @@ impl Workspace {
         &self,
         installation_id: u64,
         steamapps: Option<&Path>,
-        game: &GameDefinition,
+        title: &Title,
     ) -> Option<PathBuf> {
         if let Some(paths) = self.proof.settings.get(&installation_id) {
             return Some(paths.plugins.clone());
@@ -523,8 +531,8 @@ impl Workspace {
         steamapps.and_then(|steamapps| {
             marduk_platform::steam::plugin_settings_path(
                 steamapps,
-                game.steam_app_id,
-                game.settings_directory,
+                title.steam_app_id()?,
+                title.settings_directory(),
             )
         })
     }
@@ -579,7 +587,7 @@ impl Workspace {
     fn read_settings_sources(
         &mut self,
         selected: &SelectedInstallation,
-        game: &GameDefinition,
+        title: &Title,
         profile: ProfileId,
     ) -> Result<SettingsSources, WireError> {
         let loadorder = self
@@ -596,7 +604,7 @@ impl Workspace {
             .profile_path_for(profile.get())
             .map_err(import_error)?;
         let mut ini = Vec::new();
-        for name in game.ini_files {
+        for name in ini_files(title) {
             let bytes = match fs::read(directory.join(name)) {
                 Ok(bytes) => Some(bytes),
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
@@ -615,11 +623,11 @@ impl Workspace {
     pub(crate) fn settings_current_seal(
         &mut self,
         selected: &SelectedInstallation,
-        game: &GameDefinition,
+        title: &Title,
         profile: ProfileId,
         inventory: Option<[u8; 32]>,
     ) -> Result<[u8; 32], WireError> {
-        let sources = self.read_settings_sources(selected, game, profile)?;
+        let sources = self.read_settings_sources(selected, title, profile)?;
         Ok(settings_seal(profile, &sources, inventory))
     }
 
@@ -627,13 +635,13 @@ impl Workspace {
     pub(crate) fn reviewed_settings(
         &mut self,
         selected: &SelectedInstallation,
-        game: &GameDefinition,
+        title: &Title,
         profile: ProfileId,
         snapshot: &ProfileSnapshot,
         inputs: &ResolvedInputs,
         resolved: &ResolvedFiles,
     ) -> Result<(SettingsInputs, Vec<String>), WireError> {
-        let paths = self.selected_settings_paths(selected, game)?;
+        let paths = self.selected_settings_paths(selected, title)?;
         if let Some(label) = self.settings_shared_label(selected, &paths)? {
             return Err(Self::settings_refusal(label));
         }
@@ -643,7 +651,7 @@ impl Workspace {
             plugins: binding.identities().0.clone(),
             ini: binding.identities().1.clone(),
         };
-        let sources = self.read_settings_sources(selected, game, profile)?;
+        let sources = self.read_settings_sources(selected, title, profile)?;
         let loadorder = skyrim_se::parse_loadorder(&sources.loadorder).map_err(plugin_error)?;
         let ccc = sources.ccc.as_deref().unwrap_or(&[]);
         let implicit = skyrim_se::implicit_plugins(ccc).map_err(plugin_error)?;
@@ -652,7 +660,7 @@ impl Workspace {
         let live_path = binding
             .resolve_leaf(
                 RootRole::PluginSettings,
-                &RelativePath::parse(game.plugin_file).unwrap(),
+                &RelativePath::parse(plugin_file(title)).unwrap(),
             )
             .map_err(root_error)?
             .path;
@@ -670,7 +678,7 @@ impl Workspace {
         let mut files = Vec::new();
         files.push(settings_file(
             RootRole::PluginSettings,
-            game.plugin_file,
+            plugin_file(title),
             generated.bytes,
         ));
         for (name, bytes) in &sources.ini {
@@ -734,10 +742,11 @@ impl Workspace {
     /// Plugin view, edit and sort are the Skyrim profile-settings route. A
     /// config-only game has no plugin file to read or publish.
     fn require_plugin_route(&self, selected: &SelectedInstallation) -> Result<(), WireError> {
-        if game(&selected.game_key)?.config_only {
-            Err(WireError::new(Code::UnsupportedTarget))
-        } else {
+        let title = game(&selected.game_key)?;
+        if matches!(title.plugins(), PluginCapability::PluginsTxt) {
             Ok(())
+        } else {
+            Err(WireError::new(Code::UnsupportedTarget))
         }
     }
 
@@ -787,7 +796,7 @@ impl Workspace {
         let directory = self
             .settings_plugin_dir_for(selected.id, selected.steamapps.as_deref(), game)
             .ok_or_else(full_settings_unsupported)?;
-        let live_path = marduk_platform::settings::live_leaf(&directory, game.plugin_file)
+        let live_path = marduk_platform::settings::live_leaf(&directory, plugin_file(game))
             .map_err(root_error)?;
         let live = match fs::read(&live_path) {
             Ok(bytes) => {
