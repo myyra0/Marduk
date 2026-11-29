@@ -1,4 +1,4 @@
-//! Pure OpenMW configuration policy.
+//! Pure OpenMW family policy.
 //!
 //! Groundcover is a profile classification of eligible plugin names, not a
 //! TES4 edit. The profile document stores the selection; the generated config
@@ -8,6 +8,13 @@
 use std::path::PathBuf;
 
 use crate::title::ConfigFormat;
+
+mod family;
+pub use family::{
+    LaunchPreference, LaunchProgram, UserDataRoots, UserDataSource, Variant, VariantEvidence,
+    accepts_bain, data_directory_candidates, preferred_launch_program, user_data_roots,
+    variant_candidates,
+};
 
 /// The reviewed config document of this format.
 pub const CONFIG_FILE: &str = "openmw.cfg";
