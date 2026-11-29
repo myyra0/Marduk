@@ -312,7 +312,8 @@ fn read_tes4_facts(bytes: &[u8], header: usize) -> Result<PluginFacts, PluginErr
     }
     Ok(PluginFacts {
         master: flags & 0x1 != 0,
-        esl: flags & 0x200 != 0,
+        // Only the modern 24-byte header defines the light flag word bit.
+        esl: header == 24 && flags & 0x200 != 0,
         masters,
     })
 }

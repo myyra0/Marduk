@@ -54,6 +54,10 @@ pub enum OrderSource {
 impl OrderSource {
     /// Resolve one order block from live activation, installed names/mtimes and the scoped INI.
     /// The caller supplies mtimes in a common unit. No filesystem or loose-priority input.
+    ///
+    /// The `enabled` bits describe only this supplied block: an explicit
+    /// `sTestFile*` override replaces live activation, while profile activation
+    /// for classic text remains `loadorder.txt`.
     pub fn resolve(
         self,
         live: &[LiveEntry],
@@ -89,7 +93,8 @@ fn text_order(live: &[LiveEntry]) -> Vec<LoadOrderEntry> {
 
 /// Sort installed rows by timestamp. A tie keeps the caller's inventory order.
 /// Without an override, activation comes from the live list; with one, only the
-/// override names are active and the live list is not consulted.
+/// override names are active and the live list is not consulted. An override
+/// name with no installed row is dropped: only installed rows carry a bit.
 fn timestamp_order(
     live: &[LiveEntry],
     installed: &[(&str, u64)],
@@ -233,6 +238,8 @@ pub enum InvalidationRule<'a> {
         dummy: DummyBsa,
     },
     LooseFiles,
+    /// Rewrites only the supplied list key. That key must live in `[Archive]`,
+    /// because `[Archive]` is the section this rule always edits.
     SyncArchiveList {
         key: &'static str,
         previously_managed: &'a [&'a str],
@@ -398,8 +405,10 @@ fn existing_value(ini: &[u8], key: &str) -> Option<Vec<u8>> {
     None
 }
 
-/// The `[Archive]` header index and the index of the next section, or the
-/// line count when it is the last section.
+/// The `[Archive]` header index and the index of the next section header of
+/// any name, or the line count when it is the last section. A duplicate
+/// `[Archive]` also ends the span, so lines this rule did not read are never
+/// rewritten.
 fn archive_span(lines: &[Vec<u8>]) -> Option<(usize, usize)> {
     let mut start = None;
     for (index, line) in lines.iter().enumerate() {
@@ -411,12 +420,13 @@ fn archive_span(lines: &[Vec<u8>]) -> Option<(usize, usize)> {
         else {
             continue;
         };
-        if name.eq_ignore_ascii_case(b"archive") {
-            if start.is_none() {
-                start = Some(index);
+        match start {
+            None => {
+                if name.eq_ignore_ascii_case(b"archive") {
+                    start = Some(index);
+                }
             }
-        } else if start.is_some() {
-            return Some((start?, index));
+            Some(start) => return Some((start, index)),
         }
     }
     start.map(|start| (start, lines.len()))
