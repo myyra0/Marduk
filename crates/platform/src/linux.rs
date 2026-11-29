@@ -1916,14 +1916,39 @@ pub(crate) fn create_private_file_at(path: &Path) -> Result<File, RootError> {
     Ok(file)
 }
 
-/// Reproduce the mode bits of the existing document at `original` on the file
+/// Whether the open file carries a non-empty `system.posix_acl_access` extended
+/// attribute. An absent attribute and an empty one both mean the mode bits are
+/// the whole access rule. A filesystem without ACL support reports none.
+fn has_access_acl(file: &File) -> Result<bool, RootError> {
+    let size = unsafe {
+        libc::fgetxattr(
+            file.as_raw_fd(),
+            c"system.posix_acl_access".as_ptr(),
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    if size >= 0 {
+        return Ok(size > 0);
+    }
+    match io::Error::last_os_error().raw_os_error() {
+        Some(code) if code == libc::ENODATA || code == libc::ENOTSUP => Ok(false),
+        _ => Err(RootError::Io),
+    }
+}
+
+/// Reproduce the access rule of the existing document at `original` on the file
 /// at `destination`.
 ///
-/// The original is opened no-follow and must be an ordinary regular file. The
-/// destination handle receives `fchmod` with the original's permission bits,
-/// then its stored mode is re-read and must equal the original. A missing,
-/// linked or mismatched object returns an error and the caller publishes
-/// nothing.
+/// The original is opened no-follow and must be an ordinary regular file. Mode
+/// bits alone do not describe access: an extended access ACL grants entries the
+/// bits cannot express, a default ACL on the parent can grant a reader that
+/// `fchmod` would activate, and a different group names a different set of
+/// readers. Both objects must therefore carry the same owner and group IDs and
+/// neither may carry a non-empty `system.posix_acl_access`. The destination
+/// handle then receives `fchmod` with the original's permission bits and its
+/// stored mode is re-read and must equal the original. A missing, linked or
+/// mismatched object returns an error and the caller publishes nothing.
 pub(crate) fn copy_document_protection(
     original: &Path,
     destination: &Path,
@@ -1939,6 +1964,12 @@ pub(crate) fn copy_document_protection(
     let target_mode = statx_fd(&target)?;
     if target_mode.stx_mode as u32 & libc::S_IFMT != libc::S_IFREG {
         return Err(RootError::TargetUnavailable);
+    }
+    if source_mode.stx_uid != target_mode.stx_uid || source_mode.stx_gid != target_mode.stx_gid {
+        return Err(RootError::TargetUnavailable);
+    }
+    if has_access_acl(&source)? || has_access_acl(&target)? {
+        return Err(RootError::UnsupportedTarget(UnsupportedReason::Metadata));
     }
     if unsafe { libc::fchmod(target.as_raw_fd(), mode) } != 0 {
         return Err(RootError::Io);

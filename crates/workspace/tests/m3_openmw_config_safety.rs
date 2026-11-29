@@ -221,3 +221,137 @@ fn published_document_is_not_broader_than_the_original() {
     );
     assert_eq!(fs::read(&applied.retained_path).unwrap(), BEFORE);
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn published_document_refuses_a_different_owner_or_group() {
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
+    let temp = tempfile::tempdir().unwrap();
+    let mut workspace = Workspace::open(&temp.path().join("app")).unwrap();
+    let parent = temp.path().join("config");
+    fs::create_dir(&parent).unwrap();
+    let destination = parent.join("openmw.cfg");
+    fs::write(&destination, BEFORE).unwrap();
+    fs::set_permissions(&destination, fs::Permissions::from_mode(0o640)).unwrap();
+    let original = fs::metadata(&destination).unwrap().permissions().mode() & 0o777;
+    let spelling = std::ffi::CString::new(destination.as_os_str().as_bytes()).unwrap();
+
+    // Same mode bits, different access: the owner sees the file through a
+    // different identity, or the group names a different set of readers. The
+    // staged sibling is always created by this process, so either change makes
+    // it disagree with the original.
+    let changed = if (unsafe { libc::geteuid() }) == 0 {
+        (unsafe { libc::chown(spelling.as_ptr(), 1, u32::MAX) }) == 0
+    } else {
+        let mut groups = [0 as libc::gid_t; 64];
+        let count = unsafe { libc::getgroups(groups.len() as i32, groups.as_mut_ptr()) };
+        if count < 0 {
+            panic!("getgroups failed: {}", std::io::Error::last_os_error());
+        }
+        let current = fs::metadata(&destination).unwrap().gid();
+        groups[..count as usize]
+            .iter()
+            .copied()
+            .find(|gid| *gid != current)
+            .is_some_and(|gid| (unsafe { libc::chown(spelling.as_ptr(), u32::MAX, gid) }) == 0)
+    };
+    if !changed {
+        eprintln!(
+            "not run: the test user cannot give the document a different owner or group; \
+             the mismatch refusal is not witnessed here"
+        );
+        return;
+    }
+
+    let reviewed = preview(&workspace, &destination);
+    assert_eq!(
+        workspace.openmw_config_apply(reviewed),
+        Err(OpenMwConfigError::Refused(Code::Io))
+    );
+    assert_eq!(fs::read(&destination).unwrap(), BEFORE);
+    assert_eq!(
+        fs::metadata(&destination).unwrap().permissions().mode() & 0o777,
+        original
+    );
+    assert_eq!(
+        names(&parent),
+        BTreeSet::from([OsString::from("openmw.cfg")])
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn published_document_refuses_an_extended_access_acl() {
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
+    const ACL_UNDEFINED_ID: u32 = u32::MAX;
+    // `struct posix_acl_xattr_entry` for a read grant to the owner and the
+    // owning group, plus the required mask. A five-entry ACL (rather than a
+    // mode-equivalent three-entry one) is what an extended access ACL stores.
+    const USER_OBJ: u16 = 0x01;
+    const USER: u16 = 0x02;
+    const GROUP_OBJ: u16 = 0x04;
+    const MASK: u16 = 0x10;
+    const OTHER: u16 = 0x20;
+
+    let temp = tempfile::tempdir().unwrap();
+    let mut workspace = Workspace::open(&temp.path().join("app")).unwrap();
+    let parent = temp.path().join("config");
+    fs::create_dir(&parent).unwrap();
+    let destination = parent.join("openmw.cfg");
+    fs::write(&destination, BEFORE).unwrap();
+    fs::set_permissions(&destination, fs::Permissions::from_mode(0o640)).unwrap();
+    let original = fs::metadata(&destination).unwrap().permissions().mode() & 0o777;
+    let spelling = std::ffi::CString::new(destination.as_os_str().as_bytes()).unwrap();
+    let owner = fs::metadata(&destination).unwrap().uid();
+
+    let mut blob = 2u32.to_le_bytes().to_vec();
+    for (tag, perm, id) in [
+        (USER_OBJ, 6u16, ACL_UNDEFINED_ID),
+        (USER, 4, owner),
+        (GROUP_OBJ, 4, ACL_UNDEFINED_ID),
+        (MASK, 4, ACL_UNDEFINED_ID),
+        (OTHER, 0, ACL_UNDEFINED_ID),
+    ] {
+        blob.extend_from_slice(&tag.to_le_bytes());
+        blob.extend_from_slice(&perm.to_le_bytes());
+        blob.extend_from_slice(&id.to_le_bytes());
+    }
+    let set = unsafe {
+        libc::setxattr(
+            spelling.as_ptr(),
+            c"system.posix_acl_access".as_ptr(),
+            blob.as_ptr().cast(),
+            blob.len(),
+            0,
+        )
+    };
+    if set != 0 {
+        let error = std::io::Error::last_os_error();
+        match error.raw_os_error() {
+            Some(code) if code == libc::ENOTSUP || code == libc::EOPNOTSUPP => {
+                eprintln!("not run: the filesystem has no POSIX ACL support: {error}");
+                return;
+            }
+            _ => panic!("setting a test access ACL failed: {error}"),
+        }
+    }
+
+    let reviewed = preview(&workspace, &destination);
+    assert_eq!(
+        workspace.openmw_config_apply(reviewed),
+        Err(OpenMwConfigError::Refused(Code::Io))
+    );
+    assert_eq!(fs::read(&destination).unwrap(), BEFORE);
+    assert_eq!(
+        fs::metadata(&destination).unwrap().permissions().mode() & 0o777,
+        original
+    );
+    assert_eq!(
+        names(&parent),
+        BTreeSet::from([OsString::from("openmw.cfg")])
+    );
+}

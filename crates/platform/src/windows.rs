@@ -1424,49 +1424,22 @@ mod root {
         Ok(sha256)
     }
 
-    /// Digest only the DACL an object carries: the ordered `(type, inheritance
-    /// flags, mask, SIDs)` entries, without owner, group or the protected bit.
-    /// Used to prove a copied DACL grants exactly what the source DID grant.
-    fn dacl_sha256(file: &File) -> Result<[u8; 32], RootError> {
-        let (descriptor, _) = query_security(file, DACL_SECURITY_INFORMATION)?;
-        let base: *mut std::ffi::c_void = descriptor.as_ptr().cast_mut().cast();
-        let mut present = 0;
-        let mut acl: *mut ACL = ptr::null_mut();
+    /// Owner SID of an open object, in self-relative `SID` bytes.
+    fn owner_sid(file: &File) -> Result<Vec<u8>, RootError> {
+        let (descriptor, _) = query_security(file, OWNER_SECURITY_INFORMATION)?;
+        let mut owner: PSID = ptr::null_mut();
         let mut defaulted = 0;
-        if unsafe { GetSecurityDescriptorDacl(base, &mut present, &mut acl, &mut defaulted) } == 0
-            || present == 0
-            || acl.is_null()
-            || unsafe { IsValidAcl(acl) } == 0
-        {
-            return Err(RootError::Io);
-        }
-        let mut information = ACL_SIZE_INFORMATION::default();
         if unsafe {
-            GetAclInformation(
-                acl,
-                (&mut information as *mut ACL_SIZE_INFORMATION).cast(),
-                size_of::<ACL_SIZE_INFORMATION>() as u32,
-                AclSizeInformation,
+            GetSecurityDescriptorOwner(
+                descriptor.as_ptr().cast_mut().cast(),
+                &mut owner,
+                &mut defaulted,
             )
         } == 0
         {
             return Err(RootError::Io);
         }
-        let mut hasher = Sha256::new();
-        hasher.update(b"windows-dacl-v1\0");
-        hasher.update(information.AceCount.to_le_bytes());
-        for index in 0..information.AceCount {
-            let mut ace: *mut std::ffi::c_void = ptr::null_mut();
-            if unsafe { GetAce(acl, index, &mut ace) } == 0 || ace.is_null() {
-                return Err(RootError::Io);
-            }
-            let entry = canonical_ace(ace)?;
-            hasher.update((entry.len() as u32).to_le_bytes());
-            hasher.update(entry);
-        }
-        let mut sha256 = [0u8; 32];
-        sha256.copy_from_slice(&hasher.finalize());
-        Ok(sha256)
+        canonical_sid(owner)
     }
 
     fn canonical_sid(sid: PSID) -> Result<Vec<u8>, RootError> {
@@ -2186,26 +2159,36 @@ mod root {
     /// Reproduce the DACL of the existing document at `original` on the file at
     /// `destination`.
     ///
-    /// Both paths are opened no-follow as regular files. The source DACL is
-    /// applied to the destination handle with `SetSecurityInfo`; the stored
-    /// DACL is then re-read and must contain the same ordered entries. Owner,
-    /// group and the protected bit are not copied, so access neither widens nor
-    /// narrows relative to the original. Any missing, linked, unreadable or
-    /// mismatched object is an error and the caller publishes nothing.
+    /// Both paths are opened no-follow as regular files. Ownership decides which
+    /// DACL entries apply implicitly, so a destination owned by another account
+    /// is refused before anything is written: the same DACL would then grant
+    /// the owner implicit `WRITE_DAC` and the ability to change it. The source
+    /// DACL is applied to the destination handle with `SetSecurityInfo`, and the
+    /// stored owner, group and DACL are then re-read and must equal the
+    /// original's. Group and the protected bit are not copied, so a destination
+    /// that already carries a different group is refused rather than certified.
+    /// Any missing, linked, unreadable or mismatched object is an error and the
+    /// caller publishes nothing.
     pub(crate) fn copy_document_protection(
         original: &Path,
         destination: &Path,
     ) -> Result<(), RootError> {
         let source_text = original.to_str().ok_or(RootError::TargetUnavailable)?;
         let destination_text = destination.to_str().ok_or(RootError::TargetUnavailable)?;
-        let source = open_shared_path(source_text, READ_CONTROL)
+        let source = open_shared_path(source_text, READ_CONTROL | FILE_READ_ATTRIBUTES)
             .map_err(|_| RootError::TargetUnavailable)?;
         if is_reparse(&attribute_tag(&source)?) || standard_info(&source)?.Directory {
             return Err(RootError::TargetUnavailable);
         }
-        let target = open_shared_path(destination_text, READ_CONTROL | WRITE_DAC)
-            .map_err(|_| RootError::Io)?;
+        let target = open_shared_path(
+            destination_text,
+            READ_CONTROL | WRITE_DAC | FILE_READ_ATTRIBUTES,
+        )
+        .map_err(|_| RootError::Io)?;
         if is_reparse(&attribute_tag(&target)?) || standard_info(&target)?.Directory {
+            return Err(RootError::TargetUnavailable);
+        }
+        if owner_sid(&source)? != owner_sid(&target)? {
             return Err(RootError::TargetUnavailable);
         }
 
@@ -2235,7 +2218,7 @@ mod root {
         if status != 0 {
             return Err(RootError::Io);
         }
-        if dacl_sha256(&source)? != dacl_sha256(&target)? {
+        if security_sha256(&source)? != security_sha256(&target)? {
             return Err(RootError::Io);
         }
         Ok(())
