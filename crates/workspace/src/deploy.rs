@@ -72,7 +72,7 @@ impl Workspace {
             return;
         }
         let data = binding.identities().1;
-        let Ok(intents) = self.journal.live_preview_intents(data, plan) else {
+        let Ok(intents) = self.journal.live_preview_intents(data, plan, false) else {
             return;
         };
         parents.sort_by_key(|parent| {
@@ -108,6 +108,12 @@ impl Workspace {
         let Ok(mut parents) = self.journal.preview_parents(plan) else {
             return;
         };
+        let Ok(intents) = self
+            .journal
+            .live_preview_intents(binding.identities().1, plan, true)
+        else {
+            return;
+        };
         parents.sort_by_key(|parent| {
             std::cmp::Reverse(
                 parent
@@ -119,6 +125,12 @@ impl Workspace {
             )
         });
         for parent in parents {
+            // Another preview that can still be applied binds this directory
+            // even while it is empty. Keep the receipt so its own Restore can
+            // reclaim it later.
+            if referenced_parent(&intents, parent.path.as_str()) {
+                continue;
+            }
             if binding
                 .remove_preview_parent(&parent.path, &parent.identity)
                 .is_ok()
@@ -430,6 +442,15 @@ impl Workspace {
                 feed.emit(event);
             }
             return self.recorded_operation(status);
+        }
+        // A discarded plan already lost its creation receipts. Replaying it
+        // would write files whose parents can no longer be reclaimed.
+        if self
+            .journal
+            .preview_parents_discarded(plan)
+            .map_err(deploy_error)?
+        {
+            return Err(WireError::new(Code::StalePlan));
         }
         if let Some(error) = &self.file_edit_error {
             return Err(error.clone());

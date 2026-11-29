@@ -143,7 +143,7 @@ fn catalog_and_journal_share_one_schema() {
     let version: i64 = db
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .unwrap();
-    assert_eq!(version, 15);
+    assert_eq!(version, 16);
 }
 
 fn seed_v10(db: &Connection) {
@@ -175,6 +175,56 @@ fn seed_v10(db: &Connection) {
     .unwrap();
 }
 
+fn seed_v15(db: &Connection) {
+    seed_v10(db);
+    for sql in [
+        include_str!("../migrations/0010_file_edits.sql"),
+        include_str!("../migrations/0011_game_root.sql"),
+        include_str!("../migrations/0012_capture_outputs.sql"),
+        include_str!("../migrations/0013_save_changes.sql"),
+        include_str!("../migrations/0014_preview_parents.sql"),
+    ] {
+        db.execute_batch(sql).unwrap();
+    }
+    db.pragma_update(None, "user_version", 15).unwrap();
+}
+
+#[test]
+fn v15_catalog_gains_the_discard_table() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("catalog.sqlite3");
+    let db = Connection::open(&path).unwrap();
+    seed_v15(&db);
+    let tables: i64 = db
+        .query_row(
+            "SELECT count(*) FROM sqlite_schema \
+             WHERE type = 'table' AND name = 'plan_preview_discards'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(tables, 0, "the v15 parent format has no discard table");
+    drop(db);
+
+    let _journal = OperationJournal::open(dir.path()).unwrap();
+    let db = Connection::open(path).unwrap();
+    assert_eq!(
+        db.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))
+            .unwrap(),
+        16
+    );
+    for table in ["plan_preview_parents", "plan_preview_discards"] {
+        let count: i64 = db
+            .query_row(
+                "SELECT count(*) FROM sqlite_schema WHERE type = 'table' AND name = ?1",
+                [table],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(count, 1, "{table} missing after the v15 upgrade");
+    }
+}
+
 #[test]
 fn v10_catalog_upgrades_without_replacing_existing_rows() {
     let dir = tempfile::tempdir().unwrap();
@@ -188,7 +238,7 @@ fn v10_catalog_upgrades_without_replacing_existing_rows() {
     let _journal = OperationJournal::open(dir.path()).unwrap();
     let db = Connection::open(path).unwrap();
     for (sql, expected) in [
-        ("PRAGMA user_version", 15),
+        ("PRAGMA user_version", 16),
         ("SELECT count(*) FROM file_edit_steps", 0),
         (
             "SELECT count(*) FROM mods WHERE id = 23 AND directory_identity = X'04'",
@@ -247,7 +297,7 @@ fn v11_catalog_keeps_sealed_rows_through_game_root_migration() {
     drop(OperationJournal::open(dir.path()).unwrap());
     let db = Connection::open(path).unwrap();
     for (sql, expected) in [
-        ("PRAGMA user_version", 15),
+        ("PRAGMA user_version", 16),
         ("SELECT count(*) FROM pragma_foreign_key_check", 0),
         (
             "SELECT count(*) FROM deployment_plans WHERE id = 31 AND profile_id = 13",
@@ -330,7 +380,7 @@ fn v12_catalog_keeps_private_view_rows_through_capture_output_migration() {
     drop(OperationJournal::open(dir.path()).unwrap());
     let db = Connection::open(path).unwrap();
     for (sql, expected) in [
-        ("PRAGMA user_version", 15),
+        ("PRAGMA user_version", 16),
         ("SELECT count(*) FROM pragma_foreign_key_check", 0),
         ("SELECT count(*) FROM capture_outputs", 0),
         (

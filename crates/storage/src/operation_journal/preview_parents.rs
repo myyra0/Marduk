@@ -101,6 +101,18 @@ impl OperationJournal {
             .transpose()
     }
 
+    /// Whether a refused Apply already discarded this plan. A discarded plan
+    /// deleted its creation receipts and can never be applied again.
+    pub fn preview_parents_discarded(&self, plan: PlanId) -> Result<bool, DeployError> {
+        self.connection
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM plan_preview_discards WHERE plan_id = ?1)",
+                [sql_id(plan.get())?],
+                |row| row.get(0),
+            )
+            .map_err(|_| DeployError::Io)
+    }
+
     /// Drop a plan's creation records and mark it discarded without touching its
     /// intents or operation. A stale plan that can no longer be applied must
     /// stop vetoing cleanup.
@@ -146,12 +158,15 @@ impl OperationJournal {
     }
 
     /// ASCII-folded Data intent paths of every other plan on the same root that
-    /// has not been discarded. The caller compares them with the recorded
-    /// directories component-wise.
+    /// has not been discarded. With `unclaimed_only`, a claimed plan (one that
+    /// already has an operation) no longer holds a directory for a later Apply.
+    /// The caller compares the paths with the recorded directories
+    /// component-wise.
     pub fn live_preview_intents(
         &self,
         data: &RootIdentity,
         except: PlanId,
+        unclaimed_only: bool,
     ) -> Result<Vec<String>, DeployError> {
         let mut statement = self
             .connection
@@ -161,12 +176,18 @@ impl OperationJournal {
                  WHERE plan.data = ?1 AND plan.id <> ?2 AND intent.role = 'data' \
                    AND NOT EXISTS (SELECT 1 FROM plan_preview_discards AS discard \
                                    WHERE discard.plan_id = plan.id) \
+                   AND (?3 = 0 OR NOT EXISTS (SELECT 1 FROM operations AS operation \
+                                   WHERE operation.plan_id = plan.id)) \
                  ORDER BY intent.path",
             )
             .map_err(|_| DeployError::Io)?;
         let rows = statement
             .query_map(
-                params![encode_root(data).as_slice(), sql_id(except.get())?],
+                params![
+                    encode_root(data).as_slice(),
+                    sql_id(except.get())?,
+                    i64::from(u8::from(unclaimed_only))
+                ],
                 |row| row.get::<_, String>(0),
             )
             .map_err(|_| DeployError::Io)?;

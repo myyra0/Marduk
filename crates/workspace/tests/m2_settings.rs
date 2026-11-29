@@ -1176,14 +1176,21 @@ fn settings_selection_cannot_redirect_old_effect() {
     assert_eq!(code(&error), "StalePlan", "{error}");
     assert_eq!(fs::read(fixture.live_plugins()).unwrap(), before);
 
-    // A wrong plan id is refused and never redirected.
+    // The stale Apply discarded the plan. Returning to A cannot revive a plan
+    // whose creation receipts are gone, and the live settings stay untouched.
     fixture.select_profile(a);
+    let error = expect_error(fixture.apply(&preview));
+    assert_eq!(code(&error), "StalePlan", "{error}");
+    assert_eq!(fs::read(fixture.live_plugins()).unwrap(), before);
+
+    // A wrong plan id is refused and never redirected.
     let error = expect_error(fixture.send("deploy_apply", json!({ "planId": "999" })));
     assert_eq!(code(&error), "StalePlan", "{error}");
 
-    let first = expect_ok(fixture.apply(&preview));
+    let fresh = expect_ok(fixture.preview_full());
+    let first = expect_ok(fixture.apply(&fresh));
     assert_eq!(first["phase"], json!("completed"));
-    let replay = expect_ok(fixture.apply(&preview));
+    let replay = expect_ok(fixture.apply(&fresh));
     assert_eq!(replay["id"], first["id"]);
     assert_eq!(replay["phase"], json!("completed"));
     assert_eq!(replay["generationId"], first["generationId"]);
