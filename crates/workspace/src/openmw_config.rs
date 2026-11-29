@@ -22,6 +22,37 @@ pub struct OpenMwConfigPreviewRequest {
     pub plan: ConfigPlan,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OpenMwConfigProjectRequest {
+    pub installation_id: u64,
+    pub profile_id: u64,
+    pub morrowind_data_dir: PathBuf,
+    pub destination: PathBuf,
+    pub fallback_archives: Option<Vec<String>>,
+}
+
+/// Opaque profile projection consumed by apply.
+#[derive(Debug)]
+pub struct OpenMwConfigProjectPreview {
+    managed: OpenMwConfigCounts,
+    data_dirs: Vec<PathBuf>,
+    content: Vec<String>,
+}
+
+impl OpenMwConfigProjectPreview {
+    pub fn managed(&self) -> OpenMwConfigCounts {
+        self.managed
+    }
+
+    pub fn data_dirs(&self) -> &[PathBuf] {
+        &self.data_dirs
+    }
+
+    pub fn content(&self) -> &[String] {
+        &self.content
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct OpenMwConfigToken {
     pub len: u64,
@@ -245,6 +276,20 @@ fn stage_sibling(path: &Path, bytes: &[u8]) -> io::Result<()> {
 }
 
 impl Workspace {
+    pub fn openmw_config_project_preview(
+        &mut self,
+        _request: OpenMwConfigProjectRequest,
+    ) -> Result<OpenMwConfigProjectPreview, OpenMwConfigError> {
+        Err(refused(Code::UnsupportedTarget))
+    }
+
+    pub fn openmw_config_project_apply(
+        &mut self,
+        _preview: OpenMwConfigProjectPreview,
+    ) -> Result<OpenMwConfigApplied, OpenMwConfigError> {
+        Err(refused(Code::UnsupportedTarget))
+    }
+
     pub fn openmw_config_preview(
         &self,
         request: OpenMwConfigPreviewRequest,

@@ -60,7 +60,8 @@ use launch::{LaunchIdArgs, LaunchPreviewArgs};
 pub use marduk_storage::profile_groups::{GroupAdoption, GroupAdoptionSource, GroupSettingsStatus};
 pub use openmw_config::{
     OpenMwConfigApplied, OpenMwConfigCounts, OpenMwConfigError, OpenMwConfigPreview,
-    OpenMwConfigPreviewRequest, OpenMwConfigToken,
+    OpenMwConfigPreviewRequest, OpenMwConfigProjectPreview, OpenMwConfigProjectRequest,
+    OpenMwConfigToken,
 };
 pub use outputs::{
     OutputConflictChoice, OutputEntry, OutputPromoteTarget, OutputPromoted, OutputPromotionFile,
