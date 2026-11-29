@@ -442,6 +442,15 @@ fn bound_parent_matches(binding: &OpenMwConfigBinding) -> bool {
             .is_ok_and(|identity| identity == binding.parent_identity)
 }
 
+/// The bound `openmw.cfg` is still a regular file in its reviewed parent. The
+/// document's bytes and object identity are not part of this check: a normal
+/// config save may replace the file in place.
+pub(crate) fn bound_config_present(binding: &OpenMwConfigBinding) -> bool {
+    bound_parent_matches(binding)
+        && fs::symlink_metadata(&binding.destination)
+            .is_ok_and(|metadata| metadata.file_type().is_file())
+}
+
 fn sibling_nonce() -> u128 {
     static COUNTER: AtomicU64 = AtomicU64::new(0);
     let nanos = SystemTime::now()
