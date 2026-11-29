@@ -1,4 +1,5 @@
 pub mod bethesda;
+pub mod fromsoftware;
 pub mod groundcover;
 pub mod ini;
 pub mod layout;
