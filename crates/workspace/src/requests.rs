@@ -46,6 +46,10 @@ impl Request {
         Self::none(Op::Status)
     }
 
+    pub fn games() -> Self {
+        Self::none(Op::Games)
+    }
+
     pub fn scan_installations() -> Self {
         Self::none(Op::ScanInstallations)
     }

@@ -5,6 +5,8 @@ pub mod morrowind_openmw;
 pub mod openmw;
 pub mod saves;
 pub mod skyrim_se;
+pub mod title;
+pub mod titles;
 pub mod tools;
 
 pub use definitions::{
@@ -13,25 +15,16 @@ pub use definitions::{
     InstallationIdentity, LoadedDefinition, StoreId, StoreKind, TargetRoute,
     registered_definitions,
 };
+pub use title::GameTarget;
 
 use marduk_core::root_identity::GameLayout;
 
 use crate::saves::SaveRoot;
+use crate::title::{
+    DeployCapability, LaunchCapability, PluginCapability, SaveCapability, SettingsCapability, Title,
+};
 
-/// How the reviewed game executable runs.
-///
-/// The route is chosen from this value, never guessed from the executable name:
-/// a Windows target needs an explicitly resolved Steam/Proton route, and a
-/// missing prerequisite is a typed refusal rather than a native launch.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum GameTarget {
-    /// The executable runs on this operating system directly.
-    Native,
-    /// A Windows executable that Steam Play runs through a compatibility tool.
-    Windows,
-}
-
-/// One statically registered game.
+/// Compatibility view for callers that have not migrated to [`Title`].
 #[derive(Clone, Copy, Debug)]
 pub struct GameDefinition {
     pub key: &'static str,
@@ -50,41 +43,43 @@ pub struct GameDefinition {
     pub settings_directory: &'static str,
     pub plugin_file: &'static str,
     pub ini_files: &'static [&'static str],
-    /// Reviewed, game-relative save roots. These are data only: a declaration
-    /// locates candidates and never authorizes a write.
-    pub save_roots: &'static [&'static SaveRoot],
+    pub save_roots: &'static [SaveRoot],
 }
 
-pub(crate) const SKYRIM_SE: GameDefinition = GameDefinition {
-    key: "skyrim_se",
-    display_name: "Skyrim Special Edition",
-    layout: skyrim_se::LAYOUT,
-    steam_app_id: 489830,
-    target: GameTarget::Windows,
-    executable: Some("SkyrimSE.exe"),
-    config_only: false,
-    settings_directory: "Skyrim Special Edition",
-    plugin_file: "plugins.txt",
-    ini_files: &["Skyrim.ini", "SkyrimPrefs.ini", "SkyrimCustom.ini"],
-    save_roots: &[&saves::SKYRIM_SE_STEAM_ROOT, &saves::SKYRIM_SE_GOG_ROOT],
-};
-
-pub(crate) const MORROWIND_OPENMW: GameDefinition = GameDefinition {
-    key: "morrowind_openmw",
-    display_name: "Morrowind (OpenMW)",
-    layout: morrowind_openmw::LAYOUT,
-    steam_app_id: 22320,
-    target: GameTarget::Windows,
-    executable: None,
-    config_only: true,
-    settings_directory: "OpenMW",
-    plugin_file: "",
-    ini_files: &[],
-    save_roots: &[],
-};
+impl GameDefinition {
+    fn from_title(title: &Title) -> Self {
+        Self {
+            key: title.key(),
+            display_name: title.display_name(),
+            layout: *title.layout(),
+            steam_app_id: title
+                .steam_app_id()
+                .expect("the compatibility table requires a Steam ID"),
+            target: title.installation_target(),
+            executable: match title.launch() {
+                LaunchCapability::InRoot(executable) => Some(executable),
+                LaunchCapability::ExternalProgram(_) | LaunchCapability::None => None,
+            },
+            config_only: !matches!(title.deploy(), DeployCapability::Files),
+            settings_directory: title.settings_directory(),
+            plugin_file: match title.plugins() {
+                PluginCapability::PluginsTxt => "plugins.txt",
+                PluginCapability::ContentList(_) | PluginCapability::None => "",
+            },
+            ini_files: match title.settings() {
+                SettingsCapability::Ini(files) => files,
+                SettingsCapability::ConfigFile(_) | SettingsCapability::None => &[],
+            },
+            save_roots: match title.saves() {
+                SaveCapability::Documents(roots) | SaveCapability::GameRelative(roots) => roots,
+                SaveCapability::None => &[],
+            },
+        }
+    }
+}
 
 /// The game a path-based setup binds until a client can choose one.
-pub const DEFAULT_GAME_KEY: &str = SKYRIM_SE.key;
+pub const DEFAULT_GAME_KEY: &str = titles::DEFAULT_GAME_KEY;
 
 /// Look up a statically registered game. Unknown keys are not substituted.
 pub fn definition(key: &str) -> Option<&'static GameDefinition> {

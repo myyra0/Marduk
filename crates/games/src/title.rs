@@ -1,0 +1,194 @@
+//! Reviewed capabilities of a built-in title. Runtime availability is separate.
+
+use marduk_core::root_identity::GameLayout;
+
+use crate::saves::SaveRoot;
+
+/// How an installation's in-root program runs; not how an external engine runs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GameTarget {
+    Native,
+    Windows,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StoreSpec {
+    Steam(u32),
+    Manual,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DeployCapability {
+    Files,
+    Config(ConfigSpec),
+    None,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ConfigSpec {
+    pub(crate) file: ConfigFileSpec,
+}
+
+impl ConfigSpec {
+    pub const fn file(self) -> ConfigFileSpec {
+        self.file
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LaunchCapability {
+    InRoot(&'static str),
+    ExternalProgram(ExternalProgramSpec),
+    None,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ExternalProgramSpec {
+    pub(crate) config_directory_args: &'static [&'static str],
+}
+
+impl ExternalProgramSpec {
+    /// Arguments placed between the picked native program and the bound config directory.
+    pub const fn config_directory_args(self) -> &'static [&'static str] {
+        self.config_directory_args
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PluginCapability {
+    PluginsTxt,
+    ContentList(ContentListSpec),
+    None,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ContentListSpec {
+    pub(crate) content_key: &'static str,
+    pub(crate) groundcover_key: &'static str,
+}
+
+impl ContentListSpec {
+    pub const fn content_key(self) -> &'static str {
+        self.content_key
+    }
+
+    pub const fn groundcover_key(self) -> &'static str {
+        self.groundcover_key
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SettingsCapability {
+    Ini(&'static [&'static str]),
+    ConfigFile(ConfigFileSpec),
+    None,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ConfigFileSpec {
+    pub(crate) filename: &'static str,
+}
+
+impl ConfigFileSpec {
+    pub const fn filename(self) -> &'static str {
+        self.filename
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SaveCapability {
+    Documents(&'static [SaveRoot]),
+    GameRelative(&'static [SaveRoot]),
+    None,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ArchiveCapability {
+    Bsa,
+    BsaBa2,
+    None,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ToolKind {
+    Skse64,
+    XEdit,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Title {
+    pub(crate) key: &'static str,
+    pub(crate) display_name: &'static str,
+    pub(crate) stores: &'static [StoreSpec],
+    pub(crate) layout: GameLayout,
+    pub(crate) installation_target: GameTarget,
+    pub(crate) deploy: DeployCapability,
+    pub(crate) launch: LaunchCapability,
+    pub(crate) plugins: PluginCapability,
+    pub(crate) settings: SettingsCapability,
+    pub(crate) settings_directory: &'static str,
+    pub(crate) saves: SaveCapability,
+    pub(crate) archives: ArchiveCapability,
+    pub(crate) tools: &'static [ToolKind],
+}
+
+impl Title {
+    pub const fn key(&self) -> &'static str {
+        self.key
+    }
+
+    pub const fn display_name(&self) -> &'static str {
+        self.display_name
+    }
+
+    pub const fn stores(&self) -> &'static [StoreSpec] {
+        self.stores
+    }
+
+    pub fn steam_app_id(&self) -> Option<u32> {
+        self.stores().iter().find_map(|store| match store {
+            StoreSpec::Steam(id) => Some(*id),
+            StoreSpec::Manual => None,
+        })
+    }
+
+    pub const fn layout(&self) -> &GameLayout {
+        &self.layout
+    }
+
+    pub const fn installation_target(&self) -> GameTarget {
+        self.installation_target
+    }
+
+    pub const fn deploy(&self) -> DeployCapability {
+        self.deploy
+    }
+
+    pub const fn launch(&self) -> LaunchCapability {
+        self.launch
+    }
+
+    pub const fn plugins(&self) -> PluginCapability {
+        self.plugins
+    }
+
+    pub const fn settings(&self) -> SettingsCapability {
+        self.settings
+    }
+
+    pub const fn settings_directory(&self) -> &'static str {
+        self.settings_directory
+    }
+
+    pub const fn saves(&self) -> SaveCapability {
+        self.saves
+    }
+
+    pub const fn archives(&self) -> ArchiveCapability {
+        self.archives
+    }
+
+    pub const fn tools(&self) -> &'static [ToolKind] {
+        self.tools
+    }
+}

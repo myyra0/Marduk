@@ -9,6 +9,10 @@ use serde::{Deserialize, Serialize, Serializer};
 use serde_json::Value;
 
 use crate::ModeMatrix;
+use marduk_games::title::{
+    ArchiveCapability, DeployCapability, LaunchCapability, PluginCapability, SaveCapability,
+    SettingsCapability, Title,
+};
 
 /// Request operation names. These are internal wire names, not CLI verbs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -16,6 +20,7 @@ use crate::ModeMatrix;
 pub enum Op {
     Setup,
     Status,
+    Games,
     ScanInstallations,
     ListInstallations,
     SelectInstallation,
@@ -334,6 +339,115 @@ pub struct Availability {
     pub available: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub blocker: Option<Blocker>,
+}
+
+/// A built-in catalog entry, not an observation of an installation.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GameCapabilities {
+    pub key: String,
+    pub display_name: String,
+    pub deploy: GameDeployKind,
+    pub launch: GameLaunchKind,
+    pub plugin: GamePluginKind,
+    pub settings: GameSettingsKind,
+    pub save: GameSaveKind,
+    pub archive: GameArchiveKind,
+    pub availability: GameCatalogAvailability,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GameDeployKind {
+    Files,
+    Config,
+    None,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GameLaunchKind {
+    InRoot,
+    ExternalProgram,
+    None,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GamePluginKind {
+    PluginsTxt,
+    ContentList,
+    None,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GameSettingsKind {
+    Ini,
+    ConfigFile,
+    None,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GameSaveKind {
+    Documents,
+    GameRelative,
+    None,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GameArchiveKind {
+    Bsa,
+    BsaBa2,
+    None,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GameCatalogAvailability {
+    NotEvaluated,
+}
+
+impl From<&Title> for GameCapabilities {
+    fn from(title: &Title) -> Self {
+        Self {
+            key: title.key().to_owned(),
+            display_name: title.display_name().to_owned(),
+            deploy: match title.deploy() {
+                DeployCapability::Files => GameDeployKind::Files,
+                DeployCapability::Config(_) => GameDeployKind::Config,
+                DeployCapability::None => GameDeployKind::None,
+            },
+            launch: match title.launch() {
+                LaunchCapability::InRoot(_) => GameLaunchKind::InRoot,
+                LaunchCapability::ExternalProgram(_) => GameLaunchKind::ExternalProgram,
+                LaunchCapability::None => GameLaunchKind::None,
+            },
+            plugin: match title.plugins() {
+                PluginCapability::PluginsTxt => GamePluginKind::PluginsTxt,
+                PluginCapability::ContentList(_) => GamePluginKind::ContentList,
+                PluginCapability::None => GamePluginKind::None,
+            },
+            settings: match title.settings() {
+                SettingsCapability::Ini(_) => GameSettingsKind::Ini,
+                SettingsCapability::ConfigFile(_) => GameSettingsKind::ConfigFile,
+                SettingsCapability::None => GameSettingsKind::None,
+            },
+            save: match title.saves() {
+                SaveCapability::Documents(_) => GameSaveKind::Documents,
+                SaveCapability::GameRelative(_) => GameSaveKind::GameRelative,
+                SaveCapability::None => GameSaveKind::None,
+            },
+            archive: match title.archives() {
+                ArchiveCapability::Bsa => GameArchiveKind::Bsa,
+                ArchiveCapability::BsaBa2 => GameArchiveKind::BsaBa2,
+                ArchiveCapability::None => GameArchiveKind::None,
+            },
+            availability: GameCatalogAvailability::NotEvaluated,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

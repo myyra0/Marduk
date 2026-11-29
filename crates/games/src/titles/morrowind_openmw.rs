@@ -1,0 +1,37 @@
+use marduk_core::root_identity::GameLayout;
+
+use crate::title::{
+    ArchiveCapability, ConfigFileSpec, ConfigSpec, ContentListSpec, DeployCapability,
+    ExternalProgramSpec, GameTarget, LaunchCapability, PluginCapability, SaveCapability,
+    SettingsCapability, StoreSpec, Title,
+};
+
+const CONFIG: ConfigFileSpec = ConfigFileSpec {
+    filename: "openmw.cfg",
+};
+
+pub const LAYOUT: GameLayout = GameLayout {
+    data: "Data Files",
+    markers: &["Morrowind.exe"],
+};
+
+pub(super) const TITLE: Title = Title {
+    key: "morrowind_openmw",
+    display_name: "Morrowind (OpenMW)",
+    stores: &[StoreSpec::Steam(22320), StoreSpec::Manual],
+    layout: LAYOUT,
+    installation_target: GameTarget::Windows,
+    deploy: DeployCapability::Config(ConfigSpec { file: CONFIG }),
+    launch: LaunchCapability::ExternalProgram(ExternalProgramSpec {
+        config_directory_args: &["--replace", "config", "--config"],
+    }),
+    plugins: PluginCapability::ContentList(ContentListSpec {
+        content_key: "content",
+        groundcover_key: "groundcover",
+    }),
+    settings: SettingsCapability::ConfigFile(CONFIG),
+    settings_directory: "OpenMW",
+    saves: SaveCapability::None,
+    archives: ArchiveCapability::Bsa,
+    tools: &[],
+};

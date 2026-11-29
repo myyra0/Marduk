@@ -554,6 +554,14 @@ impl Workspace {
                 let status = self.status()?;
                 self.status_value(status)
             }
+            Op::Games => {
+                let _: NoArgs = decode(request.args)?;
+                let catalog: Vec<_> = marduk_games::titles::registered_titles()
+                    .iter()
+                    .map(GameCapabilities::from)
+                    .collect();
+                json(catalog)
+            }
             Op::ScanInstallations => {
                 let _: NoArgs = decode(request.args)?;
                 let roots = marduk_platform::steam::client_roots();

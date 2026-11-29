@@ -248,7 +248,7 @@ impl DefinitionRegistry {
     ) -> Result<&LoadedDefinition, DefinitionError> {
         let document = parse_document(bytes)?;
         validate_document(&document)?;
-        if crate::definition(&document.key).is_some()
+        if crate::titles::title(&document.key).is_ok()
             || self
                 .definitions
                 .iter()
@@ -532,11 +532,6 @@ fn validate_document(document: &GameDefinitionDocument) -> Result<(), Definition
     Ok(())
 }
 
-/// Ordered built-in registration table. The existing Skyrim SE definition is
-/// first; an unknown key is never substituted and a local document never
-/// replaces a built-in.
-static BUILT_IN_DEFINITIONS: [GameDefinition; 2] = [crate::SKYRIM_SE, crate::MORROWIND_OPENMW];
-
 pub fn registered_definitions() -> &'static [GameDefinition] {
-    &BUILT_IN_DEFINITIONS
+    crate::titles::registered_definitions()
 }
