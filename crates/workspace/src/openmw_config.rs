@@ -409,6 +409,13 @@ fn binding_document(
     destination: &Path,
 ) -> Result<(OpenMwConfigToken, NativeIdentity, RootIdentity), OpenMwConfigError> {
     let (_, parent_identity) = existing_document(destination)?;
+    // An external config may carry filesystem labels (for example SELinux
+    // xattrs) that an app-owned file may not. Observe it as an ordinary
+    // external regular file, then refuse a multiply linked inode here.
+    #[cfg(target_os = "linux")]
+    let fingerprint =
+        effects::observe_external_file(destination).map_err(|_| refused(Code::InvalidPath))?;
+    #[cfg(not(target_os = "linux"))]
     let fingerprint =
         effects::fingerprint_path(destination).map_err(|_| refused(Code::InvalidPath))?;
     if !single_link(&fingerprint.metadata) {
@@ -748,6 +755,25 @@ impl Workspace {
                 .openmw_config_binding(preview.request.installation_id)
                 .map_err(|_| stale())?;
             if current_binding.as_ref() != Some(&bound.binding) {
+                return Err(stale());
+            }
+            // The installation revision does not change when its Data directory
+            // is replaced. Reopen the recorded pair and re-read the native data
+            // spelling so a substituted or renamed root is stale, not published.
+            let installation = self
+                .journal
+                .installation(preview.request.installation_id)
+                .map_err(|_| stale())?
+                .ok_or_else(stale)?;
+            let definition = crate::definition(&installation.game_key).ok_or_else(stale)?;
+            let live = marduk_platform::reopen_installation(
+                &installation.locator,
+                &definition.layout,
+                &installation.installation,
+                &installation.data,
+            )
+            .map_err(|_| stale())?;
+            if live.data_path() != preview.request.morrowind_data_dir {
                 return Err(stale());
             }
         }

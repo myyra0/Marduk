@@ -731,6 +731,16 @@ impl Workspace {
         })
     }
 
+    /// Plugin view, edit and sort are the Skyrim profile-settings route. A
+    /// config-only game has no plugin file to read or publish.
+    fn require_plugin_route(&self, selected: &SelectedInstallation) -> Result<(), WireError> {
+        if game(&selected.game_key)?.config_only {
+            Err(WireError::new(Code::UnsupportedTarget))
+        } else {
+            Ok(())
+        }
+    }
+
     /// The profile plugin rows and `at` token. It reads only the profile
     /// loadorder and the reviewed inventory; the live file is not consulted.
     fn plugin_rows(
@@ -764,6 +774,7 @@ impl Workspace {
         profile_id: u64,
     ) -> Result<PluginView, WireError> {
         let selected = self.installation(installation_id)?;
+        self.require_plugin_route(&selected)?;
         let view = self
             .catalog
             .profile_view(profile_id)
@@ -811,6 +822,7 @@ impl Workspace {
         entries: &[PluginEntryArgs],
     ) -> Result<PluginView, WireError> {
         let selected = self.installation(installation_id)?;
+        self.require_plugin_route(&selected)?;
         let view = self
             .catalog
             .profile_view(profile_id)
@@ -958,6 +970,7 @@ impl Workspace {
         rules: &[SortRule],
     ) -> Result<SortState, WireError> {
         let selected = self.installation(installation_id)?;
+        self.require_plugin_route(&selected)?;
         let view = self
             .catalog
             .profile_view(profile_id)

@@ -50,6 +50,16 @@ pub(crate) fn library_routes(resolved: &ResolvedFiles) -> (Vec<TargetFile>, Vec<
     (targets, routes)
 }
 
+/// A config-only route is projected through its own document; it has no game
+/// root a deployment may write into.
+fn require_deployable_game(selected: &SelectedInstallation) -> Result<(), WireError> {
+    if game(&selected.game_key)?.config_only {
+        Err(unsupported_effect())
+    } else {
+        Ok(())
+    }
+}
+
 #[cfg(target_os = "linux")]
 fn referenced_parent(intents: &[String], directory: &str) -> bool {
     let directory = directory.to_ascii_lowercase();
@@ -288,9 +298,7 @@ impl Workspace {
         settings: &'static str,
     ) -> Result<Preview, WireError> {
         let selected = self.selected_pair()?;
-        if game(&selected.game_key)?.config_only {
-            return Err(WireError::new(Code::UnsupportedTarget));
-        }
+        require_deployable_game(&selected)?;
         let binding = self.reopen(&selected)?;
         self.marker_owner(&binding)?;
         // The client surface accepts only the one physical mode this platform
@@ -778,6 +786,7 @@ impl Workspace {
         selected: &SelectedInstallation,
         binding: &InstallationBinding,
     ) -> Result<(), WireError> {
+        require_deployable_game(selected)?;
         if !marduk_platform::deploy_volume_qualified(&self.app_data)
             || !marduk_platform::deploy_volume_qualified(&selected.locator)
         {
