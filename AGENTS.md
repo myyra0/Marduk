@@ -3,6 +3,10 @@
 Cross-platform mod manager. Rust-first, Tauri 2 desktop shell, MO2-inspired UI.
 A fresh implementation that replaces a legacy app. The legacy source is a **behavioural reference** at
 `$LEGACY_PATH` (env var). Call it "legacy" everywhere; the old product name must not appear in code, UI, strings, config or docs.
+The MO2 source tree is a second **behavioural and implementation reference** at `/home/parth/.cache/modorganizer/`
+(GPL-3.0); read it when a capability matches a workflow this project deliberately follows, and for questions the
+contracts or this repository do not answer. Its workings inform design; they do not override this project's briefs,
+contracts or frozen tests.
 
 ## License and reuse
 

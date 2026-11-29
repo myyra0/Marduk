@@ -20,8 +20,10 @@ Progress and rulings only. Proof lives in the frozen tests and the linked
 
 ## Residuals
 
-- Native `openmw.cfg` emission and the OpenMW game root belong to Y01; Y05 has
-  no native config writer and no OpenMW variant gate at the API boundary.
+- Native `openmw.cfg` emission now exists as the accepted Y01 writer slice
+  (`e6877bb`): managed-line rewrite plus checked publication to a caller-supplied
+  config path. The OpenMW game root, variant gate, deploy route and UI remain
+  Y01; Y05 still emits only the profile classification.
 - ESL eligibility parses supported TES4/GRUP records and validates local object
   IDs against the master count; a record set outside that walk is
   `EligibilityUnavailable` rather than compacted or edited.
