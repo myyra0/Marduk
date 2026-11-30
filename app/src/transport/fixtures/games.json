@@ -330,6 +330,50 @@
       "plugin": "none",
       "save": "none",
       "settings": "none"
+    },
+    {
+      "archive": "none",
+      "availability": "not_evaluated",
+      "deploy": "files",
+      "displayName": "Dark Souls: Prepare to Die Edition",
+      "key": "darksouls",
+      "launch": "in_root",
+      "plugin": "none",
+      "save": "none",
+      "settings": "none"
+    },
+    {
+      "archive": "none",
+      "availability": "not_evaluated",
+      "deploy": "files",
+      "displayName": "Sekiro: Shadows Die Twice",
+      "key": "sekiro",
+      "launch": "in_root",
+      "plugin": "none",
+      "save": "none",
+      "settings": "none"
+    },
+    {
+      "archive": "none",
+      "availability": "not_evaluated",
+      "deploy": "files",
+      "displayName": "Elden Ring",
+      "key": "elden_ring",
+      "launch": "none",
+      "plugin": "none",
+      "save": "none",
+      "settings": "none"
+    },
+    {
+      "archive": "none",
+      "availability": "not_evaluated",
+      "deploy": "files",
+      "displayName": "Elden Ring Nightreign",
+      "key": "nightreign",
+      "launch": "none",
+      "plugin": "none",
+      "save": "none",
+      "settings": "none"
     }
   ]
 }

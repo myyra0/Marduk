@@ -42,6 +42,10 @@ const BUILT_IN_KEYS: &[&str] = &[
     "monster_hunter_wilds",
     "pragmata",
     "resident_evil_requiem",
+    "darksouls",
+    "sekiro",
+    "elden_ring",
+    "nightreign",
 ];
 
 #[test]

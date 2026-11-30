@@ -85,6 +85,8 @@ Legacy loader explicitly excludes `BepInExBase`, `BethesdaBase`, `SimsBase`, bot
 
 ## P23 — FromSoftware (P14)
 
+[Catalogue oracle and deferred routes](p23-fromsoftware-catalogue.md) cover the four base rows.
+
 | Canonical key — title/edition | Legacy | MO2 | Store/runtime | Family | Status | Distinguishing evidence still needed |
 |---|---|---|---|---|---|---|
 | `darksouls` — Dark Souls: Prepare to Die Edition | — | M:darksouls | S 211420 | P14 | reuses family | Exact `DATA/DARKSOULS.exe` and already-prepared loose `DATA`; no Remastered/ME3 inference. |

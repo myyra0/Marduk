@@ -101,6 +101,8 @@ describe('catalogue onboarding', () => {
       'Devil May Cry 5', "Dragon's Dogma 2", 'Resident Evil 2', 'Resident Evil 3',
       'Resident Evil 4', 'Resident Evil 7: Biohazard', 'Resident Evil Village', 'Street Fighter 6',
       'Monster Hunter Rise', 'Monster Hunter Wilds', 'Pragmata', 'Resident Evil Requiem',
+      'Dark Souls: Prepare to Die Edition', 'Sekiro: Shadows Die Twice',
+      'Elden Ring', 'Elden Ring Nightreign',
     ]);
     for (const title of titles) expect(title).toBeEnabled();
     expect(calls.filter(([command]) => command === 'games')).toEqual([['games']]);

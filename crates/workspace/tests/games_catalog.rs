@@ -46,6 +46,10 @@ fn games_returns_the_builtin_capability_catalog_without_an_installation() {
             "monster_hunter_wilds",
             "pragmata",
             "resident_evil_requiem",
+            "darksouls",
+            "sekiro",
+            "elden_ring",
+            "nightreign",
         ]
     );
     let typed: Vec<GameCapabilities> = serde_json::from_value(result.clone()).unwrap();

@@ -185,6 +185,35 @@ fn re_engine_document_validates_against_schema_one() {
 }
 
 #[test]
+fn fromsoftware_document_admits_nested_install_paths() {
+    let result = load_catalogue(&[(
+        "04-fromsoftware.json",
+        include_str!("../../catalogue/04-fromsoftware.json"),
+    )]);
+    assert!(result.is_ok(), "P23 JSON must validate: {result:?}");
+}
+
+#[test]
+fn relative_markers_and_in_root_programs_reject_unsafe_components() {
+    for path in [
+        "/Game/game.exe",
+        "C:/Game/game.exe",
+        "Game//game.exe",
+        "Game/./game.exe",
+        "Game/../game.exe",
+        "Game\\game.exe",
+    ] {
+        let mut marker = skyrim();
+        marker["titles"][0]["layout"]["markers"][0]["any_of"] = json!([path]);
+        assert_refused(&marker, "marker");
+
+        let mut program = skyrim();
+        program["titles"][0]["launch"]["program"] = json!(path);
+        assert_refused(&program, "program");
+    }
+}
+
+#[test]
 fn bundled_json_matches_the_registry_and_reviewed_saves() {
     let result = load_catalogue(CATALOGUE_SOURCES);
     assert!(result.is_ok(), "bundled JSON must validate: {result:?}");
