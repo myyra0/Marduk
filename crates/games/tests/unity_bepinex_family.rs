@@ -457,6 +457,19 @@ fn bootstrap_marker_alone_is_not_a_loader() {
 }
 
 #[test]
+fn duplicate_member_does_not_replace_a_reviewed_loader_component() {
+    let loader = LoaderFixture::for_variant(valheim(Runtime::NativeWindows));
+    let mut files = loader.members.clone();
+    files[1] = p("winhttp.dll");
+    let mut request = loader.request();
+    request.observed.members = &files;
+    assert_eq!(
+        loader_readiness(review(&loader.variant), SCOPE, request),
+        Err(Refusal::LoaderIncomplete)
+    );
+}
+
+#[test]
 fn a_loader_member_set_cannot_contain_an_extra_native_component() {
     let loader = LoaderFixture::for_variant(valheim(Runtime::NativeWindows));
     let mut files = loader.members.clone();
@@ -713,6 +726,45 @@ fn loader_install_uses_only_the_reviewed_payload_in_the_selected_profile() {
         ),
         Err(Refusal::ArtifactChanged)
     );
+}
+
+#[test]
+fn loader_install_refuses_a_release_reviewed_for_another_variant() {
+    let loader = LoaderFixture::for_variant(valheim(Runtime::NativeWindows));
+    let files = paths(&[
+        "BepInExPack_Valheim/winhttp.dll",
+        "BepInExPack_Valheim/doorstop_config.ini",
+        "BepInExPack_Valheim/BepInEx/core/BepInEx.Preloader.dll",
+    ]);
+    let approved = loader.request().approved;
+    for approved in [
+        LoaderRelease {
+            backend: UnityBackend::Il2Cpp,
+            ..approved
+        },
+        LoaderRelease {
+            build: [9; 32],
+            ..approved
+        },
+        LoaderRelease {
+            distribution: Distribution::Linux,
+            ..approved
+        },
+    ] {
+        assert_eq!(
+            plan_install(
+                review(&loader.variant),
+                SCOPE,
+                SCOPE,
+                PackageKind::Loader {
+                    approved,
+                    artifact: approved.artifact,
+                },
+                &files,
+            ),
+            Err(Refusal::LoaderMismatch)
+        );
+    }
 }
 
 #[test]

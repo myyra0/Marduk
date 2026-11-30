@@ -451,12 +451,20 @@ pub struct LoaderIntent {
 }
 
 fn same_member_set(left: &[RelativePath], right: &[RelativePath]) -> bool {
-    left.len() == right.len()
-        && left.iter().all(|path| {
-            right
-                .iter()
-                .any(|other| same_ascii(path.as_str(), other.as_str()))
-        })
+    if left.len() != right.len() {
+        return false;
+    }
+    let mut left = left
+        .iter()
+        .map(|path| path.as_str().to_ascii_lowercase())
+        .collect::<Vec<_>>();
+    let mut right = right
+        .iter()
+        .map(|path| path.as_str().to_ascii_lowercase())
+        .collect::<Vec<_>>();
+    left.sort_unstable();
+    right.sort_unstable();
+    left == right
 }
 
 fn members_contain(members: &[RelativePath], path: &RelativePath) -> bool {
@@ -716,12 +724,16 @@ fn plan_ordinary(
 
 fn plan_loader(
     scope: ProfileScope,
+    variant: &Variant,
     release: &LoaderRelease<'_>,
     artifact: Revision,
     members: &[ClassifiedMember],
 ) -> Result<InstallPlan, Refusal> {
     if artifact != release.artifact {
         return Err(Refusal::ArtifactChanged);
+    }
+    if !release_matches_variant(release, variant) {
+        return Err(Refusal::LoaderMismatch);
     }
 
     let mut files = Vec::new();
@@ -788,7 +800,7 @@ pub fn plan_install(
             plan_ordinary(reviewed, Some(id), &classified)
         }
         PackageKind::Loader { approved, artifact } => {
-            plan_loader(reviewed, &approved, artifact, &classified)
+            plan_loader(reviewed, variant.reviewed, &approved, artifact, &classified)
         }
     }
 }
