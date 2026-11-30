@@ -73,7 +73,7 @@ fn games_owns_openmw_config_format_and_argv() {
     let workspace = ["config_deploy.rs", "external_launch.rs"]
         .map(|lane| source(&format!("{WORKSPACE}/{lane}")))
         .join("\n");
-    let descriptor = source("crates/games/src/titles/morrowind_openmw.rs");
+    let descriptor = source("crates/games/src/morrowind_openmw.rs");
     let tauri = source(&format!("{TAURI}/commands.rs"));
 
     assert!(

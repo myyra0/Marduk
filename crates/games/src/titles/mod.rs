@@ -1,13 +1,12 @@
 //! Built-in title registry. Local definition documents have a separate registry.
 
-pub mod bethesda;
-pub(crate) mod morrowind_openmw;
-pub(crate) mod skyrim_se;
+mod catalogue;
+
+use catalogue::load_catalogue;
 
 #[cfg(test)]
 mod catalogue_tests;
 
-#[cfg(test)]
 const CATALOGUE_SOURCES: &[(&str, &str)] = &[
     (
         "00-skyrim-se.json",
@@ -23,6 +22,8 @@ const CATALOGUE_SOURCES: &[(&str, &str)] = &[
     ),
 ];
 
+use std::sync::OnceLock;
+
 use marduk_core::root_identity::{DataRoot, MarkerRoot};
 use sha2::{Digest, Sha256};
 
@@ -31,37 +32,23 @@ use crate::title::{
     SettingsCapability, Title,
 };
 
-static TITLES: [Title; 18] = [
-    skyrim_se::TITLE,
-    morrowind_openmw::TITLE,
-    bethesda::MORROWIND,
-    bethesda::OBLIVION,
-    bethesda::NEHRIM,
-    bethesda::SKYRIM,
-    bethesda::ENDERAL,
-    bethesda::ENDERALSE,
-    bethesda::SKYRIMVR,
-    bethesda::FALLOUT3,
-    bethesda::FALLOUT3GOTY,
-    bethesda::FALLOUTNV,
-    bethesda::FALLOUTNC,
-    bethesda::TTW,
-    bethesda::FALLOUT4,
-    bethesda::FALLOUT4VR,
-    bethesda::FALLOUT76,
-    bethesda::STARFIELD,
-];
+static REGISTRY: OnceLock<Box<[Title]>> = OnceLock::new();
 
-pub(crate) const DEFAULT_GAME_KEY: &str = skyrim_se::TITLE.key();
+pub(crate) const DEFAULT_GAME_KEY: &str = "skyrim_se";
 
 /// The reviewed OpenMW route the desktop scope names.
-pub const MORROWIND_OPENMW_KEY: &str = morrowind_openmw::TITLE.key();
+pub const MORROWIND_OPENMW_KEY: &str = "morrowind_openmw";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct UnknownTitle;
 
 pub fn registered_titles() -> &'static [Title] {
-    &TITLES
+    REGISTRY
+        .get_or_init(|| {
+            load_catalogue(CATALOGUE_SOURCES)
+                .unwrap_or_else(|error| panic!("invalid bundled title catalogue: {error}"))
+        })
+        .as_ref()
 }
 
 pub fn title(key: &str) -> Result<&'static Title, UnknownTitle> {
@@ -69,11 +56,6 @@ pub fn title(key: &str) -> Result<&'static Title, UnknownTitle> {
         .iter()
         .find(|title| title.key() == key)
         .ok_or(UnknownTitle)
-}
-
-#[cfg(test)]
-fn load_catalogue(_sources: &[(&str, &str)]) -> Result<Box<[Title]>, String> {
-    Err("built-in JSON catalogue loader is not implemented".into())
 }
 
 /// The stable identity digest of one compiled definition.
