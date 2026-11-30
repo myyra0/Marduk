@@ -30,7 +30,9 @@ Progress and rulings only. Proof lives in the frozen tests, contracts and
 
 | P17 — Larian/Pak family | Accepted (`407eb62`) | Research in `docs/research/game-family-larian.md`; variant/root gates, package/install, scoped modsettings, extender; 32 witnesses incl. inactive-adventure and GOG/Proton fixes. |
 
-## P18 (Stage 5) — named local package/order strategies
+| P18 — Named local strategies | Accepted (`6e3a019`) | Research in `docs/research/game-family-local-strategies.md`; 17 named strategies, family reuse, scoped placements/intents/reversal, trust-boundary refusals, deterministic order, strict UTF-8; 65 witnesses. |
+
+## P19 (Stage 6) — roster pin and catalogue batches
 
 Generic layer complete. Next, research and implement family feature modules in
 order, each with a `docs/research/` record from legacy + web and an
