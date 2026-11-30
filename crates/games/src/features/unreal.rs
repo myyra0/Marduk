@@ -5,7 +5,8 @@
 //! inspects archives nor touches a game installation. See
 //! `docs/research/game-family-unreal.md` for the evidence and residuals.
 
-use std::path::PathBuf;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 
 use marduk_core::targets::RelativePath;
 
@@ -72,6 +73,9 @@ pub struct ClassifiedPackage {
     pub intent: PackageIntent,
     pub members: Vec<ClassifiedMember>,
     pub units: Vec<PackageUnit>,
+    /// Archive directory selected as the package root. Classification and
+    /// destinations are relative to it; `members` keep the full source path.
+    pub root: Option<RelativePath>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -248,6 +252,19 @@ pub enum Refusal {
     KeyDestination,
     LoaderMarkerInPlan,
     AmbiguousDestination,
+    MixedLanes,
+    SharedControl,
+    InvalidAccount,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Lane {
+    Pak,
+    Logic,
+    Loader,
+    Script,
+    Config,
+    Unrouted,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -304,6 +321,58 @@ fn starts_with_path(path: &str, prefix: &str) -> bool {
         .all(|component| path.next().is_some_and(|next| same_ascii(next, component)))
 }
 
+/// Remainder of `path` after `prefix` components, preserving the original
+/// spelling. The caller must have checked that `path` starts with `prefix`.
+fn path_remainder<'a>(path: &'a str, prefix: &str) -> Option<&'a str> {
+    if !starts_with_path(path, prefix) {
+        return None;
+    }
+    let components = prefix.split('/').count();
+    path.splitn(components + 1, '/').nth(components)
+}
+
+/// Selected-root-relative spelling of a source path.
+fn route_after<'a>(path: &'a str, root: Option<&RelativePath>) -> &'a str {
+    match root {
+        Some(root) => path_remainder(path, root.as_str()).unwrap_or(""),
+        None => path,
+    }
+}
+
+/// `path` has exactly `directory` as its parent component.
+fn parent_is(path: &str, directory: &str) -> bool {
+    path.split('/')
+        .rev()
+        .nth(1)
+        .is_some_and(|parent| same_ascii(parent, directory))
+}
+
+fn lane_for_member(role: MemberRole, loader_present: bool) -> Option<Lane> {
+    match role {
+        MemberRole::LoaderProxy | MemberRole::LoaderRuntime | MemberRole::LoaderSettings => {
+            Some(Lane::Loader)
+        }
+        MemberRole::ControlList => Some(if loader_present {
+            Lane::Loader
+        } else {
+            Lane::Script
+        }),
+        MemberRole::BlueprintAsset => Some(Lane::Logic),
+        MemberRole::Ue4ssScript | MemberRole::Ue4ssDll | MemberRole::EnabledMarker => {
+            Some(Lane::Script)
+        }
+        MemberRole::ConfigIni => Some(Lane::Config),
+        MemberRole::Movie | MemberRole::PluginDescriptor => Some(Lane::Unrouted),
+        _ => None,
+    }
+}
+
+fn push_lane(lanes: &mut Vec<Lane>, lane: Lane) {
+    if !lanes.contains(&lane) {
+        lanes.push(lane);
+    }
+}
+
 const PROXY_LIBRARIES: &[&str] = &[
     "dwmapi.dll",
     "dxgi.dll",
@@ -324,6 +393,38 @@ fn is_binary_directory(path: &str) -> bool {
     })
 }
 
+fn shipping_directory(shipping: &str) -> &str {
+    shipping
+        .rsplit_once('/')
+        .map_or("", |(directory, _)| directory)
+}
+
+fn join_path(base: &str, tail: &str) -> String {
+    if base.is_empty() {
+        tail.to_owned()
+    } else {
+        format!("{base}/{tail}")
+    }
+}
+
+/// Loader mod root as expressed by the policy is project-relative
+/// (`Binaries/<platform>/...`); readiness wants the part beside the shipping
+/// binary.
+fn mod_root_tail(mod_root: &str) -> &str {
+    let mut parts = mod_root.splitn(3, '/');
+    match (parts.next(), parts.next(), parts.next()) {
+        (Some(binaries), Some(platform), Some(rest))
+            if same_ascii(binaries, "Binaries")
+                && ["Win64", "Win32", "WinGDK"]
+                    .iter()
+                    .any(|candidate| same_ascii(platform, candidate)) =>
+        {
+            rest
+        }
+        _ => mod_root,
+    }
+}
+
 pub fn classify_member(
     policy: &TitlePolicy,
     prefix: Option<&RelativePath>,
@@ -333,8 +434,11 @@ pub fn classify_member(
     if prefix.is_some_and(|prefix| !starts_with_path(text, prefix.as_str())) {
         return None;
     }
+    // Classification sees the selected-root-relative layout; `source` keeps
+    // the archive path for lookup.
+    let routed = route_after(text, prefix);
 
-    let name = basename(text);
+    let name = basename(routed);
     let lower = name.to_ascii_lowercase();
 
     let role = if same_ascii(name, "Crypto.json") || lower.ends_with(".key") {
@@ -353,7 +457,7 @@ pub fn classify_member(
         .any(|config| same_ascii(config, name))
     {
         MemberRole::ConfigIni
-    } else if is_binary_directory(text)
+    } else if is_binary_directory(routed)
         && PROXY_LIBRARIES.iter().any(|proxy| same_ascii(proxy, name))
     {
         MemberRole::LoaderProxy
@@ -362,13 +466,13 @@ pub fn classify_member(
             Some("emov") => MemberRole::Movie,
             Some("uplugin") => MemberRole::PluginDescriptor,
             Some("umap" | "uasset") => MemberRole::BlueprintAsset,
-            Some("pak") if has_component(text, "LogicMods") => MemberRole::LogicPak,
+            Some("pak") if has_component(routed, "LogicMods") => MemberRole::LogicPak,
             Some("pak") => MemberRole::Pak,
             Some("sig") => MemberRole::PakSignature,
             Some("utoc") => MemberRole::IoStoreIndex,
             Some("ucas") => MemberRole::IoStorePayload,
-            Some("lua") => MemberRole::Ue4ssScript,
-            Some("dll") => MemberRole::Ue4ssDll,
+            Some("lua") if parent_is(routed, "Scripts") => MemberRole::Ue4ssScript,
+            Some("dll") if parent_is(routed, "dlls") => MemberRole::Ue4ssDll,
             _ => return None,
         }
     };
@@ -394,13 +498,17 @@ fn is_unit_role(role: MemberRole) -> bool {
     matches!(
         role,
         MemberRole::Pak
+            | MemberRole::LogicPak
             | MemberRole::PakSignature
             | MemberRole::IoStoreIndex
             | MemberRole::IoStorePayload
     )
 }
 
-fn build_units(members: &[ClassifiedMember]) -> Result<Vec<PackageUnit>, Refusal> {
+fn build_units(
+    members: &[ClassifiedMember],
+    root: Option<&RelativePath>,
+) -> Result<Vec<PackageUnit>, Refusal> {
     let mut keys: Vec<String> = Vec::new();
     let mut groups: Vec<(Option<RelativePath>, String, Vec<ClassifiedMember>)> = Vec::new();
 
@@ -408,15 +516,15 @@ fn build_units(members: &[ClassifiedMember]) -> Result<Vec<PackageUnit>, Refusal
         if !is_unit_role(member.role) {
             continue;
         }
-        let source = member.source.as_str();
-        let key = unit_key(source);
+        let routed = route_after(member.source.as_str(), root);
+        let key = unit_key(routed);
         let index = match keys.iter().position(|known| known == &key) {
             Some(index) => index,
             None => {
                 keys.push(key);
-                let (directory, name) = source
+                let (directory, name) = routed
                     .rsplit_once('/')
-                    .map_or((None, source), |(directory, name)| {
+                    .map_or((None, routed), |(directory, name)| {
                         (RelativePath::parse(directory).ok(), name)
                     });
                 groups.push((directory, stem(name).to_owned(), Vec::new()));
@@ -429,17 +537,22 @@ fn build_units(members: &[ClassifiedMember]) -> Result<Vec<PackageUnit>, Refusal
     let mut units = Vec::with_capacity(groups.len());
     for (directory, unit_stem, files) in groups {
         let count = |role: MemberRole| files.iter().filter(|file| file.role == role).count();
-        let pak = count(MemberRole::Pak);
+        let pak = count(MemberRole::Pak) + count(MemberRole::LogicPak);
         let signature = count(MemberRole::PakSignature);
         let index = count(MemberRole::IoStoreIndex);
         let payload = count(MemberRole::IoStorePayload);
 
-        if pak > 0 {
-            if index > 0 || payload > 0 {
+        if pak > 1 || signature > 1 || index > 1 || payload > 1 {
+            return Err(Refusal::AmbiguousUnit);
+        }
+        if pak == 1 {
+            // A Pak may travel with its signature and, when IoStore is
+            // packaged for the same stem, both companions as one complete set.
+            if (index == 0) != (payload == 0) {
                 return Err(Refusal::MixedUnit);
             }
-            if pak > 1 || signature > 1 {
-                return Err(Refusal::AmbiguousUnit);
+            if index == 1 && payload == 1 {
+                // complete same-stem Pak + IoStore set
             }
         } else if index == 1 && payload == 1 {
             if signature > 0 {
@@ -487,39 +600,56 @@ pub fn classify_package(
             intent: PackageIntent::Key,
             members,
             units: Vec::new(),
+            root: prefix.cloned(),
         });
     }
 
-    let units = build_units(&members)?;
-    let has = |role: MemberRole| members.iter().any(|member| member.role == role);
-    let intent = if [
-        MemberRole::LoaderProxy,
-        MemberRole::LoaderRuntime,
-        MemberRole::LoaderSettings,
-    ]
-    .into_iter()
-    .any(has)
-    {
-        PackageIntent::Loader
-    } else if has(MemberRole::LogicPak) || has(MemberRole::BlueprintAsset) {
-        PackageIntent::Blueprint
-    } else if !units.is_empty() {
-        PackageIntent::Pak
-    } else if has(MemberRole::Ue4ssScript)
-        || has(MemberRole::Ue4ssDll)
-        || has(MemberRole::EnabledMarker)
-    {
-        PackageIntent::Ue4ss
-    } else if has(MemberRole::ConfigIni) {
-        PackageIntent::Config
-    } else {
-        return Err(Refusal::NoPackageUnit);
+    let units = build_units(&members, prefix)?;
+    let loader_present = members.iter().any(|member| {
+        matches!(
+            member.role,
+            MemberRole::LoaderProxy | MemberRole::LoaderRuntime | MemberRole::LoaderSettings
+        )
+    });
+
+    let mut lanes: Vec<Lane> = Vec::new();
+    for unit in &units {
+        let lane = if unit
+            .files
+            .iter()
+            .any(|file| file.role == MemberRole::LogicPak)
+        {
+            Lane::Logic
+        } else {
+            Lane::Pak
+        };
+        push_lane(&mut lanes, lane);
+    }
+    for member in members.iter().filter(|member| !is_unit_role(member.role)) {
+        if let Some(lane) = lane_for_member(member.role, loader_present) {
+            push_lane(&mut lanes, lane);
+        }
+    }
+
+    let intent = match lanes.as_slice() {
+        [] => return Err(Refusal::NoPackageUnit),
+        [lane] => match lane {
+            Lane::Pak => PackageIntent::Pak,
+            Lane::Logic => PackageIntent::Blueprint,
+            Lane::Loader => PackageIntent::Loader,
+            Lane::Script => PackageIntent::Ue4ss,
+            Lane::Config => PackageIntent::Config,
+            Lane::Unrouted => return Err(Refusal::NoPackageUnit),
+        },
+        // A package that mixes payout lanes cannot be installed as one unit.
+        _ => return Err(Refusal::MixedLanes),
     };
 
     Ok(ClassifiedPackage {
         intent,
         members,
         units,
+        root: prefix.cloned(),
     })
 }
 
@@ -557,6 +687,12 @@ pub fn gate_loader(
         return Err(Refusal::WrongRevision);
     }
 
+    let binary = shipping_directory(policy.variant.shipping);
+    let expected_runtime = join_path(binary, "ue4ss/UE4SS.dll");
+    let expected_settings = join_path(binary, "ue4ss/UE4SS-settings.ini");
+    let expected_mod_root = join_path(binary, mod_root_tail(policy.loader.mod_root));
+    let expected_controls = join_path(&expected_mod_root, "mods.txt");
+
     match policy.loader.proxy {
         ProxyLayout::None => {
             if evidence.proxy.is_some() {
@@ -564,18 +700,28 @@ pub fn gate_loader(
             }
         }
         ProxyLayout::Flat | ProxyLayout::Nested => {
-            if evidence.proxy.is_none() {
+            let proxy = evidence.proxy.as_ref().ok_or(Refusal::MissingProxy)?;
+            let name = basename(proxy.as_str());
+            let beside_binary = same_ascii(shipping_directory(proxy.as_str()), binary);
+            if !beside_binary || !PROXY_LIBRARIES.iter().any(|known| same_ascii(known, name)) {
                 return Err(Refusal::MissingProxy);
             }
         }
     }
 
     let runtime = evidence.runtime.clone().ok_or(Refusal::MissingRuntime)?;
-    if policy.loader.settings && evidence.settings.is_none() {
+    if !same_ascii(runtime.as_str(), &expected_runtime) {
+        return Err(Refusal::MissingRuntime);
+    }
+    if policy.loader.settings
+        && !evidence
+            .settings
+            .as_ref()
+            .is_some_and(|path| same_ascii(path.as_str(), &expected_settings))
+    {
         return Err(Refusal::MissingSettings);
     }
 
-    let expected_mod_root = format!("{}/{}", policy.project, policy.loader.mod_root);
     let mod_root = evidence
         .mod_root
         .as_ref()
@@ -583,27 +729,29 @@ pub fn gate_loader(
         .cloned()
         .ok_or(Refusal::MissingModRoot)?;
 
-    if policy.loader.controls {
-        let expected_controls = format!("{}/{}/mods.txt", policy.project, policy.loader.mod_root);
-        if !evidence
+    if policy.loader.controls
+        && !evidence
             .controls
             .as_ref()
             .is_some_and(|path| same_ascii(path.as_str(), &expected_controls))
-        {
-            return Err(Refusal::MissingControls);
-        }
+    {
+        return Err(Refusal::MissingControls);
     }
 
     let mut blueprint = false;
     match intent {
         LoaderIntent::Bootstrap => {}
         LoaderIntent::Script => {
-            if evidence.script.is_none() {
+            let script = evidence.script.as_ref().ok_or(Refusal::MissingScript)?;
+            let under_root = path_remainder(script.as_str(), &expected_mod_root);
+            if !under_root.is_some_and(|rest| parent_is(rest, "Scripts")) {
                 return Err(Refusal::MissingScript);
             }
         }
         LoaderIntent::Native => {
-            if evidence.native.is_none() {
+            let native = evidence.native.as_ref().ok_or(Refusal::MissingNative)?;
+            let under_root = path_remainder(native.as_str(), &expected_mod_root);
+            if !under_root.is_some_and(|rest| parent_is(rest, "dlls")) {
                 return Err(Refusal::MissingNative);
             }
         }
@@ -628,7 +776,11 @@ pub fn gate_loader(
     Ok(LoaderReadiness {
         proxy: evidence.proxy.clone(),
         runtime,
-        settings: evidence.settings.clone(),
+        settings: if policy.loader.settings {
+            evidence.settings.clone()
+        } else {
+            None
+        },
         mod_root,
         controls: if policy.loader.controls {
             evidence.controls.clone()
@@ -643,10 +795,17 @@ fn anchor(value: Option<&PathBuf>, missing: Refusal) -> Result<&PathBuf, Refusal
     value.ok_or(missing)
 }
 
+fn account_component(roots: &InstallRoots) -> Result<&str, Refusal> {
+    let account = roots.account.as_deref().ok_or(Refusal::MissingAccount)?;
+    match RelativePath::parse(account) {
+        Ok(path) if !path.as_str().contains('/') => Ok(account),
+        _ => Err(Refusal::InvalidAccount),
+    }
+}
+
 fn without_account(relative: &str, roots: &InstallRoots) -> Result<String, Refusal> {
     if relative.contains("<account>") {
-        let account = roots.account.as_deref().ok_or(Refusal::MissingAccount)?;
-        Ok(relative.replace("<account>", account))
+        Ok(relative.replace("<account>", account_component(roots)?))
     } else {
         Ok(relative.to_owned())
     }
@@ -695,7 +854,7 @@ pub fn user_root_candidates(
             Some(anchor(roots.saved_games.as_ref(), Refusal::MissingSavedGames)?.join(relative))
         }
         Some(SaveDepot::MicrosoftWgs(package)) => {
-            let account = roots.account.as_deref().ok_or(Refusal::MissingAccount)?;
+            let account = account_component(roots)?;
             let local = anchor(roots.local_app_data.as_ref(), Refusal::MissingLocalAppData)?;
             Some(local.join(format!("Packages/{package}/SystemAppData/wgs/{account}")))
         }
@@ -713,42 +872,97 @@ pub fn user_root_candidates(
 fn config_destination(
     policy: &InstallPolicy,
     roots: &InstallRoots,
-    source: &RelativePath,
+    relative: &str,
 ) -> Result<(PlanRoot, PathBuf), Refusal> {
-    if let Some(relative) = policy.user_roots.project_config {
+    if let Some(root) = policy.user_roots.project_config {
         let base = anchor(roots.project.as_ref(), Refusal::MissingProject)?;
-        return Ok((PlanRoot::Project, base.join(relative).join(source.as_str())));
+        return Ok((PlanRoot::Project, base.join(root).join(relative)));
     }
-    if let Some(relative) = policy.user_roots.documents_config {
+    if let Some(root) = policy.user_roots.documents_config {
         let base = anchor(roots.documents.as_ref(), Refusal::MissingDocuments)?;
-        return Ok((
-            PlanRoot::Documents,
-            base.join(relative).join(source.as_str()),
-        ));
+        return Ok((PlanRoot::Documents, base.join(root).join(relative)));
     }
-    if let Some(relative) = policy.user_roots.local_config {
+    if let Some(root) = policy.user_roots.local_config {
         let base = anchor(roots.local_app_data.as_ref(), Refusal::MissingLocalAppData)?;
-        return Ok((
-            PlanRoot::LocalAppData,
-            base.join(relative).join(source.as_str()),
-        ));
+        return Ok((PlanRoot::LocalAppData, base.join(root).join(relative)));
     }
     Err(Refusal::UnexpectedConfig)
 }
 
-fn destinations_collide(left: &PathBuf, right: &PathBuf) -> bool {
-    let left = left.as_os_str().to_string_lossy();
-    let right = right.as_os_str().to_string_lossy();
-    left.eq_ignore_ascii_case(&right)
+fn is_unit_claim(role: MemberRole) -> bool {
+    matches!(
+        role,
+        MemberRole::Pak
+            | MemberRole::LogicPak
+            | MemberRole::PakSignature
+            | MemberRole::IoStoreIndex
+            | MemberRole::IoStorePayload
+    )
+}
+
+/// The loader marker is declared relative to the outer install while planner
+/// destinations are project-rooted; compare the tails.
+fn marker_tail(policy: &InstallPolicy) -> &str {
+    let components = policy.project.split('/').count();
+    policy
+        .loader_marker
+        .splitn(components + 1, '/')
+        .nth(components)
+        .unwrap_or("")
+}
+
+fn relative_matches(relative: &Path, tail: &str) -> bool {
+    let mut components = relative.components();
+    let matches = tail.split('/').all(|expected| {
+        components
+            .next()
+            .and_then(|component| component.as_os_str().to_str())
+            .is_some_and(|component| same_ascii(component, expected))
+    });
+    matches && components.next().is_none()
+}
+
+fn is_marker_destination(policy: &InstallPolicy, project: &Path, destination: &Path) -> bool {
+    let tail = marker_tail(policy);
+    if tail.is_empty() {
+        return false;
+    }
+    destination
+        .strip_prefix(project)
+        .ok()
+        .is_some_and(|relative| relative_matches(relative, tail))
+}
+
+fn claim_destination(
+    files: &mut Vec<PlannedFile>,
+    claims: &mut HashMap<String, usize>,
+    file: PlannedFile,
+) -> Result<(), Refusal> {
+    let key = file.destination.to_string_lossy().to_ascii_lowercase();
+    if let Some(&existing) = claims.get(&key) {
+        if files[existing].package == file.package
+            || (is_unit_claim(files[existing].role) && is_unit_claim(file.role))
+        {
+            return Err(Refusal::AmbiguousDestination);
+        }
+        // Later loose claims win; Pak units never silently overwrite each other.
+        files[existing] = file;
+        return Ok(());
+    }
+    claims.insert(key, files.len());
+    files.push(file);
+    Ok(())
 }
 
 pub fn plan_install(
     policy: &InstallPolicy,
     roots: &InstallRoots,
     packages: &[ClassifiedPackage],
+    loader: Option<&LoaderReadiness>,
 ) -> Result<InstallPlan, Refusal> {
     let project = anchor(roots.project.as_ref(), Refusal::MissingProject)?.clone();
     let mut files: Vec<PlannedFile> = Vec::new();
+    let mut claims: HashMap<String, usize> = HashMap::new();
     let mut pak_ordinal = 0usize;
 
     for (index, package) in packages.iter().enumerate() {
@@ -773,18 +987,28 @@ pub fn plan_install(
                 pak_ordinal += 1;
                 for unit in &package.units {
                     for file in &unit.files {
-                        files.push(PlannedFile {
+                        let routed = route_after(file.source.as_str(), package.root.as_ref());
+                        let planned = PlannedFile {
                             package: index,
                             root: PlanRoot::Project,
-                            destination: destination_root.join(basename(file.source.as_str())),
+                            destination: destination_root.join(basename(routed)),
                             source: file.source.clone(),
                             role: file.role,
-                        });
+                        };
+                        if is_marker_destination(policy, &project, &planned.destination) {
+                            return Err(Refusal::LoaderMarkerInPlan);
+                        }
+                        claim_destination(&mut files, &mut claims, planned)?;
                     }
                 }
             }
             PackageIntent::Blueprint => {
                 let blueprint_root = policy.blueprint_root.ok_or(Refusal::NoBlueprintRoot)?;
+                let ready = loader.ok_or(Refusal::MissingBlueprint)?;
+                if !ready.blueprint {
+                    return Err(Refusal::BlueprintNotEnabled);
+                }
+                require_matching_actor(package)?;
                 for member in &package.members {
                     if !matches!(
                         member.role,
@@ -796,41 +1020,50 @@ pub fn plan_install(
                     ) {
                         continue;
                     }
-                    let source = member.source.as_str();
-                    let destination = if starts_with_path(source, blueprint_root) {
-                        project.join(source)
+                    let routed = route_after(member.source.as_str(), package.root.as_ref());
+                    let destination = if starts_with_path(routed, blueprint_root) {
+                        project.join(routed)
                     } else {
-                        project.join(blueprint_root).join(source)
+                        project.join(blueprint_root).join(routed)
                     };
-                    files.push(PlannedFile {
+                    let planned = PlannedFile {
                         package: index,
                         root: PlanRoot::Project,
                         destination,
                         source: member.source.clone(),
                         role: member.role,
-                    });
+                    };
+                    if is_marker_destination(policy, &project, &planned.destination) {
+                        return Err(Refusal::LoaderMarkerInPlan);
+                    }
+                    claim_destination(&mut files, &mut claims, planned)?;
                 }
             }
             PackageIntent::Ue4ss => {
                 let mods_root = policy.mods_root.ok_or(Refusal::NoModsRoot)?;
-                let destination_root = project.join(policy.project).join(mods_root);
+                let destination_root = project.join(mods_root);
                 for member in &package.members {
+                    if member.role == MemberRole::ControlList {
+                        return Err(Refusal::SharedControl);
+                    }
                     if !matches!(
                         member.role,
-                        MemberRole::Ue4ssScript
-                            | MemberRole::Ue4ssDll
-                            | MemberRole::EnabledMarker
-                            | MemberRole::ControlList
+                        MemberRole::Ue4ssScript | MemberRole::Ue4ssDll | MemberRole::EnabledMarker
                     ) {
                         continue;
                     }
-                    files.push(PlannedFile {
+                    let routed = route_after(member.source.as_str(), package.root.as_ref());
+                    let planned = PlannedFile {
                         package: index,
                         root: PlanRoot::Project,
-                        destination: destination_root.join(member.source.as_str()),
+                        destination: destination_root.join(routed),
                         source: member.source.clone(),
                         role: member.role,
-                    });
+                    };
+                    if is_marker_destination(policy, &project, &planned.destination) {
+                        return Err(Refusal::LoaderMarkerInPlan);
+                    }
+                    claim_destination(&mut files, &mut claims, planned)?;
                 }
             }
             PackageIntent::Config => {
@@ -838,27 +1071,60 @@ pub fn plan_install(
                     if member.role != MemberRole::ConfigIni {
                         continue;
                     }
-                    let (root, destination) = config_destination(policy, roots, &member.source)?;
-                    files.push(PlannedFile {
+                    let routed = route_after(member.source.as_str(), package.root.as_ref());
+                    let (root, destination) = config_destination(policy, roots, routed)?;
+                    let planned = PlannedFile {
                         package: index,
                         root,
                         destination,
                         source: member.source.clone(),
                         role: member.role,
-                    });
+                    };
+                    if is_marker_destination(policy, &project, &planned.destination) {
+                        return Err(Refusal::LoaderMarkerInPlan);
+                    }
+                    claim_destination(&mut files, &mut claims, planned)?;
                 }
             }
         }
     }
 
-    for (index, file) in files.iter().enumerate() {
-        if files[index + 1..]
-            .iter()
-            .any(|other| destinations_collide(&file.destination, &other.destination))
-        {
-            return Err(Refusal::AmbiguousDestination);
-        }
-    }
-
     Ok(InstallPlan { files })
+}
+
+/// Blueprint destinations require actor evidence in the same package: an
+/// authored actor asset beside each LogicPak, with the same stem.
+fn require_matching_actor(package: &ClassifiedPackage) -> Result<(), Refusal> {
+    let actors: Vec<&str> = package
+        .members
+        .iter()
+        .filter(|member| member.role == MemberRole::BlueprintAsset)
+        .map(|member| {
+            stem(basename(route_after(
+                member.source.as_str(),
+                package.root.as_ref(),
+            )))
+        })
+        .collect();
+    let logic: Vec<&str> = package
+        .members
+        .iter()
+        .filter(|member| member.role == MemberRole::LogicPak)
+        .map(|member| {
+            stem(basename(route_after(
+                member.source.as_str(),
+                package.root.as_ref(),
+            )))
+        })
+        .collect();
+    if logic.is_empty() {
+        return Err(Refusal::MissingBlueprint);
+    }
+    if logic
+        .iter()
+        .any(|pak| !actors.iter().any(|actor| same_ascii(actor, pak)))
+    {
+        return Err(Refusal::BlueprintMismatch);
+    }
+    Ok(())
 }

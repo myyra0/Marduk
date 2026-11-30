@@ -790,6 +790,7 @@ fn plan_preserves_low_to_high_packages_and_authored_pak_names() {
         &install_policy(&REBIRTH),
         &roots(),
         &[low.clone(), high.clone()],
+        None,
     )
     .expect("distinct pak names");
     assert_eq!(
@@ -814,7 +815,7 @@ fn plan_preserves_low_to_high_packages_and_authored_pak_names() {
 
     let mut ordinal = install_policy(&REBIRTH);
     ordinal.ordinal_paks = true;
-    let plan = plan_install(&ordinal, &roots(), &[low, high]).expect("opted-in ordering");
+    let plan = plan_install(&ordinal, &roots(), &[low, high], None).expect("opted-in ordering");
     assert_eq!(
         plan.files
             .iter()
@@ -833,12 +834,12 @@ fn duplicate_pak_names_refuse_without_a_ranked_route() {
     let two = package(&OBLIVION, &["Content/Paks/~mods/Skin.pak"]);
     let normal = install_policy(&REBIRTH);
     assert_eq!(
-        plan_install(&normal, &roots(), &[one.clone(), two.clone()]),
+        plan_install(&normal, &roots(), &[one.clone(), two.clone()], None),
         Err(Refusal::AmbiguousDestination)
     );
     let mut ordinal = install_policy(&REBIRTH);
     ordinal.ordinal_paks = true;
-    let plan = plan_install(&ordinal, &roots(), &[one, two]).expect("ranked routes");
+    let plan = plan_install(&ordinal, &roots(), &[one, two], None).expect("ranked routes");
     assert_ne!(plan.files[0].destination, plan.files[1].destination);
 }
 
@@ -853,7 +854,7 @@ fn pak_signatures_and_iostore_companions_plan_as_whole_units() {
             "Content/Paks/~mods/Pack.ucas",
         ],
     );
-    let plan = plan_install(&install_policy(&PALWORLD), &roots(), &[got]).expect("pak units");
+    let plan = plan_install(&install_policy(&PALWORLD), &roots(), &[got], None).expect("pak units");
     assert_eq!(
         plan.files
             .iter()
@@ -890,8 +891,21 @@ fn blueprint_and_ue4ss_packages_take_their_selected_roots_not_tilde_mods_or_bina
         ],
     );
     let script = package(&HOGWARTS, &["MyMod/Scripts/main.lua", "MyMod/enabled.txt"]);
-    let plan = plan_install(&install_policy(&HOGWARTS), &roots(), &[blueprint, script])
-        .expect("blueprint and script routes");
+    let mut loader = evidence(&HOGWARTS);
+    loader.blueprint = Some(BlueprintEvidence {
+        enabled: true,
+        actor_matches: true,
+        nested: false,
+    });
+    let readiness = gate_loader(&HOGWARTS, LoaderIntent::Blueprint, Some(&loader))
+        .expect("ready blueprint loader");
+    let plan = plan_install(
+        &install_policy(&HOGWARTS),
+        &roots(),
+        &[blueprint, script],
+        Some(&readiness),
+    )
+    .expect("blueprint and script routes");
     assert_eq!(
         plan.files
             .iter()
@@ -911,15 +925,11 @@ fn blueprint_and_ue4ss_packages_take_their_selected_roots_not_tilde_mods_or_bina
                 MemberRole::BlueprintAsset
             ),
             (
-                Path::new(
-                    "/library/Game/GameProject/Phoenix/Binaries/Win64/Mods/MyMod/Scripts/main.lua"
-                ),
+                Path::new("/library/Game/GameProject/Binaries/Win64/Mods/MyMod/Scripts/main.lua"),
                 MemberRole::Ue4ssScript
             ),
             (
-                Path::new(
-                    "/library/Game/GameProject/Phoenix/Binaries/Win64/Mods/MyMod/enabled.txt"
-                ),
+                Path::new("/library/Game/GameProject/Binaries/Win64/Mods/MyMod/enabled.txt"),
                 MemberRole::EnabledMarker
             ),
         ]
@@ -939,8 +949,14 @@ fn flat_ue4ss_root_is_title_policy_not_a_second_default() {
         } else {
             voices.clone()
         };
-        let plan =
-            plan_install(&install_policy(policy), &roots(), &[package]).expect("flat mod root");
+        // `roots.project` is the project directory that contains the shipping
+        // binary; bind it to `<outer>/Phoenix` rather than a generic root.
+        let project_roots = InstallRoots {
+            project: Some(format!("/library/Game/GameProject/{}", policy.project).into()),
+            ..roots()
+        };
+        let plan = plan_install(&install_policy(policy), &project_roots, &[package], None)
+            .expect("flat mod root");
         assert_eq!(
             plan.files[0].destination,
             Path::new(&format!(
@@ -953,8 +969,8 @@ fn flat_ue4ss_root_is_title_policy_not_a_second_default() {
 #[test]
 fn config_packages_use_the_declared_user_root_compiled_or_local() {
     let rebirth = package(&REBIRTH, &["Engine.ini"]);
-    let plan =
-        plan_install(&install_policy(&REBIRTH), &roots(), &[rebirth]).expect("documents config");
+    let plan = plan_install(&install_policy(&REBIRTH), &roots(), &[rebirth], None)
+        .expect("documents config");
     assert_eq!(
         plan.files,
         vec![PlannedFile {
@@ -967,7 +983,8 @@ fn config_packages_use_the_declared_user_root_compiled_or_local() {
     );
 
     let pal = package(&PALWORLD, &["GameUserSettings.ini"]);
-    let plan = plan_install(&install_policy(&PALWORLD), &roots(), &[pal]).expect("local config");
+    let plan =
+        plan_install(&install_policy(&PALWORLD), &roots(), &[pal], None).expect("local config");
     assert_eq!(
         plan.files[0].destination,
         Path::new("/home/player/LocalAppData/Pal/Saved/Config/Windows/GameUserSettings.ini")
@@ -982,7 +999,7 @@ fn blueprint_without_a_selected_root_refuses_instead_of_guessing_tilde_mods() {
         &["Content/Paks/LogicMods/HideArmor_P/HideArmor_P.pak"],
     );
     assert_eq!(
-        plan_install(&install_policy(&STALKER), &roots(), &[blueprint]),
+        plan_install(&install_policy(&STALKER), &roots(), &[blueprint], None),
         Err(Refusal::NoBlueprintRoot)
     );
 }
@@ -999,7 +1016,7 @@ fn pak_policy_without_a_declared_root_refuses_instead_of_a_universal_tilde_mods(
         Some(member("Content/Paks/Anywhere/Foo.pak", MemberRole::Pak))
     );
     assert_eq!(
-        plan_install(&install_policy(&bare), &roots(), &[pak]),
+        plan_install(&install_policy(&bare), &roots(), &[pak], None),
         Err(Refusal::NoPakRoot)
     );
 }
@@ -1014,11 +1031,394 @@ fn loader_bootstrap_and_key_material_never_enter_an_install_plan() {
         ],
     );
     assert_eq!(
-        plan_install(&install_policy(&PALWORLD), &roots(), &[loader]),
+        plan_install(&install_policy(&PALWORLD), &roots(), &[loader], None),
         Err(Refusal::LoaderMarkerInPlan)
     );
     assert_eq!(
         classify_package(&PALWORLD, None, &[rel("Cards/AES.key")]),
         Err(Refusal::KeyPackage)
+    );
+}
+
+fn blueprint_readiness(policy: &TitlePolicy) -> LoaderReadiness {
+    let mut loader = evidence(policy);
+    loader.blueprint = Some(BlueprintEvidence {
+        enabled: true,
+        actor_matches: true,
+        nested: false,
+    });
+    gate_loader(policy, LoaderIntent::Blueprint, Some(&loader)).expect("ready blueprint loader")
+}
+
+#[test]
+fn complete_same_stem_pak_iostore_sets_plan_as_one_unit() {
+    let got = package(
+        &REBIRTH,
+        &[
+            "Content/Paks/~mods/Set.pak",
+            "Content/Paks/~mods/Set.sig",
+            "Content/Paks/~mods/Set.utoc",
+            "Content/Paks/~mods/Set.ucas",
+        ],
+    );
+    assert_eq!(got.intent, PackageIntent::Pak);
+    assert_eq!(got.units.len(), 1);
+    assert_eq!(got.units[0].files.len(), 4);
+
+    let plan =
+        plan_install(&install_policy(&REBIRTH), &roots(), &[got], None).expect("complete pak set");
+    assert_eq!(
+        plan.files
+            .iter()
+            .map(|file| (file.destination.as_path(), file.role))
+            .collect::<Vec<_>>(),
+        vec![
+            (
+                Path::new("/library/Game/GameProject/Content/Paks/~mods/Set.pak"),
+                MemberRole::Pak
+            ),
+            (
+                Path::new("/library/Game/GameProject/Content/Paks/~mods/Set.sig"),
+                MemberRole::PakSignature
+            ),
+            (
+                Path::new("/library/Game/GameProject/Content/Paks/~mods/Set.utoc"),
+                MemberRole::IoStoreIndex
+            ),
+            (
+                Path::new("/library/Game/GameProject/Content/Paks/~mods/Set.ucas"),
+                MemberRole::IoStorePayload
+            ),
+        ]
+    );
+}
+
+#[test]
+fn signed_logic_pak_is_a_unit_not_an_orphan_signature() {
+    let got = package(
+        &HOGWARTS,
+        &[
+            "Content/Paks/LogicMods/Foo/Foo.pak",
+            "Content/Paks/LogicMods/Foo/Foo.sig",
+            "Content/Paks/LogicMods/Foo/Content/Paks/Foo.umap",
+        ],
+    );
+    assert_eq!(got.intent, PackageIntent::Blueprint);
+    assert_eq!(got.units.len(), 1);
+    assert_eq!(
+        got.units[0].files,
+        vec![
+            member("Content/Paks/LogicMods/Foo/Foo.pak", MemberRole::LogicPak),
+            member(
+                "Content/Paks/LogicMods/Foo/Foo.sig",
+                MemberRole::PakSignature
+            ),
+        ]
+    );
+
+    let readiness = blueprint_readiness(&HOGWARTS);
+    let plan = plan_install(
+        &install_policy(&HOGWARTS),
+        &roots(),
+        &[got],
+        Some(&readiness),
+    )
+    .expect("signed logic pak");
+    assert_eq!(
+        plan.files
+            .iter()
+            .map(|file| file.destination.as_path())
+            .collect::<Vec<_>>(),
+        vec![
+            Path::new("/library/Game/GameProject/Content/Paks/LogicMods/Foo/Foo.pak"),
+            Path::new("/library/Game/GameProject/Content/Paks/LogicMods/Foo/Foo.sig"),
+            Path::new("/library/Game/GameProject/Content/Paks/LogicMods/Foo/Content/Paks/Foo.umap"),
+        ]
+    );
+}
+
+#[test]
+fn loader_gate_refuses_present_but_misplaced_paths() {
+    let good = evidence(&REBIRTH);
+    for (evidence, refusal) in [
+        (
+            LoaderEvidence {
+                runtime: Some(rel("End/Binaries/Win64/Mods/UE4SS.dll")),
+                ..good.clone()
+            },
+            Refusal::MissingRuntime,
+        ),
+        (
+            LoaderEvidence {
+                settings: Some(rel("End/UE4SS-settings.ini")),
+                ..good.clone()
+            },
+            Refusal::MissingSettings,
+        ),
+        (
+            LoaderEvidence {
+                proxy: Some(rel("End/Content/dwmapi.dll")),
+                ..good.clone()
+            },
+            Refusal::MissingProxy,
+        ),
+        (
+            LoaderEvidence {
+                mod_root: Some(rel("End/Binaries/Win64/OtherMods")),
+                ..good.clone()
+            },
+            Refusal::MissingModRoot,
+        ),
+        (
+            LoaderEvidence {
+                controls: Some(rel("End/Binaries/Win64/ue4ss/Mods/other.txt")),
+                ..good.clone()
+            },
+            Refusal::MissingControls,
+        ),
+    ] {
+        assert_eq!(
+            gate_loader(&REBIRTH, LoaderIntent::Bootstrap, Some(&evidence)),
+            Err(refusal)
+        );
+    }
+
+    let mut scripted = evidence(&PALWORLD);
+    scripted.script = Some(rel("Pal/Content/Scripts/main.lua"));
+    assert_eq!(
+        gate_loader(&PALWORLD, LoaderIntent::Script, Some(&scripted)),
+        Err(Refusal::MissingScript)
+    );
+    let mut native = evidence(&PALWORLD);
+    native.native = Some(rel("Pal/Content/dlls/main.dll"));
+    assert_eq!(
+        gate_loader(&PALWORLD, LoaderIntent::Native, Some(&native)),
+        Err(Refusal::MissingNative)
+    );
+}
+
+#[test]
+fn blueprint_planning_requires_readiness_and_matching_actor() {
+    let blueprint = package(
+        &HOGWARTS,
+        &[
+            "Content/Paks/LogicMods/HideArmor_P/HideArmor_P.pak",
+            "Content/Paks/LogicMods/HideArmor_P/Content/Paks/HideArmor_P.umap",
+        ],
+    );
+    assert_eq!(
+        plan_install(
+            &install_policy(&HOGWARTS),
+            &roots(),
+            &[blueprint.clone()],
+            None
+        ),
+        Err(Refusal::MissingBlueprint)
+    );
+
+    let mismatched = package(
+        &HOGWARTS,
+        &[
+            "Content/Paks/LogicMods/HideArmor_P/HideArmor_P.pak",
+            "Content/Paks/LogicMods/Other/Other.umap",
+        ],
+    );
+    let readiness = blueprint_readiness(&HOGWARTS);
+    assert_eq!(
+        plan_install(
+            &install_policy(&HOGWARTS),
+            &roots(),
+            &[mismatched],
+            Some(&readiness)
+        ),
+        Err(Refusal::BlueprintMismatch)
+    );
+
+    plan_install(
+        &install_policy(&HOGWARTS),
+        &roots(),
+        &[blueprint],
+        Some(&readiness),
+    )
+    .expect("ready blueprint package");
+}
+
+#[test]
+fn wrapped_packages_route_without_the_archive_prefix() {
+    let wrapper = rel("Download/Chosen");
+    let pak = classify_package(
+        &PALWORLD,
+        Some(&wrapper),
+        &[rel("Download/Chosen/Content/Paks/~mods/Skin.pak")],
+    )
+    .expect("wrapped pak");
+    assert_eq!(pak.intent, PackageIntent::Pak);
+    assert_eq!(pak.root, Some(wrapper.clone()));
+    assert_eq!(pak.units[0].directory, Some(rel("Content/Paks/~mods")));
+
+    let plan = plan_install(&install_policy(&PALWORLD), &roots(), &[pak], None)
+        .expect("wrapped pak route");
+    assert_eq!(
+        plan.files,
+        vec![PlannedFile {
+            package: 0,
+            root: PlanRoot::Project,
+            destination: "/library/Game/GameProject/Content/Paks/~mods/Skin.pak".into(),
+            source: rel("Download/Chosen/Content/Paks/~mods/Skin.pak"),
+            role: MemberRole::Pak,
+        }]
+    );
+
+    assert_eq!(
+        classify_package(
+            &PALWORLD,
+            Some(&wrapper),
+            &[
+                rel("Download/Chosen/Content/Paks/~mods/Skin.pak"),
+                rel("Download/Chosen/MyMod/Scripts/main.lua"),
+            ],
+        ),
+        Err(Refusal::MixedLanes)
+    );
+}
+
+#[test]
+fn arbitrary_lua_and_dll_need_the_declared_payload_layout() {
+    for source in [
+        "MyMod/main.lua",
+        "MyMod/foo.dll",
+        "Binaries/Win64/unknown.dll",
+        "Binaries/Win64/dwmapi.dll.bak",
+    ] {
+        assert_eq!(
+            classify_member(&PALWORLD, None, &rel(source)),
+            None,
+            "{source}"
+        );
+    }
+    assert_eq!(
+        classify_member(&PALWORLD, None, &rel("MyMod/Scripts/main.lua")),
+        Some(member("MyMod/Scripts/main.lua", MemberRole::Ue4ssScript))
+    );
+    assert_eq!(
+        classify_member(&PALWORLD, None, &rel("MyMod/dlls/main.dll")),
+        Some(member("MyMod/dlls/main.dll", MemberRole::Ue4ssDll))
+    );
+}
+
+#[test]
+fn planning_refuses_shared_controls_and_the_loader_marker() {
+    let controlled = package(
+        &PALWORLD,
+        &[
+            "MyMod/Scripts/main.lua",
+            "Binaries/Win64/ue4ss/Mods/mods.txt",
+        ],
+    );
+    assert_eq!(
+        plan_install(&install_policy(&PALWORLD), &roots(), &[controlled], None),
+        Err(Refusal::SharedControl)
+    );
+
+    let marker = package(&HOGWARTS, &["Binaries/Win64/Mods/mods.txt"]);
+    let readiness = blueprint_readiness(&HOGWARTS);
+    assert_eq!(
+        plan_install(
+            &install_policy(&HOGWARTS),
+            &roots(),
+            &[marker],
+            Some(&readiness)
+        ),
+        Err(Refusal::SharedControl)
+    );
+
+    // A literal loader-marker destination is refused even when the member is
+    // otherwise an installable loose file.
+    let mut redefined = install_policy(&PALWORLD);
+    redefined.loader_marker = "Pal/Binaries/Win64/ue4ss/Mods/MyMod/Scripts/main.lua";
+    let script = package(&PALWORLD, &["MyMod/Scripts/main.lua"]);
+    assert_eq!(
+        plan_install(&redefined, &roots(), &[script], None),
+        Err(Refusal::LoaderMarkerInPlan)
+    );
+}
+
+#[test]
+fn later_loose_claims_win_and_pak_collisions_refuse() {
+    let low = classify_package(
+        &PALWORLD,
+        Some(&rel("PackLow")),
+        &[rel("PackLow/Shared/Scripts/main.lua")],
+    )
+    .expect("low package");
+    let high = classify_package(
+        &PALWORLD,
+        Some(&rel("PackHigh")),
+        &[rel("PackHigh/Shared/Scripts/main.lua")],
+    )
+    .expect("high package");
+    let plan = plan_install(&install_policy(&PALWORLD), &roots(), &[low, high], None)
+        .expect("loose priority");
+    assert_eq!(plan.files.len(), 1);
+    assert_eq!(plan.files[0].package, 1);
+    assert_eq!(
+        plan.files[0].source,
+        rel("PackHigh/Shared/Scripts/main.lua")
+    );
+    assert_eq!(
+        plan.files[0].destination,
+        Path::new("/library/Game/GameProject/Binaries/Win64/ue4ss/Mods/Shared/Scripts/main.lua")
+    );
+
+    let flattened = package(
+        &PALWORLD,
+        &[
+            "Content/Paks/~mods/Low/Skin.pak",
+            "Content/Paks/~mods/High/Skin.pak",
+        ],
+    );
+    assert_eq!(
+        plan_install(&install_policy(&PALWORLD), &roots(), &[flattened], None),
+        Err(Refusal::AmbiguousDestination)
+    );
+}
+
+#[test]
+fn classified_key_package_reaching_the_planner_is_refused() {
+    let key = package(&PALWORLD, &["Crypto.json"]);
+    assert_eq!(key.intent, PackageIntent::Key);
+    assert_eq!(
+        plan_install(&install_policy(&PALWORLD), &roots(), &[key], None),
+        Err(Refusal::KeyDestination)
+    );
+}
+
+#[test]
+fn account_substitution_requires_one_portable_component() {
+    for account in ["", "nested/account", "..", "bad:name"] {
+        let roots = InstallRoots {
+            account: Some(account.to_owned()),
+            ..roots()
+        };
+        assert_eq!(
+            user_root_candidates(&PALWORLD.user_roots, &roots),
+            Err(Refusal::InvalidAccount),
+            "{account:?}"
+        );
+    }
+
+    let wgs = UserRootPolicy {
+        project_config: None,
+        documents_config: None,
+        local_config: None,
+        saves: Some(SaveDepot::MicrosoftWgs("Vendor.Package_1")),
+    };
+    let roots = InstallRoots {
+        account: Some("a/b".to_owned()),
+        ..roots()
+    };
+    assert_eq!(
+        user_root_candidates(&wgs, &roots),
+        Err(Refusal::InvalidAccount)
     );
 }
