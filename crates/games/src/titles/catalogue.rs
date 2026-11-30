@@ -290,7 +290,7 @@ fn build_layout(document: LayoutDocument, interner: &mut Interner) -> Result<Gam
             return Err("layout: marker any_of must not be empty".into());
         }
         for name in &marker.any_of {
-            if !valid_file_name(name) {
+            if !valid_nested_path(name) {
                 return Err(format!("layout: invalid marker name `{name}`"));
             }
         }
@@ -363,7 +363,7 @@ fn build_launch(
             if document.config_arguments.is_some() {
                 return Err("launch: in-root launch takes no config arguments".into());
             }
-            if !valid_file_name(&program) {
+            if !valid_nested_path(&program) {
                 return Err(format!("launch: invalid program `{program}`"));
             }
             Ok(LaunchCapability::InRoot(interner.intern(&program)))
@@ -648,6 +648,20 @@ fn valid_relative(value: &str) -> bool {
     value
         .split(|character| character == '/' || character == '\\')
         .all(|component| !component.is_empty() && component != "." && component != "..")
+}
+
+/// An install-relative file no deeper than the declared path: one or more
+/// `/`-separated components, each a plain file name. No absolute prefix,
+/// backslash separator, drive or empty/`.`/`..` component survives.
+fn valid_nested_path(value: &str) -> bool {
+    !value.is_empty()
+        && !value.starts_with('/')
+        && !value.contains('\\')
+        && !value.contains(':')
+        && !value.bytes().any(|byte| byte < 0x20)
+        && value
+            .split('/')
+            .all(|component| !component.is_empty() && component != "." && component != "..")
 }
 
 fn valid_file_name(value: &str) -> bool {
