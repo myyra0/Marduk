@@ -96,6 +96,8 @@ Legacy loader explicitly excludes `BepInExBase`, `BethesdaBase`, `SimsBase`, bot
 
 ## P24 — Unity and loaders (P15; P18 for platform-specific helpers)
 
+[Catalogue oracle and deferred routes](p24-unity-catalogue.md) cover the 16 base rows.
+
 ### Native/compatibility and historical loader variants
 
 | Canonical key — title/edition | Legacy | MO2 | Store/runtime | Family | Status | Distinguishing evidence still needed |

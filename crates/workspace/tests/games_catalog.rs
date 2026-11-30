@@ -50,6 +50,22 @@ fn games_returns_the_builtin_capability_catalog_without_an_installation() {
             "sekiro",
             "elden_ring",
             "nightreign",
+            "daggerfall_unity",
+            "Hollow_Knight_Silksong",
+            "inscryption",
+            "Subnautica",
+            "Subnautica_Below_Zero",
+            "Valheim",
+            "dysonsphereprogram",
+            "graveyard_keeper_2",
+            "Lethal_Company",
+            "nivalis_nights",
+            "peak",
+            "repo",
+            "riskofrain2",
+            "Supermarket_Simulator",
+            "TCG_Card_Shop_Simulator",
+            "v_rising",
         ]
     );
     let typed: Vec<GameCapabilities> = serde_json::from_value(result.clone()).unwrap();

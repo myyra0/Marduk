@@ -374,6 +374,182 @@
       "plugin": "none",
       "save": "none",
       "settings": "none"
+    },
+    {
+      "archive": "none",
+      "availability": "not_evaluated",
+      "deploy": "none",
+      "displayName": "Daggerfall Unity",
+      "key": "daggerfall_unity",
+      "launch": "none",
+      "plugin": "none",
+      "save": "none",
+      "settings": "none"
+    },
+    {
+      "archive": "none",
+      "availability": "not_evaluated",
+      "deploy": "files",
+      "displayName": "Hollow Knight: Silksong",
+      "key": "Hollow_Knight_Silksong",
+      "launch": "in_root",
+      "plugin": "none",
+      "save": "none",
+      "settings": "none"
+    },
+    {
+      "archive": "none",
+      "availability": "not_evaluated",
+      "deploy": "files",
+      "displayName": "Inscryption",
+      "key": "inscryption",
+      "launch": "in_root",
+      "plugin": "none",
+      "save": "none",
+      "settings": "none"
+    },
+    {
+      "archive": "none",
+      "availability": "not_evaluated",
+      "deploy": "files",
+      "displayName": "Subnautica",
+      "key": "Subnautica",
+      "launch": "none",
+      "plugin": "none",
+      "save": "none",
+      "settings": "none"
+    },
+    {
+      "archive": "none",
+      "availability": "not_evaluated",
+      "deploy": "files",
+      "displayName": "Subnautica: Below Zero",
+      "key": "Subnautica_Below_Zero",
+      "launch": "none",
+      "plugin": "none",
+      "save": "none",
+      "settings": "none"
+    },
+    {
+      "archive": "none",
+      "availability": "not_evaluated",
+      "deploy": "files",
+      "displayName": "Valheim",
+      "key": "Valheim",
+      "launch": "none",
+      "plugin": "none",
+      "save": "none",
+      "settings": "none"
+    },
+    {
+      "archive": "none",
+      "availability": "not_evaluated",
+      "deploy": "files",
+      "displayName": "Dyson Sphere Program",
+      "key": "dysonsphereprogram",
+      "launch": "in_root",
+      "plugin": "none",
+      "save": "none",
+      "settings": "none"
+    },
+    {
+      "archive": "none",
+      "availability": "not_evaluated",
+      "deploy": "none",
+      "displayName": "Graveyard Keeper 2",
+      "key": "graveyard_keeper_2",
+      "launch": "none",
+      "plugin": "none",
+      "save": "none",
+      "settings": "none"
+    },
+    {
+      "archive": "none",
+      "availability": "not_evaluated",
+      "deploy": "files",
+      "displayName": "Lethal Company",
+      "key": "Lethal_Company",
+      "launch": "in_root",
+      "plugin": "none",
+      "save": "none",
+      "settings": "none"
+    },
+    {
+      "archive": "none",
+      "availability": "not_evaluated",
+      "deploy": "files",
+      "displayName": "Nivalis Nights",
+      "key": "nivalis_nights",
+      "launch": "in_root",
+      "plugin": "none",
+      "save": "none",
+      "settings": "none"
+    },
+    {
+      "archive": "none",
+      "availability": "not_evaluated",
+      "deploy": "files",
+      "displayName": "PEAK",
+      "key": "peak",
+      "launch": "in_root",
+      "plugin": "none",
+      "save": "none",
+      "settings": "none"
+    },
+    {
+      "archive": "none",
+      "availability": "not_evaluated",
+      "deploy": "files",
+      "displayName": "R.E.P.O.",
+      "key": "repo",
+      "launch": "in_root",
+      "plugin": "none",
+      "save": "none",
+      "settings": "none"
+    },
+    {
+      "archive": "none",
+      "availability": "not_evaluated",
+      "deploy": "files",
+      "displayName": "Risk of Rain 2",
+      "key": "riskofrain2",
+      "launch": "in_root",
+      "plugin": "none",
+      "save": "none",
+      "settings": "none"
+    },
+    {
+      "archive": "none",
+      "availability": "not_evaluated",
+      "deploy": "files",
+      "displayName": "Supermarket Simulator",
+      "key": "Supermarket_Simulator",
+      "launch": "in_root",
+      "plugin": "none",
+      "save": "none",
+      "settings": "none"
+    },
+    {
+      "archive": "none",
+      "availability": "not_evaluated",
+      "deploy": "files",
+      "displayName": "TCG Card Shop Simulator",
+      "key": "TCG_Card_Shop_Simulator",
+      "launch": "in_root",
+      "plugin": "none",
+      "save": "none",
+      "settings": "none"
+    },
+    {
+      "archive": "none",
+      "availability": "not_evaluated",
+      "deploy": "files",
+      "displayName": "V Rising",
+      "key": "v_rising",
+      "launch": "in_root",
+      "plugin": "none",
+      "save": "none",
+      "settings": "none"
     }
   ]
 }

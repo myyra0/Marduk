@@ -1,0 +1,309 @@
+{
+  "schema": 1,
+  "titles": [
+    {
+      "key": "daggerfall_unity",
+      "display_name": "Daggerfall Unity",
+      "stores": [{"kind": "manual"}],
+      "layout": {
+        "data": {"kind": "install"},
+        "markers": [{"root": "install", "any_of": ["DaggerfallUnity.x86_64"]}]
+      },
+      "installation_target": "native",
+      "deploy": {"kind": "none"},
+      "launch": {"kind": "none"},
+      "plugins": {"kind": "none"},
+      "settings": {"kind": "none"},
+      "settings_directory": "",
+      "saves": {"kind": "none"},
+      "archives": {"kind": "none"},
+      "tools": [],
+      "installers": []
+    },
+    {
+      "key": "Hollow_Knight_Silksong",
+      "display_name": "Hollow Knight: Silksong",
+      "stores": [{"kind": "steam", "id": 1030300}],
+      "layout": {
+        "data": {"kind": "install"},
+        "markers": [{"root": "install", "any_of": ["Hollow Knight Silksong.exe"]}]
+      },
+      "installation_target": "windows",
+      "deploy": {"kind": "files"},
+      "launch": {"kind": "in_root", "program": "Hollow Knight Silksong.exe"},
+      "plugins": {"kind": "none"},
+      "settings": {"kind": "none"},
+      "settings_directory": "",
+      "saves": {"kind": "none"},
+      "archives": {"kind": "none"},
+      "tools": [],
+      "installers": []
+    },
+    {
+      "key": "inscryption",
+      "display_name": "Inscryption",
+      "stores": [{"kind": "steam", "id": 1092790}],
+      "layout": {
+        "data": {"kind": "install"},
+        "markers": [{"root": "install", "any_of": ["Inscryption.exe"]}]
+      },
+      "installation_target": "windows",
+      "deploy": {"kind": "files"},
+      "launch": {"kind": "in_root", "program": "Inscryption.exe"},
+      "plugins": {"kind": "none"},
+      "settings": {"kind": "none"},
+      "settings_directory": "",
+      "saves": {"kind": "none"},
+      "archives": {"kind": "none"},
+      "tools": [],
+      "installers": []
+    },
+    {
+      "key": "Subnautica",
+      "display_name": "Subnautica",
+      "stores": [{"kind": "steam", "id": 264710}],
+      "layout": {
+        "data": {"kind": "install"},
+        "markers": [{"root": "install", "any_of": ["Subnautica.exe"]}]
+      },
+      "installation_target": "windows",
+      "deploy": {"kind": "files"},
+      "launch": {"kind": "none"},
+      "plugins": {"kind": "none"},
+      "settings": {"kind": "none"},
+      "settings_directory": "",
+      "saves": {"kind": "none"},
+      "archives": {"kind": "none"},
+      "tools": [],
+      "installers": []
+    },
+    {
+      "key": "Subnautica_Below_Zero",
+      "display_name": "Subnautica: Below Zero",
+      "stores": [{"kind": "steam", "id": 848450}],
+      "layout": {
+        "data": {"kind": "install"},
+        "markers": [{"root": "install", "any_of": ["SubnauticaZero.exe"]}]
+      },
+      "installation_target": "windows",
+      "deploy": {"kind": "files"},
+      "launch": {"kind": "none"},
+      "plugins": {"kind": "none"},
+      "settings": {"kind": "none"},
+      "settings_directory": "",
+      "saves": {"kind": "none"},
+      "archives": {"kind": "none"},
+      "tools": [],
+      "installers": []
+    },
+    {
+      "key": "Valheim",
+      "display_name": "Valheim",
+      "stores": [{"kind": "steam", "id": 892970}],
+      "layout": {
+        "data": {"kind": "install"},
+        "markers": [{"root": "install", "any_of": ["valheim.exe"]}]
+      },
+      "installation_target": "windows",
+      "deploy": {"kind": "files"},
+      "launch": {"kind": "none"},
+      "plugins": {"kind": "none"},
+      "settings": {"kind": "none"},
+      "settings_directory": "",
+      "saves": {"kind": "none"},
+      "archives": {"kind": "none"},
+      "tools": [],
+      "installers": []
+    },
+    {
+      "key": "dysonsphereprogram",
+      "display_name": "Dyson Sphere Program",
+      "stores": [{"kind": "steam", "id": 1366540}],
+      "layout": {
+        "data": {"kind": "install"},
+        "markers": [{"root": "install", "any_of": ["DSPGAME.exe"]}]
+      },
+      "installation_target": "windows",
+      "deploy": {"kind": "files"},
+      "launch": {"kind": "in_root", "program": "DSPGAME.exe"},
+      "plugins": {"kind": "none"},
+      "settings": {"kind": "none"},
+      "settings_directory": "",
+      "saves": {"kind": "none"},
+      "archives": {"kind": "none"},
+      "tools": [],
+      "installers": []
+    },
+    {
+      "key": "graveyard_keeper_2",
+      "display_name": "Graveyard Keeper 2",
+      "stores": [{"kind": "manual"}],
+      "layout": {
+        "data": {"kind": "install"},
+        "markers": [{"root": "install", "any_of": ["GraveyardKeeper2.exe"]}]
+      },
+      "installation_target": "windows",
+      "deploy": {"kind": "none"},
+      "launch": {"kind": "none"},
+      "plugins": {"kind": "none"},
+      "settings": {"kind": "none"},
+      "settings_directory": "",
+      "saves": {"kind": "none"},
+      "archives": {"kind": "none"},
+      "tools": [],
+      "installers": []
+    },
+    {
+      "key": "Lethal_Company",
+      "display_name": "Lethal Company",
+      "stores": [{"kind": "steam", "id": 1966720}],
+      "layout": {
+        "data": {"kind": "install"},
+        "markers": [{"root": "install", "any_of": ["Lethal Company.exe"]}]
+      },
+      "installation_target": "windows",
+      "deploy": {"kind": "files"},
+      "launch": {"kind": "in_root", "program": "Lethal Company.exe"},
+      "plugins": {"kind": "none"},
+      "settings": {"kind": "none"},
+      "settings_directory": "",
+      "saves": {"kind": "none"},
+      "archives": {"kind": "none"},
+      "tools": [],
+      "installers": []
+    },
+    {
+      "key": "nivalis_nights",
+      "display_name": "Nivalis Nights",
+      "stores": [{"kind": "steam", "id": 1488490}],
+      "layout": {
+        "data": {"kind": "install"},
+        "markers": [{"root": "install", "any_of": ["Nivalis Nights.exe"]}]
+      },
+      "installation_target": "windows",
+      "deploy": {"kind": "files"},
+      "launch": {"kind": "in_root", "program": "Nivalis Nights.exe"},
+      "plugins": {"kind": "none"},
+      "settings": {"kind": "none"},
+      "settings_directory": "",
+      "saves": {"kind": "none"},
+      "archives": {"kind": "none"},
+      "tools": [],
+      "installers": []
+    },
+    {
+      "key": "peak",
+      "display_name": "PEAK",
+      "stores": [{"kind": "steam", "id": 3527290}],
+      "layout": {
+        "data": {"kind": "install"},
+        "markers": [{"root": "install", "any_of": ["PEAK.exe"]}]
+      },
+      "installation_target": "windows",
+      "deploy": {"kind": "files"},
+      "launch": {"kind": "in_root", "program": "PEAK.exe"},
+      "plugins": {"kind": "none"},
+      "settings": {"kind": "none"},
+      "settings_directory": "",
+      "saves": {"kind": "none"},
+      "archives": {"kind": "none"},
+      "tools": [],
+      "installers": []
+    },
+    {
+      "key": "repo",
+      "display_name": "R.E.P.O.",
+      "stores": [{"kind": "steam", "id": 3241660}],
+      "layout": {
+        "data": {"kind": "install"},
+        "markers": [{"root": "install", "any_of": ["REPO.exe"]}]
+      },
+      "installation_target": "windows",
+      "deploy": {"kind": "files"},
+      "launch": {"kind": "in_root", "program": "REPO.exe"},
+      "plugins": {"kind": "none"},
+      "settings": {"kind": "none"},
+      "settings_directory": "",
+      "saves": {"kind": "none"},
+      "archives": {"kind": "none"},
+      "tools": [],
+      "installers": []
+    },
+    {
+      "key": "riskofrain2",
+      "display_name": "Risk of Rain 2",
+      "stores": [{"kind": "steam", "id": 632360}],
+      "layout": {
+        "data": {"kind": "install"},
+        "markers": [{"root": "install", "any_of": ["Risk of Rain 2.exe"]}]
+      },
+      "installation_target": "windows",
+      "deploy": {"kind": "files"},
+      "launch": {"kind": "in_root", "program": "Risk of Rain 2.exe"},
+      "plugins": {"kind": "none"},
+      "settings": {"kind": "none"},
+      "settings_directory": "",
+      "saves": {"kind": "none"},
+      "archives": {"kind": "none"},
+      "tools": [],
+      "installers": []
+    },
+    {
+      "key": "Supermarket_Simulator",
+      "display_name": "Supermarket Simulator",
+      "stores": [{"kind": "steam", "id": 2670630}],
+      "layout": {
+        "data": {"kind": "install"},
+        "markers": [{"root": "install", "any_of": ["Supermarket Simulator.exe"]}]
+      },
+      "installation_target": "windows",
+      "deploy": {"kind": "files"},
+      "launch": {"kind": "in_root", "program": "Supermarket Simulator.exe"},
+      "plugins": {"kind": "none"},
+      "settings": {"kind": "none"},
+      "settings_directory": "",
+      "saves": {"kind": "none"},
+      "archives": {"kind": "none"},
+      "tools": [],
+      "installers": []
+    },
+    {
+      "key": "TCG_Card_Shop_Simulator",
+      "display_name": "TCG Card Shop Simulator",
+      "stores": [{"kind": "steam", "id": 3070070}],
+      "layout": {
+        "data": {"kind": "install"},
+        "markers": [{"root": "install", "any_of": ["Card Shop Simulator.exe"]}]
+      },
+      "installation_target": "windows",
+      "deploy": {"kind": "files"},
+      "launch": {"kind": "in_root", "program": "Card Shop Simulator.exe"},
+      "plugins": {"kind": "none"},
+      "settings": {"kind": "none"},
+      "settings_directory": "",
+      "saves": {"kind": "none"},
+      "archives": {"kind": "none"},
+      "tools": [],
+      "installers": []
+    },
+    {
+      "key": "v_rising",
+      "display_name": "V Rising",
+      "stores": [{"kind": "steam", "id": 1604030}],
+      "layout": {
+        "data": {"kind": "install"},
+        "markers": [{"root": "install", "any_of": ["VRising.exe"]}]
+      },
+      "installation_target": "windows",
+      "deploy": {"kind": "files"},
+      "launch": {"kind": "in_root", "program": "VRising.exe"},
+      "plugins": {"kind": "none"},
+      "settings": {"kind": "none"},
+      "settings_directory": "",
+      "saves": {"kind": "none"},
+      "archives": {"kind": "none"},
+      "tools": [],
+      "installers": []
+    }
+  ]
+}

@@ -103,6 +103,10 @@ describe('catalogue onboarding', () => {
       'Monster Hunter Rise', 'Monster Hunter Wilds', 'Pragmata', 'Resident Evil Requiem',
       'Dark Souls: Prepare to Die Edition', 'Sekiro: Shadows Die Twice',
       'Elden Ring', 'Elden Ring Nightreign',
+      'Daggerfall Unity', 'Hollow Knight: Silksong', 'Inscryption', 'Subnautica',
+      'Subnautica: Below Zero', 'Valheim', 'Dyson Sphere Program', 'Graveyard Keeper 2',
+      'Lethal Company', 'Nivalis Nights', 'PEAK', 'R.E.P.O.', 'Risk of Rain 2',
+      'Supermarket Simulator', 'TCG Card Shop Simulator', 'V Rising',
     ]);
     for (const title of titles) expect(title).toBeEnabled();
     expect(calls.filter(([command]) => command === 'games')).toEqual([['games']]);

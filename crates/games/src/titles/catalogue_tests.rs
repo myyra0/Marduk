@@ -194,6 +194,16 @@ fn fromsoftware_document_admits_nested_install_paths() {
 }
 
 #[test]
+fn unity_document_validates_against_schema_one() {
+    let loaded = load_catalogue(&[(
+        "05-unity.json",
+        include_str!("../../catalogue/05-unity.json"),
+    )])
+    .expect("P24 JSON must validate");
+    assert_eq!(loaded.len(), 16);
+}
+
+#[test]
 fn relative_markers_and_in_root_programs_reject_unsafe_components() {
     for path in [
         "/Game/game.exe",
