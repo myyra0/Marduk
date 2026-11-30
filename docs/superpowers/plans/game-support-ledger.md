@@ -24,7 +24,9 @@ Progress and rulings only. Proof lives in the frozen tests, contracts and
 
 | P14 — FromSoftware family | Accepted (`56f78ce`) | Research in `docs/research/game-family-fromsoftware.md`; member/DLL routing, per-title policy, variant gates, installer-scoped loader readiness, regulation merge, account roots, capture; 20 witnesses. Pure policy only. |
 
-## P15–P18 (Stage 5) — remaining family features
+| P15 — Unity/BepInEx family | Accepted (`618751e`) | Research in `docs/research/game-family-unity-bepinex.md`; 15 legacy handlers, package/loader/variant gates, install lanes, dependency pins, user roots, config capture; 33 witnesses. Pure policy. |
+
+## P16–P18 (Stage 5) — remaining family features
 
 Generic layer complete. Next, research and implement family feature modules in
 order, each with a `docs/research/` record from legacy + web and an
