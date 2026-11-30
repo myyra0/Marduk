@@ -11,14 +11,60 @@ use marduk_games::{
 use marduk_platform::bind_installation;
 use serde_json::Value;
 
+/// The P25 batch, which now lives in the compiled catalogue beside the
+/// earlier slices.
+const P25_KEYS: &[&str] = &[
+    "Abiotic_Factor",
+    "Clair_Obscur__Expedition_33",
+    "Crash_Bandicoot_4",
+    "DragonSword__Awakening",
+    "Dynasty_Warriors_3__Complete_Edition_Remastered",
+    "Final_Fantasy_VII_Rebirth",
+    "Final_Fantasy_VII_Remake_Intergrade",
+    "Final_Fantasy__Resonance",
+    "Gothic_1_Remake",
+    "Grounded",
+    "Grounded_2",
+    "Halo__Campaign_Evolved",
+    "Hogwarts_Legacy",
+    "ICARUS",
+    "Kingdom_Hearts_3",
+    "Pacific_Drive",
+    "Palworld",
+    "Pseudoregalia",
+    "Ready_or_Not",
+    "RuneScape__Dragonwilds",
+    "SW__Jedi_Fallen_Order",
+    "Spyro_Reignited_Trilogy",
+    "Stalker_2",
+    "StarRupture",
+    "Star_Wars__Zero_Company",
+    "Stellar_Blade",
+    "Subnautica_2",
+    "The_Blood_of_Dawnwalker",
+    "The_First_Berserker_Khazan",
+    "The_Last_Caretaker",
+    "Voices_Of_The_Void",
+    "Windrose",
+    "grandtheftautothetrilogy_gta3",
+    "grandtheftautothetrilogy_sanandreas",
+    "grandtheftautothetrilogy_vicecity",
+    "marvel_rivals",
+    "oblivion_remastered",
+];
+
 fn cases() -> BTreeMap<String, Value> {
     let mut cases = BTreeMap::new();
-    for entry in
-        fs::read_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/p25")).unwrap()
-    {
+    for entry in fs::read_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("catalogue")).unwrap() {
         let path = entry.unwrap().path();
+        if path.extension().and_then(|ext| ext.to_str()) != Some("json") {
+            continue;
+        }
         let row: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
         let id = row["id"].as_str().unwrap().to_owned();
+        if !P25_KEYS.contains(&id.as_str()) {
+            continue;
+        }
         assert_eq!(path.file_stem().unwrap().to_str(), Some(id.as_str()));
         assert!(cases.insert(id, row).is_none());
     }
