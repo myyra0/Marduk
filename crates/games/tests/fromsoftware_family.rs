@@ -418,6 +418,29 @@ fn rejects_sibling_profile_and_profile_or_install_revision_drift() {
 }
 
 #[test]
+fn refuses_launch_scope_bound_to_a_different_installation() {
+    let checked = gate_variant(&er(), &er(), None).expect("reviewed installation A");
+    let other = ProfileScope {
+        installation: SCOPE.installation + 1,
+        ..SCOPE
+    };
+    assert_eq!(
+        loader_readiness(
+            &checked,
+            other,
+            LaunchEvidence {
+                profile: Some(ProfileBinding {
+                    scope: other,
+                    ..PROFILE
+                }),
+                ..OFFLINE
+            },
+        ),
+        Err(Refusal::ProfileMismatch)
+    );
+}
+
+#[test]
 fn refuses_online_protected_or_unreviewed_modded_launch_intent() {
     for mode in [
         LaunchMode::Online,

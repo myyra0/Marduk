@@ -361,12 +361,7 @@ fn flat_destination(name: &str) -> Option<&'static str> {
     let tables = [
         (".anibnd.dcx", "chr"),
         (".chrbnd.dcx", "chr"),
-        (".behbnd.dcx", "chr"),
         (".partsbnd.dcx", "parts"),
-        (".ffxbnd.dcx", "sfx"),
-        (".matbinbnd.dcx", "material"),
-        (".emevd.dcx", "event"),
-        (".luabnd.dcx", "script"),
     ];
     tables
         .iter()
@@ -467,7 +462,7 @@ pub fn classify_members(
             (MemberRole::DllSidecar, spelling.to_owned())
         } else if is_proxy_loader(name) {
             (MemberRole::ProxyCandidate, spelling.to_owned())
-        } else if is_ignored_dll(name) || name.to_ascii_lowercase().ends_with(".dll") {
+        } else if name.to_ascii_lowercase().ends_with(".dll") {
             continue;
         } else if is_proxy_sidecar(name) {
             (MemberRole::ProxySidecar, spelling.to_owned())
@@ -525,6 +520,7 @@ pub struct CheckedVariant {
     executable: RelativePath,
     architecture: Architecture,
     build: Revision,
+    installation: u64,
 }
 
 fn is_title_executable(policy: &TitlePolicy, path: &RelativePath) -> bool {
@@ -576,6 +572,7 @@ pub fn gate_variant(
         executable: current.executable.clone(),
         architecture: current.architecture,
         build: current.build,
+        installation: current.installation,
     })
 }
 
@@ -708,6 +705,9 @@ pub fn loader_readiness(
 ) -> Result<LaunchIntent, Refusal> {
     if evidence.mode != LaunchMode::ReviewedOffline {
         return Err(Refusal::OfflineReviewRequired);
+    }
+    if scope.installation != variant.installation {
+        return Err(Refusal::ProfileMismatch);
     }
     let policy = title_policy(variant.game);
     if !policy.routes.contains(&evidence.route) {
