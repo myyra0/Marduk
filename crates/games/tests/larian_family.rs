@@ -226,6 +226,22 @@ fn proton_and_native_never_fall_back_to_each_others_saves() {
 }
 
 #[test]
+fn steam_proton_prefix_is_refused_for_a_non_steam_store() {
+    let gog_proton = Variant {
+        store: Store::Gog,
+        ..PROTON
+    };
+    assert_eq!(
+        resolve_user_roots(
+            &POLICY,
+            &gog_proton,
+            UserAnchor::SteamProtonPrefix(Path::new("/other/library/compatdata/1456460669/pfx"))
+        ),
+        Err(Refusal::WrongUserAnchor)
+    );
+}
+
+#[test]
 fn unbound_user_anchor_does_not_yield_relative_write_candidates() {
     assert_eq!(
         resolve_user_roots(
@@ -778,6 +794,38 @@ fn one_adventure_replaces_campaign_and_two_refuse() {
         Ok(vec![module(A, "AdventureA")])
     );
     assert_eq!(order(&base, &[a, b]), Err(Refusal::MultipleAdventures));
+}
+
+fn adventure_pak(path: &str, id: &str, name: &str, origin: PakOrigin) -> PlacedPak {
+    let PakContent::Module(mut metadata) = content(id, name, &[]) else {
+        unreachable!()
+    };
+    metadata.adventure = true;
+    placed(path, PakContent::Module(metadata), origin)
+}
+
+#[test]
+fn inactive_external_adventure_neither_replaces_the_campaign_nor_doubles_it() {
+    let base = baseline(P8);
+    let normal = placed("Mods/a.pak", content(A, "Normal", &[]), PakOrigin::Managed);
+    let retained = adventure_pak("Mods/b.pak", B, "Retained", PakOrigin::External);
+    assert_eq!(
+        order(&base, &[normal, retained.clone()]).map(|plan| plan
+            .modules
+            .into_iter()
+            .map(|m| m.uuid)
+            .collect::<Vec<_>>()),
+        Ok(vec![base.campaign.uuid.clone(), A.into()])
+    );
+    let active = adventure_pak("Mods/a.pak", A, "Active", PakOrigin::Managed);
+    assert_eq!(
+        order(&base, &[active, retained]).map(|plan| plan
+            .modules
+            .into_iter()
+            .map(|m| m.uuid)
+            .collect::<Vec<_>>()),
+        Ok(vec![A.into()])
+    );
 }
 
 fn windows_extender(variant: Variant<'_>, override_active: bool) -> ExtenderEvidence<'_> {

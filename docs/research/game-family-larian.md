@@ -31,6 +31,10 @@ Licensing: committed legacy `LICENSE` and MO2 core use GPL v3; [BG3MM](https://g
 
 Unrun: archive byte inspection/limits, LSX parser and serializer, INI/launcher writes, explicit replacer/loose-editor and extender installer routes, authenticated provider use, journaled multi-effect apply and Restore, save migration, and every game/patch/store/OS runtime combination. No automatic GOG discovery or sibling catalogue admission is implied.
 
+## Residuals
+
+- Member classification checks documentation extensions before the declared loose subtrees, so a `.txt`, `.md`, `.pdf` or image inside `Data/Generated`, `Data/Public`, `Data/Video`, `Data/Mods` or `Data/Cursors` is skipped as Documentation instead of routed as LooseData. Only non-loading files are affected; a loose subtree that must ship such a file is not supported by the package plan.
+
 ## Freeze result
 
 `cargo test -p marduk-games --locked` compiled, then stopped on 30 `larian_family` assertion failures, all from the intentionally unimplemented API. `--no-fail-fast` confirmed 201 existing games tests passed and only that target failed. `cargo test -p marduk-workspace --locked --test file_workspace --test m2_install` passed 22 + 8; `cargo fmt --all -- --check` passed. These are synthetic test results, not runtime qualification.

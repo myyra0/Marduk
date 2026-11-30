@@ -148,7 +148,12 @@ pub struct OrderBaseline<'a> {
     pub scope: ProfileScope<'a>,
     pub version: [u32; 4],
     pub campaign: Module,
+    /// Reviewed built-in module IDs. Must exclude the campaign UUID: the
+    /// campaign row is supplied separately and a duplicate refuses as `DuplicateUuid`.
     pub builtins: Vec<String>,
+    /// Observed active external module IDs in priority order. Must exclude UUIDs
+    /// supplied as `PakOrigin::Managed`: those entries are ordered by their managed
+    /// placement, and a duplicate refuses as `DuplicateUuid`.
     pub external_order: Vec<String>,
 }
 
@@ -347,7 +352,9 @@ pub fn resolve_user_roots(
 ) -> Result<UserRoots, Refusal> {
     let base = match (variant.runtime, anchor) {
         (Runtime::Windows, UserAnchor::WindowsLocalAppData(path)) => path.to_path_buf(),
-        (Runtime::Proton, UserAnchor::SteamProtonPrefix(prefix)) => {
+        (Runtime::Proton, UserAnchor::SteamProtonPrefix(prefix))
+            if variant.store == Store::Steam =>
+        {
             prefix.join("drive_c/users/steamuser/AppData/Local")
         }
         (Runtime::DeckNative, UserAnchor::DeckData(path)) => path.to_path_buf(),
@@ -421,6 +428,8 @@ pub fn plan_install(
     selection: Option<&RelativePath>,
     members: &[Member],
 ) -> Result<InstallPlan, Refusal> {
+    // Package routing does not depend on the variant; `gate_variant` binds the
+    // reviewed variant before a plan is applied.
     let mut files = Vec::new();
     let mut claims: HashSet<String> = HashSet::new();
     let mut module_ids: HashSet<String> = HashSet::new();
@@ -663,9 +672,17 @@ pub fn plan_modsettings(
         });
     }
 
+    let included: HashSet<String> = listed
+        .iter()
+        .filter(|module| module.origin == PakOrigin::Managed || external_keys.contains(&module.key))
+        .map(|module| module.key.clone())
+        .collect();
+
+    // A retained external PAK that is not in the observed active order cannot
+    // take part, so it must not replace the campaign or count as a second Adventure.
     let adventures: Vec<String> = listed
         .iter()
-        .filter(|module| module.adventure)
+        .filter(|module| module.adventure && included.contains(&module.key))
         .map(|module| module.key.clone())
         .collect();
     if adventures.len() > 1 {
@@ -675,12 +692,6 @@ pub fn plan_modsettings(
     let root_key = adventure_key
         .clone()
         .unwrap_or_else(|| campaign_key.clone());
-
-    let included: HashSet<String> = listed
-        .iter()
-        .filter(|module| module.origin == PakOrigin::Managed || external_keys.contains(&module.key))
-        .map(|module| module.key.clone())
-        .collect();
     if let Some(minimum) = listed
         .iter()
         .filter(|module| included.contains(&module.key))
