@@ -43,7 +43,10 @@ Progress and rulings only. Proof lives in the frozen tests, contracts and
 
 | P23 — FromSoftware catalogue batch | Accepted (`21bddb0`) | 4 titles live; nested marker/exe validation; structured file deploy + journal/Restore; Play DS/PTDE and Sekiro only; ER/Nightreign Play blocked pending Mod Engine 3. 34 keys. |
 
-## P24–P28 (Stage 6) — catalogue batches
+| P20-JSON v2 — Per-game catalogue | Accepted (`4e5a5c3`) | 50 `<id>.json` files, 10 versioned presets, no `deploy` field, Steam IDs retained, bundled + user loader with `source`, no-shadow, invalid-file warnings; user rows metadata-only. |
+| P24 — Unity catalogue batch | Accepted via v2 (`4e5a5c3`) | 16 Unity titles in per-game files; structured pack deploy + Risk of Rain 2 adapter; Daggerfall/Subnautica/Valheim/ GK2 blocked metadata. |
+
+## P25–P28 (Stage 6) — catalogue batches
 
 Generic layer complete. Next, research and implement family feature modules in
 order, each with a `docs/research/` record from legacy + web and an
