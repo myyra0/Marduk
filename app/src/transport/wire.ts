@@ -151,7 +151,7 @@ export type GameSettingsKind = (typeof GAME_SETTINGS_KINDS)[number];
 export const GAME_SAVE_KINDS = ['documents', 'game_relative', 'none'] as const;
 export type GameSaveKind = (typeof GAME_SAVE_KINDS)[number];
 
-export const GAME_ARCHIVE_KINDS = ['bsa', 'bsa_ba2', 'none'] as const;
+export const GAME_ARCHIVE_KINDS = ['bsa', 'bsa_ba2', 'ba2', 'none'] as const;
 export type GameArchiveKind = (typeof GAME_ARCHIVE_KINDS)[number];
 
 export const GAME_CATALOG_AVAILABILITIES = ['not_evaluated'] as const;

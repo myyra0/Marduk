@@ -44,6 +44,7 @@
   "gameArchiveKinds": [
     "bsa",
     "bsa_ba2",
+    "ba2",
     "none"
   ],
   "gameCatalogAvailabilities": [

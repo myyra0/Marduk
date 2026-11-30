@@ -21,15 +21,24 @@ pub const IMPLICIT_FILE: &str = "Skyrim.ccc";
 /// Upper bound on the TES4 record body read from a managed plugin.
 pub const MAX_PLUGIN_RECORD_BYTES: u64 = 16 * 1024 * 1024;
 
-/// The content-flag variant a plugin capability binds.
+/// The content-flag variant a title's plugin lane binds.
 ///
-/// Only a text plugin list names a Bethesda TES4 plugin family. A content-list
-/// title has no content-flag rule and returns `None`.
-pub fn flag_variant(capability: PluginCapability) -> Option<bethesda::PluginVariant> {
-    match capability {
-        PluginCapability::PluginsTxt => Some(bethesda::PluginVariant::SkyrimSe),
+/// The variant comes from the exact game key; a text lane is the only family
+/// that can name one, and a content-list title has no content-flag rule.
+pub fn flag_variant(title: &crate::title::Title) -> Option<bethesda::PluginVariant> {
+    match title.plugins() {
+        PluginCapability::PluginsTxt(_) => bethesda::PluginVariant::for_game_key(title.key()),
         PluginCapability::ContentList(_) | PluginCapability::None => None,
     }
+}
+
+/// Whether the proven live text adapter may write this title's game-facing list.
+///
+/// The adapter's encoding, implicit-master and generation rules are frozen for
+/// the exact Skyrim SE lane; another declared text lane is metadata until its
+/// own writer is reviewed.
+pub fn live_text_lane(title: &crate::title::Title) -> bool {
+    flag_variant(title).is_some()
 }
 
 /// Read the TES4 header and its declared record body, nothing after it.

@@ -4,11 +4,15 @@ use std::path::{Path, PathBuf};
 use marduk_games::saves::SaveRoot;
 use marduk_games::titles::registered_titles;
 use marduk_games::{
-    ArchiveCapability, InstallerKind, PluginCapability, SaveCapability, SettingsCapability,
-    ToolKind,
+    ArchiveCapability, BethesdaPlugin, InstallerKind, PluginCapability, SaveCapability,
+    SettingsCapability, ToolKind,
+    features::bethesda::{OrderSource, PluginText},
 };
 use marduk_workspace::{Code, WireError, optional_actions};
 use serde_json::json;
+
+const TEXT_LANE: PluginCapability =
+    PluginCapability::PluginsTxt(BethesdaPlugin::new(PluginText::Starred, OrderSource::Text));
 
 mod support;
 #[allow(dead_code)]
@@ -27,7 +31,7 @@ fn plugin_and_ini_sockets_do_not_require_each_other_or_file_deploy() {
         .unwrap();
     let ini = SettingsCapability::Ini(&["Fixture.ini"]);
     let plugins = [
-        (PluginCapability::PluginsTxt, Ok("plugins.txt")),
+        (TEXT_LANE, Ok("plugins.txt")),
         (PluginCapability::None, Err(Code::UnsupportedTarget)),
         (config_title.plugins(), Err(Code::UnsupportedTarget)),
     ];
@@ -67,6 +71,7 @@ fn packed_reads_require_an_archive_capability() {
     for (capability, expected) in [
         (ArchiveCapability::Bsa, Ok(())),
         (ArchiveCapability::BsaBa2, Ok(())),
+        (ArchiveCapability::Ba2Only, Ok(())),
         (ArchiveCapability::None, Err(Code::UnsupportedTarget)),
     ] {
         assert_eq!(code(optional_actions::archives(capability)), expected);
@@ -74,14 +79,49 @@ fn packed_reads_require_an_archive_capability() {
 }
 
 #[test]
-fn blocked_p20_routes_refuse_after_registration() {
-    let mut mismatches = Vec::new();
-    for (key, markers) in [
+fn blocked_p20_routes_refuse_and_family_routes_are_declared() {
+    let expected: &[(&str, &[&str], bool, bool, bool, bool, bool)] = &[
+        // key, markers, launch, deploy, plugins, saves, archives
+        (
+            "morrowind",
+            &["Morrowind.exe", "Data Files/Morrowind.esm"],
+            false,
+            true,
+            true,
+            false,
+            false,
+        ),
         (
             "nehrim",
-            &["Oblivion.exe", "NehrimLauncher.exe", "Data/Nehrim.esm"][..],
+            &["Oblivion.exe", "NehrimLauncher.exe", "Data/Nehrim.esm"],
+            false,
+            true,
+            true,
+            true,
+            false,
         ),
-        ("skyrimvr", &["SkyrimVR.exe", "Data/SkyrimVR.esm"]),
+        (
+            "skyrimvr",
+            &["SkyrimVR.exe", "Data/SkyrimVR.esm"],
+            true,
+            true,
+            true,
+            true,
+            true,
+        ),
+        (
+            "enderal",
+            &[
+                "Enderal Launcher.exe",
+                "skse_loader.exe",
+                "Data/Enderal - Forgotten Stories.esm",
+            ],
+            true,
+            true,
+            true,
+            true,
+            true,
+        ),
         (
             "enderalse",
             &[
@@ -89,13 +129,87 @@ fn blocked_p20_routes_refuse_after_registration() {
                 "skse64_loader.exe",
                 "Data/Enderal - Forgotten Stories.esm",
             ],
+            true,
+            true,
+            true,
+            true,
+            true,
         ),
-        ("fallout76", &["Fallout76.exe", "Data/SeventySix.esm"]),
-        ("starfield", &["Starfield.exe", "Data/Starfield.esm"]),
-    ] {
+        (
+            "fallout76",
+            &["Fallout76.exe", "Data/SeventySix.esm"],
+            false,
+            false,
+            false,
+            false,
+            false,
+        ),
+        (
+            "starfield",
+            &["Starfield.exe", "Data/Starfield.esm"],
+            true,
+            false,
+            true,
+            true,
+            true,
+        ),
+        (
+            "falloutnc",
+            &[
+                "FalloutNV.exe",
+                "Data/FalloutNV.esm",
+                "Data/NewCalifornia.esm",
+            ],
+            false,
+            true,
+            true,
+            true,
+            true,
+        ),
+        (
+            "ttw",
+            &[
+                "FalloutNV.exe",
+                "Data/FalloutNV.esm",
+                "Data/TaleOfTwoWastelands.esm",
+                "Data/Fallout3.esm",
+            ],
+            false,
+            true,
+            true,
+            true,
+            true,
+        ),
+    ];
+    let mut mismatches = Vec::new();
+    for &(key, markers, launch, deploy, plugins, saves, archives) in expected {
+        let title = marduk_games::titles::title(key).unwrap();
+        for (name, actual, want) in [
+            (
+                "plugins",
+                code(optional_actions::plugins(title.plugins())).is_ok(),
+                plugins,
+            ),
+            (
+                "saves",
+                code(optional_actions::saves(title.saves())).is_ok(),
+                saves,
+            ),
+            (
+                "archives",
+                code(optional_actions::archives(title.archives())).is_ok(),
+                archives,
+            ),
+        ] {
+            if actual != want {
+                mismatches.push(format!("{key} {name}: {actual}, expected {want}"));
+            }
+        }
+
         let mut fixture = support::Fixture::new();
         let root = fixture.temp.path().join(key);
         fs::create_dir_all(root.join("Data")).unwrap();
+        fs::create_dir_all(root.join("Data Files")).unwrap();
         for marker in markers {
             fs::write(root.join(marker), []).unwrap();
         }
@@ -105,71 +219,83 @@ fn blocked_p20_routes_refuse_after_registration() {
             continue;
         }
         let (installation, profile, revision) = selected_profile(&mut fixture, setup);
-        let mut check = |op, args, expected| {
-            let actual = wire_code(fixture.send(op, args));
-            if actual != Some(expected) {
-                mismatches.push(format!("{key} {op}: {actual:?}, expected {expected:?}"));
+        let actual_launch = wire_code(fixture.send(
+            "launch_preview",
+            json!({
+                "installationId": installation, "atRevision": revision, "executable": { "kind": "game" },
+            }),
+        ));
+        if launch {
+            // A declared lane may still lack its environment; a lane that
+            // declares nothing must refuse before inputs, not after.
+            if actual_launch == Some(Code::MissingPrerequisite) {
+                mismatches.push(format!("{key} launch: declared lane refused as absent"));
             }
-        };
-        check(
-            "plugin_view",
-            json!({ "installationId": installation, "profileId": profile }),
-            Code::UnsupportedTarget,
-        );
-        if key != "skyrimvr" {
-            check(
-                "save_locations",
-                json!({ "installationId": installation, "profileId": profile, "store": "steam" }),
-                Code::UnsupportedTarget,
-            );
-            #[cfg(any(target_os = "linux", windows))]
-            check(
-                "launch_preview",
-                json!({
-                    "installationId": installation, "atRevision": revision, "executable": { "kind": "game" },
-                }),
-                Code::MissingPrerequisite,
-            );
+        } else if actual_launch != Some(Code::MissingPrerequisite) {
+            mismatches.push(format!(
+                "{key} launch: {actual_launch:?}, expected MissingPrerequisite"
+            ));
         }
-        if matches!(key, "fallout76" | "starfield") {
-            check(
-                "deploy_preview",
-                json!({
-                    "atRevision": revision, "mode": "linux_hardlink", "settings": "assets_only",
-                }),
-                Code::UnsupportedTarget,
-            );
-            assert_eq!(
-                code(optional_actions::archives(
-                    marduk_games::titles::title(key).unwrap().archives()
-                )),
-                Err(Code::UnsupportedTarget),
-                "{key}"
-            );
+
+        let actual_deploy = wire_code(fixture.send(
+            "deploy_preview",
+            json!({
+                "atRevision": revision, "mode": "linux_hardlink", "settings": "assets_only",
+            }),
+        ));
+        if deploy {
+            if actual_deploy == Some(Code::UnsupportedTarget) {
+                mismatches.push(format!("{key} deploy: declared route was refused"));
+            }
+        } else if actual_deploy != Some(Code::UnsupportedTarget) {
+            mismatches.push(format!(
+                "{key} deploy: {actual_deploy:?}, expected UnsupportedTarget"
+            ));
         }
-        if matches!(key, "skyrimvr" | "starfield") {
-            let index = support::expect_ok(fixture.send(
-                "file_index",
+
+        if !plugins {
+            let actual = wire_code(fixture.send(
+                "plugin_view",
                 json!({ "installationId": installation, "profileId": profile }),
             ));
-            let error = fixture
-                .workspace
-                .content_edit_preview(marduk_workspace::ContentEditPreviewRequest {
-                    scope: serde_json::from_value(index["scope"].clone()).unwrap(),
-                    edits: vec![],
-                })
-                .unwrap_err();
-            assert_eq!(error.code, Code::UnsupportedTarget, "{key}");
+            if actual != Some(Code::UnsupportedTarget) {
+                mismatches.push(format!("{key} plugin_view: {actual:?}"));
+            }
         }
-        if key != "skyrimvr" {
-            let installs = support::expect_ok(fixture.send("list_installations", json!({})));
-            assert_eq!(
-                installs[0]["settings"]["blocker"]["code"], "UnsupportedTarget",
-                "{key}"
-            );
+        if !saves {
+            let actual = wire_code(fixture.send(
+                "save_locations",
+                json!({ "installationId": installation, "profileId": profile, "store": "steam" }),
+            ));
+            if actual != Some(Code::UnsupportedTarget) {
+                mismatches.push(format!("{key} save_locations: {actual:?}"));
+            }
         }
     }
     assert!(mismatches.is_empty(), "\n{}", mismatches.join("\n"));
+}
+
+#[test]
+fn a_non_se_text_lane_does_not_open_the_se_flag_edit() {
+    let mut fixture = support::Fixture::new();
+    let root = fixture.temp.path().join("oblivion");
+    fs::create_dir_all(root.join("Data")).unwrap();
+    fs::write(root.join("Oblivion.exe"), []).unwrap();
+    fs::write(root.join("Data/Oblivion.esm"), []).unwrap();
+    let setup = fixture.send("setup", json!({ "gameKey": "oblivion", "gameDir": root }));
+    let (installation, profile, _) = selected_profile(&mut fixture, setup);
+    let index = support::expect_ok(fixture.send(
+        "file_index",
+        json!({ "installationId": installation, "profileId": profile }),
+    ));
+    let error = fixture
+        .workspace
+        .content_edit_preview(marduk_workspace::ContentEditPreviewRequest {
+            scope: serde_json::from_value(index["scope"].clone()).unwrap(),
+            edits: vec![],
+        })
+        .unwrap_err();
+    assert_eq!(error.code, Code::UnsupportedTarget);
 }
 
 #[test]

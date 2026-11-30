@@ -401,6 +401,8 @@ pub enum GameSaveKind {
 pub enum GameArchiveKind {
     Bsa,
     BsaBa2,
+    /// BA2 containers only, with no BSA admission.
+    Ba2,
     None,
 }
 
@@ -426,12 +428,12 @@ impl From<&Title> for GameCapabilities {
                 LaunchCapability::None => GameLaunchKind::None,
             },
             plugin: match title.plugins() {
-                PluginCapability::PluginsTxt => GamePluginKind::PluginsTxt,
+                PluginCapability::PluginsTxt(_) => GamePluginKind::PluginsTxt,
                 PluginCapability::ContentList(_) => GamePluginKind::ContentList,
                 PluginCapability::None => GamePluginKind::None,
             },
             settings: match title.settings() {
-                SettingsCapability::Ini(_) => GameSettingsKind::Ini,
+                SettingsCapability::Ini(_) | SettingsCapability::InRoot(_) => GameSettingsKind::Ini,
                 SettingsCapability::ConfigFile(_) => GameSettingsKind::ConfigFile,
                 SettingsCapability::None => GameSettingsKind::None,
             },
@@ -443,6 +445,7 @@ impl From<&Title> for GameCapabilities {
             archive: match title.archives() {
                 ArchiveCapability::Bsa => GameArchiveKind::Bsa,
                 ArchiveCapability::BsaBa2 => GameArchiveKind::BsaBa2,
+                ArchiveCapability::Ba2Only => GameArchiveKind::Ba2,
                 ArchiveCapability::None => GameArchiveKind::None,
             },
             availability: GameCatalogAvailability::NotEvaluated,

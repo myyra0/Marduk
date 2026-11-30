@@ -19,6 +19,7 @@ pub use features::openmw;
 pub use features::openmw::{
     ConfigPlan, ConfigRenderError, GroundcoverSelection, ManagedCounts as ConfigCounts,
 };
+pub use title::BethesdaPlugin;
 pub use title::{
     ArchiveCapability, ConfigFileSpec, ConfigFormat, ConfigSpec, ContentListSpec, DeployCapability,
     ExternalProgramSpec, GameTarget, InstallerKind, LaunchCapability, PluginCapability,

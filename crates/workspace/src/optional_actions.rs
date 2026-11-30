@@ -6,7 +6,7 @@ use crate::{Code, WireError};
 
 pub fn plugins(capability: PluginCapability) -> Result<&'static str, WireError> {
     match capability {
-        PluginCapability::PluginsTxt => Ok(marduk_games::features::plugins_txt::FILE),
+        PluginCapability::PluginsTxt(_) => Ok(marduk_games::features::plugins_txt::FILE),
         PluginCapability::ContentList(_) | PluginCapability::None => {
             Err(WireError::new(Code::UnsupportedTarget))
         }
@@ -24,7 +24,7 @@ pub fn saves(capability: SaveCapability) -> Result<(), WireError> {
 
 pub fn archives(capability: ArchiveCapability) -> Result<(), WireError> {
     match capability {
-        ArchiveCapability::Bsa | ArchiveCapability::BsaBa2 => Ok(()),
+        ArchiveCapability::Bsa | ArchiveCapability::BsaBa2 | ArchiveCapability::Ba2Only => Ok(()),
         ArchiveCapability::None => Err(WireError::new(Code::UnsupportedTarget)),
     }
 }

@@ -3,51 +3,48 @@
 use marduk_core::root_identity::{GameLayout, MarkerGroup, MarkerRoot};
 
 use crate::{
-    ArchiveCapability, DeployCapability, GameTarget, LaunchCapability, PluginCapability,
-    SaveCapability, SettingsCapability, StoreSpec, Title,
+    ArchiveCapability, BethesdaPlugin, DeployCapability, GameTarget, LaunchCapability,
+    PluginCapability, SaveCapability, SettingsCapability, StoreSpec, Title,
     features::bethesda::{ArchiveFormat, OrderSource, PluginText},
     saves::SaveRoot,
 };
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum PluginOrder {
-    IniGameFiles,
-    PluginsTxt {
-        text: PluginText,
-        order: OrderSource,
-    },
-}
-
 pub struct CatalogueEntry {
     pub title: Title,
-    pub plugin_order: Option<PluginOrder>,
     pub archive_formats: &'static [ArchiveFormat],
 }
 
-const CLASSIC: Option<PluginOrder> = Some(PluginOrder::PluginsTxt {
-    text: PluginText::ActiveOnly,
-    order: OrderSource::Timestamps,
-});
-const PLAIN: Option<PluginOrder> = Some(PluginOrder::PluginsTxt {
-    text: PluginText::ActiveOnly,
-    order: OrderSource::Text,
-});
-const STARRED: Option<PluginOrder> = Some(PluginOrder::PluginsTxt {
-    text: PluginText::Starred,
-    order: OrderSource::Text,
-});
-const TEST_FILES: Option<PluginOrder> = Some(PluginOrder::PluginsTxt {
-    text: PluginText::Starred,
-    order: OrderSource::TextUnlessTestFiles,
-});
-const INI_GAME_FILES: Option<PluginOrder> = Some(PluginOrder::IniGameFiles);
+const CLASSIC_LANE: PluginCapability = PluginCapability::PluginsTxt(BethesdaPlugin::new(
+    PluginText::ActiveOnly,
+    OrderSource::Timestamps,
+));
+const PLAIN_LANE: PluginCapability = PluginCapability::PluginsTxt(BethesdaPlugin::new(
+    PluginText::ActiveOnly,
+    OrderSource::Text,
+));
+const STARRED_LANE: PluginCapability =
+    PluginCapability::PluginsTxt(BethesdaPlugin::new(PluginText::Starred, OrderSource::Text));
+const TEST_FILES_LANE: PluginCapability = PluginCapability::PluginsTxt(BethesdaPlugin::new(
+    PluginText::Starred,
+    OrderSource::TextUnlessTestFiles,
+));
+const INI_GAME_FILES_LANE: PluginCapability = PluginCapability::PluginsTxt(BethesdaPlugin::new(
+    PluginText::ActiveOnly,
+    OrderSource::Text,
+));
 
 const ESS: &[&str] = &["ess"];
+const FOS: &[&str] = &["fos"];
+const SFS: &[&str] = &["sfs"];
 
 const FO_INIS: &[&str] = &["Fallout.ini", "FalloutPrefs.ini", "FalloutCustom.ini"];
 const FO4_INIS: &[&str] = &["Fallout4.ini", "Fallout4Prefs.ini", "Fallout4Custom.ini"];
 const SKYRIM_LE_INIS: &[&str] = &["Skyrim.ini", "SkyrimPrefs.ini"];
+const SKYRIM_VR_INIS: &[&str] = &["SkyrimVR.ini", "SkyrimPrefs.ini"];
 const OBLIVION_INIS: &[&str] = &["Oblivion.ini", "OblivionPrefs.ini"];
+const MORROWIND_INIS: &[&str] = &["Morrowind.ini"];
+const ENDERAL_INIS: &[&str] = &["Enderal.ini", "EnderalPrefs.ini"];
+const STARFIELD_INIS: &[&str] = &["StarfieldPrefs.ini", "StarfieldCustom.ini"];
 const ENDERAL_MASTER: &str = "Enderal - Forgotten Stories.esm";
 
 const fn data(any_of: &'static [&'static str]) -> MarkerGroup {
@@ -64,6 +61,7 @@ const fn save(relative: &'static str, extensions: &'static [&'static str]) -> Sa
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 const fn title(
     key: &'static str,
     display_name: &'static str,
@@ -108,10 +106,11 @@ pub(super) const MORROWIND: Title = title(
     ),
     DeployCapability::Files,
     LaunchCapability::None,
-    PluginCapability::None,
-    SettingsCapability::None,
+    INI_GAME_FILES_LANE,
+    SettingsCapability::InRoot(MORROWIND_INIS),
     "",
-    SaveCapability::None,
+    SaveCapability::GameRelative(&[save("Saves", ESS)]),
+    // TES3 BSA is not the admitted v104/v105 reader input; source format only.
     ArchiveCapability::None,
 );
 
@@ -128,11 +127,14 @@ pub(super) const OBLIVION: Title = title(
     ),
     DeployCapability::Files,
     LaunchCapability::InRoot("Oblivion.exe"),
-    PluginCapability::None,
+    CLASSIC_LANE,
     SettingsCapability::Ini(OBLIVION_INIS),
     "Oblivion",
-    SaveCapability::None,
-    ArchiveCapability::None,
+    SaveCapability::Documents(&[
+        save("My Games/Oblivion/Saves", ESS),
+        save("My Games/Oblivion GOG/Saves", ESS),
+    ]),
+    ArchiveCapability::Bsa,
 );
 
 pub(super) const NEHRIM: Title = title(
@@ -149,10 +151,10 @@ pub(super) const NEHRIM: Title = title(
     ),
     DeployCapability::Files,
     LaunchCapability::None,
-    PluginCapability::None,
-    SettingsCapability::None,
-    "",
-    SaveCapability::None,
+    CLASSIC_LANE,
+    SettingsCapability::Ini(OBLIVION_INIS),
+    "Nehrim",
+    SaveCapability::Documents(&[save("My Games/Nehrim/Saves", ESS)]),
     ArchiveCapability::None,
 );
 
@@ -166,10 +168,13 @@ pub(super) const SKYRIM: Title = title(
     ),
     DeployCapability::Files,
     LaunchCapability::InRoot("TESV.exe"),
-    PluginCapability::None,
+    PLAIN_LANE,
     SettingsCapability::Ini(SKYRIM_LE_INIS),
     "Skyrim",
-    SaveCapability::None,
+    SaveCapability::Documents(&[
+        save("My Games/Skyrim/Saves", ESS),
+        save("My Games/Skyrim GOG/Saves", ESS),
+    ]),
     ArchiveCapability::Bsa,
 );
 
@@ -186,11 +191,14 @@ pub(super) const ENDERAL: Title = title(
         ],
     ),
     DeployCapability::Files,
-    LaunchCapability::None,
-    PluginCapability::None,
-    SettingsCapability::None,
-    "",
-    SaveCapability::None,
+    LaunchCapability::InRoot("Enderal Launcher.exe"),
+    PLAIN_LANE,
+    SettingsCapability::Ini(ENDERAL_INIS),
+    "Enderal",
+    SaveCapability::Documents(&[
+        save("My Games/Enderal/Saves", ESS),
+        save("My Games/Enderal GOG/Saves", ESS),
+    ]),
     ArchiveCapability::Bsa,
 );
 
@@ -207,12 +215,15 @@ pub(super) const ENDERALSE: Title = title(
         ],
     ),
     DeployCapability::Files,
-    LaunchCapability::None,
-    PluginCapability::None,
-    SettingsCapability::None,
-    "",
-    SaveCapability::None,
-    ArchiveCapability::Bsa,
+    LaunchCapability::InRoot("Enderal Launcher.exe"),
+    STARRED_LANE,
+    SettingsCapability::Ini(ENDERAL_INIS),
+    "Enderal Special Edition",
+    SaveCapability::Documents(&[
+        save("My Games/Enderal Special Edition/Saves", ESS),
+        save("My Games/Enderal Special Edition GOG/Saves", ESS),
+    ]),
+    ArchiveCapability::BsaBa2,
 );
 
 pub(super) const SKYRIMVR: Title = title(
@@ -228,11 +239,11 @@ pub(super) const SKYRIMVR: Title = title(
     ),
     DeployCapability::Files,
     LaunchCapability::InRoot("SkyrimVR.exe"),
-    PluginCapability::None,
-    SettingsCapability::Ini(&["SkyrimVR.ini", "SkyrimPrefs.ini"]),
+    STARRED_LANE,
+    SettingsCapability::Ini(SKYRIM_VR_INIS),
     "Skyrim VR",
     SaveCapability::Documents(&[save("My Games/Skyrim VR/Saves", ESS)]),
-    ArchiveCapability::Bsa,
+    ArchiveCapability::BsaBa2,
 );
 
 pub(super) const FALLOUT3: Title = title(
@@ -249,10 +260,13 @@ pub(super) const FALLOUT3: Title = title(
     ),
     DeployCapability::Files,
     LaunchCapability::InRoot("Fallout3Launcher.exe"),
-    PluginCapability::None,
+    CLASSIC_LANE,
     SettingsCapability::Ini(FO_INIS),
     "Fallout3",
-    SaveCapability::None,
+    SaveCapability::Documents(&[
+        save("My Games/Fallout3/Saves", FOS),
+        save("My Games/Fallout3 GOG/Saves", FOS),
+    ]),
     ArchiveCapability::Bsa,
 );
 
@@ -279,10 +293,13 @@ pub(super) const FALLOUT3GOTY: Title = title(
     ),
     DeployCapability::Files,
     LaunchCapability::InRoot("Fallout3.exe"),
-    PluginCapability::None,
+    CLASSIC_LANE,
     SettingsCapability::Ini(FO_INIS),
     "Fallout3",
-    SaveCapability::None,
+    SaveCapability::Documents(&[
+        save("My Games/Fallout3/Saves", FOS),
+        save("My Games/Fallout3 GOG/Saves", FOS),
+    ]),
     ArchiveCapability::Bsa,
 );
 
@@ -303,10 +320,13 @@ pub(super) const FALLOUTNV: Title = title(
     ),
     DeployCapability::Files,
     LaunchCapability::InRoot("FalloutNV.exe"),
-    PluginCapability::None,
+    CLASSIC_LANE,
     SettingsCapability::Ini(FO_INIS),
     "FalloutNV",
-    SaveCapability::None,
+    SaveCapability::Documents(&[
+        save("My Games/FalloutNV/Saves", FOS),
+        save("My Games/FalloutNV GOG/Saves", FOS),
+    ]),
     ArchiveCapability::Bsa,
 );
 
@@ -324,10 +344,13 @@ pub(super) const FALLOUTNC: Title = title(
     ),
     DeployCapability::Files,
     LaunchCapability::None,
-    PluginCapability::None,
+    CLASSIC_LANE,
     SettingsCapability::None,
     "",
-    SaveCapability::None,
+    SaveCapability::Documents(&[
+        save("My Games/FalloutNV/Saves", FOS),
+        save("My Games/FalloutNV GOG/Saves", FOS),
+    ]),
     ArchiveCapability::Bsa,
 );
 
@@ -346,10 +369,13 @@ pub(super) const TTW: Title = title(
     ),
     DeployCapability::Files,
     LaunchCapability::None,
-    PluginCapability::None,
+    CLASSIC_LANE,
     SettingsCapability::None,
     "",
-    SaveCapability::None,
+    SaveCapability::Documents(&[
+        save("My Games/FalloutNV/Saves", FOS),
+        save("My Games/FalloutNV GOG/Saves", FOS),
+    ]),
     ArchiveCapability::Bsa,
 );
 
@@ -366,11 +392,14 @@ pub(super) const FALLOUT4: Title = title(
     ),
     DeployCapability::Files,
     LaunchCapability::InRoot("Fallout4.exe"),
-    PluginCapability::None,
+    TEST_FILES_LANE,
     SettingsCapability::Ini(FO4_INIS),
     "Fallout4",
-    SaveCapability::None,
-    ArchiveCapability::None,
+    SaveCapability::Documents(&[
+        save("My Games/Fallout4/Saves", FOS),
+        save("My Games/Fallout4 GOG/Saves", FOS),
+    ]),
+    ArchiveCapability::Ba2Only,
 );
 
 pub(super) const FALLOUT4VR: Title = title(
@@ -387,11 +416,11 @@ pub(super) const FALLOUT4VR: Title = title(
     ),
     DeployCapability::Files,
     LaunchCapability::InRoot("Fallout4VR.exe"),
-    PluginCapability::None,
+    TEST_FILES_LANE,
     SettingsCapability::Ini(FO4_INIS),
     "Fallout4VR",
-    SaveCapability::None,
-    ArchiveCapability::None,
+    SaveCapability::Documents(&[save("My Games/Fallout4VR/Saves", FOS)]),
+    ArchiveCapability::Ba2Only,
 );
 
 pub(super) const FALLOUT76: Title = title(
@@ -405,8 +434,10 @@ pub(super) const FALLOUT76: Title = title(
             data(&["SeventySix.esm"]),
         ],
     ),
+    // The online title has no generic loose deployment or managed Play route.
     DeployCapability::None,
     LaunchCapability::None,
+    // Researched special case: 76 reads no game-facing plugin list.
     PluginCapability::None,
     SettingsCapability::None,
     "",
@@ -425,99 +456,84 @@ pub(super) const STARFIELD: Title = title(
             data(&["Starfield.esm"]),
         ],
     ),
+    // Routed Documents/install Data deployment is not implemented; the stock
+    // executable alone is still a known launch route.
     DeployCapability::None,
-    LaunchCapability::None,
-    PluginCapability::None,
-    SettingsCapability::None,
-    "",
-    SaveCapability::None,
-    ArchiveCapability::None,
+    LaunchCapability::InRoot("Starfield.exe"),
+    STARRED_LANE,
+    SettingsCapability::Ini(STARFIELD_INIS),
+    "Starfield",
+    SaveCapability::Documents(&[save("My Games/Starfield/Saves", SFS)]),
+    ArchiveCapability::Ba2Only,
 );
 
 static CATALOGUE: [CatalogueEntry; 17] = [
     CatalogueEntry {
         title: MORROWIND,
-        plugin_order: INI_GAME_FILES,
         archive_formats: &[ArchiveFormat::Bsa],
     },
     CatalogueEntry {
         title: OBLIVION,
-        plugin_order: CLASSIC,
         archive_formats: &[ArchiveFormat::Bsa],
     },
     CatalogueEntry {
         title: NEHRIM,
-        plugin_order: CLASSIC,
         archive_formats: &[ArchiveFormat::Bsa],
     },
     CatalogueEntry {
         title: SKYRIM,
-        plugin_order: PLAIN,
         archive_formats: &[ArchiveFormat::Bsa],
     },
     CatalogueEntry {
         title: ENDERAL,
-        plugin_order: PLAIN,
         archive_formats: &[ArchiveFormat::Bsa],
     },
     CatalogueEntry {
         title: ENDERALSE,
-        plugin_order: STARRED,
-        archive_formats: &[ArchiveFormat::Bsa],
+        archive_formats: &[ArchiveFormat::Bsa, ArchiveFormat::Ba2],
     },
     CatalogueEntry {
         title: super::skyrim_se::TITLE,
-        plugin_order: STARRED,
-        archive_formats: &[ArchiveFormat::Bsa],
+        archive_formats: &[ArchiveFormat::Bsa, ArchiveFormat::Ba2],
     },
     CatalogueEntry {
         title: SKYRIMVR,
-        plugin_order: STARRED,
-        archive_formats: &[ArchiveFormat::Bsa],
+        archive_formats: &[ArchiveFormat::Bsa, ArchiveFormat::Ba2],
     },
     CatalogueEntry {
         title: FALLOUT3,
-        plugin_order: CLASSIC,
         archive_formats: &[ArchiveFormat::Bsa],
     },
     CatalogueEntry {
         title: FALLOUT3GOTY,
-        plugin_order: CLASSIC,
         archive_formats: &[ArchiveFormat::Bsa],
     },
     CatalogueEntry {
         title: FALLOUTNV,
-        plugin_order: CLASSIC,
         archive_formats: &[ArchiveFormat::Bsa],
     },
     CatalogueEntry {
         title: FALLOUTNC,
-        plugin_order: CLASSIC,
         archive_formats: &[ArchiveFormat::Bsa],
     },
     CatalogueEntry {
         title: TTW,
-        plugin_order: CLASSIC,
         archive_formats: &[ArchiveFormat::Bsa],
     },
     CatalogueEntry {
         title: FALLOUT4,
-        plugin_order: TEST_FILES,
         archive_formats: &[ArchiveFormat::Ba2],
     },
     CatalogueEntry {
         title: FALLOUT4VR,
-        plugin_order: TEST_FILES,
         archive_formats: &[ArchiveFormat::Ba2],
     },
     CatalogueEntry {
         title: FALLOUT76,
-        plugin_order: None,
         archive_formats: &[ArchiveFormat::Ba2],
     },
     CatalogueEntry {
         title: STARFIELD,
-        plugin_order: STARRED,
         archive_formats: &[ArchiveFormat::Ba2],
     },
 ];

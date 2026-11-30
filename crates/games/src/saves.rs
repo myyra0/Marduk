@@ -23,7 +23,7 @@ pub const SAVE_ENTRY_LIMIT: usize = 4096;
 
 /// SHA-256 of [`canonical_save_path_data`], frozen with [`SAVE_PATH_DATA_SCHEMA`].
 pub const SAVE_PATH_DATA_SHA256: &str =
-    "101a048f410c8861b04aeaa8e0341041ce69d63de6878cada8664c3a8d52c483";
+    "7dd328c62d36bd1a05be64cd3ae2829c2b7a74eb3d5ea2379c13c82b00a572d8";
 
 /// Where a location row came from. A bundled row points at reviewed, versioned
 /// data; a manual row is the user's explicit folder; a profile row is derived
@@ -205,7 +205,7 @@ pub struct SavePathRecord {
 
 pub static SAVE_PATH_PROVENANCE: SavePathProvenance = SavePathProvenance {
     source: "project-authored from reviewed local save-path observations",
-    reviewed: "2026-11-28",
+    reviewed: "2026-11-30",
     redistribution: "project-owned",
 };
 
@@ -228,25 +228,159 @@ pub static SKYRIM_VR_ROOT: SaveRoot = match SaveRoot::new("My Games/Skyrim VR/Sa
     Err(_) => panic!("the bundled Skyrim VR save root is not portable"),
 };
 
-pub static BUNDLED_SAVE_PATH_DATA: &[SavePathRecord] = &[
+pub static OBLIVION_ROOT: SaveRoot = match SaveRoot::new("My Games/Oblivion/Saves", &["ess"]) {
+    Ok(root) => root,
+    Err(_) => panic!("the bundled Oblivion save root is not portable"),
+};
+
+pub static OBLIVION_GOG_ROOT: SaveRoot =
+    match SaveRoot::new("My Games/Oblivion GOG/Saves", &["ess"]) {
+        Ok(root) => root,
+        Err(_) => panic!("the bundled Oblivion GOG save root is not portable"),
+    };
+
+pub static NEHRIM_ROOT: SaveRoot = match SaveRoot::new("My Games/Nehrim/Saves", &["ess"]) {
+    Ok(root) => root,
+    Err(_) => panic!("the bundled Nehrim save root is not portable"),
+};
+
+pub static SKYRIM_LE_ROOT: SaveRoot = match SaveRoot::new("My Games/Skyrim/Saves", &["ess"]) {
+    Ok(root) => root,
+    Err(_) => panic!("the bundled Skyrim save root is not portable"),
+};
+
+pub static SKYRIM_LE_GOG_ROOT: SaveRoot = match SaveRoot::new("My Games/Skyrim GOG/Saves", &["ess"])
+{
+    Ok(root) => root,
+    Err(_) => panic!("the bundled Skyrim GOG save root is not portable"),
+};
+
+pub static ENDERAL_ROOT: SaveRoot = match SaveRoot::new("My Games/Enderal/Saves", &["ess"]) {
+    Ok(root) => root,
+    Err(_) => panic!("the bundled Enderal save root is not portable"),
+};
+
+pub static ENDERAL_GOG_ROOT: SaveRoot = match SaveRoot::new("My Games/Enderal GOG/Saves", &["ess"])
+{
+    Ok(root) => root,
+    Err(_) => panic!("the bundled Enderal GOG save root is not portable"),
+};
+
+pub static ENDERAL_SE_ROOT: SaveRoot =
+    match SaveRoot::new("My Games/Enderal Special Edition/Saves", &["ess"]) {
+        Ok(root) => root,
+        Err(_) => panic!("the bundled Enderal SE save root is not portable"),
+    };
+
+pub static ENDERAL_SE_GOG_ROOT: SaveRoot =
+    match SaveRoot::new("My Games/Enderal Special Edition GOG/Saves", &["ess"]) {
+        Ok(root) => root,
+        Err(_) => panic!("the bundled Enderal SE GOG save root is not portable"),
+    };
+
+pub static FALLOUT3_ROOT: SaveRoot = match SaveRoot::new("My Games/Fallout3/Saves", &["fos"]) {
+    Ok(root) => root,
+    Err(_) => panic!("the bundled Fallout 3 save root is not portable"),
+};
+
+pub static FALLOUT3_GOG_ROOT: SaveRoot =
+    match SaveRoot::new("My Games/Fallout3 GOG/Saves", &["fos"]) {
+        Ok(root) => root,
+        Err(_) => panic!("the bundled Fallout 3 GOG save root is not portable"),
+    };
+
+pub static FALLOUT_NV_ROOT: SaveRoot = match SaveRoot::new("My Games/FalloutNV/Saves", &["fos"]) {
+    Ok(root) => root,
+    Err(_) => panic!("the bundled Fallout NV save root is not portable"),
+};
+
+pub static FALLOUT_NV_GOG_ROOT: SaveRoot =
+    match SaveRoot::new("My Games/FalloutNV GOG/Saves", &["fos"]) {
+        Ok(root) => root,
+        Err(_) => panic!("the bundled Fallout NV GOG save root is not portable"),
+    };
+
+pub static FALLOUT4_ROOT: SaveRoot = match SaveRoot::new("My Games/Fallout4/Saves", &["fos"]) {
+    Ok(root) => root,
+    Err(_) => panic!("the bundled Fallout 4 save root is not portable"),
+};
+
+pub static FALLOUT4_GOG_ROOT: SaveRoot =
+    match SaveRoot::new("My Games/Fallout4 GOG/Saves", &["fos"]) {
+        Ok(root) => root,
+        Err(_) => panic!("the bundled Fallout 4 GOG save root is not portable"),
+    };
+
+pub static FALLOUT4_VR_ROOT: SaveRoot = match SaveRoot::new("My Games/Fallout4VR/Saves", &["fos"]) {
+    Ok(root) => root,
+    Err(_) => panic!("the bundled Fallout 4 VR save root is not portable"),
+};
+
+pub static STARFIELD_ROOT: SaveRoot = match SaveRoot::new("My Games/Starfield/Saves", &["sfs"]) {
+    Ok(root) => root,
+    Err(_) => panic!("the bundled Starfield save root is not portable"),
+};
+
+pub static MORROWIND_ROOT: SaveRoot = match SaveRoot::new("Saves", &["ess"]) {
+    Ok(root) => root,
+    Err(_) => panic!("the bundled Morrowind save root is not portable"),
+};
+
+const fn steam(game_key: &'static str, root: &'static SaveRoot) -> SavePathRecord {
     SavePathRecord {
-        game_key: "skyrim_se",
+        game_key,
         store: StoreKind::Steam,
-        root: &SKYRIM_SE_STEAM_ROOT,
+        root,
         provenance: &SAVE_PATH_PROVENANCE,
-    },
+    }
+}
+
+const fn gog(game_key: &'static str, root: &'static SaveRoot) -> SavePathRecord {
     SavePathRecord {
-        game_key: "skyrim_se",
+        game_key,
         store: StoreKind::Gog,
-        root: &SKYRIM_SE_GOG_ROOT,
+        root,
         provenance: &SAVE_PATH_PROVENANCE,
-    },
+    }
+}
+
+const fn manual(game_key: &'static str, root: &'static SaveRoot) -> SavePathRecord {
     SavePathRecord {
-        game_key: "skyrimvr",
-        store: StoreKind::Steam,
-        root: &SKYRIM_VR_ROOT,
+        game_key,
+        store: StoreKind::Manual,
+        root,
         provenance: &SAVE_PATH_PROVENANCE,
-    },
+    }
+}
+
+pub static BUNDLED_SAVE_PATH_DATA: &[SavePathRecord] = &[
+    steam("skyrim_se", &SKYRIM_SE_STEAM_ROOT),
+    gog("skyrim_se", &SKYRIM_SE_GOG_ROOT),
+    steam("skyrimvr", &SKYRIM_VR_ROOT),
+    steam("morrowind", &MORROWIND_ROOT),
+    steam("oblivion", &OBLIVION_ROOT),
+    gog("oblivion", &OBLIVION_GOG_ROOT),
+    manual("nehrim", &NEHRIM_ROOT),
+    steam("skyrim", &SKYRIM_LE_ROOT),
+    gog("skyrim", &SKYRIM_LE_GOG_ROOT),
+    steam("enderal", &ENDERAL_ROOT),
+    gog("enderal", &ENDERAL_GOG_ROOT),
+    steam("enderalse", &ENDERAL_SE_ROOT),
+    gog("enderalse", &ENDERAL_SE_GOG_ROOT),
+    steam("fallout3", &FALLOUT3_ROOT),
+    gog("fallout3", &FALLOUT3_GOG_ROOT),
+    steam("fallout3goty", &FALLOUT3_ROOT),
+    gog("fallout3goty", &FALLOUT3_GOG_ROOT),
+    steam("falloutnv", &FALLOUT_NV_ROOT),
+    gog("falloutnv", &FALLOUT_NV_GOG_ROOT),
+    steam("falloutnc", &FALLOUT_NV_ROOT),
+    gog("falloutnc", &FALLOUT_NV_GOG_ROOT),
+    steam("ttw", &FALLOUT_NV_ROOT),
+    gog("ttw", &FALLOUT_NV_GOG_ROOT),
+    steam("fallout4", &FALLOUT4_ROOT),
+    gog("fallout4", &FALLOUT4_GOG_ROOT),
+    steam("fallout4vr", &FALLOUT4_VR_ROOT),
+    steam("starfield", &STARFIELD_ROOT),
 ];
 
 /// Bundled records for one stable identity. A missing store is not substituted

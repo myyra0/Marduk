@@ -2,9 +2,10 @@ use marduk_core::targets::RelativePath;
 use marduk_games::features::bethesda::{
     ArchiveFormat, CccSource, DummyBsa, InvalidationEdit, InvalidationRule, LiveEntry, LivePlugins,
     LoadOrderEntry, ManagedPlugin, OrderSource, PluginFacts, PluginHeader, PluginText,
-    archive_source, flag_variant, implicit_plugins, ini_files, plan_invalidation, read_ccc,
+    PluginVariant, archive_source, flag_variant, implicit_plugins, ini_files, live_text_lane,
+    plan_invalidation, read_ccc,
 };
-use marduk_games::{InstallerKind, PluginCapability, SaveCapability, titles};
+use marduk_games::{InstallerKind, SaveCapability, titles};
 
 fn row(name: &str, enabled: bool) -> LoadOrderEntry {
     LoadOrderEntry {
@@ -247,8 +248,18 @@ fn skyrim_se_family_adapters_keep_live_text_ccc_and_capability_boundaries() {
         title.installers(),
         &[InstallerKind::Fomod, InstallerKind::Bain]
     );
-    assert!(flag_variant(title.plugins()).is_some());
-    assert_eq!(flag_variant(PluginCapability::None), None);
+    assert_eq!(flag_variant(title), Some(PluginVariant::SkyrimSe));
+    assert!(live_text_lane(title));
+    assert_eq!(
+        flag_variant(titles::title("morrowind_openmw").unwrap()),
+        None
+    );
+    let oblivion = titles::title("oblivion").unwrap();
+    assert_eq!(flag_variant(oblivion), None);
+    assert!(
+        !live_text_lane(oblivion),
+        "a declared classic text lane must not inherit the SE live writer"
+    );
     let implicit = implicit_plugins(b"\xef\xbb\xbfCreation.esl\nCREATION.esl\n").unwrap();
     assert_eq!(implicit.last().map(String::as_str), Some("Creation.esl"));
     let live_text = PluginText::Starred

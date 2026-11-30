@@ -10,7 +10,7 @@ pub use super::ini::files as ini_files;
 pub use super::plugins_txt::bethesda::{ESL_FLAG, FlagEdit, FlagSkip, PluginVariant, edit_flag};
 pub use super::plugins_txt::{
     Generated, LiveEntry, LivePlugins, LoadOrderEntry, ManagedPlugin, PluginError, PluginFacts,
-    flag_variant, implicit_plugins,
+    flag_variant, implicit_plugins, live_text_lane,
 };
 pub use crate::saves::{SaveLocationRequest, save_entries, save_locations};
 

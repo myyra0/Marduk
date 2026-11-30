@@ -2,6 +2,7 @@
 
 use marduk_core::root_identity::GameLayout;
 
+use crate::features::bethesda::{OrderSource, PluginText};
 use crate::saves::SaveRoot;
 
 /// How an installation's in-root program runs; not how an external engine runs.
@@ -66,9 +67,33 @@ impl ExternalProgramSpec {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PluginCapability {
-    PluginsTxt,
+    /// The title's own game-facing Bethesda plugin text and order source. A
+    /// title with no list, or a profile-only format, names no lane here.
+    PluginsTxt(BethesdaPlugin),
     ContentList(ContentListSpec),
     None,
+}
+
+/// One Bethesda text lane: the on-disk activation spelling and where the
+/// engine takes order from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BethesdaPlugin {
+    pub(crate) text: PluginText,
+    pub(crate) order: OrderSource,
+}
+
+impl BethesdaPlugin {
+    pub const fn new(text: PluginText, order: OrderSource) -> Self {
+        Self { text, order }
+    }
+
+    pub const fn text(self) -> PluginText {
+        self.text
+    }
+
+    pub const fn order(self) -> OrderSource {
+        self.order
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -89,7 +114,11 @@ impl ContentListSpec {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SettingsCapability {
+    /// Files under `Documents/My Games/<settings_directory>`.
     Ini(&'static [&'static str]),
+    /// Files relative to the installation root; classic Morrowind keeps its INI
+    /// next to the executable.
+    InRoot(&'static [&'static str]),
     ConfigFile(ConfigFileSpec),
     None,
 }
@@ -116,6 +145,8 @@ pub enum SaveCapability {
 pub enum ArchiveCapability {
     Bsa,
     BsaBa2,
+    /// BA2 containers only; the reader must not admit a BSA for this title.
+    Ba2Only,
     None,
 }
 

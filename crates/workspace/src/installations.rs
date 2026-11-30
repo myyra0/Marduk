@@ -831,6 +831,7 @@ impl Workspace {
                     .steamapps
                     .as_deref()
                     .zip(record.steam_app_id)
+                    .filter(|_| crate::documents_ini(game))
                     .and_then(|(steamapps, app_id)| {
                         marduk_platform::steam::settings_paths(
                             steamapps,

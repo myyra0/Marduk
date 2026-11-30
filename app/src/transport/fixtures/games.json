@@ -2,7 +2,7 @@
   "ok": true,
   "result": [
     {
-      "archive": "bsa",
+      "archive": "bsa_ba2",
       "availability": "not_evaluated",
       "deploy": "files",
       "displayName": "Skyrim Special Edition",
@@ -30,19 +30,19 @@
       "displayName": "Morrowind",
       "key": "morrowind",
       "launch": "none",
-      "plugin": "none",
-      "save": "none",
-      "settings": "none"
+      "plugin": "plugins_txt",
+      "save": "game_relative",
+      "settings": "ini"
     },
     {
-      "archive": "none",
+      "archive": "bsa",
       "availability": "not_evaluated",
       "deploy": "files",
       "displayName": "Oblivion",
       "key": "oblivion",
       "launch": "in_root",
-      "plugin": "none",
-      "save": "none",
+      "plugin": "plugins_txt",
+      "save": "documents",
       "settings": "ini"
     },
     {
@@ -52,9 +52,9 @@
       "displayName": "Nehrim: At Fate's Edge",
       "key": "nehrim",
       "launch": "none",
-      "plugin": "none",
-      "save": "none",
-      "settings": "none"
+      "plugin": "plugins_txt",
+      "save": "documents",
+      "settings": "ini"
     },
     {
       "archive": "bsa",
@@ -63,8 +63,8 @@
       "displayName": "Skyrim",
       "key": "skyrim",
       "launch": "in_root",
-      "plugin": "none",
-      "save": "none",
+      "plugin": "plugins_txt",
+      "save": "documents",
       "settings": "ini"
     },
     {
@@ -73,30 +73,30 @@
       "deploy": "files",
       "displayName": "Enderal",
       "key": "enderal",
-      "launch": "none",
-      "plugin": "none",
-      "save": "none",
-      "settings": "none"
+      "launch": "in_root",
+      "plugin": "plugins_txt",
+      "save": "documents",
+      "settings": "ini"
     },
     {
-      "archive": "bsa",
+      "archive": "bsa_ba2",
       "availability": "not_evaluated",
       "deploy": "files",
       "displayName": "Enderal Special Edition",
       "key": "enderalse",
-      "launch": "none",
-      "plugin": "none",
-      "save": "none",
-      "settings": "none"
+      "launch": "in_root",
+      "plugin": "plugins_txt",
+      "save": "documents",
+      "settings": "ini"
     },
     {
-      "archive": "bsa",
+      "archive": "bsa_ba2",
       "availability": "not_evaluated",
       "deploy": "files",
       "displayName": "Skyrim VR",
       "key": "skyrimvr",
       "launch": "in_root",
-      "plugin": "none",
+      "plugin": "plugins_txt",
       "save": "documents",
       "settings": "ini"
     },
@@ -107,8 +107,8 @@
       "displayName": "Fallout 3",
       "key": "fallout3",
       "launch": "in_root",
-      "plugin": "none",
-      "save": "none",
+      "plugin": "plugins_txt",
+      "save": "documents",
       "settings": "ini"
     },
     {
@@ -118,8 +118,8 @@
       "displayName": "Fallout 3 GOTY",
       "key": "fallout3goty",
       "launch": "in_root",
-      "plugin": "none",
-      "save": "none",
+      "plugin": "plugins_txt",
+      "save": "documents",
       "settings": "ini"
     },
     {
@@ -129,8 +129,8 @@
       "displayName": "Fallout: New Vegas",
       "key": "falloutnv",
       "launch": "in_root",
-      "plugin": "none",
-      "save": "none",
+      "plugin": "plugins_txt",
+      "save": "documents",
       "settings": "ini"
     },
     {
@@ -140,8 +140,8 @@
       "displayName": "Fallout: New California",
       "key": "falloutnc",
       "launch": "none",
-      "plugin": "none",
-      "save": "none",
+      "plugin": "plugins_txt",
+      "save": "documents",
       "settings": "none"
     },
     {
@@ -151,30 +151,30 @@
       "displayName": "Tale of Two Wastelands",
       "key": "ttw",
       "launch": "none",
-      "plugin": "none",
-      "save": "none",
+      "plugin": "plugins_txt",
+      "save": "documents",
       "settings": "none"
     },
     {
-      "archive": "none",
+      "archive": "ba2",
       "availability": "not_evaluated",
       "deploy": "files",
       "displayName": "Fallout 4",
       "key": "fallout4",
       "launch": "in_root",
-      "plugin": "none",
-      "save": "none",
+      "plugin": "plugins_txt",
+      "save": "documents",
       "settings": "ini"
     },
     {
-      "archive": "none",
+      "archive": "ba2",
       "availability": "not_evaluated",
       "deploy": "files",
       "displayName": "Fallout 4 VR",
       "key": "fallout4vr",
       "launch": "in_root",
-      "plugin": "none",
-      "save": "none",
+      "plugin": "plugins_txt",
+      "save": "documents",
       "settings": "ini"
     },
     {
@@ -189,15 +189,15 @@
       "settings": "none"
     },
     {
-      "archive": "none",
+      "archive": "ba2",
       "availability": "not_evaluated",
       "deploy": "none",
       "displayName": "Starfield",
       "key": "starfield",
-      "launch": "none",
-      "plugin": "none",
-      "save": "none",
-      "settings": "none"
+      "launch": "in_root",
+      "plugin": "plugins_txt",
+      "save": "documents",
+      "settings": "ini"
     }
   ]
 }

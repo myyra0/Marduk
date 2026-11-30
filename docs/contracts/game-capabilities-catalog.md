@@ -17,7 +17,7 @@ Each record has these fields:
 | `plugin` | `plugins_txt`, `content_list`, `none` |
 | `settings` | `ini`, `config_file`, `none` |
 | `save` | `documents`, `game_relative`, `none` |
-| `archive` | `bsa`, `bsa_ba2`, `none` |
+| `archive` | `bsa`, `bsa_ba2`, `ba2`, `none` |
 | `availability` | `not_evaluated` |
 
 The kinds describe declared capabilities, not current prerequisites or write

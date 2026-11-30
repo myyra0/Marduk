@@ -195,8 +195,8 @@ impl Workspace {
             return Err(stale());
         }
         let selected = self.installation(installation)?;
-        let capability = self.game(&selected.game_key)?.plugins();
-        let variant = marduk_games::features::plugins_txt::flag_variant(capability)
+        let title = self.game(&selected.game_key)?;
+        let variant = marduk_games::features::plugins_txt::flag_variant(title)
             .ok_or_else(|| WireError::new(Code::UnsupportedTarget))?;
         let (_, _, resolved) = self.resolve_profile_files(ProfileId::new(profile))?;
         let mut edits = Vec::new();

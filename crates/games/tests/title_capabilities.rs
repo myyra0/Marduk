@@ -57,9 +57,13 @@ fn every_live_save_root_has_reviewed_data_for_its_exact_title() {
             .filter(|row| row.game_key == game.key())
             .map(|row| *row.root)
             .collect();
-        if !matches!(game.saves(), SaveCapability::Documents(roots) if roots == reviewed)
-            && !(game.saves() == SaveCapability::None && reviewed.is_empty())
-        {
+        let declared = match game.saves() {
+            SaveCapability::Documents(roots) | SaveCapability::GameRelative(roots) => {
+                roots.to_vec()
+            }
+            SaveCapability::None => Vec::new(),
+        };
+        if declared != reviewed || (game.saves() == SaveCapability::None && !reviewed.is_empty()) {
             uncovered.push(game.key());
         }
     }
@@ -96,7 +100,13 @@ fn skyrim_uses_files_in_root_play_plugins_txt_and_documents_saves() {
     assert_eq!(title.installation_target(), GameTarget::Windows);
     assert_eq!(title.deploy(), DeployCapability::Files);
     assert_eq!(title.launch(), LaunchCapability::InRoot("SkyrimSE.exe"));
-    assert_eq!(title.plugins(), PluginCapability::PluginsTxt);
+    assert_eq!(
+        title.plugins(),
+        PluginCapability::PluginsTxt(marduk_games::BethesdaPlugin::new(
+            marduk_games::features::bethesda::PluginText::Starred,
+            marduk_games::features::bethesda::OrderSource::Text,
+        ))
+    );
     assert_eq!(
         title.settings(),
         SettingsCapability::Ini(&["Skyrim.ini", "SkyrimPrefs.ini", "SkyrimCustom.ini"])
@@ -113,7 +123,7 @@ fn skyrim_uses_files_in_root_play_plugins_txt_and_documents_saves() {
         ]
     );
     assert!(roots.iter().all(|root| root.extensions == ["ess", "skse"]));
-    assert_eq!(title.archives(), ArchiveCapability::Bsa);
+    assert_eq!(title.archives(), ArchiveCapability::BsaBa2);
     assert_eq!(title.tools(), &[ToolKind::Skse64, ToolKind::XEdit]);
 }
 

@@ -6,7 +6,7 @@ use marduk_core::root_identity::{
     GameLayout, MarkerGroup, MarkerRoot, RootError, UnsupportedReason,
 };
 use marduk_games::{
-    ArchiveCapability,
+    ArchiveCapability, BethesdaPlugin,
     DeployCapability::{self, Files},
     GameTarget, InstallerKind,
     LaunchCapability::{self, InRoot},
@@ -17,31 +17,29 @@ use marduk_games::{
         ArchiveFormat::{self, Ba2, Bsa},
         OrderSource, PluginText,
     },
-    saves::SaveRoot,
-    titles::bethesda::{
-        PluginOrder::{self, IniGameFiles},
-        catalogue,
-    },
-    titles::title,
+    saves::{BUNDLED_SAVE_PATH_DATA, SaveRoot},
+    titles::{bethesda::catalogue, title},
 };
 use marduk_platform::bind_installation;
 
-const CLASSIC: Option<PluginOrder> = Some(PluginOrder::PluginsTxt {
-    text: PluginText::ActiveOnly,
-    order: OrderSource::Timestamps,
-});
-const PLAIN: Option<PluginOrder> = Some(PluginOrder::PluginsTxt {
-    text: PluginText::ActiveOnly,
-    order: OrderSource::Text,
-});
-const STARRED: Option<PluginOrder> = Some(PluginOrder::PluginsTxt {
-    text: PluginText::Starred,
-    order: OrderSource::Text,
-});
-const TEST_FILES: Option<PluginOrder> = Some(PluginOrder::PluginsTxt {
-    text: PluginText::Starred,
-    order: OrderSource::TextUnlessTestFiles,
-});
+const CLASSIC: PluginCapability = PluginCapability::PluginsTxt(BethesdaPlugin::new(
+    PluginText::ActiveOnly,
+    OrderSource::Timestamps,
+));
+const PLAIN: PluginCapability = PluginCapability::PluginsTxt(BethesdaPlugin::new(
+    PluginText::ActiveOnly,
+    OrderSource::Text,
+));
+const STARRED: PluginCapability =
+    PluginCapability::PluginsTxt(BethesdaPlugin::new(PluginText::Starred, OrderSource::Text));
+const TEST_FILES: PluginCapability = PluginCapability::PluginsTxt(BethesdaPlugin::new(
+    PluginText::Starred,
+    OrderSource::TextUnlessTestFiles,
+));
+const INI_GAME_FILES: PluginCapability = PluginCapability::PluginsTxt(BethesdaPlugin::new(
+    PluginText::ActiveOnly,
+    OrderSource::Text,
+));
 
 struct Case {
     key: &'static str,
@@ -51,11 +49,11 @@ struct Case {
     markers: &'static [MarkerGroup],
     deploy: DeployCapability,
     launch: LaunchCapability,
-    ini: &'static [&'static str],
+    settings: SettingsCapability,
     settings_dir: &'static str,
-    plugins: Option<PluginOrder>,
+    plugins: PluginCapability,
     saves: SaveCapability,
-    archive: ArchiveFormat,
+    formats: &'static [ArchiveFormat],
     packed: ArchiveCapability,
     decoy: &'static [&'static str],
 }
@@ -80,16 +78,20 @@ const FO_INIS: &[&str] = &["Fallout.ini", "FalloutPrefs.ini", "FalloutCustom.ini
 const FO4_INIS: &[&str] = &["Fallout4.ini", "Fallout4Prefs.ini", "Fallout4Custom.ini"];
 const SKYRIM_LE_INIS: &[&str] = &["Skyrim.ini", "SkyrimPrefs.ini"];
 const SKYRIM_SE_INIS: &[&str] = &["Skyrim.ini", "SkyrimPrefs.ini", "SkyrimCustom.ini"];
+const SKYRIM_VR_INIS: &[&str] = &["SkyrimVR.ini", "SkyrimPrefs.ini"];
 const OBLIVION_INIS: &[&str] = &["Oblivion.ini", "OblivionPrefs.ini"];
+const MORROWIND_INIS: &[&str] = &["Morrowind.ini"];
 const ENDERAL_INIS: &[&str] = &["Enderal.ini", "EnderalPrefs.ini"];
+const STARFIELD_INIS: &[&str] = &["StarfieldPrefs.ini", "StarfieldCustom.ini"];
 const ENDERAL_MASTER: &str = "Enderal - Forgotten Stories.esm";
 const ESS: &[&str] = &["ess"];
 const FOS: &[&str] = &["fos"];
+const SFS: &[&str] = &["sfs"];
 
 macro_rules! row {
     ($key:literal, $name:literal, $stores:expr, $dir:literal, $markers:expr,
-     $deploy:expr, $launch:expr, $settings:literal, $ini:expr, $plugins:expr, $saves:expr,
-     $archive:expr, $packed:expr, $decoy:expr) => {
+     $deploy:expr, $launch:expr, $settings:expr, $settings_dir:literal, $plugins:expr,
+     $saves:expr, $formats:expr, $packed:expr, $decoy:expr) => {
         Case {
             key: $key,
             name: $name,
@@ -98,20 +100,22 @@ macro_rules! row {
             markers: $markers,
             deploy: $deploy,
             launch: $launch,
-            ini: $ini,
-            settings_dir: $settings,
+            settings: $settings,
+            settings_dir: $settings_dir,
             plugins: $plugins,
             saves: $saves,
-            archive: $archive,
+            formats: $formats,
             packed: $packed,
             decoy: $decoy,
         }
     };
 }
 
-use ArchiveCapability::{Bsa as BsaRead, None as NoPackedRead};
+use ArchiveCapability::{
+    Ba2Only as Ba2Read, Bsa as BsaRead, BsaBa2 as BothRead, None as NoPackedRead,
+};
 use LaunchCapability::None as NoPlay;
-use SaveCapability::{Documents, None as NoSaves};
+use SaveCapability::{Documents, GameRelative, None as NoSaves};
 
 const CASES: &[Case] = &[
     row!(
@@ -122,11 +126,11 @@ const CASES: &[Case] = &[
         &[Mark::install(&["Morrowind.exe"]), data(&["Morrowind.esm"])],
         Files,
         NoPlay,
+        SettingsCapability::InRoot(MORROWIND_INIS),
         "",
-        &[],
-        Some(IniGameFiles),
-        NoSaves,
-        Bsa,
+        INI_GAME_FILES,
+        GameRelative(&[save("Saves", ESS)]),
+        &[Bsa],
         NoPackedRead,
         &["openmw.exe", "openmw.cfg", "Data Files/Morrowind.esm"]
     ),
@@ -138,12 +142,15 @@ const CASES: &[Case] = &[
         &[Mark::install(&["Oblivion.exe"]), data(&["Oblivion.esm"])],
         Files,
         InRoot("Oblivion.exe"),
+        SettingsCapability::Ini(OBLIVION_INIS),
         "Oblivion",
-        OBLIVION_INIS,
         CLASSIC,
-        NoSaves,
-        Bsa,
-        NoPackedRead,
+        Documents(&[
+            save("My Games/Oblivion/Saves", ESS),
+            save("My Games/Oblivion GOG/Saves", ESS)
+        ]),
+        &[Bsa],
+        BsaRead,
         &[
             "OblivionRemastered.exe",
             "OblivionRemastered/Content/Dev/ObvData/Data/Oblivion.esm"
@@ -161,11 +168,11 @@ const CASES: &[Case] = &[
         ],
         Files,
         NoPlay,
-        "",
-        &[],
+        SettingsCapability::Ini(OBLIVION_INIS),
+        "Nehrim",
         CLASSIC,
-        NoSaves,
-        Bsa,
+        Documents(&[save("My Games/Nehrim/Saves", ESS)]),
+        &[Bsa],
         NoPackedRead,
         &["Oblivion.exe", "OblivionLauncher.exe", "Data/Oblivion.esm"]
     ),
@@ -177,11 +184,14 @@ const CASES: &[Case] = &[
         &[Mark::install(&["TESV.exe"]), data(&["Skyrim.esm"])],
         Files,
         InRoot("TESV.exe"),
+        SettingsCapability::Ini(SKYRIM_LE_INIS),
         "Skyrim",
-        SKYRIM_LE_INIS,
         PLAIN,
-        NoSaves,
-        Bsa,
+        Documents(&[
+            save("My Games/Skyrim/Saves", ESS),
+            save("My Games/Skyrim GOG/Saves", ESS)
+        ]),
+        &[Bsa],
         BsaRead,
         &["SkyrimSE.exe", "SkyrimSELauncher.exe", "Data/Skyrim.esm"]
     ),
@@ -196,12 +206,15 @@ const CASES: &[Case] = &[
             data(&[ENDERAL_MASTER])
         ],
         Files,
-        NoPlay,
-        "",
-        &[],
+        InRoot("Enderal Launcher.exe"),
+        SettingsCapability::Ini(ENDERAL_INIS),
+        "Enderal",
         PLAIN,
-        NoSaves,
-        Bsa,
+        Documents(&[
+            save("My Games/Enderal/Saves", ESS),
+            save("My Games/Enderal GOG/Saves", ESS)
+        ]),
+        &[Bsa],
         BsaRead,
         &[
             "Enderal Launcher.exe",
@@ -220,13 +233,16 @@ const CASES: &[Case] = &[
             data(&[ENDERAL_MASTER])
         ],
         Files,
-        NoPlay,
-        "",
-        &[],
+        InRoot("Enderal Launcher.exe"),
+        SettingsCapability::Ini(ENDERAL_INIS),
+        "Enderal Special Edition",
         STARRED,
-        NoSaves,
-        Bsa,
-        BsaRead,
+        Documents(&[
+            save("My Games/Enderal Special Edition/Saves", ESS),
+            save("My Games/Enderal Special Edition GOG/Saves", ESS)
+        ]),
+        &[Bsa, Ba2],
+        BothRead,
         &[
             "Enderal Launcher.exe",
             "skse_loader.exe",
@@ -241,8 +257,8 @@ const CASES: &[Case] = &[
         &[Mark::install(&["SkyrimSELauncher.exe", "SkyrimSE.exe"])],
         Files,
         InRoot("SkyrimSE.exe"),
+        SettingsCapability::Ini(SKYRIM_SE_INIS),
         "Skyrim Special Edition",
-        SKYRIM_SE_INIS,
         STARRED,
         Documents(&[
             save("My Games/Skyrim Special Edition/Saves", &["ess", "skse"]),
@@ -251,8 +267,8 @@ const CASES: &[Case] = &[
                 &["ess", "skse"]
             )
         ]),
-        Bsa,
-        BsaRead,
+        &[Bsa, Ba2],
+        BothRead,
         &["SkyrimVR.exe", "Data/Skyrim.esm", "Data/SkyrimVR.esm"]
     ),
     row!(
@@ -263,12 +279,12 @@ const CASES: &[Case] = &[
         &[Mark::install(&["SkyrimVR.exe"]), data(&["SkyrimVR.esm"])],
         Files,
         InRoot("SkyrimVR.exe"),
+        SettingsCapability::Ini(SKYRIM_VR_INIS),
         "Skyrim VR",
-        &["SkyrimVR.ini", "SkyrimPrefs.ini"],
         STARRED,
         Documents(&[save("My Games/Skyrim VR/Saves", ESS)]),
-        Bsa,
-        BsaRead,
+        &[Bsa, Ba2],
+        BothRead,
         &["SkyrimSE.exe", "SkyrimSELauncher.exe", "Data/Skyrim.esm"]
     ),
     row!(
@@ -283,11 +299,14 @@ const CASES: &[Case] = &[
         ],
         Files,
         InRoot("Fallout3Launcher.exe"),
+        SettingsCapability::Ini(FO_INIS),
         "Fallout3",
-        FO_INIS,
         CLASSIC,
-        NoSaves,
-        Bsa,
+        Documents(&[
+            save("My Games/Fallout3/Saves", FOS),
+            save("My Games/Fallout3 GOG/Saves", FOS)
+        ]),
+        &[Bsa],
         BsaRead,
         &[
             "Fallout3ng.exe",
@@ -316,11 +335,14 @@ const CASES: &[Case] = &[
         ],
         Files,
         InRoot("Fallout3.exe"),
+        SettingsCapability::Ini(FO_INIS),
         "Fallout3",
-        FO_INIS,
         CLASSIC,
-        NoSaves,
-        Bsa,
+        Documents(&[
+            save("My Games/Fallout3/Saves", FOS),
+            save("My Games/Fallout3 GOG/Saves", FOS)
+        ]),
+        &[Bsa],
         BsaRead,
         &[
             "Fallout3.exe",
@@ -337,11 +359,14 @@ const CASES: &[Case] = &[
         &[Mark::install(&["FalloutNV.exe"]), data(&["FalloutNV.esm"])],
         Files,
         InRoot("FalloutNV.exe"),
+        SettingsCapability::Ini(FO_INIS),
         "FalloutNV",
-        FO_INIS,
         CLASSIC,
-        NoSaves,
-        Bsa,
+        Documents(&[
+            save("My Games/FalloutNV/Saves", FOS),
+            save("My Games/FalloutNV GOG/Saves", FOS)
+        ]),
+        &[Bsa],
         BsaRead,
         &["Fallout3.exe", "Data/Fallout3.esm"]
     ),
@@ -357,11 +382,14 @@ const CASES: &[Case] = &[
         ],
         Files,
         NoPlay,
+        SettingsCapability::None,
         "",
-        &[],
         CLASSIC,
-        NoSaves,
-        Bsa,
+        Documents(&[
+            save("My Games/FalloutNV/Saves", FOS),
+            save("My Games/FalloutNV GOG/Saves", FOS)
+        ]),
+        &[Bsa],
         BsaRead,
         &[
             "FalloutNV.exe",
@@ -383,11 +411,14 @@ const CASES: &[Case] = &[
         ],
         Files,
         NoPlay,
+        SettingsCapability::None,
         "",
-        &[],
         CLASSIC,
-        NoSaves,
-        Bsa,
+        Documents(&[
+            save("My Games/FalloutNV/Saves", FOS),
+            save("My Games/FalloutNV GOG/Saves", FOS)
+        ]),
+        &[Bsa],
         BsaRead,
         &[
             "FalloutNV.exe",
@@ -403,12 +434,15 @@ const CASES: &[Case] = &[
         &[Mark::install(&["Fallout4.exe"]), data(&["Fallout4.esm"])],
         Files,
         InRoot("Fallout4.exe"),
+        SettingsCapability::Ini(FO4_INIS),
         "Fallout4",
-        FO4_INIS,
         TEST_FILES,
-        NoSaves,
-        Ba2,
-        NoPackedRead,
+        Documents(&[
+            save("My Games/Fallout4/Saves", FOS),
+            save("My Games/Fallout4 GOG/Saves", FOS)
+        ]),
+        &[Ba2],
+        Ba2Read,
         &[
             "Fallout4VR.exe",
             "Data/Fallout4.esm",
@@ -427,12 +461,12 @@ const CASES: &[Case] = &[
         ],
         Files,
         InRoot("Fallout4VR.exe"),
+        SettingsCapability::Ini(FO4_INIS),
         "Fallout4VR",
-        FO4_INIS,
         TEST_FILES,
-        NoSaves,
-        Ba2,
-        NoPackedRead,
+        Documents(&[save("My Games/Fallout4VR/Saves", FOS)]),
+        &[Ba2],
+        Ba2Read,
         &["Fallout4.exe", "Fallout4Launcher.exe", "Data/Fallout4.esm"]
     ),
     row!(
@@ -443,11 +477,11 @@ const CASES: &[Case] = &[
         &[Mark::install(&["Fallout76.exe"]), data(&["SeventySix.esm"])],
         DeployCapability::None,
         LaunchCapability::None,
+        SettingsCapability::None,
         "",
-        &[],
-        None,
+        PluginCapability::None,
         NoSaves,
-        Ba2,
+        &[Ba2],
         NoPackedRead,
         &["Fallout76.exe", "Data/Fallout4.esm"]
     ),
@@ -458,13 +492,13 @@ const CASES: &[Case] = &[
         "Data",
         &[Mark::install(&["Starfield.exe"]), data(&["Starfield.esm"])],
         DeployCapability::None,
-        NoPlay,
-        "",
-        &[],
+        InRoot("Starfield.exe"),
+        SettingsCapability::Ini(STARFIELD_INIS),
+        "Starfield",
         STARRED,
-        NoSaves,
-        Ba2,
-        NoPackedRead,
+        Documents(&[save("My Games/Starfield/Saves", SFS)]),
+        &[Ba2],
+        Ba2Read,
         &[
             "Starfield.exe",
             "Documents/My Games/Starfield/Data/Starfield.esm"
@@ -472,8 +506,127 @@ const CASES: &[Case] = &[
     ),
 ];
 
+/// Expected plugin capability for every registered key, including entries the
+/// Bethesda catalogue does not own.
+fn expected_plugins(key: &str) -> PluginCapability {
+    match key {
+        "skyrim_se" => STARRED,
+        "morrowind" => INI_GAME_FILES,
+        "oblivion" | "nehrim" | "fallout3" | "fallout3goty" | "falloutnv" | "falloutnc" | "ttw" => {
+            CLASSIC
+        }
+        "skyrim" | "enderal" => PLAIN,
+        "enderalse" | "skyrimvr" | "starfield" => STARRED,
+        "fallout4" | "fallout4vr" => TEST_FILES,
+        "fallout76" => PluginCapability::None,
+        other => panic!("no plugin expectation for {other}"),
+    }
+}
+
+fn expected_settings(key: &str) -> SettingsCapability {
+    match key {
+        "skyrim_se" => SettingsCapability::Ini(SKYRIM_SE_INIS),
+        "morrowind" => SettingsCapability::InRoot(MORROWIND_INIS),
+        "oblivion" => SettingsCapability::Ini(OBLIVION_INIS),
+        "nehrim" => SettingsCapability::Ini(OBLIVION_INIS),
+        "skyrim" => SettingsCapability::Ini(SKYRIM_LE_INIS),
+        "enderal" | "enderalse" => SettingsCapability::Ini(ENDERAL_INIS),
+        "skyrimvr" => SettingsCapability::Ini(SKYRIM_VR_INIS),
+        "fallout3" | "fallout3goty" | "falloutnv" => SettingsCapability::Ini(FO_INIS),
+        "falloutnc" | "ttw" | "fallout76" => SettingsCapability::None,
+        "fallout4" | "fallout4vr" => SettingsCapability::Ini(FO4_INIS),
+        "starfield" => SettingsCapability::Ini(STARFIELD_INIS),
+        other => panic!("no settings expectation for {other}"),
+    }
+}
+
 #[test]
-fn live_catalogue_capabilities_match_reviewed_routes() {
+fn p20_capability_matrix_covers_all_registered_titles() {
+    let mut mismatches = Vec::new();
+    for registered in marduk_games::titles::registered_titles() {
+        let key = registered.key();
+        if key == "morrowind_openmw" {
+            continue;
+        }
+        macro_rules! check {
+            ($name:literal, $actual:expr, $want:expr) => {
+                if $actual != $want {
+                    mismatches.push(format!(
+                        "{key} {}: actual {:?}, expected {:?}",
+                        $name, $actual, $want
+                    ));
+                }
+            };
+        }
+        check!(
+            "plugin capability",
+            registered.plugins(),
+            expected_plugins(key)
+        );
+        check!("settings", registered.settings(), expected_settings(key));
+        match registered.saves() {
+            SaveCapability::Documents(_) | SaveCapability::GameRelative(_) => {
+                for root in declared_roots(registered) {
+                    check!(
+                        "save root has reviewed data",
+                        BUNDLED_SAVE_PATH_DATA
+                            .iter()
+                            .any(|record| record.game_key == key
+                                && record.root.relative == root.relative),
+                        true
+                    );
+                }
+                for record in BUNDLED_SAVE_PATH_DATA
+                    .iter()
+                    .filter(|row| row.game_key == key)
+                {
+                    check!(
+                        "reviewed save row is declared",
+                        declared_roots(registered)
+                            .iter()
+                            .any(|root| root.relative == record.root.relative),
+                        true
+                    );
+                }
+            }
+            SaveCapability::None => {
+                check!(
+                    "no unreviewed save rows",
+                    BUNDLED_SAVE_PATH_DATA.iter().any(|row| row.game_key == key),
+                    false
+                );
+            }
+        }
+        if key == "skyrim_se" {
+            check!("deploy", registered.deploy(), DeployCapability::Files);
+            check!("launch", registered.launch(), InRoot("SkyrimSE.exe"));
+            check!("archives", registered.archives(), ArchiveCapability::BsaBa2);
+            check!(
+                "settings directory",
+                registered.settings_directory(),
+                "Skyrim Special Edition"
+            );
+            continue;
+        }
+        check!("tools", registered.tools(), &[] as &[ToolKind]);
+        check!(
+            "installers",
+            registered.installers(),
+            &[] as &[InstallerKind]
+        );
+    }
+    assert!(mismatches.is_empty(), "\n{}", mismatches.join("\n"));
+}
+
+fn declared_roots(title: &marduk_games::Title) -> Vec<SaveRoot> {
+    match title.saves() {
+        SaveCapability::Documents(roots) | SaveCapability::GameRelative(roots) => roots.to_vec(),
+        SaveCapability::None => Vec::new(),
+    }
+}
+
+#[test]
+fn catalogue_descriptors_match_the_frozen_matrix() {
     let actual = catalogue();
     assert_eq!(
         actual.iter().map(|row| row.title.key()).collect::<Vec<_>>(),
@@ -482,27 +635,18 @@ fn live_catalogue_capabilities_match_reviewed_routes() {
 
     let mut mismatches = Vec::new();
     for (row, case) in actual.iter().zip(CASES) {
-        let Ok(title) = title(case.key) else {
-            mismatches.push(format!("{}: not registered", case.key));
+        let key = case.key;
+        let Ok(title) = title(key) else {
+            mismatches.push(format!("{key}: not registered"));
             continue;
         };
         let layout = GameLayout::nested(case.data, case.markers);
-        let plugins = if case.key == "skyrim_se" {
-            PluginCapability::PluginsTxt
-        } else {
-            PluginCapability::None
-        };
-        let settings = if case.ini.is_empty() {
-            SettingsCapability::None
-        } else {
-            SettingsCapability::Ini(case.ini)
-        };
         macro_rules! check {
             ($name:literal, $actual:expr, $want:expr) => {
                 if $actual != $want {
                     mismatches.push(format!(
-                        "{} {}: actual {:?}, expected {:?}",
-                        case.key, $name, $actual, $want
+                        "{key} {}: actual {:?}, expected {:?}",
+                        $name, $actual, $want
                     ));
                 }
             };
@@ -513,8 +657,9 @@ fn live_catalogue_capabilities_match_reviewed_routes() {
         check!("target", title.installation_target(), GameTarget::Windows);
         check!("deploy", title.deploy(), case.deploy);
         check!("launch", title.launch(), case.launch);
-        check!("plugin capability", title.plugins(), plugins);
-        check!("settings", title.settings(), settings);
+        check!("plugin capability", title.plugins(), case.plugins);
+        check!("catalogue plugin lane", row.title.plugins(), case.plugins);
+        check!("settings", title.settings(), case.settings);
         check!(
             "settings directory",
             title.settings_directory(),
@@ -522,7 +667,7 @@ fn live_catalogue_capabilities_match_reviewed_routes() {
         );
         check!("saves", title.saves(), case.saves);
         check!("packed reads", title.archives(), case.packed);
-        if case.key != "skyrim_se" {
+        if key != "skyrim_se" {
             check!("tools", title.tools(), &[] as &[ToolKind]);
             check!("installers", title.installers(), &[] as &[InstallerKind]);
         }
@@ -534,8 +679,7 @@ fn live_catalogue_capabilities_match_reviewed_routes() {
 fn source_formats_do_not_claim_live_routes() {
     for (row, case) in catalogue().iter().zip(CASES) {
         assert_eq!(row.title.key(), case.key);
-        assert_eq!(row.plugin_order, case.plugins, "{}", case.key);
-        assert_eq!(row.archive_formats, &[case.archive], "{}", case.key);
+        assert_eq!(row.archive_formats, case.formats, "{}", case.key);
     }
     assert_eq!(catalogue().len(), CASES.len());
 }

@@ -365,6 +365,12 @@ pub(crate) fn ini_files(title: &Title) -> &'static [&'static str] {
     marduk_games::features::ini::files(title.settings()).unwrap_or_default()
 }
 
+/// Whether this title's INIs live under the Documents/My Games root. An
+/// install-relative INI has names but no resolved Steam settings pair yet.
+pub(crate) fn documents_ini(title: &Title) -> bool {
+    matches!(title.settings(), marduk_games::SettingsCapability::Ini(_))
+}
+
 /// The one wire token for a core phase, or nothing when the phase has no
 /// ordered-hint meaning on the client.
 fn phase_token(phase: Phase) -> Option<&'static str> {

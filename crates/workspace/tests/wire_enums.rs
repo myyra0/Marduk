@@ -116,9 +116,10 @@ const GAME_SAVE_KINDS: [GameSaveKind; 3] = [
     GameSaveKind::None,
 ];
 
-const GAME_ARCHIVE_KINDS: [GameArchiveKind; 3] = [
+const GAME_ARCHIVE_KINDS: [GameArchiveKind; 4] = [
     GameArchiveKind::Bsa,
     GameArchiveKind::BsaBa2,
+    GameArchiveKind::Ba2,
     GameArchiveKind::None,
 ];
 

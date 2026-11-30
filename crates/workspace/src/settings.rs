@@ -437,6 +437,9 @@ pub(crate) fn read_plugin_header<R: Read>(reader: R) -> Result<Vec<u8>, ()> {
 /// through `selected_settings_paths`; the read-only plugin view needs only the
 /// plugin side.
 fn plugin_file(title: &Title) -> Option<&'static str> {
+    if !marduk_games::features::plugins_txt::live_text_lane(title) {
+        return None;
+    }
     crate::optional_actions::plugins(title.plugins()).ok()
 }
 
@@ -464,6 +467,9 @@ impl Workspace {
             if let (Some(plugins), Some(ini)) = (plugins, ini) {
                 return Some(marduk_platform::steam::SettingsPaths { plugins, ini });
             }
+        }
+        if !crate::documents_ini(title) {
+            return None;
         }
         steam.and_then(|(steamapps, app_id)| {
             marduk_platform::steam::settings_paths(steamapps, app_id, title.settings_directory())
@@ -509,6 +515,9 @@ impl Workspace {
                 .iter()
                 .find(|(name, _)| name == "PluginSettings")
                 .map(|(_, path)| path.clone());
+        }
+        if !crate::documents_ini(title) {
+            return None;
         }
         steam.and_then(|(steamapps, app_id)| {
             marduk_platform::steam::plugin_settings_path(

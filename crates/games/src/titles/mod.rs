@@ -111,7 +111,26 @@ pub fn bundled_definition_digest(key: &str) -> Option<[u8; 32]> {
         LaunchCapability::None => field(&mut hasher, "launch:none"),
     }
     match title.plugins() {
-        PluginCapability::PluginsTxt => field(&mut hasher, "plugins:txt"),
+        PluginCapability::PluginsTxt(lane) => {
+            field(&mut hasher, "plugins:txt");
+            field(
+                &mut hasher,
+                match lane.text {
+                    crate::features::bethesda::PluginText::ActiveOnly => "plugins:active",
+                    crate::features::bethesda::PluginText::Starred => "plugins:starred",
+                },
+            );
+            field(
+                &mut hasher,
+                match lane.order {
+                    crate::features::bethesda::OrderSource::Text => "order:text",
+                    crate::features::bethesda::OrderSource::Timestamps => "order:timestamps",
+                    crate::features::bethesda::OrderSource::TextUnlessTestFiles => {
+                        "order:text-unless-test-files"
+                    }
+                },
+            );
+        }
         PluginCapability::ContentList(spec) => {
             field(&mut hasher, "plugins:content");
             field(&mut hasher, spec.content_key());
@@ -122,6 +141,12 @@ pub fn bundled_definition_digest(key: &str) -> Option<[u8; 32]> {
     match title.settings() {
         SettingsCapability::Ini(names) => {
             field(&mut hasher, "settings:ini");
+            for name in names {
+                field(&mut hasher, name);
+            }
+        }
+        SettingsCapability::InRoot(names) => {
+            field(&mut hasher, "settings:in-root");
             for name in names {
                 field(&mut hasher, name);
             }

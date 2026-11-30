@@ -470,7 +470,7 @@ impl Workspace {
                 let selected = self.installation(installation)?;
                 if matches!(
                     self.game(&selected.game_key)?.plugins(),
-                    marduk_games::PluginCapability::PluginsTxt
+                    marduk_games::PluginCapability::PluginsTxt(_)
                 ) {
                     let seed = self.group_loadorder_seed(&selected, &members)?;
                     self.catalog
