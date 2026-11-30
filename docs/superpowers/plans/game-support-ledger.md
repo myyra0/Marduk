@@ -41,7 +41,9 @@ Progress and rulings only. Proof lives in the frozen tests, contracts and
 
 | P22 — RE Engine catalogue batch | Accepted (`b2f47da`) | 12 RE titles live with `files` deploy + `in_root` Play (install-as-data), RE4 synthetic import/deploy/restore/launch proof, one shared case-resolution rule for deploy/overlay/executable. Monsters/root-PAK/invalidation/loaders deferred. |
 
-## P23–P28 (Stage 6) — catalogue batches
+| P23 — FromSoftware catalogue batch | Accepted (`21bddb0`) | 4 titles live; nested marker/exe validation; structured file deploy + journal/Restore; Play DS/PTDE and Sekiro only; ER/Nightreign Play blocked pending Mod Engine 3. 34 keys. |
+
+## P24–P28 (Stage 6) — catalogue batches
 
 Generic layer complete. Next, research and implement family feature modules in
 order, each with a `docs/research/` record from legacy + web and an
