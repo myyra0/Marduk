@@ -2465,13 +2465,9 @@ fn single_match(directory: &File, component: &str) -> Result<String, RootError> 
 }
 
 fn leaf_matches(directory: &File, component: &str) -> Result<Option<String>, RootError> {
-    let mut matches = read_directory(directory)?
-        .into_iter()
-        .filter(|name| name.eq_ignore_ascii_case(component));
-    let entry = matches.next();
-    if matches.next().is_some() {
-        return Err(RootError::AmbiguousName);
-    }
+    let names = read_directory(directory)?;
+    let entry = crate::effects::unique_case_match(component, names.iter().map(String::as_str))?
+        .map(str::to_owned);
     let fd = directory.as_raw_fd();
     match statx_at(fd, component, libc::AT_SYMLINK_NOFOLLOW) {
         Ok(native) => {

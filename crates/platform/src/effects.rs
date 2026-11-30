@@ -145,6 +145,28 @@ pub fn resolve_existing_spelling(
     Ok(path)
 }
 
+/// The single case-insensitive spelling of `component` among `names`.
+///
+/// `Ok(None)` when no name matches; two or more matches report `AmbiguousName`.
+/// The first match in iteration order is returned, so a caller supplies the
+/// directory's listed order and receives the stored spelling.
+pub(crate) fn unique_case_match<'a>(
+    component: &str,
+    names: impl IntoIterator<Item = &'a str>,
+) -> Result<Option<&'a str>, RootError> {
+    let mut found = None;
+    for name in names {
+        if !name.eq_ignore_ascii_case(component) {
+            continue;
+        }
+        if found.is_some() {
+            return Err(RootError::AmbiguousName);
+        }
+        found = Some(name);
+    }
+    Ok(found)
+}
+
 /// The single spelling of `component` in `directory`. `None` means no entry
 /// exists; two case-insensitive matches are ambiguous.
 fn existing_component(
@@ -156,21 +178,13 @@ fn existing_component(
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(_) => return Err(RootError::TargetUnavailable),
     };
-    let mut found = None;
+    let mut names = Vec::new();
     for entry in entries {
         let entry = entry.map_err(|_| RootError::TargetUnavailable)?;
-        let name = entry.file_name();
-        if name
-            .to_str()
-            .is_some_and(|name| name.eq_ignore_ascii_case(component))
-        {
-            if found.is_some() {
-                return Err(RootError::AmbiguousName);
-            }
-            found = Some(name);
-        }
+        names.push(entry.file_name());
     }
-    Ok(found)
+    let matched = unique_case_match(component, names.iter().filter_map(|name| name.to_str()))?;
+    Ok(matched.map(std::ffi::OsString::from))
 }
 
 /// Open a verified directory handle. The handle pins the directory; callers use

@@ -237,6 +237,28 @@ fn deploy_target_reuses_the_existing_spelling() {
 }
 
 #[test]
+fn deploy_and_overlay_resolve_the_same_existing_spelling() {
+    let directory = scratch();
+    let install = directory.path().join("game");
+    layout_at(&install);
+    fs::create_dir(install.join("Data/Textures")).expect("textures");
+    fs::write(install.join("Data/Textures/Winner.dds"), b"vanilla").expect("winner");
+
+    let binding = bind_installation(&install, &LAYOUT).expect("bind installation");
+    let deploy = resolve_existing_parent(
+        &binding,
+        &RelativePath::parse("textures/winner.dds").unwrap(),
+    )
+    .expect("deploy target");
+    let overlay =
+        crate::effects::resolve_existing_spelling(&install.join("Data"), "textures/winner.dds")
+            .expect("overlay spelling");
+
+    assert_eq!(overlay, install.join("Data/Textures/Winner.dds"));
+    assert_eq!(deploy.public_path(), overlay);
+}
+
+#[test]
 fn deploy_target_refuses_two_case_aliases() {
     let directory = scratch();
     let install = directory.path().join("game");
