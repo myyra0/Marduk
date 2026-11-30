@@ -271,6 +271,34 @@ fn kcd_uses_folder_for_original_and_manifest_id_for_sequel() {
 }
 
 #[test]
+fn kcd_deploys_root_level_package_under_its_own_folder() {
+    let files = [
+        member(
+            "mod.manifest",
+            Some(b"<kcd_mod><info><modid>root_mod</modid></info></kcd_mod>"),
+        ),
+        member("Data/root.pak", None),
+    ];
+    let order = [baseline(Root::Install, "Mods/mod_order.txt", None)];
+    let units = [enabled("root-pack", &files)];
+    for (app, exe, id) in [(379430, KCD1, "root-pack"), (1771300, KCD2, "root_mod")] {
+        let v = steam(app, exe);
+        let result = kcd::plan(context(&v, &order), &units, &[]);
+        assert_paths(
+            result.clone(),
+            &[
+                (Root::Install, "Mods/root-pack/mod.manifest"),
+                (Root::Install, "Mods/root-pack/Data/root.pak"),
+            ],
+        );
+        assert_eq!(
+            generated(result, Root::Install, "Mods/mod_order.txt"),
+            Ok(Some(format!("{id}\n").into_bytes()))
+        );
+    }
+}
+
+#[test]
 fn kcd_preserves_manual_allowlist_and_drops_disabled_managed_id() {
     let v = steam(1771300, KCD2);
     let on = [

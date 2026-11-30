@@ -93,8 +93,13 @@ pub fn plan(
                 continue;
             }
             for member in package.members {
-                let Some(rest) = strip_prefix(&member.path, unit.dir) else {
-                    continue;
+                let rest = if unit.dir.is_empty() {
+                    member.path.as_str()
+                } else {
+                    let Some(rest) = strip_prefix(&member.path, unit.dir) else {
+                        continue;
+                    };
+                    rest
                 };
                 files.push(place(
                     package,
