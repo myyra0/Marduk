@@ -139,10 +139,161 @@ pub enum Reverse {
 
 /// Given a recorded exact write, plan its reversal without touching files.
 pub fn reverse(
-    _owned: &Effect,
-    _current_scope: Scope,
-    _current_target: &Target,
-    _current_bytes: Option<&[u8]>,
+    owned: &Effect,
+    current_scope: Scope,
+    current_target: &Target,
+    current_bytes: Option<&[u8]>,
 ) -> Result<Reverse, Refusal> {
-    Err(Refusal::Unimplemented)
+    if current_scope != owned.scope || current_target != &owned.target {
+        return Err(Refusal::WrongScope);
+    }
+    if current_bytes != Some(owned.written.as_slice()) {
+        return Err(Refusal::OutputChanged);
+    }
+    match &owned.original {
+        Some(original) => Ok(Reverse::Restore(original.clone())),
+        None => Ok(Reverse::Remove),
+    }
+}
+
+pub(crate) fn rel(spelling: &str) -> RelativePath {
+    RelativePath::parse(spelling).expect("generated target path is valid")
+}
+
+pub(crate) fn join(base: &str, rest: &str) -> RelativePath {
+    match (base.is_empty(), rest.is_empty()) {
+        (_, true) => rel(base),
+        (true, false) => rel(rest),
+        (false, false) => rel(&format!("{base}/{rest}")),
+    }
+}
+
+pub(crate) fn parent(path: &RelativePath) -> Option<&str> {
+    path.as_str().rsplit_once('/').map(|(parent, _)| parent)
+}
+
+pub(crate) fn file_name(path: &RelativePath) -> &str {
+    path.as_str().rsplit('/').next().unwrap_or("")
+}
+
+pub(crate) fn extension(path: &RelativePath) -> Option<String> {
+    file_name(path)
+        .rsplit_once('.')
+        .map(|(_, extension)| extension.to_ascii_lowercase())
+}
+
+pub(crate) fn components(path: &RelativePath) -> Vec<&str> {
+    path.as_str().split('/').collect()
+}
+
+/// Strip a leading component-wise prefix, returning what follows the slash.
+pub(crate) fn strip_prefix<'a>(path: &'a RelativePath, prefix: &str) -> Option<&'a str> {
+    let spelling = path.as_str();
+    if spelling == prefix {
+        return Some("");
+    }
+    spelling.strip_prefix(prefix)?.strip_prefix('/')
+}
+
+pub(crate) fn starts_with(path: &RelativePath, prefix: &str) -> bool {
+    strip_prefix(path, prefix).is_some()
+}
+
+pub(crate) fn check(context: &Context<'_>) -> Result<(), Refusal> {
+    let reviewed = context.reviewed;
+    let current = context.current;
+    if reviewed.app != current.app
+        || reviewed.executable != current.executable
+        || reviewed.runtime != current.runtime
+    {
+        return Err(Refusal::WrongVariant);
+    }
+    if reviewed.scope != current.scope {
+        return Err(Refusal::WrongScope);
+    }
+    if reviewed.revision != current.revision {
+        return Err(Refusal::StaleVariant);
+    }
+    if context
+        .baselines
+        .iter()
+        .any(|row| row.scope != reviewed.scope)
+    {
+        return Err(Refusal::WrongScope);
+    }
+    Ok(())
+}
+
+pub(crate) fn check_loader<T>(
+    review: &LoaderReview<T>,
+    context: &Context<'_>,
+) -> Result<(), Refusal> {
+    if review.scope != context.reviewed.scope {
+        return Err(Refusal::WrongScope);
+    }
+    if review.revision != context.reviewed.revision {
+        return Err(Refusal::StaleVariant);
+    }
+    Ok(())
+}
+
+pub(crate) fn baseline<'a>(
+    context: &Context<'a>,
+    root: Root,
+    path: &str,
+) -> Option<&'a Baseline<'a>> {
+    let wanted = Target {
+        root,
+        path: rel(path),
+    };
+    context.baselines.iter().find(|row| row.target == wanted)
+}
+
+pub(crate) fn effect(
+    context: &Context<'_>,
+    root: Root,
+    path: &str,
+    original: Option<&[u8]>,
+    written: Vec<u8>,
+) -> Effect {
+    Effect {
+        scope: context.reviewed.scope,
+        target: Target {
+            root,
+            path: rel(path),
+        },
+        original: original.map(<[u8]>::to_vec),
+        written,
+    }
+}
+
+pub(crate) fn place(
+    package: &Package<'_>,
+    member: &Member<'_>,
+    root: Root,
+    path: RelativePath,
+) -> Placement {
+    Placement {
+        package: package.id.to_owned(),
+        source: member.path.clone(),
+        target: Target { root, path },
+    }
+}
+
+/// First `<tag>` or `<tag attr...>` attribute value, without an XML dependency.
+pub(crate) fn attribute<'a>(text: &'a str, attribute: &str) -> Option<&'a str> {
+    let marker = format!("{attribute}=\"");
+    let start = text.find(&marker)? + marker.len();
+    let rest = &text[start..];
+    let end = rest.find('"')?;
+    Some(&rest[..end])
+}
+
+pub(crate) fn element_text<'a>(text: &'a str, tag: &str) -> Option<&'a str> {
+    let open = format!("<{tag}>");
+    let close = format!("</{tag}>");
+    let start = text.find(&open)? + open.len();
+    let rest = &text[start..];
+    let end = rest.find(&close)?;
+    Some(&rest[..end])
 }

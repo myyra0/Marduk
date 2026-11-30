@@ -1,4 +1,9 @@
-use super::{Context, LoaderReview, Package, Plan, Refusal, RelativePath};
+use std::collections::HashSet;
+
+use super::{
+    Context, LoaderReview, Package, Plan, Refusal, RelativePath, Root, check, check_loader, place,
+    strip_prefix,
+};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Intent {
@@ -8,10 +13,97 @@ pub struct Intent {
 }
 
 pub fn plan(
-    _context: Context<'_>,
-    _low_to_high: &[Package<'_>],
-    _manage_loose_archive_order: bool,
-    _reviewed_tool: Option<&LoaderReview<RelativePath>>,
+    context: Context<'_>,
+    low_to_high: &[Package<'_>],
+    manage_loose_archive_order: bool,
+    reviewed_tool: Option<&LoaderReview<RelativePath>>,
 ) -> Result<Plan<Option<Intent>>, Refusal> {
-    Err(Refusal::Unimplemented)
+    check(&context)?;
+
+    let mut files = Vec::new();
+    let mut red_units: Vec<String> = Vec::new();
+    let mut archive_names: Vec<String> = Vec::new();
+
+    for package in low_to_high.iter().filter(|package| package.enabled) {
+        let mut redmod_folders = HashSet::new();
+        for member in package.members {
+            let path = &member.path;
+            if let Some(rest) = strip_prefix(path, "mods") {
+                let folder = super::components(path)[1];
+                if super::file_name(path) == "info.json" {
+                    redmod_folders.insert(folder.to_owned());
+                }
+                files.push(place(
+                    package,
+                    member,
+                    Root::Install,
+                    super::join("mods", rest),
+                ));
+            } else if let Some(rest) = strip_prefix(path, "archive/pc/patch") {
+                files.push(place(
+                    package,
+                    member,
+                    Root::Install,
+                    super::join("archive/pc/mod", rest),
+                ));
+                if super::file_name(path).ends_with(".archive") {
+                    archive_names.push(super::file_name(path).to_owned());
+                }
+            } else if let Some(rest) = strip_prefix(path, "archive/pc/mod") {
+                files.push(place(
+                    package,
+                    member,
+                    Root::Install,
+                    super::join("archive/pc/mod", rest),
+                ));
+                if super::file_name(path).ends_with(".archive") {
+                    archive_names.push(super::file_name(path).to_owned());
+                }
+            } else {
+                return Err(Refusal::ProtectedMember);
+            }
+        }
+        red_units.extend(redmod_folders);
+    }
+
+    let mut effects = Vec::new();
+    if manage_loose_archive_order {
+        if let Some(row) = super::baseline(&context, Root::Install, "archive/pc/mod/modlist.txt") {
+            if row.bytes.is_none() {
+                let mut seen = HashSet::new();
+                let mut rendered = String::new();
+                for name in archive_names.iter().rev() {
+                    if seen.insert(name.clone()) {
+                        rendered.push_str(name);
+                        rendered.push('\n');
+                    }
+                }
+                effects.push(super::effect(
+                    &context,
+                    Root::Install,
+                    "archive/pc/mod/modlist.txt",
+                    None,
+                    rendered.into_bytes(),
+                ));
+            }
+        }
+    }
+
+    let intent = if red_units.is_empty() {
+        None
+    } else {
+        let tool = reviewed_tool.ok_or(Refusal::MissingLoader)?;
+        check_loader(tool, &context)?;
+        Some(Intent {
+            tool: tool.selected.clone(),
+            deploy_ids: red_units.iter().rev().cloned().collect(),
+            launch_arg: "-modded",
+        })
+    };
+
+    Ok(Plan {
+        files,
+        effects,
+        intent,
+    })
 }
