@@ -18,7 +18,7 @@ use marduk_games::{
         OrderSource, PluginText,
     },
     saves::{BUNDLED_SAVE_PATH_DATA, SaveRoot},
-    titles::{MORROWIND_OPENMW_KEY, registered_titles, title},
+    titles::{registered_titles, title},
 };
 use marduk_platform::bind_installation;
 
@@ -496,8 +496,7 @@ const CASES: &[Case] = &[
     ),
 ];
 
-/// Expected plugin capability for every registered key, including entries the
-/// Bethesda catalogue does not own.
+/// Expected plugin capability for each P20 title.
 fn expected_plugins(key: &str) -> PluginCapability {
     match key {
         "skyrim_se" => STARRED,
@@ -531,13 +530,11 @@ fn expected_settings(key: &str) -> SettingsCapability {
 }
 
 #[test]
-fn p20_capability_matrix_covers_all_registered_titles() {
+fn p20_capability_matrix_covers_all_p20_titles() {
     let mut mismatches = Vec::new();
-    for registered in marduk_games::titles::registered_titles() {
-        let key = registered.key();
-        if key == "morrowind_openmw" {
-            continue;
-        }
+    for case in CASES {
+        let key = case.key;
+        let registered = title(key).unwrap();
         macro_rules! check {
             ($name:literal, $actual:expr, $want:expr) => {
                 if $actual != $want {
@@ -628,7 +625,7 @@ fn declared_roots(title: &marduk_games::Title) -> Vec<SaveRoot> {
 fn catalogue_descriptors_match_the_frozen_matrix() {
     let actual: Vec<_> = registered_titles()
         .iter()
-        .filter(|title| title.key() != MORROWIND_OPENMW_KEY)
+        .filter(|title| CASES.iter().any(|case| case.key == title.key()))
         .map(|title| title.key())
         .collect();
     assert_eq!(

@@ -30,6 +30,18 @@ const BUILT_IN_KEYS: &[&str] = &[
     "fallout4vr",
     "fallout76",
     "starfield",
+    "devil_may_cry_5",
+    "dragons_dogma_2",
+    "resident_evil_2",
+    "resident_evil_3",
+    "resident_evil_4",
+    "resident_evil_7",
+    "resident_evil_village",
+    "street_fighter_6",
+    "monster_hunter_rise",
+    "monster_hunter_wilds",
+    "pragmata",
+    "resident_evil_requiem",
 ];
 
 #[test]
@@ -44,7 +56,7 @@ fn registry_contains_each_builtin_once_and_rejects_unknown_keys() {
             registered_title
         ));
     }
-    for key in ["", "Skyrim_SE", "skyrim_vr", "unknown"] {
+    for key in ["", "Skyrim_SE", "skyrim_vr", "Pragmata", "unknown"] {
         assert_eq!(title(key).unwrap_err(), UnknownTitle);
     }
 }

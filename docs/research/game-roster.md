@@ -66,6 +66,8 @@ Legacy loader explicitly excludes `BepInExBase`, `BethesdaBase`, `SimsBase`, bot
 
 ## P22 — RE Engine (P13)
 
+[Catalogue oracle evidence and blockers](p22-re-engine-catalogue.md) cover the 12 base rows. `Pragmata` is the legacy lookup token; the bundled key is `pragmata`.
+
 | Canonical key — title/edition | Legacy | MO2 | Store/runtime | Family | Status | Distinguishing evidence still needed |
 |---|---|---|---|---|---|---|
 | `devil_may_cry_5` — Devil May Cry 5 | L | — | S 601150 | P13 | reuses family | Own archive/loose remap; no imported RE2 legacy hash. |

@@ -198,6 +198,138 @@
       "plugin": "plugins_txt",
       "save": "documents",
       "settings": "ini"
+    },
+    {
+      "archive": "none",
+      "availability": "not_evaluated",
+      "deploy": "none",
+      "displayName": "Devil May Cry 5",
+      "key": "devil_may_cry_5",
+      "launch": "none",
+      "plugin": "none",
+      "save": "none",
+      "settings": "ini"
+    },
+    {
+      "archive": "none",
+      "availability": "not_evaluated",
+      "deploy": "none",
+      "displayName": "Dragon's Dogma 2",
+      "key": "dragons_dogma_2",
+      "launch": "none",
+      "plugin": "none",
+      "save": "none",
+      "settings": "ini"
+    },
+    {
+      "archive": "none",
+      "availability": "not_evaluated",
+      "deploy": "none",
+      "displayName": "Resident Evil 2",
+      "key": "resident_evil_2",
+      "launch": "none",
+      "plugin": "none",
+      "save": "none",
+      "settings": "ini"
+    },
+    {
+      "archive": "none",
+      "availability": "not_evaluated",
+      "deploy": "none",
+      "displayName": "Resident Evil 3",
+      "key": "resident_evil_3",
+      "launch": "none",
+      "plugin": "none",
+      "save": "none",
+      "settings": "ini"
+    },
+    {
+      "archive": "none",
+      "availability": "not_evaluated",
+      "deploy": "none",
+      "displayName": "Resident Evil 4",
+      "key": "resident_evil_4",
+      "launch": "none",
+      "plugin": "none",
+      "save": "none",
+      "settings": "ini"
+    },
+    {
+      "archive": "none",
+      "availability": "not_evaluated",
+      "deploy": "none",
+      "displayName": "Resident Evil 7: Biohazard",
+      "key": "resident_evil_7",
+      "launch": "none",
+      "plugin": "none",
+      "save": "none",
+      "settings": "ini"
+    },
+    {
+      "archive": "none",
+      "availability": "not_evaluated",
+      "deploy": "none",
+      "displayName": "Resident Evil Village",
+      "key": "resident_evil_village",
+      "launch": "none",
+      "plugin": "none",
+      "save": "none",
+      "settings": "ini"
+    },
+    {
+      "archive": "none",
+      "availability": "not_evaluated",
+      "deploy": "none",
+      "displayName": "Street Fighter 6",
+      "key": "street_fighter_6",
+      "launch": "none",
+      "plugin": "none",
+      "save": "none",
+      "settings": "ini"
+    },
+    {
+      "archive": "none",
+      "availability": "not_evaluated",
+      "deploy": "none",
+      "displayName": "Monster Hunter Rise",
+      "key": "monster_hunter_rise",
+      "launch": "none",
+      "plugin": "none",
+      "save": "none",
+      "settings": "ini"
+    },
+    {
+      "archive": "none",
+      "availability": "not_evaluated",
+      "deploy": "none",
+      "displayName": "Monster Hunter Wilds",
+      "key": "monster_hunter_wilds",
+      "launch": "none",
+      "plugin": "none",
+      "save": "none",
+      "settings": "ini"
+    },
+    {
+      "archive": "none",
+      "availability": "not_evaluated",
+      "deploy": "none",
+      "displayName": "Pragmata",
+      "key": "pragmata",
+      "launch": "none",
+      "plugin": "none",
+      "save": "none",
+      "settings": "ini"
+    },
+    {
+      "archive": "none",
+      "availability": "not_evaluated",
+      "deploy": "none",
+      "displayName": "Resident Evil Requiem",
+      "key": "resident_evil_requiem",
+      "launch": "none",
+      "plugin": "none",
+      "save": "none",
+      "settings": "ini"
     }
   ]
 }

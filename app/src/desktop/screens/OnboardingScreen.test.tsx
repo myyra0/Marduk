@@ -98,6 +98,9 @@ describe('catalogue onboarding', () => {
       'Skyrim VR', 'Fallout 3', 'Fallout 3 GOTY', 'Fallout: New Vegas',
       'Fallout: New California', 'Tale of Two Wastelands', 'Fallout 4', 'Fallout 4 VR',
       'Fallout 76', 'Starfield',
+      'Devil May Cry 5', "Dragon's Dogma 2", 'Resident Evil 2', 'Resident Evil 3',
+      'Resident Evil 4', 'Resident Evil 7: Biohazard', 'Resident Evil Village', 'Street Fighter 6',
+      'Monster Hunter Rise', 'Monster Hunter Wilds', 'Pragmata', 'Resident Evil Requiem',
     ]);
     for (const title of titles) expect(title).toBeEnabled();
     expect(calls.filter(([command]) => command === 'games')).toEqual([['games']]);

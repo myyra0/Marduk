@@ -176,6 +176,15 @@ fn catalogue_rejects_duplicate_keys_across_files() {
 }
 
 #[test]
+fn re_engine_document_validates_against_schema_one() {
+    let result = load_catalogue(&[(
+        "03-re-engine.json",
+        include_str!("../../catalogue/03-re-engine.json"),
+    )]);
+    assert!(result.is_ok(), "P22 JSON must validate: {result:?}");
+}
+
+#[test]
 fn bundled_json_matches_the_registry_and_reviewed_saves() {
     let result = load_catalogue(CATALOGUE_SOURCES);
     assert!(result.is_ok(), "bundled JSON must validate: {result:?}");

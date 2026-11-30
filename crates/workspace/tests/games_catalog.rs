@@ -34,6 +34,18 @@ fn games_returns_the_builtin_capability_catalog_without_an_installation() {
             "fallout4vr",
             "fallout76",
             "starfield",
+            "devil_may_cry_5",
+            "dragons_dogma_2",
+            "resident_evil_2",
+            "resident_evil_3",
+            "resident_evil_4",
+            "resident_evil_7",
+            "resident_evil_village",
+            "street_fighter_6",
+            "monster_hunter_rise",
+            "monster_hunter_wilds",
+            "pragmata",
+            "resident_evil_requiem",
         ]
     );
     let typed: Vec<GameCapabilities> = serde_json::from_value(result.clone()).unwrap();
