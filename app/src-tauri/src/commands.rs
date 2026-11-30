@@ -6,7 +6,6 @@ use marduk_workspace::{
     Code, Envelope, FileIndexRequest, FileIndexView, FileMapExport, FileMapExportRequest,
     FileMutationApplied, FileMutationApplyRequest, FileMutationPreview, FileMutationPreviewRequest,
     FilePreview, FilePreviewRequest,
-    CatalogueIssue,
     GameCapabilities,
     GroupApplyRequest, GroupPreview, GroupPreviewRequest, GroupPublished, InstallationScan,
     InstallerApply, InstallerClosed, InstallerOptionId, InstallerPreview, InstallerSession,
@@ -17,7 +16,6 @@ use marduk_workspace::{
     ConfigCounts, ConfigError, ConfigProjectPreview, ExternalLaunchPreview,
     ExternalLaunchRequest, ExternalPlayError, ExternalProgram,
     external_program_identity,
-    PendingProfileTransfer,
     ReconfigurePreview, ReconfigureResult, RemovedProfile, Request, RestoreResult,
     SaveChangeApplied, SaveChangeApplyRequest,
     SaveChangePreview, SaveChangePreviewRequest, SaveEntriesRequest, SaveEntriesView,
@@ -57,16 +55,10 @@ pub struct SelectionDto {
     pub label: String,
 }
 
-/// The desktop status projection. `WorkspaceStatus` is frozen, so the durable
-/// transfer receipts the Finish surface needs are carried beside it.
-#[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct WorkspaceStatusDto {
-    #[serde(flatten)]
-    pub status: WorkspaceStatus,
-    pub catalogue_issues: Vec<CatalogueIssue>,
-    pub pending_transfers: Vec<PendingProfileTransfer>,
-}
+/// The desktop status projection. It is the workspace struct itself: the
+/// durable transfer receipts and catalogue refusals are modelled there, so the
+/// renderer cannot receive a status that omits them.
+pub type WorkspaceStatusDto = WorkspaceStatus;
 
 /// The desktop review destination. The renderer names one-use picker handles
 /// only; raw path spellings stay on the CLI and are refused here.
@@ -1872,10 +1864,10 @@ mod tests {
         };
         // Unconfigured, so no profile projection is offered and the reason is
         // typed instead of a seeded SQL profile.
-        assert!(status.status.profile.is_none());
-        assert!(status.status.active_profile_id.is_none());
-        assert!(status.status.profile_error.is_none());
-        assert!(status.status.installation.is_none());
+        assert!(status.profile.is_none());
+        assert!(status.active_profile_id.is_none());
+        assert!(status.profile_error.is_none());
+        assert!(status.installation.is_none());
         assert!(status.pending_transfers.is_empty());
         let wire = serde_json::to_value(Envelope::ok(status)).unwrap();
         assert_eq!(wire["result"]["pendingTransfers"], json!([]));

@@ -32,6 +32,12 @@
         "available": true
       }
     },
+    "catalogueIssues": [
+      {
+        "file": "broken.json",
+        "reason": "expected value at line 1 column 3"
+      }
+    ],
     "deployment": {
       "owner": "/home/user/.local/share/com.marduk.desktop"
     },
@@ -60,6 +66,16 @@
         }
       ]
     },
+    "pendingTransfers": [
+      {
+        "sourceMemberId": "9007199254740997",
+        "sourceProfileId": "9007199254740995",
+        "sourceRevision": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+        "targetMemberId": "9007199254741003",
+        "targetModId": "9007199254741009",
+        "targetProfileId": "9007199254741001"
+      }
+    ],
     "profile": {
       "id": "9007199254740995",
       "members": [
@@ -90,7 +106,6 @@
         "9007199254740995"
       ]
     },
-    "pendingTransfers": [],
     "unresolvedLaunches": []
   }
 }

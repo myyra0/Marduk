@@ -691,6 +691,12 @@ pub struct WorkspaceStatus {
     /// The owner of a readable marker, or `null` if no owner could be read.
     pub deployment: Option<DeploymentInfo>,
     pub reconciliation: Reconciliation,
+    /// User catalogue files the reader refused; empty when every file was read,
+    /// so a client can clear a stale warning.
+    pub catalogue_issues: Vec<CatalogueIssue>,
+    /// Durable Move receipts whose target committed and source is still pending,
+    /// for the selected installation. Empty when nothing is outstanding.
+    pub pending_transfers: Vec<PendingProfileTransfer>,
 }
 
 /// One recorded launch that still blocks a configuration change. The tokens are

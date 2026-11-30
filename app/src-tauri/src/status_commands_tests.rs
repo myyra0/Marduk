@@ -33,8 +33,8 @@ fn select_installation_keeps_receipts_and_catalogue_issues() {
     assert_eq!(setup.catalogue_issues.len(), 1);
     assert_eq!(setup.catalogue_issues[0].file, "broken.json");
     assert!(!setup.catalogue_issues[0].reason.is_empty());
-    let installation = setup.status.installation.as_ref().unwrap().id.clone();
-    let source = setup.status.profile.as_ref().unwrap().id.clone();
+    let installation = setup.installation.as_ref().unwrap().id.clone();
+    let source = setup.profile.as_ref().unwrap().id.clone();
     let target: ProfileView = ok(state.dispatch(Request::create_profile(&installation, "Target")));
     let target_id = target.profile.id.clone();
 

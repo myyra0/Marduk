@@ -655,6 +655,8 @@ fn ids_and_revisions_serialize_as_exact_decimal_strings() {
         unresolved_launches: Vec::new(),
         deployment: None,
         reconciliation: marduk_workspace::Reconciliation::default(),
+        catalogue_issues: Vec::new(),
+        pending_transfers: Vec::new(),
     })
     .unwrap();
 

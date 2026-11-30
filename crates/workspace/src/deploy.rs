@@ -204,6 +204,7 @@ impl Workspace {
         let mut active_generation_id = None;
         let mut unresolved_launches = Vec::new();
         let mut deployment = None;
+        let mut pending_transfers = Vec::new();
         // The selected game's own modes come before the platform matrix.
         let modes = self.game_modes(selected.as_ref());
         // Client deploy/restore is available only where the recorded pair still
@@ -255,6 +256,10 @@ impl Workspace {
                 .active_profile(&selected.data)
                 .map_err(deploy_error)?
                 .map(|profile| decimal(profile.get()));
+            // A receipt read can fail when the catalog root moved or its volume
+            // is unqualified. Status still reports that through availability, so
+            // it degrades to no outstanding receipts instead of failing.
+            pending_transfers = self.pending_transfers(id).unwrap_or_default();
             match self.catalog.selected_profile(id).map_err(import_error)? {
                 Some(selected_profile) => {
                     match self.catalog.named_profile(ProfileId::new(selected_profile)) {
@@ -313,6 +318,8 @@ impl Workspace {
             unresolved_launches,
             deployment,
             reconciliation: self.reconciliation.clone(),
+            catalogue_issues: self.catalogue_issues.clone(),
+            pending_transfers,
         })
     }
 

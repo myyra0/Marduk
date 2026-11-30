@@ -759,13 +759,11 @@ impl Workspace {
                 let (selection, steam_library, game_key) = args.selection()?;
                 let selected =
                     self.setup(selection, steam_library.as_deref(), game_key.as_deref())?;
-                let status = self.status_from(Some(selected))?;
-                self.status_value(status)
+                json(self.status_from(Some(selected))?)
             }
             Op::Status => {
                 let _: NoArgs = decode(request.args)?;
-                let status = self.status()?;
-                self.status_value(status)
+                json(self.status()?)
             }
             Op::Games => {
                 let _: NoArgs = decode(request.args)?;
@@ -788,8 +786,7 @@ impl Workspace {
                 let args: SelectInstallationArgs = decode(request.args)?;
                 let id = parse_id(&args.installation_id)?;
                 let selected = self.select_installation(id)?;
-                let status = self.status_from(Some(selected))?;
-                self.status_value(status)
+                json(self.status_from(Some(selected))?)
             }
             Op::GameReconfigurePreview => {
                 let args: installations::ReconfigurePreviewArgs = decode(request.args)?;
@@ -1033,27 +1030,6 @@ impl Workspace {
     /// it, so a client cannot redirect the loaded runtime.
     pub fn set_usvfs_artifacts(&mut self, directory: PathBuf) {
         self.usvfs_artifacts = Some(directory);
-    }
-
-    /// Serialize one status projection and add the durable Move receipts. The
-    /// frozen `WorkspaceStatus` struct stays constructible by callers; the wire
-    /// object carries the receipt read clients need for Finish.
-    fn status_value(&mut self, status: WorkspaceStatus) -> Result<Value, WireError> {
-        let transfers = match &status.installation {
-            Some(installation) => parse_id(&installation.id)
-                .ok()
-                .and_then(|id| self.pending_transfers(id).ok())
-                .unwrap_or_default(),
-            None => Vec::new(),
-        };
-        let mut value = json(status)?;
-        if let Some(object) = value.as_object_mut() {
-            object.insert("pendingTransfers".to_owned(), json(transfers)?);
-            // Always present so a client can clear a stale warning; empty when
-            // every user file was read.
-            object.insert("catalogueIssues".to_owned(), json(&self.catalogue_issues)?);
-        }
-        Ok(value)
     }
 
     /// Serialize a profile view. `profile.revision` mirrors the profile token a
@@ -2186,6 +2162,18 @@ mod wire_fixture {
                 }],
                 quarantined_count: 1,
             },
+            catalogue_issues: vec![CatalogueIssue {
+                file: "broken.json".to_owned(),
+                reason: "expected value at line 1 column 3".to_owned(),
+            }],
+            pending_transfers: vec![PendingProfileTransfer {
+                source_profile_id: LARGE_B.to_owned(),
+                source_member_id: LARGE_C.to_owned(),
+                source_revision: REVISION.to_owned(),
+                target_profile_id: LARGE_E.to_owned(),
+                target_member_id: LARGE_F.to_owned(),
+                target_mod_id: LARGE_G.to_owned(),
+            }],
         }
     }
 
@@ -2574,5 +2562,24 @@ mod wire_fixture {
             })))
             .unwrap();
         assert!(matches!(restore, RestoreResult::NoActiveDeployment { .. }));
+    }
+
+    #[test]
+    fn status_serializes_receipts_and_catalogue_issues_from_the_struct() {
+        let seeded = status_fixture();
+        let value = serde_json::to_value(&seeded).unwrap();
+        assert_eq!(
+            value["pendingTransfers"],
+            serde_json::to_value(&seeded.pending_transfers).unwrap()
+        );
+        assert_eq!(
+            value["catalogueIssues"],
+            serde_json::to_value(&seeded.catalogue_issues).unwrap()
+        );
+        let decoded: WorkspaceStatus = serde_json::from_value(value).unwrap();
+        assert_eq!(decoded.pending_transfers.len(), 1);
+        assert_eq!(decoded.catalogue_issues.len(), 1);
+        assert_eq!(decoded.pending_transfers, seeded.pending_transfers);
+        assert_eq!(decoded.catalogue_issues, seeded.catalogue_issues);
     }
 }
