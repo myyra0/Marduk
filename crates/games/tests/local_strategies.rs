@@ -1175,6 +1175,35 @@ fn kcd_duplicate_runtime_id_across_distinct_units_is_not_deduplicated() {
 }
 
 #[test]
+fn kcd_distinct_ids_in_one_folder_are_refused_across_root_and_wrapped_units() {
+    let v = steam(1771300, KCD2);
+    let root_manifest = &b"<kcd_mod><info><modid>combat_alpha</modid></info></kcd_mod>"[..];
+    let wrapped_manifest = &b"<kcd_mod><info><modid>combat_beta</modid></info></kcd_mod>"[..];
+    let base = [baseline(Root::Install, "Mods/mod_order.txt", None)];
+    for root_folder in ["Combat", "combat"] {
+        let root = [
+            member("mod.manifest", Some(root_manifest)),
+            member("Data/root.pak", None),
+        ];
+        let wrapped = [
+            member("Combat/mod.manifest", Some(wrapped_manifest)),
+            member("Combat/Data/wrapped.pak", None),
+        ];
+        assert_eq!(
+            kcd::plan(
+                context(&v, &base),
+                &[
+                    enabled(root_folder, &root),
+                    enabled("download-label", &wrapped)
+                ],
+                &[]
+            ),
+            Err(Refusal::Collision)
+        );
+    }
+}
+
+#[test]
 fn generated_order_refuses_a_baseline_from_another_view() {
     let v = steam(1771300, KCD2);
     let files = [

@@ -51,6 +51,7 @@ pub fn plan(
     let mut enabled_ids: Vec<String> = Vec::new();
     let mut managed: Vec<String> = Vec::new();
     let mut seen_enabled: Vec<String> = Vec::new();
+    let mut seen_folders: Vec<String> = Vec::new();
 
     for package in low_to_high {
         let roots = super::manifest_units(package, "mod.manifest");
@@ -84,6 +85,11 @@ pub fn plan(
                     return Err(Refusal::Collision);
                 }
                 seen_enabled.push(unit.id.clone());
+                let folder = unit.folder.to_lowercase();
+                if seen_folders.contains(&folder) {
+                    return Err(Refusal::Collision);
+                }
+                seen_folders.push(folder);
                 enabled_ids.push(unit.id.clone());
             }
             if !managed.iter().any(|id| id == &unit.id) {
