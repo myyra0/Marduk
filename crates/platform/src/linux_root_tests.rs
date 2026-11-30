@@ -214,3 +214,43 @@ fn existing_file_with_nocow_flag_is_unsupported_metadata_or_not_run() {
         })
     ));
 }
+
+#[test]
+fn deploy_target_reuses_the_existing_spelling() {
+    let directory = scratch();
+    let install = directory.path().join("game");
+    layout_at(&install);
+    fs::create_dir(install.join("Data/Textures")).expect("textures");
+    fs::write(install.join("Data/Textures/winner.dds"), b"vanilla").expect("vanilla");
+
+    let binding = bind_installation(&install, &LAYOUT).expect("bind installation");
+    let target = resolve_existing_parent(
+        &binding,
+        &RelativePath::parse("textures/WINNER.DDS").unwrap(),
+    )
+    .expect("resolve target");
+    assert_eq!(
+        target.public_path(),
+        install.join("Data/Textures/winner.dds")
+    );
+    assert_eq!(target.leaf(), "winner.dds");
+}
+
+#[test]
+fn deploy_target_refuses_two_case_aliases() {
+    let directory = scratch();
+    let install = directory.path().join("game");
+    layout_at(&install);
+    fs::create_dir(install.join("Data/Textures")).expect("Textures");
+    fs::create_dir(install.join("Data/textures")).expect("textures");
+
+    let binding = bind_installation(&install, &LAYOUT).expect("bind installation");
+    assert_eq!(
+        resolve_existing_parent(
+            &binding,
+            &RelativePath::parse("TEXTURES/winner.dds").unwrap()
+        )
+        .err(),
+        Some(RootError::AmbiguousName)
+    );
+}

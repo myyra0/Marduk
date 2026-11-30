@@ -23,6 +23,8 @@ use std::process::{Command, Stdio};
 
 use sha2::{Digest, Sha256};
 
+use marduk_core::root_identity::RootError;
+
 /// The wrapper this route is qualified against. It is resolved through `PATH`
 /// unless a proof lane names another program.
 pub const WRAPPER: &str = "bwrap";
@@ -247,7 +249,7 @@ pub fn prepare(plan: &ViewPlan) -> Result<Vec<ManifestEntry>, ViewError> {
     let mut manifest = Vec::new();
     let mut mod_links = std::collections::BTreeSet::new();
     for overlay in &plan.overlay {
-        let destination = join_relative(&data_view, &overlay.relative)?;
+        let (destination, relative) = resolve_shadow_spelling(&data_view, &overlay.relative)?;
         if let Some(parent) = destination.parent() {
             fs::create_dir_all(parent).map_err(|_| ViewError::Io)?;
         }
@@ -266,7 +268,7 @@ pub fn prepare(plan: &ViewPlan) -> Result<Vec<ManifestEntry>, ViewError> {
         })?;
         let linked = verify_linked(overlay, &destination)?;
         let mut key = data_prefix.as_bytes().to_vec();
-        key.extend_from_slice(overlay.relative.as_bytes());
+        key.extend_from_slice(relative.as_bytes());
         mod_links.insert(key.clone());
         let mut link = MOD_LINK_PREFIX.to_vec();
         link.extend_from_slice(&key);
@@ -576,6 +578,7 @@ fn overlaps(left: &Path, right: &Path) -> bool {
     left == right || left.starts_with(right) || right.starts_with(left)
 }
 
+#[cfg(test)]
 fn join_relative(root: &Path, relative: &str) -> Result<PathBuf, ViewError> {
     let mut path = root.to_path_buf();
     for component in relative.split('/') {
@@ -585,6 +588,42 @@ fn join_relative(root: &Path, relative: &str) -> Result<PathBuf, ViewError> {
         path.push(component);
     }
     Ok(path)
+}
+
+/// Resolve every existing component to the shadow's spelling and keep the
+/// planned spelling for a name the shadow does not contain.
+///
+/// The overlay names the archive spelling, which may differ in case from the
+/// vanilla file. Linking under the archive spelling would leave the vanilla
+/// name in place, so the game would read the wrong file. Each component uses
+/// the platform spelling rule; a missing component is a new name, so it and
+/// everything below it keep the planned spelling.
+fn resolve_shadow_spelling(root: &Path, relative: &str) -> Result<(PathBuf, String), ViewError> {
+    let mut path = root.to_path_buf();
+    let mut resolved = String::new();
+    for component in relative.split('/') {
+        if component.is_empty() || component == "." || component == ".." {
+            return Err(ViewError::InvalidPath);
+        }
+        let name = match crate::effects::resolve_existing_spelling(&path, component) {
+            Ok(existing) => existing
+                .file_name()
+                .and_then(|name| name.to_str())
+                .ok_or(ViewError::InvalidPath)?
+                .to_owned(),
+            Err(RootError::MissingParent) => component.to_owned(),
+            Err(RootError::AmbiguousName | RootError::OutsideBoundary) => {
+                return Err(ViewError::InvalidPath);
+            }
+            Err(_) => return Err(ViewError::Io),
+        };
+        if !resolved.is_empty() {
+            resolved.push('/');
+        }
+        resolved.push_str(&name);
+        path.push(&name);
+    }
+    Ok((path, resolved))
 }
 
 fn copy_tree(source: &Path, destination: &Path) -> Result<(), ViewError> {

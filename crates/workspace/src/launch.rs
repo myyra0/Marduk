@@ -983,7 +983,11 @@ fn resolve_executable(
             let Some(executable) = in_root_executable(definition) else {
                 return Err(WireError::new(Code::MissingPrerequisite));
             };
-            let path = locator.join(executable);
+            // Steam admission matches the marker case-insensitively, so the
+            // declared spelling may not be the name on disk. Resolve the one
+            // verified spelling and refuse missing or ambiguous names.
+            let path = marduk_platform::effects::resolve_existing_spelling(locator, executable)
+                .map_err(|_| WireError::new(Code::TargetUnavailable))?;
             let metadata = std::fs::symlink_metadata(&path)
                 .map_err(|_| WireError::new(Code::TargetUnavailable))?;
             let executable_bit = target == marduk_games::GameTarget::Native;

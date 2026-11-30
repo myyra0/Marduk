@@ -705,11 +705,11 @@ impl NativeEffects {
     }
 
     fn source_path(&self, mod_id: ModId, relative: &RelativePath) -> Result<PathBuf, DeployError> {
-        let mut path = self.library.join("mods").join(mod_id.get().to_string());
-        for component in relative.as_str().split('/') {
-            path = resolve_spelling(&path, component)?;
-        }
-        Ok(path)
+        let base = self.library.join("mods").join(mod_id.get().to_string());
+        effects::resolve_existing_spelling(&base, relative.as_str()).map_err(|error| match error {
+            RootError::AmbiguousName => DeployError::InvalidPath,
+            _ => DeployError::StalePlan,
+        })
     }
 
     fn resolved(
@@ -2933,38 +2933,6 @@ fn exchange_slots(
     }
 }
 
-/// Resolve one installed-payload component by its exact spelling, or by the
-/// unique case-insensitive match when the stored spelling differs.
-///
-/// The plan names the merged target spelling, which is not necessarily the
-/// spelling the installed payload was stored under. One revision therefore
-/// serves every profile and archive spelling of the same canonical target.
-/// Two case aliases are refused rather than resolved by directory order.
-fn resolve_spelling(directory: &Path, component: &str) -> Result<PathBuf, DeployError> {
-    let exact = directory.join(component);
-    match fs::symlink_metadata(&exact) {
-        Ok(_) => return Ok(exact),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-        Err(_) => return Err(DeployError::StalePlan),
-    }
-    let mut found = None;
-    for entry in fs::read_dir(directory).map_err(|_| DeployError::StalePlan)? {
-        let entry = entry.map_err(|_| DeployError::StalePlan)?;
-        let name = entry.file_name();
-        if name
-            .to_str()
-            .is_some_and(|name| name.eq_ignore_ascii_case(component))
-        {
-            if found.is_some() {
-                return Err(DeployError::InvalidPath);
-            }
-            found = Some(name);
-        }
-    }
-    let name = found.ok_or(DeployError::StalePlan)?;
-    Ok(directory.join(name))
-}
-
 fn artifact(path: &Path) -> Artifact {
     match fs::symlink_metadata(path) {
         Ok(metadata) if metadata.file_type().is_symlink() => {
@@ -3262,22 +3230,24 @@ mod tests {
         fs::create_dir(temp.path().join("textures")).unwrap();
         fs::write(temp.path().join("textures/winner.dds"), b"staged\n").unwrap();
 
-        let directory = resolve_spelling(temp.path(), "Textures").unwrap();
+        let directory = effects::resolve_existing_spelling(temp.path(), "Textures").unwrap();
         assert_eq!(directory, temp.path().join("textures"));
-        let source = resolve_spelling(&directory, "Winner.dds").unwrap();
+        let source = effects::resolve_existing_spelling(&directory, "Winner.dds").unwrap();
         assert_eq!(source, temp.path().join("textures/winner.dds"));
         assert_eq!(fs::read(&source).unwrap(), b"staged\n");
     }
 
     #[cfg(unix)]
     #[test]
-    fn source_component_prefers_the_exact_spelling() {
+    fn source_component_refuses_an_exact_spelling_beside_an_alias() {
         let temp = tempfile::tempdir().unwrap();
         fs::create_dir(temp.path().join("Textures")).unwrap();
         fs::create_dir(temp.path().join("textures")).unwrap();
 
-        let exact = resolve_spelling(temp.path(), "Textures").unwrap();
-        assert_eq!(exact, temp.path().join("Textures"));
+        assert_eq!(
+            effects::resolve_existing_spelling(temp.path(), "Textures").unwrap_err(),
+            RootError::AmbiguousName
+        );
     }
 
     #[cfg(unix)]
@@ -3288,8 +3258,19 @@ mod tests {
         fs::create_dir(temp.path().join("textures")).unwrap();
 
         assert_eq!(
-            resolve_spelling(temp.path(), "TEXTURES").unwrap_err(),
-            DeployError::InvalidPath
+            effects::resolve_existing_spelling(temp.path(), "TEXTURES").unwrap_err(),
+            RootError::AmbiguousName
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn source_component_refuses_a_missing_component() {
+        let temp = tempfile::tempdir().unwrap();
+
+        assert_eq!(
+            effects::resolve_existing_spelling(temp.path(), "textures/winner.dds").unwrap_err(),
+            RootError::MissingParent
         );
     }
 

@@ -447,3 +447,87 @@ fn managed_play_reviews_the_root_exe_and_passes_exact_argv_without_settings() {
     assert!(promote["planId"].is_string(), "{promote}");
     assert_eq!(promote["files"][0]["source"], "reframework/generated.txt");
 }
+
+#[test]
+fn managed_play_replaces_the_vanilla_spelling_for_a_mixed_case_winner() {
+    let temp = tempfile::tempdir().unwrap();
+    let app = temp.path().join("app");
+    let client = temp.path().join("Steam");
+    let root = client.join("steamapps/common/Resident Evil 4");
+    let log = temp.path().join("argv");
+    let mut workspace = Workspace::open(&app).unwrap();
+    let status = setup(&mut workspace, &client, &root);
+    let revision = import_records(
+        &mut workspace,
+        temp.path(),
+        &status,
+        &[Record::file(b"natives/Foo.dll", b"mod native")],
+    );
+    proton_fixture(&mut workspace, &client, temp.path(), &log);
+    put(&root.join("natives/foo.dll"), ORIGINAL_NATIVE);
+
+    let preview = support::expect_ok(send(
+        &mut workspace,
+        "launch_preview",
+        launch_args(&status, &revision),
+    ));
+    let id = preview["launchId"].as_str().unwrap();
+    ok(&mut workspace, "launch_apply", json!({ "launchId": id }));
+    let record = PrivateViewStore::open(&app)
+        .unwrap()
+        .get(id.parse().unwrap())
+        .unwrap()
+        .unwrap();
+    let view = record.view_root.unwrap().join("root");
+    assert_eq!(
+        fs::read(view.join("natives/foo.dll")).unwrap(),
+        b"mod native",
+        "the winner takes the vanilla spelling the game reads"
+    );
+    assert!(
+        !view.join("natives/Foo.dll").exists(),
+        "the archive spelling is not published as a second name"
+    );
+    assert_eq!(
+        fs::read(root.join("natives/foo.dll")).unwrap(),
+        ORIGINAL_NATIVE
+    );
+}
+
+#[test]
+fn managed_play_records_the_one_on_disk_executable_spelling() {
+    let temp = tempfile::tempdir().unwrap();
+    let app = temp.path().join("app");
+    let client = temp.path().join("Steam");
+    let root = client.join("steamapps/common/Resident Evil 4");
+    let log = temp.path().join("argv");
+    let mut workspace = Workspace::open(&app).unwrap();
+
+    put(&root.join("RE4.EXE"), ORIGINAL_EXE);
+    manifest(&client, RETAIL, root.file_name().unwrap().to_str().unwrap());
+    let picks = scan(&mut workspace, &client);
+    assert_eq!(picks.len(), 1);
+    let status = ok(&mut workspace, "setup", json!({ "selectionId": picks[0] }));
+    let revision = status["profile"]["revision"].clone();
+    proton_fixture(&mut workspace, &client, temp.path(), &log);
+
+    let preview = support::expect_ok(send(
+        &mut workspace,
+        "launch_preview",
+        launch_args(&status, &revision),
+    ));
+    let exe = root.join("RE4.EXE");
+    assert_eq!(
+        preview["executable"],
+        json!({ "kind": "game", "path": exe })
+    );
+    let id = preview["launchId"].as_str().unwrap();
+    ok(&mut workspace, "launch_apply", json!({ "launchId": id }));
+    let record = PrivateViewStore::open(&app)
+        .unwrap()
+        .get(id.parse().unwrap())
+        .unwrap()
+        .unwrap();
+    assert_eq!(record.executable, exe);
+    assert_eq!(record.working_directory, root);
+}

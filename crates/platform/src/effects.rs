@@ -121,6 +121,58 @@ pub fn directory_identity(path: &std::path::Path) -> Result<RootIdentity, RootEr
     crate::native::directory_identity(path)
 }
 
+/// Resolve `relative` beneath `root` using the spelling of each existing entry.
+///
+/// Each component must have exactly one case-insensitive match; that entry
+/// supplies the name even when the exact spelling also exists. No match reports
+/// `MissingParent`, and two entries that differ only by case report
+/// `AmbiguousName`. The function only resolves existing names and never creates
+/// one.
+pub fn resolve_existing_spelling(
+    root: &std::path::Path,
+    relative: &str,
+) -> Result<std::path::PathBuf, RootError> {
+    let mut path = root.to_path_buf();
+    for component in relative.split('/') {
+        if component.is_empty() || component == "." || component == ".." {
+            return Err(RootError::OutsideBoundary);
+        }
+        let Some(name) = existing_component(&path, component)? else {
+            return Err(RootError::MissingParent);
+        };
+        path.push(name);
+    }
+    Ok(path)
+}
+
+/// The single spelling of `component` in `directory`. `None` means no entry
+/// exists; two case-insensitive matches are ambiguous.
+fn existing_component(
+    directory: &std::path::Path,
+    component: &str,
+) -> Result<Option<std::ffi::OsString>, RootError> {
+    let entries = match std::fs::read_dir(directory) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(_) => return Err(RootError::TargetUnavailable),
+    };
+    let mut found = None;
+    for entry in entries {
+        let entry = entry.map_err(|_| RootError::TargetUnavailable)?;
+        let name = entry.file_name();
+        if name
+            .to_str()
+            .is_some_and(|name| name.eq_ignore_ascii_case(component))
+        {
+            if found.is_some() {
+                return Err(RootError::AmbiguousName);
+            }
+            found = Some(name);
+        }
+    }
+    Ok(found)
+}
+
 /// Open a verified directory handle. The handle pins the directory; callers use
 /// it for handle-relative effects.
 #[cfg(target_os = "linux")]
@@ -1439,5 +1491,56 @@ fn move_path_noreplace(from: &std::path::Path, to: &std::path::Path) -> io::Resu
         Err(io::Error::from_raw_os_error(
             unsafe { GetLastError() } as i32
         ))
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod spelling_tests {
+    use super::*;
+
+    #[test]
+    fn an_exact_spelling_beside_an_alias_is_ambiguous() {
+        let temp = tempfile::tempdir().unwrap();
+        std::fs::create_dir(temp.path().join("Textures")).unwrap();
+        std::fs::create_dir(temp.path().join("textures")).unwrap();
+
+        assert_eq!(
+            resolve_existing_spelling(temp.path(), "Textures").unwrap_err(),
+            RootError::AmbiguousName
+        );
+    }
+
+    #[test]
+    fn a_case_variant_resolves_to_the_stored_spelling() {
+        let temp = tempfile::tempdir().unwrap();
+        std::fs::create_dir(temp.path().join("Textures")).unwrap();
+        std::fs::write(temp.path().join("Textures/Winner.dds"), b"stored").unwrap();
+
+        assert_eq!(
+            resolve_existing_spelling(temp.path(), "textures/winner.dds").unwrap(),
+            temp.path().join("Textures/Winner.dds")
+        );
+    }
+
+    #[test]
+    fn a_missing_component_is_refused() {
+        let temp = tempfile::tempdir().unwrap();
+
+        assert_eq!(
+            resolve_existing_spelling(temp.path(), "textures/winner.dds").unwrap_err(),
+            RootError::MissingParent
+        );
+    }
+
+    #[test]
+    fn two_case_variants_are_ambiguous() {
+        let temp = tempfile::tempdir().unwrap();
+        std::fs::create_dir(temp.path().join("Textures")).unwrap();
+        std::fs::create_dir(temp.path().join("textures")).unwrap();
+
+        assert_eq!(
+            resolve_existing_spelling(temp.path(), "TEXTURES").unwrap_err(),
+            RootError::AmbiguousName
+        );
     }
 }
