@@ -28,6 +28,10 @@ const CATALOGUE_SOURCES: &[(&str, &str)] = &[
         "04-fromsoftware.json",
         include_str!("../../catalogue/04-fromsoftware.json"),
     ),
+    (
+        "05-unity.json",
+        include_str!("../../catalogue/05-unity.json"),
+    ),
 ];
 
 use std::sync::OnceLock;

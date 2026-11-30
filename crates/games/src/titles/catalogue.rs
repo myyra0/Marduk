@@ -10,7 +10,6 @@ use marduk_core::root_identity::{DataRoot, GameLayout, MarkerGroup, MarkerRoot};
 use serde::Deserialize;
 use serde_json::Value;
 
-use crate::definitions::GameKey;
 use crate::features::bethesda::{OrderSource, PluginText};
 use crate::features::openmw;
 use crate::saves::{BUNDLED_SAVE_PATH_DATA, SaveRoot};
@@ -146,7 +145,9 @@ pub(super) fn load_catalogue(sources: &[(&str, &str)]) -> Result<Box<[Title]>, S
         for title in document.titles {
             let title =
                 build_title(title, &mut interner).map_err(|error| format!("{source}: {error}"))?;
-            if !seen.insert(title.key()) {
+            // Built-in keys keep their reviewed spelling, but two keys that
+            // differ only by case are the same identity to a filesystem.
+            if !seen.insert(title.key().to_ascii_lowercase()) {
                 return Err(format!("{source}: duplicate title key `{}`", title.key()));
             }
             titles.push(title);
@@ -156,7 +157,7 @@ pub(super) fn load_catalogue(sources: &[(&str, &str)]) -> Result<Box<[Title]>, S
 }
 
 fn build_title(document: TitleDocument, interner: &mut Interner) -> Result<Title, String> {
-    if GameKey::parse(&document.key).is_err() {
+    if !valid_title_key(&document.key) {
         return Err(format!("key: invalid title key `{}`", document.key));
     }
     if document.display_name.trim().is_empty() {
@@ -634,6 +635,17 @@ fn build_installers(installers: Vec<String>) -> Result<Vec<InstallerKind>, Strin
             other => Err(format!("installers: unknown installer `{other}`")),
         })
         .collect()
+}
+
+/// A bundled key is the reviewed identity a client passes back, so it keeps
+/// its declared spelling. Local definition keys stay lowercase-only; this
+/// loader accepts the reviewed mixed-case built-in spellings without folding
+/// any lookup.
+fn valid_title_key(value: &str) -> bool {
+    !value.is_empty()
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-')
 }
 
 fn valid_relative(value: &str) -> bool {
