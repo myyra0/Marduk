@@ -1,0 +1,9 @@
+{
+  "name": "My Summer Car",
+  "id": "My_Summer_Car",
+  "preset": "data-only@1",
+  "folder": "My Summer Car",
+  "exe": "mysummercar.exe",
+  "data": "install",
+  "steam": 516750
+}

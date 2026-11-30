@@ -1,0 +1,9 @@
+{
+  "name": "Grim Dawn",
+  "id": "Grim_Dawn",
+  "preset": "plain-files@1",
+  "folder": "Grim Dawn",
+  "exe": "x64/Grim Dawn.exe",
+  "data": "mods",
+  "steam": 219990
+}

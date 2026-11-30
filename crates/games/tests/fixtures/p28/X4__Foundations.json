@@ -1,0 +1,9 @@
+{
+  "name": "X4: Foundations",
+  "id": "X4__Foundations",
+  "preset": "data-only@1",
+  "folder": "X4 Foundations",
+  "exe": "X4.exe",
+  "data": "extensions",
+  "steam": 392160
+}

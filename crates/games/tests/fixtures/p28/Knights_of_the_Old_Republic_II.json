@@ -1,0 +1,9 @@
+{
+  "name": "Star Wars: Knights of the Old Republic II",
+  "id": "Knights_of_the_Old_Republic_II",
+  "preset": "data-only@1",
+  "folder": "Knights of the Old Republic II",
+  "exe": "swkotor2.exe",
+  "data": "install",
+  "steam": 208580
+}

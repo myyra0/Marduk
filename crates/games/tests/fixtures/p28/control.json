@@ -1,0 +1,9 @@
+{
+  "name": "Control Ultimate Edition",
+  "id": "control",
+  "preset": "data-only@1",
+  "folder": "Control",
+  "exe": "Control.exe",
+  "data": "install",
+  "steam": 870780
+}

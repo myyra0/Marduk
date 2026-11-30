@@ -1,0 +1,9 @@
+{
+  "name": "Yu-Gi-Oh! Master Duel",
+  "id": "masterduel",
+  "preset": "data-only@1",
+  "folder": "Yu-Gi-Oh!  Master Duel",
+  "exe": "masterduel.exe",
+  "data": "install",
+  "steam": 1449850
+}

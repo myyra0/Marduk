@@ -1,0 +1,9 @@
+{
+  "name": "The Binding of Isaac: Rebirth",
+  "id": "thebindingofisaacrebirth",
+  "preset": "data-only@1",
+  "folder": "The Binding of Isaac Rebirth",
+  "exe": "isaac-ng.exe",
+  "data": "install",
+  "steam": 250900
+}

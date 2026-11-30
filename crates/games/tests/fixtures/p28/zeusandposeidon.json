@@ -1,0 +1,20 @@
+{
+  "name": "Zeus and Poseidon",
+  "id": "zeusandposeidon",
+  "preset": "plain-files@1",
+  "folder": "Zeus + Poseidon",
+  "exe": "Zeus.exe",
+  "data": "Adventures",
+  "saves": {
+    "kind": "game_relative",
+    "roots": [
+      {
+        "relative": "Save",
+        "extensions": [
+          "sav"
+        ]
+      }
+    ]
+  },
+  "steam": 566050
+}

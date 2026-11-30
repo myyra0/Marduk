@@ -1,0 +1,8 @@
+{
+  "name": "Tony Hawk's Underground 2",
+  "id": "thug2",
+  "preset": "plain-files@1",
+  "folder": "Tony Hawk's Underground 2",
+  "exe": "THUG2.exe",
+  "data": "Data"
+}

@@ -1,0 +1,12 @@
+{
+  "name": "Monster Hunter: World",
+  "id": "Monster_Hunter_World",
+  "preset": "plain-files@1",
+  "folder": "Monster Hunter World",
+  "exe": "MonsterHunterWorld.exe",
+  "data": "nativePC",
+  "steam": 582010,
+  "launch": {
+    "kind": "none"
+  }
+}

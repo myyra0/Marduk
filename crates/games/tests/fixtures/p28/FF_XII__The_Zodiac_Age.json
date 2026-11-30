@@ -1,0 +1,9 @@
+{
+  "name": "Final Fantasy XII: The Zodiac Age",
+  "id": "FF_XII__The_Zodiac_Age",
+  "preset": "data-only@1",
+  "folder": "FINAL FANTASY XII THE ZODIAC AGE",
+  "exe": "x64/FFXII_TZA.exe",
+  "data": "install",
+  "steam": 595520
+}

@@ -1,0 +1,8 @@
+{
+  "name": "Black & White 2",
+  "id": "BW2",
+  "preset": "data-only@1",
+  "folder": "Black & White 2",
+  "exe": "white.exe",
+  "data": "install"
+}

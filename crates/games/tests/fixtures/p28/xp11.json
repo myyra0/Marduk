@@ -1,0 +1,8 @@
+{
+  "name": "X-Plane 11",
+  "id": "xp11",
+  "preset": "plain-files@1",
+  "folder": "X-Plane 11",
+  "exe": "X-Plane.exe",
+  "data": "install"
+}

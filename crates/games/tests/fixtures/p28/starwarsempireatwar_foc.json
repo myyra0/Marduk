@@ -1,0 +1,12 @@
+{
+  "name": "Empire at War: Forces of Corruption",
+  "id": "starwarsempireatwar_foc",
+  "preset": "plain-files@1",
+  "folder": "Star Wars Empire at War",
+  "exe": "corruption/StarWarsG.exe",
+  "data": "corruption/Data",
+  "steam": 32470,
+  "launch": {
+    "kind": "none"
+  }
+}

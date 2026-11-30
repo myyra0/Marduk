@@ -1,0 +1,12 @@
+{
+  "name": "Bloons TD 6",
+  "id": "Bloons_TD6",
+  "preset": "plain-files@1",
+  "folder": "BloonsTD6",
+  "exe": "BloonsTD6.exe",
+  "data": "Mods",
+  "steam": 960090,
+  "launch": {
+    "kind": "none"
+  }
+}

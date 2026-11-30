@@ -1,0 +1,8 @@
+{
+  "name": "Need for Speed: High Stakes",
+  "id": "nfshs",
+  "preset": "plain-files@1",
+  "folder": "Need For Speed High Stakes",
+  "exe": "nfshs.exe",
+  "data": "install"
+}

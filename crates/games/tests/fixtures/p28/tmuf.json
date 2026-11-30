@@ -1,0 +1,12 @@
+{
+  "name": "Trackmania United Forever",
+  "id": "tmuf",
+  "preset": "plain-files@1",
+  "folder": "TrackMania United",
+  "exe": "TmForeverLauncher.exe",
+  "data": "GameData",
+  "steam": 7200,
+  "launch": {
+    "kind": "none"
+  }
+}

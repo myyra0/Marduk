@@ -1,0 +1,12 @@
+{
+  "name": "Schedule I",
+  "id": "Schedule_1",
+  "preset": "plain-files@1",
+  "folder": "Schedule I",
+  "exe": "Schedule I.exe",
+  "data": "Mods",
+  "steam": 3164500,
+  "launch": {
+    "kind": "none"
+  }
+}

@@ -1,0 +1,8 @@
+{
+  "name": "Black & White 2: Battle of the Gods",
+  "id": "BOTG",
+  "preset": "data-only@1",
+  "folder": "Black & White 2 - Battle of the Gods",
+  "exe": "BattleOfTheGods.exe",
+  "data": "install"
+}

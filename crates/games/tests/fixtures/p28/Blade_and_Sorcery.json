@@ -1,0 +1,9 @@
+{
+  "name": "Blade & Sorcery",
+  "id": "Blade_and_Sorcery",
+  "preset": "plain-files@1",
+  "folder": "Blade & Sorcery",
+  "exe": "BladeAndSorcery.exe",
+  "data": "BladeAndSorcery_Data/StreamingAssets/Mods",
+  "steam": 629730
+}

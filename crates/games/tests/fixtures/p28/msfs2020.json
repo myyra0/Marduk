@@ -1,0 +1,9 @@
+{
+  "name": "Microsoft Flight Simulator 2020",
+  "id": "msfs2020",
+  "preset": "data-only@1",
+  "folder": "MicrosoftFlightSimulator",
+  "exe": "FlightSimulator.exe",
+  "data": "install",
+  "steam": 1250410
+}

@@ -1,0 +1,9 @@
+{
+  "name": "Planet Zoo",
+  "id": "Planet_Zoo",
+  "preset": "plain-files@1",
+  "folder": "Planet Zoo",
+  "exe": "PlanetZoo.exe",
+  "data": "win64/ovldata",
+  "steam": 703080
+}

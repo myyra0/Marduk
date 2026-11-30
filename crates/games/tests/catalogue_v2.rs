@@ -21,7 +21,7 @@ fn bundled_catalogue_has_exactly_one_document_per_registered_id() {
         assert!(!document.as_object().unwrap().contains_key("deploy"));
         assert!(files.insert(id.to_owned()));
     }
-    assert_eq!(files.len(), 87);
+    assert_eq!(files.len(), 144);
     assert_eq!(
         files,
         registered_titles()
@@ -35,13 +35,24 @@ fn bundled_catalogue_has_exactly_one_document_per_registered_id() {
 fn steam_identity_is_retained_without_admitting_held_steam_releases() {
     let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("catalogue");
     let without_steam = [
+        "BOTG",
+        "BW2",
         "Voices_Of_The_Void",
         "daggerfall_unity",
         "falloutnc",
         "grandtheftautothetrilogy_gta3",
         "grandtheftautothetrilogy_sanandreas",
         "grandtheftautothetrilogy_vicecity",
+        "nfshs",
+        "stalkeranomaly",
+        "starsector",
+        "tdu",
+        "thps3",
+        "thps4",
+        "thug",
+        "thug2",
         "ttw",
+        "xp11",
     ];
     for title in registered_titles() {
         let id = title.key();

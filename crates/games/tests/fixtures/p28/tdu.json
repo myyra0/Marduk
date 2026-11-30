@@ -1,0 +1,8 @@
+{
+  "name": "Test Drive Unlimited",
+  "id": "tdu",
+  "preset": "data-only@1",
+  "folder": "Test Drive Unlimited",
+  "exe": "TestDriveUnlimited.exe",
+  "data": "install"
+}

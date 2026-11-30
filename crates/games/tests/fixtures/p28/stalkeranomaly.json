@@ -1,0 +1,8 @@
+{
+  "name": "STALKER Anomaly",
+  "id": "stalkeranomaly",
+  "preset": "data-only@1",
+  "folder": "Anomaly",
+  "exe": "AnomalyLauncher.exe",
+  "data": "install"
+}

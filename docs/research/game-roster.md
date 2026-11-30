@@ -240,6 +240,8 @@ addition to the primary `22380` identity in JSON.
 
 ## P28 — Standard/root definitions and standalone games (P3/P10/P18)
 
+[Catalogue oracle and blocked routes](p28-standard-catalogue.md) cover these 57 rows.
+
 ### Definition data and reviewed tool intents
 
 | Canonical key — title/edition | Legacy | MO2 | Store/runtime | Family | Status | Distinguishing evidence still needed |

@@ -1,0 +1,12 @@
+{
+  "name": "Metal Gear Solid 3: Snake Eater (Master Collection)",
+  "id": "metalgearsolid3mc",
+  "preset": "plain-files@1",
+  "folder": "MGS3",
+  "exe": "METAL GEAR SOLID3.exe",
+  "data": "install",
+  "steam": 2131650,
+  "launch": {
+    "kind": "none"
+  }
+}

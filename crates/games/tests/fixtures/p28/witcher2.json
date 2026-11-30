@@ -1,0 +1,12 @@
+{
+  "name": "The Witcher 2: Assassins of Kings",
+  "id": "witcher2",
+  "preset": "plain-files@1",
+  "folder": "the witcher 2",
+  "exe": "bin/witcher2.exe",
+  "data": "CookedPC",
+  "steam": 20920,
+  "launch": {
+    "kind": "none"
+  }
+}

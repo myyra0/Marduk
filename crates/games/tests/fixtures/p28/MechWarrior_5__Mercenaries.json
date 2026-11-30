@@ -1,0 +1,9 @@
+{
+  "name": "MechWarrior 5: Mercenaries",
+  "id": "MechWarrior_5__Mercenaries",
+  "preset": "data-only@1",
+  "folder": "MechWarrior 5 Mercenaries",
+  "exe": "MW5Mercs/Binaries/Win64/MechWarrior-Win64-Shipping.exe",
+  "data": "MW5Mercs/Mods",
+  "steam": 784080
+}

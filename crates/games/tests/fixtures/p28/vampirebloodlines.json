@@ -1,0 +1,9 @@
+{
+  "name": "Vampire: The Masquerade – Bloodlines",
+  "id": "vampirebloodlines",
+  "preset": "data-only@1",
+  "folder": "Vampire The Masquerade - Bloodlines",
+  "exe": "vampire.exe",
+  "data": "vampire",
+  "steam": 2600
+}

@@ -1,0 +1,12 @@
+{
+  "name": "Star Wars: Empire at War",
+  "id": "starwarsempireatwar_base",
+  "preset": "plain-files@1",
+  "folder": "Star Wars Empire at War",
+  "exe": "GameData/StarWarsG.exe",
+  "data": "GameData/Data",
+  "steam": 32470,
+  "launch": {
+    "kind": "none"
+  }
+}

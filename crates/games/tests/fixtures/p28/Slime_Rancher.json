@@ -1,0 +1,9 @@
+{
+  "name": "Slime Rancher",
+  "id": "Slime_Rancher",
+  "preset": "data-only@1",
+  "folder": "Slime Rancher",
+  "exe": "SlimeRancher.exe",
+  "data": "install",
+  "steam": 433340
+}

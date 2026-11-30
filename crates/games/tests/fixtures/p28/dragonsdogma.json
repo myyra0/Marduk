@@ -1,0 +1,9 @@
+{
+  "name": "Dragon's Dogma: Dark Arisen",
+  "id": "dragonsdogma",
+  "preset": "plain-files@1",
+  "folder": "DDDA",
+  "exe": "DDDA.exe",
+  "data": "nativePC",
+  "steam": 367500
+}

@@ -1,0 +1,9 @@
+{
+  "name": "Star Wars Outlaws",
+  "id": "Star_Wars__Outlaws",
+  "preset": "data-only@1",
+  "folder": "Star Wars Outlaws",
+  "exe": "Outlaws.exe",
+  "data": "install",
+  "steam": 2842040
+}

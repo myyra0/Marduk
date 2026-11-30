@@ -1,0 +1,20 @@
+{
+  "name": "Kerbal Space Program",
+  "id": "kerbalspaceprogram",
+  "preset": "plain-files@1",
+  "folder": "Kerbal Space Program",
+  "exe": "KSP_x64.exe",
+  "data": "GameData",
+  "saves": {
+    "kind": "game_relative",
+    "roots": [
+      {
+        "relative": "saves",
+        "extensions": [
+          "sfs"
+        ]
+      }
+    ]
+  },
+  "steam": 220200
+}

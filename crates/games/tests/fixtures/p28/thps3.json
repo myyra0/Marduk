@@ -1,0 +1,8 @@
+{
+  "name": "Tony Hawk's Pro Skater 3",
+  "id": "thps3",
+  "preset": "plain-files@1",
+  "folder": "Tony Hawk's Pro Skater 3",
+  "exe": "Skate3.exe",
+  "data": "Data"
+}

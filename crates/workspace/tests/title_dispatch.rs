@@ -776,6 +776,17 @@ fn canonical() {{ marduk_games::titles::registered_titles(); }}
         .is_empty(),
         "an identity exception must not exempt the whole file"
     );
+    assert_eq!(
+        scan(
+            "crates/platform/src/windows.rs",
+            "const METADATA_ACCESS: u32 = FILE_READ_ATTRIBUTES | FILE_READ_EA | READ_CONTROL;\n\
+             let mut control = 0u16;\n\
+             if game_key == \"control\" { route(); }",
+            &["control"],
+        ),
+        ["crates/platform/src/windows.rs:3: control"],
+        "ACL identifier exceptions must not exempt title dispatch"
+    );
 }
 
 fn collect(directory: &Path, tauri_root: bool, paths: &mut Vec<PathBuf>) {
@@ -1087,6 +1098,41 @@ fn allowed_identity(path: &str, line: &str, token: &str) -> bool {
         return line == format!("\"key\": {token},");
     }
     match (path, line, token) {
+        // The catalogue key `control` collides with unrelated ACL and char
+        // identifiers. Exempt these call sites, not the words or files.
+        (
+            "crates/platform/src/windows.rs",
+            "GetVolumeNameForVolumeMountPointW, OPEN_EXISTING, READ_CONTROL, ReOpenFile, SYNCHRONIZE,"
+            | "const METADATA_ACCESS: u32 = FILE_READ_ATTRIBUTES | FILE_READ_EA | READ_CONTROL;"
+            | "DIRECTORY_ACCESS | FILE_TRAVERSE | GENERIC_WRITE | READ_CONTROL | SYNCHRONIZE;"
+            | "let source = open_shared_path(source_text, READ_CONTROL | FILE_READ_ATTRIBUTES)"
+            | "READ_CONTROL | WRITE_DAC | FILE_READ_ATTRIBUTES,"
+            | "} | READ_CONTROL;"
+            | "open_shared_path(text, DIRECTORY_ACCESS | READ_CONTROL)",
+            "READ_CONTROL",
+        )
+        | (
+            "crates/platform/src/windows.rs",
+            "let mut control = 0u16;"
+            | "if unsafe { GetSecurityDescriptorControl(base, &mut control, &mut revision) } == 0"
+            | "|| control & SE_DACL_PROTECTED == 0",
+            "control",
+        )
+        | (
+            "crates/platform/src/windows.rs",
+            "let mut full_control = false;" | "full_control = true;" | "Ok(full_control)",
+            "full_control",
+        )
+        | (
+            "crates/storage/src/library.rs",
+            "|| name.chars().any(char::is_control)",
+            "is_control",
+        )
+        | (
+            "crates/storage/src/library.rs" | "crates/storage/src/profile_files.rs",
+            "if trimmed.is_empty() || trimmed.len() > 120 || trimmed.chars().any(char::is_control) {",
+            "is_control",
+        ) => true,
         (
             "crates/workspace/src/lib.rs",
             "use marduk_games::{DEFAULT_GAME_KEY, DeployCapability, GameTarget, LaunchCapability, Title};",

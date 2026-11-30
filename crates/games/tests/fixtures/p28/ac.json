@@ -1,0 +1,12 @@
+{
+  "name": "Assetto Corsa",
+  "id": "ac",
+  "preset": "plain-files@1",
+  "folder": "assettocorsa",
+  "exe": "AssettoCorsa.exe",
+  "data": "install",
+  "steam": 244210,
+  "launch": {
+    "kind": "none"
+  }
+}
