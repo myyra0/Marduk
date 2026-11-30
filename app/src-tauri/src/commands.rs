@@ -6,6 +6,7 @@ use marduk_workspace::{
     Code, Envelope, FileIndexRequest, FileIndexView, FileMapExport, FileMapExportRequest,
     FileMutationApplied, FileMutationApplyRequest, FileMutationPreview, FileMutationPreviewRequest,
     FilePreview, FilePreviewRequest,
+    CatalogueIssue,
     GameCapabilities,
     GroupApplyRequest, GroupPreview, GroupPreviewRequest, GroupPublished, InstallationScan,
     InstallerApply, InstallerClosed, InstallerOptionId, InstallerPreview, InstallerSession,
@@ -63,6 +64,7 @@ pub struct SelectionDto {
 pub struct WorkspaceStatusDto {
     #[serde(flatten)]
     pub status: WorkspaceStatus,
+    pub catalogue_issues: Vec<CatalogueIssue>,
     pub pending_transfers: Vec<PendingProfileTransfer>,
 }
 
@@ -310,7 +312,7 @@ pub fn register_game(
     selection_id: String,
     game_key: Option<String>,
     state: State<'_, DesktopState>,
-) -> Envelope<WorkspaceStatus> {
+) -> Envelope<WorkspaceStatusDto> {
     match game_key.as_deref() {
         Some(game_key) => {
             state.dispatch(Request::setup_from_selection_for(&selection_id, game_key))
@@ -358,7 +360,7 @@ pub fn list_installations(state: State<'_, DesktopState>) -> Envelope<Vec<Listed
 pub fn select_installation(
     installation_id: String,
     state: State<'_, DesktopState>,
-) -> Envelope<WorkspaceStatus> {
+) -> Envelope<WorkspaceStatusDto> {
     state.dispatch(Request::select_installation(&installation_id))
 }
 
@@ -1649,6 +1651,10 @@ pub fn game_play_apply(
 #[cfg(test)]
 #[path = "openmw_commands_tests.rs"]
 mod openmw_commands_tests;
+
+#[cfg(test)]
+#[path = "status_commands_tests.rs"]
+mod status_commands_tests;
 
 enum Picked {
     Path(PathBuf),
