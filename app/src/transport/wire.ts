@@ -336,6 +336,8 @@ export type WorkspaceStatus = {
   reconciliation: Reconciliation;
   /** User catalogue files the workspace refused at open; empty when clear. */
   catalogueIssues: CatalogueIssue[];
+  /** Durable Move receipts whose target committed and source is still pending. */
+  pendingTransfers: PendingProfileTransfer[];
 };
 
 /** One recorded launch a client may discard or clean up by id. */
@@ -1368,6 +1370,7 @@ export function parseWorkspaceStatus(value: unknown, field = 'status'): Workspac
     'unresolvedLaunches',
     'deployment',
     'reconciliation',
+    'pendingTransfers',
   ]) {
     if (!(key in status)) {
       throw new WireFormatError(`${field}.${key}: missing`);
@@ -1438,6 +1441,10 @@ export function parseWorkspaceStatus(value: unknown, field = 'status'): Workspac
       status.catalogueIssues === null || status.catalogueIssues === undefined
         ? []
         : parseCatalogueIssues(status.catalogueIssues, `${field}.catalogueIssues`),
+    pendingTransfers: list(status.pendingTransfers, `${field}.pendingTransfers`).map(
+      (entry, index) =>
+        parsePendingProfileTransfer(entry, `${field}.pendingTransfers[${index}]`),
+    ),
   };
 }
 

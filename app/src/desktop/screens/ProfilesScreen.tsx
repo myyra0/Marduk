@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 
 import { useWorkspace } from '../../data/WorkspaceProvider';
 import {
@@ -7,7 +7,11 @@ import {
   resolvedConflictsFor,
   type WorkspaceData,
 } from '../../data/model';
-import type { GroupPreview, ProfileTransferPreview } from '../../transport/wire';
+import type {
+  GroupPreview,
+  PendingProfileTransfer,
+  ProfileTransferPreview,
+} from '../../transport/wire';
 import { Modal } from '../../ui/Modal';
 
 export function ProfilesScreen({ data }: { data: WorkspaceData }) {
@@ -34,6 +38,11 @@ export function ProfilesScreen({ data }: { data: WorkspaceData }) {
     profileId: string;
     ownerName: string;
   } | null>(null);
+  const [receipts, setReceipts] = useState<PendingProfileTransfer[]>(
+    data.pendingTransfers,
+  );
+  const [finishing, setFinishing] = useState<string | null>(null);
+  const [transferRefusal, setTransferRefusal] = useState<string | null>(null);
   const previewRequest = useRef(0);
   const profile = activeProfile(data);
   const profileConflicts = profile === undefined ? [] : resolvedConflictsFor(data, profile);
@@ -49,6 +58,47 @@ export function ProfilesScreen({ data }: { data: WorkspaceData }) {
       const mod = data.library.find((candidate) => candidate.id === entry.modId);
       return sum + (mod?.files.length ?? 0);
     }, 0) ?? 0;
+
+  useEffect(() => {
+    setReceipts(data.pendingTransfers);
+  }, [data.pendingTransfers]);
+
+  function receiptKey(receipt: PendingProfileTransfer): string {
+    return `${receipt.sourceProfileId}:${receipt.sourceMemberId}:${receipt.targetProfileId}:${receipt.targetMemberId}`;
+  }
+
+  function profileLabel(profileId: string): string {
+    return data.profiles.find((entry) => entry.id === profileId)?.name ?? 'Unknown profile';
+  }
+
+  async function finishTransfer(receipt: PendingProfileTransfer) {
+    const apply = api.profileTransferApply;
+    if (apply === undefined || finishing !== null) {
+      return;
+    }
+    const key = receiptKey(receipt);
+    setFinishing(key);
+    setTransferRefusal(null);
+    try {
+      const outcome = await apply({ kind: 'finish', pending: receipt });
+      if (outcome.outcome === 'complete') {
+        toast('Finished transfer.');
+        await mutate(() => api.load());
+        return;
+      }
+      setReceipts((current) =>
+        current.map((row) => (receiptKey(row) === key ? outcome.pending : row)),
+      );
+    } catch (error) {
+      setTransferRefusal(
+        error instanceof Error
+          ? error.message
+          : 'The transfer could not be finished.',
+      );
+    } finally {
+      setFinishing(null);
+    }
+  }
 
   function openGrouping() {
     setGrouping(true);
@@ -350,6 +400,46 @@ export function ProfilesScreen({ data }: { data: WorkspaceData }) {
           </aside>
         )}
       </div>
+
+      {receipts.length > 0 && (
+        <section className="oc-box" aria-label="Pending transfers">
+          <h2>Pending transfers</h2>
+          <p className="caption">
+            The target profile has these mods. Finish removes them from the source
+            profile.
+          </p>
+          <ul className="stack" style={{ gap: 6, listStyle: 'none', padding: 0 }}>
+            {receipts.map((receipt) => {
+              const key = receiptKey(receipt);
+              return (
+                <li
+                  key={key}
+                  className="row"
+                  style={{ justifyContent: 'space-between', gap: 8 }}
+                >
+                  <span>
+                    {profileLabel(receipt.sourceProfileId)} →{' '}
+                    {profileLabel(receipt.targetProfileId)}
+                  </span>
+                  <button
+                    type="button"
+                    className="btn btn--sm"
+                    disabled={finishing !== null}
+                    onClick={() => void finishTransfer(receipt)}
+                  >
+                    {finishing === key ? 'Finishing…' : 'Finish transfer'}
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
+          {transferRefusal !== null && (
+            <p className="caption" role="alert">
+              {transferRefusal}
+            </p>
+          )}
+        </section>
+      )}
 
       {grouping && (
         <section className="oc-box" aria-label="New group">

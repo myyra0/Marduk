@@ -653,6 +653,7 @@ export function initialWorkspace(): WorkspaceData {
     pendingRecovery: null,
     unresolvedLaunches: [],
     catalogueIssues: [],
+    pendingTransfers: [],
     settings: { ...SETTINGS },
     lastDeployedAt: '2 days ago',
   };

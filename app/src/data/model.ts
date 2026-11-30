@@ -6,7 +6,12 @@
  * of the typed backend without touching a component.
  */
 
-import type { Availability, CatalogueIssue, GameCapabilities } from '../transport/wire';
+import type {
+  Availability,
+  CatalogueIssue,
+  GameCapabilities,
+  PendingProfileTransfer,
+} from '../transport/wire';
 
 export type ThemeName = 'dark' | 'light' | 'catppuccin' | 'dracula' | 'nord';
 export type AccentName = 'amber' | 'sage' | 'lavender' | 'coral' | 'blue';
@@ -253,6 +258,8 @@ export type WorkspaceData = {
   unresolvedLaunches: UnresolvedLaunch[];
   /** Refused user catalogue files, shown as a non-blocking warning. */
   catalogueIssues: CatalogueIssue[];
+  /** Durable Move receipts whose target committed and source is still pending. */
+  pendingTransfers: PendingProfileTransfer[];
   settings: Settings;
   lastDeployedAt: string | null;
 };

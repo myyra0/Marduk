@@ -16,6 +16,7 @@ use marduk_workspace::{
     ConfigCounts, ConfigError, ConfigProjectPreview, ExternalLaunchPreview,
     ExternalLaunchRequest, ExternalPlayError, ExternalProgram,
     external_program_identity,
+    PendingProfileTransfer,
     ReconfigurePreview, ReconfigureResult, RemovedProfile, Request, RestoreResult,
     SaveChangeApplied, SaveChangeApplyRequest,
     SaveChangePreview, SaveChangePreviewRequest, SaveEntriesRequest, SaveEntriesView,
@@ -53,6 +54,16 @@ pub struct DesktopState {
 pub struct SelectionDto {
     pub selection_id: String,
     pub label: String,
+}
+
+/// The desktop status projection. `WorkspaceStatus` is frozen, so the durable
+/// transfer receipts the Finish surface needs are carried beside it.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceStatusDto {
+    #[serde(flatten)]
+    pub status: WorkspaceStatus,
+    pub pending_transfers: Vec<PendingProfileTransfer>,
 }
 
 /// The desktop review destination. The renderer names one-use picker handles
@@ -309,7 +320,7 @@ pub fn register_game(
 }
 
 #[tauri::command(async)]
-pub fn status(state: State<'_, DesktopState>) -> Envelope<WorkspaceStatus> {
+pub fn status(state: State<'_, DesktopState>) -> Envelope<WorkspaceStatusDto> {
     state.dispatch(Request::status())
 }
 
@@ -1845,9 +1856,9 @@ mod tests {
     }
 
     #[test]
-    fn status_result_decodes_into_the_frozen_dto() {
+    fn status_result_decodes_into_the_desktop_dto_with_receipts() {
         let (_dir, state) = state();
-        let envelope: Envelope<WorkspaceStatus> =
+        let envelope: Envelope<WorkspaceStatusDto> =
             state.dispatch(Request::new(Op::Status, json!({})));
         let status = match envelope {
             Envelope::Ok { result } => result,
@@ -1855,10 +1866,13 @@ mod tests {
         };
         // Unconfigured, so no profile projection is offered and the reason is
         // typed instead of a seeded SQL profile.
-        assert!(status.profile.is_none());
-        assert!(status.active_profile_id.is_none());
-        assert!(status.profile_error.is_none());
-        assert!(status.installation.is_none());
+        assert!(status.status.profile.is_none());
+        assert!(status.status.active_profile_id.is_none());
+        assert!(status.status.profile_error.is_none());
+        assert!(status.status.installation.is_none());
+        assert!(status.pending_transfers.is_empty());
+        let wire = serde_json::to_value(Envelope::ok(status)).unwrap();
+        assert_eq!(wire["result"]["pendingTransfers"], json!([]));
     }
 
     #[test]

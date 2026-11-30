@@ -279,6 +279,7 @@ export function toDisplayState(
     pendingRecovery: pendingRecoveryFrom(status),
     unresolvedLaunches: status.unresolvedLaunches,
     catalogueIssues: status.catalogueIssues,
+    pendingTransfers: status.pendingTransfers,
     settings: DEFAULT_SETTINGS,
     lastDeployedAt: status.activeGenerationId,
   };

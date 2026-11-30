@@ -224,6 +224,33 @@ describe('Rust-generated wire fixtures', () => {
     expect(envelope.ok && envelope.result.pending?.retained[0].slot).toBe('stage');
   });
 
+  it('parses pending transfer receipts from status and refuses malformed ones', () => {
+    const receipt = {
+      sourceProfileId: '9007199254740995',
+      sourceMemberId: '9007199254740997',
+      sourceRevision:
+        '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
+      targetProfileId: '9007199254740996',
+      targetMemberId: '9007199254741001',
+      targetModId: '9007199254741003',
+    };
+    const withReceipt = draft(statusFixture, (value) => {
+      value.result.pendingTransfers = [receipt];
+    });
+    const envelope = parseEnvelope(withReceipt, parseWorkspaceStatus);
+    expect(envelope.ok && envelope.result.pendingTransfers).toEqual([receipt]);
+
+    const missing = draft(statusFixture, (value) => {
+      delete value.result.pendingTransfers;
+    });
+    expect(() => parseEnvelope(missing, parseWorkspaceStatus)).toThrow(WireFormatError);
+
+    const malformed = draft(statusFixture, (value) => {
+      value.result.pendingTransfers = [{ ...receipt, sourceRevision: 'short' }];
+    });
+    expect(() => parseEnvelope(malformed, parseWorkspaceStatus)).toThrow(WireFormatError);
+  });
+
   it('parses the bare progress channel payload', () => {
     expect(progressFixture).toEqual({
       operationId: '9223372036854775801',
