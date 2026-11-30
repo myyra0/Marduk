@@ -281,18 +281,6 @@ pub struct TitlePolicy {
     pub ordinal_paks: bool,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct InstallPolicy {
-    pub project: &'static str,
-    pub pak_root: Option<&'static str>,
-    pub blueprint_root: Option<&'static str>,
-    pub mods_root: Option<&'static str>,
-    pub config_files: &'static [&'static str],
-    pub user_roots: UserRootPolicy,
-    pub ordinal_paks: bool,
-    pub loader_marker: &'static str,
-}
-
 fn same_ascii(left: &str, right: &str) -> bool {
     left.eq_ignore_ascii_case(right)
 }
@@ -870,7 +858,7 @@ pub fn user_root_candidates(
 }
 
 fn config_destination(
-    policy: &InstallPolicy,
+    policy: &TitlePolicy,
     roots: &InstallRoots,
     relative: &str,
 ) -> Result<(PlanRoot, PathBuf), Refusal> {
@@ -902,7 +890,7 @@ fn is_unit_claim(role: MemberRole) -> bool {
 
 /// The loader marker is declared relative to the outer install while planner
 /// destinations are project-rooted; compare the tails.
-fn marker_tail(policy: &InstallPolicy) -> &str {
+fn marker_tail(policy: &TitlePolicy) -> &str {
     let components = policy.project.split('/').count();
     policy
         .loader_marker
@@ -922,7 +910,7 @@ fn relative_matches(relative: &Path, tail: &str) -> bool {
     matches && components.next().is_none()
 }
 
-fn is_marker_destination(policy: &InstallPolicy, project: &Path, destination: &Path) -> bool {
+fn is_marker_destination(policy: &TitlePolicy, project: &Path, destination: &Path) -> bool {
     let tail = marker_tail(policy);
     if tail.is_empty() {
         return false;
@@ -955,10 +943,10 @@ fn claim_destination(
 }
 
 pub fn plan_install(
-    policy: &InstallPolicy,
+    policy: &TitlePolicy,
     roots: &InstallRoots,
     packages: &[ClassifiedPackage],
-    loader: Option<&LoaderReadiness>,
+    loader: Option<&LoaderEvidence>,
 ) -> Result<InstallPlan, Refusal> {
     let project = anchor(roots.project.as_ref(), Refusal::MissingProject)?.clone();
     let mut files: Vec<PlannedFile> = Vec::new();
@@ -1004,10 +992,8 @@ pub fn plan_install(
             }
             PackageIntent::Blueprint => {
                 let blueprint_root = policy.blueprint_root.ok_or(Refusal::NoBlueprintRoot)?;
-                let ready = loader.ok_or(Refusal::MissingBlueprint)?;
-                if !ready.blueprint {
-                    return Err(Refusal::BlueprintNotEnabled);
-                }
+                let evidence = loader.ok_or(Refusal::MissingBlueprint)?;
+                gate_loader(policy, LoaderIntent::Blueprint, Some(evidence))?;
                 require_matching_actor(package)?;
                 for member in &package.members {
                     if !matches!(

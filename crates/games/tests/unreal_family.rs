@@ -769,30 +769,12 @@ fn user_roots_refuse_missing_anchors_and_unaccounted_placeholders() {
     assert_eq!(stalker.saves, None);
 }
 
-fn install_policy(title: &TitlePolicy) -> InstallPolicy {
-    InstallPolicy {
-        project: title.project,
-        pak_root: title.pak_root,
-        blueprint_root: title.blueprint_root,
-        mods_root: title.mods_root,
-        config_files: title.config_files,
-        user_roots: title.user_roots,
-        ordinal_paks: title.ordinal_paks,
-        loader_marker: title.loader_marker,
-    }
-}
-
 #[test]
 fn plan_preserves_low_to_high_packages_and_authored_pak_names() {
     let low = package(&REBIRTH, &["Content/Paks/~mods/Zeta_P.pak"]);
     let high = package(&REBIRTH, &["Content/Paks/~mods/Alpha_P.pak"]);
-    let plan = plan_install(
-        &install_policy(&REBIRTH),
-        &roots(),
-        &[low.clone(), high.clone()],
-        None,
-    )
-    .expect("distinct pak names");
+    let plan = plan_install(&REBIRTH, &roots(), &[low.clone(), high.clone()], None)
+        .expect("distinct pak names");
     assert_eq!(
         plan.files,
         vec![
@@ -813,8 +795,10 @@ fn plan_preserves_low_to_high_packages_and_authored_pak_names() {
         ]
     );
 
-    let mut ordinal = install_policy(&REBIRTH);
-    ordinal.ordinal_paks = true;
+    let ordinal = TitlePolicy {
+        ordinal_paks: true,
+        ..REBIRTH
+    };
     let plan = plan_install(&ordinal, &roots(), &[low, high], None).expect("opted-in ordering");
     assert_eq!(
         plan.files
@@ -832,13 +816,14 @@ fn plan_preserves_low_to_high_packages_and_authored_pak_names() {
 fn duplicate_pak_names_refuse_without_a_ranked_route() {
     let one = package(&REBIRTH, &["Content/Paks/~mods/Skin.pak"]);
     let two = package(&OBLIVION, &["Content/Paks/~mods/Skin.pak"]);
-    let normal = install_policy(&REBIRTH);
     assert_eq!(
-        plan_install(&normal, &roots(), &[one.clone(), two.clone()], None),
+        plan_install(&REBIRTH, &roots(), &[one.clone(), two.clone()], None),
         Err(Refusal::AmbiguousDestination)
     );
-    let mut ordinal = install_policy(&REBIRTH);
-    ordinal.ordinal_paks = true;
+    let ordinal = TitlePolicy {
+        ordinal_paks: true,
+        ..REBIRTH
+    };
     let plan = plan_install(&ordinal, &roots(), &[one, two], None).expect("ranked routes");
     assert_ne!(plan.files[0].destination, plan.files[1].destination);
 }
@@ -854,7 +839,7 @@ fn pak_signatures_and_iostore_companions_plan_as_whole_units() {
             "Content/Paks/~mods/Pack.ucas",
         ],
     );
-    let plan = plan_install(&install_policy(&PALWORLD), &roots(), &[got], None).expect("pak units");
+    let plan = plan_install(&PALWORLD, &roots(), &[got], None).expect("pak units");
     assert_eq!(
         plan.files
             .iter()
@@ -899,13 +884,9 @@ fn blueprint_and_ue4ss_packages_take_their_selected_roots_not_tilde_mods_or_bina
     });
     let readiness = gate_loader(&HOGWARTS, LoaderIntent::Blueprint, Some(&loader))
         .expect("ready blueprint loader");
-    let plan = plan_install(
-        &install_policy(&HOGWARTS),
-        &roots(),
-        &[blueprint, script],
-        Some(&readiness),
-    )
-    .expect("blueprint and script routes");
+    assert!(readiness.blueprint);
+    let plan = plan_install(&HOGWARTS, &roots(), &[blueprint, script], Some(&loader))
+        .expect("blueprint and script routes");
     assert_eq!(
         plan.files
             .iter()
@@ -955,8 +936,7 @@ fn flat_ue4ss_root_is_title_policy_not_a_second_default() {
             project: Some(format!("/library/Game/GameProject/{}", policy.project).into()),
             ..roots()
         };
-        let plan = plan_install(&install_policy(policy), &project_roots, &[package], None)
-            .expect("flat mod root");
+        let plan = plan_install(policy, &project_roots, &[package], None).expect("flat mod root");
         assert_eq!(
             plan.files[0].destination,
             Path::new(&format!(
@@ -969,8 +949,7 @@ fn flat_ue4ss_root_is_title_policy_not_a_second_default() {
 #[test]
 fn config_packages_use_the_declared_user_root_compiled_or_local() {
     let rebirth = package(&REBIRTH, &["Engine.ini"]);
-    let plan = plan_install(&install_policy(&REBIRTH), &roots(), &[rebirth], None)
-        .expect("documents config");
+    let plan = plan_install(&REBIRTH, &roots(), &[rebirth], None).expect("documents config");
     assert_eq!(
         plan.files,
         vec![PlannedFile {
@@ -983,8 +962,7 @@ fn config_packages_use_the_declared_user_root_compiled_or_local() {
     );
 
     let pal = package(&PALWORLD, &["GameUserSettings.ini"]);
-    let plan =
-        plan_install(&install_policy(&PALWORLD), &roots(), &[pal], None).expect("local config");
+    let plan = plan_install(&PALWORLD, &roots(), &[pal], None).expect("local config");
     assert_eq!(
         plan.files[0].destination,
         Path::new("/home/player/LocalAppData/Pal/Saved/Config/Windows/GameUserSettings.ini")
@@ -999,7 +977,7 @@ fn blueprint_without_a_selected_root_refuses_instead_of_guessing_tilde_mods() {
         &["Content/Paks/LogicMods/HideArmor_P/HideArmor_P.pak"],
     );
     assert_eq!(
-        plan_install(&install_policy(&STALKER), &roots(), &[blueprint], None),
+        plan_install(&STALKER, &roots(), &[blueprint], None),
         Err(Refusal::NoBlueprintRoot)
     );
 }
@@ -1016,7 +994,7 @@ fn pak_policy_without_a_declared_root_refuses_instead_of_a_universal_tilde_mods(
         Some(member("Content/Paks/Anywhere/Foo.pak", MemberRole::Pak))
     );
     assert_eq!(
-        plan_install(&install_policy(&bare), &roots(), &[pak], None),
+        plan_install(&bare, &roots(), &[pak], None),
         Err(Refusal::NoPakRoot)
     );
 }
@@ -1031,7 +1009,7 @@ fn loader_bootstrap_and_key_material_never_enter_an_install_plan() {
         ],
     );
     assert_eq!(
-        plan_install(&install_policy(&PALWORLD), &roots(), &[loader], None),
+        plan_install(&PALWORLD, &roots(), &[loader], None),
         Err(Refusal::LoaderMarkerInPlan)
     );
     assert_eq!(
@@ -1040,14 +1018,15 @@ fn loader_bootstrap_and_key_material_never_enter_an_install_plan() {
     );
 }
 
-fn blueprint_readiness(policy: &TitlePolicy) -> LoaderReadiness {
+fn blueprint_loader(policy: &TitlePolicy) -> LoaderEvidence {
     let mut loader = evidence(policy);
     loader.blueprint = Some(BlueprintEvidence {
         enabled: true,
         actor_matches: true,
         nested: false,
     });
-    gate_loader(policy, LoaderIntent::Blueprint, Some(&loader)).expect("ready blueprint loader")
+    gate_loader(policy, LoaderIntent::Blueprint, Some(&loader)).expect("ready blueprint loader");
+    loader
 }
 
 #[test]
@@ -1065,8 +1044,7 @@ fn complete_same_stem_pak_iostore_sets_plan_as_one_unit() {
     assert_eq!(got.units.len(), 1);
     assert_eq!(got.units[0].files.len(), 4);
 
-    let plan =
-        plan_install(&install_policy(&REBIRTH), &roots(), &[got], None).expect("complete pak set");
+    let plan = plan_install(&REBIRTH, &roots(), &[got], None).expect("complete pak set");
     assert_eq!(
         plan.files
             .iter()
@@ -1116,14 +1094,8 @@ fn signed_logic_pak_is_a_unit_not_an_orphan_signature() {
         ]
     );
 
-    let readiness = blueprint_readiness(&HOGWARTS);
-    let plan = plan_install(
-        &install_policy(&HOGWARTS),
-        &roots(),
-        &[got],
-        Some(&readiness),
-    )
-    .expect("signed logic pak");
+    let loader = blueprint_loader(&HOGWARTS);
+    let plan = plan_install(&HOGWARTS, &roots(), &[got], Some(&loader)).expect("signed logic pak");
     assert_eq!(
         plan.files
             .iter()
@@ -1207,12 +1179,7 @@ fn blueprint_planning_requires_readiness_and_matching_actor() {
         ],
     );
     assert_eq!(
-        plan_install(
-            &install_policy(&HOGWARTS),
-            &roots(),
-            &[blueprint.clone()],
-            None
-        ),
+        plan_install(&HOGWARTS, &roots(), &[blueprint.clone()], None),
         Err(Refusal::MissingBlueprint)
     );
 
@@ -1223,24 +1190,40 @@ fn blueprint_planning_requires_readiness_and_matching_actor() {
             "Content/Paks/LogicMods/Other/Other.umap",
         ],
     );
-    let readiness = blueprint_readiness(&HOGWARTS);
+    let loader = blueprint_loader(&HOGWARTS);
     assert_eq!(
-        plan_install(
-            &install_policy(&HOGWARTS),
-            &roots(),
-            &[mismatched],
-            Some(&readiness)
-        ),
+        plan_install(&HOGWARTS, &roots(), &[mismatched], Some(&loader)),
         Err(Refusal::BlueprintMismatch)
     );
 
-    plan_install(
-        &install_policy(&HOGWARTS),
-        &roots(),
-        &[blueprint],
-        Some(&readiness),
-    )
-    .expect("ready blueprint package");
+    plan_install(&HOGWARTS, &roots(), &[blueprint], Some(&loader))
+        .expect("ready blueprint package");
+}
+
+#[test]
+fn rebirth_loader_evidence_does_not_authorize_a_hogwarts_blueprint_plan() {
+    let blueprint = package(
+        &HOGWARTS,
+        &[
+            "Content/Paks/LogicMods/HideArmor_P/HideArmor_P.pak",
+            "Content/Paks/LogicMods/HideArmor_P/Content/Paks/HideArmor_P.umap",
+        ],
+    );
+    assert_eq!(blueprint.intent, PackageIntent::Blueprint);
+
+    let mut rebirth = blueprint_loader(&REBIRTH);
+    assert_eq!(
+        plan_install(&HOGWARTS, &roots(), &[blueprint.clone()], Some(&rebirth)),
+        Err(Refusal::UnknownRelease)
+    );
+
+    // Same loader release as the title, but the binary revision of another
+    // variant, is still foreign evidence.
+    rebirth.release = HOGWARTS_LOADER.release;
+    assert_eq!(
+        plan_install(&HOGWARTS, &roots(), &[blueprint], Some(&rebirth)),
+        Err(Refusal::WrongRevision)
+    );
 }
 
 #[test]
@@ -1256,8 +1239,7 @@ fn wrapped_packages_route_without_the_archive_prefix() {
     assert_eq!(pak.root, Some(wrapper.clone()));
     assert_eq!(pak.units[0].directory, Some(rel("Content/Paks/~mods")));
 
-    let plan = plan_install(&install_policy(&PALWORLD), &roots(), &[pak], None)
-        .expect("wrapped pak route");
+    let plan = plan_install(&PALWORLD, &roots(), &[pak], None).expect("wrapped pak route");
     assert_eq!(
         plan.files,
         vec![PlannedFile {
@@ -1316,26 +1298,23 @@ fn planning_refuses_shared_controls_and_the_loader_marker() {
         ],
     );
     assert_eq!(
-        plan_install(&install_policy(&PALWORLD), &roots(), &[controlled], None),
+        plan_install(&PALWORLD, &roots(), &[controlled], None),
         Err(Refusal::SharedControl)
     );
 
     let marker = package(&HOGWARTS, &["Binaries/Win64/Mods/mods.txt"]);
-    let readiness = blueprint_readiness(&HOGWARTS);
+    let loader = blueprint_loader(&HOGWARTS);
     assert_eq!(
-        plan_install(
-            &install_policy(&HOGWARTS),
-            &roots(),
-            &[marker],
-            Some(&readiness)
-        ),
+        plan_install(&HOGWARTS, &roots(), &[marker], Some(&loader)),
         Err(Refusal::SharedControl)
     );
 
     // A literal loader-marker destination is refused even when the member is
     // otherwise an installable loose file.
-    let mut redefined = install_policy(&PALWORLD);
-    redefined.loader_marker = "Pal/Binaries/Win64/ue4ss/Mods/MyMod/Scripts/main.lua";
+    let redefined = TitlePolicy {
+        loader_marker: "Pal/Binaries/Win64/ue4ss/Mods/MyMod/Scripts/main.lua",
+        ..PALWORLD
+    };
     let script = package(&PALWORLD, &["MyMod/Scripts/main.lua"]);
     assert_eq!(
         plan_install(&redefined, &roots(), &[script], None),
@@ -1357,8 +1336,7 @@ fn later_loose_claims_win_and_pak_collisions_refuse() {
         &[rel("PackHigh/Shared/Scripts/main.lua")],
     )
     .expect("high package");
-    let plan = plan_install(&install_policy(&PALWORLD), &roots(), &[low, high], None)
-        .expect("loose priority");
+    let plan = plan_install(&PALWORLD, &roots(), &[low, high], None).expect("loose priority");
     assert_eq!(plan.files.len(), 1);
     assert_eq!(plan.files[0].package, 1);
     assert_eq!(
@@ -1378,7 +1356,7 @@ fn later_loose_claims_win_and_pak_collisions_refuse() {
         ],
     );
     assert_eq!(
-        plan_install(&install_policy(&PALWORLD), &roots(), &[flattened], None),
+        plan_install(&PALWORLD, &roots(), &[flattened], None),
         Err(Refusal::AmbiguousDestination)
     );
 }
@@ -1388,7 +1366,7 @@ fn classified_key_package_reaching_the_planner_is_refused() {
     let key = package(&PALWORLD, &["Crypto.json"]);
     assert_eq!(key.intent, PackageIntent::Key);
     assert_eq!(
-        plan_install(&install_policy(&PALWORLD), &roots(), &[key], None),
+        plan_install(&PALWORLD, &roots(), &[key], None),
         Err(Refusal::KeyDestination)
     );
 }
