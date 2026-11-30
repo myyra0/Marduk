@@ -7,3 +7,4 @@ pub mod openmw;
 pub mod plugins_txt;
 pub mod re_engine;
 pub mod unity_bepinex;
+pub mod unreal;
