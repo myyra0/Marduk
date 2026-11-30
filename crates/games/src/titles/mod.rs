@@ -1,5 +1,6 @@
 //! Built-in title registry. Local definition documents have a separate registry.
 
+pub mod bethesda;
 pub(crate) mod morrowind_openmw;
 pub(crate) mod skyrim_se;
 

@@ -29,6 +29,8 @@ Legacy loader explicitly excludes `BepInExBase`, `BethesdaBase`, `SimsBase`, bot
 
 ## P20 — Bethesda/Gamebryo (P11)
 
+[Catalogue oracle evidence and blockers](p20-bethesda-catalogue.md) cover all 17 base rows and their store/edition variants.
+
 ### Classic assets and conversions
 
 | Canonical key — title/edition | Legacy | MO2 | Store/runtime | Family | Status | Distinguishing evidence still needed |
