@@ -22,7 +22,9 @@ Progress and rulings only. Proof lives in the frozen tests, contracts and
 
 | P13 — RE Engine family | Accepted (`237b2e2`) | Research in `docs/research/game-family-re-engine.md`; package routing, edition/DLC/build gates, RT/TEX remap, loose/pak order, natives invalidation, loader readiness, user roots; 13 witnesses. No byte-level PAK/TEX wiring. |
 
-## P14–P18 (Stage 5) — remaining family features
+| P14 — FromSoftware family | Accepted (`56f78ce`) | Research in `docs/research/game-family-fromsoftware.md`; member/DLL routing, per-title policy, variant gates, installer-scoped loader readiness, regulation merge, account roots, capture; 20 witnesses. Pure policy only. |
+
+## P15–P18 (Stage 5) — remaining family features
 
 Generic layer complete. Next, research and implement family feature modules in
 order, each with a `docs/research/` record from legacy + web and an
