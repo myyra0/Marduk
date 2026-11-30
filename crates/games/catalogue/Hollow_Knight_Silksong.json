@@ -1,0 +1,8 @@
+{
+  "name": "Hollow Knight: Silksong",
+  "id": "Hollow_Knight_Silksong",
+  "preset": "unity-bepinex@1",
+  "folder": "Hollow Knight Silksong",
+  "exe": "Hollow Knight Silksong.exe",
+  "steam": 1030300
+}

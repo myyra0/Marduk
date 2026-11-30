@@ -1,0 +1,19 @@
+{
+  "name": "Skyrim VR",
+  "id": "skyrimvr",
+  "preset": "bethesda-modern@1",
+  "folder": "SkyrimVR",
+  "exe": "SkyrimVR.exe",
+  "saves": {
+    "kind": "documents",
+    "roots": [
+      {"relative": "My Games/Skyrim VR/Saves", "extensions": ["ess"]}
+    ]
+  },
+  "steam": 611670,
+  "settings": {"kind": "ini", "names": ["SkyrimVR.ini", "SkyrimPrefs.ini"], "directory": "Skyrim VR"},
+  "markers": [
+    {"root": "install", "any_of": ["SkyrimVR.exe"]},
+    {"root": "data", "any_of": ["SkyrimVR.esm"]}
+  ]
+}

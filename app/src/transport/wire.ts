@@ -157,10 +157,14 @@ export type GameArchiveKind = (typeof GAME_ARCHIVE_KINDS)[number];
 export const GAME_CATALOG_AVAILABILITIES = ['not_evaluated'] as const;
 export type GameCatalogAvailability = (typeof GAME_CATALOG_AVAILABILITIES)[number];
 
+export const GAME_CATALOG_SOURCES = ['builtin', 'user'] as const;
+export type GameCatalogSource = (typeof GAME_CATALOG_SOURCES)[number];
+
 /** Declared capabilities only; no installation, path or write authority. */
 export type GameCapabilities = {
   key: string;
   displayName: string;
+  source: GameCatalogSource;
   deploy: GameDeployKind;
   launch: GameLaunchKind;
   plugin: GamePluginKind;
@@ -173,6 +177,7 @@ export type GameCapabilities = {
 const GAME_CAPABILITY_FIELDS = [
   'key',
   'displayName',
+  'source',
   'deploy',
   'launch',
   'plugin',
@@ -195,6 +200,7 @@ export function parseGameCapabilities(value: unknown, field = 'game'): GameCapab
   return {
     key: text(game.key, `${field}.key`),
     displayName: text(game.displayName, `${field}.displayName`),
+    source: oneOf(game.source, GAME_CATALOG_SOURCES, `${field}.source`),
     deploy: oneOf(game.deploy, GAME_DEPLOY_KINDS, `${field}.deploy`),
     launch: oneOf(game.launch, GAME_LAUNCH_KINDS, `${field}.launch`),
     plugin: oneOf(game.plugin, GAME_PLUGIN_KINDS, `${field}.plugin`),

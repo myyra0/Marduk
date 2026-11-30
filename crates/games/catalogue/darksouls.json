@@ -1,0 +1,8 @@
+{
+  "name": "Dark Souls: Prepare to Die Edition",
+  "id": "darksouls",
+  "preset": "fromsoftware@1",
+  "folder": "Dark Souls Prepare to Die Edition",
+  "exe": "DATA/DARKSOULS.exe",
+  "steam": 211420
+}

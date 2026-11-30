@@ -1,0 +1,8 @@
+{
+  "name": "Morrowind (OpenMW)",
+  "id": "morrowind_openmw",
+  "preset": "openmw@1",
+  "folder": "Morrowind",
+  "exe": "Morrowind.exe",
+  "steam": 22320
+}

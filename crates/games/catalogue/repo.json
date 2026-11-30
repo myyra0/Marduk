@@ -1,0 +1,8 @@
+{
+  "name": "R.E.P.O.",
+  "id": "repo",
+  "preset": "unity-bepinex@1",
+  "folder": "REPO",
+  "exe": "REPO.exe",
+  "steam": 3241660
+}

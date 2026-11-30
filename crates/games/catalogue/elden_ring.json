@@ -1,0 +1,9 @@
+{
+  "name": "Elden Ring",
+  "id": "elden_ring",
+  "preset": "fromsoftware@1",
+  "folder": "ELDEN RING",
+  "exe": "Game/eldenring.exe",
+  "steam": 1245620,
+  "launch": {"kind": "none"}
+}

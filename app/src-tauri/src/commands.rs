@@ -34,6 +34,7 @@ use tauri_plugin_dialog::{DialogExt, FilePath};
 /// `marduk_workspace::app_data_root()`; no client input can change it.
 pub struct DesktopState {
     app_data: PathBuf,
+    games: std::sync::OnceLock<Vec<GameCapabilities>>,
     /// The bundled USVFS runtime directory, resolved from the packaged
     /// resources. `None` on a platform without the Windows route.
     usvfs_artifacts: Option<PathBuf>,
@@ -73,6 +74,7 @@ impl DesktopState {
     pub fn new(app_data: PathBuf, usvfs_artifacts: Option<PathBuf>) -> Self {
         Self {
             app_data,
+            games: std::sync::OnceLock::new(),
             usvfs_artifacts,
             workspace: Mutex::new(None),
             support_export_destination: Mutex::new(None),
@@ -312,10 +314,15 @@ pub fn status(state: State<'_, DesktopState>) -> Envelope<WorkspaceStatus> {
 }
 
 /// The declared catalogue. It takes no arguments and needs no installation or
-/// workspace root: no selection is read and nothing is written.
+/// selection. This read does not open the workspace.
 #[tauri::command(async)]
-pub fn games() -> Envelope<Vec<GameCapabilities>> {
-    Envelope::ok(marduk_workspace::game_catalog())
+pub fn games(state: State<'_, DesktopState>) -> Envelope<Vec<GameCapabilities>> {
+    Envelope::ok(
+        state
+            .games
+            .get_or_init(|| marduk_workspace::game_catalog_at(&state.app_data))
+            .clone(),
+    )
 }
 
 /// Read Steam's observations and mint one-use handles for the candidates.

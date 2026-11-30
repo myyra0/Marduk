@@ -1,0 +1,8 @@
+{
+  "name": "Resident Evil Requiem",
+  "id": "resident_evil_requiem",
+  "preset": "re-engine@1",
+  "folder": "RESIDENT EVIL requiem BIOHAZARD requiem",
+  "exe": "re9.exe",
+  "steam": 3764200
+}

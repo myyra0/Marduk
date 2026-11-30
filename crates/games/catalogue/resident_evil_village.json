@@ -1,0 +1,8 @@
+{
+  "name": "Resident Evil Village",
+  "id": "resident_evil_village",
+  "preset": "re-engine@1",
+  "folder": "Resident Evil Village BIOHAZARD VILLAGE",
+  "exe": "re8.exe",
+  "steam": 1196590
+}

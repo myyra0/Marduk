@@ -1,0 +1,9 @@
+{
+  "name": "Subnautica: Below Zero",
+  "id": "Subnautica_Below_Zero",
+  "preset": "unity-bepinex@1",
+  "folder": "SubnauticaZero",
+  "exe": "SubnauticaZero.exe",
+  "steam": 848450,
+  "launch": {"kind": "none"}
+}

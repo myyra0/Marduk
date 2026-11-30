@@ -1,0 +1,8 @@
+{
+  "name": "Monster Hunter Wilds",
+  "id": "monster_hunter_wilds",
+  "preset": "re-engine@1",
+  "folder": "MonsterHunterWilds",
+  "exe": "MonsterHunterWilds.exe",
+  "steam": 2246340
+}

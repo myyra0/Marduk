@@ -1,0 +1,8 @@
+{
+  "name": "Resident Evil 7: Biohazard",
+  "id": "resident_evil_7",
+  "preset": "re-engine@1",
+  "folder": "RESIDENT EVIL 7 biohazard",
+  "exe": "re7.exe",
+  "steam": 418370
+}

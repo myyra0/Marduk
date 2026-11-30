@@ -1,0 +1,7 @@
+{
+  "name": "Daggerfall Unity",
+  "id": "daggerfall_unity",
+  "preset": "data-only@1",
+  "folder": "Daggerfall Unity",
+  "exe": "DaggerfallUnity.x86_64"
+}

@@ -13,6 +13,7 @@ const unavailable: Availability = {
 const fileGame: GameCapabilities = {
   key: 'file-entry',
   displayName: 'File entry',
+  source: 'builtin',
   deploy: 'files',
   launch: 'in_root',
   plugin: 'plugins_txt',
@@ -25,6 +26,7 @@ const fileGame: GameCapabilities = {
 const configGame: GameCapabilities = {
   key: 'config-entry',
   displayName: 'Config entry',
+  source: 'builtin',
   deploy: 'config',
   launch: 'external_program',
   plugin: 'content_list',
@@ -37,6 +39,7 @@ const configGame: GameCapabilities = {
 const bareGame: GameCapabilities = {
   key: 'bare-entry',
   displayName: 'Bare entry',
+  source: 'builtin',
   deploy: 'none',
   launch: 'none',
   plugin: 'none',

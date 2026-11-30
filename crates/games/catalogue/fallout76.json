@@ -1,0 +1,13 @@
+{
+  "name": "Fallout 76",
+  "id": "fallout76",
+  "preset": "data-only@1",
+  "folder": "Fallout76",
+  "exe": "Fallout76.exe",
+  "data": "Data",
+  "steam": 1151340,
+  "markers": [
+    {"root": "install", "any_of": ["Fallout76.exe"]},
+    {"root": "data", "any_of": ["SeventySix.esm"]}
+  ]
+}

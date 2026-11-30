@@ -1,38 +1,15 @@
-//! Built-in title registry. Local definition documents have a separate registry.
+//! Title catalogue. Reviewed local definitions have a separate registry.
 
 mod catalogue;
 
+pub use crate::title::TitleSource;
 use catalogue::load_catalogue;
+pub use catalogue::{UserCatalogue, load_user_catalogue};
 
 #[cfg(test)]
 mod catalogue_tests;
 
-const CATALOGUE_SOURCES: &[(&str, &str)] = &[
-    (
-        "00-skyrim-se.json",
-        include_str!("../../catalogue/00-skyrim-se.json"),
-    ),
-    (
-        "01-openmw.json",
-        include_str!("../../catalogue/01-openmw.json"),
-    ),
-    (
-        "02-bethesda.json",
-        include_str!("../../catalogue/02-bethesda.json"),
-    ),
-    (
-        "03-re-engine.json",
-        include_str!("../../catalogue/03-re-engine.json"),
-    ),
-    (
-        "04-fromsoftware.json",
-        include_str!("../../catalogue/04-fromsoftware.json"),
-    ),
-    (
-        "05-unity.json",
-        include_str!("../../catalogue/05-unity.json"),
-    ),
-];
+const CATALOGUE_SOURCES: &[(&str, &str)] = include!(concat!(env!("OUT_DIR"), "/catalogue.rs"));
 
 use std::sync::OnceLock;
 
@@ -72,11 +49,9 @@ pub fn title(key: &str) -> Result<&'static Title, UnknownTitle> {
 
 /// The stable identity digest of one compiled definition.
 ///
-/// It covers the declared identity and every capability a data-only document
-/// could otherwise claim, so two bundled titles never share a pin and a changed
-/// descriptor is detected as a different definition. The exact bytes are an
-/// implementation detail of this build; clients compare them, never interpret
-/// them.
+/// It covers the title identity, admitted layout and engine capabilities.
+/// Catalogue provenance, folder hints and store identities are not part of
+/// this pin. Clients compare the bytes without interpreting them.
 pub fn bundled_definition_digest(key: &str) -> Option<[u8; 32]> {
     let title = title(key).ok()?;
     let mut hasher = Sha256::new();

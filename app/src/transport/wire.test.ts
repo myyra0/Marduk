@@ -400,6 +400,11 @@ describe('game catalogue wire', () => {
     expect(parseGameCapabilities(catalog[0])).toEqual(catalog[0]);
   });
 
+  it('preserves user provenance without treating it as availability', () => {
+    const user = { ...catalog[0], key: 'daffy', source: 'user' };
+    expect(parseGameCatalog([user])).toEqual([user]);
+  });
+
   it.each([
     ['deploy', 'archive'],
     ['launch', 'in_process'],
@@ -407,6 +412,7 @@ describe('game catalogue wire', () => {
     ['settings', 'registry'],
     ['save', 'cloud'],
     ['archive', 'pak'],
+    ['source', 'installed'],
     ['availability', 'available'],
   ])('refuses an unknown %s kind', (field, value) => {
     expect(() =>

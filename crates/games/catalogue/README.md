@@ -1,21 +1,75 @@
-# Built-in title catalogue
+# Game catalogue v2
 
-Schema 1 is `{"schema": 1, "titles": [...]}`. Each row supplies all `Title`
-fields. Empty arrays and `{"kind": "none"}` are explicit; fields do not default.
-`installation_target`, marker `root`, tool kinds and installer kinds are
-snake-case tokens. Store, data-root and capability variants have a `kind` tag.
-The files load in numeric prefix order, then in row order. Add a title using
-existing capabilities by adding a row to the appropriate file.
+One UTF-8 object per `<id>.json`, up to 64 KiB. Bundled files compile into
+Marduk. Put user files in `<app-data>/games/`; restart the client to reload.
+Unknown fields and preset versions are rejected. IDs preserve their spelling,
+consist of ASCII letters, digits, `_` and `-`, and must match the filename.
+Duplicate IDs compare without ASCII case. A user file that conflicts with a
+bundled ID is refused; among user files the first valid filename in sort order
+wins. Refused files are reported to stderr and do not hide valid files.
+`skyrim_se` comes first, followed by other built-ins in case-sensitive filename
+order, then user files in the same sort order.
 
-The loader rejects unknown fields, tags and schema versions; invalid or
-duplicate keys; blank display names; empty or duplicate stores and invalid Steam
-IDs; invalid layout names and saves; and inconsistent capability declarations.
-External launch, content-list plugins and config-file settings are the OpenMW
-config route, not file-deploy capabilities. Config deployment and settings must
-name the same file. INI settings need a `settings_directory`.
+```json
+{
+  "name": "Daffy",
+  "id": "daffy",
+  "preset": "plain-files@1",
+  "folder": "Daffy",
+  "exe": "bin/daffy.exe"
+}
+```
 
-The registry owns the loaded descriptors. Keep the public Skyrim SE and OpenMW
-`LAYOUT` constants as compatibility helpers, not registry inputs. The save-path
-records are separate reviewed store/provenance data; Documents roots must match
-them. Source archive formats are research evidence, not live reader capabilities
-([P20 archive evidence](../../../docs/research/p20-bethesda-catalogue.md#p20c-capability-matrix)).
+`name`, `id`, `preset`, and `folder` are required. `folder` is the expected
+install directory's name, not its absolute path or proof of identity.
+`steam`, when present, is the positive numeric Steam app ID of the game's
+release. It is not a mod provider and does not itself grant Steam admission.
+Leave it out for games without a Steam release.
+
+`exe` can be omitted if `markers` are supplied. Paths are portable, relative,
+and slash-delimited; `folder` is one component. `data` is `install` or an
+install-relative folder; if omitted, the preset supplies the root.
+
+## Presets
+
+| Preset | Data root | Deploy | Launch | Plugins | Archives |
+| --- | --- | --- | --- | --- | --- |
+| `bethesda-classic@1` | `Data` | files | `exe` | active-only, timestamps | BSA |
+| `bethesda-modern@1` | `Data` | files | `exe` | starred, text order | BSA |
+| `openmw@1` | `Data Files` | `openmw.cfg` | external OpenMW | content and groundcover | BSA |
+| `re-engine@1`, `fromsoftware@1`, `unity-bepinex@1`, `unreal@1`, `larian@1`, `plain-files@1` | install | files | `exe` | none | none |
+| `data-only@1` | install | none | none | none | none |
+
+`exe` supplies an in-root launch program only for file presets, and only if
+set. A `.exe` program identifies a Windows binary; another extension or no
+extension identifies a native binary. With no program or `exe` the target
+defaults to Windows. OpenMW inspects the asset installation's `exe`, not the
+external engine, and uses `openmw.cfg` for settings. Other
+presets default to no settings. Preset defaults do not add loader or engine
+support and there is no `deploy` override.
+
+## Optional fields
+
+- `saves`: `{"kind":"documents","roots":[{"relative":"My Games/Daffy/Saves","extensions":["sav"]}]}`
+  or `game_relative` with the same root shape. Omit for no saves. Bundled
+  Documents roots match the reviewed rows, in order. User declarations are
+  metadata, not reviewed locations or save-write authority.
+- `launch`: `{"kind":"none"}`, `{"kind":"in_root","program":"bin/game.exe"}`
+  for a file preset, or `{"kind":"external_program"}` for OpenMW. Program
+  arguments are not user fields.
+- `plugins`: `{"kind":"none"}`, `{"kind":"plugins_txt","text":"starred","order":"text"}`,
+  or `{"kind":"content_list","content_key":"content","groundcover_key":"groundcover"}`
+  for OpenMW. Text modes are `active_only`, `starred`; order modes are `text`,
+  `timestamps`, `text_unless_test_files`.
+- `settings`: `{"kind":"none"}`, `{"kind":"ini","directory":"Daffy","names":["Daffy.ini"]}`
+  under Documents/My Games, `{"kind":"in_root","names":["Daffy.ini"]}`, or
+  `{"kind":"config_file","filename":"openmw.cfg"}` for OpenMW.
+- `archives`: `none`, `bsa`, `ba2_only`, or `bsa_ba2`.
+- `markers`: `[{ "root":"install", "any_of":["bin/game.exe"] }]`.
+  Each group requires one matching file relative to `install` or `data`.
+  If omitted, `exe` supplies a single install marker.
+
+User rows are discoverable through the catalogue only. They do not replace
+the separate reviewed definition workflow or enter installation dispatch.
+See [wire contract](../../../docs/contracts/game-capabilities-catalog.md)
+and [roster evidence](../../../docs/research/game-roster.md).

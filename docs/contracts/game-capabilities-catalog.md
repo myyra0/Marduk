@@ -2,9 +2,9 @@
 
 Send `{"op":"games","args":{}}` (or omit `args`). Additional arguments are
 `InvalidRequest`. The success envelope's `result` is an array of
-`GameCapabilities` records in built-in registration order. No installation
-selection is required. The operation does not discover installations or add
-local JSON definitions to the catalog.
+`GameCapabilities` records. See the [game catalogue schema](../../crates/games/catalogue/README.md)
+for source files, order, and diagnostics. No installation selection is required.
+The operation does not discover installations or add reviewed definitions.
 
 Each record has these fields:
 
@@ -12,6 +12,7 @@ Each record has these fields:
 | --- | --- |
 | `key` | Stable title key |
 | `displayName` | Title display name |
+| `source` | `builtin`, `user` |
 | `deploy` | `files`, `config`, `none` |
 | `launch` | `in_root`, `external_program`, `none` |
 | `plugin` | `plugins_txt`, `content_list`, `none` |

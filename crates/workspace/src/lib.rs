@@ -173,6 +173,29 @@ pub fn game_catalog() -> Vec<GameCapabilities> {
         .collect()
 }
 
+/// Read the catalogue without opening storage. User file refusals are reported
+/// on stderr, not sent as installation failures.
+pub fn game_catalog_at(app_data: &Path) -> Vec<GameCapabilities> {
+    use std::io::Write;
+
+    let catalogue = titles::load_user_catalogue(app_data);
+    if !catalogue.issues().is_empty() {
+        let mut stderr = std::io::stderr().lock();
+        for issue in catalogue.issues() {
+            let _ = writeln!(stderr, "games catalogue: {issue}");
+        }
+    }
+    let mut games = game_catalog();
+    games.extend(
+        catalogue
+            .titles()
+            .iter()
+            .copied()
+            .map(GameCapabilities::from),
+    );
+    games
+}
+
 /// The modes this platform supports, one per kind of work.
 ///
 /// The status matrix narrows this by the selected title's independent
@@ -432,6 +455,7 @@ pub struct Workspace {
     /// Absolute catalog root. Also the owner recorded in the installation's
     /// deployment marker.
     app_data: PathBuf,
+    game_catalog: std::sync::OnceLock<Vec<GameCapabilities>>,
     catalog: Catalog,
     journal: OperationJournal,
     views: PrivateViewStore,
@@ -497,6 +521,7 @@ impl Workspace {
         let views = PrivateViewStore::open(&app_data).map_err(deploy_error)?;
         let mut workspace = Self {
             app_data,
+            game_catalog: std::sync::OnceLock::new(),
             catalog,
             journal,
             views,
@@ -720,7 +745,10 @@ impl Workspace {
             }
             Op::Games => {
                 let _: NoArgs = decode(request.args)?;
-                json(game_catalog())
+                json(
+                    self.game_catalog
+                        .get_or_init(|| game_catalog_at(&self.app_data)),
+                )
             }
             Op::ScanInstallations => {
                 let args: ScanInstallationsArgs = decode(request.args)?;

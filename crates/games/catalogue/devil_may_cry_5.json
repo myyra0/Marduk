@@ -1,0 +1,8 @@
+{
+  "name": "Devil May Cry 5",
+  "id": "devil_may_cry_5",
+  "preset": "re-engine@1",
+  "folder": "Devil May Cry 5",
+  "exe": "DevilMayCry5.exe",
+  "steam": 601150
+}

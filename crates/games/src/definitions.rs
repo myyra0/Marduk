@@ -285,6 +285,9 @@ pub fn title_from_document(document: &GameDefinitionDocument) -> Result<Title, D
     Ok(Title {
         key,
         display_name,
+        source: crate::title::TitleSource::User,
+        folder: None,
+        steam_identity: None,
         stores: &[],
         layout: GameLayout {
             data: DataRoot::Child(data_root),

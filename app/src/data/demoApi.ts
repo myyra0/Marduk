@@ -21,6 +21,7 @@ const DEMO_GAMES: readonly GameCapabilities[] = [
   {
     key: 'skyrim_se',
     displayName: 'Skyrim Special Edition',
+    source: 'builtin',
     deploy: 'files',
     launch: 'in_root',
     plugin: 'plugins_txt',
@@ -32,6 +33,7 @@ const DEMO_GAMES: readonly GameCapabilities[] = [
   {
     key: 'morrowind_openmw',
     displayName: 'Morrowind (OpenMW)',
+    source: 'builtin',
     deploy: 'config',
     launch: 'external_program',
     plugin: 'content_list',

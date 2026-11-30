@@ -1,687 +1,651 @@
-//! Schema-1 loader for the bundled title catalogue.
-//!
-//! Bundled documents are compiled in and validated once. The loader owns the
-//! `'static` strings and slices a [`Title`] declares, so the public descriptor
-//! type keeps its current shape.
+//! Catalogue documents are validated before their descriptors are interned.
 
-use std::collections::HashMap;
+use std::{
+    collections::{HashMap, HashSet},
+    fs::{self, File},
+    io::{self, Read},
+    num::NonZeroU32,
+    path::Path,
+    sync::{Mutex, OnceLock},
+};
 
-use marduk_core::root_identity::{DataRoot, GameLayout, MarkerGroup, MarkerRoot};
+use marduk_core::{
+    root_identity::{DataRoot, GameLayout, MarkerGroup, MarkerRoot},
+    targets::RelativePath,
+};
 use serde::Deserialize;
-use serde_json::Value;
+use sha2::{Digest, Sha256};
 
-use crate::features::bethesda::{OrderSource, PluginText};
-use crate::features::openmw;
-use crate::saves::{BUNDLED_SAVE_PATH_DATA, SaveRoot};
-use crate::title::{
-    ArchiveCapability, BethesdaPlugin, ConfigFileSpec, ConfigFormat, ConfigSpec, ContentListSpec,
-    DeployCapability, ExternalProgramSpec, GameTarget, InstallerKind, LaunchCapability,
-    PluginCapability, SaveCapability, SettingsCapability, StoreSpec, Title, ToolKind,
+use crate::{
+    features::{
+        bethesda::{OrderSource, PluginText},
+        openmw,
+    },
+    saves::{BUNDLED_SAVE_PATH_DATA, SaveRoot, valid_extension},
+    title::{
+        ArchiveCapability, BethesdaPlugin, ConfigFileSpec, ConfigFormat, ConfigSpec,
+        ContentListSpec, DeployCapability, ExternalProgramSpec, GameTarget, InstallerKind,
+        LaunchCapability, PluginCapability, SaveCapability, SettingsCapability, StoreSpec, Title,
+        TitleSource, ToolKind,
+    },
 };
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct CatalogueDocument {
-    schema: Value,
-    titles: Vec<TitleDocument>,
+struct Document {
+    name: String,
+    id: String,
+    preset: Preset,
+    folder: String,
+    exe: Option<String>,
+    data: Option<String>,
+    saves: Option<Saves>,
+    #[serde(default, deserialize_with = "steam_id")]
+    steam: Option<u32>,
+    launch: Option<Launch>,
+    plugins: Option<Plugins>,
+    settings: Option<Settings>,
+    archives: Option<Archives>,
+    markers: Option<Vec<Marker>>,
+}
+
+fn steam_id<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Option<u32>, D::Error> {
+    NonZeroU32::deserialize(input)
+        .map(|id| Some(id.get()))
+        .map_err(|error| serde::de::Error::custom(format!("steam: {error}")))
+}
+
+#[derive(Clone, Copy, Deserialize)]
+enum Preset {
+    #[serde(rename = "bethesda-classic@1")]
+    BethesdaClassic,
+    #[serde(rename = "bethesda-modern@1")]
+    BethesdaModern,
+    #[serde(rename = "openmw@1")]
+    OpenMw,
+    #[serde(rename = "re-engine@1")]
+    ReEngine,
+    #[serde(rename = "fromsoftware@1")]
+    FromSoftware,
+    #[serde(rename = "unity-bepinex@1")]
+    UnityBepInEx,
+    #[serde(rename = "unreal@1")]
+    Unreal,
+    #[serde(rename = "larian@1")]
+    Larian,
+    #[serde(rename = "plain-files@1")]
+    PlainFiles,
+    #[serde(rename = "data-only@1")]
+    DataOnly,
+}
+
+const OPENMW_CONFIG: ConfigFileSpec = ConfigFileSpec {
+    filename: "openmw.cfg",
+};
+const OPENMW_CONTENT: ContentListSpec = ContentListSpec {
+    content_key: "content",
+    groundcover_key: "groundcover",
+};
+
+impl Preset {
+    fn deploy(self) -> DeployCapability {
+        match self {
+            Self::OpenMw => DeployCapability::Config(ConfigSpec {
+                file: OPENMW_CONFIG,
+                format: ConfigFormat::OpenMw,
+            }),
+            Self::DataOnly => DeployCapability::None,
+            _ => DeployCapability::Files,
+        }
+    }
+
+    fn data(self) -> &'static str {
+        match self {
+            Self::BethesdaClassic | Self::BethesdaModern => "Data",
+            Self::OpenMw => "Data Files",
+            _ => "install",
+        }
+    }
+
+    fn launch(self, exe: Option<&'static str>) -> LaunchCapability {
+        match self {
+            Self::OpenMw => LaunchCapability::ExternalProgram(ExternalProgramSpec {
+                config_arguments: openmw::CONFIG_DIRECTORY_ARGS,
+            }),
+            Self::DataOnly => LaunchCapability::None,
+            _ => exe.map_or(LaunchCapability::None, LaunchCapability::InRoot),
+        }
+    }
+
+    fn plugins(self) -> PluginCapability {
+        match self {
+            Self::BethesdaClassic => PluginCapability::PluginsTxt(BethesdaPlugin::new(
+                PluginText::ActiveOnly,
+                OrderSource::Timestamps,
+            )),
+            Self::BethesdaModern => PluginCapability::PluginsTxt(BethesdaPlugin::new(
+                PluginText::Starred,
+                OrderSource::Text,
+            )),
+            Self::OpenMw => PluginCapability::ContentList(OPENMW_CONTENT),
+            _ => PluginCapability::None,
+        }
+    }
+
+    fn archives(self) -> ArchiveCapability {
+        match self {
+            Self::BethesdaClassic | Self::BethesdaModern | Self::OpenMw => ArchiveCapability::Bsa,
+            _ => ArchiveCapability::None,
+        }
+    }
 }
 
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct TitleDocument {
-    key: String,
-    display_name: String,
-    stores: Vec<StoreDocument>,
-    layout: LayoutDocument,
-    installation_target: String,
-    deploy: DeployDocument,
-    launch: LaunchDocument,
-    plugins: PluginsDocument,
-    settings: SettingsDocument,
-    settings_directory: String,
-    saves: SavesDocument,
-    archives: ArchivesDocument,
-    tools: Vec<String>,
-    installers: Vec<String>,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct StoreDocument {
-    kind: String,
-    id: Option<Value>,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct LayoutDocument {
-    data: DataDocument,
-    markers: Vec<MarkerDocument>,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct DataDocument {
-    kind: String,
-    name: Option<String>,
-    names: Option<Vec<String>>,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct MarkerDocument {
-    root: String,
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+struct Marker {
+    root: Root,
     any_of: Vec<String>,
 }
 
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Root {
+    Install,
+    Data,
+}
+
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct DeployDocument {
-    kind: String,
-    filename: Option<String>,
-    format: Option<String>,
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+enum Launch {
+    InRoot { program: String },
+    ExternalProgram {},
+    None {},
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+enum Plugins {
+    PluginsTxt {
+        text: Text,
+        order: Order,
+    },
+    ContentList {
+        content_key: String,
+        groundcover_key: String,
+    },
+    None {},
+}
+
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Text {
+    ActiveOnly,
+    Starred,
+}
+
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Order {
+    Text,
+    Timestamps,
+    TextUnlessTestFiles,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+enum Settings {
+    Ini {
+        directory: String,
+        names: Vec<String>,
+    },
+    InRoot {
+        names: Vec<String>,
+    },
+    ConfigFile {
+        filename: String,
+    },
+    None {},
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+enum Saves {
+    Documents { roots: Vec<SaveDocument> },
+    GameRelative { roots: Vec<SaveDocument> },
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct LaunchDocument {
-    kind: String,
-    program: Option<String>,
-    config_arguments: Option<Vec<String>>,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct PluginsDocument {
-    kind: String,
-    text: Option<String>,
-    order: Option<String>,
-    content_key: Option<String>,
-    groundcover_key: Option<String>,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct SettingsDocument {
-    kind: String,
-    names: Option<Vec<String>>,
-    filename: Option<String>,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct SavesDocument {
-    kind: String,
-    roots: Option<Vec<SaveRootDocument>>,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct SaveRootDocument {
+struct SaveDocument {
     relative: String,
     extensions: Vec<String>,
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ArchivesDocument {
-    kind: String,
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Archives {
+    Bsa,
+    BsaBa2,
+    Ba2Only,
+    None,
 }
 
-/// Parse and validate every supplied document, in the supplied order.
+// Enough for a title with many overrides while bounding reads of user files.
+const MAX_DOCUMENT_BYTES: usize = 64 * 1024;
+
 pub(super) fn load_catalogue(sources: &[(&str, &str)]) -> Result<Box<[Title]>, String> {
     let mut interner = Interner::default();
-    let mut titles = Vec::new();
-    let mut seen = std::collections::HashSet::new();
-    for (source, json) in sources {
-        let document: CatalogueDocument =
-            serde_json::from_str(json).map_err(|error| format!("{source}: {error}"))?;
-        if document.schema.as_u64() != Some(1) {
-            return Err(format!(
-                "{source}: schema {} is not supported (expected 1)",
-                document.schema
-            ));
-        }
-        for title in document.titles {
-            let title =
-                build_title(title, &mut interner).map_err(|error| format!("{source}: {error}"))?;
-            // Built-in keys keep their reviewed spelling, but two keys that
-            // differ only by case are the same identity to a filesystem.
-            if !seen.insert(title.key().to_ascii_lowercase()) {
-                return Err(format!("{source}: duplicate title key `{}`", title.key()));
+    let mut seen = HashSet::new();
+    sources
+        .iter()
+        .map(|(filename, json)| {
+            let document = parse(filename, json, TitleSource::Builtin)?;
+            if !seen.insert(document.id.to_ascii_lowercase()) {
+                return Err(format!("{filename}: duplicate id `{}`", document.id));
             }
-            titles.push(title);
-        }
-    }
-    Ok(titles.into_boxed_slice())
+            Ok(document.expand(TitleSource::Builtin, &mut interner))
+        })
+        .collect()
 }
 
-fn build_title(document: TitleDocument, interner: &mut Interner) -> Result<Title, String> {
-    if !valid_title_key(&document.key) {
-        return Err(format!("key: invalid title key `{}`", document.key));
+#[derive(Default)]
+pub struct UserCatalogue {
+    titles: Vec<&'static Title>,
+    issues: Vec<String>,
+}
+
+impl UserCatalogue {
+    pub fn titles(&self) -> &[&'static Title] {
+        &self.titles
     }
-    if document.display_name.trim().is_empty() {
-        return Err("display_name: a title name must not be blank".into());
+
+    pub fn issues(&self) -> &[String] {
+        &self.issues
     }
-    let key = interner.intern(&document.key);
-    let display_name = interner.intern(&document.display_name);
-    let stores = build_stores(document.stores)?;
-    let layout = build_layout(document.layout, interner)?;
-    let installation_target = match document.installation_target.as_str() {
-        "native" => GameTarget::Native,
-        "windows" => GameTarget::Windows,
-        other => return Err(format!("installation_target: unknown target `{other}`")),
+}
+
+/// Read `<app-data>/games` without creating it. Individual refusals are reported
+/// without dropping other files. The resulting descriptors are catalogue metadata.
+pub fn load_user_catalogue(app_data: &Path) -> UserCatalogue {
+    let mut result = UserCatalogue::default();
+    let entries = match fs::read_dir(app_data.join("games")) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return result,
+        Err(error) => {
+            result.issues.push(format!("games: {error}"));
+            return result;
+        }
     };
-    let deploy = build_deploy(document.deploy, interner)?;
-    let launch = build_launch(document.launch, deploy, interner)?;
-    let plugins = build_plugins(document.plugins, deploy, interner)?;
-    let settings = build_settings(document.settings, deploy, interner)?;
-    let settings_directory =
-        build_settings_directory(document.settings_directory.as_str(), settings, interner)?;
-    let saves = build_saves(document.saves, key, interner)?;
-    let archives = build_archives(document.archives)?;
-    let tools = build_tools(document.tools)?;
-    let installers = build_installers(document.installers)?;
-
-    Ok(Title {
-        key,
-        display_name,
-        stores: leak(stores),
-        layout,
-        installation_target,
-        deploy,
-        launch,
-        plugins,
-        settings,
-        settings_directory,
-        saves,
-        archives,
-        tools: leak(tools),
-        installers: leak(installers),
-    })
-}
-
-fn build_stores(stores: Vec<StoreDocument>) -> Result<Vec<StoreSpec>, String> {
-    if stores.is_empty() {
-        return Err("stores: at least one store is required".into());
-    }
-    let mut specs = Vec::with_capacity(stores.len());
-    for store in stores {
-        let spec = match store.kind.as_str() {
-            "steam" => {
-                let id = match store.id {
-                    Some(Value::Number(number)) => number
-                        .as_u64()
-                        .and_then(|value| u32::try_from(value).ok())
-                        .filter(|value| *value != 0),
-                    _ => None,
-                };
-                let Some(id) = id else {
-                    return Err("stores: invalid Steam id".into());
-                };
-                StoreSpec::Steam(id)
-            }
-            "manual" => {
-                if store.id.is_some() {
-                    return Err("stores: a manual store must not declare an id".into());
-                }
-                StoreSpec::Manual
-            }
-            other => return Err(format!("stores: unknown store kind `{other}`")),
-        };
-        if specs.contains(&spec) {
-            return Err("stores: duplicate store".into());
-        }
-        specs.push(spec);
-    }
-    Ok(specs)
-}
-
-fn build_layout(document: LayoutDocument, interner: &mut Interner) -> Result<GameLayout, String> {
-    let data = match document.data.kind.as_str() {
-        "install" => {
-            if document.data.name.is_some() || document.data.names.is_some() {
-                return Err("layout: install data root takes no name".into());
-            }
-            DataRoot::Install
-        }
-        "child" => {
-            let Some(name) = document.data.name else {
-                return Err("layout: child data root needs a name".into());
-            };
-            if document.data.names.is_some() {
-                return Err("layout: child data root takes one name".into());
-            }
-            if !valid_relative(&name) {
-                return Err(format!("layout: invalid data root name `{name}`"));
-            }
-            DataRoot::Child(interner.intern(&name))
-        }
-        "alternatives" => {
-            let Some(names) = document.data.names else {
-                return Err("layout: alternatives data root needs names".into());
-            };
-            if document.data.name.is_some() {
-                return Err("layout: alternatives data root takes names".into());
-            }
-            if names.is_empty() || names.len() > marduk_core::root_identity::MAX_DATA_ALTERNATIVES {
-                return Err("layout: invalid number of data root alternatives".into());
-            }
-            for name in &names {
-                if !valid_relative(name) {
-                    return Err(format!("layout: invalid data root name `{name}`"));
-                }
-            }
-            DataRoot::Alternatives(interner.intern_slice(&names))
-        }
-        other => return Err(format!("layout: unknown data root kind `{other}`")),
-    };
-
-    if document.markers.is_empty() {
-        return Err("layout: at least one marker group is required".into());
-    }
-    let mut markers = Vec::with_capacity(document.markers.len());
-    for marker in document.markers {
-        let root = match marker.root.as_str() {
-            "install" => MarkerRoot::Install,
-            "data" => MarkerRoot::Data,
-            other => return Err(format!("layout: unknown marker root `{other}`")),
-        };
-        if marker.any_of.is_empty() {
-            return Err("layout: marker any_of must not be empty".into());
-        }
-        for name in &marker.any_of {
-            if !valid_nested_path(name) {
-                return Err(format!("layout: invalid marker name `{name}`"));
-            }
-        }
-        markers.push(MarkerGroup {
-            root,
-            any_of: interner.intern_slice(&marker.any_of),
-        });
-    }
-
-    let layout = GameLayout {
-        data,
-        markers: leak(markers),
-    };
-    layout
-        .validate()
-        .map_err(|_| "layout: descriptor exceeds the model's bounds".to_string())?;
-    Ok(layout)
-}
-
-fn build_deploy(
-    document: DeployDocument,
-    interner: &mut Interner,
-) -> Result<DeployCapability, String> {
-    match document.kind.as_str() {
-        "files" => {
-            if document.filename.is_some() || document.format.is_some() {
-                return Err("deploy: file deployment takes no config fields".into());
-            }
-            Ok(DeployCapability::Files)
-        }
-        "config" => {
-            let Some(filename) = document.filename else {
-                return Err("deploy: config deployment needs a filename".into());
-            };
-            if !valid_file_name(&filename) {
-                return Err(format!("deploy: invalid config filename `{filename}`"));
-            }
-            let format = match document.format.as_deref() {
-                Some("open_mw") => ConfigFormat::OpenMw,
-                Some(other) => return Err(format!("deploy: unknown config format `{other}`")),
-                None => return Err("deploy: config deployment needs a format".into()),
-            };
-            Ok(DeployCapability::Config(ConfigSpec {
-                file: ConfigFileSpec {
-                    filename: interner.intern(&filename),
-                },
-                format,
-            }))
-        }
-        "none" => {
-            if document.filename.is_some() || document.format.is_some() {
-                return Err("deploy: no deployment takes no config fields".into());
-            }
-            Ok(DeployCapability::None)
-        }
-        other => Err(format!("deploy: unknown kind `{other}`")),
-    }
-}
-
-fn build_launch(
-    document: LaunchDocument,
-    deploy: DeployCapability,
-    interner: &mut Interner,
-) -> Result<LaunchCapability, String> {
-    match document.kind.as_str() {
-        "in_root" => {
-            let Some(program) = document.program else {
-                return Err("launch: in-root launch needs a program".into());
-            };
-            if document.config_arguments.is_some() {
-                return Err("launch: in-root launch takes no config arguments".into());
-            }
-            if !valid_nested_path(&program) {
-                return Err(format!("launch: invalid program `{program}`"));
-            }
-            Ok(LaunchCapability::InRoot(interner.intern(&program)))
-        }
-        "external_program" => {
-            if document.program.is_some() {
-                return Err("launch: external launch takes no program".into());
-            }
-            if !matches!(deploy, DeployCapability::Config(_)) {
-                return Err("launch: external launch requires config deployment".into());
-            }
-            let Some(arguments) = document.config_arguments else {
-                return Err("launch: external launch needs config arguments".into());
-            };
-            if arguments != openmw::CONFIG_DIRECTORY_ARGS {
-                return Err("launch: unsupported config arguments".into());
-            }
-            Ok(LaunchCapability::ExternalProgram(ExternalProgramSpec {
-                config_arguments: interner.intern_slice(&arguments),
-            }))
-        }
-        "none" => {
-            if document.program.is_some() || document.config_arguments.is_some() {
-                return Err("launch: no launch takes no program or arguments".into());
-            }
-            Ok(LaunchCapability::None)
-        }
-        other => Err(format!("launch: unknown kind `{other}`")),
-    }
-}
-
-fn build_plugins(
-    document: PluginsDocument,
-    deploy: DeployCapability,
-    interner: &mut Interner,
-) -> Result<PluginCapability, String> {
-    match document.kind.as_str() {
-        "plugins_txt" => {
-            if document.content_key.is_some() || document.groundcover_key.is_some() {
-                return Err("plugins: plugin text takes no content keys".into());
-            }
-            let text = match document.text.as_deref() {
-                Some("active_only") => PluginText::ActiveOnly,
-                Some("starred") => PluginText::Starred,
-                Some(other) => return Err(format!("plugins: unknown text mode `{other}`")),
-                None => return Err("plugins: plugin text needs a text mode".into()),
-            };
-            let order = match document.order.as_deref() {
-                Some("text") => OrderSource::Text,
-                Some("timestamps") => OrderSource::Timestamps,
-                Some("text_unless_test_files") => OrderSource::TextUnlessTestFiles,
-                Some(other) => return Err(format!("plugins: unknown order source `{other}`")),
-                None => return Err("plugins: plugin text needs an order source".into()),
-            };
-            Ok(PluginCapability::PluginsTxt(BethesdaPlugin::new(
-                text, order,
-            )))
-        }
-        "content_list" => {
-            if document.text.is_some() || document.order.is_some() {
-                return Err("plugins: content list takes no text or order".into());
-            }
-            if !matches!(deploy, DeployCapability::Config(_)) {
-                return Err("plugins: content list requires config deployment".into());
-            }
-            let Some(content_key) = document.content_key else {
-                return Err("plugins: content list needs a content key".into());
-            };
-            let Some(groundcover_key) = document.groundcover_key else {
-                return Err("plugins: content list needs a groundcover key".into());
-            };
-            if content_key.is_empty() || groundcover_key.is_empty() {
-                return Err("plugins: content list keys must not be empty".into());
-            }
-            Ok(PluginCapability::ContentList(ContentListSpec {
-                content_key: interner.intern(&content_key),
-                groundcover_key: interner.intern(&groundcover_key),
-            }))
-        }
-        "none" => {
-            if document.text.is_some()
-                || document.order.is_some()
-                || document.content_key.is_some()
-                || document.groundcover_key.is_some()
+    let mut files = Vec::new();
+    for entry in entries {
+        match entry {
+            Ok(entry)
+                if Path::new(&entry.file_name())
+                    .extension()
+                    .is_some_and(|ext| ext == "json") =>
             {
-                return Err("plugins: no plugins takes no plugin fields".into());
+                files.push(entry);
             }
-            Ok(PluginCapability::None)
+            Ok(_) => {}
+            Err(error) => result.issues.push(format!("games: {error}")),
         }
-        other => Err(format!("plugins: unknown kind `{other}`")),
     }
-}
-
-fn build_settings(
-    document: SettingsDocument,
-    deploy: DeployCapability,
-    interner: &mut Interner,
-) -> Result<SettingsCapability, String> {
-    match document.kind.as_str() {
-        "ini" | "in_root" => {
-            if document.filename.is_some() {
-                return Err("settings: INI settings take no filename".into());
-            }
-            let Some(names) = document.names else {
-                return Err("settings: INI settings need names".into());
-            };
-            if names.is_empty() {
-                return Err("settings: INI settings need at least one name".into());
-            }
-            for name in &names {
-                if !valid_file_name(name) {
-                    return Err(format!("settings: invalid INI name `{name}`"));
-                }
-            }
-            let names = interner.intern_slice(&names);
-            if document.kind == "ini" {
-                Ok(SettingsCapability::Ini(names))
-            } else {
-                Ok(SettingsCapability::InRoot(names))
-            }
+    files.sort_by_key(fs::DirEntry::file_name);
+    let bundled: HashSet<_> = super::registered_titles()
+        .iter()
+        .map(|title| title.key().to_ascii_lowercase())
+        .collect();
+    let mut seen = HashSet::new();
+    for file in files {
+        match read_user(&file, &bundled, &mut seen) {
+            Ok(title) => result.titles.push(title),
+            Err(error) => result.issues.push(error),
         }
-        "config_file" => {
-            if document.names.is_some() {
-                return Err("settings: config-file settings take no names".into());
-            }
-            let Some(filename) = document.filename else {
-                return Err("settings: config-file settings need a filename".into());
-            };
-            if !valid_file_name(&filename) {
-                return Err(format!("settings: invalid config filename `{filename}`"));
-            }
-            let DeployCapability::Config(config) = deploy else {
-                return Err("settings: config file settings require config deployment".into());
-            };
-            if config.file().filename() != filename {
-                return Err(format!(
-                    "settings: config file `{filename}` does not match deployment `{}`",
-                    config.file().filename()
-                ));
-            }
-            Ok(SettingsCapability::ConfigFile(ConfigFileSpec {
-                filename: interner.intern(&filename),
-            }))
-        }
-        "none" => {
-            if document.names.is_some() || document.filename.is_some() {
-                return Err("settings: no settings takes no settings fields".into());
-            }
-            Ok(SettingsCapability::None)
-        }
-        other => Err(format!("settings: unknown kind `{other}`")),
     }
+    result
 }
 
-fn build_settings_directory(
-    value: &str,
-    settings: SettingsCapability,
-    interner: &mut Interner,
-) -> Result<&'static str, String> {
-    if value.trim().is_empty() {
-        if matches!(settings, SettingsCapability::Ini(_)) {
-            return Err("settings_directory: INI settings need a non-empty directory".into());
-        }
-        return Ok(interner.intern(""));
+fn read_user(
+    file: &fs::DirEntry,
+    bundled: &HashSet<String>,
+    seen: &mut HashSet<String>,
+) -> Result<&'static Title, String> {
+    let name = file.file_name();
+    let filename = name
+        .to_str()
+        .ok_or_else(|| format!("{name:?}: invalid filename"))?;
+    let error = |error: io::Error| format!("{filename}: {error}");
+    if !file.file_type().map_err(error)?.is_file() {
+        return Err(format!("{filename}: expected a regular file"));
     }
-    if !valid_relative(value) {
-        return Err(format!("settings_directory: invalid directory `{value}`"));
+    let mut json = String::new();
+    File::open(file.path())
+        .map_err(error)?
+        .take((MAX_DOCUMENT_BYTES + 1) as u64)
+        .read_to_string(&mut json)
+        .map_err(error)?;
+    let document = parse(filename, &json, TitleSource::User)?;
+    let id = document.id.to_ascii_lowercase();
+    if bundled.contains(&id) {
+        return Err(format!("{filename}: id shadows a bundled title"));
     }
-    Ok(interner.intern(value))
-}
-
-fn build_saves(
-    document: SavesDocument,
-    key: &'static str,
-    interner: &mut Interner,
-) -> Result<SaveCapability, String> {
-    let reviewed = || -> Vec<SaveRoot> {
-        BUNDLED_SAVE_PATH_DATA
-            .iter()
-            .filter(|record| record.game_key == key)
-            .map(|record| *record.root)
-            .collect()
-    };
-    match document.kind.as_str() {
-        "documents" | "game_relative" => {
-            let Some(roots) = document.roots else {
-                return Err("saves: a save location needs roots".into());
-            };
-            if roots.is_empty() {
-                return Err("saves: a save location needs at least one root".into());
-            }
-            let mut built = Vec::with_capacity(roots.len());
-            for root in roots {
-                let relative = interner.intern(&root.relative);
-                let extensions = interner.intern_slice(&root.extensions);
-                let root = SaveRoot::new(relative, extensions)
-                    .map_err(|_| format!("saves: invalid save root `{relative}`"))?;
-                built.push(root);
-            }
-            let built = leak(built);
-            if document.kind == "documents" {
-                let expected = reviewed();
-                let unreviewed_fixture = expected.is_empty() && review_exempt(key);
-                if built != expected.as_slice() && !unreviewed_fixture {
-                    return Err("saves: Documents roots must match the reviewed save rows".into());
-                }
-                Ok(SaveCapability::Documents(built))
-            } else {
-                if !reviewed().is_empty() {
-                    return Err("saves: reviewed rows are Documents, not game-relative".into());
-                }
-                Ok(SaveCapability::GameRelative(built))
-            }
-        }
-        "none" => {
-            if document.roots.is_some() {
-                return Err("saves: no saves takes no roots".into());
-            }
-            if !reviewed().is_empty() {
-                return Err("saves: reviewed save rows exist for this key".into());
-            }
-            Ok(SaveCapability::None)
-        }
-        other => Err(format!("saves: unknown kind `{other}`")),
+    if !seen.insert(id) {
+        return Err(format!("{filename}: duplicate id `{}`", document.id));
     }
+    let cache = USERS.get_or_init(|| Mutex::new(UserCache::default()));
+    let mut cache = cache.lock().expect("catalogue interner poisoned");
+    let digest = Sha256::digest(json.as_bytes()).into();
+    let UserCache { titles, interner } = &mut *cache;
+    Ok(*titles
+        .entry(digest)
+        .or_insert_with(|| Box::leak(Box::new(document.expand(TitleSource::User, interner)))))
 }
 
-/// Only the catalogue loader tests may declare Documents roots that
-/// `BUNDLED_SAVE_PATH_DATA` does not review: their one-off key is not a
-/// built-in title. Shipped builds exempt nothing.
-#[cfg(test)]
-fn review_exempt(key: &str) -> bool {
-    key == "catalogue_fixture"
+static USERS: OnceLock<Mutex<UserCache>> = OnceLock::new();
+
+#[derive(Default)]
+struct UserCache {
+    titles: HashMap<[u8; 32], &'static Title>,
+    interner: Interner,
 }
 
-#[cfg(not(test))]
-fn review_exempt(_key: &str) -> bool {
-    false
-}
-
-fn build_archives(document: ArchivesDocument) -> Result<ArchiveCapability, String> {
-    match document.kind.as_str() {
-        "none" => Ok(ArchiveCapability::None),
-        "bsa" => Ok(ArchiveCapability::Bsa),
-        "bsa_ba2" => Ok(ArchiveCapability::BsaBa2),
-        "ba2_only" => Ok(ArchiveCapability::Ba2Only),
-        other => Err(format!("archives: unknown kind `{other}`")),
+fn parse(filename: &str, json: &str, source: TitleSource) -> Result<Document, String> {
+    if json.len() > MAX_DOCUMENT_BYTES {
+        return Err(format!(
+            "{filename}: document exceeds {MAX_DOCUMENT_BYTES} bytes"
+        ));
     }
+    let document: Document =
+        serde_json::from_str(json).map_err(|error| format!("{filename}: {error}"))?;
+    document
+        .validate(filename, source)
+        .map_err(|error| format!("{filename}: {error}"))?;
+    Ok(document)
 }
 
-fn build_tools(tools: Vec<String>) -> Result<Vec<ToolKind>, String> {
-    tools
-        .into_iter()
-        .map(|tool| match tool.as_str() {
-            "skse64" => Ok(ToolKind::Skse64),
-            "xedit" => Ok(ToolKind::XEdit),
-            other => Err(format!("tools: unknown tool `{other}`")),
-        })
-        .collect()
-}
-
-fn build_installers(installers: Vec<String>) -> Result<Vec<InstallerKind>, String> {
-    installers
-        .into_iter()
-        .map(|installer| match installer.as_str() {
-            "fomod" => Ok(InstallerKind::Fomod),
-            "bain" => Ok(InstallerKind::Bain),
-            other => Err(format!("installers: unknown installer `{other}`")),
-        })
-        .collect()
-}
-
-/// A bundled key is the reviewed identity a client passes back, so it keeps
-/// its declared spelling. Local definition keys stay lowercase-only; this
-/// loader accepts the reviewed mixed-case built-in spellings without folding
-/// any lookup.
-fn valid_title_key(value: &str) -> bool {
-    !value.is_empty()
-        && value
+impl Document {
+    fn validate(&self, filename: &str, source: TitleSource) -> Result<(), String> {
+        if !self
+            .id
             .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-')
-}
-
-fn valid_relative(value: &str) -> bool {
-    if value.is_empty()
-        || value.starts_with('/')
-        || value.starts_with('\\')
-        || value.contains(':')
-        || value.bytes().any(|byte| byte < 0x20)
-    {
-        return false;
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+            || !is_name(&self.id)
+        {
+            return Err("id: expected a portable title id".into());
+        }
+        if filename.strip_suffix(".json") != Some(self.id.as_str()) {
+            return Err(format!("filename must be `{}.json`", self.id));
+        }
+        if self.name.trim().is_empty() {
+            return Err("name: must not be blank".into());
+        }
+        if !is_name(&self.folder) {
+            return Err("folder: expected a relative install folder name".into());
+        }
+        if self.data.as_deref().is_some_and(|path| !is_path(path)) {
+            return Err("data: expected `install` or a relative folder".into());
+        }
+        if self.exe.as_deref().is_some_and(|path| !is_path(path)) {
+            return Err("exe: expected a relative executable path".into());
+        }
+        match &self.markers {
+            None if self.exe.is_none() => return Err("markers: required when exe is absent".into()),
+            Some(groups)
+                if groups.is_empty()
+                    || groups.iter().any(|group| {
+                        group.any_of.is_empty() || group.any_of.iter().any(|path| !is_path(path))
+                    }) =>
+            {
+                return Err("markers: expected nonempty groups of relative paths".into());
+            }
+            _ => {}
+        }
+        let config = matches!(self.preset, Preset::OpenMw);
+        match &self.launch {
+            Some(Launch::InRoot { program }) if !is_path(program) => {
+                return Err("launch: invalid relative program".into());
+            }
+            Some(Launch::InRoot { .. }) if config || matches!(self.preset, Preset::DataOnly) => {
+                return Err("launch: an in-root program requires a file-deploy preset".into());
+            }
+            Some(Launch::ExternalProgram {}) if !config => {
+                return Err("launch: external program requires config deployment".into());
+            }
+            _ => {}
+        }
+        if let Some(Plugins::ContentList {
+            content_key,
+            groundcover_key,
+        }) = &self.plugins
+            && (!config
+                || content_key != OPENMW_CONTENT.content_key
+                || groundcover_key != OPENMW_CONTENT.groundcover_key)
+        {
+            return Err("plugins: unsupported content list keys or preset".into());
+        }
+        match &self.settings {
+            Some(Settings::Ini { directory, names })
+                if !is_name(directory) || !ini_names(names) =>
+            {
+                return Err("settings: expected an INI directory and file names".into());
+            }
+            Some(Settings::InRoot { names }) if !ini_names(names) => {
+                return Err("settings: expected INI file names".into());
+            }
+            Some(Settings::ConfigFile { filename })
+                if !config || filename != OPENMW_CONFIG.filename =>
+            {
+                return Err("settings: config filename must match the preset".into());
+            }
+            _ => {}
+        }
+        self.validate_saves(source)
     }
-    value
-        .split(|character| character == '/' || character == '\\')
-        .all(|component| !component.is_empty() && component != "." && component != "..")
+
+    fn validate_saves(&self, source: TitleSource) -> Result<(), String> {
+        let (documents, roots) = match &self.saves {
+            Some(Saves::Documents { roots }) => (true, roots.as_slice()),
+            Some(Saves::GameRelative { roots }) => (false, roots.as_slice()),
+            None => (false, &[][..]),
+        };
+        if self.saves.is_some()
+            && (roots.is_empty()
+                || roots.iter().any(|root| {
+                    !is_path(&root.relative)
+                        || root.extensions.is_empty()
+                        || root.extensions.iter().any(|ext| !valid_extension(ext))
+                }))
+        {
+            return Err("saves: invalid save roots or extensions".into());
+        }
+        if source == TitleSource::Builtin {
+            let reviewed: Vec<_> = BUNDLED_SAVE_PATH_DATA
+                .iter()
+                .filter(|record| record.game_key == self.id)
+                .map(|record| record.root)
+                .collect();
+            let matches_review = if documents {
+                reviewed.len() == roots.len()
+                    && reviewed.iter().zip(roots).all(|(known, declared)| {
+                        known.relative == declared.relative
+                            && known
+                                .extensions
+                                .iter()
+                                .copied()
+                                .eq(declared.extensions.iter().map(String::as_str))
+                    })
+            } else {
+                reviewed.is_empty()
+            };
+            if !matches_review {
+                return Err("saves: Documents roots must match the reviewed save rows".into());
+            }
+        }
+        Ok(())
+    }
+
+    fn expand(&self, source: TitleSource, interner: &mut Interner) -> Title {
+        let exe = self.exe.as_deref().map(|exe| interner.intern(exe));
+        let launch = match &self.launch {
+            Some(Launch::InRoot { program }) => LaunchCapability::InRoot(interner.intern(program)),
+            Some(Launch::ExternalProgram {}) => Preset::OpenMw.launch(exe),
+            Some(Launch::None {}) => LaunchCapability::None,
+            None => self.preset.launch(exe),
+        };
+        let plugins = match &self.plugins {
+            Some(Plugins::PluginsTxt { text, order }) => {
+                PluginCapability::PluginsTxt(BethesdaPlugin::new(
+                    match text {
+                        Text::ActiveOnly => PluginText::ActiveOnly,
+                        Text::Starred => PluginText::Starred,
+                    },
+                    match order {
+                        Order::Text => OrderSource::Text,
+                        Order::Timestamps => OrderSource::Timestamps,
+                        Order::TextUnlessTestFiles => OrderSource::TextUnlessTestFiles,
+                    },
+                ))
+            }
+            Some(Plugins::ContentList { .. }) => PluginCapability::ContentList(OPENMW_CONTENT),
+            Some(Plugins::None {}) => PluginCapability::None,
+            None => self.preset.plugins(),
+        };
+        let (settings, settings_directory) = match (&self.settings, self.preset) {
+            (Some(Settings::Ini { directory, names }), _) => (
+                SettingsCapability::Ini(interner.intern_slice(names)),
+                interner.intern(directory),
+            ),
+            (Some(Settings::InRoot { names }), _) => {
+                (SettingsCapability::InRoot(interner.intern_slice(names)), "")
+            }
+            (Some(Settings::ConfigFile { .. }) | None, Preset::OpenMw) => {
+                (SettingsCapability::ConfigFile(OPENMW_CONFIG), "OpenMW")
+            }
+            _ => (SettingsCapability::None, ""),
+        };
+        let data = match self.data.as_deref().unwrap_or_else(|| self.preset.data()) {
+            "install" => DataRoot::Install,
+            name => DataRoot::Child(interner.intern(name)),
+        };
+        let markers = match &self.markers {
+            Some(groups) => leak(
+                groups
+                    .iter()
+                    .map(|group| MarkerGroup {
+                        root: match group.root {
+                            Root::Install => MarkerRoot::Install,
+                            Root::Data => MarkerRoot::Data,
+                        },
+                        any_of: interner.intern_slice(&group.any_of),
+                    })
+                    .collect(),
+            ),
+            None => leak(vec![MarkerGroup::install(leak(vec![
+                exe.expect("validated marker"),
+            ]))]),
+        };
+        let stores = self.stores(source);
+        let key = interner.intern(&self.id);
+        let (tools, installers): (&[_], &[_]) = match (source, key) {
+            (TitleSource::Builtin, "skyrim_se") => (
+                &[ToolKind::Skse64, ToolKind::XEdit],
+                &[InstallerKind::Fomod, InstallerKind::Bain],
+            ),
+            (TitleSource::Builtin, super::MORROWIND_OPENMW_KEY) => {
+                (&[], &[InstallerKind::Fomod, InstallerKind::Bain])
+            }
+            _ => (&[], &[]),
+        };
+        Title {
+            key,
+            display_name: interner.intern(&self.name),
+            source,
+            folder: Some(interner.intern(&self.folder)),
+            steam_identity: self.steam,
+            stores: leak(stores),
+            layout: GameLayout { data, markers },
+            installation_target: match launch {
+                LaunchCapability::InRoot(program) => target(program),
+                _ => exe.map_or(GameTarget::Windows, target),
+            },
+            deploy: self.preset.deploy(),
+            launch,
+            plugins,
+            settings,
+            settings_directory,
+            saves: match &self.saves {
+                Some(Saves::Documents { roots }) => {
+                    SaveCapability::Documents(interner.intern_saves(roots))
+                }
+                Some(Saves::GameRelative { roots }) => {
+                    SaveCapability::GameRelative(interner.intern_saves(roots))
+                }
+                None => SaveCapability::None,
+            },
+            archives: match self.archives {
+                Some(Archives::Bsa) => ArchiveCapability::Bsa,
+                Some(Archives::BsaBa2) => ArchiveCapability::BsaBa2,
+                Some(Archives::Ba2Only) => ArchiveCapability::Ba2Only,
+                Some(Archives::None) => ArchiveCapability::None,
+                None => self.preset.archives(),
+            },
+            tools,
+            installers,
+        }
+    }
+
+    fn stores(&self, source: TitleSource) -> Vec<StoreSpec> {
+        // The reviewed store lanes predate catalogue v2. Steam identity does
+        // not promote held editions or qualify manual selection by itself.
+        match (source, self.id.as_str(), self.steam) {
+            (_, _, None) | (TitleSource::Builtin, "nehrim" | "graveyard_keeper_2", _) => {
+                vec![StoreSpec::Manual]
+            }
+            (TitleSource::Builtin, "fallout3" | "fallout3goty", Some(id)) => {
+                vec![StoreSpec::Steam(id)]
+            }
+            (TitleSource::Builtin, "falloutnv", Some(22380)) => {
+                vec![
+                    StoreSpec::Steam(22380),
+                    StoreSpec::Steam(22490),
+                    StoreSpec::Manual,
+                ]
+            }
+            (TitleSource::Builtin, "fallout76" | "starfield", Some(id)) => {
+                vec![StoreSpec::Steam(id), StoreSpec::Manual]
+            }
+            (TitleSource::Builtin, _, Some(id))
+                if matches!(
+                    self.preset,
+                    Preset::BethesdaClassic | Preset::BethesdaModern | Preset::OpenMw
+                ) =>
+            {
+                vec![StoreSpec::Steam(id), StoreSpec::Manual]
+            }
+            (_, _, Some(id)) => vec![StoreSpec::Steam(id)],
+        }
+    }
 }
 
-/// An install-relative file no deeper than the declared path: one or more
-/// `/`-separated components, each a plain file name. No absolute prefix,
-/// backslash separator, drive or empty/`.`/`..` component survives.
-fn valid_nested_path(value: &str) -> bool {
-    !value.is_empty()
-        && !value.starts_with('/')
-        && !value.contains('\\')
-        && !value.contains(':')
-        && !value.bytes().any(|byte| byte < 0x20)
-        && value
-            .split('/')
-            .all(|component| !component.is_empty() && component != "." && component != "..")
+fn ini_names(names: &[String]) -> bool {
+    !names.is_empty() && names.iter().all(|name| is_name(name))
 }
 
-fn valid_file_name(value: &str) -> bool {
-    !value.is_empty()
-        && value != "."
-        && value != ".."
-        && !value.contains(['/', '\\', ':'])
-        && !value.bytes().any(|byte| byte < 0x20)
+fn is_name(value: &str) -> bool {
+    !value.contains('/') && is_path(value)
+}
+
+fn is_path(value: &str) -> bool {
+    RelativePath::parse(value).is_ok()
+}
+
+fn target(program: &str) -> GameTarget {
+    let extension = Path::new(program).extension().and_then(|ext| ext.to_str());
+    if extension.is_some_and(|ext| ext.eq_ignore_ascii_case("exe")) {
+        GameTarget::Windows
+    } else {
+        GameTarget::Native
+    }
 }
 
 fn leak<T>(values: Vec<T>) -> &'static [T] {
@@ -690,7 +654,7 @@ fn leak<T>(values: Vec<T>) -> &'static [T] {
 
 #[derive(Default)]
 struct Interner {
-    strings: HashMap<String, &'static str>,
+    strings: HashSet<&'static str>,
 }
 
 impl Interner {
@@ -698,16 +662,24 @@ impl Interner {
         if let Some(&existing) = self.strings.get(value) {
             return existing;
         }
-        let leaked: &'static str = Box::leak(value.to_owned().into_boxed_str());
-        self.strings.insert(value.to_owned(), leaked);
-        leaked
+        let value: &'static str = Box::leak(value.to_owned().into_boxed_str());
+        self.strings.insert(value);
+        value
     }
 
     fn intern_slice(&mut self, values: &[String]) -> &'static [&'static str] {
-        let mut leaked = Vec::with_capacity(values.len());
-        for value in values {
-            leaked.push(self.intern(value));
-        }
-        leak(leaked)
+        leak(values.iter().map(|value| self.intern(value)).collect())
+    }
+
+    fn intern_saves(&mut self, roots: &[SaveDocument]) -> &'static [SaveRoot] {
+        leak(
+            roots
+                .iter()
+                .map(|root| SaveRoot {
+                    relative: self.intern(&root.relative),
+                    extensions: self.intern_slice(&root.extensions),
+                })
+                .collect(),
+        )
     }
 }

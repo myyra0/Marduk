@@ -1,6 +1,7 @@
-//! Reviewed capabilities of a built-in title. Runtime availability is separate.
+//! Declared capabilities of a title. Runtime availability is separate.
 
 use marduk_core::root_identity::GameLayout;
+use serde::{Deserialize, Serialize};
 
 use crate::features::bethesda::{OrderSource, PluginText};
 use crate::saves::SaveRoot;
@@ -162,10 +163,20 @@ pub enum InstallerKind {
     Bain,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TitleSource {
+    Builtin,
+    User,
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct Title {
     pub(crate) key: &'static str,
     pub(crate) display_name: &'static str,
+    pub(crate) source: TitleSource,
+    pub(crate) folder: Option<&'static str>,
+    pub(crate) steam_identity: Option<u32>,
     pub(crate) stores: &'static [StoreSpec],
     pub(crate) layout: GameLayout,
     pub(crate) installation_target: GameTarget,
@@ -187,6 +198,19 @@ impl Title {
 
     pub const fn display_name(&self) -> &'static str {
         self.display_name
+    }
+
+    pub const fn source(&self) -> TitleSource {
+        self.source
+    }
+
+    pub const fn folder(&self) -> Option<&'static str> {
+        self.folder
+    }
+
+    /// The declared Steam identity, including identities not admitted for discovery.
+    pub const fn steam_identity(&self) -> Option<u32> {
+        self.steam_identity
     }
 
     pub const fn stores(&self) -> &'static [StoreSpec] {

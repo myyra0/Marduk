@@ -686,7 +686,7 @@ const fn contains_empty_component(bytes: &[u8]) -> bool {
     false
 }
 
-const fn valid_extension(value: &str) -> bool {
+pub(crate) const fn valid_extension(value: &str) -> bool {
     let bytes = value.as_bytes();
     if bytes.is_empty() {
         return false;

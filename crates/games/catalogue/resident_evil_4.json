@@ -1,0 +1,8 @@
+{
+  "name": "Resident Evil 4",
+  "id": "resident_evil_4",
+  "preset": "re-engine@1",
+  "folder": "RESIDENT EVIL 4  BIOHAZARD RE4",
+  "exe": "re4.exe",
+  "steam": 2050650
+}

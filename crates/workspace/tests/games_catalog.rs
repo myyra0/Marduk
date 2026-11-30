@@ -8,68 +8,81 @@ use support::{Fixture, expect_code, expect_ok};
 fn games_returns_the_builtin_capability_catalog_without_an_installation() {
     let mut fixture = Fixture::new();
     let result = expect_ok(fixture.send("games", json!({})));
-    assert_eq!(
+    let typed: Vec<GameCapabilities> = serde_json::from_value(result.clone()).unwrap();
+    assert_eq!(typed.len(), 50);
+    assert_eq!(serde_json::to_value(typed).unwrap(), result);
+    assert!(
         result
             .as_array()
             .unwrap()
             .iter()
-            .map(|entry| entry["key"].as_str().unwrap())
-            .collect::<Vec<_>>(),
-        [
-            "skyrim_se",
-            "morrowind_openmw",
-            "morrowind",
-            "oblivion",
-            "nehrim",
-            "skyrim",
-            "enderal",
-            "enderalse",
-            "skyrimvr",
-            "fallout3",
-            "fallout3goty",
-            "falloutnv",
-            "falloutnc",
-            "ttw",
-            "fallout4",
-            "fallout4vr",
-            "fallout76",
-            "starfield",
-            "devil_may_cry_5",
-            "dragons_dogma_2",
-            "resident_evil_2",
-            "resident_evil_3",
-            "resident_evil_4",
-            "resident_evil_7",
-            "resident_evil_village",
-            "street_fighter_6",
-            "monster_hunter_rise",
-            "monster_hunter_wilds",
-            "pragmata",
-            "resident_evil_requiem",
-            "darksouls",
-            "sekiro",
-            "elden_ring",
-            "nightreign",
-            "daggerfall_unity",
-            "Hollow_Knight_Silksong",
-            "inscryption",
-            "Subnautica",
-            "Subnautica_Below_Zero",
-            "Valheim",
-            "dysonsphereprogram",
-            "graveyard_keeper_2",
-            "Lethal_Company",
-            "nivalis_nights",
-            "peak",
-            "repo",
-            "riskofrain2",
-            "Supermarket_Simulator",
-            "TCG_Card_Shop_Simulator",
-            "v_rising",
-        ]
+            .all(|entry| entry["source"] == "builtin")
     );
-    let typed: Vec<GameCapabilities> = serde_json::from_value(result.clone()).unwrap();
-    assert_eq!(serde_json::to_value(typed).unwrap(), result);
+}
+
+#[test]
+fn games_lists_user_metadata_without_shadowing_or_installation_authority() {
+    use marduk_workspace::{Purpose, Workspace};
+    use std::fs;
+
+    let directory = tempfile::tempdir().unwrap();
+    let games = directory.path().join("games");
+    fs::create_dir(&games).unwrap();
+    let user = json!({
+        "name": "Daffy",
+        "id": "daffy",
+        "preset": "plain-files@1",
+        "folder": "Daffy",
+        "exe": "bin/daffy.exe",
+        "saves": {"kind": "documents", "roots": [
+            {"relative": "My Games/Daffy/Saves", "extensions": ["sav"]}
+        ]}
+    });
+    fs::write(games.join("daffy.json"), user.to_string()).unwrap();
+    fs::write(games.join("bad.json"), "{ incomplete").unwrap();
+    fs::write(
+        games.join("SKYRIM_SE.json"),
+        json!({
+            "name": "Not Skyrim", "id": "SKYRIM_SE", "preset": "plain-files@1",
+            "folder": "Impostor", "exe": "impostor.exe"
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let mut workspace = Workspace::open(directory.path()).unwrap();
+    let result = support::ok(&mut workspace, "games", json!({}));
+    let entries = result.as_array().unwrap();
+    assert_eq!(entries.len(), 51);
+    assert_eq!(
+        entries.last().unwrap(),
+        &json!({
+            "key": "daffy", "displayName": "Daffy", "source": "user", "deploy": "files",
+            "launch": "in_root", "plugin": "none", "settings": "none", "save": "documents",
+            "archive": "none", "availability": "not_evaluated"
+        })
+    );
+    assert_eq!(
+        entries
+            .iter()
+            .find(|entry| entry["key"] == "skyrim_se")
+            .unwrap()["source"],
+        "builtin"
+    );
+    let install = directory.path().join("Daffy");
+    fs::create_dir_all(install.join("bin")).unwrap();
+    fs::write(install.join("bin/daffy.exe"), "").unwrap();
+    let error = workspace
+        .remember_selection_for(Purpose::Installation, Some("daffy"), install)
+        .unwrap_err();
+    expect_code(&serde_json::to_value(error).unwrap(), "TargetUnavailable");
+}
+
+#[test]
+fn catalogue_can_be_read_before_storage_exists() {
+    let temp = tempfile::tempdir().unwrap();
+    let absent_root = temp.path().join("absent");
+    assert_eq!(marduk_workspace::game_catalog_at(&absent_root).len(), 50);
+    assert!(!absent_root.exists());
 }
 
 #[test]

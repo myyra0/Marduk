@@ -1,0 +1,21 @@
+{
+  "name": "Oblivion",
+  "id": "oblivion",
+  "preset": "bethesda-classic@1",
+  "folder": "Oblivion",
+  "exe": "Oblivion.exe",
+  "saves": {
+    "kind": "documents",
+    "roots": [
+      {"relative": "My Games/Oblivion/Saves", "extensions": ["ess"]},
+      {"relative": "My Games/Oblivion GOG/Saves", "extensions": ["ess"]}
+    ]
+  },
+  "steam": 22330,
+  "settings": {"kind": "ini", "names": ["Oblivion.ini", "OblivionPrefs.ini"], "directory": "Oblivion"},
+  "archives": "none",
+  "markers": [
+    {"root": "install", "any_of": ["Oblivion.exe"]},
+    {"root": "data", "any_of": ["Oblivion.esm"]}
+  ]
+}

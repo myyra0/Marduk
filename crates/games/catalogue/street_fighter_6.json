@@ -1,0 +1,8 @@
+{
+  "name": "Street Fighter 6",
+  "id": "street_fighter_6",
+  "preset": "re-engine@1",
+  "folder": "Street Fighter 6",
+  "exe": "StreetFighter6.exe",
+  "steam": 1364780
+}

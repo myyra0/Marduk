@@ -1,0 +1,20 @@
+{
+  "name": "Enderal Special Edition",
+  "id": "enderalse",
+  "preset": "bethesda-modern@1",
+  "folder": "Enderal Special Edition",
+  "exe": "Enderal Launcher.exe",
+  "saves": {
+    "kind": "documents",
+    "roots": [
+      {"relative": "My Games/Enderal Special Edition/Saves", "extensions": ["ess"]},
+      {"relative": "My Games/Enderal Special Edition GOG/Saves", "extensions": ["ess"]}
+    ]
+  },
+  "steam": 976620,
+  "markers": [
+    {"root": "install", "any_of": ["Enderal Launcher.exe"]},
+    {"root": "install", "any_of": ["skse64_loader.exe"]},
+    {"root": "data", "any_of": ["Enderal - Forgotten Stories.esm"]}
+  ]
+}

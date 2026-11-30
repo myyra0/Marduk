@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize, Serializer};
 use serde_json::Value;
 
 use crate::ModeMatrix;
+pub use marduk_games::title::TitleSource as GameCatalogSource;
 use marduk_games::title::{
     ArchiveCapability, DeployCapability, LaunchCapability, PluginCapability, SaveCapability,
     SettingsCapability, Title,
@@ -341,12 +342,13 @@ pub struct Availability {
     pub blocker: Option<Blocker>,
 }
 
-/// A built-in catalog entry, not an observation of an installation.
+/// A catalogue entry, not an observation of an installation.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GameCapabilities {
     pub key: String,
     pub display_name: String,
+    pub source: GameCatalogSource,
     pub deploy: GameDeployKind,
     pub launch: GameLaunchKind,
     pub plugin: GamePluginKind,
@@ -417,6 +419,7 @@ impl From<&Title> for GameCapabilities {
         Self {
             key: title.key().to_owned(),
             display_name: title.display_name().to_owned(),
+            source: title.source(),
             deploy: match title.deploy() {
                 DeployCapability::Files => GameDeployKind::Files,
                 DeployCapability::Config(_) => GameDeployKind::Config,

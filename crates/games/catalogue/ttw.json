@@ -1,0 +1,21 @@
+{
+  "name": "Tale of Two Wastelands",
+  "id": "ttw",
+  "preset": "bethesda-classic@1",
+  "folder": "Fallout New Vegas",
+  "exe": "FalloutNV.exe",
+  "saves": {
+    "kind": "documents",
+    "roots": [
+      {"relative": "My Games/FalloutNV/Saves", "extensions": ["fos"]},
+      {"relative": "My Games/FalloutNV GOG/Saves", "extensions": ["fos"]}
+    ]
+  },
+  "launch": {"kind": "none"},
+  "markers": [
+    {"root": "install", "any_of": ["FalloutNV.exe"]},
+    {"root": "data", "any_of": ["FalloutNV.esm"]},
+    {"root": "data", "any_of": ["TaleOfTwoWastelands.esm"]},
+    {"root": "data", "any_of": ["Fallout3.esm"]}
+  ]
+}

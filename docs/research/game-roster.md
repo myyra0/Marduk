@@ -21,6 +21,17 @@ Legacy loader explicitly excludes `BepInExBase`, `BethesdaBase`, `SimsBase`, bot
 
 ## Reading the manifest
 
+The catalogue v2 install-folder metadata for the first 50 bundled titles was
+cross-checked against Steam app info (`config.installdir` via
+`api.steamcmd.net/v1/info/<appid>`). For Risk of Rain 2 that field was absent;
+its folder uses the package name in the P24 synthetic fixture. For manual-only
+Fallout: New California and TTW the folder names the Fallout New Vegas base;
+Daggerfall Unity names its standalone install. These names are hints, not
+discovery or runtime evidence. Nehrim `1014940` and Graveyard Keeper 2 `4358690`
+are retained in JSON as Steam identities, distinct from their held admission
+routes below. New Vegas retains its reviewed regional `22490` admission in
+addition to the primary `22380` identity in JSON.
+
 - Each row names the title, family and owning batch. Code-form key tokens preserve upstream spelling for lookup: `L` resolves that exact token in the [72-row ledger](game-handler-ledger.md); `D` resolves it in `Custom Handlers/<token>.json`. Canonical Marduk keys are the ASCII-lowercase tokens, replacing spaces and `/` with `_` (e.g. `F1 23` → `f1_23`, `starwarsempireatwar/foc` → `starwarsempireatwar_foc`); preserve existing `skyrim_se` and `morrowind_openmw` keys. No ID guessed from the marketing title. `M:<stem>` is `basic_games/games/game_<stem>.py` at both MO2 pins unless marked `?`; `N:<stem>` is the released native game dependency/DLL stem plus its corresponding `src/games/<title>/` folder in the consolidated reference (`falloutNV` case varies). `?` marks unverified source, never the admission basis. `—` means no registration observed, not that the ecosystem has no tools.
 - `S <id>` is a source-declared Steam candidate, `Mnl` is manual selection, `W` Windows game binary (Windows native or separately proven Linux compatibility execution), `Lnx` native Linux candidate. Plain `S` defaults to W, not a claim of either route. Store/edition/runtime branches beyond the primary row are in [variant rows](#variant-rows); the family and batch follow the parent. Store IDs and executable alternatives are admission inputs, not sufficient identity or entitlement.
 - `reuses family` means the effect fits existing policy; `needs named strategy` requires the explicitly named policy (a numbered **G** is a missing addition or still-unfrozen witness); `data-only` means use P10's definition workflow; `evidence gap` is blocked at the named boundary. A definition can have a data-only baseline and a separate blocked tool/format/variant. Published definitions are included as records even where runtime proof is absent.

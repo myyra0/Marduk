@@ -1,0 +1,22 @@
+{
+  "name": "Fallout 4",
+  "id": "fallout4",
+  "preset": "bethesda-modern@1",
+  "folder": "Fallout 4",
+  "exe": "Fallout4.exe",
+  "saves": {
+    "kind": "documents",
+    "roots": [
+      {"relative": "My Games/Fallout4/Saves", "extensions": ["fos"]},
+      {"relative": "My Games/Fallout4 GOG/Saves", "extensions": ["fos"]}
+    ]
+  },
+  "steam": 377160,
+  "plugins": {"kind": "plugins_txt", "text": "starred", "order": "text_unless_test_files"},
+  "settings": {"kind": "ini", "names": ["Fallout4.ini", "Fallout4Prefs.ini", "Fallout4Custom.ini"], "directory": "Fallout4"},
+  "archives": "ba2_only",
+  "markers": [
+    {"root": "install", "any_of": ["Fallout4.exe"]},
+    {"root": "data", "any_of": ["Fallout4.esm"]}
+  ]
+}

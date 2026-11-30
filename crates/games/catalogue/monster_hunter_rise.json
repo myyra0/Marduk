@@ -1,0 +1,8 @@
+{
+  "name": "Monster Hunter Rise",
+  "id": "monster_hunter_rise",
+  "preset": "re-engine@1",
+  "folder": "MonsterHunterRise",
+  "exe": "MonsterHunterRise.exe",
+  "steam": 1446780
+}

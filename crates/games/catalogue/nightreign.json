@@ -1,0 +1,9 @@
+{
+  "name": "Elden Ring Nightreign",
+  "id": "nightreign",
+  "preset": "fromsoftware@1",
+  "folder": "ELDEN RING NIGHTREIGN",
+  "exe": "Game/nightreign.exe",
+  "steam": 2622380,
+  "launch": {"kind": "none"}
+}

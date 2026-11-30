@@ -1,0 +1,22 @@
+{
+  "name": "Nehrim: At Fate's Edge",
+  "id": "nehrim",
+  "preset": "bethesda-classic@1",
+  "folder": "Nehrim",
+  "exe": "Oblivion.exe",
+  "saves": {
+    "kind": "documents",
+    "roots": [
+      {"relative": "My Games/Nehrim/Saves", "extensions": ["ess"]}
+    ]
+  },
+  "steam": 1014940,
+  "launch": {"kind": "none"},
+  "settings": {"kind": "ini", "names": ["Oblivion.ini", "OblivionPrefs.ini"], "directory": "Nehrim"},
+  "archives": "none",
+  "markers": [
+    {"root": "install", "any_of": ["Oblivion.exe"]},
+    {"root": "install", "any_of": ["NehrimLauncher.exe"]},
+    {"root": "data", "any_of": ["Nehrim.esm"]}
+  ]
+}

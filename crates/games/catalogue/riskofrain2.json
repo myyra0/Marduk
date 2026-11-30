@@ -1,0 +1,8 @@
+{
+  "name": "Risk of Rain 2",
+  "id": "riskofrain2",
+  "preset": "unity-bepinex@1",
+  "folder": "Risk of Rain 2",
+  "exe": "Risk of Rain 2.exe",
+  "steam": 632360
+}

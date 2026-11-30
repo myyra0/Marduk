@@ -628,16 +628,28 @@ fn catalogue_descriptors_match_the_frozen_matrix() {
         .filter(|title| CASES.iter().any(|case| case.key == title.key()))
         .map(|title| title.key())
         .collect();
+    // The default title is first; every other per-game file sorts by id.
     assert_eq!(
         actual,
-        std::iter::once("skyrim_se")
-            .chain(
-                CASES
-                    .iter()
-                    .map(|case| case.key)
-                    .filter(|key| *key != "skyrim_se")
-            )
-            .collect::<Vec<_>>()
+        [
+            "skyrim_se",
+            "enderal",
+            "enderalse",
+            "fallout3",
+            "fallout3goty",
+            "fallout4",
+            "fallout4vr",
+            "fallout76",
+            "falloutnc",
+            "falloutnv",
+            "morrowind",
+            "nehrim",
+            "oblivion",
+            "skyrim",
+            "skyrimvr",
+            "starfield",
+            "ttw",
+        ]
     );
 
     let mut mismatches = Vec::new();

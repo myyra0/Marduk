@@ -1,0 +1,8 @@
+{
+  "name": "Resident Evil 3",
+  "id": "resident_evil_3",
+  "preset": "re-engine@1",
+  "folder": "RE3",
+  "exe": "re3.exe",
+  "steam": 952060
+}

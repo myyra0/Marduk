@@ -1,0 +1,8 @@
+{
+  "name": "Dyson Sphere Program",
+  "id": "dysonsphereprogram",
+  "preset": "unity-bepinex@1",
+  "folder": "Dyson Sphere Program",
+  "exe": "DSPGAME.exe",
+  "steam": 1366540
+}

@@ -1,0 +1,8 @@
+{
+  "name": "TCG Card Shop Simulator",
+  "id": "TCG_Card_Shop_Simulator",
+  "preset": "unity-bepinex@1",
+  "folder": "TCG Card Shop Simulator",
+  "exe": "Card Shop Simulator.exe",
+  "steam": 3070070
+}

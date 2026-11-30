@@ -10,7 +10,8 @@ import type { InvokeFn } from '../../transport/client';
 import catalog from '../../transport/fixtures/games.json';
 import { DesktopApp } from '../DesktopApp';
 
-const [files, config] = catalog.result;
+const files = catalog.result.find(({ key }) => key === 'skyrim_se');
+const config = catalog.result.find(({ deploy }) => deploy === 'config');
 const ok = <T,>(result: T) => ({ ok: true as const, result });
 const scan = (candidates: { selectionId: string; gameKey: string; label: string }[] = []) =>
   ok({ candidates, issues: [] });
@@ -92,22 +93,9 @@ describe('catalogue onboarding', () => {
     const { calls, button } = await openSetup();
     await button(files!.displayName);
     const titles = screen.getAllByRole('button').filter((entry) => entry.hasAttribute('aria-pressed'));
-    expect(titles.map((entry) => entry.getAttribute('aria-label'))).toEqual([
-      'Skyrim Special Edition', 'Morrowind (OpenMW)', 'Morrowind', 'Oblivion',
-      "Nehrim: At Fate's Edge", 'Skyrim', 'Enderal', 'Enderal Special Edition',
-      'Skyrim VR', 'Fallout 3', 'Fallout 3 GOTY', 'Fallout: New Vegas',
-      'Fallout: New California', 'Tale of Two Wastelands', 'Fallout 4', 'Fallout 4 VR',
-      'Fallout 76', 'Starfield',
-      'Devil May Cry 5', "Dragon's Dogma 2", 'Resident Evil 2', 'Resident Evil 3',
-      'Resident Evil 4', 'Resident Evil 7: Biohazard', 'Resident Evil Village', 'Street Fighter 6',
-      'Monster Hunter Rise', 'Monster Hunter Wilds', 'Pragmata', 'Resident Evil Requiem',
-      'Dark Souls: Prepare to Die Edition', 'Sekiro: Shadows Die Twice',
-      'Elden Ring', 'Elden Ring Nightreign',
-      'Daggerfall Unity', 'Hollow Knight: Silksong', 'Inscryption', 'Subnautica',
-      'Subnautica: Below Zero', 'Valheim', 'Dyson Sphere Program', 'Graveyard Keeper 2',
-      'Lethal Company', 'Nivalis Nights', 'PEAK', 'R.E.P.O.', 'Risk of Rain 2',
-      'Supermarket Simulator', 'TCG Card Shop Simulator', 'V Rising',
-    ]);
+    expect(titles.map((entry) => entry.getAttribute('aria-label'))).toEqual(
+      catalog.result.map(({ displayName }) => displayName),
+    );
     for (const title of titles) expect(title).toBeEnabled();
     expect(calls.filter(([command]) => command === 'games')).toEqual([['games']]);
     expect(calls.filter(([command]) => ['register_game', 'config_bind_apply'].includes(command))).toEqual([]);
