@@ -566,7 +566,8 @@ fn build_saves(
             let built = leak(built);
             if document.kind == "documents" {
                 let expected = reviewed();
-                if !expected.is_empty() && built != expected.as_slice() {
+                let unreviewed_fixture = expected.is_empty() && review_exempt(key);
+                if built != expected.as_slice() && !unreviewed_fixture {
                     return Err("saves: Documents roots must match the reviewed save rows".into());
                 }
                 Ok(SaveCapability::Documents(built))
@@ -588,6 +589,19 @@ fn build_saves(
         }
         other => Err(format!("saves: unknown kind `{other}`")),
     }
+}
+
+/// Only the catalogue loader tests may declare Documents roots that
+/// `BUNDLED_SAVE_PATH_DATA` does not review: their one-off key is not a
+/// built-in title. Shipped builds exempt nothing.
+#[cfg(test)]
+fn review_exempt(key: &str) -> bool {
+    key == "catalogue_fixture"
+}
+
+#[cfg(not(test))]
+fn review_exempt(_key: &str) -> bool {
+    false
 }
 
 fn build_archives(document: ArchivesDocument) -> Result<ArchiveCapability, String> {

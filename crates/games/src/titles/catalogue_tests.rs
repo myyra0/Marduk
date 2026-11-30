@@ -142,6 +142,20 @@ fn catalogue_rejects_invalid_title_fields_and_capability_combinations() {
     assert_refused(&openmw, "settings");
 }
 
+#[test]
+fn catalogue_requires_reviewed_documents_roots() {
+    let mut unreviewed_key = skyrim();
+    unreviewed_key["titles"][0]["key"] = json!("unreviewed_documents");
+    assert_refused(&unreviewed_key, "reviewed");
+
+    let mut swapped_roots = skyrim();
+    let roots = swapped_roots["titles"][0]["saves"]["roots"]
+        .as_array_mut()
+        .unwrap();
+    roots.reverse();
+    assert_refused(&swapped_roots, "reviewed");
+}
+
 fn assert_refused(document: &Value, expected: &str) {
     let result = load_catalogue(&[("broken.json", &document.to_string())]);
     assert!(
