@@ -28,7 +28,9 @@ Progress and rulings only. Proof lives in the frozen tests, contracts and
 
 | P16 — Unreal family | Accepted (`7ef53bd`) | Research in `docs/research/game-family-unreal.md`; pak/IoStore/sig units, UE4SS/Blueprint gates, exact loader paths, destination claims, account validation; 30 witnesses. Oracle correction restored the research project root. |
 
-## P17–P18 (Stage 5) — remaining family features
+| P17 — Larian/Pak family | Accepted (`407eb62`) | Research in `docs/research/game-family-larian.md`; variant/root gates, package/install, scoped modsettings, extender; 32 witnesses incl. inactive-adventure and GOG/Proton fixes. |
+
+## P18 (Stage 5) — named local package/order strategies
 
 Generic layer complete. Next, research and implement family feature modules in
 order, each with a `docs/research/` record from legacy + web and an
