@@ -1,6 +1,6 @@
 # P28 — Standard and standalone catalogue oracle
 
-2026-11-30, Linux, parent `7e5c414`. The 57 draft v2 documents are in `crates/games/tests/fixtures/p28/`, outside the compiled catalogue. This freeze does not register them. The expected wire catalogue grows from 87 to 144 rows; every row remains `not_evaluated`.
+2026-11-30, Linux, parent `7e5c414`. The 57 v2 documents live in `crates/games/catalogue/`; this freeze registered them, so the wire catalogue is 144 rows and every row remains `not_evaluated`.
 
 ## Source and scope
 

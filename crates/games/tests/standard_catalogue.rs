@@ -11,11 +11,73 @@ use marduk_games::{
 use marduk_platform::bind_installation;
 use serde_json::Value;
 
+/// The 57 documents were frozen as drafts before registration, and the
+/// catalogue mixes them with earlier batches; the batch is named here.
+const P28_KEYS: [&str; 57] = [
+    "ac",
+    "Blade_and_Sorcery",
+    "Bloons_TD6",
+    "BOTG",
+    "BW2",
+    "control",
+    "darkestdungeon",
+    "darkmessiahofmightandmagic",
+    "dragonage2",
+    "dragonsdogma",
+    "dungeonsiege1",
+    "dungeonsiegeii",
+    "F1_23",
+    "FF_XII__The_Zodiac_Age",
+    "Green_Hell",
+    "Grim_Dawn",
+    "Infection_Free_Zone",
+    "kerbalspaceprogram",
+    "Knights_of_the_Old_Republic_II",
+    "KOTOR",
+    "masterduel",
+    "MechWarrior_5__Mercenaries",
+    "metalgearsolid2mc",
+    "metalgearsolid3mc",
+    "mirrorsedge",
+    "Monster_Hunter_World",
+    "msfs2020",
+    "My_Summer_Car",
+    "nfshs",
+    "NieR__Automata",
+    "Payday_2",
+    "Planet_Zoo",
+    "railworks",
+    "Schedule_1",
+    "Slime_Rancher",
+    "stalkeranomaly",
+    "starsector",
+    "starwarsempireatwar_base",
+    "starwarsempireatwar_foc",
+    "Star_Wars__Outlaws",
+    "Tainted_Grail_The_Fall_of_Avalon",
+    "tdu",
+    "tdu2",
+    "thebindingofisaacrebirth",
+    "The_Witcher",
+    "thps3",
+    "thps4",
+    "thug",
+    "thug2",
+    "tmuf",
+    "Ultrakill",
+    "vampirebloodlines",
+    "vc1",
+    "witcher2",
+    "X4__Foundations",
+    "xp11",
+    "zeusandposeidon",
+];
+
 fn cases() -> BTreeMap<String, Value> {
     let mut rows = BTreeMap::new();
-    let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/p28");
-    for entry in fs::read_dir(directory).unwrap() {
-        let path = entry.unwrap().path();
+    let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("catalogue");
+    for key in P28_KEYS {
+        let path = directory.join(format!("{key}.json"));
         let row: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
         let id = row["id"].as_str().unwrap().to_owned();
         assert_eq!(path.file_stem().unwrap().to_str(), Some(id.as_str()));
