@@ -2162,18 +2162,10 @@ mod wire_fixture {
                 }],
                 quarantined_count: 1,
             },
-            catalogue_issues: vec![CatalogueIssue {
-                file: "broken.json".to_owned(),
-                reason: "expected value at line 1 column 3".to_owned(),
-            }],
-            pending_transfers: vec![PendingProfileTransfer {
-                source_profile_id: LARGE_B.to_owned(),
-                source_member_id: LARGE_C.to_owned(),
-                source_revision: REVISION.to_owned(),
-                target_profile_id: LARGE_E.to_owned(),
-                target_member_id: LARGE_F.to_owned(),
-                target_mod_id: LARGE_G.to_owned(),
-            }],
+            // Empty so the shared fixture never shows a transfer section or a
+            // catalogue warning to UI tests that did not ask for one.
+            catalogue_issues: Vec::new(),
+            pending_transfers: Vec::new(),
         }
     }
 
@@ -2566,7 +2558,19 @@ mod wire_fixture {
 
     #[test]
     fn status_serializes_receipts_and_catalogue_issues_from_the_struct() {
-        let seeded = status_fixture();
+        let mut seeded = status_fixture();
+        seeded.catalogue_issues = vec![CatalogueIssue {
+            file: "broken.json".to_owned(),
+            reason: "expected value at line 1 column 3".to_owned(),
+        }];
+        seeded.pending_transfers = vec![PendingProfileTransfer {
+            source_profile_id: LARGE_B.to_owned(),
+            source_member_id: LARGE_C.to_owned(),
+            source_revision: REVISION.to_owned(),
+            target_profile_id: LARGE_E.to_owned(),
+            target_member_id: LARGE_F.to_owned(),
+            target_mod_id: LARGE_G.to_owned(),
+        }];
         let value = serde_json::to_value(&seeded).unwrap();
         assert_eq!(
             value["pendingTransfers"],
