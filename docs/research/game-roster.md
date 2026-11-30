@@ -137,6 +137,8 @@ addition to the primary `22380` identity in JSON.
 
 ## P25 — Unreal (P16; P10 for definitions, P11/P18 where noted)
 
+[Catalogue oracle and blocked routes](p25-unreal-catalogue.md) cover these 37 rows.
+
 ### Compiled, packaged, and cross-source consumers
 
 | Canonical key — title/edition | Legacy | MO2 | Store/runtime | Family | Status | Distinguishing evidence still needed |

@@ -1,0 +1,10 @@
+{
+  "name": "The First Berserker: Khazan",
+  "id": "The_First_Berserker_Khazan",
+  "preset": "unreal@1",
+  "folder": "The First Berserker Khazan",
+  "exe": "BBQ/Binaries/Win64/BBQ-Win64-Shipping.exe",
+  "data": "install",
+  "steam": 2680010,
+  "launch": {"kind": "none"}
+}

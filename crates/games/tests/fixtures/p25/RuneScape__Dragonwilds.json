@@ -1,0 +1,10 @@
+{
+  "name": "RuneScape: Dragonwilds",
+  "id": "RuneScape__Dragonwilds",
+  "preset": "unreal@1",
+  "folder": "RSDragonwilds",
+  "exe": "RSDragonwilds/Binaries/Win64/RSDragonwilds-Win64-Shipping.exe",
+  "data": "RSDragonwilds",
+  "steam": 1374490,
+  "launch": {"kind": "none"}
+}

@@ -1,0 +1,10 @@
+{
+  "name": "StarRupture",
+  "id": "StarRupture",
+  "preset": "unreal@1",
+  "folder": "StarRupture",
+  "exe": "StarRupture/Binaries/Win64/StarRuptureGameSteam-Win64-Shipping.exe",
+  "data": "StarRupture",
+  "steam": 1631270,
+  "launch": {"kind": "none"}
+}

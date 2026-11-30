@@ -1,0 +1,10 @@
+{
+  "name": "The Last Caretaker",
+  "id": "The_Last_Caretaker",
+  "preset": "unreal@1",
+  "folder": "Voyage",
+  "exe": "Voyage/Binaries/Win64/VoyageSteam-Win64-Shipping.exe",
+  "data": "Voyage",
+  "steam": 1783560,
+  "launch": {"kind": "none"}
+}

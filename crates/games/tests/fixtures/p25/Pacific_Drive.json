@@ -1,0 +1,10 @@
+{
+  "name": "Pacific Drive",
+  "id": "Pacific_Drive",
+  "preset": "unreal@1",
+  "folder": "Pacific Drive",
+  "exe": "PenDriverPro/Binaries/Win64/PenDriverPro-Win64-Shipping.exe",
+  "data": "PenDriverPro",
+  "steam": 1458140,
+  "launch": {"kind": "none"}
+}

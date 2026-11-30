@@ -1,0 +1,10 @@
+{
+  "name": "Abiotic Factor",
+  "id": "Abiotic_Factor",
+  "preset": "unreal@1",
+  "folder": "AbioticFactor",
+  "exe": "AbioticFactor/Binaries/Win64/AbioticFactor-Win64-Shipping.exe",
+  "data": "AbioticFactor",
+  "steam": 427410,
+  "launch": {"kind": "none"}
+}

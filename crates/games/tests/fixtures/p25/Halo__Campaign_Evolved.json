@@ -1,0 +1,9 @@
+{
+  "name": "Halo: Campaign Evolved",
+  "id": "Halo__Campaign_Evolved",
+  "preset": "data-only@1",
+  "folder": "Halo Campaign Evolved",
+  "exe": "Meteorite/Binaries/Win64/HaloCampaignEvolved.exe",
+  "data": "Meteorite",
+  "steam": 2806050
+}

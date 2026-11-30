@@ -1,0 +1,9 @@
+{
+  "name": "Oblivion Remastered",
+  "id": "oblivion_remastered",
+  "preset": "data-only@1",
+  "folder": "Oblivion Remastered",
+  "exe": "OblivionRemastered/Binaries/Win64/OblivionRemastered-Win64-Shipping.exe",
+  "data": "OblivionRemastered",
+  "steam": 2623190
+}

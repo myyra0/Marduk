@@ -1,0 +1,8 @@
+{
+  "name": "GTA: Vice City Definitive Edition",
+  "id": "grandtheftautothetrilogy_vicecity",
+  "preset": "unreal@1",
+  "folder": "GTA Vice City - The Definitive Edition",
+  "exe": "Gameface/Binaries/Win64/ViceCity.exe",
+  "data": "Gameface/Content/Paks/~mods"
+}

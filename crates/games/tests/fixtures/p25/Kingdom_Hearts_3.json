@@ -1,0 +1,9 @@
+{
+  "name": "Kingdom Hearts III",
+  "id": "Kingdom_Hearts_3",
+  "preset": "unreal@1",
+  "folder": "KINGDOM HEARTS III",
+  "exe": "KINGDOM HEARTS III/Binaries/Win64/KINGDOM HEARTS III.exe",
+  "data": "KINGDOM HEARTS III/Content/Paks/~mods",
+  "steam": 2552450
+}

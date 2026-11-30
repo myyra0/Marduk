@@ -1,0 +1,10 @@
+{
+  "name": "Star Wars: Zero Company",
+  "id": "Star_Wars__Zero_Company",
+  "preset": "unreal@1",
+  "folder": "Star Wars Zero Company",
+  "exe": "SWZeroCompany/Binaries/Win64/SWZeroCompany.exe",
+  "data": "SWZeroCompany",
+  "steam": 2075800,
+  "launch": {"kind": "none"}
+}

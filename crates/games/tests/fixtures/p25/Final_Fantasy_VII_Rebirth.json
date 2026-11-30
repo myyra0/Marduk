@@ -1,0 +1,10 @@
+{
+  "name": "Final Fantasy VII Rebirth",
+  "id": "Final_Fantasy_VII_Rebirth",
+  "preset": "unreal@1",
+  "folder": "FINAL FANTASY VII REBIRTH",
+  "exe": "End/Binaries/Win64/ff7rebirth_.exe",
+  "data": "End",
+  "steam": 2909400,
+  "launch": {"kind": "none"}
+}

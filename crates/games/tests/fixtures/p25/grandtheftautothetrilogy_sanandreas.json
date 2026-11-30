@@ -1,0 +1,8 @@
+{
+  "name": "GTA: San Andreas Definitive Edition",
+  "id": "grandtheftautothetrilogy_sanandreas",
+  "preset": "unreal@1",
+  "folder": "GTA San Andreas - The Definitive Edition",
+  "exe": "Gameface/Binaries/Win64/SanAndreas.exe",
+  "data": "Gameface/Content/Paks/~mods"
+}

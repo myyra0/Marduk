@@ -1,0 +1,10 @@
+{
+  "name": "Icarus",
+  "id": "ICARUS",
+  "preset": "unreal@1",
+  "folder": "Icarus",
+  "exe": "Icarus/Binaries/Win64/Icarus-Win64-Shipping.exe",
+  "data": "Icarus",
+  "steam": 1149460,
+  "launch": {"kind": "none"}
+}

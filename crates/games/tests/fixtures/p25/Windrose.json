@@ -1,0 +1,10 @@
+{
+  "name": "Windrose",
+  "id": "Windrose",
+  "preset": "unreal@1",
+  "folder": "Windrose",
+  "exe": "R5/Binaries/Win64/Windrose-Win64-Shipping.exe",
+  "data": "R5",
+  "steam": 3041230,
+  "launch": {"kind": "none"}
+}

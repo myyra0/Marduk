@@ -1,0 +1,10 @@
+{
+  "name": "Gothic 1 Remake",
+  "id": "Gothic_1_Remake",
+  "preset": "unreal@1",
+  "folder": "Gothic 1 Remake",
+  "exe": "G1R/Binaries/Win64/G1R-Win64-Shipping.exe",
+  "data": "G1R",
+  "steam": 1297900,
+  "launch": {"kind": "none"}
+}

@@ -1,0 +1,10 @@
+{
+  "name": "Pseudoregalia",
+  "id": "Pseudoregalia",
+  "preset": "unreal@1",
+  "folder": "Pseudoregalia",
+  "exe": "pseudoregalia/Binaries/Win64/pseudoregalia-Win64-Shipping.exe",
+  "data": "pseudoregalia",
+  "steam": 2365810,
+  "launch": {"kind": "none"}
+}

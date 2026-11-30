@@ -1,0 +1,10 @@
+{
+  "name": "Subnautica 2",
+  "id": "Subnautica_2",
+  "preset": "unreal@1",
+  "folder": "Subnautica2",
+  "exe": "Subnautica2/Binaries/Win64/Subnautica2-Win64-Shipping.exe",
+  "data": "Subnautica2",
+  "steam": 1962700,
+  "launch": {"kind": "none"}
+}

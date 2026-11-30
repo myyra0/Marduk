@@ -1,0 +1,8 @@
+{
+  "name": "GTA III Definitive Edition",
+  "id": "grandtheftautothetrilogy_gta3",
+  "preset": "unreal@1",
+  "folder": "GTA III - The Definitive Edition",
+  "exe": "Gameface/Binaries/Win64/LibertyCity.exe",
+  "data": "Gameface/Content/Paks/~mods"
+}

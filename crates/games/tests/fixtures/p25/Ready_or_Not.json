@@ -1,0 +1,9 @@
+{
+  "name": "Ready or Not",
+  "id": "Ready_or_Not",
+  "preset": "data-only@1",
+  "folder": "Ready Or Not",
+  "exe": "ReadyOrNot.exe",
+  "data": "ReadyOrNot/Content/Paks",
+  "steam": 1144200
+}

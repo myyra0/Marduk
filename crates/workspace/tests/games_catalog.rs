@@ -1,6 +1,6 @@
 mod support;
 
-use marduk_workspace::GameCapabilities;
+use marduk_workspace::{GameCapabilities, game_catalog, game_catalog_at};
 use serde_json::{Value, json};
 use support::{Fixture, expect_code, expect_ok};
 
@@ -9,7 +9,7 @@ fn games_returns_the_builtin_capability_catalog_without_an_installation() {
     let mut fixture = Fixture::new();
     let result = expect_ok(fixture.send("games", json!({})));
     let typed: Vec<GameCapabilities> = serde_json::from_value(result.clone()).unwrap();
-    assert_eq!(typed.len(), 50);
+    assert_eq!(typed.len(), 87);
     assert_eq!(serde_json::to_value(typed).unwrap(), result);
     assert!(
         result
@@ -52,7 +52,7 @@ fn games_lists_user_metadata_without_shadowing_or_installation_authority() {
     let mut workspace = Workspace::open(directory.path()).unwrap();
     let result = support::ok(&mut workspace, "games", json!({}));
     let entries = result.as_array().unwrap();
-    assert_eq!(entries.len(), 51);
+    assert_eq!(entries.len(), game_catalog().len() + 1);
     assert_eq!(
         entries.last().unwrap(),
         &json!({
@@ -111,7 +111,7 @@ fn status_reports_refused_user_files_without_dropping_valid_rows() {
 
     let entries = support::ok(&mut workspace, "games", json!({}));
     let entries = entries.as_array().unwrap();
-    assert_eq!(entries.len(), 51);
+    assert_eq!(entries.len(), game_catalog().len() + 1);
     assert!(
         entries
             .iter()
@@ -123,7 +123,7 @@ fn status_reports_refused_user_files_without_dropping_valid_rows() {
 fn catalogue_can_be_read_before_storage_exists() {
     let temp = tempfile::tempdir().unwrap();
     let absent_root = temp.path().join("absent");
-    assert_eq!(marduk_workspace::game_catalog_at(&absent_root).len(), 50);
+    assert_eq!(game_catalog_at(&absent_root), game_catalog());
     assert!(!absent_root.exists());
 }
 

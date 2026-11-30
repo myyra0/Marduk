@@ -1,0 +1,10 @@
+{
+  "name": "Stellar Blade",
+  "id": "Stellar_Blade",
+  "preset": "unreal@1",
+  "folder": "StellarBlade",
+  "exe": "SB/Binaries/Win64/SB-Win64-Shipping.exe",
+  "data": "SB",
+  "steam": 3489700,
+  "launch": {"kind": "none"}
+}
