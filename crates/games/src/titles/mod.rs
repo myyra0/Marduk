@@ -12,7 +12,26 @@ use crate::title::{
     SettingsCapability, Title,
 };
 
-static TITLES: [Title; 2] = [skyrim_se::TITLE, morrowind_openmw::TITLE];
+static TITLES: [Title; 18] = [
+    skyrim_se::TITLE,
+    morrowind_openmw::TITLE,
+    bethesda::MORROWIND,
+    bethesda::OBLIVION,
+    bethesda::NEHRIM,
+    bethesda::SKYRIM,
+    bethesda::ENDERAL,
+    bethesda::ENDERALSE,
+    bethesda::SKYRIMVR,
+    bethesda::FALLOUT3,
+    bethesda::FALLOUT3GOTY,
+    bethesda::FALLOUTNV,
+    bethesda::FALLOUTNC,
+    bethesda::TTW,
+    bethesda::FALLOUT4,
+    bethesda::FALLOUT4VR,
+    bethesda::FALLOUT76,
+    bethesda::STARFIELD,
+];
 
 pub(crate) const DEFAULT_GAME_KEY: &str = skyrim_se::TITLE.key();
 

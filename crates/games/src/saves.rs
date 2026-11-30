@@ -23,7 +23,7 @@ pub const SAVE_ENTRY_LIMIT: usize = 4096;
 
 /// SHA-256 of [`canonical_save_path_data`], frozen with [`SAVE_PATH_DATA_SCHEMA`].
 pub const SAVE_PATH_DATA_SHA256: &str =
-    "525d1befb1accc85495ec900f9e320f0a47c258d139fc4deb3c529b60a820a08";
+    "101a048f410c8861b04aeaa8e0341041ce69d63de6878cada8664c3a8d52c483";
 
 /// Where a location row came from. A bundled row points at reviewed, versioned
 /// data; a manual row is the user's explicit folder; a profile row is derived
@@ -242,7 +242,7 @@ pub static BUNDLED_SAVE_PATH_DATA: &[SavePathRecord] = &[
         provenance: &SAVE_PATH_PROVENANCE,
     },
     SavePathRecord {
-        game_key: "skyrim_vr",
+        game_key: "skyrimvr",
         store: StoreKind::Steam,
         root: &SKYRIM_VR_ROOT,
         provenance: &SAVE_PATH_PROVENANCE,

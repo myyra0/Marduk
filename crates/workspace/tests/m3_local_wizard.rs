@@ -597,7 +597,9 @@ fn local_wizard_refuses_a_non_skyrim_detected_title() {
 
     let args = wizard.args();
     let error = wizard.preview_error(args);
-    assert_eq!(code(&error), "InvalidRequest", "{error}");
+    // A registered title without the wizard's tool is a typed refusal; only an
+    // unknown key is an invalid request.
+    assert_eq!(code(&error), "UnsupportedTarget", "{error}");
     assert!(!wizard.fixture.app.join("wizards").exists());
     assert_eq!(entries(&wizard.fixture.game), ["Data", "SkyrimSE.exe"]);
 }

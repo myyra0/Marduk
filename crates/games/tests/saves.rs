@@ -210,7 +210,7 @@ fn bundled_save_path_data_is_versioned_with_provenance_and_hash() {
     let steam = steam.next().expect("Skyrim SE Steam has a record");
     let mut gog = save_path_records("skyrim_se", StoreKind::Gog);
     let gog = gog.next().expect("Skyrim SE GOG has a record");
-    let mut vr = save_path_records("skyrim_vr", StoreKind::Steam);
+    let mut vr = save_path_records("skyrimvr", StoreKind::Steam);
     let vr = vr.next().expect("Skyrim VR has a record");
 
     assert_ne!(steam.root.relative, gog.root.relative);
@@ -219,7 +219,7 @@ fn bundled_save_path_data_is_versioned_with_provenance_and_hash() {
     assert!(
         BUNDLED_SAVE_PATH_DATA
             .iter()
-            .any(|record| record.game_key != "skyrim_vr"),
+            .any(|record| record.game_key != "skyrimvr"),
         "the data covers a non-VR case"
     );
 

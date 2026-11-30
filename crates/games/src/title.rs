@@ -162,6 +162,12 @@ impl Title {
         self.stores
     }
 
+    /// Whether a picked path may register this title without store evidence.
+    /// A Steam-only title registers from a matching discovered installation.
+    pub fn admits_manual_selection(&self) -> bool {
+        self.stores.contains(&StoreSpec::Manual)
+    }
+
     pub fn steam_app_id(&self) -> Option<u32> {
         self.steam_app_ids().next()
     }

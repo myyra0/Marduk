@@ -605,7 +605,11 @@ impl Workspace {
         path: PathBuf,
     ) -> Result<SelectionId, WireError> {
         let resolved = std::path::absolute(&path).map_err(|_| WireError::new(Code::InvalidPath))?;
-        let layout = *game(game_key)?.layout();
+        let title = game(game_key)?;
+        if !title.admits_manual_selection() {
+            return Err(WireError::new(Code::TargetUnavailable));
+        }
+        let layout = *title.layout();
         let binding = marduk_platform::bind_installation(&resolved, &layout).map_err(root_error)?;
         let (installation, data) = binding.identities();
         self.selections.insert_installation_as(

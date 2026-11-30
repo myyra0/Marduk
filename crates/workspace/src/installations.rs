@@ -677,6 +677,11 @@ impl Workspace {
             )?),
             (None, None) => None,
         };
+        // A title that declares no manual store is registered only from a
+        // matching store-verified selection; a bare path is not edition proof.
+        if steam.is_none() && !game.admits_manual_selection() {
+            return Err(WireError::new(Code::TargetUnavailable));
+        }
         let previous = self.journal.selected_installation().map_err(deploy_error)?;
         let selected = match steam.as_ref() {
             Some((steamapps, app_id)) => self.journal.select_verified_steam_installation(

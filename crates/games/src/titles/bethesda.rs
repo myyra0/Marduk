@@ -43,14 +43,11 @@ const TEST_FILES: Option<PluginOrder> = Some(PluginOrder::PluginsTxt {
 const INI_GAME_FILES: Option<PluginOrder> = Some(PluginOrder::IniGameFiles);
 
 const ESS: &[&str] = &["ess"];
-const FOS: &[&str] = &["fos"];
-const SFS: &[&str] = &["sfs"];
 
 const FO_INIS: &[&str] = &["Fallout.ini", "FalloutPrefs.ini", "FalloutCustom.ini"];
 const FO4_INIS: &[&str] = &["Fallout4.ini", "Fallout4Prefs.ini", "Fallout4Custom.ini"];
 const SKYRIM_LE_INIS: &[&str] = &["Skyrim.ini", "SkyrimPrefs.ini"];
 const OBLIVION_INIS: &[&str] = &["Oblivion.ini", "OblivionPrefs.ini"];
-const ENDERAL_INIS: &[&str] = &["Enderal.ini", "EnderalPrefs.ini"];
 const ENDERAL_MASTER: &str = "Enderal - Forgotten Stories.esm";
 
 const fn data(any_of: &'static [&'static str]) -> MarkerGroup {
@@ -98,7 +95,7 @@ const fn title(
     }
 }
 
-const MORROWIND: Title = title(
+pub(super) const MORROWIND: Title = title(
     "morrowind",
     "Morrowind",
     &[StoreSpec::Steam(22320), StoreSpec::Manual],
@@ -110,15 +107,15 @@ const MORROWIND: Title = title(
         ],
     ),
     DeployCapability::Files,
-    LaunchCapability::InRoot("Morrowind.exe"),
+    LaunchCapability::None,
     PluginCapability::None,
-    SettingsCapability::Ini(&["Morrowind.ini"]),
+    SettingsCapability::None,
     "",
-    SaveCapability::GameRelative(&[save("Saves", ESS)]),
-    ArchiveCapability::Bsa,
+    SaveCapability::None,
+    ArchiveCapability::None,
 );
 
-const OBLIVION: Title = title(
+pub(super) const OBLIVION: Title = title(
     "oblivion",
     "Oblivion",
     &[StoreSpec::Steam(22330), StoreSpec::Manual],
@@ -131,14 +128,14 @@ const OBLIVION: Title = title(
     ),
     DeployCapability::Files,
     LaunchCapability::InRoot("Oblivion.exe"),
-    PluginCapability::PluginsTxt,
+    PluginCapability::None,
     SettingsCapability::Ini(OBLIVION_INIS),
     "Oblivion",
-    SaveCapability::Documents(&[save("My Games/Oblivion/Saves", ESS)]),
-    ArchiveCapability::Bsa,
+    SaveCapability::None,
+    ArchiveCapability::None,
 );
 
-const NEHRIM: Title = title(
+pub(super) const NEHRIM: Title = title(
     "nehrim",
     "Nehrim: At Fate's Edge",
     &[StoreSpec::Manual],
@@ -151,15 +148,15 @@ const NEHRIM: Title = title(
         ],
     ),
     DeployCapability::Files,
-    LaunchCapability::InRoot("NehrimLauncher.exe"),
-    PluginCapability::PluginsTxt,
-    SettingsCapability::Ini(OBLIVION_INIS),
-    "Nehrim",
-    SaveCapability::Documents(&[save("My Games/Nehrim/Saves", ESS)]),
-    ArchiveCapability::Bsa,
+    LaunchCapability::None,
+    PluginCapability::None,
+    SettingsCapability::None,
+    "",
+    SaveCapability::None,
+    ArchiveCapability::None,
 );
 
-const SKYRIM: Title = title(
+pub(super) const SKYRIM: Title = title(
     "skyrim",
     "Skyrim",
     &[StoreSpec::Steam(72850), StoreSpec::Manual],
@@ -169,14 +166,14 @@ const SKYRIM: Title = title(
     ),
     DeployCapability::Files,
     LaunchCapability::InRoot("TESV.exe"),
-    PluginCapability::PluginsTxt,
+    PluginCapability::None,
     SettingsCapability::Ini(SKYRIM_LE_INIS),
     "Skyrim",
-    SaveCapability::Documents(&[save("My Games/Skyrim/Saves", ESS)]),
+    SaveCapability::None,
     ArchiveCapability::Bsa,
 );
 
-const ENDERAL: Title = title(
+pub(super) const ENDERAL: Title = title(
     "enderal",
     "Enderal",
     &[StoreSpec::Steam(933480), StoreSpec::Manual],
@@ -189,15 +186,15 @@ const ENDERAL: Title = title(
         ],
     ),
     DeployCapability::Files,
-    LaunchCapability::InRoot("Enderal Launcher.exe"),
-    PluginCapability::PluginsTxt,
-    SettingsCapability::Ini(ENDERAL_INIS),
-    "Enderal",
-    SaveCapability::Documents(&[save("My Games/Enderal/Saves", ESS)]),
+    LaunchCapability::None,
+    PluginCapability::None,
+    SettingsCapability::None,
+    "",
+    SaveCapability::None,
     ArchiveCapability::Bsa,
 );
 
-const ENDERALSE: Title = title(
+pub(super) const ENDERALSE: Title = title(
     "enderalse",
     "Enderal Special Edition",
     &[StoreSpec::Steam(976620), StoreSpec::Manual],
@@ -210,18 +207,15 @@ const ENDERALSE: Title = title(
         ],
     ),
     DeployCapability::Files,
-    LaunchCapability::InRoot("Enderal Launcher.exe"),
-    PluginCapability::PluginsTxt,
-    SettingsCapability::Ini(ENDERAL_INIS),
-    "Enderal Special Edition",
-    SaveCapability::Documents(&[
-        save("My Games/Enderal Special Edition/Saves", ESS),
-        save("My Games/Enderal Special Edition GOG/Saves", ESS),
-    ]),
+    LaunchCapability::None,
+    PluginCapability::None,
+    SettingsCapability::None,
+    "",
+    SaveCapability::None,
     ArchiveCapability::Bsa,
 );
 
-const SKYRIMVR: Title = title(
+pub(super) const SKYRIMVR: Title = title(
     "skyrimvr",
     "Skyrim VR",
     &[StoreSpec::Steam(611670), StoreSpec::Manual],
@@ -234,14 +228,14 @@ const SKYRIMVR: Title = title(
     ),
     DeployCapability::Files,
     LaunchCapability::InRoot("SkyrimVR.exe"),
-    PluginCapability::PluginsTxt,
+    PluginCapability::None,
     SettingsCapability::Ini(&["SkyrimVR.ini", "SkyrimPrefs.ini"]),
     "Skyrim VR",
     SaveCapability::Documents(&[save("My Games/Skyrim VR/Saves", ESS)]),
     ArchiveCapability::Bsa,
 );
 
-const FALLOUT3: Title = title(
+pub(super) const FALLOUT3: Title = title(
     "fallout3",
     "Fallout 3",
     &[StoreSpec::Steam(22300)],
@@ -255,17 +249,17 @@ const FALLOUT3: Title = title(
     ),
     DeployCapability::Files,
     LaunchCapability::InRoot("Fallout3Launcher.exe"),
-    PluginCapability::PluginsTxt,
+    PluginCapability::None,
     SettingsCapability::Ini(FO_INIS),
     "Fallout3",
-    SaveCapability::Documents(&[save("My Games/Fallout3/Saves", FOS)]),
+    SaveCapability::None,
     ArchiveCapability::Bsa,
 );
 
-const FALLOUT3GOTY: Title = title(
+pub(super) const FALLOUT3GOTY: Title = title(
     "fallout3goty",
     "Fallout 3 GOTY",
-    &[StoreSpec::Steam(22370), StoreSpec::Manual],
+    &[StoreSpec::Steam(22370)],
     GameLayout::nested(
         "Data",
         &[
@@ -285,17 +279,14 @@ const FALLOUT3GOTY: Title = title(
     ),
     DeployCapability::Files,
     LaunchCapability::InRoot("Fallout3.exe"),
-    PluginCapability::PluginsTxt,
+    PluginCapability::None,
     SettingsCapability::Ini(FO_INIS),
     "Fallout3",
-    SaveCapability::Documents(&[
-        save("My Games/Fallout3/Saves", FOS),
-        save("My Games/Fallout3 GOG/Saves", FOS),
-    ]),
+    SaveCapability::None,
     ArchiveCapability::Bsa,
 );
 
-const FALLOUTNV: Title = title(
+pub(super) const FALLOUTNV: Title = title(
     "falloutnv",
     "Fallout: New Vegas",
     &[
@@ -312,18 +303,14 @@ const FALLOUTNV: Title = title(
     ),
     DeployCapability::Files,
     LaunchCapability::InRoot("FalloutNV.exe"),
-    PluginCapability::PluginsTxt,
+    PluginCapability::None,
     SettingsCapability::Ini(FO_INIS),
     "FalloutNV",
-    SaveCapability::Documents(&[
-        save("My Games/FalloutNV/Saves", FOS),
-        save("My Games/FalloutNV GOG/Saves", FOS),
-        save("My Games/FalloutNV_Epic/Saves", FOS),
-    ]),
+    SaveCapability::None,
     ArchiveCapability::Bsa,
 );
 
-const FALLOUTNC: Title = title(
+pub(super) const FALLOUTNC: Title = title(
     "falloutnc",
     "Fallout: New California",
     &[StoreSpec::Manual],
@@ -336,15 +323,15 @@ const FALLOUTNC: Title = title(
         ],
     ),
     DeployCapability::Files,
-    LaunchCapability::InRoot("FalloutNV.exe"),
-    PluginCapability::PluginsTxt,
-    SettingsCapability::Ini(FO_INIS),
-    "FalloutNV GOG",
-    SaveCapability::Documents(&[save("My Games/FalloutNV GOG/Saves", FOS)]),
+    LaunchCapability::None,
+    PluginCapability::None,
+    SettingsCapability::None,
+    "",
+    SaveCapability::None,
     ArchiveCapability::Bsa,
 );
 
-const TTW: Title = title(
+pub(super) const TTW: Title = title(
     "ttw",
     "Tale of Two Wastelands",
     &[StoreSpec::Manual],
@@ -358,19 +345,15 @@ const TTW: Title = title(
         ],
     ),
     DeployCapability::Files,
-    LaunchCapability::InRoot("FalloutNV.exe"),
-    PluginCapability::PluginsTxt,
-    SettingsCapability::Ini(FO_INIS),
-    "FalloutNV",
-    SaveCapability::Documents(&[
-        save("My Games/FalloutNV/Saves", FOS),
-        save("My Games/FalloutNV GOG/Saves", FOS),
-        save("My Games/FalloutNV_Epic/Saves", FOS),
-    ]),
+    LaunchCapability::None,
+    PluginCapability::None,
+    SettingsCapability::None,
+    "",
+    SaveCapability::None,
     ArchiveCapability::Bsa,
 );
 
-const FALLOUT4: Title = title(
+pub(super) const FALLOUT4: Title = title(
     "fallout4",
     "Fallout 4",
     &[StoreSpec::Steam(377160), StoreSpec::Manual],
@@ -383,17 +366,14 @@ const FALLOUT4: Title = title(
     ),
     DeployCapability::Files,
     LaunchCapability::InRoot("Fallout4.exe"),
-    PluginCapability::PluginsTxt,
+    PluginCapability::None,
     SettingsCapability::Ini(FO4_INIS),
     "Fallout4",
-    SaveCapability::Documents(&[
-        save("My Games/Fallout4/Saves", FOS),
-        save("My Games/Fallout4 GOG/Saves", FOS),
-    ]),
-    ArchiveCapability::BsaBa2,
+    SaveCapability::None,
+    ArchiveCapability::None,
 );
 
-const FALLOUT4VR: Title = title(
+pub(super) const FALLOUT4VR: Title = title(
     "fallout4vr",
     "Fallout 4 VR",
     &[StoreSpec::Steam(611660), StoreSpec::Manual],
@@ -407,14 +387,14 @@ const FALLOUT4VR: Title = title(
     ),
     DeployCapability::Files,
     LaunchCapability::InRoot("Fallout4VR.exe"),
-    PluginCapability::PluginsTxt,
+    PluginCapability::None,
     SettingsCapability::Ini(FO4_INIS),
     "Fallout4VR",
-    SaveCapability::Documents(&[save("My Games/Fallout4VR/Saves", FOS)]),
-    ArchiveCapability::BsaBa2,
+    SaveCapability::None,
+    ArchiveCapability::None,
 );
 
-const FALLOUT76: Title = title(
+pub(super) const FALLOUT76: Title = title(
     "fallout76",
     "Fallout 76",
     &[StoreSpec::Steam(1151340), StoreSpec::Manual],
@@ -428,13 +408,13 @@ const FALLOUT76: Title = title(
     DeployCapability::None,
     LaunchCapability::None,
     PluginCapability::None,
-    SettingsCapability::Ini(&["Fallout76.ini", "Fallout76Prefs.ini", "Fallout76Custom.ini"]),
-    "Fallout 76",
+    SettingsCapability::None,
+    "",
     SaveCapability::None,
-    ArchiveCapability::BsaBa2,
+    ArchiveCapability::None,
 );
 
-const STARFIELD: Title = title(
+pub(super) const STARFIELD: Title = title(
     "starfield",
     "Starfield",
     &[StoreSpec::Steam(1716740), StoreSpec::Manual],
@@ -445,13 +425,13 @@ const STARFIELD: Title = title(
             data(&["Starfield.esm"]),
         ],
     ),
-    DeployCapability::Files,
-    LaunchCapability::InRoot("Starfield.exe"),
-    PluginCapability::PluginsTxt,
-    SettingsCapability::Ini(&["Starfield.ini", "StarfieldPrefs.ini", "StarfieldCustom.ini"]),
-    "Starfield",
-    SaveCapability::Documents(&[save("My Games/Starfield/Saves", SFS)]),
-    ArchiveCapability::BsaBa2,
+    DeployCapability::None,
+    LaunchCapability::None,
+    PluginCapability::None,
+    SettingsCapability::None,
+    "",
+    SaveCapability::None,
+    ArchiveCapability::None,
 );
 
 static CATALOGUE: [CatalogueEntry; 17] = [
