@@ -46,7 +46,9 @@ Progress and rulings only. Proof lives in the frozen tests, contracts and
 | P20-JSON v2 — Per-game catalogue | Accepted (`4e5a5c3`) | 50 `<id>.json` files, 10 versioned presets, no `deploy` field, Steam IDs retained, bundled + user loader with `source`, no-shadow, invalid-file warnings; user rows metadata-only. |
 | P24 — Unity catalogue batch | Accepted via v2 (`4e5a5c3`) | 16 Unity titles in per-game files; structured pack deploy + Risk of Rain 2 adapter; Daggerfall/Subnautica/Valheim/ GK2 blocked metadata. |
 
-## P25–P28 (Stage 6) — catalogue batches
+| P25 — Unreal catalogue batch | Accepted (`c7de300`) | 37 titles moved to per-game files (87 keys); blocked rows metadata-only; Crash Bandicoot 4 deploy/Restore/exact-Play fixture; display-name colon corrected. |
+
+## P26–P28 (Stage 6) — catalogue batches
 
 Generic layer complete. Next, research and implement family feature modules in
 order, each with a `docs/research/` record from legacy + web and an
