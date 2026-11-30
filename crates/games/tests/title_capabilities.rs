@@ -3,12 +3,13 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use marduk_core::root_identity::{DataRoot, MarkerGroup, MarkerRoot};
+use marduk_games::DEFAULT_GAME_KEY;
 use marduk_games::saves::BUNDLED_SAVE_PATH_DATA;
 use marduk_games::title::{
-    ArchiveCapability, DeployCapability, GameTarget, LaunchCapability, PluginCapability,
-    SaveCapability, SettingsCapability, StoreSpec, ToolKind,
+    ArchiveCapability, ConfigFormat, DeployCapability, GameTarget, InstallerKind, LaunchCapability,
+    PluginCapability, SaveCapability, SettingsCapability, StoreSpec, ToolKind,
 };
-use marduk_games::titles::{UnknownTitle, registered_titles, title};
+use marduk_games::titles::{MORROWIND_OPENMW_KEY, UnknownTitle, registered_titles, title};
 
 const BUILT_IN_KEYS: &[&str] = &[
     "skyrim_se",
@@ -88,7 +89,8 @@ fn every_live_save_root_has_reviewed_data_for_its_exact_title() {
 
 #[test]
 fn skyrim_uses_files_in_root_play_plugins_txt_and_documents_saves() {
-    let title = title("skyrim_se").unwrap();
+    let title = title(DEFAULT_GAME_KEY).unwrap();
+    assert_eq!(title.key(), "skyrim_se");
     assert_eq!(title.display_name(), "Skyrim Special Edition");
     assert_eq!(
         title.stores(),
@@ -96,6 +98,7 @@ fn skyrim_uses_files_in_root_play_plugins_txt_and_documents_saves() {
     );
     assert_eq!(title.steam_app_id(), Some(489830));
     assert_eq!(title.layout().data, DataRoot::Child("Data"));
+    assert_eq!(title.layout(), &marduk_games::skyrim_se::LAYOUT);
     assert_eq!(
         title.layout().markers,
         &[MarkerGroup {
@@ -131,6 +134,10 @@ fn skyrim_uses_files_in_root_play_plugins_txt_and_documents_saves() {
     assert!(roots.iter().all(|root| root.extensions == ["ess", "skse"]));
     assert_eq!(title.archives(), ArchiveCapability::Bsa);
     assert_eq!(title.tools(), &[ToolKind::Skse64, ToolKind::XEdit]);
+    assert_eq!(
+        title.installers(),
+        &[InstallerKind::Fomod, InstallerKind::Bain]
+    );
 }
 
 #[test]
@@ -146,7 +153,8 @@ fn starfield_declares_no_managed_play_or_file_deploy_route() {
 
 #[test]
 fn openmw_uses_config_and_external_play_not_file_deploy_or_managed_launch() {
-    let title = title("morrowind_openmw").unwrap();
+    let title = title(MORROWIND_OPENMW_KEY).unwrap();
+    assert_eq!(title.key(), "morrowind_openmw");
     assert_eq!(title.display_name(), "Morrowind (OpenMW)");
     assert_eq!(
         title.stores(),
@@ -154,6 +162,7 @@ fn openmw_uses_config_and_external_play_not_file_deploy_or_managed_launch() {
     );
     assert_eq!(title.steam_app_id(), Some(22320));
     assert_eq!(title.layout().data, DataRoot::Child("Data Files"));
+    assert_eq!(title.layout(), &marduk_games::morrowind_openmw::LAYOUT);
     assert_eq!(
         title.layout().markers,
         &[MarkerGroup {
@@ -174,8 +183,10 @@ fn openmw_uses_config_and_external_play_not_file_deploy_or_managed_launch() {
     let SettingsCapability::ConfigFile(settings) = title.settings() else {
         panic!("OpenMW settings use its bound config, not INIs");
     };
+    assert_eq!(config.format(), ConfigFormat::OpenMw);
     assert_eq!(config.file(), settings);
     assert_eq!(settings.filename(), "openmw.cfg");
+    assert_eq!(title.settings_directory(), "OpenMW");
     assert_eq!(
         program.config_arguments(),
         ["--replace", "config", "--config"]
@@ -185,6 +196,10 @@ fn openmw_uses_config_and_external_play_not_file_deploy_or_managed_launch() {
     assert_eq!(title.saves(), SaveCapability::None);
     assert_eq!(title.archives(), ArchiveCapability::Bsa);
     assert!(title.tools().is_empty());
+    assert_eq!(
+        title.installers(),
+        &[InstallerKind::Fomod, InstallerKind::Bain]
+    );
 }
 
 /// Title keys may only be declared behind the built-in title registry.
@@ -195,26 +210,14 @@ fn openmw_uses_config_and_external_play_not_file_deploy_or_managed_launch() {
 /// allowed to spell a key.
 const GUARDED_ROOTS: &[&str] = &["crates/workspace/src", "app/src"];
 const FIXTURE_EXCEPTION: &str = "app/src/transport/fixtures";
-const ALLOWED_TITLE_MODULES: &[(&str, &str)] = &[
-    ("crates/games/src/titles/skyrim_se.rs", "skyrim_se"),
-    (
-        "crates/games/src/titles/morrowind_openmw.rs",
-        "morrowind_openmw",
-    ),
-];
 
 #[test]
 fn builtin_title_keys_stay_behind_the_title_registry() {
     let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    for (module, key) in ALLOWED_TITLE_MODULES {
-        let text = fs::read_to_string(repo.join(module))
-            .unwrap_or_else(|_| panic!("the allowed title module {module} exists"));
-        assert!(
-            text.contains(&format!("\"{key}\"")),
-            "{module} declares the {key} title key"
-        );
-    }
-
+    let quoted_keys: Vec<_> = registered_titles()
+        .iter()
+        .map(|title| format!("\"{}\"", title.key()))
+        .collect();
     let mut offences = Vec::new();
     let mut scanned = 0usize;
     for root in GUARDED_ROOTS {
@@ -241,8 +244,8 @@ fn builtin_title_keys_stay_behind_the_title_registry() {
                 if trimmed.starts_with("//") || trimmed.starts_with('*') {
                     continue;
                 }
-                for key in BUILT_IN_KEYS {
-                    if line.contains(&format!("\"{key}\"")) {
+                for key in &quoted_keys {
+                    if line.contains(key) {
                         offences.push(format!("{relative}:{}: {key}", number + 1));
                     }
                 }

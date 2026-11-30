@@ -4,6 +4,25 @@ pub mod bethesda;
 pub(crate) mod morrowind_openmw;
 pub(crate) mod skyrim_se;
 
+#[cfg(test)]
+mod catalogue_tests;
+
+#[cfg(test)]
+const CATALOGUE_SOURCES: &[(&str, &str)] = &[
+    (
+        "00-skyrim-se.json",
+        include_str!("../../catalogue/00-skyrim-se.json"),
+    ),
+    (
+        "01-openmw.json",
+        include_str!("../../catalogue/01-openmw.json"),
+    ),
+    (
+        "02-bethesda.json",
+        include_str!("../../catalogue/02-bethesda.json"),
+    ),
+];
+
 use marduk_core::root_identity::{DataRoot, MarkerRoot};
 use sha2::{Digest, Sha256};
 
@@ -50,6 +69,11 @@ pub fn title(key: &str) -> Result<&'static Title, UnknownTitle> {
         .iter()
         .find(|title| title.key() == key)
         .ok_or(UnknownTitle)
+}
+
+#[cfg(test)]
+fn load_catalogue(_sources: &[(&str, &str)]) -> Result<Box<[Title]>, String> {
+    Err("built-in JSON catalogue loader is not implemented".into())
 }
 
 /// The stable identity digest of one compiled definition.

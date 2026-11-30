@@ -18,7 +18,7 @@ use marduk_games::{
         OrderSource, PluginText,
     },
     saves::{BUNDLED_SAVE_PATH_DATA, SaveRoot},
-    titles::{bethesda::catalogue, title},
+    titles::{MORROWIND_OPENMW_KEY, registered_titles, title},
 };
 use marduk_platform::bind_installation;
 
@@ -626,14 +626,25 @@ fn declared_roots(title: &marduk_games::Title) -> Vec<SaveRoot> {
 
 #[test]
 fn catalogue_descriptors_match_the_frozen_matrix() {
-    let actual = catalogue();
+    let actual: Vec<_> = registered_titles()
+        .iter()
+        .filter(|title| title.key() != MORROWIND_OPENMW_KEY)
+        .map(|title| title.key())
+        .collect();
     assert_eq!(
-        actual.iter().map(|row| row.title.key()).collect::<Vec<_>>(),
-        CASES.iter().map(|case| case.key).collect::<Vec<_>>()
+        actual,
+        std::iter::once("skyrim_se")
+            .chain(
+                CASES
+                    .iter()
+                    .map(|case| case.key)
+                    .filter(|key| *key != "skyrim_se")
+            )
+            .collect::<Vec<_>>()
     );
 
     let mut mismatches = Vec::new();
-    for (row, case) in actual.iter().zip(CASES) {
+    for case in CASES {
         let key = case.key;
         let Ok(title) = title(key) else {
             mismatches.push(format!("{key}: not registered"));
@@ -657,7 +668,6 @@ fn catalogue_descriptors_match_the_frozen_matrix() {
         check!("deploy", title.deploy(), case.deploy);
         check!("launch", title.launch(), case.launch);
         check!("plugin capability", title.plugins(), case.plugins);
-        check!("catalogue plugin lane", row.title.plugins(), case.plugins);
         check!("settings", title.settings(), case.settings);
         check!(
             "settings directory",
@@ -676,11 +686,21 @@ fn catalogue_descriptors_match_the_frozen_matrix() {
 
 #[test]
 fn source_formats_do_not_claim_live_routes() {
-    for (row, case) in catalogue().iter().zip(CASES) {
-        assert_eq!(row.title.key(), case.key);
-        assert_eq!(row.archive_formats, case.formats, "{}", case.key);
+    for case in CASES {
+        let actual = title(case.key).unwrap().archives();
+        let live: &[ArchiveFormat] = match actual {
+            ArchiveCapability::None => &[],
+            ArchiveCapability::Bsa => &[Bsa],
+            ArchiveCapability::Ba2Only => &[Ba2],
+            ArchiveCapability::BsaBa2 => &[Bsa, Ba2],
+        };
+        assert!(
+            live.iter().all(|format| case.formats.contains(format)),
+            "{} declares a live reader outside its source formats",
+            case.key,
+        );
+        assert_eq!(actual, case.packed, "{}", case.key);
     }
-    assert_eq!(catalogue().len(), CASES.len());
 }
 
 fn put(root: &Path, relative: &str) {
@@ -694,11 +714,8 @@ fn catalogue_layouts_bind_scoped_markers_and_refuse_lookalikes() {
     let mut mismatches = Vec::new();
     let refusal = RootError::UnsupportedTarget(UnsupportedReason::Configuration);
     for case in CASES {
-        let row = catalogue()
-            .iter()
-            .find(|row| row.title.key() == case.key)
-            .unwrap_or_else(|| panic!("missing descriptor: {}", case.key));
-        let layout = row.title.layout();
+        let game = title(case.key).unwrap_or_else(|_| panic!("missing descriptor: {}", case.key));
+        let layout = game.layout();
         let fixture = tempfile::tempdir().unwrap();
 
         let positive = fixture.path().join("positive");

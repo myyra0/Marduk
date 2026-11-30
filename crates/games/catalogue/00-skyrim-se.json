@@ -1,0 +1,27 @@
+{
+  "schema": 1,
+  "titles": [
+    {
+      "key": "skyrim_se",
+      "display_name": "Skyrim Special Edition",
+      "stores": [{"kind": "steam", "id": 489830}, {"kind": "manual"}],
+      "layout": {
+        "data": {"kind": "child", "name": "Data"},
+        "markers": [{"root": "install", "any_of": ["SkyrimSELauncher.exe", "SkyrimSE.exe"]}]
+      },
+      "installation_target": "windows",
+      "deploy": {"kind": "files"},
+      "launch": {"kind": "in_root", "program": "SkyrimSE.exe"},
+      "plugins": {"kind": "plugins_txt", "text": "starred", "order": "text"},
+      "settings": {"kind": "ini", "names": ["Skyrim.ini", "SkyrimPrefs.ini", "SkyrimCustom.ini"]},
+      "settings_directory": "Skyrim Special Edition",
+      "saves": {"kind": "documents", "roots": [
+        {"relative": "My Games/Skyrim Special Edition/Saves", "extensions": ["ess", "skse"]},
+        {"relative": "My Games/Skyrim Special Edition GOG/Saves", "extensions": ["ess", "skse"]}
+      ]},
+      "archives": {"kind": "bsa"},
+      "tools": ["skse64", "xedit"],
+      "installers": ["fomod", "bain"]
+    }
+  ]
+}

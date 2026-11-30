@@ -1,0 +1,24 @@
+{
+  "schema": 1,
+  "titles": [
+    {
+      "key": "morrowind_openmw",
+      "display_name": "Morrowind (OpenMW)",
+      "stores": [{"kind": "steam", "id": 22320}, {"kind": "manual"}],
+      "layout": {
+        "data": {"kind": "child", "name": "Data Files"},
+        "markers": [{"root": "install", "any_of": ["Morrowind.exe"]}]
+      },
+      "installation_target": "windows",
+      "deploy": {"kind": "config", "filename": "openmw.cfg", "format": "open_mw"},
+      "launch": {"kind": "external_program", "config_arguments": ["--replace", "config", "--config"]},
+      "plugins": {"kind": "content_list", "content_key": "content", "groundcover_key": "groundcover"},
+      "settings": {"kind": "config_file", "filename": "openmw.cfg"},
+      "settings_directory": "OpenMW",
+      "saves": {"kind": "none"},
+      "archives": {"kind": "bsa"},
+      "tools": [],
+      "installers": ["fomod", "bain"]
+    }
+  ]
+}
