@@ -32,7 +32,9 @@ Progress and rulings only. Proof lives in the frozen tests, contracts and
 
 | P18 — Named local strategies | Accepted (`6e3a019`) | Research in `docs/research/game-family-local-strategies.md`; 17 named strategies, family reuse, scoped placements/intents/reversal, trust-boundary refusals, deterministic order, strict UTF-8; 65 witnesses. |
 
-## P19 (Stage 6) — roster pin and catalogue batches
+| P19 — Roster pin and batch map | Complete (docs `fd41a8e`) | `docs/research/game-roster.md`: 72 legacy candidates + 52 definitions + 92 MO2 registrations -> 169 catalogue candidates + 103 variant rows; 16 source-only unverified; nine batch sizes 17/1/12/4/16/37/3/22/57 and missing-feature map. Scope ruling recorded. |
+
+## P20–P28 (Stage 6) — catalogue batches
 
 Generic layer complete. Next, research and implement family feature modules in
 order, each with a `docs/research/` record from legacy + web and an
