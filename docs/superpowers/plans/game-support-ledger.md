@@ -50,7 +50,10 @@ Progress and rulings only. Proof lives in the frozen tests, contracts and
 
 | P28 — Standard/root batch | Accepted (`6716c2c`; digests `9b9c723`) | 57 titles, 144 keys; 21 metadata-only, 36 plain-files (15 Play); Planet Zoo deploy/Restore/Play fixture; Steam/MO2 values checked; frozen per-file SHA-256 pins replace self-comparisons. |
 
-## P26–P27 (Stage 6) — remaining catalogue batches
+| P26 — Larian catalogue batch | Blocked | 3 keys (`baldurs_gate_3`, `divinityoriginalsin`, `divinityoriginalsinenhancededition`). Needs `.pak` metadata plus `modsettings.lsx` generation/merge before deploy/Play is real. Not registered. |
+| P27 — Named-strategy catalogue batch | Blocked | 22 keys (Cyberpunk/REDmod, KCD 1/2, Darktide, DAO, Hades 1/2, Sims 3/4, Witcher 3, No Man's Sky, RimWorld, 7 Days to Die, Jagged Alliance 3, Project Zomboid, Stardew Valley, RDR2, Balatro, Bannerlord, Slay the Spire 2, Mewgenics, Prey 2017). Each needs its strategy's effect lane wired; not registered as inert rows. |
+| P29 — Installed/native qualification | Not run | No real game, Steam/Proton, Windows/NTFS or package evidence in this session. Every live row remains `not_evaluated`. |
+| P30 — M3 game-support acceptance | Not run | Depends on P29 and the blocked catalogue rows; M3 is not claimable. |
 
 Generic layer complete. Next, research and implement family feature modules in
 order, each with a `docs/research/` record from legacy + web and an

@@ -196,7 +196,7 @@ addition to the primary `22380` identity in JSON.
 | `The_Last_Caretaker` — The Last Caretaker | D | — | S 1783560 | P16 + D | data-only | `VoyageSteam` and direct `Content/Paks`, not `~mods`. |
 | `Windrose` — Windrose | D | — | S 3041230 | P16 + D | data-only | `R5` shipping and loader root, direct case/companion/winner witness. |
 
-## P26 — Larian (P17; P3/P8/P18 for non-BG3 roles)
+## P26 — Larian (blocked: needs `modsettings.lsx`/pak metadata) (P17; P3/P8/P18 for non-BG3 roles)
 
 | Canonical key — title/edition | Legacy | MO2 | Store/runtime | Family | Status | Distinguishing evidence still needed |
 |---|---|---|---|---|---|---|
@@ -204,7 +204,7 @@ addition to the primary `22380` identity in JSON.
 | `divinityoriginalsin` — Divinity: Original Sin Classic | — | M:divinityoriginalsin | S 230230 | P18 basic | reuses family | Classic loose `Data` payload and `PlayerProfiles`, not BG3/EE list injection. |
 | `divinityoriginalsinenhancededition` — Divinity: Original Sin Enhanced Edition | — | M:divinityoriginalsinee | S 373420 | P18 scoped roles | needs named strategy | Distinct `Data`/user `Mods` via `DOCS_MOD`, no BG3 order inference (G11). |
 
-## P27 — Named package, order, and tool strategies (P18; P7–P9 for effects)
+## P27 — Named strategies (blocked: effect lanes not wired) Named package, order, and tool strategies (P18; P7–P9 for effects)
 
 ### Generated profile effects
 
