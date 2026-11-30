@@ -522,10 +522,7 @@ fn source_path(record: &PrivateViewRecord, capture: &CaptureOutput) -> Result<Pa
     if capture.role != "data" {
         return Err(WireError::new(Code::UnsupportedTarget));
     }
-    let directory = record
-        .data_root
-        .file_name()
-        .ok_or_else(|| WireError::new(Code::TargetUnavailable))?;
+    let directory = crate::launch::view_data_name(record)?;
     join_relative(&record.output_directory.join(directory), &capture.path)
 }
 

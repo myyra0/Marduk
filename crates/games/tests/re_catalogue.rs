@@ -131,7 +131,7 @@ fn registered_cases() -> impl Iterator<Item = (&'static Case, &'static Title)> {
 }
 
 #[test]
-fn re_descriptors_pin_steam_identity_and_leave_unwired_routes_off() {
+fn re_descriptors_pin_steam_identity_and_generic_routes() {
     for (case, game) in registered_cases() {
         let key = case.key;
         assert_eq!(game.display_name(), case.name, "{key}: name");
@@ -149,14 +149,14 @@ fn re_descriptors_pin_steam_identity_and_leave_unwired_routes_off() {
             &[MarkerGroup::install(std::slice::from_ref(&case.exe))],
             "{key}: executable marker"
         );
-        assert_eq!(game.deploy(), DeployCapability::None, "{key}: Deploy");
-        assert_eq!(game.launch(), LaunchCapability::None, "{key}: Play");
-        assert_eq!(game.plugins(), PluginCapability::None, "{key}: plugins");
+        assert_eq!(game.deploy(), DeployCapability::Files, "{key}: Deploy");
         assert_eq!(
-            game.settings(),
-            SettingsCapability::InRoot(std::slice::from_ref(&case.ini)),
-            "{key}: install-relative INI candidate"
+            game.launch(),
+            LaunchCapability::InRoot(case.exe),
+            "{key}: Play"
         );
+        assert_eq!(game.plugins(), PluginCapability::None, "{key}: plugins");
+        assert_eq!(game.settings(), SettingsCapability::None, "{key}: settings");
         assert_eq!(game.settings_directory(), "", "{key}: not Documents INI");
         assert_eq!(game.saves(), SaveCapability::None, "{key}: saves");
         assert_eq!(game.archives(), ArchiveCapability::None, "{key}: archives");

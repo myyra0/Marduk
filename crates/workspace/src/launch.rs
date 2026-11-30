@@ -34,6 +34,7 @@ use {
     marduk_core::ids::ProfileId,
     marduk_core::ids::ProfileRevision,
     marduk_core::recovery::Journal,
+    marduk_core::root_identity::DataRoot,
     marduk_platform::InstallationBinding,
     marduk_storage::native_effects::inspect_installation_target,
     marduk_storage::operation_journal::SelectedInstallation,
@@ -213,13 +214,11 @@ impl Workspace {
             .join("profiles")
             .join(decimal(profile.get()))
             .join("output");
-        let data_root = selected.locator.join(
-            definition
-                .layout()
-                .data
-                .child_name()
-                .ok_or_else(|| WireError::new(Code::UnsupportedTarget))?,
-        );
+        let data_root = match definition.layout().data {
+            DataRoot::Install => selected.locator.clone(),
+            DataRoot::Child(name) => selected.locator.join(name),
+            DataRoot::Alternatives(_) => return Err(WireError::new(Code::UnsupportedTarget)),
+        };
         let record = NewPrivateView {
             installation_id: selected.id,
             locator: selected.locator.clone(),
@@ -583,12 +582,7 @@ impl Workspace {
     ) -> Result<view::ViewPlan, WireError> {
         Ok(view::ViewPlan {
             game_root: record.game_root.clone(),
-            data_name: record
-                .data_root
-                .file_name()
-                .and_then(|name| name.to_str())
-                .ok_or_else(|| WireError::new(Code::TargetUnavailable))?
-                .to_owned(),
+            data_name: view_data_name(record)?.to_owned(),
             working_directory: record.working_directory.clone(),
             executable: record.executable.clone(),
             #[cfg(target_os = "linux")]
@@ -674,6 +668,11 @@ impl Workspace {
         if let Some(roles) = &self.proof.settings_roles {
             return Ok(roles.clone());
         }
+        if title.plugins() == marduk_games::PluginCapability::None
+            && title.settings() == marduk_games::SettingsCapability::None
+        {
+            return Ok(Vec::new());
+        }
         let Some((steamapps, app_id)) = selected_steam(selected) else {
             return Err(settings_unavailable());
         };
@@ -687,6 +686,17 @@ impl Workspace {
             ("GameIni".to_owned(), paths.ini),
         ])
     }
+}
+
+pub(crate) fn view_data_name(
+    record: &marduk_storage::private_views::PrivateViewRecord,
+) -> Result<&str, WireError> {
+    record
+        .data_root
+        .strip_prefix(&record.game_root)
+        .ok()
+        .and_then(|relative| relative.to_str())
+        .ok_or_else(|| WireError::new(Code::TargetUnavailable))
 }
 
 #[cfg(not(any(target_os = "linux", windows)))]
@@ -1187,7 +1197,7 @@ fn capture_key<'a>(
     plan: &view::ViewPlan,
     key: &'a [u8],
 ) -> Option<(&'static str, String, &'a [u8])> {
-    let data = format!("root/{}/", plan.data_name);
+    let data = marduk_platform::private_view_data_prefix(&plan.data_name);
     if let Some(relative) = key.strip_prefix(data.as_bytes()) {
         return Some(("data", plan.data_name.clone(), relative));
     }

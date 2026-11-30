@@ -163,6 +163,7 @@ pub struct OverlayFile {
 #[derive(Clone, Debug)]
 pub struct ViewPlan {
     pub game_root: PathBuf,
+    /// The data child name, or empty when Data is the install root.
     pub data_name: String,
     pub working_directory: PathBuf,
     pub executable: PathBuf,
@@ -1008,7 +1009,9 @@ pub fn overlay_target(plan: &ViewPlan, overlay: &OverlayFile) -> Result<PathBuf,
 /// names case-insensitively, so exclusion uses the same spelling rule.
 fn target_key(data_name: &str, relative: &str) -> Vec<u8> {
     let mut key = data_name.as_bytes().to_vec();
-    key.push(b'/');
+    if !key.is_empty() {
+        key.push(b'/');
+    }
     key.extend_from_slice(relative.as_bytes());
     key.make_ascii_lowercase();
     key
@@ -1076,7 +1079,7 @@ pub fn capture(plan: &ViewPlan, manifest: &[ManifestEntry]) -> Result<Vec<Vec<u8
     let data_view = plan.view_root.join("root").join(&plan.data_name);
     capture_area(
         &data_view,
-        format!("root/{}/", plan.data_name).as_bytes(),
+        crate::private_view_data_prefix(&plan.data_name).as_bytes(),
         &plan.output_directory.join(&plan.data_name),
         &plan.output_directory,
         &known,

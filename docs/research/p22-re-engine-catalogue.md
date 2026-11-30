@@ -1,6 +1,6 @@
 # P22 — RE Engine catalogue oracle
 
-Source-derived acceptance evidence, 2026-11-30. `declared` means catalogue metadata; `fixture` means a synthetic oracle, not a native result; `blocked` means the route stays off. This freeze leaves `03-re-engine.json` out of the live registry so the P22 registration assertions go red. The expected registry and `games` response contain 30 entries with `not_evaluated` wire availability.
+Source-derived acceptance evidence, 2026-11-30. `declared` means catalogue metadata; `fixture` means a synthetic oracle, not a native result; `blocked` means the route stays off. The live registry and `games` response contain 30 entries with `not_evaluated` wire availability.
 
 ## Bases and fixtures
 
@@ -17,7 +17,7 @@ Each row declares the retail Steam app as the sole store and the title's regular
 | `resident_evil_4` | `declared`, `fixture` | Hybrid without RT remap. Chainsaw Demo is not retail; Separate Ways needs its own DLC/build witness. |
 | `resident_evil_7` | `declared`, `fixture` | Hybrid with RT/non-RT remap planning. Branch/TEX effects and the Microsoft release/store save binding `blocked`. |
 | `resident_evil_village` | `declared`, `fixture` | Hybrid without RT remap; Winters' Expansion is DLC. |
-| `street_fighter_6` | `declared`, `fixture` | Hybrid and build-qualified framework-loose planning. Permitted launch/effects `blocked`; no demo substitution or online/protection workaround. |
+| `street_fighter_6` | `declared`, `fixture` | Hybrid and build-qualified framework-loose planning. Family effects and native qualification `blocked`; no demo substitution or online/protection workaround. |
 | `monster_hunter_rise` | `declared`, `fixture` | Framework loose files and standalone Lua planning plus numbered native-patch **input recognition**; no hybrid, free-slot assignment or PAK apply. Dedicated quest routing `blocked` under [G02 — RE structured quests](game-roster.md#feature-gates-before-catalogue-dispatch). |
 | `monster_hunter_wilds` | `declared`, `fixture` | Framework loose/Lua and framework-directory PAK input planning. No Rise quest/native slot policy; benchmark/demo and `sub` archive semantics need independent evidence. |
 | `pragmata` | `declared`, `fixture` | Framework loose/Lua and framework-directory PAK input planning. Demo and Collection admission `blocked`; no hybrid fallback. |
@@ -25,11 +25,18 @@ Each row declares the retail Steam app as the sole store and the title's regular
 
 ## Capability boundaries
 
-- `deploy` and `launch` are `none` on every row. Generic file deploy and managed Play would bypass P13's selected package-root, build/loader and archive checks. P13 can describe a private loose placement and hybrid archive changes with expected original revisions; it does not retain pre-images or apply changes. RT/non-RT and DLC gates, archive-set/byte drift, second-archive failure, and exact Restore remain requirements for future effect wiring, not executed P22 scenarios.
-- `plugins`, packed reads, saves, tool and installer routes are off. A REFramework plugin is a package member, not a game-facing plugin list. P13 constructs store/account save candidates from explicit inputs, not Documents roots or resolved account bindings. `settings: in_root` declares only the candidate INI; the workspace does not resolve the install-relative settings action.
-- Rise/Sunbreak G02 owns a checked, title-scoped route for standalone quest JSON versus an intact `quests` unit. P13's `loose_quest_json` switch points both patterns at the generic framework role; it does not admit a checked quest unit or execute a route. Keep the switch off for the batch; an already placed `reframework/…` tree remains ordinary framework input, not evidence of quest-specific support. Sunbreak `1880360` is DLC, not a selectable base or a quest-readiness signal. No new strategy or workspace effect is implemented here.
-- No Windows, Proton, loader, actual Steam install/build, real package bytes, install settings binding, deployment, Play or Restore evidence. Native qualification remains with P29.
+- All 12 descriptors declare generic file Deploy and managed Play using their install marker as the in-root executable. This slice consumes already-structured paths as [generic file inputs](../contracts/m2-deployment-and-launch.md); placement does not establish that a game or loader consumes a mod. Settings, plugins, packed reads, saves, tools and installer routes stay off. A REFramework plugin is a package member, not a game-facing plugin list.
+- Next RE adapter work: selected package roots and family routing (including root `.pak` to `pak_mods`), natives invalidation/hash patching and TEX conversion, loader provisioning, REFramework/Fluffy modes, and family user roots. [P13](game-family-re-engine.md#frozen-decisions) owns the build, DLC, loader, archive-drift and recovery gates for those routes. Rise/Sunbreak's separate [G02 quest route](game-roster.md#feature-gates-before-catalogue-dispatch) remains off; Sunbreak `1880360` is DLC, not a selectable base.
+- No native Windows, real Steam/Proton, loader, game/build, or package-byte evidence for this slice. Native qualification remains with P29.
 
-## Freeze verification
+## Structured file slice witness
+
+`crates/workspace/tests/re_engine_adapter.rs` uses a synthetic retail RE4 Steam install on Linux. It scans and binds the root, imports exact `natives`, `pak_mods` and `reframework` paths, deploys through the physical journal, reopens the catalog and restores the displaced original and absent files. The official PAK is unchanged. A fake Steam Linux Runtime records the managed Play command's exact argv; no original executable, loader or actual Proton process runs. The demo app ID with the same executable basename, a different title's executable, a missing registered executable and a mod path in the deployment marker namespace are checked refusals. The same-root Play fixture also checks private overlay and capture with no settings roles. No outside code or assets were adapted.
+
+At `5d21faf`, the descriptor and three new workspace assertions failed on the inert Deploy and Play capabilities; the Steam decoys already refused. Enabling the descriptors exposed the private-view settings and child-root assumptions and a successful preview for a path below the deployment marker.
+
+On Linux tmpfs, the five adapter witnesses passed, along with the three `games_catalog` and 16 `title_dispatch` tests. The games crate passed 315 tests; the full workspace run passed 1420 (91 ignored). TypeScript, 369 frontend tests and Rust formatting passed. Windows cross-check was blocked by missing MSVC `lib.exe` for SQLite and LZ4; Windows-native verification was not run.
+
+## Original catalogue freeze verification
 
 Linux, based on `2b8a4b8`: with the registry unchanged, the games and workspace suites compiled and reported five expected assertion failures (two RE tests, registry order, wire key order and wire fixture equality). `--no-fail-fast` confirmed 312 other games checks and all 16 title-dispatch checks passed. The schema loader accepts the draft. In a disposable source copy with only the JSON registered, the RE descriptor and marker fixtures, registry golden, Bethesda tests and `games` wire golden passed. TypeScript, 369 frontend tests and the Rust format check passed with the frozen goldens.

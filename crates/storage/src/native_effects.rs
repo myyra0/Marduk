@@ -179,15 +179,21 @@ fn resolve_installation_target<'a>(
     role: RootRole,
     path: &RelativePath,
 ) -> Result<marduk_platform::ResolvedTarget<'a>, RootError> {
+    let (installation, data) = binding.identities();
+    if (role == RootRole::GameRoot || (role == RootRole::Data && installation == data))
+        && path
+            .as_str()
+            .split('/')
+            .next()
+            .is_some_and(|name| name.eq_ignore_ascii_case(marduk_platform::DEPLOYMENT_MARKER))
+    {
+        return Err(RootError::UnsupportedTarget(
+            UnsupportedReason::Configuration,
+        ));
+    }
     match role {
         RootRole::Data => marduk_platform::resolve_existing_parent(binding, path),
-        RootRole::GameRoot
-            if !path
-                .as_str()
-                .eq_ignore_ascii_case(marduk_platform::DEPLOYMENT_MARKER) =>
-        {
-            marduk_platform::resolve_game_parent(binding, path)
-        }
+        RootRole::GameRoot => marduk_platform::resolve_game_parent(binding, path),
         _ => Err(RootError::UnsupportedTarget(
             UnsupportedReason::Configuration,
         )),

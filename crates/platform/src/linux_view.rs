@@ -114,6 +114,7 @@ pub struct OverlayFile {
 #[derive(Clone, Debug)]
 pub struct ViewPlan {
     pub game_root: PathBuf,
+    /// The data child name, or empty when Data is the install root.
     pub data_name: String,
     pub working_directory: PathBuf,
     pub executable: PathBuf,
@@ -242,6 +243,7 @@ pub fn prepare(plan: &ViewPlan) -> Result<Vec<ManifestEntry>, ViewError> {
     }
 
     let data_view = root.join(&plan.data_name);
+    let data_prefix = crate::private_view_data_prefix(&plan.data_name);
     let mut manifest = Vec::new();
     let mut mod_links = std::collections::BTreeSet::new();
     for overlay in &plan.overlay {
@@ -263,7 +265,7 @@ pub fn prepare(plan: &ViewPlan) -> Result<Vec<ManifestEntry>, ViewError> {
             }
         })?;
         let linked = verify_linked(overlay, &destination)?;
-        let mut key = format!("root/{}/", plan.data_name).into_bytes();
+        let mut key = data_prefix.as_bytes().to_vec();
         key.extend_from_slice(overlay.relative.as_bytes());
         mod_links.insert(key.clone());
         let mut link = MOD_LINK_PREFIX.to_vec();
@@ -322,7 +324,7 @@ pub fn capture(plan: &ViewPlan, manifest: &[ManifestEntry]) -> Result<Vec<Vec<u8
     let data_relative = plan.view_root.join("root").join(&plan.data_name);
     capture_area(
         &data_relative,
-        format!("root/{}/", plan.data_name).as_bytes(),
+        crate::private_view_data_prefix(&plan.data_name).as_bytes(),
         &plan.output_directory.join(&plan.data_name),
         &known,
         &mod_links,

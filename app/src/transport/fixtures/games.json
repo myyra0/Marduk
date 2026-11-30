@@ -202,134 +202,134 @@
     {
       "archive": "none",
       "availability": "not_evaluated",
-      "deploy": "none",
+      "deploy": "files",
       "displayName": "Devil May Cry 5",
       "key": "devil_may_cry_5",
-      "launch": "none",
+      "launch": "in_root",
       "plugin": "none",
       "save": "none",
-      "settings": "ini"
+      "settings": "none"
     },
     {
       "archive": "none",
       "availability": "not_evaluated",
-      "deploy": "none",
+      "deploy": "files",
       "displayName": "Dragon's Dogma 2",
       "key": "dragons_dogma_2",
-      "launch": "none",
+      "launch": "in_root",
       "plugin": "none",
       "save": "none",
-      "settings": "ini"
+      "settings": "none"
     },
     {
       "archive": "none",
       "availability": "not_evaluated",
-      "deploy": "none",
+      "deploy": "files",
       "displayName": "Resident Evil 2",
       "key": "resident_evil_2",
-      "launch": "none",
+      "launch": "in_root",
       "plugin": "none",
       "save": "none",
-      "settings": "ini"
+      "settings": "none"
     },
     {
       "archive": "none",
       "availability": "not_evaluated",
-      "deploy": "none",
+      "deploy": "files",
       "displayName": "Resident Evil 3",
       "key": "resident_evil_3",
-      "launch": "none",
+      "launch": "in_root",
       "plugin": "none",
       "save": "none",
-      "settings": "ini"
+      "settings": "none"
     },
     {
       "archive": "none",
       "availability": "not_evaluated",
-      "deploy": "none",
+      "deploy": "files",
       "displayName": "Resident Evil 4",
       "key": "resident_evil_4",
-      "launch": "none",
+      "launch": "in_root",
       "plugin": "none",
       "save": "none",
-      "settings": "ini"
+      "settings": "none"
     },
     {
       "archive": "none",
       "availability": "not_evaluated",
-      "deploy": "none",
+      "deploy": "files",
       "displayName": "Resident Evil 7: Biohazard",
       "key": "resident_evil_7",
-      "launch": "none",
+      "launch": "in_root",
       "plugin": "none",
       "save": "none",
-      "settings": "ini"
+      "settings": "none"
     },
     {
       "archive": "none",
       "availability": "not_evaluated",
-      "deploy": "none",
+      "deploy": "files",
       "displayName": "Resident Evil Village",
       "key": "resident_evil_village",
-      "launch": "none",
+      "launch": "in_root",
       "plugin": "none",
       "save": "none",
-      "settings": "ini"
+      "settings": "none"
     },
     {
       "archive": "none",
       "availability": "not_evaluated",
-      "deploy": "none",
+      "deploy": "files",
       "displayName": "Street Fighter 6",
       "key": "street_fighter_6",
-      "launch": "none",
+      "launch": "in_root",
       "plugin": "none",
       "save": "none",
-      "settings": "ini"
+      "settings": "none"
     },
     {
       "archive": "none",
       "availability": "not_evaluated",
-      "deploy": "none",
+      "deploy": "files",
       "displayName": "Monster Hunter Rise",
       "key": "monster_hunter_rise",
-      "launch": "none",
+      "launch": "in_root",
       "plugin": "none",
       "save": "none",
-      "settings": "ini"
+      "settings": "none"
     },
     {
       "archive": "none",
       "availability": "not_evaluated",
-      "deploy": "none",
+      "deploy": "files",
       "displayName": "Monster Hunter Wilds",
       "key": "monster_hunter_wilds",
-      "launch": "none",
+      "launch": "in_root",
       "plugin": "none",
       "save": "none",
-      "settings": "ini"
+      "settings": "none"
     },
     {
       "archive": "none",
       "availability": "not_evaluated",
-      "deploy": "none",
+      "deploy": "files",
       "displayName": "Pragmata",
       "key": "pragmata",
-      "launch": "none",
+      "launch": "in_root",
       "plugin": "none",
       "save": "none",
-      "settings": "ini"
+      "settings": "none"
     },
     {
       "archive": "none",
       "availability": "not_evaluated",
-      "deploy": "none",
+      "deploy": "files",
       "displayName": "Resident Evil Requiem",
       "key": "resident_evil_requiem",
-      "launch": "none",
+      "launch": "in_root",
       "plugin": "none",
       "save": "none",
-      "settings": "ini"
+      "settings": "none"
     }
   ]
 }

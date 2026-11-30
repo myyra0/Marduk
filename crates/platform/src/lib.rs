@@ -76,6 +76,15 @@ pub mod process;
 pub mod settings;
 pub mod steam;
 
+/// Manifest key prefix for Data, whose directory name is empty at the install root.
+pub fn private_view_data_prefix(data_name: &str) -> String {
+    if data_name.is_empty() {
+        "root/".to_owned()
+    } else {
+        format!("root/{data_name}/")
+    }
+}
+
 /// Ask the operating system's folder handler to show `path`.
 ///
 /// The caller resolves and verifies the directory; this function accepts only
