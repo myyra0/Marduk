@@ -29,21 +29,11 @@ pub fn plan(
     let mut next_number = 10_001;
 
     for package in low_to_high.iter().filter(|package| package.enabled) {
-        let mut units: Vec<String> = Vec::new();
-        for member in package.members {
-            if super::file_name(&member.path) == "ModInfo.xml" {
-                let directory = super::parent(&member.path).unwrap_or("").to_owned();
-                if !units.contains(&directory) {
-                    units.push(directory);
-                }
-            }
-        }
-        units.sort_by_key(|unit| std::cmp::Reverse(unit.len()));
+        let mut units = super::manifest_units(package, "ModInfo.xml");
+        units.sort_by_key(|(directory, _)| std::cmp::Reverse(directory.len()));
 
         let mut names: Vec<(String, String)> = Vec::new();
-        for unit in &units {
-            let name = unit.rsplit('/').next().unwrap_or(unit);
-            let name = if name.is_empty() { package.id } else { name };
+        for (directory, name) in &units {
             let target_name = if number_units {
                 let value = numbered(name, next_number);
                 next_number += 1;
@@ -51,29 +41,29 @@ pub fn plan(
             } else {
                 name.to_owned()
             };
-            names.push((unit.clone(), target_name));
+            names.push((directory.clone(), target_name));
         }
 
         for member in package.members {
-            let unit = units.iter().find(|unit| {
-                super::starts_with(&member.path, unit) || member.path.as_str() == *unit
+            let unit = units.iter().find(|(directory, _)| {
+                directory.is_empty() || super::starts_with(&member.path, directory)
             });
-            if let Some(unit) = unit {
+            if let Some((directory, _)) = unit {
                 let target_name = names
                     .iter()
-                    .find(|(candidate, _)| candidate == unit)
+                    .find(|(candidate, _)| candidate == directory)
                     .map(|(_, name)| name.as_str())
                     .unwrap_or(package.id);
-                let rest = if unit.is_empty() {
+                let rest = if directory.is_empty() {
                     member.path.as_str()
                 } else {
-                    strip_prefix(&member.path, unit).unwrap_or(member.path.as_str())
+                    strip_prefix(&member.path, directory).unwrap_or(member.path.as_str())
                 };
                 files.push(place(
                     package,
                     member,
                     Root::Install,
-                    super::join(&format!("Mods/{target_name}"), rest),
+                    super::join(&format!("Mods/{target_name}"), rest)?,
                 ));
             } else if super::starts_with(&member.path, "Data") {
                 files.push(place(package, member, Root::Install, member.path.clone()));

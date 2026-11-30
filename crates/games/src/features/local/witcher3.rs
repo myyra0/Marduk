@@ -67,7 +67,7 @@ pub fn plan(
     low_to_high: &[Package<'_>],
     edition: Edition,
     order: Order,
-    _external_menu_xmls: &[&str],
+    external_menu_xmls: &[&str],
 ) -> Result<Plan, Refusal> {
     check(&context)?;
     gate_variant(&context)?;
@@ -80,29 +80,25 @@ pub fn plan(
         for member in package.members {
             let path = &member.path;
             let stripped = super::strip_prefix(path, "wrapper").unwrap_or(path.as_str());
-            if let Some(folder) = super::strip_prefix(&super::rel(stripped), "mods") {
+            let stripped = super::rel(stripped)?;
+            if let Some(folder) = super::strip_prefix(&stripped, "mods") {
                 let name = folder.split('/').next().unwrap_or(folder);
                 if !mods.iter().any(|existing| existing == name) {
                     mods.push(name.to_owned());
                 }
-                files.push(place(package, member, Root::Install, super::rel(stripped)));
-            } else if super::starts_with(&super::rel(stripped), "dlc")
-                || super::starts_with(
-                    &super::rel(stripped),
-                    "bin/config/r4game/user_config_matrix/pc",
-                )
+                files.push(place(package, member, Root::Install, stripped));
+            } else if super::starts_with(&stripped, "dlc")
+                || super::starts_with(&stripped, "bin/config/r4game/user_config_matrix/pc")
             {
-                if super::starts_with(
-                    &super::rel(stripped),
-                    "bin/config/r4game/user_config_matrix/pc",
-                ) && super::extension(&super::rel(stripped)).as_deref() == Some("xml")
-                    && !menus
-                        .iter()
-                        .any(|name| name == super::file_name(&super::rel(stripped)))
+                let file = super::file_name(&stripped);
+                if super::starts_with(&stripped, "bin/config/r4game/user_config_matrix/pc")
+                    && super::extension(&stripped).as_deref() == Some("xml")
+                    && !external_menu_xmls.contains(&file)
+                    && !menus.iter().any(|name| name == file)
                 {
-                    menus.push(super::file_name(&super::rel(stripped)).to_owned());
+                    menus.push(file.to_owned());
                 }
-                files.push(place(package, member, Root::Install, super::rel(stripped)));
+                files.push(place(package, member, Root::Install, stripped));
             } else {
                 return Err(Refusal::InvalidPackage);
             }
@@ -117,8 +113,10 @@ pub fn plan(
         };
         let original_bytes = row.bytes;
         let original = original_bytes
-            .map(|bytes| String::from_utf8_lossy(bytes).into_owned())
-            .unwrap_or_default();
+            .map(super::text)
+            .transpose()?
+            .unwrap_or("")
+            .to_owned();
         let newline = if original.contains("\r\n") {
             "\r\n"
         } else {
@@ -163,7 +161,7 @@ pub fn plan(
             SETTINGS,
             original_bytes,
             written.into_bytes(),
-        ));
+        )?);
     }
 
     if edition == Edition::NextGen && !menus.is_empty() {
@@ -174,7 +172,7 @@ pub fn plan(
             let Some(bytes) = row.bytes else {
                 return Err(Refusal::MissingBaseline);
             };
-            let original = String::from_utf8_lossy(bytes).into_owned();
+            let original = super::text(bytes)?.to_owned();
             let newline = if original.contains("\r\n") {
                 "\r\n"
             } else {
@@ -193,7 +191,7 @@ pub fn plan(
                     list,
                     Some(bytes),
                     written.into_bytes(),
-                ));
+                )?);
             }
         }
     }

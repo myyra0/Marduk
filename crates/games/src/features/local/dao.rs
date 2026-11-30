@@ -54,46 +54,51 @@ fn manifest(text: &str) -> Option<(Lane, String)> {
     Some((lane, attribute(text, "UID")?.to_owned()))
 }
 
-fn merge_registry(mut original: String, lane: Lane, uids: &[String]) -> String {
+fn merge_registry(original: String, lane: Lane, uids: &[String]) -> Result<String, Refusal> {
+    let close = match lane {
+        Lane::AddIns => "</AddInsList>",
+        Lane::Offers => "</OfferList>",
+    };
+    let empty = match lane {
+        Lane::AddIns => "<AddInsList/>",
+        Lane::Offers => "<OfferList/>",
+    };
+    let open = match lane {
+        Lane::AddIns => "<AddInsList>",
+        Lane::Offers => "<OfferList>",
+    };
+    let mut items = String::new();
     for uid in uids {
-        let item = format!("<{} UID=\"{uid}\"/>", lane.registry().1);
-        let close = match lane {
-            Lane::AddIns => "</AddInsList>",
-            Lane::Offers => "</OfferList>",
-        };
-        if let Some(position) = original.find(close) {
-            original.insert_str(position, &item);
-            continue;
+        if !original.contains(&format!("UID=\"{uid}\"")) {
+            items.push_str(&format!("<{} UID=\"{uid}\"/>", lane.registry().1));
         }
-        let empty = match lane {
-            Lane::AddIns => "<AddInsList/>",
-            Lane::Offers => "<OfferList/>",
-        };
-        if let Some(position) = original.find(empty) {
-            let open = match lane {
-                Lane::AddIns => "<AddInsList>",
-                Lane::Offers => "<OfferList>",
-            };
-            let replacement = format!("{open}{item}{close}");
-            original.replace_range(position..position + empty.len(), &replacement);
-            continue;
-        }
-        original.push_str(&item);
     }
-    original
+    if items.is_empty() {
+        return Ok(original);
+    }
+    if let Some(position) = original.find(close) {
+        let mut merged = original;
+        merged.insert_str(position, &items);
+        Ok(merged)
+    } else if let Some(position) = original.find(empty) {
+        let mut merged = original;
+        merged.replace_range(
+            position..position + empty.len(),
+            &format!("{open}{items}{close}"),
+        );
+        Ok(merged)
+    } else {
+        Err(Refusal::InvalidPackage)
+    }
 }
 
-fn insert_before(original: &str, marker: &str, addition: &str) -> String {
-    match original.find(marker) {
-        Some(position) => {
-            let mut out = String::with_capacity(original.len() + addition.len());
-            out.push_str(&original[..position]);
-            out.push_str(addition);
-            out.push_str(&original[position..]);
-            out
-        }
-        None => format!("{original}{addition}"),
-    }
+fn insert_before(original: &str, marker: &str, addition: &str) -> Option<String> {
+    let position = original.find(marker)?;
+    let mut out = String::with_capacity(original.len() + addition.len());
+    out.push_str(&original[..position]);
+    out.push_str(addition);
+    out.push_str(&original[position..]);
+    Some(out)
 }
 
 fn resources(fragment: &str) -> String {
@@ -157,7 +162,7 @@ pub fn plan(context: Context<'_>, low_to_high: &[(Format, Package<'_>)]) -> Resu
                         package,
                         member,
                         Root::Documents,
-                        super::join(&format!("{ROOT}/{}/{uid}", lane.dir()), rest),
+                        super::join(&format!("{ROOT}/{}/{uid}", lane.dir()), rest)?,
                     ));
                 }
                 match lane {
@@ -177,12 +182,12 @@ pub fn plan(context: Context<'_>, low_to_high: &[(Format, Package<'_>)]) -> Resu
                         continue;
                     }
                     let path = if super::starts_with(&member.path, "packages/core/override") {
-                        super::join(ROOT, member.path.as_str())
+                        super::join(ROOT, member.path.as_str())?
                     } else {
                         super::join(
                             &format!("{ROOT}/packages/core/override"),
                             member.path.as_str(),
-                        )
+                        )?
                     };
                     files.push(place(package, member, Root::Documents, path));
                 }
@@ -202,15 +207,14 @@ pub fn plan(context: Context<'_>, low_to_high: &[(Format, Package<'_>)]) -> Resu
         let Some(bytes) = row.bytes else {
             return Err(Refusal::MissingBaseline);
         };
-        let text = String::from_utf8_lossy(bytes);
-        let written = merge_registry(text.into_owned(), lane, uids);
+        let written = merge_registry(super::text(bytes)?.to_owned(), lane, uids)?;
         effects.push(super::effect(
             &context,
             Root::Documents,
             path,
             Some(bytes),
             written.into_bytes(),
-        ));
+        )?);
     }
 
     if !chargen.is_empty() {
@@ -221,18 +225,17 @@ pub fn plan(context: Context<'_>, low_to_high: &[(Format, Package<'_>)]) -> Resu
         let Some(bytes) = row.bytes else {
             return Err(Refusal::MissingBaseline);
         };
-        let original = String::from_utf8_lossy(bytes).into_owned();
-        let mut written = insert_before(&original, "</human_male>", &chargen);
-        if written == original {
-            written = insert_before(&original, "</morph_config>", &chargen);
-        }
+        let original = super::text(bytes)?;
+        let written = insert_before(original, "</human_male>", &chargen)
+            .or_else(|| insert_before(original, "</morph_config>", &chargen))
+            .ok_or(Refusal::InvalidPackage)?;
         effects.push(super::effect(
             &context,
             Root::Documents,
             CFG,
             Some(bytes),
             written.into_bytes(),
-        ));
+        )?);
     }
 
     Ok(Plan {

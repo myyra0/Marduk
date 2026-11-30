@@ -26,32 +26,19 @@ fn import_path(target: &str, unit: &str, file: &str) -> String {
 }
 
 fn importer(
-    context: &Context<'_>,
     package: &Package<'_>,
     files: &mut Vec<super::Placement>,
-    effects: &mut Vec<super::Effect>,
+    pending: &mut Vec<(String, Vec<u8>)>,
 ) -> Result<(), Refusal> {
-    let mut units: Vec<(String, String, Option<&[u8]>)> = Vec::new();
-    for member in package.members {
-        if super::file_name(&member.path) != "modfile.txt" {
-            continue;
-        }
-        let directory = super::parent(&member.path).unwrap_or("");
-        let name = directory
-            .rsplit('/')
-            .next()
-            .filter(|name| !name.is_empty())
-            .unwrap_or(package.id);
-        units.push((directory.to_owned(), name.to_owned(), member.metadata));
-    }
+    let units = super::manifest_units(package, "modfile.txt");
 
     for member in package.members {
-        let Some((directory, unit, _)) = units
+        let Some((directory, unit)) = units
             .iter()
-            .filter(|(directory, _, _)| {
+            .filter(|(directory, _)| {
                 directory.is_empty() || super::starts_with(&member.path, directory)
             })
-            .max_by_key(|(directory, _, _)| directory.len())
+            .max_by_key(|(directory, _)| directory.len())
         else {
             continue;
         };
@@ -64,44 +51,40 @@ fn importer(
             package,
             member,
             Root::Install,
-            super::join(&format!("Content/Mods/{unit}"), rest),
+            super::join(&format!("Content/Mods/{unit}"), rest)?,
         ));
     }
 
-    for (_, unit, metadata) in &units {
+    for (directory, unit) in &units {
+        let metadata = package
+            .members
+            .iter()
+            .find(|member| {
+                super::file_name(&member.path) == "modfile.txt"
+                    && super::parent(&member.path).unwrap_or("") == directory
+            })
+            .and_then(|member| member.metadata);
         let Some(bytes) = metadata else {
             continue;
         };
-        let text = std::str::from_utf8(bytes).map_err(|_| Refusal::InvalidPackage)?;
+        let text = super::text(bytes)?;
         let mut target: Option<&str> = None;
-        let mut imports: Vec<(String, String)> = Vec::new();
         for line in text.lines() {
             if line.trim_start().starts_with("To ") {
                 target = quoted(line, "To");
             } else if line.trim_start().starts_with("Top Import ") {
                 if let (Some(target), Some(file)) = (target, quoted(line, "Top Import")) {
                     let destination = format!("Content/{target}");
+                    super::rel(&destination)?;
+                    super::rel(file)?;
                     let relative = import_path(&destination, unit, file);
-                    imports.push((destination, format!("Import \"{relative}\"\n")));
+                    let import = format!("Import \"{relative}\"\n").into_bytes();
+                    match pending.iter_mut().find(|(path, _)| path == &destination) {
+                        Some((_, imports)) => imports.extend_from_slice(&import),
+                        None => pending.push((destination, import)),
+                    }
                 }
             }
-        }
-        for (destination, import) in imports {
-            let Some(row) = super::baseline(&context, Root::Install, &destination) else {
-                return Err(Refusal::MissingBaseline);
-            };
-            let Some(original) = row.bytes else {
-                return Err(Refusal::MissingBaseline);
-            };
-            let mut written = import.into_bytes();
-            written.extend_from_slice(original);
-            effects.push(super::effect(
-                &context,
-                Root::Install,
-                &destination,
-                Some(original),
-                written,
-            ));
         }
     }
 
@@ -127,7 +110,7 @@ fn return_of_modding(
             package,
             member,
             Root::Install,
-            super::join(&format!("Ship/ReturnOfModding/{lane}/{}", package.id), rest),
+            super::join(&format!("Ship/ReturnOfModding/{lane}/{}", package.id), rest)?,
         ));
     }
     Ok(())
@@ -142,6 +125,7 @@ pub fn plan(
 
     let mut files = Vec::new();
     let mut effects = Vec::new();
+    let mut pending: Vec<(String, Vec<u8>)> = Vec::new();
     let mut needs_loader = false;
 
     for (format, package) in low_to_high {
@@ -158,7 +142,7 @@ pub fn plan(
                 ) {
                     return Err(Refusal::WrongVariant);
                 }
-                importer(&context, package, &mut files, &mut effects)?;
+                importer(package, &mut files, &mut pending)?;
             }
             Format::ReturnOfModding => {
                 if !matches!(
@@ -176,6 +160,26 @@ pub fn plan(
     if needs_loader {
         let loader = reviewed_loader.ok_or(Refusal::MissingLoader)?;
         check_loader(loader, &context)?;
+    }
+
+    // Top imports to one destination compose low-to-high into a single effect
+    // with one baseline, so the reversal restores the exact reviewed bytes.
+    for (destination, imports) in pending {
+        let Some(row) = super::baseline(&context, Root::Install, &destination) else {
+            return Err(Refusal::MissingBaseline);
+        };
+        let Some(original) = row.bytes else {
+            return Err(Refusal::MissingBaseline);
+        };
+        let mut written = imports;
+        written.extend_from_slice(original);
+        effects.push(super::effect(
+            &context,
+            Root::Install,
+            &destination,
+            Some(original),
+            written,
+        )?);
     }
 
     Ok(Plan {

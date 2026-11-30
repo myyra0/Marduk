@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::HashSet;
 
 use super::{
     Context, LoaderReview, Package, Plan, Refusal, RelativePath, Root, check, check_loader, place,
@@ -55,34 +55,32 @@ pub fn plan(
     check_loader(reviewed_loader, &context)?;
 
     let mut files = Vec::new();
+    let mut claimed: HashSet<String> = HashSet::new();
 
     for package in low_to_high.iter().filter(|package| package.enabled) {
-        let mut units: HashMap<String, (String, bool)> = HashMap::new();
-        for member in package.members {
-            if super::file_name(&member.path) != "manifest.json" {
-                continue;
+        let mut units: Vec<(String, String, bool)> = Vec::new();
+        for (directory, name) in super::manifest_units(package, "manifest.json") {
+            let at = package
+                .members
+                .iter()
+                .find(|member| {
+                    super::file_name(&member.path) == "manifest.json"
+                        && super::parent(&member.path).unwrap_or("") == directory
+                })
+                .is_some_and(|member| alternative_textures(member.metadata));
+            if !claimed.insert(name.to_ascii_lowercase()) {
+                return Err(Refusal::Collision);
             }
-            let directory = super::parent(&member.path).unwrap_or("").to_owned();
-            let name = directory
-                .rsplit('/')
-                .next()
-                .filter(|name| !name.is_empty())
-                .unwrap_or(package.id)
-                .to_owned();
-            let at = alternative_textures(member.metadata);
-            units
-                .entry(directory)
-                .and_modify(|(_, existing)| *existing |= at)
-                .or_insert((name, at));
+            units.push((directory, name, at));
         }
 
         for member in package.members {
-            let Some((directory, (unit, at))) = units
+            let Some((directory, unit, at)) = units
                 .iter()
-                .filter(|(directory, _)| {
+                .filter(|(directory, _, _)| {
                     directory.is_empty() || super::starts_with(&member.path, directory)
                 })
-                .max_by_key(|(directory, _)| directory.len())
+                .max_by_key(|(directory, _, _)| directory.len())
             else {
                 return Err(Refusal::InvalidPackage);
             };
@@ -96,7 +94,7 @@ pub fn plan(
                 package,
                 member,
                 Root::Install,
-                super::join(&format!("Mods/{unit}"), &rest),
+                super::join(&format!("Mods/{unit}"), &rest)?,
             ));
         }
     }

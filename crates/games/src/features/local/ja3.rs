@@ -37,7 +37,7 @@ pub fn plan(
                     package,
                     member,
                     Root::Roaming,
-                    super::join(&format!("{MODS}/{folder}"), rest),
+                    super::join(&format!("{MODS}/{folder}"), rest)?,
                 ));
                 continue;
             }

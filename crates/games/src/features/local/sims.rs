@@ -43,17 +43,20 @@ pub fn plan(context: Context<'_>, low_to_high: &[Package<'_>]) -> Result<Plan, R
                     let target = if super::starts_with(path, "Mods")
                         || super::starts_with(path, "SavedSims")
                     {
-                        super::join(SIMS3, path.as_str())
+                        super::join(SIMS3, path.as_str())?
                     } else {
                         match extension.as_deref() {
                             Some("sims3pack") => return Err(Refusal::ExternalImport),
                             Some("sim") => {
-                                super::join(&format!("{SIMS3}/SavedSims"), super::file_name(path))
+                                super::join(&format!("{SIMS3}/SavedSims"), super::file_name(path))?
                             }
-                            Some("package") => super::join(
-                                &format!("{SIMS3}/Mods/Packages"),
-                                super::file_name(path),
-                            ),
+                            Some("package") => {
+                                mods_placement = true;
+                                super::join(
+                                    &format!("{SIMS3}/Mods/Packages"),
+                                    super::file_name(path),
+                                )?
+                            }
                             _ => return Err(Refusal::InvalidPackage),
                         }
                     };
@@ -73,7 +76,7 @@ pub fn plan(context: Context<'_>, low_to_high: &[Package<'_>]) -> Result<Plan, R
                                 package,
                                 member,
                                 Root::Documents,
-                                super::join(&format!("{SIMS4}/Tray"), name),
+                                super::join(&format!("{SIMS4}/Tray"), name)?,
                             ));
                             continue;
                         }
@@ -92,7 +95,7 @@ pub fn plan(context: Context<'_>, low_to_high: &[Package<'_>]) -> Result<Plan, R
                         package,
                         member,
                         Root::Documents,
-                        super::join(SIMS4, path.as_str()),
+                        super::join(SIMS4, path.as_str())?,
                     ));
                 }
             }
@@ -122,7 +125,7 @@ PackedFile Overrides/*.ebc
                 CFG,
                 None,
                 written.as_bytes().to_vec(),
-            ));
+            )?);
         }
     }
 

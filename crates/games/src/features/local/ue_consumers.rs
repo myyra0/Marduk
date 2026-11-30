@@ -52,7 +52,7 @@ pub fn plan(
                         package,
                         member,
                         Root::Install,
-                        super::join("Pal/Binaries/Win64/ue4ss/Mods", member.path.as_str()),
+                        super::join("Pal/Binaries/Win64/ue4ss/Mods", member.path.as_str())?,
                     ));
                 }
             }
@@ -64,7 +64,7 @@ pub fn plan(
                         package,
                         member,
                         Root::Install,
-                        super::join("Pal/Content/Paks/~mods", member.path.as_str()),
+                        super::join("Pal/Content/Paks/~mods", member.path.as_str())?,
                     ));
                 }
             }
@@ -74,14 +74,14 @@ pub fn plan(
                 for member in package.members {
                     let stripped = super::strip_prefix(&member.path, "wrapper")
                         .unwrap_or(member.path.as_str());
-                    let stripped = super::rel(stripped);
+                    let stripped = super::rel(stripped)?;
                     let unit = super::components(&stripped)[0];
                     let rest = super::strip_prefix(&stripped, unit).unwrap_or("");
                     files.push(place(
                         package,
                         member,
                         Root::Install,
-                        super::join(&format!("End/Mods/{unit}"), rest),
+                        super::join(&format!("End/Mods/{unit}"), rest)?,
                     ));
                 }
             }

@@ -25,26 +25,31 @@ pub fn plan(
     let mut archive_names: Vec<String> = Vec::new();
 
     for package in low_to_high.iter().filter(|package| package.enabled) {
-        let mut redmod_folders = HashSet::new();
+        let mut redmod_folders: Vec<String> = Vec::new();
         for member in package.members {
             let path = &member.path;
             if let Some(rest) = strip_prefix(path, "mods") {
-                let folder = super::components(path)[1];
-                if super::file_name(path) == "info.json" {
-                    redmod_folders.insert(folder.to_owned());
+                let Some(folder) = rest.split('/').next().filter(|folder| !folder.is_empty())
+                else {
+                    return Err(Refusal::InvalidPackage);
+                };
+                if super::file_name(path) == "info.json"
+                    && !redmod_folders.iter().any(|unit| unit == folder)
+                {
+                    redmod_folders.push(folder.to_owned());
                 }
                 files.push(place(
                     package,
                     member,
                     Root::Install,
-                    super::join("mods", rest),
+                    super::join("mods", rest)?,
                 ));
             } else if let Some(rest) = strip_prefix(path, "archive/pc/patch") {
                 files.push(place(
                     package,
                     member,
                     Root::Install,
-                    super::join("archive/pc/mod", rest),
+                    super::join("archive/pc/mod", rest)?,
                 ));
                 if super::file_name(path).ends_with(".archive") {
                     archive_names.push(super::file_name(path).to_owned());
@@ -54,7 +59,7 @@ pub fn plan(
                     package,
                     member,
                     Root::Install,
-                    super::join("archive/pc/mod", rest),
+                    super::join("archive/pc/mod", rest)?,
                 ));
                 if super::file_name(path).ends_with(".archive") {
                     archive_names.push(super::file_name(path).to_owned());
@@ -68,24 +73,26 @@ pub fn plan(
 
     let mut effects = Vec::new();
     if manage_loose_archive_order {
-        if let Some(row) = super::baseline(&context, Root::Install, "archive/pc/mod/modlist.txt") {
-            if row.bytes.is_none() {
-                let mut seen = HashSet::new();
-                let mut rendered = String::new();
-                for name in archive_names.iter().rev() {
-                    if seen.insert(name.clone()) {
-                        rendered.push_str(name);
-                        rendered.push('\n');
-                    }
+        let Some(row) = super::baseline(&context, Root::Install, "archive/pc/mod/modlist.txt")
+        else {
+            return Err(Refusal::MissingBaseline);
+        };
+        if row.bytes.is_none() {
+            let mut seen = HashSet::new();
+            let mut rendered = String::new();
+            for name in archive_names.iter().rev() {
+                if seen.insert(name.clone()) {
+                    rendered.push_str(name);
+                    rendered.push('\n');
                 }
-                effects.push(super::effect(
-                    &context,
-                    Root::Install,
-                    "archive/pc/mod/modlist.txt",
-                    None,
-                    rendered.into_bytes(),
-                ));
             }
+            effects.push(super::effect(
+                &context,
+                Root::Install,
+                "archive/pc/mod/modlist.txt",
+                None,
+                rendered.into_bytes(),
+            )?);
         }
     }
 

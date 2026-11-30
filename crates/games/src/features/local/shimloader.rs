@@ -45,9 +45,9 @@ pub fn plan(
             let rest = super::strip_prefix(&member.path, lane).unwrap_or("");
             let target = match lane {
                 "mod" | "pak" | "overlay" => {
-                    super::join(&format!("{profile}/shimloader/{lane}/{}", package.id), rest)
+                    super::join(&format!("{profile}/shimloader/{lane}/{}", package.id), rest)?
                 }
-                "cfg" => super::join(&format!("{profile}/shimloader/cfg"), rest),
+                "cfg" => super::join(&format!("{profile}/shimloader/cfg"), rest)?,
                 _ => return Err(Refusal::InvalidPackage),
             };
             files.push(place(package, member, Root::Private, target));
@@ -55,25 +55,27 @@ pub fn plan(
     }
 
     let manifest_path = format!("{profile}/mods.yml");
-    let original =
-        super::baseline(&context, Root::Private, &manifest_path).and_then(|row| row.bytes);
+    let Some(row) = super::baseline(&context, Root::Private, &manifest_path) else {
+        return Err(Refusal::MissingBaseline);
+    };
+    let original = row.bytes;
 
     let intent: DirectoryInputs = vec![
         (
             "--mod-dir",
-            super::join(&format!("{profile}/shimloader"), "mod"),
+            super::join(&format!("{profile}/shimloader"), "mod")?,
         ),
         (
             "--pak-dir",
-            super::join(&format!("{profile}/shimloader"), "pak"),
+            super::join(&format!("{profile}/shimloader"), "pak")?,
         ),
         (
             "--cfg-dir",
-            super::join(&format!("{profile}/shimloader"), "cfg"),
+            super::join(&format!("{profile}/shimloader"), "cfg")?,
         ),
         (
             "--overlay-dir",
-            super::join(&format!("{profile}/shimloader"), "overlay"),
+            super::join(&format!("{profile}/shimloader"), "overlay")?,
         ),
     ];
 
@@ -85,7 +87,7 @@ pub fn plan(
             &manifest_path,
             original,
             manifest.into_bytes(),
-        )],
+        )?],
         intent,
     })
 }

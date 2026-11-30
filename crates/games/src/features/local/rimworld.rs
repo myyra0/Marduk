@@ -40,50 +40,48 @@ pub fn plan(
     let mut enabled_ids: Vec<String> = Vec::new();
 
     for package in low_to_high.iter().filter(|package| package.enabled) {
-        let mut units: Vec<String> = Vec::new();
-        for member in package.members {
-            let path = &member.path;
-            if path.as_str().ends_with("About/About.xml") {
-                let about = super::parent(path).unwrap_or("");
-                let unit = super::parent(&super::rel(about)).unwrap_or("").to_owned();
-                if !units.contains(&unit) {
-                    units.push(unit.clone());
-                }
-                let id = member
-                    .metadata
-                    .and_then(|bytes| std::str::from_utf8(bytes).ok())
-                    .and_then(|text| element_text(text, "packageId"))
-                    .map(|id| id.trim().to_owned())
-                    .or_else(|| {
-                        unit.rsplit('/')
-                            .next()
-                            .filter(|name| !name.is_empty())
-                            .map(str::to_owned)
-                    })
-                    .unwrap_or_else(|| package.id.to_owned());
-                if !enabled_ids.iter().any(|existing| existing == &id) {
-                    enabled_ids.push(id);
-                }
+        let units = super::manifest_units(package, "About/About.xml");
+        for (directory, name) in &units {
+            let marker = if directory.is_empty() {
+                "About/About.xml".to_owned()
+            } else {
+                format!("{directory}/About/About.xml")
+            };
+            let metadata = package
+                .members
+                .iter()
+                .find(|member| member.path.as_str() == marker)
+                .and_then(|member| member.metadata);
+            let id = metadata
+                .map(super::text)
+                .transpose()?
+                .and_then(|text| element_text(text, "packageId"))
+                .map(|id| id.trim().to_owned())
+                .unwrap_or_else(|| name.clone());
+            if !enabled_ids.iter().any(|existing| existing == &id) {
+                enabled_ids.push(id);
             }
         }
         for member in package.members {
-            let Some(unit) = units
+            let Some((directory, name)) = units
                 .iter()
-                .filter(|unit| unit.is_empty() || super::starts_with(&member.path, unit))
-                .max_by_key(|unit| unit.len())
+                .filter(|(directory, _)| {
+                    directory.is_empty() || super::starts_with(&member.path, directory)
+                })
+                .max_by_key(|(directory, _)| directory.len())
             else {
                 return Err(Refusal::InvalidPackage);
             };
-            let rest = if unit.is_empty() {
+            let rest = if directory.is_empty() {
                 member.path.as_str()
             } else {
-                strip_prefix(&member.path, unit).unwrap_or(member.path.as_str())
+                strip_prefix(&member.path, directory).unwrap_or(member.path.as_str())
             };
             files.push(place(
                 package,
                 member,
                 Root::Install,
-                super::join("Mods", &format!("{unit}/{rest}")),
+                super::join("Mods", &format!("{name}/{rest}"))?,
             ));
         }
     }
@@ -94,7 +92,7 @@ pub fn plan(
     let Some(bytes) = row.bytes else {
         return Err(Refusal::MissingBaseline);
     };
-    let original = String::from_utf8_lossy(bytes).into_owned();
+    let original = super::text(bytes)?;
     let Some(open) = original.find("<activeMods>") else {
         return Err(Refusal::InvalidPackage);
     };
@@ -134,7 +132,7 @@ pub fn plan(
             SETTINGS,
             Some(bytes),
             written.into_bytes(),
-        )],
+        )?],
         intent: (),
     })
 }

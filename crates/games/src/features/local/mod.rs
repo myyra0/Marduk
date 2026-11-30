@@ -128,7 +128,6 @@ pub enum Refusal {
     Collision,
     MissingBaseline,
     OutputChanged,
-    Unimplemented,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -156,16 +155,48 @@ pub fn reverse(
     }
 }
 
-pub(crate) fn rel(spelling: &str) -> RelativePath {
-    RelativePath::parse(spelling).expect("generated target path is valid")
+pub(crate) fn rel(spelling: &str) -> Result<RelativePath, Refusal> {
+    RelativePath::parse(spelling).map_err(|_| Refusal::InvalidPackage)
 }
 
-pub(crate) fn join(base: &str, rest: &str) -> RelativePath {
+pub(crate) fn join(base: &str, rest: &str) -> Result<RelativePath, Refusal> {
     match (base.is_empty(), rest.is_empty()) {
         (_, true) => rel(base),
         (true, false) => rel(rest),
         (false, false) => rel(&format!("{base}/{rest}")),
     }
+}
+
+/// Marker files define a unit directory. The install root is also a unit and
+/// is named after the package so every generated target has a real component.
+pub(crate) fn manifest_units(package: &Package<'_>, marker: &str) -> Vec<(String, String)> {
+    let mut units = Vec::new();
+    for member in package.members {
+        if !member.path.as_str().ends_with(marker) {
+            continue;
+        }
+        let mut directory = member.path.as_str();
+        for _ in 0..marker.split('/').count() {
+            directory = directory.rsplit_once('/').map_or("", |(parent, _)| parent);
+        }
+        if units.iter().any(|(candidate, _)| candidate == directory) {
+            continue;
+        }
+        let name = directory
+            .rsplit('/')
+            .next()
+            .filter(|name| !name.is_empty())
+            .unwrap_or(package.id)
+            .to_owned();
+        units.push((directory.to_owned(), name));
+    }
+    units
+}
+
+/// Decode required text strictly; a malformed baseline is refused rather than
+/// silently merged through replacement characters.
+pub(crate) fn text(bytes: &[u8]) -> Result<&str, Refusal> {
+    std::str::from_utf8(bytes).map_err(|_| Refusal::InvalidPackage)
 }
 
 pub(crate) fn parent(path: &RelativePath) -> Option<&str> {
@@ -242,10 +273,8 @@ pub(crate) fn baseline<'a>(
     root: Root,
     path: &str,
 ) -> Option<&'a Baseline<'a>> {
-    let wanted = Target {
-        root,
-        path: rel(path),
-    };
+    let path = rel(path).ok()?;
+    let wanted = Target { root, path };
     context.baselines.iter().find(|row| row.target == wanted)
 }
 
@@ -255,16 +284,16 @@ pub(crate) fn effect(
     path: &str,
     original: Option<&[u8]>,
     written: Vec<u8>,
-) -> Effect {
-    Effect {
+) -> Result<Effect, Refusal> {
+    Ok(Effect {
         scope: context.reviewed.scope,
         target: Target {
             root,
-            path: rel(path),
+            path: rel(path)?,
         },
         original: original.map(<[u8]>::to_vec),
         written,
-    }
+    })
 }
 
 pub(crate) fn place(

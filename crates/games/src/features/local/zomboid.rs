@@ -70,7 +70,7 @@ pub fn plan(
                         package,
                         member,
                         Root::UserCache,
-                        super::join(&format!("mods/{unit}"), rest),
+                        super::join(&format!("mods/{unit}"), rest)?,
                     ));
                 }
             }
@@ -85,7 +85,7 @@ pub fn plan(
                         package,
                         member,
                         Root::UserCache,
-                        super::join("mods", path),
+                        super::join("mods", path)?,
                     ));
                 }
                 if !any {

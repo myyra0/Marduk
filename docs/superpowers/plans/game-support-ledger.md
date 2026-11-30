@@ -36,6 +36,12 @@ Generic layer complete. Next, research and implement family feature modules in
 order, each with a `docs/research/` record from legacy + web and an
 implementation witness, before any catalogue batch.
 
+Review hardening (2026-11-30) is recorded in the research doc: root-marker
+units, strict UTF-8 baselines, per-destination Hades effects, baseline-row
+refusals, lane allowlists, deterministic multi-unit order and idempotent
+registry/manifest merging. `crates/games/tests/local_strategies.rs` carries the
+witnesses; the 46 earlier witnesses are unchanged.
+
 ## P1 findings carried forward
 
 - `deploy.rs` derives `physical`/`managed` from the deploy capability, not each

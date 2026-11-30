@@ -37,18 +37,20 @@ pub fn plan(
     let mut seen = HashSet::new();
 
     for package in low_to_high.iter().filter(|package| package.enabled) {
-        let mut package_units = HashSet::new();
+        let mut package_units: Vec<String> = Vec::new();
         for member in package.members {
             let path = &member.path;
             let folder = super::components(path)[0];
-            if super::file_name(path).ends_with(".mod") {
-                package_units.insert(folder.to_owned());
+            if super::file_name(path).ends_with(".mod")
+                && !package_units.iter().any(|unit| unit == folder)
+            {
+                package_units.push(folder.to_owned());
             }
             files.push(place(
                 package,
                 member,
                 Root::Install,
-                super::join("mods", path.as_str()),
+                super::join("mods", path.as_str())?,
             ));
         }
         for unit in package_units {
@@ -129,7 +131,7 @@ pub fn plan(
             "mods/mod_load_order.txt",
             row.bytes,
             written.into_bytes(),
-        )],
+        )?],
         intent: (),
     })
 }

@@ -23,11 +23,14 @@ pub fn plan(
 
     for package in low_to_high.iter().filter(|package| package.enabled) {
         for member in package.members {
-            if let Some(rest) = super::strip_prefix(&member.path, MODS) {
-                let name = rest.split('/').next().unwrap_or(rest).to_owned();
-                if !mods.iter().any(|existing| existing == &name) {
-                    mods.push(name);
-                }
+            let Some(rest) = super::strip_prefix(&member.path, MODS) else {
+                return Err(Refusal::InvalidPackage);
+            };
+            let Some(name) = rest.split('/').next().filter(|name| !name.is_empty()) else {
+                return Err(Refusal::InvalidPackage);
+            };
+            if !mods.iter().any(|existing| existing == name) {
+                mods.push(name.to_owned());
             }
             files.push(place(package, member, Root::Install, member.path.clone()));
         }
@@ -39,11 +42,14 @@ pub fn plan(
     let Some(bytes) = row.bytes else {
         return Err(Refusal::MissingBaseline);
     };
-    let original = String::from_utf8_lossy(bytes).into_owned();
+    let original = super::text(bytes)?;
 
     let mut output = String::new();
     output.push('\u{feff}');
-    let mut body = original;
+    let mut body = original
+        .strip_prefix('\u{feff}')
+        .unwrap_or(original)
+        .to_owned();
     if let Some(value) = disable_all {
         let value = if value { "true" } else { "false" };
         if let Some(start) = body.find("<Property name=\"DisableAllMods\"") {
@@ -92,7 +98,7 @@ pub fn plan(
             SETTINGS,
             Some(bytes),
             output.into_bytes(),
-        )],
+        )?],
         intent: (),
     })
 }

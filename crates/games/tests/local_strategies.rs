@@ -1442,3 +1442,482 @@ fn seven_days_can_preserve_authored_numeric_name_when_numbering_is_off() {
         ],
     );
 }
+
+#[test]
+fn hades_composes_multiple_top_imports_into_one_reversible_effect() {
+    let v = steam(1145360, "x64/Hades.exe");
+    let low = [
+        member(
+            "Low/modfile.txt",
+            Some(b"To \"Scripts/RoomManager.lua\"\nTop Import \"low.lua\"\n"),
+        ),
+        member("Low/low.lua", None),
+    ];
+    let high = [
+        member(
+            "High/modfile.txt",
+            Some(b"To \"Scripts/RoomManager.lua\"\nTop Import \"high.lua\"\n"),
+        ),
+        member("High/high.lua", None),
+    ];
+    let base = [baseline(
+        Root::Install,
+        "Content/Scripts/RoomManager.lua",
+        Some(b"-- stock\n"),
+    )];
+    let plan = hades::plan(
+        context(&v, &base),
+        &[
+            (hades::Format::Importer, enabled("low", &low)),
+            (hades::Format::Importer, enabled("high", &high)),
+        ],
+        None,
+    )
+    .expect("two imports compose into one destination effect");
+    assert_eq!(plan.effects.len(), 1);
+    let effect = &plan.effects[0];
+    assert_eq!(effect.original, Some(b"-- stock\n".to_vec()));
+    let text = String::from_utf8(effect.written.clone()).expect("import text is UTF-8");
+    let low = text
+        .find("../Mods/Low/low.lua")
+        .expect("low import is present");
+    let high = text
+        .find("../Mods/High/high.lua")
+        .expect("high import is present");
+    assert!(low < high, "imports keep low-to-high order: {text}");
+    assert!(text.ends_with("-- stock\n"));
+}
+
+#[test]
+fn nms_adds_exactly_one_bom_when_the_baseline_already_has_one() {
+    const SETTINGS: &str = "Binaries/SETTINGS/GCMODSETTINGS.MXML";
+    let v = steam(275850, "Binaries/NMS.exe");
+    let original = "\u{feff}<Data template=\"GcModSettings\"><Property name=\"Data\"/></Data>";
+    let base = [baseline(Root::Install, SETTINGS, Some(original.as_bytes()))];
+    let files = [member("GAMEDATA/MODS/Low/metadata.mxml", None)];
+    let output = generated(
+        nms::plan(context(&v, &base), &[enabled("low", &files)], None),
+        Root::Install,
+        SETTINGS,
+    )
+    .expect("the settings baseline is valid")
+    .expect("the settings effect is generated");
+    let text = String::from_utf8(output).expect("settings output is UTF-8");
+    assert!(text.starts_with('\u{feff}'));
+    assert_eq!(text.matches('\u{feff}').count(), 1, "only one BOM remains");
+}
+
+#[test]
+fn rimworld_names_a_root_level_about_unit_after_the_package() {
+    const SETTINGS: &str = "Ludeon Studios/RimWorld by Ludeon Studios/Config/ModsConfig.xml";
+    let v = steam(294100, "RimWorldWin64.exe");
+    let files = [
+        member(
+            "About/About.xml",
+            Some(b"<ModMetaData><packageId>author.root</packageId></ModMetaData>"),
+        ),
+        member("Defs/Thing.xml", None),
+    ];
+    let base = [baseline(
+        Root::LocalLow,
+        SETTINGS,
+        Some(b"<ModsConfigData><activeMods></activeMods></ModsConfigData>"),
+    )];
+    let result = rimworld::plan(context(&v, &base), &[enabled("download", &files)], &[]);
+    assert_paths(
+        result.clone(),
+        &[
+            (Root::Install, "Mods/download/About/About.xml"),
+            (Root::Install, "Mods/download/Defs/Thing.xml"),
+        ],
+    );
+    assert_eq!(
+        generated(result, Root::LocalLow, SETTINGS).map(|bytes| {
+            bytes.is_some_and(|bytes| {
+                String::from_utf8_lossy(&bytes).contains("<li>author.root</li>")
+            })
+        }),
+        Ok(true)
+    );
+}
+
+#[test]
+fn hades_rejects_a_target_that_escapes_content() {
+    let v = steam(1145360, "x64/Hades.exe");
+    let files = [
+        member(
+            "Bad/modfile.txt",
+            Some(b"To \"../Scripts/RoomManager.lua\"\nTop Import \"bad.lua\"\n"),
+        ),
+        member("Bad/bad.lua", None),
+    ];
+    assert_eq!(
+        hades::plan(
+            context(&v, &[]),
+            &[(hades::Format::Importer, enabled("bad", &files))],
+            None
+        ),
+        Err(Refusal::InvalidPackage)
+    );
+}
+
+#[test]
+fn missing_baseline_rows_are_refused_for_redmod_and_shimloader() {
+    let cyberpunk = steam(1091500, CYBERPUNK);
+    let archive = [member("archive/pc/mod/new.archive", None)];
+    assert_eq!(
+        redmod::plan(
+            context(&cyberpunk, &[]),
+            &[enabled("new", &archive)],
+            true,
+            None
+        ),
+        Err(Refusal::MissingBaseline)
+    );
+
+    let votv = variant(
+        None,
+        "WindowsNoEditor/VotV/Binaries/Win64/VotV-Win64-Shipping.exe",
+    );
+    let files = [member("mod/Example/Scripts/main.lua", None)];
+    assert_eq!(
+        shimloader::plan(
+            context(&votv, &[]),
+            &[shimloader::Entry {
+                package: enabled("Me-Example", &files),
+                version: [1, 0, 0],
+            }],
+            &path("profile"),
+        ),
+        Err(Refusal::MissingBaseline)
+    );
+}
+
+#[test]
+fn multi_unit_order_follows_member_order_deterministically() {
+    let v = steam(1361210, "binaries/Darktide.exe");
+    let files = [
+        member("zeta/zeta.mod", None),
+        member("alpha/alpha.mod", None),
+    ];
+    let units = [enabled("many", &files)];
+    let base = [baseline(Root::Install, "mods/mod_load_order.txt", None)];
+    for _ in 0..2 {
+        let written = generated(
+            darktide::plan(context(&v, &base), &units, &[]),
+            Root::Install,
+            "mods/mod_load_order.txt",
+        );
+        assert_eq!(written, Ok(Some(b"zeta\nalpha\n".to_vec())));
+    }
+
+    let cyberpunk = steam(1091500, CYBERPUNK);
+    let red = [
+        member(
+            "mods/Zeta/info.json",
+            Some(br#"{"name":"Zeta","version":"1"}"#),
+        ),
+        member(
+            "mods/Alpha/info.json",
+            Some(br#"{"name":"Alpha","version":"1"}"#),
+        ),
+    ];
+    let units = [enabled("red", &red)];
+    for _ in 0..2 {
+        let plan = redmod::plan(
+            context(&cyberpunk, &[]),
+            &units,
+            false,
+            Some(&loader(&cyberpunk, path(REDMOD_TOOL))),
+        )
+        .expect("two REDmod units plan deterministically");
+        assert_eq!(
+            plan.intent.map(|intent| intent.deploy_ids),
+            Some(vec!["Alpha".to_owned(), "Zeta".to_owned()])
+        );
+    }
+}
+
+#[test]
+fn sims_3_bare_package_enables_the_framework_bootstrap() {
+    const CFG: &str = "Electronic Arts/The Sims 3/Mods/Resource.cfg";
+    let v = steam(47890, "Game/Bin/TS3W.exe");
+    let files = [member("Chair.package", None)];
+    let base = [baseline(Root::Documents, CFG, None)];
+    let result = sims::plan(context(&v, &base), &[enabled("chair", &files)]);
+    assert_paths(
+        result.clone(),
+        &[(
+            Root::Documents,
+            "Electronic Arts/The Sims 3/Mods/Packages/Chair.package",
+        )],
+    );
+    assert_eq!(
+        generated(result, Root::Documents, CFG).map(|bytes| {
+            bytes.is_some_and(|bytes| {
+                String::from_utf8_lossy(&bytes).contains("PackedFile Packages/*.package")
+            })
+        }),
+        Ok(true)
+    );
+}
+
+#[test]
+fn dao_registry_merge_is_idempotent_and_requires_a_container() {
+    let v = steam(47810, DAO_EXE);
+    let original = br#"<AddInsList><AddInItem UID="mod.alpha"/></AddInsList>"#;
+    let zip = [
+        member(
+            "Manifest.xml",
+            Some(br#"<Manifest Type="AddIn"><AddInsList><AddInItem UID="mod.alpha"/></AddInsList></Manifest>"#),
+        ),
+        member("Contents/AddIns/mod.alpha/core/data/story.erf", None),
+    ];
+    let base = [baseline(Root::Documents, DAO_ADDINS, Some(original))];
+    let written = generated(
+        dao::plan(
+            context(&v, &base),
+            &[(dao::Format::Dazip, enabled("again", &zip))],
+        ),
+        Root::Documents,
+        DAO_ADDINS,
+    )
+    .expect("the registry baseline is valid")
+    .expect("a registry effect is still recorded");
+    let text = String::from_utf8(written).expect("registry output is UTF-8");
+    assert_eq!(text.matches("UID=\"mod.alpha\"").count(), 1);
+
+    let no_container = [baseline(
+        Root::Documents,
+        DAO_ADDINS,
+        Some(br#"<Registry><AddInItem UID="stock"/></Registry>"#),
+    )];
+    assert_eq!(
+        dao::plan(
+            context(&v, &no_container),
+            &[(dao::Format::Dazip, enabled("again", &zip))],
+        ),
+        Err(Refusal::InvalidPackage)
+    );
+}
+
+#[test]
+fn dao_chargen_refuses_without_a_marker_and_falls_back_to_the_second() {
+    const CFG: &str = "BioWare/Dragon Age/packages/core/override/chargenmorphcfg.xml";
+    let v = steam(47810, DAO_EXE);
+    let files = [
+        member(
+            "packages/core/override/Hair/chargenmorphcfg.xml",
+            Some(br#"<human_male><resource name="hair"/></human_male>"#),
+        ),
+        member("packages/core/override/Hair/hair.mmh", None),
+    ];
+    let units = [(dao::Format::Loose, enabled("hair", &files))];
+
+    let no_marker = [baseline(
+        Root::Documents,
+        CFG,
+        Some(b"<morph_config><hairs/>"),
+    )];
+    assert_eq!(
+        dao::plan(context(&v, &no_marker), &units),
+        Err(Refusal::InvalidPackage)
+    );
+
+    let fallback = [baseline(
+        Root::Documents,
+        CFG,
+        Some(b"<morph_config><hairs/></morph_config>"),
+    )];
+    let written = generated(
+        dao::plan(context(&v, &fallback), &units),
+        Root::Documents,
+        CFG,
+    )
+    .expect("the fallback baseline is valid")
+    .expect("the chargen effect is generated");
+    let text = String::from_utf8(written).expect("chargen output is UTF-8");
+    assert!(text.contains("name=\"hair\""));
+    assert!(text.ends_with("</morph_config>"));
+}
+
+#[test]
+fn lml_allows_only_the_lane_and_reviewed_companions() {
+    let v = steam(1174180, "RDR2.exe");
+    let outside = [member("plugin.dll", None)];
+    assert_eq!(
+        lml::plan(context(&v, &[]), &[enabled("outside", &outside)], false),
+        Err(Refusal::InvalidPackage)
+    );
+
+    let companion = [member("dinput8.dll", None)];
+    assert_paths(
+        lml::plan(context(&v, &[]), &[enabled("loader", &companion)], false),
+        &[(Root::Install, "dinput8.dll")],
+    );
+}
+
+#[test]
+fn lml_replaces_managed_entries_instead_of_duplicating_them() {
+    let v = steam(1174180, "RDR2.exe");
+    let files = [
+        member(
+            "lml/Alpha/install.xml",
+            Some(b"<EasyInstall><Name>Alpha</Name></EasyInstall>"),
+        ),
+        member("lml/Alpha/data/model.ytd", None),
+    ];
+    let original = b"<ModsManager><Mods><Mod folder=\"Alpha\"/></Mods><LoadOrder><Mod>Alpha</Mod></LoadOrder></ModsManager>";
+    let base = [baseline(Root::Install, "lml/mods.xml", Some(original))];
+    let written = generated(
+        lml::plan(context(&v, &base), &[enabled("title", &files)], true),
+        Root::Install,
+        "lml/mods.xml",
+    )
+    .expect("the manifest baseline is valid")
+    .expect("the manifest effect is generated");
+    let text = String::from_utf8(written).expect("manifest output is UTF-8");
+    assert_eq!(text.matches("folder=\"Alpha\"").count(), 1);
+    assert_eq!(text.matches("<Mod>Alpha</Mod>").count(), 1);
+}
+
+#[test]
+fn nms_refuses_members_outside_the_mods_lane() {
+    let v = steam(275850, "Binaries/NMS.exe");
+    let files = [member("Binaries/evil.txt", None)];
+    assert_eq!(
+        nms::plan(context(&v, &[]), &[enabled("outside", &files)], None),
+        Err(Refusal::InvalidPackage)
+    );
+}
+
+#[test]
+fn smapi_refuses_two_packages_that_share_a_unit_folder() {
+    let v = steam(413150, "Stardew Valley.exe");
+    let first = [member(
+        "Shared/manifest.json",
+        Some(br#"{"UniqueID":"A.One"}"#),
+    )];
+    let second = [member(
+        "Shared/manifest.json",
+        Some(br#"{"UniqueID":"A.Two"}"#),
+    )];
+    assert_eq!(
+        smapi::plan(
+            context(&v, &[]),
+            &[enabled("one", &first), enabled("two", &second)],
+            &loader(&v, path("StardewModdingAPI.exe")),
+        ),
+        Err(Refusal::Collision)
+    );
+}
+
+#[test]
+fn kcd_validates_the_name_fallback_id() {
+    let v = steam(1771300, KCD2);
+    let base = [baseline(Root::Install, "Mods/mod_order.txt", None)];
+    for metadata in [
+        &b"<kcd_mod><info><name>Combat A</name></info></kcd_mod>"[..],
+        &b"<kcd_mod><info><name>CombatA</name></info></kcd_mod>"[..],
+    ] {
+        let files = [member("Mod/mod.manifest", Some(metadata))];
+        assert_eq!(
+            kcd::plan(context(&v, &base), &[enabled("mod", &files)], &[]),
+            Err(Refusal::InvalidPackage)
+        );
+    }
+    let files = [member(
+        "Mod/mod.manifest",
+        Some(b"<kcd_mod><info><name>combat_a</name></info></kcd_mod>"),
+    )];
+    assert_eq!(
+        generated(
+            kcd::plan(context(&v, &base), &[enabled("mod", &files)], &[]),
+            Root::Install,
+            "Mods/mod_order.txt"
+        ),
+        Ok(Some(b"combat_a\n".to_vec()))
+    );
+}
+
+#[test]
+fn witcher_external_menu_xmls_are_not_re_added_as_new_entries() {
+    const DIR: &str = "bin/config/r4game/user_config_matrix/pc";
+    const DX11: &str = "bin/config/r4game/user_config_matrix/pc/dx11filelist.txt";
+    const DX12: &str = "bin/config/r4game/user_config_matrix/pc/dx12filelist.txt";
+    let v = steam(499450, "bin/x64/witcher3.exe");
+    let files = [
+        member(&format!("{DIR}/stock.xml"), None),
+        member(&format!("{DIR}/modMenu.xml"), None),
+    ];
+    let base = [
+        baseline(Root::Install, DX11, Some(b"graphicsdx11.xml;\n")),
+        baseline(Root::Install, DX12, Some(b"graphics.xml;\n")),
+    ];
+    let result = witcher3::plan(
+        context(&v, &base),
+        &[enabled("menu", &files)],
+        witcher3::Edition::NextGen,
+        witcher3::Order::Preserve,
+        &["stock.xml", "graphicsdx11.xml", "graphics.xml"],
+    );
+    for list in [DX11, DX12] {
+        let written = generated(result.clone(), Root::Install, list)
+            .expect("the filelist baseline is valid")
+            .expect("the filelist effect is generated");
+        let text = String::from_utf8(written).expect("filelist output is UTF-8");
+        assert!(text.contains("modMenu.xml;"));
+        assert!(!text.contains("stock.xml;"));
+    }
+}
+
+#[test]
+fn text_baselines_with_invalid_utf8_are_refused() {
+    const SETTINGS: &str = "Binaries/SETTINGS/GCMODSETTINGS.MXML";
+    let v = steam(275850, "Binaries/NMS.exe");
+    let base = [baseline(Root::Install, SETTINGS, Some(b"\xff\xfe<Data/>"))];
+    let files = [member("GAMEDATA/MODS/Low/metadata.mxml", None)];
+    assert_eq!(
+        nms::plan(context(&v, &base), &[enabled("low", &files)], None),
+        Err(Refusal::InvalidPackage)
+    );
+}
+
+#[test]
+fn degenerate_lane_member_names_refuse_instead_of_panicking() {
+    let cyberpunk = steam(1091500, CYBERPUNK);
+    let files = [member("mods", None)];
+    assert_eq!(
+        redmod::plan(
+            context(&cyberpunk, &[]),
+            &[enabled("bad", &files)],
+            false,
+            None
+        ),
+        Err(Refusal::InvalidPackage)
+    );
+
+    let witcher = steam(292030, "bin/x64/witcher3.exe");
+    let files = [member("wrapper", None)];
+    assert_eq!(
+        witcher3::plan(
+            context(&witcher, &[]),
+            &[enabled("bad", &files)],
+            witcher3::Edition::Classic,
+            witcher3::Order::Preserve,
+            &[],
+        ),
+        Err(Refusal::InvalidPackage)
+    );
+
+    let rebirth = steam(2909400, "End/Binaries/Win64/ff7rebirth_.exe");
+    let files = [member("wrapper", None)];
+    assert_eq!(
+        ue_consumers::plan(
+            context(&rebirth, &[]),
+            &[(ue_consumers::Consumer::Reunion, enabled("bad", &files))],
+            &[loader(&rebirth, ue_consumers::Consumer::Reunion)],
+        ),
+        Err(Refusal::InvalidPackage)
+    );
+}

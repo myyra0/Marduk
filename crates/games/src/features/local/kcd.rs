@@ -20,14 +20,21 @@ fn edition(context: &Context<'_>) -> Result<Edition, Refusal> {
     }
 }
 
+fn valid_manifest_id(id: &str) -> bool {
+    !id.is_empty()
+        && id
+            .bytes()
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_')
+}
+
 fn unit_id(edition: Edition, folder: &str, manifest: Option<&[u8]>) -> Option<String> {
     match edition {
         Edition::One => Some(folder.to_owned()),
         Edition::Two => {
             let metadata = std::str::from_utf8(manifest?).ok()?;
-            element_text(metadata, "modid")
-                .or_else(|| element_text(metadata, "name"))
-                .map(|id| id.trim().to_owned())
+            let id = element_text(metadata, "modid").or_else(|| element_text(metadata, "name"))?;
+            let id = id.trim().to_owned();
+            valid_manifest_id(&id).then_some(id)
         }
     }
 }
@@ -46,19 +53,25 @@ pub fn plan(
     let mut seen_enabled: Vec<String> = Vec::new();
 
     for package in low_to_high {
+        let roots = super::manifest_units(package, "mod.manifest");
         let mut units: Vec<Unit<'_>> = Vec::new();
-        for member in package.members {
-            if super::file_name(&member.path) != "mod.manifest" {
-                continue;
-            }
-            let dir = super::parent(&member.path).unwrap_or("");
-            let folder = dir.rsplit('/').next().unwrap_or(dir);
-            let Some(id) = unit_id(edition, folder, member.metadata) else {
+        for (dir, name) in &roots {
+            let manifest = package
+                .members
+                .iter()
+                .find(|member| {
+                    super::file_name(&member.path) == "mod.manifest"
+                        && super::parent(&member.path).unwrap_or("") == dir
+                })
+                .and_then(|member| member.metadata);
+            let folder = if dir.is_empty() {
+                name.as_str()
+            } else {
+                dir.rsplit('/').next().unwrap_or(dir)
+            };
+            let Some(id) = unit_id(edition, folder, manifest) else {
                 return Err(Refusal::InvalidPackage);
             };
-            if units.iter().any(|unit| unit.dir == dir) {
-                continue;
-            }
             units.push(Unit { folder, dir, id });
         }
         if units.is_empty() {
@@ -87,7 +100,7 @@ pub fn plan(
                     package,
                     member,
                     Root::Install,
-                    super::join(&format!("Mods/{}", unit.folder), rest),
+                    super::join(&format!("Mods/{}", unit.folder), rest)?,
                 ));
             }
         }
@@ -125,7 +138,7 @@ pub fn plan(
         "Mods/mod_order.txt",
         row.bytes,
         written.into_bytes(),
-    ));
+    )?);
 
     Ok(Plan {
         files,
