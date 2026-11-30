@@ -48,7 +48,9 @@ Progress and rulings only. Proof lives in the frozen tests, contracts and
 
 | P25 — Unreal catalogue batch | Accepted (`c7de300`) | 37 titles moved to per-game files (87 keys); blocked rows metadata-only; Crash Bandicoot 4 deploy/Restore/exact-Play fixture; display-name colon corrected. |
 
-## P26–P28 (Stage 6) — catalogue batches
+| P28 — Standard/root batch | Accepted (`6716c2c`; digests `9b9c723`) | 57 titles, 144 keys; 21 metadata-only, 36 plain-files (15 Play); Planet Zoo deploy/Restore/Play fixture; Steam/MO2 values checked; frozen per-file SHA-256 pins replace self-comparisons. |
+
+## P26–P27 (Stage 6) — remaining catalogue batches
 
 Generic layer complete. Next, research and implement family feature modules in
 order, each with a `docs/research/` record from legacy + web and an
