@@ -26,7 +26,9 @@ Progress and rulings only. Proof lives in the frozen tests, contracts and
 
 | P15 — Unity/BepInEx family | Accepted (`618751e`) | Research in `docs/research/game-family-unity-bepinex.md`; 15 legacy handlers, package/loader/variant gates, install lanes, dependency pins, user roots, config capture; 33 witnesses. Pure policy. |
 
-## P16–P18 (Stage 5) — remaining family features
+| P16 — Unreal family | Accepted (`7ef53bd`) | Research in `docs/research/game-family-unreal.md`; pak/IoStore/sig units, UE4SS/Blueprint gates, exact loader paths, destination claims, account validation; 30 witnesses. Oracle correction restored the research project root. |
+
+## P17–P18 (Stage 5) — remaining family features
 
 Generic layer complete. Next, research and implement family feature modules in
 order, each with a `docs/research/` record from legacy + web and an
