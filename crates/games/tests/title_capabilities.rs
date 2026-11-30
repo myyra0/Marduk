@@ -3,17 +3,39 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use marduk_core::root_identity::{DataRoot, MarkerGroup, MarkerRoot};
+use marduk_games::saves::BUNDLED_SAVE_PATH_DATA;
 use marduk_games::title::{
     ArchiveCapability, DeployCapability, GameTarget, LaunchCapability, PluginCapability,
     SaveCapability, SettingsCapability, StoreSpec, ToolKind,
 };
 use marduk_games::titles::{UnknownTitle, registered_titles, title};
 
+const BUILT_IN_KEYS: &[&str] = &[
+    "skyrim_se",
+    "morrowind_openmw",
+    "morrowind",
+    "oblivion",
+    "nehrim",
+    "skyrim",
+    "enderal",
+    "enderalse",
+    "skyrimvr",
+    "fallout3",
+    "fallout3goty",
+    "falloutnv",
+    "falloutnc",
+    "ttw",
+    "fallout4",
+    "fallout4vr",
+    "fallout76",
+    "starfield",
+];
+
 #[test]
 fn registry_contains_each_builtin_once_and_rejects_unknown_keys() {
     let registered = registered_titles();
     let keys: Vec<_> = registered.iter().map(|title| title.key()).collect();
-    assert_eq!(keys, ["skyrim_se", "morrowind_openmw"]);
+    assert_eq!(keys, BUILT_IN_KEYS);
     assert_eq!(keys.iter().collect::<BTreeSet<_>>().len(), keys.len());
     for registered_title in registered {
         assert!(std::ptr::eq(
@@ -23,6 +45,34 @@ fn registry_contains_each_builtin_once_and_rejects_unknown_keys() {
     }
     for key in ["", "Skyrim_SE", "skyrim_vr", "unknown"] {
         assert_eq!(title(key).unwrap_err(), UnknownTitle);
+    }
+}
+
+#[test]
+fn every_live_save_root_has_reviewed_data_for_its_exact_title() {
+    let mut uncovered = Vec::new();
+    for game in registered_titles() {
+        let reviewed: Vec<_> = BUNDLED_SAVE_PATH_DATA
+            .iter()
+            .filter(|row| row.game_key == game.key())
+            .map(|row| *row.root)
+            .collect();
+        if !matches!(game.saves(), SaveCapability::Documents(roots) if roots == reviewed)
+            && !(game.saves() == SaveCapability::None && reviewed.is_empty())
+        {
+            uncovered.push(game.key());
+        }
+    }
+    assert!(
+        uncovered.is_empty(),
+        "save capability/data mismatch: {uncovered:?}"
+    );
+    for record in BUNDLED_SAVE_PATH_DATA {
+        assert!(
+            title(record.game_key).is_ok(),
+            "unregistered save key {}",
+            record.game_key
+        );
     }
 }
 
@@ -118,7 +168,6 @@ fn openmw_uses_config_and_external_play_not_file_deploy_or_managed_launch() {
 /// allowed to spell a key.
 const GUARDED_ROOTS: &[&str] = &["crates/workspace/src", "app/src"];
 const FIXTURE_EXCEPTION: &str = "app/src/transport/fixtures";
-const BUILT_IN_KEYS: &[&str] = &["skyrim_se", "morrowind_openmw"];
 const ALLOWED_TITLE_MODULES: &[(&str, &str)] = &[
     ("crates/games/src/titles/skyrim_se.rs", "skyrim_se"),
     (

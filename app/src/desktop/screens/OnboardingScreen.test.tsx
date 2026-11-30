@@ -88,10 +88,18 @@ async function openSetup(
 }
 
 describe('catalogue onboarding', () => {
-  it('shows both catalogue titles with no discovered or registered installations', async () => {
+  it('shows every catalogue title with no discovered or registered installations', async () => {
     const { calls, button } = await openSetup();
-    expect(await button(files!.displayName)).toBeEnabled();
-    expect(await button(config!.displayName)).toBeEnabled();
+    await button(files!.displayName);
+    const titles = screen.getAllByRole('button').filter((entry) => entry.hasAttribute('aria-pressed'));
+    expect(titles.map((entry) => entry.getAttribute('aria-label'))).toEqual([
+      'Skyrim Special Edition', 'Morrowind (OpenMW)', 'Morrowind', 'Oblivion',
+      "Nehrim: At Fate's Edge", 'Skyrim', 'Enderal', 'Enderal Special Edition',
+      'Skyrim VR', 'Fallout 3', 'Fallout 3 GOTY', 'Fallout: New Vegas',
+      'Fallout: New California', 'Tale of Two Wastelands', 'Fallout 4', 'Fallout 4 VR',
+      'Fallout 76', 'Starfield',
+    ]);
+    for (const title of titles) expect(title).toBeEnabled();
     expect(calls.filter(([command]) => command === 'games')).toEqual([['games']]);
     expect(calls.filter(([command]) => ['register_game', 'config_bind_apply'].includes(command))).toEqual([]);
   });

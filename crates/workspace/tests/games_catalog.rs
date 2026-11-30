@@ -1,7 +1,7 @@
 mod support;
 
 use marduk_workspace::GameCapabilities;
-use serde_json::json;
+use serde_json::{Value, json};
 use support::{Fixture, expect_code, expect_ok};
 
 #[test]
@@ -9,34 +9,46 @@ fn games_returns_the_builtin_capability_catalog_without_an_installation() {
     let mut fixture = Fixture::new();
     let result = expect_ok(fixture.send("games", json!({})));
     assert_eq!(
-        result,
-        json!([
-            {
-                "key": "skyrim_se",
-                "displayName": "Skyrim Special Edition",
-                "deploy": "files",
-                "launch": "in_root",
-                "plugin": "plugins_txt",
-                "settings": "ini",
-                "save": "documents",
-                "archive": "bsa",
-                "availability": "not_evaluated"
-            },
-            {
-                "key": "morrowind_openmw",
-                "displayName": "Morrowind (OpenMW)",
-                "deploy": "config",
-                "launch": "external_program",
-                "plugin": "content_list",
-                "settings": "config_file",
-                "save": "none",
-                "archive": "bsa",
-                "availability": "not_evaluated"
-            }
-        ])
+        result
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|entry| entry["key"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        [
+            "skyrim_se",
+            "morrowind_openmw",
+            "morrowind",
+            "oblivion",
+            "nehrim",
+            "skyrim",
+            "enderal",
+            "enderalse",
+            "skyrimvr",
+            "fallout3",
+            "fallout3goty",
+            "falloutnv",
+            "falloutnc",
+            "ttw",
+            "fallout4",
+            "fallout4vr",
+            "fallout76",
+            "starfield",
+        ]
     );
     let typed: Vec<GameCapabilities> = serde_json::from_value(result.clone()).unwrap();
     assert_eq!(serde_json::to_value(typed).unwrap(), result);
+}
+
+#[test]
+fn games_response_matches_the_onboarding_fixture() {
+    let mut fixture = Fixture::new();
+    let response = fixture.send("games", json!({}));
+    let golden: Value = serde_json::from_str(include_str!(
+        "../../../app/src/transport/fixtures/games.json"
+    ))
+    .unwrap();
+    assert_eq!(serde_json::to_value(response).unwrap(), golden);
 }
 
 #[test]

@@ -22,6 +22,182 @@
       "plugin": "content_list",
       "save": "none",
       "settings": "config_file"
+    },
+    {
+      "archive": "none",
+      "availability": "not_evaluated",
+      "deploy": "files",
+      "displayName": "Morrowind",
+      "key": "morrowind",
+      "launch": "none",
+      "plugin": "none",
+      "save": "none",
+      "settings": "none"
+    },
+    {
+      "archive": "none",
+      "availability": "not_evaluated",
+      "deploy": "files",
+      "displayName": "Oblivion",
+      "key": "oblivion",
+      "launch": "in_root",
+      "plugin": "none",
+      "save": "none",
+      "settings": "ini"
+    },
+    {
+      "archive": "none",
+      "availability": "not_evaluated",
+      "deploy": "files",
+      "displayName": "Nehrim: At Fate's Edge",
+      "key": "nehrim",
+      "launch": "none",
+      "plugin": "none",
+      "save": "none",
+      "settings": "none"
+    },
+    {
+      "archive": "bsa",
+      "availability": "not_evaluated",
+      "deploy": "files",
+      "displayName": "Skyrim",
+      "key": "skyrim",
+      "launch": "in_root",
+      "plugin": "none",
+      "save": "none",
+      "settings": "ini"
+    },
+    {
+      "archive": "bsa",
+      "availability": "not_evaluated",
+      "deploy": "files",
+      "displayName": "Enderal",
+      "key": "enderal",
+      "launch": "none",
+      "plugin": "none",
+      "save": "none",
+      "settings": "none"
+    },
+    {
+      "archive": "bsa",
+      "availability": "not_evaluated",
+      "deploy": "files",
+      "displayName": "Enderal Special Edition",
+      "key": "enderalse",
+      "launch": "none",
+      "plugin": "none",
+      "save": "none",
+      "settings": "none"
+    },
+    {
+      "archive": "bsa",
+      "availability": "not_evaluated",
+      "deploy": "files",
+      "displayName": "Skyrim VR",
+      "key": "skyrimvr",
+      "launch": "in_root",
+      "plugin": "none",
+      "save": "documents",
+      "settings": "ini"
+    },
+    {
+      "archive": "bsa",
+      "availability": "not_evaluated",
+      "deploy": "files",
+      "displayName": "Fallout 3",
+      "key": "fallout3",
+      "launch": "in_root",
+      "plugin": "none",
+      "save": "none",
+      "settings": "ini"
+    },
+    {
+      "archive": "bsa",
+      "availability": "not_evaluated",
+      "deploy": "files",
+      "displayName": "Fallout 3 GOTY",
+      "key": "fallout3goty",
+      "launch": "in_root",
+      "plugin": "none",
+      "save": "none",
+      "settings": "ini"
+    },
+    {
+      "archive": "bsa",
+      "availability": "not_evaluated",
+      "deploy": "files",
+      "displayName": "Fallout: New Vegas",
+      "key": "falloutnv",
+      "launch": "in_root",
+      "plugin": "none",
+      "save": "none",
+      "settings": "ini"
+    },
+    {
+      "archive": "bsa",
+      "availability": "not_evaluated",
+      "deploy": "files",
+      "displayName": "Fallout: New California",
+      "key": "falloutnc",
+      "launch": "none",
+      "plugin": "none",
+      "save": "none",
+      "settings": "none"
+    },
+    {
+      "archive": "bsa",
+      "availability": "not_evaluated",
+      "deploy": "files",
+      "displayName": "Tale of Two Wastelands",
+      "key": "ttw",
+      "launch": "none",
+      "plugin": "none",
+      "save": "none",
+      "settings": "none"
+    },
+    {
+      "archive": "none",
+      "availability": "not_evaluated",
+      "deploy": "files",
+      "displayName": "Fallout 4",
+      "key": "fallout4",
+      "launch": "in_root",
+      "plugin": "none",
+      "save": "none",
+      "settings": "ini"
+    },
+    {
+      "archive": "none",
+      "availability": "not_evaluated",
+      "deploy": "files",
+      "displayName": "Fallout 4 VR",
+      "key": "fallout4vr",
+      "launch": "in_root",
+      "plugin": "none",
+      "save": "none",
+      "settings": "ini"
+    },
+    {
+      "archive": "none",
+      "availability": "not_evaluated",
+      "deploy": "none",
+      "displayName": "Fallout 76",
+      "key": "fallout76",
+      "launch": "none",
+      "plugin": "none",
+      "save": "none",
+      "settings": "none"
+    },
+    {
+      "archive": "none",
+      "availability": "not_evaluated",
+      "deploy": "none",
+      "displayName": "Starfield",
+      "key": "starfield",
+      "launch": "none",
+      "plugin": "none",
+      "save": "none",
+      "settings": "none"
     }
   ]
 }

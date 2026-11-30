@@ -188,7 +188,12 @@ fn production_dispatch_and_api_names_are_not_openmw_specific() {
                 for name in line.split(|c: char| !c.is_ascii_alphanumeric() && c != '_') {
                     let upper = name.to_ascii_uppercase();
                     let title_key = keys.iter().any(|key| {
-                        upper == *key || upper.strip_suffix("_KEY") == Some(key.as_str())
+                        upper.strip_suffix("_KEY") == Some(key.as_str())
+                            || (upper == *key
+                                && (key.contains('_')
+                                    || ['"', '\'', '`'].iter().any(|quote| {
+                                        line.contains(&format!("{quote}{name}{quote}"))
+                                    })))
                     });
                     if !title_key && !upper.contains("OPENMW") {
                         continue;

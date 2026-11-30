@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 
 import { deriveActionState } from './actionState';
-import type { Availability, GameCapabilities } from '../transport/wire';
+import fixture from '../transport/fixtures/games.json';
+import { parseGameCatalog, type Availability, type GameCapabilities } from '../transport/wire';
 
 const available: Availability = { available: true };
 const unavailable: Availability = {
@@ -85,6 +86,19 @@ describe('derived action state', () => {
       saves: null,
       archives: null,
     });
+  });
+
+  it.each([
+    ['nehrim', ['play', 'plugins', 'saves', 'archives']],
+    ['enderalse', ['play', 'plugins', 'saves']],
+    ['skyrimvr', ['plugins']],
+    ['fallout76', ['deploy', 'play', 'plugins', 'saves', 'archives']],
+    ['starfield', ['deploy', 'play', 'plugins', 'saves', 'archives']],
+  ] as const)('hides the blocked actions for %s', (key, actions) => {
+    const game = parseGameCatalog(fixture.result).find((entry) => entry.key === key);
+    expect(game).toBeDefined();
+    const state = deriveActionState(game!, available);
+    for (const action of actions) expect(state[action]).toBeNull();
   });
 
   it('keeps available actions visible but blocked when the installation is absent', () => {

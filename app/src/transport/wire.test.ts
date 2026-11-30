@@ -394,7 +394,8 @@ describe('Rust-generated wire fixtures', () => {
 describe('game catalogue wire', () => {
   const catalog = gamesFixture.result;
 
-  it('parses the frozen two-title catalogue fixture', () => {
+  it('parses the complete built-in catalogue fixture', () => {
+    expect(catalog).toHaveLength(18);
     expect(parseGameCatalog(catalog)).toEqual(catalog);
     expect(parseGameCapabilities(catalog[0])).toEqual(catalog[0]);
   });

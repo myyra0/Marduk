@@ -1779,36 +1779,9 @@ mod tests {
     fn games_returns_the_frozen_catalog_without_an_installation() {
         let envelope = games();
         let value = serde_json::to_value(envelope).unwrap();
-        assert_eq!(
-            value,
-            json!({
-                "ok": true,
-                "result": [
-                    {
-                        "key": "skyrim_se",
-                        "displayName": "Skyrim Special Edition",
-                        "deploy": "files",
-                        "launch": "in_root",
-                        "plugin": "plugins_txt",
-                        "settings": "ini",
-                        "save": "documents",
-                        "archive": "bsa",
-                        "availability": "not_evaluated"
-                    },
-                    {
-                        "key": "morrowind_openmw",
-                        "displayName": "Morrowind (OpenMW)",
-                        "deploy": "config",
-                        "launch": "external_program",
-                        "plugin": "content_list",
-                        "settings": "config_file",
-                        "save": "none",
-                        "archive": "bsa",
-                        "availability": "not_evaluated"
-                    }
-                ]
-            })
-        );
+        let golden: serde_json::Value =
+            serde_json::from_str(include_str!("../../src/transport/fixtures/games.json")).unwrap();
+        assert_eq!(value, golden);
     }
 
     #[test]

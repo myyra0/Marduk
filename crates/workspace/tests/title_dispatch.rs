@@ -74,6 +74,176 @@ fn packed_reads_require_an_archive_capability() {
 }
 
 #[test]
+fn blocked_p20_routes_refuse_after_registration() {
+    let mut mismatches = Vec::new();
+    for (key, markers) in [
+        (
+            "nehrim",
+            &["Oblivion.exe", "NehrimLauncher.exe", "Data/Nehrim.esm"][..],
+        ),
+        ("skyrimvr", &["SkyrimVR.exe", "Data/SkyrimVR.esm"]),
+        (
+            "enderalse",
+            &[
+                "Enderal Launcher.exe",
+                "skse64_loader.exe",
+                "Data/Enderal - Forgotten Stories.esm",
+            ],
+        ),
+        ("fallout76", &["Fallout76.exe", "Data/SeventySix.esm"]),
+        ("starfield", &["Starfield.exe", "Data/Starfield.esm"]),
+    ] {
+        let mut fixture = support::Fixture::new();
+        let root = fixture.temp.path().join(key);
+        fs::create_dir_all(root.join("Data")).unwrap();
+        for marker in markers {
+            fs::write(root.join(marker), []).unwrap();
+        }
+        let setup = fixture.send("setup", json!({ "gameKey": key, "gameDir": root }));
+        if let Some(error) = wire_code(setup.clone()) {
+            mismatches.push(format!("{key}: registration returned {error:?}"));
+            continue;
+        }
+        let (installation, profile, revision) = selected_profile(&mut fixture, setup);
+        let mut check = |op, args, expected| {
+            let actual = wire_code(fixture.send(op, args));
+            if actual != Some(expected) {
+                mismatches.push(format!("{key} {op}: {actual:?}, expected {expected:?}"));
+            }
+        };
+        check(
+            "plugin_view",
+            json!({ "installationId": installation, "profileId": profile }),
+            Code::UnsupportedTarget,
+        );
+        if key != "skyrimvr" {
+            check(
+                "save_locations",
+                json!({ "installationId": installation, "profileId": profile, "store": "steam" }),
+                Code::UnsupportedTarget,
+            );
+            #[cfg(any(target_os = "linux", windows))]
+            check(
+                "launch_preview",
+                json!({
+                    "installationId": installation, "atRevision": revision, "executable": { "kind": "game" },
+                }),
+                Code::MissingPrerequisite,
+            );
+        }
+        if matches!(key, "fallout76" | "starfield") {
+            check(
+                "deploy_preview",
+                json!({
+                    "atRevision": revision, "mode": "linux_hardlink", "settings": "assets_only",
+                }),
+                Code::UnsupportedTarget,
+            );
+            assert_eq!(
+                code(optional_actions::archives(
+                    marduk_games::titles::title(key).unwrap().archives()
+                )),
+                Err(Code::UnsupportedTarget),
+                "{key}"
+            );
+        }
+        if matches!(key, "skyrimvr" | "starfield") {
+            let index = support::expect_ok(fixture.send(
+                "file_index",
+                json!({ "installationId": installation, "profileId": profile }),
+            ));
+            let error = fixture
+                .workspace
+                .content_edit_preview(marduk_workspace::ContentEditPreviewRequest {
+                    scope: serde_json::from_value(index["scope"].clone()).unwrap(),
+                    edits: vec![],
+                })
+                .unwrap_err();
+            assert_eq!(error.code, Code::UnsupportedTarget, "{key}");
+        }
+        if key != "skyrimvr" {
+            let installs = support::expect_ok(fixture.send("list_installations", json!({})));
+            assert_eq!(
+                installs[0]["settings"]["blocker"]["code"], "UnsupportedTarget",
+                "{key}"
+            );
+        }
+    }
+    assert!(mismatches.is_empty(), "\n{}", mismatches.join("\n"));
+}
+
+#[test]
+fn skyrim_vr_resolves_only_its_reviewed_store_save_root() {
+    let mut fixture = support::Fixture::new();
+    let root = fixture.temp.path().join("vr");
+    fs::create_dir_all(root.join("Data")).unwrap();
+    fs::write(root.join("SkyrimVR.exe"), []).unwrap();
+    fs::write(root.join("Data/SkyrimVR.esm"), []).unwrap();
+    let setup = fixture.send("setup", json!({ "gameKey": "skyrimvr", "gameDir": root }));
+    assert_eq!(wire_code(setup.clone()), None, "Skyrim VR registration");
+    let (installation, profile, _) = selected_profile(&mut fixture, setup);
+    let documents = fixture.temp.path().join("Documents");
+    let path = documents.join("My Games/Skyrim VR/Saves");
+    fs::create_dir_all(&path).unwrap();
+    for (store, expected) in [("steam", Some(&path)), ("gog", None)] {
+        let locations = support::expect_ok(fixture.send(
+            "save_locations",
+            json!({ "installationId": installation, "profileId": profile, "store": store,
+                    "nativeDocuments": documents }),
+        ));
+        assert_eq!(
+            locations["locations"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|location| location["kind"] == "native")
+                .map(|location| location["path"].as_str().unwrap()),
+            expected.map(|path| path.to_str().unwrap()),
+            "{store}"
+        );
+    }
+}
+
+#[test]
+fn fallout_3_editions_refuse_a_manual_pick_without_store_evidence() {
+    let mut fixture = support::Fixture::new();
+    let root = fixture.temp.path().join("all-dlc");
+    fs::create_dir_all(root.join("Data")).unwrap();
+    for marker in [
+        "Fallout3.exe",
+        "Fallout3Launcher.exe",
+        "Data/Fallout3.esm",
+        "Data/Anchorage.esm",
+        "Data/ThePitt.esm",
+        "Data/BrokenSteel.esm",
+        "Data/PointLookout.esm",
+        "Data/Zeta.esm",
+    ] {
+        fs::write(root.join(marker), []).unwrap();
+    }
+    for key in ["fallout3", "fallout3goty"] {
+        assert!(
+            marduk_games::titles::title(key).is_ok(),
+            "{key} must be registered"
+        );
+        assert_eq!(
+            code(fixture.workspace.remember_selection_for(
+                marduk_workspace::Purpose::Installation,
+                Some(key),
+                root.clone(),
+            )),
+            Err(Code::TargetUnavailable),
+            "{key} picker"
+        );
+        assert_eq!(
+            wire_code(fixture.send("setup", json!({ "gameKey": key, "gameDir": root }))),
+            Some(Code::TargetUnavailable),
+            "{key} setup"
+        );
+    }
+}
+
+#[test]
 fn recognized_installers_do_not_fall_back_to_plain_import() {
     use zip_fixture::{ClassicZip, Record};
     let mut fixture = support::Fixture::new();
@@ -333,9 +503,15 @@ fn installer_admission_checks_the_detected_format_not_an_unrelated_capability() 
 #[test]
 fn production_does_not_name_builtin_titles_or_import_title_policy() {
     let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let keys: Vec<_> = registered_titles()
+    let golden: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../app/src/transport/fixtures/games.json"
+    ))
+    .unwrap();
+    let keys: Vec<_> = golden["result"]
+        .as_array()
+        .unwrap()
         .iter()
-        .map(|title| title.key())
+        .map(|title| title["key"].as_str().unwrap())
         .collect();
     let mut offences = Vec::new();
     for root in [
@@ -428,6 +604,11 @@ fn canonical() {{ marduk_games::titles::registered_titles(); }}
     );
     let frontend = format!("{frontend}\nexport {{ project }} from '../policy/openmw';");
     assert_eq!(scan("app/src/dispatch.ts", &frontend, &keys).len(), 4);
+    let frontend = "import { check } from '../policy/skyrim';\n\
+                    if (titleKey === 'skyrim') check();\n\
+                    const label = 'Skyrim Special Edition';\n\
+                    const plugin = 'skyrim.esm';";
+    assert_eq!(scan("app/src/dispatch.ts", frontend, &["skyrim"]).len(), 2);
     assert!(
         !scan(
             "app/src/data/demoApi.ts",
@@ -701,13 +882,22 @@ fn scan(path: &str, source: &str, keys: &[&str]) -> Vec<String> {
             in_use = false;
         }
         let offending = if token.literal {
+            let value = raw_string(text).map_or_else(
+                || text.trim_matches(['\'', '"', '`']),
+                |(open, close)| &text[open..text.len() - close.len()],
+            );
+            let module_specifier = matches!(previous, Some("from" | "import"))
+                || (previous == Some("(")
+                    && i.checked_sub(2)
+                        .is_some_and(|i| matches!(tokens[i].text, "require" | "import")));
             text.split(|ch: char| !ch.is_ascii_alphanumeric() && ch != '_')
-                .find(|name| builtin_word(name, keys))
+                .find(|name| {
+                    builtin_word(name, keys)
+                        && (name.contains('_')
+                            || keys.contains(&value)
+                            || (!rust && module_specifier))
+                })
                 .or_else(|| {
-                    let module_specifier = matches!(previous, Some("from" | "import"))
-                        || (previous == Some("(")
-                            && i.checked_sub(2)
-                                .is_some_and(|i| matches!(tokens[i].text, "require" | "import")));
                     (!rust
                         && module_specifier
                         && text
@@ -735,6 +925,9 @@ fn scan(path: &str, source: &str, keys: &[&str]) -> Vec<String> {
 /// name anywhere else, including a comparison on an otherwise allowed line, is
 /// title dispatch.
 fn allowed_identity(path: &str, line: &str, token: &str) -> bool {
+    if path == "app/src/transport/fixtures/games.json" {
+        return line == format!("\"key\": {token},");
+    }
     match (path, line, token) {
         (
             "crates/workspace/src/lib.rs",
@@ -784,11 +977,10 @@ fn allowed_identity(path: &str, line: &str, token: &str) -> bool {
         | ("app/src/data/demoApi.ts", "key: 'skyrim_se',", "'skyrim_se'")
         | ("app/src/data/demoApi.ts", "key: 'morrowind_openmw',", "'morrowind_openmw'")
         | ("app/src/data/demo.ts", "gameKey: 'skyrim_se',", "'skyrim_se'")
-        | ("app/src/transport/fixtures/games.json", "\"key\": \"skyrim_se\",", "\"skyrim_se\"")
         | (
-            "app/src/transport/fixtures/games.json",
-            "\"key\": \"morrowind_openmw\",",
-            "\"morrowind_openmw\"",
+            "app/src/desktop/screens/BrowseScreen.tsx",
+            "<p className=\"caption\">Nexus Mods, Skyrim Special Edition</p>",
+            "Skyrim",
         )
         | (
             "app/src/transport/fixtures/installations.json"
