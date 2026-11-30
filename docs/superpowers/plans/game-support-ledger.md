@@ -34,7 +34,9 @@ Progress and rulings only. Proof lives in the frozen tests, contracts and
 
 | P19 — Roster pin and batch map | Complete (docs `fd41a8e`) | `docs/research/game-roster.md`: 72 legacy candidates + 52 definitions + 92 MO2 registrations -> 169 catalogue candidates + 103 variant rows; 16 source-only unverified; nine batch sizes 17/1/12/4/16/37/3/22/57 and missing-feature map. Scope ruling recorded. |
 
-## P20–P28 (Stage 6) — catalogue batches
+| P20 — Bethesda catalogue batch | Accepted (`172f6b8`) | 17 descriptors + Skyrim SE/OpenMW registered (18 live keys); capability matrix aligned to implemented readers/launchers; 24 save rows; blocked routes typed (Enderal settings, Starfield Play, F76, v103/TES3/v2-v3 BA2). Evidence `not_evaluated`; no native run. |
+
+## P21–P28 (Stage 6) — catalogue batches
 
 Generic layer complete. Next, research and implement family feature modules in
 order, each with a `docs/research/` record from legacy + web and an
