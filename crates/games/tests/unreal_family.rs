@@ -771,6 +771,7 @@ fn user_roots_refuse_missing_anchors_and_unaccounted_placeholders() {
 
 fn install_policy(title: &TitlePolicy) -> InstallPolicy {
     InstallPolicy {
+        project: title.project,
         pak_root: title.pak_root,
         blueprint_root: title.blueprint_root,
         mods_root: title.mods_root,
@@ -910,11 +911,15 @@ fn blueprint_and_ue4ss_packages_take_their_selected_roots_not_tilde_mods_or_bina
                 MemberRole::BlueprintAsset
             ),
             (
-                Path::new("/library/Game/GameProject/Binaries/Win64/Mods/MyMod/Scripts/main.lua"),
+                Path::new(
+                    "/library/Game/GameProject/Phoenix/Binaries/Win64/Mods/MyMod/Scripts/main.lua"
+                ),
                 MemberRole::Ue4ssScript
             ),
             (
-                Path::new("/library/Game/GameProject/Binaries/Win64/Mods/MyMod/enabled.txt"),
+                Path::new(
+                    "/library/Game/GameProject/Phoenix/Binaries/Win64/Mods/MyMod/enabled.txt"
+                ),
                 MemberRole::EnabledMarker
             ),
         ]
