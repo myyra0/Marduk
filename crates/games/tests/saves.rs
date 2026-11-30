@@ -245,6 +245,53 @@ fn bundled_save_path_data_is_versioned_with_provenance_and_hash() {
 }
 
 #[test]
+fn morrowind_keeps_an_install_relative_save_root_without_a_documents_row() {
+    let morrowind = title("morrowind").unwrap();
+    let SaveCapability::GameRelative(roots) = morrowind.saves() else {
+        panic!("Morrowind saves belong to the installation");
+    };
+    assert_eq!(
+        roots.iter().map(|root| root.relative).collect::<Vec<_>>(),
+        ["Saves"]
+    );
+    assert!(
+        save_path_records("morrowind", StoreKind::Steam)
+            .next()
+            .is_none(),
+        "an install-relative root must not become Documents/Saves"
+    );
+
+    let scratch = scratch();
+    let documents = scratch.path().join("Documents");
+    fs::create_dir_all(documents.join("Saves")).unwrap();
+    let locations = save_locations(&SaveLocationRequest {
+        game_key: "morrowind",
+        store: StoreKind::Steam,
+        native_documents: Some(&documents),
+        prefix_documents: None,
+        profile: None,
+        manual: None,
+    });
+    assert!(locations.is_empty(), "{locations:?}");
+}
+
+#[test]
+fn new_california_has_only_its_gog_save_row() {
+    assert!(
+        save_path_records("falloutnc", StoreKind::Steam)
+            .next()
+            .is_none(),
+        "New California has no Steam identity"
+    );
+    assert_eq!(
+        save_path_records("falloutnc", StoreKind::Gog)
+            .map(|record| record.root.relative)
+            .collect::<Vec<_>>(),
+        ["My Games/FalloutNV GOG/Saves"]
+    );
+}
+
+#[test]
 fn definition_save_roots_are_data_only_and_reject_unportable_values() {
     let title = title("skyrim_se").expect("the built-in title exists");
     let SaveCapability::Documents(save_roots) = title.saves() else {

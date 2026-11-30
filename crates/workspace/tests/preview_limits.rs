@@ -711,6 +711,61 @@ fn non_utf8_origin_is_unsupported_instead_of_lossy_text() {
 }
 
 #[test]
+fn ba2_only_title_refuses_a_bsa_before_indexing() {
+    let mut fixture = Fixture::new();
+    let root = fixture.temp.path().join("Fallout 4");
+    fs::create_dir_all(root.join("Data")).unwrap();
+    fs::write(root.join("Fallout4.exe"), []).unwrap();
+    fs::write(root.join("Data/Fallout4.esm"), []).unwrap();
+    let setup = support::expect_ok(
+        fixture.send("setup", json!({ "gameKey": "fallout4", "gameDir": root })),
+    );
+    let installation = setup["installation"]["id"].as_str().unwrap().to_owned();
+    let created = support::expect_ok(fixture.send(
+        "create_profile",
+        json!({ "installationId": installation, "name": "Format gate" }),
+    ));
+    let profile = created["profile"]["id"].as_str().unwrap().to_owned();
+    support::expect_ok(fixture.send(
+        "select_profile",
+        json!({ "installationId": installation, "profileId": profile }),
+    ));
+
+    let stub = Lab::import(
+        &mut fixture,
+        &profile,
+        "Stub",
+        &[Record::file(b"docs/stub.txt", b"stub\n")],
+    );
+    let bsa = archive_fixture::bsa105(archive_fixture::BSA_LZ4);
+    fs::write(root.join("Data").join(BSA_PATH), &bsa).unwrap();
+    let view: FileIndexView = result(fixture.workspace.dispatch(Request::file_index(
+        &FileIndexRequest {
+            installation_id: installation.clone(),
+            profile_id: profile.clone(),
+        },
+    )));
+    let origin = FileOriginDto::Archive {
+        member_id: stub.member_id,
+        mod_id: stub.mod_id,
+        archive: Target {
+            role: Role::Data,
+            path: BSA_PATH.to_owned(),
+        },
+        entry: BSA_MEMBER.to_owned(),
+    };
+    let response = fixture
+        .workspace
+        .dispatch(Request::file_preview(&FilePreviewRequest {
+            scope: view.scope,
+            generation: 1,
+            origin,
+        }));
+    let error = support::expect_error(response);
+    support::expect_code(&error, "UnsupportedTarget");
+}
+
+#[test]
 fn archive_metadata_lists_admitted_members_and_refuses_a_foreign_selection() {
     let mut lab = Lab::new();
     let bsa = lab.archive_origin(BSA_PATH, BSA_MEMBER);
@@ -1489,14 +1544,67 @@ fn packed_image_previews_bind_the_admitted_archive_member() {
 
 #[test]
 fn ba2_texture_member_image_preview() {
-    let mut lab = Lab::with_images();
+    let mut fixture = Fixture::new();
+    let root = fixture.temp.path().join("Fallout 4");
+    fs::create_dir_all(root.join("Data")).unwrap();
+    fs::write(root.join("Fallout4.exe"), []).unwrap();
+    fs::write(root.join("Data/Fallout4.esm"), []).unwrap();
+    let setup = support::expect_ok(
+        fixture.send("setup", json!({ "gameKey": "fallout4", "gameDir": root })),
+    );
+    let installation = setup["installation"]["id"].as_str().unwrap().to_owned();
+    let created = support::expect_ok(fixture.send(
+        "create_profile",
+        json!({ "installationId": installation, "name": "BA2 preview" }),
+    ));
+    let profile = created["profile"]["id"].as_str().unwrap().to_owned();
+    support::expect_ok(fixture.send(
+        "select_profile",
+        json!({ "installationId": installation, "profileId": profile }),
+    ));
+    let stub = Lab::import(
+        &mut fixture,
+        &profile,
+        "Stub",
+        &[Record::file(b"docs/stub.txt", b"stub\n")],
+    );
     // A BA2 v1 DX10 texture member: the archive normalizer synthesizes the
     // standard DDS header (dwCaps at 108, dwCaps2 at 112) around the mip chain.
-    lab.write_data(BA2_TEXTURE_PATH, &archive_fixture::dx10());
-    let origin = lab.archive_origin(BA2_TEXTURE_PATH, BA2_TEXTURE_MEMBER);
+    fs::write(
+        root.join("Data").join(BA2_TEXTURE_PATH),
+        archive_fixture::dx10(),
+    )
+    .unwrap();
+    let view: FileIndexView = result(fixture.workspace.dispatch(Request::file_index(
+        &FileIndexRequest {
+            installation_id: installation.clone(),
+            profile_id: profile.clone(),
+        },
+    )));
+    let origin = |entry: &str| FileOriginDto::Archive {
+        member_id: stub.member_id.clone(),
+        mod_id: stub.mod_id.clone(),
+        archive: Target {
+            role: Role::Data,
+            path: BA2_TEXTURE_PATH.to_owned(),
+        },
+        entry: entry.to_owned(),
+    };
+    let mut run_preview = |generation: u64, origin: FileOriginDto| -> FilePreview {
+        result(
+            fixture
+                .workspace
+                .dispatch(Request::file_preview(&FilePreviewRequest {
+                    scope: view.scope.clone(),
+                    generation,
+                    origin,
+                })),
+        )
+    };
 
-    let preview = lab.preview_ok(1, &origin);
-    assert_eq!(preview.origin, origin);
+    let texture = origin(BA2_TEXTURE_MEMBER);
+    let preview = run_preview(1, texture.clone());
+    assert_eq!(preview.origin, texture);
     // A standard-header BA2 texture decodes; `image_of` would panic on the
     // `Corrupt` unavailability the old offset check produced.
     let (mime, width, height, bytes) = Lab::image_of(&preview);
@@ -1510,9 +1618,9 @@ fn ba2_texture_member_image_preview() {
 
     // The member stays bound to the packed origin: a foreign selection is
     // refused instead of falling back to the archive metadata view.
-    let absent = lab.archive_origin(BA2_TEXTURE_PATH, "textures/oracle/absent.dds");
+    let absent = origin("textures/oracle/absent.dds");
     assert_eq!(
-        Lab::reason_of(&lab.preview_ok(2, &absent)),
+        Lab::reason_of(&run_preview(2, absent)),
         &PreviewUnavailable::WrongMember
     );
 }

@@ -1,6 +1,9 @@
 //! Select optional routes from the capability that owns each action.
 
-use marduk_games::{ArchiveCapability, InstallerKind, PluginCapability, SaveCapability, ToolKind};
+use marduk_games::{
+    ArchiveCapability, InstallerKind, PluginCapability, SaveCapability, ToolKind,
+    features::bethesda::ArchiveFormat,
+};
 
 use crate::{Code, WireError};
 
@@ -27,6 +30,23 @@ pub fn archives(capability: ArchiveCapability) -> Result<(), WireError> {
         ArchiveCapability::Bsa | ArchiveCapability::BsaBa2 | ArchiveCapability::Ba2Only => Ok(()),
         ArchiveCapability::None => Err(WireError::new(Code::UnsupportedTarget)),
     }
+}
+
+/// Whether the title's declared live lane admits the detected container. The
+/// declared format, not the file's own magic, decides.
+pub fn archive_format(
+    capability: ArchiveCapability,
+    detected: ArchiveFormat,
+) -> Result<(), WireError> {
+    let admitted = match capability {
+        ArchiveCapability::Bsa => detected == ArchiveFormat::Bsa,
+        ArchiveCapability::Ba2Only => detected == ArchiveFormat::Ba2,
+        ArchiveCapability::BsaBa2 => true,
+        ArchiveCapability::None => false,
+    };
+    admitted
+        .then_some(())
+        .ok_or_else(|| WireError::new(Code::UnsupportedTarget))
 }
 
 pub fn tool(capabilities: &[ToolKind], requested: ToolKind) -> Result<(), WireError> {

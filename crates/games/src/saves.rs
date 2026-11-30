@@ -23,7 +23,7 @@ pub const SAVE_ENTRY_LIMIT: usize = 4096;
 
 /// SHA-256 of [`canonical_save_path_data`], frozen with [`SAVE_PATH_DATA_SCHEMA`].
 pub const SAVE_PATH_DATA_SHA256: &str =
-    "7dd328c62d36bd1a05be64cd3ae2829c2b7a74eb3d5ea2379c13c82b00a572d8";
+    "21679728bef0340b6117538876f36b32e24c4fe3839e029c3949e00a3b74d782";
 
 /// Where a location row came from. A bundled row points at reviewed, versioned
 /// data; a manual row is the user's explicit folder; a profile row is derived
@@ -321,11 +321,6 @@ pub static STARFIELD_ROOT: SaveRoot = match SaveRoot::new("My Games/Starfield/Sa
     Err(_) => panic!("the bundled Starfield save root is not portable"),
 };
 
-pub static MORROWIND_ROOT: SaveRoot = match SaveRoot::new("Saves", &["ess"]) {
-    Ok(root) => root,
-    Err(_) => panic!("the bundled Morrowind save root is not portable"),
-};
-
 const fn steam(game_key: &'static str, root: &'static SaveRoot) -> SavePathRecord {
     SavePathRecord {
         game_key,
@@ -357,7 +352,6 @@ pub static BUNDLED_SAVE_PATH_DATA: &[SavePathRecord] = &[
     steam("skyrim_se", &SKYRIM_SE_STEAM_ROOT),
     gog("skyrim_se", &SKYRIM_SE_GOG_ROOT),
     steam("skyrimvr", &SKYRIM_VR_ROOT),
-    steam("morrowind", &MORROWIND_ROOT),
     steam("oblivion", &OBLIVION_ROOT),
     gog("oblivion", &OBLIVION_GOG_ROOT),
     manual("nehrim", &NEHRIM_ROOT),
@@ -373,7 +367,6 @@ pub static BUNDLED_SAVE_PATH_DATA: &[SavePathRecord] = &[
     gog("fallout3goty", &FALLOUT3_GOG_ROOT),
     steam("falloutnv", &FALLOUT_NV_ROOT),
     gog("falloutnv", &FALLOUT_NV_GOG_ROOT),
-    steam("falloutnc", &FALLOUT_NV_ROOT),
     gog("falloutnc", &FALLOUT_NV_GOG_ROOT),
     steam("ttw", &FALLOUT_NV_ROOT),
     gog("ttw", &FALLOUT_NV_GOG_ROOT),

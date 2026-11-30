@@ -736,9 +736,11 @@ impl Workspace {
         })
     }
 
-    /// Plugin list operations need the supported profile-settings adapter.
+    /// Plugin list operations need the implemented live text route.
     fn require_plugin_route(&self, selected: &SelectedInstallation) -> Result<(), WireError> {
-        crate::optional_actions::plugins(self.game(&selected.game_key)?.plugins()).map(|_| ())
+        plugin_file(self.game(&selected.game_key)?)
+            .map(|_| ())
+            .ok_or_else(|| WireError::new(Code::UnsupportedTarget))
     }
 
     /// The profile plugin rows and `at` token. It reads only the profile

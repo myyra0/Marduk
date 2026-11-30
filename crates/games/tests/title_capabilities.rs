@@ -63,7 +63,13 @@ fn every_live_save_root_has_reviewed_data_for_its_exact_title() {
             }
             SaveCapability::None => Vec::new(),
         };
-        if declared != reviewed || (game.saves() == SaveCapability::None && !reviewed.is_empty()) {
+        let mismatch = match game.saves() {
+            // Bundled rows resolve under Documents; an install-relative root
+            // must not gain one.
+            SaveCapability::Documents(_) => declared != reviewed,
+            SaveCapability::GameRelative(_) | SaveCapability::None => !reviewed.is_empty(),
+        };
+        if mismatch {
             uncovered.push(game.key());
         }
     }
@@ -123,8 +129,19 @@ fn skyrim_uses_files_in_root_play_plugins_txt_and_documents_saves() {
         ]
     );
     assert!(roots.iter().all(|root| root.extensions == ["ess", "skse"]));
-    assert_eq!(title.archives(), ArchiveCapability::BsaBa2);
+    assert_eq!(title.archives(), ArchiveCapability::Bsa);
     assert_eq!(title.tools(), &[ToolKind::Skse64, ToolKind::XEdit]);
+}
+
+#[test]
+fn starfield_declares_no_managed_play_or_file_deploy_route() {
+    let title = title("starfield").unwrap();
+    assert_eq!(title.deploy(), DeployCapability::None);
+    assert_eq!(
+        title.launch(),
+        LaunchCapability::None,
+        "managed Play would overlay profile winners into the install Data root"
+    );
 }
 
 #[test]

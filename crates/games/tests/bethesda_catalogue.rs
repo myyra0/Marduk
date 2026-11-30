@@ -36,10 +36,6 @@ const TEST_FILES: PluginCapability = PluginCapability::PluginsTxt(BethesdaPlugin
     PluginText::Starred,
     OrderSource::TextUnlessTestFiles,
 ));
-const INI_GAME_FILES: PluginCapability = PluginCapability::PluginsTxt(BethesdaPlugin::new(
-    PluginText::ActiveOnly,
-    OrderSource::Text,
-));
 
 struct Case {
     key: &'static str,
@@ -81,7 +77,6 @@ const SKYRIM_SE_INIS: &[&str] = &["Skyrim.ini", "SkyrimPrefs.ini", "SkyrimCustom
 const SKYRIM_VR_INIS: &[&str] = &["SkyrimVR.ini", "SkyrimPrefs.ini"];
 const OBLIVION_INIS: &[&str] = &["Oblivion.ini", "OblivionPrefs.ini"];
 const MORROWIND_INIS: &[&str] = &["Morrowind.ini"];
-const ENDERAL_INIS: &[&str] = &["Enderal.ini", "EnderalPrefs.ini"];
 const STARFIELD_INIS: &[&str] = &["StarfieldPrefs.ini", "StarfieldCustom.ini"];
 const ENDERAL_MASTER: &str = "Enderal - Forgotten Stories.esm";
 const ESS: &[&str] = &["ess"];
@@ -111,9 +106,7 @@ macro_rules! row {
     };
 }
 
-use ArchiveCapability::{
-    Ba2Only as Ba2Read, Bsa as BsaRead, BsaBa2 as BothRead, None as NoPackedRead,
-};
+use ArchiveCapability::{Ba2Only as Ba2Read, Bsa as BsaRead, None as NoPackedRead};
 use LaunchCapability::None as NoPlay;
 use SaveCapability::{Documents, GameRelative, None as NoSaves};
 
@@ -128,7 +121,7 @@ const CASES: &[Case] = &[
         NoPlay,
         SettingsCapability::InRoot(MORROWIND_INIS),
         "",
-        INI_GAME_FILES,
+        PluginCapability::None,
         GameRelative(&[save("Saves", ESS)]),
         &[Bsa],
         NoPackedRead,
@@ -150,7 +143,7 @@ const CASES: &[Case] = &[
             save("My Games/Oblivion GOG/Saves", ESS)
         ]),
         &[Bsa],
-        BsaRead,
+        NoPackedRead,
         &[
             "OblivionRemastered.exe",
             "OblivionRemastered/Content/Dev/ObvData/Data/Oblivion.esm"
@@ -207,8 +200,8 @@ const CASES: &[Case] = &[
         ],
         Files,
         InRoot("Enderal Launcher.exe"),
-        SettingsCapability::Ini(ENDERAL_INIS),
-        "Enderal",
+        SettingsCapability::None,
+        "",
         PLAIN,
         Documents(&[
             save("My Games/Enderal/Saves", ESS),
@@ -234,15 +227,15 @@ const CASES: &[Case] = &[
         ],
         Files,
         InRoot("Enderal Launcher.exe"),
-        SettingsCapability::Ini(ENDERAL_INIS),
-        "Enderal Special Edition",
+        SettingsCapability::None,
+        "",
         STARRED,
         Documents(&[
             save("My Games/Enderal Special Edition/Saves", ESS),
             save("My Games/Enderal Special Edition GOG/Saves", ESS)
         ]),
-        &[Bsa, Ba2],
-        BothRead,
+        &[Bsa],
+        BsaRead,
         &[
             "Enderal Launcher.exe",
             "skse_loader.exe",
@@ -267,8 +260,8 @@ const CASES: &[Case] = &[
                 &["ess", "skse"]
             )
         ]),
-        &[Bsa, Ba2],
-        BothRead,
+        &[Bsa],
+        BsaRead,
         &["SkyrimVR.exe", "Data/Skyrim.esm", "Data/SkyrimVR.esm"]
     ),
     row!(
@@ -283,8 +276,8 @@ const CASES: &[Case] = &[
         "Skyrim VR",
         STARRED,
         Documents(&[save("My Games/Skyrim VR/Saves", ESS)]),
-        &[Bsa, Ba2],
-        BothRead,
+        &[Bsa],
+        BsaRead,
         &["SkyrimSE.exe", "SkyrimSELauncher.exe", "Data/Skyrim.esm"]
     ),
     row!(
@@ -385,10 +378,7 @@ const CASES: &[Case] = &[
         SettingsCapability::None,
         "",
         CLASSIC,
-        Documents(&[
-            save("My Games/FalloutNV/Saves", FOS),
-            save("My Games/FalloutNV GOG/Saves", FOS)
-        ]),
+        Documents(&[save("My Games/FalloutNV GOG/Saves", FOS)]),
         &[Bsa],
         BsaRead,
         &[
@@ -492,13 +482,13 @@ const CASES: &[Case] = &[
         "Data",
         &[Mark::install(&["Starfield.exe"]), data(&["Starfield.esm"])],
         DeployCapability::None,
-        InRoot("Starfield.exe"),
+        NoPlay,
         SettingsCapability::Ini(STARFIELD_INIS),
         "Starfield",
         STARRED,
         Documents(&[save("My Games/Starfield/Saves", SFS)]),
         &[Ba2],
-        Ba2Read,
+        NoPackedRead,
         &[
             "Starfield.exe",
             "Documents/My Games/Starfield/Data/Starfield.esm"
@@ -511,7 +501,7 @@ const CASES: &[Case] = &[
 fn expected_plugins(key: &str) -> PluginCapability {
     match key {
         "skyrim_se" => STARRED,
-        "morrowind" => INI_GAME_FILES,
+        "morrowind" => PluginCapability::None,
         "oblivion" | "nehrim" | "fallout3" | "fallout3goty" | "falloutnv" | "falloutnc" | "ttw" => {
             CLASSIC
         }
@@ -530,7 +520,7 @@ fn expected_settings(key: &str) -> SettingsCapability {
         "oblivion" => SettingsCapability::Ini(OBLIVION_INIS),
         "nehrim" => SettingsCapability::Ini(OBLIVION_INIS),
         "skyrim" => SettingsCapability::Ini(SKYRIM_LE_INIS),
-        "enderal" | "enderalse" => SettingsCapability::Ini(ENDERAL_INIS),
+        "enderal" | "enderalse" => SettingsCapability::None,
         "skyrimvr" => SettingsCapability::Ini(SKYRIM_VR_INIS),
         "fallout3" | "fallout3goty" | "falloutnv" => SettingsCapability::Ini(FO_INIS),
         "falloutnc" | "ttw" | "fallout76" => SettingsCapability::None,
@@ -565,7 +555,7 @@ fn p20_capability_matrix_covers_all_registered_titles() {
         );
         check!("settings", registered.settings(), expected_settings(key));
         match registered.saves() {
-            SaveCapability::Documents(_) | SaveCapability::GameRelative(_) => {
+            SaveCapability::Documents(_) => {
                 for root in declared_roots(registered) {
                     check!(
                         "save root has reviewed data",
@@ -589,6 +579,15 @@ fn p20_capability_matrix_covers_all_registered_titles() {
                     );
                 }
             }
+            SaveCapability::GameRelative(_) => {
+                // Install-relative roots have no Documents record; a bundled
+                // row would resolve them under Documents instead.
+                check!(
+                    "no Documents row for an install-relative root",
+                    BUNDLED_SAVE_PATH_DATA.iter().any(|row| row.game_key == key),
+                    false
+                );
+            }
             SaveCapability::None => {
                 check!(
                     "no unreviewed save rows",
@@ -600,7 +599,7 @@ fn p20_capability_matrix_covers_all_registered_titles() {
         if key == "skyrim_se" {
             check!("deploy", registered.deploy(), DeployCapability::Files);
             check!("launch", registered.launch(), InRoot("SkyrimSE.exe"));
-            check!("archives", registered.archives(), ArchiveCapability::BsaBa2);
+            check!("archives", registered.archives(), ArchiveCapability::Bsa);
             check!(
                 "settings directory",
                 registered.settings_directory(),

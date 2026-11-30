@@ -28,10 +28,6 @@ const TEST_FILES_LANE: PluginCapability = PluginCapability::PluginsTxt(BethesdaP
     PluginText::Starred,
     OrderSource::TextUnlessTestFiles,
 ));
-const INI_GAME_FILES_LANE: PluginCapability = PluginCapability::PluginsTxt(BethesdaPlugin::new(
-    PluginText::ActiveOnly,
-    OrderSource::Text,
-));
 
 const ESS: &[&str] = &["ess"];
 const FOS: &[&str] = &["fos"];
@@ -43,7 +39,6 @@ const SKYRIM_LE_INIS: &[&str] = &["Skyrim.ini", "SkyrimPrefs.ini"];
 const SKYRIM_VR_INIS: &[&str] = &["SkyrimVR.ini", "SkyrimPrefs.ini"];
 const OBLIVION_INIS: &[&str] = &["Oblivion.ini", "OblivionPrefs.ini"];
 const MORROWIND_INIS: &[&str] = &["Morrowind.ini"];
-const ENDERAL_INIS: &[&str] = &["Enderal.ini", "EnderalPrefs.ini"];
 const STARFIELD_INIS: &[&str] = &["StarfieldPrefs.ini", "StarfieldCustom.ini"];
 const ENDERAL_MASTER: &str = "Enderal - Forgotten Stories.esm";
 
@@ -106,7 +101,9 @@ pub(super) const MORROWIND: Title = title(
     ),
     DeployCapability::Files,
     LaunchCapability::None,
-    INI_GAME_FILES_LANE,
+    // TES3 `[Game Files]` activation is not implemented; the catalogue keeps
+    // the source note only.
+    PluginCapability::None,
     SettingsCapability::InRoot(MORROWIND_INIS),
     "",
     SaveCapability::GameRelative(&[save("Saves", ESS)]),
@@ -134,7 +131,8 @@ pub(super) const OBLIVION: Title = title(
         save("My Games/Oblivion/Saves", ESS),
         save("My Games/Oblivion GOG/Saves", ESS),
     ]),
-    ArchiveCapability::Bsa,
+    // v103 BSA is outside the admitted reader; source metadata only.
+    ArchiveCapability::None,
 );
 
 pub(super) const NEHRIM: Title = title(
@@ -193,8 +191,11 @@ pub(super) const ENDERAL: Title = title(
     DeployCapability::Files,
     LaunchCapability::InRoot("Enderal Launcher.exe"),
     PLAIN_LANE,
-    SettingsCapability::Ini(ENDERAL_INIS),
-    "Enderal",
+    // The live resolver uses one leaf for both roots, but classic Enderal's
+    // LocalAppData leaf is `enderal` and its Documents leaf is `Enderal`.
+    // Settings stay off until the two leaves are modelled.
+    SettingsCapability::None,
+    "",
     SaveCapability::Documents(&[
         save("My Games/Enderal/Saves", ESS),
         save("My Games/Enderal GOG/Saves", ESS),
@@ -217,13 +218,14 @@ pub(super) const ENDERALSE: Title = title(
     DeployCapability::Files,
     LaunchCapability::InRoot("Enderal Launcher.exe"),
     STARRED_LANE,
-    SettingsCapability::Ini(ENDERAL_INIS),
-    "Enderal Special Edition",
+    // Same two-leaf case split as classic Enderal; no live settings route.
+    SettingsCapability::None,
+    "",
     SaveCapability::Documents(&[
         save("My Games/Enderal Special Edition/Saves", ESS),
         save("My Games/Enderal Special Edition GOG/Saves", ESS),
     ]),
-    ArchiveCapability::BsaBa2,
+    ArchiveCapability::Bsa,
 );
 
 pub(super) const SKYRIMVR: Title = title(
@@ -243,7 +245,7 @@ pub(super) const SKYRIMVR: Title = title(
     SettingsCapability::Ini(SKYRIM_VR_INIS),
     "Skyrim VR",
     SaveCapability::Documents(&[save("My Games/Skyrim VR/Saves", ESS)]),
-    ArchiveCapability::BsaBa2,
+    ArchiveCapability::Bsa,
 );
 
 pub(super) const FALLOUT3: Title = title(
@@ -347,10 +349,8 @@ pub(super) const FALLOUTNC: Title = title(
     CLASSIC_LANE,
     SettingsCapability::None,
     "",
-    SaveCapability::Documents(&[
-        save("My Games/FalloutNV/Saves", FOS),
-        save("My Games/FalloutNV GOG/Saves", FOS),
-    ]),
+    // GOG-only title: no Steam identity, so no Steam save row.
+    SaveCapability::Documents(&[save("My Games/FalloutNV GOG/Saves", FOS)]),
     ArchiveCapability::Bsa,
 );
 
@@ -456,15 +456,16 @@ pub(super) const STARFIELD: Title = title(
             data(&["Starfield.esm"]),
         ],
     ),
-    // Routed Documents/install Data deployment is not implemented; the stock
-    // executable alone is still a known launch route.
+    // Routed Documents/install Data deployment is not implemented. Play would
+    // need a stock route that does not overlay profile winners into Data, so
+    // the managed lane stays off until that route exists.
     DeployCapability::None,
-    LaunchCapability::InRoot("Starfield.exe"),
+    LaunchCapability::None,
     STARRED_LANE,
     SettingsCapability::Ini(STARFIELD_INIS),
     "Starfield",
     SaveCapability::Documents(&[save("My Games/Starfield/Saves", SFS)]),
-    ArchiveCapability::Ba2Only,
+    ArchiveCapability::None,
 );
 
 static CATALOGUE: [CatalogueEntry; 17] = [
@@ -490,15 +491,15 @@ static CATALOGUE: [CatalogueEntry; 17] = [
     },
     CatalogueEntry {
         title: ENDERALSE,
-        archive_formats: &[ArchiveFormat::Bsa, ArchiveFormat::Ba2],
+        archive_formats: &[ArchiveFormat::Bsa],
     },
     CatalogueEntry {
         title: super::skyrim_se::TITLE,
-        archive_formats: &[ArchiveFormat::Bsa, ArchiveFormat::Ba2],
+        archive_formats: &[ArchiveFormat::Bsa],
     },
     CatalogueEntry {
         title: SKYRIMVR,
-        archive_formats: &[ArchiveFormat::Bsa, ArchiveFormat::Ba2],
+        archive_formats: &[ArchiveFormat::Bsa],
     },
     CatalogueEntry {
         title: FALLOUT3,

@@ -32,7 +32,7 @@ pub(super) const TITLE: Title = Title {
     settings: SettingsCapability::Ini(&["Skyrim.ini", "SkyrimPrefs.ini", "SkyrimCustom.ini"]),
     settings_directory: "Skyrim Special Edition",
     saves: SaveCapability::Documents(&[SKYRIM_SE_STEAM_ROOT, SKYRIM_SE_GOG_ROOT]),
-    archives: ArchiveCapability::BsaBa2,
+    archives: ArchiveCapability::Bsa,
     tools: &[ToolKind::Skse64, ToolKind::XEdit],
     installers: &[InstallerKind::Fomod, InstallerKind::Bain],
 };

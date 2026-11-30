@@ -2,7 +2,7 @@
   "ok": true,
   "result": [
     {
-      "archive": "bsa_ba2",
+      "archive": "bsa",
       "availability": "not_evaluated",
       "deploy": "files",
       "displayName": "Skyrim Special Edition",
@@ -30,12 +30,12 @@
       "displayName": "Morrowind",
       "key": "morrowind",
       "launch": "none",
-      "plugin": "plugins_txt",
+      "plugin": "none",
       "save": "game_relative",
       "settings": "ini"
     },
     {
-      "archive": "bsa",
+      "archive": "none",
       "availability": "not_evaluated",
       "deploy": "files",
       "displayName": "Oblivion",
@@ -76,10 +76,10 @@
       "launch": "in_root",
       "plugin": "plugins_txt",
       "save": "documents",
-      "settings": "ini"
+      "settings": "none"
     },
     {
-      "archive": "bsa_ba2",
+      "archive": "bsa",
       "availability": "not_evaluated",
       "deploy": "files",
       "displayName": "Enderal Special Edition",
@@ -87,10 +87,10 @@
       "launch": "in_root",
       "plugin": "plugins_txt",
       "save": "documents",
-      "settings": "ini"
+      "settings": "none"
     },
     {
-      "archive": "bsa_ba2",
+      "archive": "bsa",
       "availability": "not_evaluated",
       "deploy": "files",
       "displayName": "Skyrim VR",
@@ -189,12 +189,12 @@
       "settings": "none"
     },
     {
-      "archive": "ba2",
+      "archive": "none",
       "availability": "not_evaluated",
       "deploy": "none",
       "displayName": "Starfield",
       "key": "starfield",
-      "launch": "in_root",
+      "launch": "none",
       "plugin": "plugins_txt",
       "save": "documents",
       "settings": "ini"

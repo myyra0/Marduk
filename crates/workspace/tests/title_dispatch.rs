@@ -87,7 +87,7 @@ fn blocked_p20_routes_refuse_and_family_routes_are_declared() {
             &["Morrowind.exe", "Data Files/Morrowind.esm"],
             false,
             true,
-            true,
+            false,
             false,
             false,
         ),
@@ -147,11 +147,11 @@ fn blocked_p20_routes_refuse_and_family_routes_are_declared() {
         (
             "starfield",
             &["Starfield.exe", "Data/Starfield.esm"],
-            true,
+            false,
             false,
             true,
             true,
-            true,
+            false,
         ),
         (
             "falloutnc",
@@ -273,6 +273,38 @@ fn blocked_p20_routes_refuse_and_family_routes_are_declared() {
         }
     }
     assert!(mismatches.is_empty(), "\n{}", mismatches.join("\n"));
+}
+
+#[test]
+fn a_non_live_plugin_lane_refuses_before_the_profile_write() {
+    let mut fixture = support::Fixture::new();
+    let root = fixture.temp.path().join("oblivion");
+    fs::create_dir_all(root.join("Data")).unwrap();
+    fs::write(root.join("Oblivion.exe"), []).unwrap();
+    fs::write(root.join("Data/Oblivion.esm"), []).unwrap();
+    let setup = fixture.send("setup", json!({ "gameKey": "oblivion", "gameDir": root }));
+    let (installation, profile, _) = selected_profile(&mut fixture, setup);
+    let loadorder = fixture
+        .app
+        .join("profiles")
+        .join(&profile)
+        .join("loadorder.txt");
+    let before = fs::read(&loadorder).unwrap();
+    let response = fixture.send(
+        "plugin_edit",
+        json!({
+            "installationId": installation,
+            "profileId": profile,
+            "at": support::sha256_hex(&before),
+            "entries": [],
+        }),
+    );
+    assert_eq!(wire_code(response), Some(Code::UnsupportedTarget));
+    assert_eq!(
+        fs::read(&loadorder).unwrap(),
+        before,
+        "the refused edit must not rewrite the profile loadorder"
+    );
 }
 
 #[test]

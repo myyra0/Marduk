@@ -29,6 +29,8 @@ use marduk_archive::{
     GameArchiveFormat, GameArchiveIndex, admit_archive, index_game_archive,
 };
 use marduk_core::{import::LimitKind, targets::RelativePath};
+use marduk_games::ArchiveCapability;
+use marduk_games::features::bethesda::ArchiveFormat as BethesdaArchiveFormat;
 
 use crate::base64::base64;
 use crate::file_index::FileInputs;
@@ -221,9 +223,12 @@ impl Workspace {
                 }) {
                     return Err(crate::file_index::stale());
                 }
-                let ArchivePreviewLocation { target, path } =
-                    self.archive_origin_path(installation, archive, entry)?;
-                Self::read_archive(&path, target, entry)?
+                let ArchivePreviewLocation {
+                    target,
+                    path,
+                    capability,
+                } = self.archive_origin_path(installation, archive, entry)?;
+                Self::read_archive(&path, target, entry, capability)?
             }
             FileOriginDto::CapturedOutput { .. } => PreviewContent::Unavailable {
                 reason: PreviewUnavailable::UnsupportedFormat,
@@ -254,6 +259,7 @@ impl Workspace {
         Ok(ArchivePreviewLocation {
             target: archive.clone(),
             path: root.join(target.relative.as_str()),
+            capability: game.archives(),
         })
     }
 
@@ -355,6 +361,7 @@ impl Workspace {
         path: &Path,
         archive: crate::Target,
         entry: &str,
+        capability: ArchiveCapability,
     ) -> Result<PreviewContent, WireError> {
         let mut file = match File::open(path) {
             Ok(file) => file,
@@ -371,7 +378,15 @@ impl Workspace {
             .map_err(|_| WireError::new(Code::Io))?;
         file.seek(SeekFrom::Start(0))
             .map_err(|_| WireError::new(Code::Io))?;
-        let game_archive = read == 4 && (&magic == b"BSA\0" || &magic == b"BTDX");
+        let detected = match &magic {
+            b"BSA\0" => Some(BethesdaArchiveFormat::Bsa),
+            b"BTDX" => Some(BethesdaArchiveFormat::Ba2),
+            _ => None,
+        };
+        if let Some(detected) = detected {
+            crate::optional_actions::archive_format(capability, detected)?;
+        }
+        let game_archive = read == 4 && detected.is_some();
 
         let (format, version, listed) = if game_archive {
             let index = match index_game_archive(&mut file, PREVIEW_LIMITS) {
@@ -442,6 +457,7 @@ impl Workspace {
 struct ArchivePreviewLocation {
     target: crate::Target,
     path: std::path::PathBuf,
+    capability: ArchiveCapability,
 }
 
 /// The exact admitted member position and declared length, matched the same
