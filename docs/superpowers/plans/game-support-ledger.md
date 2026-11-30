@@ -36,7 +36,10 @@ Progress and rulings only. Proof lives in the frozen tests, contracts and
 
 | P20 — Bethesda catalogue batch | Accepted (`172f6b8`) | 17 descriptors + Skyrim SE/OpenMW registered (18 live keys); capability matrix aligned to implemented readers/launchers; 24 save rows; blocked routes typed (Enderal settings, Starfield Play, F76, v103/TES3/v2-v3 BA2). Evidence `not_evaluated`; no native run. |
 
-## P21–P28 (Stage 6) — catalogue batches
+| P20-data — Data-driven catalogue | Accepted (`ea14bec`) | 18 titles in three schema-1 JSON files, one-time interning, strict validation, hand-written tables deleted; goldens unchanged. |
+| P21 — OpenMW catalogue batch | Blocked | One key is live, but classic Morrowind and OpenMW share one `Data Files` pair; P3 refuses two titles on the same pair and the same-root variant ruling (P23) is still open. Needs owner decision: one variant per registration, or two registrations with one physical mutation owner. |
+
+## P22–P28 (Stage 6) — catalogue batches
 
 Generic layer complete. Next, research and implement family feature modules in
 order, each with a `docs/research/` record from legacy + web and an
