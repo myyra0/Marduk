@@ -196,6 +196,20 @@ pub fn game_catalog_at(app_data: &Path) -> Vec<GameCapabilities> {
     games
 }
 
+/// Split one `load_user_catalogue` refusal into its file name and reason.
+fn catalogue_issue(message: &str) -> CatalogueIssue {
+    match message.split_once(": ") {
+        Some((file, reason)) => CatalogueIssue {
+            file: file.to_owned(),
+            reason: reason.to_owned(),
+        },
+        None => CatalogueIssue {
+            file: "games".to_owned(),
+            reason: message.to_owned(),
+        },
+    }
+}
+
 /// The modes this platform supports, one per kind of work.
 ///
 /// The status matrix narrows this by the selected title's independent
@@ -456,6 +470,8 @@ pub struct Workspace {
     /// deployment marker.
     app_data: PathBuf,
     game_catalog: std::sync::OnceLock<Vec<GameCapabilities>>,
+    /// User catalogue refusals this workspace read at open, shown as a warning.
+    catalogue_issues: Vec<CatalogueIssue>,
     catalog: Catalog,
     journal: OperationJournal,
     views: PrivateViewStore,
@@ -511,6 +527,13 @@ impl Workspace {
     pub fn open(app_data: &Path) -> Result<Self, WireError> {
         let app_data =
             std::path::absolute(app_data).map_err(|_| WireError::new(Code::InvalidPath))?;
+        // Refused user files stay non-blocking metadata: valid rows load and the
+        // refusal is reported through status instead of a console.
+        let catalogue_issues = titles::load_user_catalogue(&app_data)
+            .issues()
+            .iter()
+            .map(|issue| catalogue_issue(issue))
+            .collect();
         let mut catalog = Catalog::open(&app_data).map_err(import_error)?;
         // Reclaim catalog-office leftovers exactly once per open, before any
         // command is served. A failure is the open's failure: a client must
@@ -522,6 +545,7 @@ impl Workspace {
         let mut workspace = Self {
             app_data,
             game_catalog: std::sync::OnceLock::new(),
+            catalogue_issues,
             catalog,
             journal,
             views,
@@ -1025,6 +1049,9 @@ impl Workspace {
         let mut value = json(status)?;
         if let Some(object) = value.as_object_mut() {
             object.insert("pendingTransfers".to_owned(), json(transfers)?);
+            // Always present so a client can clear a stale warning; empty when
+            // every user file was read.
+            object.insert("catalogueIssues".to_owned(), json(&self.catalogue_issues)?);
         }
         Ok(value)
     }

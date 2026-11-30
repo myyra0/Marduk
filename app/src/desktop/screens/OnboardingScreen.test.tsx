@@ -8,6 +8,7 @@ import { deferred, desktopCommands } from '../../test/desktopCommands';
 import { createStubTransport, fixtureInstallations, fixtureStatus } from '../../test/fixtureTransport';
 import type { InvokeFn } from '../../transport/client';
 import catalog from '../../transport/fixtures/games.json';
+import type { WorkspaceStatus } from '../../transport/wire';
 import { DesktopApp } from '../DesktopApp';
 
 const files = catalog.result.find(({ key }) => key === 'skyrim_se');
@@ -23,9 +24,13 @@ const bindPlan = { planId: '85', label: configFile.label, bytes: 37 };
 
 async function openSetup(
   respond: InvokeFn = async (command) => { throw new Error(`Unexpected ${command}`); },
+  {
+    games = catalog,
+    status,
+  }: { games?: unknown; status?: Partial<WorkspaceStatus> } = {},
 ) {
   let registeredKey: string | null = null;
-  const base = fixtureStatus();
+  const base = { ...fixtureStatus(), ...status };
   const registered = () => ({
     ...base,
     pending: null,
@@ -43,7 +48,7 @@ async function openSetup(
   ], async (command, args) => {
     switch (command) {
       case 'games':
-        return catalog;
+        return games;
       case 'register_game':
         registeredKey = args?.gameKey as string;
         return ok(registered());
@@ -89,6 +94,27 @@ async function openSetup(
 }
 
 describe('catalogue onboarding', () => {
+  it('offers only built-in titles and warns about refused user files', async () => {
+    const userRow = {
+      ...files!,
+      key: 'daffy',
+      displayName: 'Daffy (local metadata)',
+      source: 'user' as const,
+    };
+    await openSetup(undefined, {
+      games: { ok: true, result: [...catalog.result, userRow] },
+      status: {
+        catalogueIssues: [{ file: 'bad.json', reason: 'expected value at line 1' }],
+      },
+    });
+
+    expect(await screen.findByText(files!.displayName)).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: userRow.displayName })).not.toBeInTheDocument();
+    const warning = screen.getByRole('status', { name: 'Game catalogue issues' });
+    expect(warning).toHaveTextContent(/bad\.json/);
+    expect(warning).toHaveTextContent(/expected value at line 1/);
+  });
+
   it('shows every catalogue title with no discovered or registered installations', async () => {
     const { calls, button } = await openSetup();
     await button(files!.displayName);

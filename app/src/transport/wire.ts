@@ -174,6 +174,9 @@ export type GameCapabilities = {
   availability: GameCatalogAvailability;
 };
 
+/** One refused user catalogue file. Only the file name, never its directory. */
+export type CatalogueIssue = { file: string; reason: string };
+
 const GAME_CAPABILITY_FIELDS = [
   'key',
   'displayName',
@@ -219,6 +222,16 @@ export function parseGameCatalog(value: unknown, field = 'games'): GameCapabilit
   return list(value, field).map((entry, index) =>
     parseGameCapabilities(entry, `${field}[${index}]`),
   );
+}
+
+export function parseCatalogueIssues(value: unknown, field = 'catalogueIssues'): CatalogueIssue[] {
+  return list(value, field).map((entry, index) => {
+    const issue = record(entry, `${field}[${index}]`);
+    return {
+      file: text(issue.file, `${field}[${index}].file`),
+      reason: text(issue.reason, `${field}[${index}].reason`),
+    };
+  });
 }
 
 export type Member = {
@@ -321,6 +334,8 @@ export type WorkspaceStatus = {
   unresolvedLaunches: UnresolvedLaunch[];
   deployment: DeploymentInfo | null;
   reconciliation: Reconciliation;
+  /** User catalogue files the workspace refused at open; empty when clear. */
+  catalogueIssues: CatalogueIssue[];
 };
 
 /** One recorded launch a client may discard or clean up by id. */
@@ -1419,6 +1434,10 @@ export function parseWorkspaceStatus(value: unknown, field = 'status'): Workspac
             ),
           },
     reconciliation: parseReconciliation(status.reconciliation, `${field}.reconciliation`),
+    catalogueIssues:
+      status.catalogueIssues === null || status.catalogueIssues === undefined
+        ? []
+        : parseCatalogueIssues(status.catalogueIssues, `${field}.catalogueIssues`),
   };
 }
 

@@ -24,3 +24,8 @@ Each record has these fields:
 The kinds describe declared capabilities, not current prerequisites or write
 authority. Use installation and route responses for runtime availability;
 archive kind alone does not qualify inventory or extraction.
+
+A workspace status carries `catalogueIssues`, an array of `{file, reason}`
+records for user catalogue files refused at open. Only the file name is
+present. Valid user rows still appear in `games` with `source: user`, but they
+are metadata: only `builtin` rows may select or drive an installation.

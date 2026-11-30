@@ -464,6 +464,18 @@ export function SettingsDialog({
         </div>
 
         <div className="settings-modal__body scroll" role="tabpanel" aria-label={section}>
+          {data.catalogueIssues.length > 0 && (
+            <div className="callout" role="status" aria-label="Game catalogue issues">
+              <strong>Some game files could not be read and were skipped.</strong>
+              <ul style={{ margin: '6px 0 0', paddingLeft: 18 }}>
+                {data.catalogueIssues.map((issue, index) => (
+                  <li key={`${issue.file}:${index}`}>
+                    <span className="mono">{issue.file}</span>: {issue.reason}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
           {section === 'appearance' && (
             <>
               <Fieldset legend="Theme">

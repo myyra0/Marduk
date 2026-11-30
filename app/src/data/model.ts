@@ -6,7 +6,7 @@
  * of the typed backend without touching a component.
  */
 
-import type { Availability, GameCapabilities } from '../transport/wire';
+import type { Availability, CatalogueIssue, GameCapabilities } from '../transport/wire';
 
 export type ThemeName = 'dark' | 'light' | 'catppuccin' | 'dracula' | 'nord';
 export type AccentName = 'amber' | 'sage' | 'lavender' | 'coral' | 'blue';
@@ -251,6 +251,8 @@ export type WorkspaceData = {
   pendingRecovery: PendingRecovery | null;
   /** Recorded launches that block a configuration change; clear by id. */
   unresolvedLaunches: UnresolvedLaunch[];
+  /** Refused user catalogue files, shown as a non-blocking warning. */
+  catalogueIssues: CatalogueIssue[];
   settings: Settings;
   lastDeployedAt: string | null;
 };
@@ -276,12 +278,17 @@ export function activeProfile(data: WorkspaceData): Profile | undefined {
   return data.profiles.find((profile) => profile.id === data.activeProfileId);
 }
 
-/** The declared catalogue entry for a registered installation's title key. */
+/**
+ * The declared built-in catalogue entry for a registered installation's title
+ * key. A user row is metadata only, even when it reuses a reviewed key.
+ */
 export function gameCapability(
   games: readonly GameCapabilities[] | null | undefined,
   gameKey: string | undefined,
 ): GameCapabilities | undefined {
-  return gameKey === undefined ? undefined : games?.find((game) => game.key === gameKey);
+  return gameKey === undefined
+    ? undefined
+    : games?.find((game) => game.source === 'builtin' && game.key === gameKey);
 }
 
 /** A recorded target blocker disables launching; an unknown target stays usable. */

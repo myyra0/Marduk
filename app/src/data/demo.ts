@@ -652,6 +652,7 @@ export function initialWorkspace(): WorkspaceData {
     dataEntries: DATA_ENTRIES.map((entry) => ({ ...entry })),
     pendingRecovery: null,
     unresolvedLaunches: [],
+    catalogueIssues: [],
     settings: { ...SETTINGS },
     lastDeployedAt: '2 days ago',
   };

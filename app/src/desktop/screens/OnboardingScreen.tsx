@@ -44,7 +44,10 @@ export function OnboardingScreen({
   const scanToken = useRef(0);
   const pickToken = useRef(0);
 
-  const title = games?.find((entry) => entry.key === titleKey);
+  // User rows are metadata only: only a built-in title may select an
+  // installation or drive its setup workflow.
+  const installable = games === null ? null : games.filter((entry) => entry.source === 'builtin');
+  const title = installable?.find((entry) => entry.key === titleKey);
   // The browser preview has no native pickers, so it keeps the manual name/path
   // entry in its in-memory demo data. Production always provides the pickers,
   // so a renderer-supplied path is never accepted there.
@@ -97,7 +100,7 @@ export function OnboardingScreen({
     if (busy || attemptOver) {
       return;
     }
-    const entry = games?.find((candidate) => candidate.key === key);
+    const entry = installable?.find((candidate) => candidate.key === key);
     scanToken.current += 1;
     pickToken.current += 1;
     setTitleKey(key);
@@ -350,6 +353,19 @@ export function OnboardingScreen({
           <div className="caption">Step {step + 1} of 4</div>
           <h2>{STEPS[step] === 'Choose a game' ? 'Choose your game' : STEPS[step]}</h2>
 
+          {data.catalogueIssues.length > 0 && (
+            <div className="callout" role="status" aria-label="Game catalogue issues">
+              <strong>Some game files could not be read and were skipped.</strong>
+              <ul style={{ margin: '6px 0 0', paddingLeft: 18 }}>
+                {data.catalogueIssues.map((issue, index) => (
+                  <li key={`${issue.file}:${index}`}>
+                    <span className="mono">{issue.file}</span>: {issue.reason}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+
           {step === 0 && (
             <>
               <p className="caption">
@@ -359,13 +375,13 @@ export function OnboardingScreen({
                 <p className="caption">
                   The game catalogue could not be read. Close setup and try again.
                 </p>
-              ) : games === null ? (
+              ) : installable === null ? (
                 <p className="caption">Reading the game catalogue…</p>
-              ) : games.length === 0 ? (
+              ) : installable.length === 0 ? (
                 <p className="caption">No games are available in this window.</p>
               ) : (
                 <div className="game-cards">
-                  {games.map((entry) => (
+                  {installable.map((entry) => (
                     <button
                       key={entry.key}
                       type="button"

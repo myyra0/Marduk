@@ -342,6 +342,15 @@ pub struct Availability {
     pub blocker: Option<Blocker>,
 }
 
+/// One user catalogue file the reader refused. Only the file name is carried,
+/// never the directory that contains it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CatalogueIssue {
+    pub file: String,
+    pub reason: String,
+}
+
 /// A catalogue entry, not an observation of an installation.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

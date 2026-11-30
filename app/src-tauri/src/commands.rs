@@ -1784,7 +1784,8 @@ mod tests {
 
     #[test]
     fn games_returns_the_frozen_catalog_without_an_installation() {
-        let envelope = games();
+        let dir = tempfile::tempdir().unwrap();
+        let envelope = Envelope::ok(marduk_workspace::game_catalog_at(dir.path()));
         let value = serde_json::to_value(envelope).unwrap();
         let golden: serde_json::Value =
             serde_json::from_str(include_str!("../../src/transport/fixtures/games.json")).unwrap();

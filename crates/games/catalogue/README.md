@@ -6,7 +6,9 @@ Unknown fields and preset versions are rejected. IDs preserve their spelling,
 consist of ASCII letters, digits, `_` and `-`, and must match the filename.
 Duplicate IDs compare without ASCII case. A user file that conflicts with a
 bundled ID is refused; among user files the first valid filename in sort order
-wins. Refused files are reported to stderr and do not hide valid files.
+wins. Refused files do not hide valid files: a workspace reports them as
+`catalogueIssues` in status, and the standalone catalogue read also writes them
+to stderr.
 `skyrim_se` comes first, followed by other built-ins in case-sensitive filename
 order, then user files in the same sort order.
 
@@ -51,19 +53,21 @@ support and there is no `deploy` override.
 ## Optional fields
 
 - `saves`: `{"kind":"documents","roots":[{"relative":"My Games/Daffy/Saves","extensions":["sav"]}]}`
-  or `game_relative` with the same root shape. Omit for no saves. Bundled
-  Documents roots match the reviewed rows, in order. User declarations are
-  metadata, not reviewed locations or save-write authority.
+  for roots under the user's Documents folder, or `game_relative` with the same
+  root shape, where each `relative` is resolved against the game's install
+  folder, for example `{"kind":"game_relative","roots":[{"relative":"Saves","extensions":["sav"]}]}`.
+  Omit for no saves. Bundled Documents roots match the reviewed rows, in order.
+  User declarations are metadata, not reviewed locations or save-write authority.
 - `launch`: `{"kind":"none"}`, `{"kind":"in_root","program":"bin/game.exe"}`
   for a file preset, or `{"kind":"external_program"}` for OpenMW. Program
   arguments are not user fields.
 - `plugins`: `{"kind":"none"}`, `{"kind":"plugins_txt","text":"starred","order":"text"}`,
-  or `{"kind":"content_list","content_key":"content","groundcover_key":"groundcover"}`
-  for OpenMW. Text modes are `active_only`, `starred`; order modes are `text`,
-  `timestamps`, `text_unless_test_files`.
+  or `{"kind":"content_list"}` for OpenMW, whose preset supplies the `content`
+  and `groundcover` keys. Text modes are `active_only`, `starred`; order modes
+  are `text`, `timestamps`, `text_unless_test_files`.
 - `settings`: `{"kind":"none"}`, `{"kind":"ini","directory":"Daffy","names":["Daffy.ini"]}`
   under Documents/My Games, `{"kind":"in_root","names":["Daffy.ini"]}`, or
-  `{"kind":"config_file","filename":"openmw.cfg"}` for OpenMW.
+  `{"kind":"config_file"}` for OpenMW, whose preset supplies `openmw.cfg`.
 - `archives`: `none`, `bsa`, `ba2_only`, or `bsa_ba2`.
 - `markers`: `[{ "root":"install", "any_of":["bin/game.exe"] }]`.
   Each group requires one matching file relative to `install` or `data`.

@@ -391,6 +391,7 @@ export function projectWorkspace(input: ProjectionInput): WorkspaceData {
     dataEntries: [],
     pendingRecovery: recoveryFrom(status, recoveryMessage),
     unresolvedLaunches: status.unresolvedLaunches,
+    catalogueIssues: status.catalogueIssues,
     settings,
     lastDeployedAt: status.activeGenerationId,
   };

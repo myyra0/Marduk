@@ -78,6 +78,48 @@ fn games_lists_user_metadata_without_shadowing_or_installation_authority() {
 }
 
 #[test]
+fn status_reports_refused_user_files_without_dropping_valid_rows() {
+    use marduk_workspace::Workspace;
+    use std::fs;
+
+    let directory = tempfile::tempdir().unwrap();
+    let games = directory.path().join("games");
+    fs::create_dir(&games).unwrap();
+    let valid = json!({
+        "name": "Daffy",
+        "id": "daffy",
+        "preset": "plain-files@1",
+        "folder": "Daffy",
+        "exe": "bin/daffy.exe"
+    });
+    fs::write(games.join("daffy.json"), valid.to_string()).unwrap();
+    fs::write(games.join("bad.json"), "{ incomplete").unwrap();
+    let mut workspace = Workspace::open(directory.path()).unwrap();
+
+    let status = support::ok(&mut workspace, "status", json!({}));
+    let issues = status["catalogueIssues"].as_array().unwrap();
+    assert_eq!(issues.len(), 1, "{issues:?}");
+    assert_eq!(issues[0]["file"], "bad.json");
+    assert!(
+        !issues[0]["reason"]
+            .as_str()
+            .unwrap_or_default()
+            .contains(directory.path().to_str().unwrap()),
+        "issue must not carry the app-data path: {:?}",
+        issues[0]
+    );
+
+    let entries = support::ok(&mut workspace, "games", json!({}));
+    let entries = entries.as_array().unwrap();
+    assert_eq!(entries.len(), 51);
+    assert!(
+        entries
+            .iter()
+            .any(|entry| entry["key"] == "daffy" && entry["source"] == "user")
+    );
+}
+
+#[test]
 fn catalogue_can_be_read_before_storage_exists() {
     let temp = tempfile::tempdir().unwrap();
     let absent_root = temp.path().join("absent");
