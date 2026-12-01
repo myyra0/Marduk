@@ -4,11 +4,11 @@ use std::path::{Path, PathBuf};
 use marduk_games::saves::SaveRoot;
 use marduk_games::titles::registered_titles;
 use marduk_games::{
+    features::bethesda::{OrderSource, PluginText},
     ArchiveCapability, BethesdaPlugin, InstallerKind, PluginCapability, SaveCapability,
     SettingsCapability, ToolKind,
-    features::bethesda::{OrderSource, PluginText},
 };
-use marduk_workspace::{Code, WireError, optional_actions};
+use marduk_workspace::{optional_actions, Code, WireError};
 use serde_json::json;
 
 const TEXT_LANE: PluginCapability =
@@ -237,13 +237,24 @@ fn blocked_p20_routes_refuse_and_family_routes_are_declared() {
             ));
         }
 
+        // ADR 0013: only Linux offers a physical mode. Where none exists, every
+        // row must refuse the mode instead of planning.
+        let physical = marduk_workspace::physical_mode();
+        let physical_available = physical.is_ok();
+        let mode = physical.unwrap_or("linux_hardlink");
         let actual_deploy = wire_code(fixture.send(
             "deploy_preview",
             json!({
-                "atRevision": revision, "mode": "linux_hardlink", "settings": "assets_only",
+                "atRevision": revision, "mode": mode, "settings": "assets_only",
             }),
         ));
-        if deploy {
+        if !physical_available {
+            if actual_deploy != Some(Code::UnsupportedTarget) {
+                mismatches.push(format!(
+                    "{key} deploy: {actual_deploy:?}, expected UnsupportedTarget"
+                ));
+            }
+        } else if deploy {
             if actual_deploy == Some(Code::UnsupportedTarget) {
                 mismatches.push(format!("{key} deploy: declared route was refused"));
             }

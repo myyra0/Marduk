@@ -136,35 +136,47 @@ mod tests {
         }
     }
 
+    /// Native absolute paths; `is_absolute` is false for a Unix-style spelling
+    /// on Windows, and the plan must accept the platform's own spelling.
+    fn layout() -> (tempfile::TempDir, PathBuf, PathBuf) {
+        let root = tempfile::tempdir().unwrap();
+        let tools = root.path().join("tools");
+        let data = root.path().join("run").join("Data");
+        std::fs::create_dir_all(&tools).unwrap();
+        std::fs::create_dir_all(&data).unwrap();
+        (root, tools.join("xedit-inert"), data)
+    }
+
+    fn text(path: &Path) -> String {
+        path.to_str().unwrap().to_owned()
+    }
+
     #[test]
     fn interactive_argv_is_the_executable_and_the_data_view() {
-        let executable = Path::new("/tools/xedit-inert");
-        let data = Path::new("/run/Data");
-        let effect = plan(&invocation(executable, data, Mode::Interactive)).unwrap();
+        let (_root, executable, data) = layout();
+        let effect = plan(&invocation(&executable, &data, Mode::Interactive)).unwrap();
         assert_eq!(
             effect.argv,
-            ["/tools/xedit-inert", "-d:/run/Data"].map(str::to_owned)
+            [text(&executable), format!("-d:{}", text(&data))]
         );
-        assert_eq!(effect.working_directory, Path::new("/tools"));
+        assert_eq!(effect.working_directory, executable.parent().unwrap());
     }
 
     #[test]
     fn quickautoclean_batches_without_a_window() {
-        let executable = Path::new("/tools/xedit-inert");
-        let data = Path::new("/run/Data");
-        let effect = plan(&invocation(executable, data, Mode::QuickAutoCleanAll)).unwrap();
+        let (_root, executable, data) = layout();
+        let effect = plan(&invocation(&executable, &data, Mode::QuickAutoCleanAll)).unwrap();
         assert_eq!(
             effect.argv,
             [
-                "/tools/xedit-inert",
-                "-quickautoclean",
-                "-d:/run/Data",
-                "-autoload",
-                "-autoexit",
+                text(&executable),
+                "-quickautoclean".to_owned(),
+                format!("-d:{}", text(&data)),
+                "-autoload".to_owned(),
+                "-autoexit".to_owned(),
             ]
-            .map(str::to_owned)
         );
-        assert_eq!(effect.working_directory, Path::new("/tools"));
+        assert_eq!(effect.working_directory, executable.parent().unwrap());
     }
 
     #[test]
