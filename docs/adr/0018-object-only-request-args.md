@@ -28,9 +28,10 @@ The gates are:
 - `app/src-tauri/src/commands.rs::decode_args<T>`, before `serde_json::from_value`, so a raw desktop
   payload cannot be normalized into an object on the way in.
 
-Each refusal goes through the ingress's existing result, logging and envelope path, so the headless session
-keeps the correlation id it already parsed. Nothing else changes: no DTO, response, wire version, generated
-vocabulary or command surface.
+Workspace refusals go through the existing result and logging path, so the headless session keeps the
+correlation id it already parsed. The desktop decoder returns the existing error envelope directly, before
+the workspace opens. Nothing else changes: no DTO, response, wire version, generated vocabulary or command
+surface.
 
 ## Acceptance
 
