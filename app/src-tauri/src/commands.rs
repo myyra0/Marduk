@@ -36,8 +36,9 @@ use tauri_plugin_dialog::{DialogExt, FilePath};
 
 /// Decode one desktop argument payload into its request type. A request payload
 /// is a JSON object: serde's sequence forms would otherwise bind positional
-/// elements to struct fields. A non-object or serde failure is the client's
-/// `InvalidRequest`; it is never a storage fault.
+/// elements to struct fields, and a tagged enum would consume the first element
+/// as its tag (which is how `["rebind","7"]` decoded). A non-object or serde
+/// failure is the client's `InvalidRequest`; it is never a storage fault.
 fn decode_args<T: DeserializeOwned>(value: serde_json::Value) -> Result<T, WireError> {
     if !value.is_object() {
         return Err(WireError::new(Code::InvalidRequest));
@@ -290,9 +291,9 @@ fn reconfigure_preview(
 ) -> Envelope<ReconfigurePreview> {
     // The desktop wire carries handles only; raw path spellings stay on the CLI.
     // The picker's DTO carries only a handle while the workspace type also
-    // accepts a path, so reserialize the decoded handle as a canonical object
-    // instead of forwarding the raw value: the desktop surface keeps the
-    // narrower shape and the workspace decodes only the projected object.
+    // accepts a path. With the object gate in `decode_args`, the reserialization
+    // below is inert defence kept for rollback value: if the gate is reverted it
+    // projects the narrower handle shape instead of forwarding the raw value.
     let destination = decode_args!(ReconfigureDestinationDto, destination);
     let destination = match serde_json::to_value(destination) {
         Ok(destination) => destination,
@@ -382,9 +383,11 @@ mod reconfigure_destination_tests {
     fn a_sequence_destination_cannot_become_a_path() {
         let dir = tempfile::tempdir().unwrap();
         let state = DesktopState::new(dir.path().to_path_buf(), None);
-        // serde reads the second element into the DTO's single `selectionId`
-        // field. Forwarded unchanged, the workspace's two-field variant would
-        // instead read it as `gameDir`, a raw path.
+        // The object gate refuses this sequence before normalization, so the
+        // test pins the gate, not a forward-unchanged path: serde would read the
+        // second element into the DTO's single `selectionId` field, and
+        // forwarded unchanged the workspace's two-field variant would read it as
+        // its raw path field.
         let envelope = reconfigure_preview(
             &state,
             "1".to_owned(),
