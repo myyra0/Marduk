@@ -1,11 +1,12 @@
 /// <reference types="vite/client" />
 
 /**
- * Proves the generated parsers accept and refuse exactly what the hand-written
- * ones do. The hand parsers stay authoritative until Task 6 swaps them; this
- * test is the gate that makes the swap safe. The launch response parsers are
- * already generated and re-exported by `wire.ts`, so their pair runs the same
- * function on both sides; the corpus still exercises their refusals.
+ * Proves each generated parser accepts and refuses exactly what its hand-written
+ * counterpart does. The hand implementations remain the oracle for every shape
+ * that is not generated yet, and this test is the gate that makes each swap
+ * safe. The launch response parsers are already generated and re-exported by
+ * `wire.ts`, so their pair runs the same function on both sides; the corpus
+ * still exercises their refusals.
  *
  * Seeds come from the schema itself (using the same `x-marduk-*` annotations
  * the generator reads) and from every fixture sub-value the hand parser
@@ -407,6 +408,13 @@ describe('generated wire parsers', () => {
     expect(hand.parseSelection).toBe(special.parseSelection);
     expect(hand.parseFolderChoice).toBe(special.parseFolderChoice);
     expect(hand.parseSupportDestination).toBe(special.parseSupportDestination);
+  });
+
+  it('re-exports the generated launch parsers by identity', () => {
+    expect(hand.parseLaunchExecutable).toBe(generated.parseLaunchExecutable);
+    expect(hand.parseLaunchIntent).toBe(generated.parseLaunchIntent);
+    expect(hand.parseLaunchRecord).toBe(generated.parseLaunchRecord);
+    expect(hand.parseLaunchDiscard).toBe(generated.parseLaunchDiscard);
   });
 
   it('has a seed the hand parser accepts for every parser', () => {

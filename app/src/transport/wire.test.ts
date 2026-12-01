@@ -6,6 +6,9 @@ import errorStalePlan from './fixtures/error-stale-plan.json';
 import gamesFixture from './fixtures/games.json';
 import installationScanFixture from './fixtures/installation-scan.json';
 import installationsFixture from './fixtures/installations.json';
+import launchDiscardFixture from './fixtures/launch-discard.json';
+import launchIntentFixture from './fixtures/launch-intent.json';
+import launchRecordFixture from './fixtures/launch-record.json';
 import operationFixture from './fixtures/operation.json';
 import preparedFixture from './fixtures/prepared.json';
 import pluginViewFixture from './fixtures/plugin-view.json';
@@ -18,7 +21,11 @@ import progressFixture from './fixtures/progress.json';
 import restoreFixture from './fixtures/restore-no-active.json';
 import snapshotFixture from './fixtures/snapshot.json';
 import statusFixture from './fixtures/status.json';
+import schema from './fixtures/wire.schema.json';
 import {
+  CLEANUP_STATES,
+  LAUNCH_STATES,
+  MANAGED_MODES,
   parseEnvelope,
   parseGameCapabilities,
   parseFileTarget,
@@ -26,6 +33,9 @@ import {
   parseGroupPreview,
   parseInstallationScan,
   parseInstallerPreview,
+  parseLaunchDiscard,
+  parseLaunchIntent,
+  parseLaunchRecord,
   parseListedInstallation,
   parseOperation,
   parsePrepared,
@@ -577,5 +587,92 @@ describe('game catalogue wire', () => {
         entry.extra = true;
       })),
     ).toThrow(WireFormatError);
+  });
+});
+
+describe('launch response wire', () => {
+  /** The generated `LaunchExecutable.kind` union, read from the schema. */
+  const EXECUTABLE_KINDS = (
+    schema.$defs.LaunchExecutable.properties.kind as { enum: readonly string[] }
+  ).enum;
+
+  /** A token the closed set cannot contain, derived from the set itself. */
+  function outside(allowed: readonly string[]): string {
+    const token = `${allowed.join('_')}_unknown`;
+    expect(allowed).not.toContain(token);
+    return token;
+  }
+
+  it('parses the launch fixtures', () => {
+    expect(parseEnvelope(launchIntentFixture, parseLaunchIntent)).toEqual(launchIntentFixture);
+    expect(parseEnvelope(launchRecordFixture, parseLaunchRecord)).toEqual(launchRecordFixture);
+    expect(parseEnvelope(launchDiscardFixture, parseLaunchDiscard)).toEqual(launchDiscardFixture);
+  });
+
+  it('refuses a launch token outside its generated set', () => {
+    const cases: Array<[string, unknown, (value: unknown, field: string) => unknown]> = [
+      [
+        'mode',
+        draft(launchIntentFixture, (value) => {
+          value.result.mode = outside(MANAGED_MODES);
+        }),
+        parseLaunchIntent,
+      ],
+      [
+        'executable kind',
+        draft(launchIntentFixture, (value) => {
+          value.result.executable.kind = outside(EXECUTABLE_KINDS);
+        }),
+        parseLaunchIntent,
+      ],
+      [
+        'launch state',
+        draft(launchRecordFixture, (value) => {
+          value.result.launch.state = outside(LAUNCH_STATES);
+        }),
+        parseLaunchRecord,
+      ],
+      [
+        'cleanup state',
+        draft(launchRecordFixture, (value) => {
+          value.result.cleanup.state = outside(CLEANUP_STATES);
+        }),
+        parseLaunchRecord,
+      ],
+    ];
+
+    for (const [name, value, parse] of cases) {
+      expect(() => parseEnvelope(value, parse), name).toThrow(WireFormatError);
+    }
+  });
+
+  it('refuses a malformed launch id or revision', () => {
+    const cases: Array<[string, unknown, (value: unknown, field: string) => unknown]> = [
+      [
+        'launchId',
+        draft(launchIntentFixture, (value) => {
+          value.result.launchId = '1.5';
+        }),
+        parseLaunchIntent,
+      ],
+      [
+        'profileId',
+        draft(launchIntentFixture, (value) => {
+          value.result.profileId = '0x10';
+        }),
+        parseLaunchIntent,
+      ],
+      [
+        'revision',
+        draft(launchIntentFixture, (value) => {
+          value.result.revision = 'a'.repeat(63);
+        }),
+        parseLaunchIntent,
+      ],
+    ];
+
+    for (const [name, value, parse] of cases) {
+      expect(() => parseEnvelope(value, parse), name).toThrow(WireFormatError);
+    }
   });
 });

@@ -4,7 +4,8 @@
 //! wire vocabulary: one `$defs` entry per DTO, sorted by type name.
 //! `UPDATE_WIRE_SCHEMA=1` rewrites it; otherwise the test fails on any
 //! difference. Rust has no reflection, so a new type must be added to the
-//! list below in the same change that adds it to `wire.rs`.
+//! list below in the same change that adds it to the Rust wire vocabulary
+//! (`wire.rs`, `launch.rs`, …).
 
 use std::collections::BTreeSet;
 use std::fs;
