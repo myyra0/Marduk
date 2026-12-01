@@ -24,9 +24,9 @@ use crate::{
     saves::{BUNDLED_SAVE_PATH_DATA, SaveRoot, valid_extension},
     title::{
         ArchiveCapability, BethesdaPlugin, ConfigFileSpec, ConfigFormat, ConfigSpec,
-        ContentListSpec, DeployCapability, ExternalProgramSpec, GameTarget, InstallerKind,
-        LaunchCapability, PluginCapability, SaveCapability, SettingsCapability, StoreSpec, Title,
-        TitleSource, ToolKind,
+        ContentListSpec, DeployCapability, ExternalProgramSpec, FamilyPolicy, GameTarget,
+        InstallerKind, LaunchCapability, PluginCapability, SaveCapability, SettingsCapability,
+        StoreSpec, Title, TitleSource, ToolKind,
     },
 };
 
@@ -47,6 +47,14 @@ struct Document {
     settings: Option<Settings>,
     archives: Option<Archives>,
     markers: Option<Vec<Marker>>,
+    #[serde(default, deserialize_with = "optional_bool")]
+    loose_lua: Option<bool>,
+}
+
+/// A present value must be a boolean. `Option` alone would read `null` as an
+/// omission, which would silently accept a malformed opt-in.
+fn optional_bool<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Option<bool>, D::Error> {
+    bool::deserialize(input).map(Some)
 }
 
 fn steam_id<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Option<u32>, D::Error> {
@@ -439,6 +447,18 @@ impl Document {
             }
             _ => {}
         }
+        if self.loose_lua.is_some() {
+            let install_root =
+                self.data.as_deref().unwrap_or_else(|| self.preset.data()) == "install";
+            if source != TitleSource::Builtin
+                || !matches!(self.preset, Preset::ReEngine)
+                || !install_root
+            {
+                return Err(
+                    "loose_lua: bundled re-engine titles with an install data root only".into(),
+                );
+            }
+        }
         self.validate_saves(source)
     }
 
@@ -591,6 +611,10 @@ impl Document {
             },
             tools,
             installers,
+            family: match self.loose_lua {
+                Some(true) => FamilyPolicy::ReEngineLooseLua,
+                _ => FamilyPolicy::Generic,
+            },
         }
     }
 

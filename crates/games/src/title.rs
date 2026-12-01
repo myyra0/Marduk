@@ -1,9 +1,12 @@
 //! Declared capabilities of a title. Runtime availability is separate.
 
 use marduk_core::root_identity::GameLayout;
+use marduk_core::targets::RelativePath;
 use serde::{Deserialize, Serialize};
 
 use crate::features::bethesda::{OrderSource, PluginText};
+use crate::features::layout::{self, LayoutError, MappedLayout};
+use crate::features::re_engine;
 use crate::saves::SaveRoot;
 
 /// How an installation's in-root program runs; not how an external engine runs.
@@ -170,6 +173,14 @@ pub enum TitleSource {
     User,
 }
 
+/// A family-wide import policy declared by bundled catalogue data. It is never
+/// derived from a title key and never adds authority beyond the declared route.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum FamilyPolicy {
+    Generic,
+    ReEngineLooseLua,
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct Title {
     pub(crate) key: &'static str,
@@ -189,6 +200,7 @@ pub struct Title {
     pub(crate) archives: ArchiveCapability,
     pub(crate) tools: &'static [ToolKind],
     pub(crate) installers: &'static [InstallerKind],
+    pub(crate) family: FamilyPolicy,
 }
 
 impl Title {
@@ -236,6 +248,26 @@ impl Title {
 
     pub const fn layout(&self) -> &GameLayout {
         &self.layout
+    }
+
+    /// Map one admitted archive for this title.
+    ///
+    /// The generic layout rules run first and keep their wins and refusals. A
+    /// declared family policy may then retarget admitted entries; it never
+    /// changes which entries are admitted or drops one.
+    pub fn map_import_layout(
+        &self,
+        entries: &[RelativePath],
+        definition_data_root: Option<&str>,
+    ) -> Result<MappedLayout, LayoutError> {
+        let layout = match definition_data_root {
+            Some(root) => layout::map_layout_named(entries, root)?,
+            None => layout::map_layout(entries)?,
+        };
+        match self.family {
+            FamilyPolicy::Generic => Ok(layout),
+            FamilyPolicy::ReEngineLooseLua => re_engine::route_loose_lua(entries, layout),
+        }
     }
 
     pub const fn installation_target(&self) -> GameTarget {

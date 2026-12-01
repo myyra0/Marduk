@@ -4,5 +4,6 @@
   "preset": "re-engine@1",
   "folder": "MonsterHunterWilds",
   "exe": "MonsterHunterWilds.exe",
-  "steam": 2246340
+  "steam": 2246340,
+  "loose_lua": true
 }

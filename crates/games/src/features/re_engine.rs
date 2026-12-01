@@ -1,12 +1,20 @@
 //! Pure RE Engine family policy. The caller owns admission, review and effects.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use marduk_core::targets::RelativePath;
 
+use crate::features::layout::{LayoutError, LayoutMapping, MappedLayout};
+
 /// REFramework keeps its persistent settings in a fixed file name, independent
 /// of the title.
 const FRAMEWORK_CONFIG: &str = "re2_fw_config.txt";
+
+/// The framework directory and the autorun directory below it share one
+/// portable spelling for every routed script.
+const FRAMEWORK_DIRECTORY: &str = "reframework";
+const AUTORUN_DIRECTORY: &str = "autorun";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Edition {
@@ -99,6 +107,13 @@ fn ends_with_ascii(name: &str, suffix: &str) -> bool {
     name.len() >= suffix.len() && same_ascii(&name[name.len() - suffix.len()..], suffix)
 }
 
+/// The one reviewed destination for a standalone Lua script, preserving its
+/// basename spelling. Callers decide which input shape the rule applies to.
+fn loose_lua_route(name: &str) -> Option<String> {
+    ends_with_ascii(name, ".lua")
+        .then(|| format!("{FRAMEWORK_DIRECTORY}/{AUTORUN_DIRECTORY}/{name}"))
+}
+
 fn canonical(path: &RelativePath) -> String {
     path.as_str().to_ascii_lowercase()
 }
@@ -179,11 +194,11 @@ pub fn classify_member(
         (relative.to_owned(), MemberRole::Framework)
     } else if root_level && same_ascii(first, "dinput8.dll") {
         ("dinput8.dll".to_owned(), MemberRole::Proxy)
-    } else if root_level && ends_with_ascii(first, ".lua") && policy.loose_lua {
-        (
-            format!("reframework/autorun/{first}"),
-            MemberRole::Framework,
-        )
+    } else if root_level
+        && policy.loose_lua
+        && let Some(destination) = loose_lua_route(first)
+    {
+        (destination, MemberRole::Framework)
     } else if root_level && ends_with_ascii(first, ".patch_metadata.json") {
         if policy.pak_mode != PakMode::FrameworkDirectory {
             return None;
@@ -230,6 +245,91 @@ pub fn classify_member(
         path: RelativePath::parse(&destination).ok()?,
         role,
     })
+}
+
+/// Retarget an original archive-root Lua script for a title that opts into the
+/// loose Lua policy. A path that only became root-level through generic
+/// stripping stays where the generic rules put it.
+pub(crate) fn route_loose_lua(
+    entries: &[RelativePath],
+    mut layout: MappedLayout,
+) -> Result<MappedLayout, LayoutError> {
+    let mut routed = HashSet::new();
+    let mut basenames = HashSet::new();
+    for (source, entry) in entries.iter().enumerate() {
+        let Some(name) = archive_root_file(entry.as_str()) else {
+            continue;
+        };
+        let Some(destination) = loose_lua_route(name) else {
+            continue;
+        };
+        let target = RelativePath::parse(&destination).map_err(|_| LayoutError::InvalidPath)?;
+        let file = layout
+            .files
+            .get_mut(source)
+            .ok_or(LayoutError::InvalidPath)?;
+        file.target = target;
+        routed.insert(source);
+        if !basenames.insert(name.to_ascii_lowercase()) {
+            return Err(LayoutError::InvalidPath);
+        }
+    }
+    if routed.is_empty() {
+        return Ok(layout);
+    }
+    validate_routed_claims(&layout, &routed, &basenames)?;
+    layout.mapping = LayoutMapping::ReframeworkLua;
+    Ok(layout)
+}
+
+/// The only component of an archive-root entry, or `None` for a nested path.
+fn archive_root_file(entry: &str) -> Option<&str> {
+    let mut components = entry.split('/');
+    let name = components.next()?;
+    components.next().is_none().then_some(name)
+}
+
+/// Validate only the claims the route adds. The generic mapper already proved
+/// the untouched tree; here the routed directory must keep one portable
+/// spelling and a moved basename must not be claimed by another output.
+fn validate_routed_claims(
+    layout: &MappedLayout,
+    routed: &HashSet<usize>,
+    basenames: &HashSet<String>,
+) -> Result<(), LayoutError> {
+    for file in &layout.files {
+        if routed.contains(&file.source) {
+            continue;
+        }
+        let mut components = file.target.as_str().split('/');
+        let Some(first) = components.next() else {
+            return Err(LayoutError::InvalidPath);
+        };
+        if !first.eq_ignore_ascii_case(FRAMEWORK_DIRECTORY) {
+            continue;
+        }
+        if first != FRAMEWORK_DIRECTORY {
+            return Err(LayoutError::InvalidPath);
+        }
+        let Some(second) = components.next() else {
+            // A file occupies the framework directory the route needs.
+            return Err(LayoutError::InvalidPath);
+        };
+        if !second.eq_ignore_ascii_case(AUTORUN_DIRECTORY) {
+            continue;
+        }
+        if second != AUTORUN_DIRECTORY {
+            return Err(LayoutError::InvalidPath);
+        }
+        let Some(name) = components.next() else {
+            // A file occupies the autorun directory the route needs.
+            return Err(LayoutError::InvalidPath);
+        };
+        if basenames.contains(&name.to_ascii_lowercase()) {
+            return Err(LayoutError::InvalidPath);
+        }
+    }
+    Ok(())
 }
 
 /// Keep the stem spelling and give the file the route's portable `.pak` suffix.

@@ -4,5 +4,6 @@
   "preset": "re-engine@1",
   "folder": "MonsterHunterRise",
   "exe": "MonsterHunterRise.exe",
-  "steam": 1446780
+  "steam": 1446780,
+  "loose_lua": true
 }

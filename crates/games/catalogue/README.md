@@ -68,6 +68,10 @@ support and there is no `deploy` override.
 - `settings`: `{"kind":"none"}`, `{"kind":"ini","directory":"Daffy","names":["Daffy.ini"]}`
   under Documents/My Games, `{"kind":"in_root","names":["Daffy.ini"]}`, or
   `{"kind":"config_file"}` for OpenMW, whose preset supplies `openmw.cfg`.
+- `loose_lua`: `true` or `false`, only in a bundled `re-engine@1` document whose
+  effective data root is `install`. When true, an archive-root `.lua` script is
+  routed to `reframework/autorun/<name>`. User documents may not declare it;
+  omission or `false` keeps the generic layout.
 - `archives`: `none`, `bsa`, `ba2_only`, or `bsa_ba2`.
 - `markers`: `[{ "root":"install", "any_of":["bin/game.exe"] }]`.
   Each group requires one matching file relative to `install` or `data`.
