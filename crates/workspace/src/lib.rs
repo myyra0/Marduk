@@ -1598,6 +1598,8 @@ mod tests {
 
         for (game_dir, selection_id, steam_library) in [
             (None, Some("5"), Some("/steam")),
+            (Some(""), None, Some("/steam")),
+            (Some("/games/morrowind"), Some("5"), None),
             (Some("/games/morrowind"), None, Some("")),
             (None, None, None),
         ] {

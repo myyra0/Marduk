@@ -73,12 +73,13 @@ pub enum Selection {
 
 /// Applies the argument rule every operation that accepts a CLI path or a
 /// desktop handle shares: exactly one form is named, and a path must be
-/// non-empty. Callers keep their own extra rules on top.
+/// non-empty. The path may be a game directory or an archive; each caller
+/// keeps its own extra rules on top.
 pub(crate) fn from_arguments(
-    game_dir: Option<&str>,
+    path: Option<&str>,
     selection_id: Option<&str>,
 ) -> Result<Selection, WireError> {
-    match (game_dir, selection_id) {
+    match (path, selection_id) {
         (Some(path), None) if !path.is_empty() => Ok(Selection::CliPath(path.into())),
         (None, Some(id)) => Ok(Selection::Desktop(SelectionId::parse(id)?)),
         _ => Err(WireError::new(Code::InvalidRequest)),
@@ -304,17 +305,23 @@ mod tests {
             from_arguments(None, Some("5")).unwrap(),
             Selection::Desktop(SelectionId::parse("5").unwrap())
         );
-        for (game_dir, selection_id) in [
+        // Whitespace is not empty, so it still names a path.
+        assert_eq!(
+            from_arguments(Some(" "), None).unwrap(),
+            Selection::CliPath(PathBuf::from(" "))
+        );
+        for (path, selection_id) in [
             (None, None),
             (Some(""), None),
             (None, Some("")),
+            (None, Some("abc")),
             (Some("/games/morrowind"), Some("5")),
             (Some(""), Some("5")),
         ] {
             assert_eq!(
-                from_arguments(game_dir, selection_id).unwrap_err(),
+                from_arguments(path, selection_id).unwrap_err(),
                 WireError::new(Code::InvalidRequest),
-                "{game_dir:?} {selection_id:?}"
+                "{path:?} {selection_id:?}"
             );
         }
     }
