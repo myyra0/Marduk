@@ -1,8 +1,9 @@
-//! Keeps the checked-in client TypeScript types in lockstep with the schema.
+//! Keeps the checked-in client TypeScript bindings in lockstep with the schema.
 //!
 //! `app/src/transport/fixtures/wire.schema.json` is the input; this test emits
-//! `app/src/transport/wire.types.ts` from it. `UPDATE_WIRE_BINDINGS=1` rewrites
-//! the file, otherwise any difference fails the test.
+//! `app/src/transport/wire.types.ts` and `app/src/transport/wire.enums.ts` from
+//! it. `UPDATE_WIRE_BINDINGS=1` rewrites the files, otherwise any difference
+//! fails the test.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -51,6 +52,49 @@ fn types_path() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../app/src/transport/wire.types.ts")
 }
 
+fn enums_path() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../app/src/transport/wire.enums.ts")
+}
+
+/// Schema definitions that are pure string-token enums the client validates,
+/// with the runtime array name the client exports.
+const ENUM_ARRAYS: &[(&str, &str)] = &[
+    ("ArchivePreviewFormat", "ARCHIVE_PREVIEW_FORMATS"),
+    ("Code", "CODES"),
+    ("Direction", "DIRECTIONS"),
+    ("FileBlacklistKind", "FILE_BLACKLIST_KINDS"),
+    ("FileBlacklistMatch", "FILE_BLACKLIST_MATCHES"),
+    ("GameArchiveKind", "GAME_ARCHIVE_KINDS"),
+    ("GameCatalogAvailability", "GAME_CATALOG_AVAILABILITIES"),
+    ("GameDeployKind", "GAME_DEPLOY_KINDS"),
+    ("GameLaunchKind", "GAME_LAUNCH_KINDS"),
+    ("GamePluginKind", "GAME_PLUGIN_KINDS"),
+    ("GameSaveKind", "GAME_SAVE_KINDS"),
+    ("GameSettingsKind", "GAME_SETTINGS_KINDS"),
+    ("GroupRowStatus", "GROUP_ROW_STATUSES"),
+    ("InstallerCardinalityDto", "INSTALLER_CARDINALITIES"),
+    ("InstallerFormatDto", "INSTALLER_FORMATS"),
+    ("InstallerOptionStateDto", "INSTALLER_OPTION_STATES"),
+    ("InstallerPreviewUnavailable", "INSTALLER_PREVIEW_REASONS"),
+    ("Kind", "OPERATION_KINDS"),
+    ("LimitKindDto", "LIMIT_KINDS"),
+    ("ProfileKind", "PROFILE_KINDS"),
+    ("ProfileMoveMethod", "PROFILE_MOVE_METHODS"),
+    ("ProfileRowKind", "PROFILE_ROW_KINDS"),
+    ("ReasonDto", "REASONS"),
+    ("ReconfigureKind", "RECONFIGURE_KINDS"),
+    ("Role", "FILE_TARGET_ROLES"),
+    ("SaveAvailabilityDto", "SAVE_AVAILABILITIES"),
+    ("SaveChangeKind", "SAVE_CHANGE_KINDS"),
+    ("SaveCleanupReason", "SAVE_CLEANUP_REASONS"),
+    ("SaveCleanupStatus", "SAVE_CLEANUP_STATUSES"),
+    ("SaveLocationKindDto", "SAVE_LOCATION_KINDS"),
+    ("SaveStore", "SAVE_STORES"),
+    ("ScanIssueKind", "SCAN_ISSUE_KINDS"),
+    ("Slot", "RETAINED_SLOTS"),
+    ("SupportExportState", "SUPPORT_EXPORT_STATES"),
+];
+
 fn ts_name(rust: &str) -> &str {
     RENAMES
         .iter()
@@ -79,6 +123,69 @@ fn emit(schema: &Value) -> String {
         out.push_str(&format!("export type {name} = {body};\n"));
     }
     out
+}
+
+/// One deterministic `as const` array per mirrored enum, sorted by emitted name.
+fn emit_enums(schema: &Value) -> String {
+    let defs = schema["$defs"].as_object().expect("$defs object");
+    let mut arrays: BTreeMap<&str, Vec<String>> = BTreeMap::new();
+    for (rust_name, array_name) in ENUM_ARRAYS {
+        let definition = defs
+            .get(*rust_name)
+            .unwrap_or_else(|| panic!("{rust_name} is not in $defs"));
+        let values = string_values(definition)
+            .unwrap_or_else(|| panic!("{rust_name} does not serialize to string tokens"));
+        assert!(
+            arrays.insert(array_name, values).is_none(),
+            "{array_name} is emitted twice"
+        );
+    }
+    // `GameCatalogSource` is the only mirrored enum with no `$defs` entry: its
+    // schema is inlined by `game_catalog_source_schema` because `TitleSource`
+    // has no schema derive.
+    let catalog_source = &defs["GameCapabilities"]["properties"]["source"];
+    let values = string_values(catalog_source).expect("GameCapabilities.source is a string enum");
+    assert!(
+        arrays.insert("GAME_CATALOG_SOURCES", values).is_none(),
+        "GAME_CATALOG_SOURCES is emitted twice"
+    );
+
+    let mut out = String::from(
+        "// Generated from fixtures/wire.schema.json; do not edit by hand.\n\
+         // Regenerate with `UPDATE_WIRE_BINDINGS=1 cargo test -p marduk-workspace --test wire_bindings`.\n\n",
+    );
+    for (name, values) in arrays {
+        out.push_str(&format!("export const {name} = [\n"));
+        for value in values {
+            out.push_str(&format!("  {},\n", literal(&Value::String(value))));
+        }
+        out.push_str("] as const;\n\n");
+    }
+    out
+}
+
+/// Every string token a string-only schema definition can produce, in schema
+/// order. `None` when the definition carries data rather than a closed token set.
+fn string_values(schema: &Value) -> Option<Vec<String>> {
+    if let Some(values) = schema.get("enum").and_then(Value::as_array) {
+        return values
+            .iter()
+            .map(|value| value.as_str().map(str::to_owned))
+            .collect();
+    }
+    if let Some(value) = schema.get("const").and_then(Value::as_str) {
+        return Some(vec![value.to_owned()]);
+    }
+    for keyword in ["oneOf", "anyOf"] {
+        if let Some(variants) = schema.get(keyword).and_then(Value::as_array) {
+            let mut values = Vec::new();
+            for variant in variants {
+                values.extend(string_values(variant)?);
+            }
+            return Some(values);
+        }
+    }
+    None
 }
 
 fn emit_type(schema: &Value, indent: usize) -> String {
@@ -268,6 +375,47 @@ fn wire_bindings_match_schema() {
     assert_eq!(
         checked_in, emitted,
         "client wire types drifted; rerun with UPDATE_WIRE_BINDINGS=1"
+    );
+}
+
+#[test]
+fn wire_enums_match_schema() {
+    let schema_text = fs::read_to_string(schema_path()).expect("read the wire schema");
+    let schema: Value = serde_json::from_str(&schema_text).expect("parse the wire schema");
+    let emitted = emit_enums(&schema);
+
+    let path = enums_path();
+    if std::env::var("UPDATE_WIRE_BINDINGS").as_deref() == Ok("1") {
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).expect("create the bindings directory");
+        }
+        fs::write(&path, &emitted).expect("write the enum arrays");
+        return;
+    }
+
+    let checked_in = fs::read_to_string(&path)
+        .unwrap_or_else(|error| panic!("read {}: {error}", path.display()));
+    assert_eq!(
+        checked_in, emitted,
+        "client wire enum arrays drifted; rerun with UPDATE_WIRE_BINDINGS=1"
+    );
+}
+
+#[test]
+fn enum_values_flatten_documented_variants() {
+    let documented = json!({
+        "oneOf": [
+            { "enum": ["a", "b"] },
+            { "const": "c", "description": "a documented variant" },
+        ],
+    });
+    assert_eq!(
+        string_values(&documented),
+        Some(vec!["a".to_owned(), "b".to_owned(), "c".to_owned()])
+    );
+    assert_eq!(
+        string_values(&json!({ "oneOf": [{ "type": "object" }] })),
+        None
     );
 }
 

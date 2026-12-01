@@ -1,83 +1,16 @@
-//! Keeps the Rust wire enums and the checked-in JSON fixture in lockstep.
+//! Keeps the one wire enum array the schema cannot express in lockstep.
 //!
-//! Rust has no reflection, so a new variant must be added to the arrays below
-//! in the same change that adds it to the enum. The fixture is the second
-//! source: `UPDATE_WIRE_ENUMS=1` rewrites it and the TypeScript test compares
-//! the client mirrors against it.
+//! `QuarantineReason` lives in the storage crate and is carried as a plain
+//! `String` on `QuarantinedLeftover`, so it has no schema definition. The
+//! array in `app/src/transport/wire.ts` mirrors it by hand; this test and
+//! `app/src/transport/fixtures/wire-enums.json` are its Rust witness.
+//! `UPDATE_WIRE_ENUMS=1` rewrites the fixture.
 
 use std::fs;
 use std::path::PathBuf;
 
 use marduk_storage::library::QuarantineReason;
-use marduk_workspace::{
-    Code, GameArchiveKind, GameCatalogAvailability, GameDeployKind, GameLaunchKind, GamePluginKind,
-    GameSaveKind, GameSettingsKind, LimitKindDto, ReasonDto,
-};
-use serde_json::{Value, json};
-
-const CODES: [Code; 40] = [
-    Code::InvalidRequest,
-    Code::InvalidName,
-    Code::InvalidOrder,
-    Code::MissingPrerequisite,
-    Code::StalePlan,
-    Code::MemberNotFound,
-    Code::Busy,
-    Code::UnknownImport,
-    Code::ImportNotPrepared,
-    Code::StageChanged,
-    Code::StageUnavailable,
-    Code::Storage,
-    Code::UnsupportedCatalog,
-    Code::InvalidContainer,
-    Code::UnsupportedContainer,
-    Code::DuplicateRawName,
-    Code::UnsupportedEntry,
-    Code::UnsafeName,
-    Code::ConflictingNames,
-    Code::LimitExceeded,
-    Code::CorruptEntry,
-    Code::MissingEntry,
-    Code::InvalidPath,
-    Code::UnsupportedInstaller,
-    Code::MissingInput,
-    Code::StaleDraft,
-    Code::OptionUnavailable,
-    Code::TargetCollision,
-    Code::TargetUnavailable,
-    Code::UnsupportedTarget,
-    Code::ActiveDeployment,
-    Code::RecoveryConflict,
-    Code::UnknownOperation,
-    Code::NoActiveDeployment,
-    Code::LaunchFailed,
-    Code::ToolFailed,
-    Code::Io,
-    Code::InvalidProfileFile,
-    Code::ProfileLocked,
-    Code::ProfileInUse,
-];
-
-const REASONS: [ReasonDto; 7] = [
-    ReasonDto::MissingParent,
-    ReasonDto::AmbiguousName,
-    ReasonDto::OutsideBoundary,
-    ReasonDto::ObjectKind,
-    ReasonDto::Metadata,
-    ReasonDto::Sharing,
-    ReasonDto::Configuration,
-];
-
-const LIMIT_KINDS: [LimitKindDto; 8] = [
-    LimitKindDto::ArchiveBytes,
-    LimitKindDto::DirectoryBytes,
-    LimitKindDto::Entries,
-    LimitKindDto::FileBytes,
-    LimitKindDto::TotalBytes,
-    LimitKindDto::DecoderMemory,
-    LimitKindDto::ImageBytes,
-    LimitKindDto::PreviewBytes,
-];
+use serde_json::Value;
 
 const QUARANTINE_REASONS: [QuarantineReason; 4] = [
     QuarantineReason::OwnershipMissing,
@@ -86,83 +19,22 @@ const QUARANTINE_REASONS: [QuarantineReason; 4] = [
     QuarantineReason::Published,
 ];
 
-const GAME_DEPLOY_KINDS: [GameDeployKind; 3] = [
-    GameDeployKind::Files,
-    GameDeployKind::Config,
-    GameDeployKind::None,
-];
-
-const GAME_LAUNCH_KINDS: [GameLaunchKind; 3] = [
-    GameLaunchKind::InRoot,
-    GameLaunchKind::ExternalProgram,
-    GameLaunchKind::None,
-];
-
-const GAME_PLUGIN_KINDS: [GamePluginKind; 3] = [
-    GamePluginKind::PluginsTxt,
-    GamePluginKind::ContentList,
-    GamePluginKind::None,
-];
-
-const GAME_SETTINGS_KINDS: [GameSettingsKind; 3] = [
-    GameSettingsKind::Ini,
-    GameSettingsKind::ConfigFile,
-    GameSettingsKind::None,
-];
-
-const GAME_SAVE_KINDS: [GameSaveKind; 3] = [
-    GameSaveKind::Documents,
-    GameSaveKind::GameRelative,
-    GameSaveKind::None,
-];
-
-const GAME_ARCHIVE_KINDS: [GameArchiveKind; 4] = [
-    GameArchiveKind::Bsa,
-    GameArchiveKind::BsaBa2,
-    GameArchiveKind::Ba2,
-    GameArchiveKind::None,
-];
-
-const GAME_CATALOG_AVAILABILITIES: [GameCatalogAvailability; 1] =
-    [GameCatalogAvailability::NotEvaluated];
-
 fn fixture_path() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../../app/src/transport/fixtures/wire-enums.json")
 }
 
-fn serde_token(value: impl serde::Serialize) -> Value {
-    let serialized = serde_json::to_value(value).expect("enum serializes");
-    serialized
-        .as_str()
-        .map(|token| Value::String(token.to_owned()))
-        .expect("enum serializes to a string")
-}
-
 fn expected() -> Value {
-    json!({
-        "codes": CODES.iter().map(|code| code.as_str()).collect::<Vec<_>>(),
-        "reasons": REASONS.into_iter().map(serde_token).collect::<Vec<_>>(),
-        "limitKinds": LIMIT_KINDS.into_iter().map(serde_token).collect::<Vec<_>>(),
+    serde_json::json!({
         "quarantineReasons": QUARANTINE_REASONS
             .into_iter()
             .map(|reason| reason.as_str())
-            .collect::<Vec<_>>(),
-        "gameDeployKinds": GAME_DEPLOY_KINDS.into_iter().map(serde_token).collect::<Vec<_>>(),
-        "gameLaunchKinds": GAME_LAUNCH_KINDS.into_iter().map(serde_token).collect::<Vec<_>>(),
-        "gamePluginKinds": GAME_PLUGIN_KINDS.into_iter().map(serde_token).collect::<Vec<_>>(),
-        "gameSettingsKinds": GAME_SETTINGS_KINDS.into_iter().map(serde_token).collect::<Vec<_>>(),
-        "gameSaveKinds": GAME_SAVE_KINDS.into_iter().map(serde_token).collect::<Vec<_>>(),
-        "gameArchiveKinds": GAME_ARCHIVE_KINDS.into_iter().map(serde_token).collect::<Vec<_>>(),
-        "gameCatalogAvailabilities": GAME_CATALOG_AVAILABILITIES
-            .into_iter()
-            .map(serde_token)
             .collect::<Vec<_>>(),
     })
 }
 
 #[test]
-fn wire_enums_match_fixture() {
+fn quarantine_reasons_match_fixture() {
     let path = fixture_path();
     let expected = expected();
 

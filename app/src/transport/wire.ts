@@ -272,69 +272,81 @@ export type {
   WorkspaceStatus
 } from './wire.types';
 
-export const CODES = [
-  'InvalidRequest',
-  'InvalidName',
-  'InvalidOrder',
-  'MissingPrerequisite',
-  'StalePlan',
-  'MemberNotFound',
-  'Busy',
-  'UnknownImport',
-  'ImportNotPrepared',
-  'StageChanged',
-  'StageUnavailable',
-  'Storage',
-  'UnsupportedCatalog',
-  'InvalidContainer',
-  'UnsupportedContainer',
-  'DuplicateRawName',
-  'UnsupportedEntry',
-  'UnsafeName',
-  'ConflictingNames',
-  'LimitExceeded',
-  'CorruptEntry',
-  'MissingEntry',
-  'InvalidPath',
-  'UnsupportedInstaller',
-  'MissingInput',
-  'StaleDraft',
-  'OptionUnavailable',
-  'TargetCollision',
-  'TargetUnavailable',
-  'UnsupportedTarget',
-  'ActiveDeployment',
-  'RecoveryConflict',
-  'UnknownOperation',
-  'NoActiveDeployment',
-  'LaunchFailed',
-  'ToolFailed',
-  'Io',
-  'InvalidProfileFile',
-  'ProfileLocked',
-  'ProfileInUse',
-] as const;
+export {
+  ARCHIVE_PREVIEW_FORMATS,
+  CODES,
+  DIRECTIONS,
+  FILE_BLACKLIST_KINDS,
+  FILE_BLACKLIST_MATCHES,
+  FILE_TARGET_ROLES,
+  GAME_ARCHIVE_KINDS,
+  GAME_CATALOG_AVAILABILITIES,
+  GAME_CATALOG_SOURCES,
+  GAME_DEPLOY_KINDS,
+  GAME_LAUNCH_KINDS,
+  GAME_PLUGIN_KINDS,
+  GAME_SAVE_KINDS,
+  GAME_SETTINGS_KINDS,
+  GROUP_ROW_STATUSES,
+  INSTALLER_CARDINALITIES,
+  INSTALLER_FORMATS,
+  INSTALLER_OPTION_STATES,
+  INSTALLER_PREVIEW_REASONS,
+  LIMIT_KINDS,
+  OPERATION_KINDS,
+  PROFILE_KINDS,
+  PROFILE_MOVE_METHODS,
+  PROFILE_ROW_KINDS,
+  REASONS,
+  RECONFIGURE_KINDS,
+  RETAINED_SLOTS,
+  SAVE_AVAILABILITIES,
+  SAVE_CHANGE_KINDS,
+  SAVE_CLEANUP_REASONS,
+  SAVE_CLEANUP_STATUSES,
+  SAVE_LOCATION_KINDS,
+  SAVE_STORES,
+  SCAN_ISSUE_KINDS,
+  SUPPORT_EXPORT_STATES,
+} from './wire.enums';
 
-export const LIMIT_KINDS = [
-  'ArchiveBytes',
-  'DirectoryBytes',
-  'Entries',
-  'FileBytes',
-  'TotalBytes',
-  'DecoderMemory',
-  'ImageBytes',
-  'PreviewBytes',
-] as const;
-
-export const REASONS = [
-  'MissingParent',
-  'AmbiguousName',
-  'OutsideBoundary',
-  'ObjectKind',
-  'Metadata',
-  'Sharing',
-  'Configuration',
-] as const;
+import {
+  ARCHIVE_PREVIEW_FORMATS,
+  CODES,
+  DIRECTIONS,
+  FILE_BLACKLIST_KINDS,
+  FILE_BLACKLIST_MATCHES,
+  FILE_TARGET_ROLES,
+  GAME_ARCHIVE_KINDS,
+  GAME_CATALOG_AVAILABILITIES,
+  GAME_CATALOG_SOURCES,
+  GAME_DEPLOY_KINDS,
+  GAME_LAUNCH_KINDS,
+  GAME_PLUGIN_KINDS,
+  GAME_SAVE_KINDS,
+  GAME_SETTINGS_KINDS,
+  GROUP_ROW_STATUSES,
+  INSTALLER_CARDINALITIES,
+  INSTALLER_FORMATS,
+  INSTALLER_OPTION_STATES,
+  INSTALLER_PREVIEW_REASONS,
+  LIMIT_KINDS,
+  OPERATION_KINDS,
+  PROFILE_KINDS,
+  PROFILE_MOVE_METHODS,
+  PROFILE_ROW_KINDS,
+  REASONS,
+  RECONFIGURE_KINDS,
+  RETAINED_SLOTS,
+  SAVE_AVAILABILITIES,
+  SAVE_CHANGE_KINDS,
+  SAVE_CLEANUP_REASONS,
+  SAVE_CLEANUP_STATUSES,
+  SAVE_LOCATION_KINDS,
+  SAVE_STORES,
+  SCAN_ISSUE_KINDS,
+  SUPPORT_EXPORT_STATES,
+} from './wire.enums';
 
 export type Blocker = WireError;
 
@@ -381,22 +393,6 @@ export function parseModeMatrix(value: unknown, field = 'modes'): ModeMatrix {
   };
 }
 
-/** One declared capability set from the built-in catalogue. */
-export const GAME_DEPLOY_KINDS = ['files', 'config', 'none'] as const;
-
-export const GAME_LAUNCH_KINDS = ['in_root', 'external_program', 'none'] as const;
-
-export const GAME_PLUGIN_KINDS = ['plugins_txt', 'content_list', 'none'] as const;
-
-export const GAME_SETTINGS_KINDS = ['ini', 'config_file', 'none'] as const;
-
-export const GAME_SAVE_KINDS = ['documents', 'game_relative', 'none'] as const;
-
-export const GAME_ARCHIVE_KINDS = ['bsa', 'bsa_ba2', 'ba2', 'none'] as const;
-
-export const GAME_CATALOG_AVAILABILITIES = ['not_evaluated'] as const;
-
-export const GAME_CATALOG_SOURCES = ['builtin', 'user'] as const;
 export type GameCatalogSource = (typeof GAME_CATALOG_SOURCES)[number];
 
 const GAME_CAPABILITY_FIELDS = [
@@ -466,7 +462,7 @@ export type Phase =
   | 'rolled_back'
   | 'cancelled';
 
-export const PHASES: readonly Phase[] = [
+export const PHASES = [
   'preparing',
   'prepared',
   'applying',
@@ -475,7 +471,7 @@ export const PHASES: readonly Phase[] = [
   'completed',
   'rolled_back',
   'cancelled',
-];
+] as const satisfies readonly Phase[];
 
 /** Stable reason tokens for a leftover import the catalog refused to reclaim. */
 export const QUARANTINE_REASONS = [
@@ -500,33 +496,12 @@ export type OpenFolderTarget =
   | { kind: 'mod'; modId: Id }
   | { kind: 'settings'; installationId: Id; profileId: Id };
 
-export const INSTALLER_FORMATS = ['fomod', 'bain', 'bundle', 'multi_mod'] as const;
-
-export const INSTALLER_CARDINALITIES = [
-  'any',
-  'all',
-  'exactly_one',
-  'at_most_one',
-  'at_least_one',
-] as const;
-
-export const INSTALLER_OPTION_STATES = [
-  'required',
-  'recommended',
-  'optional',
-  'not_usable',
-  'could_be_usable',
-] as const;
-
-export const INSTALLER_PREVIEW_REASONS = [
-  'missing',
-  'outside_stage',
-  'too_large',
-  'undecodable',
-  'hidden_option',
-] as const;
-
-export const PREVIEW_ROLES = ['data', 'plugin_settings', 'game_ini'] as const;
+/** Preview settings can never address `game_root`; the generated role union bounds them. */
+export const PREVIEW_ROLES = [
+  'data',
+  'plugin_settings',
+  'game_ini',
+] as const satisfies readonly FileTargetRole[];
 
 export type PreviewRole = (typeof PREVIEW_ROLES)[number];
 
@@ -536,14 +511,8 @@ export type PluginEditEntry = { name: string; enabled: boolean };
 /** Crash reconciliation result: the recorded operation, or nothing pending. */
 export type Recover = Operation | null;
 
-export const SCAN_ISSUE_KINDS = ['unreadable', 'invalid_metadata'] as const;
-
-export const RECONFIGURE_KINDS = ['rebind', 'relocate', 'replace'] as const;
-
 /** A native folder choice; the renderer receives a one-use selection handle. */
 export type FolderChoice = Selection;
-
-export const PROFILE_ROW_KINDS = ['mod', 'separator'] as const;
 
 export type HeaderPatch = { name?: string; hidden?: boolean; locked?: boolean };
 
@@ -625,27 +594,6 @@ export type LaunchRecord = {
 };
 
 export type LaunchDiscard = { launchId: Id; discarded: boolean };
-
-/**
- * Reviewed save roots are located by the caller; the client names the store
- * whose bundled relative roots apply. Roots locate inventory and never
- * authorize a write on their own.
- */
-export const SAVE_STORES = ['steam', 'gog', 'epic', 'xbox', 'manual'] as const;
-
-export const SAVE_LOCATION_KINDS = ['native', 'prefix', 'manual', 'profile'] as const;
-
-export const SAVE_AVAILABILITIES = ['available', 'missing', 'unavailable'] as const;
-
-export const SAVE_CHANGE_KINDS = ['copy', 'move', 'remove'] as const;
-
-export const SAVE_CLEANUP_STATUSES = ['applied', 'cleanup_pending'] as const;
-
-export const SAVE_CLEANUP_REASONS = [
-  'source_changed',
-  'cleanup_failed',
-  'target_unavailable',
-] as const;
 
 export const SUPPORT_LOG_SOURCES = ['session', 'none'] as const;
 export type SupportLogSource = (typeof SUPPORT_LOG_SOURCES)[number];
@@ -835,9 +783,6 @@ export function parseAvailability(value: unknown, field = 'availability'): Avail
   return { available: false, blocker: parseWireError(availability.blocker, `${field}.blocker`) };
 }
 
-const DIRECTIONS = ['forward', 'undo'] as const;
-const RETAINED_SLOTS = ['original', 'step', 'displaced', 'alternate', 'stage'] as const;
-
 function parseRetainedFile(value: unknown, field: string): RetainedFile {
   const retained = record(value, field);
   return {
@@ -873,7 +818,7 @@ export function parseOperation(value: unknown, field = 'operation'): Operation {
   const blocker = operation.blocker;
   return {
     id: parseId(operation.id, `${field}.id`),
-    kind: oneOf(operation.kind, ['deploy', 'restore'] as const, `${field}.kind`),
+    kind: oneOf(operation.kind, OPERATION_KINDS, `${field}.kind`),
     phase: oneOf(operation.phase, PHASES, `${field}.phase`),
     generationId:
       generationId === null || generationId === undefined
@@ -1528,6 +1473,11 @@ export function parseLaunchDiscard(value: unknown, field = 'discard'): LaunchDis
   };
 }
 
+/**
+ * Reviewed save roots are located by the caller; the client names the store
+ * whose bundled relative roots apply. Roots locate inventory and never
+ * authorize a write on their own.
+ */
 export function parseSaveScope(value: unknown, field = 'scope'): SaveScope {
   const scope = record(value, field);
   return {
@@ -1814,7 +1764,7 @@ export function parseProfileHeader(value: unknown, field = 'profile'): ProfileHe
   const kind =
     profile.kind === undefined || profile.kind === null
       ? undefined
-      : oneOf(profile.kind, ['profile', 'group'] as const, `${field}.kind`);
+      : oneOf(profile.kind, PROFILE_KINDS, `${field}.kind`);
   return {
     id: parseId(profile.id, `${field}.id`),
     installationId: parseId(profile.installationId, `${field}.installationId`),
@@ -1899,11 +1849,7 @@ export function parseGroupPreview(value: unknown, field = 'groupPreview'): Group
       ownerName: text(row.ownerName, `${rowField}.ownerName`),
       modId: parseId(row.modId, `${rowField}.modId`),
       name: text(row.name, `${rowField}.name`),
-      status: oneOf(
-        row.status,
-        ['active', 'disabled', 'missing'] as const,
-        `${rowField}.status`,
-      ),
+      status: oneOf(row.status, GROUP_ROW_STATUSES, `${rowField}.status`),
     } satisfies GroupEffectiveRow;
   });
   const counts = record(preview.counts, `${field}.counts`);
@@ -1955,7 +1901,7 @@ export function parseProfileTransferScope(
     case 'move':
       parsedAction = {
         kind: 'move',
-        method: oneOf(action.method, ['link', 'copy'] as const, `${field}.action.method`),
+        method: oneOf(action.method, PROFILE_MOVE_METHODS, `${field}.action.method`),
       };
       break;
     default:
@@ -2032,7 +1978,6 @@ export function parseRemovedProfile(value: unknown, field = 'removedProfile'): R
 }
 
 /** File-index targets can address every reviewed root, not only `data`. */
-export const FILE_TARGET_ROLES = ['data', 'game_root', 'plugin_settings', 'game_ini'] as const;
 export type FileTarget = { role: FileTargetRole; path: string };
 
 export function parseFileTarget(value: unknown, field = 'target'): FileTarget {
@@ -2122,18 +2067,6 @@ export type ImagePreviewReason =
   | { reason: 'limit_exceeded'; kind: LimitKind };
 
 export type ImagePreviewContent = ImagePreview | { kind: 'unavailable'; reason: ImagePreviewReason };
-
-export const ARCHIVE_PREVIEW_FORMATS = [
-  'bsa',
-  'ba2_general',
-  'ba2_texture',
-  'zip',
-  'seven_z',
-  'tar',
-  'tar_gz',
-  'tar_bz2',
-  'tar_xz',
-] as const;
 
 function parsePreviewReason(value: unknown, field: string): FilePreviewReason {
   const reason = record(value, field);
@@ -2279,10 +2212,6 @@ function parseFileIndexRow(value: unknown, field: string): FileIndexRow {
         : bool(row.warningSuppressed, `${field}.warningSuppressed`),
   };
 }
-
-export const FILE_BLACKLIST_KINDS = ['deployment', 'conflict_warning'] as const;
-
-export const FILE_BLACKLIST_MATCHES = ['file', 'folder'] as const;
 
 export function parseFileMutation(value: unknown, field = 'change'): FileMutation {
   const change = record(value, field);
@@ -2452,11 +2381,7 @@ export function parseSupportExportHistoryEntry(
     destination: text(entry.destination, `${field}.destination`),
     bytes: integer(entry.bytes, `${field}.bytes`),
     sha256: supportSha(entry.sha256, `${field}.sha256`),
-    state: oneOf(
-      entry.state,
-      ['reviewed', 'attempted', 'published', 'refused'] as const,
-      `${field}.state`,
-    ),
+    state: oneOf(entry.state, SUPPORT_EXPORT_STATES, `${field}.state`),
   };
 }
 
