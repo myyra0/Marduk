@@ -4,5 +4,6 @@
   "preset": "re-engine@1",
   "folder": "RESIDENT EVIL 7 biohazard",
   "exe": "re7.exe",
-  "steam": 418370
+  "steam": 418370,
+  "import_layout": "reframework_lua"
 }

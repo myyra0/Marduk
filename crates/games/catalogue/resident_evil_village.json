@@ -4,5 +4,6 @@
   "preset": "re-engine@1",
   "folder": "Resident Evil Village BIOHAZARD VILLAGE",
   "exe": "re8.exe",
-  "steam": 1196590
+  "steam": 1196590,
+  "import_layout": "reframework_lua"
 }

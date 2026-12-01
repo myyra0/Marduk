@@ -4,5 +4,6 @@
   "preset": "re-engine@1",
   "folder": "Dragons Dogma 2",
   "exe": "DD2.exe",
-  "steam": 2054970
+  "steam": 2054970,
+  "import_layout": "reframework_lua"
 }

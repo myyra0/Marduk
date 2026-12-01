@@ -4,5 +4,6 @@
   "preset": "re-engine@1",
   "folder": "Devil May Cry 5",
   "exe": "DevilMayCry5.exe",
-  "steam": 601150
+  "steam": 601150,
+  "import_layout": "reframework_lua"
 }

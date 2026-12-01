@@ -4,5 +4,6 @@
   "preset": "re-engine@1",
   "folder": "Street Fighter 6",
   "exe": "StreetFighter6.exe",
-  "steam": 1364780
+  "steam": 1364780,
+  "import_layout": "reframework_lua"
 }

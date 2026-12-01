@@ -4,5 +4,6 @@
   "preset": "re-engine@1",
   "folder": "RE3",
   "exe": "re3.exe",
-  "steam": 952060
+  "steam": 952060,
+  "import_layout": "reframework_lua"
 }
