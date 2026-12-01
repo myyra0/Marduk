@@ -369,26 +369,37 @@ pub struct GameCapabilities {
     pub availability: GameCatalogAvailability,
 }
 
+/// Expands one variant list into both the slice the schema walks and the
+/// exhaustive token match. A new variant makes the match non-exhaustive, and
+/// the single edit to this list adds it to the slice at the same time.
+macro_rules! game_catalog_sources {
+    ($($variant:path),+ $(,)?) => {
+        const GAME_CATALOG_SOURCES: &[GameCatalogSource] = &[$($variant),+];
+
+        fn game_catalog_source_token(source: GameCatalogSource) -> Value {
+            match source {
+                $($variant => {
+                    serde_json::to_value(source).expect("catalog source serializes")
+                })+
+            }
+        }
+    };
+}
+
+game_catalog_sources!(GameCatalogSource::Builtin, GameCatalogSource::User);
+
 /// `TitleSource` belongs to the game catalogue and carries no schema derive, so
 /// its wire tokens come from the variants' own serialization rather than a
 /// second spelling of the enum.
 fn game_catalog_source_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
-    let tokens: Vec<Value> = [GameCatalogSource::Builtin, GameCatalogSource::User]
-        .into_iter()
-        .map(catalog_source_token)
+    let tokens: Vec<Value> = GAME_CATALOG_SOURCES
+        .iter()
+        .copied()
+        .map(game_catalog_source_token)
         .collect();
     serde_json::json!({ "type": "string", "enum": tokens })
         .try_into()
         .expect("schema object")
-}
-
-/// Exhaustive so a new `TitleSource` variant cannot ship without a schema token.
-fn catalog_source_token(source: GameCatalogSource) -> Value {
-    match source {
-        GameCatalogSource::Builtin | GameCatalogSource::User => {
-            serde_json::to_value(source).expect("catalog source serializes")
-        }
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
