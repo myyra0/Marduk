@@ -676,7 +676,7 @@ fn import_layout_refuses_array_and_mixed_null_raw_forms() {
         "folder": "Daffy",
         "exe": "ReFixture.exe",
         "import_layout": [
-            "root_suffix", ".lua", "reframework/autorun", true, "reframework_lua"
+            "root_suffix", null, ".lua", "reframework/autorun", true, "reframework_lua"
         ]
     }"#;
     assert_raw_refused("daffy_re.json", json, "import_layout");
