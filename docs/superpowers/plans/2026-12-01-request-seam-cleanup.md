@@ -57,11 +57,10 @@ Files: `crates/workspace/src/selection.rs`, `crates/workspace/src/lib.rs`,
 
 Files: `crates/workspace/src/wire.rs`, `app/src-tauri/src/commands.rs`.
 
-- Add `impl<T> From<WireError> for Envelope<T>` in `wire.rs` (`Envelope::error`), matching the existing
-  constructors.
 - Add one `fn decode_args<T: DeserializeOwned>(value: serde_json::Value) -> Result<T, WireError>` in
-  `commands.rs` mapping any serde failure to `InvalidRequest`.
-- Replace the 14 repeated decode/error blocks with `let args: X = decode_args(json!({ … }))?;`
+  `commands.rs` mapping any serde failure to `InvalidRequest`, plus a local `decode_args!` macro that
+  returns the error envelope. `?` cannot be used: `Envelope<T>` is not a `Try` type.
+- Replace the 14 repeated decode/error blocks with `let args = decode_args!(X, json!({ … }));`
   (`group_preview`, `group_apply`, `profile_transfer_preview`, `profile_transfer_apply`, `file_index`,
   `file_map_export`, `file_preview`, `file_mutation_preview`, `file_mutation_apply`, `save_locations`,
   `save_entries`, `save_change_preview`, `save_change_apply`, `game_reconfigure_preview`).
