@@ -3,6 +3,7 @@
 mod catalogue;
 
 pub use crate::title::TitleSource;
+pub(crate) use catalogue::Preset;
 use catalogue::load_catalogue;
 pub use catalogue::{UserCatalogue, load_user_catalogue};
 

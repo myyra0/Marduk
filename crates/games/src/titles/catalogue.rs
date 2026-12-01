@@ -19,7 +19,8 @@ use sha2::{Digest, Sha256};
 use crate::{
     features::{
         bethesda::{OrderSource, PluginText},
-        import_layout, openmw,
+        import_layout::{self, ImportLayoutPolicy},
+        openmw,
     },
     saves::{BUNDLED_SAVE_PATH_DATA, SaveRoot, valid_extension},
     title::{
@@ -47,14 +48,16 @@ struct Document {
     settings: Option<Settings>,
     archives: Option<Archives>,
     markers: Option<Vec<Marker>>,
-    #[serde(default, deserialize_with = "optional_bool")]
-    loose_lua: Option<bool>,
+    #[serde(default, deserialize_with = "optional_string")]
+    import_layout: Option<String>,
 }
 
-/// A present value must be a boolean. `Option` alone would read `null` as an
-/// omission, which would silently accept a malformed opt-in.
-fn optional_bool<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Option<bool>, D::Error> {
-    bool::deserialize(input).map(Some)
+/// A present value must be a string. `Option` alone would read `null` as an
+/// omission, which would silently accept a malformed declaration.
+fn optional_string<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Option<String>, D::Error> {
+    String::deserialize(input)
+        .map(Some)
+        .map_err(|error| serde::de::Error::custom(format!("import_layout: {error}")))
 }
 
 fn steam_id<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Option<u32>, D::Error> {
@@ -63,8 +66,8 @@ fn steam_id<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Option<u32>, D
         .map_err(|error| serde::de::Error::custom(format!("steam: {error}")))
 }
 
-#[derive(Clone, Copy, Deserialize)]
-enum Preset {
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+pub(crate) enum Preset {
     #[serde(rename = "bethesda-classic@1")]
     BethesdaClassic,
     #[serde(rename = "bethesda-modern@1")]
@@ -247,11 +250,11 @@ pub(super) fn load_catalogue(sources: &[(&str, &str)]) -> Result<Box<[Title]>, S
     sources
         .iter()
         .map(|(filename, json)| {
-            let document = parse(filename, json, TitleSource::Builtin)?;
+            let (document, import_layout) = parse(filename, json, TitleSource::Builtin)?;
             if !seen.insert(document.id.to_ascii_lowercase()) {
                 return Err(format!("{filename}: duplicate id `{}`", document.id));
             }
-            Ok(document.expand(TitleSource::Builtin, &mut interner))
+            Ok(document.expand(TitleSource::Builtin, &mut interner, import_layout))
         })
         .collect()
 }
@@ -332,7 +335,7 @@ fn read_user(
         .take((MAX_DOCUMENT_BYTES + 1) as u64)
         .read_to_string(&mut json)
         .map_err(error)?;
-    let document = parse(filename, &json, TitleSource::User)?;
+    let (document, import_layout) = parse(filename, &json, TitleSource::User)?;
     let id = document.id.to_ascii_lowercase();
     if bundled.contains(&id) {
         return Err(format!("{filename}: id shadows a bundled title"));
@@ -344,9 +347,13 @@ fn read_user(
     let mut cache = cache.lock().expect("catalogue interner poisoned");
     let digest = Sha256::digest(json.as_bytes()).into();
     let UserCache { titles, interner } = &mut *cache;
-    Ok(*titles
-        .entry(digest)
-        .or_insert_with(|| Box::leak(Box::new(document.expand(TitleSource::User, interner)))))
+    Ok(*titles.entry(digest).or_insert_with(|| {
+        Box::leak(Box::new(document.expand(
+            TitleSource::User,
+            interner,
+            import_layout,
+        )))
+    }))
 }
 
 static USERS: OnceLock<Mutex<UserCache>> = OnceLock::new();
@@ -357,7 +364,11 @@ struct UserCache {
     interner: Interner,
 }
 
-fn parse(filename: &str, json: &str, source: TitleSource) -> Result<Document, String> {
+fn parse(
+    filename: &str,
+    json: &str,
+    source: TitleSource,
+) -> Result<(Document, Option<&'static ImportLayoutPolicy>), String> {
     if json.len() > MAX_DOCUMENT_BYTES {
         return Err(format!(
             "{filename}: document exceeds {MAX_DOCUMENT_BYTES} bytes"
@@ -365,14 +376,18 @@ fn parse(filename: &str, json: &str, source: TitleSource) -> Result<Document, St
     }
     let document: Document =
         serde_json::from_str(json).map_err(|error| format!("{filename}: {error}"))?;
-    document
+    let import_layout = document
         .validate(filename, source)
         .map_err(|error| format!("{filename}: {error}"))?;
-    Ok(document)
+    Ok((document, import_layout))
 }
 
 impl Document {
-    fn validate(&self, filename: &str, source: TitleSource) -> Result<(), String> {
+    fn validate(
+        &self,
+        filename: &str,
+        source: TitleSource,
+    ) -> Result<Option<&'static ImportLayoutPolicy>, String> {
         if !self
             .id
             .bytes()
@@ -447,19 +462,20 @@ impl Document {
             }
             _ => {}
         }
-        if self.loose_lua.is_some() {
-            let install_root =
-                self.data.as_deref().unwrap_or_else(|| self.preset.data()) == "install";
-            if source != TitleSource::Builtin
-                || !matches!(self.preset, Preset::ReEngine)
-                || !install_root
-            {
-                return Err(
-                    "loose_lua: bundled re-engine titles with an install data root only".into(),
-                );
-            }
-        }
-        self.validate_saves(source)
+        let import_layout = self
+            .import_layout
+            .as_deref()
+            .map(|token| {
+                import_layout::resolve(
+                    token,
+                    source,
+                    self.preset,
+                    self.data.as_deref().unwrap_or_else(|| self.preset.data()),
+                )
+            })
+            .transpose()?;
+        self.validate_saves(source)?;
+        Ok(import_layout)
     }
 
     fn validate_saves(&self, source: TitleSource) -> Result<(), String> {
@@ -504,7 +520,12 @@ impl Document {
         Ok(())
     }
 
-    fn expand(&self, source: TitleSource, interner: &mut Interner) -> Title {
+    fn expand(
+        &self,
+        source: TitleSource,
+        interner: &mut Interner,
+        import_layout: Option<&'static ImportLayoutPolicy>,
+    ) -> Title {
         let exe = self.exe.as_deref().map(|exe| interner.intern(exe));
         let launch = match &self.launch {
             Some(Launch::InRoot { program }) => LaunchCapability::InRoot(interner.intern(program)),
@@ -611,10 +632,7 @@ impl Document {
             },
             tools,
             installers,
-            import_layout: match self.loose_lua {
-                Some(true) => Some(&import_layout::RE_ENGINE_LUA),
-                _ => None,
-            },
+            import_layout,
         }
     }
 
