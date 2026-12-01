@@ -4,6 +4,8 @@
 //! data, not a JSON language: the archive-root basename suffix and its
 //! Data-relative destination directory are fixed here.
 
+use std::collections::HashSet;
+
 use marduk_core::targets::{RelativePath, portable_name_conflict};
 
 use crate::features::layout::{LayoutError, LayoutMapping, MappedLayout};
@@ -89,6 +91,18 @@ impl ImportLayoutPolicy {
         if !changed {
             return Ok(layout);
         }
+        // The shared trie deliberately accepts an identical spelling, because
+        // archive admission already rejects exact raw duplicates. A route can
+        // still duplicate an untouched target exactly, which staging would
+        // only detect later; the mapper owns that collision.
+        let mut exact = HashSet::with_capacity(layout.files.len());
+        if layout
+            .files
+            .iter()
+            .any(|file| !exact.insert(file.target.as_str()))
+        {
+            return Err(LayoutError::InvalidPath);
+        }
         portable_name_conflict(
             layout
                 .files
@@ -121,3 +135,25 @@ pub(crate) static RE_ENGINE_LUA: ImportLayoutPolicy = ImportLayoutPolicy {
     label: LayoutMapping::ReframeworkLua,
     transform: Transform::RootSuffix(RE_LUA_RULES),
 };
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn mapped(entries: &[&str]) -> Result<MappedLayout, LayoutError> {
+        let entries: Vec<RelativePath> = entries
+            .iter()
+            .map(|entry| RelativePath::parse(entry).unwrap())
+            .collect();
+        let layout = crate::features::layout::map_layout(&entries)?;
+        RE_ENGINE_LUA.apply(&entries, layout)
+    }
+
+    #[test]
+    fn a_route_that_duplicates_an_exact_final_target_refuses() {
+        assert_eq!(
+            mapped(&["start.LUA", "reframework/autorun/start.LUA"]),
+            Err(LayoutError::InvalidPath)
+        );
+    }
+}
