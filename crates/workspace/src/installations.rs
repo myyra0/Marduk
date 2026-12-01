@@ -1590,18 +1590,33 @@ fn map_import(
         return Err(ImportError::UnsupportedInstaller);
     }
     use marduk_games::features::layout::LayoutError;
-    match title.map_import_layout(entries, data_root) {
-        Ok(layout) => {
-            let mut files = layout.files;
-            files.sort_by_key(|file| file.source);
-            Ok(ImportMapping {
-                label: layout.mapping.as_str().to_owned(),
-                targets: files.into_iter().map(|file| file.target).collect(),
-            })
-        }
-        Err(LayoutError::InvalidPath) => Err(ImportError::InvalidPath),
-        Err(LayoutError::UnsupportedInstaller) => Err(ImportError::UnsupportedInstaller),
+    let outcome = title
+        .behaviour()
+        .plan_import(&title.socket_meta(), entries, data_root)
+        .map_err(|error| match error {
+            LayoutError::InvalidPath => ImportError::InvalidPath,
+            LayoutError::UnsupportedInstaller => ImportError::UnsupportedInstaller,
+        })?;
+    let mut files = outcome.files;
+    files.sort_by_key(|file| file.source);
+    let targets: Vec<RelativePath> = files.into_iter().map(|file| file.target).collect();
+    if marduk_archive::installers::detect_fomod_marker(&targets)
+        .map_err(|_| ImportError::UnsupportedInstaller)?
+        .is_some()
+    {
+        return Err(ImportError::UnsupportedInstaller);
     }
+    marduk_core::targets::portable_name_conflict(
+        targets
+            .iter()
+            .enumerate()
+            .map(|(index, target)| (index, target.as_str(), false)),
+    )
+    .map_err(|_| ImportError::InvalidPath)?;
+    Ok(ImportMapping {
+        label: outcome.mapping.as_str().to_owned(),
+        targets,
+    })
 }
 
 pub(crate) fn reconciliation(report: ReconcileReport) -> Reconciliation {

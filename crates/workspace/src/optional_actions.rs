@@ -2,10 +2,31 @@
 
 use marduk_games::{
     ArchiveCapability, InstallerKind, PluginCapability, SaveCapability, ToolKind,
+    behaviour::{BehaviourBlocker, BehaviourDeployPlan, GameBehaviour, SocketMeta},
     features::bethesda::ArchiveFormat,
 };
 
 use crate::{Code, WireError};
+
+pub fn plan_deploy(
+    behaviour: &dyn GameBehaviour,
+    socket: &SocketMeta<'_>,
+) -> Result<BehaviourDeployPlan, WireError> {
+    behaviour
+        .plan_deploy(socket)
+        .map_err(|blocker| match blocker {
+            BehaviourBlocker::MissingTool(message)
+            | BehaviourBlocker::IncompleteCompanion(message) => {
+                WireError::with_message(Code::MissingPrerequisite, message)
+            }
+            BehaviourBlocker::UnsupportedVariant(message) => {
+                WireError::with_message(Code::UnsupportedTarget, message)
+            }
+            BehaviourBlocker::UnrecoverableDrift(message) => {
+                WireError::with_message(Code::RecoveryConflict, message)
+            }
+        })
+}
 
 pub fn plugins(capability: PluginCapability) -> Result<&'static str, WireError> {
     match capability {

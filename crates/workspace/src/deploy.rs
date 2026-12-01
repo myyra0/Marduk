@@ -361,6 +361,9 @@ impl Workspace {
         let requested =
             DeploymentSettings::parse(settings).ok_or_else(full_settings_unsupported)?;
         let game = self.game(&selected.game_key)?;
+        let behaviour_plan =
+            crate::optional_actions::plan_deploy(game.behaviour(), &game.socket_meta())?;
+        let _ = &behaviour_plan.warnings;
         let settings_paths = if requested == DeploymentSettings::Full {
             Some(self.selected_settings_paths(&selected, game)?)
         } else {
