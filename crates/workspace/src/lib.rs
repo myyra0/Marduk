@@ -709,26 +709,29 @@ impl Workspace {
         progress: impl FnMut(Progress),
     ) -> Envelope<Value> {
         let op = request.op;
-        let result = match request.op {
-            _ if !request.args.is_object() => Err(WireError::new(Code::InvalidRequest)),
-            Op::DeployApply => decode::<DeployApplyArgs>(request.args).and_then(|args| {
-                let plan = PlanId::try_from_u64(parse_id(&args.plan_id)?)
-                    .map_err(|_| WireError::new(Code::InvalidRequest))?;
-                json(self.deploy_apply_with_progress(plan, progress)?)
-            }),
-            Op::Restore => decode::<InstallationArgs>(request.args).and_then(|args| {
-                let installation = parse_id(&args.installation_id)?;
-                json(self.restore_with_progress(installation, progress)?)
-            }),
-            Op::FileMutationApply => {
-                decode::<FileMutationApplyRequest>(request.args).and_then(|args| {
-                    let mut feed = ProgressFeed::new(progress);
-                    json(
-                        self.file_mutation_apply(args, |event| feed.emit_with_counts(event, true))?,
-                    )
-                })
+        let result = if request.args.is_object() {
+            match request.op {
+                Op::DeployApply => decode::<DeployApplyArgs>(request.args).and_then(|args| {
+                    let plan = PlanId::try_from_u64(parse_id(&args.plan_id)?)
+                        .map_err(|_| WireError::new(Code::InvalidRequest))?;
+                    json(self.deploy_apply_with_progress(plan, progress)?)
+                }),
+                Op::Restore => decode::<InstallationArgs>(request.args).and_then(|args| {
+                    let installation = parse_id(&args.installation_id)?;
+                    json(self.restore_with_progress(installation, progress)?)
+                }),
+                Op::FileMutationApply => {
+                    decode::<FileMutationApplyRequest>(request.args).and_then(|args| {
+                        let mut feed = ProgressFeed::new(progress);
+                        json(self.file_mutation_apply(args, |event| {
+                            feed.emit_with_counts(event, true)
+                        })?)
+                    })
+                }
+                _ => Err(WireError::new(Code::InvalidRequest)),
             }
-            _ => Err(WireError::new(Code::InvalidRequest)),
+        } else {
+            Err(WireError::new(Code::InvalidRequest))
         };
         match result {
             Ok(result) => {

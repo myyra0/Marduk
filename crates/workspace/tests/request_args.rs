@@ -16,6 +16,18 @@ fn assert_code(envelope: Envelope<Value>, expected: Code) {
     }
 }
 
+fn session_log(fixture: &Fixture) -> String {
+    std::fs::read_to_string(fixture.app.join("logs").join("session.log")).unwrap()
+}
+
+fn assert_logged(fixture: &Fixture, expected: &str) {
+    let log = session_log(fixture);
+    assert!(
+        log.lines().any(|line| line == expected),
+        "session log is missing {expected:?}:\n{log}"
+    );
+}
+
 #[test]
 fn workspace_refuses_array_args_for_status() {
     let mut fixture = Fixture::new();
@@ -25,6 +37,7 @@ fn workspace_refuses_array_args_for_status() {
             .dispatch(Request::new(Op::Status, json!([]))),
         Code::InvalidRequest,
     );
+    assert_logged(&fixture, "status InvalidRequest");
     expect_ok(fixture.workspace.dispatch(Request::status()));
 }
 
@@ -144,6 +157,7 @@ fn workspace_refuses_positional_streaming_restore_args() {
         Code::InvalidRequest,
     );
     assert!(progress.is_empty(), "refused request emitted progress");
+    assert_logged(&fixture, "restore InvalidRequest");
 
     let mut object_progress: Vec<Progress> = Vec::new();
     assert_code(
