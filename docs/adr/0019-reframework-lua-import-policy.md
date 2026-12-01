@@ -45,7 +45,11 @@ copied into callers.
 
 The transform is generic only in the sense that the same rule applies to every opted-in title; the other eight RE
 titles keep the generic layout until their own evidence is reviewed, and the Unity/BepInEx, Unreal, FromSoftware,
-Larian and local-strategy families are untouched. Wrapper selection, proxies and native plugins, PAK and metadata
+Larian and local-strategy families are untouched — their owning evidence is
+[P23](../research/p23-fromsoftware-catalogue.md), [P24](../research/p24-unity-catalogue.md),
+[P25](../research/p25-unreal-catalogue.md), [Larian](../research/game-family-larian.md) and the
+[M2 local-archive contract](../contracts/m2-local-archives.md).
+Wrapper selection, proxies and native plugins, PAK and metadata
 routing or ordering, RT/TEX conversion, invalidation, quest routing, loader provisioning and readiness, saves and
 user configuration stay unwired. `PluginCapability::None` remains correct because an autorun script is not a
 managed plugin list. Unresolved RE effects stay tracked by [D-03](../backlog-deferred.md#deferred-features), not a
@@ -78,5 +82,7 @@ destination itself is wrong for a title, users can refuse the preview and no gam
   compatible. Autorun pickup depends on the user's loader configuration.
 - The transform is review-time only. It does not convert packages already published, and deployment or recovery
   never repeats the family policy.
-- Windows/NTFS, native Proton and real game-build behaviour are unverified; see the
+- An explicit Reinstall whose destinations changed is reasoned from code, not witnessed; the recorded witness only
+  reinstalls identical bytes.
+- Windows/NTFS physical deployment and restore, native Proton and real game-build behaviour are unverified; see the
   [results](../research/reframework-lua-import-results.md#platform-gaps).

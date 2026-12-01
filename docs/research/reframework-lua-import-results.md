@@ -59,7 +59,7 @@ test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; fini
 
 ## Matrix rows outside the ignored suite
 
-The workspace run also covers the two non-workspace rows:
+The rest of the matrix covers the two rows outside the ignored suite:
 
 - `crates/games/src/titles/catalogue_tests.rs`: `loose_lua_opt_in_is_bundled_and_install_root_only`,
   `bundled_loose_lua_opt_in_routes_archive_root_scripts`, `lua_routing_refuses_conflicting_claims`,
@@ -87,23 +87,32 @@ Rise `c18d9f9638141bdf52b150596c81b9cbd2c3973bf3c1f80b7d8845264a9f335b`, Wilds
 
 ## Platform gaps
 
-- **Windows/NTFS: not run.** The VM lane is documented and the VM was started, but the synced tree does not
-  compile on Windows at this commit. `cargo test --locked -p marduk-workspace --test family_policy_wiring --
-  --ignored --test-threads=1` (scheduled task as `admin`, `TEMP=C:\marduk-temp` on NTFS) failed during
-  `cargo build` with exit 101:
+- **Windows/NTFS: 4 of 5 witnesses passed.** The compile failure was a missing re-export of
+  `probe_installation_move` at `crates/platform/src/windows.rs:3311`, introduced by `3c3e439` and fixed at
+  `0549a6a`. `HEAD` was synced to the `win10-ltsc` VM (Windows 10 10.0.19044, checkout `C:\marduk`, temp
+  `C:\marduk-temp` on NTFS) and the suite ran through a scheduled task as `admin`:
 
   ```
-  error[E0425]: cannot find function `probe_installation_move` in module `native`
-     --> crates\platform\src\lib.rs:379:13
-  note: function `crate::windows::root::probe_installation_move` exists but is inaccessible
-     --> crates\platform\src\windows.rs:401:5
-  error: could not compile `marduk-platform` (lib) due to 1 previous error
+  cargo test --locked -p marduk-workspace --test family_policy_wiring -- --ignored --test-threads=1
   ```
 
-  `crates/platform/src/windows.rs:3311` re-exports the `root` items without `probe_installation_move`. The defect
-  predates this packet: `3c3e439` introduced it and is an ancestor of the baseline `e3e3a8b`. The Windows CI
-  matrix is GitHub Actions only and needs a push, which this packet does not do. No Windows result is claimed;
-  this witness, the Linux-only physical case and native NTFS behaviour remain `not run`.
+  ```
+  Finished `test` profile [unoptimized + debuginfo] target(s) in 30.26s
+  Running tests\family_policy_wiring.rs (...)
+  running 4 tests
+  test declared_lua_policy_changes_prepared_targets ... ok
+  test lua_mapping_conflicts_refuse_before_publication ... ok
+  test lua_routing_does_not_infer_a_package_root ... ok
+  test mapped_lua_reinstall_binds_exact_source ... ok
+  test result: ok. 4 passed; 0 failed; 0 ignored; ... finished in 1.84s
+  ```
+
+  The fifth case, `routed_lua_deploys_as_a_profile_winner_and_restores`, is `cfg(target_os = "linux")` and does
+  not compile on Windows, so 4 of the 5 ran there. Still `not run`: the GitHub Actions Windows CI matrix (it
+  needs a push, which this packet does not do), the Linux-only physical fixture, and any game, loader or script
+  execution. No Windows physical-deployment or support result is claimed; the four passing cases exercise the
+  review-time transform, conflict refusal and reinstall binding against NTFS paths, not a physical deployment into
+  a game install, a restore or a loader launch.
 - **Runtime: not run.** No game, REFramework loader, Proton prefix or script interpreter executed. Placement does
   not prove that a user's loader picks the script up; restore was exercised as file bytes only.
 
