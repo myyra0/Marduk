@@ -103,19 +103,15 @@ impl ReconfigureDestinationArgs {
             | Self::Relocate {
                 game_dir,
                 selection_id,
-            } => (game_dir, selection_id),
+            } => (game_dir.as_deref(), selection_id.as_deref()),
             Self::Replace { selection_id } => {
                 return Ok(Selection::Desktop(SelectionId::parse(selection_id)?));
             }
         };
-        match (game_dir, selection_id) {
-            (Some(path), None) if !path.is_empty() => Ok(Selection::CliPath(PathBuf::from(path))),
-            // A rebind names an existing installation, so its handle is bound by
-            // a picker. A relocation target does not exist yet, so its handle
-            // names one absent path and binds no identity.
-            (None, Some(id)) => Ok(Selection::Desktop(SelectionId::parse(id)?)),
-            _ => Err(WireError::new(Code::InvalidRequest)),
-        }
+        // A rebind names an existing installation, so its handle is bound by a
+        // picker. A relocation target does not exist yet, so its handle names
+        // one absent path and binds no identity.
+        selection::from_arguments(game_dir, selection_id)
     }
 }
 

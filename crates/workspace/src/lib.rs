@@ -91,7 +91,7 @@ pub use selected_definitions::{
     DefinitionChangeReview, DefinitionInput, DefinitionPin, DefinitionStatus,
 };
 pub use selection::{Purpose, Selection, SelectionId};
-use selection::{SelectionStore, Source};
+use selection::{SelectionStore, Source, from_arguments};
 pub use settings::{
     GroupAdoptionDecision, GroupIniEdit, GroupSettingsChange, GroupSettingsPreview, SortDiagnostic,
     SortProposal, SortRow, SortRule,
@@ -1076,22 +1076,14 @@ impl SetupArgs {
             Some(path) => Some(PathBuf::from(path)),
             None => None,
         };
-        match (&self.game_dir, &self.selection_id) {
-            (Some(path), None) if !path.is_empty() => Ok((
-                Selection::CliPath(PathBuf::from(path)),
-                steam_library,
-                self.game_key.clone(),
-            )),
-            // The desktop route carries its reviewed game key on the one-use
-            // handle. An explicit key is accepted only to check the caller's
-            // selected title against that handle; setup refuses a mismatch.
-            (None, Some(id)) if steam_library.is_none() => Ok((
-                Selection::Desktop(SelectionId::parse(id)?),
-                None,
-                self.game_key.clone(),
-            )),
-            _ => Err(WireError::new(Code::InvalidRequest)),
+        let selection = from_arguments(self.game_dir.as_deref(), self.selection_id.as_deref())?;
+        // The desktop route carries its reviewed game key on the one-use handle
+        // and refuses a library. An explicit key is accepted only to check the
+        // caller's selected title against that handle; setup refuses a mismatch.
+        if matches!(selection, Selection::Desktop(_)) && steam_library.is_some() {
+            return Err(WireError::new(Code::InvalidRequest));
         }
+        Ok((selection, steam_library, self.game_key.clone()))
     }
 }
 
@@ -1126,11 +1118,7 @@ struct ImportPreviewArgs {
 
 impl ImportPreviewArgs {
     fn selection(&self) -> Result<Selection, WireError> {
-        match (&self.archive, &self.selection_id) {
-            (Some(path), None) if !path.is_empty() => Ok(Selection::CliPath(PathBuf::from(path))),
-            (None, Some(id)) => Ok(Selection::Desktop(SelectionId::parse(id)?)),
-            _ => Err(WireError::new(Code::InvalidRequest)),
-        }
+        from_arguments(self.archive.as_deref(), self.selection_id.as_deref())
     }
 }
 
@@ -1170,11 +1158,7 @@ struct ReinstallPreviewArgs {
 
 impl ReinstallPreviewArgs {
     fn selection(&self) -> Result<Selection, WireError> {
-        match (&self.archive, &self.selection_id) {
-            (Some(path), None) if !path.is_empty() => Ok(Selection::CliPath(PathBuf::from(path))),
-            (None, Some(id)) => Ok(Selection::Desktop(SelectionId::parse(id)?)),
-            _ => Err(WireError::new(Code::InvalidRequest)),
-        }
+        from_arguments(self.archive.as_deref(), self.selection_id.as_deref())
     }
 }
 
@@ -1572,6 +1556,57 @@ mod tests {
             modes.managed.as_deref(),
             modes.primary_launch,
         )
+    }
+
+    #[test]
+    fn setup_arguments_keep_their_library_rules() {
+        let setup =
+            |game_dir: Option<&str>, selection_id: Option<&str>, steam_library: Option<&str>| {
+                SetupArgs {
+                    game_dir: game_dir.map(str::to_owned),
+                    selection_id: selection_id.map(str::to_owned),
+                    steam_library: steam_library.map(str::to_owned),
+                    game_key: Some("morrowind".to_owned()),
+                }
+                .selection()
+            };
+
+        let (selection, library, game_key) =
+            setup(Some("/games/morrowind"), None, Some("/steam")).unwrap();
+        assert_eq!(
+            selection,
+            Selection::CliPath(PathBuf::from("/games/morrowind"))
+        );
+        assert_eq!(library, Some(PathBuf::from("/steam")));
+        assert_eq!(game_key.as_deref(), Some("morrowind"));
+
+        let (selection, library, game_key) = setup(Some("/games/morrowind"), None, None).unwrap();
+        assert_eq!(
+            selection,
+            Selection::CliPath(PathBuf::from("/games/morrowind"))
+        );
+        assert_eq!(library, None);
+        assert_eq!(game_key.as_deref(), Some("morrowind"));
+
+        let (selection, library, game_key) = setup(None, Some("5"), None).unwrap();
+        assert_eq!(
+            selection,
+            Selection::Desktop(SelectionId::parse("5").unwrap())
+        );
+        assert_eq!(library, None);
+        assert_eq!(game_key.as_deref(), Some("morrowind"));
+
+        for (game_dir, selection_id, steam_library) in [
+            (None, Some("5"), Some("/steam")),
+            (Some("/games/morrowind"), None, Some("")),
+            (None, None, None),
+        ] {
+            assert_eq!(
+                setup(game_dir, selection_id, steam_library).unwrap_err(),
+                WireError::new(Code::InvalidRequest),
+                "{game_dir:?} {selection_id:?} {steam_library:?}"
+            );
+        }
     }
 
     #[test]

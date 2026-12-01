@@ -64,11 +64,7 @@ struct OpenArgs {
 
 impl OpenArgs {
     fn selection(&self) -> Result<crate::Selection, WireError> {
-        match (&self.archive, &self.selection_id) {
-            (Some(path), None) if !path.is_empty() => Ok(crate::Selection::CliPath(path.into())),
-            (None, Some(id)) => Ok(crate::Selection::Desktop(SelectionId::parse(id)?)),
-            _ => Err(WireError::new(Code::InvalidRequest)),
-        }
+        crate::selection::from_arguments(self.archive.as_deref(), self.selection_id.as_deref())
     }
 }
 

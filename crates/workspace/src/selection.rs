@@ -71,6 +71,20 @@ pub enum Selection {
     Desktop(SelectionId),
 }
 
+/// Applies the argument rule every operation that accepts a CLI path or a
+/// desktop handle shares: exactly one form is named, and a path must be
+/// non-empty. Callers keep their own extra rules on top.
+pub(crate) fn from_arguments(
+    game_dir: Option<&str>,
+    selection_id: Option<&str>,
+) -> Result<Selection, WireError> {
+    match (game_dir, selection_id) {
+        (Some(path), None) if !path.is_empty() => Ok(Selection::CliPath(path.into())),
+        (None, Some(id)) => Ok(Selection::Desktop(SelectionId::parse(id)?)),
+        _ => Err(WireError::new(Code::InvalidRequest)),
+    }
+}
+
 /// A picked installation plus the identity pair verified when it was picked.
 #[derive(Debug)]
 pub(crate) struct PickedInstallation {
@@ -278,6 +292,31 @@ mod tests {
         );
         // Consumed even by the refused attempt, so it cannot be replayed.
         assert!(store.take(id, Purpose::Archive).is_err());
+    }
+
+    #[test]
+    fn from_arguments_accepts_exactly_one_form() {
+        assert_eq!(
+            from_arguments(Some("/games/morrowind"), None).unwrap(),
+            Selection::CliPath(PathBuf::from("/games/morrowind"))
+        );
+        assert_eq!(
+            from_arguments(None, Some("5")).unwrap(),
+            Selection::Desktop(SelectionId::parse("5").unwrap())
+        );
+        for (game_dir, selection_id) in [
+            (None, None),
+            (Some(""), None),
+            (None, Some("")),
+            (Some("/games/morrowind"), Some("5")),
+            (Some(""), Some("5")),
+        ] {
+            assert_eq!(
+                from_arguments(game_dir, selection_id).unwrap_err(),
+                WireError::new(Code::InvalidRequest),
+                "{game_dir:?} {selection_id:?}"
+            );
+        }
     }
 
     #[test]
