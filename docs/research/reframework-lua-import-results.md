@@ -1,7 +1,8 @@
 # REFramework Lua import — implementation results
 
-Runtime and fixture evidence for the [family policy plan](../superpowers/plans/2026-12-01-family-policy-wiring.md) at
-`9384ec5` (product base `e3e3a8b`). The policy and its scope are decided in
+Runtime and fixture evidence for the [family policy plan](../superpowers/plans/2026-12-01-family-policy-wiring.md).
+The Linux and desktop runs are at `9384ec5`; the Windows VM run is at `0549a6a` (product base `e3e3a8b`).
+The policy and its scope are decided in
 [ADR 0019](../adr/0019-reframework-lua-import-policy.md); this file records what was actually run.
 
 ## Environment
