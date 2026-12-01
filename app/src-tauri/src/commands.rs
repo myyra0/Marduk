@@ -34,6 +34,23 @@ use tauri::ipc::Channel;
 use tauri::{AppHandle, Manager, State};
 use tauri_plugin_dialog::{DialogExt, FilePath};
 
+/// Decode one desktop argument payload into its request type. A serde failure
+/// is the client's `InvalidRequest`; it is never a storage fault.
+fn decode_args<T: DeserializeOwned>(value: serde_json::Value) -> Result<T, WireError> {
+    serde_json::from_value(value).map_err(|_| WireError::new(Code::InvalidRequest))
+}
+
+/// Decode or answer the command with the refusal envelope. `?` cannot be used:
+/// the command returns `Envelope<T>`, which is not a `Try` type.
+macro_rules! decode_args {
+    ($ty:ty, $value:expr) => {
+        match decode_args::<$ty>($value) {
+            Ok(args) => args,
+            Err(error) => return Envelope::error(error),
+        }
+    };
+}
+
 /// Shared desktop state. The catalog root is resolved once by
 /// `marduk_workspace::app_data_root()`; no client input can change it.
 pub struct DesktopState {
@@ -256,14 +273,7 @@ pub fn game_reconfigure_preview(
     state: State<'_, DesktopState>,
 ) -> Envelope<ReconfigurePreview> {
     // The desktop wire carries handles only; raw path spellings stay on the CLI.
-    let destination = match serde_json::from_value::<ReconfigureDestinationDto>(destination) {
-        Ok(destination) => destination,
-        Err(_) => return Envelope::error(WireError::new(Code::InvalidRequest)),
-    };
-    let destination = match serde_json::to_value(destination) {
-        Ok(destination) => destination,
-        Err(_) => return Envelope::error(WireError::new(Code::InvalidRequest)),
-    };
+    let destination = decode_args!(ReconfigureDestinationDto, destination);
     state.dispatch(Request::game_reconfigure_preview(
         &installation_id,
         &at,
@@ -319,6 +329,28 @@ mod reconfigure_destination_tests {
             .is_err(),
             "a raw path field must be refused"
         );
+    }
+}
+
+#[cfg(test)]
+mod decode_args_tests {
+    use super::*;
+
+    #[test]
+    fn a_malformed_command_payload_is_invalid_request() {
+        let args = decode_args::<FileIndexRequest>(serde_json::json!({
+            "installationId": "3",
+            "profileId": "4",
+        }))
+        .expect("a complete payload decodes");
+        assert_eq!(args.installation_id, "3");
+
+        let error = decode_args::<FileIndexRequest>(serde_json::json!({
+            "installationId": 3,
+            "profileId": "4",
+        }))
+        .expect_err("a wrong field type must be refused");
+        assert_eq!(error.code, Code::InvalidRequest);
     }
 }
 
@@ -454,13 +486,13 @@ pub fn group_preview(
     change: serde_json::Value,
     state: State<'_, DesktopState>,
 ) -> Envelope<GroupPreview> {
-    let args = match serde_json::from_value::<GroupPreviewRequest>(serde_json::json!({
-        "installationId": installation_id,
-        "change": change,
-    })) {
-        Ok(args) => args,
-        Err(_) => return Envelope::error(WireError::new(Code::InvalidRequest)),
-    };
+    let args = decode_args!(
+        GroupPreviewRequest,
+        serde_json::json!({
+            "installationId": installation_id,
+            "change": change,
+        })
+    );
     state.dispatch(Request::group_preview(&args))
 }
 
@@ -470,13 +502,13 @@ pub fn group_apply(
     plan_id: String,
     state: State<'_, DesktopState>,
 ) -> Envelope<GroupPublished> {
-    let args = match serde_json::from_value::<GroupApplyRequest>(serde_json::json!({
-        "installationId": installation_id,
-        "planId": plan_id,
-    })) {
-        Ok(args) => args,
-        Err(_) => return Envelope::error(WireError::new(Code::InvalidRequest)),
-    };
+    let args = decode_args!(
+        GroupApplyRequest,
+        serde_json::json!({
+            "installationId": installation_id,
+            "planId": plan_id,
+        })
+    );
     state.dispatch(Request::group_apply(&args))
 }
 
@@ -486,13 +518,13 @@ pub fn profile_transfer_preview(
     transfer: serde_json::Value,
     state: State<'_, DesktopState>,
 ) -> Envelope<ProfileTransferPreview> {
-    let args = match serde_json::from_value::<ProfileTransferPreviewRequest>(serde_json::json!({
-        "installationId": installation_id,
-        "transfer": transfer,
-    })) {
-        Ok(args) => args,
-        Err(_) => return Envelope::error(WireError::new(Code::InvalidRequest)),
-    };
+    let args = decode_args!(
+        ProfileTransferPreviewRequest,
+        serde_json::json!({
+            "installationId": installation_id,
+            "transfer": transfer,
+        })
+    );
     state.dispatch(Request::profile_transfer_preview(&args))
 }
 
@@ -502,13 +534,13 @@ pub fn profile_transfer_apply(
     action: serde_json::Value,
     state: State<'_, DesktopState>,
 ) -> Envelope<ProfileTransferOutcome> {
-    let args = match serde_json::from_value::<ProfileTransferApplyRequest>(serde_json::json!({
-        "installationId": installation_id,
-        "action": action,
-    })) {
-        Ok(args) => args,
-        Err(_) => return Envelope::error(WireError::new(Code::InvalidRequest)),
-    };
+    let args = decode_args!(
+        ProfileTransferApplyRequest,
+        serde_json::json!({
+            "installationId": installation_id,
+            "action": action,
+        })
+    );
     state.dispatch(Request::profile_transfer_apply(&args))
 }
 
@@ -543,13 +575,13 @@ pub fn file_index(
     profile_id: String,
     state: State<'_, DesktopState>,
 ) -> Envelope<FileIndexView> {
-    let args = match serde_json::from_value::<FileIndexRequest>(serde_json::json!({
-        "installationId": installation_id,
-        "profileId": profile_id,
-    })) {
-        Ok(args) => args,
-        Err(_) => return Envelope::error(WireError::new(Code::InvalidRequest)),
-    };
+    let args = decode_args!(
+        FileIndexRequest,
+        serde_json::json!({
+            "installationId": installation_id,
+            "profileId": profile_id,
+        })
+    );
     state.dispatch(Request::file_index(&args))
 }
 
@@ -558,10 +590,7 @@ pub fn file_map_export(
     scope: serde_json::Value,
     state: State<'_, DesktopState>,
 ) -> Envelope<FileMapExport> {
-    let args = match serde_json::from_value::<FileMapExportRequest>(serde_json::json!({ "scope": scope })) {
-        Ok(args) => args,
-        Err(_) => return Envelope::error(WireError::new(Code::InvalidRequest)),
-    };
+    let args = decode_args!(FileMapExportRequest, serde_json::json!({ "scope": scope }));
     state.dispatch(Request::file_map_export(&args))
 }
 
@@ -572,14 +601,14 @@ pub fn file_preview(
     origin: serde_json::Value,
     state: State<'_, DesktopState>,
 ) -> Envelope<FilePreview> {
-    let args = match serde_json::from_value::<FilePreviewRequest>(serde_json::json!({
-        "scope": scope,
-        "generation": generation,
-        "origin": origin,
-    })) {
-        Ok(args) => args,
-        Err(_) => return Envelope::error(WireError::new(Code::InvalidRequest)),
-    };
+    let args = decode_args!(
+        FilePreviewRequest,
+        serde_json::json!({
+            "scope": scope,
+            "generation": generation,
+            "origin": origin,
+        })
+    );
     state.dispatch(Request::file_preview(&args))
 }
 
@@ -589,13 +618,13 @@ pub fn file_mutation_preview(
     changes: Vec<serde_json::Value>,
     state: State<'_, DesktopState>,
 ) -> Envelope<FileMutationPreview> {
-    let args = match serde_json::from_value::<FileMutationPreviewRequest>(serde_json::json!({
-        "scope": scope,
-        "changes": changes,
-    })) {
-        Ok(args) => args,
-        Err(_) => return Envelope::error(WireError::new(Code::InvalidRequest)),
-    };
+    let args = decode_args!(
+        FileMutationPreviewRequest,
+        serde_json::json!({
+            "scope": scope,
+            "changes": changes,
+        })
+    );
     state.dispatch(Request::file_mutation_preview(&args))
 }
 
@@ -605,13 +634,13 @@ pub fn file_mutation_apply(
     plan_id: String,
     state: State<'_, DesktopState>,
 ) -> Envelope<FileMutationApplied> {
-    let args = match serde_json::from_value::<FileMutationApplyRequest>(serde_json::json!({
-        "installationId": installation_id,
-        "planId": plan_id,
-    })) {
-        Ok(args) => args,
-        Err(_) => return Envelope::error(WireError::new(Code::InvalidRequest)),
-    };
+    let args = decode_args!(
+        FileMutationApplyRequest,
+        serde_json::json!({
+            "installationId": installation_id,
+            "planId": plan_id,
+        })
+    );
     state.dispatch(Request::file_mutation_apply(&args))
 }
 
@@ -874,10 +903,7 @@ pub fn save_locations(
     scope: serde_json::Value,
     state: State<'_, DesktopState>,
 ) -> Envelope<SaveLocationsView> {
-    let scope = match serde_json::from_value::<SaveScope>(scope) {
-        Ok(scope) => scope,
-        Err(_) => return Envelope::error(WireError::new(Code::InvalidRequest)),
-    };
+    let scope = decode_args!(SaveScope, scope);
     state.dispatch(Request::save_locations(&scope))
 }
 
@@ -887,13 +913,13 @@ pub fn save_entries(
     location: String,
     state: State<'_, DesktopState>,
 ) -> Envelope<SaveEntriesView> {
-    let args = match serde_json::from_value::<SaveEntriesRequest>(serde_json::json!({
-        "scope": scope,
-        "location": location,
-    })) {
-        Ok(args) => args,
-        Err(_) => return Envelope::error(WireError::new(Code::InvalidRequest)),
-    };
+    let args = decode_args!(
+        SaveEntriesRequest,
+        serde_json::json!({
+            "scope": scope,
+            "location": location,
+        })
+    );
     state.dispatch(Request::save_entries(&args))
 }
 
@@ -903,13 +929,13 @@ pub fn save_change_preview(
     changes: Vec<serde_json::Value>,
     state: State<'_, DesktopState>,
 ) -> Envelope<SaveChangePreview> {
-    let args = match serde_json::from_value::<SaveChangePreviewRequest>(serde_json::json!({
-        "scope": scope,
-        "changes": changes,
-    })) {
-        Ok(args) => args,
-        Err(_) => return Envelope::error(WireError::new(Code::InvalidRequest)),
-    };
+    let args = decode_args!(
+        SaveChangePreviewRequest,
+        serde_json::json!({
+            "scope": scope,
+            "changes": changes,
+        })
+    );
     state.dispatch(Request::save_change_preview(&args))
 }
 
@@ -919,13 +945,13 @@ pub fn save_change_apply(
     plan_id: String,
     state: State<'_, DesktopState>,
 ) -> Envelope<SaveChangeApplied> {
-    let args = match serde_json::from_value::<SaveChangeApplyRequest>(serde_json::json!({
-        "installationId": installation_id,
-        "planId": plan_id,
-    })) {
-        Ok(args) => args,
-        Err(_) => return Envelope::error(WireError::new(Code::InvalidRequest)),
-    };
+    let args = decode_args!(
+        SaveChangeApplyRequest,
+        serde_json::json!({
+            "installationId": installation_id,
+            "planId": plan_id,
+        })
+    );
     state.dispatch(Request::save_change_apply(&args))
 }
 

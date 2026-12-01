@@ -10,8 +10,8 @@ use serde_json::{Value, json};
 use crate::{
     FileIndexRequest, FileMapExportRequest, FileMutationApplyRequest, FileMutationPreviewRequest,
     FilePreviewRequest, GroupApplyRequest, GroupPreviewRequest, Op, OutputConflictChoice,
-    ProfileTransferApplyRequest, ProfileTransferPreviewRequest, Request, SaveChangeApplyRequest,
-    SaveChangePreviewRequest, SaveEntriesRequest, SaveScope,
+    ProfileTransferApplyRequest, ProfileTransferPreviewRequest, ReconfigureDestinationDto, Request,
+    SaveChangeApplyRequest, SaveChangePreviewRequest, SaveEntriesRequest, SaveScope,
 };
 
 impl Request {
@@ -82,9 +82,13 @@ impl Request {
         }
     }
 
-    /// Review a configuration-only rebind or a relocation. `destination` uses
-    /// the shared `{kind, gameDir | selectionId}` shape.
-    pub fn game_reconfigure_preview(installation_id: &str, at: &str, destination: Value) -> Self {
+    /// Review a configuration-only rebind or a relocation. `destination` is the
+    /// desktop handle shape; raw path spellings stay on the CLI.
+    pub fn game_reconfigure_preview(
+        installation_id: &str,
+        at: &str,
+        destination: ReconfigureDestinationDto,
+    ) -> Self {
         Self {
             op: Op::GameReconfigurePreview,
             args: json!({
