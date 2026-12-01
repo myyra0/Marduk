@@ -42,7 +42,7 @@ Editor and compiler feedback now comes from the generated files: a field the sch
 
 **Residual.** `ExternalLaunchReview.encoding` is generated as `string`, not `'utf8' | 'unixHex' | 'windowsUtf16Hex'`, because the Rust field is `&'static str`. The parser still applies the closed token list through `x-marduk-parser = "oneOf:NATIVE_ENCODINGS"`. Replacing the field with a Rust enum keeps the wire vocabulary identical and is the clean follow-up; the value is currently chosen inline by platform code at each call site.
 
-**Ruling.** An explicit `null` for `WireError.message` or `.detail` is accepted as absent rather than refused. Rust omits absent fields, so the case is unreachable on the wire; refusing it would make the generated parser reject its own schema sample.
+**Ruling.** An explicit `null` for `WireError.message` or `.detail` is accepted as absent rather than refused. The schema permits `null` for both, and Rust omits absent fields, so the case is unreachable on the wire. The fixture test "treats null error detail and message as absent" pins the behaviour.
 
 Generated arrays carry the Rust enum's declaration order, and `SAVE_STORES` has an order-sensitive UI consumer (the saves-screen option list), so reordering that Rust enum is a visible client change. Several of the client-only arrays have no alias at all.
 
