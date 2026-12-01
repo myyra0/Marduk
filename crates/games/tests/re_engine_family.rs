@@ -97,8 +97,8 @@ fn classifies_roles_below_the_selected_package_root() {
             Some(("reframework/plugins/local.dll", Framework)),
         ),
         (
-            "start.LUA",
-            Some(("reframework/autorun/start.LUA", Framework)),
+            "Start.LuA",
+            Some(("reframework/autorun/Start.lua", Framework)),
         ),
         ("DINPUT8.dll", Some(("dinput8.dll", Proxy))),
         ("Body.PAK", Some(("pak_mods/Body.pak", FrameworkPak))),

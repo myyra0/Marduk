@@ -21,12 +21,11 @@ const RISE: Title = ("monster_hunter_rise", 1446780, "MonsterHunterRise.exe");
 const WILDS: Title = ("monster_hunter_wilds", 2246340, "MonsterHunterWilds.exe");
 const PRAGMATA: Title = ("pragmata", 3357650, "PRAGMATA.exe");
 const REQUIEM: Title = ("resident_evil_requiem", 3764200, "re9.exe");
-const RE4: Title = ("resident_evil_4", 2050650, "re4.exe");
 const DUNGEON_SIEGE: Title = ("dungeonsiege1", 39190, "DungeonSiege.exe");
 
 const EXE_BYTES: &[u8] = b"MZ fixture";
 const START: &str = "start.LUA";
-const AUTORUN: &str = "reframework/autorun/start.LUA";
+const AUTORUN: &str = "reframework/autorun/start.lua";
 const README: &str = "README.txt";
 const SCRIPT_BYTES: &[u8] = b"script\n";
 const README_BYTES: &[u8] = b"readme\n";
@@ -190,7 +189,6 @@ fn declared_lua_policy_changes_prepared_targets() {
     let mut actual_layouts = Vec::new();
     let mut expected_layouts = Vec::new();
     for (title, mapping, target) in [
-        (RE4, "none", START),
         (DUNGEON_SIEGE, "none", START),
         (RISE, LUA_MAPPING, AUTORUN),
         (WILDS, LUA_MAPPING, AUTORUN),
@@ -208,7 +206,7 @@ fn declared_lua_policy_changes_prepared_targets() {
 
         let actual = prepared_layout(&prepared);
         let expected = layout(mapping, &[target, README]);
-        // Report all six layouts, but publish only a Prepared that matches review.
+        // Report all five layouts, but publish only a Prepared that matches review.
         if actual == expected {
             let applied = fixture.apply(&prepared);
             assert_eq!(applied["members"].as_array().unwrap().len(), 1);
@@ -238,6 +236,24 @@ fn lua_routing_does_not_infer_a_package_root() {
             "none",
             "reframework/autorun/start.lua",
             &b"explicit\n"[..],
+        ),
+        (
+            "Download/Start.LUA",
+            "none",
+            "Download/Start.LUA",
+            &b"wrapped mixed case\n"[..],
+        ),
+        (
+            "Data/Start.LUA",
+            "data",
+            "Start.LUA",
+            &b"data mixed case\n"[..],
+        ),
+        (
+            "reframework/autorun/Start.LUA",
+            "none",
+            "reframework/autorun/Start.LUA",
+            &b"explicit mixed case\n"[..],
         ),
         (
             "natives/foo.dll",
@@ -282,9 +298,41 @@ fn lua_routing_does_not_infer_a_package_root() {
 
 #[test]
 #[ignore = "requires native staging: TMPDIR=/dev/shm on Linux or a qualified NTFS temp volume on Windows"]
+fn archive_lua_case_aliases_refuse_before_mapping() {
+    let shared = tempfile::tempdir().unwrap();
+    let archive = shared.path().join("aliases.zip");
+    put(
+        &archive,
+        &zip(&[(START, b"first\n"), ("start.lua", b"second\n")]),
+    );
+
+    for title in [RISE, DUNGEON_SIEGE] {
+        let mut fixture = Fixture::new(title);
+        let initial = fixture.setup["profile"].clone();
+        let seed = fixture.archive("seed.zip", &[(README, README_BYTES)]);
+        let prepared = expect_ok(fixture.preview(&seed, &initial, "Existing member"));
+        let before = fixture.apply(&prepared);
+        let payload = fixture.payload(&before["members"][0]);
+        let mods = fixture.app.join("mods");
+        let published = entries(&mods);
+
+        let result = fixture.preview(&archive, &before, "Source aliases");
+        let error = support::expect_error(result);
+        expect_code(&error, "ConflictingNames");
+        assert_eq!(error["detail"], json!({ "first": 0, "second": 1 }));
+        assert_eq!(fixture.profile(), before);
+        assert_eq!(entries(&mods), published);
+        assert_eq!(entries(&payload), [OsString::from(README)]);
+        assert_eq!(read(&payload.join(README)), README_BYTES);
+        fixture.assert_pristine_game(title.2);
+    }
+}
+
+#[test]
+#[ignore = "requires native staging: TMPDIR=/dev/shm on Linux or a qualified NTFS temp volume on Windows"]
 fn lua_mapping_conflicts_refuse_before_publication() {
     let mut fixture = Fixture::new(RISE);
-    let mut generic = Fixture::new(RE4);
+    let mut generic = Fixture::new(DUNGEON_SIEGE);
     let generic_profile = generic.setup["profile"].clone();
     let seed = fixture.archive("seed.zip", &[("keep.txt", b"already published\n")]);
     let initial = fixture.setup["profile"].clone();
@@ -299,6 +347,8 @@ fn lua_mapping_conflicts_refuse_before_publication() {
         "reframework/autorun",
         "reframework",
         "REFramework/plugins/keep.dll",
+        "reframework/autorun/start.LUA",
+        AUTORUN,
     ];
     let mut refusals = Vec::new();
     for (index, path) in claims.into_iter().enumerate() {

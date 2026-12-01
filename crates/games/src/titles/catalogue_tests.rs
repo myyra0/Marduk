@@ -52,7 +52,8 @@ fn fixture(preset: &str) -> Value {
 }
 
 fn accepted(document: &Value) -> crate::Title {
-    load_catalogue(&[("daffy.json", &document.to_string())]).unwrap()[0]
+    let filename = format!("{}.json", document["id"].as_str().unwrap());
+    load_catalogue(&[(&filename, &document.to_string())]).unwrap()[0]
 }
 
 #[test]
@@ -377,12 +378,15 @@ fn user_directory_reports_bad_files_keeps_good_ones_and_reuses_interned_data() {
     );
 }
 
-fn routed(loose_lua: Option<bool>, entries: &[&str]) -> (String, Vec<String>) {
+fn re_import_document() -> Value {
     let mut document = fixture("re-engine@1");
-    if let Some(value) = loose_lua {
-        document["loose_lua"] = json!(value);
-    }
-    let title = accepted(&document);
+    document["id"] = json!("daffy_re");
+    document["exe"] = json!("ReFixture.exe");
+    document["import_layout"] = json!("reframework_lua");
+    document
+}
+
+fn routed(title: &crate::Title, entries: &[&str]) -> (String, Vec<String>) {
     let entries: Vec<RelativePath> = entries
         .iter()
         .map(|entry| RelativePath::parse(entry).unwrap())
@@ -399,40 +403,50 @@ fn routed(loose_lua: Option<bool>, entries: &[&str]) -> (String, Vec<String>) {
 }
 
 #[test]
-fn bundled_loose_lua_opt_in_routes_archive_root_scripts() {
+fn import_layout_resolves_re_from_bundled_json() {
+    let title = accepted(&re_import_document());
     assert_eq!(
-        routed(Some(true), &["start.LUA", "README.txt"]),
+        routed(&title, &["Start.LuA", "README.txt"]),
         (
             "reframework_lua".to_owned(),
             vec![
-                "reframework/autorun/start.LUA".to_owned(),
+                "reframework/autorun/Start.lua".to_owned(),
                 "README.txt".to_owned()
             ]
         )
     );
-    for loose_lua in [None, Some(false)] {
+}
+
+#[test]
+fn omitted_import_layout_stays_generic() {
+    for preset in ["re-engine@1", "plain-files@1"] {
+        let mut document = re_import_document();
+        document["preset"] = json!(preset);
+        document.as_object_mut().unwrap().remove("import_layout");
         assert_eq!(
-            routed(loose_lua, &["start.LUA", "README.txt"]),
+            routed(&accepted(&document), &["start.LUA", "README.txt"]),
             (
                 "none".to_owned(),
                 vec!["start.LUA".to_owned(), "README.txt".to_owned()]
-            )
+            ),
+            "{preset}"
         );
     }
 }
 
 #[test]
 fn lua_routing_does_not_infer_a_package_root() {
+    let title = accepted(&re_import_document());
     assert_eq!(
-        routed(Some(true), &["Download/start.lua"]),
+        routed(&title, &["Download/start.lua"]),
         ("none".to_owned(), vec!["Download/start.lua".to_owned()])
     );
     assert_eq!(
-        routed(Some(true), &["Data/start.lua"]),
+        routed(&title, &["Data/start.lua"]),
         ("data".to_owned(), vec!["start.lua".to_owned()])
     );
     assert_eq!(
-        routed(Some(true), &["reframework/autorun/start.lua"]),
+        routed(&title, &["reframework/autorun/start.lua"]),
         (
             "none".to_owned(),
             vec!["reframework/autorun/start.lua".to_owned()]
@@ -440,7 +454,7 @@ fn lua_routing_does_not_infer_a_package_root() {
     );
     for decoy in ["natives/foo.dll", "Root.PAK", "quest.json", "dinput8.dll"] {
         assert_eq!(
-            routed(Some(true), &[decoy]),
+            routed(&title, &[decoy]),
             ("none".to_owned(), vec![decoy.to_owned()]),
             "{decoy}"
         );
@@ -449,6 +463,7 @@ fn lua_routing_does_not_infer_a_package_root() {
 
 #[test]
 fn lua_routing_refuses_conflicting_claims() {
+    let title = accepted(&re_import_document());
     for entries in [
         ["start.LUA", "reframework/autorun/START.lua"],
         ["start.LUA", "reframework/autorun/START.lua/note"],
@@ -456,10 +471,9 @@ fn lua_routing_refuses_conflicting_claims() {
         ["start.LUA", "reframework"],
         ["start.LUA", "reframework/Autorun/other.lua"],
         ["start.LUA", "REFramework/plugins/keep.dll"],
+        ["start.LUA", "reframework/autorun/start.LUA"],
+        ["start.LUA", "reframework/autorun/start.lua"],
     ] {
-        let mut document = fixture("re-engine@1");
-        document["loose_lua"] = json!(true);
-        let title = accepted(&document);
         let entries: Vec<RelativePath> = entries
             .iter()
             .map(|entry| RelativePath::parse(entry).unwrap())
@@ -472,11 +486,11 @@ fn lua_routing_refuses_conflicting_claims() {
     }
 
     assert_eq!(
-        routed(Some(true), &["start.LUA", "reframework/plugins/keep.dll"]),
+        routed(&title, &["start.LUA", "reframework/plugins/keep.dll"]),
         (
             "reframework_lua".to_owned(),
             vec![
-                "reframework/autorun/start.LUA".to_owned(),
+                "reframework/autorun/start.lua".to_owned(),
                 "reframework/plugins/keep.dll".to_owned()
             ]
         )
@@ -484,54 +498,54 @@ fn lua_routing_refuses_conflicting_claims() {
 }
 
 #[test]
-fn loose_lua_opt_in_is_bundled_and_install_root_only() {
-    for value in [true, false] {
-        let mut document = fixture("re-engine@1");
-        document["loose_lua"] = json!(value);
-        let _ = accepted(&document);
+fn import_layout_refuses_bad_declarations() {
+    for (field, value) in [
+        ("preset", json!("plain-files@1")),
+        ("data", json!("Assets")),
+        ("import_layout", Value::Null),
+        ("import_layout", json!(true)),
+        ("import_layout", json!(false)),
+        ("import_layout", json!(1)),
+        ("import_layout", json!({"kind":"reframework_lua"})),
+        ("import_layout", json!("unknown_layout")),
+        ("import_layout", json!("Reframework_lua")),
+    ] {
+        let mut document = re_import_document();
+        document[field] = value;
+        let result = load_catalogue(&[("daffy_re.json", &document.to_string())]);
+        assert!(result.is_err(), "{field}: accepted {document}");
     }
-    let _ = accepted(&fixture("re-engine@1"));
 
-    for value in [true, false] {
-        let mut other_preset = fixture("plain-files@1");
-        other_preset["loose_lua"] = json!(value);
-        assert_refused("daffy.json", &other_preset, "loose_lua");
-    }
-
-    let mut child_root = fixture("re-engine@1");
-    child_root["data"] = json!("Data");
-    child_root["loose_lua"] = json!(true);
-    assert_refused("daffy.json", &child_root, "loose_lua");
-
-    for value in [Value::Null, json!("true"), json!(1)] {
+    for value in [
+        json!(true),
+        json!(false),
+        Value::Null,
+        json!("true"),
+        json!(1),
+    ] {
         let mut document = fixture("re-engine@1");
         document["loose_lua"] = value;
-        assert_refused("daffy.json", &document, "boolean");
+        assert_refused("daffy.json", &document, "loose_lua");
     }
 
     let app_data = tempfile::tempdir().unwrap();
     let dir = app_data.path().join("games");
     fs::create_dir(&dir).unwrap();
-    let mut user = fixture("re-engine@1");
+    let mut user = re_import_document();
     user["id"] = json!("daffy_user");
-    for value in [true, false] {
-        user["loose_lua"] = json!(value);
-        fs::write(dir.join("daffy_user.json"), user.to_string()).unwrap();
-        let catalogue = load_user_catalogue(app_data.path());
-        assert!(catalogue.titles().is_empty());
-        assert!(
-            catalogue
-                .issues()
-                .iter()
-                .any(|issue| issue.contains("daffy_user.json") && issue.contains("loose_lua")),
-            "{value}: {:?}",
-            catalogue.issues()
-        );
-    }
+    fs::write(dir.join("daffy_user.json"), user.to_string()).unwrap();
+    let catalogue = load_user_catalogue(app_data.path());
+    assert!(catalogue.titles().is_empty());
+    assert!(
+        matches!(catalogue.issues(), [issue] if issue.contains("daffy_user.json") && issue.contains("import_layout")),
+        "{:?}",
+        catalogue.issues()
+    );
 
-    user.as_object_mut().unwrap().remove("loose_lua");
+    user.as_object_mut().unwrap().remove("import_layout");
     fs::write(dir.join("daffy_user.json"), user.to_string()).unwrap();
     let catalogue = load_user_catalogue(app_data.path());
     assert_eq!(catalogue.titles().len(), 1);
+    assert_eq!(catalogue.titles()[0].key(), "daffy_user");
     assert!(catalogue.issues().is_empty(), "{:?}", catalogue.issues());
 }
