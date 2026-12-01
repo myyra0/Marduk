@@ -38,7 +38,7 @@ Keep `{op, args}` and the per-command desktop surface. No typed request enum, no
   defaulted field). Internal tagging reads the variant from the same map and strips the tag key before
   the payload decodes, so the args structs' own `deny_unknown_fields` still refuses unknown argument
   keys — but the check cannot live on the enum itself, and `{op, args}` with its required/omitted-`args`
-  split can no longer be one struct. Either form rewrites how every client builds a request: 310 lines
+  split can no longer be one struct. Either form rewrites how every client builds a request: 312 lines
   in `crates/*/tests` name `Request::` or the `"op"` key.
 - **Generating commands.** The handler list is literal paths expanded by `tauri::generate_handler!`, and
   the permission names come from the literal list in `build.rs`. Filling either from the operation enum
