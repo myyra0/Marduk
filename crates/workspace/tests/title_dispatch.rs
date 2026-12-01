@@ -4,11 +4,11 @@ use std::path::{Path, PathBuf};
 use marduk_games::saves::SaveRoot;
 use marduk_games::titles::registered_titles;
 use marduk_games::{
-    features::bethesda::{OrderSource, PluginText},
     ArchiveCapability, BethesdaPlugin, InstallerKind, PluginCapability, SaveCapability,
     SettingsCapability, ToolKind,
+    features::bethesda::{OrderSource, PluginText},
 };
-use marduk_workspace::{optional_actions, Code, WireError};
+use marduk_workspace::{Code, WireError, optional_actions};
 use serde_json::json;
 
 const TEXT_LANE: PluginCapability =
