@@ -297,7 +297,7 @@ export function App({ transport }: Props) {
   const blocked = busy || statusStale;
   // Profile edits, import, deploy and launch review need a readable profile;
   // Restore, Recover and operation reads do not.
-  const profileBlocked = blocked || status?.profile == null;
+  const profileBlocked = blocked || status === null || status.profile == null;
   const deployAvailable = status?.availability.deploy.available === true;
   const restoreAvailable = status?.availability.restore.available === true;
   const physicalMode = (status?.modes.physical ?? null) as PhysicalMode | null;

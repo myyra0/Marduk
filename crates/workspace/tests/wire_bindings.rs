@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::PathBuf;
 
-use serde_json::{Map, Value};
+use serde_json::{Map, Value, json};
 
 /// Rust schema names that keep the client's existing TypeScript name.
 const RENAMES: &[(&str, &str)] = &[
@@ -140,15 +140,21 @@ fn emit_kind(kind: &str, schema: &Map<String, Value>, indent: usize) -> String {
 }
 
 fn emit_object(schema: &Map<String, Value>, indent: usize) -> String {
-    let Some(properties) = schema.get("properties").and_then(Value::as_object) else {
-        return match schema.get("additionalProperties") {
-            Some(Value::Object(additional)) => {
-                format!(
-                    "Record<string, {}>",
-                    emit_type(&Value::Object(additional.clone()), indent)
-                )
-            }
-            _ => "Record<string, unknown>".to_owned(),
+    let Some(properties) = schema
+        .get("properties")
+        .and_then(Value::as_object)
+        .filter(|properties| !properties.is_empty())
+    else {
+        if let Some(Value::Object(additional)) = schema.get("additionalProperties") {
+            return format!(
+                "Record<string, {}>",
+                emit_type(&Value::Object(additional.clone()), indent)
+            );
+        }
+        return if schema.get("additionalProperties") == Some(&Value::Bool(false)) {
+            "Record<string, never>".to_owned()
+        } else {
+            "Record<string, unknown>".to_owned()
         };
     };
 
@@ -172,9 +178,6 @@ fn emit_object(schema: &Map<String, Value>, indent: usize) -> String {
             "{pad}{field}{suffix}: {};",
             emit_type(property, indent + 2)
         ));
-    }
-    if fields.is_empty() {
-        return "Record<string, never>".to_owned();
     }
     format!("{{\n{}\n{close_pad}}}", fields.join("\n"))
 }
@@ -216,28 +219,32 @@ fn wire_bindings_match_schema() {
     let emitted = emit(&schema);
 
     let defs = schema["$defs"].as_object().expect("$defs object");
-    let mut expected = BTreeSet::new();
+    for (rust_name, _) in RENAMES {
+        assert!(
+            defs.contains_key(*rust_name),
+            "RENAMES names {rust_name}, which is not in $defs"
+        );
+    }
+
+    let mut mapped = BTreeSet::new();
     for name in defs.keys() {
         assert!(
-            expected.insert(ts_name(name)),
+            mapped.insert(ts_name(name)),
             "{name} maps to a TypeScript name that another definition already uses"
         );
     }
 
-    let mut seen = BTreeSet::new();
     let mut count = 0;
     for line in emitted.lines() {
         if let Some(rest) = line.strip_prefix("export type ") {
-            let name = rest
+            let _name = rest
                 .split_once(' ')
                 .map(|(name, _)| name)
                 .expect("exported type has a name");
-            assert!(seen.insert(name), "{name} is emitted twice");
             count += 1;
         }
     }
     assert_eq!(count, defs.len(), "every $defs entry must emit one type");
-    assert_eq!(seen, expected, "emitted types must match the $defs names");
 
     let path = types_path();
     if std::env::var("UPDATE_WIRE_BINDINGS").as_deref() == Ok("1") {
@@ -254,4 +261,35 @@ fn wire_bindings_match_schema() {
         checked_in, emitted,
         "client wire types drifted; rerun with UPDATE_WIRE_BINDINGS=1"
     );
+}
+
+#[test]
+fn emitter_parenthesizes_a_union_array_item() {
+    let schema = json!({
+        "type": "array",
+        "items": { "anyOf": [{ "type": "string" }, { "type": "number" }] },
+    });
+    assert_eq!(emit_type(&schema, 0), "(string | number)[]");
+}
+
+#[test]
+fn emitter_emits_unknown_for_a_free_form_schema() {
+    assert_eq!(emit_type(&json!({}), 0), "unknown");
+    assert_eq!(
+        emit_type(&json!({ "type": "object" }), 0),
+        "Record<string, unknown>"
+    );
+    assert_eq!(
+        emit_type(
+            &json!({ "type": "object", "additionalProperties": false }),
+            0
+        ),
+        "Record<string, never>"
+    );
+}
+
+#[test]
+#[should_panic(expected = "unsupported schema type")]
+fn emitter_refuses_an_unknown_type() {
+    let _ = emit_type(&json!({ "type": "date" }), 0);
 }

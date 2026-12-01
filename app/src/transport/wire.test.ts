@@ -21,7 +21,9 @@ import statusFixture from './fixtures/status.json';
 import {
   parseEnvelope,
   parseGameCapabilities,
+  parseFileTarget,
   parseGameCatalog,
+  parseGroupPreview,
   parseInstallationScan,
   parseInstallerPreview,
   parseListedInstallation,
@@ -282,6 +284,35 @@ describe('Rust-generated wire fixtures', () => {
     });
     expect(operation.retainedFiles?.[0]?.role).toBe('game_root');
     expect(operation.captures?.[0]?.retained).toBe('/game/retained-capture');
+    expect(parseFileTarget({ role: 'game_root', path: '/game/Data' }).role).toBe(
+      'game_root',
+    );
+
+    const bare = parseOperation({
+      id: '1',
+      kind: 'deploy',
+      phase: 'preparing',
+      generationId: null,
+      blocker: null,
+      retained: [],
+    });
+    expect(bare.retainedFiles).toBeUndefined();
+    expect(bare.captures).toBeUndefined();
+
+    expect(() =>
+      parseOperation({
+        ...bare,
+        retainedFiles: [
+          {
+            operationId: '2',
+            ordinal: 0,
+            direction: 'forward',
+            slot: 'original',
+            role: 'game_root',
+          },
+        ],
+      }),
+    ).toThrow(/retainedFiles\[0\]\.path/);
 
     expect(
       parseProgress({
@@ -292,6 +323,38 @@ describe('Rust-generated wire fixtures', () => {
         total: 8,
       }),
     ).toMatchObject({ completed: 5, total: 8 });
+
+    const bareProgress = parseProgress({
+      operationId: '3',
+      sequence: '4',
+      phase: 'applying',
+    });
+    expect(bareProgress.completed).toBeUndefined();
+    expect(bareProgress.total).toBeUndefined();
+  });
+
+  it('parses every group winner role and refuses an unknown one', () => {
+    const group = {
+      planId: '1',
+      spec: { members: [], exclusions: [] },
+      rows: [],
+      counts: { effectiveRows: 0, excludedRows: 0, missingOwners: 0 },
+      winners: [
+        {
+          role: 'game_root',
+          path: '/game/Data/plugin.ini',
+          owner: { profileId: '2', memberId: '3' },
+        },
+      ],
+    };
+    expect(parseGroupPreview(group).winners[0]?.role).toBe('game_root');
+
+    expect(() =>
+      parseGroupPreview({
+        ...group,
+        winners: [{ ...group.winners[0], role: 'unknown_role' }],
+      }),
+    ).toThrow(/winners\[0\]\.role/);
   });
 
   it('parses the bare progress channel payload', () => {
@@ -324,6 +387,17 @@ describe('Rust-generated wire fixtures', () => {
         detail: { reason: 'MissingParent' },
         message: 'The selected folder is not usable on this device.',
       },
+    });
+  });
+
+  it('treats null error detail and message as absent', () => {
+    const nulled = draft(errorInvalidPath, (value) => {
+      value.error.detail = null;
+      value.error.message = null;
+    });
+    expect(parseEnvelope(nulled, () => null)).toEqual({
+      ok: false,
+      error: { code: 'InvalidPath' },
     });
   });
 
