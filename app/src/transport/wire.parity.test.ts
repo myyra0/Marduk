@@ -300,7 +300,7 @@ function compare(
     return;
   }
   try {
-    expect(actual.value).toEqual(expected.value);
+    expect(actual.value).toStrictEqual(expected.value);
   } catch (error) {
     const detail = (error as Error).message.split('\n').slice(0, 6).join(' ');
     failures.push(`${label}: parsed value differs: ${detail}`);

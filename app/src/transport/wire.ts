@@ -290,6 +290,7 @@ import {
   parseDecimal,
   parseId,
   parseProperties,
+  parsePreviewFileTarget,
   parseProfileError,
   parseReconciliation,
   parseRevision,
@@ -1064,12 +1065,8 @@ export function parsePreview(value: unknown, field = 'preview'): Preview {
       const fileField = `${field}.files[${index}]`;
       const file = record(entry, fileField);
       const targetField = `${fileField}.target`;
-      const target = record(file.target, targetField);
       return {
-        target: {
-          role: oneOf(target.role, ['data', 'game_root'] as const, `${targetField}.role`),
-          path: text(target.path, `${targetField}.path`),
-        },
+        target: parsePreviewFileTarget(file.target, targetField),
         winner: parseId(file.winner, `${fileField}.winner`),
         candidates: list(file.candidates, `${fileField}.candidates`).map((candidate, candidateIndex) =>
           parseId(candidate, `${fileField}.candidates[${candidateIndex}]`),

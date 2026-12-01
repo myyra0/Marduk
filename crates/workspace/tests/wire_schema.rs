@@ -48,7 +48,7 @@ fn root_schema() -> Value {
     Value::Object(root)
 }
 
-/// Every public wire DTO that crosses the typed API, except:
+/// The wire DTOs the client parses, except:
 ///
 /// - `Envelope` and `Request`, whose serialization is hand-written and which no
 ///   listed type embeds;
@@ -65,7 +65,10 @@ fn root_schema() -> Value {
 ///   `GroundcoverEditRequest` (11).
 ///
 /// Those 25 types have no `$defs` entry yet; the client mirrors them by hand.
-/// A follow-up task adds them to this list.
+/// A follow-up task derives `JsonSchema` for them and adds them to this list.
+///
+/// `tools.rs` (4 DTOs) and `wizards.rs` (5 DTOs) cross `dispatch` but are not
+/// client-parsed yet and have no `JsonSchema` derive.
 fn schema_refs(generator: &mut SchemaGenerator) -> Vec<&'static str> {
     let mut refs = Vec::new();
     wire_defs!(
