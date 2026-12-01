@@ -1,9 +1,11 @@
 //! Frozen end-to-end oracle: `marduk headless` refuses a non-object `args`
 //! without losing the correlation id or the stream alignment.
 //!
-//! One child process serves every case. Each case is one valid v1 frame, so a
-//! null id or a missing reply would mean the envelope or the framing dropped
-//! the request rather than the workspace refusing its arguments.
+//! One child process serves every case. All five frames are sent before any
+//! reply is read, so EOF turns a missing reply into a read failure instead of a
+//! timeout. Each case is one valid v1 frame, so a null id would mean the
+//! envelope or the framing dropped the request rather than the workspace
+//! refusing its arguments.
 
 #![cfg(unix)]
 
@@ -12,7 +14,7 @@ mod support;
 use serde_json::{Value, json};
 use support::Fixture;
 
-fn frame(id: &str, request: Value) -> Value {
+fn frame(id: &str, request: &Value) -> Value {
     json!({ "v": 1, "id": id, "request": request })
 }
 
@@ -38,10 +40,21 @@ fn stdio_request_shape_preserves_correlation_and_stream_alignment() {
         ("omitted", json!({ "op": "status" }), true),
         ("empty", json!({ "op": "status", "args": {} }), true),
     ];
-    assert_eq!(cases.len(), 5, "the frozen case matrix grew or shrank");
+    let mut ids = cases.iter().map(|(id, ..)| *id).collect::<Vec<_>>();
+    ids.sort_unstable();
+    ids.dedup();
+    assert_eq!(
+        ids.len(),
+        cases.len(),
+        "case ids must be unique so a reply from another case cannot satisfy the check"
+    );
 
-    for (id, request, accepted) in cases {
+    for (id, request, _) in &cases {
         stdio.send_frame(&frame(id, request));
+    }
+    stdio.close_stdin();
+
+    for (id, _, accepted) in &cases {
         let reply = stdio.frame();
 
         assert_eq!(reply["v"], 1, "{reply}");
@@ -49,9 +62,9 @@ fn stdio_request_shape_preserves_correlation_and_stream_alignment() {
             !reply["id"].is_null(),
             "a parsed frame keeps its correlation id: {reply}"
         );
-        assert_eq!(reply["id"], id, "{reply}");
+        assert_eq!(reply["id"], *id, "{reply}");
 
-        if accepted {
+        if *accepted {
             assert_eq!(reply["response"]["ok"], true, "{reply}");
         } else {
             assert_eq!(reply["response"]["ok"], false, "{reply}");

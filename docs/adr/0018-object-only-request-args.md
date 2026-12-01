@@ -6,12 +6,11 @@
 
 ## Context
 
-A request's `args` is a `serde_json::Value`. The envelope keeps it opaque until an operation decodes it,
-which is what lets a malformed argument value fail with `InvalidRequest` and a well-shaped one fail with the
-operation's own code. But serde also accepts a JSON sequence for a struct-shaped type: the sequence elements
-fill the fields positionally. An array `args` could therefore reach a handler that was written for a named
-object, and for the reconfigure destination the sequence order and the DTO order differ, so a picker handle
-could be read as a path.
+A request's `args` is a `serde_json::Value`; [ADR 0017](0017-keep-the-request-envelope.md) owns the
+envelope and its stages. Serde accepts a JSON sequence for a struct-shaped type: the sequence elements fill
+the fields positionally. An array `args` could therefore reach a handler written for a named object, and
+for the reconfigure destination the sequence order and the DTO order differ, so a picker handle could be
+read as a path.
 
 A check inside the envelope's deserialization would not cover in-process callers, who build `Request` with
 `Request::new` or its public fields. The gate has to sit where dispatch reads the arguments.
@@ -51,12 +50,17 @@ the workspace and desktop tests are not platform-gated.
 ## Residual
 
 - The check is shallow. It looks only at the top-level `args` value; nested values still follow their
-  operation's decoders. In particular, the workspace does not newly shape-check the nested reconfigure
-  destination, so a legitimate list inside an object-shaped request still decodes.
+  operation's decoders. Concretely, a nested `destination` sequence still maps its second element to
+  `game_dir` in `ReconfigureDestinationArgs` (that field is declared first), so a handle can still become a
+  path on headless or in-process routes that carry that sequence inside an object-shaped request.
 - Bare DTO deserialization still accepts sequences:
-  `serde_json::from_value::<ReconfigureDestinationDto>(json!(["rebind", "7"]))` succeeds. Only the ingress
-  helpers above refuse them. A future endpoint that calls a raw workspace handler directly must validate at
-  its own ingress or route through `Workspace::dispatch`.
+  `serde_json::from_value::<ReconfigureDestinationDto>(json!(["rebind", "7"]))` succeeds, and the same
+  declaration-order reading reaches the nested `ReconfigureDestinationArgs` decode. No test pins either bare
+  decode: the plan's sequence probe recorded the DTO result, while
+  `a_sequence_destination_cannot_become_a_path` pins only the desktop gate and its comment records the DTO's
+  single-field sequence reading. Only the ingress helpers above refuse these forms. A future endpoint that
+  calls a raw workspace handler directly must validate at its own ingress or route through
+  `Workspace::dispatch`.
 - Clients that relied on accidental positional decoding must send named objects. Object-shaped requests take
   their existing typed and domain validation unchanged.
 
