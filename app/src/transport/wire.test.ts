@@ -147,6 +147,11 @@ describe('Rust-generated wire fixtures', () => {
     expect(parsed.ok && parsed.result.files[0]?.path).toBe(
       'BepInEx/plugins/Fixture/Example.dll',
     );
+
+    const rejected = draft(preparedFixture, (value) => {
+      value.result.mapping = 'not_a_prepared_mapping';
+    });
+    expect(() => parseEnvelope(rejected, parsePrepared)).toThrow(/result\.mapping/);
   });
 
   it('parses a plugin view and refuses a malformed one', () => {

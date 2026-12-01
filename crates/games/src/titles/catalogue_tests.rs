@@ -716,6 +716,68 @@ fn named_transform_resolves_from_bundled_json() {
 }
 
 #[test]
+fn bundled_unity_rows_carry_the_registered_transform() {
+    let mut rows = 0;
+    for (filename, json) in CATALOGUE_SOURCES {
+        let document: Value = serde_json::from_str(json).unwrap();
+        let id = document["id"].as_str().unwrap();
+        if !matches!(id, "riskofrain2" | "Lethal_Company") {
+            continue;
+        }
+        rows += 1;
+        assert_eq!(document["preset"], json!("unity-bepinex@1"), "{filename}");
+        assert_eq!(
+            document["import_layout"],
+            json!({ "transform": "bepinex_plugins" }),
+            "{filename}"
+        );
+        let title = crate::titles::title(id).unwrap();
+        assert_eq!(
+            routed(title, &["Plugins/Fixture/Example.dll", "README.md"]),
+            (
+                "family_layout".to_owned(),
+                vec![
+                    "BepInEx/plugins/Fixture/Example.dll".to_owned(),
+                    "README.md".to_owned()
+                ]
+            ),
+            "{id}"
+        );
+    }
+    assert_eq!(rows, 2);
+
+    for id in ["peak", "dungeonsiege1"] {
+        let title = crate::titles::title(id).unwrap();
+        assert_eq!(
+            routed(title, &["plugins/Fixture/Example.dll"]),
+            (
+                "none".to_owned(),
+                vec!["plugins/Fixture/Example.dll".to_owned()]
+            ),
+            "{id}"
+        );
+    }
+}
+
+#[test]
+fn bundled_unity_definition_pins_stay_stable() {
+    for (key, expected) in [
+        (
+            "riskofrain2",
+            "2da48d7263f24e889583742ac0c912032f2c2be177795f7de966c059ba7447ce",
+        ),
+        (
+            "Lethal_Company",
+            "9113af6dffcc5f47953ab6d8faa6399d0d01146106517a91950cddfd4c0a676e",
+        ),
+    ] {
+        let digest = crate::bundled_definition_digest(key)
+            .unwrap_or_else(|| panic!("{key}: no bundled definition"));
+        assert_eq!(hex(digest), expected, "{key}");
+    }
+}
+
+#[test]
 fn every_bundled_re_engine_row_carries_a_data_rule() {
     let mut rows = 0;
     for (filename, json) in CATALOGUE_SOURCES {
