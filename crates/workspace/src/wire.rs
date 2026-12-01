@@ -375,11 +375,20 @@ pub struct GameCapabilities {
 fn game_catalog_source_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
     let tokens: Vec<Value> = [GameCatalogSource::Builtin, GameCatalogSource::User]
         .into_iter()
-        .map(|source| serde_json::to_value(source).expect("catalog source serializes"))
+        .map(catalog_source_token)
         .collect();
     serde_json::json!({ "type": "string", "enum": tokens })
         .try_into()
         .expect("schema object")
+}
+
+/// Exhaustive so a new `TitleSource` variant cannot ship without a schema token.
+fn catalog_source_token(source: GameCatalogSource) -> Value {
+    match source {
+        GameCatalogSource::Builtin | GameCatalogSource::User => {
+            serde_json::to_value(source).expect("catalog source serializes")
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
