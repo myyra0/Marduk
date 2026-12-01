@@ -25,6 +25,7 @@ import type {
   LaunchDiscard,
   LaunchRecord,
   Operation,
+  PhysicalMode,
   Prepared,
   Preview,
   Recover,
@@ -166,7 +167,7 @@ function libraryFrom(status: WorkspaceStatus): ModDefinition[] {
 }
 
 function profileFrom(status: WorkspaceStatus): Profile | null {
-  if (status.profile === null) {
+  if (status.profile == null) {
     return null;
   }
   const entries: ProfileEntry[] = status.profile.members.map((member) => ({
@@ -176,8 +177,8 @@ function profileFrom(status: WorkspaceStatus): Profile | null {
     pinned: false,
   }));
   const deployed =
-    status.activeGenerationId !== null &&
-    status.activeProfileId !== null &&
+    status.activeGenerationId != null &&
+    status.activeProfileId != null &&
     status.profile.id === status.activeProfileId;
   return {
     id: status.profile.id,
@@ -186,12 +187,12 @@ function profileFrom(status: WorkspaceStatus): Profile | null {
     entries,
     // Only the recorded active profile is labelled deployed; a selected B is
     // not the profile A's generation was built from.
-    deployedAt: deployed ? status.activeGenerationId : null,
+    deployedAt: deployed ? (status.activeGenerationId ?? null) : null,
   };
 }
 
 function installationFrom(status: WorkspaceStatus): Installation | null {
-  if (status.installation === null) {
+  if (status.installation == null) {
     return null;
   }
   return {
@@ -207,7 +208,7 @@ function installationFrom(status: WorkspaceStatus): Installation | null {
 
 export function pendingRecoveryFrom(status: WorkspaceStatus): PendingRecovery | null {
   const pending = status.pending;
-  if (pending === null) {
+  if (pending == null) {
     return null;
   }
   return {
@@ -222,7 +223,7 @@ export function pendingRecoveryFrom(status: WorkspaceStatus): PendingRecovery | 
           }`,
     target: status.installation?.label ?? '',
     started: '',
-    blocker: pending.blocker === null ? '' : describeBlocker(pending.blocker),
+    blocker: pending.blocker == null ? '' : describeBlocker(pending.blocker),
   };
 }
 
@@ -260,8 +261,8 @@ export function toDisplayState(
     activeProfileId: status.profile?.id ?? '',
     installations: installation === null ? [] : [installation],
     activeInstallationId: installation?.id ?? '',
-    physicalMode: status.modes.physical,
-    managedMode: status.modes.managed,
+    physicalMode: (status.modes.physical ?? null) as PhysicalMode | null,
+    managedMode: (status.modes.managed ?? null) as WorkspaceData['managedMode'],
     libraryPath: '',
     downloadsPath: '',
     cachePath: '',
@@ -281,7 +282,7 @@ export function toDisplayState(
     catalogueIssues: status.catalogueIssues,
     pendingTransfers: status.pendingTransfers,
     settings: DEFAULT_SETTINGS,
-    lastDeployedAt: status.activeGenerationId,
+    lastDeployedAt: status.activeGenerationId ?? null,
   };
 }
 
@@ -352,7 +353,7 @@ export function createTransportSession(
 
   function acceptStatus(next: WorkspaceStatus): void {
     current = next;
-    if (next.profile === null) {
+    if (next.profile == null) {
       preview = null;
       prepared = null;
       return;
@@ -372,7 +373,7 @@ export function createTransportSession(
   function previewIsCurrent(status: WorkspaceStatus): boolean {
     return (
       preview !== null &&
-      status.profile !== null &&
+      status.profile != null &&
       preview.profileId === status.profile.id &&
       preview.revision === status.profile.revision &&
       preview.installationId === status.installation?.id
@@ -465,7 +466,7 @@ export function createTransportSession(
     return {
       kind: 'unavailable',
       capability,
-      blocker: availability.blocker,
+      blocker: availability.blocker ?? null,
       detail: `${capability} is unavailable`,
     };
   }
@@ -528,7 +529,7 @@ export function createTransportSession(
       return { ok: false, failure: { kind: 'cancelled', selection: 'archive' } };
     }
     if (status.profile === null) {
-      return unavailable('import', status.profileError, 'no readable profile is selected');
+      return unavailable('import', status.profileError ?? null, 'no readable profile is selected');
     }
     const previewed = await call(() =>
       transport.importPreview(
@@ -580,7 +581,7 @@ export function createTransportSession(
     if (unavailableDeploy !== null) {
       return { ok: false, failure: unavailableDeploy };
     }
-    const physical = status.modes.physical;
+    const physical = (status.modes.physical ?? null) as PhysicalMode | null;
     if (physical === null) {
       return unavailable(
         'deploy',
@@ -591,7 +592,7 @@ export function createTransportSession(
     // The selected settings choice is sent as-is; a `full` refusal is surfaced
     // and never retried as `assets_only`.
     if (status.profile === null) {
-      return unavailable('deploy', status.profileError, 'no readable profile is selected');
+      return unavailable('deploy', status.profileError ?? null, 'no readable profile is selected');
     }
     preview = null;
     const reviewed = await call(() =>
@@ -621,7 +622,7 @@ export function createTransportSession(
     if (unavailableDeploy !== null) {
       return { ok: false, failure: unavailableDeploy };
     }
-    if (status.pending !== null) {
+    if (status.pending != null) {
       return {
         ok: false,
         failure: { kind: 'busy', operation: status.pending, state: ready.value },
@@ -699,10 +700,10 @@ export function createTransportSession(
       return { ok: false, failure: unavailableRestore };
     }
     const installation = status.installation;
-    if (installation === null) {
+    if (installation == null) {
       return unavailable('restore', null, 'no installation is bound');
     }
-    if (status.pending !== null) {
+    if (status.pending != null) {
       return {
         ok: false,
         failure: { kind: 'busy', operation: status.pending, state: ready.value },
@@ -724,7 +725,7 @@ export function createTransportSession(
       return ready;
     }
     const installation = ready.value.status.installation;
-    if (installation === null) {
+    if (installation == null) {
       return unavailable('recover', null, 'no installation is bound');
     }
     const recovered = await call(() => transport.recover(installation.id));
@@ -742,14 +743,14 @@ export function createTransportSession(
     }
     const status = ready.value.status;
     const installation = status.installation;
-    if (installation === null) {
+    if (installation == null) {
       return unavailable('launch', null, 'no installation is bound');
     }
-    if (status.modes.managed === null) {
+    if (status.modes.managed == null) {
       return unavailable('launch', null, 'no managed launch mode is offered on this platform');
     }
-    if (status.profile === null) {
-      return unavailable('launch', status.profileError, 'no readable profile is selected');
+    if (status.profile == null) {
+      return unavailable('launch', status.profileError ?? null, 'no readable profile is selected');
     }
     const reviewed = await call(() =>
       transport.launchPreview(

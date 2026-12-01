@@ -10,7 +10,7 @@ export function describeDetail(detail: Detail): string {
 /** Stable code first; the detail is the typed reason, never prose. */
 export function describeBlocker(blocker: WireError): string {
   const typed =
-    blocker.detail === undefined
+    blocker.detail == null
       ? blocker.code
       : `${blocker.code} (${describeDetail(blocker.detail)})`;
   // The message is context beside the stable code, never a branch point.

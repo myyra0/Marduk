@@ -7,6 +7,98 @@
  * Unknown shapes are refused instead of being coerced.
  */
 
+import type {
+  ArchivePreview,
+  ArchivePreviewEntry,
+  Availability,
+  CaptureView,
+  CatalogueIssue,
+  Code,
+  Detail,
+  Discarded,
+  FileIndexRow,
+  FileIndexScope,
+  FileIndexView,
+  FileMapExport,
+  FileMutation,
+  FileMutationApplied,
+  FileMutationPreview,
+  FileOrigin,
+  FilePreview,
+  FilePreviewContent,
+  FilePreviewReason,
+  FileTargetRole,
+  GameCapabilities,
+  GroupEffectiveRow,
+  GroupPreview,
+  GroupPublished,
+  GroupRowOwner,
+  GroupSpecView,
+  ImportTarget,
+  InstallationCandidate,
+  InstallationScan,
+  InstallerApply,
+  InstallerChildOutcome,
+  InstallerClosed,
+  InstallerOptionId,
+  InstallerPreview,
+  InstallerPreviewImage,
+  InstallerSession,
+  InstallerViolation,
+  LimitKind,
+  ListedInstallation,
+  Member,
+  ModFile,
+  ModeMatrix,
+  Opened,
+  Operation,
+  PendingProfileTransfer,
+  PluginEntry,
+  PluginView,
+  Prepared,
+  Preview,
+  PreviewSetting,
+  ProfileHeader,
+  ProfileRow,
+  ProfileTransferKind,
+  ProfileTransferOutcome,
+  ProfileTransferPreview,
+  ProfileTransferScope,
+  ProfileView,
+  Progress,
+  Reconciliation,
+  ReconfigureManifest,
+  ReconfigurePreview,
+  ReconfigureResult,
+  RemovedProfile,
+  RestoreResult,
+  RetainedFile,
+  SaveChange,
+  SaveChangeApplied,
+  SaveChangeOutcome,
+  SaveChangePreview,
+  SaveEntriesView,
+  SaveEntry,
+  SaveEntryRef,
+  SaveLocation,
+  SaveLocationsView,
+  SaveScope,
+  Snapshot,
+  SupportClearResult,
+  SupportExportHistory,
+  SupportExportHistoryEntry,
+  SupportExportPreview,
+  SupportExported,
+  SupportFacts,
+  SupportLogTail,
+  SupportSnapshot,
+  Target,
+  UnresolvedLaunch,
+  WireError,
+  WorkspaceStatus
+} from './wire.types';
+export type * from './wire.types';
+
 export const CODES = [
   'InvalidRequest',
   'InvalidName',
@@ -50,8 +142,6 @@ export const CODES = [
   'ProfileInUse',
 ] as const;
 
-export type Code = (typeof CODES)[number];
-
 export const LIMIT_KINDS = [
   'ArchiveBytes',
   'DirectoryBytes',
@@ -63,8 +153,6 @@ export const LIMIT_KINDS = [
   'PreviewBytes',
 ] as const;
 
-export type LimitKind = (typeof LIMIT_KINDS)[number];
-
 export const REASONS = [
   'MissingParent',
   'AmbiguousName',
@@ -75,15 +163,6 @@ export const REASONS = [
   'Configuration',
 ] as const;
 
-export type Reason = (typeof REASONS)[number];
-
-export type Detail =
-  | { index: number }
-  | { first: number; second: number }
-  | { kind: LimitKind }
-  | { reason: Reason };
-
-export type WireError = { code: Code; detail?: Detail; message?: string };
 export type Blocker = WireError;
 
 export type Envelope<T> = { ok: true; result: T } | { ok: false; error: WireError };
@@ -113,12 +192,6 @@ export type ClientDeploySettings = (typeof CLIENT_DEPLOY_SETTINGS)[number];
 export const MANAGED_MODES = ['linux_private_view', 'windows_usvfs'] as const;
 export type ManagedMode = (typeof MANAGED_MODES)[number];
 
-/** The supported mode matrix for this platform. */
-export type ModeMatrix = {
-  physical: PhysicalMode | null;
-  managed: ManagedMode | null;
-};
-
 export function parseModeMatrix(value: unknown, field = 'modes'): ModeMatrix {
   const modes = record(value, field);
   const physical = modes.physical;
@@ -137,45 +210,21 @@ export function parseModeMatrix(value: unknown, field = 'modes'): ModeMatrix {
 
 /** One declared capability set from the built-in catalogue. */
 export const GAME_DEPLOY_KINDS = ['files', 'config', 'none'] as const;
-export type GameDeployKind = (typeof GAME_DEPLOY_KINDS)[number];
 
 export const GAME_LAUNCH_KINDS = ['in_root', 'external_program', 'none'] as const;
-export type GameLaunchKind = (typeof GAME_LAUNCH_KINDS)[number];
 
 export const GAME_PLUGIN_KINDS = ['plugins_txt', 'content_list', 'none'] as const;
-export type GamePluginKind = (typeof GAME_PLUGIN_KINDS)[number];
 
 export const GAME_SETTINGS_KINDS = ['ini', 'config_file', 'none'] as const;
-export type GameSettingsKind = (typeof GAME_SETTINGS_KINDS)[number];
 
 export const GAME_SAVE_KINDS = ['documents', 'game_relative', 'none'] as const;
-export type GameSaveKind = (typeof GAME_SAVE_KINDS)[number];
 
 export const GAME_ARCHIVE_KINDS = ['bsa', 'bsa_ba2', 'ba2', 'none'] as const;
-export type GameArchiveKind = (typeof GAME_ARCHIVE_KINDS)[number];
 
 export const GAME_CATALOG_AVAILABILITIES = ['not_evaluated'] as const;
-export type GameCatalogAvailability = (typeof GAME_CATALOG_AVAILABILITIES)[number];
 
 export const GAME_CATALOG_SOURCES = ['builtin', 'user'] as const;
 export type GameCatalogSource = (typeof GAME_CATALOG_SOURCES)[number];
-
-/** Declared capabilities only; no installation, path or write authority. */
-export type GameCapabilities = {
-  key: string;
-  displayName: string;
-  source: GameCatalogSource;
-  deploy: GameDeployKind;
-  launch: GameLaunchKind;
-  plugin: GamePluginKind;
-  settings: GameSettingsKind;
-  save: GameSaveKind;
-  archive: GameArchiveKind;
-  availability: GameCatalogAvailability;
-};
-
-/** One refused user catalogue file. Only the file name, never its directory. */
-export type CatalogueIssue = { file: string; reason: string };
 
 const GAME_CAPABILITY_FIELDS = [
   'key',
@@ -234,20 +283,6 @@ export function parseCatalogueIssues(value: unknown, field = 'catalogueIssues'):
   });
 }
 
-export type Member = {
-  id: Id;
-  modId: Id;
-  enabled: boolean;
-  displayName: string;
-};
-
-/** Members are ordered low priority to high priority. */
-export type Snapshot = { id: Id; revision: Revision; members: Member[] };
-
-export type Availability = { available: true } | { available: false; blocker: Blocker };
-
-export type Installation = { id: Id; label: string };
-
 export type Phase =
   | 'preparing'
   | 'prepared'
@@ -269,29 +304,6 @@ export const PHASES: readonly Phase[] = [
   'cancelled',
 ];
 
-export type Retained = {
-  operationId: Id;
-  ordinal: number;
-  direction: 'forward' | 'undo';
-  slot: 'original' | 'step' | 'displaced' | 'alternate' | 'stage';
-};
-
-export type Operation = {
-  id: Id;
-  kind: 'deploy' | 'restore';
-  phase: Phase;
-  generationId: Id | null;
-  blocker: Blocker | null;
-  retained: Retained[];
-};
-
-export type AvailabilitySet = {
-  target: Availability;
-  import: Availability;
-  deploy: Availability;
-  restore: Availability;
-};
-
 /** Stable reason tokens for a leftover import the catalog refused to reclaim. */
 export const QUARANTINE_REASONS = [
   'ownership_missing',
@@ -302,60 +314,7 @@ export const QUARANTINE_REASONS = [
 
 export type QuarantineReason = (typeof QUARANTINE_REASONS)[number];
 
-export type QuarantinedLeftover = { id: Id; reason: QuarantineReason };
-
-/**
- * The one startup reconciliation. It is computed when the workspace opens, so
- * polling status does not repeat it.
- */
-export type Reconciliation = {
-  reclaimed: Id[];
-  quarantined: QuarantinedLeftover[];
-  quarantinedCount: number;
-};
-
-/**
- * The catalog root the installation's deployment marker records. Present
- * exactly when a marker exists, whether this catalog or another one wrote it.
- */
-export type DeploymentInfo = { owner: string };
-
-export type WorkspaceStatus = {
-  installation: Installation | null;
-  /** The selected profile, or `null` when unconfigured or unreadable. */
-  profile: Snapshot | null;
-  profileError: WireError | null;
-  activeProfileId: Id | null;
-  availability: AvailabilitySet;
-  modes: ModeMatrix;
-  pending: Operation | null;
-  activeGenerationId: Id | null;
-  /** Recorded launches that are not fully settled and block a reconfiguration. */
-  unresolvedLaunches: UnresolvedLaunch[];
-  deployment: DeploymentInfo | null;
-  reconciliation: Reconciliation;
-  /** User catalogue files the workspace refused at open; empty when clear. */
-  catalogueIssues: CatalogueIssue[];
-  /** Durable Move receipts whose target committed and source is still pending. */
-  pendingTransfers: PendingProfileTransfer[];
-};
-
-/** One recorded launch a client may discard or clean up by id. */
-export type UnresolvedLaunch = {
-  launchId: Id;
-  launch: LaunchState;
-  cleanup: CleanupState;
-};
-
-export type Target = { role: 'data'; path: string };
-
 export type Mapping = 'none' | 'data' | 'wrapper' | 'wrapper_data';
-
-export type ImportTarget =
-  | { kind: 'append'; name: string }
-  | { kind: 'replace'; memberId: Id };
-
-export type Discarded = { discarded: true };
 
 /**
  * A folder the backend may open. Every variant names registered IDs only; no
@@ -368,19 +327,7 @@ export type OpenFolderTarget =
   | { kind: 'mod'; modId: Id }
   | { kind: 'settings'; installationId: Id; profileId: Id };
 
-export type Opened = { opened: true };
-
-export type Prepared = {
-  id: Id;
-  profileId: Id;
-  expectedRevision: Revision;
-  archiveSha256: string;
-  files: Target[];
-  mapping: Mapping;
-};
-
 export const INSTALLER_FORMATS = ['fomod', 'bain', 'bundle', 'multi_mod'] as const;
-export type InstallerFormat = (typeof INSTALLER_FORMATS)[number];
 
 export const INSTALLER_CARDINALITIES = [
   'any',
@@ -389,7 +336,6 @@ export const INSTALLER_CARDINALITIES = [
   'at_most_one',
   'at_least_one',
 ] as const;
-export type InstallerCardinality = (typeof INSTALLER_CARDINALITIES)[number];
 
 export const INSTALLER_OPTION_STATES = [
   'required',
@@ -398,7 +344,6 @@ export const INSTALLER_OPTION_STATES = [
   'not_usable',
   'could_be_usable',
 ] as const;
-export type InstallerOptionState = (typeof INSTALLER_OPTION_STATES)[number];
 
 export const INSTALLER_PREVIEW_REASONS = [
   'missing',
@@ -407,181 +352,13 @@ export const INSTALLER_PREVIEW_REASONS = [
   'undecodable',
   'hidden_option',
 ] as const;
-export type InstallerPreviewReason = (typeof INSTALLER_PREVIEW_REASONS)[number];
-
-/** Stable document ordinals, never a presentation row. */
-export type InstallerOptionId = { step: number; group: number; option: number };
-
-export type InstallerPreviewImage =
-  | { kind: 'available'; mediaType: string; data: string }
-  | { kind: 'unavailable'; reason: InstallerPreviewReason };
-
-export type InstallerOption = {
-  id: InstallerOptionId;
-  label: string;
-  state: InstallerOptionState;
-  selected: boolean;
-  enabled: boolean;
-  required: boolean;
-  preview?: InstallerPreviewImage;
-};
-
-export type InstallerGroup = {
-  label: string;
-  cardinality: InstallerCardinality;
-  options: InstallerOption[];
-};
-
-export type InstallerStep = { label: string; groups: InstallerGroup[] };
-
-export type InstallerChildView = { index: number; label: string; files: string[] };
-
-export type InstallerViolation =
-  | { kind: 'module_dependency_unsatisfied' }
-  | { kind: 'option_unavailable'; option: InstallerOptionId }
-  | {
-      kind: 'cardinality';
-      step: number;
-      group: number;
-      rule: InstallerCardinality;
-      selected: number;
-      available: number;
-    }
-  | { kind: 'no_outputs' };
-
-export type InstallerSession = {
-  sessionId: Id;
-  /** `null` when the route has no durable saved draft (BAIN, bundle). */
-  draftId: Id | null;
-  profileId: Id;
-  /** Opaque draft revision for update, preview and close. */
-  at: Revision;
-  format: InstallerFormat;
-  steps: InstallerStep[];
-  children: InstallerChildView[];
-  violations: InstallerViolation[];
-};
-
-export type InstallerPreviewFile = {
-  source: string;
-  target: Target;
-  sha256: string;
-  len: number;
-};
-
-export type InstallerPreviewChild = {
-  index: number;
-  target: ImportTarget;
-  files: InstallerPreviewFile[];
-};
-
-export type InstallerPreview = {
-  planId: Id;
-  sessionId: Id;
-  profileId: Id;
-  at: Revision;
-  expectedRevision: Revision;
-  children: InstallerPreviewChild[];
-};
-
-export type InstallerChildOutcome =
-  | {
-      status: 'complete';
-      importId: Id;
-      memberId: Id;
-      modId: Id;
-      revision: Revision;
-    }
-  | {
-      status: 'target_committed_source_pending';
-      importId: Id;
-      memberId: Id;
-      modId: Id;
-      revision: Revision;
-    }
-  | { status: 'failed'; importId?: Id; error: WireError }
-  | { status: 'unstarted' };
-
-export type InstallerChildResult = {
-  index: number;
-  target: ImportTarget;
-  outcome: InstallerChildOutcome;
-};
-
-export type InstallerApply = {
-  planId: Id;
-  profileId: Id;
-  at: Revision;
-  children: InstallerChildResult[];
-};
-
-export type InstallerClosed = { closed: true };
-
-export type PreviewFile = {
-  target: { role: 'data' | 'game_root'; path: string };
-  winner: Id;
-  candidates: Id[];
-  needsBackup: boolean;
-};
 
 export const PREVIEW_ROLES = ['data', 'plugin_settings', 'game_ini'] as const;
 
 export type PreviewRole = (typeof PREVIEW_ROLES)[number];
 
-/** One settings role a `full` deployment plan writes. */
-export type PreviewSetting = {
-  role: PreviewRole;
-  path: string;
-  sha256: string;
-  len: number;
-};
-
-export type Preview = {
-  id: Id | null;
-  profileId: Id;
-  revision: Revision;
-  installationId: Id;
-  label: string;
-  mode: PhysicalMode;
-  settings: DeploySettings;
-  files: PreviewFile[];
-  /** The reviewed `plugins.txt` role for a `full` plan. */
-  plugins?: PreviewSetting;
-  /** Reviewed INI roles in deployment order. */
-  ini?: PreviewSetting[];
-  /** Live comments and implicit plugin lines a `full` plan drops. */
-  ignoredLiveEntries?: string[];
-  blockers: Blocker[];
-};
-
-/**
- * One plugin row from `plugin_view`. `implicit` rows are owned by the game or
- * an injected master list: they are shown but never sent to `plugin_edit`.
- */
-export type PluginEntry = {
-  name: string;
-  enabled: boolean;
-  implicit: boolean;
-};
-
-export type PluginLive = {
-  absent: boolean;
-  entries: PluginEntry[];
-};
-
-export type PluginView = {
-  /** Lowercase SHA-256 of the exact `loadorder.txt` bytes. */
-  at: Revision;
-  profile: PluginEntry[];
-  live: PluginLive;
-};
-
 /** One plugin row a `plugin_edit` request may carry. */
 export type PluginEditEntry = { name: string; enabled: boolean };
-
-export type RestoreResult =
-  | { outcome: 'operation'; operation: Operation }
-  | { outcome: 'noActiveDeployment'; code: 'NoActiveDeployment' };
 
 /** Crash reconciliation result: the recorded operation, or nothing pending. */
 export type Recover = Operation | null;
@@ -590,43 +367,7 @@ export type Selection = { selectionId: Id; label: string };
 
 export const SCAN_ISSUE_KINDS = ['unreadable', 'invalid_metadata'] as const;
 
-export type ScanIssueKind = (typeof SCAN_ISSUE_KINDS)[number];
-
-/** One Steam installation a scan may select. The handle stays opaque. */
-export type InstallationCandidate = {
-  selectionId: Id;
-  gameKey: string;
-  label: string;
-};
-
-export type InstallationIssue = { label: string; kind: ScanIssueKind };
-
-export type InstallationScan = {
-  candidates: InstallationCandidate[];
-  issues: InstallationIssue[];
-};
-
-/** One registration in the ordered list. `settings` is not write authority. */
-export type ListedInstallation = {
-  id: Id;
-  gameKey: string;
-  label: string;
-  selected: boolean;
-  target: Availability;
-  settings: Availability;
-  /** Opaque revision of the recorded binding; pass it as `at` to a review. */
-  revision: Revision;
-};
-
 export const RECONFIGURE_KINDS = ['rebind', 'relocate', 'replace'] as const;
-export type ReconfigureKind = (typeof RECONFIGURE_KINDS)[number];
-
-/** The exact reviewed source tree a relocation copies. */
-export type ReconfigureManifest = {
-  files: number;
-  bytes: number;
-  sha256: string;
-};
 
 /**
  * A desktop review names an opaque picker handle, not a path.
@@ -636,146 +377,10 @@ export type ReconfigureDestination =
   | { kind: 'relocate'; selectionId: Id }
   | { kind: 'replace'; selectionId: Id };
 
-/** The reviewed installation change. Nothing is written before Apply. */
-export type ReconfigurePreview = {
-  id: Id;
-  installationId: Id;
-  /** The recorded binding revision this review was made against. */
-  at: Revision;
-  kind: ReconfigureKind;
-  currentLabel: string;
-  destinationLabel: string;
-  gameKey: string;
-  /** Present exactly for a relocation. */
-  manifest?: ReconfigureManifest;
-  sourceKept: boolean;
-};
-
-/** The record after publication, with the revision a later review must use. */
-export type ReconfigureResult = {
-  installationId: Id;
-  at: Revision;
-  kind: ReconfigureKind;
-  label: string;
-  manifest?: ReconfigureManifest;
-  sourceKept: boolean;
-};
-
 /** A native folder choice; the renderer receives a one-use selection handle. */
 export type FolderChoice = Selection;
 
-export type ProfileHeader = {
-  id: Id;
-  installationId: Id;
-  name: string;
-  hidden: boolean;
-  locked: boolean;
-  isDefault: boolean;
-  /** The profile document token required for header edits. */
-  at: Revision;
-  /** Present only when the registered profile carries `group.toml`. */
-  kind?: 'profile' | 'group';
-};
-
 export const PROFILE_ROW_KINDS = ['mod', 'separator'] as const;
-
-export type ProfileRowKind = (typeof PROFILE_ROW_KINDS)[number];
-
-export type ProfileRow = {
-  kind: ProfileRowKind;
-  memberId: Id;
-  modId?: Id;
-  name: string;
-  enabled?: boolean;
-  notes?: string;
-  url?: string;
-  properties?: Record<string, string>;
-  locked?: boolean;
-};
-
-export type ProfileView = {
-  profile: ProfileHeader;
-  /** The exact modlist token required for `edit_modlist`. */
-  modlistAt: Revision;
-  rows: ProfileRow[];
-};
-
-export type GroupRowOwner = { profileId: Id; memberId: Id };
-
-export type GroupSpecView = { members: Id[]; exclusions: GroupRowOwner[] };
-
-export type GroupChange =
-  | { kind: 'create'; name: string; members: Id[] }
-  | { kind: 'edit'; profileId: Id; spec?: GroupSpecView };
-
-export type GroupPreviewRequest = { installationId: Id; change: GroupChange };
-export type GroupApplyRequest = { installationId: Id; planId: Id };
-
-export type GroupEffectiveRow = {
-  owner: GroupRowOwner;
-  ownerName: string;
-  modId: Id;
-  name: string;
-  status: 'active' | 'disabled' | 'missing';
-};
-
-export type GroupPreview = {
-  planId: Id;
-  spec: GroupSpecView;
-  rows: GroupEffectiveRow[];
-  counts: { effectiveRows: number; excludedRows: number; missingOwners: number };
-  winners: { role: PreviewRole; path: string; owner: GroupRowOwner }[];
-};
-
-export type GroupPublished = { profile: ProfileHeader; groupAt: Revision; spec: GroupSpecView };
-
-export type ProfileTransferKind =
-  | { kind: 'link' }
-  | { kind: 'copy' }
-  | { kind: 'move'; method: 'link' | 'copy' };
-
-export type ProfileTransferScope = {
-  sourceProfileId: Id;
-  sourceMemberId: Id;
-  targetProfileId: Id;
-  action: ProfileTransferKind;
-  beforeMemberId?: Id;
-};
-
-export type ProfileTransferPreviewRequest = { installationId: Id; transfer: ProfileTransferScope };
-
-export type ProfileTransferPreview = ProfileTransferPreviewRequest & {
-  planId: Id;
-  sourceProfileName: string;
-  targetProfileName: string;
-  sourceModId: Id;
-  beforeMemberName?: string;
-};
-
-export type PendingProfileTransfer = {
-  sourceProfileId: Id;
-  sourceMemberId: Id;
-  sourceRevision: Revision;
-  targetProfileId: Id;
-  targetMemberId: Id;
-  targetModId: Id;
-};
-
-export type ProfileTransferApplyRequest = {
-  installationId: Id;
-  action:
-    | { kind: 'apply'; planId: Id; transfer: ProfileTransferScope }
-    | { kind: 'finish'; pending: PendingProfileTransfer };
-};
-
-export type ProfileTransferOutcome =
-  | { outcome: 'complete'; target: ProfileView }
-  | { outcome: 'target_committed_source_pending'; pending: PendingProfileTransfer };
-
-export type RemovedProfile = {
-  removedProfileId: Id;
-  selectedProfileId: Id;
-};
 
 export type HeaderPatch = { name?: string; hidden?: boolean; locked?: boolean };
 
@@ -799,16 +404,6 @@ export type ModlistEdit =
   | { kind: 'set_separator'; memberId: Id; patch: SeparatorPatch }
   | { kind: 'remove_separator'; memberId: Id }
   | { kind: 'reorder'; memberIds: Id[] };
-
-/**
- * Ordered progress hint on the per-operation channel. It is keyed by operation
- * and monotonic sequence, and is never authoritative state.
- */
-export type Progress = {
-  operationId: Id;
-  sequence: Id;
-  phase: Phase;
-};
 
 export const LAUNCH_STATES = [
   'prepared',
@@ -874,162 +469,23 @@ export type LaunchDiscard = { launchId: Id; discarded: boolean };
  * authorize a write on their own.
  */
 export const SAVE_STORES = ['steam', 'gog', 'epic', 'xbox', 'manual'] as const;
-export type SaveStore = (typeof SAVE_STORES)[number];
 
 export const SAVE_LOCATION_KINDS = ['native', 'prefix', 'manual', 'profile'] as const;
-export type SaveLocationKind = (typeof SAVE_LOCATION_KINDS)[number];
 
 export const SAVE_AVAILABILITIES = ['available', 'missing', 'unavailable'] as const;
-export type SaveAvailability = (typeof SAVE_AVAILABILITIES)[number];
-
-export type SaveScope = {
-  installationId: Id;
-  profileId: Id;
-  store: SaveStore;
-  nativeDocuments?: string;
-  prefixDocuments?: string;
-  /** The user's explicit folder. A read never creates it. */
-  manual?: string;
-};
-
-export type SaveLocation = {
-  /** Opaque location identity. Requests carry this, never `path`. */
-  id: string;
-  kind: SaveLocationKind;
-  path: string;
-  availability: SaveAvailability;
-  /** Observed directory identity; a change makes a review stale. */
-  revision: string;
-};
-
-export type SaveLocationsView = { locations: SaveLocation[] };
-
-export type SaveEntriesRequest = { scope: SaveScope; location: string };
-
-export type SaveEntry = {
-  /** Exact file name relative to the location. */
-  relative: string;
-  /** Opaque observed token; a different value means the entry changed. */
-  revision: string;
-};
-
-export type SaveEntriesView = {
-  location: string;
-  availability: SaveAvailability;
-  entries: SaveEntry[];
-};
-
-/** One reviewed child identity inside the enclosing save scope. */
-export type SaveEntryRef = {
-  location: string;
-  relative: string;
-  revision: string;
-};
 
 export const SAVE_CHANGE_KINDS = ['copy', 'move', 'remove'] as const;
-export type SaveChangeKind = (typeof SAVE_CHANGE_KINDS)[number];
-
-/** Copy and Move require a destination location id; Remove refuses one. */
-export type SaveChange = {
-  kind: SaveChangeKind;
-  source: SaveEntryRef;
-  destination?: string;
-};
-
-export type SaveChangePreviewRequest = { scope: SaveScope; changes: SaveChange[] };
-
-export type SaveChangePreview = {
-  installationId: Id;
-  profileId: Id;
-  planId: Id;
-  /** The normalized review, echoing each selected child and destination. */
-  changes: SaveChange[];
-};
-
-export type SaveChangeApplyRequest = { installationId: Id; planId: Id };
 
 export const SAVE_CLEANUP_STATUSES = ['applied', 'cleanup_pending'] as const;
-export type SaveCleanupStatus = (typeof SAVE_CLEANUP_STATUSES)[number];
 
 export const SAVE_CLEANUP_REASONS = [
   'source_changed',
   'cleanup_failed',
   'target_unavailable',
 ] as const;
-export type SaveCleanupReason = (typeof SAVE_CLEANUP_REASONS)[number];
-
-export type SaveChangeOutcome = {
-  kind: SaveChangeKind;
-  source: SaveEntryRef;
-  destination?: string;
-  status: SaveCleanupStatus;
-  reason?: SaveCleanupReason;
-};
-
-export type SaveChangeApplied = {
-  installationId: Id;
-  profileId: Id;
-  entries: SaveChangeOutcome[];
-};
-
-/** Allowlisted facts a local support snapshot may disclose. */
-export type SupportFacts = {
-  appVersion?: string;
-  os?: string;
-  arch?: string;
-  /** The app-owned root role only; a resolved user path never crosses the wire. */
-  rootRole: string;
-  installations: number;
-  profiles: number;
-  mods: number;
-  enabledMods: number;
-  pendingOperation: boolean;
-  unresolvedLaunches: number;
-};
 
 export const SUPPORT_LOG_SOURCES = ['session', 'none'] as const;
 export type SupportLogSource = (typeof SUPPORT_LOG_SOURCES)[number];
-
-/** The bounded active-session-log tail inside one snapshot. */
-export type SupportLogTail = {
-  source: SupportLogSource;
-  tailBytes: number;
-  omittedBytes: number;
-  truncated: boolean;
-};
-
-/**
- * One immutable reviewed snapshot. `text` is the exact UTF-8 shown, copied
- * and exported; a refresh allocates a new `snapshotId` and never edits this
- * one.
- */
-export type SupportSnapshot = {
-  snapshotId: Id;
-  text: string;
-  bytes: number;
-  facts: SupportFacts;
-  log: SupportLogTail;
-  redactions: number;
-};
-
-/** One export review bound to a stored snapshot and destination identity. */
-export type SupportExportPreview = {
-  planId: Id;
-  snapshotId: Id;
-  destination: string;
-  bytes: number;
-  sha256: string;
-  /** A regular file was present and reviewed for replacement. */
-  replaces: boolean;
-};
-
-export type SupportExported = {
-  planId: Id;
-  snapshotId: Id;
-  destination: string;
-  bytes: number;
-  sha256: string;
-};
 
 export type GameConfigStatus = {
   installationId: Id | null;
@@ -1057,28 +513,6 @@ export type ExternalLaunchReview = {
 };
 
 export type GameStarted = { pid: number };
-
-export type SupportExportState = 'reviewed' | 'attempted' | 'published' | 'refused';
-
-export type SupportExportHistoryEntry = {
-  planId: Id;
-  snapshotId: Id;
-  destination: string;
-  bytes: number;
-  sha256: string;
-  state: SupportExportState;
-};
-
-/** The bounded in-memory history, newest first. Process death loses it. */
-export type SupportExportHistory = {
-  entries: SupportExportHistoryEntry[];
-};
-
-/** Counts from the explicit clear; the active log is never a candidate. */
-export type SupportClearResult = {
-  removed: number;
-  retained: number;
-};
 
 export class WireFormatError extends Error {
   constructor(message: string) {
@@ -1266,6 +700,33 @@ export function parseAvailability(value: unknown, field = 'availability'): Avail
   return { available: false, blocker: parseWireError(availability.blocker, `${field}.blocker`) };
 }
 
+const DIRECTIONS = ['forward', 'undo'] as const;
+const RETAINED_SLOTS = ['original', 'step', 'displaced', 'alternate', 'stage'] as const;
+
+function parseRetainedFile(value: unknown, field: string): RetainedFile {
+  const retained = record(value, field);
+  return {
+    operationId: parseId(retained.operationId, `${field}.operationId`),
+    ordinal: integer(retained.ordinal, `${field}.ordinal`, 4_294_967_295),
+    direction: oneOf(retained.direction, DIRECTIONS, `${field}.direction`),
+    slot: oneOf(retained.slot, RETAINED_SLOTS, `${field}.slot`),
+    role: oneOf(retained.role, FILE_TARGET_ROLES, `${field}.role`),
+    path: text(retained.path, `${field}.path`),
+  };
+}
+
+function parseCaptureView(value: unknown, field: string): CaptureView {
+  const capture = record(value, field);
+  return {
+    role: oneOf(capture.role, FILE_TARGET_ROLES, `${field}.role`),
+    path: text(capture.path, `${field}.path`),
+    phase: text(capture.phase, `${field}.phase`),
+    ...(capture.retained === undefined || capture.retained === null
+      ? {}
+      : { retained: text(capture.retained, `${field}.retained`) }),
+  };
+}
+
 export function parseOperation(value: unknown, field = 'operation'): Operation {
   const operation = record(value, field);
   for (const key of ['generationId', 'blocker']) {
@@ -1293,18 +754,25 @@ export function parseOperation(value: unknown, field = 'operation'): Operation {
       return {
         operationId: parseId(retained.operationId, `${retainedField}.operationId`),
         ordinal: integer(retained.ordinal, `${retainedField}.ordinal`, 4_294_967_295),
-        direction: oneOf(
-          retained.direction,
-          ['forward', 'undo'] as const,
-          `${retainedField}.direction`,
-        ),
-        slot: oneOf(
-          retained.slot,
-          ['original', 'step', 'displaced', 'alternate', 'stage'] as const,
-          `${retainedField}.slot`,
-        ),
+        direction: oneOf(retained.direction, DIRECTIONS, `${retainedField}.direction`),
+        slot: oneOf(retained.slot, RETAINED_SLOTS, `${retainedField}.slot`),
       };
     }),
+    ...(operation.retainedFiles === undefined || operation.retainedFiles === null
+      ? {}
+      : {
+          retainedFiles: list(operation.retainedFiles, `${field}.retainedFiles`).map(
+            (entry, index) =>
+              parseRetainedFile(entry, `${field}.retainedFiles[${index}]`),
+          ),
+        }),
+    ...(operation.captures === undefined || operation.captures === null
+      ? {}
+      : {
+          captures: list(operation.captures, `${field}.captures`).map((entry, index) =>
+            parseCaptureView(entry, `${field}.captures[${index}]`),
+          ),
+        }),
   };
 }
 
@@ -1451,7 +919,7 @@ export function parseWorkspaceStatus(value: unknown, field = 'status'): Workspac
 export function parseTarget(value: unknown, field = 'target'): Target {
   const target = record(value, field);
   return {
-    role: oneOf(target.role, ['data'] as const, `${field}.role`),
+    role: oneOf(target.role, FILE_TARGET_ROLES, `${field}.role`),
     path: text(target.path, `${field}.path`),
   };
 }
@@ -2061,6 +1529,12 @@ export function parseProgress(value: unknown, field = 'progress'): Progress {
     operationId: parseId(progress.operationId, `${field}.operationId`),
     sequence: parseId(progress.sequence, `${field}.sequence`),
     phase: oneOf(progress.phase, PHASES, `${field}.phase`),
+    ...(progress.completed === undefined || progress.completed === null
+      ? {}
+      : { completed: integer(progress.completed, `${field}.completed`) }),
+    ...(progress.total === undefined || progress.total === null
+      ? {}
+      : { total: integer(progress.total, `${field}.total`) }),
   };
 }
 
@@ -2423,8 +1897,7 @@ export function parseRemovedProfile(value: unknown, field = 'removedProfile'): R
 }
 
 /** File-index targets can address every reviewed root, not only `data`. */
-export const FILE_TARGET_ROLES = ['data', 'plugin_settings', 'game_ini'] as const;
-export type FileTargetRole = (typeof FILE_TARGET_ROLES)[number];
+export const FILE_TARGET_ROLES = ['data', 'game_root', 'plugin_settings', 'game_ini'] as const;
 export type FileTarget = { role: FileTargetRole; path: string };
 
 export function parseFileTarget(value: unknown, field = 'target'): FileTarget {
@@ -2434,8 +1907,6 @@ export function parseFileTarget(value: unknown, field = 'target'): FileTarget {
     path: text(target.path, `${field}.path`),
   };
 }
-
-export type ModFile = { memberId: Id; modId: Id; source: string };
 
 function parseModFile(value: unknown, field: string): ModFile {
   const file = record(value, field);
@@ -2459,7 +1930,6 @@ export type CapturedFileOrigin = {
   profileId: Id;
   source: string;
 };
-export type FileOrigin = ModFileOrigin | ArchiveFileOrigin | CapturedFileOrigin;
 
 export function parseFileOrigin(value: unknown, field = 'origin'): FileOrigin {
   const origin = record(value, field);
@@ -2485,14 +1955,6 @@ export function parseFileOrigin(value: unknown, field = 'origin'): FileOrigin {
   }
 }
 
-export type FileIndexScope = {
-  installationId: Id;
-  profileId: Id;
-  revision: Revision;
-  /** Opaque handle for the reviewed inventory and requirements snapshot. */
-  indexId: string;
-};
-
 export function parseFileIndexScope(value: unknown, field = 'scope'): FileIndexScope {
   const scope = record(value, field);
   return {
@@ -2502,38 +1964,6 @@ export function parseFileIndexScope(value: unknown, field = 'scope'): FileIndexS
     indexId: text(scope.indexId, `${field}.indexId`),
   };
 }
-
-export type FileIndexRow = {
-  target: FileTarget;
-  candidates: FileOrigin[];
-  winner: FileOrigin;
-  warningSuppressed: boolean;
-};
-
-export type FileRequirement = {
-  ownerModId: Id;
-  requiredModId: Id;
-  satisfied: boolean;
-  warning: boolean;
-};
-
-export type InvalidFileRule = { target: FileTarget; origin: ModFile };
-
-export type FileIndexView = {
-  scope: FileIndexScope;
-  loose: FileIndexRow[];
-  packed: FileIndexRow[];
-  requirements: FileRequirement[];
-  invalidRules: InvalidFileRule[];
-};
-
-/** One bounded read-only preview of an origin from the reviewed inventory. */
-export type FilePreviewRequest = {
-  scope: FileIndexScope;
-  /** Monotonic per `scope.indexId`; a replay is refused before any read. */
-  generation: number;
-  origin: FileOrigin;
-};
 
 /**
  * The image route's normalized payload: base64 PNG bytes and their decoded
@@ -2569,39 +1999,6 @@ export const ARCHIVE_PREVIEW_FORMATS = [
   'tar_bz2',
   'tar_xz',
 ] as const;
-
-export type ArchivePreviewFormat = (typeof ARCHIVE_PREVIEW_FORMATS)[number];
-
-export type ArchivePreviewEntry = { entry: string; len: number };
-
-/** Bounded metadata for one admitted archive; no member payload crosses it. */
-export type ArchivePreview = {
-  archive: Target;
-  format: ArchivePreviewFormat;
-  version?: number;
-  entries: ArchivePreviewEntry[];
-  totalBytes: number;
-  selected: ArchivePreviewEntry;
-};
-
-/** A non-image preview reason carries the same typed refusals plus text size. */
-export type FilePreviewReason =
-  | ImagePreviewReason
-  | { reason: 'text_too_large'; limit: number; observed: number };
-
-export type FilePreviewContent =
-  | ImagePreview
-  | { kind: 'text'; text: string }
-  | { kind: 'archive'; archive: ArchivePreview }
-  | { kind: 'unavailable'; reason: FilePreviewReason };
-
-/** One bounded read-only preview of an origin from the reviewed inventory. */
-export type FilePreview = {
-  scope: FileIndexScope;
-  generation: number;
-  origin: FileOrigin;
-  content: FilePreviewContent;
-};
 
 function parsePreviewReason(value: unknown, field: string): FilePreviewReason {
   const reason = record(value, field);
@@ -2749,27 +2146,8 @@ function parseFileIndexRow(value: unknown, field: string): FileIndexRow {
 }
 
 export const FILE_BLACKLIST_KINDS = ['deployment', 'conflict_warning'] as const;
-export type FileBlacklistKind = (typeof FILE_BLACKLIST_KINDS)[number];
 
 export const FILE_BLACKLIST_MATCHES = ['file', 'folder'] as const;
-export type FileBlacklistMatch = (typeof FILE_BLACKLIST_MATCHES)[number];
-
-export type FileMutation =
-  | {
-      kind: 'replace';
-      origin: ModFile;
-      expectedSha256: string;
-      replacement: number[];
-    }
-  | { kind: 'set_exclusion'; origin: ModFile; excluded: boolean }
-  | { kind: 'set_override'; target: FileTarget; origin: ModFile | null }
-  | {
-      kind: 'set_blacklist';
-      target: FileTarget;
-      rule: FileBlacklistKind;
-      matches: FileBlacklistMatch;
-      enabled: boolean;
-    };
 
 export function parseFileMutation(value: unknown, field = 'change'): FileMutation {
   const change = record(value, field);
@@ -2811,12 +2189,6 @@ export function parseFileMutation(value: unknown, field = 'change'): FileMutatio
   }
 }
 
-export type FileMutationPreview = {
-  scope: FileIndexScope;
-  planId: Id;
-  changes: FileMutation[];
-};
-
 export function parseFileMutationPreview(
   value: unknown,
   field = 'fileMutationPreview',
@@ -2831,8 +2203,6 @@ export function parseFileMutationPreview(
   };
 }
 
-export type FileMutationApplied = { scope: FileIndexScope };
-
 export function parseFileMutationApplied(
   value: unknown,
   field = 'fileMutationApplied',
@@ -2840,8 +2210,6 @@ export function parseFileMutationApplied(
   const applied = record(value, field);
   return { scope: parseFileIndexScope(applied.scope, `${field}.scope`) };
 }
-
-export type FileMapExport = { path: string };
 
 export function parseFileMapExport(value: unknown, field = 'fileMapExport'): FileMapExport {
   const exported = record(value, field);

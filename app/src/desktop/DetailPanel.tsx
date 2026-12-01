@@ -194,7 +194,7 @@ export function DetailPanel({
   // Only a completed read for the current scope may change the block; a
   // pending or failed read leaves the previous ruling in place.
   const confirmedInvalid =
-    currentView === null ? null : currentView.invalidRules.length > 0;
+    currentView === null ? null : (currentView.invalidRules ?? []).length > 0;
   useEffect(() => {
     if (confirmedInvalid !== null) {
       recordInvalidOverride(selectionKey, confirmedInvalid);
@@ -731,10 +731,10 @@ function ReviewChange({ data, change }: { data: WorkspaceData; change: FileMutat
       return (
         <div className="stack" style={{ gap: 2 }}>
           <span className="caption">
-            {change.origin === null ? 'Clear' : 'Override'} {targetRoleLabel(change.target)}{' '}
+            {change.origin == null ? 'Clear' : 'Override'} {targetRoleLabel(change.target)}{' '}
             <code>{change.target.path}</code>
           </span>
-          {change.origin !== null && (
+          {change.origin != null && (
             <span className="caption">
               Chosen origin: {modLabel(data, change.origin.memberId)} — {change.origin.source}
             </span>
@@ -1047,7 +1047,7 @@ function DataPanel({
           <button
             type="button"
             className="btn btn--sm"
-            disabled={busy || index.invalidRules.length > 0}
+            disabled={busy || (index.invalidRules ?? []).length > 0}
             onClick={() => void exportMap()}
           >
             Export file map
@@ -1066,14 +1066,14 @@ function DataPanel({
           </button>
         </div>
 
-        {index.invalidRules.length > 0 && (
+        {(index.invalidRules ?? []).length > 0 && (
           <div
             role="alert"
             className="stack"
             style={{ gap: 6, color: 'var(--warning)' }}
           >
             <strong>Invalid override</strong>
-            {index.invalidRules.map((rule) => (
+            {(index.invalidRules ?? []).map((rule) => (
               <div
                 key={`${rule.target.role}:${rule.target.path}:${rule.origin.memberId}:${rule.origin.source}`}
                 className="stack"

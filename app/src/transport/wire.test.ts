@@ -133,12 +133,13 @@ describe('Rust-generated wire fixtures', () => {
     expect(old.ok && old.result.ignoredLiveEntries).toBeUndefined();
   });
 
-  it('still refuses a GameRoot target in Data-only import and installer previews', () => {
+  it('accepts the GameRoot target in review and installer previews', () => {
     const gameRoot = mixedRootPreviewFixture.result.files[1].target;
     const prepared = draft(preparedFixture, (value) => {
       value.result.files[0] = gameRoot;
     });
-    expect(() => parseEnvelope(prepared, parsePrepared)).toThrow(/files\[0\]\.role/);
+    const reviewed = parseEnvelope(prepared, parsePrepared);
+    expect(reviewed.ok && reviewed.result.files[0]?.role).toBe('game_root');
 
     const installer = {
       planId: '1',
@@ -157,7 +158,8 @@ describe('Rust-generated wire fixtures', () => {
         }],
       }],
     };
-    expect(() => parseInstallerPreview(installer)).toThrow(/files\[0\]\.target\.role/);
+    const preview = parseInstallerPreview(installer);
+    expect(preview.children[0]?.files[0]?.target.role).toBe('game_root');
   });
 
   it('parses installation and profile workspace DTOs', () => {
@@ -249,6 +251,47 @@ describe('Rust-generated wire fixtures', () => {
       value.result.pendingTransfers = [{ ...receipt, sourceRevision: 'short' }];
     });
     expect(() => parseEnvelope(malformed, parseWorkspaceStatus)).toThrow(WireFormatError);
+  });
+
+  it('parses optional operation details and progress counts', () => {
+    const operation = parseOperation({
+      id: '1',
+      kind: 'restore',
+      phase: 'completed',
+      generationId: null,
+      blocker: null,
+      retained: [],
+      retainedFiles: [
+        {
+          operationId: '2',
+          ordinal: 0,
+          direction: 'forward',
+          slot: 'original',
+          role: 'game_root',
+          path: '/game/retained',
+        },
+      ],
+      captures: [
+        {
+          role: 'game_ini',
+          path: '/game/plugin.ini',
+          phase: 'capturing',
+          retained: '/game/retained-capture',
+        },
+      ],
+    });
+    expect(operation.retainedFiles?.[0]?.role).toBe('game_root');
+    expect(operation.captures?.[0]?.retained).toBe('/game/retained-capture');
+
+    expect(
+      parseProgress({
+        operationId: '3',
+        sequence: '4',
+        phase: 'applying',
+        completed: 5,
+        total: 8,
+      }),
+    ).toMatchObject({ completed: 5, total: 8 });
   });
 
   it('parses the bare progress channel payload', () => {

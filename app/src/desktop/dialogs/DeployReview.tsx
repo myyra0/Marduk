@@ -48,7 +48,7 @@ export function DeployReview({
       return;
     }
     const planId = review.preview.id;
-    if (planId === null) {
+    if (planId == null) {
       return;
     }
     setBusy(true);
@@ -63,7 +63,7 @@ export function DeployReview({
       return;
     }
     const operation = applied.operation;
-    if (operation.blocker !== null) {
+    if (operation.blocker != null) {
       toast(`Deployment blocked: ${describeBlocker(operation.blocker)}`, 'error');
       return;
     }

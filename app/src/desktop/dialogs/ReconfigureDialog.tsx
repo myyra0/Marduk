@@ -527,7 +527,7 @@ export function ReconfigureDialog({
               <dd className="mono">{preview.at}</dd>
               <dt>Source</dt>
               <dd>{preview.sourceKept ? 'source kept' : 'source removed'}</dd>
-              {preview.manifest !== undefined && (
+              {preview.manifest != null && (
                 <>
                   <dt>Manifest files</dt>
                   <dd>{preview.manifest.files}</dd>
@@ -562,7 +562,7 @@ export function ReconfigureDialog({
               <dd>{changeLabel(applied.kind)}</dd>
               <dt>Source</dt>
               <dd>{applied.sourceKept ? 'source kept' : 'source removed'}</dd>
-              {applied.manifest !== undefined && (
+              {applied.manifest != null && (
                 <>
                   <dt>Manifest files</dt>
                   <dd>{applied.manifest.files}</dd>

@@ -37,7 +37,7 @@ export type ActionState = {
 function action(label: string, availability: Availability): ActionPresentation {
   return availability.available
     ? { label, enabled: true, blocker: null }
-    : { label, enabled: false, blocker: availability.blocker };
+    : { label, enabled: false, blocker: availability.blocker ?? null };
 }
 
 function deployLabel(capability: GameCapabilities['deploy']): string | null {
@@ -79,7 +79,7 @@ export function deriveActionState(
   return {
     installation: availability.available
       ? { available: true, blocker: null }
-      : { available: false, blocker: availability.blocker },
+      : { available: false, blocker: availability.blocker ?? null },
     deploy: deploy === null ? null : action(deploy, availability),
     play: mode === null ? null : { ...action('Play', availability), mode },
     plugins: optional(capabilities.plugin !== 'none', 'Plugins', availability),

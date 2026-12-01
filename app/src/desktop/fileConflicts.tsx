@@ -64,6 +64,8 @@ export function targetRoleLabel(target: FileTarget): string {
   switch (target.role) {
     case 'data':
       return 'Data';
+    case 'game_root':
+      return 'Game root';
     case 'plugin_settings':
       return 'Plugin settings';
     case 'game_ini':

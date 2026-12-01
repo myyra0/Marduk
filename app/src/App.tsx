@@ -17,6 +17,7 @@ import type {
   LaunchIntent,
   LaunchRecord,
   Operation,
+  PhysicalMode,
   Prepared,
   Preview,
   Progress,
@@ -155,7 +156,7 @@ export function App({ transport }: Props) {
         }
         operationRef.current = operation;
         setOperationState(operation);
-        if (operation.blocker !== null) {
+        if (operation.blocker != null) {
           setRecoveryError(operation.blocker);
           setNotice(`Recovery stopped: ${describeBlocker(operation.blocker)}`);
           return { kind: 'blocked' };
@@ -215,12 +216,12 @@ export function App({ transport }: Props) {
       try {
         const authoritative = await refresh(announce, true);
         if (!mounted.current || authoritative === null) return;
-        if (authoritative.pending === null) {
+        if (authoritative.pending == null) {
           const target = operationRef.current?.id;
           if (target !== undefined) await loadOperation(target);
           return;
         }
-        if (authoritative.installation === null) return;
+        if (authoritative.installation == null) return;
         const outcome = await recoverPending(authoritative.installation.id);
         if (!mounted.current) return;
         if (outcome.kind === 'blocked') {
@@ -296,19 +297,19 @@ export function App({ transport }: Props) {
   const blocked = busy || statusStale;
   // Profile edits, import, deploy and launch review need a readable profile;
   // Restore, Recover and operation reads do not.
-  const profileBlocked = blocked || status?.profile === null;
+  const profileBlocked = blocked || status?.profile == null;
   const deployAvailable = status?.availability.deploy.available === true;
   const restoreAvailable = status?.availability.restore.available === true;
-  const physicalMode = status?.modes.physical ?? null;
+  const physicalMode = (status?.modes.physical ?? null) as PhysicalMode | null;
   const managedMode = status?.modes.managed ?? null;
   const deployBlocker =
     status === null || status.availability.deploy.available
       ? null
-      : status.availability.deploy.blocker;
+      : (status.availability.deploy.blocker ?? null);
   const restoreBlocker =
     status === null || status.availability.restore.available
       ? null
-      : status.availability.restore.blocker;
+      : (status.availability.restore.blocker ?? null);
   const effectsBlocker = deployAvailable ? (restoreAvailable ? null : restoreBlocker) : deployBlocker;
   const pending = status?.pending ?? null;
 
@@ -419,7 +420,7 @@ export function App({ transport }: Props) {
           return null;
         }
         const profile = current.profile;
-        if (profile === null) {
+        if (profile == null) {
           setNotice('Select a readable profile before previewing an archive.');
           return null;
         }
@@ -521,7 +522,7 @@ export function App({ transport }: Props) {
   }
 
   async function applyDeployment() {
-    if (!canApplyDeployment || review === null || review.id === null) return;
+    if (!canApplyDeployment || review === null || review.id == null) return;
     const planId = review.id;
     // Each write gets a fresh delivery baseline; a prior gap or fault must not
     // affect this operation.
@@ -728,7 +729,7 @@ export function App({ transport }: Props) {
             <h2>Installation</h2>
             <div className="panel__row">
               <div>
-                {status.installation === null ? (
+                {status.installation == null ? (
                   <span className="muted">No installation bound.</span>
                 ) : (
                   <>
@@ -892,7 +893,7 @@ export function App({ transport }: Props) {
             ) : (
               <p>
                 <span className="badge badge--blocked">Blocked</span>{' '}
-                <code>{describeBlocker(status.availability.import.blocker)}</code>
+                <code>{describeBlocker(status.availability.import.blocker!)}</code>
               </p>
             )}
           </section>
@@ -1201,7 +1202,7 @@ export function App({ transport }: Props) {
               Active generation:{' '}
               {status.activeGenerationId === null ? 'none' : <code>{status.activeGenerationId}</code>}
             </p>
-            {status.deployment !== null && (
+            {status.deployment != null && (
               <p className="muted">
                 Deployment owner: <code>{status.deployment.owner}</code>
               </p>
@@ -1254,7 +1255,7 @@ function isWindowsPlatform(): boolean {
  * may be announced as accepted.
  */
 function describeDeployOutcome(operation: Operation): string {
-  if (operation.blocker !== null) {
+  if (operation.blocker != null) {
     return `Deployment blocked: ${describeBlocker(operation.blocker)}; authoritative state reloaded. No write was retried.`;
   }
   switch (operation.phase) {
@@ -1277,7 +1278,7 @@ function AvailabilityRow({ label, availability }: { label: string; availability:
       ) : (
         <span>
           <span className="badge badge--blocked">Blocked</span>{' '}
-          <code>{describeBlocker(availability.blocker)}</code>
+          <code>{describeBlocker(availability.blocker!)}</code>
         </span>
       )}
     </div>
@@ -1313,7 +1314,7 @@ function OperationSummary({
           </>
         )}
       </p>
-      {operation.blocker !== null && (
+      {operation.blocker != null && (
         <p>
           <span className="badge badge--blocked">Blocked</span>{' '}
           <code>{describeBlocker(operation.blocker)}</code>
