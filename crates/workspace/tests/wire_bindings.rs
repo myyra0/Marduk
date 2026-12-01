@@ -280,8 +280,23 @@ fn emitter_emits_unknown_for_a_free_form_schema() {
         "Record<string, unknown>"
     );
     assert_eq!(
+        emit_type(&json!({ "type": "object", "properties": {} }), 0),
+        "Record<string, unknown>"
+    );
+    assert_eq!(
         emit_type(
             &json!({ "type": "object", "additionalProperties": false }),
+            0
+        ),
+        "Record<string, never>"
+    );
+    assert_eq!(
+        emit_type(
+            &json!({
+                "type": "object",
+                "properties": {},
+                "additionalProperties": false,
+            }),
             0
         ),
         "Record<string, never>"
