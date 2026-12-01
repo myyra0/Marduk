@@ -72,9 +72,10 @@ const SPECIAL_DEFS: &[&str] = &[
 
 const PARSER_KEY: &str = "x-marduk-parser";
 const REQUIRED_KEY: &str = "x-marduk-required";
+const ALWAYS_KEY: &str = "x-marduk-always";
+const DEFAULT_KEY: &str = "x-marduk-default";
 const STRICT_KEY: &str = "x-marduk-strict";
 const CLOSED_KEY: &str = "x-marduk-closed";
-const NULLABLE_KEY: &str = "x-marduk-nullable";
 const FIELD_KEY: &str = "x-marduk-field";
 
 /// Closed token sets that live in `wire.special.ts` rather than the generated
@@ -491,8 +492,6 @@ impl ParserEmitter {
             .and_then(Value::as_str)
             .map(str::to_owned)
             .unwrap_or_else(|| lower_camel(name));
-        let nullable = definition.get(NULLABLE_KEY).and_then(Value::as_bool) == Some(true);
-
         if string_values(definition).is_some() {
             return self.emit_enum(rust_name, name, definition, &default);
         }
@@ -501,7 +500,7 @@ impl ParserEmitter {
             return self.emit_union(name, &variants, &default);
         }
         if definition.get("type").and_then(Value::as_str) == Some("object") {
-            return self.emit_object(name, definition, &default, nullable);
+            return self.emit_object(name, definition, &default);
         }
         panic!("{name} has no parser shape");
     }
@@ -529,30 +528,16 @@ impl ParserEmitter {
         )
     }
 
-    fn emit_object(
-        &mut self,
-        name: &str,
-        definition: &Value,
-        default: &str,
-        nullable: bool,
-    ) -> String {
-        let body = self.object_body(definition, "object", nullable);
-        let result = if nullable {
-            format!("{name} | null")
-        } else {
-            name.to_owned()
-        };
+    fn emit_object(&mut self, name: &str, definition: &Value, default: &str) -> String {
+        let body = self.object_body(definition, "object");
         format!(
-            "export function parse{name}(value: unknown, field = '{default}'): {result} {{\n{}\n}}\n",
+            "export function parse{name}(value: unknown, field = '{default}'): {name} {{\n{}\n}}\n",
             body.join("\n")
         )
     }
 
-    fn object_body(&mut self, definition: &Value, local: &str, nullable: bool) -> Vec<String> {
+    fn object_body(&mut self, definition: &Value, local: &str) -> Vec<String> {
         let mut lines = Vec::new();
-        if nullable {
-            lines.push("  if (value === null) {\n    return null;\n  }".to_owned());
-        }
         lines.push(format!("  const {local} = record(value, field);"));
         self.specials.insert("record".to_owned());
         lines.extend(self.presence_checks(definition, local));
@@ -604,6 +589,10 @@ impl ParserEmitter {
         ]
     }
 
+    /// `additionalProperties: false` is ignored on purpose: the schema carries
+    /// it on request DTOs and response types whose hand parsers do not refuse
+    /// unknown keys, and parity with the oracle wins over schema strictness.
+    /// Only an explicit `x-marduk-closed` marker refuses unknown keys.
     fn closed_check(&mut self, definition: &Value, local: &str) -> Vec<String> {
         if definition.get(CLOSED_KEY).and_then(Value::as_bool) != Some(true) {
             return Vec::new();
@@ -650,7 +639,16 @@ impl ParserEmitter {
             return format!("    {name}: {value} == null ? [] : {expr},");
         }
         let expr = self.value_expr(schema, &value, &path, depth);
-        if required {
+        let present = required
+            || schema.get(REQUIRED_KEY).and_then(Value::as_bool) == Some(true)
+            || schema.get(ALWAYS_KEY).and_then(Value::as_bool) == Some(true);
+        if let Some(default) = schema.get(DEFAULT_KEY) {
+            return format!(
+                "    {name}: {value} === undefined ? {} : {expr},",
+                literal(default)
+            );
+        }
+        if present {
             if is_nullable(schema) {
                 format!("    {name}: {value} == null ? null : {expr},")
             } else {
@@ -689,6 +687,8 @@ impl ParserEmitter {
                 return format!("oneOf({value}, {array}, {rendered})");
             }
             if annotation == "parseDecimal" {
+                // No hand parser passes `allowZero = true`; the annotation has
+                // no spelling for it and this is the only supported mode.
                 self.specials.insert(annotation.to_owned());
                 return format!("parseDecimal({value}, {rendered}, false)");
             }
@@ -757,21 +757,9 @@ impl ParserEmitter {
                 format!("list({value}, {rendered}).map((entry, {index}) => {item})")
             }
             Some("object") => {
-                let additional = schema
-                    .get("additionalProperties")
-                    .and_then(Value::as_object)
-                    .cloned()
-                    .expect("an inline object property needs an x-marduk-parser annotation");
-                let item = self.value_expr(
-                    &Value::Object(additional),
-                    "entry",
-                    &Path::Root.prop("key"),
-                    depth + 1,
-                );
-                self.specials.insert("record".to_owned());
-                format!(
-                    "Object.fromEntries(Object.entries(record({value}, {rendered})).map(([key, entry]) => [key, {item}]))"
-                )
+                // No unannotated inline object exists today; a free-form map is
+                // handled by `parseProperties` through an annotation.
+                panic!("an inline object property needs an x-marduk-parser annotation");
             }
             other => panic!("unsupported property type {other:?}"),
         }
@@ -817,7 +805,7 @@ impl ParserEmitter {
                             "object",
                             0,
                         );
-                        fields.push(format!("    {}", entry.trim_start()));
+                        fields.push(format!("        {}", entry.trim_start()));
                     }
                     lines.push("      return {".to_owned());
                     lines.extend(fields);
@@ -832,7 +820,7 @@ impl ParserEmitter {
                 lines.push("  let matched = 0;".to_owned());
                 lines.push(format!("  let result: {name} | undefined;"));
                 for variant in variants {
-                    let body = self.object_body(variant, "object", false);
+                    let body = self.object_body(variant, "object");
                     lines.push("  try {".to_owned());
                     lines.push("    result = (() => {".to_owned());
                     for line in body {

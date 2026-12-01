@@ -291,11 +291,14 @@ export function parseEnvelope<T>(
 }
 
 /**
- * A status profile error. The hand parser records the parent path but parses
- * the error itself at the default `error` path; this preserves that quirk so
- * the swap in Task 6 is behaviour-neutral.
+ * A status profile error. The hand parser treats `null`/`undefined` as absent
+ * and parses the error itself at the default `error` path, not the parent path;
+ * this preserves both quirks so the swap is behaviour-neutral.
  */
-export function parseProfileError(value: unknown, field: string): WireError {
+export function parseProfileError(value: unknown, field: string): WireError | null {
+  if (value === null || value === undefined) {
+    return null;
+  }
   return parseWireError(record(value, field));
 }
 

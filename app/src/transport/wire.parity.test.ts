@@ -1,3 +1,5 @@
+/// <reference types="vite/client" />
+
 /**
  * Proves the generated parsers accept and refuse exactly what the hand-written
  * ones do. The hand parsers stay authoritative until Task 6 swaps them; this
@@ -169,6 +171,7 @@ const fixtureModules = import.meta.glob('./fixtures/*.json', { eager: true }) as
 
 const fixtures = Object.entries(fixtureModules)
   .filter(([path]) => !path.endsWith('wire.schema.json'))
+  .sort(([left], [right]) => left.localeCompare(right))
   .map(([path, module]) => ({ path, value: module.default }));
 
 function collect(value: unknown, into: unknown[], budget: { left: number }): void {
@@ -196,14 +199,14 @@ function pathOf(message: string): string {
 
 interface Outcome {
   ok: boolean;
+  value?: unknown;
   path?: string;
   message?: string;
 }
 
 function run(parse: Parse, value: unknown): Outcome {
   try {
-    parse(value);
-    return { ok: true };
+    return { ok: true, value: parse(value) };
   } catch (error) {
     if (!(error instanceof WireFormatError)) throw error;
     return { ok: false, path: pathOf(error.message), message: error.message };
@@ -290,8 +293,17 @@ function compare(
     );
     return;
   }
-  if (checkPath && !expected.ok && expected.path !== actual.path) {
-    failures.push(`${label}: path ${expected.path} != ${actual.path} (${actual.message})`);
+  if (!expected.ok || !actual.ok) {
+    if (checkPath && expected.path !== actual.path) {
+      failures.push(`${label}: path ${expected.path} != ${actual.path} (${actual.message})`);
+    }
+    return;
+  }
+  try {
+    expect(actual.value).toEqual(expected.value);
+  } catch (error) {
+    const detail = (error as Error).message.split('\n').slice(0, 6).join(' ');
+    failures.push(`${label}: parsed value differs: ${detail}`);
   }
 }
 
@@ -412,13 +424,24 @@ const pairs = buildPairs();
 // --- tests ------------------------------------------------------------------
 
 describe('generated wire parsers', () => {
-  it('covers every exported parser', () => {
+  it('has a generated parser for every export that is not TS-only', () => {
     const exported = Object.entries(hand as unknown as Record<string, unknown>)
       .filter(([name, value]) => /^parse[A-Z]/.test(name) && typeof value === 'function')
-      .map(([name]) => name)
-      .sort();
-    const covered = pairs.map((pair) => pair.name).sort();
-    expect(covered).toEqual(exported);
+      .map(([name]) => name);
+    const withoutGenerated = exported.filter((name) => {
+      const generatedName = ALIASES[name] ?? name;
+      return typeof (generated as unknown as Record<string, unknown>)[generatedName] !== 'function';
+    });
+    expect(new Set(withoutGenerated)).toEqual(TS_ONLY);
+    for (const name of TS_ONLY) expect(exported).toContain(name);
+  });
+
+  it('re-exports the shared specials by identity', () => {
+    expect(hand.parseAvailability).toBe(special.parseAvailability);
+    expect(hand.parseReconciliation).toBe(special.parseReconciliation);
+    expect(hand.parseSelection).toBe(special.parseSelection);
+    expect(hand.parseFolderChoice).toBe(special.parseFolderChoice);
+    expect(hand.parseSupportDestination).toBe(special.parseSupportDestination);
   });
 
   it('has a seed the hand parser accepts for every parser', () => {
@@ -436,8 +459,25 @@ describe('generated wire parsers', () => {
   for (const pair of pairs) {
     it(`${pair.name} matches over its corpus`, () => {
       if (pair.handOnly) {
-        // TS-only shapes have no schema definition and no generated parser.
-        for (const seed of pair.seeds) expect(run(pair.hand, seed).ok).toBe(true);
+        // TS-only shapes have no schema definition and no generated parser. The
+        // corpus still runs: every refusal must be a WireFormatError, and the
+        // mutations must exercise both outcomes.
+        let accepted = 0;
+        let refused = 0;
+        for (const seed of pair.seeds) {
+          expect(run(pair.hand, seed).ok).toBe(true);
+          for (const [label, mutated] of mutations(seed)) {
+            const outcome = run(pair.hand, mutated);
+            if (outcome.ok) {
+              accepted += 1;
+            } else {
+              refused += 1;
+              expect(outcome.path, label).toBeTruthy();
+            }
+          }
+        }
+        expect(accepted).toBeGreaterThan(0);
+        expect(refused).toBeGreaterThan(0);
         return;
       }
 

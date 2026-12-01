@@ -739,7 +739,7 @@ pub struct WorkspaceStatus {
     /// Why the selected profile could not be read. It never blocks Restore,
     /// Recover, operation reads or launch cleanup.
     #[serde(skip_serializing_if = "Option::is_none")]
-    #[schemars(extend("x-marduk-parser" = "parseProfileError"))]
+    #[schemars(extend("x-marduk-parser" = "parseProfileError"), extend("x-marduk-always" = true))]
     pub profile_error: Option<WireError>,
     /// The profile the active generation was deployed from, independent of the
     /// current selection.
@@ -876,7 +876,7 @@ pub struct FileIndexRow {
     pub candidates: Vec<FileOriginDto>,
     pub winner: FileOriginDto,
     #[serde(default)]
-    #[schemars(extend("x-marduk-strict" = true))]
+    #[schemars(extend("x-marduk-default" = false))]
     pub warning_suppressed: bool,
 }
 
@@ -973,6 +973,7 @@ pub enum FileMutation {
     },
     SetOverride {
         target: Target,
+        #[schemars(extend("x-marduk-always" = true))]
         origin: Option<ModFile>,
     },
     SetBlacklist {
@@ -1577,7 +1578,7 @@ pub struct InstallerSession {
     pub session_id: String,
     /// Present only when the draft is durable; BAIN and other
     /// non-reopenable routes carry `null`.
-    #[schemars(extend("x-marduk-parser" = "parseId"))]
+    #[schemars(extend("x-marduk-parser" = "parseId"), extend("x-marduk-always" = true))]
     pub draft_id: Option<String>,
     #[schemars(extend("x-marduk-parser" = "parseId"))]
     pub profile_id: String,
@@ -2197,7 +2198,6 @@ pub struct SupportClearResult {
 /// The renderer-visible selection. The path stays in Rust.
 #[derive(Clone, Debug, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
-#[schemars(extend("x-marduk-nullable" = true))]
 pub struct SelectionDto {
     #[schemars(extend("x-marduk-parser" = "parseId"))]
     pub selection_id: String,
@@ -2222,11 +2222,13 @@ pub enum ReconfigureDestinationDto {
 #[derive(Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct GameConfigStatusDto {
-    #[schemars(extend("x-marduk-parser" = "parseId"))]
+    #[schemars(extend("x-marduk-parser" = "parseId"), extend("x-marduk-always" = true))]
     pub installation_id: Option<String>,
-    #[schemars(extend("x-marduk-parser" = "parseId"))]
+    #[schemars(extend("x-marduk-parser" = "parseId"), extend("x-marduk-always" = true))]
     pub profile_id: Option<String>,
+    #[schemars(extend("x-marduk-always" = true))]
     pub config_label: Option<String>,
+    #[schemars(extend("x-marduk-always" = true))]
     pub program_label: Option<String>,
 }
 

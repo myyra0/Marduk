@@ -10,7 +10,6 @@
 import type {
   ArchivePreview,
   ArchivePreviewEntry,
-  Availability,
   CaptureView,
   CatalogueIssue,
   Code,
@@ -71,7 +70,6 @@ import type {
   ProfileTransferScope,
   ProfileView,
   Progress,
-  Reconciliation,
   ReconfigureManifest,
   ReconfigurePreview,
   ReconfigureResult,
@@ -278,19 +276,24 @@ import {
   DEPLOY_SETTINGS,
   LAUNCH_STATES,
   MANAGED_MODES,
+  NATIVE_ENCODINGS,
   PHASES,
   PHYSICAL_MODES,
   PREVIEW_ROLES,
-  QUARANTINE_REASONS,
   SUPPORT_LOG_SOURCES,
   WireFormatError,
   bool,
   integer,
   list,
   oneOf,
+  parseAvailability,
   parseDecimal,
   parseId,
+  parseProperties,
+  parseProfileError,
+  parseReconciliation,
   parseRevision,
+  parseSha256,
   parseWireError,
   record,
   text,
@@ -329,11 +332,16 @@ export {
   QUARANTINE_REASONS,
   SUPPORT_LOG_SOURCES,
   WireFormatError,
+  parseAvailability,
   parseDecimal,
   parseDetail,
   parseEnvelope,
+  parseFolderChoice,
   parseId,
+  parseReconciliation,
   parseRevision,
+  parseSelection,
+  parseSupportDestination,
   parseWireError,
 } from './wire.special';
 
@@ -565,18 +573,6 @@ export function parseSnapshot(value: unknown, field = 'snapshot'): Snapshot {
   };
 }
 
-export function parseAvailability(value: unknown, field = 'availability'): Availability {
-  const availability = record(value, field);
-  const available = bool(availability.available, `${field}.available`);
-  if (available) {
-    if (availability.blocker !== undefined) {
-      throw new WireFormatError(`${field}: available result carries a blocker`);
-    }
-    return { available: true };
-  }
-  return { available: false, blocker: parseWireError(availability.blocker, `${field}.blocker`) };
-}
-
 function parseRetainedFile(value: unknown, field: string): RetainedFile {
   const retained = record(value, field);
   return {
@@ -650,35 +646,6 @@ export function parseOperation(value: unknown, field = 'operation'): Operation {
   };
 }
 
-export function parseReconciliation(value: unknown, field = 'reconciliation'): Reconciliation {
-  const reconciliation = record(value, field);
-  const quarantined = list(
-    reconciliation.quarantined,
-    `${field}.quarantined`,
-  ).map((entry, index) => {
-    const entryField = `${field}.quarantined[${index}]`;
-    const leftover = record(entry, entryField);
-    return {
-      id: parseId(leftover.id, `${entryField}.id`),
-      reason: oneOf(leftover.reason, QUARANTINE_REASONS, `${entryField}.reason`),
-    };
-  });
-  const quarantinedCount = integer(
-    reconciliation.quarantinedCount,
-    `${field}.quarantinedCount`,
-  );
-  if (quarantinedCount !== quarantined.length) {
-    throw new WireFormatError(`${field}.quarantinedCount: does not match quarantined`);
-  }
-  return {
-    reclaimed: list(reconciliation.reclaimed, `${field}.reclaimed`).map((id, index) =>
-      parseId(id, `${field}.reclaimed[${index}]`),
-    ),
-    quarantined,
-    quarantinedCount,
-  };
-}
-
 export function parseUnresolvedLaunch(
   value: unknown,
   field = 'unresolvedLaunch',
@@ -740,10 +707,7 @@ export function parseWorkspaceStatus(value: unknown, field = 'status'): Workspac
       status.profile === null || status.profile === undefined
         ? null
         : parseSnapshot(status.profile, `${field}.profile`),
-    profileError:
-      status.profileError === null || status.profileError === undefined
-        ? null
-        : parseWireError(record(status.profileError, `${field}.profileError`)),
+    profileError: parseProfileError(status.profileError, `${field}.profileError`),
     activeProfileId:
       status.activeProfileId === null || status.activeProfileId === undefined
         ? null
@@ -1417,17 +1381,6 @@ export function parseProgress(value: unknown, field = 'progress'): Progress {
   };
 }
 
-export function parseSelection(value: unknown, field = 'selection'): Selection | null {
-  if (value === null) {
-    return null;
-  }
-  const selection = record(value, field);
-  return {
-    selectionId: parseId(selection.selectionId, `${field}.selectionId`),
-    label: text(selection.label, `${field}.label`),
-  };
-}
-
 function optionalText(value: unknown, field: string): string | undefined {
   return value === undefined || value === null ? undefined : text(value, field);
 }
@@ -1545,14 +1498,6 @@ export function parseReconfigureResult(
   };
 }
 
-export function parseFolderChoice(value: unknown, field = 'folder'): FolderChoice {
-  const selection = parseSelection(value, field);
-  if (selection === null) {
-    throw new WireFormatError(`${field}: expected a selection`);
-  }
-  return selection;
-}
-
 export function parseProfileHeader(value: unknown, field = 'profile'): ProfileHeader {
   const profile = record(value, field);
   const kind =
@@ -1591,15 +1536,6 @@ export function parseProfileRow(value: unknown, field = 'row'): ProfileRow {
       : { properties: parseProperties(row.properties, `${field}.properties`) }),
     ...(locked === undefined ? {} : { locked }),
   };
-}
-
-function parseProperties(value: unknown, field: string): Record<string, string> {
-  const properties = record(value, field);
-  const parsed: Record<string, string> = {};
-  for (const [key, entry] of Object.entries(properties)) {
-    parsed[key] = text(entry, `${field}.${key}`);
-  }
-  return parsed;
 }
 
 export function parseProfileView(value: unknown, field = 'profileView'): ProfileView {
@@ -2118,14 +2054,6 @@ export function parseSupportSnapshot(value: unknown, field = 'snapshot'): Suppor
   };
 }
 
-function supportSha(value: unknown, field: string): string {
-  const sha = text(value, field);
-  if (!/^[0-9a-f]{64}$/.test(sha)) {
-    throw new WireFormatError(`${field}: expected lowercase hex`);
-  }
-  return sha;
-}
-
 export function parseSupportExportPreview(
   value: unknown,
   field = 'exportPreview',
@@ -2136,7 +2064,7 @@ export function parseSupportExportPreview(
     snapshotId: parseId(preview.snapshotId, `${field}.snapshotId`),
     destination: text(preview.destination, `${field}.destination`),
     bytes: integer(preview.bytes, `${field}.bytes`),
-    sha256: supportSha(preview.sha256, `${field}.sha256`),
+    sha256: parseSha256(preview.sha256, `${field}.sha256`),
     replaces: bool(preview.replaces, `${field}.replaces`),
   };
 }
@@ -2148,7 +2076,7 @@ export function parseSupportExported(value: unknown, field = 'exported'): Suppor
     snapshotId: parseId(exported.snapshotId, `${field}.snapshotId`),
     destination: text(exported.destination, `${field}.destination`),
     bytes: integer(exported.bytes, `${field}.bytes`),
-    sha256: supportSha(exported.sha256, `${field}.sha256`),
+    sha256: parseSha256(exported.sha256, `${field}.sha256`),
   };
 }
 
@@ -2174,7 +2102,7 @@ export function parseSupportExportHistoryEntry(
     snapshotId: parseId(entry.snapshotId, `${field}.snapshotId`),
     destination: text(entry.destination, `${field}.destination`),
     bytes: integer(entry.bytes, `${field}.bytes`),
-    sha256: supportSha(entry.sha256, `${field}.sha256`),
+    sha256: parseSha256(entry.sha256, `${field}.sha256`),
     state: oneOf(entry.state, SUPPORT_EXPORT_STATES, `${field}.state`),
   };
 }
@@ -2188,14 +2116,6 @@ export function parseSupportClearResult(
     removed: integer(result.removed, `${field}.removed`),
     retained: integer(result.retained, `${field}.retained`),
   };
-}
-
-/** A native picker's absolute destination, or `null` when it was cancelled. */
-export function parseSupportDestination(
-  value: unknown,
-  field = 'destination',
-): string | null {
-  return value === null ? null : text(value, field);
 }
 
 function optionalWireId(value: unknown, field: string): Id | null {
@@ -2255,8 +2175,6 @@ export function parseConfigProjectReview(
     counts: parseConfigProjectCounts(review.counts, `${field}.counts`),
   };
 }
-
-const NATIVE_ENCODINGS = ['utf8', 'unixHex', 'windowsUtf16Hex'] as const;
 
 export function parseExternalLaunchReview(
   value: unknown,

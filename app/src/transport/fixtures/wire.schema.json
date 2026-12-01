@@ -435,7 +435,7 @@
         "warningSuppressed": {
           "default": false,
           "type": "boolean",
-          "x-marduk-strict": true
+          "x-marduk-default": false
         },
         "winner": {
           "$ref": "#/$defs/FileOriginDto"
@@ -650,7 +650,8 @@
                 {
                   "type": "null"
                 }
-              ]
+              ],
+              "x-marduk-always": true
             },
             "target": {
               "$ref": "#/$defs/Target"
@@ -1002,13 +1003,15 @@
           "type": [
             "string",
             "null"
-          ]
+          ],
+          "x-marduk-always": true
         },
         "installationId": {
           "type": [
             "string",
             "null"
           ],
+          "x-marduk-always": true,
           "x-marduk-parser": "parseId"
         },
         "profileId": {
@@ -1016,13 +1019,15 @@
             "string",
             "null"
           ],
+          "x-marduk-always": true,
           "x-marduk-parser": "parseId"
         },
         "programLabel": {
           "type": [
             "string",
             "null"
-          ]
+          ],
+          "x-marduk-always": true
         }
       },
       "type": "object"
@@ -1896,6 +1901,7 @@
             "string",
             "null"
           ],
+          "x-marduk-always": true,
           "x-marduk-parser": "parseId"
         },
         "format": {
@@ -2219,6 +2225,7 @@
             "string",
             "null"
           ],
+          "x-marduk-always": true,
           "x-marduk-parser": "oneOf:MANAGED_MODES"
         },
         "physical": {
@@ -2226,6 +2233,7 @@
             "string",
             "null"
           ],
+          "x-marduk-always": true,
           "x-marduk-parser": "oneOf:PHYSICAL_MODES"
         }
       },
@@ -4081,8 +4089,7 @@
         "selectionId",
         "label"
       ],
-      "type": "object",
-      "x-marduk-nullable": true
+      "type": "object"
     },
     "Slot": {
       "oneOf": [
@@ -4613,6 +4620,7 @@
             }
           ],
           "description": "Why the selected profile could not be read. It never blocks Restore,\nRecover, operation reads or launch cleanup.",
+          "x-marduk-always": true,
           "x-marduk-parser": "parseProfileError"
         },
         "reconciliation": {

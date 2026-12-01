@@ -364,7 +364,7 @@ export function parseFileIndexRow(value: unknown, field = 'fileIndexRow'): FileI
   return {
     candidates: list(object.candidates, `${field}.candidates`).map((entry, index) => parseFileOrigin(entry, `${field}.candidates[${index}]`)),
     target: parseTarget(object.target, `${field}.target`),
-    ...(object.warningSuppressed === undefined ? {} : { warningSuppressed: bool(object.warningSuppressed, `${field}.warningSuppressed`) }),
+    warningSuppressed: object.warningSuppressed === undefined ? false : bool(object.warningSuppressed, `${field}.warningSuppressed`),
     winner: parseFileOrigin(object.winner, `${field}.winner`),
   };
 }
@@ -427,29 +427,29 @@ export function parseFileMutation(value: unknown, field = 'change'): FileMutatio
     case "replace":
       return {
         kind: "replace",
-    expectedSha256: text(object.expectedSha256, `${field}.expectedSha256`),
-    origin: parseModFile(object.origin, `${field}.origin`),
-    replacement: list(object.replacement, `${field}.replacement`).map((entry, index) => integer(entry, `${field}.replacement[${index}]`, 255)),
+        expectedSha256: text(object.expectedSha256, `${field}.expectedSha256`),
+        origin: parseModFile(object.origin, `${field}.origin`),
+        replacement: list(object.replacement, `${field}.replacement`).map((entry, index) => integer(entry, `${field}.replacement[${index}]`, 255)),
       };
     case "set_exclusion":
       return {
         kind: "set_exclusion",
-    excluded: bool(object.excluded, `${field}.excluded`),
-    origin: parseModFile(object.origin, `${field}.origin`),
+        excluded: bool(object.excluded, `${field}.excluded`),
+        origin: parseModFile(object.origin, `${field}.origin`),
       };
     case "set_override":
       return {
         kind: "set_override",
-    ...(object.origin == null ? {} : { origin: parseModFile(object.origin, `${field}.origin`) }),
-    target: parseTarget(object.target, `${field}.target`),
+        origin: object.origin == null ? null : parseModFile(object.origin, `${field}.origin`),
+        target: parseTarget(object.target, `${field}.target`),
       };
     case "set_blacklist":
       return {
         kind: "set_blacklist",
-    enabled: bool(object.enabled, `${field}.enabled`),
-    matches: parseFileBlacklistMatch(object.matches, `${field}.matches`),
-    rule: parseFileBlacklistKind(object.rule, `${field}.rule`),
-    target: parseTarget(object.target, `${field}.target`),
+        enabled: bool(object.enabled, `${field}.enabled`),
+        matches: parseFileBlacklistMatch(object.matches, `${field}.matches`),
+        rule: parseFileBlacklistKind(object.rule, `${field}.rule`),
+        target: parseTarget(object.target, `${field}.target`),
       };
     default:
       throw new WireFormatError(`${field}.kind: unknown value`);
@@ -494,23 +494,23 @@ export function parseFileOrigin(value: unknown, field = 'origin'): FileOrigin {
     case "mod":
       return {
         kind: "mod",
-    memberId: parseId(object.memberId, `${field}.memberId`),
-    modId: parseId(object.modId, `${field}.modId`),
-    source: text(object.source, `${field}.source`),
+        memberId: parseId(object.memberId, `${field}.memberId`),
+        modId: parseId(object.modId, `${field}.modId`),
+        source: text(object.source, `${field}.source`),
       };
     case "archive":
       return {
         kind: "archive",
-    archive: parseTarget(object.archive, `${field}.archive`),
-    entry: text(object.entry, `${field}.entry`),
-    memberId: parseId(object.memberId, `${field}.memberId`),
-    modId: parseId(object.modId, `${field}.modId`),
+        archive: parseTarget(object.archive, `${field}.archive`),
+        entry: text(object.entry, `${field}.entry`),
+        memberId: parseId(object.memberId, `${field}.memberId`),
+        modId: parseId(object.modId, `${field}.modId`),
       };
     case "captured_output":
       return {
         kind: "captured_output",
-    profileId: parseId(object.profileId, `${field}.profileId`),
-    source: text(object.source, `${field}.source`),
+        profileId: parseId(object.profileId, `${field}.profileId`),
+        source: text(object.source, `${field}.source`),
       };
     default:
       throw new WireFormatError(`${field}.kind: unknown value`);
@@ -533,25 +533,25 @@ export function parseFilePreviewContent(value: unknown, field = 'filePreviewCont
     case "text":
       return {
         kind: "text",
-    text: text(object.text, `${field}.text`),
+        text: text(object.text, `${field}.text`),
       };
     case "archive":
       return {
         kind: "archive",
-    archive: parseArchivePreview(object.archive, `${field}.archive`),
+        archive: parseArchivePreview(object.archive, `${field}.archive`),
       };
     case "image":
       return {
         kind: "image",
-    bytes: text(object.bytes, `${field}.bytes`),
-    height: integer(object.height, `${field}.height`, 4294967295),
-    mime: text(object.mime, `${field}.mime`),
-    width: integer(object.width, `${field}.width`, 4294967295),
+        bytes: text(object.bytes, `${field}.bytes`),
+        height: integer(object.height, `${field}.height`, 4294967295),
+        mime: text(object.mime, `${field}.mime`),
+        width: integer(object.width, `${field}.width`, 4294967295),
       };
     case "unavailable":
       return {
         kind: "unavailable",
-    reason: parseFilePreviewReason(object.reason, `${field}.reason`),
+        reason: parseFilePreviewReason(object.reason, `${field}.reason`),
       };
     default:
       throw new WireFormatError(`${field}.kind: unknown value`);
@@ -580,19 +580,19 @@ export function parseFilePreviewReason(value: unknown, field = 'filePreviewReaso
     case "text_too_large":
       return {
         reason: "text_too_large",
-    limit: integer(object.limit, `${field}.limit`),
-    observed: integer(object.observed, `${field}.observed`),
+        limit: integer(object.limit, `${field}.limit`),
+        observed: integer(object.observed, `${field}.observed`),
       };
     case "limit_exceeded":
       return {
         reason: "limit_exceeded",
-    kind: parseLimitKind(object.kind, `${field}.kind`),
+        kind: parseLimitKind(object.kind, `${field}.kind`),
       };
     case "image_too_large":
       return {
         reason: "image_too_large",
-    height: integer(object.height, `${field}.height`, 4294967295),
-    width: integer(object.width, `${field}.width`, 4294967295),
+        height: integer(object.height, `${field}.height`, 4294967295),
+        width: integer(object.width, `${field}.width`, 4294967295),
       };
     default:
       throw new WireFormatError(`${field}.reason: unknown value`);
@@ -657,10 +657,10 @@ export function parseGameCatalogAvailability(value: unknown, field = 'gameCatalo
 export function parseGameConfigStatus(value: unknown, field = 'gameConfigStatus'): GameConfigStatus {
   const object = record(value, field);
   return {
-    ...(object.configLabel == null ? {} : { configLabel: text(object.configLabel, `${field}.configLabel`) }),
-    ...(object.installationId == null ? {} : { installationId: parseId(object.installationId, `${field}.installationId`) }),
-    ...(object.profileId == null ? {} : { profileId: parseId(object.profileId, `${field}.profileId`) }),
-    ...(object.programLabel == null ? {} : { programLabel: text(object.programLabel, `${field}.programLabel`) }),
+    configLabel: object.configLabel == null ? null : text(object.configLabel, `${field}.configLabel`),
+    installationId: object.installationId == null ? null : parseId(object.installationId, `${field}.installationId`),
+    profileId: object.profileId == null ? null : parseId(object.profileId, `${field}.profileId`),
+    programLabel: object.programLabel == null ? null : text(object.programLabel, `${field}.programLabel`),
   };
 }
 
@@ -705,14 +705,14 @@ export function parseGroupChange(value: unknown, field = 'groupChange'): GroupCh
     case "create":
       return {
         kind: "create",
-    members: list(object.members, `${field}.members`).map((entry, index) => text(entry, `${field}.members[${index}]`)),
-    name: text(object.name, `${field}.name`),
+        members: list(object.members, `${field}.members`).map((entry, index) => text(entry, `${field}.members[${index}]`)),
+        name: text(object.name, `${field}.name`),
       };
     case "edit":
       return {
         kind: "edit",
-    profileId: text(object.profileId, `${field}.profileId`),
-    ...(object.spec == null ? {} : { spec: parseGroupSpecView(object.spec, `${field}.spec`) }),
+        profileId: text(object.profileId, `${field}.profileId`),
+        ...(object.spec == null ? {} : { spec: parseGroupSpecView(object.spec, `${field}.spec`) }),
       };
     default:
       throw new WireFormatError(`${field}.kind: unknown value`);
@@ -802,12 +802,12 @@ export function parseImportTarget(value: unknown, field = 'target'): ImportTarge
     case "append":
       return {
         kind: "append",
-    name: text(object.name, `${field}.name`),
+        name: text(object.name, `${field}.name`),
       };
     case "replace":
       return {
         kind: "replace",
-    memberId: parseId(object.memberId, `${field}.memberId`),
+        memberId: parseId(object.memberId, `${field}.memberId`),
       };
     default:
       throw new WireFormatError(`${field}.kind: unknown value`);
@@ -867,24 +867,24 @@ export function parseInstallerChildOutcome(value: unknown, field = 'installerChi
     case "complete":
       return {
         status: "complete",
-    importId: parseId(object.importId, `${field}.importId`),
-    memberId: parseId(object.memberId, `${field}.memberId`),
-    modId: parseId(object.modId, `${field}.modId`),
-    revision: parseRevision(object.revision, `${field}.revision`),
+        importId: parseId(object.importId, `${field}.importId`),
+        memberId: parseId(object.memberId, `${field}.memberId`),
+        modId: parseId(object.modId, `${field}.modId`),
+        revision: parseRevision(object.revision, `${field}.revision`),
       };
     case "target_committed_source_pending":
       return {
         status: "target_committed_source_pending",
-    importId: parseId(object.importId, `${field}.importId`),
-    memberId: parseId(object.memberId, `${field}.memberId`),
-    modId: parseId(object.modId, `${field}.modId`),
-    revision: parseRevision(object.revision, `${field}.revision`),
+        importId: parseId(object.importId, `${field}.importId`),
+        memberId: parseId(object.memberId, `${field}.memberId`),
+        modId: parseId(object.modId, `${field}.modId`),
+        revision: parseRevision(object.revision, `${field}.revision`),
       };
     case "failed":
       return {
         status: "failed",
-    error: parseWireError(object.error, `${field}.error`),
-    ...(object.importId == null ? {} : { importId: parseId(object.importId, `${field}.importId`) }),
+        error: parseWireError(object.error, `${field}.error`),
+        ...(object.importId == null ? {} : { importId: parseId(object.importId, `${field}.importId`) }),
       };
     case "unstarted":
       return {
@@ -996,13 +996,13 @@ export function parseInstallerPreviewImage(value: unknown, field = 'installerPre
     case "available":
       return {
         kind: "available",
-    data: text(object.data, `${field}.data`),
-    mediaType: text(object.mediaType, `${field}.mediaType`),
+        data: text(object.data, `${field}.data`),
+        mediaType: text(object.mediaType, `${field}.mediaType`),
       };
     case "unavailable":
       return {
         kind: "unavailable",
-    reason: parseInstallerPreviewReason(object.reason, `${field}.reason`),
+        reason: parseInstallerPreviewReason(object.reason, `${field}.reason`),
       };
     default:
       throw new WireFormatError(`${field}.kind: unknown value`);
@@ -1018,7 +1018,7 @@ export function parseInstallerSession(value: unknown, field = 'installer'): Inst
   return {
     at: parseDecimal(object.at, `${field}.at`, false),
     children: list(object.children, `${field}.children`).map((entry, index) => parseInstallerChildView(entry, `${field}.children[${index}]`)),
-    ...(object.draftId == null ? {} : { draftId: parseId(object.draftId, `${field}.draftId`) }),
+    draftId: object.draftId == null ? null : parseId(object.draftId, `${field}.draftId`),
     format: parseInstallerFormat(object.format, `${field}.format`),
     profileId: parseId(object.profileId, `${field}.profileId`),
     sessionId: parseId(object.sessionId, `${field}.sessionId`),
@@ -1045,16 +1045,16 @@ export function parseInstallerViolation(value: unknown, field = 'installerViolat
     case "option_unavailable":
       return {
         kind: "option_unavailable",
-    option: parseInstallerOptionId(object.option, `${field}.option`),
+        option: parseInstallerOptionId(object.option, `${field}.option`),
       };
     case "cardinality":
       return {
         kind: "cardinality",
-    available: integer(object.available, `${field}.available`),
-    group: integer(object.group, `${field}.group`, 65535),
-    rule: parseInstallerCardinality(object.rule, `${field}.rule`),
-    selected: integer(object.selected, `${field}.selected`),
-    step: integer(object.step, `${field}.step`, 65535),
+        available: integer(object.available, `${field}.available`),
+        group: integer(object.group, `${field}.group`, 65535),
+        rule: parseInstallerCardinality(object.rule, `${field}.rule`),
+        selected: integer(object.selected, `${field}.selected`),
+        step: integer(object.step, `${field}.step`, 65535),
       };
     case "no_outputs":
       return {
@@ -1116,8 +1116,8 @@ export function parseModFile(value: unknown, field = 'modFile'): ModFile {
 export function parseModeMatrix(value: unknown, field = 'modes'): ModeMatrix {
   const object = record(value, field);
   return {
-    ...(object.managed == null ? {} : { managed: oneOf(object.managed, MANAGED_MODES, `${field}.managed`) }),
-    ...(object.physical == null ? {} : { physical: oneOf(object.physical, PHYSICAL_MODES, `${field}.physical`) }),
+    managed: object.managed == null ? null : oneOf(object.managed, MANAGED_MODES, `${field}.managed`),
+    physical: object.physical == null ? null : oneOf(object.physical, PHYSICAL_MODES, `${field}.physical`),
   };
 }
 
@@ -1140,9 +1140,9 @@ export function parseOperation(value: unknown, field = 'operation'): Operation {
     }
   }
   return {
-    ...(object.blocker == null ? {} : { blocker: parseWireError(object.blocker, `${field}.blocker`) }),
+    blocker: object.blocker == null ? null : parseWireError(object.blocker, `${field}.blocker`),
     ...(object.captures == null ? {} : { captures: list(object.captures, `${field}.captures`).map((entry, index) => parseCaptureView(entry, `${field}.captures[${index}]`)) }),
-    ...(object.generationId == null ? {} : { generationId: parseId(object.generationId, `${field}.generationId`) }),
+    generationId: object.generationId == null ? null : parseId(object.generationId, `${field}.generationId`),
     id: parseId(object.id, `${field}.id`),
     kind: parseKind(object.kind, `${field}.kind`),
     phase: oneOf(object.phase, PHASES, `${field}.phase`),
@@ -1211,7 +1211,7 @@ export function parsePreview(value: unknown, field = 'preview'): Preview {
   return {
     blockers: list(object.blockers, `${field}.blockers`).map((entry, index) => parseWireError(entry, `${field}.blockers[${index}]`)),
     files: list(object.files, `${field}.files`).map((entry, index) => parsePreviewFile(entry, `${field}.files[${index}]`)),
-    ...(object.id == null ? {} : { id: parseId(object.id, `${field}.id`) }),
+    id: object.id == null ? null : parseId(object.id, `${field}.id`),
     ...(object.ignoredLiveEntries == null ? {} : { ignoredLiveEntries: list(object.ignoredLiveEntries, `${field}.ignoredLiveEntries`).map((entry, index) => text(entry, `${field}.ignoredLiveEntries[${index}]`)) }),
     ...(object.ini == null ? {} : { ini: list(object.ini, `${field}.ini`).map((entry, index) => parsePreviewSetting(entry, `${field}.ini[${index}]`)) }),
     installationId: parseId(object.installationId, `${field}.installationId`),
@@ -1291,13 +1291,13 @@ export function parseProfileTransferApplyAction(value: unknown, field = 'profile
     case "apply":
       return {
         kind: "apply",
-    planId: parseId(object.planId, `${field}.planId`),
-    transfer: parseProfileTransferScope(object.transfer, `${field}.transfer`),
+        planId: parseId(object.planId, `${field}.planId`),
+        transfer: parseProfileTransferScope(object.transfer, `${field}.transfer`),
       };
     case "finish":
       return {
         kind: "finish",
-    pending: parsePendingProfileTransfer(object.pending, `${field}.pending`),
+        pending: parsePendingProfileTransfer(object.pending, `${field}.pending`),
       };
     default:
       throw new WireFormatError(`${field}.kind: unknown value`);
@@ -1326,7 +1326,7 @@ export function parseProfileTransferKind(value: unknown, field = 'profileTransfe
     case "move":
       return {
         kind: "move",
-    method: parseProfileMoveMethod(object.method, `${field}.method`),
+        method: parseProfileMoveMethod(object.method, `${field}.method`),
       };
     default:
       throw new WireFormatError(`${field}.kind: unknown value`);
@@ -1339,12 +1339,12 @@ export function parseProfileTransferOutcome(value: unknown, field = 'transferOut
     case "complete":
       return {
         outcome: "complete",
-    target: parseProfileView(object.target, `${field}.target`),
+        target: parseProfileView(object.target, `${field}.target`),
       };
     case "target_committed_source_pending":
       return {
         outcome: "target_committed_source_pending",
-    pending: parsePendingProfileTransfer(object.pending, `${field}.pending`),
+        pending: parsePendingProfileTransfer(object.pending, `${field}.pending`),
       };
     default:
       throw new WireFormatError(`${field}.outcome: unknown value`);
@@ -1421,17 +1421,17 @@ export function parseReconfigureDestination(value: unknown, field = 'reconfigure
     case "rebind":
       return {
         kind: "rebind",
-    selectionId: text(object.selectionId, `${field}.selectionId`),
+        selectionId: text(object.selectionId, `${field}.selectionId`),
       };
     case "relocate":
       return {
         kind: "relocate",
-    selectionId: text(object.selectionId, `${field}.selectionId`),
+        selectionId: text(object.selectionId, `${field}.selectionId`),
       };
     case "replace":
       return {
         kind: "replace",
-    selectionId: text(object.selectionId, `${field}.selectionId`),
+        selectionId: text(object.selectionId, `${field}.selectionId`),
       };
     default:
       throw new WireFormatError(`${field}.kind: unknown value`);
@@ -1492,12 +1492,12 @@ export function parseRestoreResult(value: unknown, field = 'restore'): RestoreRe
     case "operation":
       return {
         outcome: "operation",
-    operation: parseOperation(object.operation, `${field}.operation`),
+        operation: parseOperation(object.operation, `${field}.operation`),
       };
     case "noActiveDeployment":
       return {
         outcome: "noActiveDeployment",
-    code: oneOf(object.code, NO_ACTIVE_DEPLOYMENT_CODES, `${field}.code`),
+        code: oneOf(object.code, NO_ACTIVE_DEPLOYMENT_CODES, `${field}.code`),
       };
     default:
       throw new WireFormatError(`${field}.outcome: unknown value`);
@@ -1818,17 +1818,17 @@ export function parseWorkspaceStatus(value: unknown, field = 'status'): Workspac
     }
   }
   return {
-    ...(object.activeGenerationId == null ? {} : { activeGenerationId: parseId(object.activeGenerationId, `${field}.activeGenerationId`) }),
-    ...(object.activeProfileId == null ? {} : { activeProfileId: parseId(object.activeProfileId, `${field}.activeProfileId`) }),
+    activeGenerationId: object.activeGenerationId == null ? null : parseId(object.activeGenerationId, `${field}.activeGenerationId`),
+    activeProfileId: object.activeProfileId == null ? null : parseId(object.activeProfileId, `${field}.activeProfileId`),
     availability: parseAvailabilitySet(object.availability, `${field}.availability`),
     catalogueIssues: object.catalogueIssues == null ? [] : list(object.catalogueIssues, `${field}.catalogueIssues`).map((entry, index) => parseCatalogueIssue(entry, `${field}.catalogueIssues[${index}]`)),
-    ...(object.deployment == null ? {} : { deployment: parseDeploymentInfo(object.deployment, `${field}.deployment`) }),
-    ...(object.installation == null ? {} : { installation: parseInstallation(object.installation, `${field}.installation`) }),
+    deployment: object.deployment == null ? null : parseDeploymentInfo(object.deployment, `${field}.deployment`),
+    installation: object.installation == null ? null : parseInstallation(object.installation, `${field}.installation`),
     modes: parseModeMatrix(object.modes, `${field}.modes`),
-    ...(object.pending == null ? {} : { pending: parseOperation(object.pending, `${field}.pending`) }),
+    pending: object.pending == null ? null : parseOperation(object.pending, `${field}.pending`),
     pendingTransfers: list(object.pendingTransfers, `${field}.pendingTransfers`).map((entry, index) => parsePendingProfileTransfer(entry, `${field}.pendingTransfers[${index}]`)),
-    ...(object.profile == null ? {} : { profile: parseSnapshot(object.profile, `${field}.profile`) }),
-    ...(object.profileError == null ? {} : { profileError: parseProfileError(object.profileError, `${field}.profileError`) }),
+    profile: object.profile == null ? null : parseSnapshot(object.profile, `${field}.profile`),
+    profileError: object.profileError == null ? null : parseProfileError(object.profileError, `${field}.profileError`),
     reconciliation: parseReconciliation(object.reconciliation, `${field}.reconciliation`),
     unresolvedLaunches: list(object.unresolvedLaunches, `${field}.unresolvedLaunches`).map((entry, index) => parseUnresolvedLaunch(entry, `${field}.unresolvedLaunches[${index}]`)),
   };

@@ -48,8 +48,24 @@ fn root_schema() -> Value {
     Value::Object(root)
 }
 
-/// Every public wire DTO except `Envelope` and `Request`, whose serialization is
-/// hand-written and which no listed type embeds.
+/// Every public wire DTO that crosses the typed API, except:
+///
+/// - `Envelope` and `Request`, whose serialization is hand-written and which no
+///   listed type embeds;
+/// - the launch types in `launch.rs`: `LaunchExecutable`, `LaunchSetting`,
+///   `LaunchIntent`, `LaunchProcess`, `LaunchCleanup`, `LaunchRecord`,
+///   `LaunchDiscard` (7);
+/// - the output types in `outputs.rs`: `OutputEntry`, `OutputView`,
+///   `OutputPromoteTarget`, `OutputConflictChoice`, `OutputPromotionFile`,
+///   `OutputPromotionPreview`, `OutputPromoted` (7);
+/// - the content-edit types in `content_edits.rs`: `ContentEditTarget`,
+///   `ContentEdit`, `ContentEditPreviewRequest`, `ContentEditSkip`,
+///   `ContentEditDisposition`, `ContentEditItem`, `ContentEditPreview`,
+///   `ContentEditApplyRequest`, `ContentEditApplied`, `GroundcoverView`,
+///   `GroundcoverEditRequest` (11).
+///
+/// Those 25 types have no `$defs` entry yet; the client mirrors them by hand.
+/// A follow-up task adds them to this list.
 fn schema_refs(generator: &mut SchemaGenerator) -> Vec<&'static str> {
     let mut refs = Vec::new();
     wire_defs!(

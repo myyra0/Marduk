@@ -224,10 +224,10 @@ fn catalogue_issue(message: &str) -> CatalogueIssue {
 #[schemars(extend("x-marduk-field" = "modes"))]
 pub struct ModeMatrix {
     #[serde(skip_serializing_if = "Option::is_none")]
-    #[schemars(extend("x-marduk-parser" = "oneOf:PHYSICAL_MODES"))]
+    #[schemars(extend("x-marduk-parser" = "oneOf:PHYSICAL_MODES"), extend("x-marduk-always" = true))]
     pub physical: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    #[schemars(extend("x-marduk-parser" = "oneOf:MANAGED_MODES"))]
+    #[schemars(extend("x-marduk-parser" = "oneOf:MANAGED_MODES"), extend("x-marduk-always" = true))]
     pub managed: Option<String>,
 }
 
