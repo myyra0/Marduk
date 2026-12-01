@@ -98,7 +98,14 @@ export const SUPPORT_LOG_SOURCES = ['session', 'none'] as const;
 export type SupportLogSource = (typeof SUPPORT_LOG_SOURCES)[number];
 
 /** How an archive maps into a profile; carried on the wire as a plain string. */
-export const PREPARED_MAPPINGS = ['none', 'data', 'wrapper', 'wrapper_data', 'reframework_lua'] as const;
+export const PREPARED_MAPPINGS = [
+  'none',
+  'data',
+  'wrapper',
+  'wrapper_data',
+  'reframework_lua',
+  'family_layout',
+] as const;
 
 /** The only encoding token an external launch review may carry. */
 export const NATIVE_ENCODINGS = ['utf8', 'unixHex', 'windowsUtf16Hex'] as const;

@@ -136,6 +136,19 @@ describe('Rust-generated wire fixtures', () => {
     expect(() => parseEnvelope(rejected, parsePrepared)).toThrow(/result\.mapping/);
   });
 
+  it('decodes the family layout import mapping', () => {
+    const accepted = draft(preparedFixture, (value) => {
+      value.result.mapping = 'family_layout';
+      value.result.files[0].path = 'BepInEx/plugins/Fixture/Example.dll';
+    });
+    const parsed = parseEnvelope(accepted, parsePrepared);
+    expect(parsed.ok && parsed.result.mapping).toBe('family_layout');
+    expect(parsed.ok && parsed.result.files[0]?.role).toBe('data');
+    expect(parsed.ok && parsed.result.files[0]?.path).toBe(
+      'BepInEx/plugins/Fixture/Example.dll',
+    );
+  });
+
   it('parses a plugin view and refuses a malformed one', () => {
     const view = parseEnvelope(pluginViewFixture, parsePluginView);
     expect(view.ok && view.result.at).toBe(

@@ -69,10 +69,12 @@ support and there is no `deploy` override.
   under Documents/My Games, `{"kind":"in_root","names":["Daffy.ini"]}`, or
   `{"kind":"config_file"}` for OpenMW, whose preset supplies `openmw.cfg`.
 - `import_layout`: a rule object, only in a bundled document. The data rule is
-  `{"rule":"root_suffix","suffix":".lua","directory":"reframework/autorun","lowercase":true}`:
+  `{"rule":"root_suffix","suffix":".lua","directory":"reframework/autorun","lowercase":true,"label":"reframework_lua"}`:
   an archive-root `.lua` script is routed to `reframework/autorun/<stem>.lua`,
   the stem keeps its spelling, and `lowercase` rewrites the suffix. The suffix
-  must be dot-prefixed ASCII; the directory must be relative and portable.
+  must be one dot-prefixed portable component; the directory must be relative
+  and portable. `reframework_lua` is admitted only for the reviewed RE shape
+  under an `install` data root; every other data rule uses `family_layout`.
   `{"transform":"bepinex_plugins"}` selects a registered code-backed transform.
   Unknown rules, transforms, fields and mixed forms are refused; user documents
   may not declare it. Omission keeps the generic layout.

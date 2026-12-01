@@ -14,13 +14,13 @@ use marduk_core::{
     targets::RelativePath,
 };
 use serde::Deserialize;
-use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use crate::{
     features::{
         bethesda::{OrderSource, PluginText},
         import_layout::{self, ImportLayout, ImportLayoutSpec, RootSuffix},
+        layout::LayoutMapping,
         openmw,
     },
     saves::{BUNDLED_SAVE_PATH_DATA, SaveRoot, valid_extension},
@@ -49,16 +49,55 @@ struct Document {
     settings: Option<Settings>,
     archives: Option<Archives>,
     markers: Option<Vec<Marker>>,
-    #[serde(default, deserialize_with = "import_layout_value")]
-    import_layout: Option<Value>,
+    #[serde(default, deserialize_with = "import_layout_document")]
+    import_layout: Option<ImportLayoutDocument>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ImportLayoutDocument {
+    #[serde(default)]
+    rule: Option<RootSuffixKind>,
+    #[serde(default)]
+    transform: Option<String>,
+    #[serde(default)]
+    suffix: Option<String>,
+    #[serde(default)]
+    directory: Option<String>,
+    #[serde(default)]
+    lowercase: Option<bool>,
+    #[serde(default)]
+    label: Option<ImportLabel>,
+}
+
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum RootSuffixKind {
+    RootSuffix,
+}
+
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum ImportLabel {
+    ReframeworkLua,
+    FamilyLayout,
+}
+
+impl ImportLabel {
+    fn mapping(self) -> LayoutMapping {
+        match self {
+            Self::ReframeworkLua => LayoutMapping::ReframeworkLua,
+            Self::FamilyLayout => LayoutMapping::FamilyLayout,
+        }
+    }
 }
 
 /// A present value must be an object. `Option` alone would read `null` as an
 /// omission, which would silently accept a malformed declaration.
-fn import_layout_value<'de, D: serde::Deserializer<'de>>(
+fn import_layout_document<'de, D: serde::Deserializer<'de>>(
     input: D,
-) -> Result<Option<Value>, D::Error> {
-    Value::deserialize(input)
+) -> Result<Option<ImportLayoutDocument>, D::Error> {
+    ImportLayoutDocument::deserialize(input)
         .map(Some)
         .map_err(|error| serde::de::Error::custom(format!("import_layout: {error}")))
 }
@@ -476,70 +515,53 @@ impl Document {
 
     fn validate_import_layout(
         &self,
-        value: &Value,
+        value: &ImportLayoutDocument,
         source: TitleSource,
     ) -> Result<ImportLayoutSpec, String> {
         if source != TitleSource::Builtin {
             return Err("import_layout: bundled titles only".into());
         }
-        let object = value
-            .as_object()
-            .ok_or_else(|| "import_layout: expected an object".to_string())?;
-        let has_rule = object.contains_key("rule");
-        let has_transform = object.contains_key("transform");
-        match (has_rule, has_transform) {
-            (true, true) => {
-                return Err("import_layout: declare either `rule` or `transform`, not both".into());
+        let effective_data = self.data.as_deref().unwrap_or_else(|| self.preset.data());
+        match (value.rule, value.transform.as_deref()) {
+            (Some(RootSuffixKind::RootSuffix), None) => {
+                let suffix = value
+                    .suffix
+                    .as_deref()
+                    .ok_or_else(|| "import_layout: `suffix` is required".to_string())?;
+                let directory = value
+                    .directory
+                    .as_deref()
+                    .ok_or_else(|| "import_layout: `directory` is required".to_string())?;
+                let lowercase = value
+                    .lowercase
+                    .ok_or_else(|| "import_layout: `lowercase` is required".to_string())?;
+                let label = value
+                    .label
+                    .ok_or_else(|| "import_layout: `label` is required".to_string())?;
+                import_layout::root_suffix_spec(
+                    suffix,
+                    directory,
+                    lowercase,
+                    label.mapping(),
+                    effective_data,
+                )
             }
-            (false, false) => {
-                return Err("import_layout: expected `rule` or `transform`".into());
+            (None, Some(token)) => {
+                if value.suffix.is_some()
+                    || value.directory.is_some()
+                    || value.lowercase.is_some()
+                    || value.label.is_some()
+                {
+                    return Err("import_layout: a transform accepts no other fields".into());
+                }
+                import_layout::resolve_transform(token, source, self.preset, effective_data)
+                    .map(ImportLayoutSpec::Named)
             }
-            _ => {}
+            (Some(_), Some(_)) => {
+                Err("import_layout: declare either `rule` or `transform`, not both".into())
+            }
+            (None, None) => Err("import_layout: expected `rule` or `transform`".into()),
         }
-
-        if has_rule {
-            let unknown = object
-                .keys()
-                .find(|key| !matches!(key.as_str(), "rule" | "suffix" | "directory" | "lowercase"));
-            if let Some(unknown) = unknown {
-                return Err(format!("import_layout: unknown field `{unknown}`"));
-            }
-            let rule = object
-                .get("rule")
-                .and_then(Value::as_str)
-                .ok_or_else(|| "import_layout: `rule` must be a string".to_string())?;
-            if rule != "root_suffix" {
-                return Err(format!("import_layout: unknown layout rule `{rule}`"));
-            }
-            let suffix = object
-                .get("suffix")
-                .and_then(Value::as_str)
-                .ok_or_else(|| "import_layout: `suffix` must be a string".to_string())?;
-            let directory = object
-                .get("directory")
-                .and_then(Value::as_str)
-                .ok_or_else(|| "import_layout: `directory` must be a string".to_string())?;
-            let lowercase = object
-                .get("lowercase")
-                .and_then(Value::as_bool)
-                .ok_or_else(|| "import_layout: `lowercase` must be a boolean".to_string())?;
-            return import_layout::root_suffix_spec(suffix, directory, lowercase);
-        }
-
-        if object.len() != 1 {
-            return Err("import_layout: a transform accepts no other fields".into());
-        }
-        let token = object
-            .get("transform")
-            .and_then(Value::as_str)
-            .ok_or_else(|| "import_layout: `transform` must be a string".to_string())?;
-        import_layout::resolve_transform(
-            token,
-            source,
-            self.preset,
-            self.data.as_deref().unwrap_or_else(|| self.preset.data()),
-        )
-        .map(ImportLayoutSpec::Named)
     }
 
     fn validate_saves(&self, source: TitleSource) -> Result<(), String> {
@@ -654,11 +676,15 @@ impl Document {
                 suffix,
                 directory,
                 lowercase,
-            } => ImportLayout::RootSuffix(RootSuffix {
-                suffix: interner.intern(&suffix),
-                directory: interner.intern(&directory),
-                lowercase,
-            }),
+                label,
+            } => ImportLayout::RootSuffix {
+                rule: RootSuffix {
+                    suffix: interner.intern(&suffix),
+                    directory: interner.intern(&directory),
+                    lowercase,
+                },
+                label,
+            },
             ImportLayoutSpec::Named(transform) => ImportLayout::Named(transform),
         });
         let stores = self.stores(source);

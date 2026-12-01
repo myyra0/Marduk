@@ -9,6 +9,7 @@
     "rule": "root_suffix",
     "suffix": ".lua",
     "directory": "reframework/autorun",
-    "lowercase": true
+    "lowercase": true,
+    "label": "reframework_lua"
   }
 }

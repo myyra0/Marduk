@@ -325,7 +325,11 @@ fn bundled_documents_save_roots_must_match_reviewed_rows() {
 }
 
 fn assert_refused(filename: &str, document: &Value, expected: &str) {
-    let result = load_catalogue(&[(filename, &document.to_string())]);
+    assert_raw_refused(filename, &document.to_string(), expected);
+}
+
+fn assert_raw_refused(filename: &str, document: &str, expected: &str) {
+    let result = load_catalogue(&[(filename, document)]);
     assert!(
         matches!(&result, Err(error) if error.contains(filename) && error.contains(expected)),
         "expected {filename}: {expected}, got {result:?}"
@@ -418,7 +422,8 @@ fn re_import_document() -> Value {
         "rule": "root_suffix",
         "suffix": ".lua",
         "directory": "reframework/autorun",
-        "lowercase": true
+        "lowercase": true,
+        "label": "reframework_lua"
     });
     document
 }
@@ -462,7 +467,8 @@ fn root_suffix_reads_its_values_from_the_document() {
         "rule": "root_suffix",
         "suffix": ".cfg",
         "directory": "config",
-        "lowercase": false
+        "lowercase": false,
+        "label": "family_layout"
     });
     let title = accepted(&document);
     let entries = [RelativePath::parse("Settings.CFG").unwrap()];
@@ -473,6 +479,7 @@ fn root_suffix_reads_its_values_from_the_document() {
         .map(|file| file.target.as_str())
         .collect();
     assert_eq!(targets, ["config/Settings.CFG"]);
+    assert_eq!(mapped.mapping.as_str(), "family_layout");
 }
 
 #[test]
@@ -568,31 +575,94 @@ fn import_layout_refuses_bad_declarations() {
         json!({}),
         json!({
             "rule": "unknown_rule", "suffix": ".lua",
-            "directory": "reframework/autorun", "lowercase": true
+            "directory": "reframework/autorun", "lowercase": true,
+            "label": "family_layout"
         }),
         json!({"transform": "unknown_transform"}),
         json!({
             "rule": "root_suffix", "suffix": ".lua",
             "directory": "reframework/autorun", "lowercase": true,
-            "transform": "bepinex_plugins"
+            "label": "family_layout", "transform": "bepinex_plugins"
         }),
-        json!({"rule": "root_suffix", "directory": "reframework/autorun", "lowercase": true}),
-        json!({"rule": "root_suffix", "suffix": ".lua", "lowercase": true}),
-        json!({"rule": "root_suffix", "suffix": ".lua", "directory": "reframework/autorun"}),
-        json!({"rule": "root_suffix", "suffix": "", "directory": "reframework/autorun", "lowercase": true}),
-        json!({"rule": "root_suffix", "suffix": "lua", "directory": "reframework/autorun", "lowercase": true}),
-        json!({"rule": "root_suffix", "suffix": ".luä", "directory": "reframework/autorun", "lowercase": true}),
-        json!({"rule": "root_suffix", "suffix": ".lua", "directory": "/reframework/autorun", "lowercase": true}),
-        json!({"rule": "root_suffix", "suffix": ".lua", "directory": "../reframework", "lowercase": true}),
-        json!({"rule": "root_suffix", "suffix": ".lua", "directory": "reframework/../autorun", "lowercase": true}),
-        json!({"rule": "root_suffix", "suffix": ".lua", "directory": "reframework/autorun", "lowercase": "true"}),
-        json!({"rule": "root_suffix", "suffix": ".lua", "directory": "reframework/autorun", "lowercase": 1}),
-        json!({"rule": "root_suffix", "suffix": ".lua", "directory": "reframework/autorun", "lowercase": null}),
+        json!({
+            "rule": "root_suffix", "suffix": ".lua",
+            "directory": "reframework/autorun", "lowercase": true,
+            "label": "family_layout", "extra": true
+        }),
+        json!({"rule": "root_suffix", "directory": "reframework/autorun", "lowercase": true, "label": "family_layout"}),
+        json!({"rule": "root_suffix", "suffix": ".lua", "lowercase": true, "label": "family_layout"}),
+        json!({"rule": "root_suffix", "suffix": ".lua", "directory": "reframework/autorun", "label": "family_layout"}),
+        json!({"rule": "root_suffix", "suffix": ".lua", "directory": "reframework/autorun", "lowercase": true}),
+        json!({"rule": "root_suffix", "suffix": "", "directory": "reframework/autorun", "lowercase": true, "label": "family_layout"}),
+        json!({"rule": "root_suffix", "suffix": "lua", "directory": "reframework/autorun", "lowercase": true, "label": "family_layout"}),
+        json!({"rule": "root_suffix", "suffix": ".luä", "directory": "reframework/autorun", "lowercase": true, "label": "family_layout"}),
+        json!({"rule": "root_suffix", "suffix": ".a/b", "directory": "reframework/autorun", "lowercase": true, "label": "family_layout"}),
+        json!({"rule": "root_suffix", "suffix": ".lua ", "directory": "reframework/autorun", "lowercase": true, "label": "family_layout"}),
+        json!({"rule": "root_suffix", "suffix": ".lua\u{7}", "directory": "reframework/autorun", "lowercase": true, "label": "family_layout"}),
+        json!({"rule": "root_suffix", "suffix": ".lua\\x", "directory": "reframework/autorun", "lowercase": true, "label": "family_layout"}),
+        json!({"rule": "root_suffix", "suffix": ".lua", "directory": "/reframework/autorun", "lowercase": true, "label": "family_layout"}),
+        json!({"rule": "root_suffix", "suffix": ".lua", "directory": "../reframework", "lowercase": true, "label": "family_layout"}),
+        json!({"rule": "root_suffix", "suffix": ".lua", "directory": "reframework/../autorun", "lowercase": true, "label": "family_layout"}),
+        json!({"rule": "root_suffix", "suffix": ".lua", "directory": "reframework/autorun", "lowercase": "true", "label": "family_layout"}),
+        json!({"rule": "root_suffix", "suffix": ".lua", "directory": "reframework/autorun", "lowercase": 1, "label": "family_layout"}),
+        json!({"rule": "root_suffix", "suffix": ".lua", "directory": "reframework/autorun", "lowercase": null, "label": "family_layout"}),
+        json!({"rule": "root_suffix", "suffix": ".lua", "directory": "reframework/autorun", "lowercase": true, "label": "unknown_label"}),
+        json!({"rule": "root_suffix", "suffix": ".lua", "directory": "reframework/autorun", "lowercase": true, "label": 1}),
+        json!({"rule": "root_suffix", "suffix": ".lua", "directory": "reframework/autorun", "lowercase": true, "label": null}),
+        json!({"rule": "root_suffix", "suffix": ".cfg", "directory": "config", "lowercase": true, "label": "reframework_lua"}),
+        json!({"rule": "root_suffix", "suffix": ".lua", "directory": "reframework/autorun", "lowercase": false, "label": "reframework_lua"}),
     ] {
         let mut document = re_import_document();
         document["import_layout"] = value;
         assert_refused("daffy_re.json", &document, "import_layout");
     }
+
+    let mut document = re_import_document();
+    document["data"] = json!("Assets");
+    assert_refused("daffy_re.json", &document, "import_layout");
+}
+
+#[test]
+fn import_layout_refuses_duplicate_json_keys() {
+    let json = r#"{
+        "name": "Daffy",
+        "id": "daffy_re",
+        "preset": "re-engine@1",
+        "folder": "Daffy",
+        "exe": "ReFixture.exe",
+        "import_layout": {
+            "rule": "root_suffix",
+            "suffix": ".lua",
+            "suffix": ".lua",
+            "directory": "reframework/autorun",
+            "lowercase": true,
+            "label": "reframework_lua"
+        }
+    }"#;
+    assert_raw_refused("daffy_re.json", json, "import_layout");
+
+    let json = r#"{
+        "name": "Daffy",
+        "id": "daffy_re",
+        "preset": "re-engine@1",
+        "folder": "Daffy",
+        "exe": "ReFixture.exe",
+        "import_layout": {
+            "rule": "root_suffix",
+            "suffix": ".lua",
+            "directory": "reframework/autorun",
+            "lowercase": true,
+            "label": "reframework_lua"
+        },
+        "import_layout": {
+            "rule": "root_suffix",
+            "suffix": ".lua",
+            "directory": "reframework/autorun",
+            "lowercase": true,
+            "label": "reframework_lua"
+        }
+    }"#;
+    assert_raw_refused("daffy_re.json", json, "import_layout");
 }
 
 #[test]
@@ -629,6 +699,7 @@ fn every_bundled_re_engine_row_carries_a_data_rule() {
             "{filename}"
         );
         assert_eq!(layout["lowercase"], json!(true), "{filename}");
+        assert_eq!(layout["label"], json!("reframework_lua"), "{filename}");
         let key = document["id"].as_str().unwrap();
         let title = crate::titles::title(key).unwrap();
         assert_eq!(

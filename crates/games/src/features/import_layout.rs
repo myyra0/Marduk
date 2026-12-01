@@ -67,6 +67,7 @@ pub(crate) enum ImportLayoutSpec {
         suffix: String,
         directory: String,
         lowercase: bool,
+        label: LayoutMapping,
     },
     Named(&'static NamedTransform),
 }
@@ -77,17 +78,36 @@ pub(crate) fn root_suffix_spec(
     suffix: &str,
     directory: &str,
     lowercase: bool,
+    label: LayoutMapping,
+    effective_data: &str,
 ) -> Result<ImportLayoutSpec, String> {
-    if !suffix.starts_with('.') || suffix.len() <= 1 || !suffix.is_ascii() {
-        return Err("import_layout: `suffix` must be a dot-prefixed ASCII suffix".into());
+    let one_component = suffix.strip_prefix('.').is_some()
+        && suffix.len() > 1
+        && suffix
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'.');
+    if !one_component {
+        return Err("import_layout: `suffix` must be one dot-prefixed portable component".into());
     }
     if RelativePath::parse(directory).is_err() {
         return Err("import_layout: `directory` must be a relative portable path".into());
+    }
+    if label == LayoutMapping::ReframeworkLua
+        && (effective_data != "install"
+            || suffix != ".lua"
+            || directory != "reframework/autorun"
+            || !lowercase)
+    {
+        return Err(
+            "import_layout: `reframework_lua` requires install, `.lua`, `reframework/autorun` and lowercase"
+                .into(),
+        );
     }
     Ok(ImportLayoutSpec::RootSuffix {
         suffix: suffix.to_owned(),
         directory: directory.to_owned(),
         lowercase,
+        label,
     })
 }
 
@@ -107,7 +127,10 @@ pub(crate) struct NamedTransform {
 /// A frozen import policy on one title.
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum ImportLayout {
-    RootSuffix(RootSuffix),
+    RootSuffix {
+        rule: RootSuffix,
+        label: LayoutMapping,
+    },
     Named(&'static NamedTransform),
 }
 
@@ -123,7 +146,7 @@ impl ImportLayout {
             return Ok(layout);
         }
         let (label, updates) = match self {
-            Self::RootSuffix(rule) => (LayoutMapping::ReframeworkLua, rule.retarget(entries)?),
+            Self::RootSuffix { rule, label } => (*label, rule.retarget(entries)?),
             Self::Named(transform) => (transform.label, (transform.retarget)(entries)?),
         };
 
@@ -233,7 +256,11 @@ mod tests {
             .map(|entry| RelativePath::parse(entry).unwrap())
             .collect();
         let layout = crate::features::layout::map_layout(&entries)?;
-        ImportLayout::RootSuffix(TEST_RULE).apply(&entries, layout)
+        ImportLayout::RootSuffix {
+            rule: TEST_RULE,
+            label: LayoutMapping::ReframeworkLua,
+        }
+        .apply(&entries, layout)
     }
 
     #[test]
