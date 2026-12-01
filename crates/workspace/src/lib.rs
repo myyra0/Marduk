@@ -683,7 +683,12 @@ impl Workspace {
     /// Dispatch one request. One result per invocation.
     pub fn dispatch(&mut self, request: Request) -> Envelope<Value> {
         let op = request.op;
-        match self.handle(request) {
+        let result = if request.args.is_object() {
+            self.handle(request)
+        } else {
+            Err(WireError::new(Code::InvalidRequest))
+        };
+        match result {
             Ok(result) => {
                 self.record_session_entry(op, "ok");
                 Envelope::ok(result)
@@ -705,6 +710,7 @@ impl Workspace {
     ) -> Envelope<Value> {
         let op = request.op;
         let result = match request.op {
+            _ if !request.args.is_object() => Err(WireError::new(Code::InvalidRequest)),
             Op::DeployApply => decode::<DeployApplyArgs>(request.args).and_then(|args| {
                 let plan = PlanId::try_from_u64(parse_id(&args.plan_id)?)
                     .map_err(|_| WireError::new(Code::InvalidRequest))?;
