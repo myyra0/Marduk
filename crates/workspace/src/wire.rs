@@ -322,7 +322,9 @@ pub type Blocker = WireError;
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct Member {
+    #[schemars(extend("x-marduk-parser" = "parseId"))]
     pub id: String,
+    #[schemars(extend("x-marduk-parser" = "parseId"))]
     pub mod_id: String,
     pub enabled: bool,
     pub display_name: String,
@@ -331,7 +333,9 @@ pub struct Member {
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct Snapshot {
+    #[schemars(extend("x-marduk-parser" = "parseId"))]
     pub id: String,
+    #[schemars(extend("x-marduk-parser" = "parseRevision"))]
     pub revision: String,
     pub members: Vec<Member>,
 }
@@ -355,6 +359,7 @@ pub struct CatalogueIssue {
 /// A catalogue entry, not an observation of an installation.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
+#[schemars(extend("x-marduk-closed" = true), extend("x-marduk-field" = "game"))]
 pub struct GameCapabilities {
     pub key: String,
     pub display_name: String,
@@ -503,6 +508,7 @@ impl From<&Title> for GameCapabilities {
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct Installation {
+    #[schemars(extend("x-marduk-parser" = "parseId"))]
     pub id: String,
     pub label: String,
 }
@@ -510,7 +516,9 @@ pub struct Installation {
 /// One installation a scan may select. The handle, not the path, is the input.
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
+#[schemars(extend("x-marduk-field" = "candidate"))]
 pub struct InstallationCandidate {
+    #[schemars(extend("x-marduk-parser" = "parseId"))]
     pub selection_id: String,
     pub game_key: String,
     pub label: String,
@@ -532,6 +540,7 @@ pub struct InstallationIssue {
 
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
+#[schemars(extend("x-marduk-field" = "scan"))]
 pub struct InstallationScan {
     pub candidates: Vec<InstallationCandidate>,
     pub issues: Vec<InstallationIssue>,
@@ -541,7 +550,9 @@ pub struct InstallationScan {
 /// were identified, not that they are qualified for a write.
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
+#[schemars(extend("x-marduk-field" = "installation"))]
 pub struct ListedInstallation {
+    #[schemars(extend("x-marduk-parser" = "parseId"))]
     pub id: String,
     pub game_key: String,
     pub label: String,
@@ -550,6 +561,7 @@ pub struct ListedInstallation {
     pub settings: Availability,
     /// Opaque revision of the recorded binding; pass it as `at` to a
     /// reconfiguration review.
+    #[schemars(extend("x-marduk-parser" = "parseRevision"))]
     pub revision: String,
 }
 
@@ -569,9 +581,11 @@ pub enum ReconfigureKind {
 /// when the source or destination no longer matches it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
+#[schemars(extend("x-marduk-field" = "manifest"))]
 pub struct ReconfigureManifest {
     pub files: usize,
     pub bytes: u64,
+    #[schemars(extend("x-marduk-parser" = "parseSha256"))]
     pub sha256: String,
 }
 
@@ -579,10 +593,14 @@ pub struct ReconfigureManifest {
 /// the destination identity; apply is bound to this exact review.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
+#[schemars(extend("x-marduk-field" = "reconfigure"))]
 pub struct ReconfigurePreview {
+    #[schemars(extend("x-marduk-parser" = "parseId"))]
     pub id: String,
+    #[schemars(extend("x-marduk-parser" = "parseId"))]
     pub installation_id: String,
     /// The recorded binding revision this review was made against.
+    #[schemars(extend("x-marduk-parser" = "parseRevision"))]
     pub at: String,
     pub kind: ReconfigureKind,
     pub current_label: String,
@@ -597,8 +615,11 @@ pub struct ReconfigurePreview {
 /// The record after publication, with the revision a later review must use.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
+#[schemars(extend("x-marduk-field" = "reconfigure"))]
 pub struct ReconfigureResult {
+    #[schemars(extend("x-marduk-parser" = "parseId"))]
     pub installation_id: String,
+    #[schemars(extend("x-marduk-parser" = "parseRevision"))]
     pub at: String,
     pub kind: ReconfigureKind,
     pub label: String,
@@ -610,6 +631,7 @@ pub struct ReconfigureResult {
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct Retained {
+    #[schemars(extend("x-marduk-parser" = "parseId"))]
     pub operation_id: String,
     pub ordinal: u32,
     pub direction: Direction,
@@ -645,10 +667,14 @@ pub enum Kind {
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct Operation {
+    #[schemars(extend("x-marduk-parser" = "parseId"))]
     pub id: String,
     pub kind: Kind,
+    #[schemars(extend("x-marduk-parser" = "oneOf:PHASES"))]
     pub phase: String,
+    #[schemars(extend("x-marduk-parser" = "parseId"), extend("x-marduk-required" = true))]
     pub generation_id: Option<String>,
+    #[schemars(extend("x-marduk-required" = true))]
     pub blocker: Option<Blocker>,
     pub retained: Vec<Retained>,
     /// Retained bytes with their role and operation-owned location.
@@ -674,6 +700,7 @@ pub struct AvailabilitySet {
 #[serde(rename_all = "camelCase")]
 pub struct Reconciliation {
     /// Imports whose abandoned private snapshot was reclaimed at this open.
+    #[schemars(extend("x-marduk-parser" = "parseId"))]
     pub reclaimed: Vec<String>,
     /// Imports left untouched because the catalog could not prove them.
     pub quarantined: Vec<QuarantinedLeftover>,
@@ -686,7 +713,9 @@ pub struct Reconciliation {
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct QuarantinedLeftover {
+    #[schemars(extend("x-marduk-parser" = "parseId"))]
     pub id: String,
+    #[schemars(extend("x-marduk-parser" = "oneOf:QUARANTINE_REASONS"))]
     pub reason: String,
 }
 
@@ -699,17 +728,22 @@ pub struct DeploymentInfo {
 
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
+#[schemars(extend("x-marduk-field" = "status"))]
 pub struct WorkspaceStatus {
+    #[schemars(extend("x-marduk-required" = true))]
     pub installation: Option<Installation>,
     /// The selected profile's mod projection, or `null` when the installation is
     /// unconfigured or the selected profile is unreadable (`profileError`).
+    #[schemars(extend("x-marduk-required" = true))]
     pub profile: Option<Snapshot>,
     /// Why the selected profile could not be read. It never blocks Restore,
     /// Recover, operation reads or launch cleanup.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(extend("x-marduk-parser" = "parseProfileError"))]
     pub profile_error: Option<WireError>,
     /// The profile the active generation was deployed from, independent of the
     /// current selection.
+    #[schemars(extend("x-marduk-parser" = "parseId"), extend("x-marduk-required" = true))]
     pub active_profile_id: Option<String>,
     pub availability: AvailabilitySet,
     /// The supported mode matrix for this platform and the selected game. A
@@ -717,17 +751,21 @@ pub struct WorkspaceStatus {
     /// without one does. Clients show this instead of a method picker; Copy
     /// never appears here.
     pub modes: ModeMatrix,
+    #[schemars(extend("x-marduk-required" = true))]
     pub pending: Option<Operation>,
+    #[schemars(extend("x-marduk-parser" = "parseId"), extend("x-marduk-required" = true))]
     pub active_generation_id: Option<String>,
     /// The selected installation's recorded launches that are not fully
     /// settled, so a client can offer Discard and Cleanup without guessing an
     /// id. Empty when nothing is outstanding.
     pub unresolved_launches: Vec<UnresolvedLaunch>,
     /// The owner of a readable marker, or `null` if no owner could be read.
+    #[schemars(extend("x-marduk-required" = true))]
     pub deployment: Option<DeploymentInfo>,
     pub reconciliation: Reconciliation,
     /// User catalogue files the reader refused; empty when every file was read,
     /// so a client can clear a stale warning.
+    #[schemars(extend("x-marduk-parser" = "optionalList"))]
     pub catalogue_issues: Vec<CatalogueIssue>,
     /// Durable Move receipts whose target committed and source is still pending,
     /// for the selected installation. Empty when nothing is outstanding.
@@ -739,8 +777,11 @@ pub struct WorkspaceStatus {
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct UnresolvedLaunch {
+    #[schemars(extend("x-marduk-parser" = "parseId"))]
     pub launch_id: String,
+    #[schemars(extend("x-marduk-parser" = "oneOf:LAUNCH_STATES"))]
     pub launch: String,
+    #[schemars(extend("x-marduk-parser" = "oneOf:CLEANUP_STATES"))]
     pub cleanup: String,
 }
 
@@ -782,9 +823,13 @@ pub struct FileIndexRequest {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[schemars(extend("x-marduk-field" = "scope"))]
 pub struct FileIndexScope {
+    #[schemars(extend("x-marduk-parser" = "parseId"))]
     pub installation_id: String,
+    #[schemars(extend("x-marduk-parser" = "parseId"))]
     pub profile_id: String,
+    #[schemars(extend("x-marduk-parser" = "parseRevision"))]
     pub revision: String,
     /// Opaque handle for the reviewed inventory/requirements snapshot.
     pub index_id: String,
@@ -793,7 +838,9 @@ pub struct FileIndexScope {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ModFile {
+    #[schemars(extend("x-marduk-parser" = "parseId"))]
     pub member_id: String,
+    #[schemars(extend("x-marduk-parser" = "parseId"))]
     pub mod_id: String,
     pub source: String,
 }
@@ -804,15 +851,19 @@ pub struct ModFile {
     rename_all = "snake_case",
     rename_all_fields = "camelCase"
 )]
+#[schemars(extend("x-marduk-field" = "origin"))]
 pub enum FileOriginDto {
     Mod(ModFile),
     Archive {
+        #[schemars(extend("x-marduk-parser" = "parseId"))]
         member_id: String,
+        #[schemars(extend("x-marduk-parser" = "parseId"))]
         mod_id: String,
         archive: Target,
         entry: String,
     },
     CapturedOutput {
+        #[schemars(extend("x-marduk-parser" = "parseId"))]
         profile_id: String,
         source: String,
     },
@@ -825,13 +876,16 @@ pub struct FileIndexRow {
     pub candidates: Vec<FileOriginDto>,
     pub winner: FileOriginDto,
     #[serde(default)]
+    #[schemars(extend("x-marduk-strict" = true))]
     pub warning_suppressed: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct FileRequirement {
+    #[schemars(extend("x-marduk-parser" = "parseId"))]
     pub owner_mod_id: String,
+    #[schemars(extend("x-marduk-parser" = "parseId"))]
     pub required_mod_id: String,
     pub satisfied: bool,
     pub warning: bool,
@@ -846,12 +900,14 @@ pub struct InvalidFileRule {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
+#[schemars(extend("x-marduk-field" = "fileIndex"))]
 pub struct FileIndexView {
     pub scope: FileIndexScope,
     pub loose: Vec<FileIndexRow>,
     pub packed: Vec<FileIndexRow>,
     pub requirements: Vec<FileRequirement>,
     #[serde(default)]
+    #[schemars(extend("x-marduk-parser" = "optionalList"))]
     pub invalid_rules: Vec<InvalidFileRule>,
 }
 
@@ -904,6 +960,7 @@ pub enum FileBlacklistMatch {
     rename_all_fields = "camelCase",
     deny_unknown_fields
 )]
+#[schemars(extend("x-marduk-field" = "change"))]
 pub enum FileMutation {
     Replace {
         origin: ModFile,
@@ -937,6 +994,7 @@ pub struct FileMutationPreviewRequest {
 #[serde(rename_all = "camelCase")]
 pub struct FileMutationPreview {
     pub scope: FileIndexScope,
+    #[schemars(extend("x-marduk-parser" = "parseId"))]
     pub plan_id: String,
     pub changes: Vec<FileMutation>,
 }
@@ -1041,6 +1099,7 @@ pub struct ArchivePreview {
     pub archive: Target,
     pub format: ArchivePreviewFormat,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(extend("x-marduk-strict" = true))]
     pub version: Option<u32>,
     pub entries: Vec<ArchivePreviewEntry>,
     pub total_bytes: u64,
@@ -1077,13 +1136,17 @@ pub enum ProfileKind {
 
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
+#[schemars(extend("x-marduk-field" = "profile"))]
 pub struct ProfileHeader {
+    #[schemars(extend("x-marduk-parser" = "parseId"))]
     pub id: String,
+    #[schemars(extend("x-marduk-parser" = "parseId"))]
     pub installation_id: String,
     pub name: String,
     pub hidden: bool,
     pub locked: bool,
     pub is_default: bool,
+    #[schemars(extend("x-marduk-parser" = "parseRevision"))]
     pub at: String,
     /// Present only when the registered profile carries `group.toml`.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1099,10 +1162,13 @@ pub enum ProfileRowKind {
 
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
+#[schemars(extend("x-marduk-field" = "row"))]
 pub struct ProfileRow {
     pub kind: ProfileRowKind,
+    #[schemars(extend("x-marduk-parser" = "parseId"))]
     pub member_id: String,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(extend("x-marduk-parser" = "parseId"))]
     pub mod_id: Option<String>,
     pub name: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1112,6 +1178,7 @@ pub struct ProfileRow {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub url: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(extend("x-marduk-parser" = "parseProperties"))]
     pub properties: Option<std::collections::BTreeMap<String, String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub locked: Option<bool>,
@@ -1121,20 +1188,26 @@ pub struct ProfileRow {
 #[serde(rename_all = "camelCase")]
 pub struct ProfileView {
     pub profile: ProfileHeader,
+    #[schemars(extend("x-marduk-parser" = "parseRevision"))]
     pub modlist_at: String,
     pub rows: Vec<ProfileRow>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[schemars(extend("x-marduk-field" = "owner"))]
 pub struct GroupRowOwner {
+    #[schemars(extend("x-marduk-parser" = "parseId"))]
     pub profile_id: String,
+    #[schemars(extend("x-marduk-parser" = "parseId"))]
     pub member_id: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[schemars(extend("x-marduk-field" = "spec"))]
 pub struct GroupSpecView {
+    #[schemars(extend("x-marduk-parser" = "parseId"))]
     pub members: Vec<String>,
     pub exclusions: Vec<GroupRowOwner>,
 }
@@ -1186,6 +1259,7 @@ pub enum GroupRowStatus {
 pub struct GroupEffectiveRow {
     pub owner: GroupRowOwner,
     pub owner_name: String,
+    #[schemars(extend("x-marduk-parser" = "parseId"))]
     pub mod_id: String,
     pub name: String,
     pub status: GroupRowStatus,
@@ -1210,6 +1284,7 @@ pub struct GroupFileWinner {
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct GroupPreview {
+    #[schemars(extend("x-marduk-parser" = "parseId"))]
     pub plan_id: String,
     pub spec: GroupSpecView,
     pub rows: Vec<GroupEffectiveRow>,
@@ -1219,8 +1294,10 @@ pub struct GroupPreview {
 
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
+#[schemars(extend("x-marduk-field" = "group"))]
 pub struct GroupPublished {
     pub profile: ProfileHeader,
+    #[schemars(extend("x-marduk-parser" = "parseRevision"))]
     pub group_at: String,
     pub spec: GroupSpecView,
 }
@@ -1242,12 +1319,17 @@ pub enum ProfileTransferKind {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[schemars(extend("x-marduk-field" = "transfer"))]
 pub struct ProfileTransferScope {
+    #[schemars(extend("x-marduk-parser" = "parseId"))]
     pub source_profile_id: String,
+    #[schemars(extend("x-marduk-parser" = "parseId"))]
     pub source_member_id: String,
+    #[schemars(extend("x-marduk-parser" = "parseId"))]
     pub target_profile_id: String,
     pub action: ProfileTransferKind,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(extend("x-marduk-parser" = "parseId"))]
     pub before_member_id: Option<String>,
 }
 
@@ -1260,12 +1342,16 @@ pub struct ProfileTransferPreviewRequest {
 
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
+#[schemars(extend("x-marduk-field" = "transferPreview"))]
 pub struct ProfileTransferPreview {
+    #[schemars(extend("x-marduk-parser" = "parseId"))]
     pub plan_id: String,
+    #[schemars(extend("x-marduk-parser" = "parseId"))]
     pub installation_id: String,
     pub transfer: ProfileTransferScope,
     pub source_profile_name: String,
     pub target_profile_name: String,
+    #[schemars(extend("x-marduk-parser" = "parseId"))]
     pub source_mod_id: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub before_member_name: Option<String>,
@@ -1273,12 +1359,19 @@ pub struct ProfileTransferPreview {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[schemars(extend("x-marduk-field" = "pending"))]
 pub struct PendingProfileTransfer {
+    #[schemars(extend("x-marduk-parser" = "parseId"))]
     pub source_profile_id: String,
+    #[schemars(extend("x-marduk-parser" = "parseId"))]
     pub source_member_id: String,
+    #[schemars(extend("x-marduk-parser" = "parseRevision"))]
     pub source_revision: String,
+    #[schemars(extend("x-marduk-parser" = "parseId"))]
     pub target_profile_id: String,
+    #[schemars(extend("x-marduk-parser" = "parseId"))]
     pub target_member_id: String,
+    #[schemars(extend("x-marduk-parser" = "parseId"))]
     pub target_mod_id: String,
 }
 
@@ -1291,6 +1384,7 @@ pub struct PendingProfileTransfer {
 )]
 pub enum ProfileTransferApplyAction {
     Apply {
+        #[schemars(extend("x-marduk-parser" = "parseId"))]
         plan_id: String,
         transfer: ProfileTransferScope,
     },
@@ -1308,6 +1402,7 @@ pub struct ProfileTransferApplyRequest {
 
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "outcome", rename_all = "snake_case")]
+#[schemars(extend("x-marduk-field" = "transferOutcome"))]
 pub enum ProfileTransferOutcome {
     Complete { target: ProfileView },
     TargetCommittedSourcePending { pending: PendingProfileTransfer },
@@ -1316,13 +1411,16 @@ pub enum ProfileTransferOutcome {
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct RemovedProfile {
+    #[schemars(extend("x-marduk-parser" = "parseId"))]
     pub removed_profile_id: String,
+    #[schemars(extend("x-marduk-parser" = "parseId"))]
     pub selected_profile_id: String,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct Discarded {
+    #[schemars(extend("x-marduk-parser" = "parseTrue"))]
     pub discarded: bool,
 }
 
@@ -1330,23 +1428,30 @@ pub struct Discarded {
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct Opened {
+    #[schemars(extend("x-marduk-parser" = "parseTrue"))]
     pub opened: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct Prepared {
+    #[schemars(extend("x-marduk-parser" = "parseId"))]
     pub id: String,
+    #[schemars(extend("x-marduk-parser" = "parseId"))]
     pub profile_id: String,
+    #[schemars(extend("x-marduk-parser" = "parseRevision"))]
     pub expected_revision: String,
+    #[schemars(extend("x-marduk-parser" = "parseSha256"))]
     pub archive_sha256: String,
     pub files: Vec<Target>,
+    #[schemars(extend("x-marduk-parser" = "oneOf:PREPARED_MAPPINGS"))]
     pub mapping: String,
 }
 
 /// Stable installer option identity: document ordinals, never a row position.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
+#[schemars(extend("x-marduk-field" = "option"))]
 pub struct InstallerOptionId {
     pub step: u16,
     pub group: u16,
@@ -1466,13 +1571,18 @@ pub enum InstallerViolationView {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
+#[schemars(extend("x-marduk-field" = "installer"))]
 pub struct InstallerSession {
+    #[schemars(extend("x-marduk-parser" = "parseId"))]
     pub session_id: String,
     /// Present only when the draft is durable; BAIN and other
     /// non-reopenable routes carry `null`.
+    #[schemars(extend("x-marduk-parser" = "parseId"))]
     pub draft_id: Option<String>,
+    #[schemars(extend("x-marduk-parser" = "parseId"))]
     pub profile_id: String,
     /// Opaque draft revision required by the next update, preview or close.
+    #[schemars(extend("x-marduk-parser" = "parseDecimal"))]
     pub at: String,
     pub format: InstallerFormatDto,
     pub steps: Vec<InstallerStepView>,
@@ -1488,9 +1598,15 @@ pub struct InstallerSession {
     rename_all = "snake_case",
     rename_all_fields = "camelCase"
 )]
+#[schemars(extend("x-marduk-field" = "target"))]
 pub enum InstallerTarget {
-    Append { name: String },
-    Replace { member_id: String },
+    Append {
+        name: String,
+    },
+    Replace {
+        #[schemars(extend("x-marduk-parser" = "parseId"))]
+        member_id: String,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -1499,6 +1615,7 @@ pub struct InstallerPreviewFile {
     /// The admitted entry the bytes come from, within the archive stage.
     pub source: String,
     pub target: Target,
+    #[schemars(extend("x-marduk-parser" = "parseSha256"))]
     pub sha256: String,
     pub len: u64,
 }
@@ -1514,11 +1631,16 @@ pub struct InstallerPreviewChild {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct InstallerPreview {
+    #[schemars(extend("x-marduk-parser" = "parseId"))]
     pub plan_id: String,
+    #[schemars(extend("x-marduk-parser" = "parseId"))]
     pub session_id: String,
+    #[schemars(extend("x-marduk-parser" = "parseId"))]
     pub profile_id: String,
+    #[schemars(extend("x-marduk-parser" = "parseDecimal"))]
     pub at: String,
     /// The profile revision Apply revalidates; it never accepts another.
+    #[schemars(extend("x-marduk-parser" = "parseRevision"))]
     pub expected_revision: String,
     pub children: Vec<InstallerPreviewChild>,
 }
@@ -1531,19 +1653,28 @@ pub struct InstallerPreview {
 )]
 pub enum InstallerChildOutcomeView {
     Complete {
+        #[schemars(extend("x-marduk-parser" = "parseId"))]
         import_id: String,
+        #[schemars(extend("x-marduk-parser" = "parseId"))]
         member_id: String,
+        #[schemars(extend("x-marduk-parser" = "parseId"))]
         mod_id: String,
+        #[schemars(extend("x-marduk-parser" = "parseRevision"))]
         revision: String,
     },
     TargetCommittedSourcePending {
+        #[schemars(extend("x-marduk-parser" = "parseId"))]
         import_id: String,
+        #[schemars(extend("x-marduk-parser" = "parseId"))]
         member_id: String,
+        #[schemars(extend("x-marduk-parser" = "parseId"))]
         mod_id: String,
+        #[schemars(extend("x-marduk-parser" = "parseRevision"))]
         revision: String,
     },
     Failed {
         #[serde(skip_serializing_if = "Option::is_none")]
+        #[schemars(extend("x-marduk-parser" = "parseId"))]
         import_id: Option<String>,
         error: WireError,
     },
@@ -1561,8 +1692,11 @@ pub struct InstallerChildResult {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct InstallerApply {
+    #[schemars(extend("x-marduk-parser" = "parseId"))]
     pub plan_id: String,
+    #[schemars(extend("x-marduk-parser" = "parseId"))]
     pub profile_id: String,
+    #[schemars(extend("x-marduk-parser" = "parseDecimal"))]
     pub at: String,
     pub children: Vec<InstallerChildResult>,
 }
@@ -1570,14 +1704,18 @@ pub struct InstallerApply {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct InstallerClosed {
+    #[schemars(extend("x-marduk-parser" = "parseTrue"))]
     pub closed: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct PreviewFile {
+    #[schemars(extend("x-marduk-parser" = "parsePreviewFileTarget"))]
     pub target: Target,
+    #[schemars(extend("x-marduk-parser" = "parseId"))]
     pub winner: String,
+    #[schemars(extend("x-marduk-parser" = "parseId"))]
     pub candidates: Vec<String>,
     pub needs_backup: bool,
 }
@@ -1587,12 +1725,18 @@ pub struct PreviewFile {
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct Preview {
+    #[schemars(extend("x-marduk-parser" = "parseId"), extend("x-marduk-required" = true))]
     pub id: Option<String>,
+    #[schemars(extend("x-marduk-parser" = "parseId"))]
     pub profile_id: String,
+    #[schemars(extend("x-marduk-parser" = "parseRevision"))]
     pub revision: String,
+    #[schemars(extend("x-marduk-parser" = "parseId"))]
     pub installation_id: String,
     pub label: String,
+    #[schemars(extend("x-marduk-parser" = "oneOf:PHYSICAL_MODES"))]
     pub mode: String,
+    #[schemars(extend("x-marduk-parser" = "oneOf:DEPLOY_SETTINGS"))]
     pub settings: String,
     pub files: Vec<PreviewFile>,
     /// The reviewed `plugins.txt` role for a `full` plan.
@@ -1610,8 +1754,10 @@ pub struct Preview {
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct PreviewSetting {
+    #[schemars(extend("x-marduk-parser" = "oneOf:PREVIEW_ROLES"))]
     pub role: Role,
     pub path: String,
+    #[schemars(extend("x-marduk-parser" = "parseSha256"))]
     pub sha256: String,
     pub len: u64,
 }
@@ -1635,6 +1781,7 @@ pub struct PluginLive {
 #[serde(rename_all = "camelCase")]
 pub struct PluginView {
     /// Lowercase SHA-256 of the exact `loadorder.txt` bytes.
+    #[schemars(extend("x-marduk-parser" = "parseRevision"))]
     pub at: String,
     pub profile: Vec<PluginEntry>,
     pub live: PluginLive,
@@ -1643,6 +1790,7 @@ pub struct PluginView {
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct RetainedFile {
+    #[schemars(extend("x-marduk-parser" = "parseId"))]
     pub operation_id: String,
     pub ordinal: u32,
     pub direction: Direction,
@@ -1666,9 +1814,15 @@ pub struct CaptureView {
 /// round trip; phase A only returns the typed unsupported blocker.
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "outcome", rename_all = "camelCase")]
+#[schemars(extend("x-marduk-field" = "restore"))]
 pub enum RestoreResult {
-    Operation { operation: Operation },
-    NoActiveDeployment { code: Code },
+    Operation {
+        operation: Operation,
+    },
+    NoActiveDeployment {
+        #[schemars(extend("x-marduk-parser" = "oneOf:NO_ACTIVE_DEPLOYMENT_CODES"))]
+        code: Code,
+    },
 }
 
 /// Ordered progress hint sent on the per-operation Tauri channel.
@@ -1678,8 +1832,11 @@ pub enum RestoreResult {
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct Progress {
+    #[schemars(extend("x-marduk-parser" = "parseId"))]
     pub operation_id: String,
+    #[schemars(extend("x-marduk-parser" = "parseId"))]
     pub sequence: String,
+    #[schemars(extend("x-marduk-parser" = "oneOf:PHASES"))]
     pub phase: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub completed: Option<u64>,
@@ -1722,8 +1879,11 @@ pub enum SaveAvailabilityDto {
 /// authorize a write without a reviewed plan bound to these exact rows.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[schemars(extend("x-marduk-field" = "scope"))]
 pub struct SaveScope {
+    #[schemars(extend("x-marduk-parser" = "parseId"))]
     pub installation_id: String,
+    #[schemars(extend("x-marduk-parser" = "parseId"))]
     pub profile_id: String,
     /// The store whose reviewed relative save roots apply.
     pub store: SaveStore,
@@ -1738,6 +1898,7 @@ pub struct SaveScope {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
+#[schemars(extend("x-marduk-field" = "location"))]
 pub struct SaveLocationDto {
     pub id: String,
     pub kind: SaveLocationKindDto,
@@ -1750,6 +1911,7 @@ pub struct SaveLocationDto {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
+#[schemars(extend("x-marduk-field" = "saveLocations"))]
 pub struct SaveLocationsView {
     pub locations: Vec<SaveLocationDto>,
 }
@@ -1763,6 +1925,7 @@ pub struct SaveEntriesRequest {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
+#[schemars(extend("x-marduk-field" = "entry"))]
 pub struct SaveEntryDto {
     /// Exact file name relative to the location. No separator is synthesized.
     pub relative: String,
@@ -1772,6 +1935,7 @@ pub struct SaveEntryDto {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
+#[schemars(extend("x-marduk-field" = "saveEntries"))]
 pub struct SaveEntriesView {
     pub location: String,
     pub availability: SaveAvailabilityDto,
@@ -1783,6 +1947,7 @@ pub struct SaveEntriesView {
 /// exact observed object.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[schemars(extend("x-marduk-field" = "source"))]
 pub struct SaveEntryRef {
     pub location: String,
     pub relative: String,
@@ -1801,6 +1966,7 @@ pub enum SaveChangeKind {
 /// location; Remove refuses one.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[schemars(extend("x-marduk-field" = "change"))]
 pub struct SaveChange {
     pub kind: SaveChangeKind,
     pub source: SaveEntryRef,
@@ -1818,8 +1984,11 @@ pub struct SaveChangePreviewRequest {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct SaveChangePreview {
+    #[schemars(extend("x-marduk-parser" = "parseId"))]
     pub installation_id: String,
+    #[schemars(extend("x-marduk-parser" = "parseId"))]
     pub profile_id: String,
+    #[schemars(extend("x-marduk-parser" = "parseId"))]
     pub plan_id: String,
     /// The normalized review, echoing each selected child and destination.
     pub changes: Vec<SaveChange>,
@@ -1854,6 +2023,7 @@ pub enum SaveCleanupReason {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
+#[schemars(extend("x-marduk-field" = "outcome"))]
 pub struct SaveChangeOutcome {
     pub kind: SaveChangeKind,
     pub source: SaveEntryRef,
@@ -1867,7 +2037,9 @@ pub struct SaveChangeOutcome {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct SaveChangeApplied {
+    #[schemars(extend("x-marduk-parser" = "parseId"))]
     pub installation_id: String,
+    #[schemars(extend("x-marduk-parser" = "parseId"))]
     pub profile_id: String,
     pub entries: Vec<SaveChangeOutcome>,
 }
@@ -1878,6 +2050,7 @@ pub struct SaveChangeApplied {
 /// app-owned role only (`app-data`); the resolved path never crosses the wire.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
+#[schemars(extend("x-marduk-field" = "facts"))]
 pub struct SupportFacts {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub app_version: Option<String>,
@@ -1897,8 +2070,10 @@ pub struct SupportFacts {
 /// The bounded session-log tail inside one snapshot.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
+#[schemars(extend("x-marduk-field" = "log"))]
 pub struct SupportLogTail {
     /// `session` when the active log existed, `none` when it did not.
+    #[schemars(extend("x-marduk-parser" = "oneOf:SUPPORT_LOG_SOURCES"))]
     pub source: String,
     /// Bytes of log content in the reviewed tail after the UTF-8 boundary trim.
     pub tail_bytes: u64,
@@ -1912,7 +2087,9 @@ pub struct SupportLogTail {
 /// refresh produces a new `snapshot_id`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
+#[schemars(extend("x-marduk-field" = "snapshot"))]
 pub struct SupportSnapshot {
+    #[schemars(extend("x-marduk-parser" = "parseId"))]
     pub snapshot_id: String,
     pub text: String,
     pub bytes: u64,
@@ -1933,11 +2110,15 @@ pub struct SupportExportPreviewRequest {
 /// One export review bound to a stored snapshot and destination identity.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
+#[schemars(extend("x-marduk-field" = "exportPreview"))]
 pub struct SupportExportPreview {
+    #[schemars(extend("x-marduk-parser" = "parseId"))]
     pub plan_id: String,
+    #[schemars(extend("x-marduk-parser" = "parseId"))]
     pub snapshot_id: String,
     pub destination: String,
     pub bytes: u64,
+    #[schemars(extend("x-marduk-parser" = "parseSha256"))]
     pub sha256: String,
     /// A regular file was present and reviewed for replacement.
     pub replaces: bool,
@@ -1951,11 +2132,15 @@ pub struct SupportExportApplyRequest {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
+#[schemars(extend("x-marduk-field" = "exported"))]
 pub struct SupportExported {
+    #[schemars(extend("x-marduk-parser" = "parseId"))]
     pub plan_id: String,
+    #[schemars(extend("x-marduk-parser" = "parseId"))]
     pub snapshot_id: String,
     pub destination: String,
     pub bytes: u64,
+    #[schemars(extend("x-marduk-parser" = "parseSha256"))]
     pub sha256: String,
 }
 
@@ -1977,11 +2162,15 @@ pub enum SupportExportState {
 /// One export plan the workspace reviewed, newest first in the history.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
+#[schemars(extend("x-marduk-field" = "exportHistoryEntry"))]
 pub struct SupportExportHistoryEntry {
+    #[schemars(extend("x-marduk-parser" = "parseId"))]
     pub plan_id: String,
+    #[schemars(extend("x-marduk-parser" = "parseId"))]
     pub snapshot_id: String,
     pub destination: String,
     pub bytes: u64,
+    #[schemars(extend("x-marduk-parser" = "parseSha256"))]
     pub sha256: String,
     pub state: SupportExportState,
 }
@@ -1990,6 +2179,7 @@ pub struct SupportExportHistoryEntry {
 /// reviewed destination text and no clipboard content.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
+#[schemars(extend("x-marduk-field" = "exportHistory"))]
 pub struct SupportExportHistory {
     pub entries: Vec<SupportExportHistoryEntry>,
 }
@@ -1997,6 +2187,7 @@ pub struct SupportExportHistory {
 /// The explicit log clear. Only manager-owned inactive logs are removed.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
+#[schemars(extend("x-marduk-field" = "clearResult"))]
 pub struct SupportClearResult {
     pub removed: u64,
     /// Manager-owned logs deliberately kept, currently the active writer.
@@ -2006,7 +2197,9 @@ pub struct SupportClearResult {
 /// The renderer-visible selection. The path stays in Rust.
 #[derive(Clone, Debug, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
+#[schemars(extend("x-marduk-nullable" = true))]
 pub struct SelectionDto {
+    #[schemars(extend("x-marduk-parser" = "parseId"))]
     pub selection_id: String,
     pub label: String,
 }
@@ -2029,7 +2222,9 @@ pub enum ReconfigureDestinationDto {
 #[derive(Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct GameConfigStatusDto {
+    #[schemars(extend("x-marduk-parser" = "parseId"))]
     pub installation_id: Option<String>,
+    #[schemars(extend("x-marduk-parser" = "parseId"))]
     pub profile_id: Option<String>,
     pub config_label: Option<String>,
     pub program_label: Option<String>,
@@ -2038,6 +2233,7 @@ pub struct GameConfigStatusDto {
 #[derive(Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ConfigBindReviewDto {
+    #[schemars(extend("x-marduk-parser" = "parseId"))]
     pub plan_id: String,
     pub label: String,
     pub bytes: u64,
@@ -2055,6 +2251,7 @@ pub struct ConfigProjectCountsDto {
 #[derive(Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ConfigProjectReviewDto {
+    #[schemars(extend("x-marduk-parser" = "parseId"))]
     pub plan_id: String,
     pub counts: ConfigProjectCountsDto,
 }
@@ -2062,9 +2259,11 @@ pub struct ConfigProjectReviewDto {
 #[derive(Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ExternalLaunchReviewDto {
+    #[schemars(extend("x-marduk-parser" = "parseId"))]
     pub plan_id: String,
     pub argv: Vec<String>,
     pub cwd: String,
+    #[schemars(extend("x-marduk-parser" = "oneOf:NATIVE_ENCODINGS"))]
     pub encoding: &'static str,
 }
 

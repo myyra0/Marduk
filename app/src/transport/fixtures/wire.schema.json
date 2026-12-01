@@ -29,7 +29,8 @@
           "type": [
             "integer",
             "null"
-          ]
+          ],
+          "x-marduk-strict": true
         }
       },
       "required": [
@@ -214,7 +215,8 @@
           "type": "string"
         },
         "planId": {
-          "type": "string"
+          "type": "string",
+          "x-marduk-parser": "parseId"
         }
       },
       "required": [
@@ -261,7 +263,8 @@
           "$ref": "#/$defs/ConfigProjectCountsDto"
         },
         "planId": {
-          "type": "string"
+          "type": "string",
+          "x-marduk-parser": "parseId"
         }
       },
       "required": [
@@ -351,7 +354,8 @@
     "Discarded": {
       "properties": {
         "discarded": {
-          "type": "boolean"
+          "type": "boolean",
+          "x-marduk-parser": "parseTrue"
         }
       },
       "required": [
@@ -371,10 +375,12 @@
           "type": "string"
         },
         "encoding": {
-          "type": "string"
+          "type": "string",
+          "x-marduk-parser": "oneOf:NATIVE_ENCODINGS"
         },
         "planId": {
-          "type": "string"
+          "type": "string",
+          "x-marduk-parser": "parseId"
         }
       },
       "required": [
@@ -428,7 +434,8 @@
         },
         "warningSuppressed": {
           "default": false,
-          "type": "boolean"
+          "type": "boolean",
+          "x-marduk-strict": true
         },
         "winner": {
           "$ref": "#/$defs/FileOriginDto"
@@ -449,13 +456,16 @@
           "type": "string"
         },
         "installationId": {
-          "type": "string"
+          "type": "string",
+          "x-marduk-parser": "parseId"
         },
         "profileId": {
-          "type": "string"
+          "type": "string",
+          "x-marduk-parser": "parseId"
         },
         "revision": {
-          "type": "string"
+          "type": "string",
+          "x-marduk-parser": "parseRevision"
         }
       },
       "required": [
@@ -464,7 +474,8 @@
         "revision",
         "indexId"
       ],
-      "type": "object"
+      "type": "object",
+      "x-marduk-field": "scope"
     },
     "FileIndexView": {
       "properties": {
@@ -473,7 +484,8 @@
           "items": {
             "$ref": "#/$defs/InvalidFileRule"
           },
-          "type": "array"
+          "type": "array",
+          "x-marduk-parser": "optionalList"
         },
         "loose": {
           "items": {
@@ -503,7 +515,8 @@
         "packed",
         "requirements"
       ],
-      "type": "object"
+      "type": "object",
+      "x-marduk-field": "fileIndex"
     },
     "FileMap": {
       "properties": {
@@ -678,7 +691,8 @@
           ],
           "type": "object"
         }
-      ]
+      ],
+      "x-marduk-field": "change"
     },
     "FileMutationApplied": {
       "properties": {
@@ -716,7 +730,8 @@
           "type": "array"
         },
         "planId": {
-          "type": "string"
+          "type": "string",
+          "x-marduk-parser": "parseId"
         },
         "scope": {
           "$ref": "#/$defs/FileIndexScope"
@@ -758,10 +773,12 @@
               "type": "string"
             },
             "memberId": {
-              "type": "string"
+              "type": "string",
+              "x-marduk-parser": "parseId"
             },
             "modId": {
-              "type": "string"
+              "type": "string",
+              "x-marduk-parser": "parseId"
             },
             "source": {
               "type": "string"
@@ -788,10 +805,12 @@
               "type": "string"
             },
             "memberId": {
-              "type": "string"
+              "type": "string",
+              "x-marduk-parser": "parseId"
             },
             "modId": {
-              "type": "string"
+              "type": "string",
+              "x-marduk-parser": "parseId"
             }
           },
           "required": [
@@ -810,7 +829,8 @@
               "type": "string"
             },
             "profileId": {
-              "type": "string"
+              "type": "string",
+              "x-marduk-parser": "parseId"
             },
             "source": {
               "type": "string"
@@ -823,7 +843,8 @@
           ],
           "type": "object"
         }
-      ]
+      ],
+      "x-marduk-field": "origin"
     },
     "FilePreview": {
       "properties": {
@@ -876,10 +897,12 @@
     "FileRequirement": {
       "properties": {
         "ownerModId": {
-          "type": "string"
+          "type": "string",
+          "x-marduk-parser": "parseId"
         },
         "requiredModId": {
-          "type": "string"
+          "type": "string",
+          "x-marduk-parser": "parseId"
         },
         "satisfied": {
           "type": "boolean"
@@ -963,7 +986,9 @@
         "archive",
         "availability"
       ],
-      "type": "object"
+      "type": "object",
+      "x-marduk-closed": true,
+      "x-marduk-field": "game"
     },
     "GameCatalogAvailability": {
       "enum": [
@@ -983,13 +1008,15 @@
           "type": [
             "string",
             "null"
-          ]
+          ],
+          "x-marduk-parser": "parseId"
         },
         "profileId": {
           "type": [
             "string",
             "null"
-          ]
+          ],
+          "x-marduk-parser": "parseId"
         },
         "programLabel": {
           "type": [
@@ -1153,7 +1180,8 @@
     "GroupEffectiveRow": {
       "properties": {
         "modId": {
-          "type": "string"
+          "type": "string",
+          "x-marduk-parser": "parseId"
         },
         "name": {
           "type": "string"
@@ -1202,7 +1230,8 @@
           "$ref": "#/$defs/GroupCounts"
         },
         "planId": {
-          "type": "string"
+          "type": "string",
+          "x-marduk-parser": "parseId"
         },
         "rows": {
           "items": {
@@ -1248,7 +1277,8 @@
     "GroupPublished": {
       "properties": {
         "groupAt": {
-          "type": "string"
+          "type": "string",
+          "x-marduk-parser": "parseRevision"
         },
         "profile": {
           "$ref": "#/$defs/ProfileHeader"
@@ -1262,23 +1292,27 @@
         "groupAt",
         "spec"
       ],
-      "type": "object"
+      "type": "object",
+      "x-marduk-field": "group"
     },
     "GroupRowOwner": {
       "additionalProperties": false,
       "properties": {
         "memberId": {
-          "type": "string"
+          "type": "string",
+          "x-marduk-parser": "parseId"
         },
         "profileId": {
-          "type": "string"
+          "type": "string",
+          "x-marduk-parser": "parseId"
         }
       },
       "required": [
         "profileId",
         "memberId"
       ],
-      "type": "object"
+      "type": "object",
+      "x-marduk-field": "owner"
     },
     "GroupRowStatus": {
       "enum": [
@@ -1301,19 +1335,22 @@
           "items": {
             "type": "string"
           },
-          "type": "array"
+          "type": "array",
+          "x-marduk-parser": "parseId"
         }
       },
       "required": [
         "members",
         "exclusions"
       ],
-      "type": "object"
+      "type": "object",
+      "x-marduk-field": "spec"
     },
     "Installation": {
       "properties": {
         "id": {
-          "type": "string"
+          "type": "string",
+          "x-marduk-parser": "parseId"
         },
         "label": {
           "type": "string"
@@ -1335,7 +1372,8 @@
           "type": "string"
         },
         "selectionId": {
-          "type": "string"
+          "type": "string",
+          "x-marduk-parser": "parseId"
         }
       },
       "required": [
@@ -1343,7 +1381,8 @@
         "gameKey",
         "label"
       ],
-      "type": "object"
+      "type": "object",
+      "x-marduk-field": "candidate"
     },
     "InstallationIssue": {
       "properties": {
@@ -1379,12 +1418,14 @@
         "candidates",
         "issues"
       ],
-      "type": "object"
+      "type": "object",
+      "x-marduk-field": "scan"
     },
     "InstallerApply": {
       "properties": {
         "at": {
-          "type": "string"
+          "type": "string",
+          "x-marduk-parser": "parseDecimal"
         },
         "children": {
           "items": {
@@ -1393,10 +1434,12 @@
           "type": "array"
         },
         "planId": {
-          "type": "string"
+          "type": "string",
+          "x-marduk-parser": "parseId"
         },
         "profileId": {
-          "type": "string"
+          "type": "string",
+          "x-marduk-parser": "parseId"
         }
       },
       "required": [
@@ -1422,16 +1465,20 @@
         {
           "properties": {
             "importId": {
-              "type": "string"
+              "type": "string",
+              "x-marduk-parser": "parseId"
             },
             "memberId": {
-              "type": "string"
+              "type": "string",
+              "x-marduk-parser": "parseId"
             },
             "modId": {
-              "type": "string"
+              "type": "string",
+              "x-marduk-parser": "parseId"
             },
             "revision": {
-              "type": "string"
+              "type": "string",
+              "x-marduk-parser": "parseRevision"
             },
             "status": {
               "const": "complete",
@@ -1450,16 +1497,20 @@
         {
           "properties": {
             "importId": {
-              "type": "string"
+              "type": "string",
+              "x-marduk-parser": "parseId"
             },
             "memberId": {
-              "type": "string"
+              "type": "string",
+              "x-marduk-parser": "parseId"
             },
             "modId": {
-              "type": "string"
+              "type": "string",
+              "x-marduk-parser": "parseId"
             },
             "revision": {
-              "type": "string"
+              "type": "string",
+              "x-marduk-parser": "parseRevision"
             },
             "status": {
               "const": "target_committed_source_pending",
@@ -1484,7 +1535,8 @@
               "type": [
                 "string",
                 "null"
-              ]
+              ],
+              "x-marduk-parser": "parseId"
             },
             "status": {
               "const": "failed",
@@ -1560,7 +1612,8 @@
     "InstallerClosed": {
       "properties": {
         "closed": {
-          "type": "boolean"
+          "type": "boolean",
+          "x-marduk-parser": "parseTrue"
         }
       },
       "required": [
@@ -1626,7 +1679,8 @@
         "group",
         "option"
       ],
-      "type": "object"
+      "type": "object",
+      "x-marduk-field": "option"
     },
     "InstallerOptionStateDto": {
       "enum": [
@@ -1684,7 +1738,8 @@
     "InstallerPreview": {
       "properties": {
         "at": {
-          "type": "string"
+          "type": "string",
+          "x-marduk-parser": "parseDecimal"
         },
         "children": {
           "items": {
@@ -1694,16 +1749,20 @@
         },
         "expectedRevision": {
           "description": "The profile revision Apply revalidates; it never accepts another.",
-          "type": "string"
+          "type": "string",
+          "x-marduk-parser": "parseRevision"
         },
         "planId": {
-          "type": "string"
+          "type": "string",
+          "x-marduk-parser": "parseId"
         },
         "profileId": {
-          "type": "string"
+          "type": "string",
+          "x-marduk-parser": "parseId"
         },
         "sessionId": {
-          "type": "string"
+          "type": "string",
+          "x-marduk-parser": "parseId"
         }
       },
       "required": [
@@ -1748,7 +1807,8 @@
           "type": "integer"
         },
         "sha256": {
-          "type": "string"
+          "type": "string",
+          "x-marduk-parser": "parseSha256"
         },
         "source": {
           "description": "The admitted entry the bytes come from, within the archive stage.",
@@ -1821,7 +1881,8 @@
       "properties": {
         "at": {
           "description": "Opaque draft revision required by the next update, preview or close.",
-          "type": "string"
+          "type": "string",
+          "x-marduk-parser": "parseDecimal"
         },
         "children": {
           "items": {
@@ -1834,16 +1895,19 @@
           "type": [
             "string",
             "null"
-          ]
+          ],
+          "x-marduk-parser": "parseId"
         },
         "format": {
           "$ref": "#/$defs/InstallerFormatDto"
         },
         "profileId": {
-          "type": "string"
+          "type": "string",
+          "x-marduk-parser": "parseId"
         },
         "sessionId": {
-          "type": "string"
+          "type": "string",
+          "x-marduk-parser": "parseId"
         },
         "steps": {
           "items": {
@@ -1867,7 +1931,8 @@
         "children",
         "violations"
       ],
-      "type": "object"
+      "type": "object",
+      "x-marduk-field": "installer"
     },
     "InstallerStepView": {
       "properties": {
@@ -1913,7 +1978,8 @@
               "type": "string"
             },
             "memberId": {
-              "type": "string"
+              "type": "string",
+              "x-marduk-parser": "parseId"
             }
           },
           "required": [
@@ -1922,7 +1988,8 @@
           ],
           "type": "object"
         }
-      ]
+      ],
+      "x-marduk-field": "target"
     },
     "InstallerViolationView": {
       "oneOf": [
@@ -2064,14 +2131,16 @@
           "type": "string"
         },
         "id": {
-          "type": "string"
+          "type": "string",
+          "x-marduk-parser": "parseId"
         },
         "label": {
           "type": "string"
         },
         "revision": {
           "description": "Opaque revision of the recorded binding; pass it as `at` to a\nreconfiguration review.",
-          "type": "string"
+          "type": "string",
+          "x-marduk-parser": "parseRevision"
         },
         "selected": {
           "type": "boolean"
@@ -2092,7 +2161,8 @@
         "settings",
         "revision"
       ],
-      "type": "object"
+      "type": "object",
+      "x-marduk-field": "installation"
     },
     "Member": {
       "properties": {
@@ -2103,10 +2173,12 @@
           "type": "boolean"
         },
         "id": {
-          "type": "string"
+          "type": "string",
+          "x-marduk-parser": "parseId"
         },
         "modId": {
-          "type": "string"
+          "type": "string",
+          "x-marduk-parser": "parseId"
         }
       },
       "required": [
@@ -2121,10 +2193,12 @@
       "additionalProperties": false,
       "properties": {
         "memberId": {
-          "type": "string"
+          "type": "string",
+          "x-marduk-parser": "parseId"
         },
         "modId": {
-          "type": "string"
+          "type": "string",
+          "x-marduk-parser": "parseId"
         },
         "source": {
           "type": "string"
@@ -2144,16 +2218,19 @@
           "type": [
             "string",
             "null"
-          ]
+          ],
+          "x-marduk-parser": "oneOf:MANAGED_MODES"
         },
         "physical": {
           "type": [
             "string",
             "null"
-          ]
+          ],
+          "x-marduk-parser": "oneOf:PHYSICAL_MODES"
         }
       },
-      "type": "object"
+      "type": "object",
+      "x-marduk-field": "modes"
     },
     "Op": {
       "description": "Request operation names. These are internal wire names, not CLI verbs.",
@@ -2232,7 +2309,8 @@
       "description": "A resolved, registered folder handed to the platform opener.",
       "properties": {
         "opened": {
-          "type": "boolean"
+          "type": "boolean",
+          "x-marduk-parser": "parseTrue"
         }
       },
       "required": [
@@ -2250,7 +2328,8 @@
             {
               "type": "null"
             }
-          ]
+          ],
+          "x-marduk-required": true
         },
         "captures": {
           "description": "Recorded INI save-back attempts for a settings restore.",
@@ -2263,16 +2342,20 @@
           "type": [
             "string",
             "null"
-          ]
+          ],
+          "x-marduk-parser": "parseId",
+          "x-marduk-required": true
         },
         "id": {
-          "type": "string"
+          "type": "string",
+          "x-marduk-parser": "parseId"
         },
         "kind": {
           "$ref": "#/$defs/Kind"
         },
         "phase": {
-          "type": "string"
+          "type": "string",
+          "x-marduk-parser": "oneOf:PHASES"
         },
         "retained": {
           "items": {
@@ -2300,22 +2383,28 @@
       "additionalProperties": false,
       "properties": {
         "sourceMemberId": {
-          "type": "string"
+          "type": "string",
+          "x-marduk-parser": "parseId"
         },
         "sourceProfileId": {
-          "type": "string"
+          "type": "string",
+          "x-marduk-parser": "parseId"
         },
         "sourceRevision": {
-          "type": "string"
+          "type": "string",
+          "x-marduk-parser": "parseRevision"
         },
         "targetMemberId": {
-          "type": "string"
+          "type": "string",
+          "x-marduk-parser": "parseId"
         },
         "targetModId": {
-          "type": "string"
+          "type": "string",
+          "x-marduk-parser": "parseId"
         },
         "targetProfileId": {
-          "type": "string"
+          "type": "string",
+          "x-marduk-parser": "parseId"
         }
       },
       "required": [
@@ -2326,7 +2415,8 @@
         "targetMemberId",
         "targetModId"
       ],
-      "type": "object"
+      "type": "object",
+      "x-marduk-field": "pending"
     },
     "PluginEntry": {
       "properties": {
@@ -2369,7 +2459,8 @@
       "properties": {
         "at": {
           "description": "Lowercase SHA-256 of the exact `loadorder.txt` bytes.",
-          "type": "string"
+          "type": "string",
+          "x-marduk-parser": "parseRevision"
         },
         "live": {
           "$ref": "#/$defs/PluginLive"
@@ -2391,10 +2482,12 @@
     "Prepared": {
       "properties": {
         "archiveSha256": {
-          "type": "string"
+          "type": "string",
+          "x-marduk-parser": "parseSha256"
         },
         "expectedRevision": {
-          "type": "string"
+          "type": "string",
+          "x-marduk-parser": "parseRevision"
         },
         "files": {
           "items": {
@@ -2403,13 +2496,16 @@
           "type": "array"
         },
         "id": {
-          "type": "string"
+          "type": "string",
+          "x-marduk-parser": "parseId"
         },
         "mapping": {
-          "type": "string"
+          "type": "string",
+          "x-marduk-parser": "oneOf:PREPARED_MAPPINGS"
         },
         "profileId": {
-          "type": "string"
+          "type": "string",
+          "x-marduk-parser": "parseId"
         }
       },
       "required": [
@@ -2441,7 +2537,9 @@
           "type": [
             "string",
             "null"
-          ]
+          ],
+          "x-marduk-parser": "parseId",
+          "x-marduk-required": true
         },
         "ignoredLiveEntries": {
           "description": "Live comments and implicit plugin lines that were dropped.",
@@ -2458,13 +2556,15 @@
           "type": "array"
         },
         "installationId": {
-          "type": "string"
+          "type": "string",
+          "x-marduk-parser": "parseId"
         },
         "label": {
           "type": "string"
         },
         "mode": {
-          "type": "string"
+          "type": "string",
+          "x-marduk-parser": "oneOf:PHYSICAL_MODES"
         },
         "plugins": {
           "anyOf": [
@@ -2478,13 +2578,16 @@
           "description": "The reviewed `plugins.txt` role for a `full` plan."
         },
         "profileId": {
-          "type": "string"
+          "type": "string",
+          "x-marduk-parser": "parseId"
         },
         "revision": {
-          "type": "string"
+          "type": "string",
+          "x-marduk-parser": "parseRevision"
         },
         "settings": {
-          "type": "string"
+          "type": "string",
+          "x-marduk-parser": "oneOf:DEPLOY_SETTINGS"
         }
       },
       "required": [
@@ -2591,16 +2694,19 @@
           "items": {
             "type": "string"
           },
-          "type": "array"
+          "type": "array",
+          "x-marduk-parser": "parseId"
         },
         "needsBackup": {
           "type": "boolean"
         },
         "target": {
-          "$ref": "#/$defs/Target"
+          "$ref": "#/$defs/Target",
+          "x-marduk-parser": "parsePreviewFileTarget"
         },
         "winner": {
-          "type": "string"
+          "type": "string",
+          "x-marduk-parser": "parseId"
         }
       },
       "required": [
@@ -2622,10 +2728,12 @@
           "type": "string"
         },
         "role": {
-          "$ref": "#/$defs/Role"
+          "$ref": "#/$defs/Role",
+          "x-marduk-parser": "oneOf:PREVIEW_ROLES"
         },
         "sha256": {
-          "type": "string"
+          "type": "string",
+          "x-marduk-parser": "parseSha256"
         }
       },
       "required": [
@@ -2762,16 +2870,19 @@
     "ProfileHeader": {
       "properties": {
         "at": {
-          "type": "string"
+          "type": "string",
+          "x-marduk-parser": "parseRevision"
         },
         "hidden": {
           "type": "boolean"
         },
         "id": {
-          "type": "string"
+          "type": "string",
+          "x-marduk-parser": "parseId"
         },
         "installationId": {
-          "type": "string"
+          "type": "string",
+          "x-marduk-parser": "parseId"
         },
         "isDefault": {
           "type": "boolean"
@@ -2803,7 +2914,8 @@
         "isDefault",
         "at"
       ],
-      "type": "object"
+      "type": "object",
+      "x-marduk-field": "profile"
     },
     "ProfileKind": {
       "enum": [
@@ -2837,13 +2949,15 @@
           ]
         },
         "memberId": {
-          "type": "string"
+          "type": "string",
+          "x-marduk-parser": "parseId"
         },
         "modId": {
           "type": [
             "string",
             "null"
-          ]
+          ],
+          "x-marduk-parser": "parseId"
         },
         "name": {
           "type": "string"
@@ -2861,7 +2975,8 @@
           "type": [
             "object",
             "null"
-          ]
+          ],
+          "x-marduk-parser": "parseProperties"
         },
         "url": {
           "type": [
@@ -2875,7 +2990,8 @@
         "memberId",
         "name"
       ],
-      "type": "object"
+      "type": "object",
+      "x-marduk-field": "row"
     },
     "ProfileRowKind": {
       "enum": [
@@ -2894,7 +3010,8 @@
               "type": "string"
             },
             "planId": {
-              "type": "string"
+              "type": "string",
+              "x-marduk-parser": "parseId"
             },
             "transfer": {
               "$ref": "#/$defs/ProfileTransferScope"
@@ -3023,7 +3140,8 @@
           ],
           "type": "object"
         }
-      ]
+      ],
+      "x-marduk-field": "transferOutcome"
     },
     "ProfileTransferPreview": {
       "properties": {
@@ -3034,13 +3152,16 @@
           ]
         },
         "installationId": {
-          "type": "string"
+          "type": "string",
+          "x-marduk-parser": "parseId"
         },
         "planId": {
-          "type": "string"
+          "type": "string",
+          "x-marduk-parser": "parseId"
         },
         "sourceModId": {
-          "type": "string"
+          "type": "string",
+          "x-marduk-parser": "parseId"
         },
         "sourceProfileName": {
           "type": "string"
@@ -3060,7 +3181,8 @@
         "targetProfileName",
         "sourceModId"
       ],
-      "type": "object"
+      "type": "object",
+      "x-marduk-field": "transferPreview"
     },
     "ProfileTransferPreviewRequest": {
       "additionalProperties": false,
@@ -3088,16 +3210,20 @@
           "type": [
             "string",
             "null"
-          ]
+          ],
+          "x-marduk-parser": "parseId"
         },
         "sourceMemberId": {
-          "type": "string"
+          "type": "string",
+          "x-marduk-parser": "parseId"
         },
         "sourceProfileId": {
-          "type": "string"
+          "type": "string",
+          "x-marduk-parser": "parseId"
         },
         "targetProfileId": {
-          "type": "string"
+          "type": "string",
+          "x-marduk-parser": "parseId"
         }
       },
       "required": [
@@ -3106,12 +3232,14 @@
         "targetProfileId",
         "action"
       ],
-      "type": "object"
+      "type": "object",
+      "x-marduk-field": "transfer"
     },
     "ProfileView": {
       "properties": {
         "modlistAt": {
-          "type": "string"
+          "type": "string",
+          "x-marduk-parser": "parseRevision"
         },
         "profile": {
           "$ref": "#/$defs/ProfileHeader"
@@ -3142,13 +3270,16 @@
           ]
         },
         "operationId": {
-          "type": "string"
+          "type": "string",
+          "x-marduk-parser": "parseId"
         },
         "phase": {
-          "type": "string"
+          "type": "string",
+          "x-marduk-parser": "oneOf:PHASES"
         },
         "sequence": {
-          "type": "string"
+          "type": "string",
+          "x-marduk-parser": "parseId"
         },
         "total": {
           "format": "uint64",
@@ -3170,10 +3301,12 @@
       "description": "One leftover import that reconciliation left in place. `reason` is a stable\ntoken; clients may display it but never parse its prose.",
       "properties": {
         "id": {
-          "type": "string"
+          "type": "string",
+          "x-marduk-parser": "parseId"
         },
         "reason": {
-          "type": "string"
+          "type": "string",
+          "x-marduk-parser": "oneOf:QUARANTINE_REASONS"
         }
       },
       "required": [
@@ -3215,7 +3348,8 @@
           "items": {
             "type": "string"
           },
-          "type": "array"
+          "type": "array",
+          "x-marduk-parser": "parseId"
         }
       },
       "required": [
@@ -3304,7 +3438,8 @@
           "type": "integer"
         },
         "sha256": {
-          "type": "string"
+          "type": "string",
+          "x-marduk-parser": "parseSha256"
         }
       },
       "required": [
@@ -3312,14 +3447,16 @@
         "bytes",
         "sha256"
       ],
-      "type": "object"
+      "type": "object",
+      "x-marduk-field": "manifest"
     },
     "ReconfigurePreview": {
       "description": "One reviewed installation change. Preview binds the recorded binding and\nthe destination identity; apply is bound to this exact review.",
       "properties": {
         "at": {
           "description": "The recorded binding revision this review was made against.",
-          "type": "string"
+          "type": "string",
+          "x-marduk-parser": "parseRevision"
         },
         "currentLabel": {
           "type": "string"
@@ -3331,10 +3468,12 @@
           "type": "string"
         },
         "id": {
-          "type": "string"
+          "type": "string",
+          "x-marduk-parser": "parseId"
         },
         "installationId": {
-          "type": "string"
+          "type": "string",
+          "x-marduk-parser": "parseId"
         },
         "kind": {
           "$ref": "#/$defs/ReconfigureKind"
@@ -3364,16 +3503,19 @@
         "gameKey",
         "sourceKept"
       ],
-      "type": "object"
+      "type": "object",
+      "x-marduk-field": "reconfigure"
     },
     "ReconfigureResult": {
       "description": "The record after publication, with the revision a later review must use.",
       "properties": {
         "at": {
-          "type": "string"
+          "type": "string",
+          "x-marduk-parser": "parseRevision"
         },
         "installationId": {
-          "type": "string"
+          "type": "string",
+          "x-marduk-parser": "parseId"
         },
         "kind": {
           "$ref": "#/$defs/ReconfigureKind"
@@ -3402,15 +3544,18 @@
         "label",
         "sourceKept"
       ],
-      "type": "object"
+      "type": "object",
+      "x-marduk-field": "reconfigure"
     },
     "RemovedProfile": {
       "properties": {
         "removedProfileId": {
-          "type": "string"
+          "type": "string",
+          "x-marduk-parser": "parseId"
         },
         "selectedProfileId": {
-          "type": "string"
+          "type": "string",
+          "x-marduk-parser": "parseId"
         }
       },
       "required": [
@@ -3441,7 +3586,8 @@
         {
           "properties": {
             "code": {
-              "$ref": "#/$defs/Code"
+              "$ref": "#/$defs/Code",
+              "x-marduk-parser": "oneOf:NO_ACTIVE_DEPLOYMENT_CODES"
             },
             "outcome": {
               "const": "noActiveDeployment",
@@ -3454,7 +3600,8 @@
           ],
           "type": "object"
         }
-      ]
+      ],
+      "x-marduk-field": "restore"
     },
     "Retained": {
       "properties": {
@@ -3462,7 +3609,8 @@
           "$ref": "#/$defs/Direction"
         },
         "operationId": {
-          "type": "string"
+          "type": "string",
+          "x-marduk-parser": "parseId"
         },
         "ordinal": {
           "format": "uint32",
@@ -3487,7 +3635,8 @@
           "$ref": "#/$defs/Direction"
         },
         "operationId": {
-          "type": "string"
+          "type": "string",
+          "x-marduk-parser": "parseId"
         },
         "ordinal": {
           "format": "uint32",
@@ -3553,7 +3702,8 @@
         "kind",
         "source"
       ],
-      "type": "object"
+      "type": "object",
+      "x-marduk-field": "change"
     },
     "SaveChangeApplied": {
       "properties": {
@@ -3564,10 +3714,12 @@
           "type": "array"
         },
         "installationId": {
-          "type": "string"
+          "type": "string",
+          "x-marduk-parser": "parseId"
         },
         "profileId": {
-          "type": "string"
+          "type": "string",
+          "x-marduk-parser": "parseId"
         }
       },
       "required": [
@@ -3634,7 +3786,8 @@
         "source",
         "status"
       ],
-      "type": "object"
+      "type": "object",
+      "x-marduk-field": "outcome"
     },
     "SaveChangePreview": {
       "properties": {
@@ -3646,13 +3799,16 @@
           "type": "array"
         },
         "installationId": {
-          "type": "string"
+          "type": "string",
+          "x-marduk-parser": "parseId"
         },
         "planId": {
-          "type": "string"
+          "type": "string",
+          "x-marduk-parser": "parseId"
         },
         "profileId": {
-          "type": "string"
+          "type": "string",
+          "x-marduk-parser": "parseId"
         }
       },
       "required": [
@@ -3751,7 +3907,8 @@
         "availability",
         "entries"
       ],
-      "type": "object"
+      "type": "object",
+      "x-marduk-field": "saveEntries"
     },
     "SaveEntryDto": {
       "properties": {
@@ -3768,7 +3925,8 @@
         "relative",
         "revision"
       ],
-      "type": "object"
+      "type": "object",
+      "x-marduk-field": "entry"
     },
     "SaveEntryRef": {
       "additionalProperties": false,
@@ -3789,7 +3947,8 @@
         "relative",
         "revision"
       ],
-      "type": "object"
+      "type": "object",
+      "x-marduk-field": "source"
     },
     "SaveLocationDto": {
       "properties": {
@@ -3818,7 +3977,8 @@
         "availability",
         "revision"
       ],
-      "type": "object"
+      "type": "object",
+      "x-marduk-field": "location"
     },
     "SaveLocationKindDto": {
       "enum": [
@@ -3841,14 +4001,16 @@
       "required": [
         "locations"
       ],
-      "type": "object"
+      "type": "object",
+      "x-marduk-field": "saveLocations"
     },
     "SaveScope": {
       "additionalProperties": false,
       "description": "The discovered roots one save review is allowed to see. The Documents roots\nare locators supplied by platform discovery; they locate inventory and never\nauthorize a write without a reviewed plan bound to these exact rows.",
       "properties": {
         "installationId": {
-          "type": "string"
+          "type": "string",
+          "x-marduk-parser": "parseId"
         },
         "manual": {
           "description": "The user's explicit folder. It is never created by a read.",
@@ -3870,7 +4032,8 @@
           ]
         },
         "profileId": {
-          "type": "string"
+          "type": "string",
+          "x-marduk-parser": "parseId"
         },
         "store": {
           "$ref": "#/$defs/SaveStore",
@@ -3882,7 +4045,8 @@
         "profileId",
         "store"
       ],
-      "type": "object"
+      "type": "object",
+      "x-marduk-field": "scope"
     },
     "SaveStore": {
       "description": "Which store's reviewed save-path data applies to one installation. A\npath-only setup has no recorded store identity, so the client names it and\nonly the matching bundled record can be selected.",
@@ -3909,14 +4073,16 @@
           "type": "string"
         },
         "selectionId": {
-          "type": "string"
+          "type": "string",
+          "x-marduk-parser": "parseId"
         }
       },
       "required": [
         "selectionId",
         "label"
       ],
-      "type": "object"
+      "type": "object",
+      "x-marduk-nullable": true
     },
     "Slot": {
       "oneOf": [
@@ -3939,7 +4105,8 @@
     "Snapshot": {
       "properties": {
         "id": {
-          "type": "string"
+          "type": "string",
+          "x-marduk-parser": "parseId"
         },
         "members": {
           "items": {
@@ -3948,7 +4115,8 @@
           "type": "array"
         },
         "revision": {
-          "type": "string"
+          "type": "string",
+          "x-marduk-parser": "parseRevision"
         }
       },
       "required": [
@@ -3977,7 +4145,8 @@
         "removed",
         "retained"
       ],
-      "type": "object"
+      "type": "object",
+      "x-marduk-field": "clearResult"
     },
     "SupportExportApplyRequest": {
       "additionalProperties": false,
@@ -4004,7 +4173,8 @@
       "required": [
         "entries"
       ],
-      "type": "object"
+      "type": "object",
+      "x-marduk-field": "exportHistory"
     },
     "SupportExportHistoryEntry": {
       "description": "One export plan the workspace reviewed, newest first in the history.",
@@ -4018,13 +4188,16 @@
           "type": "string"
         },
         "planId": {
-          "type": "string"
+          "type": "string",
+          "x-marduk-parser": "parseId"
         },
         "sha256": {
-          "type": "string"
+          "type": "string",
+          "x-marduk-parser": "parseSha256"
         },
         "snapshotId": {
-          "type": "string"
+          "type": "string",
+          "x-marduk-parser": "parseId"
         },
         "state": {
           "$ref": "#/$defs/SupportExportState"
@@ -4038,7 +4211,8 @@
         "sha256",
         "state"
       ],
-      "type": "object"
+      "type": "object",
+      "x-marduk-field": "exportHistoryEntry"
     },
     "SupportExportPreview": {
       "description": "One export review bound to a stored snapshot and destination identity.",
@@ -4052,17 +4226,20 @@
           "type": "string"
         },
         "planId": {
-          "type": "string"
+          "type": "string",
+          "x-marduk-parser": "parseId"
         },
         "replaces": {
           "description": "A regular file was present and reviewed for replacement.",
           "type": "boolean"
         },
         "sha256": {
-          "type": "string"
+          "type": "string",
+          "x-marduk-parser": "parseSha256"
         },
         "snapshotId": {
-          "type": "string"
+          "type": "string",
+          "x-marduk-parser": "parseId"
         }
       },
       "required": [
@@ -4073,7 +4250,8 @@
         "sha256",
         "replaces"
       ],
-      "type": "object"
+      "type": "object",
+      "x-marduk-field": "exportPreview"
     },
     "SupportExportPreviewRequest": {
       "additionalProperties": false,
@@ -4113,13 +4291,16 @@
           "type": "string"
         },
         "planId": {
-          "type": "string"
+          "type": "string",
+          "x-marduk-parser": "parseId"
         },
         "sha256": {
-          "type": "string"
+          "type": "string",
+          "x-marduk-parser": "parseSha256"
         },
         "snapshotId": {
-          "type": "string"
+          "type": "string",
+          "x-marduk-parser": "parseId"
         }
       },
       "required": [
@@ -4129,7 +4310,8 @@
         "bytes",
         "sha256"
       ],
-      "type": "object"
+      "type": "object",
+      "x-marduk-field": "exported"
     },
     "SupportFacts": {
       "description": "Allowlisted facts a support snapshot may disclose.\n\nUnknown values are omitted rather than copied raw. `root_role` names the\napp-owned role only (`app-data`); the resolved path never crosses the wire.",
@@ -4193,7 +4375,8 @@
         "pendingOperation",
         "unresolvedLaunches"
       ],
-      "type": "object"
+      "type": "object",
+      "x-marduk-field": "facts"
     },
     "SupportLogTail": {
       "description": "The bounded session-log tail inside one snapshot.",
@@ -4206,7 +4389,8 @@
         },
         "source": {
           "description": "`session` when the active log existed, `none` when it did not.",
-          "type": "string"
+          "type": "string",
+          "x-marduk-parser": "oneOf:SUPPORT_LOG_SOURCES"
         },
         "tailBytes": {
           "description": "Bytes of log content in the reviewed tail after the UTF-8 boundary trim.",
@@ -4224,7 +4408,8 @@
         "omittedBytes",
         "truncated"
       ],
-      "type": "object"
+      "type": "object",
+      "x-marduk-field": "log"
     },
     "SupportSnapshot": {
       "description": "One immutable reviewed snapshot. `text` is the exact UTF-8 the client\npreviews; local export and native clipboard Copy use these bytes, and a\nrefresh produces a new `snapshot_id`.",
@@ -4247,7 +4432,8 @@
           "type": "integer"
         },
         "snapshotId": {
-          "type": "string"
+          "type": "string",
+          "x-marduk-parser": "parseId"
         },
         "text": {
           "type": "string"
@@ -4261,7 +4447,8 @@
         "log",
         "redactions"
       ],
-      "type": "object"
+      "type": "object",
+      "x-marduk-field": "snapshot"
     },
     "Target": {
       "properties": {
@@ -4282,13 +4469,16 @@
       "description": "One recorded launch that still blocks a configuration change. The tokens are\nthe store's launch and cleanup states, shown but never parsed.",
       "properties": {
         "cleanup": {
-          "type": "string"
+          "type": "string",
+          "x-marduk-parser": "oneOf:CLEANUP_STATES"
         },
         "launch": {
-          "type": "string"
+          "type": "string",
+          "x-marduk-parser": "oneOf:LAUNCH_STATES"
         },
         "launchId": {
-          "type": "string"
+          "type": "string",
+          "x-marduk-parser": "parseId"
         }
       },
       "required": [
@@ -4332,14 +4522,18 @@
           "type": [
             "string",
             "null"
-          ]
+          ],
+          "x-marduk-parser": "parseId",
+          "x-marduk-required": true
         },
         "activeProfileId": {
           "description": "The profile the active generation was deployed from, independent of the\ncurrent selection.",
           "type": [
             "string",
             "null"
-          ]
+          ],
+          "x-marduk-parser": "parseId",
+          "x-marduk-required": true
         },
         "availability": {
           "$ref": "#/$defs/AvailabilitySet"
@@ -4349,7 +4543,8 @@
           "items": {
             "$ref": "#/$defs/CatalogueIssue"
           },
-          "type": "array"
+          "type": "array",
+          "x-marduk-parser": "optionalList"
         },
         "deployment": {
           "anyOf": [
@@ -4360,7 +4555,8 @@
               "type": "null"
             }
           ],
-          "description": "The owner of a readable marker, or `null` if no owner could be read."
+          "description": "The owner of a readable marker, or `null` if no owner could be read.",
+          "x-marduk-required": true
         },
         "installation": {
           "anyOf": [
@@ -4370,7 +4566,8 @@
             {
               "type": "null"
             }
-          ]
+          ],
+          "x-marduk-required": true
         },
         "modes": {
           "$ref": "#/$defs/ModeMatrix",
@@ -4384,7 +4581,8 @@
             {
               "type": "null"
             }
-          ]
+          ],
+          "x-marduk-required": true
         },
         "pendingTransfers": {
           "description": "Durable Move receipts whose target committed and source is still pending,\nfor the selected installation. Empty when nothing is outstanding.",
@@ -4402,7 +4600,8 @@
               "type": "null"
             }
           ],
-          "description": "The selected profile's mod projection, or `null` when the installation is\nunconfigured or the selected profile is unreadable (`profileError`)."
+          "description": "The selected profile's mod projection, or `null` when the installation is\nunconfigured or the selected profile is unreadable (`profileError`).",
+          "x-marduk-required": true
         },
         "profileError": {
           "anyOf": [
@@ -4413,7 +4612,8 @@
               "type": "null"
             }
           ],
-          "description": "Why the selected profile could not be read. It never blocks Restore,\nRecover, operation reads or launch cleanup."
+          "description": "Why the selected profile could not be read. It never blocks Restore,\nRecover, operation reads or launch cleanup.",
+          "x-marduk-parser": "parseProfileError"
         },
         "reconciliation": {
           "$ref": "#/$defs/Reconciliation"
@@ -4434,7 +4634,8 @@
         "catalogueIssues",
         "pendingTransfers"
       ],
-      "type": "object"
+      "type": "object",
+      "x-marduk-field": "status"
     }
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema"

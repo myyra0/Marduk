@@ -221,10 +221,13 @@ fn catalogue_issue(message: &str) -> CatalogueIssue {
 /// explained absence, never a substitute: Copy is not a mode on any platform.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
+#[schemars(extend("x-marduk-field" = "modes"))]
 pub struct ModeMatrix {
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(extend("x-marduk-parser" = "oneOf:PHYSICAL_MODES"))]
     pub physical: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(extend("x-marduk-parser" = "oneOf:MANAGED_MODES"))]
     pub managed: Option<String>,
 }
 

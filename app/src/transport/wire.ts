@@ -17,7 +17,6 @@ import type {
   ConfigBindReview,
   ConfigProjectCounts,
   ConfigProjectReview,
-  Detail,
   Discarded,
   ExternalLaunchReview,
   FileIndexRow,
@@ -275,6 +274,70 @@ export type {
 export * from './wire.enums';
 
 import {
+  CLEANUP_STATES,
+  DEPLOY_SETTINGS,
+  LAUNCH_STATES,
+  MANAGED_MODES,
+  PHASES,
+  PHYSICAL_MODES,
+  PREVIEW_ROLES,
+  QUARANTINE_REASONS,
+  SUPPORT_LOG_SOURCES,
+  WireFormatError,
+  bool,
+  integer,
+  list,
+  oneOf,
+  parseDecimal,
+  parseId,
+  parseRevision,
+  parseWireError,
+  record,
+  text,
+} from './wire.special';
+
+import type {
+  CleanupState,
+  Id,
+  LaunchState,
+  ManagedMode,
+  Revision,
+} from './wire.special';
+
+export type { Envelope, Id, Revision } from './wire.special';
+export type {
+  CleanupState,
+  ClientDeploySettings,
+  DeploySettings,
+  LaunchState,
+  ManagedMode,
+  Phase,
+  PhysicalMode,
+  PreviewRole,
+  QuarantineReason,
+  SupportLogSource,
+} from './wire.special';
+export {
+  CLEANUP_STATES,
+  CLIENT_DEPLOY_SETTINGS,
+  DEPLOY_SETTINGS,
+  LAUNCH_STATES,
+  MANAGED_MODES,
+  PHASES,
+  PHYSICAL_MODES,
+  PREVIEW_ROLES,
+  QUARANTINE_REASONS,
+  SUPPORT_LOG_SOURCES,
+  WireFormatError,
+  parseDecimal,
+  parseDetail,
+  parseEnvelope,
+  parseId,
+  parseRevision,
+  parseWireError,
+} from './wire.special';
+
+import {
   ARCHIVE_PREVIEW_FORMATS,
   CODES,
   DIRECTIONS,
@@ -299,7 +362,6 @@ import {
   PROFILE_KINDS,
   PROFILE_MOVE_METHODS,
   PROFILE_ROW_KINDS,
-  REASONS,
   RECONFIGURE_KINDS,
   RETAINED_SLOTS,
   SAVE_AVAILABILITIES,
@@ -313,33 +375,6 @@ import {
 } from './wire.enums';
 
 export type Blocker = WireError;
-
-export type Envelope<T> = { ok: true; result: T } | { ok: false; error: WireError };
-
-export type Id = string;
-export type Revision = string;
-
-/**
- * The only physical mode a client may request. Copy is not a mode, and a
- * Windows hardlink route does not exist, so neither token is representable
- * here or accepted by the parser.
- */
-export const PHYSICAL_MODES = ['linux_hardlink'] as const;
-export type PhysicalMode = (typeof PHYSICAL_MODES)[number];
-
-/**
- * A plan's settings choice. `full` requires verified settings roots; the
- * workspace refusal is surfaced, never retried as `assets_only`.
- */
-export const DEPLOY_SETTINGS = ['assets_only', 'full'] as const;
-export type DeploySettings = (typeof DEPLOY_SETTINGS)[number];
-/** The client requests the same vocabulary the wire accepts. */
-export const CLIENT_DEPLOY_SETTINGS: typeof DEPLOY_SETTINGS = DEPLOY_SETTINGS;
-export type ClientDeploySettings = (typeof CLIENT_DEPLOY_SETTINGS)[number];
-
-/** The managed-launch route for the platform. */
-export const MANAGED_MODES = ['linux_private_view', 'windows_usvfs'] as const;
-export type ManagedMode = (typeof MANAGED_MODES)[number];
 
 export function parseModeMatrix(value: unknown, field = 'modes'): ModeMatrix {
   const modes = record(value, field);
@@ -416,37 +451,6 @@ export function parseCatalogueIssues(value: unknown, field = 'catalogueIssues'):
   });
 }
 
-export type Phase =
-  | 'preparing'
-  | 'prepared'
-  | 'applying'
-  | 'rolling_back'
-  | 'restoring'
-  | 'completed'
-  | 'rolled_back'
-  | 'cancelled';
-
-export const PHASES = [
-  'preparing',
-  'prepared',
-  'applying',
-  'rolling_back',
-  'restoring',
-  'completed',
-  'rolled_back',
-  'cancelled',
-] as const satisfies readonly Phase[];
-
-/** Stable reason tokens for a leftover import the catalog refused to reclaim. */
-export const QUARANTINE_REASONS = [
-  'ownership_missing',
-  'stage_changed',
-  'stage_unavailable',
-  'published',
-] as const;
-
-export type QuarantineReason = (typeof QUARANTINE_REASONS)[number];
-
 export type Mapping = 'none' | 'data' | 'wrapper' | 'wrapper_data';
 
 /**
@@ -459,15 +463,6 @@ export type OpenFolderTarget =
   | { kind: 'profile'; installationId?: Id; profileId: Id }
   | { kind: 'mod'; modId: Id }
   | { kind: 'settings'; installationId: Id; profileId: Id };
-
-/** Preview settings can never address `game_root`; the generated role union bounds them. */
-export const PREVIEW_ROLES = [
-  'data',
-  'plugin_settings',
-  'game_ini',
-] as const satisfies readonly FileTargetRole[];
-
-export type PreviewRole = (typeof PREVIEW_ROLES)[number];
 
 /** One plugin row a `plugin_edit` request may carry. */
 export type PluginEditEntry = { name: string; enabled: boolean };
@@ -500,20 +495,6 @@ export type ModlistEdit =
   | { kind: 'set_separator'; memberId: Id; patch: SeparatorPatch }
   | { kind: 'remove_separator'; memberId: Id }
   | { kind: 'reorder'; memberIds: Id[] };
-
-export const LAUNCH_STATES = [
-  'prepared',
-  'running',
-  'exited',
-  'capture_failed',
-  'failed',
-] as const;
-
-export type LaunchState = (typeof LAUNCH_STATES)[number];
-
-export const CLEANUP_STATES = ['pending', 'complete', 'blocked'] as const;
-
-export type CleanupState = (typeof CLEANUP_STATES)[number];
 
 export type LaunchExecutable = {
   kind: 'game' | 'tool';
@@ -559,159 +540,8 @@ export type LaunchRecord = {
 
 export type LaunchDiscard = { launchId: Id; discarded: boolean };
 
-export const SUPPORT_LOG_SOURCES = ['session', 'none'] as const;
-export type SupportLogSource = (typeof SUPPORT_LOG_SOURCES)[number];
-
-export class WireFormatError extends Error {
-  constructor(message: string) {
-    super(message);
-    this.name = 'WireFormatError';
-  }
-}
-
-const MAX_WIRE_ID = 9223372036854775807n;
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
-function record(value: unknown, field: string): Record<string, unknown> {
-  if (!isRecord(value)) {
-    throw new WireFormatError(`${field}: expected object`);
-  }
-  return value;
-}
-
-function text(value: unknown, field: string): string {
-  if (typeof value !== 'string') {
-    throw new WireFormatError(`${field}: expected string`);
-  }
-  return value;
-}
-
-function bool(value: unknown, field: string): boolean {
-  if (typeof value !== 'boolean') {
-    throw new WireFormatError(`${field}: expected boolean`);
-  }
-  return value;
-}
-
-function list(value: unknown, field: string): unknown[] {
-  if (!Array.isArray(value)) {
-    throw new WireFormatError(`${field}: expected array`);
-  }
-  return value;
-}
-
-function integer(value: unknown, field: string, max = Number.MAX_SAFE_INTEGER): number {
-  if (typeof value !== 'number' || !Number.isInteger(value) || value < 0 || value > max) {
-    throw new WireFormatError(`${field}: expected nonnegative integer`);
-  }
-  return value;
-}
-
-function oneOf<T extends string>(value: unknown, allowed: readonly T[], field: string): T {
-  if (typeof value !== 'string' || !(allowed as readonly string[]).includes(value)) {
-    throw new WireFormatError(`${field}: unknown value`);
-  }
-  return value as T;
-}
-
-/** Canonical nonnegative decimal string, at most `i64::MAX`. */
-export function parseDecimal(value: unknown, field: string, allowZero: boolean): string {
-  const raw = text(value, field);
-  if (raw.length === 0 || !/^[0-9]+$/.test(raw)) {
-    throw new WireFormatError(`${field}: expected canonical decimal string`);
-  }
-  if (raw.length > 1 && raw.startsWith('0')) {
-    throw new WireFormatError(`${field}: leading zero`);
-  }
-  const parsed = BigInt(raw);
-  if (parsed > MAX_WIRE_ID) {
-    throw new WireFormatError(`${field}: out of range`);
-  }
-  if (!allowZero && parsed === 0n) {
-    throw new WireFormatError(`${field}: must be positive`);
-  }
-  return raw;
-}
-
-export function parseId(value: unknown, field = 'id'): Id {
-  return parseDecimal(value, field, false);
-}
-
-/** The profile-scoped token: exactly 64 lowercase hex characters. */
-export function parseRevision(value: unknown, field = 'revision'): Revision {
-  const raw = text(value, field);
-  if (!/^[0-9a-f]{64}$/.test(raw)) {
-    throw new WireFormatError(`${field}: expected a 64-character hex token`);
-  }
-  return raw;
-}
-
 export function parseCode(value: unknown, field = 'code'): Code {
   return oneOf(value, CODES, field);
-}
-
-export function parseDetail(value: unknown, field = 'detail'): Detail {
-  const detail = record(value, field);
-  const keys = Object.keys(detail);
-
-  if ('index' in detail) {
-    if (keys.length !== 1) throw new WireFormatError(`${field}: unexpected keys`);
-    return { index: integer(detail.index, `${field}.index`) };
-  }
-  if ('first' in detail || 'second' in detail) {
-    if (keys.length !== 2 || !('first' in detail) || !('second' in detail)) {
-      throw new WireFormatError(`${field}: incomplete pair`);
-    }
-    return {
-      first: integer(detail.first, `${field}.first`),
-      second: integer(detail.second, `${field}.second`),
-    };
-  }
-  if ('kind' in detail) {
-    if (keys.length !== 1) throw new WireFormatError(`${field}: unexpected keys`);
-    return { kind: oneOf(detail.kind, LIMIT_KINDS, `${field}.kind`) };
-  }
-  if ('reason' in detail) {
-    if (keys.length !== 1) throw new WireFormatError(`${field}: unexpected keys`);
-    return { reason: oneOf(detail.reason, REASONS, `${field}.reason`) };
-  }
-  throw new WireFormatError(`${field}: unknown shape`);
-}
-
-export function parseWireError(value: unknown, field = 'error'): WireError {
-  const error = record(value, field);
-  const code = parseCode(error.code, `${field}.code`);
-  const message = error.message == null ? undefined : text(error.message, `${field}.message`);
-  const base: WireError = message === undefined ? { code } : { code, message };
-  if (error.detail == null) {
-    return base;
-  }
-  return { ...base, detail: parseDetail(error.detail, `${field}.detail`) };
-}
-
-export function parseEnvelope<T>(
-  value: unknown,
-  parseResult: (value: unknown, field: string) => T,
-): Envelope<T> {
-  const envelope = record(value, 'envelope');
-  const keys = Object.keys(envelope);
-
-  if (envelope.ok === true) {
-    if (keys.length !== 2 || !('result' in envelope) || 'error' in envelope) {
-      throw new WireFormatError('envelope: unexpected success shape');
-    }
-    return { ok: true, result: parseResult(envelope.result, 'result') };
-  }
-  if (envelope.ok === false) {
-    if (keys.length !== 2 || !('error' in envelope) || 'result' in envelope) {
-      throw new WireFormatError('envelope: unexpected failure shape');
-    }
-    return { ok: false, error: parseWireError(envelope.error) };
-  }
-  throw new WireFormatError('envelope: missing ok flag');
 }
 
 export function parseMember(value: unknown, field = 'member'): Member {
