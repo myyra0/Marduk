@@ -197,7 +197,7 @@ mod tests {
     #[test]
     fn a_route_that_duplicates_an_exact_final_target_refuses() {
         assert_eq!(
-            mapped(&["start.LUA", "reframework/autorun/start.LUA"]),
+            mapped(&["start.LUA", "reframework/autorun/start.lua"]),
             Err(LayoutError::InvalidPath)
         );
     }
