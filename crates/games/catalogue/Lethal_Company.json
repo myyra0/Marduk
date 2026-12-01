@@ -4,5 +4,6 @@
   "preset": "unity-bepinex@1",
   "folder": "Lethal Company",
   "exe": "Lethal Company.exe",
-  "steam": 1966720
+  "steam": 1966720,
+  "import_layout": { "transform": "bepinex_plugins" }
 }
