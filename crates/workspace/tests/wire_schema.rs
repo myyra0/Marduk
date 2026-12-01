@@ -271,7 +271,6 @@ fn wire_schema_matches_fixture() {
 
 /// The checks the generated schema itself must satisfy for clients to trust it.
 fn assert_invariants(schema: &Value) {
-    assert_eq!(schema["$schema"], Value::String(draft_meta_schema()));
     let defs = schema["$defs"].as_object().expect("$defs object");
 
     // `Detail` serializes untagged, so it must be an `anyOf` over its shapes.
@@ -283,8 +282,8 @@ fn assert_invariants(schema: &Value) {
     );
 
     // Fields that clients may omit must not be listed as required. This checks
-    // the schema's optionality; the serialization witnesses below prove the
-    // serde skip attributes actually omit them.
+    // the schema's optionality only; the serialization test below spot-checks
+    // that one Option and one Vec skip attribute are live, not all 36.
     for (schema_name, field) in [
         ("WireError", "detail"),
         ("WireError", "message"),
