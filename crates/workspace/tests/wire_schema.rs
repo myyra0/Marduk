@@ -11,12 +11,10 @@ use std::fs;
 use std::path::PathBuf;
 
 use marduk_workspace as wire;
-use marduk_workspace::Code;
+use marduk_workspace::{Code, Kind, Operation, WireError};
 use schemars::generate::SchemaSettings;
 use schemars::{Schema, SchemaGenerator};
 use serde_json::Value;
-
-const META_SCHEMA: &str = "https://json-schema.org/draft/2020-12/schema";
 
 macro_rules! wire_defs {
     ($generator:expr, $refs:expr, $($ty:ty),+ $(,)?) => {
@@ -27,14 +25,25 @@ macro_rules! wire_defs {
     };
 }
 
+fn draft_settings() -> SchemaSettings {
+    SchemaSettings::draft2020_12()
+}
+
+fn draft_meta_schema() -> String {
+    draft_settings()
+        .meta_schema
+        .expect("the draft setting names its meta-schema")
+        .into_owned()
+}
+
 fn root_schema() -> Value {
-    let mut generator = SchemaSettings::draft2020_12().into_generator();
+    let mut generator = draft_settings().into_generator();
     let refs = schema_refs(&mut generator);
     assert_defs(&generator, &refs);
     let defs = generator.take_definitions(true);
 
     let mut root = serde_json::Map::new();
-    root.insert("$schema".to_owned(), Value::String(META_SCHEMA.to_owned()));
+    root.insert("$schema".to_owned(), Value::String(draft_meta_schema()));
     root.insert("$defs".to_owned(), Value::Object(defs));
     Value::Object(root)
 }
@@ -262,7 +271,7 @@ fn wire_schema_matches_fixture() {
 
 /// The checks the generated schema itself must satisfy for clients to trust it.
 fn assert_invariants(schema: &Value) {
-    assert_eq!(schema["$schema"], Value::String(META_SCHEMA.to_owned()));
+    assert_eq!(schema["$schema"], Value::String(draft_meta_schema()));
     let defs = schema["$defs"].as_object().expect("$defs object");
 
     // `Detail` serializes untagged, so it must be an `anyOf` over its shapes.
@@ -273,7 +282,9 @@ fn assert_invariants(schema: &Value) {
         "Detail must be an anyOf over its four shapes"
     );
 
-    // Optional fields that are skipped when absent must never be required.
+    // Fields that clients may omit must not be listed as required. This checks
+    // the schema's optionality; the serialization witnesses below prove the
+    // serde skip attributes actually omit them.
     for (schema_name, field) in [
         ("WireError", "detail"),
         ("WireError", "message"),
@@ -321,16 +332,60 @@ fn assert_invariants(schema: &Value) {
         "importId",
     );
 
-    // The code schema must spell every variant exactly as `Code::as_str` does.
+    // Each token must deserialize into `Code` and print itself back unchanged;
+    // that walks the enum through serde without a second hand-written list.
     let code = defs["Code"].as_object().expect("Code schema");
-    let tokens: Vec<&str> = code["enum"]
-        .as_array()
-        .expect("Code is a string enum")
-        .iter()
-        .map(|token| token.as_str().expect("code token is a string"))
-        .collect();
-    let expected: Vec<&str> = CODES.iter().map(|code| code.as_str()).collect();
-    assert_eq!(tokens, expected, "Code schema enum must match Code::as_str");
+    assert_eq!(code["type"], Value::String("string".to_owned()));
+    for token in code["enum"].as_array().expect("Code is a string enum") {
+        let token = token.as_str().expect("code token is a string");
+        let parsed: Code = serde_json::from_value(Value::String(token.to_owned()))
+            .unwrap_or_else(|error| panic!("{token} does not deserialize into Code: {error}"));
+        assert_eq!(
+            parsed.as_str(),
+            token,
+            "the schema token {token} must equal Code::as_str"
+        );
+    }
+}
+
+/// The serde skip attributes must really omit the field, not only leave it out
+/// of `required`: one `Option` and one `Vec` witness with empty values.
+#[test]
+fn skipped_optional_fields_are_omitted_on_the_wire() {
+    let error = WireError {
+        code: Code::Busy,
+        detail: None,
+        message: None,
+    };
+    let error = serde_json::to_value(error).expect("WireError serializes");
+    assert!(
+        error.get("detail").is_none(),
+        "WireError.detail must be omitted when None"
+    );
+    assert!(
+        error.get("message").is_none(),
+        "WireError.message must be omitted when None"
+    );
+
+    let operation = Operation {
+        id: "op".to_owned(),
+        kind: Kind::Deploy,
+        phase: "idle".to_owned(),
+        generation_id: None,
+        blocker: None,
+        retained: Vec::new(),
+        retained_files: Vec::new(),
+        captures: Vec::new(),
+    };
+    let operation = serde_json::to_value(operation).expect("Operation serializes");
+    assert!(
+        operation.get("retainedFiles").is_none(),
+        "Operation.retainedFiles must be omitted when empty"
+    );
+    assert!(
+        operation.get("captures").is_none(),
+        "Operation.captures must be omitted when empty"
+    );
 }
 
 fn assert_optional(defs: &serde_json::Map<String, Value>, schema_name: &str, field: &str) {
@@ -386,47 +441,3 @@ fn assert_optional_in(def: &serde_json::Map<String, Value>, schema_name: &str, f
         "{schema_name}.{field} is optional and must not be required"
     );
 }
-
-/// The full variant list, walked exhaustively so a new code cannot be forgotten.
-const CODES: [Code; 40] = [
-    Code::InvalidRequest,
-    Code::InvalidName,
-    Code::InvalidOrder,
-    Code::MissingPrerequisite,
-    Code::StalePlan,
-    Code::MemberNotFound,
-    Code::Busy,
-    Code::UnknownImport,
-    Code::ImportNotPrepared,
-    Code::StageChanged,
-    Code::StageUnavailable,
-    Code::Storage,
-    Code::UnsupportedCatalog,
-    Code::InvalidContainer,
-    Code::UnsupportedContainer,
-    Code::DuplicateRawName,
-    Code::UnsupportedEntry,
-    Code::UnsafeName,
-    Code::ConflictingNames,
-    Code::LimitExceeded,
-    Code::CorruptEntry,
-    Code::MissingEntry,
-    Code::InvalidPath,
-    Code::UnsupportedInstaller,
-    Code::MissingInput,
-    Code::StaleDraft,
-    Code::OptionUnavailable,
-    Code::TargetCollision,
-    Code::TargetUnavailable,
-    Code::UnsupportedTarget,
-    Code::ActiveDeployment,
-    Code::RecoveryConflict,
-    Code::UnknownOperation,
-    Code::NoActiveDeployment,
-    Code::LaunchFailed,
-    Code::ToolFailed,
-    Code::Io,
-    Code::InvalidProfileFile,
-    Code::ProfileLocked,
-    Code::ProfileInUse,
-];
