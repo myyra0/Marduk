@@ -291,9 +291,8 @@ export function parseEnvelope<T>(
 }
 
 /**
- * A status profile error. The hand parser treats `null`/`undefined` as absent
- * and parses the error itself at the default `error` path, not the parent path;
- * this preserves both quirks so the swap is behaviour-neutral.
+ * A status profile error. `null`/`undefined` mean the error is absent; any
+ * other value is a `WireError`, parsed at the fixed `error` path.
  */
 export function parseProfileError(value: unknown, field: string): WireError | null {
   if (value === null || value === undefined) {
