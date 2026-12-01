@@ -280,6 +280,48 @@ pub fn game_reconfigure_apply(
     state.dispatch(Request::game_reconfigure_apply(&installation_id, &plan_id))
 }
 
+#[cfg(test)]
+mod reconfigure_destination_tests {
+    use super::*;
+
+    #[test]
+    fn review_destination_round_trips_the_picker_handle() {
+        let destination = ReconfigureDestinationDto::Rebind {
+            selection_id: "7".to_owned(),
+        };
+        assert_eq!(
+            serde_json::to_value(&destination).expect("destination serializes"),
+            serde_json::json!({ "kind": "rebind", "selectionId": "7" })
+        );
+        let decoded: ReconfigureDestinationDto = serde_json::from_value(
+            serde_json::json!({ "kind": "relocate", "selectionId": "9" }),
+        )
+        .expect("a reviewed destination deserializes");
+        assert!(matches!(
+            decoded,
+            ReconfigureDestinationDto::Relocate { selection_id } if selection_id == "9"
+        ));
+    }
+
+    #[test]
+    fn review_destination_refuses_an_unknown_kind_and_extra_fields() {
+        assert!(
+            serde_json::from_value::<ReconfigureDestinationDto>(
+                serde_json::json!({ "kind": "move", "selectionId": "7" })
+            )
+            .is_err(),
+            "an unknown kind must be refused"
+        );
+        assert!(
+            serde_json::from_value::<ReconfigureDestinationDto>(
+                serde_json::json!({ "kind": "rebind", "selectionId": "7", "path": "/tmp/x" })
+            )
+            .is_err(),
+            "a raw path field must be refused"
+        );
+    }
+}
+
 #[tauri::command(async)]
 pub fn register_game(
     selection_id: String,

@@ -148,3 +148,13 @@ Files: `docs/contracts/m1-clients.md`, `docs/adr/0016-generate-the-client-vocabu
 - Generated files reproduce byte-for-byte.
 - `wire.ts` under 200 lines; no hand-written type alias or enum array remains.
 - The three drifts are gone and the fixtures that carry them prove it.
+
+## Residuals
+
+- `ExternalLaunchReview.encoding` generates as `string`, not the three-token union
+  `'utf8' | 'unixHex' | 'windowsUtf16Hex'`. The source field is
+  `ExternalLaunchReviewDto.encoding: &'static str`, which the schema can only
+  describe as a string; narrowing the Rust type to an enum would change the
+  serialized vocabulary and the platform-selected encoding value. The renderer
+  still validates the tokens at runtime in `parseExternalLaunchReview`.
+
