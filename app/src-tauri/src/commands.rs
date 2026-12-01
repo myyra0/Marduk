@@ -272,8 +272,19 @@ pub fn game_reconfigure_preview(
     destination: Value,
     state: State<'_, DesktopState>,
 ) -> Envelope<ReconfigurePreview> {
+    reconfigure_preview(&state, installation_id, at, destination)
+}
+
+/// The desktop preview boundary. A picker handle is validated here, then the
+/// original value is forwarded once; the workspace owns the request decode.
+fn reconfigure_preview(
+    state: &DesktopState,
+    installation_id: String,
+    at: String,
+    destination: Value,
+) -> Envelope<ReconfigurePreview> {
     // The desktop wire carries handles only; raw path spellings stay on the CLI.
-    let destination = decode_args!(ReconfigureDestinationDto, destination);
+    let _ = decode_args!(ReconfigureDestinationDto, destination.clone());
     state.dispatch(Request::game_reconfigure_preview(
         &installation_id,
         &at,
@@ -329,6 +340,41 @@ mod reconfigure_destination_tests {
             .is_err(),
             "a raw path field must be refused"
         );
+    }
+
+    #[test]
+    fn a_raw_path_destination_is_refused_at_the_boundary() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = DesktopState::new(dir.path().to_path_buf(), None);
+        let envelope = reconfigure_preview(
+            &state,
+            "1".to_owned(),
+            "0".repeat(64),
+            serde_json::json!({ "kind": "rebind", "selectionId": "7", "path": "/tmp/x" }),
+        );
+        match envelope {
+            Envelope::Error { error } => assert_eq!(error.code, Code::InvalidRequest),
+            Envelope::Ok { .. } => panic!("a raw path must not reach dispatch"),
+        }
+    }
+
+    #[test]
+    fn an_accepted_destination_reaches_dispatch() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = DesktopState::new(dir.path().to_path_buf(), None);
+        let envelope = reconfigure_preview(
+            &state,
+            "1".to_owned(),
+            "0".repeat(64),
+            serde_json::json!({ "kind": "rebind", "selectionId": "7" }),
+        );
+        match envelope {
+            // The catalog has no installation 1, so dispatch refuses by its own
+            // rule. An `InvalidRequest` here would mean the boundary refused a
+            // shape it must forward.
+            Envelope::Error { error } => assert_ne!(error.code, Code::InvalidRequest),
+            Envelope::Ok { .. } => panic!("no installation exists to review"),
+        }
     }
 }
 
