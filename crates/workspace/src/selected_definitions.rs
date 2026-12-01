@@ -385,23 +385,24 @@ impl Workspace {
         Ok(())
     }
 
-    /// The declared data root name of the selected data-only definition, or
-    /// `None` for a compiled title or no selection.
-    pub(crate) fn selected_definition_data_root(
+    /// The selected title and any declared data-root override, for mapping a
+    /// new archive. An unknown selected key refuses instead of becoming the
+    /// default title. A recorded data-only definition keeps its own key and
+    /// named child root.
+    pub(crate) fn selected_import_layout(
         &mut self,
-    ) -> Result<Option<&'static str>, WireError> {
-        let selected = match self.selected_pair() {
-            Ok(selected) => selected,
-            Err(_) => return Ok(None),
-        };
+    ) -> Result<(&'static Title, Option<&'static str>), WireError> {
+        let selected = self.selected_pair()?;
+        let title = self.game(&selected.game_key)?;
         let Some(record) = self
             .journal
             .installation_definition(selected.id)
             .map_err(deploy_error)?
         else {
-            return Ok(None);
+            return Ok((title, None));
         };
-        Ok(self.game(&record.key)?.layout().data.child_name())
+        let title = self.game(&record.key)?;
+        Ok((title, title.layout().data.child_name()))
     }
 
     /// Refuse a new deployment when the selected definition's source no longer

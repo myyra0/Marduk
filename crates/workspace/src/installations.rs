@@ -1411,13 +1411,13 @@ impl Workspace {
             expected_revision: revision,
             target,
         };
-        // A data-only definition names its own data root; `Data` inside its
-        // archive is literal, not this project's Bethesda wrapper. A compiled
-        // title keeps the existing layout rules.
-        let data_root = self.selected_definition_data_root()?;
+        // The selected title maps the archive: a data-only definition keeps its
+        // own data root, and a declared family policy may retarget admitted
+        // entries.
+        let (title, data_root) = self.selected_import_layout()?;
         let prepared = self
             .catalog
-            .prepare_import_mapped(input, plan, |entries| map_import(entries, data_root))
+            .prepare_import_mapped(input, plan, |entries| map_import(entries, title, data_root))
             .map_err(import_error)?;
         Ok(prepared_dto(prepared))
     }
@@ -1470,11 +1470,11 @@ impl Workspace {
             expected_revision: revision,
             target: ImportTarget::Replace { member },
         };
-        let data_root = self.selected_definition_data_root()?;
+        let (title, data_root) = self.selected_import_layout()?;
         let prepared = self
             .catalog
             .prepare_reinstall_mapped(input, plan, expected, |entries| {
-                map_import(entries, data_root)
+                map_import(entries, title, data_root)
             })
             .map_err(import_error)?;
         Ok(prepared_dto(prepared))
@@ -1572,6 +1572,7 @@ fn prepared_dto(prepared: PreparedImport) -> Prepared {
 /// staging seam consumes.
 fn map_import(
     entries: &[RelativePath],
+    title: &Title,
     data_root: Option<&str>,
 ) -> Result<ImportMapping, ImportError> {
     // A recognized installer format is a separate session route. It never
@@ -1585,12 +1586,8 @@ fn map_import(
     {
         return Err(ImportError::UnsupportedInstaller);
     }
-    use marduk_games::features::layout::{LayoutError, map_layout, map_layout_named};
-    let layout = match data_root {
-        Some(data_root) => map_layout_named(entries, data_root),
-        None => map_layout(entries),
-    };
-    match layout {
+    use marduk_games::features::layout::LayoutError;
+    match title.map_import_layout(entries, data_root) {
         Ok(layout) => {
             let mut files = layout.files;
             files.sort_by_key(|file| file.source);
