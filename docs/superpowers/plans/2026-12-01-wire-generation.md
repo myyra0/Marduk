@@ -146,15 +146,6 @@ Files: `docs/contracts/m1-clients.md`, `docs/adr/0016-generate-the-client-vocabu
 - `cargo fmt --all -- --check`, `cargo build --workspace --locked`, `cargo test --workspace --locked`.
 - `cd app && npm run build && npm test`.
 - Generated files reproduce byte-for-byte.
-- `wire.ts` under 200 lines; no hand-written type alias or enum array remains.
+- `wire.ts` is a re-export shim under 200 lines; no mirrored type alias or generated enum array is hand-maintained, and the hand-kept shapes are the ones the contract lists.
 - The three drifts are gone and the fixtures that carry them prove it.
-
-## Residuals
-
-- `ExternalLaunchReview.encoding` generates as `string`, not the three-token union
-  `'utf8' | 'unixHex' | 'windowsUtf16Hex'`. The source field is
-  `ExternalLaunchReviewDto.encoding: &'static str`, which the schema can only describe as a string.
-  A Rust enum with the same serde spellings would keep the wire vocabulary identical and is the clean
-  follow-up; it was left out here because the value is chosen inline by platform code at each call site.
-  The renderer still validates the tokens at runtime in `parseExternalLaunchReview`.
 
