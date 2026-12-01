@@ -1,6 +1,6 @@
 # Family import policy program
 
-**Status:** Seam, RE migration and expansion, and catalogue policy values landed through `5cd27aa`. Unity oracle in progress. [First packet](2026-12-02-unity-family-policy.md).
+**Status:** Seam, RE migration and expansion, catalogue policy values, Unity registration and evidence landed through `2162d8c`. [First packet](2026-12-02-unity-family-policy.md).
 
 ## Replace the root seam first
 
@@ -51,7 +51,7 @@ This is placement evidence, not a loader or game run. DD2 documents a user-direc
 
 ## Reachability and sequence
 
-At `67dae4f`, parsing the 144 files compiled by `crates/games/build.rs` gave 12 RE, 14 Unity, 4 FromSoftware, 32 Unreal, 0 Larian and 36 plain-files documents. At `782cdd3`, all twelve RE titles select the static autorun registration; the others have no family import dispatch. Workspace's existing adapter tests use already-structured paths rather than the remaining family planners. The Larian preset does not imply a registered title. These are catalogue counts, not runtime support.
+At `67dae4f`, parsing the 144 files compiled by `crates/games/build.rs` gave 12 RE, 14 Unity, 4 FromSoftware, 32 Unreal, 0 Larian and 36 plain-files documents. At `782cdd3`, all twelve RE titles carry the same data rule; the others have no family import dispatch. Workspace's existing adapter tests use already-structured paths rather than the remaining family planners. The Larian preset does not imply a registered title. These are catalogue counts, not runtime support.
 
 1. **First packet: root seam → RE migration → RE expansion → strict policy values (landed) → Unity → evidence.** Preserve every RE witness, with twelve real rows and **Dungeon Siege** as the generic control. For Unity, opt in **Risk of Rain 2** and **Lethal Company**, not all 14 rows. Use the P15 classifier's canonical `BepInEx/plugins/<tree>` placement for explicit `plugins/<tree>` packages, preserving the subtree and all admitted sources. No wrapping, bare DLL, bootstrap, config or readiness policy. Witness exact targets and bytes on Linux and Windows NTFS, and deploy/Restore on Linux. The structured core-plus-plugins witness stays intact. See [P15](../../research/game-family-unity-bepinex.md) and [P24](../../research/p24-unity-catalogue.md).
 2. **FromSoftware** — second packet, not detailed here. Use reviewed root-suffix placements for **Elden Ring** and **Nightreign** only. Share P14's data with `flat_destination`: root `*.partsbnd.dcx` → `mod/parts/<name>`; root `*.chrbnd.dcx` and `*.anibnd.dcx` → `mod/chr/<name>` under the already-bound install Data root. Do not infer package roots, move `regulation.bin`, or touch DLLs. Neither PTDE nor Sekiro opts in. Witness `Example.PARTSBND.DCX` and `c0000.chrbnd.dcx`, explicit `mod/parts` equivalence/collision, nested decoys, exact game-relative bytes and Restore, and both existing unsupported-Play refusals. Smaller reach than Unity, safe paths backed by [P14](../../research/game-family-fromsoftware.md#freeze-boundary) and [P23](../../research/p23-fromsoftware-catalogue.md).

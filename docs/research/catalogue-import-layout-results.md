@@ -24,7 +24,7 @@ Product and oracle history recorded by this packet:
 | `1a2e593` | Catalogue selects the import policy; `Title` no longer dispatches on a family. |
 | `b1425e0` | Policy values carried in the catalogue: data-rule validation, interned values, named-transform registry. |
 | `782cdd3` | Twelve RE rows opt in; the eight additions are JSON only. |
-| `90aa01d` | Unity/BepInEx module gains the explicit-plugin route and the `bepinex_plugins` registration. |
+| `90aa01d` | Unity/BepInEx module baseline; the explicit-plugin route and `bepinex_plugins` registration land with the policy values at `b1425e0`. |
 | `cfee89a`, `109129a` | Unity oracle frozen, then corrected for fixture order. |
 | `a8634dc` | Explicit Unity path witness. |
 | `1f0c916` | `riskofrain2` and `Lethal_Company` select `bepinex_plugins`; JSON only, no Rust. |
@@ -119,4 +119,5 @@ exercise the review-time routes, refusals and Reinstall binding against NTFS pat
 No availability or qualification row changes. The fixtures use synthetic ZIPs, game roots and profile state.
 They do not prove loader pickup or readiness, BepInEx/REFramework compatibility, PAK/RT/TEX behaviour, real
 game-build behaviour, or Windows deployment. Placements remain review-time choices, and Restore remains
-journal-driven.
+journal-driven. DD2's `%APPDATA%/REFramework/<exe-stem>` fallback and SF6's online Lua disablement remain
+behavioural residuals: placement does not prove pickup. See [ADR 0020](../adr/0020-catalogue-import-layout.md).
