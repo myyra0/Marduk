@@ -24,29 +24,24 @@ TypeScript names stay stable: a rename map covers the definitions whose Rust and
 
 ## What stays hand-written, and why
 
-`app/src/transport/wire.special.ts` holds what a JSON Schema cannot state:
+`app/src/transport/wire.special.ts` holds `WireFormatError`, the shared primitives (`record`, `text`, `list`, `bool`, `integer`, `oneOf`), the special parsers (`Selection`, `WireError`, `Availability`, `Reconciliation`, folder choices, support destinations), `parseId`, `parseRevision`, `parseDecimal`, `parseEnvelope`, `parseDetail`, `Envelope`, `Id`, `Revision`, and thirteen client-only arrays (`PHASES`, `LAUNCH_STATES`, `PHYSICAL_MODES`, …, `QUARANTINE_REASONS`). IDs and revisions stay decimal strings, range-checked with `BigInt` and returned as the original text; the schema can only describe them as strings.
 
-- `WireFormatError` and the shared primitives (`record`, `text`, `list`, `bool`, `integer`, `oneOf`).
-- `parseId`, `parseRevision`, `parseDecimal` — decimal strings are range-checked through `BigInt` and returned as the original text; a schema number cannot express that and would round above `2^53`.
-- `parseEnvelope` and `parseDetail` — hand-written tuple and exactly-one-shape checks.
-- Special parsers for definitions whose rule is not pure structure (`Selection`, `WireError`, `Availability`, `Reconciliation`, folder choices, support destinations).
-- Thirteen client-only arrays (`PHASES`, `LAUNCH_STATES`, `PHYSICAL_MODES`, …). `PREVIEW_ROLES` is checked against the generated role union; the others define their own union types, and only `QUARANTINE_REASONS` has a Rust-side witness (below).
-- The request-only and presentation shapes with no Rust struct (`ModlistEdit`, `OpenFolderTarget`, the patch types, `ImagePreview`, …), `Envelope`, `Id`, `Revision`, and five exported aliases with no importer.
+`app/src/transport/wire.ts` declares the command arguments that sit outside the generated wire schema, because their Rust counterparts are command-argument types (`EditArgs`, `OpenFolderArgs`, `HeaderPatchArgs`, `RowPatchArgs`, `SeparatorPatchArgs`, `PluginEntryArgs`) rather than wire DTOs: `ModlistEdit`, `OpenFolderTarget`, `PluginEditEntry`, `HeaderPatch`, `RowPatch`, `SeparatorPatch`. It also keeps the presentation-only shapes (`ImagePreview`, its reason and content unions, the file-origin variants), `Recover`, `FolderChoice`, and five exported aliases with no importer: `Blocker`, `GameCatalogSource`, `Mapping`, `ArchiveFileOrigin`, `CapturedFileOrigin`.
 
 `QUARANTINE_REASONS` is the one hand array the schema cannot reach (its Rust enum lives in the storage crate and travels as a plain string), so it keeps its own witness: `wire-enums.json` and `UPDATE_WIRE_ENUMS=1 cargo test -p marduk-workspace --test wire_enums`.
 
-Unknown-key refusal follows the hand contract, not the schema. `additionalProperties: false` is ignored by the generator; only an explicit `x-marduk-closed` marker refuses unknown keys, and `GameCapabilities` is the only definition carrying it.
+The generator ignores `additionalProperties: false`; only an explicit `x-marduk-closed` definition adds the unexpected-key check, and `GameCapabilities` is currently the only one.
 
 ## Adding a field or operation
 
-Change the Rust wire type, then regenerate. A new parser rule the schema cannot express goes on the Rust field as `#[schemars(extend("x-marduk-parser" = "…"))]`, so the override sits beside the field it constrains instead of in a generator table. A new closed token set is a Rust enum, which yields the array and the union together. The freshness test then fails on any generated file that was not regenerated.
+Change the Rust wire type, then regenerate. A new parser rule the schema cannot express goes on the Rust field as `#[schemars(extend("x-marduk-parser" = "…"))]`, so the override sits beside the field it constrains instead of in a generator table. A new closed token set is a Rust enum, which yields the array and the union together.
 
 ## Consequences
 
-Editor and compiler feedback now comes from the generated files: a field the schema does not describe has no TypeScript name, so the client can use only what the backend declares, and a rename becomes a client-wide diff.
+Editor and compiler feedback now comes from the generated files: a field the schema does not describe has no name in the generated types, and a rename becomes a client-wide diff.
 
 **Residual.** `ExternalLaunchReview.encoding` is generated as `string`, not `'utf8' | 'unixHex' | 'windowsUtf16Hex'`, because the Rust field is `&'static str`. The parser still applies the closed token list through `x-marduk-parser = "oneOf:NATIVE_ENCODINGS"`. Replacing the field with a Rust enum keeps the wire vocabulary identical and is the clean follow-up; the value is currently chosen inline by platform code at each call site.
 
-Generated arrays carry the Rust enum's declaration order. `SAVE_STORES` is rendered as the saves-screen option list in that order, so reordering the Rust enum is a visible client change; the other generated arrays feed parsers or derived types only.
+Generated arrays carry the Rust enum's declaration order, and `SAVE_STORES` has an order-sensitive UI consumer (the saves-screen option list), so reordering that Rust enum is a visible client change. Several of the client-only arrays have no alias at all.
 
 **Cost if wrong:** a generator bug is a client-wide outage — one bad emitter rule reaches every parser and every screen at once, and the checked-in files reproduce the bug faithfully until it is fixed. Regeneration also adds a step to every wire change: editing `wire.types.ts` by hand is now a test failure, and a forgotten regeneration blocks the suite rather than shipping drift it cannot see.

@@ -115,7 +115,7 @@ Files: `crates/workspace/tests/wire_bindings.rs`, `app/src/transport/wire.parser
 
 ### Task 6: switch to the generated parsers and delete the mirror
 
-Files: `app/src/transport/wire.ts` (shim only), `app/src/transport/wire.test.ts`,
+Files: `app/src/transport/wire.ts` (re-export surface and hand-kept shapes), `app/src/transport/wire.test.ts`,
 `app/src/transport/fixtures/*` where a fixture was TS-only.
 
 - Re-export the generated parsers under today's names, delete the hand-written bodies, and remove the
@@ -123,8 +123,8 @@ Files: `app/src/transport/wire.ts` (shim only), `app/src/transport/wire.test.ts`
 - Keep the parity test until the hand parsers are gone, then delete it.
 - Add fixtures for the five TS-only JSON files or delete them if nothing reads them; the schema test
   is the new witness for shape.
-- Acceptance: `wc -l app/src/transport/wire.ts` shows only the shim (target ≤ 200 lines),
-  `npm test`, `npm run build`, `cargo test -p marduk-workspace`.
+- Acceptance: `wc -l app/src/transport/wire.ts` shows under 200 lines: the re-export surface plus the
+  hand-kept shapes ADR 0016 lists, `npm test`, `npm run build`, `cargo test -p marduk-workspace`.
 
 ### Task 7: record the decision
 
@@ -146,6 +146,7 @@ Files: `docs/contracts/m1-clients.md`, `docs/adr/0016-generate-the-client-vocabu
 - `cargo fmt --all -- --check`, `cargo build --workspace --locked`, `cargo test --workspace --locked`.
 - `cd app && npm run build && npm test`.
 - Generated files reproduce byte-for-byte.
-- `wire.ts` is a re-export shim under 200 lines; no mirrored type alias or generated enum array is hand-maintained, and the hand-kept shapes are the ones the contract lists.
+- `wire.ts` is under 200 lines: the re-export surface plus the hand-kept shapes ADR 0016 lists; no
+  mirrored type alias or generated enum array is hand-maintained.
 - The three drifts are gone and the fixtures that carry them prove it.
 
