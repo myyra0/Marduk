@@ -123,16 +123,17 @@ describe('Rust-generated wire fixtures', () => {
   it('decodes the REFramework Lua import mapping', () => {
     const accepted = draft(preparedFixture, (value) => {
       value.result.mapping = 'reframework_lua';
-      value.result.files[0].path = 'reframework/autorun/winner.dds';
+      value.result.files[0].path = 'reframework/autorun/start.LUA';
     });
     const parsed = parseEnvelope(accepted, parsePrepared);
     expect(parsed.ok && parsed.result.mapping).toBe('reframework_lua');
-    expect(parsed.ok && parsed.result.files[0]?.path).toBe('reframework/autorun/winner.dds');
+    expect(parsed.ok && parsed.result.files[0]?.role).toBe('data');
+    expect(parsed.ok && parsed.result.files[0]?.path).toBe('reframework/autorun/start.LUA');
 
     const rejected = draft(preparedFixture, (value) => {
       value.result.mapping = 'not_a_prepared_mapping';
     });
-    expect(() => parseEnvelope(rejected, parsePrepared)).toThrow(WireFormatError);
+    expect(() => parseEnvelope(rejected, parsePrepared)).toThrow(/result\.mapping/);
   });
 
   it('parses a plugin view and refuses a malformed one', () => {
