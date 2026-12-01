@@ -187,6 +187,13 @@ export type {
   InstallerViolation,
   InvalidFileRule,
   Kind,
+  LaunchCleanup,
+  LaunchDiscard,
+  LaunchExecutable,
+  LaunchIntent,
+  LaunchProcess,
+  LaunchRecord,
+  LaunchSetting,
   LimitKind,
   ListedInstallation,
   Member,
@@ -300,13 +307,7 @@ import {
   text,
 } from './wire.special';
 
-import type {
-  CleanupState,
-  Id,
-  LaunchState,
-  ManagedMode,
-  Revision,
-} from './wire.special';
+import type { Id } from './wire.special';
 
 export type { Envelope, Id, Revision } from './wire.special';
 export type {
@@ -345,6 +346,13 @@ export {
   parseSupportDestination,
   parseWireError,
 } from './wire.special';
+
+export {
+  parseLaunchDiscard,
+  parseLaunchExecutable,
+  parseLaunchIntent,
+  parseLaunchRecord,
+} from './wire.parsers';
 
 import {
   ARCHIVE_PREVIEW_FORMATS,
@@ -504,50 +512,6 @@ export type ModlistEdit =
   | { kind: 'set_separator'; memberId: Id; patch: SeparatorPatch }
   | { kind: 'remove_separator'; memberId: Id }
   | { kind: 'reorder'; memberIds: Id[] };
-
-export type LaunchExecutable = {
-  kind: 'game' | 'tool';
-  id?: Id;
-  path: string;
-};
-
-/** One settings role the reviewed view maps from a source into the view. */
-export type LaunchSetting = { role: string; source: string; view: string };
-
-/** The reviewed launch intent. No view exists and no process was started. */
-export type LaunchIntent = {
-  launchId: Id;
-  mode: ManagedMode;
-  executable: LaunchExecutable;
-  workingDirectory: string;
-  gameRoot: string;
-  dataRoot: string;
-  settings: LaunchSetting[];
-  outputDirectory: string;
-  profileId: Id;
-  revision: Revision;
-};
-
-export type LaunchProcess = {
-  state: LaunchState;
-  pid?: number;
-  startedAt?: string;
-};
-
-/** Cleanup is reported separately from the launch state. */
-export type LaunchCleanup = {
-  state: CleanupState;
-  reason?: string;
-};
-
-export type LaunchRecord = {
-  launchId: Id;
-  launch: LaunchProcess;
-  cleanup: LaunchCleanup;
-  outputDirectory: string;
-};
-
-export type LaunchDiscard = { launchId: Id; discarded: boolean };
 
 export function parseCode(value: unknown, field = 'code'): Code {
   return oneOf(value, CODES, field);
@@ -1143,89 +1107,6 @@ export function parseRecover(value: unknown, field = 'recover'): Recover {
     return null;
   }
   return parseOperation(value, field);
-}
-
-export function parseLaunchExecutable(
-  value: unknown,
-  field = 'executable',
-): LaunchExecutable {
-  const executable = record(value, field);
-  const id = executable.id;
-  return {
-    kind: oneOf(executable.kind, ['game', 'tool'] as const, `${field}.kind`),
-    ...(id === undefined || id === null
-      ? {}
-      : { id: parseId(id, `${field}.id`) }),
-    path: text(executable.path, `${field}.path`),
-  };
-}
-
-export function parseLaunchIntent(value: unknown, field = 'launch'): LaunchIntent {
-  const launch = record(value, field);
-  return {
-    launchId: parseId(launch.launchId, `${field}.launchId`),
-    mode: oneOf(launch.mode, MANAGED_MODES, `${field}.mode`),
-    executable: parseLaunchExecutable(launch.executable, `${field}.executable`),
-    workingDirectory: text(launch.workingDirectory, `${field}.workingDirectory`),
-    gameRoot: text(launch.gameRoot, `${field}.gameRoot`),
-    dataRoot: text(launch.dataRoot, `${field}.dataRoot`),
-    settings: list(launch.settings, `${field}.settings`).map((entry, index) => {
-      const settingField = `${field}.settings[${index}]`;
-      const setting = record(entry, settingField);
-      return {
-        role: text(setting.role, `${settingField}.role`),
-        source: text(setting.source, `${settingField}.source`),
-        view: text(setting.view, `${settingField}.view`),
-      };
-    }),
-    outputDirectory: text(launch.outputDirectory, `${field}.outputDirectory`),
-    profileId: parseId(launch.profileId, `${field}.profileId`),
-    revision: parseRevision(launch.revision, `${field}.revision`),
-  };
-}
-
-function parseLaunchProcess(value: unknown, field: string): LaunchProcess {
-  const process = record(value, field);
-  const pid = process.pid;
-  const startedAt = process.startedAt;
-  return {
-    state: oneOf(process.state, LAUNCH_STATES, `${field}.state`),
-    ...(pid === undefined || pid === null
-      ? {}
-      : { pid: integer(pid, `${field}.pid`, 4_294_967_295) }),
-    ...(startedAt === undefined || startedAt === null
-      ? {}
-      : { startedAt: text(startedAt, `${field}.startedAt`) }),
-  };
-}
-
-function parseLaunchCleanup(value: unknown, field: string): LaunchCleanup {
-  const cleanup = record(value, field);
-  const reason = cleanup.reason;
-  return {
-    state: oneOf(cleanup.state, CLEANUP_STATES, `${field}.state`),
-    ...(reason === undefined || reason === null
-      ? {}
-      : { reason: text(reason, `${field}.reason`) }),
-  };
-}
-
-export function parseLaunchRecord(value: unknown, field = 'launch'): LaunchRecord {
-  const recordValue = record(value, field);
-  return {
-    launchId: parseId(recordValue.launchId, `${field}.launchId`),
-    launch: parseLaunchProcess(recordValue.launch, `${field}.launch`),
-    cleanup: parseLaunchCleanup(recordValue.cleanup, `${field}.cleanup`),
-    outputDirectory: text(recordValue.outputDirectory, `${field}.outputDirectory`),
-  };
-}
-
-export function parseLaunchDiscard(value: unknown, field = 'discard'): LaunchDiscard {
-  const discard = record(value, field);
-  return {
-    launchId: parseId(discard.launchId, `${field}.launchId`),
-    discarded: bool(discard.discarded, `${field}.discarded`),
-  };
 }
 
 /**

@@ -3,7 +3,9 @@
 /**
  * Proves the generated parsers accept and refuse exactly what the hand-written
  * ones do. The hand parsers stay authoritative until Task 6 swaps them; this
- * test is the gate that makes the swap safe.
+ * test is the gate that makes the swap safe. The launch response parsers are
+ * already generated and re-exported by `wire.ts`, so their pair runs the same
+ * function on both sides; the corpus still exercises their refusals.
  *
  * Seeds come from the schema itself (using the same `x-marduk-*` annotations
  * the generator reads) and from every fixture sub-value the hand parser
@@ -29,16 +31,7 @@ interface Pair {
   generated: Parse;
   /** Seeds built from the schema, or explicit fixture values. */
   seeds: unknown[];
-  /** Parsers that have no generated counterpart: TS-only shapes. */
-  handOnly?: boolean;
 }
-
-const TS_ONLY = new Set([
-  'parseLaunchDiscard',
-  'parseLaunchExecutable',
-  'parseLaunchIntent',
-  'parseLaunchRecord',
-]);
 
 const ALIASES: Record<string, string> = {
   parseFileIndex: 'parseFileIndexView',
@@ -282,7 +275,6 @@ function compare(
   failures: string[],
   checkPath = true,
 ): void {
-  if (pair.handOnly) return;
   const expected = run(pair.hand, value);
   const actual = run(pair.generated, value);
   if (expected.ok !== actual.ok) {
@@ -318,8 +310,7 @@ function buildPairs(): Pair[] {
     const handParse = (hand as unknown as Record<string, Parse>)[name];
     const generatedName = ALIASES[name] ?? name;
     const generatedParse = (generated as unknown as Record<string, Parse>)[generatedName];
-    const handOnly = TS_ONLY.has(name);
-    if (!handOnly && typeof generatedParse !== 'function') {
+    if (typeof generatedParse !== 'function') {
       throw new Error(`${name} has no generated counterpart (${generatedName})`);
     }
 
@@ -370,10 +361,6 @@ function buildPairs(): Pair[] {
       wrappedHand = handParse;
       wrappedGenerated = generatedParse;
       seeds = [{ index: 0 }, ...variantSeeds('Detail')];
-    } else if (handOnly) {
-      wrappedHand = handParse;
-      wrappedGenerated = handParse;
-      seeds = [tsOnlySeed(name)];
     } else {
       wrappedHand = handParse;
       wrappedGenerated = generatedParse;
@@ -382,7 +369,7 @@ function buildPairs(): Pair[] {
       seeds = [fixSeed(defName, sampleDef(defName)), ...variantSeeds(defName)];
     }
 
-    return { name, hand: wrappedHand, generated: wrappedGenerated, seeds, handOnly };
+    return { name, hand: wrappedHand, generated: wrappedGenerated, seeds };
   });
 }
 
@@ -398,33 +385,12 @@ function variantSeeds(defName: string): unknown[] {
     .map((variant) => fixSeed(defName, sample(variant, 0)));
 }
 
-function fixtureValue(suffix: string): Record<string, any> {
-  const fixture = fixtures.find((entry) => entry.path.endsWith(suffix));
-  if (!fixture) throw new Error(`missing fixture ${suffix}`);
-  return fixture.value as Record<string, any>;
-}
-
-function tsOnlySeed(name: string): unknown {
-  switch (name) {
-    case 'parseLaunchIntent':
-      return fixtureValue('launch-intent.json').result;
-    case 'parseLaunchRecord':
-      return fixtureValue('launch-record.json').result;
-    case 'parseLaunchDiscard':
-      return fixtureValue('launch-discard.json').result;
-    case 'parseLaunchExecutable':
-      return fixtureValue('launch-intent.json').result.executable;
-    default:
-      throw new Error(`${name} has no TS-only seed`);
-  }
-}
-
 const pairs = buildPairs();
 
 // --- tests ------------------------------------------------------------------
 
 describe('generated wire parsers', () => {
-  it('has a generated parser for every export that is not TS-only', () => {
+  it('has a generated parser for every export', () => {
     const exported = Object.entries(hand as unknown as Record<string, unknown>)
       .filter(([name, value]) => /^parse[A-Z]/.test(name) && typeof value === 'function')
       .map(([name]) => name);
@@ -432,8 +398,7 @@ describe('generated wire parsers', () => {
       const generatedName = ALIASES[name] ?? name;
       return typeof (generated as unknown as Record<string, unknown>)[generatedName] !== 'function';
     });
-    expect(new Set(withoutGenerated)).toEqual(TS_ONLY);
-    for (const name of TS_ONLY) expect(exported).toContain(name);
+    expect(withoutGenerated).toEqual([]);
   });
 
   it('re-exports the shared specials by identity', () => {
@@ -447,7 +412,6 @@ describe('generated wire parsers', () => {
   it('has a seed the hand parser accepts for every parser', () => {
     const rejected: string[] = [];
     for (const pair of pairs) {
-      if (pair.handOnly) continue;
       for (const seed of pair.seeds) {
         const outcome = run(pair.hand, seed);
         if (!outcome.ok) rejected.push(`${pair.name}: ${outcome.message}`);
@@ -458,29 +422,6 @@ describe('generated wire parsers', () => {
 
   for (const pair of pairs) {
     it(`${pair.name} matches over its corpus`, () => {
-      if (pair.handOnly) {
-        // TS-only shapes have no schema definition and no generated parser. The
-        // corpus still runs: every refusal must be a WireFormatError, and the
-        // mutations must exercise both outcomes.
-        let accepted = 0;
-        let refused = 0;
-        for (const seed of pair.seeds) {
-          expect(run(pair.hand, seed).ok).toBe(true);
-          for (const [label, mutated] of mutations(seed)) {
-            const outcome = run(pair.hand, mutated);
-            if (outcome.ok) {
-              accepted += 1;
-            } else {
-              refused += 1;
-              expect(outcome.path, label).toBeTruthy();
-            }
-          }
-        }
-        expect(accepted).toBeGreaterThan(0);
-        expect(refused).toBeGreaterThan(0);
-        return;
-      }
-
       const failures: string[] = [];
       compare(pair, 0, 'wrong root type', failures);
       for (const seed of pair.seeds) {

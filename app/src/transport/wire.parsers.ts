@@ -85,6 +85,13 @@ import type {
   InstallerViolation,
   InvalidFileRule,
   Kind,
+  LaunchCleanup,
+  LaunchDiscard,
+  LaunchExecutable,
+  LaunchIntent,
+  LaunchProcess,
+  LaunchRecord,
+  LaunchSetting,
   LimitKind,
   ListedInstallation,
   Member,
@@ -1075,6 +1082,75 @@ export function parseInvalidFileRule(value: unknown, field = 'invalidFileRule'):
 
 export function parseKind(value: unknown, field = 'kind'): Kind {
   return oneOf(value, OPERATION_KINDS, field);
+}
+
+export function parseLaunchCleanup(value: unknown, field = 'launchCleanup'): LaunchCleanup {
+  const object = record(value, field);
+  return {
+    ...(object.reason == null ? {} : { reason: text(object.reason, `${field}.reason`) }),
+    state: oneOf(object.state, CLEANUP_STATES, `${field}.state`),
+  };
+}
+
+export function parseLaunchDiscard(value: unknown, field = 'discard'): LaunchDiscard {
+  const object = record(value, field);
+  return {
+    discarded: bool(object.discarded, `${field}.discarded`),
+    launchId: parseId(object.launchId, `${field}.launchId`),
+  };
+}
+
+export function parseLaunchExecutable(value: unknown, field = 'executable'): LaunchExecutable {
+  const object = record(value, field);
+  return {
+    ...(object.id == null ? {} : { id: parseId(object.id, `${field}.id`) }),
+    kind: oneOf(object.kind, ["game", "tool"] as const, `${field}.kind`),
+    path: text(object.path, `${field}.path`),
+  };
+}
+
+export function parseLaunchIntent(value: unknown, field = 'launch'): LaunchIntent {
+  const object = record(value, field);
+  return {
+    dataRoot: text(object.dataRoot, `${field}.dataRoot`),
+    executable: parseLaunchExecutable(object.executable, `${field}.executable`),
+    gameRoot: text(object.gameRoot, `${field}.gameRoot`),
+    launchId: parseId(object.launchId, `${field}.launchId`),
+    mode: oneOf(object.mode, MANAGED_MODES, `${field}.mode`),
+    outputDirectory: text(object.outputDirectory, `${field}.outputDirectory`),
+    profileId: parseId(object.profileId, `${field}.profileId`),
+    revision: parseRevision(object.revision, `${field}.revision`),
+    settings: list(object.settings, `${field}.settings`).map((entry, index) => parseLaunchSetting(entry, `${field}.settings[${index}]`)),
+    workingDirectory: text(object.workingDirectory, `${field}.workingDirectory`),
+  };
+}
+
+export function parseLaunchProcess(value: unknown, field = 'launchProcess'): LaunchProcess {
+  const object = record(value, field);
+  return {
+    ...(object.pid == null ? {} : { pid: integer(object.pid, `${field}.pid`, 4294967295) }),
+    ...(object.startedAt == null ? {} : { startedAt: text(object.startedAt, `${field}.startedAt`) }),
+    state: oneOf(object.state, LAUNCH_STATES, `${field}.state`),
+  };
+}
+
+export function parseLaunchRecord(value: unknown, field = 'launch'): LaunchRecord {
+  const object = record(value, field);
+  return {
+    cleanup: parseLaunchCleanup(object.cleanup, `${field}.cleanup`),
+    launch: parseLaunchProcess(object.launch, `${field}.launch`),
+    launchId: parseId(object.launchId, `${field}.launchId`),
+    outputDirectory: text(object.outputDirectory, `${field}.outputDirectory`),
+  };
+}
+
+export function parseLaunchSetting(value: unknown, field = 'launchSetting'): LaunchSetting {
+  const object = record(value, field);
+  return {
+    role: text(object.role, `${field}.role`),
+    source: text(object.source, `${field}.source`),
+    view: text(object.view, `${field}.view`),
+  };
 }
 
 export function parseLimitKind(value: unknown, field = 'limitKind'): LimitKind {

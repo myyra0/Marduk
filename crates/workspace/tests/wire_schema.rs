@@ -52,9 +52,6 @@ fn root_schema() -> Value {
 ///
 /// - `Envelope` and `Request`, whose serialization is hand-written and which no
 ///   listed type embeds;
-/// - the launch types in `launch.rs`: `LaunchExecutable`, `LaunchSetting`,
-///   `LaunchIntent`, `LaunchProcess`, `LaunchCleanup`, `LaunchRecord`,
-///   `LaunchDiscard` (7);
 /// - the output types in `outputs.rs`: `OutputEntry`, `OutputView`,
 ///   `OutputPromoteTarget`, `OutputConflictChoice`, `OutputPromotionFile`,
 ///   `OutputPromotionPreview`, `OutputPromoted` (7);
@@ -64,7 +61,7 @@ fn root_schema() -> Value {
 ///   `ContentEditApplyRequest`, `ContentEditApplied`, `GroundcoverView`,
 ///   `GroundcoverEditRequest` (11).
 ///
-/// Those 25 types have no `$defs` entry yet; the client mirrors them by hand.
+/// Those 18 types have no `$defs` entry yet; the client mirrors them by hand.
 /// A follow-up task derives `JsonSchema` for them and adds them to this list.
 ///
 /// `tools.rs` (4 DTOs) and `wizards.rs` (5 DTOs) cross `dispatch` but are not
@@ -114,6 +111,13 @@ fn schema_refs(generator: &mut SchemaGenerator) -> Vec<&'static str> {
         wire::WorkspaceStatus,
         wire::ModeMatrix,
         wire::UnresolvedLaunch,
+        wire::LaunchExecutable,
+        wire::LaunchSetting,
+        wire::LaunchIntent,
+        wire::LaunchProcess,
+        wire::LaunchCleanup,
+        wire::LaunchRecord,
+        wire::LaunchDiscard,
         wire::Target,
         wire::Role,
         wire::FileIndexRequest,

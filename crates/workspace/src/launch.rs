@@ -15,6 +15,7 @@
 #[cfg(any(target_os = "linux", windows))]
 use std::path::{Path, PathBuf};
 
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use marduk_games::{LaunchCapability, Title};
@@ -91,16 +92,19 @@ pub(crate) struct LaunchListArgs {
     pub installation_id: String,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
+#[schemars(extend("x-marduk-field" = "executable"))]
 pub struct LaunchExecutable {
+    #[schemars(extend("enum" = ["game", "tool"]))]
     pub kind: String,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(extend("x-marduk-parser" = "parseId"))]
     pub id: Option<String>,
     pub path: String,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct LaunchSetting {
     pub role: String,
@@ -109,10 +113,13 @@ pub struct LaunchSetting {
 }
 
 /// The reviewed intent. No view exists and no process was started.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
+#[schemars(extend("x-marduk-field" = "launch"))]
 pub struct LaunchIntent {
+    #[schemars(extend("x-marduk-parser" = "parseId"))]
     pub launch_id: String,
+    #[schemars(extend("x-marduk-parser" = "oneOf:MANAGED_MODES"))]
     pub mode: String,
     pub executable: LaunchExecutable,
     pub working_directory: String,
@@ -120,13 +127,16 @@ pub struct LaunchIntent {
     pub data_root: String,
     pub settings: Vec<LaunchSetting>,
     pub output_directory: String,
+    #[schemars(extend("x-marduk-parser" = "parseId"))]
     pub profile_id: String,
+    #[schemars(extend("x-marduk-parser" = "parseRevision"))]
     pub revision: String,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct LaunchProcess {
+    #[schemars(extend("x-marduk-parser" = "oneOf:LAUNCH_STATES"))]
     pub state: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pid: Option<u32>,
@@ -134,26 +144,31 @@ pub struct LaunchProcess {
     pub started_at: Option<String>,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct LaunchCleanup {
+    #[schemars(extend("x-marduk-parser" = "oneOf:CLEANUP_STATES"))]
     pub state: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
+#[schemars(extend("x-marduk-field" = "launch"))]
 pub struct LaunchRecord {
+    #[schemars(extend("x-marduk-parser" = "parseId"))]
     pub launch_id: String,
     pub launch: LaunchProcess,
     pub cleanup: LaunchCleanup,
     pub output_directory: String,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
+#[schemars(extend("x-marduk-field" = "discard"))]
 pub struct LaunchDiscard {
+    #[schemars(extend("x-marduk-parser" = "parseId"))]
     pub launch_id: String,
     pub discarded: bool,
 }

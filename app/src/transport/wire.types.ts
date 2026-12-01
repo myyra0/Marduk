@@ -448,6 +448,47 @@ export type InvalidFileRule = {
   target: Target;
 };
 export type Kind = "deploy" | "restore";
+export type LaunchCleanup = {
+  reason?: string | null;
+  state: string;
+};
+export type LaunchDiscard = {
+  discarded: boolean;
+  launchId: string;
+};
+export type LaunchExecutable = {
+  id?: string | null;
+  kind: "game" | "tool";
+  path: string;
+};
+export type LaunchIntent = {
+  dataRoot: string;
+  executable: LaunchExecutable;
+  gameRoot: string;
+  launchId: string;
+  mode: string;
+  outputDirectory: string;
+  profileId: string;
+  revision: string;
+  settings: LaunchSetting[];
+  workingDirectory: string;
+};
+export type LaunchProcess = {
+  pid?: number | null;
+  startedAt?: string | null;
+  state: string;
+};
+export type LaunchRecord = {
+  cleanup: LaunchCleanup;
+  launch: LaunchProcess;
+  launchId: string;
+  outputDirectory: string;
+};
+export type LaunchSetting = {
+  role: string;
+  source: string;
+  view: string;
+};
 export type LimitKind = "ArchiveBytes" | "DirectoryBytes" | "Entries" | "FileBytes" | "TotalBytes" | "DecoderMemory" | "ImageBytes" | "PreviewBytes";
 export type ListedInstallation = {
   gameKey: string;

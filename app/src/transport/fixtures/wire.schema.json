@@ -2105,6 +2105,194 @@
       ],
       "type": "string"
     },
+    "LaunchCleanup": {
+      "properties": {
+        "reason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "state": {
+          "type": "string",
+          "x-marduk-parser": "oneOf:CLEANUP_STATES"
+        }
+      },
+      "required": [
+        "state"
+      ],
+      "type": "object"
+    },
+    "LaunchDiscard": {
+      "properties": {
+        "discarded": {
+          "type": "boolean"
+        },
+        "launchId": {
+          "type": "string",
+          "x-marduk-parser": "parseId"
+        }
+      },
+      "required": [
+        "launchId",
+        "discarded"
+      ],
+      "type": "object",
+      "x-marduk-field": "discard"
+    },
+    "LaunchExecutable": {
+      "properties": {
+        "id": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "x-marduk-parser": "parseId"
+        },
+        "kind": {
+          "enum": [
+            "game",
+            "tool"
+          ],
+          "type": "string"
+        },
+        "path": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "path"
+      ],
+      "type": "object",
+      "x-marduk-field": "executable"
+    },
+    "LaunchIntent": {
+      "description": "The reviewed intent. No view exists and no process was started.",
+      "properties": {
+        "dataRoot": {
+          "type": "string"
+        },
+        "executable": {
+          "$ref": "#/$defs/LaunchExecutable"
+        },
+        "gameRoot": {
+          "type": "string"
+        },
+        "launchId": {
+          "type": "string",
+          "x-marduk-parser": "parseId"
+        },
+        "mode": {
+          "type": "string",
+          "x-marduk-parser": "oneOf:MANAGED_MODES"
+        },
+        "outputDirectory": {
+          "type": "string"
+        },
+        "profileId": {
+          "type": "string",
+          "x-marduk-parser": "parseId"
+        },
+        "revision": {
+          "type": "string",
+          "x-marduk-parser": "parseRevision"
+        },
+        "settings": {
+          "items": {
+            "$ref": "#/$defs/LaunchSetting"
+          },
+          "type": "array"
+        },
+        "workingDirectory": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "launchId",
+        "mode",
+        "executable",
+        "workingDirectory",
+        "gameRoot",
+        "dataRoot",
+        "settings",
+        "outputDirectory",
+        "profileId",
+        "revision"
+      ],
+      "type": "object",
+      "x-marduk-field": "launch"
+    },
+    "LaunchProcess": {
+      "properties": {
+        "pid": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "startedAt": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "state": {
+          "type": "string",
+          "x-marduk-parser": "oneOf:LAUNCH_STATES"
+        }
+      },
+      "required": [
+        "state"
+      ],
+      "type": "object"
+    },
+    "LaunchRecord": {
+      "properties": {
+        "cleanup": {
+          "$ref": "#/$defs/LaunchCleanup"
+        },
+        "launch": {
+          "$ref": "#/$defs/LaunchProcess"
+        },
+        "launchId": {
+          "type": "string",
+          "x-marduk-parser": "parseId"
+        },
+        "outputDirectory": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "launchId",
+        "launch",
+        "cleanup",
+        "outputDirectory"
+      ],
+      "type": "object",
+      "x-marduk-field": "launch"
+    },
+    "LaunchSetting": {
+      "properties": {
+        "role": {
+          "type": "string"
+        },
+        "source": {
+          "type": "string"
+        },
+        "view": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "role",
+        "source",
+        "view"
+      ],
+      "type": "object"
+    },
     "LimitKindDto": {
       "oneOf": [
         {
