@@ -15,7 +15,7 @@
 import type { LimitKind, ModFile, Operation, Selection, Target, WireError } from './wire.types';
 import type { GAME_CATALOG_SOURCES } from './wire.enums';
 import type { Id } from './wire.special';
-import { WireFormatError } from './wire.special';
+import { WireFormatError, PREPARED_MAPPINGS } from './wire.special';
 
 export type * from './wire.types';
 export * from './wire.enums';
@@ -66,7 +66,7 @@ export type Blocker = WireError;
 
 export type GameCatalogSource = (typeof GAME_CATALOG_SOURCES)[number];
 
-export type Mapping = 'none' | 'data' | 'wrapper' | 'wrapper_data';
+export type Mapping = (typeof PREPARED_MAPPINGS)[number];
 
 /**
  * A folder the backend may open. Every variant names registered IDs only; no
