@@ -136,11 +136,19 @@ pub struct ManifestEntry {
     pub ino: u64,
 }
 
-/// One reviewed library binding: the overlay row's target, the live library
-/// file's durable identity, its length and SHA-256. Preview records the live
-/// bytes; Apply re-reads them and refuses when any field moved.
+/// Which installation root a persisted overlay binding targets.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StoredOverlayRoot {
+    Data,
+    GameRoot,
+}
+
+/// One reviewed library binding: the overlay row's root and target, the live
+/// library file's durable identity, its length and SHA-256. Preview records the
+/// live bytes; Apply re-reads them and refuses when any field moved.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LaunchBinding {
+    pub root: StoredOverlayRoot,
     pub relative: String,
     pub identity: NativeIdentity,
     pub len: u64,
@@ -887,10 +895,18 @@ fn timestamp() -> String {
         .unwrap_or_else(|_| "0".to_owned())
 }
 
+const BINDINGS_V2_MAGIC: &[u8; 4] = b"MBL2";
+
 fn encode_bindings(entries: &[LaunchBinding]) -> Vec<u8> {
     let mut out = Vec::new();
+    out.extend_from_slice(BINDINGS_V2_MAGIC);
     out.extend_from_slice(&u32::try_from(entries.len()).unwrap_or(0).to_le_bytes());
     for entry in entries {
+        let root = match entry.root {
+            StoredOverlayRoot::Data => 0u8,
+            StoredOverlayRoot::GameRoot => 1u8,
+        };
+        out.push(root);
         out.extend_from_slice(
             &u32::try_from(entry.relative.len())
                 .unwrap_or(0)
@@ -908,9 +924,23 @@ fn encode_bindings(entries: &[LaunchBinding]) -> Vec<u8> {
 
 fn decode_bindings(blob: &[u8]) -> Result<Vec<LaunchBinding>, DeployError> {
     let mut cursor = Cursor { bytes: blob };
+    let v2 = blob.starts_with(BINDINGS_V2_MAGIC);
+    if v2 {
+        cursor.take(BINDINGS_V2_MAGIC.len())?;
+    }
     let count = cursor.u32()?;
     let mut entries = Vec::new();
     for _ in 0..count {
+        let root = if v2 {
+            match cursor.take(1)?[0] {
+                0 => StoredOverlayRoot::Data,
+                1 => StoredOverlayRoot::GameRoot,
+                _ => return Err(DeployError::Io),
+            }
+        } else {
+            // Rows persisted before StoredOverlayRoot only ever recorded Data overlays.
+            StoredOverlayRoot::Data
+        };
         let relative_len = cursor.u32()? as usize;
         let relative = std::str::from_utf8(cursor.take(relative_len)?)
             .map_err(|_| DeployError::Io)?
@@ -920,6 +950,7 @@ fn decode_bindings(blob: &[u8]) -> Result<Vec<LaunchBinding>, DeployError> {
         let len = cursor.u64()?;
         let sha256: [u8; 32] = cursor.take(32)?.try_into().map_err(|_| DeployError::Io)?;
         entries.push(LaunchBinding {
+            root,
             relative,
             identity,
             len,
@@ -1007,5 +1038,58 @@ impl<'a> Cursor<'a> {
         Ok(i64::from_le_bytes(
             bytes.try_into().map_err(|_| DeployError::Io)?,
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_identity(ino: u64) -> NativeIdentity {
+        NativeIdentity::Linux {
+            fs_magic: 0x9123_683e,
+            fs_id: [1; 16],
+            tree_id: Some(1),
+            ino,
+            birth: (100, 0),
+        }
+    }
+
+    #[test]
+    fn bindings_round_trip_overlay_roots_and_default_legacy_blobs_to_data() {
+        let entries = vec![
+            LaunchBinding {
+                root: StoredOverlayRoot::Data,
+                relative: "example.esp".to_owned(),
+                identity: sample_identity(10),
+                len: 128,
+                sha256: [0xaa; 32],
+            },
+            LaunchBinding {
+                root: StoredOverlayRoot::GameRoot,
+                relative: "dinput8.dll".to_owned(),
+                identity: sample_identity(11),
+                len: 256,
+                sha256: [0xbb; 32],
+            },
+        ];
+        let encoded = encode_bindings(&entries);
+        assert_eq!(decode_bindings(&encoded).unwrap(), entries);
+
+        let mut legacy = Vec::new();
+        legacy.extend_from_slice(&1u32.to_le_bytes());
+        let rel = b"legacy.esp";
+        legacy.extend_from_slice(&(rel.len() as u32).to_le_bytes());
+        legacy.extend_from_slice(rel);
+        let id = encode_identity_blob(&entries[0].identity);
+        legacy.extend_from_slice(&(id.len() as u32).to_le_bytes());
+        legacy.extend_from_slice(&id);
+        legacy.extend_from_slice(&entries[0].len.to_le_bytes());
+        legacy.extend_from_slice(&entries[0].sha256);
+
+        let decoded_legacy = decode_bindings(&legacy).unwrap();
+        assert_eq!(decoded_legacy.len(), 1);
+        assert_eq!(decoded_legacy[0].root, StoredOverlayRoot::Data);
+        assert_eq!(decoded_legacy[0].relative, "legacy.esp");
     }
 }

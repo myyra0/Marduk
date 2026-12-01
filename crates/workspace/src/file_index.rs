@@ -429,8 +429,21 @@ impl Workspace {
         if let Some(error) = &self.file_edit_error {
             return Err(error.clone());
         }
-        let (named, inputs, rule_bytes) =
+        let (named, mut inputs, rule_bytes) =
             self.catalog.file_inputs(profile).map_err(import_error)?;
+        if !self.proof.target_root_overrides.is_empty() {
+            for (mod_id, files) in &mut inputs.manifests {
+                for file in files {
+                    if let Some(&root) = self
+                        .proof
+                        .target_root_overrides
+                        .get(&(mod_id.get(), file.relative.as_str().to_owned()))
+                    {
+                        file.root = root;
+                    }
+                }
+            }
+        }
         let rules = rule_bytes
             .as_deref()
             .map(serde_json::from_slice)

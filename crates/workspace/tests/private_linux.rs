@@ -17,7 +17,7 @@ use std::time::Duration;
 
 use marduk_core::recovery::{Claim, Finalize, Journal};
 use marduk_games::{GameTarget, skyrim_se::LAYOUT};
-use marduk_platform::linux_view::{self as view, OverlayFile, ViewPlan};
+use marduk_platform::linux_view::{self as view, OverlayFile, OverlayRoot, ViewPlan};
 use marduk_platform::steam::{self, ProtonRoute, SteamProbe};
 use marduk_platform::{DEPLOYMENT_MARKER, DeploymentOwner};
 use marduk_storage::Catalog;
@@ -506,6 +506,7 @@ fn capture_keeps_a_rename_over_inode() {
     let mut sha256 = [0u8; 32];
     sha256.copy_from_slice(&Sha256::digest(&mod_bytes));
     let overlay = OverlayFile {
+        root: OverlayRoot::Data,
         source,
         relative: "textures/winner.dds".to_owned(),
         len: mod_bytes.len() as u64,

@@ -149,9 +149,17 @@ pub struct SettingsBinding {
     pub view: PathBuf,
 }
 
+/// Which installation root an overlay target resolves against.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OverlayRoot {
+    Data,
+    GameRoot,
+}
+
 /// One winner mapped directly from the library at its exact relative path.
 #[derive(Clone, Debug)]
 pub struct OverlayFile {
+    pub root: OverlayRoot,
     pub source: PathBuf,
     pub relative: String,
     pub len: u64,
@@ -947,9 +955,13 @@ pub fn prepare(plan: &ViewPlan) -> Result<Vec<ManifestEntry>, ViewError> {
     // single view file is written.
     let mut excluded = BTreeSet::new();
     for overlay in &plan.overlay {
-        join_relative(&data, &overlay.relative)?;
+        let (target_base, target_prefix) = match overlay.root {
+            OverlayRoot::Data => (&data, plan.data_name.as_str()),
+            OverlayRoot::GameRoot => (&plan.game_root, ""),
+        };
+        join_relative(target_base, &overlay.relative)?;
         verify_source(overlay)?;
-        excluded.insert(target_key(&plan.data_name, &overlay.relative));
+        excluded.insert(target_key(target_prefix, &overlay.relative));
     }
 
     // Create and prove the app-owned view root before writing beneath it.
@@ -984,7 +996,11 @@ pub fn prepare(plan: &ViewPlan) -> Result<Vec<ManifestEntry>, ViewError> {
     // mapping's destination parent must still exist in the view tree.
     let data_view = root.join(&plan.data_name);
     for overlay in &plan.overlay {
-        let destination = join_relative(&data_view, &overlay.relative)?;
+        let base_view = match overlay.root {
+            OverlayRoot::Data => &data_view,
+            OverlayRoot::GameRoot => &root,
+        };
+        let destination = join_relative(base_view, &overlay.relative)?;
         if let Some(parent) = destination.parent() {
             fs::create_dir_all(parent).map_err(|_| ViewError::Io)?;
         }
@@ -1002,7 +1018,11 @@ pub fn prepare(plan: &ViewPlan) -> Result<Vec<ManifestEntry>, ViewError> {
 
 /// The install destination a direct file mapping targets.
 pub fn overlay_target(plan: &ViewPlan, overlay: &OverlayFile) -> Result<PathBuf, ViewError> {
-    join_relative(&plan.game_root.join(&plan.data_name), &overlay.relative)
+    let base = match overlay.root {
+        OverlayRoot::Data => plan.game_root.join(&plan.data_name),
+        OverlayRoot::GameRoot => plan.game_root.clone(),
+    };
+    join_relative(&base, &overlay.relative)
 }
 
 /// Lowercase path key for a winner target below the data root. Windows compares
@@ -1597,5 +1617,45 @@ mod tests {
         let block = environment_block(&[]);
         assert!(block.len() >= 2);
         assert_eq!(&block[block.len() - 2..], &[0, 0]);
+    }
+
+    #[test]
+    fn overlay_target_resolves_data_and_game_root() {
+        let plan = ViewPlan {
+            game_root: PathBuf::from(r"C:\Games\Skyrim"),
+            data_name: "Data".to_owned(),
+            working_directory: PathBuf::from(r"C:\Games\Skyrim"),
+            executable: PathBuf::from(r"C:\Games\Skyrim\SkyrimSE.exe"),
+            view_root: PathBuf::from(r"C:\views\1"),
+            output_directory: PathBuf::from(r"C:\out"),
+            settings: Vec::new(),
+            overlay: Vec::new(),
+        };
+        let data_overlay = OverlayFile {
+            root: OverlayRoot::Data,
+            source: PathBuf::from(r"C:\mods\1\example.esp"),
+            relative: "example.esp".to_owned(),
+            len: 1,
+            sha256: [0; 32],
+        };
+        let game_overlay = OverlayFile {
+            root: OverlayRoot::GameRoot,
+            source: PathBuf::from(r"C:\mods\1\dinput8.dll"),
+            relative: "dinput8.dll".to_owned(),
+            len: 1,
+            sha256: [0; 32],
+        };
+        assert_eq!(
+            overlay_target(&plan, &data_overlay).unwrap(),
+            PathBuf::from(r"C:\Games\Skyrim")
+                .join("Data")
+                .join("example.esp")
+        );
+        assert_eq!(
+            overlay_target(&plan, &game_overlay).unwrap(),
+            PathBuf::from(r"C:\Games\Skyrim").join("dinput8.dll")
+        );
+        assert_eq!(target_key("", "DInput8.dll"), b"dinput8.dll");
+        assert_eq!(target_key("Data", "Example.esp"), b"data/example.esp");
     }
 }

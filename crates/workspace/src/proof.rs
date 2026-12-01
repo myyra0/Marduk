@@ -10,6 +10,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use marduk_core::deployment::PlanId;
 use marduk_core::ids::ProfileRevision;
+use marduk_core::targets::RootRole;
 
 use crate::wire::{InstallationScan, Operation, Preview, RestoreResult, WireError};
 use crate::{GameTarget, Workspace};
@@ -80,6 +81,8 @@ pub(crate) struct ProofHooks {
     pub(crate) config_before_ack: Option<fn() -> std::io::Result<()>>,
     /// Runs after Restore exchanged the retained original back and before ACK.
     pub(crate) config_after_restore_exchange: Option<fn() -> std::io::Result<()>>,
+    /// Proof-lane overrides assigning a non-`Data` root role to staged files.
+    pub(crate) target_root_overrides: BTreeMap<(u64, String), RootRole>,
 }
 
 impl Default for ProofHooks {
@@ -106,6 +109,7 @@ impl Default for ProofHooks {
             config_after_exchange: None,
             config_before_ack: None,
             config_after_restore_exchange: None,
+            target_root_overrides: BTreeMap::new(),
         }
     }
 }
@@ -325,5 +329,14 @@ impl Proof<'_> {
             .proof
             .save_document_roots
             .insert(installation_id, (native_documents, prefix_documents));
+    }
+
+    /// Assign a synthetic `RootRole` to one staged `(mod_id, relative)` file
+    /// in proof-lane file resolution.
+    pub fn set_target_root(&mut self, mod_id: u64, relative: &str, root: RootRole) {
+        self.workspace
+            .proof
+            .target_root_overrides
+            .insert((mod_id, relative.to_owned()), root);
     }
 }

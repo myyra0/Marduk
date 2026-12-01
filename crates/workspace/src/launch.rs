@@ -41,7 +41,7 @@ use {
     marduk_storage::operation_journal::SelectedInstallation,
     marduk_storage::private_views::{
         CaptureOutput, CleanupState, LaunchBinding, LaunchState, NewPrivateView, PrivateViewRecord,
-        SpawnState,
+        SpawnState, StoredOverlayRoot,
     },
 };
 
@@ -645,11 +645,18 @@ impl Workspace {
         let mut overlay = Vec::new();
         let mut binding = Vec::new();
         for entry in resolved.entries {
-            // Both private view adapters take paths relative to Data. A
-            // reviewed route is not permission to redirect a file into Data.
-            if entry.target.root != marduk_core::targets::RootRole::Data {
-                return Err(WireError::new(Code::UnsupportedTarget));
-            }
+            let (overlay_root, stored_root) = match entry.target.root {
+                marduk_core::targets::RootRole::Data => {
+                    (view::OverlayRoot::Data, StoredOverlayRoot::Data)
+                }
+                marduk_core::targets::RootRole::GameRoot => {
+                    (view::OverlayRoot::GameRoot, StoredOverlayRoot::GameRoot)
+                }
+                marduk_core::targets::RootRole::PluginSettings
+                | marduk_core::targets::RootRole::GameIni => {
+                    return Err(WireError::new(Code::UnsupportedTarget));
+                }
+            };
             let winner = entry
                 .winner()
                 .ok_or_else(|| WireError::new(Code::StalePlan))?;
@@ -657,12 +664,14 @@ impl Workspace {
             let live = live_library_fingerprint(&source)?;
             let relative = entry.target.relative.as_str().to_owned();
             overlay.push(view::OverlayFile {
+                root: overlay_root,
                 source,
                 relative: relative.clone(),
                 len: live.len,
                 sha256: live.sha256,
             });
             binding.push(LaunchBinding {
+                root: stored_root,
                 relative,
                 identity: live.identity,
                 len: live.len,

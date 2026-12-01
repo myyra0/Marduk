@@ -669,6 +669,7 @@ fn windows_refuses_physical_game_effect() {
         output_directory: app.join("output"),
         settings: Vec::from(settings),
         overlay: vec![usvfs::OverlayFile {
+            root: usvfs::OverlayRoot::Data,
             source,
             relative: "asset.dds".to_owned(),
             len: 7,
