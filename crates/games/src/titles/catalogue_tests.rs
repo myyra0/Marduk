@@ -512,8 +512,7 @@ fn import_layout_refuses_bad_declarations() {
     ] {
         let mut document = re_import_document();
         document[field] = value;
-        let result = load_catalogue(&[("daffy_re.json", &document.to_string())]);
-        assert!(result.is_err(), "{field}: accepted {document}");
+        assert_refused("daffy_re.json", &document, "import_layout");
     }
 
     for value in [
@@ -527,7 +526,10 @@ fn import_layout_refuses_bad_declarations() {
         document["loose_lua"] = value;
         assert_refused("daffy.json", &document, "loose_lua");
     }
+}
 
+#[test]
+fn import_layout_is_bundled_only() {
     let app_data = tempfile::tempdir().unwrap();
     let dir = app_data.path().join("games");
     fs::create_dir(&dir).unwrap();
@@ -537,7 +539,10 @@ fn import_layout_refuses_bad_declarations() {
     let catalogue = load_user_catalogue(app_data.path());
     assert!(catalogue.titles().is_empty());
     assert!(
-        matches!(catalogue.issues(), [issue] if issue.contains("daffy_user.json") && issue.contains("import_layout")),
+        matches!(catalogue.issues(), [issue]
+            if issue.contains("daffy_user.json")
+                && issue.contains("import_layout")
+                && issue.contains("bundled")),
         "{:?}",
         catalogue.issues()
     );
