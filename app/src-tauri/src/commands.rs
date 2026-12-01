@@ -34,9 +34,14 @@ use tauri::ipc::Channel;
 use tauri::{AppHandle, Manager, State};
 use tauri_plugin_dialog::{DialogExt, FilePath};
 
-/// Decode one desktop argument payload into its request type. A serde failure
-/// is the client's `InvalidRequest`; it is never a storage fault.
+/// Decode one desktop argument payload into its request type. A request payload
+/// is a JSON object: serde's sequence forms would otherwise bind positional
+/// elements to struct fields. A non-object or serde failure is the client's
+/// `InvalidRequest`; it is never a storage fault.
 fn decode_args<T: DeserializeOwned>(value: serde_json::Value) -> Result<T, WireError> {
+    if !value.is_object() {
+        return Err(WireError::new(Code::InvalidRequest));
+    }
     serde_json::from_value(value).map_err(|_| WireError::new(Code::InvalidRequest))
 }
 
@@ -284,9 +289,10 @@ fn reconfigure_preview(
     destination: Value,
 ) -> Envelope<ReconfigurePreview> {
     // The desktop wire carries handles only; raw path spellings stay on the CLI.
-    // Normalize the decoded handle before dispatch: serde also reads the
-    // sequence form, whose single element the workspace's two-field variant
-    // would otherwise bind to `gameDir`, a raw path.
+    // The picker's DTO carries only a handle while the workspace type also
+    // accepts a path, so reserialize the decoded handle as a canonical object
+    // instead of forwarding the raw value: the desktop surface keeps the
+    // narrower shape and the workspace decodes only the projected object.
     let destination = decode_args!(ReconfigureDestinationDto, destination);
     let destination = match serde_json::to_value(destination) {
         Ok(destination) => destination,
@@ -392,6 +398,27 @@ mod reconfigure_destination_tests {
     }
 
     #[test]
+    fn a_handle_sequence_is_refused_before_workspace_opens() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = DesktopState::new(dir.path().to_path_buf(), None);
+        let envelope = reconfigure_preview(
+            &state,
+            "1".to_owned(),
+            "0".repeat(64),
+            serde_json::json!(["rebind", "7"]),
+        );
+        match envelope {
+            Envelope::Error { error } => assert_eq!(error.code, Code::InvalidRequest),
+            Envelope::Ok { .. } => panic!("a sequence payload must not reach dispatch"),
+        }
+        assert_eq!(
+            dir.path().read_dir().unwrap().count(),
+            0,
+            "the refusal must not open the workspace"
+        );
+    }
+
+    #[test]
     fn an_accepted_destination_reaches_dispatch() {
         let dir = tempfile::tempdir().unwrap();
         let state = DesktopState::new(dir.path().to_path_buf(), None);
@@ -439,6 +466,15 @@ mod decode_args_tests {
         }))
         .expect_err("a wrong field type must be refused");
         assert_eq!(error.code, Code::InvalidRequest);
+    }
+
+    #[test]
+    fn a_sequence_payload_is_refused() {
+        let envelope = decode_file_index(serde_json::json!(["1", "2"]));
+        match envelope {
+            Envelope::Error { error } => assert_eq!(error.code, Code::InvalidRequest),
+            Envelope::Ok { .. } => panic!("a sequence payload must not decode"),
+        }
     }
 
     #[test]
