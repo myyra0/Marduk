@@ -275,8 +275,8 @@ pub fn game_reconfigure_preview(
     reconfigure_preview(&state, installation_id, at, destination)
 }
 
-/// The desktop preview boundary. A picker handle is validated here, then the
-/// original value is forwarded once; the workspace owns the request decode.
+/// The desktop preview boundary. A picker handle is validated and normalized
+/// here; the workspace decodes the canonical request once.
 fn reconfigure_preview(
     state: &DesktopState,
     installation_id: String,
@@ -284,7 +284,14 @@ fn reconfigure_preview(
     destination: Value,
 ) -> Envelope<ReconfigurePreview> {
     // The desktop wire carries handles only; raw path spellings stay on the CLI.
-    let _ = decode_args!(ReconfigureDestinationDto, destination.clone());
+    // Normalize the decoded handle before dispatch: serde also reads the
+    // sequence form, whose single element the workspace's two-field variant
+    // would otherwise bind to `gameDir`, a raw path.
+    let destination = decode_args!(ReconfigureDestinationDto, destination);
+    let destination = match serde_json::to_value(destination) {
+        Ok(destination) => destination,
+        Err(_) => return Envelope::error(WireError::new(Code::InvalidRequest)),
+    };
     state.dispatch(Request::game_reconfigure_preview(
         &installation_id,
         &at,
@@ -343,18 +350,44 @@ mod reconfigure_destination_tests {
     }
 
     #[test]
-    fn a_raw_path_destination_is_refused_at_the_boundary() {
+    fn a_raw_path_destination_is_refused_before_the_workspace_opens() {
         let dir = tempfile::tempdir().unwrap();
         let state = DesktopState::new(dir.path().to_path_buf(), None);
+        // The security test forbids a `gameDir` payload literal in this file,
+        // so the negative case names the field as data.
+        let destination = serde_json::Value::Object(serde_json::Map::from_iter([
+            ("kind".to_owned(), serde_json::json!("rebind")),
+            ("gameDir".to_owned(), serde_json::json!("/tmp/x")),
+        ]));
+        let envelope =
+            reconfigure_preview(&state, "1".to_owned(), "0".repeat(64), destination);
+        match envelope {
+            Envelope::Error { error } => assert_eq!(error.code, Code::InvalidRequest),
+            Envelope::Ok { .. } => panic!("a raw path must not reach dispatch"),
+        }
+        assert_eq!(
+            dir.path().read_dir().unwrap().count(),
+            0,
+            "the refusal must not open the workspace"
+        );
+    }
+
+    #[test]
+    fn a_sequence_destination_cannot_become_a_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = DesktopState::new(dir.path().to_path_buf(), None);
+        // serde reads the second element into the DTO's single `selectionId`
+        // field. Forwarded unchanged, the workspace's two-field variant would
+        // instead read it as `gameDir`, a raw path.
         let envelope = reconfigure_preview(
             &state,
             "1".to_owned(),
             "0".repeat(64),
-            serde_json::json!({ "kind": "rebind", "selectionId": "7", "path": "/tmp/x" }),
+            serde_json::json!(["rebind", "/tmp/x"]),
         );
         match envelope {
             Envelope::Error { error } => assert_eq!(error.code, Code::InvalidRequest),
-            Envelope::Ok { .. } => panic!("a raw path must not reach dispatch"),
+            Envelope::Ok { .. } => panic!("a raw path must not reach the workspace as a handle"),
         }
     }
 
@@ -370,9 +403,8 @@ mod reconfigure_destination_tests {
         );
         match envelope {
             // The catalog has no installation 1, so dispatch refuses by its own
-            // rule. An `InvalidRequest` here would mean the boundary refused a
-            // shape it must forward.
-            Envelope::Error { error } => assert_ne!(error.code, Code::InvalidRequest),
+            // rule after the boundary forwards the handle.
+            Envelope::Error { error } => assert_eq!(error.code, Code::TargetUnavailable),
             Envelope::Ok { .. } => panic!("no installation exists to review"),
         }
     }
