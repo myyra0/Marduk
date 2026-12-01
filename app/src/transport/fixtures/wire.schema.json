@@ -203,6 +203,73 @@
       ],
       "type": "string"
     },
+    "ConfigBindReviewDto": {
+      "properties": {
+        "bytes": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "label": {
+          "type": "string"
+        },
+        "planId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "planId",
+        "label",
+        "bytes"
+      ],
+      "type": "object"
+    },
+    "ConfigProjectCountsDto": {
+      "properties": {
+        "content": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "data": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "fallbackArchives": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "groundcover": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "data",
+        "content",
+        "groundcover",
+        "fallbackArchives"
+      ],
+      "type": "object"
+    },
+    "ConfigProjectReviewDto": {
+      "properties": {
+        "counts": {
+          "$ref": "#/$defs/ConfigProjectCountsDto"
+        },
+        "planId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "planId",
+        "counts"
+      ],
+      "type": "object"
+    },
     "DeploymentInfo": {
       "description": "The catalog root a readable deployment marker records.",
       "properties": {
@@ -289,6 +356,32 @@
       },
       "required": [
         "discarded"
+      ],
+      "type": "object"
+    },
+    "ExternalLaunchReviewDto": {
+      "properties": {
+        "argv": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "cwd": {
+          "type": "string"
+        },
+        "encoding": {
+          "type": "string"
+        },
+        "planId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "planId",
+        "argv",
+        "cwd",
+        "encoding"
       ],
       "type": "object"
     },
@@ -878,6 +971,35 @@
       ],
       "type": "string"
     },
+    "GameConfigStatusDto": {
+      "properties": {
+        "configLabel": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "installationId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "profileId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "programLabel": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
     "GameDeployKind": {
       "enum": [
         "files",
@@ -917,6 +1039,19 @@
         "none"
       ],
       "type": "string"
+    },
+    "GameStartedDto": {
+      "properties": {
+        "pid": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "pid"
+      ],
+      "type": "object"
     },
     "GroupApplyRequest": {
       "additionalProperties": false,
@@ -3090,6 +3225,62 @@
       ],
       "type": "object"
     },
+    "ReconfigureDestinationDto": {
+      "description": "The desktop review destination. The renderer names one-use picker handles\nonly; raw path spellings stay on the CLI and are refused here.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "rebind",
+              "type": "string"
+            },
+            "selectionId": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "selectionId"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "relocate",
+              "type": "string"
+            },
+            "selectionId": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "selectionId"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "replace",
+              "type": "string"
+            },
+            "selectionId": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "selectionId"
+          ],
+          "type": "object"
+        }
+      ]
+    },
     "ReconfigureKind": {
       "description": "The reviewed installation change. A rebind resolves to the same physical\ngame/data pair and never moves bytes; a relocation copies into a new owned\ndestination and publishes the record last.",
       "enum": [
@@ -3710,6 +3901,22 @@
         "invalid_metadata"
       ],
       "type": "string"
+    },
+    "SelectionDto": {
+      "description": "The renderer-visible selection. The path stays in Rust.",
+      "properties": {
+        "label": {
+          "type": "string"
+        },
+        "selectionId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "selectionId",
+        "label"
+      ],
+      "type": "object"
     },
     "Slot": {
       "oneOf": [

@@ -35,6 +35,21 @@ export type CatalogueIssue = {
   reason: string;
 };
 export type Code = "InvalidRequest" | "InvalidName" | "InvalidOrder" | "MissingPrerequisite" | "StalePlan" | "MemberNotFound" | "Busy" | "UnknownImport" | "ImportNotPrepared" | "StageChanged" | "StageUnavailable" | "Storage" | "UnsupportedCatalog" | "InvalidContainer" | "UnsupportedContainer" | "DuplicateRawName" | "UnsupportedEntry" | "UnsafeName" | "ConflictingNames" | "LimitExceeded" | "CorruptEntry" | "MissingEntry" | "InvalidPath" | "UnsupportedInstaller" | "MissingInput" | "StaleDraft" | "OptionUnavailable" | "TargetCollision" | "TargetUnavailable" | "UnsupportedTarget" | "ActiveDeployment" | "RecoveryConflict" | "UnknownOperation" | "NoActiveDeployment" | "LaunchFailed" | "ToolFailed" | "Io" | "InvalidProfileFile" | "ProfileLocked" | "ProfileInUse";
+export type ConfigBindReview = {
+  bytes: number;
+  label: string;
+  planId: string;
+};
+export type ConfigProjectCounts = {
+  content: number;
+  data: number;
+  fallbackArchives: number;
+  groundcover: number;
+};
+export type ConfigProjectReview = {
+  counts: ConfigProjectCounts;
+  planId: string;
+};
 export type DeploymentInfo = {
   owner: string;
 };
@@ -51,6 +66,12 @@ export type Detail = {
 export type Direction = "forward" | "undo";
 export type Discarded = {
   discarded: boolean;
+};
+export type ExternalLaunchReview = {
+  argv: string[];
+  cwd: string;
+  encoding: string;
+  planId: string;
 };
 export type FileBlacklistKind = "deployment" | "conflict_warning";
 export type FileBlacklistMatch = "file" | "folder";
@@ -212,11 +233,20 @@ export type GameCapabilities = {
   source: "builtin" | "user";
 };
 export type GameCatalogAvailability = "not_evaluated";
+export type GameConfigStatus = {
+  configLabel?: string | null;
+  installationId?: string | null;
+  profileId?: string | null;
+  programLabel?: string | null;
+};
 export type GameDeployKind = "files" | "config" | "none";
 export type GameLaunchKind = "in_root" | "external_program" | "none";
 export type GamePluginKind = "plugins_txt" | "content_list" | "none";
 export type GameSaveKind = "documents" | "game_relative" | "none";
 export type GameSettingsKind = "ini" | "config_file" | "none";
+export type GameStarted = {
+  pid: number;
+};
 export type GroupApplyRequest = {
   installationId: string;
   planId: string;
@@ -606,6 +636,16 @@ export type Reconciliation = {
   quarantinedCount: number;
   reclaimed: string[];
 };
+export type ReconfigureDestination = {
+  kind: "rebind";
+  selectionId: string;
+} | {
+  kind: "relocate";
+  selectionId: string;
+} | {
+  kind: "replace";
+  selectionId: string;
+};
 export type ReconfigureKind = "rebind" | "relocate" | "replace";
 export type ReconfigureManifest = {
   bytes: number;
@@ -730,6 +770,10 @@ export type SaveScope = {
 };
 export type SaveStore = "steam" | "gog" | "epic" | "xbox" | "manual";
 export type ScanIssueKind = "unreadable" | "invalid_metadata";
+export type Selection = {
+  label: string;
+  selectionId: string;
+};
 export type Slot = "original" | "step" | "displaced" | "stage" | "alternate";
 export type Snapshot = {
   id: string;

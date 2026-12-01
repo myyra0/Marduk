@@ -133,7 +133,9 @@ export function SettingsDialog({
     void read()
       .then((status) => {
         if (live) {
-          setConfigLabel(status.installationId === scope ? status.configLabel : null);
+          setConfigLabel(
+            status.installationId === scope ? (status.configLabel ?? null) : null,
+          );
         }
       })
       .catch(() => {

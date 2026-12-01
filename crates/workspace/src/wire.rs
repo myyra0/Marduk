@@ -1982,3 +1982,73 @@ pub struct SupportClearResult {
     /// Manager-owned logs deliberately kept, currently the active writer.
     pub retained: u64,
 }
+
+/// The renderer-visible selection. The path stays in Rust.
+#[derive(Clone, Debug, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SelectionDto {
+    pub selection_id: String,
+    pub label: String,
+}
+
+/// The desktop review destination. The renderer names one-use picker handles
+/// only; raw path spellings stay on the CLI and are refused here.
+#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
+#[serde(
+    tag = "kind",
+    rename_all = "snake_case",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+pub enum ReconfigureDestinationDto {
+    Rebind { selection_id: String },
+    Relocate { selection_id: String },
+    Replace { selection_id: String },
+}
+
+#[derive(Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct GameConfigStatusDto {
+    pub installation_id: Option<String>,
+    pub profile_id: Option<String>,
+    pub config_label: Option<String>,
+    pub program_label: Option<String>,
+}
+
+#[derive(Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ConfigBindReviewDto {
+    pub plan_id: String,
+    pub label: String,
+    pub bytes: u64,
+}
+
+#[derive(Clone, Copy, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ConfigProjectCountsDto {
+    pub data: usize,
+    pub content: usize,
+    pub groundcover: usize,
+    pub fallback_archives: usize,
+}
+
+#[derive(Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ConfigProjectReviewDto {
+    pub plan_id: String,
+    pub counts: ConfigProjectCountsDto,
+}
+
+#[derive(Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ExternalLaunchReviewDto {
+    pub plan_id: String,
+    pub argv: Vec<String>,
+    pub cwd: String,
+    pub encoding: &'static str,
+}
+
+#[derive(Serialize, JsonSchema)]
+pub struct GameStartedDto {
+    pub pid: u32,
+}

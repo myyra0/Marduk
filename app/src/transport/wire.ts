@@ -14,8 +14,12 @@ import type {
   CaptureView,
   CatalogueIssue,
   Code,
+  ConfigBindReview,
+  ConfigProjectCounts,
+  ConfigProjectReview,
   Detail,
   Discarded,
+  ExternalLaunchReview,
   FileIndexRow,
   FileIndexScope,
   FileIndexView,
@@ -29,6 +33,8 @@ import type {
   FilePreviewReason,
   FileTargetRole,
   GameCapabilities,
+  GameConfigStatus,
+  GameStarted,
   GroupEffectiveRow,
   GroupPreview,
   GroupPublished,
@@ -83,6 +89,7 @@ import type {
   SaveLocation,
   SaveLocationsView,
   SaveScope,
+  Selection,
   Snapshot,
   SupportClearResult,
   SupportExportHistory,
@@ -106,10 +113,14 @@ export type {
   CaptureView,
   CatalogueIssue,
   Code,
+  ConfigBindReview,
+  ConfigProjectCounts,
+  ConfigProjectReview,
   DeploymentInfo,
   Detail,
   Direction,
   Discarded,
+  ExternalLaunchReview,
   FileBlacklistKind,
   FileBlacklistMatch,
   FileIndexRequest,
@@ -135,11 +146,13 @@ export type {
   GameArchiveKind,
   GameCapabilities,
   GameCatalogAvailability,
+  GameConfigStatus,
   GameDeployKind,
   GameLaunchKind,
   GamePluginKind,
   GameSaveKind,
   GameSettingsKind,
+  GameStarted,
   GroupApplyRequest,
   GroupChange,
   GroupCounts,
@@ -210,6 +223,7 @@ export type {
   QuarantinedLeftover,
   Reason,
   Reconciliation,
+  ReconfigureDestination,
   ReconfigureKind,
   ReconfigureManifest,
   ReconfigurePreview,
@@ -238,6 +252,7 @@ export type {
   SaveScope,
   SaveStore,
   ScanIssueKind,
+  Selection,
   Slot,
   Snapshot,
   SupportClearResult,
@@ -521,19 +536,9 @@ export type PluginEditEntry = { name: string; enabled: boolean };
 /** Crash reconciliation result: the recorded operation, or nothing pending. */
 export type Recover = Operation | null;
 
-export type Selection = { selectionId: Id; label: string };
-
 export const SCAN_ISSUE_KINDS = ['unreadable', 'invalid_metadata'] as const;
 
 export const RECONFIGURE_KINDS = ['rebind', 'relocate', 'replace'] as const;
-
-/**
- * A desktop review names an opaque picker handle, not a path.
- */
-export type ReconfigureDestination =
-  | { kind: 'rebind'; selectionId: Id }
-  | { kind: 'relocate'; selectionId: Id }
-  | { kind: 'replace'; selectionId: Id };
 
 /** A native folder choice; the renderer receives a one-use selection handle. */
 export type FolderChoice = Selection;
@@ -644,33 +649,6 @@ export const SAVE_CLEANUP_REASONS = [
 
 export const SUPPORT_LOG_SOURCES = ['session', 'none'] as const;
 export type SupportLogSource = (typeof SUPPORT_LOG_SOURCES)[number];
-
-export type GameConfigStatus = {
-  installationId: Id | null;
-  profileId: Id | null;
-  configLabel: string | null;
-  programLabel: string | null;
-};
-
-export type ConfigBindReview = { planId: Id; label: string; bytes: number };
-
-type ConfigProjectCounts = {
-  data: number;
-  content: number;
-  groundcover: number;
-  fallbackArchives: number;
-};
-
-export type ConfigProjectReview = { planId: Id; counts: ConfigProjectCounts };
-
-export type ExternalLaunchReview = {
-  planId: Id;
-  argv: string[];
-  cwd: string;
-  encoding: 'utf8' | 'unixHex' | 'windowsUtf16Hex';
-};
-
-export type GameStarted = { pid: number };
 
 export class WireFormatError extends Error {
   constructor(message: string) {

@@ -212,6 +212,14 @@ fn schema_refs(generator: &mut SchemaGenerator) -> Vec<&'static str> {
         wire::SupportExportHistoryEntry,
         wire::SupportExportHistory,
         wire::SupportClearResult,
+        wire::SelectionDto,
+        wire::ReconfigureDestinationDto,
+        wire::GameConfigStatusDto,
+        wire::ConfigBindReviewDto,
+        wire::ConfigProjectCountsDto,
+        wire::ConfigProjectReviewDto,
+        wire::ExternalLaunchReviewDto,
+        wire::GameStartedDto,
     );
     refs
 }

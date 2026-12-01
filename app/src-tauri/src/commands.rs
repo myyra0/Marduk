@@ -7,24 +7,28 @@ use marduk_workspace::{
     FileMutationApplied, FileMutationApplyRequest, FileMutationPreview, FileMutationPreviewRequest,
     FilePreview, FilePreviewRequest,
     GameCapabilities,
+    GameConfigStatusDto,
+    GameStartedDto,
     GroupApplyRequest, GroupPreview, GroupPreviewRequest, GroupPublished, InstallationScan,
     InstallerApply, InstallerClosed, InstallerOptionId, InstallerPreview, InstallerSession,
     LaunchDiscard, LaunchIntent, LaunchRecord, ListedInstallation, Opened, Operation, PluginView,
     Prepared, Preview, ProfileHeader, ProfileTransferApplyRequest, ProfileTransferOutcome,
     ProfileTransferPreview, ProfileTransferPreviewRequest, ProfileView, Progress, Purpose,
-    ConfigBindPreview, ConfigBindRequest, ConfigProjectRequest,
+    ConfigBindPreview, ConfigBindRequest, ConfigBindReviewDto, ConfigProjectCountsDto,
+    ConfigProjectRequest, ConfigProjectReviewDto,
     ConfigCounts, ConfigError, ConfigProjectPreview, ExternalLaunchPreview,
-    ExternalLaunchRequest, ExternalPlayError, ExternalProgram,
+    ExternalLaunchRequest, ExternalLaunchReviewDto, ExternalPlayError, ExternalProgram,
     external_program_identity,
-    ReconfigurePreview, ReconfigureResult, RemovedProfile, Request, RestoreResult,
+    ReconfigureDestinationDto, ReconfigurePreview, ReconfigureResult, RemovedProfile, Request,
+    RestoreResult,
     SaveChangeApplied, SaveChangeApplyRequest,
     SaveChangePreview, SaveChangePreviewRequest, SaveEntriesRequest, SaveEntriesView,
-    SaveLocationsView, SaveScope, SelectionId, Snapshot, SupportClearResult, SupportExported,
+    SaveLocationsView, SaveScope, SelectionDto, SelectionId, Snapshot, SupportClearResult,
+    SupportExported,
     SupportExportHistory, SupportExportPreview, SupportSnapshot, UnresolvedLaunch, WireError,
     Workspace, WorkspaceStatus,
 };
 use serde::de::DeserializeOwned;
-use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tauri::ipc::Channel;
 use tauri::{AppHandle, Manager, State};
@@ -47,33 +51,10 @@ pub struct DesktopState {
     game_reviews: Mutex<GameReviews>,
 }
 
-/// The renderer-visible selection. The path stays in Rust.
-#[derive(Clone, Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SelectionDto {
-    pub selection_id: String,
-    pub label: String,
-}
-
 /// The desktop status projection. It is the workspace struct itself: the
 /// durable transfer receipts and catalogue refusals are modelled there, so the
 /// renderer cannot receive a status that omits them.
 pub type WorkspaceStatusDto = WorkspaceStatus;
-
-/// The desktop review destination. The renderer names one-use picker handles
-/// only; raw path spellings stay on the CLI and are refused here.
-#[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(
-    tag = "kind",
-    rename_all = "snake_case",
-    rename_all_fields = "camelCase",
-    deny_unknown_fields
-)]
-enum ReconfigureDestinationDto {
-    Rebind { selection_id: String },
-    Relocate { selection_id: String },
-    Replace { selection_id: String },
-}
 
 impl DesktopState {
     pub fn new(app_data: PathBuf, usvfs_artifacts: Option<PathBuf>) -> Self {
@@ -968,53 +949,6 @@ impl GamePick {
             Self::Program => Purpose::ExternalProgram,
         }
     }
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct GameConfigStatusDto {
-    installation_id: Option<String>,
-    profile_id: Option<String>,
-    config_label: Option<String>,
-    program_label: Option<String>,
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ConfigBindReviewDto {
-    plan_id: String,
-    label: String,
-    bytes: u64,
-}
-
-#[derive(Clone, Copy, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ConfigProjectCountsDto {
-    data: usize,
-    content: usize,
-    groundcover: usize,
-    fallback_archives: usize,
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ConfigProjectReviewDto {
-    plan_id: String,
-    counts: ConfigProjectCountsDto,
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ExternalLaunchReviewDto {
-    plan_id: String,
-    argv: Vec<String>,
-    cwd: String,
-    encoding: &'static str,
-}
-
-#[derive(Serialize)]
-pub struct GameStartedDto {
-    pid: u32,
 }
 
 /// One reviewed config binding, held until Apply or replacement.

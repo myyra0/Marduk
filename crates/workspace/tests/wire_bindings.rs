@@ -12,7 +12,13 @@ use serde_json::{Map, Value, json};
 
 /// Rust schema names that keep the client's existing TypeScript name.
 const RENAMES: &[(&str, &str)] = &[
+    ("ConfigBindReviewDto", "ConfigBindReview"),
+    ("ConfigProjectCountsDto", "ConfigProjectCounts"),
+    ("ConfigProjectReviewDto", "ConfigProjectReview"),
+    ("ExternalLaunchReviewDto", "ExternalLaunchReview"),
     ("FileOriginDto", "FileOrigin"),
+    ("GameConfigStatusDto", "GameConfigStatus"),
+    ("GameStartedDto", "GameStarted"),
     ("InstallerCardinalityDto", "InstallerCardinality"),
     ("InstallerChildOutcomeView", "InstallerChildOutcome"),
     ("InstallerFormatDto", "InstallerFormat"),
@@ -27,11 +33,13 @@ const RENAMES: &[(&str, &str)] = &[
     ("PreviewContent", "FilePreviewContent"),
     ("PreviewUnavailable", "FilePreviewReason"),
     ("ReasonDto", "Reason"),
+    ("ReconfigureDestinationDto", "ReconfigureDestination"),
     ("Role", "FileTargetRole"),
     ("SaveAvailabilityDto", "SaveAvailability"),
     ("SaveEntryDto", "SaveEntry"),
     ("SaveLocationDto", "SaveLocation"),
     ("SaveLocationKindDto", "SaveLocationKind"),
+    ("SelectionDto", "Selection"),
 ];
 
 fn schema_path() -> PathBuf {
