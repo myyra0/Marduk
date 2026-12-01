@@ -292,7 +292,8 @@ export function parseEnvelope<T>(
 
 /**
  * A status profile error. `null`/`undefined` mean the error is absent; any
- * other value is a `WireError`, parsed at the fixed `error` path.
+ * other value must be an object (checked at the caller's `field` path) whose
+ * fields are parsed as a `WireError` at the fixed `error` path.
  */
 export function parseProfileError(value: unknown, field: string): WireError | null {
   if (value === null || value === undefined) {

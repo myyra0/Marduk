@@ -332,15 +332,19 @@ function faults(node: Node, seed: unknown): Fault[] {
   const required = (node.required ?? []) as string[];
 
   for (const [key, property] of Object.entries(properties)) {
-    const always =
-      property['x-marduk-required'] === true || property['x-marduk-always'] === true;
+    const requiredish =
+      required.includes(key) ||
+      property['x-marduk-required'] === true ||
+      property['x-marduk-always'] === true;
+    // An always-emitted nullable field is written as `null` when absent, so a
+    // deleted key is the same wire value as an explicit null.
+    const absenceAccepted = property['x-marduk-always'] === true && isNullable(property);
     const defaulted = property['x-marduk-default'] !== undefined;
     const annotation = property['x-marduk-parser'];
-    const nullable = isNullable(property);
     if (
-      (required.includes(key) || always) &&
+      requiredish &&
+      !absenceAccepted &&
       !defaulted &&
-      !nullable &&
       annotation !== 'optionalList' &&
       annotation !== 'parseProfileError'
     ) {
@@ -377,7 +381,10 @@ interface Case {
   /** `$defs` name, shared by all variants of a union. */
   def: string;
   parse: Parse;
+  /** The full schema sample. */
   seed: unknown;
+  /** The seed with every schema-optional key removed. */
+  minimal: unknown;
   faults: Fault[];
 }
 
@@ -389,6 +396,34 @@ interface Unseedable {
 const cases: Case[] = [];
 const unseedable: Unseedable[] = [];
 
+/**
+ * Cross-field rules the schema cannot express, applied after optional keys are
+ * stripped. `Availability` must carry a blocker exactly when unavailable, so
+ * the minimal form is the available one.
+ */
+function fixMinimal(defName: string, seed: unknown): unknown {
+  if (defName === 'Availability') return { available: true };
+  return seed;
+}
+
+/** Keeps only the keys the schema and its annotations make mandatory. */
+function minimalSeed(defName: string, node: Node, seed: unknown): unknown {
+  if (!seed || typeof seed !== 'object' || Array.isArray(seed)) return seed;
+  const properties = (node.properties ?? {}) as Record<string, Node>;
+  const required = (node.required ?? []) as string[];
+  const kept: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(seed as Record<string, unknown>)) {
+    const property = properties[key];
+    const mandatory =
+      !property ||
+      required.includes(key) ||
+      property['x-marduk-required'] === true ||
+      property['x-marduk-always'] === true;
+    if (mandatory) kept[key] = value;
+  }
+  return fixMinimal(defName, kept);
+}
+
 function addCase(
   def: string,
   label: string,
@@ -397,7 +432,14 @@ function addCase(
   seedFn: () => unknown,
 ): void {
   const seed = seedFn();
-  cases.push({ def, label, parse, seed, faults: faults(node, seed) });
+  cases.push({
+    def,
+    label,
+    parse,
+    seed,
+    minimal: minimalSeed(def, node, seed),
+    faults: faults(node, seed),
+  });
 }
 
 for (const defName of Object.keys(DEFS).sort()) {
@@ -438,14 +480,7 @@ function run(parse: Parse, value: unknown): { ok: true } | { ok: false; message:
 // --- tests ------------------------------------------------------------------
 
 describe('generated wire parsers', () => {
-  it('has a parser for every schema definition', () => {
-    const missing = Object.keys(DEFS)
-      .map((defName) => ({ defName, name: parserName(defName) }))
-      .filter(({ name }) => typeof PARSERS[name] !== 'function');
-    expect(missing).toEqual([]);
-  });
-
-  it('has no definition the sampler cannot seed', () => {
+  it('seeds and parses every schema definition', () => {
     expect(unseedable).toEqual([]);
   });
 
@@ -466,6 +501,22 @@ describe('generated wire parsers', () => {
   it('exercises every refusal kind', () => {
     const kinds = new Set(cases.flatMap((testCase) => testCase.faults.map((fault) => fault.kind)));
     expect([...kinds].sort()).toEqual(['id', 'missing', 'token', 'type', 'unknown-key']);
+  });
+
+  it('accepts a sample with every optional key removed', () => {
+    const rejected = cases
+      .map(({ label, parse, minimal }) => ({ label, outcome: run(parse, minimal) }))
+      .filter(({ outcome }) => !outcome.ok)
+      .map(({ label, outcome }) => `${label}: ${(outcome as { message: string }).message}`);
+    expect(rejected).toEqual([]);
+  });
+
+  it('actually strips optional keys', () => {
+    const stripped = cases.filter(
+      ({ seed, minimal }) =>
+        Object.keys(minimal as object).length < Object.keys(seed as object).length,
+    );
+    expect(stripped.length).toBeGreaterThan(0);
   });
 
   it('has at least one refusal fault per covered definition', () => {
