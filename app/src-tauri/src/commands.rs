@@ -336,21 +336,43 @@ mod reconfigure_destination_tests {
 mod decode_args_tests {
     use super::*;
 
+    /// Mirrors a command: the macro's refusal arm ends the function with the
+    /// error envelope.
+    fn decode_file_index(value: serde_json::Value) -> Envelope<FileIndexRequest> {
+        let args = decode_args!(FileIndexRequest, value);
+        Envelope::ok(args)
+    }
+
     #[test]
-    fn a_malformed_command_payload_is_invalid_request() {
+    fn a_complete_payload_decodes() {
         let args = decode_args::<FileIndexRequest>(serde_json::json!({
             "installationId": "3",
             "profileId": "4",
         }))
         .expect("a complete payload decodes");
         assert_eq!(args.installation_id, "3");
+    }
 
+    #[test]
+    fn decode_args_maps_a_serde_failure_to_invalid_request() {
         let error = decode_args::<FileIndexRequest>(serde_json::json!({
             "installationId": 3,
             "profileId": "4",
         }))
         .expect_err("a wrong field type must be refused");
         assert_eq!(error.code, Code::InvalidRequest);
+    }
+
+    #[test]
+    fn a_malformed_command_payload_returns_the_refusal_envelope() {
+        let envelope = decode_file_index(serde_json::json!({
+            "installationId": 3,
+            "profileId": "4",
+        }));
+        match envelope {
+            Envelope::Error { error } => assert_eq!(error.code, Code::InvalidRequest),
+            Envelope::Ok { .. } => panic!("a wrong field type must not decode"),
+        }
     }
 }
 

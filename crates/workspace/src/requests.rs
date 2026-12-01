@@ -83,7 +83,7 @@ impl Request {
     }
 
     /// Review a configuration-only rebind or a relocation. `destination` is the
-    /// desktop handle shape; raw path spellings stay on the CLI.
+    /// desktop handle shape; see `ReconfigureDestinationDto`.
     pub fn game_reconfigure_preview(
         installation_id: &str,
         at: &str,
