@@ -68,6 +68,11 @@ fn rel(path: &str) -> RelativePath {
     RelativePath::parse(path).expect("portable fixture path")
 }
 
+/// An absolute root for the host running the test, since the same tests run on Windows.
+fn native(unix: &str, windows: &str) -> PathBuf {
+    PathBuf::from(if cfg!(windows) { windows } else { unix })
+}
+
 fn placement(source: &str, path: &str, role: MemberRole) -> Placement {
     Placement {
         source: rel(source),
@@ -635,25 +640,20 @@ fn non_natives_never_request_invalidation() {
 
 #[test]
 fn save_and_config_candidates_keep_install_account_and_framework_roots_separate() {
+    let install = native("/library/game", r"C:\library\game");
+    let framework = native("/userdata/framework", r"C:\userdata\framework");
+    let userdata = native("/steam-client/userdata", r"C:\steam-client\userdata");
     let inputs = UserRootInputs {
-        install: Some(Path::new("/library/game")),
-        framework_persistent: Some(Path::new("/userdata/framework")),
+        install: Some(&install),
+        framework_persistent: Some(&framework),
         saves: Some(SaveSource::Steam {
-            userdata: Path::new("/steam-client/userdata"),
+            userdata: &userdata,
             account: 42,
         }),
     };
     for (title, config, save) in [
-        (
-            &RISE,
-            "config.ini",
-            "/steam-client/userdata/42/1446780/remote",
-        ),
-        (
-            &WILDS,
-            "config.ini",
-            "/steam-client/userdata/42/2246340/remote/win64_save",
-        ),
+        (&RISE, "config.ini", "42/1446780/remote"),
+        (&WILDS, "config.ini", "42/2246340/remote/win64_save"),
         (
             &TitlePolicy {
                 game_config: Some("local_config.ini"),
@@ -661,16 +661,16 @@ fn save_and_config_candidates_keep_install_account_and_framework_roots_separate(
                 ..VILLAGE
             },
             "local_config.ini",
-            "/steam-client/userdata/42/2050650/remote/win64_save",
+            "42/2050650/remote/win64_save",
         ),
     ] {
         assert_eq!(
             user_root_candidates(title, inputs),
             UserRootCandidates {
-                game_config: Some(Path::new("/library/game").join(config)),
-                framework_config: Some(PathBuf::from("/userdata/framework/re2_fw_config.txt")),
+                game_config: Some(install.join(config)),
+                framework_config: Some(framework.join("re2_fw_config.txt")),
                 saves: Some(SaveCandidate {
-                    directory: PathBuf::from(save),
+                    directory: userdata.join(save),
                     extension: None
                 }),
             }
@@ -686,17 +686,17 @@ fn save_and_config_candidates_keep_install_account_and_framework_roots_separate(
     assert_eq!(
         actual.saves,
         Some(SaveCandidate {
-            directory: PathBuf::from("/steam-client/userdata/42/601150/remote/win64_save"),
+            directory: userdata.join("42/601150/remote/win64_save"),
             extension: Some("bin"),
         })
     );
-    let local = Path::new("/prefix/LocalAppData");
+    let local = native("/prefix/LocalAppData", r"C:\prefix\LocalAppData");
     let account = rel("account-42");
     let microsoft = UserRootInputs {
         install: Some(Path::new("relative")),
         framework_persistent: None,
         saves: Some(SaveSource::Microsoft {
-            local_app_data: local,
+            local_app_data: &local,
             account: Some(&account),
         }),
     };
@@ -720,7 +720,7 @@ fn save_and_config_candidates_keep_install_account_and_framework_roots_separate(
             &RISE,
             UserRootInputs {
                 saves: Some(SaveSource::Microsoft {
-                    local_app_data: local,
+                    local_app_data: &local,
                     account: Some(&nested_account)
                 }),
                 ..microsoft

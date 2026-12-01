@@ -1,4 +1,4 @@
-use std::path::Path;
+use std::path::PathBuf;
 
 use marduk_core::targets::RelativePath;
 use marduk_games::features::unreal::*;
@@ -185,6 +185,34 @@ const VOICES: TitlePolicy = TitlePolicy {
 
 fn rel(path: &str) -> RelativePath {
     RelativePath::parse(path).expect("portable fixture path")
+}
+
+/// An absolute root for the host running the test, since the same tests run on Windows.
+fn native(unix: &str, windows: &str) -> PathBuf {
+    PathBuf::from(if cfg!(windows) { windows } else { unix })
+}
+
+fn library_root() -> PathBuf {
+    native("/library/Game", r"C:\library\Game")
+}
+
+fn project_root() -> PathBuf {
+    library_root().join("GameProject")
+}
+
+fn documents_root() -> PathBuf {
+    native("/home/player/Documents", r"C:\Users\player\Documents")
+}
+
+fn local_app_data_root() -> PathBuf {
+    native(
+        "/home/player/LocalAppData",
+        r"C:\Users\player\AppData\Local",
+    )
+}
+
+fn saved_games_root() -> PathBuf {
+    native("/home/player/Saved Games", r"C:\Users\player\Saved Games")
 }
 
 fn member(source: &str, role: MemberRole) -> ClassifiedMember {
@@ -673,11 +701,11 @@ fn blueprint_gate_needs_enabled_matching_actor_and_reviewed_release_layout() {
 
 fn roots() -> InstallRoots {
     InstallRoots {
-        install: "/library/Game".into(),
-        project: Some("/library/Game/GameProject".into()),
-        documents: Some("/home/player/Documents".into()),
-        local_app_data: Some("/home/player/LocalAppData".into()),
-        saved_games: Some("/home/player/Saved Games".into()),
+        install: library_root(),
+        project: Some(project_root()),
+        documents: Some(documents_root()),
+        local_app_data: Some(local_app_data_root()),
+        saved_games: Some(saved_games_root()),
         account: Some("42".into()),
     }
 }
@@ -687,34 +715,37 @@ fn user_roots_keep_project_documents_local_and_account_save_depots_apart() {
     let got = user_root_candidates(&REBIRTH.user_roots, &roots()).expect("documents roots");
     assert_eq!(
         got.documents_config,
-        Some("/home/player/Documents/My Games/FINAL FANTASY VII REBIRTH/Saved/Config/WindowsNoEditor".into())
+        Some(
+            documents_root()
+                .join("My Games/FINAL FANTASY VII REBIRTH/Saved/Config/WindowsNoEditor")
+        )
     );
     assert_eq!(
         got.saves,
-        Some("/home/player/Documents/My Games/FINAL FANTASY VII REBIRTH/Steam/42".into())
+        Some(documents_root().join("My Games/FINAL FANTASY VII REBIRTH/Steam/42"))
     );
     assert_eq!(got.local_config, None);
 
     let pal = user_root_candidates(&PALWORLD.user_roots, &roots()).expect("local roots");
     assert_eq!(
         pal.local_config,
-        Some("/home/player/LocalAppData/Pal/Saved/Config/Windows".into())
+        Some(local_app_data_root().join("Pal/Saved/Config/Windows"))
     );
     assert_eq!(
         pal.saves,
-        Some("/home/player/LocalAppData/Pal/Saved/SaveGames/42".into())
+        Some(local_app_data_root().join("Pal/Saved/SaveGames/42"))
     );
 
     let hog = user_root_candidates(&HOGWARTS.user_roots, &roots()).expect("local roots");
     assert_eq!(
         hog.saves,
-        Some("/home/player/LocalAppData/Hogwarts Legacy/Saved/SaveGames/42".into())
+        Some(local_app_data_root().join("Hogwarts Legacy/Saved/SaveGames/42"))
     );
 
     let voices = user_root_candidates(&VOICES.user_roots, &roots()).expect("local roots");
     assert_eq!(
         voices.saves,
-        Some("/home/player/LocalAppData/VotV/Saved/SaveGames".into())
+        Some(local_app_data_root().join("VotV/Saved/SaveGames"))
     );
 }
 
@@ -757,14 +788,14 @@ fn user_roots_refuse_missing_anchors_and_unaccounted_placeholders() {
     assert_eq!(
         user_root_candidates(&wgs, &roots()).unwrap().saves,
         Some(
-            "/home/player/LocalAppData/Packages/BethesdaSoftworks.ProjectAltar_3275kfvn8vcwc/SystemAppData/wgs/42"
-                .into()
+            local_app_data_root()
+                .join("Packages/BethesdaSoftworks.ProjectAltar_3275kfvn8vcwc/SystemAppData/wgs/42")
         )
     );
     let stalker = user_root_candidates(&STALKER.user_roots, &roots()).unwrap();
     assert_eq!(
         stalker.local_config,
-        Some("/home/player/LocalAppData/Stalker2/Saved/Config/WinGDK".into())
+        Some(local_app_data_root().join("Stalker2/Saved/Config/WinGDK"))
     );
     assert_eq!(stalker.saves, None);
 }
@@ -781,14 +812,14 @@ fn plan_preserves_low_to_high_packages_and_authored_pak_names() {
             PlannedFile {
                 package: 0,
                 root: PlanRoot::Project,
-                destination: "/library/Game/GameProject/Content/Paks/~mods/Zeta_P.pak".into(),
+                destination: project_root().join("Content/Paks/~mods/Zeta_P.pak"),
                 source: rel("Content/Paks/~mods/Zeta_P.pak"),
                 role: MemberRole::Pak,
             },
             PlannedFile {
                 package: 1,
                 root: PlanRoot::Project,
-                destination: "/library/Game/GameProject/Content/Paks/~mods/Alpha_P.pak".into(),
+                destination: project_root().join("Content/Paks/~mods/Alpha_P.pak"),
                 source: rel("Content/Paks/~mods/Alpha_P.pak"),
                 role: MemberRole::Pak,
             },
@@ -803,11 +834,11 @@ fn plan_preserves_low_to_high_packages_and_authored_pak_names() {
     assert_eq!(
         plan.files
             .iter()
-            .map(|file| file.destination.as_path())
+            .map(|file| file.destination.clone())
             .collect::<Vec<_>>(),
         vec![
-            Path::new("/library/Game/GameProject/Content/Paks/~mods/000/Zeta_P.pak"),
-            Path::new("/library/Game/GameProject/Content/Paks/~mods/001/Alpha_P.pak"),
+            project_root().join("Content/Paks/~mods/000/Zeta_P.pak"),
+            project_root().join("Content/Paks/~mods/001/Alpha_P.pak"),
         ]
     );
 }
@@ -843,23 +874,23 @@ fn pak_signatures_and_iostore_companions_plan_as_whole_units() {
     assert_eq!(
         plan.files
             .iter()
-            .map(|file| (file.destination.as_path(), file.role))
+            .map(|file| (file.destination.clone(), file.role))
             .collect::<Vec<_>>(),
         vec![
             (
-                Path::new("/library/Game/GameProject/Content/Paks/~mods/Skin_P.pak"),
+                project_root().join("Content/Paks/~mods/Skin_P.pak"),
                 MemberRole::Pak
             ),
             (
-                Path::new("/library/Game/GameProject/Content/Paks/~mods/Skin_P.sig"),
+                project_root().join("Content/Paks/~mods/Skin_P.sig"),
                 MemberRole::PakSignature
             ),
             (
-                Path::new("/library/Game/GameProject/Content/Paks/~mods/Pack.utoc"),
+                project_root().join("Content/Paks/~mods/Pack.utoc"),
                 MemberRole::IoStoreIndex
             ),
             (
-                Path::new("/library/Game/GameProject/Content/Paks/~mods/Pack.ucas"),
+                project_root().join("Content/Paks/~mods/Pack.ucas"),
                 MemberRole::IoStorePayload
             ),
         ]
@@ -890,27 +921,24 @@ fn blueprint_and_ue4ss_packages_take_their_selected_roots_not_tilde_mods_or_bina
     assert_eq!(
         plan.files
             .iter()
-            .map(|file| (file.destination.as_path(), file.role))
+            .map(|file| (file.destination.clone(), file.role))
             .collect::<Vec<_>>(),
         vec![
             (
-                Path::new(
-                    "/library/Game/GameProject/Content/Paks/LogicMods/HideArmor_P/HideArmor_P.pak"
-                ),
+                project_root().join("Content/Paks/LogicMods/HideArmor_P/HideArmor_P.pak"),
                 MemberRole::LogicPak
             ),
             (
-                Path::new(
-                    "/library/Game/GameProject/Content/Paks/LogicMods/HideArmor_P/Content/Paks/HideArmor_P.umap"
-                ),
+                project_root()
+                    .join("Content/Paks/LogicMods/HideArmor_P/Content/Paks/HideArmor_P.umap"),
                 MemberRole::BlueprintAsset
             ),
             (
-                Path::new("/library/Game/GameProject/Binaries/Win64/Mods/MyMod/Scripts/main.lua"),
+                project_root().join("Binaries/Win64/Mods/MyMod/Scripts/main.lua"),
                 MemberRole::Ue4ssScript
             ),
             (
-                Path::new("/library/Game/GameProject/Binaries/Win64/Mods/MyMod/enabled.txt"),
+                project_root().join("Binaries/Win64/Mods/MyMod/enabled.txt"),
                 MemberRole::EnabledMarker
             ),
         ]
@@ -933,15 +961,13 @@ fn flat_ue4ss_root_is_title_policy_not_a_second_default() {
         // `roots.project` is the project directory that contains the shipping
         // binary; bind it to `<outer>/Phoenix` rather than a generic root.
         let project_roots = InstallRoots {
-            project: Some(format!("/library/Game/GameProject/{}", policy.project).into()),
+            project: Some(project_root().join(policy.project)),
             ..roots()
         };
         let plan = plan_install(policy, &project_roots, &[package], None).expect("flat mod root");
         assert_eq!(
             plan.files[0].destination,
-            Path::new(&format!(
-                "/library/Game/GameProject/{root}/MyMod/Scripts/main.lua"
-            ))
+            project_root().join(root).join("MyMod/Scripts/main.lua")
         );
     }
 }
@@ -955,7 +981,8 @@ fn config_packages_use_the_declared_user_root_compiled_or_local() {
         vec![PlannedFile {
             package: 0,
             root: PlanRoot::Documents,
-            destination: "/home/player/Documents/My Games/FINAL FANTASY VII REBIRTH/Saved/Config/WindowsNoEditor/Engine.ini".into(),
+            destination: documents_root()
+                .join("My Games/FINAL FANTASY VII REBIRTH/Saved/Config/WindowsNoEditor/Engine.ini"),
             source: rel("Engine.ini"),
             role: MemberRole::ConfigIni,
         }]
@@ -965,7 +992,7 @@ fn config_packages_use_the_declared_user_root_compiled_or_local() {
     let plan = plan_install(&PALWORLD, &roots(), &[pal], None).expect("local config");
     assert_eq!(
         plan.files[0].destination,
-        Path::new("/home/player/LocalAppData/Pal/Saved/Config/Windows/GameUserSettings.ini")
+        local_app_data_root().join("Pal/Saved/Config/Windows/GameUserSettings.ini")
     );
     assert_eq!(plan.files[0].root, PlanRoot::LocalAppData);
 }
@@ -1048,23 +1075,23 @@ fn complete_same_stem_pak_iostore_sets_plan_as_one_unit() {
     assert_eq!(
         plan.files
             .iter()
-            .map(|file| (file.destination.as_path(), file.role))
+            .map(|file| (file.destination.clone(), file.role))
             .collect::<Vec<_>>(),
         vec![
             (
-                Path::new("/library/Game/GameProject/Content/Paks/~mods/Set.pak"),
+                project_root().join("Content/Paks/~mods/Set.pak"),
                 MemberRole::Pak
             ),
             (
-                Path::new("/library/Game/GameProject/Content/Paks/~mods/Set.sig"),
+                project_root().join("Content/Paks/~mods/Set.sig"),
                 MemberRole::PakSignature
             ),
             (
-                Path::new("/library/Game/GameProject/Content/Paks/~mods/Set.utoc"),
+                project_root().join("Content/Paks/~mods/Set.utoc"),
                 MemberRole::IoStoreIndex
             ),
             (
-                Path::new("/library/Game/GameProject/Content/Paks/~mods/Set.ucas"),
+                project_root().join("Content/Paks/~mods/Set.ucas"),
                 MemberRole::IoStorePayload
             ),
         ]
@@ -1099,12 +1126,12 @@ fn signed_logic_pak_is_a_unit_not_an_orphan_signature() {
     assert_eq!(
         plan.files
             .iter()
-            .map(|file| file.destination.as_path())
+            .map(|file| file.destination.clone())
             .collect::<Vec<_>>(),
         vec![
-            Path::new("/library/Game/GameProject/Content/Paks/LogicMods/Foo/Foo.pak"),
-            Path::new("/library/Game/GameProject/Content/Paks/LogicMods/Foo/Foo.sig"),
-            Path::new("/library/Game/GameProject/Content/Paks/LogicMods/Foo/Content/Paks/Foo.umap"),
+            project_root().join("Content/Paks/LogicMods/Foo/Foo.pak"),
+            project_root().join("Content/Paks/LogicMods/Foo/Foo.sig"),
+            project_root().join("Content/Paks/LogicMods/Foo/Content/Paks/Foo.umap"),
         ]
     );
 }
@@ -1245,7 +1272,7 @@ fn wrapped_packages_route_without_the_archive_prefix() {
         vec![PlannedFile {
             package: 0,
             root: PlanRoot::Project,
-            destination: "/library/Game/GameProject/Content/Paks/~mods/Skin.pak".into(),
+            destination: project_root().join("Content/Paks/~mods/Skin.pak"),
             source: rel("Download/Chosen/Content/Paks/~mods/Skin.pak"),
             role: MemberRole::Pak,
         }]
@@ -1345,7 +1372,7 @@ fn later_loose_claims_win_and_pak_collisions_refuse() {
     );
     assert_eq!(
         plan.files[0].destination,
-        Path::new("/library/Game/GameProject/Binaries/Win64/ue4ss/Mods/Shared/Scripts/main.lua")
+        project_root().join("Binaries/Win64/ue4ss/Mods/Shared/Scripts/main.lua")
     );
 
     let flattened = package(

@@ -253,12 +253,12 @@ fn steam_proton_prefix_is_refused_for_a_non_steam_store() {
         store: Store::Gog,
         ..PROTON
     };
+    let prefix = native_root(
+        "/other/library/compatdata/1456460669/pfx",
+        r"C:\other\library\compatdata\1456460669\pfx",
+    );
     assert_eq!(
-        resolve_user_roots(
-            &POLICY,
-            &gog_proton,
-            UserAnchor::SteamProtonPrefix(Path::new("/other/library/compatdata/1456460669/pfx"))
-        ),
+        resolve_user_roots(&POLICY, &gog_proton, UserAnchor::SteamProtonPrefix(&prefix)),
         Err(Refusal::WrongUserAnchor)
     );
 }
@@ -893,7 +893,10 @@ fn extender_path_or_api_alone_cannot_admit_wrong_build_or_launch() {
         effective_wrapper, ..
     } = &mut other_root.loader
     {
-        *effective_wrapper = Some("/other/data/bg3le/bin/bg3le-launch".into());
+        *effective_wrapper = Some(native_root(
+            "/other/data/bg3le/bin/bg3le-launch",
+            r"C:\other\data\bg3le\bin\bg3le-launch",
+        ));
     }
     let mut bootstrap_decoy = windows_extender(P8, false);
     if let ExtenderLoader::Bg3se { bootstrap, .. } = &mut bootstrap_decoy.loader {

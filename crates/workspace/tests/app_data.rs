@@ -33,7 +33,11 @@ fn relative_xdg_data_home_is_ignored_consistently() {
 
 #[test]
 fn the_identifier_is_joined_once() {
-    let base = Path::new("/var/lib/user-data");
+    let base = Path::new(if cfg!(windows) {
+        "C:/var/lib/user-data"
+    } else {
+        "/var/lib/user-data"
+    });
     assert_eq!(app_data_root_in(base), base.join(APP_IDENTIFIER).join("m2"));
 }
 
