@@ -12,7 +12,7 @@
  * hand-written shapes that the schema does not own.
  */
 
-import type { FileTargetRole, LimitKind, ModFile, Operation, Selection, WireError } from './wire.types';
+import type { LimitKind, ModFile, Operation, Selection, Target, WireError } from './wire.types';
 import type { GAME_CATALOG_SOURCES } from './wire.enums';
 import type { Id } from './wire.special';
 import { WireFormatError } from './wire.special';
@@ -112,7 +112,7 @@ export type ModlistEdit =
   | { kind: 'reorder'; memberIds: Id[] };
 
 /** File-index targets can address every reviewed root, not only `data`. */
-export type FileTarget = { role: FileTargetRole; path: string };
+export type FileTarget = Target;
 
 export type ModFileOrigin = ModFile & { kind: 'mod' };
 export type ArchiveFileOrigin = {

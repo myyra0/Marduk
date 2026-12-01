@@ -993,7 +993,7 @@ export function parseInstallerPreviewFile(value: unknown, field = 'installerPrev
     len: integer(object.len, `${field}.len`),
     sha256: parseSha256(object.sha256, `${field}.sha256`),
     source: text(object.source, `${field}.source`),
-    target: parseTarget(object.target, `${field}.target`),
+    target: parsePreviewFileTarget(object.target, `${field}.target`),
   };
 }
 
@@ -1270,7 +1270,7 @@ export function parsePrepared(value: unknown, field = 'prepared'): Prepared {
   return {
     archiveSha256: parseSha256(object.archiveSha256, `${field}.archiveSha256`),
     expectedRevision: parseRevision(object.expectedRevision, `${field}.expectedRevision`),
-    files: list(object.files, `${field}.files`).map((entry, index) => parseTarget(entry, `${field}.files[${index}]`)),
+    files: list(object.files, `${field}.files`).map((entry, index) => parsePreviewFileTarget(entry, `${field}.files[${index}]`)),
     id: parseId(object.id, `${field}.id`),
     mapping: oneOf(object.mapping, PREPARED_MAPPINGS, `${field}.mapping`),
     profileId: parseId(object.profileId, `${field}.profileId`),

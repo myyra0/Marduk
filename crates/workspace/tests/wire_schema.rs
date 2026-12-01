@@ -62,7 +62,8 @@ fn root_schema() -> Value {
 ///   `ContentEditApplyRequest`, `ContentEditApplied`, `GroundcoverView`,
 ///   `GroundcoverEditRequest` (11).
 ///
-/// Those 18 types have no `$defs` entry yet; the client mirrors them by hand.
+/// Those 18 types have no `$defs` entry yet and are outside the current
+/// desktop vocabulary.
 /// A follow-up task derives `JsonSchema` for them and adds them to this list.
 ///
 /// `tools.rs` (4 DTOs) and `wizards.rs` (5 DTOs) cross `dispatch` but are not

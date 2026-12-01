@@ -58,6 +58,26 @@ function draft(raw: unknown, mutate: (value: any) => void): unknown {
   return copy;
 }
 
+function installerPreview(target: { role: string; path: string }) {
+  return {
+    planId: '1',
+    sessionId: '2',
+    profileId: preparedFixture.result.profileId,
+    at: '1',
+    expectedRevision: preparedFixture.result.expectedRevision,
+    children: [{
+      index: 0,
+      target: { kind: 'append', name: 'Fixture' },
+      files: [{
+        source: target.path,
+        target,
+        sha256: preparedFixture.result.archiveSha256,
+        len: 1,
+      }],
+    }],
+  };
+}
+
 describe('Rust-generated wire fixtures', () => {
   it('keeps IDs and revisions above 2^53 as exact decimal strings', () => {
     const envelope = parseEnvelope(statusFixture, parseWorkspaceStatus);
@@ -153,25 +173,27 @@ describe('Rust-generated wire fixtures', () => {
     const reviewed = parseEnvelope(prepared, parsePrepared);
     expect(reviewed.ok && reviewed.result.files[0]?.role).toBe('game_root');
 
-    const installer = {
-      planId: '1',
-      sessionId: '2',
-      profileId: preparedFixture.result.profileId,
-      at: '1',
-      expectedRevision: preparedFixture.result.expectedRevision,
-      children: [{
-        index: 0,
-        target: { kind: 'append', name: 'Fixture' },
-        files: [{
-          source: gameRoot.path,
-          target: gameRoot,
-          sha256: preparedFixture.result.archiveSha256,
-          len: 1,
-        }],
-      }],
-    };
+    const installer = installerPreview(gameRoot);
     const preview = parseInstallerPreview(installer);
     expect(preview.children[0]?.files[0]?.target.role).toBe('game_root');
+  });
+
+  it('refuses a plugin_settings target in review and installer previews', () => {
+    const target = { role: 'plugin_settings', path: 'config/plugin.toml' };
+    const prepared = draft(preparedFixture, (value) => {
+      value.result.files[0] = target;
+    });
+    expect(() => parseEnvelope(prepared, parsePrepared)).toThrow(WireFormatError);
+    expect(() => parseInstallerPreview(installerPreview(target))).toThrow(WireFormatError);
+  });
+
+  it('refuses a game_ini target in review and installer previews', () => {
+    const target = { role: 'game_ini', path: 'config/game.ini' };
+    const prepared = draft(preparedFixture, (value) => {
+      value.result.files[0] = target;
+    });
+    expect(() => parseEnvelope(prepared, parsePrepared)).toThrow(WireFormatError);
+    expect(() => parseInstallerPreview(installerPreview(target))).toThrow(WireFormatError);
   });
 
   it('parses installation and profile workspace DTOs', () => {

@@ -78,6 +78,7 @@ const SPECIAL_DEFS: &[&str] = &[
 ];
 
 const PARSER_KEY: &str = "x-marduk-parser";
+const ITEM_PARSER_KEY: &str = "x-marduk-item-parser";
 const REQUIRED_KEY: &str = "x-marduk-required";
 const ALWAYS_KEY: &str = "x-marduk-always";
 const DEFAULT_KEY: &str = "x-marduk-default";
@@ -701,6 +702,26 @@ impl ParserEmitter {
             }
             self.specials.insert(annotation.to_owned());
             return format!("{annotation}({value}, {rendered})");
+        }
+
+        if let Some(annotation) = schema.get(ITEM_PARSER_KEY).and_then(Value::as_str) {
+            assert_eq!(
+                schema.get("type").and_then(Value::as_str),
+                Some("array"),
+                "an x-marduk-item-parser annotation needs an array property"
+            );
+            let index = if depth == 0 {
+                "index".to_owned()
+            } else {
+                format!("index{depth}")
+            };
+            let mut item = schema.get("items").expect("array items").clone();
+            item.as_object_mut()
+                .expect("array item schema")
+                .insert(PARSER_KEY.to_owned(), Value::String(annotation.to_owned()));
+            let item_expr = self.value_expr(&item, "entry", &path.item(&index), depth + 1);
+            self.specials.insert("list".to_owned());
+            return format!("list({value}, {rendered}).map((entry, {index}) => {item_expr})");
         }
 
         let schema = if is_nullable(schema) {

@@ -24,7 +24,7 @@ TypeScript names stay stable: a rename map covers the definitions whose Rust and
 
 ## What stays hand-written, and why
 
-`app/src/transport/wire.special.ts` holds `WireFormatError`, the shared primitives (`record`, `text`, `list`, `bool`, `integer`, `oneOf`), the special parsers (`Selection`, `WireError`, `Availability`, `Reconciliation`, folder choices, support destinations), `parseId`, `parseRevision`, `parseDecimal`, `parseEnvelope`, `parseDetail`, `Envelope`, `Id`, `Revision`, and thirteen client-only arrays (`PHASES`, `LAUNCH_STATES`, `PHYSICAL_MODES`, …, `QUARANTINE_REASONS`). IDs and revisions stay decimal strings, range-checked with `BigInt` and returned as the original text; the schema can only describe them as strings.
+`app/src/transport/wire.special.ts` holds `WireFormatError`, the shared primitives (`record`, `text`, `list`, `bool`, `integer`, `oneOf`), the special parsers (`Selection`, `WireError`, `Availability`, `Reconciliation`, folder choices, support destinations), `parseId`, `parseRevision`, `parseDecimal`, `parseEnvelope`, `parseDetail`, `Envelope`, `Id`, `Revision`, and thirteen client-only arrays (`PHASES`, `LAUNCH_STATES`, `PHYSICAL_MODES`, …, `QUARANTINE_REASONS`). IDs stay decimal strings, range-checked with `BigInt` and returned as the original text; revisions are 64-character lowercase hex tokens; the schema can only describe both as strings.
 
 `app/src/transport/wire.ts` declares the command arguments that sit outside the generated wire schema, because their Rust counterparts are command-argument types (`EditArgs`, `OpenFolderArgs`, `HeaderPatchArgs`, `RowPatchArgs`, `SeparatorPatchArgs`, `PluginEntryArgs`) rather than wire DTOs: `ModlistEdit`, `OpenFolderTarget`, `PluginEditEntry`, `HeaderPatch`, `RowPatch`, `SeparatorPatch`. It also keeps the presentation-only shapes (`ImagePreview`, its reason and content unions, the file-origin variants), `Recover`, `FolderChoice`, and five exported aliases with no importer: `Blocker`, `GameCatalogSource`, `Mapping`, `ArchiveFileOrigin`, `CapturedFileOrigin`.
 
@@ -41,6 +41,8 @@ Change the Rust wire type, then regenerate. A new parser rule the schema cannot 
 Editor and compiler feedback now comes from the generated files: a field the schema does not describe has no name in the generated types, and a rename becomes a client-wide diff.
 
 **Residual.** `ExternalLaunchReview.encoding` is generated as `string`, not `'utf8' | 'unixHex' | 'windowsUtf16Hex'`, because the Rust field is `&'static str`. The parser still applies the closed token list through `x-marduk-parser = "oneOf:NATIVE_ENCODINGS"`. Replacing the field with a Rust enum keeps the wire vocabulary identical and is the clean follow-up; the value is currently chosen inline by platform code at each call site.
+
+**Ruling.** An explicit `null` for `WireError.message` or `.detail` is accepted as absent rather than refused. Rust omits absent fields, so the case is unreachable on the wire; refusing it would make the generated parser reject its own schema sample.
 
 Generated arrays carry the Rust enum's declaration order, and `SAVE_STORES` has an order-sensitive UI consumer (the saves-screen option list), so reordering that Rust enum is a visible client change. Several of the client-only arrays have no alias at all.
 

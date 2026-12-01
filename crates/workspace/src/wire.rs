@@ -1444,6 +1444,7 @@ pub struct Prepared {
     pub expected_revision: String,
     #[schemars(extend("x-marduk-parser" = "parseSha256"))]
     pub archive_sha256: String,
+    #[schemars(extend("x-marduk-item-parser" = "parsePreviewFileTarget"))]
     pub files: Vec<Target>,
     #[schemars(extend("x-marduk-parser" = "oneOf:PREPARED_MAPPINGS"))]
     pub mapping: String,
@@ -1615,6 +1616,7 @@ pub enum InstallerTarget {
 pub struct InstallerPreviewFile {
     /// The admitted entry the bytes come from, within the archive stage.
     pub source: String,
+    #[schemars(extend("x-marduk-parser" = "parsePreviewFileTarget"))]
     pub target: Target,
     #[schemars(extend("x-marduk-parser" = "parseSha256"))]
     pub sha256: String,

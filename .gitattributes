@@ -1,0 +1,4 @@
+app/src/transport/fixtures/wire.schema.json text eol=lf
+app/src/transport/wire.types.ts text eol=lf
+app/src/transport/wire.enums.ts text eol=lf
+app/src/transport/wire.parsers.ts text eol=lf

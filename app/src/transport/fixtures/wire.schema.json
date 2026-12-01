@@ -1820,7 +1820,8 @@
           "type": "string"
         },
         "target": {
-          "$ref": "#/$defs/Target"
+          "$ref": "#/$defs/Target",
+          "x-marduk-parser": "parsePreviewFileTarget"
         }
       },
       "required": [
@@ -2689,7 +2690,8 @@
           "items": {
             "$ref": "#/$defs/Target"
           },
-          "type": "array"
+          "type": "array",
+          "x-marduk-item-parser": "parsePreviewFileTarget"
         },
         "id": {
           "type": "string",
