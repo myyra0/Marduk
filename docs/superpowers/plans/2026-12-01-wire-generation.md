@@ -96,27 +96,31 @@ Files: `crates/workspace/tests/wire_bindings.rs`, `app/src/transport/wire.enums.
   same values in order.
 - Acceptance: `npm test` (enum mirror test), regeneration is a no-op on a clean tree.
 
-### Task 5: generate the structural parsers
+### Task 5: generate the structural parsers beside the hand ones
 
 Files: `crates/workspace/tests/wire_bindings.rs`, `app/src/transport/wire.parsers.ts` (generated),
-`app/src/transport/wire.special.ts` (new), `app/src/transport/wire.ts`.
+`app/src/transport/wire.special.ts` (new), `app/src/transport/wire.parity.test.ts` (new).
 
 - Emit one parse function per object/enum type using the existing helpers (`record`, `text`, `list`,
   `oneOf`, `bool`, `integer`, exact-key checks) and the existing message format.
-- Emit object parsers with exact-key refusal; untagged unions require exactly one matching variant.
-- Semantic fields call `parseId`/`parseRevision` through `x-marduk-parser`; `parseEnvelope`,
-  `parseDetail`, `parseId`, `parseRevision`, `parseDecimal` live in `wire.special.ts`.
-- `wire.ts` re-exports the generated parsers under today's names.
-- Acceptance: the whole `wire.test.ts` suite passes with the hand-written parsers replaced;
-  `npm run build`; regeneration no-op.
+- Preserve every refusal the hand parsers perform. Where the schema cannot express it (a plain `String`
+  validated against a client array, a range, a bespoke rule) add an `x-marduk-parser` annotation on the
+  Rust field or a named special parser in `wire.special.ts`. Never drop a check to make generation pass.
+- `wire.special.ts` owns `WireFormatError`, `record`/`text`/`list`/`bool`/`integer`/`oneOf`,
+  `parseId`, `parseRevision`, `parseDecimal`, `parseEnvelope`, `parseDetail`.
+- A parity test runs the generated and hand parsers over every fixture and a mutation corpus and
+  asserts identical accept/reject outcomes and identical field paths in errors.
+- Nothing is wired into `wire.ts` yet; the hand parsers stay authoritative until parity is green.
+- Acceptance: parity test green, `npm run build`, `npm test`, regeneration no-op.
 
-### Task 6: delete the hand-written mirror
+### Task 6: switch to the generated parsers and delete the mirror
 
 Files: `app/src/transport/wire.ts` (shim only), `app/src/transport/wire.test.ts`,
 `app/src/transport/fixtures/*` where a fixture was TS-only.
 
-- Remove the remaining hand parsers and type declarations; `wire.ts` keeps re-exports and the public
-  helper names.
+- Re-export the generated parsers under today's names, delete the hand-written bodies, and remove the
+  remaining hand type declarations; `wire.ts` keeps re-exports and the public helper names.
+- Keep the parity test until the hand parsers are gone, then delete it.
 - Add fixtures for the five TS-only JSON files or delete them if nothing reads them; the schema test
   is the new witness for shape.
 - Acceptance: `wc -l app/src/transport/wire.ts` shows only the shim (target ≤ 200 lines),
