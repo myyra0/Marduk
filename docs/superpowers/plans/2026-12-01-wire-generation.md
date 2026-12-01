@@ -153,8 +153,8 @@ Files: `docs/contracts/m1-clients.md`, `docs/adr/0016-generate-the-client-vocabu
 
 - `ExternalLaunchReview.encoding` generates as `string`, not the three-token union
   `'utf8' | 'unixHex' | 'windowsUtf16Hex'`. The source field is
-  `ExternalLaunchReviewDto.encoding: &'static str`, which the schema can only
-  describe as a string; narrowing the Rust type to an enum would change the
-  serialized vocabulary and the platform-selected encoding value. The renderer
-  still validates the tokens at runtime in `parseExternalLaunchReview`.
+  `ExternalLaunchReviewDto.encoding: &'static str`, which the schema can only describe as a string.
+  A Rust enum with the same serde spellings would keep the wire vocabulary identical and is the clean
+  follow-up; it was left out here because the value is chosen inline by platform code at each call site.
+  The renderer still validates the tokens at runtime in `parseExternalLaunchReview`.
 
