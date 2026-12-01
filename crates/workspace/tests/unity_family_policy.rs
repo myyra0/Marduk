@@ -555,12 +555,12 @@ fn routed_plugin_deploys_and_restores() {
     assert_eq!(prepared_layout(&low), layout("none", &[ROUTED]));
     let expected_files = vec![
         json!({
-            "target": { "role": "data", "path": EXTRA }, "winner": high_member["id"],
-            "candidates": [high_member["id"]], "needsBackup": false,
-        }),
-        json!({
             "target": { "role": "data", "path": ROUTED }, "winner": high_member["id"],
             "candidates": [low_member["id"], high_member["id"]], "needsBackup": true,
+        }),
+        json!({
+            "target": { "role": "data", "path": EXTRA }, "winner": high_member["id"],
+            "candidates": [high_member["id"]], "needsBackup": false,
         }),
     ];
     assert_eq!(
