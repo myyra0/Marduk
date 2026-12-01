@@ -733,11 +733,19 @@ fn bundled_unity_rows_carry_the_registered_transform() {
         );
         let title = crate::titles::title(id).unwrap();
         assert_eq!(
-            routed(title, &["Plugins/Fixture/Example.dll", "README.md"]),
+            routed(
+                title,
+                &[
+                    "plugins/Fixture/Example.dll",
+                    "BepInEx/plugins/Fixture/Other.dll",
+                    "README.md"
+                ]
+            ),
             (
                 "family_layout".to_owned(),
                 vec![
                     "BepInEx/plugins/Fixture/Example.dll".to_owned(),
+                    "BepInEx/plugins/Fixture/Other.dll".to_owned(),
                     "README.md".to_owned()
                 ]
             ),

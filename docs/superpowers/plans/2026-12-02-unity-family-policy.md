@@ -2,7 +2,7 @@
 
 > **For agentic workers:** Use `subagent-driven-development` after owner approval. Freeze the acceptance tests before product changes; steps use checkboxes.
 
-**Status:** Tasks 1–4 landed (`b01e81d`/`12e1271`, `1a2e593`, `782cdd3`, `b1425e0`/`cab5e30`/`292c07b`/`5cd27aa`). Unity oracle frozen at `cfee89a`; implementation pending. Do not replay landed tasks.
+**Status:** Tasks 1–4 landed (`b01e81d`/`12e1271`, `1a2e593`, `782cdd3`, `b1425e0`/`cab5e30`/`292c07b`/`5cd27aa`). Unity oracle frozen at `cfee89a`, corrected at `109129a`; implementation `1f0c916`. Do not replay landed tasks.
 
 **Goal:** Keep the catalogue's validated import-policy seam, then prove the registered Unity plugin-subtree transform on two real titles.
 
