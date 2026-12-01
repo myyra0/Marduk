@@ -53,6 +53,11 @@ fn rel(path: &str) -> RelativePath {
     RelativePath::parse(path).expect("valid fixture path")
 }
 
+/// An absolute root for the host running the test, since the same tests run on Windows.
+fn native_root(unix: &str, windows: &str) -> PathBuf {
+    PathBuf::from(if cfg!(windows) { windows } else { unix })
+}
+
 fn module(uuid: &str, folder: &str) -> Module {
     Module {
         uuid: uuid.into(),
@@ -186,41 +191,58 @@ fn native_deck_is_not_an_older_patch_or_gog_fallback() {
 
 #[test]
 fn windows_gog_and_steam_use_windows_user_data_not_a_store_cloud_root() {
+    let anchor = native_root("/users/test/AppData/Local", r"C:\Users\test\AppData\Local");
+    let root = anchor.join("Larian Studios").join("Baldur's Gate 3");
+    let profile = root.join("PlayerProfiles").join("Public");
+    let expected = UserRoots {
+        mods: root.join("Mods"),
+        modsettings: profile.join("modsettings.lsx"),
+        saves: profile.join("Savegames").join("Story"),
+        profile,
+        root,
+    };
     for variant in [GOG, P8] {
-        let root = "/users/test/AppData/Local";
-        let roots = resolve_user_roots(
-            &POLICY,
-            &variant,
-            UserAnchor::WindowsLocalAppData(Path::new(root)),
-        );
-        assert_eq!(roots, Ok(UserRoots {
-            root: "/users/test/AppData/Local/Larian Studios/Baldur's Gate 3".into(),
-            mods: "/users/test/AppData/Local/Larian Studios/Baldur's Gate 3/Mods".into(),
-            profile: "/users/test/AppData/Local/Larian Studios/Baldur's Gate 3/PlayerProfiles/Public".into(),
-            modsettings: "/users/test/AppData/Local/Larian Studios/Baldur's Gate 3/PlayerProfiles/Public/modsettings.lsx".into(),
-            saves: "/users/test/AppData/Local/Larian Studios/Baldur's Gate 3/PlayerProfiles/Public/Savegames/Story".into(),
-        }));
+        let roots = resolve_user_roots(&POLICY, &variant, UserAnchor::WindowsLocalAppData(&anchor));
+        assert_eq!(roots, Ok(expected.clone()));
     }
 }
 
 #[test]
 fn proton_and_native_never_fall_back_to_each_others_saves() {
-    let prefix = Path::new("/other/library/compatdata/1086940/pfx");
-    let deck_data = Path::new("/home/deck/.local/share");
+    let prefix = native_root(
+        "/other/library/compatdata/1086940/pfx",
+        r"C:\other\library\compatdata\1086940\pfx",
+    );
+    let deck_data = native_root("/home/deck/.local/share", r"C:\home\deck\.local\share");
+    let user_root = |base: &Path| base.join("Larian Studios").join("Baldur's Gate 3");
+    let expected_saves = |base: &Path| {
+        user_root(base)
+            .join("PlayerProfiles")
+            .join("Public")
+            .join("Savegames")
+            .join("Story")
+    };
+    let proton_base = prefix
+        .join("drive_c")
+        .join("users")
+        .join("steamuser")
+        .join("AppData")
+        .join("Local");
     assert_eq!(
-        resolve_user_roots(&POLICY, &PROTON, UserAnchor::SteamProtonPrefix(prefix)).map(|r| r.saves),
-        Ok("/other/library/compatdata/1086940/pfx/drive_c/users/steamuser/AppData/Local/Larian Studios/Baldur's Gate 3/PlayerProfiles/Public/Savegames/Story".into())
+        resolve_user_roots(&POLICY, &PROTON, UserAnchor::SteamProtonPrefix(&prefix))
+            .map(|r| r.saves),
+        Ok(expected_saves(&proton_base))
     );
     assert_eq!(
-        resolve_user_roots(&POLICY, &DECK, UserAnchor::DeckData(deck_data)).map(|r| r.saves),
-        Ok("/home/deck/.local/share/Larian Studios/Baldur's Gate 3/PlayerProfiles/Public/Savegames/Story".into())
+        resolve_user_roots(&POLICY, &DECK, UserAnchor::DeckData(&deck_data)).map(|r| r.saves),
+        Ok(expected_saves(&deck_data))
     );
     assert_eq!(
-        resolve_user_roots(&POLICY, &DECK, UserAnchor::SteamProtonPrefix(prefix)),
+        resolve_user_roots(&POLICY, &DECK, UserAnchor::SteamProtonPrefix(&prefix)),
         Err(Refusal::WrongUserAnchor)
     );
     assert_eq!(
-        resolve_user_roots(&POLICY, &PROTON, UserAnchor::DeckData(deck_data)),
+        resolve_user_roots(&POLICY, &PROTON, UserAnchor::DeckData(&deck_data)),
         Err(Refusal::WrongUserAnchor)
     );
 }
@@ -840,12 +862,13 @@ fn windows_extender(variant: Variant<'_>, override_active: bool) -> ExtenderEvid
 }
 
 fn deck_extender() -> ExtenderEvidence<'static> {
+    let root = native_root("/host/data/bg3le", r"C:\host\data\bg3le");
     ExtenderEvidence {
         variant: DECK,
         api: 33,
         loader: ExtenderLoader::Bg3le {
-            library: "/host/data/bg3le/lib/libbg3le.so".into(),
-            effective_wrapper: Some("/host/data/bg3le/bin/bg3le-launch".into()),
+            library: root.join("lib").join("libbg3le.so"),
+            effective_wrapper: Some(root.join("bin").join("bg3le-launch")),
         },
     }
 }
