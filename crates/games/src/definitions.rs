@@ -304,6 +304,8 @@ pub fn title_from_document(document: &GameDefinitionDocument) -> Result<Title, D
         tools: &[],
         installers: &[],
         import_layout: None,
+        behaviour: crate::behaviour::lookup_behaviour("plain_files")
+            .expect("plain_files behaviour"),
     })
 }
 

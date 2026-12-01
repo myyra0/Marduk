@@ -1,5 +1,6 @@
 //! Game handlers.
 
+pub mod behaviour;
 pub mod definitions;
 pub mod features;
 pub mod morrowind_openmw;

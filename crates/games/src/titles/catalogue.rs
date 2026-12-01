@@ -290,6 +290,22 @@ impl Preset {
             _ => ArchiveCapability::None,
         }
     }
+
+    fn behaviour(self) -> &'static dyn crate::behaviour::GameBehaviour {
+        let tag = match self {
+            Self::BethesdaClassic => "bethesda_classic",
+            Self::BethesdaModern => "bethesda_modern",
+            Self::OpenMw => "openmw",
+            Self::ReEngine => "re_engine_invalidation",
+            Self::FromSoftware => "fromsoftware_me3",
+            Self::UnityBepInEx => "bepinex",
+            Self::Unreal => "ue5",
+            Self::Larian => "larian_bg3",
+            Self::PlainFiles => "plain_files",
+            Self::DataOnly => "data_only",
+        };
+        crate::behaviour::lookup_behaviour(tag).expect("registered behaviour plug")
+    }
 }
 
 #[derive(Deserialize)]
@@ -834,6 +850,7 @@ impl Document {
             tools,
             installers,
             import_layout,
+            behaviour: self.preset.behaviour(),
         }
     }
 

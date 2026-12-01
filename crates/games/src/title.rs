@@ -4,6 +4,7 @@ use marduk_core::root_identity::GameLayout;
 use marduk_core::targets::RelativePath;
 use serde::{Deserialize, Serialize};
 
+use crate::behaviour::GameBehaviour;
 use crate::features::bethesda::{OrderSource, PluginText};
 use crate::features::import_layout::ImportLayout;
 use crate::features::layout::{self, LayoutError, MappedLayout};
@@ -173,7 +174,7 @@ pub enum TitleSource {
     User,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy)]
 pub struct Title {
     pub(crate) key: &'static str,
     pub(crate) display_name: &'static str,
@@ -193,6 +194,33 @@ pub struct Title {
     pub(crate) tools: &'static [ToolKind],
     pub(crate) installers: &'static [InstallerKind],
     pub(crate) import_layout: Option<ImportLayout>,
+    pub(crate) behaviour: &'static dyn GameBehaviour,
+}
+
+impl std::fmt::Debug for Title {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Title")
+            .field("key", &self.key)
+            .field("display_name", &self.display_name)
+            .field("source", &self.source)
+            .field("folder", &self.folder)
+            .field("steam_identity", &self.steam_identity)
+            .field("stores", &self.stores)
+            .field("layout", &self.layout)
+            .field("installation_target", &self.installation_target)
+            .field("deploy", &self.deploy)
+            .field("launch", &self.launch)
+            .field("plugins", &self.plugins)
+            .field("settings", &self.settings)
+            .field("settings_directory", &self.settings_directory)
+            .field("saves", &self.saves)
+            .field("archives", &self.archives)
+            .field("tools", &self.tools)
+            .field("installers", &self.installers)
+            .field("import_layout", &self.import_layout)
+            .field("behaviour", &self.behaviour.tag())
+            .finish()
+    }
 }
 
 impl Title {
@@ -300,6 +328,10 @@ impl Title {
 
     pub const fn installers(&self) -> &'static [InstallerKind] {
         self.installers
+    }
+
+    pub fn behaviour(&self) -> &'static dyn GameBehaviour {
+        self.behaviour
     }
 }
 
