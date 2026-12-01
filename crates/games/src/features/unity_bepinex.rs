@@ -3,6 +3,8 @@
 
 use marduk_core::targets::RelativePath;
 
+use crate::features::layout::LayoutError;
+
 pub type Revision = [u8; 32];
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -380,6 +382,55 @@ pub fn classify_members(game: Game, members: &[RelativePath]) -> Vec<ClassifiedM
         .enumerate()
         .map(|(member, path)| classify_one(policy.as_ref(), path.as_str(), member))
         .collect()
+}
+
+/// The explicit plugin-subtree route. It acts only when every member is a
+/// loose `plugins/<subtree>`, an authored `BepInEx/plugins/<subtree>`, or
+/// top-level metadata. Other packages keep the complete generic result.
+pub(crate) fn route_explicit_plugins(
+    entries: &[RelativePath],
+) -> Result<Vec<(usize, RelativePath)>, LayoutError> {
+    let mut has_loose = false;
+    for entry in entries {
+        let spelling = entry.as_str();
+        let Some((first, rest)) = spelling.split_once('/') else {
+            if is_metadata(spelling) {
+                continue;
+            }
+            return Ok(Vec::new());
+        };
+        if same_ascii(first, "plugins") && !rest.is_empty() {
+            has_loose = true;
+            continue;
+        }
+        if same_ascii(first, "BepInEx")
+            && let Some((lane, tail)) = rest.split_once('/')
+            && same_ascii(lane, "plugins")
+            && !tail.is_empty()
+        {
+            continue;
+        }
+        return Ok(Vec::new());
+    }
+    if !has_loose {
+        return Ok(Vec::new());
+    }
+
+    let mut updates = Vec::new();
+    for (source, entry) in entries.iter().enumerate() {
+        let spelling = entry.as_str();
+        let Some((first, _)) = spelling.split_once('/') else {
+            continue;
+        };
+        if !same_ascii(first, "plugins") {
+            continue;
+        }
+        let destination = classify_one(None, spelling, source)
+            .destination
+            .ok_or(LayoutError::InvalidPath)?;
+        updates.push((source, destination));
+    }
+    Ok(updates)
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

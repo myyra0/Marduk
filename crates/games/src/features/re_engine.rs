@@ -4,7 +4,14 @@ use std::path::{Path, PathBuf};
 
 use marduk_core::targets::RelativePath;
 
-use crate::features::import_layout::RE_LUA_RULE;
+use crate::features::import_layout::RootSuffix;
+
+/// The reviewed REFramework autorun route, shared by the classifier.
+pub(crate) const LUA_RULE: RootSuffix = RootSuffix {
+    suffix: ".lua",
+    directory: "reframework/autorun",
+    lowercase: true,
+};
 
 /// REFramework keeps its persistent settings in a fixed file name, independent
 /// of the title.
@@ -183,7 +190,7 @@ pub fn classify_member(
         ("dinput8.dll".to_owned(), MemberRole::Proxy)
     } else if root_level
         && policy.loose_lua
-        && let Some(destination) = RE_LUA_RULE.target_name(first)
+        && let Some(destination) = LUA_RULE.target_name(first)
     {
         (destination, MemberRole::Framework)
     } else if root_level && ends_with_ascii(first, ".patch_metadata.json") {

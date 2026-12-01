@@ -68,12 +68,14 @@ support and there is no `deploy` override.
 - `settings`: `{"kind":"none"}`, `{"kind":"ini","directory":"Daffy","names":["Daffy.ini"]}`
   under Documents/My Games, `{"kind":"in_root","names":["Daffy.ini"]}`, or
   `{"kind":"config_file"}` for OpenMW, whose preset supplies `openmw.cfg`.
-- `import_layout`: a layout token, only in a bundled document. `reframework_lua`
-  requires the `re-engine@1` preset and an effective `install` data root. An
-  archive-root `.lua` script is routed to `reframework/autorun/<stem>.lua`, with
-  the suffix rewritten to lowercase and the stem spelling preserved. Unknown
-  tokens, other presets and other data roots are refused. User documents may
-  not declare it; omission keeps the generic layout.
+- `import_layout`: a rule object, only in a bundled document. The data rule is
+  `{"rule":"root_suffix","suffix":".lua","directory":"reframework/autorun","lowercase":true}`:
+  an archive-root `.lua` script is routed to `reframework/autorun/<stem>.lua`,
+  the stem keeps its spelling, and `lowercase` rewrites the suffix. The suffix
+  must be dot-prefixed ASCII; the directory must be relative and portable.
+  `{"transform":"bepinex_plugins"}` selects a registered code-backed transform.
+  Unknown rules, transforms, fields and mixed forms are refused; user documents
+  may not declare it. Omission keeps the generic layout.
 - `archives`: `none`, `bsa`, `ba2_only`, or `bsa_ba2`.
 - `markers`: `[{ "root":"install", "any_of":["bin/game.exe"] }]`.
   Each group requires one matching file relative to `install` or `data`.

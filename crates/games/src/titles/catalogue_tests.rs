@@ -414,7 +414,12 @@ fn re_import_document() -> Value {
     let mut document = fixture("re-engine@1");
     document["id"] = json!("daffy_re");
     document["exe"] = json!("ReFixture.exe");
-    document["import_layout"] = json!("reframework_lua");
+    document["import_layout"] = json!({
+        "rule": "root_suffix",
+        "suffix": ".lua",
+        "directory": "reframework/autorun",
+        "lowercase": true
+    });
     document
 }
 
@@ -447,6 +452,27 @@ fn import_layout_resolves_re_from_bundled_json() {
             ]
         )
     );
+}
+
+#[test]
+fn root_suffix_reads_its_values_from_the_document() {
+    let mut document = fixture("plain-files@1");
+    document["id"] = json!("daffy_rule");
+    document["import_layout"] = json!({
+        "rule": "root_suffix",
+        "suffix": ".cfg",
+        "directory": "config",
+        "lowercase": false
+    });
+    let title = accepted(&document);
+    let entries = [RelativePath::parse("Settings.CFG").unwrap()];
+    let mapped = title.map_import_layout(&entries, None).unwrap();
+    let targets: Vec<&str> = mapped
+        .files
+        .iter()
+        .map(|file| file.target.as_str())
+        .collect();
+    assert_eq!(targets, ["config/Settings.CFG"]);
 }
 
 #[test]
@@ -531,33 +557,90 @@ fn lua_routing_refuses_conflicting_claims() {
 
 #[test]
 fn import_layout_refuses_bad_declarations() {
-    for (field, value) in [
-        ("preset", json!("plain-files@1")),
-        ("data", json!("Assets")),
-        ("import_layout", Value::Null),
-        ("import_layout", json!(true)),
-        ("import_layout", json!(false)),
-        ("import_layout", json!(1)),
-        ("import_layout", json!({"kind":"reframework_lua"})),
-        ("import_layout", json!("unknown_layout")),
-        ("import_layout", json!("Reframework_lua")),
-    ] {
-        let mut document = re_import_document();
-        document[field] = value;
-        assert_refused("daffy_re.json", &document, "import_layout");
-    }
-
     for value in [
+        Value::Null,
         json!(true),
         json!(false),
-        Value::Null,
-        json!("true"),
         json!(1),
+        json!("reframework_lua"),
+        json!([]),
+        json!({"kind":"reframework_lua"}),
+        json!({}),
+        json!({
+            "rule": "unknown_rule", "suffix": ".lua",
+            "directory": "reframework/autorun", "lowercase": true
+        }),
+        json!({"transform": "unknown_transform"}),
+        json!({
+            "rule": "root_suffix", "suffix": ".lua",
+            "directory": "reframework/autorun", "lowercase": true,
+            "transform": "bepinex_plugins"
+        }),
+        json!({"rule": "root_suffix", "directory": "reframework/autorun", "lowercase": true}),
+        json!({"rule": "root_suffix", "suffix": ".lua", "lowercase": true}),
+        json!({"rule": "root_suffix", "suffix": ".lua", "directory": "reframework/autorun"}),
+        json!({"rule": "root_suffix", "suffix": "", "directory": "reframework/autorun", "lowercase": true}),
+        json!({"rule": "root_suffix", "suffix": "lua", "directory": "reframework/autorun", "lowercase": true}),
+        json!({"rule": "root_suffix", "suffix": ".luä", "directory": "reframework/autorun", "lowercase": true}),
+        json!({"rule": "root_suffix", "suffix": ".lua", "directory": "/reframework/autorun", "lowercase": true}),
+        json!({"rule": "root_suffix", "suffix": ".lua", "directory": "../reframework", "lowercase": true}),
+        json!({"rule": "root_suffix", "suffix": ".lua", "directory": "reframework/../autorun", "lowercase": true}),
+        json!({"rule": "root_suffix", "suffix": ".lua", "directory": "reframework/autorun", "lowercase": "true"}),
+        json!({"rule": "root_suffix", "suffix": ".lua", "directory": "reframework/autorun", "lowercase": 1}),
+        json!({"rule": "root_suffix", "suffix": ".lua", "directory": "reframework/autorun", "lowercase": null}),
     ] {
-        let mut document = fixture("re-engine@1");
-        document["loose_lua"] = value;
-        assert_refused("daffy.json", &document, "loose_lua");
+        let mut document = re_import_document();
+        document["import_layout"] = value;
+        assert_refused("daffy_re.json", &document, "import_layout");
     }
+}
+
+#[test]
+fn named_transform_resolves_from_bundled_json() {
+    let mut document = fixture("unity-bepinex@1");
+    document["id"] = json!("daffy_unity");
+    document["exe"] = json!("UnityFixture.exe");
+    document["import_layout"] = json!({"transform": "bepinex_plugins"});
+    let title = accepted(&document);
+    assert_eq!(
+        routed(&title, &["Plugins/Fixture/Example.dll"]),
+        (
+            "family_layout".to_owned(),
+            vec!["BepInEx/plugins/Fixture/Example.dll".to_owned()]
+        )
+    );
+}
+
+#[test]
+fn every_bundled_re_engine_row_carries_a_data_rule() {
+    let mut rows = 0;
+    for (filename, json) in CATALOGUE_SOURCES {
+        let document: Value = serde_json::from_str(json).unwrap();
+        if document["preset"] != json!("re-engine@1") {
+            continue;
+        }
+        rows += 1;
+        let layout = &document["import_layout"];
+        assert_eq!(layout["rule"], json!("root_suffix"), "{filename}");
+        assert_eq!(layout["suffix"], json!(".lua"), "{filename}");
+        assert_eq!(
+            layout["directory"],
+            json!("reframework/autorun"),
+            "{filename}"
+        );
+        assert_eq!(layout["lowercase"], json!(true), "{filename}");
+        let key = document["id"].as_str().unwrap();
+        let title = crate::titles::title(key).unwrap();
+        assert_eq!(
+            routed(title, &["Start.LuA"]),
+            (
+                "reframework_lua".to_owned(),
+                vec!["reframework/autorun/Start.lua".to_owned()]
+            ),
+            "{key}"
+        );
+    }
+    assert_eq!(rows, 12);
 }
 
 #[test]

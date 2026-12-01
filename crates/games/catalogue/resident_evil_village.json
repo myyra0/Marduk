@@ -5,5 +5,10 @@
   "folder": "Resident Evil Village BIOHAZARD VILLAGE",
   "exe": "re8.exe",
   "steam": 1196590,
-  "import_layout": "reframework_lua"
+  "import_layout": {
+    "rule": "root_suffix",
+    "suffix": ".lua",
+    "directory": "reframework/autorun",
+    "lowercase": true
+  }
 }

@@ -1,8 +1,8 @@
-//! Static import policy registrations.
+//! Import policies carried by bundled catalogue data.
 //!
-//! A bundled title selects at most one registration. A data rule is compiled
-//! data, not a JSON language: the archive-root basename suffix and its
-//! Data-relative destination directory are fixed here.
+//! A data rule is values only. A code-backed family registers one named
+//! transform: a function plus the preset and Data root it admits. Neither form
+//! is selected by a title or family key.
 
 use std::collections::HashSet;
 
@@ -12,55 +12,106 @@ use crate::features::layout::{LayoutError, LayoutMapping, MappedLayout};
 use crate::title::TitleSource;
 use crate::titles::Preset;
 
-/// One archive-root basename rule.
+/// One archive-root basename rule with values interned from the catalogue.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct RootSuffix {
-    pub suffix: &'static str,
-    pub directory: &'static str,
-    pub canonicalize_suffix: bool,
+    pub(crate) suffix: &'static str,
+    pub(crate) directory: &'static str,
+    pub(crate) lowercase: bool,
 }
 
 impl RootSuffix {
     /// The destination for an archive-root file with this suffix, or `None`
     /// when the spelling does not match. Matching is ASCII-insensitive; the
     /// stem keeps its spelling, and the configured suffix is written only when
-    /// canonicalization is selected.
+    /// lowercase canonicalization is selected.
     pub(crate) fn target_name(&self, basename: &str) -> Option<String> {
         let split = basename.len().checked_sub(self.suffix.len())?;
         let tail = basename.get(split..)?;
         if !tail.eq_ignore_ascii_case(self.suffix) {
             return None;
         }
-        let name = if self.canonicalize_suffix {
-            format!("{}{}", &basename[..split], self.suffix)
+        let name = if self.lowercase {
+            format!("{}{}", &basename[..split], self.suffix.to_ascii_lowercase())
         } else {
             basename.to_owned()
         };
         Some(format!("{}/{}", self.directory, name))
     }
+
+    fn retarget(
+        &self,
+        entries: &[RelativePath],
+    ) -> Result<Vec<(usize, RelativePath)>, LayoutError> {
+        let mut updates = Vec::new();
+        for (source, entry) in entries.iter().enumerate() {
+            let Some(name) = single_component(entry) else {
+                continue;
+            };
+            let Some(destination) = self.target_name(name) else {
+                continue;
+            };
+            updates.push((
+                source,
+                RelativePath::parse(&destination).map_err(|_| LayoutError::InvalidPath)?,
+            ));
+        }
+        Ok(updates)
+    }
 }
 
-/// The operation form a registration applies after the generic layout.
+/// The owned form a document declares before its strings are interned.
+#[derive(Clone, Debug)]
+pub(crate) enum ImportLayoutSpec {
+    RootSuffix {
+        suffix: String,
+        directory: String,
+        lowercase: bool,
+    },
+    Named(&'static NamedTransform),
+}
+
+/// Validate a data rule's values. The object form is data, not a language: the
+/// rule name is fixed and every target value is checked here.
+pub(crate) fn root_suffix_spec(
+    suffix: &str,
+    directory: &str,
+    lowercase: bool,
+) -> Result<ImportLayoutSpec, String> {
+    if !suffix.starts_with('.') || suffix.len() <= 1 || !suffix.is_ascii() {
+        return Err("import_layout: `suffix` must be a dot-prefixed ASCII suffix".into());
+    }
+    if RelativePath::parse(directory).is_err() {
+        return Err("import_layout: `directory` must be a relative portable path".into());
+    }
+    Ok(ImportLayoutSpec::RootSuffix {
+        suffix: suffix.to_owned(),
+        directory: directory.to_owned(),
+        lowercase,
+    })
+}
+
+/// Indexed destination changes produced by a named transform.
+pub(crate) type Retarget = fn(&[RelativePath]) -> Result<Vec<(usize, RelativePath)>, LayoutError>;
+
+/// A code-backed transform registered by its family module.
 #[derive(Clone, Copy, Debug)]
-pub(crate) enum Transform {
-    RootSuffix(&'static [RootSuffix]),
+pub(crate) struct NamedTransform {
+    pub(crate) token: &'static str,
+    pub(crate) preset: Preset,
+    pub(crate) required_data: &'static str,
+    pub(crate) label: LayoutMapping,
+    pub(crate) retarget: Retarget,
 }
 
-/// A family-wide import policy declared by bundled catalogue data. It never
-/// adds authority beyond the declared route.
+/// A frozen import policy on one title.
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct ImportLayoutPolicy {
-    /// The catalogue spelling that selects this registration.
-    pub token: &'static str,
-    /// The one preset whose definitions this policy admits.
-    pub preset: Preset,
-    /// The effective Data root the definition must declare.
-    pub required_data: &'static str,
-    pub label: LayoutMapping,
-    pub transform: Transform,
+pub(crate) enum ImportLayout {
+    RootSuffix(RootSuffix),
+    Named(&'static NamedTransform),
 }
 
-impl ImportLayoutPolicy {
+impl ImportLayout {
     /// Retarget admitted entries after a generic layout. Only destination
     /// indexes change: entries are neither filtered, reordered nor read.
     pub(crate) fn apply(
@@ -71,29 +122,25 @@ impl ImportLayoutPolicy {
         if layout.mapping != LayoutMapping::None {
             return Ok(layout);
         }
+        let (label, updates) = match self {
+            Self::RootSuffix(rule) => (LayoutMapping::ReframeworkLua, rule.retarget(entries)?),
+            Self::Named(transform) => (transform.label, (transform.retarget)(entries)?),
+        };
+
         let mut changed = false;
-        match self.transform {
-            Transform::RootSuffix(rules) => {
-                for (source, entry) in entries.iter().enumerate() {
-                    let Some(name) = single_component(entry) else {
-                        continue;
-                    };
-                    let Some(destination) = rules.iter().find_map(|rule| rule.target_name(name))
-                    else {
-                        continue;
-                    };
-                    let target =
-                        RelativePath::parse(&destination).map_err(|_| LayoutError::InvalidPath)?;
-                    let file = layout
-                        .files
-                        .iter_mut()
-                        .find(|file| file.source == source)
-                        .ok_or(LayoutError::InvalidPath)?;
-                    if file.target != target {
-                        file.target = target;
-                        changed = true;
-                    }
-                }
+        let mut seen = HashSet::with_capacity(updates.len());
+        for (source, target) in updates {
+            if !seen.insert(source) {
+                return Err(LayoutError::InvalidPath);
+            }
+            let file = layout
+                .files
+                .iter_mut()
+                .find(|file| file.source == source)
+                .ok_or(LayoutError::InvalidPath)?;
+            if file.target != target {
+                file.target = target;
+                changed = true;
             }
         }
         if !changed {
@@ -118,7 +165,7 @@ impl ImportLayoutPolicy {
                 .map(|file| (file.source, file.target.as_str(), false)),
         )
         .map_err(|_| LayoutError::InvalidPath)?;
-        layout.mapping = self.label;
+        layout.mapping = label;
         Ok(layout)
     }
 }
@@ -129,61 +176,56 @@ fn single_component(path: &RelativePath) -> Option<&str> {
     components.next().is_none().then_some(only)
 }
 
-/// The reviewed REFramework autorun rule, shared by the import registration and
-/// the RE classifier. The routed file keeps its stem and takes the canonical
-/// route suffix spelling.
-pub(crate) const RE_LUA_RULE: RootSuffix = RootSuffix {
-    suffix: ".lua",
-    directory: "reframework/autorun",
-    canonicalize_suffix: true,
-};
-
-const RE_LUA_RULES: &[RootSuffix] = &[RE_LUA_RULE];
-
-pub(crate) static RE_ENGINE_LUA: ImportLayoutPolicy = ImportLayoutPolicy {
-    token: "reframework_lua",
-    preset: Preset::ReEngine,
+const BEPINEX_PLUGINS: NamedTransform = NamedTransform {
+    token: "bepinex_plugins",
+    preset: Preset::UnityBepInEx,
     required_data: "install",
-    label: LayoutMapping::ReframeworkLua,
-    transform: Transform::RootSuffix(RE_LUA_RULES),
+    label: LayoutMapping::FamilyLayout,
+    retarget: crate::features::unity_bepinex::route_explicit_plugins,
 };
 
-/// Every registration a bundled document may select.
-pub(crate) static REGISTRATIONS: &[ImportLayoutPolicy] = &[RE_ENGINE_LUA];
+/// Every named transform a bundled document may select.
+pub(crate) static TRANSFORMS: &[NamedTransform] = &[BEPINEX_PLUGINS];
 
-/// Select a registration for one bundled definition. The token must match
+/// Select a named transform for one bundled definition. The token must match
 /// exactly, and the definition's preset and effective Data root must equal the
 /// registration's own declaration: the token alone grants nothing.
-pub(crate) fn resolve(
+pub(crate) fn resolve_transform(
     token: &str,
     source: TitleSource,
     preset: Preset,
     effective_data: &str,
-) -> Result<&'static ImportLayoutPolicy, String> {
-    let registration = REGISTRATIONS
+) -> Result<&'static NamedTransform, String> {
+    let transform = TRANSFORMS
         .iter()
-        .find(|registration| registration.token == token)
-        .ok_or_else(|| format!("import_layout: unknown layout `{token}`"))?;
+        .find(|transform| transform.token == token)
+        .ok_or_else(|| format!("import_layout: unknown transform `{token}`"))?;
     if source != TitleSource::Builtin {
         return Err("import_layout: bundled titles only".into());
     }
-    if registration.preset != preset {
+    if transform.preset != preset {
         return Err(format!(
             "import_layout: `{token}` does not admit this preset"
         ));
     }
-    if registration.required_data != effective_data {
+    if transform.required_data != effective_data {
         return Err(format!(
             "import_layout: `{token}` requires a `{}` data root",
-            registration.required_data
+            transform.required_data
         ));
     }
-    Ok(registration)
+    Ok(transform)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const TEST_RULE: RootSuffix = RootSuffix {
+        suffix: ".lua",
+        directory: "reframework/autorun",
+        lowercase: true,
+    };
 
     fn mapped(entries: &[&str]) -> Result<MappedLayout, LayoutError> {
         let entries: Vec<RelativePath> = entries
@@ -191,7 +233,7 @@ mod tests {
             .map(|entry| RelativePath::parse(entry).unwrap())
             .collect();
         let layout = crate::features::layout::map_layout(&entries)?;
-        RE_ENGINE_LUA.apply(&entries, layout)
+        ImportLayout::RootSuffix(TEST_RULE).apply(&entries, layout)
     }
 
     #[test]
@@ -203,46 +245,21 @@ mod tests {
     }
 
     #[test]
-    fn registrations_are_well_formed() {
+    fn transforms_are_well_formed() {
         let mut tokens = HashSet::new();
-        for registration in REGISTRATIONS {
-            assert!(!registration.token.is_empty(), "empty token");
+        for transform in TRANSFORMS {
+            assert!(!transform.token.is_empty(), "empty token");
             assert!(
-                tokens.insert(registration.token.to_ascii_lowercase()),
+                tokens.insert(transform.token.to_ascii_lowercase()),
                 "case-folded token overlap: {}",
-                registration.token
+                transform.token
             );
             assert!(
-                !registration.required_data.is_empty()
-                    && RelativePath::parse(registration.required_data).is_ok(),
+                !transform.required_data.is_empty()
+                    && RelativePath::parse(transform.required_data).is_ok(),
                 "unparseable data root: {}",
-                registration.required_data
+                transform.required_data
             );
-            let Transform::RootSuffix(rules) = registration.transform;
-            let mut suffixes = HashSet::new();
-            let mut directories = HashSet::new();
-            for rule in rules {
-                assert!(
-                    rule.suffix.starts_with('.') && rule.suffix.len() > 1 && rule.suffix.is_ascii(),
-                    "invalid suffix: {}",
-                    rule.suffix
-                );
-                assert!(
-                    suffixes.insert(rule.suffix.to_ascii_lowercase()),
-                    "case-folded suffix overlap: {}",
-                    rule.suffix
-                );
-                assert!(
-                    RelativePath::parse(rule.directory).is_ok(),
-                    "unparseable directory: {}",
-                    rule.directory
-                );
-                assert!(
-                    directories.insert(rule.directory.to_ascii_lowercase()),
-                    "case-folded directory overlap: {}",
-                    rule.directory
-                );
-            }
         }
     }
 }

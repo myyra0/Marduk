@@ -5,7 +5,7 @@ use marduk_core::targets::RelativePath;
 use serde::{Deserialize, Serialize};
 
 use crate::features::bethesda::{OrderSource, PluginText};
-use crate::features::import_layout::ImportLayoutPolicy;
+use crate::features::import_layout::ImportLayout;
 use crate::features::layout::{self, LayoutError, MappedLayout};
 use crate::saves::SaveRoot;
 
@@ -192,7 +192,7 @@ pub struct Title {
     pub(crate) archives: ArchiveCapability,
     pub(crate) tools: &'static [ToolKind],
     pub(crate) installers: &'static [InstallerKind],
-    pub(crate) import_layout: Option<&'static ImportLayoutPolicy>,
+    pub(crate) import_layout: Option<ImportLayout>,
 }
 
 impl Title {

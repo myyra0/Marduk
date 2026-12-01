@@ -5,5 +5,10 @@
   "folder": "RESIDENT EVIL 4  BIOHAZARD RE4",
   "exe": "re4.exe",
   "steam": 2050650,
-  "import_layout": "reframework_lua"
+  "import_layout": {
+    "rule": "root_suffix",
+    "suffix": ".lua",
+    "directory": "reframework/autorun",
+    "lowercase": true
+  }
 }

@@ -5,5 +5,10 @@
   "folder": "Devil May Cry 5",
   "exe": "DevilMayCry5.exe",
   "steam": 601150,
-  "import_layout": "reframework_lua"
+  "import_layout": {
+    "rule": "root_suffix",
+    "suffix": ".lua",
+    "directory": "reframework/autorun",
+    "lowercase": true
+  }
 }

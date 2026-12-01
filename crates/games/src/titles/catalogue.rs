@@ -14,12 +14,13 @@ use marduk_core::{
     targets::RelativePath,
 };
 use serde::Deserialize;
+use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use crate::{
     features::{
         bethesda::{OrderSource, PluginText},
-        import_layout::{self, ImportLayoutPolicy},
+        import_layout::{self, ImportLayout, ImportLayoutSpec, RootSuffix},
         openmw,
     },
     saves::{BUNDLED_SAVE_PATH_DATA, SaveRoot, valid_extension},
@@ -48,14 +49,16 @@ struct Document {
     settings: Option<Settings>,
     archives: Option<Archives>,
     markers: Option<Vec<Marker>>,
-    #[serde(default, deserialize_with = "optional_string")]
-    import_layout: Option<String>,
+    #[serde(default, deserialize_with = "import_layout_value")]
+    import_layout: Option<Value>,
 }
 
-/// A present value must be a string. `Option` alone would read `null` as an
+/// A present value must be an object. `Option` alone would read `null` as an
 /// omission, which would silently accept a malformed declaration.
-fn optional_string<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Option<String>, D::Error> {
-    String::deserialize(input)
+fn import_layout_value<'de, D: serde::Deserializer<'de>>(
+    input: D,
+) -> Result<Option<Value>, D::Error> {
+    Value::deserialize(input)
         .map(Some)
         .map_err(|error| serde::de::Error::custom(format!("import_layout: {error}")))
 }
@@ -368,7 +371,7 @@ fn parse(
     filename: &str,
     json: &str,
     source: TitleSource,
-) -> Result<(Document, Option<&'static ImportLayoutPolicy>), String> {
+) -> Result<(Document, Option<ImportLayoutSpec>), String> {
     if json.len() > MAX_DOCUMENT_BYTES {
         return Err(format!(
             "{filename}: document exceeds {MAX_DOCUMENT_BYTES} bytes"
@@ -387,7 +390,7 @@ impl Document {
         &self,
         filename: &str,
         source: TitleSource,
-    ) -> Result<Option<&'static ImportLayoutPolicy>, String> {
+    ) -> Result<Option<ImportLayoutSpec>, String> {
         if !self
             .id
             .bytes()
@@ -464,18 +467,79 @@ impl Document {
         }
         let import_layout = self
             .import_layout
-            .as_deref()
-            .map(|token| {
-                import_layout::resolve(
-                    token,
-                    source,
-                    self.preset,
-                    self.data.as_deref().unwrap_or_else(|| self.preset.data()),
-                )
-            })
+            .as_ref()
+            .map(|value| self.validate_import_layout(value, source))
             .transpose()?;
         self.validate_saves(source)?;
         Ok(import_layout)
+    }
+
+    fn validate_import_layout(
+        &self,
+        value: &Value,
+        source: TitleSource,
+    ) -> Result<ImportLayoutSpec, String> {
+        if source != TitleSource::Builtin {
+            return Err("import_layout: bundled titles only".into());
+        }
+        let object = value
+            .as_object()
+            .ok_or_else(|| "import_layout: expected an object".to_string())?;
+        let has_rule = object.contains_key("rule");
+        let has_transform = object.contains_key("transform");
+        match (has_rule, has_transform) {
+            (true, true) => {
+                return Err("import_layout: declare either `rule` or `transform`, not both".into());
+            }
+            (false, false) => {
+                return Err("import_layout: expected `rule` or `transform`".into());
+            }
+            _ => {}
+        }
+
+        if has_rule {
+            let unknown = object
+                .keys()
+                .find(|key| !matches!(key.as_str(), "rule" | "suffix" | "directory" | "lowercase"));
+            if let Some(unknown) = unknown {
+                return Err(format!("import_layout: unknown field `{unknown}`"));
+            }
+            let rule = object
+                .get("rule")
+                .and_then(Value::as_str)
+                .ok_or_else(|| "import_layout: `rule` must be a string".to_string())?;
+            if rule != "root_suffix" {
+                return Err(format!("import_layout: unknown layout rule `{rule}`"));
+            }
+            let suffix = object
+                .get("suffix")
+                .and_then(Value::as_str)
+                .ok_or_else(|| "import_layout: `suffix` must be a string".to_string())?;
+            let directory = object
+                .get("directory")
+                .and_then(Value::as_str)
+                .ok_or_else(|| "import_layout: `directory` must be a string".to_string())?;
+            let lowercase = object
+                .get("lowercase")
+                .and_then(Value::as_bool)
+                .ok_or_else(|| "import_layout: `lowercase` must be a boolean".to_string())?;
+            return import_layout::root_suffix_spec(suffix, directory, lowercase);
+        }
+
+        if object.len() != 1 {
+            return Err("import_layout: a transform accepts no other fields".into());
+        }
+        let token = object
+            .get("transform")
+            .and_then(Value::as_str)
+            .ok_or_else(|| "import_layout: `transform` must be a string".to_string())?;
+        import_layout::resolve_transform(
+            token,
+            source,
+            self.preset,
+            self.data.as_deref().unwrap_or_else(|| self.preset.data()),
+        )
+        .map(ImportLayoutSpec::Named)
     }
 
     fn validate_saves(&self, source: TitleSource) -> Result<(), String> {
@@ -524,7 +588,7 @@ impl Document {
         &self,
         source: TitleSource,
         interner: &mut Interner,
-        import_layout: Option<&'static ImportLayoutPolicy>,
+        import_layout: Option<ImportLayoutSpec>,
     ) -> Title {
         let exe = self.exe.as_deref().map(|exe| interner.intern(exe));
         let launch = match &self.launch {
@@ -585,6 +649,18 @@ impl Document {
                 exe.expect("validated marker"),
             ]))]),
         };
+        let import_layout = import_layout.map(|spec| match spec {
+            ImportLayoutSpec::RootSuffix {
+                suffix,
+                directory,
+                lowercase,
+            } => ImportLayout::RootSuffix(RootSuffix {
+                suffix: interner.intern(&suffix),
+                directory: interner.intern(&directory),
+                lowercase,
+            }),
+            ImportLayoutSpec::Named(transform) => ImportLayout::Named(transform),
+        });
         let stores = self.stores(source);
         let key = interner.intern(&self.id);
         let (tools, installers): (&[_], &[_]) = match (source, key) {

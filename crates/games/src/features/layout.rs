@@ -27,6 +27,8 @@ pub enum LayoutMapping {
     WrapperData,
     /// An archive-root Lua script retargeted by a declared family policy.
     ReframeworkLua,
+    /// A layout retargeted by a registered code-backed transform.
+    FamilyLayout,
 }
 
 impl LayoutMapping {
@@ -37,6 +39,7 @@ impl LayoutMapping {
             Self::Wrapper => "wrapper",
             Self::WrapperData => "wrapper_data",
             Self::ReframeworkLua => "reframework_lua",
+            Self::FamilyLayout => "family_layout",
         }
     }
 }

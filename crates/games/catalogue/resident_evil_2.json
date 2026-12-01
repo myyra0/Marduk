@@ -5,5 +5,10 @@
   "folder": "RESIDENT EVIL 2  BIOHAZARD RE2",
   "exe": "re2.exe",
   "steam": 883710,
-  "import_layout": "reframework_lua"
+  "import_layout": {
+    "rule": "root_suffix",
+    "suffix": ".lua",
+    "directory": "reframework/autorun",
+    "lowercase": true
+  }
 }
