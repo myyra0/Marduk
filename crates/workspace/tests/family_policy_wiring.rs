@@ -194,6 +194,34 @@ fn declared_lua_policy_changes_prepared_targets() {
         (WILDS, LUA_MAPPING, AUTORUN),
         (PRAGMATA, LUA_MAPPING, AUTORUN),
         (REQUIEM, LUA_MAPPING, AUTORUN),
+        (
+            ("devil_may_cry_5", 601150, "DevilMayCry5.exe"),
+            LUA_MAPPING,
+            AUTORUN,
+        ),
+        (
+            ("dragons_dogma_2", 2054970, "DD2.exe"),
+            LUA_MAPPING,
+            AUTORUN,
+        ),
+        (("resident_evil_2", 883710, "re2.exe"), LUA_MAPPING, AUTORUN),
+        (("resident_evil_3", 952060, "re3.exe"), LUA_MAPPING, AUTORUN),
+        (
+            ("resident_evil_4", 2050650, "re4.exe"),
+            LUA_MAPPING,
+            AUTORUN,
+        ),
+        (("resident_evil_7", 418370, "re7.exe"), LUA_MAPPING, AUTORUN),
+        (
+            ("resident_evil_village", 1196590, "re8.exe"),
+            LUA_MAPPING,
+            AUTORUN,
+        ),
+        (
+            ("street_fighter_6", 1364780, "StreetFighter6.exe"),
+            LUA_MAPPING,
+            AUTORUN,
+        ),
     ] {
         let mut fixture = Fixture::new(title);
         let before = fixture.setup["profile"].clone();
@@ -206,7 +234,7 @@ fn declared_lua_policy_changes_prepared_targets() {
 
         let actual = prepared_layout(&prepared);
         let expected = layout(mapping, &[target, README]);
-        // Report all five layouts, but publish only a Prepared that matches review.
+        // Report all 13 layouts, but publish only a Prepared that matches review.
         if actual == expected {
             let applied = fixture.apply(&prepared);
             assert_eq!(applied["members"].as_array().unwrap().len(), 1);

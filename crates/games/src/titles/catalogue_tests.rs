@@ -37,6 +37,38 @@ fn bundled_re_engine_definition_pins_stay_stable() {
             "resident_evil_requiem",
             "7436227345df74b6ffbac22109b8d01089929349121325f8d67481b47a6da13e",
         ),
+        (
+            "devil_may_cry_5",
+            "0a5060dd52a82f792a34b82fbea0f4b7f86cf719569036db7635b596f21ec6f9",
+        ),
+        (
+            "dragons_dogma_2",
+            "3e4a9cf66f0c5a8921b0e853afa4cca36c5bcb30e68061fef03eb0a284c3b8eb",
+        ),
+        (
+            "resident_evil_2",
+            "2b443a88014c6a3779755703e6b956a367256742dd415da8da942bfb0f9f1a3c",
+        ),
+        (
+            "resident_evil_3",
+            "f38e0e2f67809736b8f995427e209c4538c2ce4738aa1695561642fe961dd56a",
+        ),
+        (
+            "resident_evil_4",
+            "2048c2b802f154e26319e843c6dce13c85ec2c646ebd96c878676d8742a0d031",
+        ),
+        (
+            "resident_evil_7",
+            "5356e83961b0fabafabe54cad5cb7ed125cf7e6902e6fd05d4447f67a5cc4bcc",
+        ),
+        (
+            "resident_evil_village",
+            "af9098f2acd3db0ab72aca29525d8e089ffac994fef3cd4281dfb10b6d1535fb",
+        ),
+        (
+            "street_fighter_6",
+            "d7b0dc5841b48703b84407acab79801c7b3e6ace4f9902f23ed5fc3f17a9023d",
+        ),
     ] {
         let digest = crate::bundled_definition_digest(key)
             .unwrap_or_else(|| panic!("{key}: no bundled definition"));
