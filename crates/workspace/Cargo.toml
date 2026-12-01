@@ -13,6 +13,7 @@ marduk-platform = { path = "../platform" }
 marduk-storage = { path = "../storage" }
 quick-xml = "=0.42.0"
 serde = { version = "=1.0.229", features = ["derive"] }
+schemars = { version = "=1.2.3", default-features = false, features = ["derive"] }
 sha2 = { version = "=0.11.1", default-features = false }
 serde_json = "=1.0.154"
 # Image preview decoding: only the frozen PNG/JPEG/DDS family. MIT OR

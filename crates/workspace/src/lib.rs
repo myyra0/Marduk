@@ -219,7 +219,7 @@ fn catalogue_issue(message: &str) -> CatalogueIssue {
 /// `physical` is the mode `deploy_preview` accepts for Deploy/Restore;
 /// `managed` is the route managed Play/tool uses. A missing entry is an
 /// explained absence, never a substitute: Copy is not a mode on any platform.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ModeMatrix {
     #[serde(skip_serializing_if = "Option::is_none")]

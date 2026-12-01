@@ -4,6 +4,7 @@
 //! and every response DTO clients decode live here. Handlers, engine state and
 //! the request argument shapes stay in the crate root.
 
+use schemars::JsonSchema;
 use serde::ser::SerializeMap;
 use serde::{Deserialize, Serialize, Serializer};
 use serde_json::Value;
@@ -16,7 +17,7 @@ use marduk_games::title::{
 };
 
 /// Request operation names. These are internal wire names, not CLI verbs.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Op {
     Setup,
@@ -146,7 +147,7 @@ impl<T> Envelope<T> {
 }
 
 /// Stable client error codes. The strings are part of the client contract.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, JsonSchema)]
 pub enum Code {
     InvalidRequest,
     InvalidName,
@@ -244,7 +245,7 @@ impl Serialize for Code {
 }
 
 /// The only detail shapes the client contract permits.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(untagged)]
 pub enum Detail {
     Index { index: usize },
@@ -253,7 +254,7 @@ pub enum Detail {
     Reason { reason: ReasonDto },
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub enum LimitKindDto {
     ArchiveBytes,
     DirectoryBytes,
@@ -267,7 +268,7 @@ pub enum LimitKindDto {
     PreviewBytes,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub enum ReasonDto {
     MissingParent,
     AmbiguousName,
@@ -278,7 +279,7 @@ pub enum ReasonDto {
     Configuration,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct WireError {
     pub code: Code,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -318,7 +319,7 @@ impl WireError {
 
 pub type Blocker = WireError;
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct Member {
     pub id: String,
@@ -327,7 +328,7 @@ pub struct Member {
     pub display_name: String,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct Snapshot {
     pub id: String,
@@ -335,7 +336,7 @@ pub struct Snapshot {
     pub members: Vec<Member>,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 pub struct Availability {
     pub available: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -344,7 +345,7 @@ pub struct Availability {
 
 /// One user catalogue file the reader refused. Only the file name is carried,
 /// never the directory that contains it.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct CatalogueIssue {
     pub file: String,
@@ -352,11 +353,12 @@ pub struct CatalogueIssue {
 }
 
 /// A catalogue entry, not an observation of an installation.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct GameCapabilities {
     pub key: String,
     pub display_name: String,
+    #[schemars(schema_with = "game_catalog_source_schema")]
     pub source: GameCatalogSource,
     pub deploy: GameDeployKind,
     pub launch: GameLaunchKind,
@@ -367,7 +369,20 @@ pub struct GameCapabilities {
     pub availability: GameCatalogAvailability,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// `TitleSource` belongs to the game catalogue and carries no schema derive, so
+/// its wire tokens come from the variants' own serialization rather than a
+/// second spelling of the enum.
+fn game_catalog_source_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+    let tokens: Vec<Value> = [GameCatalogSource::Builtin, GameCatalogSource::User]
+        .into_iter()
+        .map(|source| serde_json::to_value(source).expect("catalog source serializes"))
+        .collect();
+    serde_json::json!({ "type": "string", "enum": tokens })
+        .try_into()
+        .expect("schema object")
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum GameDeployKind {
     Files,
@@ -375,7 +390,7 @@ pub enum GameDeployKind {
     None,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum GameLaunchKind {
     InRoot,
@@ -383,7 +398,7 @@ pub enum GameLaunchKind {
     None,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum GamePluginKind {
     PluginsTxt,
@@ -391,7 +406,7 @@ pub enum GamePluginKind {
     None,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum GameSettingsKind {
     Ini,
@@ -399,7 +414,7 @@ pub enum GameSettingsKind {
     None,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum GameSaveKind {
     Documents,
@@ -407,7 +422,7 @@ pub enum GameSaveKind {
     None,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum GameArchiveKind {
     Bsa,
@@ -417,7 +432,7 @@ pub enum GameArchiveKind {
     None,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum GameCatalogAvailability {
     NotEvaluated,
@@ -465,7 +480,7 @@ impl From<&Title> for GameCapabilities {
     }
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct Installation {
     pub id: String,
@@ -473,7 +488,7 @@ pub struct Installation {
 }
 
 /// One installation a scan may select. The handle, not the path, is the input.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct InstallationCandidate {
     pub selection_id: String,
@@ -481,21 +496,21 @@ pub struct InstallationCandidate {
     pub label: String,
 }
 
-#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum ScanIssueKind {
     Unreadable,
     InvalidMetadata,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct InstallationIssue {
     pub label: String,
     pub kind: ScanIssueKind,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct InstallationScan {
     pub candidates: Vec<InstallationCandidate>,
@@ -504,7 +519,7 @@ pub struct InstallationScan {
 
 /// One registration in the ordered list. `settings.available` means the paths
 /// were identified, not that they are qualified for a write.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ListedInstallation {
     pub id: String,
@@ -521,7 +536,7 @@ pub struct ListedInstallation {
 /// The reviewed installation change. A rebind resolves to the same physical
 /// game/data pair and never moves bytes; a relocation copies into a new owned
 /// destination and publishes the record last.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum ReconfigureKind {
     Rebind,
@@ -532,7 +547,7 @@ pub enum ReconfigureKind {
 /// The exact reviewed source tree a relocation copies. `sha256` is the
 /// lowercase digest over the manifest entries sorted by path; apply refuses
 /// when the source or destination no longer matches it.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ReconfigureManifest {
     pub files: usize,
@@ -542,7 +557,7 @@ pub struct ReconfigureManifest {
 
 /// One reviewed installation change. Preview binds the recorded binding and
 /// the destination identity; apply is bound to this exact review.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ReconfigurePreview {
     pub id: String,
@@ -560,7 +575,7 @@ pub struct ReconfigurePreview {
 }
 
 /// The record after publication, with the revision a later review must use.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ReconfigureResult {
     pub installation_id: String,
@@ -572,7 +587,7 @@ pub struct ReconfigureResult {
     pub source_kept: bool,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct Retained {
     pub operation_id: String,
@@ -581,14 +596,14 @@ pub struct Retained {
     pub slot: Slot,
 }
 
-#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum Direction {
     Forward,
     Undo,
 }
 
-#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum Slot {
     Original,
@@ -600,14 +615,14 @@ pub enum Slot {
     Stage,
 }
 
-#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum Kind {
     Deploy,
     Restore,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct Operation {
     pub id: String,
@@ -624,7 +639,7 @@ pub struct Operation {
     pub captures: Vec<CaptureView>,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct AvailabilitySet {
     pub target: Availability,
@@ -635,7 +650,7 @@ pub struct AvailabilitySet {
 
 /// What the one startup reconciliation did. It is computed when the
 /// [`Workspace`] opens and never rerun per status load.
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct Reconciliation {
     /// Imports whose abandoned private snapshot was reclaimed at this open.
@@ -648,7 +663,7 @@ pub struct Reconciliation {
 
 /// One leftover import that reconciliation left in place. `reason` is a stable
 /// token; clients may display it but never parse its prose.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct QuarantinedLeftover {
     pub id: String,
@@ -656,13 +671,13 @@ pub struct QuarantinedLeftover {
 }
 
 /// The catalog root a readable deployment marker records.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct DeploymentInfo {
     pub owner: String,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct WorkspaceStatus {
     pub installation: Option<Installation>,
@@ -701,7 +716,7 @@ pub struct WorkspaceStatus {
 
 /// One recorded launch that still blocks a configuration change. The tokens are
 /// the store's launch and cleanup states, shown but never parsed.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct UnresolvedLaunch {
     pub launch_id: String,
@@ -709,14 +724,14 @@ pub struct UnresolvedLaunch {
     pub cleanup: String,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct Target {
     pub role: Role,
     pub path: String,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Role {
     Data,
@@ -738,14 +753,14 @@ impl Role {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct FileIndexRequest {
     pub installation_id: String,
     pub profile_id: String,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct FileIndexScope {
     pub installation_id: String,
@@ -755,7 +770,7 @@ pub struct FileIndexScope {
     pub index_id: String,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ModFile {
     pub member_id: String,
@@ -763,7 +778,7 @@ pub struct ModFile {
     pub source: String,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(
     tag = "kind",
     rename_all = "snake_case",
@@ -783,7 +798,7 @@ pub enum FileOriginDto {
     },
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct FileIndexRow {
     pub target: Target,
@@ -793,7 +808,7 @@ pub struct FileIndexRow {
     pub warning_suppressed: bool,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct FileRequirement {
     pub owner_mod_id: String,
@@ -802,14 +817,14 @@ pub struct FileRequirement {
     pub warning: bool,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct InvalidFileRule {
     pub target: Target,
     pub origin: ModFile,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct FileIndexView {
     pub scope: FileIndexScope,
@@ -820,7 +835,7 @@ pub struct FileIndexView {
     pub invalid_rules: Vec<InvalidFileRule>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct FileMapExportRequest {
     pub scope: FileIndexScope,
@@ -828,41 +843,41 @@ pub struct FileMapExportRequest {
     pub output_dir: Option<String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct FileMapExport {
     pub path: String,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct FileMapRow {
     pub target: Target,
     pub winner: FileOriginDto,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct FileMap {
     pub revision: String,
     pub files: Vec<FileMapRow>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum FileBlacklistKind {
     Deployment,
     ConflictWarning,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum FileBlacklistMatch {
     File,
     Folder,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(
     tag = "kind",
     rename_all = "snake_case",
@@ -891,14 +906,14 @@ pub enum FileMutation {
     },
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct FileMutationPreviewRequest {
     pub scope: FileIndexScope,
     pub changes: Vec<FileMutation>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct FileMutationPreview {
     pub scope: FileIndexScope,
@@ -906,14 +921,14 @@ pub struct FileMutationPreview {
     pub changes: Vec<FileMutation>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct FileMutationApplyRequest {
     pub installation_id: String,
     pub plan_id: String,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct FileMutationApplied {
     pub scope: FileIndexScope,
@@ -925,7 +940,7 @@ pub struct FileMutationApplied {
 /// filesystem path. `generation` is monotonically increasing for the reviewed
 /// snapshot: a replay or late reply at an already-used generation is refused
 /// before anything is read.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct FilePreviewRequest {
     pub scope: FileIndexScope,
@@ -933,7 +948,7 @@ pub struct FilePreviewRequest {
     pub origin: FileOriginDto,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct FilePreview {
     pub scope: FileIndexScope,
@@ -944,7 +959,7 @@ pub struct FilePreview {
 
 /// What a preview could show. An unavailable read still names its exact
 /// reason; it never substitutes an empty or partial payload.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(
     tag = "kind",
     rename_all = "snake_case",
@@ -974,7 +989,7 @@ pub enum PreviewContent {
     },
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(
     tag = "reason",
     rename_all = "snake_case",
@@ -1000,7 +1015,7 @@ pub enum PreviewUnavailable {
 
 /// Bounded metadata for one admitted archive. Entries are listed, never
 /// extracted; `selected` is the exact member the origin named.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ArchivePreview {
     pub archive: Target,
@@ -1012,14 +1027,14 @@ pub struct ArchivePreview {
     pub selected: ArchivePreviewEntry,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ArchivePreviewEntry {
     pub entry: String,
     pub len: u64,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum ArchivePreviewFormat {
     Bsa,
@@ -1033,14 +1048,14 @@ pub enum ArchivePreviewFormat {
     TarXz,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum ProfileKind {
     Profile,
     Group,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ProfileHeader {
     pub id: String,
@@ -1055,14 +1070,14 @@ pub struct ProfileHeader {
     pub kind: Option<ProfileKind>,
 }
 
-#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum ProfileRowKind {
     Mod,
     Separator,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ProfileRow {
     pub kind: ProfileRowKind,
@@ -1082,7 +1097,7 @@ pub struct ProfileRow {
     pub locked: Option<bool>,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ProfileView {
     pub profile: ProfileHeader,
@@ -1090,21 +1105,21 @@ pub struct ProfileView {
     pub rows: Vec<ProfileRow>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct GroupRowOwner {
     pub profile_id: String,
     pub member_id: String,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct GroupSpecView {
     pub members: Vec<String>,
     pub exclusions: Vec<GroupRowOwner>,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(
     tag = "kind",
     rename_all = "snake_case",
@@ -1124,21 +1139,21 @@ pub enum GroupChange {
     },
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct GroupPreviewRequest {
     pub installation_id: String,
     pub change: GroupChange,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct GroupApplyRequest {
     pub installation_id: String,
     pub plan_id: String,
 }
 
-#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum GroupRowStatus {
     Active,
@@ -1146,7 +1161,7 @@ pub enum GroupRowStatus {
     Missing,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct GroupEffectiveRow {
     pub owner: GroupRowOwner,
@@ -1156,7 +1171,7 @@ pub struct GroupEffectiveRow {
     pub status: GroupRowStatus,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct GroupCounts {
     pub effective_rows: usize,
@@ -1164,7 +1179,7 @@ pub struct GroupCounts {
     pub missing_owners: usize,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct GroupFileWinner {
     pub role: Role,
@@ -1172,7 +1187,7 @@ pub struct GroupFileWinner {
     pub owner: GroupRowOwner,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct GroupPreview {
     pub plan_id: String,
@@ -1182,7 +1197,7 @@ pub struct GroupPreview {
     pub winners: Vec<GroupFileWinner>,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct GroupPublished {
     pub profile: ProfileHeader,
@@ -1190,14 +1205,14 @@ pub struct GroupPublished {
     pub spec: GroupSpecView,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum ProfileMoveMethod {
     Link,
     Copy,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ProfileTransferKind {
     Link,
@@ -1205,7 +1220,7 @@ pub enum ProfileTransferKind {
     Move { method: ProfileMoveMethod },
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ProfileTransferScope {
     pub source_profile_id: String,
@@ -1216,14 +1231,14 @@ pub struct ProfileTransferScope {
     pub before_member_id: Option<String>,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ProfileTransferPreviewRequest {
     pub installation_id: String,
     pub transfer: ProfileTransferScope,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ProfileTransferPreview {
     pub plan_id: String,
@@ -1236,7 +1251,7 @@ pub struct ProfileTransferPreview {
     pub before_member_name: Option<String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PendingProfileTransfer {
     pub source_profile_id: String,
@@ -1247,7 +1262,7 @@ pub struct PendingProfileTransfer {
     pub target_mod_id: String,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(
     tag = "kind",
     rename_all = "snake_case",
@@ -1264,41 +1279,41 @@ pub enum ProfileTransferApplyAction {
     },
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ProfileTransferApplyRequest {
     pub installation_id: String,
     pub action: ProfileTransferApplyAction,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "outcome", rename_all = "snake_case")]
 pub enum ProfileTransferOutcome {
     Complete { target: ProfileView },
     TargetCommittedSourcePending { pending: PendingProfileTransfer },
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct RemovedProfile {
     pub removed_profile_id: String,
     pub selected_profile_id: String,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct Discarded {
     pub discarded: bool,
 }
 
 /// A resolved, registered folder handed to the platform opener.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct Opened {
     pub opened: bool,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct Prepared {
     pub id: String,
@@ -1310,7 +1325,7 @@ pub struct Prepared {
 }
 
 /// Stable installer option identity: document ordinals, never a row position.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct InstallerOptionId {
     pub step: u16,
@@ -1318,7 +1333,7 @@ pub struct InstallerOptionId {
     pub option: u16,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum InstallerFormatDto {
     Fomod,
@@ -1327,7 +1342,7 @@ pub enum InstallerFormatDto {
     MultiMod,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum InstallerCardinalityDto {
     Any,
@@ -1337,7 +1352,7 @@ pub enum InstallerCardinalityDto {
     AtLeastOne,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum InstallerOptionStateDto {
     Required,
@@ -1347,7 +1362,7 @@ pub enum InstallerOptionStateDto {
     CouldBeUsable,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum InstallerPreviewUnavailable {
     Missing,
@@ -1358,7 +1373,7 @@ pub enum InstallerPreviewUnavailable {
 }
 
 /// Preview image bytes are returned as bounded base64 data, never as a path.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(
     tag = "kind",
     rename_all = "snake_case",
@@ -1369,7 +1384,7 @@ pub enum InstallerPreviewImage {
     Unavailable { reason: InstallerPreviewUnavailable },
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct InstallerOptionView {
     pub id: InstallerOptionId,
@@ -1384,7 +1399,7 @@ pub struct InstallerOptionView {
     pub preview: Option<InstallerPreviewImage>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct InstallerGroupView {
     pub label: String,
@@ -1392,7 +1407,7 @@ pub struct InstallerGroupView {
     pub options: Vec<InstallerOptionView>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct InstallerStepView {
     pub label: String,
@@ -1400,7 +1415,7 @@ pub struct InstallerStepView {
 }
 
 /// One declared child of an independent multi-mod archive.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct InstallerChildView {
     pub index: usize,
@@ -1408,7 +1423,7 @@ pub struct InstallerChildView {
     pub files: Vec<String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(
     tag = "kind",
     rename_all = "snake_case",
@@ -1429,7 +1444,7 @@ pub enum InstallerViolationView {
     NoOutputs,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct InstallerSession {
     pub session_id: String,
@@ -1447,7 +1462,7 @@ pub struct InstallerSession {
 
 /// Explicit reviewed naming/collision choice. A relative toggle or overwrite
 /// flag is not representable.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(
     tag = "kind",
     rename_all = "snake_case",
@@ -1458,7 +1473,7 @@ pub enum InstallerTarget {
     Replace { member_id: String },
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct InstallerPreviewFile {
     /// The admitted entry the bytes come from, within the archive stage.
@@ -1468,7 +1483,7 @@ pub struct InstallerPreviewFile {
     pub len: u64,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct InstallerPreviewChild {
     pub index: usize,
@@ -1476,7 +1491,7 @@ pub struct InstallerPreviewChild {
     pub files: Vec<InstallerPreviewFile>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct InstallerPreview {
     pub plan_id: String,
@@ -1488,7 +1503,7 @@ pub struct InstallerPreview {
     pub children: Vec<InstallerPreviewChild>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(
     tag = "status",
     rename_all = "snake_case",
@@ -1515,7 +1530,7 @@ pub enum InstallerChildOutcomeView {
     Unstarted,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct InstallerChildResult {
     pub index: usize,
@@ -1523,7 +1538,7 @@ pub struct InstallerChildResult {
     pub outcome: InstallerChildOutcomeView,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct InstallerApply {
     pub plan_id: String,
@@ -1532,13 +1547,13 @@ pub struct InstallerApply {
     pub children: Vec<InstallerChildResult>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct InstallerClosed {
     pub closed: bool,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct PreviewFile {
     pub target: Target,
@@ -1549,7 +1564,7 @@ pub struct PreviewFile {
 
 /// Deployment preview shape. Phase B must produce it from the qualified effect
 /// port and round-trip it through this DTO before the desktop shows Review.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct Preview {
     pub id: Option<String>,
@@ -1572,7 +1587,7 @@ pub struct Preview {
     pub blockers: Vec<Blocker>,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct PreviewSetting {
     pub role: Role,
@@ -1581,7 +1596,7 @@ pub struct PreviewSetting {
     pub len: u64,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct PluginEntry {
     pub name: String,
@@ -1589,14 +1604,14 @@ pub struct PluginEntry {
     pub implicit: bool,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct PluginLive {
     pub absent: bool,
     pub entries: Vec<PluginEntry>,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct PluginView {
     /// Lowercase SHA-256 of the exact `loadorder.txt` bytes.
@@ -1605,7 +1620,7 @@ pub struct PluginView {
     pub live: PluginLive,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct RetainedFile {
     pub operation_id: String,
@@ -1617,7 +1632,7 @@ pub struct RetainedFile {
     pub path: String,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct CaptureView {
     pub role: Role,
@@ -1629,7 +1644,7 @@ pub struct CaptureView {
 
 /// Restore outcome shape. Phase B must produce both variants and cover their
 /// round trip; phase A only returns the typed unsupported blocker.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "outcome", rename_all = "camelCase")]
 pub enum RestoreResult {
     Operation { operation: Operation },
@@ -1640,7 +1655,7 @@ pub enum RestoreResult {
 ///
 /// It is never authoritative: clients refresh `status`/`operation` on a gap,
 /// duplicate or disconnect and never claim completion from this value.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct Progress {
     pub operation_id: String,
@@ -1655,7 +1670,7 @@ pub struct Progress {
 /// Which store's reviewed save-path data applies to one installation. A
 /// path-only setup has no recorded store identity, so the client names it and
 /// only the matching bundled record can be selected.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum SaveStore {
     Steam,
@@ -1665,7 +1680,7 @@ pub enum SaveStore {
     Manual,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum SaveLocationKindDto {
     Native,
@@ -1674,7 +1689,7 @@ pub enum SaveLocationKindDto {
     Profile,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum SaveAvailabilityDto {
     Available,
@@ -1685,7 +1700,7 @@ pub enum SaveAvailabilityDto {
 /// The discovered roots one save review is allowed to see. The Documents roots
 /// are locators supplied by platform discovery; they locate inventory and never
 /// authorize a write without a reviewed plan bound to these exact rows.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SaveScope {
     pub installation_id: String,
@@ -1701,7 +1716,7 @@ pub struct SaveScope {
     pub manual: Option<String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct SaveLocationDto {
     pub id: String,
@@ -1713,20 +1728,20 @@ pub struct SaveLocationDto {
     pub revision: String,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct SaveLocationsView {
     pub locations: Vec<SaveLocationDto>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SaveEntriesRequest {
     pub scope: SaveScope,
     pub location: String,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct SaveEntryDto {
     /// Exact file name relative to the location. No separator is synthesized.
@@ -1735,7 +1750,7 @@ pub struct SaveEntryDto {
     pub revision: String,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct SaveEntriesView {
     pub location: String,
@@ -1746,7 +1761,7 @@ pub struct SaveEntriesView {
 /// One reviewed entry identity. The installation and profile come from the
 /// enclosing [`SaveScope`]; the location id, leaf name and revision pin the
 /// exact observed object.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SaveEntryRef {
     pub location: String,
@@ -1754,7 +1769,7 @@ pub struct SaveEntryRef {
     pub revision: String,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum SaveChangeKind {
     Copy,
@@ -1764,7 +1779,7 @@ pub enum SaveChangeKind {
 
 /// One child entry selected for a change. Copy and Move require a destination
 /// location; Remove refuses one.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SaveChange {
     pub kind: SaveChangeKind,
@@ -1773,14 +1788,14 @@ pub struct SaveChange {
     pub destination: Option<String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SaveChangePreviewRequest {
     pub scope: SaveScope,
     pub changes: Vec<SaveChange>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct SaveChangePreview {
     pub installation_id: String,
@@ -1790,14 +1805,14 @@ pub struct SaveChangePreview {
     pub changes: Vec<SaveChange>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SaveChangeApplyRequest {
     pub installation_id: String,
     pub plan_id: String,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum SaveCleanupStatus {
     /// The reviewed effect is complete.
@@ -1806,7 +1821,7 @@ pub enum SaveCleanupStatus {
     CleanupPending,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum SaveCleanupReason {
     /// The source no longer matches the reviewed object; it is retained.
@@ -1817,7 +1832,7 @@ pub enum SaveCleanupReason {
     TargetUnavailable,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct SaveChangeOutcome {
     pub kind: SaveChangeKind,
@@ -1829,7 +1844,7 @@ pub struct SaveChangeOutcome {
     pub reason: Option<SaveCleanupReason>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct SaveChangeApplied {
     pub installation_id: String,
@@ -1841,7 +1856,7 @@ pub struct SaveChangeApplied {
 ///
 /// Unknown values are omitted rather than copied raw. `root_role` names the
 /// app-owned role only (`app-data`); the resolved path never crosses the wire.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct SupportFacts {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1860,7 +1875,7 @@ pub struct SupportFacts {
 }
 
 /// The bounded session-log tail inside one snapshot.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct SupportLogTail {
     /// `session` when the active log existed, `none` when it did not.
@@ -1875,7 +1890,7 @@ pub struct SupportLogTail {
 /// One immutable reviewed snapshot. `text` is the exact UTF-8 the client
 /// previews; local export and native clipboard Copy use these bytes, and a
 /// refresh produces a new `snapshot_id`.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct SupportSnapshot {
     pub snapshot_id: String,
@@ -1887,7 +1902,7 @@ pub struct SupportSnapshot {
     pub redactions: u64,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SupportExportPreviewRequest {
     pub snapshot_id: String,
@@ -1896,7 +1911,7 @@ pub struct SupportExportPreviewRequest {
 }
 
 /// One export review bound to a stored snapshot and destination identity.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct SupportExportPreview {
     pub plan_id: String,
@@ -1908,13 +1923,13 @@ pub struct SupportExportPreview {
     pub replaces: bool,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SupportExportApplyRequest {
     pub plan_id: String,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct SupportExported {
     pub plan_id: String,
@@ -1930,7 +1945,7 @@ pub struct SupportExported {
 /// and may already have reached the destination. `Published` is confirmed.
 /// `Refused` is a known pre-publication refusal. The list is in-memory only,
 /// so a process restart loses it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub enum SupportExportState {
     Reviewed,
@@ -1940,7 +1955,7 @@ pub enum SupportExportState {
 }
 
 /// One export plan the workspace reviewed, newest first in the history.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct SupportExportHistoryEntry {
     pub plan_id: String,
@@ -1953,14 +1968,14 @@ pub struct SupportExportHistoryEntry {
 
 /// The bounded in-memory export history. It contains no paths beyond the
 /// reviewed destination text and no clipboard content.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct SupportExportHistory {
     pub entries: Vec<SupportExportHistoryEntry>,
 }
 
 /// The explicit log clear. Only manager-owned inactive logs are removed.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct SupportClearResult {
     pub removed: u64,

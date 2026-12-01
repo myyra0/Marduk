@@ -1,0 +1,4234 @@
+{
+  "$defs": {
+    "ArchivePreview": {
+      "description": "Bounded metadata for one admitted archive. Entries are listed, never\nextracted; `selected` is the exact member the origin named.",
+      "properties": {
+        "archive": {
+          "$ref": "#/$defs/Target"
+        },
+        "entries": {
+          "items": {
+            "$ref": "#/$defs/ArchivePreviewEntry"
+          },
+          "type": "array"
+        },
+        "format": {
+          "$ref": "#/$defs/ArchivePreviewFormat"
+        },
+        "selected": {
+          "$ref": "#/$defs/ArchivePreviewEntry"
+        },
+        "totalBytes": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "version": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "archive",
+        "format",
+        "entries",
+        "totalBytes",
+        "selected"
+      ],
+      "type": "object"
+    },
+    "ArchivePreviewEntry": {
+      "properties": {
+        "entry": {
+          "type": "string"
+        },
+        "len": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "entry",
+        "len"
+      ],
+      "type": "object"
+    },
+    "ArchivePreviewFormat": {
+      "enum": [
+        "bsa",
+        "ba2_general",
+        "ba2_texture",
+        "zip",
+        "seven_z",
+        "tar",
+        "tar_gz",
+        "tar_bz2",
+        "tar_xz"
+      ],
+      "type": "string"
+    },
+    "Availability": {
+      "properties": {
+        "available": {
+          "type": "boolean"
+        },
+        "blocker": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/WireError"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "available"
+      ],
+      "type": "object"
+    },
+    "AvailabilitySet": {
+      "properties": {
+        "deploy": {
+          "$ref": "#/$defs/Availability"
+        },
+        "import": {
+          "$ref": "#/$defs/Availability"
+        },
+        "restore": {
+          "$ref": "#/$defs/Availability"
+        },
+        "target": {
+          "$ref": "#/$defs/Availability"
+        }
+      },
+      "required": [
+        "target",
+        "import",
+        "deploy",
+        "restore"
+      ],
+      "type": "object"
+    },
+    "CaptureView": {
+      "properties": {
+        "path": {
+          "type": "string"
+        },
+        "phase": {
+          "type": "string"
+        },
+        "retained": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "role": {
+          "$ref": "#/$defs/Role"
+        }
+      },
+      "required": [
+        "role",
+        "path",
+        "phase"
+      ],
+      "type": "object"
+    },
+    "CatalogueIssue": {
+      "description": "One user catalogue file the reader refused. Only the file name is carried,\nnever the directory that contains it.",
+      "properties": {
+        "file": {
+          "type": "string"
+        },
+        "reason": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "file",
+        "reason"
+      ],
+      "type": "object"
+    },
+    "Code": {
+      "description": "Stable client error codes. The strings are part of the client contract.",
+      "enum": [
+        "InvalidRequest",
+        "InvalidName",
+        "InvalidOrder",
+        "MissingPrerequisite",
+        "StalePlan",
+        "MemberNotFound",
+        "Busy",
+        "UnknownImport",
+        "ImportNotPrepared",
+        "StageChanged",
+        "StageUnavailable",
+        "Storage",
+        "UnsupportedCatalog",
+        "InvalidContainer",
+        "UnsupportedContainer",
+        "DuplicateRawName",
+        "UnsupportedEntry",
+        "UnsafeName",
+        "ConflictingNames",
+        "LimitExceeded",
+        "CorruptEntry",
+        "MissingEntry",
+        "InvalidPath",
+        "UnsupportedInstaller",
+        "MissingInput",
+        "StaleDraft",
+        "OptionUnavailable",
+        "TargetCollision",
+        "TargetUnavailable",
+        "UnsupportedTarget",
+        "ActiveDeployment",
+        "RecoveryConflict",
+        "UnknownOperation",
+        "NoActiveDeployment",
+        "LaunchFailed",
+        "ToolFailed",
+        "Io",
+        "InvalidProfileFile",
+        "ProfileLocked",
+        "ProfileInUse"
+      ],
+      "type": "string"
+    },
+    "DeploymentInfo": {
+      "description": "The catalog root a readable deployment marker records.",
+      "properties": {
+        "owner": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "owner"
+      ],
+      "type": "object"
+    },
+    "Detail": {
+      "anyOf": [
+        {
+          "properties": {
+            "index": {
+              "format": "uint",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "index"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "first": {
+              "format": "uint",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "second": {
+              "format": "uint",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "first",
+            "second"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "kind": {
+              "$ref": "#/$defs/LimitKindDto"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "reason": {
+              "$ref": "#/$defs/ReasonDto"
+            }
+          },
+          "required": [
+            "reason"
+          ],
+          "type": "object"
+        }
+      ],
+      "description": "The only detail shapes the client contract permits."
+    },
+    "Direction": {
+      "enum": [
+        "forward",
+        "undo"
+      ],
+      "type": "string"
+    },
+    "Discarded": {
+      "properties": {
+        "discarded": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "discarded"
+      ],
+      "type": "object"
+    },
+    "FileBlacklistKind": {
+      "enum": [
+        "deployment",
+        "conflict_warning"
+      ],
+      "type": "string"
+    },
+    "FileBlacklistMatch": {
+      "enum": [
+        "file",
+        "folder"
+      ],
+      "type": "string"
+    },
+    "FileIndexRequest": {
+      "additionalProperties": false,
+      "properties": {
+        "installationId": {
+          "type": "string"
+        },
+        "profileId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "installationId",
+        "profileId"
+      ],
+      "type": "object"
+    },
+    "FileIndexRow": {
+      "properties": {
+        "candidates": {
+          "items": {
+            "$ref": "#/$defs/FileOriginDto"
+          },
+          "type": "array"
+        },
+        "target": {
+          "$ref": "#/$defs/Target"
+        },
+        "warningSuppressed": {
+          "default": false,
+          "type": "boolean"
+        },
+        "winner": {
+          "$ref": "#/$defs/FileOriginDto"
+        }
+      },
+      "required": [
+        "target",
+        "candidates",
+        "winner"
+      ],
+      "type": "object"
+    },
+    "FileIndexScope": {
+      "additionalProperties": false,
+      "properties": {
+        "indexId": {
+          "description": "Opaque handle for the reviewed inventory/requirements snapshot.",
+          "type": "string"
+        },
+        "installationId": {
+          "type": "string"
+        },
+        "profileId": {
+          "type": "string"
+        },
+        "revision": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "installationId",
+        "profileId",
+        "revision",
+        "indexId"
+      ],
+      "type": "object"
+    },
+    "FileIndexView": {
+      "properties": {
+        "invalidRules": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/InvalidFileRule"
+          },
+          "type": "array"
+        },
+        "loose": {
+          "items": {
+            "$ref": "#/$defs/FileIndexRow"
+          },
+          "type": "array"
+        },
+        "packed": {
+          "items": {
+            "$ref": "#/$defs/FileIndexRow"
+          },
+          "type": "array"
+        },
+        "requirements": {
+          "items": {
+            "$ref": "#/$defs/FileRequirement"
+          },
+          "type": "array"
+        },
+        "scope": {
+          "$ref": "#/$defs/FileIndexScope"
+        }
+      },
+      "required": [
+        "scope",
+        "loose",
+        "packed",
+        "requirements"
+      ],
+      "type": "object"
+    },
+    "FileMap": {
+      "properties": {
+        "files": {
+          "items": {
+            "$ref": "#/$defs/FileMapRow"
+          },
+          "type": "array"
+        },
+        "revision": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "revision",
+        "files"
+      ],
+      "type": "object"
+    },
+    "FileMapExport": {
+      "properties": {
+        "path": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "path"
+      ],
+      "type": "object"
+    },
+    "FileMapExportRequest": {
+      "additionalProperties": false,
+      "properties": {
+        "outputDir": {
+          "description": "Explicit local CLI destination; `None` uses the profile's export root.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "scope": {
+          "$ref": "#/$defs/FileIndexScope"
+        }
+      },
+      "required": [
+        "scope"
+      ],
+      "type": "object"
+    },
+    "FileMapRow": {
+      "properties": {
+        "target": {
+          "$ref": "#/$defs/Target"
+        },
+        "winner": {
+          "$ref": "#/$defs/FileOriginDto"
+        }
+      },
+      "required": [
+        "target",
+        "winner"
+      ],
+      "type": "object"
+    },
+    "FileMutation": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "expectedSha256": {
+              "type": "string"
+            },
+            "kind": {
+              "const": "replace",
+              "type": "string"
+            },
+            "origin": {
+              "$ref": "#/$defs/ModFile"
+            },
+            "replacement": {
+              "items": {
+                "format": "uint8",
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "kind",
+            "origin",
+            "expectedSha256",
+            "replacement"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "excluded": {
+              "type": "boolean"
+            },
+            "kind": {
+              "const": "set_exclusion",
+              "type": "string"
+            },
+            "origin": {
+              "$ref": "#/$defs/ModFile"
+            }
+          },
+          "required": [
+            "kind",
+            "origin",
+            "excluded"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "set_override",
+              "type": "string"
+            },
+            "origin": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ModFile"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "target": {
+              "$ref": "#/$defs/Target"
+            }
+          },
+          "required": [
+            "kind",
+            "target"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "kind": {
+              "const": "set_blacklist",
+              "type": "string"
+            },
+            "matches": {
+              "$ref": "#/$defs/FileBlacklistMatch"
+            },
+            "rule": {
+              "$ref": "#/$defs/FileBlacklistKind"
+            },
+            "target": {
+              "$ref": "#/$defs/Target"
+            }
+          },
+          "required": [
+            "kind",
+            "target",
+            "rule",
+            "matches",
+            "enabled"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "FileMutationApplied": {
+      "properties": {
+        "scope": {
+          "$ref": "#/$defs/FileIndexScope"
+        }
+      },
+      "required": [
+        "scope"
+      ],
+      "type": "object"
+    },
+    "FileMutationApplyRequest": {
+      "additionalProperties": false,
+      "properties": {
+        "installationId": {
+          "type": "string"
+        },
+        "planId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "installationId",
+        "planId"
+      ],
+      "type": "object"
+    },
+    "FileMutationPreview": {
+      "properties": {
+        "changes": {
+          "items": {
+            "$ref": "#/$defs/FileMutation"
+          },
+          "type": "array"
+        },
+        "planId": {
+          "type": "string"
+        },
+        "scope": {
+          "$ref": "#/$defs/FileIndexScope"
+        }
+      },
+      "required": [
+        "scope",
+        "planId",
+        "changes"
+      ],
+      "type": "object"
+    },
+    "FileMutationPreviewRequest": {
+      "additionalProperties": false,
+      "properties": {
+        "changes": {
+          "items": {
+            "$ref": "#/$defs/FileMutation"
+          },
+          "type": "array"
+        },
+        "scope": {
+          "$ref": "#/$defs/FileIndexScope"
+        }
+      },
+      "required": [
+        "scope",
+        "changes"
+      ],
+      "type": "object"
+    },
+    "FileOriginDto": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "mod",
+              "type": "string"
+            },
+            "memberId": {
+              "type": "string"
+            },
+            "modId": {
+              "type": "string"
+            },
+            "source": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "memberId",
+            "modId",
+            "source"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "archive": {
+              "$ref": "#/$defs/Target"
+            },
+            "entry": {
+              "type": "string"
+            },
+            "kind": {
+              "const": "archive",
+              "type": "string"
+            },
+            "memberId": {
+              "type": "string"
+            },
+            "modId": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "memberId",
+            "modId",
+            "archive",
+            "entry"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "kind": {
+              "const": "captured_output",
+              "type": "string"
+            },
+            "profileId": {
+              "type": "string"
+            },
+            "source": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "profileId",
+            "source"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "FilePreview": {
+      "properties": {
+        "content": {
+          "$ref": "#/$defs/PreviewContent"
+        },
+        "generation": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "origin": {
+          "$ref": "#/$defs/FileOriginDto"
+        },
+        "scope": {
+          "$ref": "#/$defs/FileIndexScope"
+        }
+      },
+      "required": [
+        "scope",
+        "generation",
+        "origin",
+        "content"
+      ],
+      "type": "object"
+    },
+    "FilePreviewRequest": {
+      "additionalProperties": false,
+      "description": "One bounded read-only preview of an origin from the reviewed inventory.\n\n`origin` is the exact entry ID a [`FileIndexView`] reported, never a\nfilesystem path. `generation` is monotonically increasing for the reviewed\nsnapshot: a replay or late reply at an already-used generation is refused\nbefore anything is read.",
+      "properties": {
+        "generation": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "origin": {
+          "$ref": "#/$defs/FileOriginDto"
+        },
+        "scope": {
+          "$ref": "#/$defs/FileIndexScope"
+        }
+      },
+      "required": [
+        "scope",
+        "generation",
+        "origin"
+      ],
+      "type": "object"
+    },
+    "FileRequirement": {
+      "properties": {
+        "ownerModId": {
+          "type": "string"
+        },
+        "requiredModId": {
+          "type": "string"
+        },
+        "satisfied": {
+          "type": "boolean"
+        },
+        "warning": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "ownerModId",
+        "requiredModId",
+        "satisfied",
+        "warning"
+      ],
+      "type": "object"
+    },
+    "GameArchiveKind": {
+      "oneOf": [
+        {
+          "enum": [
+            "bsa",
+            "bsa_ba2",
+            "none"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "ba2",
+          "description": "BA2 containers only, with no BSA admission.",
+          "type": "string"
+        }
+      ]
+    },
+    "GameCapabilities": {
+      "description": "A catalogue entry, not an observation of an installation.",
+      "properties": {
+        "archive": {
+          "$ref": "#/$defs/GameArchiveKind"
+        },
+        "availability": {
+          "$ref": "#/$defs/GameCatalogAvailability"
+        },
+        "deploy": {
+          "$ref": "#/$defs/GameDeployKind"
+        },
+        "displayName": {
+          "type": "string"
+        },
+        "key": {
+          "type": "string"
+        },
+        "launch": {
+          "$ref": "#/$defs/GameLaunchKind"
+        },
+        "plugin": {
+          "$ref": "#/$defs/GamePluginKind"
+        },
+        "save": {
+          "$ref": "#/$defs/GameSaveKind"
+        },
+        "settings": {
+          "$ref": "#/$defs/GameSettingsKind"
+        },
+        "source": {
+          "enum": [
+            "builtin",
+            "user"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "key",
+        "displayName",
+        "source",
+        "deploy",
+        "launch",
+        "plugin",
+        "settings",
+        "save",
+        "archive",
+        "availability"
+      ],
+      "type": "object"
+    },
+    "GameCatalogAvailability": {
+      "enum": [
+        "not_evaluated"
+      ],
+      "type": "string"
+    },
+    "GameDeployKind": {
+      "enum": [
+        "files",
+        "config",
+        "none"
+      ],
+      "type": "string"
+    },
+    "GameLaunchKind": {
+      "enum": [
+        "in_root",
+        "external_program",
+        "none"
+      ],
+      "type": "string"
+    },
+    "GamePluginKind": {
+      "enum": [
+        "plugins_txt",
+        "content_list",
+        "none"
+      ],
+      "type": "string"
+    },
+    "GameSaveKind": {
+      "enum": [
+        "documents",
+        "game_relative",
+        "none"
+      ],
+      "type": "string"
+    },
+    "GameSettingsKind": {
+      "enum": [
+        "ini",
+        "config_file",
+        "none"
+      ],
+      "type": "string"
+    },
+    "GroupApplyRequest": {
+      "additionalProperties": false,
+      "properties": {
+        "installationId": {
+          "type": "string"
+        },
+        "planId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "installationId",
+        "planId"
+      ],
+      "type": "object"
+    },
+    "GroupChange": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "create",
+              "type": "string"
+            },
+            "members": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "name": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "name",
+            "members"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "edit",
+              "type": "string"
+            },
+            "profileId": {
+              "type": "string"
+            },
+            "spec": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/GroupSpecView"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Omit to review the published spec."
+            }
+          },
+          "required": [
+            "kind",
+            "profileId"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "GroupCounts": {
+      "properties": {
+        "effectiveRows": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "excludedRows": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "missingOwners": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "effectiveRows",
+        "excludedRows",
+        "missingOwners"
+      ],
+      "type": "object"
+    },
+    "GroupEffectiveRow": {
+      "properties": {
+        "modId": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "owner": {
+          "$ref": "#/$defs/GroupRowOwner"
+        },
+        "ownerName": {
+          "type": "string"
+        },
+        "status": {
+          "$ref": "#/$defs/GroupRowStatus"
+        }
+      },
+      "required": [
+        "owner",
+        "ownerName",
+        "modId",
+        "name",
+        "status"
+      ],
+      "type": "object"
+    },
+    "GroupFileWinner": {
+      "properties": {
+        "owner": {
+          "$ref": "#/$defs/GroupRowOwner"
+        },
+        "path": {
+          "type": "string"
+        },
+        "role": {
+          "$ref": "#/$defs/Role"
+        }
+      },
+      "required": [
+        "role",
+        "path",
+        "owner"
+      ],
+      "type": "object"
+    },
+    "GroupPreview": {
+      "properties": {
+        "counts": {
+          "$ref": "#/$defs/GroupCounts"
+        },
+        "planId": {
+          "type": "string"
+        },
+        "rows": {
+          "items": {
+            "$ref": "#/$defs/GroupEffectiveRow"
+          },
+          "type": "array"
+        },
+        "spec": {
+          "$ref": "#/$defs/GroupSpecView"
+        },
+        "winners": {
+          "items": {
+            "$ref": "#/$defs/GroupFileWinner"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "planId",
+        "spec",
+        "rows",
+        "counts",
+        "winners"
+      ],
+      "type": "object"
+    },
+    "GroupPreviewRequest": {
+      "additionalProperties": false,
+      "properties": {
+        "change": {
+          "$ref": "#/$defs/GroupChange"
+        },
+        "installationId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "installationId",
+        "change"
+      ],
+      "type": "object"
+    },
+    "GroupPublished": {
+      "properties": {
+        "groupAt": {
+          "type": "string"
+        },
+        "profile": {
+          "$ref": "#/$defs/ProfileHeader"
+        },
+        "spec": {
+          "$ref": "#/$defs/GroupSpecView"
+        }
+      },
+      "required": [
+        "profile",
+        "groupAt",
+        "spec"
+      ],
+      "type": "object"
+    },
+    "GroupRowOwner": {
+      "additionalProperties": false,
+      "properties": {
+        "memberId": {
+          "type": "string"
+        },
+        "profileId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "profileId",
+        "memberId"
+      ],
+      "type": "object"
+    },
+    "GroupRowStatus": {
+      "enum": [
+        "active",
+        "disabled",
+        "missing"
+      ],
+      "type": "string"
+    },
+    "GroupSpecView": {
+      "additionalProperties": false,
+      "properties": {
+        "exclusions": {
+          "items": {
+            "$ref": "#/$defs/GroupRowOwner"
+          },
+          "type": "array"
+        },
+        "members": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "members",
+        "exclusions"
+      ],
+      "type": "object"
+    },
+    "Installation": {
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "label": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "label"
+      ],
+      "type": "object"
+    },
+    "InstallationCandidate": {
+      "description": "One installation a scan may select. The handle, not the path, is the input.",
+      "properties": {
+        "gameKey": {
+          "type": "string"
+        },
+        "label": {
+          "type": "string"
+        },
+        "selectionId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "selectionId",
+        "gameKey",
+        "label"
+      ],
+      "type": "object"
+    },
+    "InstallationIssue": {
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/ScanIssueKind"
+        },
+        "label": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "label",
+        "kind"
+      ],
+      "type": "object"
+    },
+    "InstallationScan": {
+      "properties": {
+        "candidates": {
+          "items": {
+            "$ref": "#/$defs/InstallationCandidate"
+          },
+          "type": "array"
+        },
+        "issues": {
+          "items": {
+            "$ref": "#/$defs/InstallationIssue"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "candidates",
+        "issues"
+      ],
+      "type": "object"
+    },
+    "InstallerApply": {
+      "properties": {
+        "at": {
+          "type": "string"
+        },
+        "children": {
+          "items": {
+            "$ref": "#/$defs/InstallerChildResult"
+          },
+          "type": "array"
+        },
+        "planId": {
+          "type": "string"
+        },
+        "profileId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "planId",
+        "profileId",
+        "at",
+        "children"
+      ],
+      "type": "object"
+    },
+    "InstallerCardinalityDto": {
+      "enum": [
+        "any",
+        "all",
+        "exactly_one",
+        "at_most_one",
+        "at_least_one"
+      ],
+      "type": "string"
+    },
+    "InstallerChildOutcomeView": {
+      "oneOf": [
+        {
+          "properties": {
+            "importId": {
+              "type": "string"
+            },
+            "memberId": {
+              "type": "string"
+            },
+            "modId": {
+              "type": "string"
+            },
+            "revision": {
+              "type": "string"
+            },
+            "status": {
+              "const": "complete",
+              "type": "string"
+            }
+          },
+          "required": [
+            "status",
+            "importId",
+            "memberId",
+            "modId",
+            "revision"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "importId": {
+              "type": "string"
+            },
+            "memberId": {
+              "type": "string"
+            },
+            "modId": {
+              "type": "string"
+            },
+            "revision": {
+              "type": "string"
+            },
+            "status": {
+              "const": "target_committed_source_pending",
+              "type": "string"
+            }
+          },
+          "required": [
+            "status",
+            "importId",
+            "memberId",
+            "modId",
+            "revision"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "error": {
+              "$ref": "#/$defs/WireError"
+            },
+            "importId": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "status": {
+              "const": "failed",
+              "type": "string"
+            }
+          },
+          "required": [
+            "status",
+            "error"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "status": {
+              "const": "unstarted",
+              "type": "string"
+            }
+          },
+          "required": [
+            "status"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "InstallerChildResult": {
+      "properties": {
+        "index": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "outcome": {
+          "$ref": "#/$defs/InstallerChildOutcomeView"
+        },
+        "target": {
+          "$ref": "#/$defs/InstallerTarget"
+        }
+      },
+      "required": [
+        "index",
+        "target",
+        "outcome"
+      ],
+      "type": "object"
+    },
+    "InstallerChildView": {
+      "description": "One declared child of an independent multi-mod archive.",
+      "properties": {
+        "files": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "index": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "label": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "index",
+        "label",
+        "files"
+      ],
+      "type": "object"
+    },
+    "InstallerClosed": {
+      "properties": {
+        "closed": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "closed"
+      ],
+      "type": "object"
+    },
+    "InstallerFormatDto": {
+      "enum": [
+        "fomod",
+        "bain",
+        "bundle",
+        "multi_mod"
+      ],
+      "type": "string"
+    },
+    "InstallerGroupView": {
+      "properties": {
+        "cardinality": {
+          "$ref": "#/$defs/InstallerCardinalityDto"
+        },
+        "label": {
+          "type": "string"
+        },
+        "options": {
+          "items": {
+            "$ref": "#/$defs/InstallerOptionView"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "label",
+        "cardinality",
+        "options"
+      ],
+      "type": "object"
+    },
+    "InstallerOptionId": {
+      "description": "Stable installer option identity: document ordinals, never a row position.",
+      "properties": {
+        "group": {
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "option": {
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "step": {
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "step",
+        "group",
+        "option"
+      ],
+      "type": "object"
+    },
+    "InstallerOptionStateDto": {
+      "enum": [
+        "required",
+        "recommended",
+        "optional",
+        "not_usable",
+        "could_be_usable"
+      ],
+      "type": "string"
+    },
+    "InstallerOptionView": {
+      "properties": {
+        "enabled": {
+          "description": "Whether the client may change it.",
+          "type": "boolean"
+        },
+        "id": {
+          "$ref": "#/$defs/InstallerOptionId"
+        },
+        "label": {
+          "type": "string"
+        },
+        "preview": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/InstallerPreviewImage"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "required": {
+          "type": "boolean"
+        },
+        "selected": {
+          "description": "The effective selection after required and conditional rules.",
+          "type": "boolean"
+        },
+        "state": {
+          "$ref": "#/$defs/InstallerOptionStateDto"
+        }
+      },
+      "required": [
+        "id",
+        "label",
+        "state",
+        "selected",
+        "enabled",
+        "required"
+      ],
+      "type": "object"
+    },
+    "InstallerPreview": {
+      "properties": {
+        "at": {
+          "type": "string"
+        },
+        "children": {
+          "items": {
+            "$ref": "#/$defs/InstallerPreviewChild"
+          },
+          "type": "array"
+        },
+        "expectedRevision": {
+          "description": "The profile revision Apply revalidates; it never accepts another.",
+          "type": "string"
+        },
+        "planId": {
+          "type": "string"
+        },
+        "profileId": {
+          "type": "string"
+        },
+        "sessionId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "planId",
+        "sessionId",
+        "profileId",
+        "at",
+        "expectedRevision",
+        "children"
+      ],
+      "type": "object"
+    },
+    "InstallerPreviewChild": {
+      "properties": {
+        "files": {
+          "items": {
+            "$ref": "#/$defs/InstallerPreviewFile"
+          },
+          "type": "array"
+        },
+        "index": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "target": {
+          "$ref": "#/$defs/InstallerTarget"
+        }
+      },
+      "required": [
+        "index",
+        "target",
+        "files"
+      ],
+      "type": "object"
+    },
+    "InstallerPreviewFile": {
+      "properties": {
+        "len": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "sha256": {
+          "type": "string"
+        },
+        "source": {
+          "description": "The admitted entry the bytes come from, within the archive stage.",
+          "type": "string"
+        },
+        "target": {
+          "$ref": "#/$defs/Target"
+        }
+      },
+      "required": [
+        "source",
+        "target",
+        "sha256",
+        "len"
+      ],
+      "type": "object"
+    },
+    "InstallerPreviewImage": {
+      "description": "Preview image bytes are returned as bounded base64 data, never as a path.",
+      "oneOf": [
+        {
+          "properties": {
+            "data": {
+              "type": "string"
+            },
+            "kind": {
+              "const": "available",
+              "type": "string"
+            },
+            "mediaType": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "mediaType",
+            "data"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "kind": {
+              "const": "unavailable",
+              "type": "string"
+            },
+            "reason": {
+              "$ref": "#/$defs/InstallerPreviewUnavailable"
+            }
+          },
+          "required": [
+            "kind",
+            "reason"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "InstallerPreviewUnavailable": {
+      "enum": [
+        "missing",
+        "outside_stage",
+        "too_large",
+        "undecodable",
+        "hidden_option"
+      ],
+      "type": "string"
+    },
+    "InstallerSession": {
+      "properties": {
+        "at": {
+          "description": "Opaque draft revision required by the next update, preview or close.",
+          "type": "string"
+        },
+        "children": {
+          "items": {
+            "$ref": "#/$defs/InstallerChildView"
+          },
+          "type": "array"
+        },
+        "draftId": {
+          "description": "Present only when the draft is durable; BAIN and other\nnon-reopenable routes carry `null`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "format": {
+          "$ref": "#/$defs/InstallerFormatDto"
+        },
+        "profileId": {
+          "type": "string"
+        },
+        "sessionId": {
+          "type": "string"
+        },
+        "steps": {
+          "items": {
+            "$ref": "#/$defs/InstallerStepView"
+          },
+          "type": "array"
+        },
+        "violations": {
+          "items": {
+            "$ref": "#/$defs/InstallerViolationView"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "sessionId",
+        "profileId",
+        "at",
+        "format",
+        "steps",
+        "children",
+        "violations"
+      ],
+      "type": "object"
+    },
+    "InstallerStepView": {
+      "properties": {
+        "groups": {
+          "items": {
+            "$ref": "#/$defs/InstallerGroupView"
+          },
+          "type": "array"
+        },
+        "label": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "label",
+        "groups"
+      ],
+      "type": "object"
+    },
+    "InstallerTarget": {
+      "description": "Explicit reviewed naming/collision choice. A relative toggle or overwrite\nflag is not representable.",
+      "oneOf": [
+        {
+          "properties": {
+            "kind": {
+              "const": "append",
+              "type": "string"
+            },
+            "name": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "name"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "kind": {
+              "const": "replace",
+              "type": "string"
+            },
+            "memberId": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "memberId"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "InstallerViolationView": {
+      "oneOf": [
+        {
+          "properties": {
+            "kind": {
+              "const": "module_dependency_unsatisfied",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "kind": {
+              "const": "option_unavailable",
+              "type": "string"
+            },
+            "option": {
+              "$ref": "#/$defs/InstallerOptionId"
+            }
+          },
+          "required": [
+            "kind",
+            "option"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "available": {
+              "format": "uint",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "group": {
+              "format": "uint16",
+              "maximum": 65535,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "kind": {
+              "const": "cardinality",
+              "type": "string"
+            },
+            "rule": {
+              "$ref": "#/$defs/InstallerCardinalityDto"
+            },
+            "selected": {
+              "format": "uint",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "step": {
+              "format": "uint16",
+              "maximum": 65535,
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "kind",
+            "step",
+            "group",
+            "rule",
+            "selected",
+            "available"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "kind": {
+              "const": "no_outputs",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "InvalidFileRule": {
+      "properties": {
+        "origin": {
+          "$ref": "#/$defs/ModFile"
+        },
+        "target": {
+          "$ref": "#/$defs/Target"
+        }
+      },
+      "required": [
+        "target",
+        "origin"
+      ],
+      "type": "object"
+    },
+    "Kind": {
+      "enum": [
+        "deploy",
+        "restore"
+      ],
+      "type": "string"
+    },
+    "LimitKindDto": {
+      "oneOf": [
+        {
+          "enum": [
+            "ArchiveBytes",
+            "DirectoryBytes",
+            "Entries",
+            "FileBytes",
+            "TotalBytes",
+            "DecoderMemory"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "ImageBytes",
+          "description": "Image source bytes: a loose file or one packed member.",
+          "type": "string"
+        },
+        {
+          "const": "PreviewBytes",
+          "description": "Normalized preview image output.",
+          "type": "string"
+        }
+      ]
+    },
+    "ListedInstallation": {
+      "description": "One registration in the ordered list. `settings.available` means the paths\nwere identified, not that they are qualified for a write.",
+      "properties": {
+        "gameKey": {
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        },
+        "label": {
+          "type": "string"
+        },
+        "revision": {
+          "description": "Opaque revision of the recorded binding; pass it as `at` to a\nreconfiguration review.",
+          "type": "string"
+        },
+        "selected": {
+          "type": "boolean"
+        },
+        "settings": {
+          "$ref": "#/$defs/Availability"
+        },
+        "target": {
+          "$ref": "#/$defs/Availability"
+        }
+      },
+      "required": [
+        "id",
+        "gameKey",
+        "label",
+        "selected",
+        "target",
+        "settings",
+        "revision"
+      ],
+      "type": "object"
+    },
+    "Member": {
+      "properties": {
+        "displayName": {
+          "type": "string"
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "id": {
+          "type": "string"
+        },
+        "modId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "modId",
+        "enabled",
+        "displayName"
+      ],
+      "type": "object"
+    },
+    "ModFile": {
+      "additionalProperties": false,
+      "properties": {
+        "memberId": {
+          "type": "string"
+        },
+        "modId": {
+          "type": "string"
+        },
+        "source": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "memberId",
+        "modId",
+        "source"
+      ],
+      "type": "object"
+    },
+    "ModeMatrix": {
+      "description": "The modes this platform supports, one per kind of work.\n\nThe status matrix narrows this by the selected title's independent\ncapabilities: a title without file deployment advertises no physical mode,\nand a title without an in-root executable advertises no managed mode.\n\n`physical` is the mode `deploy_preview` accepts for Deploy/Restore;\n`managed` is the route managed Play/tool uses. A missing entry is an\nexplained absence, never a substitute: Copy is not a mode on any platform.",
+      "properties": {
+        "managed": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "physical": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "Op": {
+      "description": "Request operation names. These are internal wire names, not CLI verbs.",
+      "enum": [
+        "setup",
+        "status",
+        "games",
+        "scan_installations",
+        "list_installations",
+        "select_installation",
+        "game_reconfigure_preview",
+        "game_reconfigure_apply",
+        "import_preview",
+        "import_apply",
+        "reinstall_preview",
+        "import_discard",
+        "order",
+        "list_profiles",
+        "profile_view",
+        "select_profile",
+        "create_profile",
+        "copy_profile",
+        "edit_profile",
+        "remove_profile",
+        "edit_modlist",
+        "group_preview",
+        "group_apply",
+        "profile_transfer_preview",
+        "profile_transfer_apply",
+        "plugin_view",
+        "plugin_edit",
+        "file_index",
+        "file_map_export",
+        "file_mutation_preview",
+        "file_mutation_apply",
+        "file_preview",
+        "deploy_preview",
+        "deploy_apply",
+        "restore",
+        "recover",
+        "operation",
+        "launch_preview",
+        "launch_apply",
+        "launch_status",
+        "launch_list",
+        "launch_cleanup",
+        "launch_discard",
+        "output_list",
+        "output_promote_preview",
+        "output_promote_apply",
+        "tool_preview",
+        "tool_apply",
+        "local_wizard_preview",
+        "local_wizard_apply",
+        "open_folder",
+        "installer_open",
+        "installer_get",
+        "installer_update",
+        "installer_resume",
+        "installer_preview",
+        "installer_apply",
+        "installer_close",
+        "save_locations",
+        "save_entries",
+        "save_change_preview",
+        "save_change_apply",
+        "support_snapshot",
+        "support_export_preview",
+        "support_export_apply",
+        "support_exports",
+        "support_clear"
+      ],
+      "type": "string"
+    },
+    "Opened": {
+      "description": "A resolved, registered folder handed to the platform opener.",
+      "properties": {
+        "opened": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "opened"
+      ],
+      "type": "object"
+    },
+    "Operation": {
+      "properties": {
+        "blocker": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/WireError"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "captures": {
+          "description": "Recorded INI save-back attempts for a settings restore.",
+          "items": {
+            "$ref": "#/$defs/CaptureView"
+          },
+          "type": "array"
+        },
+        "generationId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "id": {
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/$defs/Kind"
+        },
+        "phase": {
+          "type": "string"
+        },
+        "retained": {
+          "items": {
+            "$ref": "#/$defs/Retained"
+          },
+          "type": "array"
+        },
+        "retainedFiles": {
+          "description": "Retained bytes with their role and operation-owned location.",
+          "items": {
+            "$ref": "#/$defs/RetainedFile"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "id",
+        "kind",
+        "phase",
+        "retained"
+      ],
+      "type": "object"
+    },
+    "PendingProfileTransfer": {
+      "additionalProperties": false,
+      "properties": {
+        "sourceMemberId": {
+          "type": "string"
+        },
+        "sourceProfileId": {
+          "type": "string"
+        },
+        "sourceRevision": {
+          "type": "string"
+        },
+        "targetMemberId": {
+          "type": "string"
+        },
+        "targetModId": {
+          "type": "string"
+        },
+        "targetProfileId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "sourceProfileId",
+        "sourceMemberId",
+        "sourceRevision",
+        "targetProfileId",
+        "targetMemberId",
+        "targetModId"
+      ],
+      "type": "object"
+    },
+    "PluginEntry": {
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "implicit": {
+          "type": "boolean"
+        },
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "enabled",
+        "implicit"
+      ],
+      "type": "object"
+    },
+    "PluginLive": {
+      "properties": {
+        "absent": {
+          "type": "boolean"
+        },
+        "entries": {
+          "items": {
+            "$ref": "#/$defs/PluginEntry"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "absent",
+        "entries"
+      ],
+      "type": "object"
+    },
+    "PluginView": {
+      "properties": {
+        "at": {
+          "description": "Lowercase SHA-256 of the exact `loadorder.txt` bytes.",
+          "type": "string"
+        },
+        "live": {
+          "$ref": "#/$defs/PluginLive"
+        },
+        "profile": {
+          "items": {
+            "$ref": "#/$defs/PluginEntry"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "at",
+        "profile",
+        "live"
+      ],
+      "type": "object"
+    },
+    "Prepared": {
+      "properties": {
+        "archiveSha256": {
+          "type": "string"
+        },
+        "expectedRevision": {
+          "type": "string"
+        },
+        "files": {
+          "items": {
+            "$ref": "#/$defs/Target"
+          },
+          "type": "array"
+        },
+        "id": {
+          "type": "string"
+        },
+        "mapping": {
+          "type": "string"
+        },
+        "profileId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "profileId",
+        "expectedRevision",
+        "archiveSha256",
+        "files",
+        "mapping"
+      ],
+      "type": "object"
+    },
+    "Preview": {
+      "description": "Deployment preview shape. Phase B must produce it from the qualified effect\nport and round-trip it through this DTO before the desktop shows Review.",
+      "properties": {
+        "blockers": {
+          "items": {
+            "$ref": "#/$defs/WireError"
+          },
+          "type": "array"
+        },
+        "files": {
+          "items": {
+            "$ref": "#/$defs/PreviewFile"
+          },
+          "type": "array"
+        },
+        "id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "ignoredLiveEntries": {
+          "description": "Live comments and implicit plugin lines that were dropped.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "ini": {
+          "description": "Reviewed INI roles in deployment order.",
+          "items": {
+            "$ref": "#/$defs/PreviewSetting"
+          },
+          "type": "array"
+        },
+        "installationId": {
+          "type": "string"
+        },
+        "label": {
+          "type": "string"
+        },
+        "mode": {
+          "type": "string"
+        },
+        "plugins": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PreviewSetting"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The reviewed `plugins.txt` role for a `full` plan."
+        },
+        "profileId": {
+          "type": "string"
+        },
+        "revision": {
+          "type": "string"
+        },
+        "settings": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "profileId",
+        "revision",
+        "installationId",
+        "label",
+        "mode",
+        "settings",
+        "files",
+        "blockers"
+      ],
+      "type": "object"
+    },
+    "PreviewContent": {
+      "description": "What a preview could show. An unavailable read still names its exact\nreason; it never substitutes an empty or partial payload.",
+      "oneOf": [
+        {
+          "properties": {
+            "kind": {
+              "const": "text",
+              "type": "string"
+            },
+            "text": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "text"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "archive": {
+              "$ref": "#/$defs/ArchivePreview"
+            },
+            "kind": {
+              "const": "archive",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "archive"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A decoded image normalized to PNG so the client never decodes an\narbitrary source format.\n\n`bytes` is the base64 of the encoded PNG named by `mime`\n(`image/png`), never a filesystem path. `width` and `height` are the\ndecoded pixel dimensions.",
+          "properties": {
+            "bytes": {
+              "type": "string"
+            },
+            "height": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "kind": {
+              "const": "image",
+              "type": "string"
+            },
+            "mime": {
+              "type": "string"
+            },
+            "width": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "kind",
+            "mime",
+            "width",
+            "height",
+            "bytes"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "kind": {
+              "const": "unavailable",
+              "type": "string"
+            },
+            "reason": {
+              "$ref": "#/$defs/PreviewUnavailable"
+            }
+          },
+          "required": [
+            "kind",
+            "reason"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "PreviewFile": {
+      "properties": {
+        "candidates": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "needsBackup": {
+          "type": "boolean"
+        },
+        "target": {
+          "$ref": "#/$defs/Target"
+        },
+        "winner": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "target",
+        "winner",
+        "candidates",
+        "needsBackup"
+      ],
+      "type": "object"
+    },
+    "PreviewSetting": {
+      "properties": {
+        "len": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "path": {
+          "type": "string"
+        },
+        "role": {
+          "$ref": "#/$defs/Role"
+        },
+        "sha256": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "role",
+        "path",
+        "sha256",
+        "len"
+      ],
+      "type": "object"
+    },
+    "PreviewUnavailable": {
+      "oneOf": [
+        {
+          "description": "The bytes are not UTF-8 text, an archive or an image this build admits.",
+          "properties": {
+            "reason": {
+              "const": "unsupported_format",
+              "type": "string"
+            }
+          },
+          "required": [
+            "reason"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The selected packed member is not in the admitted archive index.",
+          "properties": {
+            "reason": {
+              "const": "wrong_member",
+              "type": "string"
+            }
+          },
+          "required": [
+            "reason"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The origin was reviewed but its bytes are no longer present.",
+          "properties": {
+            "reason": {
+              "const": "missing",
+              "type": "string"
+            }
+          },
+          "required": [
+            "reason"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The archive metadata, image header or image data could not be parsed.",
+          "properties": {
+            "reason": {
+              "const": "corrupt",
+              "type": "string"
+            }
+          },
+          "required": [
+            "reason"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The text exceeds the preview payload budget.",
+          "properties": {
+            "limit": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "observed": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "reason": {
+              "const": "text_too_large",
+              "type": "string"
+            }
+          },
+          "required": [
+            "reason",
+            "limit",
+            "observed"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A decoder or preview byte budget refused the input.",
+          "properties": {
+            "kind": {
+              "$ref": "#/$defs/LimitKindDto"
+            },
+            "reason": {
+              "const": "limit_exceeded",
+              "type": "string"
+            }
+          },
+          "required": [
+            "reason",
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The image declares an edge or area beyond the preview budgets. The\ndeclared dimensions are reported so the client can show them.",
+          "properties": {
+            "height": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "reason": {
+              "const": "image_too_large",
+              "type": "string"
+            },
+            "width": {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "reason",
+            "width",
+            "height"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "ProfileHeader": {
+      "properties": {
+        "at": {
+          "type": "string"
+        },
+        "hidden": {
+          "type": "boolean"
+        },
+        "id": {
+          "type": "string"
+        },
+        "installationId": {
+          "type": "string"
+        },
+        "isDefault": {
+          "type": "boolean"
+        },
+        "kind": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProfileKind"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Present only when the registered profile carries `group.toml`."
+        },
+        "locked": {
+          "type": "boolean"
+        },
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "installationId",
+        "name",
+        "hidden",
+        "locked",
+        "isDefault",
+        "at"
+      ],
+      "type": "object"
+    },
+    "ProfileKind": {
+      "enum": [
+        "profile",
+        "group"
+      ],
+      "type": "string"
+    },
+    "ProfileMoveMethod": {
+      "enum": [
+        "link",
+        "copy"
+      ],
+      "type": "string"
+    },
+    "ProfileRow": {
+      "properties": {
+        "enabled": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "kind": {
+          "$ref": "#/$defs/ProfileRowKind"
+        },
+        "locked": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "memberId": {
+          "type": "string"
+        },
+        "modId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "name": {
+          "type": "string"
+        },
+        "notes": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "properties": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "type": [
+            "object",
+            "null"
+          ]
+        },
+        "url": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "kind",
+        "memberId",
+        "name"
+      ],
+      "type": "object"
+    },
+    "ProfileRowKind": {
+      "enum": [
+        "mod",
+        "separator"
+      ],
+      "type": "string"
+    },
+    "ProfileTransferApplyAction": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "apply",
+              "type": "string"
+            },
+            "planId": {
+              "type": "string"
+            },
+            "transfer": {
+              "$ref": "#/$defs/ProfileTransferScope"
+            }
+          },
+          "required": [
+            "kind",
+            "planId",
+            "transfer"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "finish",
+              "type": "string"
+            },
+            "pending": {
+              "$ref": "#/$defs/PendingProfileTransfer"
+            }
+          },
+          "required": [
+            "kind",
+            "pending"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "ProfileTransferApplyRequest": {
+      "additionalProperties": false,
+      "properties": {
+        "action": {
+          "$ref": "#/$defs/ProfileTransferApplyAction"
+        },
+        "installationId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "installationId",
+        "action"
+      ],
+      "type": "object"
+    },
+    "ProfileTransferKind": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "link",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "copy",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "move",
+              "type": "string"
+            },
+            "method": {
+              "$ref": "#/$defs/ProfileMoveMethod"
+            }
+          },
+          "required": [
+            "kind",
+            "method"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "ProfileTransferOutcome": {
+      "oneOf": [
+        {
+          "properties": {
+            "outcome": {
+              "const": "complete",
+              "type": "string"
+            },
+            "target": {
+              "$ref": "#/$defs/ProfileView"
+            }
+          },
+          "required": [
+            "outcome",
+            "target"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "outcome": {
+              "const": "target_committed_source_pending",
+              "type": "string"
+            },
+            "pending": {
+              "$ref": "#/$defs/PendingProfileTransfer"
+            }
+          },
+          "required": [
+            "outcome",
+            "pending"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "ProfileTransferPreview": {
+      "properties": {
+        "beforeMemberName": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "installationId": {
+          "type": "string"
+        },
+        "planId": {
+          "type": "string"
+        },
+        "sourceModId": {
+          "type": "string"
+        },
+        "sourceProfileName": {
+          "type": "string"
+        },
+        "targetProfileName": {
+          "type": "string"
+        },
+        "transfer": {
+          "$ref": "#/$defs/ProfileTransferScope"
+        }
+      },
+      "required": [
+        "planId",
+        "installationId",
+        "transfer",
+        "sourceProfileName",
+        "targetProfileName",
+        "sourceModId"
+      ],
+      "type": "object"
+    },
+    "ProfileTransferPreviewRequest": {
+      "additionalProperties": false,
+      "properties": {
+        "installationId": {
+          "type": "string"
+        },
+        "transfer": {
+          "$ref": "#/$defs/ProfileTransferScope"
+        }
+      },
+      "required": [
+        "installationId",
+        "transfer"
+      ],
+      "type": "object"
+    },
+    "ProfileTransferScope": {
+      "additionalProperties": false,
+      "properties": {
+        "action": {
+          "$ref": "#/$defs/ProfileTransferKind"
+        },
+        "beforeMemberId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "sourceMemberId": {
+          "type": "string"
+        },
+        "sourceProfileId": {
+          "type": "string"
+        },
+        "targetProfileId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "sourceProfileId",
+        "sourceMemberId",
+        "targetProfileId",
+        "action"
+      ],
+      "type": "object"
+    },
+    "ProfileView": {
+      "properties": {
+        "modlistAt": {
+          "type": "string"
+        },
+        "profile": {
+          "$ref": "#/$defs/ProfileHeader"
+        },
+        "rows": {
+          "items": {
+            "$ref": "#/$defs/ProfileRow"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "profile",
+        "modlistAt",
+        "rows"
+      ],
+      "type": "object"
+    },
+    "Progress": {
+      "description": "Ordered progress hint sent on the per-operation Tauri channel.\n\nIt is never authoritative: clients refresh `status`/`operation` on a gap,\nduplicate or disconnect and never claim completion from this value.",
+      "properties": {
+        "completed": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "operationId": {
+          "type": "string"
+        },
+        "phase": {
+          "type": "string"
+        },
+        "sequence": {
+          "type": "string"
+        },
+        "total": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "operationId",
+        "sequence",
+        "phase"
+      ],
+      "type": "object"
+    },
+    "QuarantinedLeftover": {
+      "description": "One leftover import that reconciliation left in place. `reason` is a stable\ntoken; clients may display it but never parse its prose.",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "reason": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "reason"
+      ],
+      "type": "object"
+    },
+    "ReasonDto": {
+      "enum": [
+        "MissingParent",
+        "AmbiguousName",
+        "OutsideBoundary",
+        "ObjectKind",
+        "Metadata",
+        "Sharing",
+        "Configuration"
+      ],
+      "type": "string"
+    },
+    "Reconciliation": {
+      "description": "What the one startup reconciliation did. It is computed when the\n[`Workspace`] opens and never rerun per status load.",
+      "properties": {
+        "quarantined": {
+          "description": "Imports left untouched because the catalog could not prove them.",
+          "items": {
+            "$ref": "#/$defs/QuarantinedLeftover"
+          },
+          "type": "array"
+        },
+        "quarantinedCount": {
+          "description": "Number of entries in [`Self::quarantined`], for a count-only display.",
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "reclaimed": {
+          "description": "Imports whose abandoned private snapshot was reclaimed at this open.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "reclaimed",
+        "quarantined",
+        "quarantinedCount"
+      ],
+      "type": "object"
+    },
+    "ReconfigureKind": {
+      "description": "The reviewed installation change. A rebind resolves to the same physical\ngame/data pair and never moves bytes; a relocation copies into a new owned\ndestination and publishes the record last.",
+      "enum": [
+        "rebind",
+        "relocate",
+        "replace"
+      ],
+      "type": "string"
+    },
+    "ReconfigureManifest": {
+      "description": "The exact reviewed source tree a relocation copies. `sha256` is the\nlowercase digest over the manifest entries sorted by path; apply refuses\nwhen the source or destination no longer matches it.",
+      "properties": {
+        "bytes": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "files": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "sha256": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "files",
+        "bytes",
+        "sha256"
+      ],
+      "type": "object"
+    },
+    "ReconfigurePreview": {
+      "description": "One reviewed installation change. Preview binds the recorded binding and\nthe destination identity; apply is bound to this exact review.",
+      "properties": {
+        "at": {
+          "description": "The recorded binding revision this review was made against.",
+          "type": "string"
+        },
+        "currentLabel": {
+          "type": "string"
+        },
+        "destinationLabel": {
+          "type": "string"
+        },
+        "gameKey": {
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        },
+        "installationId": {
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/$defs/ReconfigureKind"
+        },
+        "manifest": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ReconfigureManifest"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "sourceKept": {
+          "description": "A relocation never removes the accepted source; cleanup is separate.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "id",
+        "installationId",
+        "at",
+        "kind",
+        "currentLabel",
+        "destinationLabel",
+        "gameKey",
+        "sourceKept"
+      ],
+      "type": "object"
+    },
+    "ReconfigureResult": {
+      "description": "The record after publication, with the revision a later review must use.",
+      "properties": {
+        "at": {
+          "type": "string"
+        },
+        "installationId": {
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/$defs/ReconfigureKind"
+        },
+        "label": {
+          "type": "string"
+        },
+        "manifest": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ReconfigureManifest"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "sourceKept": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "installationId",
+        "at",
+        "kind",
+        "label",
+        "sourceKept"
+      ],
+      "type": "object"
+    },
+    "RemovedProfile": {
+      "properties": {
+        "removedProfileId": {
+          "type": "string"
+        },
+        "selectedProfileId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "removedProfileId",
+        "selectedProfileId"
+      ],
+      "type": "object"
+    },
+    "RestoreResult": {
+      "description": "Restore outcome shape. Phase B must produce both variants and cover their\nround trip; phase A only returns the typed unsupported blocker.",
+      "oneOf": [
+        {
+          "properties": {
+            "operation": {
+              "$ref": "#/$defs/Operation"
+            },
+            "outcome": {
+              "const": "operation",
+              "type": "string"
+            }
+          },
+          "required": [
+            "outcome",
+            "operation"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "code": {
+              "$ref": "#/$defs/Code"
+            },
+            "outcome": {
+              "const": "noActiveDeployment",
+              "type": "string"
+            }
+          },
+          "required": [
+            "outcome",
+            "code"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "Retained": {
+      "properties": {
+        "direction": {
+          "$ref": "#/$defs/Direction"
+        },
+        "operationId": {
+          "type": "string"
+        },
+        "ordinal": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "slot": {
+          "$ref": "#/$defs/Slot"
+        }
+      },
+      "required": [
+        "operationId",
+        "ordinal",
+        "direction",
+        "slot"
+      ],
+      "type": "object"
+    },
+    "RetainedFile": {
+      "properties": {
+        "direction": {
+          "$ref": "#/$defs/Direction"
+        },
+        "operationId": {
+          "type": "string"
+        },
+        "ordinal": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "path": {
+          "description": "Absolute operation-owned location of the exact retained bytes.",
+          "type": "string"
+        },
+        "role": {
+          "$ref": "#/$defs/Role"
+        },
+        "slot": {
+          "$ref": "#/$defs/Slot"
+        }
+      },
+      "required": [
+        "operationId",
+        "ordinal",
+        "direction",
+        "slot",
+        "role",
+        "path"
+      ],
+      "type": "object"
+    },
+    "Role": {
+      "enum": [
+        "data",
+        "game_root",
+        "plugin_settings",
+        "game_ini"
+      ],
+      "type": "string"
+    },
+    "SaveAvailabilityDto": {
+      "enum": [
+        "available",
+        "missing",
+        "unavailable"
+      ],
+      "type": "string"
+    },
+    "SaveChange": {
+      "additionalProperties": false,
+      "description": "One child entry selected for a change. Copy and Move require a destination\nlocation; Remove refuses one.",
+      "properties": {
+        "destination": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "kind": {
+          "$ref": "#/$defs/SaveChangeKind"
+        },
+        "source": {
+          "$ref": "#/$defs/SaveEntryRef"
+        }
+      },
+      "required": [
+        "kind",
+        "source"
+      ],
+      "type": "object"
+    },
+    "SaveChangeApplied": {
+      "properties": {
+        "entries": {
+          "items": {
+            "$ref": "#/$defs/SaveChangeOutcome"
+          },
+          "type": "array"
+        },
+        "installationId": {
+          "type": "string"
+        },
+        "profileId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "installationId",
+        "profileId",
+        "entries"
+      ],
+      "type": "object"
+    },
+    "SaveChangeApplyRequest": {
+      "additionalProperties": false,
+      "properties": {
+        "installationId": {
+          "type": "string"
+        },
+        "planId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "installationId",
+        "planId"
+      ],
+      "type": "object"
+    },
+    "SaveChangeKind": {
+      "enum": [
+        "copy",
+        "move",
+        "remove"
+      ],
+      "type": "string"
+    },
+    "SaveChangeOutcome": {
+      "properties": {
+        "destination": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "kind": {
+          "$ref": "#/$defs/SaveChangeKind"
+        },
+        "reason": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SaveCleanupReason"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "source": {
+          "$ref": "#/$defs/SaveEntryRef"
+        },
+        "status": {
+          "$ref": "#/$defs/SaveCleanupStatus"
+        }
+      },
+      "required": [
+        "kind",
+        "source",
+        "status"
+      ],
+      "type": "object"
+    },
+    "SaveChangePreview": {
+      "properties": {
+        "changes": {
+          "description": "The normalized review, echoing each selected child and destination.",
+          "items": {
+            "$ref": "#/$defs/SaveChange"
+          },
+          "type": "array"
+        },
+        "installationId": {
+          "type": "string"
+        },
+        "planId": {
+          "type": "string"
+        },
+        "profileId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "installationId",
+        "profileId",
+        "planId",
+        "changes"
+      ],
+      "type": "object"
+    },
+    "SaveChangePreviewRequest": {
+      "additionalProperties": false,
+      "properties": {
+        "changes": {
+          "items": {
+            "$ref": "#/$defs/SaveChange"
+          },
+          "type": "array"
+        },
+        "scope": {
+          "$ref": "#/$defs/SaveScope"
+        }
+      },
+      "required": [
+        "scope",
+        "changes"
+      ],
+      "type": "object"
+    },
+    "SaveCleanupReason": {
+      "oneOf": [
+        {
+          "const": "source_changed",
+          "description": "The source no longer matches the reviewed object; it is retained.",
+          "type": "string"
+        },
+        {
+          "const": "cleanup_failed",
+          "description": "The source could not be moved to owned staging; it is retained.",
+          "type": "string"
+        },
+        {
+          "const": "target_unavailable",
+          "description": "The published target is gone or changed; no re-copy is attempted.",
+          "type": "string"
+        }
+      ]
+    },
+    "SaveCleanupStatus": {
+      "oneOf": [
+        {
+          "const": "applied",
+          "description": "The reviewed effect is complete.",
+          "type": "string"
+        },
+        {
+          "const": "cleanup_pending",
+          "description": "The target is complete and verified but source cleanup is unresolved.",
+          "type": "string"
+        }
+      ]
+    },
+    "SaveEntriesRequest": {
+      "additionalProperties": false,
+      "properties": {
+        "location": {
+          "type": "string"
+        },
+        "scope": {
+          "$ref": "#/$defs/SaveScope"
+        }
+      },
+      "required": [
+        "scope",
+        "location"
+      ],
+      "type": "object"
+    },
+    "SaveEntriesView": {
+      "properties": {
+        "availability": {
+          "$ref": "#/$defs/SaveAvailabilityDto"
+        },
+        "entries": {
+          "items": {
+            "$ref": "#/$defs/SaveEntryDto"
+          },
+          "type": "array"
+        },
+        "location": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "location",
+        "availability",
+        "entries"
+      ],
+      "type": "object"
+    },
+    "SaveEntryDto": {
+      "properties": {
+        "relative": {
+          "description": "Exact file name relative to the location. No separator is synthesized.",
+          "type": "string"
+        },
+        "revision": {
+          "description": "Observed revision token. A different value means the entry changed.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "relative",
+        "revision"
+      ],
+      "type": "object"
+    },
+    "SaveEntryRef": {
+      "additionalProperties": false,
+      "description": "One reviewed entry identity. The installation and profile come from the\nenclosing [`SaveScope`]; the location id, leaf name and revision pin the\nexact observed object.",
+      "properties": {
+        "location": {
+          "type": "string"
+        },
+        "relative": {
+          "type": "string"
+        },
+        "revision": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "location",
+        "relative",
+        "revision"
+      ],
+      "type": "object"
+    },
+    "SaveLocationDto": {
+      "properties": {
+        "availability": {
+          "$ref": "#/$defs/SaveAvailabilityDto",
+          "description": "Observed availability. `missing` is reported, never repaired."
+        },
+        "id": {
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/$defs/SaveLocationKindDto"
+        },
+        "path": {
+          "type": "string"
+        },
+        "revision": {
+          "description": "Observed directory identity. A change here makes a reviewed plan stale.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "kind",
+        "path",
+        "availability",
+        "revision"
+      ],
+      "type": "object"
+    },
+    "SaveLocationKindDto": {
+      "enum": [
+        "native",
+        "prefix",
+        "manual",
+        "profile"
+      ],
+      "type": "string"
+    },
+    "SaveLocationsView": {
+      "properties": {
+        "locations": {
+          "items": {
+            "$ref": "#/$defs/SaveLocationDto"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "locations"
+      ],
+      "type": "object"
+    },
+    "SaveScope": {
+      "additionalProperties": false,
+      "description": "The discovered roots one save review is allowed to see. The Documents roots\nare locators supplied by platform discovery; they locate inventory and never\nauthorize a write without a reviewed plan bound to these exact rows.",
+      "properties": {
+        "installationId": {
+          "type": "string"
+        },
+        "manual": {
+          "description": "The user's explicit folder. It is never created by a read.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "nativeDocuments": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "prefixDocuments": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "profileId": {
+          "type": "string"
+        },
+        "store": {
+          "$ref": "#/$defs/SaveStore",
+          "description": "The store whose reviewed relative save roots apply."
+        }
+      },
+      "required": [
+        "installationId",
+        "profileId",
+        "store"
+      ],
+      "type": "object"
+    },
+    "SaveStore": {
+      "description": "Which store's reviewed save-path data applies to one installation. A\npath-only setup has no recorded store identity, so the client names it and\nonly the matching bundled record can be selected.",
+      "enum": [
+        "steam",
+        "gog",
+        "epic",
+        "xbox",
+        "manual"
+      ],
+      "type": "string"
+    },
+    "ScanIssueKind": {
+      "enum": [
+        "unreadable",
+        "invalid_metadata"
+      ],
+      "type": "string"
+    },
+    "Slot": {
+      "oneOf": [
+        {
+          "enum": [
+            "original",
+            "step",
+            "displaced",
+            "stage"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "alternate",
+          "description": "Detection-only location positively observed during recovery. It is a\nreport location, never a publication destination.",
+          "type": "string"
+        }
+      ]
+    },
+    "Snapshot": {
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "members": {
+          "items": {
+            "$ref": "#/$defs/Member"
+          },
+          "type": "array"
+        },
+        "revision": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "revision",
+        "members"
+      ],
+      "type": "object"
+    },
+    "SupportClearResult": {
+      "description": "The explicit log clear. Only manager-owned inactive logs are removed.",
+      "properties": {
+        "removed": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "retained": {
+          "description": "Manager-owned logs deliberately kept, currently the active writer.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "removed",
+        "retained"
+      ],
+      "type": "object"
+    },
+    "SupportExportApplyRequest": {
+      "additionalProperties": false,
+      "properties": {
+        "planId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "planId"
+      ],
+      "type": "object"
+    },
+    "SupportExportHistory": {
+      "description": "The bounded in-memory export history. It contains no paths beyond the\nreviewed destination text and no clipboard content.",
+      "properties": {
+        "entries": {
+          "items": {
+            "$ref": "#/$defs/SupportExportHistoryEntry"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "entries"
+      ],
+      "type": "object"
+    },
+    "SupportExportHistoryEntry": {
+      "description": "One export plan the workspace reviewed, newest first in the history.",
+      "properties": {
+        "bytes": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "destination": {
+          "type": "string"
+        },
+        "planId": {
+          "type": "string"
+        },
+        "sha256": {
+          "type": "string"
+        },
+        "snapshotId": {
+          "type": "string"
+        },
+        "state": {
+          "$ref": "#/$defs/SupportExportState"
+        }
+      },
+      "required": [
+        "planId",
+        "snapshotId",
+        "destination",
+        "bytes",
+        "sha256",
+        "state"
+      ],
+      "type": "object"
+    },
+    "SupportExportPreview": {
+      "description": "One export review bound to a stored snapshot and destination identity.",
+      "properties": {
+        "bytes": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "destination": {
+          "type": "string"
+        },
+        "planId": {
+          "type": "string"
+        },
+        "replaces": {
+          "description": "A regular file was present and reviewed for replacement.",
+          "type": "boolean"
+        },
+        "sha256": {
+          "type": "string"
+        },
+        "snapshotId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "planId",
+        "snapshotId",
+        "destination",
+        "bytes",
+        "sha256",
+        "replaces"
+      ],
+      "type": "object"
+    },
+    "SupportExportPreviewRequest": {
+      "additionalProperties": false,
+      "properties": {
+        "destination": {
+          "description": "The normalized absolute destination the client reviewed.",
+          "type": "string"
+        },
+        "snapshotId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "snapshotId",
+        "destination"
+      ],
+      "type": "object"
+    },
+    "SupportExportState": {
+      "description": "The one state a reviewed export plan can be in.\n\n`Reviewed` is a preview that wrote nothing. `Attempted` means apply started\nand may already have reached the destination. `Published` is confirmed.\n`Refused` is a known pre-publication refusal. The list is in-memory only,\nso a process restart loses it.",
+      "enum": [
+        "reviewed",
+        "attempted",
+        "published",
+        "refused"
+      ],
+      "type": "string"
+    },
+    "SupportExported": {
+      "properties": {
+        "bytes": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "destination": {
+          "type": "string"
+        },
+        "planId": {
+          "type": "string"
+        },
+        "sha256": {
+          "type": "string"
+        },
+        "snapshotId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "planId",
+        "snapshotId",
+        "destination",
+        "bytes",
+        "sha256"
+      ],
+      "type": "object"
+    },
+    "SupportFacts": {
+      "description": "Allowlisted facts a support snapshot may disclose.\n\nUnknown values are omitted rather than copied raw. `root_role` names the\napp-owned role only (`app-data`); the resolved path never crosses the wire.",
+      "properties": {
+        "appVersion": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "arch": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "enabledMods": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "installations": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "mods": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "os": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "pendingOperation": {
+          "type": "boolean"
+        },
+        "profiles": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "rootRole": {
+          "type": "string"
+        },
+        "unresolvedLaunches": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "rootRole",
+        "installations",
+        "profiles",
+        "mods",
+        "enabledMods",
+        "pendingOperation",
+        "unresolvedLaunches"
+      ],
+      "type": "object"
+    },
+    "SupportLogTail": {
+      "description": "The bounded session-log tail inside one snapshot.",
+      "properties": {
+        "omittedBytes": {
+          "description": "Log bytes before the reviewed tail that were dropped by the budget.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "source": {
+          "description": "`session` when the active log existed, `none` when it did not.",
+          "type": "string"
+        },
+        "tailBytes": {
+          "description": "Bytes of log content in the reviewed tail after the UTF-8 boundary trim.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "truncated": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "source",
+        "tailBytes",
+        "omittedBytes",
+        "truncated"
+      ],
+      "type": "object"
+    },
+    "SupportSnapshot": {
+      "description": "One immutable reviewed snapshot. `text` is the exact UTF-8 the client\npreviews; local export and native clipboard Copy use these bytes, and a\nrefresh produces a new `snapshot_id`.",
+      "properties": {
+        "bytes": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "facts": {
+          "$ref": "#/$defs/SupportFacts"
+        },
+        "log": {
+          "$ref": "#/$defs/SupportLogTail"
+        },
+        "redactions": {
+          "description": "Values replaced by a redaction marker while rendering the text.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "snapshotId": {
+          "type": "string"
+        },
+        "text": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "snapshotId",
+        "text",
+        "bytes",
+        "facts",
+        "log",
+        "redactions"
+      ],
+      "type": "object"
+    },
+    "Target": {
+      "properties": {
+        "path": {
+          "type": "string"
+        },
+        "role": {
+          "$ref": "#/$defs/Role"
+        }
+      },
+      "required": [
+        "role",
+        "path"
+      ],
+      "type": "object"
+    },
+    "UnresolvedLaunch": {
+      "description": "One recorded launch that still blocks a configuration change. The tokens are\nthe store's launch and cleanup states, shown but never parsed.",
+      "properties": {
+        "cleanup": {
+          "type": "string"
+        },
+        "launch": {
+          "type": "string"
+        },
+        "launchId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "launchId",
+        "launch",
+        "cleanup"
+      ],
+      "type": "object"
+    },
+    "WireError": {
+      "properties": {
+        "code": {
+          "$ref": "#/$defs/Code"
+        },
+        "detail": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Detail"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "message": {
+          "description": "Human-readable context for the typed refusal, such as the owning\ncatalog root of a foreign deployment marker. Clients show it beside\nthe stable code; they never branch on its wording.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "code"
+      ],
+      "type": "object"
+    },
+    "WorkspaceStatus": {
+      "properties": {
+        "activeGenerationId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "activeProfileId": {
+          "description": "The profile the active generation was deployed from, independent of the\ncurrent selection.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "availability": {
+          "$ref": "#/$defs/AvailabilitySet"
+        },
+        "catalogueIssues": {
+          "description": "User catalogue files the reader refused; empty when every file was read,\nso a client can clear a stale warning.",
+          "items": {
+            "$ref": "#/$defs/CatalogueIssue"
+          },
+          "type": "array"
+        },
+        "deployment": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DeploymentInfo"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The owner of a readable marker, or `null` if no owner could be read."
+        },
+        "installation": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Installation"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "modes": {
+          "$ref": "#/$defs/ModeMatrix",
+          "description": "The supported mode matrix for this platform and the selected game. A\ngame with no such route reports its mode as absent, exactly as a platform\nwithout one does. Clients show this instead of a method picker; Copy\nnever appears here."
+        },
+        "pending": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Operation"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "pendingTransfers": {
+          "description": "Durable Move receipts whose target committed and source is still pending,\nfor the selected installation. Empty when nothing is outstanding.",
+          "items": {
+            "$ref": "#/$defs/PendingProfileTransfer"
+          },
+          "type": "array"
+        },
+        "profile": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Snapshot"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The selected profile's mod projection, or `null` when the installation is\nunconfigured or the selected profile is unreadable (`profileError`)."
+        },
+        "profileError": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/WireError"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Why the selected profile could not be read. It never blocks Restore,\nRecover, operation reads or launch cleanup."
+        },
+        "reconciliation": {
+          "$ref": "#/$defs/Reconciliation"
+        },
+        "unresolvedLaunches": {
+          "description": "The selected installation's recorded launches that are not fully\nsettled, so a client can offer Discard and Cleanup without guessing an\nid. Empty when nothing is outstanding.",
+          "items": {
+            "$ref": "#/$defs/UnresolvedLaunch"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "availability",
+        "modes",
+        "unresolvedLaunches",
+        "reconciliation",
+        "catalogueIssues",
+        "pendingTransfers"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema"
+}
