@@ -257,7 +257,7 @@ pub(crate) fn route_loose_lua(
     let mut routed = HashSet::new();
     let mut basenames = HashSet::new();
     for (source, entry) in entries.iter().enumerate() {
-        let Some(name) = archive_root_file(entry.as_str()) else {
+        let Some(name) = single_component(entry) else {
             continue;
         };
         let Some(destination) = loose_lua_route(name) else {
@@ -266,13 +266,12 @@ pub(crate) fn route_loose_lua(
         let target = RelativePath::parse(&destination).map_err(|_| LayoutError::InvalidPath)?;
         let file = layout
             .files
-            .get_mut(source)
+            .iter_mut()
+            .find(|file| file.source == source)
             .ok_or(LayoutError::InvalidPath)?;
         file.target = target;
         routed.insert(source);
-        if !basenames.insert(name.to_ascii_lowercase()) {
-            return Err(LayoutError::InvalidPath);
-        }
+        basenames.insert(name.to_ascii_lowercase());
     }
     if routed.is_empty() {
         return Ok(layout);
@@ -280,13 +279,6 @@ pub(crate) fn route_loose_lua(
     validate_routed_claims(&layout, &routed, &basenames)?;
     layout.mapping = LayoutMapping::ReframeworkLua;
     Ok(layout)
-}
-
-/// The only component of an archive-root entry, or `None` for a nested path.
-fn archive_root_file(entry: &str) -> Option<&str> {
-    let mut components = entry.split('/');
-    let name = components.next()?;
-    components.next().is_none().then_some(name)
 }
 
 /// Validate only the claims the route adds. The generic mapper already proved

@@ -454,6 +454,7 @@ fn lua_routing_refuses_conflicting_claims() {
         ["start.LUA", "reframework/autorun/START.lua/note"],
         ["start.LUA", "reframework/autorun"],
         ["start.LUA", "reframework"],
+        ["start.LUA", "reframework/Autorun/other.lua"],
         ["start.LUA", "REFramework/plugins/keep.dll"],
     ] {
         let mut document = fixture("re-engine@1");
@@ -491,9 +492,11 @@ fn loose_lua_opt_in_is_bundled_and_install_root_only() {
     }
     let _ = accepted(&fixture("re-engine@1"));
 
-    let mut other_preset = fixture("plain-files@1");
-    other_preset["loose_lua"] = json!(true);
-    assert_refused("daffy.json", &other_preset, "loose_lua");
+    for value in [true, false] {
+        let mut other_preset = fixture("plain-files@1");
+        other_preset["loose_lua"] = json!(value);
+        assert_refused("daffy.json", &other_preset, "loose_lua");
+    }
 
     let mut child_root = fixture("re-engine@1");
     child_root["data"] = json!("Data");
@@ -511,18 +514,20 @@ fn loose_lua_opt_in_is_bundled_and_install_root_only() {
     fs::create_dir(&dir).unwrap();
     let mut user = fixture("re-engine@1");
     user["id"] = json!("daffy_user");
-    user["loose_lua"] = json!(true);
-    fs::write(dir.join("daffy_user.json"), user.to_string()).unwrap();
-    let catalogue = load_user_catalogue(app_data.path());
-    assert!(catalogue.titles().is_empty());
-    assert!(
-        catalogue
-            .issues()
-            .iter()
-            .any(|issue| issue.contains("daffy_user.json") && issue.contains("loose_lua")),
-        "{:?}",
-        catalogue.issues()
-    );
+    for value in [true, false] {
+        user["loose_lua"] = json!(value);
+        fs::write(dir.join("daffy_user.json"), user.to_string()).unwrap();
+        let catalogue = load_user_catalogue(app_data.path());
+        assert!(catalogue.titles().is_empty());
+        assert!(
+            catalogue
+                .issues()
+                .iter()
+                .any(|issue| issue.contains("daffy_user.json") && issue.contains("loose_lua")),
+            "{value}: {:?}",
+            catalogue.issues()
+        );
+    }
 
     user.as_object_mut().unwrap().remove("loose_lua");
     fs::write(dir.join("daffy_user.json"), user.to_string()).unwrap();
