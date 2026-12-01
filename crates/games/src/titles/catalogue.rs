@@ -19,14 +19,14 @@ use sha2::{Digest, Sha256};
 use crate::{
     features::{
         bethesda::{OrderSource, PluginText},
-        openmw,
+        import_layout, openmw,
     },
     saves::{BUNDLED_SAVE_PATH_DATA, SaveRoot, valid_extension},
     title::{
         ArchiveCapability, BethesdaPlugin, ConfigFileSpec, ConfigFormat, ConfigSpec,
-        ContentListSpec, DeployCapability, ExternalProgramSpec, FamilyPolicy, GameTarget,
-        InstallerKind, LaunchCapability, PluginCapability, SaveCapability, SettingsCapability,
-        StoreSpec, Title, TitleSource, ToolKind,
+        ContentListSpec, DeployCapability, ExternalProgramSpec, GameTarget, InstallerKind,
+        LaunchCapability, PluginCapability, SaveCapability, SettingsCapability, StoreSpec, Title,
+        TitleSource, ToolKind,
     },
 };
 
@@ -611,9 +611,9 @@ impl Document {
             },
             tools,
             installers,
-            family: match self.loose_lua {
-                Some(true) => FamilyPolicy::ReEngineLooseLua,
-                _ => FamilyPolicy::Generic,
+            import_layout: match self.loose_lua {
+                Some(true) => Some(&import_layout::RE_ENGINE_LUA),
+                _ => None,
             },
         }
     }

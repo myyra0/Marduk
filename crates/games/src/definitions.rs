@@ -15,8 +15,8 @@ use marduk_core::targets::{RelativePath, RootRole};
 use serde::Deserialize;
 
 use crate::title::{
-    ArchiveCapability, DeployCapability, FamilyPolicy, GameTarget, LaunchCapability,
-    PluginCapability, SaveCapability, SettingsCapability, Title,
+    ArchiveCapability, DeployCapability, GameTarget, LaunchCapability, PluginCapability,
+    SaveCapability, SettingsCapability, Title,
 };
 
 /// The document revision this build understands. A future or unknown revision
@@ -303,7 +303,7 @@ pub fn title_from_document(document: &GameDefinitionDocument) -> Result<Title, D
         archives: ArchiveCapability::None,
         tools: &[],
         installers: &[],
-        family: FamilyPolicy::Generic,
+        import_layout: None,
     })
 }
 

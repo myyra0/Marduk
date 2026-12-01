@@ -5,8 +5,8 @@ use marduk_core::targets::RelativePath;
 use serde::{Deserialize, Serialize};
 
 use crate::features::bethesda::{OrderSource, PluginText};
+use crate::features::import_layout::ImportLayoutPolicy;
 use crate::features::layout::{self, LayoutError, MappedLayout};
-use crate::features::re_engine;
 use crate::saves::SaveRoot;
 
 /// How an installation's in-root program runs; not how an external engine runs.
@@ -173,14 +173,6 @@ pub enum TitleSource {
     User,
 }
 
-/// A family-wide import policy declared by bundled catalogue data. It is never
-/// derived from a title key and never adds authority beyond the declared route.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum FamilyPolicy {
-    Generic,
-    ReEngineLooseLua,
-}
-
 #[derive(Clone, Copy, Debug)]
 pub struct Title {
     pub(crate) key: &'static str,
@@ -200,7 +192,7 @@ pub struct Title {
     pub(crate) archives: ArchiveCapability,
     pub(crate) tools: &'static [ToolKind],
     pub(crate) installers: &'static [InstallerKind],
-    pub(crate) family: FamilyPolicy,
+    pub(crate) import_layout: Option<&'static ImportLayoutPolicy>,
 }
 
 impl Title {
@@ -264,9 +256,9 @@ impl Title {
             Some(root) => layout::map_layout_named(entries, root)?,
             None => layout::map_layout(entries)?,
         };
-        match self.family {
-            FamilyPolicy::Generic => Ok(layout),
-            FamilyPolicy::ReEngineLooseLua => re_engine::route_loose_lua(entries, layout),
+        match self.import_layout {
+            Some(policy) => policy.apply(entries, layout),
+            None => Ok(layout),
         }
     }
 
