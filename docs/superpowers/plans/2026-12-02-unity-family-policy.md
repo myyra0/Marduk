@@ -2,7 +2,7 @@
 
 > **For agentic workers:** Use `subagent-driven-development` after owner approval. Freeze the acceptance tests before product changes; steps use checkboxes.
 
-**Status:** Tasks 1–4 landed (`b01e81d`/`12e1271`, `1a2e593`, `782cdd3`, `b1425e0`/`cab5e30`/`292c07b`/`5cd27aa`). Unity oracle in progress below. Do not replay landed tasks.
+**Status:** Tasks 1–4 landed (`b01e81d`/`12e1271`, `1a2e593`, `782cdd3`, `b1425e0`/`cab5e30`/`292c07b`/`5cd27aa`). Unity oracle frozen at `cfee89a`; implementation pending. Do not replay landed tasks.
 
 **Goal:** Keep the catalogue's validated import-policy seam, then prove the registered Unity plugin-subtree transform on two real titles.
 
@@ -74,7 +74,7 @@ RE expansion fixtures. Baseline hashes observed through `bundled_definition_dige
 **Oracle files:** `crates/games/src/titles/catalogue_tests.rs`, `crates/games/tests/re_engine_family.rs`, `crates/workspace/tests/family_policy_wiring.rs`, `app/src/transport/wire.test.ts`. **Implementation files:** `crates/games/src/features/{import_layout,re_engine}.rs`, `crates/games/src/titles/catalogue.rs`, and `crates/games/catalogue/{README.md,monster_hunter_rise.json,monster_hunter_wilds.json,pragmata.json,resident_evil_requiem.json}`.
 
 - [ ] Sol freezes the RE syntax, case and collision amendments: remove RE4 from the generic loop, use Dungeon Siege also for every mapped-collision bypass control, set `AUTORUN` to the lowercase target, add the source-alias refusal on both titles and the exact post-map alias. Keep all old behavior assertions except the explicitly changed paths/encoding. Test `Start.LuA` in the classifier and synthetic descriptor to pin stem preservation. Before implementation run `cargo test --locked -p marduk-games --lib` and `cargo test --locked -p marduk-games --test re_engine_family`, the explicit RE suite from Task 5, and `npm --prefix app test -- src/transport/wire.test.ts`. Observe descriptor/target reds, case-alias admission green and pins unchanged; commit oracle alone. Keep the new alias case explicitly ignored with the same volume message as the other portable cases.
-- [ ] Switch the four existing rows to `"import_layout": "reframework_lua"` and replace the validated boolean with the single registration lookup; remove old syntax and direct binding. Change the RE data constant to write `.lua`, not the stem. Amend the catalogue README for the new syntax. No changes to the digest implementation, final portable claims, `Prepared` shape, generic defaults or already recorded targets.
+- [ ] Switch the four existing rows to the `root_suffix` object (`suffix: ".lua"`, `directory: "reframework/autorun"`, `lowercase: true`, `label: "reframework_lua"`) and remove the old boolean binding. Change the RE data constant to write `.lua`, not the stem. Amend the catalogue README. No changes to the digest implementation, final portable claims, `Prepared` shape, generic defaults or already recorded targets.
 - [ ] Re-run the oracle commands and archive regression tests; all green. Commit assigned files. Review before any new RE row is opted in.
 
 ### Task 3: Opt in the remaining eight RE titles by JSON only — Sol oracle, DeepSeek implementation; independent review
@@ -82,7 +82,7 @@ RE expansion fixtures. Baseline hashes observed through `bundled_definition_dige
 **Oracle files:** `crates/workspace/tests/family_policy_wiring.rs`, `crates/games/src/titles/catalogue_tests.rs`. **Implementation files:** `crates/games/catalogue/{devil_may_cry_5,dragons_dogma_2,resident_evil_2,resident_evil_3,resident_evil_4,resident_evil_7,resident_evil_village,street_fighter_6}.json`.
 
 - [ ] Sol adds the eight exact positive targets and baseline pins from the matrix, leaving Dungeon Siege the only generic control. Freeze the 13-row native witness and update its six-layout comment. Confirm the eight still preview as generic before opt-in, all 12 pin assertions already pass, and no fixture fails during selection.
-- [ ] Add `"import_layout": "reframework_lua"` to those eight documents and nothing else. No Rust production or metadata/capability changes; DD2/SF6 residuals are not exceptions to the Data-root rule.
+- [ ] Add the same `root_suffix` object with `label: "reframework_lua"` to those eight documents and nothing else. No Rust production or metadata/capability changes; DD2/SF6 residuals are not exceptions to the Data-root rule.
 - [ ] Re-run `cargo test --locked -p marduk-games --lib bundled_re_engine_definition_pins_stay_stable`, `cargo test --locked -p marduk-games --test re_catalogue`, and the explicit RE suite from Task 5. Require twelve routed layouts and one generic. Commit the eight catalogue files in a separate data-only diff.
 
 ### Task 4: Freeze and implement the Unity route — Sol oracle, DeepSeek implementation; independent review
