@@ -128,7 +128,7 @@ fn v17_steam_registration_keeps_resolving_settings_launch_and_saves() {
     );
 
     let paths = workspace
-        .selected_settings_paths(&selected, game(TITLE).unwrap())
+        .selected_settings_paths(&selected, titles::title(TITLE).unwrap())
         .unwrap();
     assert_eq!(paths.plugins, user.join("AppData/Local").join(SETTINGS));
     assert_eq!(paths.ini, user.join("Documents/My Games").join(SETTINGS));

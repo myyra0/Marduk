@@ -187,7 +187,7 @@ fn registered_matching_app_id_survives_reopen_and_selects_its_settings_prefix() 
         .unwrap();
     assert!(item.settings.available, "{:?}", item.settings.blocker);
     let paths = workspace
-        .selected_settings_paths(&selected, game(TITLE).unwrap())
+        .selected_settings_paths(&selected, titles::title(TITLE).unwrap())
         .unwrap();
     assert_eq!(paths.plugins, user.join("AppData/Local").join(SETTINGS));
     assert_eq!(paths.ini, user.join("Documents/My Games").join(SETTINGS));

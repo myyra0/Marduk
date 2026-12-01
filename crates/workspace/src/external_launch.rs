@@ -176,8 +176,9 @@ impl Workspace {
             .installation(installation_id)
             .map_err(|_| Code::TargetUnavailable)?
             .ok_or(Code::TargetUnavailable)?;
-        let title =
-            crate::titles::title(&installation.game_key).map_err(|_| Code::TargetUnavailable)?;
+        let title = self
+            .game(&installation.game_key)
+            .map_err(|_| Code::TargetUnavailable)?;
         let LaunchCapability::ExternalProgram(program) = title.launch() else {
             return Err(Code::UnsupportedTarget);
         };
@@ -252,7 +253,7 @@ impl Workspace {
             .installation(preview.installation_id)
             .map_err(|_| stale())?
             .ok_or_else(stale)?;
-        let title = crate::titles::title(&installation.game_key).map_err(|_| stale())?;
+        let title = self.game(&installation.game_key).map_err(|_| stale())?;
         if !matches!(title.launch(), LaunchCapability::ExternalProgram(_)) {
             return Err(stale());
         }

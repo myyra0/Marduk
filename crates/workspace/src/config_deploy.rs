@@ -659,7 +659,8 @@ impl Workspace {
             .installation(installation_id)
             .map_err(|_| refused(Code::TargetUnavailable))?
             .ok_or_else(|| refused(Code::TargetUnavailable))?;
-        let title = crate::titles::title(&installation.game_key)
+        let title = self
+            .game(&installation.game_key)
             .map_err(|_| refused(Code::TargetUnavailable))?;
         let DeployCapability::Config(config) = title.deploy() else {
             return Err(refused(Code::UnsupportedTarget));
@@ -764,7 +765,8 @@ impl Workspace {
             .installation(request.installation_id)
             .map_err(|_| refused(Code::TargetUnavailable))?
             .ok_or_else(|| refused(Code::TargetUnavailable))?;
-        let title = crate::titles::title(&installation.game_key)
+        let title = self
+            .game(&installation.game_key)
             .map_err(|_| refused(Code::TargetUnavailable))?;
         let DeployCapability::Config(config) = title.deploy() else {
             return Err(refused(Code::UnsupportedTarget));
@@ -852,7 +854,7 @@ impl Workspace {
             .installation(preview.request.installation_id)
             .map_err(|_| stale())?
             .ok_or_else(stale)?;
-        let title = crate::titles::title(&installation.game_key).map_err(|_| stale())?;
+        let title = self.game(&installation.game_key).map_err(|_| stale())?;
         let DeployCapability::Config(config) = title.deploy() else {
             return Err(stale());
         };

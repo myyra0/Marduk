@@ -1,46 +1,19 @@
 use marduk_games::titles::{registered_titles, title};
 use marduk_games::{
-    CURRENT_DEFINITION_REVISION, DefinitionError, DefinitionRegistry, DefinitionRevision,
-    DefinitionSource, TargetRoute,
+    DefinitionError, DefinitionRegistry, DefinitionSource, cached_title_from_document,
+    load_definition,
 };
+use sha2::{Digest, Sha256};
 
 const BASE_DOCUMENT: &str = r#"{
-  "schema": 1,
-  "key": "my_game",
-  "display_name": "My Game",
-  "executable": "bin/MyGame.exe",
-  "data_root": "Data",
-  "target": "windows",
-  "stores": [
-    {"kind": "steam", "id": "12345"}
-  ],
-  "roles": [
-    {"role": "data", "path": "Data"}
-  ],
-  "routing": [
-    {"role": "game_root", "destination": "", "extensions": [".dll"]}
-  ],
-  "blacklist": [
-    {"role": "data", "filenames": ["thumbs.db"]}
-  ]
-}"#;
-
-const TWO_STORE_DOCUMENT: &str = r#"{
-  "schema": 1,
-  "key": "my_game",
-  "display_name": "My Game",
-  "executable": "bin/MyGame.exe",
-  "data_root": "Data",
-  "target": "windows",
-  "stores": [
-    {"kind": "steam", "id": "12345"},
-    {"kind": "gog", "id": "gog_12345"}
-  ],
-  "roles": [
-    {"role": "data", "path": "Data"}
-  ],
-  "routing": [],
-  "blacklist": []
+  "id": "my_game",
+  "name": "My Game",
+  "behaviour": "plain_files",
+  "folder": "MyGame",
+  "exe": "bin/MyGame.exe",
+  "data": "Data",
+  "steam": 12345,
+  "stores": ["steam", "manual"]
 }"#;
 
 fn with_extra_field(field: &str) -> String {
@@ -57,21 +30,22 @@ fn expect_error(document: &str, expected: DefinitionError) {
 }
 
 #[test]
-fn local_definition_validates_and_unknown_revision_preserves_active() {
+fn local_definition_validates_and_unknown_behaviour_preserves_active() {
     let mut registry = DefinitionRegistry::new();
     let loaded = registry
         .register(DefinitionSource::UserLocal, BASE_DOCUMENT.as_bytes())
-        .expect("a valid user-local document loads");
+        .expect("a valid user-local socket document loads");
     assert_eq!(loaded.source, DefinitionSource::UserLocal);
-    assert_eq!(
-        loaded.revision,
-        DefinitionRevision::new(CURRENT_DEFINITION_REVISION)
-    );
     assert_eq!(loaded.key(), "my_game");
     assert_eq!(loaded.display_name(), "My Game");
-    assert_eq!(loaded.document.target, TargetRoute::Windows);
-    assert_eq!(loaded.document.routing.len(), 1);
-    assert_eq!(loaded.document.blacklist.len(), 1);
+    assert_eq!(loaded.behaviour(), "plain_files");
+    assert_eq!(
+        loaded.sha256(),
+        <[u8; 32]>::from(Sha256::digest(BASE_DOCUMENT.as_bytes()))
+    );
+    let expanded = cached_title_from_document(loaded);
+    assert_eq!(expanded.key(), "my_game");
+    assert!(expanded.admits_manual_selection());
     assert!(registry.local("my_game").is_some());
     assert!(registry.local("skyrim_se").is_none());
 
@@ -89,13 +63,13 @@ fn local_definition_validates_and_unknown_revision_preserves_active() {
         before.settings(),
     );
 
-    let future = BASE_DOCUMENT.replace("\"schema\": 1", "\"schema\": 2");
-    let mut future_registry = DefinitionRegistry::new();
-    assert!(matches!(
-        future_registry.register(DefinitionSource::UserLocal, future.as_bytes()),
-        Err(DefinitionError::UnknownRevision)
-    ));
-    assert!(future_registry.local("my_game").is_none());
+    let bad_behaviour = BASE_DOCUMENT.replace("\"plain_files\"", "\"unknown_plug\"");
+    let mut next_registry = DefinitionRegistry::new();
+    assert_eq!(
+        next_registry.register(DefinitionSource::UserLocal, bad_behaviour.as_bytes()),
+        Err(DefinitionError::InvalidDocument)
+    );
+    assert!(next_registry.local("my_game").is_none());
 
     let after = title("skyrim_se").expect("the active built-in still resolves");
     assert!(std::ptr::eq(before, after));
@@ -117,28 +91,6 @@ fn local_definition_validates_and_unknown_revision_preserves_active() {
 }
 
 #[test]
-fn two_store_variants_remain_distinct() {
-    let mut registry = DefinitionRegistry::new();
-    let loaded = registry
-        .register(DefinitionSource::UserLocal, TWO_STORE_DOCUMENT.as_bytes())
-        .expect("two store variants are one valid document");
-    assert_eq!(loaded.document.stores.len(), 2);
-
-    let candidates = loaded.candidates();
-    assert_eq!(candidates.len(), 2, "one candidate per store variant");
-    assert_eq!(candidates[0].installation.game_key.as_str(), "my_game");
-    assert_eq!(candidates[1].installation.game_key.as_str(), "my_game");
-    assert_eq!(candidates[0].installation.store_id.id, "12345");
-    assert_eq!(candidates[1].installation.store_id.id, "gog_12345");
-    assert_ne!(
-        candidates[0].installation, candidates[1].installation,
-        "a shared game key must not collapse two store identities"
-    );
-    assert_eq!(candidates[0].revision, loaded.revision);
-    assert_eq!(candidates[1].revision, loaded.revision);
-}
-
-#[test]
 fn built_in_table_keeps_skyrim_first_and_never_substitutes() {
     let table = registered_titles();
     assert_eq!(
@@ -155,61 +107,40 @@ fn built_in_table_keeps_skyrim_first_and_never_substitutes() {
 }
 
 #[test]
-fn strict_schema_refuses_unknown_field() {
+fn strict_schema_refuses_unknown_and_legacy_fields() {
     expect_error(
         &with_extra_field(r#""command": "calc.exe""#),
-        DefinitionError::UnknownField,
+        DefinitionError::InvalidDocument,
     );
-    let nested = BASE_DOCUMENT.replace(
-        r#"{"kind": "steam", "id": "12345"}"#,
-        r#"{"kind": "steam", "id": "12345", "script": "payload.sh"}"#,
-    );
-    expect_error(&nested, DefinitionError::UnknownField);
-}
-
-#[test]
-fn strict_schema_refuses_unknown_revision() {
-    let future = BASE_DOCUMENT.replace("\"schema\": 1", "\"schema\": 999");
-    expect_error(&future, DefinitionError::UnknownRevision);
-}
-
-#[test]
-fn strict_schema_refuses_absolute_paths() {
-    for path in ["/usr/games/MyGame.exe", r"C:\\Games\\MyGame.exe"] {
-        let document = BASE_DOCUMENT.replace("\"bin/MyGame.exe\"", &format!("\"{path}\""));
-        expect_error(&document, DefinitionError::AbsolutePath);
-    }
-}
-
-#[test]
-fn strict_schema_refuses_parent_traversal() {
-    let document = BASE_DOCUMENT.replace("\"data_root\": \"Data\"", "\"data_root\": \"../Data\"");
-    expect_error(&document, DefinitionError::ParentTraversal);
-}
-
-#[test]
-fn strict_schema_refuses_embedded_commands() {
-    for executable in ["run.sh", "launch.bat", "payload.dll", "loader.so"] {
-        let document = BASE_DOCUMENT.replace("\"bin/MyGame.exe\"", &format!("\"{executable}\""));
-        expect_error(&document, DefinitionError::EmbeddedCommand);
-    }
-}
-
-#[test]
-fn strict_schema_refuses_remote_transport() {
-    let document = BASE_DOCUMENT.replace(
-        r#"{"kind": "steam", "id": "12345"}"#,
-        r#"{"kind": "manual", "id": "https://example.com/my_game"}"#,
-    );
-    expect_error(&document, DefinitionError::RemoteTransport);
-}
-
-#[test]
-fn strict_schema_refuses_inherited_definition() {
     expect_error(
         &with_extra_field(r#""inherits": "skyrim_se""#),
-        DefinitionError::InheritedDefinition,
+        DefinitionError::InvalidDocument,
     );
+    let legacy = r#"{
+        "schema": 1,
+        "key": "my_game",
+        "display_name": "My Game",
+        "executable": "bin/MyGame.exe",
+        "data_root": "Data",
+        "target": "windows",
+        "stores": [{"kind": "steam", "id": "12345"}],
+        "roles": [{"role": "data", "path": "Data"}]
+    }"#;
+    assert_eq!(
+        load_definition(DefinitionSource::UserLocal, legacy.as_bytes()),
+        Err(DefinitionError::InvalidDocument)
+    );
+}
+
+#[test]
+fn strict_schema_refuses_absolute_and_parent_paths() {
+    for path in ["/usr/games/MyGame.exe", r"C:\Games\MyGame.exe"] {
+        let document =
+            BASE_DOCUMENT.replace("\"bin/MyGame.exe\"", &serde_json::to_string(path).unwrap());
+        expect_error(&document, DefinitionError::InvalidPath);
+    }
+    let parent = BASE_DOCUMENT.replace("\"data\": \"Data\"", "\"data\": \"../Data\"");
+    expect_error(&parent, DefinitionError::InvalidPath);
 }
 
 #[test]
@@ -219,8 +150,8 @@ fn duplicate_keys_are_refused() {
         .register(DefinitionSource::UserLocal, BASE_DOCUMENT.as_bytes())
         .expect("the first definition is admitted");
     let renamed = BASE_DOCUMENT.replace("\"My Game\"", "\"My Game Copy\"");
-    assert!(matches!(
+    assert_eq!(
         registry.register(DefinitionSource::VerifiedCache, renamed.as_bytes()),
         Err(DefinitionError::DuplicateKey)
-    ));
+    );
 }

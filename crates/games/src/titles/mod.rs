@@ -1,6 +1,6 @@
 //! Title catalogue. Reviewed local definitions have a separate registry.
 
-mod catalogue;
+pub(crate) mod catalogue;
 
 pub use crate::title::TitleSource;
 use catalogue::load_catalogue;

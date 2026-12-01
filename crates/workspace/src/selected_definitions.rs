@@ -103,20 +103,10 @@ fn stored_pin(record: &StoredDefinition) -> DefinitionPin {
 /// documents are admitted.
 fn definition_error(error: DefinitionError) -> WireError {
     match error {
-        DefinitionError::UnknownRevision => WireError::new(Code::UnsupportedCatalog),
         DefinitionError::DuplicateKey => WireError::new(Code::TargetCollision),
-        DefinitionError::UnsupportedRule => WireError::new(Code::UnsupportedCatalog),
-        DefinitionError::AbsolutePath
-        | DefinitionError::ParentTraversal
-        | DefinitionError::InvalidPath => WireError::new(Code::InvalidPath),
+        DefinitionError::InvalidPath => WireError::new(Code::InvalidPath),
         DefinitionError::InvalidKey => WireError::new(Code::TargetUnavailable),
-        DefinitionError::InvalidDocument
-        | DefinitionError::UnknownField
-        | DefinitionError::EmbeddedCommand
-        | DefinitionError::RemoteTransport
-        | DefinitionError::InheritedDefinition
-        | DefinitionError::DuplicateStore
-        | DefinitionError::DuplicateRole => WireError::new(Code::InvalidRequest),
+        DefinitionError::InvalidDocument => WireError::new(Code::InvalidRequest),
     }
 }
 
@@ -371,15 +361,19 @@ impl Workspace {
             let Some(bytes) = record.document.as_deref() else {
                 continue;
             };
-            let loaded = load_definition(definition_source(record.source), bytes)
-                .map_err(definition_error)?;
-            let title = cached_title_from_document(
-                definition_source(record.source),
-                &record.key,
-                record.sha256,
-                &loaded.document,
-            )
-            .map_err(definition_error)?;
+            let loaded =
+                load_definition(definition_source(record.source), bytes).map_err(|error| {
+                    match error {
+                        DefinitionError::InvalidPath => WireError::new(Code::InvalidPath),
+                        DefinitionError::InvalidDocument
+                        | DefinitionError::InvalidKey
+                        | DefinitionError::DuplicateKey => WireError::new(Code::TargetUnavailable),
+                    }
+                })?;
+            if loaded.key() != record.key || loaded.sha256() != record.sha256 {
+                return Err(WireError::new(Code::TargetUnavailable));
+            }
+            let title = cached_title_from_document(&loaded);
             self.definitions.insert(record.key, title);
         }
         Ok(())
@@ -393,15 +387,14 @@ impl Workspace {
         &mut self,
     ) -> Result<(&'static Title, Option<&'static str>), WireError> {
         let selected = self.selected_pair()?;
-        let title = self.game(&selected.game_key)?;
-        let Some(record) = self
+        let title = match self
             .journal
             .installation_definition(selected.id)
             .map_err(deploy_error)?
-        else {
-            return Ok((title, None));
+        {
+            Some(record) => self.game(&record.key)?,
+            None => self.game(&selected.game_key)?,
         };
-        let title = self.game(&record.key)?;
         Ok((title, title.layout().data.child_name()))
     }
 
@@ -496,11 +489,10 @@ impl Workspace {
                 let loaded = registry
                     .register(source, &bytes)
                     .map_err(definition_error)?;
-                if loaded.document.key != key {
+                if loaded.key() != key {
                     return Err(WireError::new(Code::TargetUnavailable));
                 }
-                let title = cached_title_from_document(source, key, sha256, &loaded.document)
-                    .map_err(definition_error)?;
+                let title = cached_title_from_document(loaded);
                 self.require_definition_key_free(key, source, sha256, existing_installation)?;
                 let locator =
                     std::path::absolute(path).map_err(|_| WireError::new(Code::InvalidPath))?;

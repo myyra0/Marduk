@@ -11,7 +11,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use marduk_games::DefinitionSource;
+use marduk_games::{DefinitionError, DefinitionSource, load_definition};
 use marduk_workspace::{
     Code, DefinitionChangeReview, DefinitionInput, DefinitionPin, GameArchiveKind, GameDeployKind,
     GameLaunchKind, GamePluginKind, GameSaveKind, GameSettingsKind, WireError, Workspace,
@@ -55,7 +55,7 @@ impl Fixture {
     }
 
     fn local(&mut self, key: &str) -> u64 {
-        let bytes = document(key, OLD, 1);
+        let bytes = document(key, OLD);
         let path = self.source(&format!("{key}.json"), &bytes);
         accepted(self.workspace.setup_with_definition(
             &self.game,
@@ -80,9 +80,22 @@ fn game_at(root: &Path) -> PathBuf {
     root.to_owned()
 }
 
-fn document(key: &str, data: &str, schema: u32) -> Vec<u8> {
+fn document(key: &str, data: &str) -> Vec<u8> {
     serde_json::to_vec(&json!({
-        "schema": schema,
+        "id": key,
+        "name": "Data-only witness",
+        "behaviour": "plain_files",
+        "folder": "game",
+        "markers": [{ "root": "install", "any_of": ["title.bin"] }],
+        "data": data,
+        "stores": ["manual"],
+    }))
+    .unwrap()
+}
+
+fn legacy_document(key: &str, data: &str) -> Vec<u8> {
+    serde_json::to_vec(&json!({
+        "schema": 1,
         "key": key,
         "display_name": "Data-only witness",
         "executable": "title.bin",
@@ -180,17 +193,33 @@ fn bundled_selection_is_exact_and_has_no_compatibility_fallback() {
 
 #[test]
 fn invalid_v1_path_is_refused_without_registration() {
-    refuse_document(&document(KEY, "../Data", 1), KEY, Code::InvalidPath);
+    refuse_document(&document(KEY, "../Data"), KEY, Code::InvalidPath);
 }
 
 #[test]
-fn conflicting_data_role_and_layout_are_refused_without_registration() {
-    let mut conflicting: Value = serde_json::from_slice(&document(KEY, OLD, 1)).unwrap();
-    conflicting["roles"][0]["path"] = json!(NEW);
-    refuse_document(
-        &serde_json::to_vec(&conflicting).unwrap(),
-        KEY,
-        Code::InvalidPath,
+fn legacy_definition_document_shape_is_refused() {
+    let legacy = legacy_document(KEY, OLD);
+    assert_eq!(
+        load_definition(DefinitionSource::UserLocal, &legacy),
+        Err(DefinitionError::InvalidDocument)
+    );
+    refuse_document(&legacy, KEY, Code::InvalidRequest);
+
+    let mut f = Fixture::new();
+    let id = f.local(KEY);
+    drop(f.workspace);
+    let db_path = f.app.join("catalog.sqlite3");
+    let conn = rusqlite::Connection::open(&db_path).unwrap();
+    conn.execute(
+        "UPDATE installation_definitions SET document = ?1 WHERE installation_id = ?2",
+        rusqlite::params![legacy, id as i64],
+    )
+    .unwrap();
+    drop(conn);
+    let reopened = Workspace::open(&f.app).map(|_| ()).map_err(|e| e.code);
+    assert!(
+        matches!(reopened, Err(Code::TargetUnavailable | Code::InvalidPath)),
+        "expected TargetUnavailable or InvalidPath, got {reopened:?}"
     );
 }
 
@@ -198,7 +227,7 @@ fn conflicting_data_role_and_layout_are_refused_without_registration() {
 fn data_only_marker_does_not_fall_back_to_a_bundled_lookalike() {
     let mut f = Fixture::new();
     fs::remove_file(f.game.join("title.bin")).unwrap();
-    let bytes = document(KEY, OLD, 1);
+    let bytes = document(KEY, OLD);
     let path = f.source("candidate.json", &bytes);
     refused(
         f.workspace.setup_with_definition(
@@ -219,23 +248,25 @@ fn data_only_marker_does_not_fall_back_to_a_bundled_lookalike() {
 }
 
 #[test]
-fn unsupported_schema_is_refused_even_at_the_expected_digest() {
-    refuse_document(&document(KEY, OLD, 2), KEY, Code::UnsupportedCatalog);
+fn unknown_behaviour_is_refused_even_at_the_expected_digest() {
+    let mut bad: Value = serde_json::from_slice(&document(KEY, OLD)).unwrap();
+    bad["behaviour"] = json!("nonexistent_plug");
+    refuse_document(
+        &serde_json::to_vec(&bad).unwrap(),
+        KEY,
+        Code::InvalidRequest,
+    );
 }
 
 #[test]
 fn matching_digest_does_not_substitute_the_documents_key() {
-    refuse_document(
-        &document(KEY, OLD, 1),
-        "other_title",
-        Code::TargetUnavailable,
-    );
+    refuse_document(&document(KEY, OLD), "other_title", Code::TargetUnavailable);
 }
 
 #[test]
 fn local_document_cannot_shadow_a_bundled_key() {
     refuse_document(
-        &document("skyrim_se", OLD, 1),
+        &document("skyrim_se", OLD),
         "skyrim_se",
         Code::TargetCollision,
     );
@@ -262,13 +293,13 @@ fn refuse_document(bytes: &[u8], key: &str, expected: Code) {
 #[test]
 fn local_digest_mismatch_refuses_instead_of_adopting_the_current_bytes() {
     let mut f = Fixture::new();
-    let path = f.source("changed.json", &document(KEY, NEW, 1));
+    let path = f.source("changed.json", &document(KEY, NEW));
     refused(
         f.workspace.setup_with_definition(
             &f.game,
             DefinitionInput::UserLocal(&path),
             KEY,
-            digest(&document(KEY, OLD, 1)),
+            digest(&document(KEY, OLD)),
         ),
         Code::StalePlan,
     );
@@ -284,7 +315,7 @@ fn setup_refuses_duplicate_key_from_a_different_source_even_at_equal_digest() {
     let id = f.local(KEY);
     let before = accepted(f.workspace.definition_status(id)).pin;
     let other = game_at(&f.temp.path().join("other"));
-    for content in [document(KEY, OLD, 1), document(KEY, NEW, 1)] {
+    for content in [document(KEY, OLD), document(KEY, NEW)] {
         let path = f.source("verified.json", &content);
         refused(
             f.workspace.setup_with_definition(
@@ -329,7 +360,7 @@ fn pinned_data_only_route_imports_deploys_and_restores_through_common_lanes() {
     let pin = DefinitionPin {
         source: DefinitionSource::UserLocal,
         key: KEY.to_owned(),
-        sha256: digest(&document(KEY, OLD, 1)),
+        sha256: digest(&document(KEY, OLD)),
     };
     let status = accepted(f.workspace.definition_status(id));
     assert_eq!(status.pin, pin);
@@ -391,7 +422,7 @@ fn pinned_data_only_route_imports_deploys_and_restores_through_common_lanes() {
     assert_eq!(read(&f.game.join("Data/sample.dds")), b"decoy\n");
     assert_eq!(read(&f.game.join(NEW).join("sample.dds")), b"other\n");
 
-    let next = document("next_title", NEW, 1);
+    let next = document("next_title", NEW);
     let other_path = f.source("next.json", &next);
     refused(
         preview(
@@ -424,7 +455,7 @@ fn pinned_data_only_route_imports_deploys_and_restores_through_common_lanes() {
 #[test]
 fn cached_drift_preserves_the_pin_until_a_fresh_review_is_applied() {
     let mut f = Fixture::new();
-    let old = document(KEY, OLD, 1);
+    let old = document(KEY, OLD);
     let path = f.source("cache.json", &old);
     let id = accepted(f.workspace.setup_with_definition(
         &f.game,
@@ -436,7 +467,7 @@ fn cached_drift_preserves_the_pin_until_a_fresh_review_is_applied() {
     let old_pin = accepted(f.workspace.definition_status(id)).pin;
     assert_eq!(old_pin.source, DefinitionSource::VerifiedCache);
     assert_eq!(old_pin.sha256, digest(&old));
-    let next = document(KEY, NEW, 1);
+    let next = document(KEY, NEW);
     fs::write(&path, &next).unwrap();
     f.reopen();
     let status = accepted(f.workspace.definition_status(id));
@@ -498,7 +529,7 @@ fn changed_candidate_bytes_after_review_do_not_switch_the_route() {
     let mut f = Fixture::new();
     let id = f.local(KEY);
     let before = accepted(f.workspace.definition_status(id)).pin;
-    let next = document("next_title", NEW, 1);
+    let next = document("next_title", NEW);
     let path = f.source("next.json", &next);
     let proposal = accepted(preview(
         &mut f.workspace,
@@ -507,7 +538,7 @@ fn changed_candidate_bytes_after_review_do_not_switch_the_route() {
         "next_title",
         digest(&next),
     ));
-    fs::write(&path, document("next_title", OLD, 1)).unwrap();
+    fs::write(&path, document("next_title", OLD)).unwrap();
     refused(
         f.workspace.apply_definition_change(id, proposal.id),
         Code::StalePlan,
@@ -522,7 +553,7 @@ fn definition_change_refuses_a_collision_and_stale_selection() {
     let id = f.local(KEY);
     let before = accepted(f.workspace.definition_status(id)).pin;
     let other = game_at(&f.temp.path().join("other"));
-    let other_bytes = document("other_title", OLD, 1);
+    let other_bytes = document("other_title", OLD);
     let other_path = f.source("other.json", &other_bytes);
     let other_id = accepted(f.workspace.setup_with_definition(
         &other,
@@ -548,7 +579,7 @@ fn definition_change_refuses_a_collision_and_stale_selection() {
         ),
         Code::TargetCollision,
     );
-    let next = document("next_title", NEW, 1);
+    let next = document("next_title", NEW);
     let path = f.source("next.json", &next);
     let proposal = accepted(preview(
         &mut f.workspace,
@@ -572,7 +603,7 @@ fn interruption_before_definition_publication_preserves_the_old_route() {
     const CHILD_ID: &str = "MARDUK_P10_CUT_ID";
     const CHILD_INPUT: &str = "MARDUK_P10_CUT_INPUT";
     const CUT_EXIT: i32 = 42;
-    let next = document("next_title", NEW, 1);
+    let next = document("next_title", NEW);
     if let Some(app) = std::env::var_os(CHILD_APP) {
         let mut workspace = Workspace::open(Path::new(&app)).unwrap();
         let id = std::env::var(CHILD_ID).unwrap().parse().unwrap();
@@ -691,9 +722,9 @@ fn a_second_installation_on_the_same_pin_keeps_the_old_title() {
         &other,
         DefinitionInput::UserLocal(&path),
         KEY,
-        digest(&document(KEY, OLD, 1)),
+        digest(&document(KEY, OLD)),
     ));
-    let next = document("next_title", NEW, 1);
+    let next = document("next_title", NEW);
     let next_path = f.source("next.json", &next);
     let proposal = accepted(preview(
         &mut f.workspace,
@@ -718,7 +749,7 @@ fn a_second_installation_on_the_same_pin_keeps_the_old_title() {
 #[test]
 fn a_second_registration_of_one_installation_is_refused_across_data_roots() {
     let mut f = Fixture::new();
-    let first = document(KEY, OLD, 1);
+    let first = document(KEY, OLD);
     let first_path = f.source("first.json", &first);
     let id = accepted(f.workspace.setup_with_definition(
         &f.game,
@@ -726,7 +757,7 @@ fn a_second_registration_of_one_installation_is_refused_across_data_roots() {
         KEY,
         digest(&first),
     ));
-    let second = document("second_title", NEW, 1);
+    let second = document("second_title", NEW);
     let second_path = f.source("second.json", &second);
     refused(
         f.workspace.setup_with_definition(
@@ -747,7 +778,7 @@ fn replacing_the_candidate_directory_after_review_is_stale() {
     let mut f = Fixture::new();
     let id = f.local(KEY);
     let before = accepted(f.workspace.definition_status(id)).pin;
-    let next = document("next_title", NEW, 1);
+    let next = document("next_title", NEW);
     let path = f.source("next.json", &next);
     let proposal = accepted(preview(
         &mut f.workspace,
@@ -777,7 +808,7 @@ fn preview_refuses_a_substituted_installation_at_the_recorded_path() {
     let moved = f.temp.path().join("game-a");
     fs::rename(&f.game, &moved).unwrap();
     game_at(&f.game);
-    let other = document(KEY, OLD, 1);
+    let other = document(KEY, OLD);
     let other_path = f.source("other.json", &other);
     let other_id = accepted(f.workspace.setup_with_definition(
         &f.game,
@@ -796,7 +827,7 @@ fn preview_refuses_a_substituted_installation_at_the_recorded_path() {
 
     // The candidate would bind to B's root, so the review is refused and no
     // plan is held for Apply.
-    let next = document("next_title", NEW, 1);
+    let next = document("next_title", NEW);
     let next_path = f.source("next.json", &next);
     refused(
         preview(
@@ -830,10 +861,10 @@ fn nested_executable_and_data_root_bind_and_map() {
     fs::create_dir_all(f.game.join("bin")).unwrap();
     fs::write(f.game.join("bin/MyGame.exe"), b"marker").unwrap();
     fs::create_dir_all(f.game.join("Content/Data")).unwrap();
-    let mut definition: Value = serde_json::from_slice(&document(KEY, OLD, 1)).unwrap();
-    definition["executable"] = json!("bin/MyGame.exe");
-    definition["data_root"] = json!("Content/Data");
-    definition["roles"][0]["path"] = json!("Content/Data");
+    let mut definition: Value = serde_json::from_slice(&document(KEY, OLD)).unwrap();
+    definition.as_object_mut().unwrap().remove("markers");
+    definition["exe"] = json!("bin/MyGame.exe");
+    definition["data"] = json!("Content/Data");
     let bytes = serde_json::to_vec(&definition).unwrap();
     let path = f.source("nested.json", &bytes);
     let id = accepted(f.workspace.setup_with_definition(
@@ -868,8 +899,8 @@ fn nested_executable_and_data_root_bind_and_map() {
 }
 
 #[test]
-fn routing_rules_the_lane_cannot_honor_are_refused() {
-    for (field, rule) in [
+fn unknown_fields_in_socket_document_are_refused() {
+    for (field, value) in [
         (
             "routing",
             json!([{ "role": "game_root", "destination": "", "extensions": [".dll"] }]),
@@ -878,10 +909,12 @@ fn routing_rules_the_lane_cannot_honor_are_refused() {
             "blacklist",
             json!([{ "role": "data", "filenames": ["thumbs.db"] }]),
         ),
+        ("inherits", json!("skyrim_se")),
+        ("command", json!("calc.exe")),
     ] {
         let mut f = Fixture::new();
-        let mut definition: Value = serde_json::from_slice(&document(KEY, OLD, 1)).unwrap();
-        definition[field] = rule;
+        let mut definition: Value = serde_json::from_slice(&document(KEY, OLD)).unwrap();
+        definition[field] = value;
         let bytes = serde_json::to_vec(&definition).unwrap();
         let path = f.source("rules.json", &bytes);
         refused(
@@ -891,7 +924,7 @@ fn routing_rules_the_lane_cannot_honor_are_refused() {
                 KEY,
                 digest(&bytes),
             ),
-            Code::UnsupportedCatalog,
+            Code::InvalidRequest,
         );
         assert_eq!(
             ok(&mut f.workspace, "list_installations", json!({})),

@@ -258,7 +258,6 @@ pub(crate) fn expand_socket_document(
     document.expand(source, interner)
 }
 
-#[allow(dead_code)]
 pub(crate) fn title_from_socket(document: &SocketDocument, source: TitleSource) -> Title {
     let mut interner = Interner::default();
     document.expand(source, &mut interner)
@@ -312,6 +311,9 @@ impl SocketDocument {
             _ => {}
         }
         if let Some(alt_ids) = &self.alt_steam_ids {
+            if self.steam.is_none() {
+                return Err("alt_steam_ids: requires a `steam` id".into());
+            }
             if alt_ids.is_empty() {
                 return Err("alt_steam_ids: must not be empty".into());
             }

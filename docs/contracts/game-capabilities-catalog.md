@@ -27,5 +27,6 @@ archive kind alone does not qualify inventory or extraction.
 
 A workspace status carries `catalogueIssues`, an array of `{file, reason}`
 records for user catalogue files refused at open. Only the file name is
-present. Valid user rows still appear in `games` with `source: user`, but they
-are metadata: only `builtin` rows may select or drive an installation.
+present. Valid user rows in `<app-data>/games/*.json` appear in `games` with
+`source: user`, bind any built-in `behaviour` plug, and may be selected to run
+installations without shadowing `builtin` IDs.

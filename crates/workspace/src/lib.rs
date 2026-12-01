@@ -9,7 +9,7 @@
 //! reachable because a crash can leave recorded pending work that must be
 //! reconciled.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
@@ -369,15 +369,9 @@ pub fn app_data_root() -> Result<PathBuf, WireError> {
         .ok_or_else(|| WireError::new(Code::Storage))
 }
 
-/// Resolve a persisted game key. An unknown key is a typed refusal, never a
-/// substitution with the default game.
-fn game(key: &str) -> Result<&'static Title, WireError> {
-    titles::title(key).map_err(|_| WireError::new(Code::TargetUnavailable))
-}
-
 impl Workspace {
-    /// Resolve a recorded game key against compiled titles and the selected
-    /// data-only definitions this catalog holds. A data-only key never resolves
+    /// Resolve a recorded game key against compiled titles and the user or
+    /// pinned socket titles this catalog holds. A non-builtin key never resolves
     /// through a built-in title with a similar name.
     pub(crate) fn game(&self, key: &str) -> Result<&'static Title, WireError> {
         if let Ok(title) = titles::title(key) {
@@ -387,6 +381,24 @@ impl Workspace {
             .get(key)
             .copied()
             .ok_or_else(|| WireError::new(Code::TargetUnavailable))
+    }
+
+    /// Resolve a title eligible for ordinary setup/selection: compiled built-ins
+    /// and valid `<app-data>/games/*.json` user catalogue titles, excluding
+    /// out-of-band pinned definitions that must go through `setup_with_definition`.
+    pub(crate) fn selectable_game(&self, key: &str) -> Result<&'static Title, WireError> {
+        if let Ok(title) = titles::title(key) {
+            return Ok(title);
+        }
+        self.user_catalogue_game(key)
+            .ok_or_else(|| WireError::new(Code::TargetUnavailable))
+    }
+
+    pub(crate) fn user_catalogue_game(&self, key: &str) -> Option<&'static Title> {
+        self.user_catalogue
+            .contains(key)
+            .then(|| self.definitions.get(key).copied())
+            .flatten()
     }
 }
 
@@ -499,8 +511,10 @@ pub struct Workspace {
     wizard_recovery_error: Option<WireError>,
     /// The one current installation reconfiguration review, if any.
     reconfigure_plan: Option<installations::ReconfigurePlan>,
-    /// Data-only titles this catalog holds, keyed by their pinned game key.
+    /// User catalogue and pinned titles this catalog holds, keyed by game key.
     definitions: BTreeMap<String, &'static Title>,
+    /// Keys loaded from `<app-data>/games/*.json` at open.
+    user_catalogue: BTreeSet<String>,
     /// The one current selected-definition review, if any.
     definition_plan: Option<selected_definitions::DefinitionReviewPlan>,
     /// Monotonic review id for selected-definition changes.
@@ -532,11 +546,20 @@ impl Workspace {
             std::path::absolute(app_data).map_err(|_| WireError::new(Code::InvalidPath))?;
         // Refused user files stay non-blocking metadata: valid rows load and the
         // refusal is reported through status instead of a console.
-        let catalogue_issues = titles::load_user_catalogue(&app_data)
+        let loaded_user_catalogue = titles::load_user_catalogue(&app_data);
+        let catalogue_issues = loaded_user_catalogue
             .issues()
             .iter()
             .map(|issue| catalogue_issue(issue))
             .collect();
+        let mut definitions = BTreeMap::new();
+        let mut user_catalogue = BTreeSet::new();
+        for &title in loaded_user_catalogue.titles() {
+            if titles::title(title.key()).is_err() {
+                definitions.insert(title.key().to_owned(), title);
+                user_catalogue.insert(title.key().to_owned());
+            }
+        }
         let mut catalog = Catalog::open(&app_data).map_err(import_error)?;
         // Reclaim catalog-office leftovers exactly once per open, before any
         // command is served. A failure is the open's failure: a client must
@@ -564,7 +587,8 @@ impl Workspace {
             wizard_plans: std::collections::BTreeMap::new(),
             wizard_recovery_error: None,
             reconfigure_plan: None,
-            definitions: BTreeMap::new(),
+            definitions,
+            user_catalogue,
             definition_plan: None,
             definition_review_seq: 0,
             selection_generation: 0,
@@ -663,7 +687,7 @@ impl Workspace {
         path: PathBuf,
     ) -> Result<SelectionId, WireError> {
         let resolved = std::path::absolute(&path).map_err(|_| WireError::new(Code::InvalidPath))?;
-        let title = game(game_key)?;
+        let title = self.selectable_game(game_key)?;
         if !title.admits_manual_selection() {
             return Err(WireError::new(Code::TargetUnavailable));
         }

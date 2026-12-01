@@ -47,7 +47,8 @@ impl Workspace {
         else {
             return Ok(empty_scope());
         };
-        let has_config = crate::titles::title(&selected.game_key)
+        let has_config = self
+            .game(&selected.game_key)
             .is_ok_and(|title| matches!(title.deploy(), DeployCapability::Config(_)));
         if !has_config {
             return Ok(empty_scope());

@@ -310,6 +310,10 @@ fn schema_rejects_unknown_fields_versions_and_unsafe_spellings() {
     dup_steam["alt_steam_ids"] = json!([100]);
     assert_refused("daffy.json", &dup_steam, "alt_steam_ids");
 
+    let mut alt_without_steam = fixture("plain_files");
+    alt_without_steam["alt_steam_ids"] = json!([100]);
+    assert_refused("daffy.json", &alt_without_steam, "alt_steam_ids");
+
     let dup_key = r#"{
         "name": "Daffy",
         "id": "daffy",
