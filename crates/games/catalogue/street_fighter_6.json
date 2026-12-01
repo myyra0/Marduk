@@ -1,15 +1,8 @@
 {
   "name": "Street Fighter 6",
   "id": "street_fighter_6",
-  "preset": "re-engine@1",
+  "behaviour": "re_engine_invalidation",
   "folder": "Street Fighter 6",
   "exe": "StreetFighter6.exe",
-  "steam": 1364780,
-  "import_layout": {
-    "rule": "root_suffix",
-    "suffix": ".lua",
-    "directory": "reframework/autorun",
-    "lowercase": true,
-    "label": "reframework_lua"
-  }
+  "steam": 1364780
 }

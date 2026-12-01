@@ -1,15 +1,8 @@
 {
   "name": "Dragon's Dogma 2",
   "id": "dragons_dogma_2",
-  "preset": "re-engine@1",
+  "behaviour": "re_engine_invalidation",
   "folder": "Dragons Dogma 2",
   "exe": "DD2.exe",
-  "steam": 2054970,
-  "import_layout": {
-    "rule": "root_suffix",
-    "suffix": ".lua",
-    "directory": "reframework/autorun",
-    "lowercase": true,
-    "label": "reframework_lua"
-  }
+  "steam": 2054970
 }

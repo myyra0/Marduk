@@ -1,7 +1,7 @@
 {
   "name": "Ready or Not",
   "id": "Ready_or_Not",
-  "preset": "data-only@1",
+  "behaviour": "data_only",
   "folder": "Ready Or Not",
   "exe": "ReadyOrNot.exe",
   "data": "ReadyOrNot/Content/Paks",

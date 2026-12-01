@@ -1,21 +1,38 @@
 {
   "name": "Starfield",
   "id": "starfield",
-  "preset": "data-only@1",
+  "behaviour": "data_only",
   "folder": "Starfield",
   "exe": "Starfield.exe",
   "data": "Data",
   "saves": {
     "kind": "documents",
     "roots": [
-      {"relative": "My Games/Starfield/Saves", "extensions": ["sfs"]}
+      {
+        "relative": "My Games/Starfield/Saves",
+        "extensions": [
+          "sfs"
+        ]
+      }
     ]
   },
   "steam": 1716740,
-  "plugins": {"kind": "plugins_txt", "text": "starred", "order": "text"},
-  "settings": {"kind": "ini", "names": ["StarfieldPrefs.ini", "StarfieldCustom.ini"], "directory": "Starfield"},
+  "stores": [
+    "steam",
+    "manual"
+  ],
   "markers": [
-    {"root": "install", "any_of": ["Starfield.exe"]},
-    {"root": "data", "any_of": ["Starfield.esm"]}
+    {
+      "root": "install",
+      "any_of": [
+        "Starfield.exe"
+      ]
+    },
+    {
+      "root": "data",
+      "any_of": [
+        "Starfield.esm"
+      ]
+    }
   ]
 }

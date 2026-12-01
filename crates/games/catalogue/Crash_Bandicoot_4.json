@@ -1,7 +1,7 @@
 {
   "name": "Crash Bandicoot 4",
   "id": "Crash_Bandicoot_4",
-  "preset": "unreal@1",
+  "behaviour": "ue5",
   "folder": "Crash Bandicoot 4",
   "exe": "Lava/Binaries/Win64/CrashBandicoot4.exe",
   "data": "Lava",

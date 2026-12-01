@@ -1,12 +1,9 @@
 {
   "name": "NieR:Automata",
   "id": "NieR__Automata",
-  "preset": "plain-files@1",
+  "behaviour": "plain_files",
   "folder": "NieRAutomata",
   "exe": "NieRAutomata.exe",
   "data": "data",
-  "steam": 524220,
-  "launch": {
-    "kind": "none"
-  }
+  "steam": 524220
 }

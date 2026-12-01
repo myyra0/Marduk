@@ -58,152 +58,181 @@ const P25_KEYS: &[&str] = &[
 const P25_SHA256: [(&str, &str); 37] = [
     (
         "Abiotic_Factor.json",
-        "5e833561d50045be32bdb4ce0f0b5bc9eac8ce221f4aa8e5a2d4cea96542b293",
+        "707d42ac9a37cb1158bfb753b90b17ad4e161c19619656705cc4c5e946c84b77",
     ),
     (
         "Clair_Obscur__Expedition_33.json",
-        "be38e8eb65d2ef06bb35d3352f6ae6f6d507296f5b0c063ffd278a118b190953",
+        "463c1bea9297a9c8103001ec0c7ddf1d54e7030f4c005f8d76a9a037e03ccf83",
     ),
     (
         "Crash_Bandicoot_4.json",
-        "ac9e4d08f42a230ab41c071bc91b830a4ade5820fa4366c02373b6e6c33a6b90",
+        "5fcae1b4d91b01e700aaad645f79c05d5f9565a9cb4a0aeb24181db9ec6c0021",
     ),
     (
         "DragonSword__Awakening.json",
-        "0bd3ebb5f9d2a0401f7e26cc79f521818d34d40003941a2f30ea4c2cc662cb39",
+        "bbf03f8471726b2869b64e8216910a9731e423d1d8926c62ebdbaa65ffcc6d03",
     ),
     (
         "Dynasty_Warriors_3__Complete_Edition_Remastered.json",
-        "84bc8527556890fdc864b7660fd41a7ad8602d4a56cfb78f4f78a6f7444a1b18",
+        "259e69e09c7bb0c4690e8a6d859d27cfe60d602e116c8fca009fa7d071053392",
     ),
     (
         "Final_Fantasy_VII_Rebirth.json",
-        "497ada81209cdaf7f37f121146926309221c8d473b75e3473ea558a70486e49b",
+        "4d97d7f1b2e8ae18c5d3353d3eedf4369c1736cf15a9a0997e6f839b92d0136c",
     ),
     (
         "Final_Fantasy_VII_Remake_Intergrade.json",
-        "616a4cb3c38042000179db593bf70243fe956dc21d34af4b5cc139b1a12932d5",
+        "59a5f57b247e19fc14aa8d826e073b283e1a1379787a651c5cae6cd93cf6e4f6",
     ),
     (
         "Final_Fantasy__Resonance.json",
-        "db79155b4d24b68bc208eb2eac3e463686e013ebc2d03abb1a3862c0b19e8c1d",
+        "511e844947f4f3d48a62150f85b21285428eb82cafe04b2b2b030fa19cf16b1b",
     ),
     (
         "Gothic_1_Remake.json",
-        "4137278641484edbaa07bf0e0ec10793cf265063e8df9efbf1c1b5487180e9b0",
+        "ba8e7f07529da3d941e7def96d3455c2255ff62e683e816f025a416056da7628",
     ),
     (
         "Grounded.json",
-        "d382195b24dfd5461ac73499be89989a197d5beba528b08ecb6196bc6a8c6e69",
+        "ebd549ff671e585be0b8dce039b181fc18f8e9634dc6bcfe3ffb0998eb6de9db",
     ),
     (
         "Grounded_2.json",
-        "3182bd5e7ed304eab15a554b17757d8859507667c5e5bf736f7169707436d54c",
+        "33df5595458e686fc7f431208ee0bd5b5174a227c5de78177469843ca47d34bc",
     ),
     (
         "Halo__Campaign_Evolved.json",
-        "5e60ef6da15569ba26a2059d9a632131e771b1b6c3b1d9c998480a9fdf4ceffd",
+        "00c43451056096143b44f1eb576464f6dfbc6d1eb8f1be3a69dd8bce0dd428d3",
     ),
     (
         "Hogwarts_Legacy.json",
-        "5dd856005aec51004792478e4e84c9d6e6194ccf0ff37e88518cfa698a12211a",
+        "4e50c0e09635b31f1c9bf28c24be4cec6e08f4ae6156454be3e03c8297c2ec53",
     ),
     (
         "ICARUS.json",
-        "e63edb4ee32ed6ea6eef701498800bf3be1acb1aefaf4433e2186802c7afa7b3",
+        "a38ea77edecd045b5c7d20699537a56dd2b232120909770e8fbb5298b2806c85",
     ),
     (
         "Kingdom_Hearts_3.json",
-        "f68a8997dff0f1e0c8e4aa7e1c3b743af01d6f6523bced3131516f293e6806d2",
+        "9dabcc4dee44bd4e74e713b1b5f76b90faa88ab4961be7d749b69e81647501b6",
     ),
     (
         "Pacific_Drive.json",
-        "8d2ad9df41d451ffc429432f8fda31807ba1d1bd3ff8383f336a8efa9efb6c1a",
+        "98f61395279a6400c8f4243d8d7130ba516a187d9db4d30e821ae207ab3960a9",
     ),
     (
         "Palworld.json",
-        "1050b513d0ab557fb07134ecc0ce22e83d288e436120ec1136e93498869229d2",
+        "7b4bc325c0d8bcfb194d116057b10fcd6070d654ea291c635b38030419134746",
     ),
     (
         "Pseudoregalia.json",
-        "5e2da050bee95852b65b2f6c1b330e86135220f79e92eff5bfbb40f599dcad5c",
+        "c2923ea6b86b184201f32c28cf31654f25ed6f7a61f50e287462a1a51fcd4410",
     ),
     (
         "Ready_or_Not.json",
-        "d08b3160dbd136e5cf1e317b587d5d858eb1b66fb432ec4d118e503ca1b7511c",
+        "fd02f726657545f2dd59afa22e836589ef26523a5c338b5eb578d89c87d482bf",
     ),
     (
         "RuneScape__Dragonwilds.json",
-        "1408592b04da0613bed670982939f3a57b40a179f23de5ba54c08756e282ed9c",
+        "5467ca7c9b7f112bdb1a1d0e26372b22ecde75d7cc331281461016ef6f368932",
     ),
     (
         "SW__Jedi_Fallen_Order.json",
-        "abdd3ef687edfedda69cb2fd17874731a772f06f1438816ff0d2575e29ce9fed",
+        "5a5c5134b41cec23bce8f796d9b2e291244d385a3da2db877e2c49692a87ce33",
     ),
     (
         "Spyro_Reignited_Trilogy.json",
-        "8bbe7f95030556fc7123acaafef213d53356f8a3f48ee4b9484c8de52cf8f48e",
+        "aeb60132f8c8f757437d2635f8fb3a5427251a1721d941b6a2ab31d6be4a4b33",
     ),
     (
         "Stalker_2.json",
-        "1d014964438b5e0107f25844d8bfb5228cd93e10a085e1a5c8238d7b7e23f0cd",
+        "c21b2ea701cab08cff987343564cafd5033aa5a3029a77ddd7bc54e2a6552bf8",
     ),
     (
         "StarRupture.json",
-        "6d9c820ab26c53c79bd59ba11808c130d8c406046a564dc7032f503851bf0f78",
+        "185a988970c809752ea035d4b91f1e4446ff02a4e785ce8e6097094678b050bd",
     ),
     (
         "Star_Wars__Zero_Company.json",
-        "f8b8a65752f0584d6da42357134558b83eaf020efacb5188038cf30ee4b8a4d2",
+        "80a8c822d28a91df6b5a95b6bee42711a9738e480c22a08053c9b6c8e178c0a2",
     ),
     (
         "Stellar_Blade.json",
-        "1a2d0c328696b7e311e4f00c8f08190240b712c49c647d521b6e7ceced1e4bc6",
+        "125a7437952fd07bfd5a29a32408eeb22ce5db6a3633e1a6d22bccf123ff6af5",
     ),
     (
         "Subnautica_2.json",
-        "f27725d5bcea8c76c35232ace6a1c6e202ad728b1659457d49379e486febfcd3",
+        "11d210844e4a820ea925e33a56b4d33160a130e1d7ef51519d93095fa3daeaa3",
     ),
     (
         "The_Blood_of_Dawnwalker.json",
-        "da27ee845a68f331a2e7d5acc072fc0a0afa88103f2c98fd1a6e0fed595fb896",
+        "ee7ca0b7cf78386441964e78df7f8c31f65d116a48b4a03d364bc16cd4f34bc4",
     ),
     (
         "The_First_Berserker_Khazan.json",
-        "519bee79217b898256aea0fd7431f88e23e914d055cd30c4a2936986d0c16c69",
+        "27ffeb3b0c81090ca37f3272c8d8a9599513aaf84962ff46d7088e5836b172bb",
     ),
     (
         "The_Last_Caretaker.json",
-        "69c07ded207e7d39ab3fea4d727af1c953b03efa0412a8864e53ab87061d8cd2",
+        "5ba60fab36e18b82ec4ea3f5591ef4565f02e7d7f8b41cc31810905f2891b92a",
     ),
     (
         "Voices_Of_The_Void.json",
-        "5a8135a26ffa9e636a7be7eb1263994fb935a1d3702005f6d10164cb2b01b2fd",
+        "22cf7b03214887896c437bd3e64005548c7e28f6da4891ef2591a3944b0f7834",
     ),
     (
         "Windrose.json",
-        "9e172e9e443a4d8c46ce9accdbc0c2bee6b2cdd0e4b7ad850731cf83af7b8660",
+        "5763f593ce285b1a5175bca75902d78d481c3b3af399c6bca1e69e4531ea4895",
     ),
     (
         "grandtheftautothetrilogy_gta3.json",
-        "55d07b071448e49372a8842c6acafc0bdf50a52690714b8ed889a06a91a1d47d",
+        "2900dbdcbf96689393821e6de46a10647b3905276e975dd5ba75c124f55c62ef",
     ),
     (
         "grandtheftautothetrilogy_sanandreas.json",
-        "7559812e78a1c50cc20aa3edf3fbd4c34f67d00d89fa18d99493025fd1151e96",
+        "347718a974bfa0aee61c2613ab82e7e9227463f6a56fc9da6d2ab84e6b4b18db",
     ),
     (
         "grandtheftautothetrilogy_vicecity.json",
-        "d263d9243c4d233ff5fef6f5d1a0b5fb179bfce49395c4fe9fbeeb5c641b2c53",
+        "0dda13d97452e45105b397cf05376a40d0b2a808d563f0f2d1d5efa34db03f1e",
     ),
     (
         "marvel_rivals.json",
-        "dd28c672028eb7f33d77908286d69067100abda773ec9ed88159744e224d4a86",
+        "e8b9373001c97ec6e71825ba42895b185f3fe74fcdd4ebeaa17d32d8e2ca16a7",
     ),
     (
         "oblivion_remastered.json",
-        "ed3b9074a1fbf1413f6ea46c624dd8237a3af4b59ab3267a21520925d116b375",
+        "afce519e5a505a63ef6096493b7d5e8943ad1e6480ab5578486d090f1b679c68",
     ),
+];
+
+const UE5_NO_LAUNCH: &[&str] = &[
+    "Abiotic_Factor",
+    "Clair_Obscur__Expedition_33",
+    "DragonSword__Awakening",
+    "Dynasty_Warriors_3__Complete_Edition_Remastered",
+    "Final_Fantasy_VII_Rebirth",
+    "Final_Fantasy_VII_Remake_Intergrade",
+    "Final_Fantasy__Resonance",
+    "Gothic_1_Remake",
+    "Grounded",
+    "Grounded_2",
+    "Hogwarts_Legacy",
+    "ICARUS",
+    "Pacific_Drive",
+    "Palworld",
+    "Pseudoregalia",
+    "RuneScape__Dragonwilds",
+    "SW__Jedi_Fallen_Order",
+    "Spyro_Reignited_Trilogy",
+    "Stalker_2",
+    "StarRupture",
+    "Star_Wars__Zero_Company",
+    "Stellar_Blade",
+    "Subnautica_2",
+    "The_First_Berserker_Khazan",
+    "The_Last_Caretaker",
+    "Windrose",
 ];
 
 fn digest(path: &Path) -> String {
@@ -239,24 +268,27 @@ fn p25_documents_and_descriptors_match_each_frozen_row() {
     }
 
     for (id, row) in &cases {
-        assert!(!row.as_object().unwrap().contains_key("deploy"), "{id}");
+        let obj = row.as_object().unwrap();
+        assert!(!obj.contains_key("deploy"), "{id}");
+        assert!(!obj.contains_key("preset"), "{id}");
+        assert!(!obj.contains_key("launch"), "{id}");
 
         let game = title(id).unwrap_or_else(|_| panic!("{id}: not registered"));
         let steam = row["steam"].as_u64().map(|app| u32::try_from(app).unwrap());
         let store = steam.map_or(StoreSpec::Manual, StoreSpec::Steam);
         let exe = row["exe"].as_str().unwrap();
         let data = row["data"].as_str().unwrap();
-        let (deploy, launch) = match row["preset"].as_str().unwrap() {
-            "unreal@1" => (
+        let (deploy, launch) = match row["behaviour"].as_str().unwrap() {
+            "ue5" => (
                 DeployCapability::Files,
-                match row["launch"]["kind"].as_str() {
-                    None => Some(exe),
-                    Some("none") => None,
-                    other => panic!("{id}: unexpected launch {other:?}"),
+                if UE5_NO_LAUNCH.contains(&id.as_str()) {
+                    None
+                } else {
+                    Some(exe)
                 },
             ),
-            "data-only@1" => (DeployCapability::None, None),
-            preset => panic!("{id}: unexpected preset {preset}"),
+            "data_only" => (DeployCapability::None, None),
+            behaviour => panic!("{id}: unexpected behaviour {behaviour}"),
         };
         assert_eq!(game.source(), TitleSource::Builtin, "{id}: source");
         assert_eq!(

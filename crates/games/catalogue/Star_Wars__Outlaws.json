@@ -1,7 +1,7 @@
 {
   "name": "Star Wars Outlaws",
   "id": "Star_Wars__Outlaws",
-  "preset": "data-only@1",
+  "behaviour": "data_only",
   "folder": "Star Wars Outlaws",
   "exe": "Outlaws.exe",
   "data": "install",

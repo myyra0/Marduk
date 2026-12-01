@@ -1,7 +1,7 @@
 {
   "name": "Sekiro: Shadows Die Twice",
   "id": "sekiro",
-  "preset": "fromsoftware@1",
+  "behaviour": "fromsoftware_loose",
   "folder": "Sekiro",
   "exe": "sekiro.exe",
   "steam": 814380

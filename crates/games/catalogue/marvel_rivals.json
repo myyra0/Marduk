@@ -1,7 +1,7 @@
 {
   "name": "Marvel Rivals",
   "id": "marvel_rivals",
-  "preset": "data-only@1",
+  "behaviour": "data_only",
   "folder": "MarvelRivals",
   "exe": "MarvelGame/Marvel/Binaries/Win64/Marvel-Win64-Shipping.exe",
   "data": "MarvelGame/Marvel",

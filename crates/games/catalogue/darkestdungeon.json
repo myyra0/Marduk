@@ -1,12 +1,9 @@
 {
   "name": "Darkest Dungeon",
   "id": "darkestdungeon",
-  "preset": "plain-files@1",
+  "behaviour": "plain_files",
   "folder": "DarkestDungeon",
   "exe": "_windows/darkest.exe",
   "data": "install",
-  "steam": 262060,
-  "launch": {
-    "kind": "none"
-  }
+  "steam": 262060
 }

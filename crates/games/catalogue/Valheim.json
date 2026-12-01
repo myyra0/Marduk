@@ -1,9 +1,8 @@
 {
   "name": "Valheim",
   "id": "Valheim",
-  "preset": "unity-bepinex@1",
+  "behaviour": "bepinex",
   "folder": "Valheim",
   "exe": "valheim.exe",
-  "steam": 892970,
-  "launch": {"kind": "none"}
+  "steam": 892970
 }

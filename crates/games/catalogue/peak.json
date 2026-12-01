@@ -1,7 +1,7 @@
 {
   "name": "PEAK",
   "id": "peak",
-  "preset": "unity-bepinex@1",
+  "behaviour": "bepinex",
   "folder": "PEAK",
   "exe": "PEAK.exe",
   "steam": 3527290

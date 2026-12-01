@@ -1,15 +1,8 @@
 {
   "name": "Devil May Cry 5",
   "id": "devil_may_cry_5",
-  "preset": "re-engine@1",
+  "behaviour": "re_engine_invalidation",
   "folder": "Devil May Cry 5",
   "exe": "DevilMayCry5.exe",
-  "steam": 601150,
-  "import_layout": {
-    "rule": "root_suffix",
-    "suffix": ".lua",
-    "directory": "reframework/autorun",
-    "lowercase": true,
-    "label": "reframework_lua"
-  }
+  "steam": 601150
 }

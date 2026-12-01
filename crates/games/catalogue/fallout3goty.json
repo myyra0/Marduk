@@ -1,26 +1,80 @@
 {
   "name": "Fallout 3 GOTY",
   "id": "fallout3goty",
-  "preset": "bethesda-classic@1",
+  "behaviour": "bethesda_classic",
   "folder": "Fallout 3 goty",
   "exe": "Fallout3.exe",
   "saves": {
     "kind": "documents",
     "roots": [
-      {"relative": "My Games/Fallout3/Saves", "extensions": ["fos"]},
-      {"relative": "My Games/Fallout3 GOG/Saves", "extensions": ["fos"]}
+      {
+        "relative": "My Games/Fallout3/Saves",
+        "extensions": [
+          "fos"
+        ]
+      },
+      {
+        "relative": "My Games/Fallout3 GOG/Saves",
+        "extensions": [
+          "fos"
+        ]
+      }
     ]
   },
   "steam": 22370,
-  "settings": {"kind": "ini", "names": ["Fallout.ini", "FalloutPrefs.ini", "FalloutCustom.ini"], "directory": "Fallout3"},
+  "stores": [
+    "steam"
+  ],
   "markers": [
-    {"root": "install", "any_of": ["Fallout3.exe"]},
-    {"root": "install", "any_of": ["Fallout3Launcher.exe", "FalloutLauncher.exe", "FalloutLauncherEpic.exe"]},
-    {"root": "data", "any_of": ["Fallout3.esm"]},
-    {"root": "data", "any_of": ["Anchorage.esm"]},
-    {"root": "data", "any_of": ["ThePitt.esm"]},
-    {"root": "data", "any_of": ["BrokenSteel.esm"]},
-    {"root": "data", "any_of": ["PointLookout.esm"]},
-    {"root": "data", "any_of": ["Zeta.esm"]}
+    {
+      "root": "install",
+      "any_of": [
+        "Fallout3.exe"
+      ]
+    },
+    {
+      "root": "install",
+      "any_of": [
+        "Fallout3Launcher.exe",
+        "FalloutLauncher.exe",
+        "FalloutLauncherEpic.exe"
+      ]
+    },
+    {
+      "root": "data",
+      "any_of": [
+        "Fallout3.esm"
+      ]
+    },
+    {
+      "root": "data",
+      "any_of": [
+        "Anchorage.esm"
+      ]
+    },
+    {
+      "root": "data",
+      "any_of": [
+        "ThePitt.esm"
+      ]
+    },
+    {
+      "root": "data",
+      "any_of": [
+        "BrokenSteel.esm"
+      ]
+    },
+    {
+      "root": "data",
+      "any_of": [
+        "PointLookout.esm"
+      ]
+    },
+    {
+      "root": "data",
+      "any_of": [
+        "Zeta.esm"
+      ]
+    }
   ]
 }

@@ -1,21 +1,45 @@
 {
   "name": "Enderal",
   "id": "enderal",
-  "preset": "bethesda-classic@1",
+  "behaviour": "bethesda_classic",
   "folder": "Enderal",
   "exe": "Enderal Launcher.exe",
   "saves": {
     "kind": "documents",
     "roots": [
-      {"relative": "My Games/Enderal/Saves", "extensions": ["ess"]},
-      {"relative": "My Games/Enderal GOG/Saves", "extensions": ["ess"]}
+      {
+        "relative": "My Games/Enderal/Saves",
+        "extensions": [
+          "ess"
+        ]
+      },
+      {
+        "relative": "My Games/Enderal GOG/Saves",
+        "extensions": [
+          "ess"
+        ]
+      }
     ]
   },
   "steam": 933480,
-  "plugins": {"kind": "plugins_txt", "text": "active_only", "order": "text"},
   "markers": [
-    {"root": "install", "any_of": ["Enderal Launcher.exe"]},
-    {"root": "install", "any_of": ["skse_loader.exe"]},
-    {"root": "data", "any_of": ["Enderal - Forgotten Stories.esm"]}
+    {
+      "root": "install",
+      "any_of": [
+        "Enderal Launcher.exe"
+      ]
+    },
+    {
+      "root": "install",
+      "any_of": [
+        "skse_loader.exe"
+      ]
+    },
+    {
+      "root": "data",
+      "any_of": [
+        "Enderal - Forgotten Stories.esm"
+      ]
+    }
   ]
 }

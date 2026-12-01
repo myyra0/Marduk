@@ -1,15 +1,8 @@
 {
   "name": "Resident Evil Village",
   "id": "resident_evil_village",
-  "preset": "re-engine@1",
+  "behaviour": "re_engine_invalidation",
   "folder": "Resident Evil Village BIOHAZARD VILLAGE",
   "exe": "re8.exe",
-  "steam": 1196590,
-  "import_layout": {
-    "rule": "root_suffix",
-    "suffix": ".lua",
-    "directory": "reframework/autorun",
-    "lowercase": true,
-    "label": "reframework_lua"
-  }
+  "steam": 1196590
 }

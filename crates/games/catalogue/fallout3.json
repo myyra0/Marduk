@@ -1,21 +1,48 @@
 {
   "name": "Fallout 3",
   "id": "fallout3",
-  "preset": "bethesda-classic@1",
+  "behaviour": "bethesda_classic",
   "folder": "Fallout 3",
   "exe": "Fallout3Launcher.exe",
   "saves": {
     "kind": "documents",
     "roots": [
-      {"relative": "My Games/Fallout3/Saves", "extensions": ["fos"]},
-      {"relative": "My Games/Fallout3 GOG/Saves", "extensions": ["fos"]}
+      {
+        "relative": "My Games/Fallout3/Saves",
+        "extensions": [
+          "fos"
+        ]
+      },
+      {
+        "relative": "My Games/Fallout3 GOG/Saves",
+        "extensions": [
+          "fos"
+        ]
+      }
     ]
   },
   "steam": 22300,
-  "settings": {"kind": "ini", "names": ["Fallout.ini", "FalloutPrefs.ini", "FalloutCustom.ini"], "directory": "Fallout3"},
+  "stores": [
+    "steam"
+  ],
   "markers": [
-    {"root": "install", "any_of": ["Fallout3.exe"]},
-    {"root": "install", "any_of": ["Fallout3Launcher.exe"]},
-    {"root": "data", "any_of": ["Fallout3.esm"]}
+    {
+      "root": "install",
+      "any_of": [
+        "Fallout3.exe"
+      ]
+    },
+    {
+      "root": "install",
+      "any_of": [
+        "Fallout3Launcher.exe"
+      ]
+    },
+    {
+      "root": "data",
+      "any_of": [
+        "Fallout3.esm"
+      ]
+    }
   ]
 }

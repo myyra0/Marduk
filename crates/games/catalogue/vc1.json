@@ -1,12 +1,9 @@
 {
   "name": "Valkyria Chronicles",
   "id": "vc1",
-  "preset": "plain-files@1",
+  "behaviour": "plain_files",
   "folder": "Valkyria Chronicles",
   "exe": "Valkyria.exe",
   "data": "install",
-  "steam": 294860,
-  "launch": {
-    "kind": "none"
-  }
+  "steam": 294860
 }

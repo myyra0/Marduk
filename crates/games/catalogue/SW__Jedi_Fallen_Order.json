@@ -1,10 +1,9 @@
 {
   "name": "Star Wars Jedi: Fallen Order",
   "id": "SW__Jedi_Fallen_Order",
-  "preset": "unreal@1",
+  "behaviour": "ue5",
   "folder": "Jedi Fallen Order",
   "exe": "SwGame/Binaries/Win64/starwarsjedifallenorder.exe",
   "data": "install",
-  "steam": 1172380,
-  "launch": {"kind": "none"}
+  "steam": 1172380
 }

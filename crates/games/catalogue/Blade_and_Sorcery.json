@@ -1,7 +1,7 @@
 {
   "name": "Blade & Sorcery",
   "id": "Blade_and_Sorcery",
-  "preset": "plain-files@1",
+  "behaviour": "plain_files",
   "folder": "Blade & Sorcery",
   "exe": "BladeAndSorcery.exe",
   "data": "BladeAndSorcery_Data/StreamingAssets/Mods",

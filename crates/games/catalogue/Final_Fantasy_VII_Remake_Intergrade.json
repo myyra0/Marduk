@@ -1,10 +1,9 @@
 {
   "name": "Final Fantasy VII Remake Intergrade",
   "id": "Final_Fantasy_VII_Remake_Intergrade",
-  "preset": "unreal@1",
+  "behaviour": "ue5",
   "folder": "FINAL FANTASY VII REMAKE",
   "exe": "End/Binaries/Win64/ff7remake_.exe",
   "data": "End",
-  "steam": 1462040,
-  "launch": {"kind": "none"}
+  "steam": 1462040
 }

@@ -1,20 +1,46 @@
 {
   "name": "Fallout: New Vegas",
   "id": "falloutnv",
-  "preset": "bethesda-classic@1",
+  "behaviour": "bethesda_classic",
   "folder": "Fallout New Vegas",
   "exe": "FalloutNV.exe",
   "saves": {
     "kind": "documents",
     "roots": [
-      {"relative": "My Games/FalloutNV/Saves", "extensions": ["fos"]},
-      {"relative": "My Games/FalloutNV GOG/Saves", "extensions": ["fos"]}
+      {
+        "relative": "My Games/FalloutNV/Saves",
+        "extensions": [
+          "fos"
+        ]
+      },
+      {
+        "relative": "My Games/FalloutNV GOG/Saves",
+        "extensions": [
+          "fos"
+        ]
+      }
     ]
   },
   "steam": 22380,
-  "settings": {"kind": "ini", "names": ["Fallout.ini", "FalloutPrefs.ini", "FalloutCustom.ini"], "directory": "FalloutNV"},
+  "alt_steam_ids": [
+    22490
+  ],
+  "stores": [
+    "steam",
+    "manual"
+  ],
   "markers": [
-    {"root": "install", "any_of": ["FalloutNV.exe"]},
-    {"root": "data", "any_of": ["FalloutNV.esm"]}
+    {
+      "root": "install",
+      "any_of": [
+        "FalloutNV.exe"
+      ]
+    },
+    {
+      "root": "data",
+      "any_of": [
+        "FalloutNV.esm"
+      ]
+    }
   ]
 }

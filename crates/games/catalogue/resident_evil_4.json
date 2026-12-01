@@ -1,15 +1,8 @@
 {
   "name": "Resident Evil 4",
   "id": "resident_evil_4",
-  "preset": "re-engine@1",
+  "behaviour": "re_engine_invalidation",
   "folder": "RESIDENT EVIL 4  BIOHAZARD RE4",
   "exe": "re4.exe",
-  "steam": 2050650,
-  "import_layout": {
-    "rule": "root_suffix",
-    "suffix": ".lua",
-    "directory": "reframework/autorun",
-    "lowercase": true,
-    "label": "reframework_lua"
-  }
+  "steam": 2050650
 }

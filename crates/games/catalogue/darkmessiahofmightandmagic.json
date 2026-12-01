@@ -1,7 +1,7 @@
 {
   "name": "Dark Messiah of Might & Magic",
   "id": "darkmessiahofmightandmagic",
-  "preset": "plain-files@1",
+  "behaviour": "plain_files",
   "folder": "Dark Messiah Might and Magic Single Player",
   "exe": "mm.exe",
   "data": "mm",
@@ -16,8 +16,5 @@
       }
     ]
   },
-  "steam": 2100,
-  "launch": {
-    "kind": "none"
-  }
+  "steam": 2100
 }

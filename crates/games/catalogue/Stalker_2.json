@@ -1,10 +1,9 @@
 {
   "name": "S.T.A.L.K.E.R. 2",
   "id": "Stalker_2",
-  "preset": "unreal@1",
+  "behaviour": "ue5",
   "folder": "S.T.A.L.K.E.R. 2 Heart of Chornobyl",
   "exe": "Stalker2/Binaries/Win64/Stalker2-Win64-Shipping.exe",
   "data": "Stalker2",
-  "steam": 1643320,
-  "launch": {"kind": "none"}
+  "steam": 1643320
 }

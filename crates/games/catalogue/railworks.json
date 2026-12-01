@@ -1,12 +1,9 @@
 {
   "name": "Train Simulator Classic",
   "id": "railworks",
-  "preset": "plain-files@1",
+  "behaviour": "plain_files",
   "folder": "RailWorks",
   "exe": "RailWorks.exe",
   "data": "install",
-  "steam": 24010,
-  "launch": {
-    "kind": "none"
-  }
+  "steam": 24010
 }

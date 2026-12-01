@@ -1,10 +1,9 @@
 {
   "name": "Grounded 2",
   "id": "Grounded_2",
-  "preset": "unreal@1",
+  "behaviour": "ue5",
   "folder": "Grounded2",
   "exe": "Augusta/Binaries/Win64/Grounded2Steam-Win64-Shipping.exe",
   "data": "Augusta",
-  "steam": 2661300,
-  "launch": {"kind": "none"}
+  "steam": 2661300
 }

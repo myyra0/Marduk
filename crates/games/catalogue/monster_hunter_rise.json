@@ -1,15 +1,8 @@
 {
   "name": "Monster Hunter Rise",
   "id": "monster_hunter_rise",
-  "preset": "re-engine@1",
+  "behaviour": "re_engine_loose",
   "folder": "MonsterHunterRise",
   "exe": "MonsterHunterRise.exe",
-  "steam": 1446780,
-  "import_layout": {
-    "rule": "root_suffix",
-    "suffix": ".lua",
-    "directory": "reframework/autorun",
-    "lowercase": true,
-    "label": "reframework_lua"
-  }
+  "steam": 1446780
 }

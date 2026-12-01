@@ -1,8 +1,11 @@
 {
   "name": "Graveyard Keeper 2",
   "id": "graveyard_keeper_2",
-  "preset": "data-only@1",
+  "behaviour": "data_only",
   "folder": "Graveyard Keeper 2",
   "exe": "GraveyardKeeper2.exe",
-  "steam": 4358690
+  "steam": 4358690,
+  "stores": [
+    "manual"
+  ]
 }

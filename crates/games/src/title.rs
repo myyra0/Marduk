@@ -4,10 +4,9 @@ use marduk_core::root_identity::GameLayout;
 use marduk_core::targets::RelativePath;
 use serde::{Deserialize, Serialize};
 
-use crate::behaviour::GameBehaviour;
+use crate::behaviour::{GameBehaviour, SocketMeta};
 use crate::features::bethesda::{OrderSource, PluginText};
-use crate::features::import_layout::ImportLayout;
-use crate::features::layout::{self, LayoutError, MappedLayout};
+use crate::features::layout::{LayoutError, MappedLayout};
 use crate::saves::SaveRoot;
 
 /// How an installation's in-root program runs; not how an external engine runs.
@@ -180,6 +179,7 @@ pub struct Title {
     pub(crate) display_name: &'static str,
     pub(crate) source: TitleSource,
     pub(crate) folder: Option<&'static str>,
+    pub(crate) exe: Option<&'static str>,
     pub(crate) steam_identity: Option<u32>,
     pub(crate) stores: &'static [StoreSpec],
     pub(crate) layout: GameLayout,
@@ -193,7 +193,6 @@ pub struct Title {
     pub(crate) archives: ArchiveCapability,
     pub(crate) tools: &'static [ToolKind],
     pub(crate) installers: &'static [InstallerKind],
-    pub(crate) import_layout: Option<ImportLayout>,
     pub(crate) behaviour: &'static dyn GameBehaviour,
 }
 
@@ -204,6 +203,7 @@ impl std::fmt::Debug for Title {
             .field("display_name", &self.display_name)
             .field("source", &self.source)
             .field("folder", &self.folder)
+            .field("exe", &self.exe)
             .field("steam_identity", &self.steam_identity)
             .field("stores", &self.stores)
             .field("layout", &self.layout)
@@ -217,7 +217,6 @@ impl std::fmt::Debug for Title {
             .field("archives", &self.archives)
             .field("tools", &self.tools)
             .field("installers", &self.installers)
-            .field("import_layout", &self.import_layout)
             .field("behaviour", &self.behaviour.tag())
             .finish()
     }
@@ -270,24 +269,30 @@ impl Title {
         &self.layout
     }
 
-    /// Map one admitted archive for this title.
-    ///
-    /// The generic layout rules run first and keep their wins and refusals. A
-    /// declared family policy may then retarget admitted entries; it never
-    /// changes which entries are admitted or drops one.
+    pub fn socket_meta(&self) -> SocketMeta<'_> {
+        SocketMeta {
+            id: self.key,
+            name: self.display_name,
+            folder: self.folder.unwrap_or(self.key),
+            exe: self.exe,
+            data: self.layout.data.child_name(),
+            steam: self.steam_identity,
+        }
+    }
+
+    /// Map one admitted archive for this title via its registered behaviour plug.
     pub fn map_import_layout(
         &self,
         entries: &[RelativePath],
         definition_data_root: Option<&str>,
     ) -> Result<MappedLayout, LayoutError> {
-        let layout = match definition_data_root {
-            Some(root) => layout::map_layout_named(entries, root)?,
-            None => layout::map_layout(entries)?,
-        };
-        match self.import_layout {
-            Some(policy) => policy.apply(entries, layout),
-            None => Ok(layout),
-        }
+        let outcome =
+            self.behaviour
+                .plan_import(&self.socket_meta(), entries, definition_data_root)?;
+        Ok(MappedLayout {
+            mapping: outcome.mapping,
+            files: outcome.files,
+        })
     }
 
     pub const fn installation_target(&self) -> GameTarget {

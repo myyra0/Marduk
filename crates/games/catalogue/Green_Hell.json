@@ -1,12 +1,9 @@
 {
   "name": "Green Hell",
   "id": "Green_Hell",
-  "preset": "plain-files@1",
+  "behaviour": "plain_files",
   "folder": "Green Hell",
   "exe": "GH.exe",
   "data": "BepInEx/plugins",
-  "steam": 815370,
-  "launch": {
-    "kind": "none"
-  }
+  "steam": 815370
 }

@@ -1,7 +1,7 @@
 {
   "name": "Dyson Sphere Program",
   "id": "dysonsphereprogram",
-  "preset": "unity-bepinex@1",
+  "behaviour": "bepinex",
   "folder": "Dyson Sphere Program",
   "exe": "DSPGAME.exe",
   "steam": 1366540

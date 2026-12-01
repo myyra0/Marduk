@@ -1,9 +1,8 @@
 {
   "name": "Risk of Rain 2",
   "id": "riskofrain2",
-  "preset": "unity-bepinex@1",
+  "behaviour": "bepinex",
   "folder": "Risk of Rain 2",
   "exe": "Risk of Rain 2.exe",
-  "steam": 632360,
-  "import_layout": { "transform": "bepinex_plugins" }
+  "steam": 632360
 }

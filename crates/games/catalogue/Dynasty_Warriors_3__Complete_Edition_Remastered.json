@@ -1,10 +1,9 @@
 {
   "name": "Dynasty Warriors 3: Complete Edition Remastered",
   "id": "Dynasty_Warriors_3__Complete_Edition_Remastered",
-  "preset": "unreal@1",
+  "behaviour": "ue5",
   "folder": "DW3CE_RE",
   "exe": "DW3CE_RE/Binaries/Win64/DW3CE_RE-Win64-Shipping.exe",
   "data": "DW3CE_RE",
-  "steam": 3841510,
-  "launch": {"kind": "none"}
+  "steam": 3841510
 }

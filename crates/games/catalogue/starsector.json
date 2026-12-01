@@ -1,7 +1,7 @@
 {
   "name": "Starsector",
   "id": "starsector",
-  "preset": "plain-files@1",
+  "behaviour": "plain_files",
   "folder": "Starsector",
   "exe": "starsector.exe",
   "data": "mods"

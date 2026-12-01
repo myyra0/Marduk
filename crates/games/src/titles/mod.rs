@@ -3,7 +3,6 @@
 mod catalogue;
 
 pub use crate::title::TitleSource;
-pub(crate) use catalogue::Preset;
 use catalogue::load_catalogue;
 pub use catalogue::{UserCatalogue, load_user_catalogue};
 
@@ -59,6 +58,7 @@ pub fn bundled_definition_digest(key: &str) -> Option<[u8; 32]> {
     hasher.update(b"marduk.bundled-definition.v1\0");
     field(&mut hasher, title.key());
     field(&mut hasher, title.display_name());
+    field(&mut hasher, title.behaviour().tag());
     match title.layout().data {
         DataRoot::Install => field(&mut hasher, "data:install"),
         DataRoot::Child(name) => field(&mut hasher, &format!("data:child:{name}")),

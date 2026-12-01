@@ -5,12 +5,14 @@
 //! entries into capabilities, import plans, and deploy plans without touching
 //! the filesystem or spawning OS processes.
 
-use marduk_core::targets::{RelativePath, RootRole};
+use std::collections::HashSet;
+
+use marduk_core::targets::{RelativePath, RootRole, portable_name_conflict};
 
 use crate::features::{
     bethesda::{OrderSource, PluginText},
     layout::{self, LayoutError, LayoutMapping, MappedFile},
-    openmw,
+    openmw, re_engine, unity_bepinex,
 };
 use crate::title::{
     ArchiveCapability, BethesdaPlugin, ConfigFileSpec, ConfigFormat, ConfigSpec, ContentListSpec,
@@ -153,13 +155,65 @@ fn import_via_layout(
     data_root_override: Option<&str>,
     fallback_root: &'static str,
 ) -> Result<ImportOutcome, LayoutError> {
-    let data_root = data_root_override.or(socket.data).unwrap_or(fallback_root);
-    let mapped = layout::map_layout_named(entries, data_root)?;
+    let effective = data_root_override.or(socket.data);
+    let mapped = match effective {
+        Some("install") | None if fallback_root == "install" => layout::map_layout(entries)?,
+        Some("install") | None => layout::map_layout_named(entries, fallback_root)?,
+        Some(root) => layout::map_layout_named(entries, root)?,
+    };
     Ok(ImportOutcome {
         mapping: mapped.mapping,
         files: mapped.files,
         ignored: Vec::new(),
     })
+}
+
+fn apply_retarget(
+    entries: &[RelativePath],
+    mut outcome: ImportOutcome,
+    label: LayoutMapping,
+    retarget: fn(&[RelativePath]) -> Result<Vec<(usize, RelativePath)>, LayoutError>,
+) -> Result<ImportOutcome, LayoutError> {
+    if outcome.mapping != LayoutMapping::None {
+        return Ok(outcome);
+    }
+    let updates = retarget(entries)?;
+    let mut changed = false;
+    let mut seen = HashSet::with_capacity(updates.len());
+    for (source, target) in updates {
+        if !seen.insert(source) {
+            return Err(LayoutError::InvalidPath);
+        }
+        let file = outcome
+            .files
+            .iter_mut()
+            .find(|file| file.source == source)
+            .ok_or(LayoutError::InvalidPath)?;
+        if file.target != target {
+            file.target = target;
+            changed = true;
+        }
+    }
+    if !changed {
+        return Ok(outcome);
+    }
+    let mut exact = HashSet::with_capacity(outcome.files.len());
+    if outcome
+        .files
+        .iter()
+        .any(|file| !exact.insert(file.target.as_str()))
+    {
+        return Err(LayoutError::InvalidPath);
+    }
+    portable_name_conflict(
+        outcome
+            .files
+            .iter()
+            .map(|file| (file.source, file.target.as_str(), false)),
+    )
+    .map_err(|_| LayoutError::InvalidPath)?;
+    outcome.mapping = label;
+    Ok(outcome)
 }
 
 fn base_capabilities(
@@ -182,6 +236,30 @@ fn base_capabilities(
     }
 }
 
+const PLAIN_FILES_NO_LAUNCH: &[&str] = &[
+    "Bloons_TD6",
+    "Green_Hell",
+    "Infection_Free_Zone",
+    "Monster_Hunter_World",
+    "NieR__Automata",
+    "Schedule_1",
+    "Tainted_Grail_The_Fall_of_Avalon",
+    "The_Witcher",
+    "Ultrakill",
+    "ac",
+    "darkestdungeon",
+    "darkmessiahofmightandmagic",
+    "metalgearsolid2mc",
+    "metalgearsolid3mc",
+    "mirrorsedge",
+    "railworks",
+    "starwarsempireatwar_base",
+    "starwarsempireatwar_foc",
+    "tmuf",
+    "vc1",
+    "witcher2",
+];
+
 pub struct PlainFilesBehaviour;
 
 impl GameBehaviour for PlainFilesBehaviour {
@@ -194,7 +272,11 @@ impl GameBehaviour for PlainFilesBehaviour {
         socket: &SocketMeta<'_>,
         interner: &mut dyn FnMut(&str) -> &'static str,
     ) -> BehaviourCapabilities {
-        base_capabilities(socket, "install", interner)
+        let mut caps = base_capabilities(socket, "install", interner);
+        if PLAIN_FILES_NO_LAUNCH.contains(&socket.id) {
+            caps.launch = LaunchCapability::None;
+        }
+        caps
     }
 
     fn plan_import(
@@ -206,6 +288,8 @@ impl GameBehaviour for PlainFilesBehaviour {
         import_via_layout(entries, socket, data_root_override, "install")
     }
 }
+
+const STARFIELD_INIS: &[&str] = &["StarfieldPrefs.ini", "StarfieldCustom.ini"];
 
 pub struct DataOnlyBehaviour;
 
@@ -219,11 +303,20 @@ impl GameBehaviour for DataOnlyBehaviour {
         socket: &SocketMeta<'_>,
         interner: &mut dyn FnMut(&str) -> &'static str,
     ) -> BehaviourCapabilities {
-        BehaviourCapabilities {
+        let mut caps = BehaviourCapabilities {
             deploy: DeployCapability::None,
             launch: LaunchCapability::None,
             ..base_capabilities(socket, "install", interner)
+        };
+        if socket.id == "starfield" {
+            caps.plugins = PluginCapability::PluginsTxt(BethesdaPlugin::new(
+                PluginText::Starred,
+                OrderSource::Text,
+            ));
+            caps.settings = SettingsCapability::Ini(STARFIELD_INIS);
+            caps.settings_directory = "Starfield";
         }
+        caps
     }
 
     fn plan_import(
@@ -235,6 +328,17 @@ impl GameBehaviour for DataOnlyBehaviour {
         import_via_layout(entries, socket, data_root_override, "install")
     }
 }
+
+const FO_INIS: &[&str] = &["Fallout.ini", "FalloutPrefs.ini", "FalloutCustom.ini"];
+const FO4_INIS: &[&str] = &["Fallout4.ini", "Fallout4Prefs.ini", "Fallout4Custom.ini"];
+const SKYRIM_LE_INIS: &[&str] = &["Skyrim.ini", "SkyrimPrefs.ini"];
+const SKYRIM_SE_INIS: &[&str] = &["Skyrim.ini", "SkyrimPrefs.ini", "SkyrimCustom.ini"];
+const SKYRIM_VR_INIS: &[&str] = &["SkyrimVR.ini", "SkyrimPrefs.ini"];
+const OBLIVION_INIS: &[&str] = &["Oblivion.ini", "OblivionPrefs.ini"];
+const MORROWIND_INIS: &[&str] = &["Morrowind.ini"];
+
+const SKYRIM_SE_TOOLS: &[ToolKind] = &[ToolKind::Skse64, ToolKind::XEdit];
+const BETHESDA_INSTALLERS: &[InstallerKind] = &[InstallerKind::Fomod, InstallerKind::Bain];
 
 pub struct BethesdaBehaviour {
     modern: bool,
@@ -254,22 +358,55 @@ impl GameBehaviour for BethesdaBehaviour {
         socket: &SocketMeta<'_>,
         interner: &mut dyn FnMut(&str) -> &'static str,
     ) -> BehaviourCapabilities {
-        let plugins = if self.modern {
-            PluginCapability::PluginsTxt(BethesdaPlugin::new(
+        let mut caps = base_capabilities(socket, "Data", interner);
+        caps.plugins = match socket.id {
+            "morrowind" => PluginCapability::None,
+            "skyrim" | "enderal" => PluginCapability::PluginsTxt(BethesdaPlugin::new(
+                PluginText::ActiveOnly,
+                OrderSource::Text,
+            )),
+            "fallout4" | "fallout4vr" => PluginCapability::PluginsTxt(BethesdaPlugin::new(
+                PluginText::Starred,
+                OrderSource::TextUnlessTestFiles,
+            )),
+            _ if self.modern => PluginCapability::PluginsTxt(BethesdaPlugin::new(
                 PluginText::Starred,
                 OrderSource::Text,
-            ))
-        } else {
-            PluginCapability::PluginsTxt(BethesdaPlugin::new(
+            )),
+            _ => PluginCapability::PluginsTxt(BethesdaPlugin::new(
                 PluginText::ActiveOnly,
                 OrderSource::Timestamps,
-            ))
+            )),
         };
-        BehaviourCapabilities {
-            plugins,
-            archives: ArchiveCapability::Bsa,
-            ..base_capabilities(socket, "Data", interner)
+        (caps.settings, caps.settings_directory) = match socket.id {
+            "morrowind" => (SettingsCapability::InRoot(MORROWIND_INIS), ""),
+            "oblivion" => (SettingsCapability::Ini(OBLIVION_INIS), "Oblivion"),
+            "nehrim" => (SettingsCapability::Ini(OBLIVION_INIS), "Nehrim"),
+            "skyrim" => (SettingsCapability::Ini(SKYRIM_LE_INIS), "Skyrim"),
+            "skyrim_se" => (
+                SettingsCapability::Ini(SKYRIM_SE_INIS),
+                "Skyrim Special Edition",
+            ),
+            "skyrimvr" => (SettingsCapability::Ini(SKYRIM_VR_INIS), "Skyrim VR"),
+            "fallout3" | "fallout3goty" => (SettingsCapability::Ini(FO_INIS), "Fallout3"),
+            "falloutnv" => (SettingsCapability::Ini(FO_INIS), "FalloutNV"),
+            "fallout4" => (SettingsCapability::Ini(FO4_INIS), "Fallout4"),
+            "fallout4vr" => (SettingsCapability::Ini(FO4_INIS), "Fallout4VR"),
+            _ => (SettingsCapability::None, ""),
+        };
+        caps.archives = match socket.id {
+            "morrowind" | "oblivion" | "nehrim" => ArchiveCapability::None,
+            "fallout4" | "fallout4vr" => ArchiveCapability::Ba2Only,
+            _ => ArchiveCapability::Bsa,
+        };
+        if matches!(socket.id, "morrowind" | "nehrim" | "falloutnc" | "ttw") {
+            caps.launch = LaunchCapability::None;
         }
+        if socket.id == "skyrim_se" {
+            caps.tools = SKYRIM_SE_TOOLS;
+            caps.installers = BETHESDA_INSTALLERS;
+        }
+        caps
     }
 
     fn plan_import(
@@ -314,6 +451,7 @@ impl GameBehaviour for OpenMwBehaviour {
             settings: SettingsCapability::ConfigFile(OPENMW_CONFIG),
             settings_directory: "OpenMW",
             archives: ArchiveCapability::Bsa,
+            installers: BETHESDA_INSTALLERS,
             ..base_capabilities(socket, "Data Files", interner)
         }
     }
@@ -328,9 +466,142 @@ impl GameBehaviour for OpenMwBehaviour {
     }
 }
 
+struct ReEngineBehaviour {
+    tag: &'static str,
+}
+
+impl GameBehaviour for ReEngineBehaviour {
+    fn tag(&self) -> &'static str {
+        self.tag
+    }
+
+    fn capabilities(
+        &self,
+        socket: &SocketMeta<'_>,
+        interner: &mut dyn FnMut(&str) -> &'static str,
+    ) -> BehaviourCapabilities {
+        base_capabilities(socket, "install", interner)
+    }
+
+    fn plan_import(
+        &self,
+        socket: &SocketMeta<'_>,
+        entries: &[RelativePath],
+        data_root_override: Option<&str>,
+    ) -> Result<ImportOutcome, LayoutError> {
+        let outcome = import_via_layout(entries, socket, data_root_override, "install")?;
+        apply_retarget(
+            entries,
+            outcome,
+            LayoutMapping::ReframeworkLua,
+            re_engine::route_root_lua,
+        )
+    }
+}
+
+const BEPINEX_NO_LAUNCH: &[&str] = &["Subnautica", "Subnautica_Below_Zero", "Valheim"];
+
+struct BepInExBehaviour;
+
+impl GameBehaviour for BepInExBehaviour {
+    fn tag(&self) -> &'static str {
+        "bepinex"
+    }
+
+    fn capabilities(
+        &self,
+        socket: &SocketMeta<'_>,
+        interner: &mut dyn FnMut(&str) -> &'static str,
+    ) -> BehaviourCapabilities {
+        let mut caps = base_capabilities(socket, "install", interner);
+        if BEPINEX_NO_LAUNCH.contains(&socket.id) {
+            caps.launch = LaunchCapability::None;
+        }
+        caps
+    }
+
+    fn plan_import(
+        &self,
+        socket: &SocketMeta<'_>,
+        entries: &[RelativePath],
+        data_root_override: Option<&str>,
+    ) -> Result<ImportOutcome, LayoutError> {
+        let outcome = import_via_layout(entries, socket, data_root_override, "install")?;
+        if matches!(socket.id, "riskofrain2" | "Lethal_Company") {
+            apply_retarget(
+                entries,
+                outcome,
+                LayoutMapping::FamilyLayout,
+                unity_bepinex::route_explicit_plugins,
+            )
+        } else {
+            Ok(outcome)
+        }
+    }
+}
+
+const UE5_NO_LAUNCH: &[&str] = &[
+    "Abiotic_Factor",
+    "Clair_Obscur__Expedition_33",
+    "DragonSword__Awakening",
+    "Dynasty_Warriors_3__Complete_Edition_Remastered",
+    "Final_Fantasy_VII_Rebirth",
+    "Final_Fantasy_VII_Remake_Intergrade",
+    "Final_Fantasy__Resonance",
+    "Gothic_1_Remake",
+    "Grounded",
+    "Grounded_2",
+    "Hogwarts_Legacy",
+    "ICARUS",
+    "Pacific_Drive",
+    "Palworld",
+    "Pseudoregalia",
+    "RuneScape__Dragonwilds",
+    "SW__Jedi_Fallen_Order",
+    "Spyro_Reignited_Trilogy",
+    "Stalker_2",
+    "StarRupture",
+    "Star_Wars__Zero_Company",
+    "Stellar_Blade",
+    "Subnautica_2",
+    "The_First_Berserker_Khazan",
+    "The_Last_Caretaker",
+    "Windrose",
+];
+
+struct Ue5Behaviour;
+
+impl GameBehaviour for Ue5Behaviour {
+    fn tag(&self) -> &'static str {
+        "ue5"
+    }
+
+    fn capabilities(
+        &self,
+        socket: &SocketMeta<'_>,
+        interner: &mut dyn FnMut(&str) -> &'static str,
+    ) -> BehaviourCapabilities {
+        let mut caps = base_capabilities(socket, "install", interner);
+        if UE5_NO_LAUNCH.contains(&socket.id) {
+            caps.launch = LaunchCapability::None;
+        }
+        caps
+    }
+
+    fn plan_import(
+        &self,
+        socket: &SocketMeta<'_>,
+        entries: &[RelativePath],
+        data_root_override: Option<&str>,
+    ) -> Result<ImportOutcome, LayoutError> {
+        import_via_layout(entries, socket, data_root_override, "install")
+    }
+}
+
 struct FamilyAdapterBehaviour {
     tag: &'static str,
     default_data_root: &'static str,
+    in_root_launch: bool,
 }
 
 impl GameBehaviour for FamilyAdapterBehaviour {
@@ -343,7 +614,11 @@ impl GameBehaviour for FamilyAdapterBehaviour {
         socket: &SocketMeta<'_>,
         interner: &mut dyn FnMut(&str) -> &'static str,
     ) -> BehaviourCapabilities {
-        base_capabilities(socket, self.default_data_root, interner)
+        let mut caps = base_capabilities(socket, self.default_data_root, interner);
+        if !self.in_root_launch {
+            caps.launch = LaunchCapability::None;
+        }
+        caps
     }
 
     fn plan_import(
@@ -361,29 +636,28 @@ static DATA_ONLY: DataOnlyBehaviour = DataOnlyBehaviour;
 static BETHESDA_CLASSIC: BethesdaBehaviour = BethesdaBehaviour { modern: false };
 static BETHESDA_MODERN: BethesdaBehaviour = BethesdaBehaviour { modern: true };
 static OPENMW: OpenMwBehaviour = OpenMwBehaviour;
-static RE_ENGINE_INVALIDATION: FamilyAdapterBehaviour = FamilyAdapterBehaviour {
+static RE_ENGINE_INVALIDATION: ReEngineBehaviour = ReEngineBehaviour {
     tag: "re_engine_invalidation",
-    default_data_root: "install",
 };
-static RE_ENGINE_LOOSE: FamilyAdapterBehaviour = FamilyAdapterBehaviour {
+static RE_ENGINE_LOOSE: ReEngineBehaviour = ReEngineBehaviour {
     tag: "re_engine_loose",
-    default_data_root: "install",
 };
-static BEPINEX: FamilyAdapterBehaviour = FamilyAdapterBehaviour {
-    tag: "bepinex",
-    default_data_root: "install",
-};
-static UE5: FamilyAdapterBehaviour = FamilyAdapterBehaviour {
-    tag: "ue5",
-    default_data_root: "install",
-};
+static BEPINEX: BepInExBehaviour = BepInExBehaviour;
+static UE5: Ue5Behaviour = Ue5Behaviour;
 static FROMSOFTWARE_ME3: FamilyAdapterBehaviour = FamilyAdapterBehaviour {
     tag: "fromsoftware_me3",
     default_data_root: "install",
+    in_root_launch: false,
+};
+static FROMSOFTWARE_LOOSE: FamilyAdapterBehaviour = FamilyAdapterBehaviour {
+    tag: "fromsoftware_loose",
+    default_data_root: "install",
+    in_root_launch: true,
 };
 static LARIAN_BG3: FamilyAdapterBehaviour = FamilyAdapterBehaviour {
     tag: "larian_bg3",
     default_data_root: "install",
+    in_root_launch: true,
 };
 
 static BEHAVIOURS: &[&'static dyn GameBehaviour] = &[
@@ -397,6 +671,7 @@ static BEHAVIOURS: &[&'static dyn GameBehaviour] = &[
     &BEPINEX,
     &UE5,
     &FROMSOFTWARE_ME3,
+    &FROMSOFTWARE_LOOSE,
     &LARIAN_BG3,
 ];
 
@@ -411,6 +686,7 @@ static BEHAVIOUR_TAGS: &[&str] = &[
     "bepinex",
     "ue5",
     "fromsoftware_me3",
+    "fromsoftware_loose",
     "larian_bg3",
 ];
 

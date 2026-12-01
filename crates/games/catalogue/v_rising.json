@@ -1,7 +1,7 @@
 {
   "name": "V Rising",
   "id": "v_rising",
-  "preset": "unity-bepinex@1",
+  "behaviour": "bepinex",
   "folder": "VRising",
   "exe": "VRising.exe",
   "steam": 1604030

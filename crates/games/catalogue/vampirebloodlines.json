@@ -1,7 +1,7 @@
 {
   "name": "Vampire: The Masquerade – Bloodlines",
   "id": "vampirebloodlines",
-  "preset": "data-only@1",
+  "behaviour": "data_only",
   "folder": "Vampire The Masquerade - Bloodlines",
   "exe": "vampire.exe",
   "data": "vampire",

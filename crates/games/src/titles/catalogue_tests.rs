@@ -23,51 +23,51 @@ fn bundled_re_engine_definition_pins_stay_stable() {
     for (key, expected) in [
         (
             "monster_hunter_rise",
-            "c18d9f9638141bdf52b150596c81b9cbd2c3973bf3c1f80b7d8845264a9f335b",
+            "274192619be90bf62223e627ddc5cfc594c8cad6e448a3b4f2fb8b1f9d3f446c",
         ),
         (
             "monster_hunter_wilds",
-            "fc15b25e6731ce798f6cb0fdb9e97064a6d5f86249d5a4e8aafb4e3b2c7f5171",
+            "eef6e31b9a8a8975e515a217aa2dcc015e8c2bc2c40c4ba92ff1e0b6b96f6ce2",
         ),
         (
             "pragmata",
-            "086eb87a0792e925ee831b855946b61be0db7580ddef70705ebfea89760cd140",
+            "2772383f349241ff7394d154f130a8b72a789defd6b88ee5bc8131827ffe38bd",
         ),
         (
             "resident_evil_requiem",
-            "7436227345df74b6ffbac22109b8d01089929349121325f8d67481b47a6da13e",
+            "9248a6b7590583225cac3914c0d756c14b25fc928ee40c781236d9e299aa3084",
         ),
         (
             "devil_may_cry_5",
-            "0a5060dd52a82f792a34b82fbea0f4b7f86cf719569036db7635b596f21ec6f9",
+            "685a17e399b3089450fbe276bc11ef416a8f84b76be018089e1a0fc4112136e3",
         ),
         (
             "dragons_dogma_2",
-            "3e4a9cf66f0c5a8921b0e853afa4cca36c5bcb30e68061fef03eb0a284c3b8eb",
+            "879d73d711b79676aec217688bdc7e378ff5e9f96125d25c00041c7a5009b0f6",
         ),
         (
             "resident_evil_2",
-            "2b443a88014c6a3779755703e6b956a367256742dd415da8da942bfb0f9f1a3c",
+            "db96ca26afd12be886e648487b2bf23e2ea1c83df76c4cee889b8b6a54011c81",
         ),
         (
             "resident_evil_3",
-            "f38e0e2f67809736b8f995427e209c4538c2ce4738aa1695561642fe961dd56a",
+            "e74c5c672fd2138cc95f8f08651238d2cb1d09c2ea71393c86591543e8a52c55",
         ),
         (
             "resident_evil_4",
-            "2048c2b802f154e26319e843c6dce13c85ec2c646ebd96c878676d8742a0d031",
+            "939016cca1a9b13d7d60d7a9b6a3a1aaa0ede925c3feedf66f226055ced677bd",
         ),
         (
             "resident_evil_7",
-            "5356e83961b0fabafabe54cad5cb7ed125cf7e6902e6fd05d4447f67a5cc4bcc",
+            "01eb6e727fca014365e7fa2ffa425c2f2a80be78a0b06fdbca5ecf6499edbc6c",
         ),
         (
             "resident_evil_village",
-            "af9098f2acd3db0ab72aca29525d8e089ffac994fef3cd4281dfb10b6d1535fb",
+            "d1d99bda16c2801d3e911ef407aae4b3f8e650de50a03e4f1b1064ba78240378",
         ),
         (
             "street_fighter_6",
-            "d7b0dc5841b48703b84407acab79801c7b3e6ace4f9902f23ed5fc3f17a9023d",
+            "4c6b107465e170e213945685bc2a735f89eeffecb1fbafc8a2e31f2e5d778d3f",
         ),
     ] {
         let digest = crate::bundled_definition_digest(key)
@@ -76,9 +76,9 @@ fn bundled_re_engine_definition_pins_stay_stable() {
     }
 }
 
-fn fixture(preset: &str) -> Value {
+fn fixture(behaviour: &str) -> Value {
     json!({
-        "name": "Daffy", "id": "daffy", "preset": preset, "folder": "Daffy",
+        "name": "Daffy", "id": "daffy", "behaviour": behaviour, "folder": "Daffy",
         "exe": "bin/daffy.exe"
     })
 }
@@ -89,10 +89,10 @@ fn accepted(document: &Value) -> crate::Title {
 }
 
 #[test]
-fn presets_expand_to_the_frozen_capability_matrix() {
+fn behaviours_expand_to_the_frozen_capability_matrix() {
     let cases = [
         (
-            "bethesda-classic@1",
+            "bethesda_classic",
             "files",
             "in_root",
             Plugin::PluginsTxt(BethesdaPlugin::new(
@@ -104,7 +104,7 @@ fn presets_expand_to_the_frozen_capability_matrix() {
             DataRoot::Child("Data"),
         ),
         (
-            "bethesda-modern@1",
+            "bethesda_modern",
             "files",
             "in_root",
             Plugin::PluginsTxt(BethesdaPlugin::new(PluginText::Starred, OrderSource::Text)),
@@ -113,7 +113,7 @@ fn presets_expand_to_the_frozen_capability_matrix() {
             DataRoot::Child("Data"),
         ),
         (
-            "openmw@1",
+            "openmw",
             "config",
             "external",
             Plugin::ContentList(crate::ContentListSpec {
@@ -125,7 +125,7 @@ fn presets_expand_to_the_frozen_capability_matrix() {
             DataRoot::Child("Data Files"),
         ),
         (
-            "re-engine@1",
+            "re_engine_invalidation",
             "files",
             "in_root",
             Plugin::None,
@@ -134,7 +134,7 @@ fn presets_expand_to_the_frozen_capability_matrix() {
             DataRoot::Install,
         ),
         (
-            "fromsoftware@1",
+            "re_engine_loose",
             "files",
             "in_root",
             Plugin::None,
@@ -143,7 +143,16 @@ fn presets_expand_to_the_frozen_capability_matrix() {
             DataRoot::Install,
         ),
         (
-            "unity-bepinex@1",
+            "fromsoftware_me3",
+            "files",
+            "none",
+            Plugin::None,
+            false,
+            Archive::None,
+            DataRoot::Install,
+        ),
+        (
+            "fromsoftware_loose",
             "files",
             "in_root",
             Plugin::None,
@@ -152,7 +161,7 @@ fn presets_expand_to_the_frozen_capability_matrix() {
             DataRoot::Install,
         ),
         (
-            "unreal@1",
+            "bepinex",
             "files",
             "in_root",
             Plugin::None,
@@ -161,7 +170,7 @@ fn presets_expand_to_the_frozen_capability_matrix() {
             DataRoot::Install,
         ),
         (
-            "larian@1",
+            "ue5",
             "files",
             "in_root",
             Plugin::None,
@@ -170,7 +179,7 @@ fn presets_expand_to_the_frozen_capability_matrix() {
             DataRoot::Install,
         ),
         (
-            "plain-files@1",
+            "larian_bg3",
             "files",
             "in_root",
             Plugin::None,
@@ -179,7 +188,16 @@ fn presets_expand_to_the_frozen_capability_matrix() {
             DataRoot::Install,
         ),
         (
-            "data-only@1",
+            "plain_files",
+            "files",
+            "in_root",
+            Plugin::None,
+            false,
+            Archive::None,
+            DataRoot::Install,
+        ),
+        (
+            "data_only",
             "none",
             "none",
             Plugin::None,
@@ -188,15 +206,16 @@ fn presets_expand_to_the_frozen_capability_matrix() {
             DataRoot::Install,
         ),
     ];
-    for (preset, deploy, launch, plugin, config_settings, archive, data) in cases {
-        let title = accepted(&fixture(preset));
+    for (behaviour, deploy, launch, plugin, config_settings, archive, data) in cases {
+        let title = accepted(&fixture(behaviour));
+        assert_eq!(title.behaviour().tag(), behaviour);
         match (deploy, title.deploy()) {
             ("files", Deploy::Files) | ("none", Deploy::None) => {}
             ("config", Deploy::Config(spec)) => {
                 assert_eq!(spec.file().filename(), "openmw.cfg");
                 assert_eq!(spec.format(), crate::ConfigFormat::OpenMw);
             }
-            mismatch => panic!("{preset}: {mismatch:?}"),
+            mismatch => panic!("{behaviour}: {mismatch:?}"),
         }
         match (launch, title.launch()) {
             ("in_root", LaunchCapability::InRoot("bin/daffy.exe"))
@@ -204,17 +223,17 @@ fn presets_expand_to_the_frozen_capability_matrix() {
             ("external", LaunchCapability::ExternalProgram(spec)) => {
                 assert_eq!(spec.config_arguments(), ["--replace", "config", "--config"]);
             }
-            mismatch => panic!("{preset}: {mismatch:?}"),
+            mismatch => panic!("{behaviour}: {mismatch:?}"),
         }
         match (config_settings, title.settings()) {
             (false, Settings::None) => {}
             (true, Settings::ConfigFile(spec)) => assert_eq!(spec.filename(), "openmw.cfg"),
-            mismatch => panic!("{preset}: {mismatch:?}"),
+            mismatch => panic!("{behaviour}: {mismatch:?}"),
         }
-        assert_eq!(title.plugins(), plugin, "{preset}");
-        assert_eq!(title.archives(), archive, "{preset}");
-        assert_eq!(title.saves(), SaveCapability::None, "{preset}");
-        assert_eq!(title.layout().data, data, "{preset}");
+        assert_eq!(title.plugins(), plugin, "{behaviour}");
+        assert_eq!(title.archives(), archive, "{behaviour}");
+        assert_eq!(title.saves(), SaveCapability::None, "{behaviour}");
+        assert_eq!(title.layout().data, data, "{behaviour}");
         assert_eq!(
             title.layout().markers,
             &[MarkerGroup::install(&["bin/daffy.exe"])]
@@ -225,15 +244,40 @@ fn presets_expand_to_the_frozen_capability_matrix() {
 #[test]
 fn schema_rejects_unknown_fields_versions_and_unsafe_spellings() {
     for (field, value, expected) in [
-        ("preset", json!("plain-files"), "variant"),
-        ("preset", json!("plain-files@2"), "variant"),
-        ("preset", json!("not-a-preset@1"), "variant"),
-        ("deploy", json!({"kind":"files"}), "deploy"),
+        ("behaviour", json!("does_not_exist"), "behaviour"),
+        ("behaviour", json!("plain-files@1"), "behaviour"),
+        ("preset", json!("plain-files@1"), "preset"),
+        ("deploy", json!({"kind": "files"}), "deploy"),
         ("source", json!("builtin"), "source"),
+        ("launch", json!({"kind": "none"}), "launch"),
+        ("plugins", json!({"kind": "none"}), "plugins"),
+        ("settings", json!({"kind": "none"}), "settings"),
+        ("archives", json!("bsa"), "archives"),
+        (
+            "import_layout",
+            json!({"transform": "bepinex_plugins"}),
+            "import_layout",
+        ),
         ("steam", Value::Null, "steam"),
         ("steam", json!(0), "steam"),
         ("steam", json!([489830]), "steam"),
         ("steam", json!(4294967296_u64), "steam"),
+        ("alt_steam_ids", Value::Null, "alt_steam_ids"),
+        ("alt_steam_ids", json!([]), "alt_steam_ids"),
+        ("alt_steam_ids", json!([0]), "alt_steam_ids"),
+        ("alt_steam_ids", json!([123, 123]), "alt_steam_ids"),
+        ("alt_exes", Value::Null, "invalid type: null"),
+        ("alt_exes", json!([]), "alt_exes"),
+        ("alt_exes", json!(["../bad.exe"]), "alt_exes"),
+        ("stores", Value::Null, "invalid type: null"),
+        ("stores", json!([]), "stores"),
+        ("stores", json!(["manual", "manual"]), "stores"),
+        ("stores", json!(["steam"]), "stores"),
+        ("stores", json!(["unknown_store"]), "variant"),
+        ("exe", Value::Null, "invalid type: null"),
+        ("data", Value::Null, "invalid type: null"),
+        ("markers", Value::Null, "invalid type: null"),
+        ("saves", Value::Null, "invalid type: null"),
         ("name", json!(" \t"), "name"),
         ("id", json!("AUX"), "id"),
         ("folder", json!("../Daffy"), "folder"),
@@ -246,54 +290,40 @@ fn schema_rejects_unknown_fields_versions_and_unsafe_spellings() {
         ),
         ("markers", json!([{"root":"data","any_of":[]}]), "marker"),
         (
-            "launch",
-            json!({"kind":"none","program":"bin/daffy.exe"}),
-            "field",
-        ),
-        (
-            "launch",
-            json!({"kind":"in_root","program":"bin\\daffy.exe"}),
-            "program",
-        ),
-        ("launch", json!({"kind":"external_program"}), "launch"),
-        (
-            "plugins",
-            json!({"kind":"content_list","content_key":"content","groundcover_key":"groundcover"}),
-            "plugins",
-        ),
-        (
-            "settings",
-            json!({"kind":"ini","names":["a.ini"],"directory":"../Daffy"}),
-            "settings",
-        ),
-        (
-            "settings",
-            json!({"kind":"in_root","names":["dir/a.ini"]}),
-            "settings",
-        ),
-        (
             "saves",
             json!({"kind":"documents","roots":[{"relative":"My Games/./Saves","extensions":["sav"]}]}),
             "saves",
         ),
-        ("archives", json!("pak"), "variant"),
     ] {
-        let mut document = fixture("plain-files@1");
+        let mut document = fixture("plain_files");
         document[field] = value;
         assert_refused("daffy.json", &document, expected);
     }
-    let mut document = fixture("plain-files@1");
+    let mut document = fixture("plain_files");
     document.as_object_mut().unwrap().remove("exe");
     assert_refused("daffy.json", &document, "markers");
-    assert_refused("wrong.json", &fixture("plain-files@1"), "filename");
-    let mut document = fixture("openmw@1");
-    document["settings"] = json!({"kind":"config_file","filename":"other.cfg"});
-    assert_refused("daffy.json", &document, "settings");
+    assert_refused("wrong.json", &fixture("plain_files"), "filename");
+    assert_raw_refused("daffy.json", "[]", "JSON object");
+
+    let mut dup_steam = fixture("plain_files");
+    dup_steam["steam"] = json!(100);
+    dup_steam["alt_steam_ids"] = json!([100]);
+    assert_refused("daffy.json", &dup_steam, "alt_steam_ids");
+
+    let dup_key = r#"{
+        "name": "Daffy",
+        "id": "daffy",
+        "behaviour": "plain_files",
+        "behaviour": "plain_files",
+        "folder": "Daffy",
+        "exe": "bin/daffy.exe"
+    }"#;
+    assert_raw_refused("daffy.json", dup_key, "duplicate");
 }
 
 #[test]
 fn bundled_ids_are_unique_even_when_case_differs() {
-    let lower = fixture("plain-files@1");
+    let lower = fixture("plain_files");
     let mut upper = lower.clone();
     upper["id"] = json!("DAFFY");
     let result = load_catalogue(&[
@@ -338,7 +368,7 @@ fn assert_raw_refused(filename: &str, document: &str, expected: &str) {
 
 #[test]
 fn executable_can_be_omitted_when_markers_identify_the_installation() {
-    let mut document = fixture("unreal@1");
+    let mut document = fixture("ue5");
     document.as_object_mut().unwrap().remove("exe");
     document["data"] = json!("Daffy/Content/Paks");
     document["markers"] = json!([{"root":"data","any_of":["base.pak"]}]);
@@ -358,7 +388,7 @@ fn user_directory_reports_bad_files_keeps_good_ones_and_reuses_interned_data() {
     let dir = app_data.path().join("games");
     assert!(load_user_catalogue(app_data.path()).issues().is_empty());
     fs::create_dir(&dir).unwrap();
-    let mut example = fixture("plain-files@1");
+    let mut example = fixture("plain_files");
     example["saves"] = json!({
         "kind":"documents", "roots": [{"relative":"My Games/Daffy/Saves","extensions":["sav"]}]
     });
@@ -415,16 +445,9 @@ fn user_directory_reports_bad_files_keeps_good_ones_and_reuses_interned_data() {
 }
 
 fn re_import_document() -> Value {
-    let mut document = fixture("re-engine@1");
+    let mut document = fixture("re_engine_invalidation");
     document["id"] = json!("daffy_re");
     document["exe"] = json!("ReFixture.exe");
-    document["import_layout"] = json!({
-        "rule": "root_suffix",
-        "suffix": ".lua",
-        "directory": "reframework/autorun",
-        "lowercase": true,
-        "label": "reframework_lua"
-    });
     document
 }
 
@@ -445,58 +468,36 @@ fn routed(title: &crate::Title, entries: &[&str]) -> (String, Vec<String>) {
 }
 
 #[test]
-fn import_layout_resolves_re_from_bundled_json() {
-    let title = accepted(&re_import_document());
-    assert_eq!(
-        routed(&title, &["Start.LuA", "README.txt"]),
-        (
-            "reframework_lua".to_owned(),
-            vec![
-                "reframework/autorun/Start.lua".to_owned(),
-                "README.txt".to_owned()
-            ]
-        )
-    );
-}
-
-#[test]
-fn root_suffix_reads_its_values_from_the_document() {
-    let mut document = fixture("plain-files@1");
-    document["id"] = json!("daffy_rule");
-    document["import_layout"] = json!({
-        "rule": "root_suffix",
-        "suffix": ".cfg",
-        "directory": "config",
-        "lowercase": false,
-        "label": "family_layout"
-    });
-    let title = accepted(&document);
-    let entries = [RelativePath::parse("Settings.CFG").unwrap()];
-    let mapped = title.map_import_layout(&entries, None).unwrap();
-    let targets: Vec<&str> = mapped
-        .files
-        .iter()
-        .map(|file| file.target.as_str())
-        .collect();
-    assert_eq!(targets, ["config/Settings.CFG"]);
-    assert_eq!(mapped.mapping.as_str(), "family_layout");
-}
-
-#[test]
-fn omitted_import_layout_stays_generic() {
-    for preset in ["re-engine@1", "plain-files@1"] {
-        let mut document = re_import_document();
-        document["preset"] = json!(preset);
-        document.as_object_mut().unwrap().remove("import_layout");
+fn re_engine_behaviours_route_root_lua_scripts() {
+    for tag in ["re_engine_invalidation", "re_engine_loose"] {
+        let mut doc = re_import_document();
+        doc["behaviour"] = json!(tag);
+        let title = accepted(&doc);
         assert_eq!(
-            routed(&accepted(&document), &["start.LUA", "README.txt"]),
+            routed(&title, &["Start.LuA", "README.txt"]),
             (
-                "none".to_owned(),
-                vec!["start.LUA".to_owned(), "README.txt".to_owned()]
+                "reframework_lua".to_owned(),
+                vec![
+                    "reframework/autorun/Start.lua".to_owned(),
+                    "README.txt".to_owned()
+                ]
             ),
-            "{preset}"
+            "{tag}"
         );
     }
+}
+
+#[test]
+fn plain_files_stays_generic() {
+    let mut document = re_import_document();
+    document["behaviour"] = json!("plain_files");
+    assert_eq!(
+        routed(&accepted(&document), &["start.LUA", "README.txt"]),
+        (
+            "none".to_owned(),
+            vec!["start.LUA".to_owned(), "README.txt".to_owned()]
+        )
+    );
 }
 
 #[test]
@@ -563,160 +564,7 @@ fn lua_routing_refuses_conflicting_claims() {
 }
 
 #[test]
-fn import_layout_refuses_bad_declarations() {
-    for value in [
-        Value::Null,
-        json!(true),
-        json!(false),
-        json!(1),
-        json!("reframework_lua"),
-        json!([]),
-        json!({"kind":"reframework_lua"}),
-        json!({}),
-        json!({
-            "rule": "unknown_rule", "suffix": ".lua",
-            "directory": "reframework/autorun", "lowercase": true,
-            "label": "family_layout"
-        }),
-        json!({"transform": "unknown_transform"}),
-        json!({
-            "rule": "root_suffix", "suffix": ".lua",
-            "directory": "reframework/autorun", "lowercase": true,
-            "label": "family_layout", "transform": "bepinex_plugins"
-        }),
-        json!({
-            "rule": "root_suffix", "suffix": ".lua",
-            "directory": "reframework/autorun", "lowercase": true,
-            "label": "family_layout", "extra": true
-        }),
-        json!({"rule": "root_suffix", "directory": "reframework/autorun", "lowercase": true, "label": "family_layout"}),
-        json!({"rule": "root_suffix", "suffix": ".lua", "lowercase": true, "label": "family_layout"}),
-        json!({"rule": "root_suffix", "suffix": ".lua", "directory": "reframework/autorun", "label": "family_layout"}),
-        json!({"rule": "root_suffix", "suffix": ".lua", "directory": "reframework/autorun", "lowercase": true}),
-        json!({"rule": "root_suffix", "suffix": "", "directory": "reframework/autorun", "lowercase": true, "label": "family_layout"}),
-        json!({"rule": "root_suffix", "suffix": "lua", "directory": "reframework/autorun", "lowercase": true, "label": "family_layout"}),
-        json!({"rule": "root_suffix", "suffix": ".luä", "directory": "reframework/autorun", "lowercase": true, "label": "family_layout"}),
-        json!({"rule": "root_suffix", "suffix": ".lua.", "directory": "reframework/autorun", "lowercase": true, "label": "family_layout"}),
-        json!({"rule": "root_suffix", "suffix": "..", "directory": "reframework/autorun", "lowercase": true, "label": "family_layout"}),
-        json!({"rule": "root_suffix", "suffix": ".a/b", "directory": "reframework/autorun", "lowercase": true, "label": "family_layout"}),
-        json!({"rule": "root_suffix", "suffix": ".lua ", "directory": "reframework/autorun", "lowercase": true, "label": "family_layout"}),
-        json!({"rule": "root_suffix", "suffix": ".lua\u{7}", "directory": "reframework/autorun", "lowercase": true, "label": "family_layout"}),
-        json!({"rule": "root_suffix", "suffix": ".lua\\x", "directory": "reframework/autorun", "lowercase": true, "label": "family_layout"}),
-        json!({"rule": "root_suffix", "suffix": ".lua", "directory": "/reframework/autorun", "lowercase": true, "label": "family_layout"}),
-        json!({"rule": "root_suffix", "suffix": ".lua", "directory": "../reframework", "lowercase": true, "label": "family_layout"}),
-        json!({"rule": "root_suffix", "suffix": ".lua", "directory": "reframework/../autorun", "lowercase": true, "label": "family_layout"}),
-        json!({"rule": "root_suffix", "suffix": ".lua", "directory": "reframework/autorun", "lowercase": "true", "label": "family_layout"}),
-        json!({"rule": "root_suffix", "suffix": ".lua", "directory": "reframework/autorun", "lowercase": 1, "label": "family_layout"}),
-        json!({"rule": "root_suffix", "suffix": ".lua", "directory": "reframework/autorun", "lowercase": null, "label": "family_layout"}),
-        json!({"rule": "root_suffix", "suffix": ".lua", "directory": "reframework/autorun", "lowercase": true, "label": "unknown_label"}),
-        json!({"rule": "root_suffix", "suffix": ".lua", "directory": "reframework/autorun", "lowercase": true, "label": 1}),
-        json!({"rule": "root_suffix", "suffix": ".lua", "directory": "reframework/autorun", "lowercase": true, "label": null}),
-        json!({"rule": "root_suffix", "suffix": ".cfg", "directory": "config", "lowercase": true, "label": "reframework_lua"}),
-        json!({"rule": "root_suffix", "suffix": ".lua", "directory": "reframework/autorun", "lowercase": false, "label": "reframework_lua"}),
-    ] {
-        let mut document = re_import_document();
-        document["import_layout"] = value;
-        assert_refused("daffy_re.json", &document, "import_layout");
-    }
-
-    let mut document = re_import_document();
-    document["data"] = json!("Assets");
-    assert_refused("daffy_re.json", &document, "import_layout");
-}
-
-#[test]
-fn import_layout_refuses_duplicate_json_keys() {
-    let json = r#"{
-        "name": "Daffy",
-        "id": "daffy_re",
-        "preset": "re-engine@1",
-        "folder": "Daffy",
-        "exe": "ReFixture.exe",
-        "import_layout": {
-            "rule": "root_suffix",
-            "suffix": ".lua",
-            "suffix": ".lua",
-            "directory": "reframework/autorun",
-            "lowercase": true,
-            "label": "reframework_lua"
-        }
-    }"#;
-    assert_raw_refused("daffy_re.json", json, "import_layout");
-
-    let json = r#"{
-        "name": "Daffy",
-        "id": "daffy_re",
-        "preset": "re-engine@1",
-        "folder": "Daffy",
-        "exe": "ReFixture.exe",
-        "import_layout": {
-            "rule": "root_suffix",
-            "suffix": ".lua",
-            "directory": "reframework/autorun",
-            "lowercase": true,
-            "label": "reframework_lua"
-        },
-        "import_layout": {
-            "rule": "root_suffix",
-            "suffix": ".lua",
-            "directory": "reframework/autorun",
-            "lowercase": true,
-            "label": "reframework_lua"
-        }
-    }"#;
-    assert_raw_refused("daffy_re.json", json, "import_layout");
-}
-
-#[test]
-fn import_layout_refuses_array_and_mixed_null_raw_forms() {
-    let json = r#"{
-        "name": "Daffy",
-        "id": "daffy_re",
-        "preset": "re-engine@1",
-        "folder": "Daffy",
-        "exe": "ReFixture.exe",
-        "import_layout": [
-            "root_suffix", null, ".lua", "reframework/autorun", true, "reframework_lua"
-        ]
-    }"#;
-    assert_raw_refused("daffy_re.json", json, "import_layout");
-
-    let json = r#"{
-        "name": "Daffy",
-        "id": "daffy_re",
-        "preset": "re-engine@1",
-        "folder": "Daffy",
-        "exe": "ReFixture.exe",
-        "import_layout": {
-            "rule": "root_suffix",
-            "suffix": ".lua",
-            "directory": "reframework/autorun",
-            "lowercase": true,
-            "label": "reframework_lua",
-            "transform": null
-        }
-    }"#;
-    assert_raw_refused("daffy_re.json", json, "import_layout");
-}
-
-#[test]
-fn named_transform_resolves_from_bundled_json() {
-    let mut document = fixture("unity-bepinex@1");
-    document["id"] = json!("daffy_unity");
-    document["exe"] = json!("UnityFixture.exe");
-    document["import_layout"] = json!({"transform": "bepinex_plugins"});
-    let title = accepted(&document);
-    assert_eq!(
-        routed(&title, &["Plugins/Fixture/Example.dll"]),
-        (
-            "family_layout".to_owned(),
-            vec!["BepInEx/plugins/Fixture/Example.dll".to_owned()]
-        )
-    );
-}
-
-#[test]
-fn bundled_unity_rows_carry_the_registered_transform() {
+fn bundled_unity_rows_carry_bepinex_behaviour() {
     let mut rows = 0;
     for (filename, json) in CATALOGUE_SOURCES {
         let document: Value = serde_json::from_str(json).unwrap();
@@ -725,12 +573,7 @@ fn bundled_unity_rows_carry_the_registered_transform() {
             continue;
         }
         rows += 1;
-        assert_eq!(document["preset"], json!("unity-bepinex@1"), "{filename}");
-        assert_eq!(
-            document["import_layout"],
-            json!({ "transform": "bepinex_plugins" }),
-            "{filename}"
-        );
+        assert_eq!(document["behaviour"], json!("bepinex"), "{filename}");
         let title = crate::titles::title(id).unwrap();
         assert_eq!(
             routed(
@@ -772,11 +615,11 @@ fn bundled_unity_definition_pins_stay_stable() {
     for (key, expected) in [
         (
             "riskofrain2",
-            "2da48d7263f24e889583742ac0c912032f2c2be177795f7de966c059ba7447ce",
+            "ec6f9bc985ddb8af5f088efef246bfecb567bea3396c777dd19988066e9cf7c7",
         ),
         (
             "Lethal_Company",
-            "9113af6dffcc5f47953ab6d8faa6399d0d01146106517a91950cddfd4c0a676e",
+            "050cd9b2b1ffeffce230cee81f8c856e4e0abaa3f21d93eb572ee8c26fda47f6",
         ),
     ] {
         let digest = crate::bundled_definition_digest(key)
@@ -786,24 +629,18 @@ fn bundled_unity_definition_pins_stay_stable() {
 }
 
 #[test]
-fn every_bundled_re_engine_row_carries_a_data_rule() {
-    let mut rows = 0;
+fn every_bundled_re_engine_row_uses_re_engine_behaviour_and_routes_lua() {
+    let mut invalidation = 0;
+    let mut loose = 0;
     for (filename, json) in CATALOGUE_SOURCES {
         let document: Value = serde_json::from_str(json).unwrap();
-        if document["preset"] != json!("re-engine@1") {
-            continue;
+        let tag = document["behaviour"].as_str().unwrap();
+        match tag {
+            "re_engine_invalidation" => invalidation += 1,
+            "re_engine_loose" => loose += 1,
+            _ => continue,
         }
-        rows += 1;
-        let layout = &document["import_layout"];
-        assert_eq!(layout["rule"], json!("root_suffix"), "{filename}");
-        assert_eq!(layout["suffix"], json!(".lua"), "{filename}");
-        assert_eq!(
-            layout["directory"],
-            json!("reframework/autorun"),
-            "{filename}"
-        );
-        assert_eq!(layout["lowercase"], json!(true), "{filename}");
-        assert_eq!(layout["label"], json!("reframework_lua"), "{filename}");
+        assert!(document.get("import_layout").is_none(), "{filename}");
         let key = document["id"].as_str().unwrap();
         let title = crate::titles::title(key).unwrap();
         assert_eq!(
@@ -815,32 +652,6 @@ fn every_bundled_re_engine_row_carries_a_data_rule() {
             "{key}"
         );
     }
-    assert_eq!(rows, 12);
-}
-
-#[test]
-fn import_layout_is_bundled_only() {
-    let app_data = tempfile::tempdir().unwrap();
-    let dir = app_data.path().join("games");
-    fs::create_dir(&dir).unwrap();
-    let mut user = re_import_document();
-    user["id"] = json!("daffy_user");
-    fs::write(dir.join("daffy_user.json"), user.to_string()).unwrap();
-    let catalogue = load_user_catalogue(app_data.path());
-    assert!(catalogue.titles().is_empty());
-    assert!(
-        matches!(catalogue.issues(), [issue]
-            if issue.contains("daffy_user.json")
-                && issue.contains("import_layout")
-                && issue.contains("bundled")),
-        "{:?}",
-        catalogue.issues()
-    );
-
-    user.as_object_mut().unwrap().remove("import_layout");
-    fs::write(dir.join("daffy_user.json"), user.to_string()).unwrap();
-    let catalogue = load_user_catalogue(app_data.path());
-    assert_eq!(catalogue.titles().len(), 1);
-    assert_eq!(catalogue.titles()[0].key(), "daffy_user");
-    assert!(catalogue.issues().is_empty(), "{:?}", catalogue.issues());
+    assert_eq!(invalidation, 8);
+    assert_eq!(loose, 4);
 }

@@ -1,10 +1,9 @@
 {
   "name": "Grounded",
   "id": "Grounded",
-  "preset": "unreal@1",
+  "behaviour": "ue5",
   "folder": "Grounded",
   "exe": "Maine/Binaries/Win64/Maine-Win64-Shipping.exe",
   "data": "Maine",
-  "steam": 962130,
-  "launch": {"kind": "none"}
+  "steam": 962130
 }

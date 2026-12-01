@@ -1,15 +1,8 @@
 {
   "name": "Resident Evil 7: Biohazard",
   "id": "resident_evil_7",
-  "preset": "re-engine@1",
+  "behaviour": "re_engine_invalidation",
   "folder": "RESIDENT EVIL 7 biohazard",
   "exe": "re7.exe",
-  "steam": 418370,
-  "import_layout": {
-    "rule": "root_suffix",
-    "suffix": ".lua",
-    "directory": "reframework/autorun",
-    "lowercase": true,
-    "label": "reframework_lua"
-  }
+  "steam": 418370
 }

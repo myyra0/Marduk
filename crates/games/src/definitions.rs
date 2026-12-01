@@ -287,6 +287,7 @@ pub fn title_from_document(document: &GameDefinitionDocument) -> Result<Title, D
         display_name,
         source: crate::title::TitleSource::User,
         folder: None,
+        exe: Some(executable),
         steam_identity: None,
         stores: &[],
         layout: GameLayout {
@@ -303,7 +304,6 @@ pub fn title_from_document(document: &GameDefinitionDocument) -> Result<Title, D
         archives: ArchiveCapability::None,
         tools: &[],
         installers: &[],
-        import_layout: None,
         behaviour: crate::behaviour::lookup_behaviour("plain_files")
             .expect("plain_files behaviour"),
     })

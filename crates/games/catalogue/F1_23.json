@@ -1,7 +1,7 @@
 {
   "name": "F1 23",
   "id": "F1_23",
-  "preset": "data-only@1",
+  "behaviour": "data_only",
   "folder": "F1 23",
   "exe": "F1_23.exe",
   "data": "install",

@@ -1,15 +1,8 @@
 {
   "name": "Resident Evil 2",
   "id": "resident_evil_2",
-  "preset": "re-engine@1",
+  "behaviour": "re_engine_invalidation",
   "folder": "RESIDENT EVIL 2  BIOHAZARD RE2",
   "exe": "re2.exe",
-  "steam": 883710,
-  "import_layout": {
-    "rule": "root_suffix",
-    "suffix": ".lua",
-    "directory": "reframework/autorun",
-    "lowercase": true,
-    "label": "reframework_lua"
-  }
+  "steam": 883710
 }

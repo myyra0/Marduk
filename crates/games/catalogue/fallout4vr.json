@@ -1,22 +1,39 @@
 {
   "name": "Fallout 4 VR",
   "id": "fallout4vr",
-  "preset": "bethesda-modern@1",
+  "behaviour": "bethesda_modern",
   "folder": "Fallout 4 VR",
   "exe": "Fallout4VR.exe",
   "saves": {
     "kind": "documents",
     "roots": [
-      {"relative": "My Games/Fallout4VR/Saves", "extensions": ["fos"]}
+      {
+        "relative": "My Games/Fallout4VR/Saves",
+        "extensions": [
+          "fos"
+        ]
+      }
     ]
   },
   "steam": 611660,
-  "plugins": {"kind": "plugins_txt", "text": "starred", "order": "text_unless_test_files"},
-  "settings": {"kind": "ini", "names": ["Fallout4.ini", "Fallout4Prefs.ini", "Fallout4Custom.ini"], "directory": "Fallout4VR"},
-  "archives": "ba2_only",
   "markers": [
-    {"root": "install", "any_of": ["Fallout4VR.exe"]},
-    {"root": "data", "any_of": ["Fallout4.esm"]},
-    {"root": "data", "any_of": ["Fallout4_VR.esm"]}
+    {
+      "root": "install",
+      "any_of": [
+        "Fallout4VR.exe"
+      ]
+    },
+    {
+      "root": "data",
+      "any_of": [
+        "Fallout4.esm"
+      ]
+    },
+    {
+      "root": "data",
+      "any_of": [
+        "Fallout4_VR.esm"
+      ]
+    }
   ]
 }

@@ -1,9 +1,8 @@
 {
   "name": "Subnautica",
   "id": "Subnautica",
-  "preset": "unity-bepinex@1",
+  "behaviour": "bepinex",
   "folder": "Subnautica",
   "exe": "Subnautica.exe",
-  "steam": 264710,
-  "launch": {"kind": "none"}
+  "steam": 264710
 }

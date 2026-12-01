@@ -1,10 +1,9 @@
 {
   "name": "Palworld",
   "id": "Palworld",
-  "preset": "unreal@1",
+  "behaviour": "ue5",
   "folder": "Palworld",
   "exe": "Pal/Binaries/Win64/Palworld-Win64-Shipping.exe",
   "data": "Pal",
-  "steam": 1623730,
-  "launch": {"kind": "none"}
+  "steam": 1623730
 }

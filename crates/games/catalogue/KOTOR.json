@@ -1,7 +1,7 @@
 {
   "name": "Star Wars: Knights of the Old Republic",
   "id": "KOTOR",
-  "preset": "data-only@1",
+  "behaviour": "data_only",
   "folder": "swkotor",
   "exe": "swkotor.exe",
   "data": "install",

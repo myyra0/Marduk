@@ -1,7 +1,7 @@
 {
   "name": "Dungeon Siege II",
   "id": "dungeonsiegeii",
-  "preset": "plain-files@1",
+  "behaviour": "plain_files",
   "folder": "Dungeon Siege 2",
   "exe": "DungeonSiege2.exe",
   "data": "install",

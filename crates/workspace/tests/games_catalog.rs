@@ -31,7 +31,7 @@ fn games_lists_user_metadata_without_shadowing_or_installation_authority() {
     let user = json!({
         "name": "Daffy",
         "id": "daffy",
-        "preset": "plain-files@1",
+        "behaviour": "plain_files",
         "folder": "Daffy",
         "exe": "bin/daffy.exe",
         "saves": {"kind": "documents", "roots": [
@@ -43,7 +43,7 @@ fn games_lists_user_metadata_without_shadowing_or_installation_authority() {
     fs::write(
         games.join("SKYRIM_SE.json"),
         json!({
-            "name": "Not Skyrim", "id": "SKYRIM_SE", "preset": "plain-files@1",
+            "name": "Not Skyrim", "id": "SKYRIM_SE", "behaviour": "plain_files",
             "folder": "Impostor", "exe": "impostor.exe"
         })
         .to_string(),
@@ -88,7 +88,7 @@ fn status_reports_refused_user_files_without_dropping_valid_rows() {
     let valid = json!({
         "name": "Daffy",
         "id": "daffy",
-        "preset": "plain-files@1",
+        "behaviour": "plain_files",
         "folder": "Daffy",
         "exe": "bin/daffy.exe"
     });

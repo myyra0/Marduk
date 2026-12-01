@@ -1,10 +1,9 @@
 {
   "name": "Clair Obscur: Expedition 33",
   "id": "Clair_Obscur__Expedition_33",
-  "preset": "unreal@1",
+  "behaviour": "ue5",
   "folder": "Expedition 33",
   "exe": "Sandfall/Binaries/Win64/SandFall-Win64-Shipping.exe",
   "data": "Sandfall",
-  "steam": 1903340,
-  "launch": {"kind": "none"}
+  "steam": 1903340
 }

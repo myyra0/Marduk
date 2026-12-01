@@ -1,15 +1,8 @@
 {
   "name": "Resident Evil 3",
   "id": "resident_evil_3",
-  "preset": "re-engine@1",
+  "behaviour": "re_engine_invalidation",
   "folder": "RE3",
   "exe": "re3.exe",
-  "steam": 952060,
-  "import_layout": {
-    "rule": "root_suffix",
-    "suffix": ".lua",
-    "directory": "reframework/autorun",
-    "lowercase": true,
-    "label": "reframework_lua"
-  }
+  "steam": 952060
 }

@@ -1,7 +1,7 @@
 {
   "name": "Dragon Age II",
   "id": "dragonage2",
-  "preset": "data-only@1",
+  "behaviour": "data_only",
   "folder": "Dragon Age II",
   "exe": "bin_ship/DragonAge2.exe",
   "data": "install",

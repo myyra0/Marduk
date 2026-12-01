@@ -1,15 +1,8 @@
 {
   "name": "Monster Hunter Wilds",
   "id": "monster_hunter_wilds",
-  "preset": "re-engine@1",
+  "behaviour": "re_engine_loose",
   "folder": "MonsterHunterWilds",
   "exe": "MonsterHunterWilds.exe",
-  "steam": 2246340,
-  "import_layout": {
-    "rule": "root_suffix",
-    "suffix": ".lua",
-    "directory": "reframework/autorun",
-    "lowercase": true,
-    "label": "reframework_lua"
-  }
+  "steam": 2246340
 }

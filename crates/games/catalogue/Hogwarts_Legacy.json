@@ -1,10 +1,9 @@
 {
   "name": "Hogwarts Legacy",
   "id": "Hogwarts_Legacy",
-  "preset": "unreal@1",
+  "behaviour": "ue5",
   "folder": "Hogwarts Legacy",
   "exe": "Phoenix/Binaries/Win64/HogwartsLegacy.exe",
   "data": "Phoenix",
-  "steam": 990080,
-  "launch": {"kind": "none"}
+  "steam": 990080
 }

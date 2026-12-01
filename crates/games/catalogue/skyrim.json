@@ -1,21 +1,39 @@
 {
   "name": "Skyrim",
   "id": "skyrim",
-  "preset": "bethesda-classic@1",
+  "behaviour": "bethesda_classic",
   "folder": "Skyrim",
   "exe": "TESV.exe",
   "saves": {
     "kind": "documents",
     "roots": [
-      {"relative": "My Games/Skyrim/Saves", "extensions": ["ess"]},
-      {"relative": "My Games/Skyrim GOG/Saves", "extensions": ["ess"]}
+      {
+        "relative": "My Games/Skyrim/Saves",
+        "extensions": [
+          "ess"
+        ]
+      },
+      {
+        "relative": "My Games/Skyrim GOG/Saves",
+        "extensions": [
+          "ess"
+        ]
+      }
     ]
   },
   "steam": 72850,
-  "plugins": {"kind": "plugins_txt", "text": "active_only", "order": "text"},
-  "settings": {"kind": "ini", "names": ["Skyrim.ini", "SkyrimPrefs.ini"], "directory": "Skyrim"},
   "markers": [
-    {"root": "install", "any_of": ["TESV.exe"]},
-    {"root": "data", "any_of": ["Skyrim.esm"]}
+    {
+      "root": "install",
+      "any_of": [
+        "TESV.exe"
+      ]
+    },
+    {
+      "root": "data",
+      "any_of": [
+        "Skyrim.esm"
+      ]
+    }
   ]
 }

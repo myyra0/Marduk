@@ -1,10 +1,9 @@
 {
   "name": "Final Fantasy Resonance",
   "id": "Final_Fantasy__Resonance",
-  "preset": "unreal@1",
+  "behaviour": "ue5",
   "folder": "FINAL FANTASY RESONANCE",
   "exe": "FFRS/Binaries/Win64/FFRS-Win64-Shipping.exe",
   "data": "FFRS",
-  "steam": 3259780,
-  "launch": {"kind": "none"}
+  "steam": 3259780
 }

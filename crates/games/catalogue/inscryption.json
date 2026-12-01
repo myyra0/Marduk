@@ -1,7 +1,7 @@
 {
   "name": "Inscryption",
   "id": "inscryption",
-  "preset": "unity-bepinex@1",
+  "behaviour": "bepinex",
   "folder": "Inscryption",
   "exe": "Inscryption.exe",
   "steam": 1092790

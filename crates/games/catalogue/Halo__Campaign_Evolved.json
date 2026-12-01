@@ -1,7 +1,7 @@
 {
   "name": "Halo: Campaign Evolved",
   "id": "Halo__Campaign_Evolved",
-  "preset": "data-only@1",
+  "behaviour": "data_only",
   "folder": "Halo Campaign Evolved",
   "exe": "Meteorite/Binaries/Win64/HaloCampaignEvolved.exe",
   "data": "Meteorite",

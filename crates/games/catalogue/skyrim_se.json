@@ -1,19 +1,36 @@
 {
   "name": "Skyrim Special Edition",
   "id": "skyrim_se",
-  "preset": "bethesda-modern@1",
+  "behaviour": "bethesda_modern",
   "folder": "Skyrim Special Edition",
   "exe": "SkyrimSE.exe",
   "saves": {
     "kind": "documents",
     "roots": [
-      {"relative": "My Games/Skyrim Special Edition/Saves", "extensions": ["ess", "skse"]},
-      {"relative": "My Games/Skyrim Special Edition GOG/Saves", "extensions": ["ess", "skse"]}
+      {
+        "relative": "My Games/Skyrim Special Edition/Saves",
+        "extensions": [
+          "ess",
+          "skse"
+        ]
+      },
+      {
+        "relative": "My Games/Skyrim Special Edition GOG/Saves",
+        "extensions": [
+          "ess",
+          "skse"
+        ]
+      }
     ]
   },
   "steam": 489830,
-  "settings": {"kind": "ini", "names": ["Skyrim.ini", "SkyrimPrefs.ini", "SkyrimCustom.ini"], "directory": "Skyrim Special Edition"},
   "markers": [
-    {"root": "install", "any_of": ["SkyrimSELauncher.exe", "SkyrimSE.exe"]}
+    {
+      "root": "install",
+      "any_of": [
+        "SkyrimSELauncher.exe",
+        "SkyrimSE.exe"
+      ]
+    }
   ]
 }

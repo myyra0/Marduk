@@ -1,19 +1,38 @@
 {
   "name": "Fallout: New California",
   "id": "falloutnc",
-  "preset": "bethesda-classic@1",
+  "behaviour": "bethesda_classic",
   "folder": "Fallout New Vegas",
   "exe": "FalloutNV.exe",
   "saves": {
     "kind": "documents",
     "roots": [
-      {"relative": "My Games/FalloutNV GOG/Saves", "extensions": ["fos"]}
+      {
+        "relative": "My Games/FalloutNV GOG/Saves",
+        "extensions": [
+          "fos"
+        ]
+      }
     ]
   },
-  "launch": {"kind": "none"},
   "markers": [
-    {"root": "install", "any_of": ["FalloutNV.exe"]},
-    {"root": "data", "any_of": ["FalloutNV.esm"]},
-    {"root": "data", "any_of": ["NewCalifornia.esm"]}
+    {
+      "root": "install",
+      "any_of": [
+        "FalloutNV.exe"
+      ]
+    },
+    {
+      "root": "data",
+      "any_of": [
+        "FalloutNV.esm"
+      ]
+    },
+    {
+      "root": "data",
+      "any_of": [
+        "NewCalifornia.esm"
+      ]
+    }
   ]
 }

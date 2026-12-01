@@ -1,7 +1,7 @@
 {
   "name": "Slime Rancher",
   "id": "Slime_Rancher",
-  "preset": "data-only@1",
+  "behaviour": "data_only",
   "folder": "Slime Rancher",
   "exe": "SlimeRancher.exe",
   "data": "install",

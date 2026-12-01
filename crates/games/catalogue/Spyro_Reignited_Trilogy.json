@@ -1,10 +1,9 @@
 {
   "name": "Spyro Reignited Trilogy",
   "id": "Spyro_Reignited_Trilogy",
-  "preset": "unreal@1",
+  "behaviour": "ue5",
   "folder": "Spyro Reignited Trilogy",
   "exe": "Falcon/Binaries/Win64/Spyro-Win64-Shipping.exe",
   "data": "Falcon",
-  "steam": 996580,
-  "launch": {"kind": "none"}
+  "steam": 996580
 }

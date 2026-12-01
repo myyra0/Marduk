@@ -1,12 +1,9 @@
 {
   "name": "The Witcher: Enhanced Edition",
   "id": "The_Witcher",
-  "preset": "plain-files@1",
+  "behaviour": "plain_files",
   "folder": "The Witcher Enhanced Edition",
   "exe": "system/witcher.exe",
   "data": "Data/Override",
-  "steam": 20900,
-  "launch": {
-    "kind": "none"
-  }
+  "steam": 20900
 }

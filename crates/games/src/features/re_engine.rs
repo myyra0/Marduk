@@ -4,7 +4,29 @@ use std::path::{Path, PathBuf};
 
 use marduk_core::targets::RelativePath;
 
-use crate::features::import_layout::RootSuffix;
+use crate::features::layout::LayoutError;
+
+pub(crate) struct RootSuffix {
+    pub(crate) suffix: &'static str,
+    pub(crate) directory: &'static str,
+    pub(crate) lowercase: bool,
+}
+
+impl RootSuffix {
+    pub(crate) fn target_name(&self, basename: &str) -> Option<String> {
+        let split = basename.len().checked_sub(self.suffix.len())?;
+        let tail = basename.get(split..)?;
+        if !tail.eq_ignore_ascii_case(self.suffix) {
+            return None;
+        }
+        let name = if self.lowercase {
+            format!("{}{}", &basename[..split], self.suffix.to_ascii_lowercase())
+        } else {
+            basename.to_owned()
+        };
+        Some(format!("{}/{}", self.directory, name))
+    }
+}
 
 /// The reviewed REFramework autorun route, shared by the classifier.
 pub(crate) const LUA_RULE: RootSuffix = RootSuffix {
@@ -12,6 +34,26 @@ pub(crate) const LUA_RULE: RootSuffix = RootSuffix {
     directory: "reframework/autorun",
     lowercase: true,
 };
+
+pub(crate) fn route_root_lua(
+    entries: &[RelativePath],
+) -> Result<Vec<(usize, RelativePath)>, LayoutError> {
+    let mut updates = Vec::new();
+    for (source, entry) in entries.iter().enumerate() {
+        let spelling = entry.as_str();
+        if spelling.contains('/') {
+            continue;
+        }
+        let Some(destination) = LUA_RULE.target_name(spelling) else {
+            continue;
+        };
+        updates.push((
+            source,
+            RelativePath::parse(&destination).map_err(|_| LayoutError::InvalidPath)?,
+        ));
+    }
+    Ok(updates)
+}
 
 /// REFramework keeps its persistent settings in a fixed file name, independent
 /// of the title.

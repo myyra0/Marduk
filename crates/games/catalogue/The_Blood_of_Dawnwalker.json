@@ -1,7 +1,7 @@
 {
   "name": "The Blood of Dawnwalker",
   "id": "The_Blood_of_Dawnwalker",
-  "preset": "unreal@1",
+  "behaviour": "ue5",
   "folder": "The Blood of Dawnwalker",
   "exe": "Dawnwalker/Binaries/Win64/Dawnwalker.exe",
   "data": "Dawnwalker",

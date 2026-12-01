@@ -1,23 +1,34 @@
 {
   "name": "Morrowind",
   "id": "morrowind",
-  "preset": "bethesda-classic@1",
+  "behaviour": "bethesda_classic",
   "folder": "Morrowind",
   "exe": "Morrowind.exe",
   "data": "Data Files",
   "saves": {
     "kind": "game_relative",
     "roots": [
-      {"relative": "Saves", "extensions": ["ess"]}
+      {
+        "relative": "Saves",
+        "extensions": [
+          "ess"
+        ]
+      }
     ]
   },
   "steam": 22320,
-  "launch": {"kind": "none"},
-  "plugins": {"kind": "none"},
-  "settings": {"kind": "in_root", "names": ["Morrowind.ini"]},
-  "archives": "none",
   "markers": [
-    {"root": "install", "any_of": ["Morrowind.exe"]},
-    {"root": "data", "any_of": ["Morrowind.esm"]}
+    {
+      "root": "install",
+      "any_of": [
+        "Morrowind.exe"
+      ]
+    },
+    {
+      "root": "data",
+      "any_of": [
+        "Morrowind.esm"
+      ]
+    }
   ]
 }

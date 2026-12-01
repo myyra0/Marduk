@@ -1,7 +1,7 @@
 {
   "name": "Zeus and Poseidon",
   "id": "zeusandposeidon",
-  "preset": "plain-files@1",
+  "behaviour": "plain_files",
   "folder": "Zeus + Poseidon",
   "exe": "Zeus.exe",
   "data": "Adventures",

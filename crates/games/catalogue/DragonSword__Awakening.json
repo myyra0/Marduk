@@ -1,10 +1,9 @@
 {
   "name": "DragonSword: Awakening",
   "id": "DragonSword__Awakening",
-  "preset": "unreal@1",
+  "behaviour": "ue5",
   "folder": "DragonSword  Awakening",
   "exe": "DS/Binaries/Win64/DSClient-Win64-Shipping.exe",
   "data": "DS",
-  "steam": 4570720,
-  "launch": {"kind": "none"}
+  "steam": 4570720
 }

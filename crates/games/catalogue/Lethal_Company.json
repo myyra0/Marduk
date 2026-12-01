@@ -1,9 +1,8 @@
 {
   "name": "Lethal Company",
   "id": "Lethal_Company",
-  "preset": "unity-bepinex@1",
+  "behaviour": "bepinex",
   "folder": "Lethal Company",
   "exe": "Lethal Company.exe",
-  "steam": 1966720,
-  "import_layout": { "transform": "bepinex_plugins" }
+  "steam": 1966720
 }

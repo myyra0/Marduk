@@ -1,13 +1,27 @@
 {
   "name": "Fallout 76",
   "id": "fallout76",
-  "preset": "data-only@1",
+  "behaviour": "data_only",
   "folder": "Fallout76",
   "exe": "Fallout76.exe",
   "data": "Data",
   "steam": 1151340,
+  "stores": [
+    "steam",
+    "manual"
+  ],
   "markers": [
-    {"root": "install", "any_of": ["Fallout76.exe"]},
-    {"root": "data", "any_of": ["SeventySix.esm"]}
+    {
+      "root": "install",
+      "any_of": [
+        "Fallout76.exe"
+      ]
+    },
+    {
+      "root": "data",
+      "any_of": [
+        "SeventySix.esm"
+      ]
+    }
   ]
 }

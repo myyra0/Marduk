@@ -14,6 +14,7 @@ fn registry_exposes_all_phase1_and_family_plug_tags() {
         "bepinex",
         "ue5",
         "fromsoftware_me3",
+        "fromsoftware_loose",
         "larian_bg3",
     ] {
         assert!(tags.contains(&required), "missing behaviour tag {required}");

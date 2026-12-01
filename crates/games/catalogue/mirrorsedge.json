@@ -1,12 +1,9 @@
 {
   "name": "Mirror's Edge",
   "id": "mirrorsedge",
-  "preset": "plain-files@1",
+  "behaviour": "plain_files",
   "folder": "mirrors edge",
   "exe": "Binaries/MirrorsEdge.exe",
   "data": "TdGame",
-  "steam": 17410,
-  "launch": {
-    "kind": "none"
-  }
+  "steam": 17410
 }

@@ -1,7 +1,7 @@
 {
   "name": "Nivalis Nights",
   "id": "nivalis_nights",
-  "preset": "unity-bepinex@1",
+  "behaviour": "bepinex",
   "folder": "Nivalis Nights",
   "exe": "Nivalis Nights.exe",
   "steam": 1488490

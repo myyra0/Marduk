@@ -1,7 +1,7 @@
 {
   "name": "Yu-Gi-Oh! Master Duel",
   "id": "masterduel",
-  "preset": "data-only@1",
+  "behaviour": "data_only",
   "folder": "Yu-Gi-Oh!  Master Duel",
   "exe": "masterduel.exe",
   "data": "install",

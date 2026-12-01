@@ -1,7 +1,7 @@
 use std::{collections::BTreeSet, fs, path::Path};
 
-use marduk_games::titles::registered_titles;
-use serde_json::Value;
+use marduk_games::titles::{load_user_catalogue, registered_titles};
+use serde_json::{Value, json};
 
 #[test]
 fn bundled_catalogue_has_exactly_one_document_per_registered_id() {
@@ -18,7 +18,25 @@ fn bundled_catalogue_has_exactly_one_document_per_registered_id() {
             .as_str()
             .unwrap_or_else(|| panic!("{name}: missing per-game id"));
         assert_eq!(name, format!("{id}.json"));
-        assert!(!document.as_object().unwrap().contains_key("deploy"));
+        let object = document.as_object().unwrap();
+        assert!(
+            object.get("behaviour").and_then(Value::as_str).is_some(),
+            "{name}: missing string `behaviour`"
+        );
+        for forbidden in [
+            "deploy",
+            "preset",
+            "import_layout",
+            "plugins",
+            "settings",
+            "archives",
+            "launch",
+        ] {
+            assert!(
+                !object.contains_key(forbidden),
+                "{name}: forbidden legacy key `{forbidden}`"
+            );
+        }
         assert!(files.insert(id.to_owned()));
     }
     assert_eq!(files.len(), 144);
@@ -29,6 +47,110 @@ fn bundled_catalogue_has_exactly_one_document_per_registered_id() {
             .map(|title| title.key().to_owned())
             .collect()
     );
+}
+
+#[test]
+fn user_catalogue_refuses_unknown_behaviour_null_fields_and_bundled_collisions() {
+    let app_data = tempfile::tempdir().unwrap();
+    let games = app_data.path().join("games");
+    fs::create_dir(&games).unwrap();
+
+    fs::write(
+        games.join("valid_socket.json"),
+        json!({
+            "id": "valid_socket",
+            "name": "Valid Socket Game",
+            "behaviour": "plain_files",
+            "folder": "ValidSocket",
+            "exe": "Valid.exe"
+        })
+        .to_string(),
+    )
+    .unwrap();
+    fs::write(
+        games.join("bad_behaviour.json"),
+        json!({
+            "id": "bad_behaviour",
+            "name": "Bad Behaviour",
+            "behaviour": "does_not_exist",
+            "folder": "BadBehaviour",
+            "exe": "Bad.exe"
+        })
+        .to_string(),
+    )
+    .unwrap();
+    fs::write(
+        games.join("unknown_field.json"),
+        json!({
+            "id": "unknown_field",
+            "name": "Unknown Field",
+            "behaviour": "plain_files",
+            "folder": "UnknownField",
+            "exe": "Unknown.exe",
+            "extra": true
+        })
+        .to_string(),
+    )
+    .unwrap();
+    fs::write(
+        games.join("null_steam.json"),
+        json!({
+            "id": "null_steam",
+            "name": "Null Steam",
+            "behaviour": "plain_files",
+            "folder": "NullSteam",
+            "exe": "NullSteam.exe",
+            "steam": null
+        })
+        .to_string(),
+    )
+    .unwrap();
+    fs::write(
+        games.join("null_data.json"),
+        json!({
+            "id": "null_data",
+            "name": "Null Data",
+            "behaviour": "plain_files",
+            "folder": "NullData",
+            "exe": "NullData.exe",
+            "data": null
+        })
+        .to_string(),
+    )
+    .unwrap();
+    fs::write(
+        games.join("SKYRIM_SE.json"),
+        json!({
+            "id": "SKYRIM_SE",
+            "name": "Skyrim Collision",
+            "behaviour": "plain_files",
+            "folder": "SkyrimCollision",
+            "exe": "SkyrimSE.exe"
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    let catalogue = load_user_catalogue(app_data.path());
+    assert_eq!(catalogue.titles().len(), 1);
+    assert_eq!(catalogue.titles()[0].key(), "valid_socket");
+    for (file, needle) in [
+        ("bad_behaviour.json", "does_not_exist"),
+        ("unknown_field.json", "extra"),
+        ("null_steam.json", "null"),
+        ("null_data.json", "null"),
+        ("SKYRIM_SE.json", "bundled"),
+    ] {
+        assert!(
+            catalogue
+                .issues()
+                .iter()
+                .any(|issue| issue.contains(file) && issue.contains(needle)),
+            "expected issue for {file} ({needle}), got {:?}",
+            catalogue.issues()
+        );
+    }
+    assert_eq!(catalogue.issues().len(), 5, "{:?}", catalogue.issues());
 }
 
 #[test]

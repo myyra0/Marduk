@@ -1,12 +1,9 @@
 {
   "name": "Tainted Grail: The Fall of Avalon",
   "id": "Tainted_Grail_The_Fall_of_Avalon",
-  "preset": "plain-files@1",
+  "behaviour": "plain_files",
   "folder": "Tainted Grail FoA",
   "exe": "Fall of Avalon.exe",
   "data": "BepInEx/plugins",
-  "steam": 1466060,
-  "launch": {
-    "kind": "none"
-  }
+  "steam": 1466060
 }

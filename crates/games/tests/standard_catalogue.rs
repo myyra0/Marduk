@@ -78,232 +78,256 @@ const P28_KEYS: [&str; 57] = [
 const P28_SHA256: [(&str, &str); 57] = [
     (
         "ac.json",
-        "a9d9007fe5ee1b1275a9f1bb118f8cfecfd5bcf02f9bf904447a0b352461c9c7",
+        "c537d74f939ae0068c1c7fa13ab10c12672c82de9aa6e5fd44f7d07fdf305261",
     ),
     (
         "Blade_and_Sorcery.json",
-        "e11cf7e7e082f995a5b74e6783a72ba03ab527697d952313e520787db06537c4",
+        "ebf47af1a7a623155a122fc60965e27c31680d104c08865f947146868a27605d",
     ),
     (
         "Bloons_TD6.json",
-        "8802ad386b05547a2c7d55306db90cb3b356ac26ee3ee4784e3eb5b7e8d9c020",
+        "3f0594f37c9dbeeedcb5b43f699c1f0f79cbb281db21247e0992565f8704e561",
     ),
     (
         "BOTG.json",
-        "5536f457ffc2df0054e40eee80b7095ad1c2b2cfcd02888a48399f7e689b3026",
+        "85b48e942a0725e8a6ea90aad0fa5334f1e69e8e3765bff39d94a1006445abd0",
     ),
     (
         "BW2.json",
-        "1f7d34758143282509c18dc1c78621c82bf8e4f449f5d748962ac24c4e34c5ec",
+        "03facf090e8a49cc87465c76641eafa9fd19b7f9c372ad8d34c1cce724f41adc",
     ),
     (
         "control.json",
-        "222f9e3f50d6a59dacf4b615c6fd045af277ca49ec275a8483af652d8fcd0e7c",
+        "274e6959af026d4740a7cd1693a681db4074b76d1747b73c4c605667e3d90e68",
     ),
     (
         "darkestdungeon.json",
-        "99da2c6fabb115284ccccda8dfd4e8004b5a6f014590d8a82f8126f8f2b30beb",
+        "bd5b0de8c46a94f2e7fc34ebfd78adb1f1266ad314d87a0cfa38ded8cf10f733",
     ),
     (
         "darkmessiahofmightandmagic.json",
-        "5bfa5165c71c5fe631e5992367ce7fb496aca3efea6f10d8a46c0735be5ada30",
+        "3c6ea4c675e4ae9c9dd2699d3e4e2fc8a855c05ed1ee2e709bd647de8b9cbcb9",
     ),
     (
         "dragonage2.json",
-        "d36353d4fe23e929543140befde4ce0e8675278b386d93d91b63bfdc064549a4",
+        "3d0e50d3e8a5f9bc17bf8cfe8bb27fa117babc90bd28283cd31e50031f415b41",
     ),
     (
         "dragonsdogma.json",
-        "0f9cfb5af3746b9c858be42126f8757702929c6267ac52ec7d1acf9fb3f41637",
+        "3b982bc9553b99f93b2ced67967e7a7035f1e2ef16ca8fcc1792b330f0e92e0d",
     ),
     (
         "dungeonsiege1.json",
-        "580e8ceca52d60ac1cfde628fe075044e8e6931f8078c6ed8e5312eafd12fe78",
+        "03de13ad82f7e5dc2fe4266f952850b002aca88ae5cc03a90be38acc400f1d97",
     ),
     (
         "dungeonsiegeii.json",
-        "46305c28518de9e69282c680e1e6dd4cdcd18962bdd54b51a6dd419744ebc33f",
+        "8ac70b1cc15ee04caa5821a4bc60b4a7a1ef662f3897b7af5725fc28fb22d3df",
     ),
     (
         "F1_23.json",
-        "576c6620be39adf16b6ed347ff1c63c398f6e67ff27ca041467c3b228d56650a",
+        "fff9d2c3572570495f4da7cd722247707105ca5333754ab4ac46b9e0f6bcd305",
     ),
     (
         "FF_XII__The_Zodiac_Age.json",
-        "b1fbabfb31d8cad1d3ede30d8a358603680a3493d20df3c2722023d533afe68b",
+        "f996ce01fd26d2ba9851148c10e2510f7e6e7124ca277ce85a653a5f2c08c048",
     ),
     (
         "Green_Hell.json",
-        "9d5cf8de29c97f862d8540bdfca683ea8d4280818d12c83c108b611b159573d5",
+        "14f9af668ecec5c3a20f4216d181b962ac7b258883c3f436a319263e5350d60d",
     ),
     (
         "Grim_Dawn.json",
-        "52c3048ec2a0eba47644e486f9d6e8b09372c07122194fae406ea4e014d82851",
+        "d028eea24948ae2313342ac137e88e34a821871646cd27483ca7ecfa3073ac14",
     ),
     (
         "Infection_Free_Zone.json",
-        "2bd109e09775c87f3029993133e5974b6a76042f381d7a322e185b1d86f34e84",
+        "db33929ada31442d58a313ddbde6a2e80ccb36f882c7490c5a91082ecc25014f",
     ),
     (
         "kerbalspaceprogram.json",
-        "db4d90783a91161622ab1e3c62da38d18748068cc1c90944cf2141c9a2520863",
+        "0f4324eeefe7d2f290d32a9a81e6c8cb0e7b1a1cae64ec80f46ad04c41f9e2be",
     ),
     (
         "Knights_of_the_Old_Republic_II.json",
-        "79efa9c9467b8a80b361901566dbd666113804bbb032a3d65a5339eb24fde626",
+        "89f3da504eb3cd5c8aa0d871062f66f71558ebe9325bebf461e1b914a2831858",
     ),
     (
         "KOTOR.json",
-        "6e6364c29d9ea44586e2201ceaef8a76b2be197bb4951b8fe10376cd23e8d7b4",
+        "b321558e89434fdb1f6f7d0ec393f4a4434d43b1c81b014949737ce1976c8b56",
     ),
     (
         "masterduel.json",
-        "1b3d6024257cb064febe08eadc352aec385bc156d2c2a087d9955b09557cef45",
+        "a5d796452f6d86815820e21db3d0dd125fb5f042626e90fcf45c4e8fd53ea354",
     ),
     (
         "MechWarrior_5__Mercenaries.json",
-        "8f5122c6295001ae9b9ad09251ebcb0b0006cba48b007a63bc151a33c3c5df66",
+        "d3b86bd9dff1b04475e06ed2958fb7cd0f730678ab80138d9fa64475b16778c0",
     ),
     (
         "metalgearsolid2mc.json",
-        "167ca4d752da7cb4d35c54cb7bd6662892fe7484da35e70352f2397c00756edf",
+        "b3c2a7af61693ec02b87af77c44487fe7023aa39abd50aa76f606e7df24e6ccc",
     ),
     (
         "metalgearsolid3mc.json",
-        "5ef2ee79b1346810badee15a7b04fc057957618b297a0915c1602f5c03c22797",
+        "9e8f7b5624231b1627e489b98771581b08f3cc741d4fabed15e48c2d4263a04e",
     ),
     (
         "mirrorsedge.json",
-        "5b3c17676e1e33031ef590ff61c506125adecdac23bf3e5206f6e35e3e5ae659",
+        "cbaabdefee846f2cd3c19f375d30b02737a0d45c8062dc8b6b08bf2abe9fdc90",
     ),
     (
         "Monster_Hunter_World.json",
-        "57fd5fdcbee554c3ceeb6b8c27c7135a1d808ca579358d90860eeb148e199647",
+        "d9868e94f3247799ebd3b9bea3c9bdbfba0e742f766734dfb5a9b62a4fcc5931",
     ),
     (
         "msfs2020.json",
-        "4f945e6f16cae98091fe1d15fc66277ccb6d1938d262984f0c08f472acfebc1d",
+        "a2403ffc297750ab4afdfef1efbf25924cb7badbcc58cc38ca8bf0e920d51b05",
     ),
     (
         "My_Summer_Car.json",
-        "fcaba56b0c7180ff097fa004181cfbe2d038dd5f9a166995302589ce20158753",
+        "db0788f85c765933a6ffdc42b8999cac885f309f1f59b0e025352c97bd50c99a",
     ),
     (
         "nfshs.json",
-        "134416c36ad1af94ecef5e3a8915a1035bae7a0bc9d3d0f7fc72a28dcaf106f0",
+        "a71dc2db8cc86759883d02258e9e02617206430ccecd3f42cebb46a3643264e3",
     ),
     (
         "NieR__Automata.json",
-        "e6afa810761302a2a06fc028995619db58c2fd46ee26fac6d09caf676de28a35",
+        "3f5f0f6dcf6895bfa59c8fe6a22597fcfe1ee08f12ab82be0695c67f38d9f053",
     ),
     (
         "Payday_2.json",
-        "d1edbd3c7f47441504ed90e886cce424c1758d7f236faf721c92b4937387307d",
+        "435742daaf474f8c267da9f10c88de875f89cb6778985717c815331f024f4b09",
     ),
     (
         "Planet_Zoo.json",
-        "447e50fd789ef350cba39b314b4de17cc17435790cc2053ea6eca7adb57b87c4",
+        "72a32da162f957cf50b1325d2386a518b916cfacf90bdc93e6fcd449eb8eddfd",
     ),
     (
         "railworks.json",
-        "286bf4c07cc9f8bb61e850e09bed6c646d61f78a217cbed2ba412ce8d8363ead",
+        "7977942d4494b3f66bc99c35bda33a0ab5b4954f8908ab15286e19699ad3b306",
     ),
     (
         "Schedule_1.json",
-        "001dfd26caed56fe9f54a43554cc1564d1bf588e135c95f8d6e4d9376a2fc193",
+        "08301a3cb0c3707614c8baeb8b3fb28b4ce510bae9ba8b29b2ca6f055f8da1a7",
     ),
     (
         "Slime_Rancher.json",
-        "0574ab85f33a13d1a547217513a1e73f9115c8a17cbce84e46b98c099a71ecd6",
+        "3503783a53834fb8d6e44ab0d70eed17c6236aae0b53a4edef0bf8461dd962a3",
     ),
     (
         "stalkeranomaly.json",
-        "ad8912ad4d2d6d358683e60d943d6ddba159948251bfc9507c73292ec8f30ad0",
+        "ca60e69f2f9b4330f768b09104ba547c2e7a353e4a304e2a33838bed443c97fb",
     ),
     (
         "starsector.json",
-        "018ee427ffa5aa81ba734f33e59756a7ade1920f35005ccacce9097d20fed6be",
+        "67e0c7f9280a08939a7d89add6d828eaf0b46f3133399d577d18790d0fd1590f",
     ),
     (
         "starwarsempireatwar_base.json",
-        "b909cd9377b3941c33f0196b8eaede13215a1f4636c462dbed8872a02606f114",
+        "621e4e6de3769084384c9efc7ba0eb8c1572af728f068fa5907aaddfe555f571",
     ),
     (
         "starwarsempireatwar_foc.json",
-        "2b2e0600cae5bda966a87e5da97c6b602b16d71c225120783a0d5c921c30d60a",
+        "6a40f179458b66845ad7b9272afe79fe5e5b0bad70d98ad4289808e1430ffa5c",
     ),
     (
         "Star_Wars__Outlaws.json",
-        "4081f1777a14d31f0b5e62fa857c87d41c115787bb120a713d15f6ace4f5cf70",
+        "8a17372af39f273eec0e0ab710ee5f4e8a0a47d1711f19ce607d818957424c18",
     ),
     (
         "Tainted_Grail_The_Fall_of_Avalon.json",
-        "c99d249932e0ea16e26577950e0ac42f09ee6aff1350b3165206e36f03957833",
+        "d9bb8e24c4b201806046adc04071dd0606af6b952ebbd678b90ce861fcc51a3c",
     ),
     (
         "tdu.json",
-        "1f46836b8067171bef954dc8cfdad6d82b82edaa9961366b240a78bb098aaa36",
+        "05df6682724155d6ddd12c2e75c896b5e644a1135a15abd0b559ee958fc79fb8",
     ),
     (
         "tdu2.json",
-        "9a89455625428e12a241f0429e88c36425cb46084d37073e35184e88ca79da3b",
+        "fa333abaeb40549ed5606e46536606893007bf2cc482a98f3987ca46f239629c",
     ),
     (
         "thebindingofisaacrebirth.json",
-        "04d549abb4b155276aab3efda5c7f3fc23ec862685f28bc9072c5da96ec66e4b",
+        "59d0505a9312ddc02ef6f5b20b4e39fe08fe96eac946a0dbc13f11017cf9463f",
     ),
     (
         "The_Witcher.json",
-        "cd4788763814a130934e5d6f9ae94e6f3408df65c010bbc41b9fd4b9784ef02a",
+        "7055a94aa66566040f8212f2298ec00dc3f16a213df98d1d3e167015007fa2b4",
     ),
     (
         "thps3.json",
-        "206c7025a378a5fcac7727031f000edf0b915b94a0ea7a205362029c7b31d2f8",
+        "c20bf3be6ccd612fb678b5d2c662d9360f5bfb804473fb2e1bc6c6c259994ab5",
     ),
     (
         "thps4.json",
-        "d78124347fa4bd666bec9378e0c9cf68e7c680d11ebbe7f913f78b83fcbe56b3",
+        "94591df40eb9b839a1126d8b2975177fefea054930eabaf7b158d59cbb788816",
     ),
     (
         "thug.json",
-        "ab67183ac02908c1c2934dfdbfe5ad02aa8a472fad827dbbdfce2ea1e0118c52",
+        "818597369c40c56b850844bbe94e956f2d3db0c833ebf127bc7c52f0bc7386ba",
     ),
     (
         "thug2.json",
-        "426aba057c01a2839e3e45fbc56e08b819297f01139902e0c43edf7258623290",
+        "d67698e0de80fd0383a10555e0f18c0744bc9842d8b467c61fe17fba4124337a",
     ),
     (
         "tmuf.json",
-        "222b5759b036f5a3937e6e7c73f74f82456f7cd6f1ca31027de702a282981174",
+        "81b3aa9b6d3ba380edb016b62493749da9fb9d10b7ccf84ce0c6c9090d98f6ad",
     ),
     (
         "Ultrakill.json",
-        "2e45516b1bbc654d3a01f8ebfc76c820c8341a311445728e5834e952c701566b",
+        "dc463fdae76ae8c2d86d49cc1e37fe5098c2063c89529ad8705b4c67374aa6a0",
     ),
     (
         "vampirebloodlines.json",
-        "be0c2a9e8b3d954c6be54cebe267d22f919360925a68814ae039f45554a0a004",
+        "76cc6806a25923b71a24d759a0e5654f8b3a983a8bbb910af7c4d7b08fa4641d",
     ),
     (
         "vc1.json",
-        "acc5c0dc2b6ed663b0ae0e52622c63d14fdd22f1d455d75c4d2ce0901b70cf00",
+        "64709e3ad589fc2676b60c643222b5d43a9775c14e4f8d76e52f288f833ff2cd",
     ),
     (
         "witcher2.json",
-        "eaf5d8d2305c7c3c6ba202f5368f1cd6683a54b7e68c0286877d1a0dfab1d2ef",
+        "c903227f81ea6fa0af6319864bc5ef0a1e8fa574c4b1178e3617da88eac7bb6e",
     ),
     (
         "X4__Foundations.json",
-        "82fab44b871d1e2b5f157ef5e27368570535f55f68636c5e5f87b55e84c98939",
+        "9e4f2ba04d7ac30e75c70fa0cdc6ee8f2ba5cea043788ab27e8d1f4399b581c0",
     ),
     (
         "xp11.json",
-        "b2a1ff3180cd5d2b13ed1b02dea9d687b76082863c245aef441f2be553a843cb",
+        "4880424da7027e37a204d3802929740b248ba7e8e295e8ca7900257441f392fd",
     ),
     (
         "zeusandposeidon.json",
-        "2d7222c0ee1a93fcf85269145bb6357a86cb63828c53a74dbc57810e10f4baf3",
+        "55b4117f0afcdd48ea86d7b5468709237e2f44b8ad15dab20c54ed93a1c199d4",
     ),
+];
+
+const PLAIN_FILES_NO_LAUNCH: &[&str] = &[
+    "Bloons_TD6",
+    "Green_Hell",
+    "Infection_Free_Zone",
+    "Monster_Hunter_World",
+    "NieR__Automata",
+    "Schedule_1",
+    "Tainted_Grail_The_Fall_of_Avalon",
+    "The_Witcher",
+    "Ultrakill",
+    "ac",
+    "darkestdungeon",
+    "darkmessiahofmightandmagic",
+    "metalgearsolid2mc",
+    "metalgearsolid3mc",
+    "mirrorsedge",
+    "railworks",
+    "starwarsempireatwar_base",
+    "starwarsempireatwar_foc",
+    "tmuf",
+    "vc1",
+    "witcher2",
 ];
 
 fn digest(path: &Path) -> String {
@@ -335,26 +359,29 @@ fn p28_documents_and_descriptors_match_each_frozen_row() {
     }
 
     for (id, row) in &cases {
+        let obj = row.as_object().unwrap();
         assert!(
-            row.get("deploy").is_none(),
-            "{id}: deploy must come from preset"
+            obj.get("deploy").is_none(),
+            "{id}: deploy must come from behaviour"
         );
+        assert!(obj.get("preset").is_none(), "{id}");
+        assert!(obj.get("launch").is_none(), "{id}");
 
         let game = title(id).unwrap_or_else(|_| panic!("{id}: not registered"));
         let exe = row["exe"].as_str().unwrap();
         let data = row["data"].as_str().unwrap();
         let steam = row["steam"].as_u64().map(|id| u32::try_from(id).unwrap());
-        let (deploy, launch) = match row["preset"].as_str().unwrap() {
-            "plain-files@1" => (
+        let (deploy, launch) = match row["behaviour"].as_str().unwrap() {
+            "plain_files" => (
                 DeployCapability::Files,
-                match row["launch"]["kind"].as_str() {
-                    None => Some(exe),
-                    Some("none") => None,
-                    kind => panic!("{id}: unexpected launch kind {kind:?}"),
+                if PLAIN_FILES_NO_LAUNCH.contains(&id.as_str()) {
+                    None
+                } else {
+                    Some(exe)
                 },
             ),
-            "data-only@1" => (DeployCapability::None, None),
-            preset => panic!("{id}: unexpected preset {preset}"),
+            "data_only" => (DeployCapability::None, None),
+            behaviour => panic!("{id}: unexpected behaviour {behaviour}"),
         };
         assert_eq!(game.source(), TitleSource::Builtin, "{id}: source");
         assert_eq!(

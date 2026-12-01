@@ -1,7 +1,7 @@
 {
   "name": "PAYDAY 2",
   "id": "Payday_2",
-  "preset": "data-only@1",
+  "behaviour": "data_only",
   "folder": "PAYDAY 2",
   "exe": "PAYDAY2.exe",
   "data": "install",

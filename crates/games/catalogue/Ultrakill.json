@@ -1,12 +1,9 @@
 {
   "name": "ULTRAKILL",
   "id": "Ultrakill",
-  "preset": "plain-files@1",
+  "behaviour": "plain_files",
   "folder": "ULTRAKILL",
   "exe": "ULTRAKILL.exe",
   "data": "BepInEx/plugins",
-  "steam": 1229490,
-  "launch": {
-    "kind": "none"
-  }
+  "steam": 1229490
 }

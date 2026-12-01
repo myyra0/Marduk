@@ -1,7 +1,7 @@
 {
   "name": "Test Drive Unlimited 2",
   "id": "tdu2",
-  "preset": "data-only@1",
+  "behaviour": "data_only",
   "folder": "Test Drive Unlimited 2",
   "exe": "UpLauncher.exe",
   "data": "install",
