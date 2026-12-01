@@ -13,7 +13,11 @@ use marduk_core::{
     root_identity::{DataRoot, GameLayout, MarkerGroup, MarkerRoot},
     targets::RelativePath,
 };
-use serde::Deserialize;
+use serde::{
+    Deserialize, Deserializer,
+    de::{self, MapAccess, Visitor},
+};
+use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use crate::{
@@ -53,31 +57,21 @@ struct Document {
     import_layout: Option<ImportLayoutDocument>,
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
 struct ImportLayoutDocument {
-    #[serde(default)]
     rule: Option<RootSuffixKind>,
-    #[serde(default)]
     transform: Option<String>,
-    #[serde(default)]
     suffix: Option<String>,
-    #[serde(default)]
     directory: Option<String>,
-    #[serde(default)]
     lowercase: Option<bool>,
-    #[serde(default)]
     label: Option<ImportLabel>,
 }
 
-#[derive(Clone, Copy, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Clone, Copy)]
 enum RootSuffixKind {
     RootSuffix,
 }
 
-#[derive(Clone, Copy, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Clone, Copy)]
 enum ImportLabel {
     ReframeworkLua,
     FamilyLayout,
@@ -90,6 +84,111 @@ impl ImportLabel {
             Self::FamilyLayout => LayoutMapping::FamilyLayout,
         }
     }
+}
+
+const IMPORT_LAYOUT_FIELDS: &[&str] = &[
+    "rule",
+    "transform",
+    "suffix",
+    "directory",
+    "lowercase",
+    "label",
+];
+
+impl<'de> Deserialize<'de> for ImportLayoutDocument {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        deserializer.deserialize_map(ImportLayoutVisitor)
+    }
+}
+
+struct ImportLayoutVisitor;
+
+impl<'de> Visitor<'de> for ImportLayoutVisitor {
+    type Value = ImportLayoutDocument;
+
+    fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("an import layout object")
+    }
+
+    fn visit_map<M: MapAccess<'de>>(self, mut map: M) -> Result<Self::Value, M::Error> {
+        let mut seen = HashSet::new();
+        let mut document = ImportLayoutDocument {
+            rule: None,
+            transform: None,
+            suffix: None,
+            directory: None,
+            lowercase: None,
+            label: None,
+        };
+        while let Some(key) = map.next_key::<String>()? {
+            if !seen.insert(key.clone()) {
+                return Err(de::Error::custom(format!("duplicate field `{key}`")));
+            }
+            let value: Value = map.next_value()?;
+            if value.is_null() {
+                return Err(de::Error::custom(format!("`{key}` must not be null")));
+            }
+            match key.as_str() {
+                "rule" => {
+                    document.rule = Some(parse_rule(&value).map_err(de::Error::custom)?);
+                }
+                "transform" => {
+                    document.transform =
+                        Some(parse_string("transform", &value).map_err(de::Error::custom)?);
+                }
+                "suffix" => {
+                    document.suffix =
+                        Some(parse_string("suffix", &value).map_err(de::Error::custom)?);
+                }
+                "directory" => {
+                    document.directory =
+                        Some(parse_string("directory", &value).map_err(de::Error::custom)?);
+                }
+                "lowercase" => {
+                    document.lowercase = Some(
+                        value
+                            .as_bool()
+                            .ok_or_else(|| de::Error::custom("`lowercase` must be a boolean"))?,
+                    );
+                }
+                "label" => {
+                    document.label = Some(parse_label(&value).map_err(de::Error::custom)?);
+                }
+                _ => return Err(de::Error::unknown_field(&key, IMPORT_LAYOUT_FIELDS)),
+            }
+        }
+        match (&document.rule, &document.transform) {
+            (Some(_), Some(_)) => Err(de::Error::custom(
+                "declare either `rule` or `transform`, not both",
+            )),
+            (None, None) => Err(de::Error::custom("expected `rule` or `transform`")),
+            _ => Ok(document),
+        }
+    }
+}
+
+fn parse_rule(value: &Value) -> Result<RootSuffixKind, String> {
+    match value.as_str() {
+        Some("root_suffix") => Ok(RootSuffixKind::RootSuffix),
+        Some(other) => Err(format!("unknown layout rule `{other}`")),
+        None => Err("`rule` must be a string".into()),
+    }
+}
+
+fn parse_label(value: &Value) -> Result<ImportLabel, String> {
+    match value.as_str() {
+        Some("reframework_lua") => Ok(ImportLabel::ReframeworkLua),
+        Some("family_layout") => Ok(ImportLabel::FamilyLayout),
+        Some(other) => Err(format!("unknown label `{other}`")),
+        None => Err("`label` must be a string".into()),
+    }
+}
+
+fn parse_string(key: &str, value: &Value) -> Result<String, String> {
+    value
+        .as_str()
+        .map(str::to_owned)
+        .ok_or_else(|| format!("`{key}` must be a string"))
 }
 
 /// A present value must be an object. `Option` alone would read `null` as an

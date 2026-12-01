@@ -81,11 +81,8 @@ pub(crate) fn root_suffix_spec(
     label: LayoutMapping,
     effective_data: &str,
 ) -> Result<ImportLayoutSpec, String> {
-    let one_component = suffix.strip_prefix('.').is_some()
-        && suffix.len() > 1
-        && suffix
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'.');
+    let one_component =
+        suffix.starts_with('.') && !suffix.contains('/') && RelativePath::parse(suffix).is_ok();
     if !one_component {
         return Err("import_layout: `suffix` must be one dot-prefixed portable component".into());
     }

@@ -596,6 +596,8 @@ fn import_layout_refuses_bad_declarations() {
         json!({"rule": "root_suffix", "suffix": "", "directory": "reframework/autorun", "lowercase": true, "label": "family_layout"}),
         json!({"rule": "root_suffix", "suffix": "lua", "directory": "reframework/autorun", "lowercase": true, "label": "family_layout"}),
         json!({"rule": "root_suffix", "suffix": ".luä", "directory": "reframework/autorun", "lowercase": true, "label": "family_layout"}),
+        json!({"rule": "root_suffix", "suffix": ".lua.", "directory": "reframework/autorun", "lowercase": true, "label": "family_layout"}),
+        json!({"rule": "root_suffix", "suffix": "..", "directory": "reframework/autorun", "lowercase": true, "label": "family_layout"}),
         json!({"rule": "root_suffix", "suffix": ".a/b", "directory": "reframework/autorun", "lowercase": true, "label": "family_layout"}),
         json!({"rule": "root_suffix", "suffix": ".lua ", "directory": "reframework/autorun", "lowercase": true, "label": "family_layout"}),
         json!({"rule": "root_suffix", "suffix": ".lua\u{7}", "directory": "reframework/autorun", "lowercase": true, "label": "family_layout"}),
@@ -660,6 +662,38 @@ fn import_layout_refuses_duplicate_json_keys() {
             "directory": "reframework/autorun",
             "lowercase": true,
             "label": "reframework_lua"
+        }
+    }"#;
+    assert_raw_refused("daffy_re.json", json, "import_layout");
+}
+
+#[test]
+fn import_layout_refuses_array_and_mixed_null_raw_forms() {
+    let json = r#"{
+        "name": "Daffy",
+        "id": "daffy_re",
+        "preset": "re-engine@1",
+        "folder": "Daffy",
+        "exe": "ReFixture.exe",
+        "import_layout": [
+            "root_suffix", ".lua", "reframework/autorun", true, "reframework_lua"
+        ]
+    }"#;
+    assert_raw_refused("daffy_re.json", json, "import_layout");
+
+    let json = r#"{
+        "name": "Daffy",
+        "id": "daffy_re",
+        "preset": "re-engine@1",
+        "folder": "Daffy",
+        "exe": "ReFixture.exe",
+        "import_layout": {
+            "rule": "root_suffix",
+            "suffix": ".lua",
+            "directory": "reframework/autorun",
+            "lowercase": true,
+            "label": "reframework_lua",
+            "transform": null
         }
     }"#;
     assert_raw_refused("daffy_re.json", json, "import_layout");
