@@ -58,11 +58,11 @@
 - Modify: `crates/games/src/features/larian.rs` & `crates/games/src/behaviour.rs` (replace `FamilyAdapterBehaviour` on `larian_bg3` with `LarianBehaviour`, `wine_dll_overrides = &[("DWrite", "native,builtin")]`, mixed-root routing for `.pak` -> UserData `Mods/<basename>.pak`, loose `Generated/`/`Public/`/`Video/`/`Cursors/`/non-pak `Mods/` -> `Data/...`, `bin/`/`NativeMods/`/`DWrite.dll`/`ScriptExtenderSettings.json` -> `GameRoot`, plus Patch 6/7/8 `modsettings.lsx` XML serializer excluding `_BUILTIN_FOLDERS` override paks)
 - Test: `crates/archive/tests/lspk.rs` & `crates/games/tests/larian_family.rs` (append)
 
-- [ ] **Step 1: Write failing tests for LSPK v15/v16/v18 parsing (`lz4`, `zlib`, `zstd`) + mixed-root BG3 routing + `modsettings.lsx` Patch 6/7/8 XML generation**
-- [ ] **Step 2: Run RED tests -> FAIL**
-- [ ] **Step 3: Implement `lspk.rs`, `baldursgate3.json`, `LarianBehaviour`, and XML serializer**
-- [ ] **Step 4: Run GREEN (`cargo test -p marduk-archive -p marduk-games --locked && cargo fmt --all -- --check`)**
-- [ ] **Step 5: Commit (`feat(larian): implement LSPK reader, baldursgate3 socket, and modsettings.lsx serializer`)**
+- [x] **Step 1: Write failing tests for LSPK v15/v16/v18 parsing (`lz4`, `zlib`, `zstd`) + mixed-root BG3 routing + `modsettings.lsx` Patch 6/7/8 XML generation**
+- [x] **Step 2: Run RED tests -> FAIL**
+- [x] **Step 3: Implement `lspk.rs`, `baldursgate3.json`, `LarianBehaviour`, and XML serializer**
+- [x] **Step 4: Run GREEN (`cargo test -p marduk-archive -p marduk-games --locked && cargo fmt --all -- --check`)**
+- [x] **Step 5: Commit (`feat(larian): implement LSPK reader, baldursgate3 socket, and modsettings.lsx serializer`)**
 
 ---
 
