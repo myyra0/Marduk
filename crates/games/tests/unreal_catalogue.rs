@@ -178,7 +178,7 @@ const P25_SHA256: [(&str, &str); 37] = [
     ),
     (
         "Voices_Of_The_Void.json",
-        "22cf7b03214887896c437bd3e64005548c7e28f6da4891ef2591a3944b0f7834",
+        "82e47b10bdbb987165387f2fa405554d3884dbf8b09749a97ecf4beff1718785",
     ),
     (
         "Windrose.json",
@@ -198,11 +198,11 @@ const P25_SHA256: [(&str, &str); 37] = [
     ),
     (
         "marvel_rivals.json",
-        "e8b9373001c97ec6e71825ba42895b185f3fe74fcdd4ebeaa17d32d8e2ca16a7",
+        "9758b8520e9b73577fb613b7ee15abd478d1d172845f2ceb5a0090d17f36abcb",
     ),
     (
         "oblivion_remastered.json",
-        "afce519e5a505a63ef6096493b7d5e8943ad1e6480ab5578486d090f1b679c68",
+        "32c965c5917430021d1aaa0d61eef07ad1ae284397a23c0cf73f2bdd58870ea7",
     ),
 ];
 
@@ -287,6 +287,9 @@ fn p25_documents_and_descriptors_match_each_frozen_row() {
                     Some(exe)
                 },
             ),
+            "oblivion_remastered" | "marvel_rivals" | "voices_of_the_void" => {
+                (DeployCapability::Files, Some(exe))
+            }
             "data_only" => (DeployCapability::None, None),
             behaviour => panic!("{id}: unexpected behaviour {behaviour}"),
         };
@@ -321,13 +324,32 @@ fn p25_documents_and_descriptors_match_each_frozen_row() {
             LaunchCapability::None => assert_eq!(None, launch, "{id}: Play"),
             other => panic!("{id}: unexpected launch {other:?}"),
         }
-        assert_eq!(game.plugins(), PluginCapability::None, "{id}: plugins");
+        if id == "oblivion_remastered" {
+            assert_eq!(
+                game.plugins(),
+                PluginCapability::PluginsTxt(marduk_games::BethesdaPlugin::new(
+                    marduk_games::features::bethesda::PluginText::ActiveOnly,
+                    marduk_games::features::bethesda::OrderSource::Text,
+                )),
+                "{id}: plugins"
+            );
+            assert_eq!(
+                game.installers(),
+                &[
+                    marduk_games::InstallerKind::Fomod,
+                    marduk_games::InstallerKind::Bain
+                ],
+                "{id}: installers"
+            );
+        } else {
+            assert_eq!(game.plugins(), PluginCapability::None, "{id}: plugins");
+            assert!(game.installers().is_empty(), "{id}: installers");
+        }
         assert_eq!(game.settings(), SettingsCapability::None, "{id}: settings");
         assert_eq!(game.settings_directory(), "", "{id}: settings directory");
         assert_eq!(game.saves(), SaveCapability::None, "{id}: saves");
         assert_eq!(game.archives(), ArchiveCapability::None, "{id}: archives");
         assert!(game.tools().is_empty(), "{id}: tools");
-        assert!(game.installers().is_empty(), "{id}: installers");
     }
 }
 
@@ -363,4 +385,506 @@ fn unreal_layouts_require_the_declared_executable_in_the_outer_install() {
         let (installation, data_root) = binding.identities();
         assert_eq!(installation == data_root, data == "install", "{id}");
     }
+}
+
+fn rel_paths(items: &[&str]) -> Vec<marduk_core::targets::RelativePath> {
+    items
+        .iter()
+        .map(|s| marduk_core::targets::RelativePath::parse(s).unwrap())
+        .collect()
+}
+
+fn deploy_routes<'a>(
+    plug: &dyn marduk_games::behaviour::GameBehaviour,
+    socket: marduk_games::behaviour::SocketMeta<'a>,
+    placed: &[marduk_games::behaviour::DeployInputFile<'a>],
+) -> (
+    Vec<(String, marduk_core::targets::RootRole, String)>,
+    Vec<String>,
+) {
+    let plan = plug
+        .plan_deploy(&marduk_games::behaviour::DeployContext {
+            socket,
+            appmanifest_acf: None,
+            placed_files: placed,
+            pak_archives: &[],
+        })
+        .unwrap();
+    let routes = plan
+        .route_overrides
+        .into_iter()
+        .map(|(orig, role, dest)| (orig.as_str().to_owned(), role, dest.as_str().to_owned()))
+        .collect();
+    (routes, plan.warnings)
+}
+
+#[test]
+fn oblivion_remastered_plug_capabilities_import_and_deploy_routing() {
+    use marduk_core::targets::RootRole;
+    use marduk_games::InstallerKind;
+    use marduk_games::behaviour::DeployInputFile;
+    use marduk_games::features::bethesda::{OrderSource, PluginText};
+    use marduk_games::features::layout::LayoutMapping;
+
+    let game = title("oblivion_remastered").unwrap();
+    assert_eq!(game.behaviour().tag(), "oblivion_remastered");
+    assert_eq!(game.deploy(), DeployCapability::Files);
+    assert_eq!(
+        game.launch(),
+        LaunchCapability::InRoot(
+            "OblivionRemastered/Binaries/Win64/OblivionRemastered-Win64-Shipping.exe"
+        )
+    );
+    assert_eq!(
+        game.plugins(),
+        PluginCapability::PluginsTxt(marduk_games::BethesdaPlugin::new(
+            PluginText::ActiveOnly,
+            OrderSource::Text,
+        ))
+    );
+    assert_eq!(
+        game.installers(),
+        &[InstallerKind::Fomod, InstallerKind::Bain]
+    );
+
+    let mut intern = |s: &str| Box::leak(s.to_owned().into_boxed_str()) as &'static str;
+    let socket = game.socket_meta();
+    let caps = game.behaviour().capabilities(&socket, &mut intern);
+    assert_eq!(
+        caps.wine_dll_overrides,
+        &[("dwmapi", "native,builtin"), ("winmm", "native,builtin")]
+    );
+
+    let entries = rel_paths(&[
+        "OblivionRemastered/Content/Paks/Mod.pak",
+        "OblivionRemastered/wingdk/skip.dll",
+        "OblivionRemastered/src/main.cpp",
+        "OblivionRemastered/True Oblivion.ini Merger/merge.exe",
+        "OblivionRemastered/Altar.ini",
+        "OblivionRemastered/notes.txt",
+        "OblivionRemastered/install_guide.txt",
+        "OblivionRemastered/preview.png",
+        "OblivionRemastered/readme.html",
+        "OblivionRemastered/enabled.txt",
+        "OblivionRemastered/mods.txt",
+    ]);
+    let imported = game
+        .behaviour()
+        .plan_import(&socket, &entries, None)
+        .unwrap();
+    assert_eq!(imported.mapping, LayoutMapping::Data);
+    assert_eq!(imported.ignored, vec![1, 2, 3, 4, 5, 6, 7, 8]);
+    let kept: Vec<&str> = imported.files.iter().map(|f| f.target.as_str()).collect();
+    assert_eq!(
+        kept,
+        vec!["Content/Paks/Mod.pak", "enabled.txt", "mods.txt"]
+    );
+
+    // Sibling txt inside a Lua mod folder is not treated as a loose root txt.
+    let lua_entries = rel_paths(&["MyLuaMod/Scripts/main.lua", "MyLuaMod/notes.txt"]);
+    let lua_imported = game
+        .behaviour()
+        .plan_import(&socket, &lua_entries, None)
+        .unwrap();
+    assert!(lua_imported.ignored.is_empty());
+
+    let deploy_paths = rel_paths(&[
+        "Mods/Mod.esp",
+        "Master.esm",
+        "bashtags/tag.txt",
+        "sound/voice/line.wem",
+        "Data/textures/armor.dds",
+        "Data/meshes/armor.nif",
+        "Movies/intro.bk2",
+        "obse64_loader.exe",
+        "obse64_1_511.dll",
+        "OBSE/plugins/my.dll",
+        "ue4ss/UE4SS.dll",
+        "GameSettings/gs.ini",
+        "MadConfigs/mc.ini",
+        "SkipMessages/sm.ini",
+        "Mod.pak",
+        "Mod.utoc",
+        "Mod.ucas",
+        "LogicMods/Bp/bp.pak",
+        "MyLuaMod/Scripts/main.lua",
+        "MyLuaMod/config.ini",
+        "MyLuaMod/enabled.txt",
+        "mods.txt",
+        "dwmapi.dll",
+        "ue4ss-settings.ini",
+    ]);
+    let placed: Vec<DeployInputFile<'_>> = deploy_paths
+        .iter()
+        .map(|p| DeployInputFile::new("1", p, p, None))
+        .collect();
+    let (routes, warnings) = deploy_routes(game.behaviour(), socket, &placed);
+    assert!(warnings.is_empty(), "{warnings:?}");
+
+    let route_map: std::collections::BTreeMap<&str, (RootRole, &str)> = routes
+        .iter()
+        .map(|(orig, role, dest)| (orig.as_str(), (*role, dest.as_str())))
+        .collect();
+    for (orig, expected) in [
+        ("Mods/Mod.esp", "Content/Dev/ObvData/Data/Mod.esp"),
+        ("Master.esm", "Content/Dev/ObvData/Data/Master.esm"),
+        (
+            "bashtags/tag.txt",
+            "Content/Dev/ObvData/Data/bashtags/tag.txt",
+        ),
+        (
+            "sound/voice/line.wem",
+            "Content/Dev/ObvData/Data/sound/voice/line.wem",
+        ),
+        (
+            "Data/textures/armor.dds",
+            "Content/Dev/ObvData/Data/textures/armor.dds",
+        ),
+        (
+            "Data/meshes/armor.nif",
+            "Content/Dev/ObvData/Data/meshes/armor.nif",
+        ),
+        ("Movies/intro.bk2", "Content/Movies/Modern/intro.bk2"),
+        ("obse64_loader.exe", "Binaries/Win64/obse64_loader.exe"),
+        ("obse64_1_511.dll", "Binaries/Win64/obse64_1_511.dll"),
+        ("OBSE/plugins/my.dll", "Binaries/Win64/obse/plugins/my.dll"),
+        ("ue4ss/UE4SS.dll", "Binaries/Win64/ue4ss/UE4SS.dll"),
+        ("GameSettings/gs.ini", "Binaries/Win64/GameSettings/gs.ini"),
+        ("MadConfigs/mc.ini", "Binaries/Win64/MadConfigs/mc.ini"),
+        ("SkipMessages/sm.ini", "Binaries/Win64/SkipMessages/sm.ini"),
+        ("Mod.pak", "Content/Paks/~mods/Mod.pak"),
+        ("Mod.utoc", "Content/Paks/~mods/Mod.utoc"),
+        ("Mod.ucas", "Content/Paks/~mods/Mod.ucas"),
+        ("LogicMods/Bp/bp.pak", "Content/Paks/LogicMods/Bp/bp.pak"),
+        (
+            "MyLuaMod/Scripts/main.lua",
+            "Binaries/Win64/ue4ss/Mods/MyLuaMod/Scripts/main.lua",
+        ),
+        (
+            "MyLuaMod/config.ini",
+            "Binaries/Win64/ue4ss/Mods/MyLuaMod/config.ini",
+        ),
+        (
+            "MyLuaMod/enabled.txt",
+            "Binaries/Win64/ue4ss/Mods/MyLuaMod/enabled.txt",
+        ),
+        ("mods.txt", "Binaries/Win64/ue4ss/Mods/mods.txt"),
+        ("dwmapi.dll", "Binaries/Win64/dwmapi.dll"),
+        (
+            "ue4ss-settings.ini",
+            "Binaries/Win64/ue4ss/ue4ss-settings.ini",
+        ),
+    ] {
+        assert_eq!(
+            route_map.get(orig).copied(),
+            Some((RootRole::Data, expected)),
+            "route for {orig}"
+        );
+    }
+}
+
+#[test]
+fn marvel_rivals_plug_capabilities_import_and_deploy_routing() {
+    use marduk_core::targets::RootRole;
+    use marduk_games::behaviour::DeployInputFile;
+    use marduk_games::features::layout::LayoutMapping;
+
+    let game = title("marvel_rivals").unwrap();
+    assert_eq!(game.behaviour().tag(), "marvel_rivals");
+    assert_eq!(game.deploy(), DeployCapability::Files);
+    assert_eq!(
+        game.launch(),
+        LaunchCapability::InRoot("MarvelGame/Marvel/Binaries/Win64/Marvel-Win64-Shipping.exe")
+    );
+
+    let mut intern = |s: &str| Box::leak(s.to_owned().into_boxed_str()) as &'static str;
+    let socket = game.socket_meta();
+    let caps = game.behaviour().capabilities(&socket, &mut intern);
+    assert_eq!(caps.wine_dll_overrides, &[("dsound", "native,builtin")]);
+
+    let entries = rel_paths(&[
+        "MarvelRivals/MarvelGame/Marvel/Content/Paks/hero.pak",
+        "MarvelRivals/MarvelGame/Marvel/enabled.txt",
+        "MarvelRivals/MarvelGame/Marvel/README.md",
+    ]);
+    let imported = game
+        .behaviour()
+        .plan_import(&socket, &entries, None)
+        .unwrap();
+    assert_eq!(imported.mapping, LayoutMapping::WrapperData);
+    assert_eq!(imported.ignored, vec![2]);
+    let kept: Vec<&str> = imported.files.iter().map(|f| f.target.as_str()).collect();
+    assert_eq!(kept, vec!["Content/Paks/hero.pak", "enabled.txt"]);
+
+    let deploy_paths = rel_paths(&[
+        "Mods/MyLua/Scripts/main.lua",
+        "MyLua/config.ini",
+        "MyLua/data.json",
+        "MyLua/enabled.txt",
+        "dsound.dll",
+        "helper.pdb",
+        "plugins/MarvelRivalsUTOCSignatureBypass.asi",
+        "LooseBypass.asi",
+        "hero.pak",
+        "hero.utoc",
+        "hero.ucas",
+        "Engine.ini",
+        "Scalability.ini",
+    ]);
+    let placed: Vec<DeployInputFile<'_>> = deploy_paths
+        .iter()
+        .map(|p| DeployInputFile::new("1", p, p, None))
+        .collect();
+    let (routes, warnings) = deploy_routes(game.behaviour(), socket, &placed);
+    assert_eq!(warnings.len(), 2, "{warnings:?}");
+    assert!(warnings.iter().any(|w| w.contains("Engine.ini")));
+    assert!(warnings.iter().any(|w| w.contains("Scalability.ini")));
+
+    let route_map: std::collections::BTreeMap<&str, (RootRole, &str)> = routes
+        .iter()
+        .map(|(orig, role, dest)| (orig.as_str(), (*role, dest.as_str())))
+        .collect();
+    for (orig, expected) in [
+        (
+            "Mods/MyLua/Scripts/main.lua",
+            "Binaries/Win64/ue4ss/Mods/MyLua/Scripts/main.lua",
+        ),
+        (
+            "MyLua/config.ini",
+            "Binaries/Win64/ue4ss/Mods/MyLua/config.ini",
+        ),
+        (
+            "MyLua/data.json",
+            "Binaries/Win64/ue4ss/Mods/MyLua/data.json",
+        ),
+        (
+            "MyLua/enabled.txt",
+            "Binaries/Win64/ue4ss/Mods/MyLua/enabled.txt",
+        ),
+        ("dsound.dll", "Binaries/Win64/dsound.dll"),
+        ("helper.pdb", "Binaries/Win64/helper.pdb"),
+        (
+            "plugins/MarvelRivalsUTOCSignatureBypass.asi",
+            "Binaries/Win64/plugins/MarvelRivalsUTOCSignatureBypass.asi",
+        ),
+        ("LooseBypass.asi", "Binaries/Win64/plugins/LooseBypass.asi"),
+        ("hero.pak", "Content/Paks/~mods/hero.pak"),
+        ("hero.utoc", "Content/Paks/~mods/hero.utoc"),
+        ("hero.ucas", "Content/Paks/~mods/hero.ucas"),
+    ] {
+        assert_eq!(
+            route_map.get(orig).copied(),
+            Some((RootRole::Data, expected)),
+            "route for {orig}"
+        );
+    }
+    assert!(!route_map.contains_key("Engine.ini"));
+    assert!(!route_map.contains_key("Scalability.ini"));
+}
+
+#[test]
+fn voices_of_the_void_plug_capabilities_import_deploy_and_launch_args() {
+    use marduk_core::targets::RootRole;
+    use marduk_games::behaviour::DeployInputFile;
+    use marduk_games::features::layout::LayoutMapping;
+
+    let game = title("Voices_Of_The_Void").unwrap();
+    assert_eq!(game.behaviour().tag(), "voices_of_the_void");
+    assert_eq!(game.deploy(), DeployCapability::Files);
+    assert_eq!(
+        game.launch(),
+        LaunchCapability::InRoot("WindowsNoEditor/VotV/Binaries/Win64/VotV-Win64-Shipping.exe")
+    );
+
+    let mut intern = |s: &str| Box::leak(s.to_owned().into_boxed_str()) as &'static str;
+    let socket = game.socket_meta();
+    let caps = game.behaviour().capabilities(&socket, &mut intern);
+    assert_eq!(caps.wine_dll_overrides, &[("dwmapi", "native,builtin")]);
+
+    let args = game
+        .behaviour()
+        .launch_args(&socket, "/games/Voices of the Void");
+    assert_eq!(
+        args,
+        vec![
+            "--mod-dir",
+            "/games/Voices of the Void/WindowsNoEditor/VotV/Marduk/shimloader/mod",
+            "--pak-dir",
+            "/games/Voices of the Void/WindowsNoEditor/VotV/Marduk/shimloader/pak",
+            "--cfg-dir",
+            "/games/Voices of the Void/WindowsNoEditor/VotV/Marduk/shimloader/cfg",
+            "--overlay-dir",
+            "/games/Voices of the Void/WindowsNoEditor/VotV/Marduk/shimloader/overlay",
+        ]
+    );
+
+    let entries = rel_paths(&[
+        "WindowsNoEditor/VotV/Content/Paks/a.pak",
+        "WindowsNoEditor/VotV/manifest.json",
+        "WindowsNoEditor/VotV/icon.png",
+        "WindowsNoEditor/VotV/README.md",
+        "WindowsNoEditor/VotV/LICENSE",
+    ]);
+    let imported = game
+        .behaviour()
+        .plan_import(&socket, &entries, None)
+        .unwrap();
+    assert_eq!(imported.mapping, LayoutMapping::Data);
+    assert_eq!(imported.ignored, vec![1, 2, 3, 4]);
+    assert_eq!(imported.files.len(), 1);
+    assert_eq!(imported.files[0].target.as_str(), "Content/Paks/a.pak");
+
+    // Manual & Thunderstore & shimloader & unsafe package_id deploy cases.
+    let manual_paths = rel_paths(&[
+        "MyPlugin.asi",
+        "MyPlugin.ini",
+        "ue4ss-settings.ini",
+        "Mods/TestMod/scripts/main.lua",
+        "OtherMod/scripts/main.lua",
+        "OtherMod/config.cfg",
+        "NativeMod/dlls/x.dll",
+        "enabled.txt",
+        "mods.txt",
+        "LogicMods/Bp/bp.pak",
+        "a.pak",
+        "mod/manual.lua",
+        "pak/manual.pak",
+        "cfg/manual.cfg",
+        "overlay/manual.uasset",
+    ]);
+    let ts_paths = rel_paths(&[
+        "mod/Scripts/main.lua",
+        "pak/cool.pak",
+        "cfg/Author-VotVMod.cfg",
+        "overlay/Asset.uasset",
+        "Scripts/helper.lua",
+        "Binaries/Win64/explicit.dll",
+    ]);
+    let shim_paths = rel_paths(&[
+        "dwmapi.dll",
+        "UE4SS/UE4SS.dll",
+        "UE4SS/UE4SS-settings.ini",
+        "UE4SS/Mods/Core/main.lua",
+    ]);
+    let bad_paths = rel_paths(&["mod/bad.lua"]);
+
+    let mut placed: Vec<DeployInputFile<'_>> = manual_paths
+        .iter()
+        .map(|p| DeployInputFile::new("1", p, p, None))
+        .collect();
+    for p in &ts_paths {
+        placed.push(DeployInputFile {
+            package_id: Some("Author-VotVMod"),
+            ..DeployInputFile::new("2", p, p, None)
+        });
+    }
+    for p in &shim_paths {
+        placed.push(DeployInputFile {
+            package_id: Some("Thunderstore-unreal_shimloader"),
+            ..DeployInputFile::new("3", p, p, None)
+        });
+    }
+    for p in &bad_paths {
+        placed.push(DeployInputFile {
+            package_id: Some("../evil"),
+            ..DeployInputFile::new("4", p, p, None)
+        });
+    }
+
+    let (routes, warnings) = deploy_routes(game.behaviour(), socket, &placed);
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert!(warnings[0].contains("../evil"), "{warnings:?}");
+
+    let route_check = |orig: &str, expected: &str| {
+        assert!(
+            routes
+                .iter()
+                .any(|(o, role, d)| o == orig && *role == RootRole::Data && d == expected),
+            "missing route {orig} -> {expected} in {routes:?}"
+        );
+    };
+
+    for (orig, expected) in [
+        ("MyPlugin.asi", "Binaries/Win64/MyPlugin.asi"),
+        ("MyPlugin.ini", "Binaries/Win64/MyPlugin.ini"),
+        ("ue4ss-settings.ini", "Binaries/Win64/ue4ss-settings.ini"),
+        (
+            "Mods/TestMod/scripts/main.lua",
+            "Binaries/Win64/Mods/TestMod/scripts/main.lua",
+        ),
+        (
+            "OtherMod/scripts/main.lua",
+            "Binaries/Win64/Mods/OtherMod/scripts/main.lua",
+        ),
+        (
+            "OtherMod/config.cfg",
+            "Binaries/Win64/Mods/OtherMod/config.cfg",
+        ),
+        (
+            "NativeMod/dlls/x.dll",
+            "Binaries/Win64/Mods/NativeMod/dlls/x.dll",
+        ),
+        ("enabled.txt", "Binaries/Win64/Mods/enabled.txt"),
+        ("mods.txt", "Binaries/Win64/Mods/mods.txt"),
+        ("LogicMods/Bp/bp.pak", "Content/Paks/LogicMods/Bp/bp.pak"),
+        ("a.pak", "Content/Paks/~mods/a.pak"),
+        ("mod/manual.lua", "Marduk/shimloader/mod/manual.lua"),
+        ("pak/manual.pak", "Marduk/shimloader/pak/manual.pak"),
+        ("cfg/manual.cfg", "Marduk/shimloader/cfg/manual.cfg"),
+        (
+            "overlay/manual.uasset",
+            "Marduk/shimloader/overlay/manual.uasset",
+        ),
+    ] {
+        route_check(orig, expected);
+    }
+
+    for (orig, expected) in [
+        (
+            "mod/Scripts/main.lua",
+            "Marduk/shimloader/mod/Author-VotVMod/Scripts/main.lua",
+        ),
+        (
+            "pak/cool.pak",
+            "Marduk/shimloader/pak/Author-VotVMod/cool.pak",
+        ),
+        (
+            "cfg/Author-VotVMod.cfg",
+            "Marduk/shimloader/cfg/Author-VotVMod.cfg",
+        ),
+        (
+            "overlay/Asset.uasset",
+            "Marduk/shimloader/overlay/Author-VotVMod/Asset.uasset",
+        ),
+        (
+            "Scripts/helper.lua",
+            "Marduk/shimloader/mod/Author-VotVMod/Scripts/helper.lua",
+        ),
+    ] {
+        route_check(orig, expected);
+    }
+    assert!(
+        routes
+            .iter()
+            .all(|(o, _, d)| !(o == "Binaries/Win64/explicit.dll" && d.contains("shimloader"))),
+        "explicit Binaries/ layout must stay out of shimloader: {routes:?}"
+    );
+
+    for (orig, expected) in [
+        ("dwmapi.dll", "Binaries/Win64/dwmapi.dll"),
+        ("UE4SS/UE4SS.dll", "Binaries/Win64/UE4SS.dll"),
+        (
+            "UE4SS/UE4SS-settings.ini",
+            "Binaries/Win64/ue4ss-settings.ini",
+        ),
+        (
+            "UE4SS/Mods/Core/main.lua",
+            "Marduk/shimloader/mod/Core/main.lua",
+        ),
+    ] {
+        route_check(orig, expected);
+    }
+
+    // Unsafe package_id fell back to un-namespaced shimloader path, never traversal.
+    route_check("mod/bad.lua", "Marduk/shimloader/mod/bad.lua");
 }

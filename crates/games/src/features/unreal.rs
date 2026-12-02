@@ -12,6 +12,7 @@ use marduk_core::targets::{RelativePath, RootRole, portable_name_conflict};
 
 use crate::behaviour::{
     BehaviourBlocker, BehaviourDeployPlan, DeployContext, ImportOutcome, SocketMeta,
+    sanitize_package_id,
 };
 use crate::features::layout::{LayoutError, LayoutMapping, MappedFile};
 
@@ -1302,10 +1303,12 @@ fn strip_project_and_wrapper(
     )
 }
 
-pub(crate) fn plan_import_ue5(
+fn run_ue5_import(
     socket: &SocketMeta<'_>,
     entries: &[RelativePath],
     data_root_override: Option<&str>,
+    is_pre_ignored: impl Fn(&str) -> bool,
+    is_post_ignored: impl Fn(&str, LayoutMapping) -> bool,
 ) -> Result<ImportOutcome, LayoutError> {
     if entries.iter().any(|e| is_fomod_marker(e.as_str())) {
         return Err(LayoutError::UnsupportedInstaller);
@@ -1315,7 +1318,7 @@ pub(crate) fn plan_import_ue5(
     let mut ignored = Vec::new();
     for (index, entry) in entries.iter().enumerate() {
         let path = entry.as_str();
-        if is_ignored_ue5(path) {
+        if is_pre_ignored(path) {
             ignored.push(index);
         } else {
             kept.push((index, path));
@@ -1340,12 +1343,17 @@ pub(crate) fn plan_import_ue5(
     let mut files = Vec::with_capacity(routed.len());
     let mut exact = HashSet::with_capacity(routed.len());
     for (source, spelling) in routed {
+        if is_post_ignored(&spelling, mapping) {
+            ignored.push(source);
+            continue;
+        }
         let target = RelativePath::parse(&spelling).map_err(|_| LayoutError::InvalidPath)?;
         if !exact.insert(target.as_str().to_owned()) {
             return Err(LayoutError::InvalidPath);
         }
         files.push(MappedFile { source, target });
     }
+    ignored.sort_unstable();
 
     portable_name_conflict(
         files
@@ -1359,6 +1367,20 @@ pub(crate) fn plan_import_ue5(
         files,
         ignored,
     })
+}
+
+pub(crate) fn plan_import_ue5(
+    socket: &SocketMeta<'_>,
+    entries: &[RelativePath],
+    data_root_override: Option<&str>,
+) -> Result<ImportOutcome, LayoutError> {
+    run_ue5_import(
+        socket,
+        entries,
+        data_root_override,
+        is_ignored_ue5,
+        |_, _| false,
+    )
 }
 
 fn has_extension_ci(name: &str, ext: &str) -> bool {
@@ -1402,14 +1424,73 @@ fn route_ue5_project_relative(orig: &str) -> Option<String> {
     }
 }
 
+type IoStoreGroups = BTreeMap<(u8, String, String), (Option<String>, Option<String>)>;
+
+fn track_iostore(groups: &mut IoStoreGroups, dest_root: RootRole, dest_path: &str) {
+    let is_utoc = has_extension_ci(dest_path, ".utoc");
+    let is_ucas = has_extension_ci(dest_path, ".ucas");
+    if !is_utoc && !is_ucas {
+        return;
+    }
+    let (parent, name) = dest_path
+        .rsplit_once('/')
+        .map_or(("", dest_path), |(p, n)| (p, n));
+    let file_stem = &name[..name.len() - 5];
+    let root_tag = match dest_root {
+        RootRole::Data => 0,
+        RootRole::GameRoot => 1,
+        _ => 2,
+    };
+    let entry = groups
+        .entry((
+            root_tag,
+            parent.to_ascii_lowercase(),
+            file_stem.to_ascii_lowercase(),
+        ))
+        .or_default();
+    if is_utoc && entry.0.is_none() {
+        entry.0 = Some(dest_path.to_owned());
+    } else if is_ucas && entry.1.is_none() {
+        entry.1 = Some(dest_path.to_owned());
+    }
+}
+
+fn emit_iostore_warnings(groups: IoStoreGroups, warnings: &mut Vec<String>) {
+    for (utoc, ucas) in groups.into_values() {
+        match (utoc, ucas) {
+            (Some(path), None) => warnings.push(format!(
+                "IoStore archive '{path}' is missing its '.ucas' companion file"
+            )),
+            (None, Some(path)) => warnings.push(format!(
+                "IoStore container '{path}' is missing its '.utoc' companion file"
+            )),
+            _ => {}
+        }
+    }
+}
+
+fn push_route_override(
+    plan: &mut BehaviourDeployPlan,
+    original: &RelativePath,
+    dest_root: RootRole,
+    dest_path: String,
+) -> Result<(), BehaviourBlocker> {
+    if dest_root != RootRole::Data || dest_path != original.as_str() {
+        let parsed = RelativePath::parse(&dest_path).map_err(|_| {
+            BehaviourBlocker::UnsupportedVariant(format!("invalid routed path: {dest_path}"))
+        })?;
+        plan.route_overrides
+            .push((original.clone(), dest_root, parsed));
+    }
+    Ok(())
+}
+
 pub(crate) fn plan_deploy_ue5(
     ctx: &DeployContext<'_>,
 ) -> Result<BehaviourDeployPlan, BehaviourBlocker> {
     let mut plan = BehaviourDeployPlan::default();
     let direct_pak_dir = direct_pak_project_dir(ctx.socket.data);
-
-    let mut iostore_groups: BTreeMap<(u8, String, String), (Option<String>, Option<String>)> =
-        BTreeMap::new();
+    let mut iostore_groups = IoStoreGroups::new();
 
     for file in ctx.placed_files {
         let orig = file.target_path.as_str();
@@ -1440,52 +1521,503 @@ pub(crate) fn plan_deploy_ue5(
             }
         };
 
-        let is_utoc = has_extension_ci(&dest_path, ".utoc");
-        let is_ucas = has_extension_ci(&dest_path, ".ucas");
-        if is_utoc || is_ucas {
-            let (parent, name) = dest_path
-                .rsplit_once('/')
-                .map_or(("", dest_path.as_str()), |(p, n)| (p, n));
-            let file_stem = &name[..name.len() - 5];
-            let root_tag = match dest_root {
-                RootRole::Data => 0,
-                RootRole::GameRoot => 1,
-                _ => 2,
-            };
-            let entry = iostore_groups
-                .entry((
-                    root_tag,
-                    parent.to_ascii_lowercase(),
-                    file_stem.to_ascii_lowercase(),
-                ))
-                .or_default();
-            if is_utoc && entry.0.is_none() {
-                entry.0 = Some(dest_path.clone());
-            } else if is_ucas && entry.1.is_none() {
-                entry.1 = Some(dest_path.clone());
+        track_iostore(&mut iostore_groups, dest_root, &dest_path);
+        push_route_override(&mut plan, file.target_path, dest_root, dest_path)?;
+    }
+
+    emit_iostore_warnings(iostore_groups, &mut plan.warnings);
+    Ok(plan)
+}
+
+fn dir_has_segment(path: &str, candidates: &[&str]) -> bool {
+    let Some((dir, _)) = path.rsplit_once('/') else {
+        return false;
+    };
+    dir.split('/')
+        .any(|seg| candidates.iter().any(|c| same_ascii(seg, c)))
+}
+
+/// Match the first directory segment (not the basename) in `candidates`,
+/// stripping any parent segments above it and spelling the matched segment
+/// with its canonical casing.
+fn folder_anywhere_tail(path: &str, candidates: &[&str]) -> Option<String> {
+    let parts: Vec<&str> = path.split('/').collect();
+    if parts.len() < 2 {
+        return None;
+    }
+    for (idx, seg) in parts[..parts.len() - 1].iter().enumerate() {
+        if let Some(&canonical) = candidates.iter().find(|c| same_ascii(seg, c)) {
+            return Some(format!("{canonical}/{}", parts[idx + 1..].join("/")));
+        }
+    }
+    None
+}
+
+fn strip_longest_prefix<'a>(path: &'a str, prefixes: &[&str]) -> &'a str {
+    let mut best: Option<&'a str> = None;
+    let mut best_len = 0usize;
+    for &prefix in prefixes {
+        if prefix.len() > best_len
+            && let Some(rest) = path_remainder(path, prefix)
+            && !rest.is_empty()
+        {
+            best = Some(rest);
+            best_len = prefix.len();
+        }
+    }
+    best.unwrap_or(path)
+}
+
+fn is_loose_root_txt(path: &str) -> bool {
+    !path.contains('/') && {
+        let lower = path.to_ascii_lowercase();
+        lower.ends_with(".txt") && lower != "enabled.txt" && lower != "mods.txt"
+    }
+}
+
+fn is_ignored_oblivion_pre(path: &str) -> bool {
+    if is_ignored_ue5(path) {
+        return true;
+    }
+    if dir_has_segment(path, &["wingdk", "src", "True Oblivion.ini Merger"]) {
+        return true;
+    }
+    let name = basename(path);
+    if same_ascii(name, "Altar.ini") || is_loose_root_txt(path) {
+        return true;
+    }
+    let lower = name.to_ascii_lowercase();
+    matches!(
+        extension(&lower),
+        Some("html" | "jpeg" | "png" | "jpg" | "rar" | "docx")
+    ) || lower
+        .strip_suffix(".txt")
+        .is_some_and(|stem| stem.contains("install") || stem.contains("guide"))
+}
+
+fn is_ignored_oblivion_post(spelling: &str, mapping: LayoutMapping) -> bool {
+    mapping != LayoutMapping::None && is_loose_root_txt(spelling)
+}
+
+pub(crate) fn plan_import_oblivion_remastered(
+    socket: &SocketMeta<'_>,
+    entries: &[RelativePath],
+    data_root_override: Option<&str>,
+) -> Result<ImportOutcome, LayoutError> {
+    run_ue5_import(
+        socket,
+        entries,
+        data_root_override,
+        is_ignored_oblivion_pre,
+        is_ignored_oblivion_post,
+    )
+}
+
+fn matches_obse64_glob(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    lower
+        .split_once("obse64_")
+        .is_some_and(|(_, tail)| tail.contains('.'))
+}
+
+fn route_oblivion_pre_siblings(orig: &str) -> Option<String> {
+    let parts: Vec<&str> = orig.split('/').collect();
+    let name = *parts.last().unwrap_or(&orig);
+
+    if let Some(tail) = folder_anywhere_tail(orig, &["LogicMods"]) {
+        Some(format!("Content/Paks/{tail}"))
+    } else if is_pak_or_companion(name) {
+        Some(format!("Content/Paks/~mods/{name}"))
+    } else if let Some(rest) = path_remainder(orig, "Content/Paks/~mods")
+        && !rest.is_empty()
+    {
+        Some(format!("Content/Paks/~mods/{rest}"))
+    } else if matches_obse64_glob(name) {
+        Some(format!("Binaries/Win64/{name}"))
+    } else if let Some(rest) = path_remainder(orig, "Binaries/Win64/ue4ss")
+        && !rest.is_empty()
+    {
+        Some(format!("Binaries/Win64/ue4ss/{rest}"))
+    } else if let Some(tail) = folder_anywhere_tail(
+        orig,
+        &[
+            "ue4ss",
+            "obse",
+            "GameSettings",
+            "MadConfigs",
+            "SkipMessages",
+        ],
+    ) {
+        Some(format!("Binaries/Win64/{tail}"))
+    } else {
+        folder_anywhere_tail(orig, &["Content", "Binaries"])
+    }
+}
+
+pub(crate) fn plan_deploy_oblivion_remastered(
+    ctx: &DeployContext<'_>,
+) -> Result<BehaviourDeployPlan, BehaviourBlocker> {
+    let mut plan = BehaviourDeployPlan::default();
+    let mut iostore_groups = IoStoreGroups::new();
+
+    let pre_routes: Vec<Option<String>> = ctx
+        .placed_files
+        .iter()
+        .map(|file| route_oblivion_pre_siblings(file.target_path.as_str()))
+        .collect();
+
+    let mut sibling_containers: HashMap<(&str, String), String> = HashMap::new();
+    for (file, pre) in ctx.placed_files.iter().zip(&pre_routes) {
+        if pre.is_some() {
+            continue;
+        }
+        let orig = file.target_path.as_str();
+        let name = basename(orig);
+        let triggers =
+            dir_has_segment(orig, &["scripts", "dlls"]) || same_ascii(name, "enabled.txt");
+        if triggers && let Some((container, _)) = orig.split_once('/') {
+            sibling_containers
+                .entry((file.source_package, container.to_ascii_lowercase()))
+                .or_insert_with(|| container.to_owned());
+        }
+    }
+
+    for (file, pre) in ctx.placed_files.iter().zip(pre_routes) {
+        let orig = file.target_path.as_str();
+        let name = basename(orig);
+
+        let dest_path = if let Some(rel) = pre {
+            rel
+        } else if let Some((container, rest)) = orig.split_once('/')
+            && let Some(canon_container) =
+                sibling_containers.get(&(file.source_package, container.to_ascii_lowercase()))
+        {
+            format!("Binaries/Win64/ue4ss/Mods/{canon_container}/{rest}")
+        } else if same_ascii(name, "enabled.txt") || same_ascii(name, "mods.txt") {
+            format!("Binaries/Win64/ue4ss/Mods/{name}")
+        } else if let Some(tail) = folder_anywhere_tail(orig, &["shared", "NPCAppearanceManager"]) {
+            format!("Binaries/Win64/ue4ss/Mods/{tail}")
+        } else if has_extension_ci(name, ".esm") || has_extension_ci(name, ".esp") {
+            format!("Content/Dev/ObvData/Data/{name}")
+        } else if let Some(tail) = folder_anywhere_tail(orig, &["bashtags", "SyncMap", "sound"]) {
+            format!("Content/Dev/ObvData/Data/{tail}")
+        } else if let Some(rest) = path_remainder(orig, "Data")
+            && !rest.is_empty()
+        {
+            format!("Content/Dev/ObvData/Data/{rest}")
+        } else if has_extension_ci(name, ".bk2") {
+            format!("Content/Movies/Modern/{name}")
+        } else if same_ascii(name, "dwmapi.dll") {
+            "Binaries/Win64/dwmapi.dll".to_owned()
+        } else if same_ascii(name, "ue4ss.dll")
+            || same_ascii(name, "ue4ss.pdb")
+            || same_ascii(name, "ue4ss-settings.ini")
+        {
+            format!("Binaries/Win64/ue4ss/{name}")
+        } else {
+            orig.to_owned()
+        };
+
+        track_iostore(&mut iostore_groups, RootRole::Data, &dest_path);
+        push_route_override(&mut plan, file.target_path, RootRole::Data, dest_path)?;
+    }
+
+    emit_iostore_warnings(iostore_groups, &mut plan.warnings);
+    Ok(plan)
+}
+
+const MARVEL_UE4SS_STRIP_PREFIXES: &[&str] = &[
+    "Binaries/Win64/ue4ss/Mods",
+    "Binaries/Win64/ue4ss",
+    "ue4ss/Mods",
+    "ue4ss",
+    "Mods",
+];
+
+pub(crate) fn plan_import_marvel_rivals(
+    socket: &SocketMeta<'_>,
+    entries: &[RelativePath],
+    data_root_override: Option<&str>,
+) -> Result<ImportOutcome, LayoutError> {
+    run_ue5_import(
+        socket,
+        entries,
+        data_root_override,
+        is_ignored_ue5,
+        |_, _| false,
+    )
+}
+
+pub(crate) fn plan_deploy_marvel_rivals(
+    ctx: &DeployContext<'_>,
+) -> Result<BehaviourDeployPlan, BehaviourBlocker> {
+    let mut plan = BehaviourDeployPlan::default();
+    let mut iostore_groups = IoStoreGroups::new();
+
+    for file in ctx.placed_files {
+        let orig = file.target_path.as_str();
+        let name = basename(orig);
+
+        if same_ascii(name, "Engine.ini") || same_ascii(name, "Scalability.ini") {
+            plan.warnings.push(format!(
+                "'{orig}' targets Marvel Rivals user config (Saved/Config/Windows) and is not routed into the game directory"
+            ));
+            continue;
+        }
+
+        let dest_path = if let Some(rel) = route_ue5_project_relative(orig) {
+            rel
+        } else if has_extension_ci(name, ".lua")
+            || has_extension_ci(name, ".ini")
+            || has_extension_ci(name, ".json")
+            || same_ascii(name, "enabled.txt")
+        {
+            let stripped = strip_longest_prefix(orig, MARVEL_UE4SS_STRIP_PREFIXES);
+            format!("Binaries/Win64/ue4ss/Mods/{stripped}")
+        } else if has_extension_ci(name, ".dll") || has_extension_ci(name, ".pdb") {
+            format!("Binaries/Win64/{orig}")
+        } else if has_extension_ci(name, ".asi") {
+            format!("Binaries/Win64/plugins/{name}")
+        } else {
+            orig.to_owned()
+        };
+
+        track_iostore(&mut iostore_groups, RootRole::Data, &dest_path);
+        push_route_override(&mut plan, file.target_path, RootRole::Data, dest_path)?;
+    }
+
+    emit_iostore_warnings(iostore_groups, &mut plan.warnings);
+    Ok(plan)
+}
+
+const VOTV_SHIMLOADER_IDS: &[&str] = &["Thunderstore-unreal_shimloader", "0xFFF7-votv_shimloader"];
+
+pub(crate) fn launch_args_voices_of_the_void(
+    socket: &SocketMeta<'_>,
+    game_root: &str,
+) -> Vec<String> {
+    let trimmed = game_root.trim_end_matches(['/', '\\']);
+    let project_root = match socket.data {
+        Some(data) if !data.is_empty() && data != "install" => {
+            if trimmed.is_empty() {
+                data.to_owned()
+            } else {
+                format!("{trimmed}/{data}")
             }
         }
+        _ => trimmed.to_owned(),
+    };
+    let mut args = Vec::with_capacity(8);
+    for kind in ["mod", "pak", "cfg", "overlay"] {
+        args.push(format!("--{kind}-dir"));
+        args.push(if project_root.is_empty() {
+            format!("Marduk/shimloader/{kind}")
+        } else {
+            format!("{project_root}/Marduk/shimloader/{kind}")
+        });
+    }
+    args
+}
 
-        if dest_root != RootRole::Data || dest_path != orig {
-            let parsed = RelativePath::parse(&dest_path).map_err(|_| {
-                BehaviourBlocker::UnsupportedVariant(format!("invalid routed path: {dest_path}"))
-            })?;
-            plan.route_overrides
-                .push((file.target_path.clone(), dest_root, parsed));
+fn is_ignored_votv(path: &str) -> bool {
+    let name = basename(path);
+    is_ignored_ue5(path) || same_ascii(name, "icon.png") || same_ascii(name, "manifest.json")
+}
+
+pub(crate) fn plan_import_voices_of_the_void(
+    socket: &SocketMeta<'_>,
+    entries: &[RelativePath],
+    data_root_override: Option<&str>,
+) -> Result<ImportOutcome, LayoutError> {
+    run_ue5_import(
+        socket,
+        entries,
+        data_root_override,
+        is_ignored_votv,
+        |_, _| false,
+    )
+}
+
+fn route_votv_manual_pre_siblings(
+    orig: &str,
+    source_package: &str,
+    asi_companions: &HashSet<(&str, String, String)>,
+) -> Option<String> {
+    let parts: Vec<&str> = orig.split('/').collect();
+    let name = *parts.last().unwrap_or(&orig);
+
+    if let Some(tail) = folder_anywhere_tail(orig, &["LogicMods"]) {
+        Some(format!("Content/Paks/{tail}"))
+    } else if is_pak_or_companion(name) {
+        Some(format!("Content/Paks/~mods/{name}"))
+    } else if let Some(rest) = path_remainder(orig, "Content/Paks/~mods")
+        && !rest.is_empty()
+    {
+        Some(format!("Content/Paks/~mods/{rest}"))
+    } else if let Some(tail) = folder_anywhere_tail(orig, &["Binaries", "Content", "Config"]) {
+        Some(tail)
+    } else if has_extension_ci(name, ".asi")
+        || (has_extension_ci(name, ".ini") && {
+            let parent = orig
+                .rsplit_once('/')
+                .map_or("", |(p, _)| p)
+                .to_ascii_lowercase();
+            asi_companions.contains(&(source_package, parent, stem(name).to_ascii_lowercase()))
+        })
+    {
+        Some(format!("Binaries/Win64/{orig}"))
+    } else if same_ascii(name, "ue4ss-settings.ini") {
+        Some("Binaries/Win64/ue4ss-settings.ini".to_owned())
+    } else {
+        folder_anywhere_tail(orig, &["Mods"]).map(|tail| format!("Binaries/Win64/{tail}"))
+    }
+}
+
+pub(crate) fn plan_deploy_voices_of_the_void(
+    ctx: &DeployContext<'_>,
+) -> Result<BehaviourDeployPlan, BehaviourBlocker> {
+    let mut plan = BehaviourDeployPlan::default();
+    let mut iostore_groups = IoStoreGroups::new();
+    let mut warned: HashSet<(&str, &str)> = HashSet::new();
+
+    let sanitized_pkgs: Vec<Option<&str>> = ctx
+        .placed_files
+        .iter()
+        .map(|file| {
+            sanitize_package_id(
+                file.package_id,
+                file.source_package,
+                &mut warned,
+                &mut plan.warnings,
+            )
+        })
+        .collect();
+
+    let mut asi_companions: HashSet<(&str, String, String)> = HashSet::new();
+    for (file, &pkg) in ctx.placed_files.iter().zip(&sanitized_pkgs) {
+        let orig = file.target_path.as_str();
+        let is_manual_or_explicit = pkg.is_none()
+            || starts_with_path(orig, "Binaries")
+            || starts_with_path(orig, "Content")
+            || starts_with_path(orig, "Config");
+        let is_shimloader_dir = orig.split_once('/').is_some_and(|(head, tail)| {
+            !tail.is_empty()
+                && matches!(
+                    head.to_ascii_lowercase().as_str(),
+                    "mod" | "pak" | "cfg" | "overlay"
+                )
+        });
+        if is_manual_or_explicit && !is_shimloader_dir && has_extension_ci(basename(orig), ".asi") {
+            let (parent, name) = orig.rsplit_once('/').map_or(("", orig), |(p, n)| (p, n));
+            asi_companions.insert((
+                file.source_package,
+                parent.to_ascii_lowercase(),
+                stem(name).to_ascii_lowercase(),
+            ));
         }
     }
 
-    for (utoc, ucas) in iostore_groups.into_values() {
-        match (utoc, ucas) {
-            (Some(path), None) => plan.warnings.push(format!(
-                "IoStore archive '{path}' is missing its '.ucas' companion file"
-            )),
-            (None, Some(path)) => plan.warnings.push(format!(
-                "IoStore container '{path}' is missing its '.utoc' companion file"
-            )),
-            _ => {}
+    // Collect manual-layout pre-sibling claims and sibling containers for scripts/dlls/enabled.txt.
+    let mut manual_pre: Vec<Option<String>> = vec![None; ctx.placed_files.len()];
+    let mut sibling_containers: HashMap<(&str, String), String> = HashMap::new();
+    for (idx, (file, &pkg)) in ctx.placed_files.iter().zip(&sanitized_pkgs).enumerate() {
+        let orig = file.target_path.as_str();
+        let is_shimloader_pkg = pkg.is_some_and(|id| VOTV_SHIMLOADER_IDS.contains(&id));
+        let is_shimloader_dir = orig.split_once('/').is_some_and(|(head, tail)| {
+            !tail.is_empty()
+                && matches!(
+                    head.to_ascii_lowercase().as_str(),
+                    "mod" | "pak" | "cfg" | "overlay"
+                )
+        });
+        let is_manual_or_explicit = pkg.is_none()
+            || starts_with_path(orig, "Binaries")
+            || starts_with_path(orig, "Content")
+            || starts_with_path(orig, "Config");
+        if is_shimloader_pkg || is_shimloader_dir || !is_manual_or_explicit {
+            continue;
         }
+        let pre = route_votv_manual_pre_siblings(orig, file.source_package, &asi_companions);
+        if pre.is_none() {
+            let triggers = dir_has_segment(orig, &["scripts", "dlls"])
+                || same_ascii(basename(orig), "enabled.txt");
+            if triggers && let Some((container, _)) = orig.split_once('/') {
+                sibling_containers
+                    .entry((file.source_package, container.to_ascii_lowercase()))
+                    .or_insert_with(|| container.to_owned());
+            }
+        }
+        manual_pre[idx] = pre;
     }
 
+    for (idx, (file, &pkg)) in ctx.placed_files.iter().zip(&sanitized_pkgs).enumerate() {
+        let orig = file.target_path.as_str();
+        let name = basename(orig);
+        let (head, tail_opt) = orig
+            .split_once('/')
+            .map_or((orig, None), |(h, t)| (h, Some(t)));
+
+        let dest_path = if let Some(id) = pkg.filter(|id| VOTV_SHIMLOADER_IDS.contains(id)) {
+            let loader_rel = if same_ascii(head, "ue4ss") {
+                tail_opt.unwrap_or(orig)
+            } else {
+                orig
+            };
+            if let Some(loader_tail) = path_remainder(loader_rel, "mods")
+                && !loader_tail.is_empty()
+            {
+                format!("Marduk/shimloader/mod/{loader_tail}")
+            } else if same_ascii(orig, "dwmapi.dll") {
+                "Binaries/Win64/dwmapi.dll".to_owned()
+            } else if same_ascii(loader_rel, "ue4ss.dll") {
+                "Binaries/Win64/UE4SS.dll".to_owned()
+            } else if same_ascii(loader_rel, "ue4ss-settings.ini") {
+                "Binaries/Win64/ue4ss-settings.ini".to_owned()
+            } else {
+                format!("Marduk/shimloader/mod/{id}/{orig}")
+            }
+        } else if let Some(tail) = tail_opt
+            && !tail.is_empty()
+            && matches!(
+                head.to_ascii_lowercase().as_str(),
+                "mod" | "pak" | "cfg" | "overlay"
+            )
+        {
+            let kind = head.to_ascii_lowercase();
+            if kind == "cfg" {
+                format!("Marduk/shimloader/cfg/{tail}")
+            } else if let Some(id) = pkg {
+                format!("Marduk/shimloader/{kind}/{id}/{tail}")
+            } else {
+                format!("Marduk/shimloader/{kind}/{tail}")
+            }
+        } else if let Some(id) = pkg.filter(|_| {
+            !starts_with_path(orig, "Binaries")
+                && !starts_with_path(orig, "Content")
+                && !starts_with_path(orig, "Config")
+        }) {
+            format!("Marduk/shimloader/mod/{id}/{orig}")
+        } else if let Some(rel) = manual_pre[idx].take() {
+            rel
+        } else if let Some((container, rest)) = orig.split_once('/')
+            && let Some(canon_container) =
+                sibling_containers.get(&(file.source_package, container.to_ascii_lowercase()))
+        {
+            format!("Binaries/Win64/Mods/{canon_container}/{rest}")
+        } else if same_ascii(name, "enabled.txt") || same_ascii(name, "mods.txt") {
+            format!("Binaries/Win64/Mods/{name}")
+        } else if same_ascii(name, "dwmapi.dll") {
+            "Binaries/Win64/dwmapi.dll".to_owned()
+        } else if same_ascii(name, "ue4ss.dll") {
+            "Binaries/Win64/UE4SS.dll".to_owned()
+        } else {
+            orig.to_owned()
+        };
+
+        track_iostore(&mut iostore_groups, RootRole::Data, &dest_path);
+        push_route_override(&mut plan, file.target_path, RootRole::Data, dest_path)?;
+    }
+
+    emit_iostore_warnings(iostore_groups, &mut plan.warnings);
     Ok(plan)
 }

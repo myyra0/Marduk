@@ -5,6 +5,8 @@
 //! entries into capabilities, import plans, and deploy plans without touching
 //! the filesystem or spawning OS processes.
 
+use std::collections::HashSet;
+
 use marduk_core::targets::{RelativePath, RootRole};
 
 use crate::features::{
@@ -183,6 +185,40 @@ pub trait GameBehaviour: Sync {
         _modinfos: &[(&str, &[u8])],
         _data_root_override: Option<&str>,
     ) -> Option<Result<ImportOutcome, LayoutError>> {
+        None
+    }
+
+    fn launch_args(&self, _socket: &SocketMeta<'_>, _game_root: &str) -> Vec<String> {
+        Vec::new()
+    }
+}
+
+pub(crate) fn sanitize_package_id<'a>(
+    raw: Option<&'a str>,
+    source_package: &'a str,
+    warned: &mut HashSet<(&'a str, &'a str)>,
+    warnings: &mut Vec<String>,
+) -> Option<&'a str> {
+    let raw = raw?;
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let is_safe = trimmed != "."
+        && trimmed != ".."
+        && !trimmed.contains('/')
+        && !trimmed.contains('\\')
+        && !trimmed.contains('\0')
+        && !trimmed.chars().any(|c| c.is_control() || c.is_whitespace())
+        && RelativePath::parse(trimmed).is_ok();
+    if is_safe {
+        Some(trimmed)
+    } else {
+        if warned.insert((source_package, raw)) {
+            warnings.push(format!(
+                "ignoring unsafe Thunderstore package ID {raw:?} for {source_package:?}"
+            ));
+        }
         None
     }
 }
@@ -670,6 +706,125 @@ impl GameBehaviour for Ue5Behaviour {
     }
 }
 
+const OBLIVION_REMASTERED_DLL_OVERRIDES: &[(&str, &str)] =
+    &[("dwmapi", "native,builtin"), ("winmm", "native,builtin")];
+const MARVEL_RIVALS_DLL_OVERRIDES: &[(&str, &str)] = &[("dsound", "native,builtin")];
+const VOTV_DLL_OVERRIDES: &[(&str, &str)] = &[("dwmapi", "native,builtin")];
+
+struct OblivionRemasteredBehaviour;
+
+impl GameBehaviour for OblivionRemasteredBehaviour {
+    fn tag(&self) -> &'static str {
+        "oblivion_remastered"
+    }
+
+    fn capabilities(
+        &self,
+        socket: &SocketMeta<'_>,
+        interner: &mut dyn FnMut(&str) -> &'static str,
+    ) -> BehaviourCapabilities {
+        BehaviourCapabilities {
+            plugins: PluginCapability::PluginsTxt(BethesdaPlugin::new(
+                PluginText::ActiveOnly,
+                OrderSource::Text,
+            )),
+            installers: BETHESDA_INSTALLERS,
+            wine_dll_overrides: OBLIVION_REMASTERED_DLL_OVERRIDES,
+            ..base_capabilities(socket, "OblivionRemastered", interner)
+        }
+    }
+
+    fn plan_import(
+        &self,
+        socket: &SocketMeta<'_>,
+        entries: &[RelativePath],
+        data_root_override: Option<&str>,
+    ) -> Result<ImportOutcome, LayoutError> {
+        unreal::plan_import_oblivion_remastered(socket, entries, data_root_override)
+    }
+
+    fn plan_deploy(
+        &self,
+        ctx: &DeployContext<'_>,
+    ) -> Result<BehaviourDeployPlan, BehaviourBlocker> {
+        unreal::plan_deploy_oblivion_remastered(ctx)
+    }
+}
+
+struct MarvelRivalsBehaviour;
+
+impl GameBehaviour for MarvelRivalsBehaviour {
+    fn tag(&self) -> &'static str {
+        "marvel_rivals"
+    }
+
+    fn capabilities(
+        &self,
+        socket: &SocketMeta<'_>,
+        interner: &mut dyn FnMut(&str) -> &'static str,
+    ) -> BehaviourCapabilities {
+        BehaviourCapabilities {
+            wine_dll_overrides: MARVEL_RIVALS_DLL_OVERRIDES,
+            ..base_capabilities(socket, "MarvelGame/Marvel", interner)
+        }
+    }
+
+    fn plan_import(
+        &self,
+        socket: &SocketMeta<'_>,
+        entries: &[RelativePath],
+        data_root_override: Option<&str>,
+    ) -> Result<ImportOutcome, LayoutError> {
+        unreal::plan_import_marvel_rivals(socket, entries, data_root_override)
+    }
+
+    fn plan_deploy(
+        &self,
+        ctx: &DeployContext<'_>,
+    ) -> Result<BehaviourDeployPlan, BehaviourBlocker> {
+        unreal::plan_deploy_marvel_rivals(ctx)
+    }
+}
+
+struct VoicesOfTheVoidBehaviour;
+
+impl GameBehaviour for VoicesOfTheVoidBehaviour {
+    fn tag(&self) -> &'static str {
+        "voices_of_the_void"
+    }
+
+    fn capabilities(
+        &self,
+        socket: &SocketMeta<'_>,
+        interner: &mut dyn FnMut(&str) -> &'static str,
+    ) -> BehaviourCapabilities {
+        BehaviourCapabilities {
+            wine_dll_overrides: VOTV_DLL_OVERRIDES,
+            ..base_capabilities(socket, "WindowsNoEditor/VotV", interner)
+        }
+    }
+
+    fn plan_import(
+        &self,
+        socket: &SocketMeta<'_>,
+        entries: &[RelativePath],
+        data_root_override: Option<&str>,
+    ) -> Result<ImportOutcome, LayoutError> {
+        unreal::plan_import_voices_of_the_void(socket, entries, data_root_override)
+    }
+
+    fn plan_deploy(
+        &self,
+        ctx: &DeployContext<'_>,
+    ) -> Result<BehaviourDeployPlan, BehaviourBlocker> {
+        unreal::plan_deploy_voices_of_the_void(ctx)
+    }
+
+    fn launch_args(&self, socket: &SocketMeta<'_>, game_root: &str) -> Vec<String> {
+        unreal::launch_args_voices_of_the_void(socket, game_root)
+    }
+}
+
 struct FamilyAdapterBehaviour {
     tag: &'static str,
     default_data_root: &'static str,
@@ -718,6 +873,9 @@ static RE_ENGINE_LOOSE: ReEngineBehaviour = ReEngineBehaviour {
 };
 static BEPINEX: BepInExBehaviour = BepInExBehaviour;
 static UE5: Ue5Behaviour = Ue5Behaviour;
+static OBLIVION_REMASTERED: OblivionRemasteredBehaviour = OblivionRemasteredBehaviour;
+static MARVEL_RIVALS: MarvelRivalsBehaviour = MarvelRivalsBehaviour;
+static VOICES_OF_THE_VOID: VoicesOfTheVoidBehaviour = VoicesOfTheVoidBehaviour;
 static FROMSOFTWARE_ME3: FamilyAdapterBehaviour = FamilyAdapterBehaviour {
     tag: "fromsoftware_me3",
     default_data_root: "install",
@@ -744,6 +902,9 @@ static BEHAVIOURS: &[&'static dyn GameBehaviour] = &[
     &RE_ENGINE_LOOSE,
     &BEPINEX,
     &UE5,
+    &OBLIVION_REMASTERED,
+    &MARVEL_RIVALS,
+    &VOICES_OF_THE_VOID,
     &FROMSOFTWARE_ME3,
     &FROMSOFTWARE_LOOSE,
     &LARIAN_BG3,
@@ -759,6 +920,9 @@ static BEHAVIOUR_TAGS: &[&str] = &[
     "re_engine_loose",
     "bepinex",
     "ue5",
+    "oblivion_remastered",
+    "marvel_rivals",
+    "voices_of_the_void",
     "fromsoftware_me3",
     "fromsoftware_loose",
     "larian_bg3",

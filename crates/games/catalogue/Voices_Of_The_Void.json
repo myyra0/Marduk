@@ -1,7 +1,7 @@
 {
   "name": "Voices of the Void",
   "id": "Voices_Of_The_Void",
-  "behaviour": "data_only",
+  "behaviour": "voices_of_the_void",
   "folder": "Voices of the Void",
   "exe": "WindowsNoEditor/VotV/Binaries/Win64/VotV-Win64-Shipping.exe",
   "data": "WindowsNoEditor/VotV"

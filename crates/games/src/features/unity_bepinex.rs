@@ -7,6 +7,7 @@ use marduk_core::targets::{RelativePath, RootRole, portable_name_conflict};
 
 use crate::behaviour::{
     BehaviourBlocker, BehaviourDeployPlan, DeployContext, ImportOutcome, SocketMeta,
+    sanitize_package_id,
 };
 use crate::features::layout::{LayoutError, LayoutMapping, MappedFile};
 
@@ -587,36 +588,6 @@ fn root_loader_folder(name: &str) -> Option<&'static str> {
     } else if same_ascii(name, "dotnet") {
         Some("dotnet")
     } else {
-        None
-    }
-}
-
-fn sanitize_package_id<'a>(
-    raw: Option<&'a str>,
-    source_package: &'a str,
-    warned: &mut HashSet<(&'a str, &'a str)>,
-    warnings: &mut Vec<String>,
-) -> Option<&'a str> {
-    let raw = raw?;
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-    let is_safe = trimmed != "."
-        && trimmed != ".."
-        && !trimmed.contains('/')
-        && !trimmed.contains('\\')
-        && !trimmed.contains('\0')
-        && !trimmed.chars().any(|c| c.is_control() || c.is_whitespace())
-        && RelativePath::parse(trimmed).is_ok();
-    if is_safe {
-        Some(trimmed)
-    } else {
-        if warned.insert((source_package, raw)) {
-            warnings.push(format!(
-                "ignoring unsafe Thunderstore package ID {raw:?} for {source_package:?}"
-            ));
-        }
         None
     }
 }

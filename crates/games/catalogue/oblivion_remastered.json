@@ -1,7 +1,7 @@
 {
   "name": "Oblivion Remastered",
   "id": "oblivion_remastered",
-  "behaviour": "data_only",
+  "behaviour": "oblivion_remastered",
   "folder": "Oblivion Remastered",
   "exe": "OblivionRemastered/Binaries/Win64/OblivionRemastered-Win64-Shipping.exe",
   "data": "OblivionRemastered",
