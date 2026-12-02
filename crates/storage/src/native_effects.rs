@@ -138,6 +138,7 @@ pub struct NativeEffects {
     /// the caller supplied. Directory fsyncs stop here.
     resolved_root: PathBuf,
     library: PathBuf,
+    transforms_dir: Option<PathBuf>,
     root_gate: WriterGate,
     library_gate: WriterGate,
     /// The staged fingerprint for each inspected step. Effects need it to
@@ -405,6 +406,7 @@ impl NativeEffects {
             catalog,
             resolved_root,
             library: app_data.to_path_buf(),
+            transforms_dir: None,
             root_gate,
             library_gate,
             staged: BTreeMap::new(),
@@ -419,6 +421,10 @@ impl NativeEffects {
     #[cfg(target_os = "linux")]
     pub fn record_preview_parents(&mut self) {
         self.preview_parents = Some(Vec::new());
+    }
+
+    pub fn set_transforms_dir(&mut self, dir: PathBuf) {
+        self.transforms_dir = Some(dir);
     }
 
     /// Borrow the proof seams. Only tests call this.
@@ -705,7 +711,16 @@ impl NativeEffects {
     }
 
     fn source_path(&self, mod_id: ModId, relative: &RelativePath) -> Result<PathBuf, DeployError> {
-        let base = self.library.join("mods").join(mod_id.get().to_string());
+        let mod_segment = mod_id.get().to_string();
+        if let Some(transforms) = &self.transforms_dir {
+            let transformed_base = transforms.join(&mod_segment);
+            if let Ok(path) =
+                effects::resolve_existing_spelling(&transformed_base, relative.as_str())
+            {
+                return Ok(path);
+            }
+        }
+        let base = self.library.join("mods").join(mod_segment);
         effects::resolve_existing_spelling(&base, relative.as_str()).map_err(|error| match error {
             RootError::AmbiguousName => DeployError::InvalidPath,
             _ => DeployError::StalePlan,

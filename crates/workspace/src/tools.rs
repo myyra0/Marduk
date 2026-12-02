@@ -18,15 +18,16 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use marduk_core::ids::{ProfileId, ProfileRevision};
+use marduk_core::recovery::Journal;
 use marduk_core::root_identity::{Fingerprint, GameLayout, NativeIdentity, RootIdentity};
 use marduk_core::targets::RelativePath;
 use marduk_games::tools::xedit;
 use marduk_platform::process::{ToolRun, ToolRunError, run_tool};
-use marduk_storage::operation_journal::SelectedInstallation;
+use marduk_storage::operation_journal::{BinaryPatchScope, SelectedInstallation};
 use serde::{Deserialize, Serialize};
 
 use super::{
-    Code, WireError, Workspace, decimal, hex, import_error, join_relative, parse_id,
+    Code, WireError, Workspace, decimal, deploy_error, hex, import_error, join_relative, parse_id,
     parse_revision, text,
 };
 
@@ -429,6 +430,67 @@ impl Workspace {
             len: artifact_live.len,
             staging_removed,
         })
+    }
+
+    /// Restore stranded RE Engine PAK hash patches for the selected installation.
+    ///
+    /// Reads journaled `BinaryPatchRecord`s first (active/pending deploy and
+    /// unresolved launches) and falls back to `<game_root>/.mm_pak_restore.json`.
+    pub fn re_pak_restore(&mut self) -> Result<usize, WireError> {
+        let selected = self.selected_pair()?;
+        self.re_pak_restore_for(selected.id)
+    }
+
+    /// Restore stranded RE Engine PAK hash patches for a specific installation.
+    pub fn re_pak_restore_for(&mut self, installation_id: u64) -> Result<usize, WireError> {
+        let selected = self.installation(installation_id)?;
+        let title = self.game(&selected.game_key)?;
+        super::optional_actions::tool(title.tools(), marduk_games::ToolKind::RePakRestore)?;
+        let _binding = self.reopen(&selected)?;
+
+        let mut restored = 0usize;
+        let state = self
+            .journal
+            .root_state(&selected.data)
+            .map_err(deploy_error)?;
+        if let Some(pending) = state.pending
+            && let Some(deploy_op) = self
+                .journal
+                .operation_deploy_op(pending)
+                .map_err(deploy_error)?
+        {
+            restored += crate::re_engine::restore_binary_patches(
+                &mut self.journal,
+                &selected.locator,
+                BinaryPatchScope::Deploy,
+                deploy_op.get(),
+            )?;
+        }
+        if let Some(active) = state.active {
+            let record = self.journal.generation(active).map_err(deploy_error)?;
+            restored += crate::re_engine::restore_binary_patches(
+                &mut self.journal,
+                &selected.locator,
+                BinaryPatchScope::Deploy,
+                record.deploy.get(),
+            )?;
+        }
+
+        let unresolved = self
+            .views
+            .unresolved_launches(selected.id)
+            .map_err(deploy_error)?;
+        for launch in unresolved {
+            restored += crate::re_engine::restore_binary_patches(
+                &mut self.journal,
+                &selected.locator,
+                BinaryPatchScope::Launch,
+                launch.id,
+            )?;
+        }
+
+        restored += crate::re_engine::restore_from_pak_manifest(&selected.locator)?;
+        Ok(restored)
     }
 }
 

@@ -136,6 +136,7 @@ pub struct ViewPlan {
     pub output_directory: PathBuf,
     pub settings: Vec<SettingsBinding>,
     pub overlay: Vec<OverlayFile>,
+    pub wine_dll_overrides: Vec<(String, String)>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -508,7 +509,52 @@ pub fn proton_command(plan: &ViewPlan, route: &crate::steam::ProtonRoute) -> Com
     command.env("SteamAppId", &app_id);
     command.env("SteamGameId", &app_id);
     command.env("SteamOverlayGameId", &app_id);
+    let existing_overrides = std::env::var("WINEDLLOVERRIDES").ok();
+    if let Some(merged) =
+        format_wine_dll_overrides(existing_overrides.as_deref(), &plan.wine_dll_overrides)
+    {
+        command.env("WINEDLLOVERRIDES", merged);
+    }
     command
+}
+
+fn short_override_mode(mode: &str) -> String {
+    mode.split(',')
+        .map(str::trim)
+        .filter(|part| !part.is_empty())
+        .map(|part| match part {
+            "native" => "n",
+            "builtin" => "b",
+            other => other,
+        })
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
+fn format_wine_dll_overrides(
+    existing: Option<&str>,
+    overrides: &[(String, String)],
+) -> Option<String> {
+    if overrides.is_empty() && existing.is_none_or(|raw| raw.trim().is_empty()) {
+        return None;
+    }
+    let mut parts: Vec<String> = Vec::new();
+    if let Some(raw) = existing {
+        for entry in raw.split(';').map(str::trim).filter(|s| !s.is_empty()) {
+            let dll = entry.split('=').next().unwrap_or("").trim();
+            if overrides
+                .iter()
+                .any(|(name, _)| name.eq_ignore_ascii_case(dll))
+            {
+                continue;
+            }
+            parts.push(entry.to_owned());
+        }
+    }
+    for (dll, mode) in overrides {
+        parts.push(format!("{dll}={}", short_override_mode(mode)));
+    }
+    (!parts.is_empty()).then(|| parts.join(";"))
 }
 
 /// Desktop/session variables the Steam Linux Runtime and Proton inherit. This
@@ -1019,6 +1065,7 @@ mod tests {
                 view: PathBuf::from("/app/views/7/settings/GameIni"),
             }],
             overlay: Vec::new(),
+            wine_dll_overrides: vec![("dinput8".to_owned(), "native,builtin".to_owned())],
         };
         let route = crate::steam::ProtonRoute {
             app_id: 489830,
@@ -1092,6 +1139,17 @@ mod tests {
             "PATH".to_owned(),
             Some("/usr/local/bin:/usr/bin:/bin".to_owned())
         )));
+        assert!(env.contains(&(
+            "WINEDLLOVERRIDES".to_owned(),
+            Some("dinput8=n,b".to_owned())
+        )));
+        assert_eq!(
+            format_wine_dll_overrides(
+                Some("dxgi=n,b;dinput8=b"),
+                &[("dinput8".to_owned(), "native,builtin".to_owned())],
+            ),
+            Some("dxgi=n,b;dinput8=n,b".to_owned())
+        );
         assert!(
             !args.iter().any(|arg| arg == "/bin/sh" || arg == "-c"),
             "the route never constructs a shell command"
@@ -1123,6 +1181,7 @@ mod tests {
             output_directory: PathBuf::from("/app/output"),
             settings: Vec::new(),
             overlay: Vec::new(),
+            wine_dll_overrides: Vec::new(),
         };
         let data_overlay = OverlayFile {
             root: OverlayRoot::Data,

@@ -524,6 +524,7 @@ fn capture_keeps_a_rename_over_inode() {
         output_directory: output.clone(),
         settings: Vec::new(),
         overlay: vec![overlay],
+        wine_dll_overrides: Vec::new(),
     };
     let manifest = view::prepare(&plan).unwrap();
     let linked = view_root.join("root/Data/textures/winner.dds");

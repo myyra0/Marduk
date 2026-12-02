@@ -77,6 +77,10 @@ impl ResolvedEntry {
     pub fn winner(&self) -> Option<&FileCandidate> {
         self.candidates.get(self.winner)
     }
+
+    pub fn winner_mut(&mut self) -> Option<&mut FileCandidate> {
+        self.candidates.get_mut(self.winner)
+    }
 }
 
 #[derive(Debug)]

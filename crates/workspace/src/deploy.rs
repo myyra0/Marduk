@@ -15,7 +15,7 @@ use marduk_core::targets::{RootRole, TargetFile};
 use marduk_games::{DeployCapability, GameTarget, Title};
 use marduk_platform::{DeploymentOwner, InstallationBinding};
 use marduk_storage::native_effects::{NativeEffects, inspect_installation_target};
-use marduk_storage::operation_journal::SelectedInstallation;
+use marduk_storage::operation_journal::{BinaryPatchScope, SelectedInstallation};
 
 use super::installations::{active_deployment_refusal, operation, retained_receipts, snapshot_dto};
 use super::settings::full_settings_unsupported;
@@ -361,20 +361,31 @@ impl Workspace {
         let requested =
             DeploymentSettings::parse(settings).ok_or_else(full_settings_unsupported)?;
         let game = self.game(&selected.game_key)?;
-        let ctx = marduk_games::behaviour::DeployContext::new(game.socket_meta());
-        let behaviour_plan = crate::optional_actions::plan_deploy(game.behaviour(), &ctx)?;
+        let profile = self.current_profile()?;
+        let (named, inputs, mut resolved) = self.resolve_profile_files(profile)?;
+        if named.snapshot.revision != revision {
+            return Err(WireError::new(Code::StalePlan));
+        }
+        let behaviour_plan = crate::re_engine::plan_behaviour_for_resolved(
+            &self.app_data,
+            &selected,
+            game,
+            &resolved,
+            true,
+        )?;
         let _ = &behaviour_plan.warnings;
+        let transformed = crate::re_engine::apply_overrides_and_stage_transforms(
+            &self.app_data,
+            profile,
+            &mut resolved,
+            &behaviour_plan,
+        )?;
         let settings_paths = if requested == DeploymentSettings::Full {
             Some(self.selected_settings_paths(&selected, game)?)
         } else {
             None
         };
-        let mut port = self.native_effects(&selected, None, mode, settings_paths)?;
-        let profile = self.current_profile()?;
-        let (named, inputs, resolved) = self.resolve_profile_files(profile)?;
-        if named.snapshot.revision != revision {
-            return Err(WireError::new(Code::StalePlan));
-        }
+        let mut port = self.native_effects(&selected, None, mode, settings_paths, Some(profile))?;
         let (targets, routes) = library_routes(&resolved);
         marduk_core::deployment::deploy_preview(&targets, &routes, |target| {
             inspect_installation_target(binding, target)
@@ -395,7 +406,7 @@ impl Workspace {
         };
         #[cfg(target_os = "linux")]
         port.record_preview_parents();
-        let plan = marduk_core::deployment::preview_deployment_with_resolution(
+        let plan = match marduk_core::deployment::preview_deployment_with_resolution(
             &mut self.journal,
             &mut port,
             &named.snapshot,
@@ -406,8 +417,20 @@ impl Workspace {
             requested,
             settings_inputs,
             &resolved,
-        )
-        .map_err(deploy_error)?;
+        ) {
+            Ok(plan) => plan,
+            Err(error) => {
+                if !transformed.is_empty()
+                    && self
+                        .journal
+                        .root_state(&selected.data)
+                        .is_ok_and(|s| s.pending.is_none() && s.active.is_none())
+                {
+                    crate::re_engine::cleanup_profile_transforms(&self.app_data, profile);
+                }
+                return Err(deploy_error(error));
+            }
+        };
         let files = plan
             .intents
             .iter()
@@ -575,11 +598,38 @@ impl Workspace {
         } else {
             None
         };
-        let mut port = self.native_effects(selected, None, stored.mode, settings_paths)?;
+        let mut port = self.native_effects(
+            selected,
+            None,
+            stored.mode,
+            settings_paths,
+            Some(stored.profile),
+        )?;
         // Validate the reviewed revision, inventory, targets and sources before
         // publishing an owned marker: a refused plan must not leave one behind.
         marduk_core::deployment::preflight_deployment(&mut self.journal, &mut port, plan)
             .map_err(deploy_error)?;
+        let behaviour_plan = crate::re_engine::plan_behaviour_for_targets(
+            selected,
+            game,
+            stored.intents.iter().filter_map(|intent| {
+                let source = intent.source()?;
+                matches!(
+                    intent.target.target.root,
+                    RootRole::Data | RootRole::GameRoot
+                )
+                .then_some((
+                    source.mod_id.get(),
+                    &source.path,
+                    &intent.target.target.relative,
+                    None,
+                ))
+            }),
+        )?;
+        crate::re_engine::verify_binary_patches_ready(
+            &selected.locator,
+            &behaviour_plan.binary_patches,
+        )?;
         if let DeploymentOwner::Foreign(owner) = binding
             .claim_deployment(self.catalog.id(), &self.app_data)
             .map_err(deploy_error)?
@@ -595,6 +645,17 @@ impl Workspace {
         );
         self.clear_marker_if_idle(binding, selected)?;
         let status = committed.map_err(deploy_error)?;
+        if status.phase == Phase::Completed {
+            crate::re_engine::apply_binary_patches(
+                &mut self.journal,
+                &selected.locator,
+                BinaryPatchScope::Deploy,
+                status.id.get(),
+                &behaviour_plan.binary_patches,
+            )?;
+        } else if status.phase == Phase::RolledBack {
+            crate::re_engine::cleanup_profile_transforms(&self.app_data, stored.profile);
+        }
         self.operation_with_reports(status, &mut port)
     }
 
@@ -666,8 +727,23 @@ impl Workspace {
         } else {
             None
         };
-        let mut port =
-            self.native_effects(&selected, Some(&binding), record.mode, settings_paths)?;
+        let deploy_profile = self
+            .journal
+            .operation_profile(record.deploy)
+            .map_err(deploy_error)?;
+        crate::re_engine::restore_binary_patches(
+            &mut self.journal,
+            &selected.locator,
+            BinaryPatchScope::Deploy,
+            record.deploy.get(),
+        )?;
+        let mut port = self.native_effects(
+            &selected,
+            Some(&binding),
+            record.mode,
+            settings_paths,
+            deploy_profile,
+        )?;
         match marduk_core::deployment::restore_with_progress(
             &mut self.journal,
             &mut port,
@@ -681,6 +757,9 @@ impl Workspace {
         ) {
             Ok(status) => {
                 if status.phase == Phase::Completed {
+                    if let Some(profile) = deploy_profile {
+                        crate::re_engine::cleanup_profile_transforms(&self.app_data, profile);
+                    }
                     #[cfg(target_os = "linux")]
                     self.cleanup_restored_preview_parents(record.deploy, &binding);
                     self.clear_marker(&binding)?;
@@ -869,6 +948,7 @@ impl Workspace {
         binding: Option<&Arc<InstallationBinding>>,
         mode: DeploymentMode,
         settings: Option<marduk_platform::steam::SettingsPaths>,
+        transforms_profile: Option<ProfileId>,
     ) -> Result<NativeEffects, WireError> {
         let game = self.game(&selected.game_key)?;
         let mut port = match binding {
@@ -889,6 +969,12 @@ impl Workspace {
             ),
         }
         .map_err(deploy_error)?;
+        if let Some(profile) = transforms_profile {
+            port.set_transforms_dir(crate::re_engine::profile_transforms_dir(
+                &self.app_data,
+                profile,
+            ));
+        }
         if self
             .proof
             .capture_failure
@@ -953,7 +1039,26 @@ impl Workspace {
         } else {
             None
         };
-        let mut port = self.native_effects(&selected, Some(&binding), mode, settings_paths)?;
+        let deploy_op = self
+            .journal
+            .operation_deploy_op(pending)
+            .map_err(deploy_error)?;
+        let profile = self
+            .journal
+            .operation_profile(pending)
+            .map_err(deploy_error)?;
+        if let Some(deploy) = deploy_op
+            && deploy != pending
+        {
+            crate::re_engine::restore_binary_patches(
+                &mut self.journal,
+                &selected.locator,
+                BinaryPatchScope::Deploy,
+                deploy.get(),
+            )?;
+        }
+        let mut port =
+            self.native_effects(&selected, Some(&binding), mode, settings_paths, profile)?;
         let recovered = marduk_core::recovery::recover_pending(
             &mut self.journal,
             &mut port,
@@ -965,6 +1070,23 @@ impl Workspace {
                 // Completed recovery may have rolled the deployment back, so an
                 // idle journal now means nothing is deployed and the marker is
                 // this catalog's leftover.
+                let post_state = self
+                    .journal
+                    .root_state(&selected.data)
+                    .map_err(deploy_error)?;
+                if post_state.pending.is_none() && post_state.active.is_none() {
+                    if let Some(deploy) = deploy_op {
+                        let _ = crate::re_engine::restore_binary_patches(
+                            &mut self.journal,
+                            &selected.locator,
+                            BinaryPatchScope::Deploy,
+                            deploy.get(),
+                        );
+                    }
+                    if let Some(profile) = profile {
+                        crate::re_engine::cleanup_profile_transforms(&self.app_data, profile);
+                    }
+                }
                 if matches!(owner, DeploymentOwner::Owned(_)) {
                     self.clear_marker_if_idle(&binding, &selected)?;
                 }

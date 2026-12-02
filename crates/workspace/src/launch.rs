@@ -36,9 +36,10 @@ use {
     marduk_core::ids::ProfileRevision,
     marduk_core::recovery::Journal,
     marduk_core::root_identity::DataRoot,
+    marduk_games::behaviour::BinaryPatch,
     marduk_platform::InstallationBinding,
     marduk_storage::native_effects::inspect_installation_target,
-    marduk_storage::operation_journal::SelectedInstallation,
+    marduk_storage::operation_journal::{BinaryPatchScope, SelectedInstallation},
     marduk_storage::private_views::{
         CaptureOutput, CleanupState, LaunchBinding, LaunchState, NewPrivateView, PrivateViewRecord,
         SpawnState, StoredOverlayRoot,
@@ -212,7 +213,8 @@ impl Workspace {
         let profile = self.current_profile()?;
         // Bind every winner's live library bytes now, so an approved in-game
         // edit is reviewed as it is and a later change is a stale plan.
-        let (_, binding) = self.launch_overlay(profile, revision, &binding)?;
+        let (_, binding, _) =
+            self.launch_overlay(profile, revision, &binding, &selected, definition)?;
         let settings = self.launch_settings(&selected, definition)?;
         let target = self.launch_target(definition);
         let (kind, executable) =
@@ -354,17 +356,20 @@ impl Workspace {
         {
             return Err(WireError::new(Code::StalePlan));
         }
-        let (overlay, binding) = self.launch_overlay(
+        let (overlay, binding, binary_patches) = self.launch_overlay(
             ProfileId::new(record.profile_id),
             ProfileRevision::from_bytes(record.revision),
             &binding,
+            &selected,
+            definition,
         )?;
         if binding != record.binding {
             return Err(WireError::new(Code::StalePlan));
         }
         let plan = self.view_plan(&record, overlay)?;
 
-        let manifest = match view::prepare(&plan) {
+        #[cfg_attr(not(target_os = "linux"), allow(unused_mut))]
+        let mut manifest = match view::prepare(&plan) {
             Ok(manifest) => manifest,
             Err(error) => {
                 // No spawn was attempted; the launch is retryable and the
@@ -373,6 +378,33 @@ impl Workspace {
                 return Err(view_error(error));
             }
         };
+        if let Err(error) = crate::re_engine::apply_binary_patches(
+            &mut self.journal,
+            &record.game_root,
+            BinaryPatchScope::Launch,
+            id,
+            &binary_patches,
+        ) {
+            let _ = view::remove_view(&plan.view_root);
+            self.views.mark_failed(id).map_err(deploy_error)?;
+            return Err(error);
+        }
+        #[cfg(target_os = "linux")]
+        if let Err(error) = crate::re_engine::apply_binary_patches_to_view(
+            &plan.view_root.join("root"),
+            &binary_patches,
+            &mut manifest,
+        ) {
+            let _ = crate::re_engine::restore_binary_patches(
+                &mut self.journal,
+                &record.game_root,
+                BinaryPatchScope::Launch,
+                id,
+            );
+            let _ = view::remove_view(&plan.view_root);
+            self.views.mark_failed(id).map_err(deploy_error)?;
+            return Err(error);
+        }
         let stored: Vec<marduk_storage::private_views::ManifestEntry> =
             manifest.iter().map(stored_manifest_entry).collect();
         self.views
@@ -389,6 +421,12 @@ impl Workspace {
             Err(error) => {
                 // The route refused before the child existed: the record is
                 // terminal and is never replayed as a plain launch.
+                let _ = crate::re_engine::restore_binary_patches(
+                    &mut self.journal,
+                    &record.game_root,
+                    BinaryPatchScope::Launch,
+                    id,
+                );
                 self.views.mark_spawn_refused(id).map_err(deploy_error)?;
                 return Err(error);
             }
@@ -440,6 +478,12 @@ impl Workspace {
             // A refused spawn left no participating child. A previewed launch
             // never spawned.
             SpawnState::Failed | SpawnState::Previewed => {
+                crate::re_engine::restore_binary_patches(
+                    &mut self.journal,
+                    &record.game_root,
+                    BinaryPatchScope::Launch,
+                    id,
+                )?;
                 if let Err(error) = view::remove_view(&view_root) {
                     self.views
                         .mark_blocked(id, cleanup_reason(error))
@@ -447,6 +491,7 @@ impl Workspace {
                     return Ok(record_dto(&self.record(id)?));
                 }
                 self.views.mark_complete(id).map_err(deploy_error)?;
+                self.cleanup_launch_transforms(record.installation_id, record.profile_id);
             }
             SpawnState::Spawning => {
                 // `reconcile` preserves uncertainty as blocked; never delete it.
@@ -490,6 +535,12 @@ impl Workspace {
                         }
                     }
                 }
+                crate::re_engine::restore_binary_patches(
+                    &mut self.journal,
+                    &record.game_root,
+                    BinaryPatchScope::Launch,
+                    id,
+                )?;
                 if let Err(error) = view::remove_view(&view_root) {
                     self.views
                         .mark_blocked(id, cleanup_reason(error))
@@ -497,6 +548,7 @@ impl Workspace {
                     return Ok(record_dto(&self.record(id)?));
                 }
                 self.views.mark_complete(id).map_err(deploy_error)?;
+                self.cleanup_launch_transforms(record.installation_id, record.profile_id);
             }
         }
         Ok(record_dto(&self.record(id)?))
@@ -518,6 +570,7 @@ impl Workspace {
         }
         self.views.mark_failed(id).map_err(deploy_error)?;
         self.views.mark_complete(id).map_err(deploy_error)?;
+        self.cleanup_launch_transforms(record.installation_id, record.profile_id);
         Ok(LaunchDiscard {
             launch_id: record.id.to_string(),
             discarded: true,
@@ -549,7 +602,21 @@ impl Workspace {
         {
             if record.spawn_state == SpawnState::Spawning {
                 self.views.mark_uncertain(record.id).map_err(deploy_error)?;
+                let _ = crate::re_engine::restore_binary_patches(
+                    &mut self.journal,
+                    &record.game_root,
+                    BinaryPatchScope::Launch,
+                    record.id,
+                );
                 return self.record(record.id);
+            }
+            if record.spawn_state == SpawnState::Failed {
+                let _ = crate::re_engine::restore_binary_patches(
+                    &mut self.journal,
+                    &record.game_root,
+                    BinaryPatchScope::Launch,
+                    record.id,
+                );
             }
             return Ok(record.clone());
         }
@@ -587,7 +654,28 @@ impl Workspace {
         self.views
             .record_reconcile(record.id, LaunchState::Exited, observed, cleanup, reason)
             .map_err(deploy_error)?;
+        if participants == Participants::Empty {
+            let _ = crate::re_engine::restore_binary_patches(
+                &mut self.journal,
+                &record.game_root,
+                BinaryPatchScope::Launch,
+                record.id,
+            );
+        }
         self.record(record.id)
+    }
+
+    fn cleanup_launch_transforms(&mut self, installation_id: u64, profile_id: u64) {
+        let unresolved = self
+            .views
+            .unresolved_launches(installation_id)
+            .unwrap_or_default();
+        if unresolved.is_empty() {
+            crate::re_engine::cleanup_profile_transforms(
+                &self.app_data,
+                ProfileId::new(profile_id),
+            );
+        }
     }
 
     fn view_plan(
@@ -595,6 +683,17 @@ impl Workspace {
         record: &PrivateViewRecord,
         overlay: Vec<view::OverlayFile>,
     ) -> Result<view::ViewPlan, WireError> {
+        #[cfg(target_os = "linux")]
+        let wine_dll_overrides = {
+            let title = self.game(&record.game_key)?;
+            title
+                .behaviour()
+                .capabilities(&title.socket_meta(), &mut |_| "")
+                .wine_dll_overrides
+                .iter()
+                .map(|&(dll, mode)| (dll.to_owned(), mode.to_owned()))
+                .collect()
+        };
         Ok(view::ViewPlan {
             game_root: record.game_root.clone(),
             data_name: view_data_name(record)?.to_owned(),
@@ -617,6 +716,8 @@ impl Workspace {
                 })
                 .collect(),
             overlay,
+            #[cfg(target_os = "linux")]
+            wine_dll_overrides,
         })
     }
 
@@ -632,11 +733,26 @@ impl Workspace {
         profile: ProfileId,
         revision: ProfileRevision,
         installation: &InstallationBinding,
-    ) -> Result<(Vec<view::OverlayFile>, Vec<LaunchBinding>), WireError> {
-        let (named, _, resolved) = self.resolve_profile_files(profile)?;
+        selected: &SelectedInstallation,
+        title: &Title,
+    ) -> Result<(Vec<view::OverlayFile>, Vec<LaunchBinding>, Vec<BinaryPatch>), WireError> {
+        let (named, _, mut resolved) = self.resolve_profile_files(profile)?;
         if named.snapshot.revision != revision {
             return Err(WireError::new(Code::StalePlan));
         }
+        let behaviour_plan = crate::re_engine::plan_behaviour_for_resolved(
+            &self.app_data,
+            selected,
+            title,
+            &resolved,
+            true,
+        )?;
+        let transformed = crate::re_engine::apply_overrides_and_stage_transforms(
+            &self.app_data,
+            profile,
+            &mut resolved,
+            &behaviour_plan,
+        )?;
         let (targets, routes) = library_routes(&resolved);
         marduk_core::deployment::launch_preview(&targets, &routes, |target| {
             inspect_installation_target(installation, target)
@@ -660,9 +776,18 @@ impl Workspace {
             let winner = entry
                 .winner()
                 .ok_or_else(|| WireError::new(Code::StalePlan))?;
-            let source = payload_path(&self.app_data, winner.mod_id.get(), &winner.input.relative);
-            let live = live_library_fingerprint(&source)?;
             let relative = entry.target.relative.as_str().to_owned();
+            let source = if transformed.contains(&(entry.target.root.as_str(), relative.clone())) {
+                crate::re_engine::transformed_source_path(
+                    &self.app_data,
+                    profile,
+                    winner.mod_id.get(),
+                    &winner.input.relative,
+                )?
+            } else {
+                payload_path(&self.app_data, winner.mod_id.get(), &winner.input.relative)
+            };
+            let live = live_library_fingerprint(&source)?;
             overlay.push(view::OverlayFile {
                 root: overlay_root,
                 source,
@@ -678,7 +803,7 @@ impl Workspace {
                 sha256: live.sha256,
             });
         }
-        Ok((overlay, binding))
+        Ok((overlay, binding, behaviour_plan.binary_patches))
     }
 
     /// The verified settings roles for a synthetic or registered installation.

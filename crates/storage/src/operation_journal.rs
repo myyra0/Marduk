@@ -175,6 +175,30 @@ pub struct ConfigWriteRecord {
     pub state: ConfigWriteState,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BinaryPatchScope {
+    Deploy,
+    Launch,
+}
+
+impl BinaryPatchScope {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Deploy => "deploy",
+            Self::Launch => "launch",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BinaryPatchRecord {
+    pub pak_rel: String,
+    pub expected_sha256: [u8; 32],
+    pub offset: u64,
+    pub original: Vec<u8>,
+    pub replacement: Vec<u8>,
+}
+
 /// Game key used by the path-only selection shape. A scanned registration
 /// passes its verified key through the metadata call instead.
 const DEFAULT_GAME_KEY: &str = "skyrim_se";
@@ -1481,6 +1505,176 @@ impl OperationJournal {
             Ok(ProfileId::new(value))
         })
         .transpose()
+    }
+
+    /// Persist a batch of binary patches for a deploy operation or private launch.
+    pub fn record_binary_patches(
+        &mut self,
+        scope: BinaryPatchScope,
+        scope_id: u64,
+        patches: &[BinaryPatchRecord],
+    ) -> Result<(), DeployError> {
+        if patches.is_empty() {
+            return Ok(());
+        }
+        let _guard = self.lock()?;
+        let transaction = self.immediate()?;
+        let scope_kind = scope.as_str();
+        let scope_id = sql_id(scope_id)?;
+        for patch in patches {
+            transaction
+                .execute(
+                    "INSERT INTO binary_patches \
+                     (scope_kind, scope_id, pak_rel, expected_sha256, offset, original, replacement) \
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7) \
+                     ON CONFLICT (scope_kind, scope_id, pak_rel, offset) DO UPDATE SET \
+                         expected_sha256 = excluded.expected_sha256, \
+                         original = excluded.original, \
+                         replacement = excluded.replacement",
+                    params![
+                        scope_kind,
+                        scope_id,
+                        patch.pak_rel,
+                        patch.expected_sha256.as_slice(),
+                        sql_nonnegative(patch.offset)?,
+                        patch.original.as_slice(),
+                        patch.replacement.as_slice(),
+                    ],
+                )
+                .map_err(|_| DeployError::Io)?;
+        }
+        transaction.commit().map_err(|_| DeployError::Io)
+    }
+
+    /// Read all recorded binary patches for a scope in insertion order.
+    pub fn binary_patches_for(
+        &mut self,
+        scope: BinaryPatchScope,
+        scope_id: u64,
+    ) -> Result<Vec<BinaryPatchRecord>, DeployError> {
+        let read = self.connection.transaction().map_err(|_| DeployError::Io)?;
+        let mut statement = read
+            .prepare(
+                "SELECT pak_rel, expected_sha256, offset, original, replacement \
+                 FROM binary_patches WHERE scope_kind = ?1 AND scope_id = ?2 ORDER BY id",
+            )
+            .map_err(|_| DeployError::Io)?;
+        let rows = statement
+            .query_map(params![scope.as_str(), sql_id(scope_id)?], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, Vec<u8>>(1)?,
+                    row.get::<_, i64>(2)?,
+                    row.get::<_, Vec<u8>>(3)?,
+                    row.get::<_, Vec<u8>>(4)?,
+                ))
+            })
+            .map_err(|_| DeployError::Io)?;
+        let mut patches = Vec::new();
+        for row in rows {
+            let (pak_rel, sha_blob, offset, original, replacement) =
+                row.map_err(|_| DeployError::Io)?;
+            patches.push(BinaryPatchRecord {
+                pak_rel,
+                expected_sha256: sha(&sha_blob)?,
+                offset: nonnegative(offset)?,
+                original,
+                replacement,
+            });
+        }
+        drop(statement);
+        read.commit().map_err(|_| DeployError::Io)?;
+        Ok(patches)
+    }
+
+    /// Delete all recorded binary patches for a scope once restored or rolled back.
+    pub fn clear_binary_patches(
+        &mut self,
+        scope: BinaryPatchScope,
+        scope_id: u64,
+    ) -> Result<(), DeployError> {
+        let _guard = self.lock()?;
+        let transaction = self.immediate()?;
+        transaction
+            .execute(
+                "DELETE FROM binary_patches WHERE scope_kind = ?1 AND scope_id = ?2",
+                params![scope.as_str(), sql_id(scope_id)?],
+            )
+            .map_err(|_| DeployError::Io)?;
+        transaction.commit().map_err(|_| DeployError::Io)
+    }
+
+    /// The deploy operation that produced an operation's plan (the operation
+    /// itself for `Deploy`, or the generation's `deploy_op` for `Restore`).
+    pub fn operation_deploy_op(
+        &mut self,
+        op: OperationId,
+    ) -> Result<Option<OperationId>, DeployError> {
+        let read = self.connection.transaction().map_err(|_| DeployError::Io)?;
+        let Some(row) = load_operation(&read, op)? else {
+            return Ok(None);
+        };
+        let deploy_op = match row.kind {
+            OperationKind::Deploy => Some(op),
+            OperationKind::Restore => {
+                let Some(generation) = row.from_generation else {
+                    return Ok(None);
+                };
+                let deploy_id: Option<i64> = read
+                    .query_row(
+                        "SELECT deploy_op FROM generations WHERE id = ?1",
+                        [generation],
+                        |row| row.get(0),
+                    )
+                    .optional()
+                    .map_err(|_| DeployError::Io)?;
+                deploy_id
+                    .map(|id| row_id(id).and_then(OperationId::try_from_u64))
+                    .transpose()?
+            }
+        };
+        read.commit().map_err(|_| DeployError::Io)?;
+        Ok(deploy_op)
+    }
+
+    /// The profile whose plan produced an operation (`Deploy` or `Restore`).
+    pub fn operation_profile(&mut self, op: OperationId) -> Result<Option<ProfileId>, DeployError> {
+        let read = self.connection.transaction().map_err(|_| DeployError::Io)?;
+        let Some(row) = load_operation(&read, op)? else {
+            return Ok(None);
+        };
+        let plan_id = match row.kind {
+            OperationKind::Deploy => row.plan_id,
+            OperationKind::Restore => {
+                let Some(generation) = row.from_generation else {
+                    return Ok(None);
+                };
+                read.query_row(
+                    "SELECT o.plan_id FROM generations g JOIN operations o ON o.id = g.deploy_op \
+                     WHERE g.id = ?1",
+                    [generation],
+                    |row| row.get::<_, Option<i64>>(0),
+                )
+                .optional()
+                .map_err(|_| DeployError::Io)?
+                .flatten()
+            }
+        };
+        let Some(plan_id) = plan_id else {
+            return Ok(None);
+        };
+        let profile: Option<i64> = read
+            .query_row(
+                "SELECT profile_id FROM deployment_plans WHERE id = ?1",
+                [plan_id],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|_| DeployError::Io)?;
+        read.commit().map_err(|_| DeployError::Io)?;
+        profile
+            .map(|value| Ok(ProfileId::new(nonnegative(value)?)))
+            .transpose()
     }
 }
 

@@ -32,6 +32,7 @@ mod outputs;
 mod previews;
 mod profiles;
 mod proof;
+mod re_engine;
 mod requests;
 mod saves;
 mod selected_definitions;
