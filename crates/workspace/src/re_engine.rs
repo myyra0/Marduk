@@ -24,9 +24,7 @@ use marduk_games::features::re_engine::ends_with_ascii;
 use marduk_games::features::re_engine::pak::{PAK_HEADER_SIZE, parse_pak_header};
 use marduk_platform::InstallationBinding;
 use marduk_storage::operation_journal::SelectedInstallation;
-use marduk_storage::operation_journal::{
-    BinaryPatchRecord, BinaryPatchScope, DeployedFileWriteRecord, OperationJournal,
-};
+use marduk_storage::operation_journal::{BinaryPatchRecord, BinaryPatchScope, OperationJournal};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -130,18 +128,9 @@ fn resolve_file_write_target<'a>(
     binding: &'a InstallationBinding,
     role: RootRole,
     relative: &RelativePath,
-    create_parents: bool,
 ) -> Result<marduk_platform::ResolvedTarget<'a>, RootError> {
     match role {
-        RootRole::Data => {
-            #[cfg(target_os = "linux")]
-            if create_parents {
-                return marduk_platform::resolve_or_create_parent(binding, relative);
-            }
-            #[cfg(not(target_os = "linux"))]
-            let _ = create_parents;
-            marduk_platform::resolve_existing_parent(binding, relative)
-        }
+        RootRole::Data => marduk_platform::resolve_existing_parent(binding, relative),
         RootRole::GameRoot => marduk_platform::resolve_game_parent(binding, relative),
         RootRole::PluginSettings | RootRole::GameIni | RootRole::UserData => {
             Err(RootError::UnsupportedTarget(
@@ -171,92 +160,12 @@ fn write_atomic_target(dest: &Path, bytes: &[u8]) -> Result<(), WireError> {
         let _ = fs::remove_file(&tmp);
         return Err(WireError::new(Code::Io));
     }
-    let _ = marduk_platform::effects::sync_directory(parent);
-    Ok(())
+    marduk_platform::effects::sync_directory(parent).map_err(root_error)
 }
 
-/// Verify all behaviour `file_writes` targets are writable regular/absent leaves
-/// (not symlinks or directories) before committing the deployment.
-pub(crate) fn verify_file_writes_ready(
-    binding: &InstallationBinding,
-    writes: &[FileWrite],
-) -> Result<(), WireError> {
-    for write in writes {
-        match resolve_file_write_target(binding, write.root, &write.path, false) {
-            Ok(resolved) => match marduk_platform::observe_target(&resolved).map_err(root_error)? {
-                TargetObservation::Absent | TargetObservation::Regular { .. } => {}
-                TargetObservation::Unsupported { .. } => {
-                    return Err(WireError::new(Code::RecoveryConflict));
-                }
-            },
-            Err(RootError::MissingParent) if write.root == RootRole::Data => {}
-            Err(err) => return Err(root_error(err)),
-        }
-    }
-    Ok(())
-}
-
-/// Record and apply behaviour-generated `Data`/`GameRoot` file writes under `deploy_op`.
-pub(crate) fn apply_deployed_file_writes(
-    journal: &mut OperationJournal,
-    binding: &InstallationBinding,
-    deploy_op: OperationId,
-    writes: &[FileWrite],
-) -> Result<(), WireError> {
-    if writes.is_empty() {
-        return Ok(());
-    }
-    let mut records = Vec::with_capacity(writes.len());
-    let mut targets = Vec::with_capacity(writes.len());
-    for write in writes {
-        let resolved = resolve_file_write_target(binding, write.root, &write.path, true)
-            .map_err(root_error)?;
-        let target_path = resolved.public_path();
-        let original_bytes = match marduk_platform::observe_target(&resolved).map_err(root_error)? {
-            TargetObservation::Absent => None,
-            TargetObservation::Regular { .. } => {
-                Some(fs::read(&target_path).map_err(|_| WireError::new(Code::Io))?)
-            }
-            TargetObservation::Unsupported { .. } => {
-                return Err(WireError::new(Code::RecoveryConflict));
-            }
-        };
-        let written_sha256: [u8; 32] = Sha256::digest(&write.bytes).into();
-        records.push(DeployedFileWriteRecord {
-            role: write.root,
-            path: write.path.as_str().to_owned(),
-            original_bytes,
-            written_sha256,
-        });
-        targets.push((target_path, write.bytes.as_slice()));
-    }
-    journal
-        .record_deployed_file_writes(deploy_op, &records)
-        .map_err(deploy_error)?;
-
-    let mut applied = 0usize;
-    for (target_path, bytes) in &targets {
-        if let Err(err) = write_atomic_target(target_path, bytes) {
-            for idx in (0..applied).rev() {
-                match &records[idx].original_bytes {
-                    Some(orig) => {
-                        let _ = write_atomic_target(&targets[idx].0, orig);
-                    }
-                    None => {
-                        let _ = fs::remove_file(&targets[idx].0);
-                    }
-                }
-            }
-            let _ = journal.clear_deployed_file_writes(deploy_op);
-            return Err(err);
-        }
-        applied += 1;
-    }
-    Ok(())
-}
-
-/// Restore or remove all recorded `deployed_file_writes` for `deploy_op`.
-pub(crate) fn restore_deployed_file_writes(
+/// Pre-v22 records lack a sealed displacement step. Refuse an edit on that
+/// compatibility path rather than overwriting it without an owned receipt.
+pub(crate) fn restore_previous_file_writes(
     journal: &mut OperationJournal,
     binding: &InstallationBinding,
     deploy_op: OperationId,
@@ -267,37 +176,42 @@ pub(crate) fn restore_deployed_file_writes(
     if records.is_empty() {
         return Ok(());
     }
-    let data_root = binding.data_path();
+    let mut restore = Vec::new();
     for record in records.iter().rev() {
         let rel =
             RelativePath::parse(&record.path).map_err(|_| WireError::new(Code::InvalidPath))?;
-        let target_path = match resolve_file_write_target(binding, record.role, &rel, false) {
-            Ok(resolved) => resolved.public_path(),
+        let target = match resolve_file_write_target(binding, record.role, &rel) {
+            Ok(resolved) => resolved,
             Err(RootError::MissingParent) if record.original_bytes.is_none() => continue,
             Err(err) => return Err(root_error(err)),
         };
-        match &record.original_bytes {
+        match marduk_platform::observe_target(&target).map_err(root_error)? {
+            TargetObservation::Absent if record.original_bytes.is_none() => continue,
+            TargetObservation::Regular { fingerprint } => {
+                if record.original_bytes.as_ref().is_some_and(|bytes| {
+                    <[u8; 32]>::from(Sha256::digest(bytes)) == fingerprint.sha256
+                }) {
+                    continue;
+                }
+                if fingerprint.sha256 != record.written_sha256 {
+                    return Err(WireError::new(Code::RecoveryConflict));
+                }
+            }
+            _ => return Err(WireError::new(Code::RecoveryConflict)),
+        }
+        restore.push((target.public_path(), &record.original_bytes));
+    }
+    for (target, original) in restore {
+        match original {
             Some(orig) => {
-                write_atomic_target(&target_path, orig)?;
+                write_atomic_target(&target, orig)?;
             }
             None => {
-                match fs::remove_file(&target_path) {
-                    Ok(()) => {}
-                    Err(err) if err.kind() == io::ErrorKind::NotFound => {}
-                    Err(_) => return Err(WireError::new(Code::Io)),
-                }
-                if record.role == RootRole::Data {
-                    let mut dir = target_path.parent();
-                    while let Some(current) = dir {
-                        if current == data_root {
-                            break;
-                        }
-                        if fs::remove_dir(current).is_err() {
-                            break;
-                        }
-                        dir = current.parent();
-                    }
-                }
+                fs::remove_file(&target).map_err(|_| WireError::new(Code::Io))?;
+                marduk_platform::effects::sync_directory(
+                    target.parent().ok_or_else(|| WireError::new(Code::Io))?,
+                )
+                .map_err(root_error)?;
             }
         }
     }

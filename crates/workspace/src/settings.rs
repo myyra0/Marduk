@@ -40,6 +40,7 @@ struct SettingsSources {
     ccc: Option<Vec<u8>>,
     ini: Vec<(&'static str, Option<Vec<u8>>)>,
     live_invalidation_ini: Option<Vec<u8>>,
+    live_custom_ini: Option<Vec<u8>>,
     managed_archives: Option<Vec<u8>>,
 }
 
@@ -681,23 +682,24 @@ impl Workspace {
             ini.push((*name, bytes));
         }
         let policy = bethesda::title_policy(title);
-        let live_invalidation_ini =
-            match (policy.and_then(|p| p.invalidation_ini), ini_dir.as_deref()) {
-                (Some(inv_name), Some(dir))
-                    if ini
-                        .iter()
-                        .find(|(name, _)| *name == inv_name)
-                        .and_then(|(_, bytes)| bytes.as_ref())
-                        .is_none() =>
-                {
-                    match resolve_component(dir, inv_name) {
-                        Ok(path) => read_optional_file(&path)
-                            .map_err(|error| io_error("read live settings file", &error))?,
-                        Err(()) => None,
-                    }
-                }
-                _ => None,
+        let live_ini_fallback = |name: Option<&str>| -> Result<Option<Vec<u8>>, WireError> {
+            let (Some(name), Some(dir)) = (name, ini_dir.as_deref()) else {
+                return Ok(None);
             };
+            if ini
+                .iter()
+                .any(|(key, bytes)| *key == name && bytes.is_some())
+            {
+                return Ok(None);
+            }
+            match resolve_component(dir, name) {
+                Ok(path) => read_optional_file(&path)
+                    .map_err(|error| io_error("read live settings file", &error)),
+                Err(()) => Ok(None),
+            }
+        };
+        let live_invalidation_ini = live_ini_fallback(policy.and_then(|p| p.invalidation_ini))?;
+        let live_custom_ini = live_ini_fallback(policy.and_then(|p| p.custom_ini_fix_name()))?;
         let managed_archives = if policy.is_some_and(|p| p.archive_sync_extension().is_some()) {
             read_optional_file(&directory.join(MANAGED_ARCHIVES_FILE))
                 .map_err(|error| io_error("read managed archive history", &error))?
@@ -709,6 +711,7 @@ impl Workspace {
             ccc,
             ini,
             live_invalidation_ini,
+            live_custom_ini,
             managed_archives,
         })
     }
@@ -812,6 +815,14 @@ impl Workspace {
 
         let mut ini_outputs: Vec<(&'static str, Vec<u8>)> = Vec::new();
         let mut custom_override: Option<(&'static str, Vec<u8>)> = None;
+        let custom_base = policy.and_then(|policy| {
+            let custom = policy.custom_ini_fix_name()?;
+            sources
+                .ini
+                .iter()
+                .find_map(|(name, bytes)| (*name == custom).then_some(bytes.as_deref()).flatten())
+                .or(sources.live_custom_ini.as_deref())
+        });
         for (name, bytes) in &sources.ini {
             if let Some(policy) = policy
                 && policy.invalidation_ini == Some(*name)
@@ -820,13 +831,14 @@ impl Workspace {
                     .as_deref()
                     .or(sources.live_invalidation_ini.as_deref())
                     .unwrap_or(&[]);
-                if let Some(edit) = bethesda::plan_bethesda_settings_ini(
+                if let Some(edit) = bethesda::plan_bethesda_settings_ini_with_custom(
                     &policy,
                     name,
                     base,
                     &mod_archive_refs,
                     &prev_refs,
                     fix_installed,
+                    custom_base.unwrap_or_default(),
                 )
                 .map_err(plugin_error)?
                 {
@@ -842,14 +854,8 @@ impl Workspace {
             }
         }
         if let Some((custom_name, custom_bytes)) = custom_override {
-            if let Some(existing) = ini_outputs
-                .iter_mut()
-                .find(|(name, _)| name.eq_ignore_ascii_case(custom_name))
-            {
-                existing.1 = custom_bytes;
-            } else {
-                ini_outputs.push((custom_name, custom_bytes));
-            }
+            ini_outputs.retain(|(name, _)| !name.eq_ignore_ascii_case(custom_name));
+            ini_outputs.push((custom_name, custom_bytes));
         }
         for (name, bytes) in ini_outputs {
             files.push(settings_file(RootRole::GameIni, name, bytes));
@@ -1339,27 +1345,79 @@ impl Workspace {
         out
     }
 
-    pub(crate) fn effective_plugin_names(
+    pub(crate) fn reviewed_plugin_timestamps(
         &mut self,
         selected: &SelectedInstallation,
         title: &Title,
-        profile: ProfileId,
-    ) -> Result<Vec<String>, WireError> {
-        let (named, inputs, resolved) = self.resolve_profile_files(profile)?;
+        snapshot: &ProfileSnapshot,
+        inputs: &ResolvedInputs,
+        resolved: &ResolvedFiles,
+        binding: &marduk_platform::InstallationBinding,
+    ) -> Result<Vec<(RelativePath, u64)>, WireError> {
+        if !matches!(
+            title.plugins(),
+            marduk_games::PluginCapability::PluginsTxt(lane)
+                if lane.order() == bethesda::OrderSource::Timestamps
+        ) {
+            return Ok(Vec::new());
+        }
         let loadorder_bytes = self
             .catalog
-            .read_loadorder(profile.get())
+            .read_loadorder(snapshot.id.get())
             .map_err(import_error)?;
         let loadorder = plugins_txt::parse_loadorder(&loadorder_bytes).map_err(plugin_error)?;
-        let ccc = self.read_ccc_for_title(&selected, title, None)?;
+        let ccc = self.read_ccc_for_title(selected, title, None)?;
         let implicit = implicit_for_title(title, ccc.as_deref().unwrap_or(&[]))?;
-        let managed = self.managed_plugins(title, &named.snapshot, &inputs, &resolved)?;
-        Ok(
-            plugins_txt::effective_plugins(&loadorder, &managed, &implicit)
-                .into_iter()
-                .map(|row| row.name)
-                .collect(),
-        )
+        let managed = self.managed_plugins(title, snapshot, inputs, resolved)?;
+        let mut order = Vec::new();
+        let mut seen = BTreeSet::new();
+        for row in plugins_txt::effective_plugins(&loadorder, &managed, &implicit) {
+            let relative =
+                RelativePath::parse(&row.name).map_err(|_| WireError::new(Code::InvalidPath))?;
+            if relative.as_str().contains('/') || !seen.insert(row.name.to_ascii_lowercase()) {
+                continue;
+            }
+            let (relative, path) = if let Some(entry) = resolved.entries.iter().find(|entry| {
+                entry.target.root == RootRole::Data && entry.target.relative == relative
+            }) {
+                let winner = entry
+                    .winner()
+                    .ok_or_else(|| WireError::new(Code::StalePlan))?;
+                (
+                    entry.target.relative.clone(),
+                    self.mod_plugin_path(winner.mod_id, &winner.input.relative)?,
+                )
+            } else {
+                let target = marduk_platform::resolve_existing_parent(binding, &relative)
+                    .map_err(root_error)?;
+                let path = target.public_path();
+                (relative, path)
+            };
+            match fs::symlink_metadata(&path) {
+                Ok(metadata) if metadata.is_file() => order.push((
+                    relative,
+                    metadata
+                        .modified()
+                        .map_err(|error| io_error("read a plugin timestamp", &error))?,
+                )),
+                Ok(_) => return Err(WireError::new(Code::UnsupportedTarget)),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => return Err(io_error("read a plugin timestamp", &error)),
+            }
+        }
+        if order.windows(2).all(|pair| pair[0].1 < pair[1].1) {
+            return Ok(Vec::new());
+        }
+        let base = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_err(|_| WireError::new(Code::Io))?
+            .as_secs()
+            .saturating_sub(order.len() as u64);
+        Ok(order
+            .into_iter()
+            .enumerate()
+            .map(|(index, (path, _))| (path, base + index as u64))
+            .collect())
     }
 }
 
@@ -1533,6 +1591,9 @@ fn settings_seal(
         hash_optional(&mut digest, bytes.as_deref());
     }
     hash_optional(&mut digest, sources.live_invalidation_ini.as_deref());
+    if let Some(custom) = &sources.live_custom_ini {
+        hash_optional(&mut digest, Some(custom));
+    }
     hash_optional(&mut digest, sources.managed_archives.as_deref());
     hash_optional(&mut digest, inventory.as_ref().map(|b| b.as_slice()));
     digest.finalize().into()

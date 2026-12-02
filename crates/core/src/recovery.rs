@@ -928,9 +928,7 @@ fn recover_deploy<J: Journal, P: crate::deployment::DeploymentInputs>(
                         return Err(observation_error(&evidence.target));
                     }
                     check_post(port, forward, &evidence)?;
-                    if forward.mode == crate::deployment::DeploymentMode::Copy
-                        && forward.spec.target.target.root == crate::targets::RootRole::UserData
-                    {
+                    if matches!(forward.spec.output, StepOutput::Settings(_)) {
                         port.mark_generated(forward.op, forward.ordinal, StepDirection::Undo);
                     }
                     let undo = prepare_undo(

@@ -527,7 +527,9 @@ impl NativeEffects {
             (step.op.get(), step.ordinal, step.direction),
             step.spec.target.target.root,
         );
-        if matches!(step.spec.output, StepOutput::Settings(_)) {
+        if matches!(step.spec.output, StepOutput::Settings(_))
+            || (self.hardlink() && step.mode == DeploymentMode::Copy)
+        {
             self.bytes.insert((
                 step.op.get(),
                 step.ordinal,
@@ -657,6 +659,7 @@ impl NativeEffects {
         path: &Path,
         bytes: &[u8],
         digest: &marduk_core::deployment::SettingsDigest,
+        read_only: bool,
     ) -> Result<Fingerprint, DeployError> {
         let mut file = fs::OpenOptions::new()
             .write(true)
@@ -669,7 +672,16 @@ impl NativeEffects {
                     DeployError::Io
                 }
             })?;
-        if file.write_all(bytes).is_err() || file.flush().is_err() || file.sync_all().is_err() {
+        let written = (|| {
+            file.write_all(bytes)?;
+            if read_only {
+                let mut permissions = file.metadata()?.permissions();
+                permissions.set_readonly(true);
+                file.set_permissions(permissions)?;
+            }
+            file.sync_all()
+        })();
+        if written.is_err() {
             drop(file);
             let _ = fs::remove_file(path);
             return Err(DeployError::Io);
@@ -2065,15 +2077,14 @@ impl NativeEffects {
 
     fn sync_effect(&mut self, step: &PreparedStep) -> Result<(), RootError> {
         let role = step.spec.target.target.root;
-        if role.is_settings() || self.is_bytes(step.op.get(), step.ordinal, step.direction) {
-            if let Some(directory) =
-                self.settings_op_dir(role, step.op.get(), step.ordinal, step.direction)
-            {
-                let _ = effects::sync_directory(&directory);
-                if let Some(base) = directory.parent().and_then(Path::parent) {
-                    let _ = effects::sync_directory(base);
-                }
-            }
+        if role.is_settings()
+            || (role == RootRole::UserData
+                && self.is_bytes(step.op.get(), step.ordinal, step.direction))
+        {
+            let directory = self
+                .settings_op_dir(role, step.op.get(), step.ordinal, step.direction)
+                .ok_or(RootError::TargetUnavailable)?;
+            effects::sync_directory(&directory)?;
             let root = self
                 .settings_root(role)
                 .ok_or(RootError::TargetUnavailable)?;
@@ -2098,50 +2109,14 @@ impl NativeEffects {
         )?;
         Ok(())
     }
-}
-
-impl CopyEffects for NativeEffects {
-    fn observe(&mut self, target: &BoundTarget) -> Observation {
-        self.observe_bound(target)
-    }
-
-    fn observe_step(&mut self, step: &PreparedStep) -> Observation {
-        self.observe_step_into(step)
-    }
-
-    fn reclaim_working_link(&mut self, step: &PreparedStep) {
-        if step.mode != DeploymentMode::LinuxHardlink {
-            return;
-        }
-        // A Source step's sealed object is the approved library file; never
-        // unlink it. Only an undo stage copied from a vanilla original is ours
-        // to reclaim after the operation is final.
-        if matches!(step.spec.output, StepOutput::Source(_)) {
-            return;
-        }
-        let Some((at, fingerprint)) = &step.staged else {
-            return;
-        };
-        let stage_path = self.stage_path(*at);
-        // Unlink only the step's own recorded working inode. A stage that no
-        // longer names it is left in place for recovery to report.
-        if !linked_alias(&stage_path, &fingerprint.identity) {
-            return;
-        }
-        if fs::remove_file(&stage_path).is_ok() {
-            if let Some(directory) = stage_path.parent() {
-                let _ = effects::sync_directory(directory);
-            }
-        }
-    }
-
-    fn prepare(
+    fn prepare_inner(
         &mut self,
         op: OperationId,
         ordinal: u32,
         direction: StepDirection,
         intent: &StepSpec,
         settings_bytes: Option<&[u8]>,
+        deploy: Option<&marduk_core::deployment::FileIntent>,
     ) -> Result<PreparedStep, DeployError> {
         let role = intent.target.target.root;
         self.roles.insert((op.get(), ordinal, direction), role);
@@ -2155,7 +2130,8 @@ impl CopyEffects for NativeEffects {
                 .insert((op.get(), ordinal, direction == StepDirection::Undo));
         }
         let settings = role.is_settings() || bytes;
-        let (directory_path, directory) = if settings {
+        let adjacent = role.is_settings() || (role == RootRole::UserData && bytes);
+        let (directory_path, directory) = if adjacent {
             self.ensure_settings_operation_dir(role, op.get(), ordinal, direction)?
         } else {
             self.bind_operation_directory(op.get(), ordinal, direction)?
@@ -2263,12 +2239,37 @@ impl CopyEffects for NativeEffects {
         let staged = match &intent.output {
             StepOutput::Absent => None,
             StepOutput::Settings(digest) => {
-                if !bytes {
-                    return Err(DeployError::UnsupportedTarget);
-                }
-                let bytes = settings_bytes.ok_or(DeployError::UnsupportedTarget)?;
+                use marduk_core::deployment::{IntentPayload, StageMetadata};
                 let stage_path = self.stage_path(StageRef::from_record(op, ordinal, direction));
-                let fingerprint = self.write_settings_stage(&stage_path, bytes, digest)?;
+                let fingerprint = if let Some(IntentPayload::Timestamped {
+                    source,
+                    unix_seconds,
+                }) = deploy.map(|intent| &intent.payload)
+                {
+                    let (source, metadata) = if let Some(source) = source {
+                        (self.source_path(source.mod_id, &source.path)?, None)
+                    } else {
+                        let PreState::Regular(original) = &spec.original.observation else {
+                            return Err(DeployError::StalePlan);
+                        };
+                        let backup = spec.original.backup.ok_or(DeployError::RecoveryConflict)?;
+                        (self.backup_path(backup), Some(&original.metadata))
+                    };
+                    self.ensure_copy(&source, &stage_path, digest.len, digest.sha256, metadata)?;
+                    let file = File::open(&stage_path).map_err(|_| DeployError::Io)?;
+                    let mtime = std::time::UNIX_EPOCH
+                        .checked_add(Duration::from_secs(*unix_seconds))
+                        .ok_or(DeployError::UnsupportedTarget)?;
+                    file.set_modified(mtime).map_err(|_| DeployError::Io)?;
+                    file.sync_all().map_err(|_| DeployError::Io)?;
+                    drop(file);
+                    effects::fingerprint_path(&stage_path).map_err(map_root)?
+                } else {
+                    let bytes = settings_bytes.ok_or(DeployError::UnsupportedTarget)?;
+                    let locked = deploy.and_then(|intent| intent.stage_metadata())
+                        == Some(StageMetadata::ReadOnly);
+                    self.write_settings_stage(&stage_path, bytes, digest, locked)?
+                };
                 Some(canonical_fingerprint(self.mode, fingerprint))
             }
             StepOutput::Source(source) => {
@@ -2361,7 +2362,7 @@ impl CopyEffects for NativeEffects {
                 .insert((op.get(), ordinal, direction), fingerprint.clone());
         }
         // The stage and backups must be durable before the caller may publish.
-        if settings {
+        if adjacent {
             self.sync_settings_chain(&directory_path)?;
         } else {
             self.sync_directory_chain(&directory_path)
@@ -2374,6 +2375,53 @@ impl CopyEffects for NativeEffects {
             hook(direction);
         }
         Ok(prepared)
+    }
+}
+
+impl CopyEffects for NativeEffects {
+    fn observe(&mut self, target: &BoundTarget) -> Observation {
+        self.observe_bound(target)
+    }
+
+    fn observe_step(&mut self, step: &PreparedStep) -> Observation {
+        self.observe_step_into(step)
+    }
+
+    fn reclaim_working_link(&mut self, step: &PreparedStep) {
+        if step.mode != DeploymentMode::LinuxHardlink {
+            return;
+        }
+        // A Source step's sealed object is the approved library file; never
+        // unlink it. Only an undo stage copied from a vanilla original is ours
+        // to reclaim after the operation is final.
+        if matches!(step.spec.output, StepOutput::Source(_)) {
+            return;
+        }
+        let Some((at, fingerprint)) = &step.staged else {
+            return;
+        };
+        let stage_path = self.stage_path(*at);
+        // Unlink only the step's own recorded working inode. A stage that no
+        // longer names it is left in place for recovery to report.
+        if !linked_alias(&stage_path, &fingerprint.identity) {
+            return;
+        }
+        if fs::remove_file(&stage_path).is_ok() {
+            if let Some(directory) = stage_path.parent() {
+                let _ = effects::sync_directory(directory);
+            }
+        }
+    }
+
+    fn prepare(
+        &mut self,
+        op: OperationId,
+        ordinal: u32,
+        direction: StepDirection,
+        intent: &StepSpec,
+        settings_bytes: Option<&[u8]>,
+    ) -> Result<PreparedStep, DeployError> {
+        self.prepare_inner(op, ordinal, direction, intent, settings_bytes, None)
     }
 
     fn publish_new_absent(&mut self, target: &BoundTarget, staged: StageRef) -> EffectOutcome {
@@ -2580,10 +2628,7 @@ impl CopyEffects for NativeEffects {
         evidence: &Evidence,
     ) -> Option<Artifact> {
         let (at, sealed) = step.staged.as_ref()?;
-        if self.hardlink()
-            && !step.spec.target.target.root.is_settings()
-            && !step.spec.target.target.root.is_generated()
-        {
+        if step.mode == DeploymentMode::LinuxHardlink {
             // The stage is the recorded working source and stays in place. It
             // is only an obstruction when it holds another inode; an unreadable
             // slot proves nothing and an absent stage fails the post-state.
@@ -2681,6 +2726,23 @@ impl CopyEffects for NativeEffects {
 impl DeploymentInputs for NativeEffects {
     type RootGuard = WriterGuard;
     type LibraryGuard = WriterGuard;
+
+    fn prepare_deploy(
+        &mut self,
+        op: OperationId,
+        ordinal: u32,
+        spec: &StepSpec,
+        intent: &marduk_core::deployment::FileIntent,
+    ) -> Result<PreparedStep, DeployError> {
+        self.prepare_inner(
+            op,
+            ordinal,
+            StepDirection::Forward,
+            spec,
+            intent.settings_bytes(),
+            Some(intent),
+        )
+    }
 
     fn mark_generated(&mut self, op: OperationId, ordinal: u32, direction: StepDirection) {
         self.bytes

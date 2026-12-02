@@ -106,16 +106,7 @@ impl Fixture {
     }
 
     fn deploy(&mut self) -> Value {
-        let status = ok(&mut self.workspace, "status", json!({}));
-        let preview = ok(
-            &mut self.workspace,
-            "deploy_preview",
-            json!({
-                "atRevision": status["profile"]["revision"],
-                "mode": "linux_hardlink",
-                "settings": "assets_only",
-            }),
-        );
+        let preview = self.deploy_preview();
         let applied = ok(
             &mut self.workspace,
             "deploy_apply",
@@ -123,6 +114,19 @@ impl Fixture {
         );
         assert_eq!(applied["phase"], "completed");
         applied
+    }
+
+    fn deploy_preview(&mut self) -> Value {
+        let status = ok(&mut self.workspace, "status", json!({}));
+        ok(
+            &mut self.workspace,
+            "deploy_preview",
+            json!({
+                "atRevision": status["profile"]["revision"],
+                "mode": "linux_hardlink",
+                "settings": "assets_only",
+            }),
+        )
     }
 
     fn launch_args(&mut self) -> Value {
@@ -133,6 +137,96 @@ impl Fixture {
             "executable": { "kind": "game" },
         })
     }
+}
+
+#[test]
+fn obstructed_generated_profile_does_not_publish_eml_proxies() {
+    let mut fixture = Fixture::new();
+    fixture.import(
+        "EmlLoader",
+        &[
+            ("dinput8.dll", b"eml-proxy"),
+            ("mod_loader_config.ini", b"eml-config"),
+        ],
+    );
+    let plan = fixture.deploy_preview();
+    let profile = fixture.root.join("Game/marduk.me3");
+    fs::create_dir(&profile).unwrap();
+    err(
+        &mut fixture.workspace,
+        "deploy_apply",
+        json!({"planId": plan["id"]}),
+    );
+    assert!(!fixture.root.join("Game/dinput8.dll").exists());
+    assert!(ok(&mut fixture.workspace, "status", json!({}))["activeGenerationId"].is_null());
+}
+
+#[test]
+fn interrupted_me3_and_eml_publication_rolls_back_together() {
+    let mut fixture = Fixture::new();
+    fixture.import(
+        "EmlLoader",
+        &[
+            ("dinput8.dll", b"eml-proxy"),
+            ("mod_loader_config.ini", b"eml-config"),
+        ],
+    );
+    let profile = fixture.root.join("Game/marduk.me3");
+    put(&profile, b"original profile");
+    let plan = fixture.deploy_preview();
+    let request = marduk_workspace::Request::new(
+        marduk_workspace::Op::DeployApply,
+        json!({"planId": plan["id"]}),
+    );
+    let interrupted = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        fixture.workspace.dispatch_streaming(request, |progress| {
+            if progress.phase == "applying" && fixture.root.join("Game/dinput8.dll").exists() {
+                assert_ne!(read(&profile), b"original profile");
+                panic!("cut after publishing me3 and its proxy but before generation publication");
+            }
+        })
+    }));
+    assert!(interrupted.is_err());
+    assert!(fixture.root.join("Game/dinput8.dll").exists());
+    drop(fixture.workspace);
+    let mut workspace = Workspace::open(&fixture.app).unwrap();
+    let recovered = ok(
+        &mut workspace,
+        "recover",
+        json!({"installationId": fixture.setup["installation"]["id"]}),
+    );
+    assert_eq!(recovered["phase"], "rolled_back");
+    assert_eq!(read(&profile), b"original profile");
+    assert!(!fixture.root.join("Game/dinput8.dll").exists());
+}
+
+#[test]
+fn restore_retains_an_edited_me3_profile_and_reinstates_the_original() {
+    let mut fixture = Fixture::new();
+    fixture.import("Assets", &[("mod/parts/a.partsbnd.dcx", b"parts")]);
+    let profile = fixture.root.join("Game/marduk.me3");
+    put(&profile, b"original profile");
+    fixture.deploy();
+    put(&profile, b"user edit");
+    let restored = ok(
+        &mut fixture.workspace,
+        "restore",
+        json!({"installationId": fixture.setup["installation"]["id"]}),
+    );
+    assert_eq!(restored["operation"]["phase"], "completed");
+    assert_eq!(read(&profile), b"original profile");
+    assert!(
+        restored["operation"]["retainedFiles"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|receipt| {
+                receipt["role"] == "game_root"
+                    && receipt["path"]
+                        .as_str()
+                        .is_some_and(|path| read(Path::new(path)) == b"user edit")
+            })
+    );
 }
 
 fn proton_fixture(workspace: &mut Workspace, client: &Path, temp: &Path, app: u32) {
@@ -324,11 +418,16 @@ fn play_spawns_me3_for_the_deployed_profile_through_the_deploy_route() {
         .as_bytes(),
     );
     fs::set_permissions(&me3, fs::Permissions::from_mode(0o755)).unwrap();
-    fixture.workspace.proof().set_me3_program(me3);
+    fixture.workspace.proof().set_me3_program(me3.clone());
 
     let args = fixture.launch_args();
     let preview = ok(&mut fixture.workspace, "launch_preview", args.clone());
     let id = preview["launchId"].as_str().unwrap();
+    assert_eq!(preview["executable"]["path"], me3.to_str().unwrap());
+    fixture
+        .workspace
+        .proof()
+        .set_me3_program(fixture.temp.path().join("other-me3"));
     ok(
         &mut fixture.workspace,
         "launch_apply",
@@ -354,4 +453,162 @@ fn play_spawns_me3_for_the_deployed_profile_through_the_deploy_route() {
         argv.lines().collect::<Vec<_>>(),
         ["launch", "-g", "eldenring", "-p", profile.to_str().unwrap()]
     );
+}
+
+#[test]
+fn play_refuses_the_selected_profile_when_a_different_profile_is_deployed() {
+    let mut fixture = Fixture::new();
+    let client = fixture.temp.path().join("Steam");
+    proton_fixture(&mut fixture.workspace, &client, fixture.temp.path(), ER_APP);
+    let me3 = fixture.temp.path().join("me3");
+    put(&me3, b"#!/bin/sh\nexit 0\n");
+    fs::set_permissions(&me3, fs::Permissions::from_mode(0o755)).unwrap();
+    fixture.workspace.proof().set_me3_program(me3);
+    fixture.import("Assets", &[("mod/parts/a.partsbnd.dcx", b"parts")]);
+    fixture.deploy();
+    let copied = ok(
+        &mut fixture.workspace,
+        "copy_profile",
+        json!({"profileId": fixture.setup["profile"]["id"], "name": "Profile B"}),
+    );
+    ok(
+        &mut fixture.workspace,
+        "select_profile",
+        json!({"installationId": fixture.setup["installation"]["id"], "profileId": copied["profile"]["id"]}),
+    );
+    let args = fixture.launch_args();
+    expect_code(
+        &err(&mut fixture.workspace, "launch_preview", args),
+        "StalePlan",
+    );
+}
+
+#[test]
+fn apply_refuses_a_replaced_me3_executable_even_with_identical_bytes() {
+    let mut fixture = Fixture::new();
+    let client = fixture.temp.path().join("Steam");
+    proton_fixture(&mut fixture.workspace, &client, fixture.temp.path(), ER_APP);
+    let me3 = fixture.temp.path().join("me3");
+    let bytes = b"#!/bin/sh\nexit 0\n";
+    put(&me3, bytes);
+    fs::set_permissions(&me3, fs::Permissions::from_mode(0o755)).unwrap();
+    fixture.workspace.proof().set_me3_program(me3.clone());
+    fixture.import("Assets", &[("mod/parts/a.partsbnd.dcx", b"parts")]);
+    fixture.deploy();
+    let args = fixture.launch_args();
+    let preview = ok(&mut fixture.workspace, "launch_preview", args);
+    let replacement = me3.with_extension("new");
+    put(&replacement, bytes);
+    fs::set_permissions(&replacement, fs::Permissions::from_mode(0o755)).unwrap();
+    fs::rename(replacement, me3).unwrap();
+    expect_code(
+        &err(
+            &mut fixture.workspace,
+            "launch_apply",
+            json!({"launchId": preview["launchId"]}),
+        ),
+        "StalePlan",
+    );
+}
+
+#[test]
+fn apply_refuses_an_edited_deployed_me3_profile() {
+    let mut fixture = Fixture::new();
+    let client = fixture.temp.path().join("Steam");
+    proton_fixture(&mut fixture.workspace, &client, fixture.temp.path(), ER_APP);
+    let me3 = fixture.temp.path().join("me3");
+    put(&me3, b"#!/bin/sh\nexit 0\n");
+    fs::set_permissions(&me3, fs::Permissions::from_mode(0o755)).unwrap();
+    fixture.workspace.proof().set_me3_program(me3);
+    fixture.import("Assets", &[("mod/parts/a.partsbnd.dcx", b"parts")]);
+    fixture.deploy();
+    let args = fixture.launch_args();
+    let preview = ok(&mut fixture.workspace, "launch_preview", args);
+    put(&fixture.root.join("Game/marduk.me3"), b"changed");
+    expect_code(
+        &err(
+            &mut fixture.workspace,
+            "launch_apply",
+            json!({"launchId": preview["launchId"]}),
+        ),
+        "StalePlan",
+    );
+}
+
+#[test]
+fn me3_apply_uses_the_preview_program_after_path_changes() {
+    let mut fixture = Fixture::new();
+    let client = fixture.temp.path().join("Steam");
+    proton_fixture(&mut fixture.workspace, &client, fixture.temp.path(), ER_APP);
+    fixture.import("Assets", &[("mod/parts/a.partsbnd.dcx", b"parts")]);
+    fixture.deploy();
+    let approved = fixture.temp.path().join("approved/me3");
+    let decoy = fixture.temp.path().join("decoy/me3");
+    let ran = fixture.temp.path().join("ran");
+    for (program, text) in [(&approved, "approved"), (&decoy, "decoy")] {
+        put(
+            program,
+            format!("#!/bin/sh\nprintf %s {text} > '{}'\n", ran.display()).as_bytes(),
+        );
+        fs::set_permissions(program, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    drop(fixture.workspace);
+    for (mode, program) in [("preview", &approved), ("apply", &decoy)] {
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "me3_apply_path_child"])
+            .env("MARDUK_ME3_PATH_TEST_ROOT", fixture.temp.path())
+            .env("MARDUK_ME3_PATH_TEST_MODE", mode)
+            .env("HOME", fixture.temp.path().join("home"))
+            .env("PATH", program.parent().unwrap())
+            .status()
+            .unwrap();
+        assert!(status.success());
+    }
+    assert_eq!(read(&ran), b"approved");
+}
+
+#[test]
+fn me3_apply_path_child() {
+    let Some(root) = std::env::var_os("MARDUK_ME3_PATH_TEST_ROOT").map(PathBuf::from) else {
+        return;
+    };
+    let mut ws = Workspace::open(&root.join("app")).unwrap();
+    ws.proof().set_steam_route_inputs(
+        vec![root.join("Steam")],
+        SteamProbe {
+            home: root.join("home"),
+            proc_root: root.join("proc"),
+            extra_tool_paths: Vec::new(),
+        },
+    );
+    if std::env::var("MARDUK_ME3_PATH_TEST_MODE").unwrap() == "preview" {
+        let status = ok(&mut ws, "status", json!({}));
+        let preview = ok(
+            &mut ws,
+            "launch_preview",
+            json!({
+                "installationId": status["installation"]["id"], "atRevision": status["profile"]["revision"],
+                "executable": {"kind": "game"}
+            }),
+        );
+        assert_eq!(
+            preview["executable"]["path"],
+            root.join("approved/me3").to_str().unwrap()
+        );
+        put(
+            &root.join("launch-id"),
+            preview["launchId"].as_str().unwrap().as_bytes(),
+        );
+        return;
+    }
+    let id = fs::read_to_string(root.join("launch-id")).unwrap();
+    ok(&mut ws, "launch_apply", json!({"launchId": id}));
+    assert!((0..100).any(|_| {
+        let exited =
+            ok(&mut ws, "launch_status", json!({"launchId": id}))["launch"]["state"] == "exited";
+        if !exited {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        exited
+    }));
 }

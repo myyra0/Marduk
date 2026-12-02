@@ -12,7 +12,7 @@ use std::time::{Duration, SystemTime};
 
 use marduk_workspace::Workspace;
 use serde_json::{Value, json};
-use support::{expect_ok, ok, read};
+use support::{err, expect_ok, ok, read};
 use zip_fixture::{ClassicZip, Record};
 
 fn put(path: &Path, bytes: &[u8]) {
@@ -431,6 +431,10 @@ fn skyrim_se_and_fallout4_route_script_extender_and_fo4_locks_plugins_txt() {
         false,
     );
     let fo4_id = fo4_setup["installation"]["id"].as_str().unwrap().to_owned();
+    let live_plugins = fo4_plugins.join("plugins.txt");
+    put(&live_plugins, b"# original list\n");
+    fs::set_permissions(&live_plugins, fs::Permissions::from_mode(0o440)).unwrap();
+    let original_mtime = fs::metadata(&live_plugins).unwrap().modified().unwrap();
     let esp = tes4(true, 0, &[]);
     let fo4_after = import_zip(
         &mut fo4_ws,
@@ -469,4 +473,232 @@ fn skyrim_se_and_fallout4_route_script_extender_and_fo4_locks_plugins_txt() {
 
     let fo4_restored = ok(&mut fo4_ws, "restore", json!({ "installationId": fo4_id }));
     assert_eq!(fo4_restored["operation"]["phase"], "completed");
+    assert_eq!(read(&live_plugins), b"# original list\n");
+    let metadata = fs::metadata(&live_plugins).unwrap();
+    assert_eq!(metadata.permissions().mode() & 0o777, 0o440);
+    assert_eq!(metadata.modified().unwrap(), original_mtime);
+}
+
+#[test]
+fn fallout4_keeps_the_original_plugins_mode_on_refusal_and_restart_rollback() {
+    let temp = tempfile::tempdir().unwrap();
+    let (mut ws, app, game, plugins, _, setup) = setup_steam_bethesda(
+        temp.path(),
+        "fallout4",
+        377160,
+        "Fallout 4",
+        &["Fallout4.exe", "Data/Fallout4.esm"],
+        "Fallout4",
+        false,
+    );
+    let live = plugins.join("plugins.txt");
+    put(&live, b"# original list\n");
+    fs::set_permissions(&live, fs::Permissions::from_mode(0o440)).unwrap();
+    let original = fs::metadata(&live).unwrap().modified().unwrap();
+    let imported = import_zip(
+        &mut ws,
+        &temp.path().join("mod.zip"),
+        &[("asset.txt", b"mod")],
+        "Assets",
+    );
+    let args =
+        json!({"atRevision": imported["revision"], "mode": "linux_hardlink", "settings": "full"});
+    let preview = ok(&mut ws, "deploy_preview", args.clone());
+    put(&game.join("Data/asset.txt"), b"late collision");
+    err(&mut ws, "deploy_apply", json!({"planId": preview["id"]}));
+    assert_eq!(
+        fs::metadata(&live).unwrap().permissions().mode() & 0o777,
+        0o440
+    );
+    fs::remove_file(game.join("Data/asset.txt")).unwrap();
+    let preview = ok(&mut ws, "deploy_preview", args);
+    let request = marduk_workspace::Request::new(
+        marduk_workspace::Op::DeployApply,
+        json!({"planId": preview["id"]}),
+    );
+    let cut = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        ws.dispatch_streaming(request, |progress| {
+            if progress.phase == "applying" && read(&live) != b"# original list\n" {
+                assert_eq!(
+                    fs::metadata(&live).unwrap().permissions().mode() & 0o777,
+                    0o444
+                );
+                panic!("cut after publishing the locked list");
+            }
+        })
+    }));
+    assert!(cut.is_err());
+    assert_eq!(
+        fs::metadata(&live).unwrap().permissions().mode() & 0o777,
+        0o444
+    );
+    drop(ws);
+    let mut ws = Workspace::open(&app).unwrap();
+    let recovered = ok(
+        &mut ws,
+        "recover",
+        json!({"installationId": setup["installation"]["id"]}),
+    );
+    assert_eq!(recovered["phase"], "rolled_back");
+    assert_eq!(read(&live), b"# original list\n");
+    let metadata = fs::metadata(&live).unwrap();
+    assert_eq!(metadata.permissions().mode() & 0o777, 0o440);
+    assert_eq!(metadata.modified().unwrap(), original);
+}
+
+#[test]
+fn new_vegas_merges_only_the_archive_key_from_the_profile_or_live_custom_ini() {
+    for profile_base in [false, true] {
+        let temp = tempfile::tempdir().unwrap();
+        let (mut ws, app, game, _, ini, setup) = setup_steam_bethesda(
+            temp.path(),
+            "falloutnv",
+            22380,
+            "Fallout New Vegas",
+            &["FalloutNV.exe", "Data/FalloutNV.esm"],
+            "FalloutNV",
+            false,
+        );
+        let live = ini.join("FalloutCustom.ini");
+        let profile = app
+            .join("profiles")
+            .join(setup["profile"]["id"].as_str().unwrap())
+            .join("FalloutCustom.ini");
+        let base = b"; comment\r\n[Archive]\r\nKeep= value\r\nsArchiveList=old.bsa\r\n[Display]\r\nKeep = \xE9\r\n";
+        put(
+            &live,
+            if profile_base {
+                b"[Display]\nLiveOnly=1\n"
+            } else {
+                base
+            },
+        );
+        if profile_base {
+            put(&profile, base);
+        }
+        let original = read(&live);
+        put(&game.join("Data/NVSE/Plugins/jip_nvse.dll"), b"fix");
+        let archive = (0..16)
+            .map(|i| format!("example_archive_{i:02}.bsa"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        put(
+            &ini.join("Fallout.ini"),
+            format!("[Archive]\nsArchiveList={archive}\n").as_bytes(),
+        );
+        let preview = ok(
+            &mut ws,
+            "deploy_preview",
+            json!({
+                "atRevision": setup["profile"]["revision"], "mode": "linux_hardlink", "settings": "full"
+            }),
+        );
+        ok(&mut ws, "deploy_apply", json!({"planId": preview["id"]}));
+        let edited = read(&live);
+        assert!(edited.starts_with(b"; comment\r\n[Archive]\r\nKeep= value\r\nSArchiveList="));
+        assert!(edited.ends_with(b"\r\n[Display]\r\nKeep = \xE9\r\n"));
+        assert!(
+            edited
+                .windows(archive.len())
+                .any(|bytes| bytes == archive.as_bytes())
+        );
+        ok(
+            &mut ws,
+            "restore",
+            json!({"installationId": setup["installation"]["id"]}),
+        );
+        assert_eq!(read(&live), original);
+        assert_eq!(read(&profile), edited);
+    }
+}
+
+#[test]
+fn classic_timestamp_rollback_restores_unmanaged_plugins_and_leaves_library_times_alone() {
+    let temp = tempfile::tempdir().unwrap();
+    let (mut ws, app, game, _, _, setup) = setup_steam_bethesda(
+        temp.path(),
+        "oblivion",
+        22330,
+        "Oblivion",
+        &["Oblivion.exe", "Data/Oblivion.esm"],
+        "Oblivion",
+        false,
+    );
+    let vanilla = game.join("Data/Outside.esp");
+    let esp = tes4(false, 0, &[]);
+    put(&vanilla, &esp);
+    let original_time = SystemTime::UNIX_EPOCH + Duration::from_secs(1_234_567_890);
+    fs::File::open(&vanilla)
+        .unwrap()
+        .set_modified(original_time)
+        .unwrap();
+    let imported = import_zip(
+        &mut ws,
+        &temp.path().join("mod.zip"),
+        &[("Managed.esp", &esp)],
+        "Assets",
+    );
+    let members = imported["members"].as_array().unwrap();
+    let mod_id = members.last().unwrap()["modId"].as_str().unwrap();
+    let source = app.join("mods").join(mod_id).join("Managed.esp");
+    let source_time = fs::metadata(&source).unwrap().modified().unwrap();
+    let profile = app
+        .join("profiles")
+        .join(setup["profile"]["id"].as_str().unwrap());
+    put(
+        &profile.join("loadorder.txt"),
+        b"*Managed.esp\n*Outside.esp\n",
+    );
+    let preview = ok(
+        &mut ws,
+        "deploy_preview",
+        json!({
+            "atRevision": imported["revision"], "mode": "linux_hardlink", "settings": "assets_only"
+        }),
+    );
+    assert_eq!(
+        fs::metadata(&vanilla).unwrap().modified().unwrap(),
+        original_time
+    );
+    let request = marduk_workspace::Request::new(
+        marduk_workspace::Op::DeployApply,
+        json!({"planId": preview["id"]}),
+    );
+    let cut = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        ws.dispatch_streaming(request, |progress| {
+            if progress.phase == "applying"
+                && fs::metadata(&vanilla).unwrap().modified().unwrap() != original_time
+            {
+                panic!("cut after publishing timestamped plugin copies");
+            }
+        })
+    }));
+    assert!(cut.is_err());
+    let managed = game.join("Data/Managed.esp");
+    assert!(
+        fs::metadata(&managed).unwrap().modified().unwrap()
+            < fs::metadata(&vanilla).unwrap().modified().unwrap()
+    );
+    assert_eq!(
+        fs::metadata(&source).unwrap().modified().unwrap(),
+        source_time
+    );
+    drop(ws);
+    let mut ws = Workspace::open(&app).unwrap();
+    let recovered = ok(
+        &mut ws,
+        "recover",
+        json!({"installationId": setup["installation"]["id"]}),
+    );
+    assert_eq!(recovered["phase"], "rolled_back");
+    assert_eq!(read(&vanilla), esp);
+    assert_eq!(
+        fs::metadata(&vanilla).unwrap().modified().unwrap(),
+        original_time
+    );
+    assert!(!managed.exists());
+    assert_eq!(
+        fs::metadata(&source).unwrap().modified().unwrap(),
+        source_time
+    );
 }

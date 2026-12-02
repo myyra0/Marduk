@@ -32,6 +32,7 @@ use marduk_platform::windows_usvfs as view;
 #[cfg(any(target_os = "linux", windows))]
 use {
     crate::deploy::library_routes,
+    marduk_core::deployment::GenerationId,
     marduk_core::ids::ProfileId,
     marduk_core::ids::ProfileRevision,
     marduk_core::recovery::Journal,
@@ -119,6 +120,51 @@ struct ToolReview {
     prefix: Option<Vec<u8>>,
     needs_z_drive: bool,
     arguments: Vec<String>,
+}
+
+#[cfg(any(target_os = "linux", windows))]
+#[derive(Serialize, Deserialize, PartialEq, Eq)]
+struct FileReview {
+    identity: Vec<u8>,
+    sha256: [u8; 32],
+    len: u64,
+}
+
+#[cfg(any(target_os = "linux", windows))]
+impl From<&marduk_core::root_identity::Fingerprint> for FileReview {
+    fn from(file: &marduk_core::root_identity::Fingerprint) -> Self {
+        Self {
+            identity: tool_identity(file),
+            sha256: file.sha256,
+            len: file.len,
+        }
+    }
+}
+
+#[cfg(any(target_os = "linux", windows))]
+#[derive(Serialize, Deserialize)]
+struct Me3Review {
+    generation: u64,
+    program: PathBuf,
+    program_file: FileReview,
+    profile: PathBuf,
+    profile_file: FileReview,
+    arguments: Vec<String>,
+}
+
+#[cfg(any(target_os = "linux", windows))]
+impl Me3Review {
+    fn verify_files(&self) -> Result<(), WireError> {
+        let program = crate::external_launch::executable_fingerprint(&self.program)
+            .map_err(WireError::new)?;
+        let profile = observe_me3_profile(&self.profile)?;
+        if self.program_file != FileReview::from(&program)
+            || self.profile_file != FileReview::from(&profile)
+        {
+            return Err(WireError::new(Code::StalePlan));
+        }
+        Ok(())
+    }
 }
 
 #[cfg(any(target_os = "linux", windows))]
@@ -244,12 +290,33 @@ impl Workspace {
         // A required loader is not a fallback: without its generated profile
         // and the loader itself, Play stays refused and the vanilla executable
         // is never started in its place.
-        if let Some(launcher) = &launcher
-            && (launcher.requires.iter().any(|path| !path.is_file())
-                || crate::external_launch::me3_program(self.proof.me3_program.as_deref()).is_none())
-        {
-            return Err(WireError::new(Code::MissingPrerequisite));
-        }
+        let me3_review = launcher
+            .as_ref()
+            .map(|launcher| {
+                let generation = state
+                    .active
+                    .ok_or_else(|| WireError::new(Code::MissingPrerequisite))?;
+                let profile_path = me3_profile(launcher)?;
+                let profile_file = self.deployed_me3_profile(
+                    generation,
+                    profile,
+                    revision,
+                    profile_path,
+                    &binding,
+                )?;
+                let (program, program_file) =
+                    crate::external_launch::review_me3_program(self.proof.me3_program.as_deref())
+                        .ok_or_else(|| WireError::new(Code::MissingPrerequisite))?;
+                Ok::<_, WireError>(Me3Review {
+                    generation: generation.get(),
+                    program,
+                    program_file: FileReview::from(&program_file),
+                    profile: profile_path.to_path_buf(),
+                    profile_file,
+                    arguments: launcher.args.clone(),
+                })
+            })
+            .transpose()?;
         // Bind every winner's live library bytes now, so an approved in-game
         // edit is reviewed as it is and a later change is a stale plan.
         let larian = if definition.behaviour().tag() == "larian_bg3" {
@@ -325,11 +392,12 @@ impl Workspace {
         } else {
             None
         };
-        let serialized_review = tool_review
-            .as_ref()
-            .map(serde_json::to_vec)
-            .transpose()
-            .map_err(|_| WireError::new(Code::Io))?;
+        let serialized_review = match &me3_review {
+            Some(me3) => Some(serde_json::to_vec(me3)),
+            None => tool_review.as_ref().map(serde_json::to_vec),
+        }
+        .transpose()
+        .map_err(|_| WireError::new(Code::InvalidPath))?;
 
         let output_directory = self
             .app_data
@@ -363,7 +431,7 @@ impl Workspace {
         };
         let (launch_id, _view_root, mappings) = self
             .views
-            .create_with_tool(&record, &settings, serialized_review.as_deref())
+            .create_with_executable_review(&record, &settings, serialized_review.as_deref())
             .map_err(deploy_error)?;
 
         Ok(LaunchIntent {
@@ -372,9 +440,14 @@ impl Workspace {
             executable: LaunchExecutable {
                 kind: args.executable.kind,
                 id: args.executable.id,
-                path: display(&executable),
-                arguments: tool_review
+                path: display(
+                    me3_review
+                        .as_ref()
+                        .map_or(executable.as_path(), |review| &review.program),
+                ),
+                arguments: me3_review
                     .map(|review| review.arguments)
+                    .or_else(|| tool_review.map(|review| review.arguments))
                     .unwrap_or_default(),
             },
             working_directory: display(&selected.locator),
@@ -453,6 +526,33 @@ impl Workspace {
         if state.pending.is_some() || (state.active.is_some() && launcher.is_none()) {
             return Err(WireError::new(Code::Busy));
         }
+        let me3_review = launcher
+            .as_ref()
+            .map(|launcher| {
+                let stale = || WireError::new(Code::StalePlan);
+                let review: Me3Review = record
+                    .executable_review
+                    .as_deref()
+                    .and_then(|bytes| serde_json::from_slice(bytes).ok())
+                    .ok_or_else(stale)?;
+                let generation = state.active.ok_or_else(stale)?;
+                if generation.get() != review.generation
+                    || me3_profile(launcher)? != review.profile
+                    || launcher.args != review.arguments
+                    || self.deployed_me3_profile(
+                        generation,
+                        ProfileId::new(record.profile_id),
+                        ProfileRevision::from_bytes(record.revision),
+                        &review.profile,
+                        &binding,
+                    )? != review.profile_file
+                {
+                    return Err(stale());
+                }
+                review.verify_files()?;
+                Ok::<_, WireError>(review)
+            })
+            .transpose()?;
         // Re-verify the recorded route, not the current Steam mapping. A moved
         // tool or runtime is a typed refusal before any view is prepared.
         let route = apply_route(self, &record, definition)?;
@@ -539,7 +639,7 @@ impl Workspace {
             .map_err(deploy_error)?;
         // The reservation is durable before the spawn can occur.
         self.views.mark_spawning(id).map_err(deploy_error)?;
-        match spawn_route(self, &route, &record, &plan) {
+        match spawn_route(self, &route, &record, &plan, me3_review.as_ref()) {
             Ok((pid, pgid)) => {
                 self.views
                     .mark_spawned(id, pid, pgid, &started_at())
@@ -559,6 +659,62 @@ impl Workspace {
             }
         }
         Ok(record_dto(&self.record(id)?))
+    }
+
+    fn deployed_me3_profile(
+        &mut self,
+        generation: GenerationId,
+        profile: ProfileId,
+        revision: ProfileRevision,
+        path: &Path,
+        binding: &InstallationBinding,
+    ) -> Result<FileReview, WireError> {
+        let stale = || WireError::new(Code::StalePlan);
+        let record = self.journal.generation(generation).map_err(deploy_error)?;
+        if record.profile != profile
+            || self
+                .journal
+                .deploy_revision(record.deploy)
+                .map_err(deploy_error)?
+                != *revision.as_bytes()
+        {
+            return Err(stale());
+        }
+        let (target, expected) = record
+            .steps
+            .iter()
+            .find_map(|row| {
+                let step = &row.prepared;
+                let target = &step.spec.target;
+                if target.target.root != RootRole::GameRoot
+                    || !matches!(
+                        step.spec.output,
+                        marduk_core::recovery::StepOutput::Settings(_)
+                    )
+                {
+                    return None;
+                }
+                let resolved =
+                    marduk_platform::resolve_game_parent(binding, &target.target.relative).ok()?;
+                if resolved.public_path() != path
+                    || resolved.parent_identity() != &target.parent
+                    || resolved.leaf() != target.leaf
+                {
+                    return None;
+                }
+                Some((resolved, &step.staged.as_ref()?.1))
+            })
+            .ok_or_else(stale)?;
+        let observation = marduk_platform::observe_target(&target).map_err(root_error)?;
+        let marduk_core::root_identity::TargetObservation::Regular { fingerprint } = observation
+        else {
+            return Err(stale());
+        };
+        let live = FileReview::from(&fingerprint);
+        if live != FileReview::from(expected) {
+            return Err(stale());
+        }
+        Ok(live)
     }
 
     pub(crate) fn launch_status(&mut self, args: LaunchIdArgs) -> Result<LaunchRecord, WireError> {
@@ -1243,13 +1399,13 @@ fn spawn_route(
     route: &LaunchRoute,
     record: &PrivateViewRecord,
     plan: &view::ViewPlan,
+    me3: Option<&Me3Review>,
 ) -> Result<(u32, u32), WireError> {
-    if let Some(launcher) = record_launcher(workspace, record) {
-        let program = crate::external_launch::me3_program(workspace.proof.me3_program.as_deref())
-            .ok_or_else(|| WireError::new(Code::MissingPrerequisite))?;
+    if let Some(me3) = me3 {
+        me3.verify_files()?;
         let command = crate::external_launch::me3_launch_command(
-            &program,
-            &launcher,
+            &me3.program,
+            &me3.arguments,
             record.steam_route.as_ref(),
         );
         return view::spawn(command).map_err(view_error);
@@ -1275,17 +1431,36 @@ fn record_launcher(
         .launcher(&title.socket_meta(), &record.game_root)
 }
 
+#[cfg(any(target_os = "linux", windows))]
+fn me3_profile(launcher: &marduk_games::behaviour::LauncherPlan) -> Result<&Path, WireError> {
+    match launcher.requires.as_slice() {
+        [profile]
+            if launcher.program == "me3" && profile.is_absolute() && profile.to_str().is_some() =>
+        {
+            Ok(profile)
+        }
+        _ => Err(WireError::new(Code::MissingPrerequisite)),
+    }
+}
+
+#[cfg(any(target_os = "linux", windows))]
+fn observe_me3_profile(path: &Path) -> Result<marduk_core::root_identity::Fingerprint, WireError> {
+    marduk_platform::effects::observe_external_file(path)
+        .map_err(|_| WireError::new(Code::StalePlan))
+}
+
 #[cfg(windows)]
 fn spawn_route(
     workspace: &Workspace,
     _route: &LaunchRoute,
     record: &PrivateViewRecord,
     plan: &view::ViewPlan,
+    me3: Option<&Me3Review>,
 ) -> Result<(u32, u32), WireError> {
-    if let Some(launcher) = record_launcher(workspace, record) {
-        let program = crate::external_launch::me3_program(workspace.proof.me3_program.as_deref())
-            .ok_or_else(|| WireError::new(Code::MissingPrerequisite))?;
-        let mut command = crate::external_launch::me3_launch_command(&program, &launcher, None);
+    if let Some(me3) = me3 {
+        me3.verify_files()?;
+        let mut command =
+            crate::external_launch::me3_launch_command(&me3.program, &me3.arguments, None);
         let child = command.spawn().map_err(|_| WireError::new(Code::Io))?;
         let pid = child.id();
         return Ok((pid, pid));
@@ -1574,7 +1749,7 @@ fn tool_prefix(route: &steam::ProtonRoute, needs_z_drive: bool) -> Result<Vec<u8
 #[cfg(any(target_os = "linux", windows))]
 fn decode_tool_review(record: &PrivateViewRecord) -> Result<ToolReview, WireError> {
     record
-        .tool_review
+        .executable_review
         .as_deref()
         .and_then(|bytes| serde_json::from_slice(bytes).ok())
         .ok_or_else(|| WireError::new(Code::StalePlan))

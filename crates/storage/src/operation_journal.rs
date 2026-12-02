@@ -1698,43 +1698,6 @@ impl OperationJournal {
         transaction.commit().map_err(|_| DeployError::Io)
     }
 
-    /// Persist behaviour-generated `Data`/`GameRoot` file writes for a deploy operation.
-    pub fn record_deployed_file_writes(
-        &mut self,
-        op: OperationId,
-        writes: &[DeployedFileWriteRecord],
-    ) -> Result<(), DeployError> {
-        if writes.is_empty() {
-            return Ok(());
-        }
-        let _guard = self.lock()?;
-        let transaction = self.immediate()?;
-        let op_id = sql_id(op.get())?;
-        for write in writes {
-            if write.role.is_settings() {
-                return Err(DeployError::UnsupportedTarget);
-            }
-            transaction
-                .execute(
-                    "INSERT INTO deployed_file_writes \
-                     (operation_id, role, path, original_bytes, written_sha256) \
-                     VALUES (?1, ?2, ?3, ?4, ?5) \
-                     ON CONFLICT (operation_id, role, path) DO UPDATE SET \
-                         original_bytes = excluded.original_bytes, \
-                         written_sha256 = excluded.written_sha256",
-                    params![
-                        op_id,
-                        write.role.as_str(),
-                        write.path,
-                        write.original_bytes.as_deref(),
-                        write.written_sha256.as_slice(),
-                    ],
-                )
-                .map_err(|_| DeployError::Io)?;
-        }
-        transaction.commit().map_err(|_| DeployError::Io)
-    }
-
     /// Read all recorded deployed file writes for a deploy operation in insertion order.
     pub fn deployed_file_writes_for(
         &mut self,
@@ -1857,6 +1820,20 @@ impl OperationJournal {
         profile
             .map(|value| Ok(ProfileId::new(nonnegative(value)?)))
             .transpose()
+    }
+
+    pub fn deploy_revision(&self, op: OperationId) -> Result<[u8; 32], DeployError> {
+        let revision: Vec<u8> = self
+            .connection
+            .query_row(
+                "SELECT plan.revision FROM deployment_plans plan \
+             JOIN operations op ON op.plan_id = plan.id \
+             WHERE op.id = ?1 AND op.kind = 'deploy' AND op.phase = 'completed'",
+                [sql_id(op.get())?],
+                |row| row.get(0),
+            )
+            .map_err(|_| DeployError::Io)?;
+        sha(&revision)
     }
 }
 
@@ -3483,17 +3460,11 @@ fn read_steps(connection: &Connection, op: OperationId) -> Result<Vec<StepRecord
         }
         if let Some(approved) = &approved {
             let intent = approved.get(ordinal as usize).ok_or(DeployError::Io)?;
-            let output = match &intent.payload {
-                IntentPayload::Library(source) => StepOutput::Source(source.clone()),
-                IntentPayload::Settings(payload) => StepOutput::Settings(SettingsDigest {
-                    sha256: payload.sha256,
-                    len: payload.len,
-                }),
-            };
             if !marduk_core::deployment::same_bound_target(&prepared.spec.target, &intent.target)
                 || prepared.spec.original.observation != intent.original
                 || prepared.spec.pre != intent.original
-                || prepared.spec.output != output
+                || prepared.spec.output != intent.output()?
+                || !intent.check_stage_metadata(&prepared)
             {
                 return Err(DeployError::Io);
             }
@@ -3722,11 +3693,27 @@ fn plan_digest(plan: &DeploymentPlan) -> Result<[u8; 32], DeployError> {
                 digest.update([0]);
                 hash_record(&mut digest, &encode_source(source));
             }
-            IntentPayload::Settings(payload) => {
-                digest.update([1]);
+            IntentPayload::Settings(payload) | IntentPayload::LockedSettings(payload) => {
+                digest.update([
+                    if matches!(intent.payload, IntentPayload::LockedSettings(_)) {
+                        2
+                    } else {
+                        1
+                    },
+                ]);
                 hash_record(&mut digest, &payload.bytes);
                 digest.update(payload.sha256);
                 digest.update(payload.len.to_le_bytes());
+            }
+            IntentPayload::Timestamped {
+                source,
+                unix_seconds,
+            } => {
+                digest.update([3, u8::from(source.is_some())]);
+                if let Some(source) = source {
+                    hash_record(&mut digest, &encode_source(source));
+                }
+                digest.update(unix_seconds.to_le_bytes());
             }
         }
         hash_record(&mut digest, &encode_pre_state(&intent.original));
@@ -4160,7 +4147,7 @@ fn read_intents(connection: &Connection, plan: i64) -> Result<Vec<FileIntent>, D
         let mut statement = connection
             .prepare(
                 "SELECT role, path, parent, leaf, source_id, source_path, source_identity, \
-                 source_sha, source_len, payload, original, ordinal FROM plan_intents \
+                 source_sha, source_len, payload, original, ordinal, read_only, unix_mtime FROM plan_intents \
                  WHERE plan_id = ?1 ORDER BY ordinal ASC",
             )
             .map_err(|_| DeployError::Io)?;
@@ -4179,6 +4166,8 @@ fn read_intents(connection: &Connection, plan: i64) -> Result<Vec<FileIntent>, D
                     row.get::<_, Option<Vec<u8>>>(9)?,
                     row.get::<_, Vec<u8>>(10)?,
                     row.get::<_, i64>(11)?,
+                    row.get::<_, bool>(12)?,
+                    row.get::<_, Option<i64>>(13)?,
                 ))
             })
             .map_err(|_| DeployError::Io)?;
@@ -4200,33 +4189,47 @@ fn read_intents(connection: &Connection, plan: i64) -> Result<Vec<FileIntent>, D
         payload,
         original,
         ordinal,
+        read_only,
+        unix_mtime,
     ) in rows
     {
         let role = RootRole::from_token(&role).ok_or(DeployError::Io)?;
         if usize::try_from(ordinal).ok() != Some(intents.len()) {
             return Err(DeployError::Io);
         }
-        let payload = match (role, payload.is_some()) {
-            (RootRole::Data | RootRole::GameRoot | RootRole::UserData, false) => {
-                let sha_blob = source_sha.ok_or(DeployError::Io)?;
-                IntentPayload::Library(SourceRef {
-                    mod_id: marduk_core::ids::ModId::new(positive(
-                        source_id.ok_or(DeployError::Io)?,
-                    )?),
+        let source = source_id
+            .map(|id| {
+                Ok::<_, DeployError>(SourceRef {
+                    mod_id: marduk_core::ids::ModId::new(positive(id)?),
                     path: RelativePath::parse(source_path.as_deref().ok_or(DeployError::Io)?)
                         .map_err(|_| DeployError::Io)?,
                     identity: decode_root(source_identity.as_deref().ok_or(DeployError::Io)?)?,
-                    sha256: sha(&sha_blob)?,
+                    sha256: sha(&source_sha.ok_or(DeployError::Io)?)?,
                     len: nonnegative(source_len.ok_or(DeployError::Io)?)?,
                 })
+            })
+            .transpose()?;
+        let payload = match (source, payload, read_only, unix_mtime) {
+            (source, None, false, Some(mtime)) if role == RootRole::Data => {
+                IntentPayload::Timestamped {
+                    source,
+                    unix_seconds: nonnegative(mtime)?,
+                }
             }
-            (RootRole::PluginSettings | RootRole::GameIni | RootRole::UserData, true) => {
-                let bytes = payload.ok_or(DeployError::Io)?;
+            (Some(source), None, false, None) if !role.is_settings() => {
+                IntentPayload::Library(source)
+            }
+            (None, Some(bytes), read_only, None)
+                if !read_only || role == RootRole::PluginSettings =>
+            {
                 let len = bytes.len() as u64;
-                let mut digest = Sha256::new();
-                digest.update(&bytes);
-                let sha256: [u8; 32] = digest.finalize().into();
-                IntentPayload::Settings(SettingsPayload { bytes, sha256, len })
+                let sha256 = Sha256::digest(&bytes).into();
+                let payload = SettingsPayload { bytes, sha256, len };
+                if read_only {
+                    IntentPayload::LockedSettings(payload)
+                } else {
+                    IntentPayload::Settings(payload)
+                }
             }
             _ => return Err(DeployError::Io),
         };
@@ -4252,34 +4255,32 @@ fn write_intent(
     ordinal: i64,
     intent: &FileIntent,
 ) -> Result<(), DeployError> {
-    let (role, source, payload) = match &intent.payload {
-        IntentPayload::Library(source) => (
-            intent.target.target.root.as_str(),
-            Some((
+    let source = intent
+        .source()
+        .map(|source| {
+            Ok::<_, DeployError>((
                 sql_id(source.mod_id.get())?,
                 source.path.as_str(),
                 encode_root(&source.identity),
                 source.sha256,
                 sql_nonnegative(source.len)?,
-            )),
-            None,
-        ),
-        IntentPayload::Settings(payload) => (
-            intent.target.target.root.as_str(),
-            None,
-            Some(payload.bytes.as_slice()),
-        ),
+            ))
+        })
+        .transpose()?;
+    let unix_mtime = match intent.payload {
+        IntentPayload::Timestamped { unix_seconds, .. } => Some(sql_nonnegative(unix_seconds)?),
+        _ => None,
     };
     connection
         .execute(
             "INSERT INTO plan_intents \
              (plan_id, ordinal, role, path, parent, leaf, source_id, source_path, \
-              source_identity, source_sha, source_len, payload, original) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+               source_identity, source_sha, source_len, payload, original, read_only, unix_mtime) \
+              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
             params![
                 plan,
                 ordinal,
-                role,
+                intent.target.target.root.as_str(),
                 intent.target.target.relative.as_str(),
                 encode_root(&intent.target.parent),
                 intent.target.leaf,
@@ -4288,8 +4289,10 @@ fn write_intent(
                 source.as_ref().map(|source| source.2.as_slice()),
                 source.as_ref().map(|source| source.3.as_slice()),
                 source.as_ref().map(|source| source.4),
-                payload,
-                encode_pre_state(&intent.original)
+                intent.settings_bytes(),
+                encode_pre_state(&intent.original),
+                matches!(intent.payload, IntentPayload::LockedSettings(_)),
+                unix_mtime,
             ],
         )
         .map_err(|_| DeployError::Io)?;

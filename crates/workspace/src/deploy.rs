@@ -4,8 +4,8 @@ use std::path::Path;
 use std::sync::Arc;
 
 use marduk_core::deployment::{
-    DeployError, DeploymentMode, DeploymentSettings, IntentPayload, OperationId, OperationKind,
-    OperationStatus, Phase, PlanId, PreState, StepEvent,
+    DeployError, DeploymentMode, DeploymentSettings, DeploymentWrites, IntentPayload, OperationId,
+    OperationKind, OperationStatus, Phase, PlanId, PreState, SettingsPayload, StepEvent,
 };
 use marduk_core::ids::{ProfileId, ProfileRevision};
 use marduk_core::recovery::{CopyEffects, Journal};
@@ -16,6 +16,7 @@ use marduk_games::{DeployCapability, GameTarget, Title};
 use marduk_platform::{DeploymentOwner, InstallationBinding};
 use marduk_storage::native_effects::NativeEffects;
 use marduk_storage::operation_journal::{BinaryPatchScope, SelectedInstallation};
+use sha2::{Digest, Sha256};
 
 use super::installations::{active_deployment_refusal, operation, retained_receipts, snapshot_dto};
 use super::settings::full_settings_unsupported;
@@ -48,6 +49,38 @@ pub(crate) fn library_routes(resolved: &ResolvedFiles) -> (Vec<TargetFile>, Vec<
         })
         .collect();
     (targets, routes)
+}
+
+fn generated_writes(
+    writes: Vec<marduk_games::behaviour::FileWrite>,
+    user_data: Option<(marduk_core::targets::RelativePath, SettingsPayload)>,
+) -> Vec<(TargetFile, SettingsPayload)> {
+    writes
+        .into_iter()
+        .map(|write| {
+            let payload = SettingsPayload {
+                sha256: Sha256::digest(&write.bytes).into(),
+                len: write.bytes.len() as u64,
+                bytes: write.bytes,
+            };
+            (
+                TargetFile {
+                    root: write.root,
+                    relative: write.path,
+                },
+                payload,
+            )
+        })
+        .chain(user_data.map(|(relative, payload)| {
+            (
+                TargetFile {
+                    root: RootRole::UserData,
+                    relative,
+                },
+                payload,
+            )
+        }))
+        .collect()
 }
 
 /// A config-only route is projected through its own document; it has no game
@@ -444,31 +477,28 @@ impl Workspace {
         };
         let mut port = self.native_effects(&selected, None, mode, settings_paths, Some(profile))?;
         port.set_transformed_sources(transformed);
+        let timestamps = self.reviewed_plugin_timestamps(
+            &selected,
+            game,
+            &named.snapshot,
+            &inputs,
+            &resolved,
+            binding,
+        )?;
+        let generated = generated_writes(behaviour_plan.file_writes, generated);
         let (mut targets, mut routes) = library_routes(&resolved);
-        for write in &behaviour_plan.file_writes {
-            let reason = match write.root {
+        for (target, _) in &generated {
+            let reason = match target.root {
                 RootRole::Data | RootRole::UserData => RouteReason::ModFile,
                 RootRole::GameRoot => RouteReason::ReviewedGameRootFile,
                 RootRole::PluginSettings | RootRole::GameIni => {
                     return Err(WireError::new(Code::UnsupportedTarget));
                 }
             };
-            let target = TargetFile {
-                root: write.root,
-                relative: write.path.clone(),
-            };
-            targets.push(target.clone());
-            routes.push(ReviewedRoute { target, reason });
-        }
-        if let Some((path, _)) = &generated {
-            let target = TargetFile {
-                root: RootRole::UserData,
-                relative: path.clone(),
-            };
             targets.push(target.clone());
             routes.push(ReviewedRoute {
-                target,
-                reason: RouteReason::ModFile,
+                target: target.clone(),
+                reason,
             });
         }
         marduk_core::deployment::deploy_preview(&targets, &routes, |target| {
@@ -501,7 +531,12 @@ impl Workspace {
             requested,
             settings_inputs,
             &resolved,
-            generated,
+            DeploymentWrites {
+                generated,
+                lock_plugins: marduk_games::features::bethesda::title_policy(game)
+                    .is_some_and(|policy| policy.lock_plugins_txt),
+                timestamps,
+            },
         ) {
             Ok(plan) => plan,
             Err(error) => {
@@ -567,8 +602,11 @@ impl Workspace {
         let mut user_data = Vec::new();
         for intent in &plan.intents {
             let role = Role::of(intent.target.target.root)?;
-            let IntentPayload::Settings(payload) = &intent.payload else {
-                continue;
+            let payload = match &intent.payload {
+                IntentPayload::Settings(payload) | IntentPayload::LockedSettings(payload) => {
+                    payload
+                }
+                _ => continue,
             };
             let setting = PreviewSetting {
                 role,
@@ -691,12 +729,19 @@ impl Workspace {
             if stored.settings_roots.is_none() || stored.settings_seal != Some(seal) {
                 return Err(WireError::new(Code::StalePlan));
             }
-            unlock_locked_plugins_txt(game, Some(&paths));
+            if marduk_games::features::bethesda::title_policy(game)
+                .is_some_and(|policy| policy.lock_plugins_txt)
+                && !stored
+                    .intents
+                    .iter()
+                    .any(|intent| matches!(intent.payload, IntentPayload::LockedSettings(_)))
+            {
+                return Err(WireError::new(Code::StalePlan));
+            }
             Some(paths)
         } else {
             None
         };
-        let settings_paths_for_post = settings_paths.clone();
         let mut port = self.native_effects(
             selected,
             None,
@@ -713,10 +758,7 @@ impl Workspace {
         marduk_core::deployment::preflight_deployment(&mut self.journal, &mut port, plan)
             .map_err(deploy_error)?;
         let loadorder = self.catalog.read_loadorder(stored.profile.get()).ok();
-        let named = self
-            .catalog
-            .named_profile(stored.profile)
-            .map_err(import_error)?;
+        let (named, inputs, mut resolved) = self.resolve_profile_files(stored.profile)?;
         let mod_order: Vec<u64> = named
             .snapshot
             .members
@@ -727,31 +769,22 @@ impl Workspace {
         // resolution so generated files (a `.me3` profile, a dummy BSA) are
         // regenerated even though the plan records no placement for inputs the
         // behaviour itself suppresses.
-        let (_, _, mut resolved) = self.resolve_profile_files(stored.profile)?;
         #[cfg(any(target_os = "linux", windows))]
-        if game.behaviour().tag() == "larian_bg3" {
+        let user_generated = if game.behaviour().tag() == "larian_bg3" {
             let (runtime, user) = self.recorded_larian_user_data(selected)?;
-            let generated = crate::larian_deploy::route_and_generate(
+            crate::larian_deploy::route_and_generate(
                 &self.app_data,
                 selected,
                 &user,
                 &runtime,
                 &mut resolved,
                 &mod_order,
-            )?;
-            let reviewed = stored.intents.iter().find_map(|intent| {
-                if intent.target.target.root != RootRole::UserData {
-                    return None;
-                }
-                match &intent.payload {
-                    IntentPayload::Settings(bytes) => Some((&intent.target.target.relative, bytes)),
-                    IntentPayload::Library(_) => None,
-                }
-            });
-            if generated.as_ref().map(|(path, bytes)| (path, bytes)) != reviewed {
-                return Err(WireError::new(Code::StalePlan));
-            }
-        }
+            )?
+        } else {
+            None
+        };
+        #[cfg(not(any(target_os = "linux", windows)))]
+        let user_generated = None;
         let behaviour_plan = crate::re_engine::plan_behaviour_for_resolved(
             &self.app_data,
             selected,
@@ -761,11 +794,53 @@ impl Workspace {
             &mod_order,
             false,
         )?;
+        let mut reviewed_timestamps: Vec<_> = stored
+            .intents
+            .iter()
+            .filter_map(|intent| match intent.payload {
+                IntentPayload::Timestamped { unix_seconds, .. } => {
+                    Some((&intent.target.target.relative, unix_seconds))
+                }
+                _ => None,
+            })
+            .collect();
+        reviewed_timestamps.sort_unstable_by_key(|(_, seconds)| *seconds);
+        let timestamps = self.reviewed_plugin_timestamps(
+            selected,
+            game,
+            &named.snapshot,
+            &inputs,
+            &resolved,
+            binding,
+        )?;
+        if !reviewed_timestamps
+            .into_iter()
+            .map(|(path, _)| path)
+            .eq(timestamps.iter().map(|(path, _)| path))
+        {
+            return Err(WireError::new(Code::StalePlan));
+        }
+        let generated = generated_writes(behaviour_plan.file_writes, user_generated);
+        let reviewed = stored
+            .intents
+            .iter()
+            .filter_map(|intent| match &intent.payload {
+                IntentPayload::Settings(payload) if !intent.target.target.root.is_settings() => {
+                    let target = &intent.target.target;
+                    Some((target.root, target.relative.as_str(), payload))
+                }
+                _ => None,
+            });
+        if !reviewed.eq(generated
+            .iter()
+            .map(|(target, payload)| (target.root, target.relative.as_str(), payload)))
+        {
+            return Err(WireError::new(Code::StalePlan));
+        }
         crate::re_engine::verify_binary_patches_ready(
             &selected.locator,
             &behaviour_plan.binary_patches,
         )?;
-        crate::re_engine::verify_file_writes_ready(binding, &behaviour_plan.file_writes)?;
         if let DeploymentOwner::Foreign(owner) = binding
             .claim_deployment(self.catalog.id(), &self.app_data)
             .map_err(deploy_error)?
@@ -789,34 +864,9 @@ impl Workspace {
                 status.id.get(),
                 &behaviour_plan.binary_patches,
             )?;
-            if let Err(err) = crate::re_engine::apply_deployed_file_writes(
-                &mut self.journal,
-                binding,
-                status.id,
-                &behaviour_plan.file_writes,
-            ) {
-                let _ = crate::re_engine::restore_binary_patches(
-                    &mut self.journal,
-                    &selected.locator,
-                    BinaryPatchScope::Deploy,
-                    status.id.get(),
-                );
-                return Err(err);
-            }
             if stored.settings == DeploymentSettings::Full
                 && let Some(policy) = marduk_games::features::bethesda::title_policy(game)
             {
-                if policy.lock_plugins_txt
-                    && let Some(paths) = &settings_paths_for_post
-                {
-                    let live_path = marduk_platform::settings::live_leaf(
-                        &paths.plugins,
-                        policy.plugins_txt_filename,
-                    )
-                    .map_err(root_error)?;
-                    marduk_platform::settings::set_read_only(&live_path, true)
-                        .map_err(root_error)?;
-                }
                 if let Some(ext) = policy.archive_sync_extension() {
                     let (named, inputs, resolved) = self.resolve_profile_files(stored.profile)?;
                     let archives = crate::settings::deployed_mod_archives(
@@ -831,15 +881,6 @@ impl Workspace {
                         .map_err(import_error)?;
                     crate::settings::write_managed_archives(&profile_dir, &archives)?;
                 }
-            }
-            if matches!(
-                game.plugins(),
-                marduk_games::PluginCapability::PluginsTxt(lane)
-                    if lane.order() == marduk_games::features::bethesda::OrderSource::Timestamps
-            ) {
-                let ordered = self.effective_plugin_names(selected, game, stored.profile)?;
-                marduk_platform::order_timestamps(&ordered, &binding.data_path())
-                    .map_err(root_error)?;
             }
         } else if status.phase == Phase::RolledBack {
             crate::re_engine::cleanup_profile_transforms(&self.app_data, stored.profile);
@@ -915,8 +956,6 @@ impl Workspace {
         } else {
             None
         };
-        let game = self.game(&selected.game_key)?;
-        unlock_locked_plugins_txt(game, settings_paths.as_ref());
         let deploy_profile = self
             .journal
             .operation_profile(record.deploy)
@@ -927,7 +966,7 @@ impl Workspace {
             BinaryPatchScope::Deploy,
             record.deploy.get(),
         )?;
-        crate::re_engine::restore_deployed_file_writes(&mut self.journal, &binding, record.deploy)?;
+        crate::re_engine::restore_previous_file_writes(&mut self.journal, &binding, record.deploy)?;
         let mut port = self.native_effects(
             &selected,
             Some(&binding),
@@ -1259,10 +1298,7 @@ impl Workspace {
                 BinaryPatchScope::Deploy,
                 deploy.get(),
             )?;
-            crate::re_engine::restore_deployed_file_writes(&mut self.journal, &binding, deploy)?;
-        }
-        if let Ok(game) = self.game(&selected.game_key) {
-            unlock_locked_plugins_txt(game, settings_paths.as_ref());
+            crate::re_engine::restore_previous_file_writes(&mut self.journal, &binding, deploy)?;
         }
         let mut port =
             self.native_effects(&selected, Some(&binding), mode, settings_paths, profile)?;
@@ -1288,11 +1324,6 @@ impl Workspace {
                             &selected.locator,
                             BinaryPatchScope::Deploy,
                             deploy.get(),
-                        );
-                        let _ = crate::re_engine::restore_deployed_file_writes(
-                            &mut self.journal,
-                            &binding,
-                            deploy,
                         );
                     }
                     if let Some(profile) = profile {
@@ -1438,25 +1469,5 @@ fn marker_owner(owner: DeploymentOwner) -> Option<DeploymentInfo> {
         DeploymentOwner::Owned(owner) | DeploymentOwner::Foreign(owner) => {
             Some(deployment_info(&owner))
         }
-    }
-}
-
-fn unlock_locked_plugins_txt(
-    game: &Title,
-    settings_paths: Option<&marduk_platform::steam::SettingsPaths>,
-) {
-    let Some(paths) = settings_paths else {
-        return;
-    };
-    let Some(policy) = marduk_games::features::bethesda::title_policy(game) else {
-        return;
-    };
-    if !policy.lock_plugins_txt {
-        return;
-    }
-    if let Ok(leaf) =
-        marduk_platform::settings::live_leaf(&paths.plugins, policy.plugins_txt_filename)
-    {
-        let _ = marduk_platform::settings::set_read_only(&leaf, false);
     }
 }

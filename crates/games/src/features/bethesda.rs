@@ -578,6 +578,16 @@ impl BethesdaTitlePolicy {
             _ => None,
         }
     }
+
+    pub fn custom_ini_fix_name(&self) -> Option<&'static str> {
+        match self.invalidation_kind {
+            InvalidationKind::RedirectBsa {
+                custom_ini_fix: Some((name, _)),
+                ..
+            } => Some(name),
+            _ => None,
+        }
+    }
 }
 
 const OBLIVION_DUMMY: DummyBsa = DummyBsa {
@@ -923,6 +933,26 @@ pub fn plan_bethesda_settings_ini(
     previously_managed: &[&str],
     fix_installed: bool,
 ) -> Result<Option<BethesdaIniEdit>, PluginError> {
+    plan_bethesda_settings_ini_with_custom(
+        policy,
+        ini_name,
+        current_bytes,
+        mod_archives,
+        previously_managed,
+        fix_installed,
+        &[],
+    )
+}
+
+pub fn plan_bethesda_settings_ini_with_custom(
+    policy: &BethesdaTitlePolicy,
+    ini_name: &str,
+    current_bytes: &[u8],
+    mod_archives: &[&str],
+    previously_managed: &[&str],
+    fix_installed: bool,
+    current_custom: &[u8],
+) -> Result<Option<BethesdaIniEdit>, PluginError> {
     let Some(target_ini) = policy.invalidation_ini else {
         return Ok(None);
     };
@@ -1004,7 +1034,7 @@ pub fn plan_bethesda_settings_ini(
             {
                 Some((
                     custom_name,
-                    apply_section_updates(&[], "Archive", &[(key, list_val)]),
+                    apply_section_updates(current_custom, "Archive", &[(key, list_val)]),
                 ))
             } else {
                 None

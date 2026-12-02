@@ -212,7 +212,7 @@ pub struct PrivateViewRecord {
     pub revision: [u8; 32],
     pub executable_kind: String,
     pub executable: PathBuf,
-    pub tool_review: Option<Vec<u8>>,
+    pub executable_review: Option<Vec<u8>>,
     pub working_directory: PathBuf,
     pub game_root: PathBuf,
     pub data_root: PathBuf,
@@ -303,14 +303,14 @@ impl PrivateViewStore {
         new: &NewPrivateView,
         settings: &[(String, PathBuf)],
     ) -> Result<(u64, PathBuf, Vec<PrivateViewSettings>), DeployError> {
-        self.create_with_tool(new, settings, None)
+        self.create_with_executable_review(new, settings, None)
     }
 
-    pub fn create_with_tool(
+    pub fn create_with_executable_review(
         &mut self,
         new: &NewPrivateView,
         settings: &[(String, PathBuf)],
-        tool_review: Option<&[u8]>,
+        executable_review: Option<&[u8]>,
     ) -> Result<(u64, PathBuf, Vec<PrivateViewSettings>), DeployError> {
         let _guard = self.lock()?;
         let root = self.root.clone();
@@ -345,7 +345,7 @@ impl PrivateViewStore {
                     encode_bindings(&new.binding),
                     encode_manifest(&[]),
                     timestamp(),
-                    tool_review,
+                    executable_review,
                 ],
             )
             .map_err(|_| DeployError::Io)?;
@@ -721,7 +721,7 @@ impl PrivateViewStore {
                         revision: row.get(7)?,
                         executable_kind: row.get(8)?,
                         executable: row.get(9)?,
-                        tool_review: row.get(30)?,
+                        executable_review: row.get(30)?,
                         working_directory: row.get(10)?,
                         game_root: row.get(11)?,
                         data_root: row.get(12)?,
@@ -792,7 +792,7 @@ struct RawRecord {
     revision: Vec<u8>,
     executable_kind: String,
     executable: Vec<u8>,
-    tool_review: Option<Vec<u8>>,
+    executable_review: Option<Vec<u8>>,
     working_directory: Vec<u8>,
     game_root: Vec<u8>,
     data_root: Vec<u8>,
@@ -841,7 +841,7 @@ impl RawRecord {
             revision: self.revision.try_into().map_err(|_| DeployError::Io)?,
             executable_kind: self.executable_kind,
             executable: decode_locator(&self.executable).ok_or(DeployError::Io)?,
-            tool_review: self.tool_review,
+            executable_review: self.executable_review,
             working_directory: decode_locator(&self.working_directory).ok_or(DeployError::Io)?,
             game_root: decode_locator(&self.game_root).ok_or(DeployError::Io)?,
             data_root: decode_locator(&self.data_root).ok_or(DeployError::Io)?,

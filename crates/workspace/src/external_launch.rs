@@ -8,7 +8,6 @@ use std::process::Command;
 
 use marduk_core::root_identity::{Fingerprint, NativeIdentity};
 use marduk_games::LaunchCapability;
-use marduk_games::behaviour::LauncherPlan;
 use marduk_storage::operation_journal::ConfigBinding;
 
 use crate::config_deploy::{ConfigError, ConfigProjectPreview, bound_config_present};
@@ -114,7 +113,7 @@ impl From<ConfigError> for ExternalPlayError {
 
 /// The reviewed executable must be an absolute regular native program. No
 /// PATH search or shell is involved.
-fn executable_fingerprint(path: &Path) -> Result<Fingerprint, Code> {
+pub(crate) fn executable_fingerprint(path: &Path) -> Result<Fingerprint, Code> {
     if !path.is_absolute() {
         return Err(Code::InvalidPath);
     }
@@ -315,27 +314,29 @@ fn spawn_launch(preview: &ExternalLaunchPreview) -> Result<ExternalLaunchStarted
     Ok(ExternalLaunchStarted { pid, started: true })
 }
 
-fn is_me3_program(path: &Path) -> bool {
-    marduk_platform::external::native_program_executable(path).unwrap_or(false)
+fn me3_candidate(path: &Path) -> Option<(PathBuf, Fingerprint)> {
+    let absolute = fs::canonicalize(path).ok()?;
+    let fingerprint = executable_fingerprint(&absolute).ok()?;
+    Some((absolute, fingerprint))
 }
 
 /// Resolve the me3 CLI from an explicit proof path, then the host convention
 /// `~/.local/bin/me3`, then `PATH`. No shell is consulted.
-pub(crate) fn me3_program(explicit: Option<&Path>) -> Option<PathBuf> {
+pub(crate) fn review_me3_program(explicit: Option<&Path>) -> Option<(PathBuf, Fingerprint)> {
     if let Some(path) = explicit {
-        return is_me3_program(path).then(|| path.to_path_buf());
+        return me3_candidate(path);
     }
     if let Some(home) = std::env::var_os("HOME") {
         let candidate = Path::new(&home).join(".local/bin").join("me3");
-        if is_me3_program(&candidate) {
-            return Some(candidate);
+        if let Some(program) = me3_candidate(&candidate) {
+            return Some(program);
         }
     }
     let name = if cfg!(windows) { "me3.exe" } else { "me3" };
     for directory in std::env::split_paths(&std::env::var_os("PATH")?) {
         let candidate = directory.join(name);
-        if is_me3_program(&candidate) {
-            return Some(candidate);
+        if let Some(program) = me3_candidate(&candidate) {
+            return Some(program);
         }
     }
     None
@@ -345,13 +346,13 @@ pub(crate) fn me3_program(explicit: Option<&Path>) -> Option<PathBuf> {
 /// runtime the game route recorded; me3 discovers Proton itself.
 pub(crate) fn me3_launch_command(
     program: &Path,
-    launcher: &LauncherPlan,
+    args: &[String],
     #[cfg_attr(not(target_os = "linux"), allow(unused_variables))] route: Option<
         &marduk_platform::steam::ProtonRoute,
     >,
 ) -> Command {
     let mut command = Command::new(program);
-    command.args(&launcher.args);
+    command.args(args);
     #[cfg(target_os = "linux")]
     if let Some(route) = route {
         command.env("STEAM_COMPAT_CLIENT_INSTALL_PATH", &route.client_root);
