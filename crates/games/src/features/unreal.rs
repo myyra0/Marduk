@@ -5,10 +5,15 @@
 //! inspects archives nor touches a game installation. See
 //! `docs/research/game-family-unreal.md` for the evidence and residuals.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
-use marduk_core::targets::RelativePath;
+use marduk_core::targets::{RelativePath, RootRole, portable_name_conflict};
+
+use crate::behaviour::{
+    BehaviourBlocker, BehaviourDeployPlan, DeployContext, ImportOutcome, SocketMeta,
+};
+use crate::features::layout::{LayoutError, LayoutMapping, MappedFile};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Flavor {
@@ -1113,4 +1118,374 @@ fn require_matching_actor(package: &ClassifiedPackage) -> Result<(), Refusal> {
         return Err(Refusal::BlueprintMismatch);
     }
     Ok(())
+}
+
+const MAX_WRAPPER_STRIP_DEPTH: usize = 20;
+const UE5_ANCHOR_DIRS: &[&str] = &["Content", "Binaries", "LogicMods", "ue4ss", "Paks"];
+const DIRECT_PAK_SUFFIX: &str = "Content/Paks/~mods";
+const DIRECT_PAK_SLASH_SUFFIX: &str = "/Content/Paks/~mods";
+
+fn is_fomod_marker(path: &str) -> bool {
+    let parts: Vec<&str> = path.split('/').collect();
+    (parts.len() == 2 || parts.len() == 3)
+        && same_ascii(parts[parts.len() - 2], "fomod")
+        && same_ascii(parts[parts.len() - 1], "ModuleConfig.xml")
+}
+
+fn direct_pak_project_dir(data_root: Option<&str>) -> Option<&str> {
+    let data = data_root?.trim_end_matches('/');
+    if same_ascii(data, DIRECT_PAK_SUFFIX) {
+        return Some("");
+    }
+    let suffix_start = data.len().checked_sub(DIRECT_PAK_SLASH_SUFFIX.len())?;
+    data.get(suffix_start..)
+        .filter(|tail| same_ascii(tail, DIRECT_PAK_SLASH_SUFFIX))
+        .map(|_| &data[..suffix_start])
+}
+
+fn is_ignored_ue5(path: &str) -> bool {
+    if path.split('/').any(|seg| same_ascii(seg, "__MACOSX")) {
+        return true;
+    }
+    let lower = basename(path).to_ascii_lowercase();
+    lower.ends_with(".md")
+        || lower == "license"
+        || lower == "meta.ini"
+        || lower == ".ds_store"
+        || lower.starts_with("._")
+        || lower.strip_suffix(".txt").is_some_and(|stem| {
+            stem.contains("read") || stem.starts_with("changelog") || stem.starts_with("license")
+        })
+}
+
+fn common_wrapper_prefix<'a>(kept: &[(usize, &'a str)], depth: usize) -> Option<Vec<&'a str>> {
+    let mut expected: Option<Vec<&'a str>> = None;
+    for &(_, path) in kept {
+        let parts: Vec<&str> = path.split('/').collect();
+        if parts.len() <= depth {
+            continue;
+        }
+        match &expected {
+            None => expected = Some(parts[..depth].to_vec()),
+            Some(prefix) => {
+                if !prefix
+                    .iter()
+                    .zip(&parts[..depth])
+                    .all(|(a, b)| same_ascii(a, b))
+                {
+                    return None;
+                }
+            }
+        }
+    }
+    expected
+}
+
+fn strip_project_and_wrapper(
+    kept: &[(usize, &str)],
+    project_prefix: Option<&str>,
+) -> (Vec<(usize, String)>, LayoutMapping) {
+    if kept.is_empty() {
+        return (Vec::new(), LayoutMapping::None);
+    }
+
+    if let Some(proj) = project_prefix {
+        let proj_parts: Vec<&str> = proj.split('/').filter(|s| !s.is_empty()).collect();
+        if !proj_parts.is_empty() {
+            let all_match_project = kept.iter().all(|(_, path)| {
+                let parts: Vec<&str> = path.split('/').collect();
+                parts.len() > proj_parts.len()
+                    && proj_parts.iter().zip(&parts).all(|(a, b)| same_ascii(a, b))
+            });
+            if all_match_project {
+                let stripped = kept
+                    .iter()
+                    .map(|&(idx, path)| {
+                        let tail = path
+                            .split('/')
+                            .skip(proj_parts.len())
+                            .collect::<Vec<_>>()
+                            .join("/");
+                        (idx, tail)
+                    })
+                    .collect();
+                return (stripped, LayoutMapping::Data);
+            }
+
+            for depth in 1..=MAX_WRAPPER_STRIP_DEPTH {
+                if common_wrapper_prefix(kept, depth).is_none() {
+                    continue;
+                }
+                let mut matched = false;
+                let mut all_valid = true;
+                for &(_, path) in kept {
+                    let parts: Vec<&str> = path.split('/').collect();
+                    if parts.len() <= depth {
+                        continue;
+                    }
+                    if parts.len() > depth + proj_parts.len()
+                        && proj_parts
+                            .iter()
+                            .zip(&parts[depth..])
+                            .all(|(a, b)| same_ascii(a, b))
+                    {
+                        matched = true;
+                    } else {
+                        all_valid = false;
+                        break;
+                    }
+                }
+                if matched && all_valid {
+                    let stripped = kept
+                        .iter()
+                        .map(|&(idx, path)| {
+                            let parts: Vec<&str> = path.split('/').collect();
+                            if parts.len() <= depth {
+                                (idx, (*parts.last().unwrap_or(&path)).to_owned())
+                            } else {
+                                (idx, parts[depth + proj_parts.len()..].join("/"))
+                            }
+                        })
+                        .collect();
+                    return (stripped, LayoutMapping::WrapperData);
+                }
+            }
+        }
+    }
+
+    let already_has_anchor = kept.iter().any(|(_, path)| {
+        let mut parts = path.split('/');
+        let Some(first) = parts.next() else {
+            return false;
+        };
+        parts.next().is_some()
+            && UE5_ANCHOR_DIRS
+                .iter()
+                .any(|anchor| same_ascii(first, anchor))
+    });
+    if already_has_anchor {
+        return (
+            kept.iter().map(|&(idx, p)| (idx, p.to_owned())).collect(),
+            LayoutMapping::None,
+        );
+    }
+
+    for depth in 1..=MAX_WRAPPER_STRIP_DEPTH {
+        if common_wrapper_prefix(kept, depth).is_none() {
+            continue;
+        }
+        let mut matched_anchor = false;
+        let mut candidate = Vec::with_capacity(kept.len());
+        for &(idx, path) in kept {
+            let parts: Vec<&str> = path.split('/').collect();
+            if parts.len() <= depth {
+                candidate.push((idx, (*parts.last().unwrap_or(&path)).to_owned()));
+                continue;
+            }
+            if parts.len() > depth + 1
+                && UE5_ANCHOR_DIRS
+                    .iter()
+                    .any(|anchor| same_ascii(parts[depth], anchor))
+            {
+                matched_anchor = true;
+            }
+            candidate.push((idx, parts[depth..].join("/")));
+        }
+        if matched_anchor {
+            return (candidate, LayoutMapping::Wrapper);
+        }
+    }
+
+    (
+        kept.iter().map(|&(idx, p)| (idx, p.to_owned())).collect(),
+        LayoutMapping::None,
+    )
+}
+
+pub(crate) fn plan_import_ue5(
+    socket: &SocketMeta<'_>,
+    entries: &[RelativePath],
+    data_root_override: Option<&str>,
+) -> Result<ImportOutcome, LayoutError> {
+    if entries.iter().any(|e| is_fomod_marker(e.as_str())) {
+        return Err(LayoutError::UnsupportedInstaller);
+    }
+
+    let mut kept = Vec::with_capacity(entries.len());
+    let mut ignored = Vec::new();
+    for (index, entry) in entries.iter().enumerate() {
+        let path = entry.as_str();
+        if is_ignored_ue5(path) {
+            ignored.push(index);
+        } else {
+            kept.push((index, path));
+        }
+    }
+
+    let effective_data = data_root_override.or(socket.data);
+    let project_prefix = if let Some(proj) = direct_pak_project_dir(effective_data) {
+        (!proj.is_empty()).then_some(proj)
+    } else if effective_data == Some("install") {
+        None
+    } else {
+        effective_data
+    };
+
+    let (routed, mapping) = strip_project_and_wrapper(&kept, project_prefix);
+
+    if routed.iter().any(|(_, path)| is_fomod_marker(path)) {
+        return Err(LayoutError::UnsupportedInstaller);
+    }
+
+    let mut files = Vec::with_capacity(routed.len());
+    let mut exact = HashSet::with_capacity(routed.len());
+    for (source, spelling) in routed {
+        let target = RelativePath::parse(&spelling).map_err(|_| LayoutError::InvalidPath)?;
+        if !exact.insert(target.as_str().to_owned()) {
+            return Err(LayoutError::InvalidPath);
+        }
+        files.push(MappedFile { source, target });
+    }
+
+    portable_name_conflict(
+        files
+            .iter()
+            .map(|file| (file.source, file.target.as_str(), false)),
+    )
+    .map_err(|_| LayoutError::InvalidPath)?;
+
+    Ok(ImportOutcome {
+        mapping,
+        files,
+        ignored,
+    })
+}
+
+fn has_extension_ci(name: &str, ext: &str) -> bool {
+    name.len() > ext.len()
+        && name
+            .get(name.len() - ext.len()..)
+            .is_some_and(|tail| same_ascii(tail, ext))
+}
+
+fn is_pak_or_companion(name: &str) -> bool {
+    has_extension_ci(name, ".pak")
+        || has_extension_ci(name, ".utoc")
+        || has_extension_ci(name, ".ucas")
+        || has_extension_ci(name, ".sig")
+}
+
+fn route_ue5_project_relative(orig: &str) -> Option<String> {
+    let parts: Vec<&str> = orig.split('/').collect();
+    let name = *parts.last().unwrap_or(&orig);
+
+    if starts_with_path(orig, "Content/Paks/LogicMods") && parts.len() > 3 {
+        Some(format!("Content/Paks/LogicMods/{}", parts[3..].join("/")))
+    } else if starts_with_path(orig, "Paks/LogicMods") && parts.len() > 2 {
+        Some(format!("Content/Paks/LogicMods/{}", parts[2..].join("/")))
+    } else if parts.len() > 1 && same_ascii(parts[0], "LogicMods") {
+        Some(format!("Content/Paks/LogicMods/{}", parts[1..].join("/")))
+    } else if is_pak_or_companion(name) {
+        Some(format!("Content/Paks/~mods/{name}"))
+    } else if starts_with_path(orig, "Content/Paks/~mods") && parts.len() > 3 {
+        Some(format!("Content/Paks/~mods/{}", parts[3..].join("/")))
+    } else if starts_with_path(orig, "Binaries/Win64/ue4ss") && parts.len() > 3 {
+        Some(format!("Binaries/Win64/ue4ss/{}", parts[3..].join("/")))
+    } else if parts.len() > 1 && same_ascii(parts[0], "ue4ss") {
+        Some(format!("Binaries/Win64/ue4ss/{}", parts[1..].join("/")))
+    } else if parts.len() > 1 && same_ascii(parts[0], "Binaries") {
+        Some(format!("Binaries/{}", parts[1..].join("/")))
+    } else if parts.len() > 1 && same_ascii(parts[0], "Content") {
+        Some(format!("Content/{}", parts[1..].join("/")))
+    } else {
+        None
+    }
+}
+
+pub(crate) fn plan_deploy_ue5(
+    ctx: &DeployContext<'_>,
+) -> Result<BehaviourDeployPlan, BehaviourBlocker> {
+    let mut plan = BehaviourDeployPlan::default();
+    let direct_pak_dir = direct_pak_project_dir(ctx.socket.data);
+
+    let mut iostore_groups: BTreeMap<(u8, String, String), (Option<String>, Option<String>)> =
+        BTreeMap::new();
+
+    for file in ctx.placed_files {
+        let orig = file.target_path.as_str();
+        let project_rel = route_ue5_project_relative(orig);
+
+        let (dest_root, dest_path) = if let Some(project_dir) = direct_pak_dir {
+            match project_rel {
+                Some(rel) if starts_with_path(&rel, DIRECT_PAK_SUFFIX) => {
+                    let tail = rel
+                        .get(DIRECT_PAK_SUFFIX.len() + 1..)
+                        .unwrap_or(basename(&rel));
+                    (RootRole::Data, tail.to_owned())
+                }
+                Some(rel) => {
+                    let full = if project_dir.is_empty() {
+                        rel
+                    } else {
+                        format!("{project_dir}/{rel}")
+                    };
+                    (RootRole::GameRoot, full)
+                }
+                None => (RootRole::Data, orig.to_owned()),
+            }
+        } else {
+            match project_rel {
+                Some(rel) => (RootRole::Data, rel),
+                None => (RootRole::Data, orig.to_owned()),
+            }
+        };
+
+        let is_utoc = has_extension_ci(&dest_path, ".utoc");
+        let is_ucas = has_extension_ci(&dest_path, ".ucas");
+        if is_utoc || is_ucas {
+            let (parent, name) = dest_path
+                .rsplit_once('/')
+                .map_or(("", dest_path.as_str()), |(p, n)| (p, n));
+            let file_stem = &name[..name.len() - 5];
+            let root_tag = match dest_root {
+                RootRole::Data => 0,
+                RootRole::GameRoot => 1,
+                _ => 2,
+            };
+            let entry = iostore_groups
+                .entry((
+                    root_tag,
+                    parent.to_ascii_lowercase(),
+                    file_stem.to_ascii_lowercase(),
+                ))
+                .or_default();
+            if is_utoc && entry.0.is_none() {
+                entry.0 = Some(dest_path.clone());
+            } else if is_ucas && entry.1.is_none() {
+                entry.1 = Some(dest_path.clone());
+            }
+        }
+
+        if dest_root != RootRole::Data || dest_path != orig {
+            let parsed = RelativePath::parse(&dest_path).map_err(|_| {
+                BehaviourBlocker::UnsupportedVariant(format!("invalid routed path: {dest_path}"))
+            })?;
+            plan.route_overrides
+                .push((file.target_path.clone(), dest_root, parsed));
+        }
+    }
+
+    for (utoc, ucas) in iostore_groups.into_values() {
+        match (utoc, ucas) {
+            (Some(path), None) => plan.warnings.push(format!(
+                "IoStore archive '{path}' is missing its '.ucas' companion file"
+            )),
+            (None, Some(path)) => plan.warnings.push(format!(
+                "IoStore container '{path}' is missing its '.utoc' companion file"
+            )),
+            _ => {}
+        }
+    }
+
+    Ok(plan)
 }

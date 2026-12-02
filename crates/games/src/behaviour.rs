@@ -10,7 +10,7 @@ use marduk_core::targets::{RelativePath, RootRole};
 use crate::features::{
     bethesda::{OrderSource, PluginText},
     layout::{self, LayoutError, LayoutMapping, MappedFile},
-    openmw, re_engine, unity_bepinex,
+    openmw, re_engine, unity_bepinex, unreal,
 };
 use crate::title::{
     ArchiveCapability, BethesdaPlugin, ConfigFileSpec, ConfigFormat, ConfigSpec, ContentListSpec,
@@ -659,7 +659,14 @@ impl GameBehaviour for Ue5Behaviour {
         entries: &[RelativePath],
         data_root_override: Option<&str>,
     ) -> Result<ImportOutcome, LayoutError> {
-        import_via_layout(entries, socket, data_root_override, "install")
+        unreal::plan_import_ue5(socket, entries, data_root_override)
+    }
+
+    fn plan_deploy(
+        &self,
+        ctx: &DeployContext<'_>,
+    ) -> Result<BehaviourDeployPlan, BehaviourBlocker> {
+        unreal::plan_deploy_ue5(ctx)
     }
 }
 

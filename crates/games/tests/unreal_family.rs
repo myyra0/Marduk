@@ -1427,3 +1427,318 @@ fn account_substitution_requires_one_portable_component() {
         Err(Refusal::InvalidAccount)
     );
 }
+
+#[test]
+fn ue5_plug_ignores_metadata_and_strips_project_and_wrapper_dirs() {
+    use marduk_games::behaviour::lookup_behaviour;
+    use marduk_games::features::layout::{LayoutError, LayoutMapping};
+    use marduk_games::titles::title;
+
+    let plug = lookup_behaviour("ue5").unwrap();
+    let pal = title("Palworld").unwrap().socket_meta();
+
+    let entries: Vec<RelativePath> = [
+        "Wrapper/Pal/Content/Paks/~mods/Skin.pak",
+        "Wrapper/Pal/Binaries/Win64/proxy.dll",
+        "README.md",
+        "LICENSE",
+        "changelog_v1.txt",
+        "how_to_read.txt",
+        "Wrapper/Pal/Binaries/Win64/ue4ss/Mods/MyMod/enabled.txt",
+    ]
+    .into_iter()
+    .map(rel)
+    .collect();
+    let out = plug.plan_import(&pal, &entries, None).unwrap();
+    assert_eq!(out.mapping, LayoutMapping::WrapperData);
+    assert_eq!(out.ignored, vec![2, 3, 4, 5]);
+    assert_eq!(
+        out.files
+            .iter()
+            .map(|f| (f.source, f.target.as_str()))
+            .collect::<Vec<_>>(),
+        vec![
+            (0, "Content/Paks/~mods/Skin.pak"),
+            (1, "Binaries/Win64/proxy.dll"),
+            (6, "Binaries/Win64/ue4ss/Mods/MyMod/enabled.txt"),
+        ]
+    );
+
+    let direct_proj: Vec<RelativePath> = ["Pal/Binaries/Win64/proxy.dll", "Pal/Content/Paks/a.pak"]
+        .into_iter()
+        .map(rel)
+        .collect();
+    let proj_out = plug.plan_import(&pal, &direct_proj, None).unwrap();
+    assert_eq!(proj_out.mapping, LayoutMapping::Data);
+    assert_eq!(
+        proj_out
+            .files
+            .iter()
+            .map(|f| f.target.as_str())
+            .collect::<Vec<_>>(),
+        vec!["Binaries/Win64/proxy.dll", "Content/Paks/a.pak"]
+    );
+
+    let wrapped_anchor: Vec<RelativePath> =
+        ["OuterMod/UE4SS/Mods/Test/main.lua", "OuterMod/README.md"]
+            .into_iter()
+            .map(rel)
+            .collect();
+    let anchor_out = plug.plan_import(&pal, &wrapped_anchor, None).unwrap();
+    assert_eq!(anchor_out.mapping, LayoutMapping::Wrapper);
+    assert_eq!(anchor_out.ignored, vec![1]);
+    assert_eq!(
+        anchor_out.files[0].target.as_str(),
+        "UE4SS/Mods/Test/main.lua"
+    );
+
+    let fomod = [rel("Wrapper/fomod/ModuleConfig.xml"), rel("Wrapper/a.pak")];
+    assert_eq!(
+        plug.plan_import(&pal, &fomod, None),
+        Err(LayoutError::UnsupportedInstaller)
+    );
+
+    let kh3 = title("Kingdom_Hearts_3").unwrap().socket_meta();
+    let kh3_entries = [
+        rel("KINGDOM HEARTS III/Content/Paks/~mods/a.pak"),
+        rel("KINGDOM HEARTS III/Binaries/Win64/ue4ss/UE4SS.dll"),
+    ];
+    let kh3_out = plug.plan_import(&kh3, &kh3_entries, None).unwrap();
+    assert_eq!(kh3_out.mapping, LayoutMapping::Data);
+    assert_eq!(
+        kh3_out
+            .files
+            .iter()
+            .map(|f| f.target.as_str())
+            .collect::<Vec<_>>(),
+        vec!["Content/Paks/~mods/a.pak", "Binaries/Win64/ue4ss/UE4SS.dll",]
+    );
+}
+
+#[test]
+fn ue5_plug_plan_deploy_routes_project_root_title() {
+    use marduk_core::targets::RootRole;
+    use marduk_games::behaviour::{DeployContext, DeployInputFile, lookup_behaviour};
+    use marduk_games::titles::title;
+
+    let plug = lookup_behaviour("ue5").unwrap();
+    let pal = title("Palworld").unwrap().socket_meta();
+
+    let paths: Vec<RelativePath> = [
+        "LogicMods/Mod/a.pak",
+        "Content/Paks/LogicMods/Mod2/b.pak",
+        "Paks/LogicMods/Mod3/c.pak",
+        "Mod/Paks/x.pak",
+        "Mod/Paks/x.utoc",
+        "Mod/Paks/x.ucas",
+        "Mod/Paks/x.sig",
+        "Content/Paks/~Mods/y.pak",
+        "Content/Paks/~Mods/SwapJSON/cfg.json",
+        "UE4SS/Mods/Test/main.lua",
+        "ue4ss/Mods/Test2/main.lua",
+        "Binaries/Win64/UE4SS/UE4SS.dll",
+        "Binaries/Win64/proxy.dll",
+        "Content/Movies/intro.bk2",
+    ]
+    .into_iter()
+    .map(rel)
+    .collect();
+
+    let placed: Vec<DeployInputFile<'_>> = paths
+        .iter()
+        .enumerate()
+        .map(|(i, p)| DeployInputFile::new(if i < 3 { "logic" } else { "mod" }, p, p, None))
+        .collect();
+
+    let plan = plug
+        .plan_deploy(&DeployContext {
+            socket: pal,
+            appmanifest_acf: None,
+            placed_files: &placed,
+            pak_archives: &[],
+        })
+        .unwrap();
+
+    assert!(plan.warnings.is_empty(), "{:?}", plan.warnings);
+
+    let routes: Vec<(&str, RootRole, &str)> = plan
+        .route_overrides
+        .iter()
+        .map(|(orig, role, dest)| (orig.as_str(), *role, dest.as_str()))
+        .collect();
+
+    assert_eq!(
+        routes,
+        vec![
+            (
+                "LogicMods/Mod/a.pak",
+                RootRole::Data,
+                "Content/Paks/LogicMods/Mod/a.pak"
+            ),
+            (
+                "Paks/LogicMods/Mod3/c.pak",
+                RootRole::Data,
+                "Content/Paks/LogicMods/Mod3/c.pak"
+            ),
+            ("Mod/Paks/x.pak", RootRole::Data, "Content/Paks/~mods/x.pak"),
+            (
+                "Mod/Paks/x.utoc",
+                RootRole::Data,
+                "Content/Paks/~mods/x.utoc"
+            ),
+            (
+                "Mod/Paks/x.ucas",
+                RootRole::Data,
+                "Content/Paks/~mods/x.ucas"
+            ),
+            ("Mod/Paks/x.sig", RootRole::Data, "Content/Paks/~mods/x.sig"),
+            (
+                "Content/Paks/~Mods/y.pak",
+                RootRole::Data,
+                "Content/Paks/~mods/y.pak"
+            ),
+            (
+                "Content/Paks/~Mods/SwapJSON/cfg.json",
+                RootRole::Data,
+                "Content/Paks/~mods/SwapJSON/cfg.json"
+            ),
+            (
+                "UE4SS/Mods/Test/main.lua",
+                RootRole::Data,
+                "Binaries/Win64/ue4ss/Mods/Test/main.lua"
+            ),
+            (
+                "ue4ss/Mods/Test2/main.lua",
+                RootRole::Data,
+                "Binaries/Win64/ue4ss/Mods/Test2/main.lua"
+            ),
+            (
+                "Binaries/Win64/UE4SS/UE4SS.dll",
+                RootRole::Data,
+                "Binaries/Win64/ue4ss/UE4SS.dll"
+            ),
+        ]
+    );
+}
+
+#[test]
+fn ue5_plug_plan_deploy_routes_direct_pak_title_across_data_and_game_root() {
+    use marduk_core::targets::RootRole;
+    use marduk_games::behaviour::{DeployContext, DeployInputFile, lookup_behaviour};
+    use marduk_games::titles::title;
+
+    let plug = lookup_behaviour("ue5").unwrap();
+    let kh3 = title("Kingdom_Hearts_3").unwrap().socket_meta();
+
+    let paths: Vec<RelativePath> = [
+        "a.pak",
+        "Mod/Paks/x.pak",
+        "Content/Paks/~Mods/y.pak",
+        "ue4ss/UE4SS.dll",
+        "Binaries/Win64/proxy.dll",
+        "LogicMods/BpMod/bp.pak",
+        "Content/Movies/cutscene.mp4",
+    ]
+    .into_iter()
+    .map(rel)
+    .collect();
+
+    let placed: Vec<DeployInputFile<'_>> = paths
+        .iter()
+        .map(|p| DeployInputFile::new("kh3mod", p, p, None))
+        .collect();
+
+    let plan = plug
+        .plan_deploy(&DeployContext {
+            socket: kh3,
+            appmanifest_acf: None,
+            placed_files: &placed,
+            pak_archives: &[],
+        })
+        .unwrap();
+
+    let routes: Vec<(&str, RootRole, &str)> = plan
+        .route_overrides
+        .iter()
+        .map(|(orig, role, dest)| (orig.as_str(), *role, dest.as_str()))
+        .collect();
+
+    assert_eq!(
+        routes,
+        vec![
+            ("Mod/Paks/x.pak", RootRole::Data, "x.pak"),
+            ("Content/Paks/~Mods/y.pak", RootRole::Data, "y.pak"),
+            (
+                "ue4ss/UE4SS.dll",
+                RootRole::GameRoot,
+                "KINGDOM HEARTS III/Binaries/Win64/ue4ss/UE4SS.dll"
+            ),
+            (
+                "Binaries/Win64/proxy.dll",
+                RootRole::GameRoot,
+                "KINGDOM HEARTS III/Binaries/Win64/proxy.dll"
+            ),
+            (
+                "LogicMods/BpMod/bp.pak",
+                RootRole::GameRoot,
+                "KINGDOM HEARTS III/Content/Paks/LogicMods/BpMod/bp.pak"
+            ),
+            (
+                "Content/Movies/cutscene.mp4",
+                RootRole::GameRoot,
+                "KINGDOM HEARTS III/Content/Movies/cutscene.mp4"
+            ),
+        ]
+    );
+}
+
+#[test]
+fn ue5_plug_warns_on_orphan_utoc_or_ucas_without_blocking() {
+    use marduk_games::behaviour::{DeployContext, DeployInputFile, lookup_behaviour};
+    use marduk_games::titles::title;
+
+    let plug = lookup_behaviour("ue5").unwrap();
+    let pal = title("Palworld").unwrap().socket_meta();
+
+    let paths: Vec<RelativePath> = [
+        "ModA/only_utoc.utoc",
+        "ModB/only_ucas.ucas",
+        "ModC/complete.pak",
+        "ModC/complete.utoc",
+        "ModC/complete.ucas",
+        "ModD/legacy_only.pak",
+    ]
+    .into_iter()
+    .map(rel)
+    .collect();
+
+    let placed: Vec<DeployInputFile<'_>> = paths
+        .iter()
+        .map(|p| DeployInputFile::new("pkg", p, p, None))
+        .collect();
+
+    let plan = plug
+        .plan_deploy(&DeployContext {
+            socket: pal,
+            appmanifest_acf: None,
+            placed_files: &placed,
+            pak_archives: &[],
+        })
+        .unwrap();
+
+    assert_eq!(plan.warnings.len(), 2, "{:?}", plan.warnings);
+    assert!(
+        plan.warnings
+            .iter()
+            .any(|w| w.contains("only_utoc.utoc") && w.contains(".ucas")),
+        "{:?}",
+        plan.warnings
+    );
+    assert!(
+        plan.warnings
+            .iter()
+            .any(|w| w.contains("only_ucas.ucas") && w.contains(".utoc")),
+        "{:?}",
+        plan.warnings
+    );
+}
