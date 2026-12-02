@@ -339,6 +339,7 @@ mod linux_e2e {
                 .iter()
                 .map(|s| (*s).to_owned())
                 .collect(),
+            launch_args: Vec::new(),
         };
 
         let cmd = linux_view::command(Path::new("bwrap"), &plan);

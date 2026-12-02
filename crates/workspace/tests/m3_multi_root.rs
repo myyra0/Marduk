@@ -675,6 +675,7 @@ fn windows_refuses_physical_game_effect() {
             len: 7,
             sha256: Sha256::digest(b"overlay").into(),
         }],
+        launch_args: Vec::new(),
     };
     usvfs::prepare(&plan).unwrap();
     assert_eq!(

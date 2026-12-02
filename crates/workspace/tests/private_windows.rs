@@ -732,6 +732,7 @@ fn view_edit_changes_mod_and_captures_new_files() {
         // The product route's exclusion is covered by the x64 row; this row
         // removes the vanilla copy of the winner and maps the library file.
         overlay: Vec::new(),
+        launch_args: Vec::new(),
     };
     usvfs::prepare(&plan).expect("the x86 row prepares its own view");
     fs::remove_file(view_root.join("root/Data/textures/winner.dds")).unwrap();
@@ -856,6 +857,7 @@ fn capture_keeps_a_rename_over_inode() {
         output_directory: temp.path().join("output"),
         settings: Vec::new(),
         overlay: Vec::new(),
+        launch_args: Vec::new(),
     };
     let manifest = vec![usvfs::ManifestEntry {
         path: b"linked/root/Data/textures/winner.dds".to_vec(),
@@ -919,6 +921,7 @@ fn capture_replaces_atomically_and_refuses_a_reparse_output_parent() {
         output_directory: temp.path().join("output"),
         settings: Vec::new(),
         overlay: Vec::new(),
+        launch_args: Vec::new(),
     };
     let destination = plan.output_directory.join("Data/textures/large.bin");
     fs::create_dir_all(destination.parent().unwrap()).unwrap();

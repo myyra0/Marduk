@@ -179,6 +179,7 @@ pub struct ViewPlan {
     pub output_directory: PathBuf,
     pub settings: Vec<SettingsBinding>,
     pub overlay: Vec<OverlayFile>,
+    pub launch_args: Vec<String>,
 }
 
 /// Marker namespace for a prepared name that is a link to the approved library
@@ -573,10 +574,7 @@ impl Session<'_> {
         if !executable.is_file() {
             return Err(ViewError::MissingExecutable);
         }
-        let mut command_line: Vec<u16> = OsString::from(format!("\"{}\"", executable.display()))
-            .encode_wide()
-            .chain([0])
-            .collect();
+        let mut command_line = build_windows_command_line(&executable, &plan.launch_args)?;
         let application = wide(executable.as_os_str());
         let directory = wide(working_directory.as_os_str());
         let environment = if variables.is_empty() {
@@ -1515,6 +1513,48 @@ fn walk_regular(
     walk(root, &mut relative, &mut visit)
 }
 
+fn build_windows_command_line(executable: &Path, args: &[String]) -> Result<Vec<u16>, ViewError> {
+    let mut out: Vec<u16> = Vec::new();
+    quote_windows_arg(&mut out, executable.as_os_str())?;
+    for arg in args {
+        out.push(b' ' as u16);
+        quote_windows_arg(&mut out, OsStr::new(arg))?;
+    }
+    out.push(0);
+    Ok(out)
+}
+
+fn quote_windows_arg(out: &mut Vec<u16>, argument: &OsStr) -> Result<(), ViewError> {
+    let units: Vec<u16> = argument.encode_wide().collect();
+    if units.contains(&0) {
+        return Err(ViewError::InvalidPath);
+    }
+    out.push(b'"' as u16);
+    let mut backslashes = 0;
+    for unit in units {
+        if unit == b'\\' as u16 {
+            backslashes += 1;
+            continue;
+        }
+        if unit == b'"' as u16 {
+            for _ in 0..backslashes * 2 + 1 {
+                out.push(b'\\' as u16);
+            }
+        } else {
+            for _ in 0..backslashes {
+                out.push(b'\\' as u16);
+            }
+        }
+        out.push(unit);
+        backslashes = 0;
+    }
+    for _ in 0..backslashes * 2 {
+        out.push(b'\\' as u16);
+    }
+    out.push(b'"' as u16);
+    Ok(())
+}
+
 fn wide(value: &OsStr) -> Vec<u16> {
     value.encode_wide().chain([0]).collect()
 }
@@ -1568,6 +1608,7 @@ mod tests {
             output_directory: scratch.join("out"),
             settings: Vec::new(),
             overlay: Vec::new(),
+            launch_args: Vec::new(),
         };
         plan.executable = PathBuf::from(r"C:\Windows\System32\cmd.exe");
         // Candidate issue: `test_file_operations_x86.exe` crashes with
@@ -1631,6 +1672,7 @@ mod tests {
             output_directory: PathBuf::from(r"C:\out"),
             settings: Vec::new(),
             overlay: Vec::new(),
+            launch_args: Vec::new(),
         };
         let data_overlay = OverlayFile {
             root: OverlayRoot::Data,

@@ -124,6 +124,8 @@ pub struct NativeEffects {
     binding: Arc<InstallationBinding>,
     #[cfg(target_os = "linux")]
     preview_parents: Option<Vec<(RelativePath, RootIdentity)>>,
+    #[cfg(target_os = "linux")]
+    game_preview_parents: Option<Vec<(RelativePath, RootIdentity)>>,
     /// The recorded publication mode. Effects branch on it; a plan or operation
     /// for another mode is refused instead of substituted.
     mode: DeploymentMode,
@@ -226,7 +228,8 @@ pub fn inspect_installation_target(
                 });
             }
             Err(RootError::MissingParent)
-                if target.root == RootRole::Data && prefix.contains('/') =>
+                if matches!(target.root, RootRole::Data | RootRole::GameRoot)
+                    && prefix.contains('/') =>
             {
                 prefix = prefix
                     .rsplit_once('/')
@@ -401,6 +404,8 @@ impl NativeEffects {
             binding,
             #[cfg(target_os = "linux")]
             preview_parents: None,
+            #[cfg(target_os = "linux")]
+            game_preview_parents: None,
             mode,
             effects: effects_directory,
             private,
@@ -423,6 +428,12 @@ impl NativeEffects {
     #[cfg(target_os = "linux")]
     pub fn record_preview_parents(&mut self) {
         self.preview_parents = Some(Vec::new());
+        self.game_preview_parents = Some(Vec::new());
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn take_game_preview_parents(&mut self) -> Vec<(RelativePath, RootIdentity)> {
+        self.game_preview_parents.take().unwrap_or_default()
     }
 
     pub fn set_transforms_dir(&mut self, dir: PathBuf) {
@@ -2644,6 +2655,17 @@ impl DeploymentInputs for NativeEffects {
         }
         self.binding.verify()?;
         if target.root == RootRole::GameRoot {
+            #[cfg(target_os = "linux")]
+            if let Some(created) = &mut self.game_preview_parents {
+                let resolved = self
+                    .binding
+                    .resolve_game_preview_target(&target.relative, created)?;
+                return Ok(BoundTarget {
+                    target: target.clone(),
+                    parent: resolved.parent_identity().clone(),
+                    leaf: resolved.leaf().to_owned(),
+                });
+            }
             let resolved = self.resolve_physical_target(target)?;
             return Ok(BoundTarget {
                 target: target.clone(),

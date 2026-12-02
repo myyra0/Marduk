@@ -138,6 +138,7 @@ pub struct ViewPlan {
     pub overlay: Vec<OverlayFile>,
     pub wine_dll_overrides: Vec<(String, String)>,
     pub native_launch_wrappers: Vec<String>,
+    pub launch_args: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -452,6 +453,7 @@ pub fn command(program: &Path, plan: &ViewPlan) -> Command {
         command.arg("/bin/sh").arg(wrapper);
     }
     command.arg(&plan.executable);
+    command.args(&plan.launch_args);
     command
 }
 
@@ -498,6 +500,7 @@ pub fn proton_command(plan: &ViewPlan, route: &crate::steam::ProtonRoute) -> Com
     command.arg(route.proton());
     command.arg("waitforexitandrun");
     command.arg(&plan.executable);
+    command.args(&plan.launch_args);
 
     // The reviewed Steam Play environment: only these values are inherited.
     // Pressure-vessel/Proton need the user's display, session and audio
@@ -1087,6 +1090,7 @@ mod tests {
             overlay: Vec::new(),
             wine_dll_overrides: vec![("dinput8".to_owned(), "native,builtin".to_owned())],
             native_launch_wrappers: Vec::new(),
+            launch_args: Vec::new(),
         };
         let route = crate::steam::ProtonRoute {
             app_id: 489830,
@@ -1204,6 +1208,7 @@ mod tests {
             overlay: Vec::new(),
             wine_dll_overrides: Vec::new(),
             native_launch_wrappers: Vec::new(),
+            launch_args: Vec::new(),
         };
         let data_overlay = OverlayFile {
             root: OverlayRoot::Data,

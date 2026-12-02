@@ -54,6 +54,11 @@ const DEFINITION_RECORDS: &str = include_str!("../migrations/installation_defini
 /// Additive binary patch records. Idempotent, so a schema-20 catalog gains the
 /// table on open without a layout-version change.
 const BINARY_PATCHES: &str = include_str!("../migrations/binary_patches.sql");
+/// Additive journaled file-write records. Idempotent, so a schema-20 catalog gains
+/// the table on open without a layout-version change.
+const DEPLOYED_FILE_WRITES: &str = include_str!("../migrations/deployed_file_writes.sql");
+/// Additive GameRoot preview-parent records. Idempotent on schema-20 catalogs.
+const GAME_PREVIEW_PARENTS: &str = include_str!("../migrations/game_preview_parents.sql");
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SchemaError {
     /// The file is a catalog written by a layout this build does not own.
@@ -80,6 +85,8 @@ pub(crate) fn prepare(connection: &mut Connection) -> Result<[u8; 16], SchemaErr
     transaction.execute_batch(RECOVERY_PROOFS)?;
     transaction.execute_batch(DEFINITION_RECORDS)?;
     transaction.execute_batch(BINARY_PATCHES)?;
+    transaction.execute_batch(DEPLOYED_FILE_WRITES)?;
+    transaction.execute_batch(GAME_PREVIEW_PARENTS)?;
     let id = catalog_id(&transaction)?;
     transaction.commit()?;
     verify_pragmas(connection)?;

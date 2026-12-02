@@ -35,7 +35,9 @@ use {
     marduk_core::ids::ProfileId,
     marduk_core::ids::ProfileRevision,
     marduk_core::recovery::Journal,
+    marduk_core::resolve::{ReviewedRoute, RouteReason},
     marduk_core::root_identity::DataRoot,
+    marduk_core::targets::{RootRole, TargetFile},
     marduk_games::behaviour::BinaryPatch,
     marduk_platform::InstallationBinding,
     marduk_storage::native_effects::inspect_installation_target,
@@ -669,10 +671,9 @@ impl Workspace {
             .unresolved_launches(installation_id)
             .unwrap_or_default();
         if unresolved.is_empty() {
-            crate::re_engine::cleanup_profile_transforms(
-                &self.app_data,
-                ProfileId::new(profile_id),
-            );
+            let profile = ProfileId::new(profile_id);
+            crate::re_engine::cleanup_profile_transforms(&self.app_data, profile);
+            crate::re_engine::cleanup_profile_generated(&self.app_data, profile);
         }
     }
 
@@ -681,9 +682,13 @@ impl Workspace {
         record: &PrivateViewRecord,
         overlay: Vec<view::OverlayFile>,
     ) -> Result<view::ViewPlan, WireError> {
+        let title = self.game(&record.game_key)?;
+        let game_root_str = record.game_root.to_string_lossy();
+        let launch_args = title
+            .behaviour()
+            .launch_args(&title.socket_meta(), &game_root_str);
         #[cfg(target_os = "linux")]
         let (wine_dll_overrides, native_launch_wrappers) = {
-            let title = self.game(&record.game_key)?;
             let caps = title
                 .behaviour()
                 .capabilities(&title.socket_meta(), &mut |_| "");
@@ -725,6 +730,7 @@ impl Workspace {
             wine_dll_overrides,
             #[cfg(target_os = "linux")]
             native_launch_wrappers,
+            launch_args,
         })
     }
 
@@ -747,11 +753,13 @@ impl Workspace {
         if named.snapshot.revision != revision {
             return Err(WireError::new(Code::StalePlan));
         }
+        let loadorder = self.catalog.read_loadorder(profile.get()).ok();
         let behaviour_plan = crate::re_engine::plan_behaviour_for_resolved(
             &self.app_data,
             selected,
             title,
             &resolved,
+            loadorder.as_deref(),
             true,
         )?;
         let transformed = crate::re_engine::apply_overrides_and_stage_transforms(
@@ -759,6 +767,12 @@ impl Workspace {
             &named.snapshot,
             &mut resolved,
             &behaviour_plan,
+        )?;
+        crate::re_engine::remove_generated_collisions(&mut resolved, &behaviour_plan.file_writes);
+        let staged_writes = crate::re_engine::stage_file_writes(
+            &self.app_data,
+            profile,
+            &behaviour_plan.file_writes,
         )?;
         if self
             .views
@@ -770,8 +784,26 @@ impl Workspace {
                 .is_ok_and(|s| s.pending.is_none() && s.active.is_none())
         {
             crate::re_engine::prune_stale_transforms(&self.app_data, profile, &transformed);
+            let keep_generated: Vec<PathBuf> =
+                staged_writes.iter().map(|(_, _, p)| p.clone()).collect();
+            crate::re_engine::prune_stale_generated(&self.app_data, profile, &keep_generated);
         }
-        let (targets, routes) = library_routes(&resolved);
+        let (mut targets, mut routes) = library_routes(&resolved);
+        for (root, path, _) in &staged_writes {
+            let reason = match root {
+                RootRole::Data => RouteReason::ModFile,
+                RootRole::GameRoot => RouteReason::ReviewedGameRootFile,
+                RootRole::PluginSettings | RootRole::GameIni => {
+                    return Err(WireError::new(Code::UnsupportedTarget));
+                }
+            };
+            let target = TargetFile {
+                root: *root,
+                relative: path.clone(),
+            };
+            targets.push(target.clone());
+            routes.push(ReviewedRoute { target, reason });
+        }
         marduk_core::deployment::launch_preview(&targets, &routes, |target| {
             inspect_installation_target(installation, target)
         })
@@ -815,6 +847,31 @@ impl Workspace {
                 sha256: live.sha256,
             });
         }
+        for (root, path, source) in staged_writes {
+            let (overlay_root, stored_root) = match root {
+                RootRole::Data => (view::OverlayRoot::Data, StoredOverlayRoot::Data),
+                RootRole::GameRoot => (view::OverlayRoot::GameRoot, StoredOverlayRoot::GameRoot),
+                RootRole::PluginSettings | RootRole::GameIni => {
+                    return Err(WireError::new(Code::UnsupportedTarget));
+                }
+            };
+            let relative = path.as_str().to_owned();
+            let live = live_library_fingerprint(&source)?;
+            overlay.push(view::OverlayFile {
+                root: overlay_root,
+                source,
+                relative: relative.clone(),
+                len: live.len,
+                sha256: live.sha256,
+            });
+            binding.push(LaunchBinding {
+                root: stored_root,
+                relative,
+                identity: live.identity,
+                len: live.len,
+                sha256: live.sha256,
+            });
+        }
         Ok((overlay, binding, behaviour_plan.binary_patches))
     }
 
@@ -829,8 +886,10 @@ impl Workspace {
         if let Some(roles) = &self.proof.settings_roles {
             return Ok(roles.clone());
         }
-        if title.plugins() == marduk_games::PluginCapability::None
-            && title.settings() == marduk_games::SettingsCapability::None
+        if (title.plugins() == marduk_games::PluginCapability::None
+            && title.settings() == marduk_games::SettingsCapability::None)
+            || (title.settings() == marduk_games::SettingsCapability::None
+                && title.settings_directory().is_empty())
         {
             return Ok(Vec::new());
         }

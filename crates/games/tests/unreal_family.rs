@@ -1554,6 +1554,7 @@ fn ue5_plug_plan_deploy_routes_project_root_title() {
         .plan_deploy(&DeployContext {
             socket: pal,
             appmanifest_acf: None,
+            loadorder_txt: None,
             placed_files: &placed,
             pak_archives: &[],
         })
@@ -1652,6 +1653,7 @@ fn ue5_plug_plan_deploy_routes_direct_pak_title_across_data_and_game_root() {
         .plan_deploy(&DeployContext {
             socket: kh3,
             appmanifest_acf: None,
+            loadorder_txt: None,
             placed_files: &placed,
             pak_archives: &[],
         })
@@ -1721,6 +1723,7 @@ fn ue5_plug_warns_on_orphan_utoc_or_ucas_without_blocking() {
         .plan_deploy(&DeployContext {
             socket: pal,
             appmanifest_acf: None,
+            loadorder_txt: None,
             placed_files: &placed,
             pak_archives: &[],
         })

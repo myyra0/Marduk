@@ -406,6 +406,7 @@ fn deploy_routes<'a>(
         .plan_deploy(&marduk_games::behaviour::DeployContext {
             socket,
             appmanifest_acf: None,
+            loadorder_txt: None,
             placed_files: placed,
             pak_archives: &[],
         })
@@ -581,6 +582,46 @@ fn oblivion_remastered_plug_capabilities_import_and_deploy_routing() {
             "route for {orig}"
         );
     }
+
+    // Plugins.txt from empty loadorder_txt emits routed .esm/.esl/.esp without '*' prefix.
+    let plan_no_lo = game
+        .behaviour()
+        .plan_deploy(&marduk_games::behaviour::DeployContext {
+            socket,
+            appmanifest_acf: None,
+            loadorder_txt: None,
+            placed_files: &placed,
+            pak_archives: &[],
+        })
+        .unwrap();
+    assert_eq!(plan_no_lo.file_writes.len(), 1);
+    assert_eq!(plan_no_lo.file_writes[0].root, RootRole::Data);
+    assert_eq!(
+        plan_no_lo.file_writes[0].path.as_str(),
+        "Content/Dev/ObvData/Data/Plugins.txt"
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&plan_no_lo.file_writes[0].bytes),
+        "Master.esm\nMod.esp\n"
+    );
+
+    // Plugins.txt with loadorder_txt strips '*' from active lines, preserves vanilla, omits disabled.
+    let lo_bytes = b"*Oblivion.esm\nDisabled.esp\n*Mod.esp\n";
+    let plan_with_lo = game
+        .behaviour()
+        .plan_deploy(&marduk_games::behaviour::DeployContext {
+            socket,
+            appmanifest_acf: None,
+            loadorder_txt: Some(lo_bytes),
+            placed_files: &placed,
+            pak_archives: &[],
+        })
+        .unwrap();
+    assert_eq!(plan_with_lo.file_writes.len(), 1);
+    assert_eq!(
+        String::from_utf8_lossy(&plan_with_lo.file_writes[0].bytes),
+        "Oblivion.esm\nMod.esp\nMaster.esm\n"
+    );
 }
 
 #[test]
@@ -680,6 +721,23 @@ fn marvel_rivals_plug_capabilities_import_and_deploy_routing() {
     }
     assert!(!route_map.contains_key("Engine.ini"));
     assert!(!route_map.contains_key("Scalability.ini"));
+
+    let full_plan = game
+        .behaviour()
+        .plan_deploy(&marduk_games::behaviour::DeployContext {
+            socket,
+            appmanifest_acf: None,
+            loadorder_txt: None,
+            placed_files: &placed,
+            pak_archives: &[],
+        })
+        .unwrap();
+    let skipped: Vec<&str> = full_plan
+        .skipped_targets
+        .iter()
+        .map(|p| p.as_str())
+        .collect();
+    assert_eq!(skipped, vec!["Engine.ini", "Scalability.ini"]);
 }
 
 #[test]

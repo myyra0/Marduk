@@ -526,6 +526,7 @@ fn capture_keeps_a_rename_over_inode() {
         overlay: vec![overlay],
         wine_dll_overrides: Vec::new(),
         native_launch_wrappers: Vec::new(),
+        launch_args: Vec::new(),
     };
     let manifest = view::prepare(&plan).unwrap();
     let linked = view_root.join("root/Data/textures/winner.dds");

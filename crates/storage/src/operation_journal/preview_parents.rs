@@ -132,6 +132,80 @@ impl OperationJournal {
                 [plan],
             )
             .map_err(|_| DeployError::Io)?;
+        transaction
+            .execute(
+                "DELETE FROM plan_game_preview_parents WHERE plan_id = ?1",
+                [plan],
+            )
+            .map_err(|_| DeployError::Io)?;
+        transaction.commit().map_err(|_| DeployError::Io)
+    }
+
+    /// Persist GameRoot preview parents created during `preview_plan`.
+    pub fn record_game_preview_parents(
+        &mut self,
+        plan: PlanId,
+        parents: &[(RelativePath, RootIdentity)],
+    ) -> Result<(), DeployError> {
+        if !within_budget(parents) {
+            return Ok(());
+        }
+        let _guard = self.lock()?;
+        let transaction = self.immediate()?;
+        let plan_id = sql_id(plan.get())?;
+        for (path, identity) in parents {
+            transaction
+                .execute(
+                    "INSERT OR REPLACE INTO plan_game_preview_parents \
+                     (plan_id, path, identity) VALUES (?1, ?2, ?3)",
+                    params![plan_id, path.as_str(), encode_root(identity).as_slice()],
+                )
+                .map_err(|_| DeployError::Io)?;
+        }
+        transaction.commit().map_err(|_| DeployError::Io)
+    }
+
+    pub fn game_preview_parents(
+        &self,
+        plan: PlanId,
+    ) -> Result<Vec<(RelativePath, RootIdentity)>, DeployError> {
+        let mut statement = self
+            .connection
+            .prepare(
+                "SELECT path, identity FROM plan_game_preview_parents \
+                 WHERE plan_id = ?1 ORDER BY path",
+            )
+            .map_err(|_| DeployError::Io)?;
+        let rows = statement
+            .query_map([sql_id(plan.get())?], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, Vec<u8>>(1)?))
+            })
+            .map_err(|_| DeployError::Io)?;
+        let mut parents = Vec::new();
+        for row in rows {
+            let (path, identity) = row.map_err(|_| DeployError::Io)?;
+            parents.push((
+                RelativePath::parse(&path).map_err(|_| DeployError::Io)?,
+                decode_root(&identity)?,
+            ));
+        }
+        Ok(parents)
+    }
+
+    pub fn remove_game_preview_parent(
+        &mut self,
+        plan: PlanId,
+        path: &RelativePath,
+    ) -> Result<(), DeployError> {
+        let _guard = self.lock()?;
+        let transaction = self.immediate()?;
+        transaction
+            .execute(
+                "DELETE FROM plan_game_preview_parents \
+                 WHERE plan_id = ?1 AND path = ?2",
+                params![sql_id(plan.get())?, path.as_str()],
+            )
+            .map_err(|_| DeployError::Io)?;
         transaction.commit().map_err(|_| DeployError::Io)
     }
 
@@ -168,24 +242,51 @@ impl OperationJournal {
         except: PlanId,
         unclaimed_only: bool,
     ) -> Result<Vec<String>, DeployError> {
-        let mut statement = self
-            .connection
-            .prepare(
+        self.live_preview_intents_for(RootRole::Data, data, except, unclaimed_only)
+    }
+
+    /// Role-parameterized variant of [`Self::live_preview_intents`] supporting
+    /// both `Data` and `GameRoot` preview-parent reclamation.
+    pub fn live_preview_intents_for(
+        &self,
+        role: RootRole,
+        root: &RootIdentity,
+        except: PlanId,
+        unclaimed_only: bool,
+    ) -> Result<Vec<String>, DeployError> {
+        let query = match role {
+            RootRole::Data => {
                 "SELECT DISTINCT intent.path FROM deployment_plans AS plan \
                  JOIN plan_intents AS intent ON intent.plan_id = plan.id \
-                 WHERE plan.data = ?1 AND plan.id <> ?2 AND intent.role = 'data' \
+                 WHERE plan.data = ?1 AND plan.id <> ?2 AND intent.role = ?3 \
                    AND NOT EXISTS (SELECT 1 FROM plan_preview_discards AS discard \
                                    WHERE discard.plan_id = plan.id) \
-                   AND (?3 = 0 OR NOT EXISTS (SELECT 1 FROM operations AS operation \
+                   AND (?4 = 0 OR NOT EXISTS (SELECT 1 FROM operations AS operation \
                                    WHERE operation.plan_id = plan.id)) \
-                 ORDER BY intent.path",
-            )
+                 ORDER BY intent.path"
+            }
+            RootRole::GameRoot => {
+                "SELECT DISTINCT intent.path FROM deployment_plans AS plan \
+                 JOIN plan_intents AS intent ON intent.plan_id = plan.id \
+                 WHERE plan.installation = ?1 AND plan.id <> ?2 AND intent.role = ?3 \
+                   AND NOT EXISTS (SELECT 1 FROM plan_preview_discards AS discard \
+                                   WHERE discard.plan_id = plan.id) \
+                   AND (?4 = 0 OR NOT EXISTS (SELECT 1 FROM operations AS operation \
+                                   WHERE operation.plan_id = plan.id)) \
+                 ORDER BY intent.path"
+            }
+            _ => return Err(DeployError::UnsupportedTarget),
+        };
+        let mut statement = self
+            .connection
+            .prepare(query)
             .map_err(|_| DeployError::Io)?;
         let rows = statement
             .query_map(
                 params![
-                    encode_root(data).as_slice(),
+                    encode_root(root).as_slice(),
                     sql_id(except.get())?,
+                    role.as_str(),
                     i64::from(u8::from(unclaimed_only))
                 ],
                 |row| row.get::<_, String>(0),

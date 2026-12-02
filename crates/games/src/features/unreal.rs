@@ -11,10 +11,11 @@ use std::path::{Path, PathBuf};
 use marduk_core::targets::{RelativePath, RootRole, portable_name_conflict};
 
 use crate::behaviour::{
-    BehaviourBlocker, BehaviourDeployPlan, DeployContext, ImportOutcome, SocketMeta,
+    BehaviourBlocker, BehaviourDeployPlan, DeployContext, FileWrite, ImportOutcome, SocketMeta,
     sanitize_package_id,
 };
 use crate::features::layout::{LayoutError, LayoutMapping, MappedFile};
+use crate::features::plugins_txt;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Flavor {
@@ -1682,6 +1683,9 @@ pub(crate) fn plan_deploy_oblivion_remastered(
         }
     }
 
+    let mut routed_plugins: Vec<String> = Vec::new();
+    let mut seen_routed_plugins: HashSet<String> = HashSet::new();
+
     for (file, pre) in ctx.placed_files.iter().zip(pre_routes) {
         let orig = file.target_path.as_str();
         let name = basename(orig);
@@ -1718,12 +1722,80 @@ pub(crate) fn plan_deploy_oblivion_remastered(
             orig.to_owned()
         };
 
+        if let Some(plugin_name) = path_remainder(&dest_path, "Content/Dev/ObvData/Data")
+            && !plugin_name.contains('/')
+            && is_oblivion_plugin_filename(plugin_name)
+            && seen_routed_plugins.insert(plugin_name.to_ascii_lowercase())
+        {
+            routed_plugins.push(plugin_name.to_owned());
+        }
+
         track_iostore(&mut iostore_groups, RootRole::Data, &dest_path);
         push_route_override(&mut plan, file.target_path, RootRole::Data, dest_path)?;
     }
 
+    plan.file_writes.push(build_oblivion_plugins_txt(
+        ctx.loadorder_txt,
+        &routed_plugins,
+    )?);
+
     emit_iostore_warnings(iostore_groups, &mut plan.warnings);
     Ok(plan)
+}
+
+fn is_oblivion_plugin_filename(name: &str) -> bool {
+    has_extension_ci(name, ".esp")
+        || has_extension_ci(name, ".esm")
+        || has_extension_ci(name, ".esl")
+}
+
+fn build_oblivion_plugins_txt(
+    loadorder_txt: Option<&[u8]>,
+    routed_plugins: &[String],
+) -> Result<FileWrite, BehaviourBlocker> {
+    let parsed = match loadorder_txt {
+        Some(bytes) => plugins_txt::parse_loadorder(bytes).map_err(|_| {
+            BehaviourBlocker::UnsupportedVariant("invalid profile loadorder.txt".to_owned())
+        })?,
+        None => Vec::new(),
+    };
+    let mut active = Vec::new();
+    let mut seen = HashSet::new();
+    for entry in parsed {
+        seen.insert(entry.name.to_ascii_lowercase());
+        if entry.enabled {
+            active.push(entry.name);
+        }
+    }
+    let (masters, regular): (Vec<&String>, Vec<&String>) = routed_plugins
+        .iter()
+        .partition(|name| has_extension_ci(name, ".esm") || has_extension_ci(name, ".esl"));
+    for name in masters.into_iter().chain(regular) {
+        if seen.insert(name.to_ascii_lowercase()) {
+            active.push(name.clone());
+        }
+    }
+    let encoded = match active
+        .iter()
+        .map(|name| plugins_txt::encode_cp1252(name))
+        .collect::<Result<Vec<_>, _>>()
+    {
+        Ok(lines) => lines,
+        Err(_) => active.iter().map(|name| name.as_bytes().to_vec()).collect(),
+    };
+    let mut bytes = Vec::new();
+    for line in encoded {
+        bytes.extend_from_slice(&line);
+        bytes.push(b'\n');
+    }
+    let path = RelativePath::parse("Content/Dev/ObvData/Data/Plugins.txt").map_err(|_| {
+        BehaviourBlocker::UnsupportedVariant("invalid Plugins.txt target path".to_owned())
+    })?;
+    Ok(FileWrite {
+        root: RootRole::Data,
+        path,
+        bytes,
+    })
 }
 
 const MARVEL_UE4SS_STRIP_PREFIXES: &[&str] = &[
@@ -1759,6 +1831,7 @@ pub(crate) fn plan_deploy_marvel_rivals(
         let name = basename(orig);
 
         if same_ascii(name, "Engine.ini") || same_ascii(name, "Scalability.ini") {
+            plan.skipped_targets.push(file.target_path.clone());
             plan.warnings.push(format!(
                 "'{orig}' targets Marvel Rivals user config (Saved/Config/Windows) and is not routed into the game directory"
             ));

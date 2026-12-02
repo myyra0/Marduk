@@ -636,29 +636,70 @@ impl crate::InstallationBinding {
         .map(|inner| crate::ResolvedTarget { inner })
     }
 
+    /// Resolve a GameRoot preview target and capture parent identities from
+    /// successful mkdirs beneath the installation root.
+    pub fn resolve_game_preview_target(
+        &self,
+        path: &RelativePath,
+        created: &mut Vec<(RelativePath, RootIdentity)>,
+    ) -> Result<crate::ResolvedTarget<'_>, RootError> {
+        resolve_parent(
+            &self.inner,
+            path,
+            true,
+            MissingParentPolicy::Create,
+            Some(created),
+        )
+        .map(|inner| crate::ResolvedTarget { inner })
+    }
+
     /// Attempt to remove one empty, previously recorded parent inside Data.
     pub fn remove_preview_parent(
         &self,
         path: &RelativePath,
         identity: &RootIdentity,
     ) -> Result<(), RootError> {
-        let resolved = resolve_existing_parent(&self.inner, path)?;
-        let parent = resolved.parents.parent();
-        let directory = open_component(parent, &resolved.leaf)?;
-        let stat = statx_fd(&directory)?;
-        ensure_within(&self.inner.data, &directory, &stat)?;
-        if &RootIdentity::from_adapter_evidence(identity_from(&directory, &stat)?) != identity {
-            return Err(RootError::TargetUnavailable);
-        }
-        resolved.check_chain()?;
-        check_directory(parent, resolved.leaf.as_ref(), &directory, OPEN_RESOLVE)?;
-        let name = CString::new(resolved.leaf()).map_err(|_| RootError::Io)?;
-        // The kernel checks emptiness, but unlinkat still takes a name, not an inode.
-        if unsafe { libc::unlinkat(parent.as_raw_fd(), name.as_ptr(), libc::AT_REMOVEDIR) } != 0 {
-            return Err(RootError::Io);
-        }
-        Ok(())
+        remove_preview_parent_in(&self.inner, false, path, identity)
     }
+
+    /// Attempt to remove one empty, previously recorded parent inside the
+    /// installation root.
+    pub fn remove_game_preview_parent(
+        &self,
+        path: &RelativePath,
+        identity: &RootIdentity,
+    ) -> Result<(), RootError> {
+        remove_preview_parent_in(&self.inner, true, path, identity)
+    }
+}
+
+fn remove_preview_parent_in(
+    binding: &Binding,
+    game_root: bool,
+    path: &RelativePath,
+    identity: &RootIdentity,
+) -> Result<(), RootError> {
+    let resolved = resolve_parent(binding, path, game_root, MissingParentPolicy::Refuse, None)?;
+    let root = if game_root {
+        &binding.installation
+    } else {
+        &binding.data
+    };
+    let parent = resolved.parents.parent();
+    let directory = open_component(parent, &resolved.leaf)?;
+    let stat = statx_fd(&directory)?;
+    ensure_within(root, &directory, &stat)?;
+    if &RootIdentity::from_adapter_evidence(identity_from(&directory, &stat)?) != identity {
+        return Err(RootError::TargetUnavailable);
+    }
+    resolved.check_chain()?;
+    check_directory(parent, resolved.leaf.as_ref(), &directory, OPEN_RESOLVE)?;
+    let name = CString::new(resolved.leaf()).map_err(|_| RootError::Io)?;
+    // The kernel checks emptiness, but unlinkat still takes a name, not an inode.
+    if unsafe { libc::unlinkat(parent.as_raw_fd(), name.as_ptr(), libc::AT_REMOVEDIR) } != 0 {
+        return Err(RootError::Io);
+    }
+    Ok(())
 }
 
 fn resolve_parent<'a>(

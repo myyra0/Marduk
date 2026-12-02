@@ -84,6 +84,7 @@ pub struct BehaviourDeployPlan {
     pub file_writes: Vec<FileWrite>,
     pub binary_patches: Vec<BinaryPatch>,
     pub route_overrides: Vec<(RelativePath, RootRole, RelativePath)>,
+    pub skipped_targets: Vec<RelativePath>,
     pub warnings: Vec<String>,
 }
 
@@ -132,6 +133,7 @@ pub struct PakHeaderInput<'a> {
 pub struct DeployContext<'a> {
     pub socket: SocketMeta<'a>,
     pub appmanifest_acf: Option<&'a [u8]>,
+    pub loadorder_txt: Option<&'a [u8]>,
     pub placed_files: &'a [DeployInputFile<'a>],
     pub pak_archives: &'a [PakHeaderInput<'a>],
 }
@@ -141,6 +143,7 @@ impl<'a> DeployContext<'a> {
         Self {
             socket,
             appmanifest_acf: None,
+            loadorder_txt: None,
             placed_files: &[],
             pak_archives: &[],
         }

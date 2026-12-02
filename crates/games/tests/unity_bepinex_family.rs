@@ -1248,6 +1248,7 @@ fn bepinex_plug_plan_deploy_routes_loaders_lanes_tobey_and_thunderstore_namespac
     let ctx = DeployContext {
         socket,
         appmanifest_acf: None,
+        loadorder_txt: None,
         placed_files: &placed,
         pak_archives: &[],
     };
@@ -1398,6 +1399,7 @@ fn bepinex_plug_plan_deploy_routes_loaders_lanes_tobey_and_thunderstore_namespac
         .plan_deploy(&DeployContext {
             socket,
             appmanifest_acf: None,
+            loadorder_txt: None,
             placed_files: &edge_placed,
             pak_archives: &[],
         })

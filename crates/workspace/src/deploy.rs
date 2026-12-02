@@ -93,6 +93,14 @@ fn referenced_parent(intents: &[String], directory: &str) -> bool {
     })
 }
 
+#[cfg(target_os = "linux")]
+fn sort_parents_deepest_first<T>(mut parents: Vec<T>, path_of: impl Fn(&T) -> &str) -> Vec<T> {
+    parents.sort_by_key(|parent| {
+        std::cmp::Reverse(path_of(parent).bytes().filter(|byte| *byte == b'/').count())
+    });
+    parents
+}
+
 impl Workspace {
     /// A refused stale Apply discards its own creation records, then reclaims
     /// only the directories no other unclaimed plan on the same root references.
@@ -100,36 +108,34 @@ impl Workspace {
     /// replayable instead of being discarded with nothing to reclaim.
     #[cfg(target_os = "linux")]
     fn cleanup_refused_preview_parents(&mut self, plan: PlanId, binding: &InstallationBinding) {
-        let Ok(mut parents) = self.journal.preview_parents(plan) else {
-            return;
-        };
-        if parents.is_empty() {
+        let data_parents = self.journal.preview_parents(plan).unwrap_or_default();
+        let game_parents = self.journal.game_preview_parents(plan).unwrap_or_default();
+        if data_parents.is_empty() && game_parents.is_empty() {
             return;
         }
         if self.journal.discard_preview_parents(plan).is_err() {
             return;
         }
-        let data = binding.identities().1;
-        // A claimed plan cannot Apply again, so its historical intents no
-        // longer bind a directory. Only unclaimed plans still need one kept.
-        let Ok(intents) = self.journal.live_preview_intents(data, plan, true) else {
-            return;
-        };
-        parents.sort_by_key(|parent| {
-            std::cmp::Reverse(
-                parent
-                    .path
-                    .as_str()
-                    .bytes()
-                    .filter(|byte| *byte == b'/')
-                    .count(),
-            )
-        });
-        for parent in parents {
-            if referenced_parent(&intents, parent.path.as_str()) {
-                continue;
+        let (installation, data) = binding.identities();
+        if !data_parents.is_empty()
+            && let Ok(intents) = self.journal.live_preview_intents(data, plan, true)
+        {
+            for parent in sort_parents_deepest_first(data_parents, |p| p.path.as_str()) {
+                if !referenced_parent(&intents, parent.path.as_str()) {
+                    let _ = binding.remove_preview_parent(&parent.path, &parent.identity);
+                }
             }
-            let _ = binding.remove_preview_parent(&parent.path, &parent.identity);
+        }
+        if !game_parents.is_empty()
+            && let Ok(intents) =
+                self.journal
+                    .live_preview_intents_for(RootRole::GameRoot, installation, plan, true)
+        {
+            for (path, identity) in sort_parents_deepest_first(game_parents, |(p, _)| p.as_str()) {
+                if !referenced_parent(&intents, path.as_str()) {
+                    let _ = binding.remove_game_preview_parent(&path, &identity);
+                }
+            }
         }
     }
 
@@ -145,37 +151,39 @@ impl Workspace {
         let Ok(Some(plan)) = self.journal.preview_parent_plan(deploy) else {
             return;
         };
-        let Ok(mut parents) = self.journal.preview_parents(plan) else {
-            return;
-        };
-        let Ok(intents) = self
-            .journal
-            .live_preview_intents(binding.identities().1, plan, true)
-        else {
-            return;
-        };
-        parents.sort_by_key(|parent| {
-            std::cmp::Reverse(
-                parent
-                    .path
-                    .as_str()
-                    .bytes()
-                    .filter(|byte| *byte == b'/')
-                    .count(),
-            )
-        });
-        for parent in parents {
-            // Another preview that can still be applied binds this directory
-            // even while it is empty. Keep the receipt so its own Restore can
-            // reclaim it later.
-            if referenced_parent(&intents, parent.path.as_str()) {
-                continue;
+        let (installation, data) = binding.identities();
+        if let Ok(parents) = self.journal.preview_parents(plan)
+            && !parents.is_empty()
+            && let Ok(intents) = self.journal.live_preview_intents(data, plan, true)
+        {
+            for parent in sort_parents_deepest_first(parents, |p| p.path.as_str()) {
+                // Another preview that can still be applied binds this directory
+                // even while it is empty. Keep the receipt so its own Restore can
+                // reclaim it later.
+                if referenced_parent(&intents, parent.path.as_str()) {
+                    continue;
+                }
+                if binding
+                    .remove_preview_parent(&parent.path, &parent.identity)
+                    .is_ok()
+                {
+                    let _ = self.journal.remove_preview_parent(plan, &parent);
+                }
             }
-            if binding
-                .remove_preview_parent(&parent.path, &parent.identity)
-                .is_ok()
-            {
-                let _ = self.journal.remove_preview_parent(plan, &parent);
+        }
+        if let Ok(game_parents) = self.journal.game_preview_parents(plan)
+            && !game_parents.is_empty()
+            && let Ok(intents) =
+                self.journal
+                    .live_preview_intents_for(RootRole::GameRoot, installation, plan, true)
+        {
+            for (path, identity) in sort_parents_deepest_first(game_parents, |(p, _)| p.as_str()) {
+                if referenced_parent(&intents, path.as_str()) {
+                    continue;
+                }
+                if binding.remove_game_preview_parent(&path, &identity).is_ok() {
+                    let _ = self.journal.remove_game_preview_parent(plan, &path);
+                }
             }
         }
     }
@@ -366,11 +374,13 @@ impl Workspace {
         if named.snapshot.revision != revision {
             return Err(WireError::new(Code::StalePlan));
         }
+        let loadorder = self.catalog.read_loadorder(profile.get()).ok();
         let behaviour_plan = crate::re_engine::plan_behaviour_for_resolved(
             &self.app_data,
             &selected,
             game,
             &resolved,
+            loadorder.as_deref(),
             true,
         )?;
         let _ = &behaviour_plan.warnings;
@@ -380,6 +390,7 @@ impl Workspace {
             &mut resolved,
             &behaviour_plan,
         )?;
+        crate::re_engine::remove_generated_collisions(&mut resolved, &behaviour_plan.file_writes);
         if self
             .journal
             .root_state(&selected.data)
@@ -399,7 +410,22 @@ impl Workspace {
         };
         let mut port = self.native_effects(&selected, None, mode, settings_paths, Some(profile))?;
         port.set_transformed_sources(transformed);
-        let (targets, routes) = library_routes(&resolved);
+        let (mut targets, mut routes) = library_routes(&resolved);
+        for write in &behaviour_plan.file_writes {
+            let reason = match write.root {
+                RootRole::Data => RouteReason::ModFile,
+                RootRole::GameRoot => RouteReason::ReviewedGameRootFile,
+                RootRole::PluginSettings | RootRole::GameIni => {
+                    return Err(WireError::new(Code::UnsupportedTarget));
+                }
+            };
+            let target = TargetFile {
+                root: write.root,
+                relative: write.path.clone(),
+            };
+            targets.push(target.clone());
+            routes.push(ReviewedRoute { target, reason });
+        }
         marduk_core::deployment::deploy_preview(&targets, &routes, |target| {
             inspect_installation_target(binding, target)
         })
@@ -444,10 +470,19 @@ impl Workspace {
                 return Err(deploy_error(error));
             }
         };
+        #[cfg(target_os = "linux")]
+        {
+            let game_parents = port.take_game_preview_parents();
+            if !game_parents.is_empty() {
+                self.journal
+                    .record_game_preview_parents(plan.id, &game_parents)
+                    .map_err(deploy_error)?;
+            }
+        }
         let files = plan
             .intents
             .iter()
-            .filter(|intent| !intent.target.target.root.is_settings())
+            .filter(|intent| !intent.target.target.root.is_settings() && intent.source().is_some())
             .map(|intent| {
                 let source = intent
                     .source()
@@ -626,10 +661,12 @@ impl Workspace {
         // publishing an owned marker: a refused plan must not leave one behind.
         marduk_core::deployment::preflight_deployment(&mut self.journal, &mut port, plan)
             .map_err(deploy_error)?;
+        let loadorder = self.catalog.read_loadorder(stored.profile.get()).ok();
         let behaviour_plan = crate::re_engine::plan_behaviour_for_targets(
             &self.app_data,
             selected,
             game,
+            loadorder.as_deref(),
             stored.intents.iter().filter_map(|intent| {
                 let source = intent.source()?;
                 matches!(
@@ -648,6 +685,7 @@ impl Workspace {
             &selected.locator,
             &behaviour_plan.binary_patches,
         )?;
+        crate::re_engine::verify_file_writes_ready(binding, &behaviour_plan.file_writes)?;
         if let DeploymentOwner::Foreign(owner) = binding
             .claim_deployment(self.catalog.id(), &self.app_data)
             .map_err(deploy_error)?
@@ -671,6 +709,20 @@ impl Workspace {
                 status.id.get(),
                 &behaviour_plan.binary_patches,
             )?;
+            if let Err(err) = crate::re_engine::apply_deployed_file_writes(
+                &mut self.journal,
+                binding,
+                status.id,
+                &behaviour_plan.file_writes,
+            ) {
+                let _ = crate::re_engine::restore_binary_patches(
+                    &mut self.journal,
+                    &selected.locator,
+                    BinaryPatchScope::Deploy,
+                    status.id.get(),
+                );
+                return Err(err);
+            }
         } else if status.phase == Phase::RolledBack {
             crate::re_engine::cleanup_profile_transforms(&self.app_data, stored.profile);
         }
@@ -755,6 +807,7 @@ impl Workspace {
             BinaryPatchScope::Deploy,
             record.deploy.get(),
         )?;
+        crate::re_engine::restore_deployed_file_writes(&mut self.journal, &binding, record.deploy)?;
         let mut port = self.native_effects(
             &selected,
             Some(&binding),
@@ -1074,6 +1127,7 @@ impl Workspace {
                 BinaryPatchScope::Deploy,
                 deploy.get(),
             )?;
+            crate::re_engine::restore_deployed_file_writes(&mut self.journal, &binding, deploy)?;
         }
         let mut port =
             self.native_effects(&selected, Some(&binding), mode, settings_paths, profile)?;
@@ -1099,6 +1153,11 @@ impl Workspace {
                             &selected.locator,
                             BinaryPatchScope::Deploy,
                             deploy.get(),
+                        );
+                        let _ = crate::re_engine::restore_deployed_file_writes(
+                            &mut self.journal,
+                            &binding,
+                            deploy,
                         );
                     }
                     if let Some(profile) = profile {

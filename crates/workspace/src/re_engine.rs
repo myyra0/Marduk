@@ -10,23 +10,27 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::UNIX_EPOCH;
 
-use marduk_core::deployment::DeploymentPlan;
+use marduk_core::deployment::{DeploymentPlan, OperationId};
 use marduk_core::ids::{ModId, ProfileId};
 use marduk_core::profiles::ProfileSnapshot;
 use marduk_core::resolve::ResolvedFiles;
+use marduk_core::root_identity::{RootError, TargetObservation};
 use marduk_core::targets::{RelativePath, RootRole};
 use marduk_games::Title;
 use marduk_games::behaviour::{
-    BehaviourDeployPlan, BinaryPatch, DeployContext, DeployInputFile, PakHeaderInput,
+    BehaviourDeployPlan, BinaryPatch, DeployContext, DeployInputFile, FileWrite, PakHeaderInput,
 };
 use marduk_games::features::re_engine::ends_with_ascii;
 use marduk_games::features::re_engine::pak::{PAK_HEADER_SIZE, parse_pak_header};
+use marduk_platform::InstallationBinding;
 use marduk_storage::operation_journal::SelectedInstallation;
-use marduk_storage::operation_journal::{BinaryPatchRecord, BinaryPatchScope, OperationJournal};
+use marduk_storage::operation_journal::{
+    BinaryPatchRecord, BinaryPatchScope, DeployedFileWriteRecord, OperationJournal,
+};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use super::{Code, WireError, deploy_error, hex, selected_steam};
+use super::{Code, WireError, deploy_error, hex, root_error, selected_steam};
 
 const PAK_MANIFEST_FILE: &str = ".mm_pak_restore.json";
 const MAX_APPMANIFEST_BYTES: u64 = 1024 * 1024;
@@ -61,6 +65,244 @@ pub(crate) fn profile_transforms_dir(app_data: &Path, profile: ProfileId) -> Pat
 pub(crate) fn cleanup_profile_transforms(app_data: &Path, profile: ProfileId) {
     let dir = profile_transforms_dir(app_data, profile);
     let _ = fs::remove_dir_all(dir);
+}
+
+pub(crate) fn profile_generated_dir(app_data: &Path, profile: ProfileId) -> PathBuf {
+    app_data
+        .join("profiles")
+        .join(profile.get().to_string())
+        .join("generated")
+}
+
+pub(crate) fn cleanup_profile_generated(app_data: &Path, profile: ProfileId) {
+    let dir = profile_generated_dir(app_data, profile);
+    let _ = fs::remove_dir_all(dir);
+}
+
+pub(crate) fn stage_file_writes(
+    app_data: &Path,
+    profile: ProfileId,
+    writes: &[FileWrite],
+) -> Result<Vec<(RootRole, RelativePath, PathBuf)>, WireError> {
+    let generated_root = profile_generated_dir(app_data, profile);
+    let mut staged = Vec::with_capacity(writes.len());
+    for write in writes {
+        if write.root.is_settings() {
+            return Err(WireError::new(Code::UnsupportedTarget));
+        }
+        let role_root = generated_root.join(write.root.as_str());
+        let dest = super::join_relative(&role_root, write.path.as_str())?;
+        stage_bytes_preserving_matching(&dest, &write.bytes)?;
+        staged.push((write.root, write.path.clone(), dest));
+    }
+    Ok(staged)
+}
+
+pub(crate) fn prune_stale_generated(app_data: &Path, profile: ProfileId, keep: &[PathBuf]) {
+    if keep.is_empty() {
+        cleanup_profile_generated(app_data, profile);
+        return;
+    }
+    let root = profile_generated_dir(app_data, profile);
+    if !root.exists() {
+        return;
+    }
+    let keep_paths: BTreeSet<&Path> = keep.iter().map(PathBuf::as_path).collect();
+    prune_dir(&root, &keep_paths);
+}
+
+pub(crate) fn remove_generated_collisions(resolved: &mut ResolvedFiles, writes: &[FileWrite]) {
+    if writes.is_empty() {
+        return;
+    }
+    resolved.entries.retain(|entry| {
+        !writes.iter().any(|write| {
+            write.root == entry.target.root
+                && write
+                    .path
+                    .as_str()
+                    .eq_ignore_ascii_case(entry.target.relative.as_str())
+        })
+    });
+}
+
+fn resolve_file_write_target<'a>(
+    binding: &'a InstallationBinding,
+    role: RootRole,
+    relative: &RelativePath,
+    create_parents: bool,
+) -> Result<marduk_platform::ResolvedTarget<'a>, RootError> {
+    match role {
+        RootRole::Data => {
+            #[cfg(target_os = "linux")]
+            if create_parents {
+                return marduk_platform::resolve_or_create_parent(binding, relative);
+            }
+            #[cfg(not(target_os = "linux"))]
+            let _ = create_parents;
+            marduk_platform::resolve_existing_parent(binding, relative)
+        }
+        RootRole::GameRoot => marduk_platform::resolve_game_parent(binding, relative),
+        RootRole::PluginSettings | RootRole::GameIni => Err(RootError::UnsupportedTarget(
+            marduk_core::root_identity::UnsupportedReason::Configuration,
+        )),
+    }
+}
+
+fn write_atomic_target(dest: &Path, bytes: &[u8]) -> Result<(), WireError> {
+    let parent = dest.parent().ok_or_else(|| WireError::new(Code::Io))?;
+    let leaf = dest
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or_else(|| WireError::new(Code::InvalidPath))?;
+    let seq = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let tmp = parent.join(format!(".{leaf}.tmp.{}.{seq}", std::process::id()));
+    let write_res = (|| -> io::Result<()> {
+        let mut file = OpenOptions::new().write(true).create_new(true).open(&tmp)?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        drop(file);
+        fs::rename(&tmp, dest)?;
+        Ok(())
+    })();
+    if write_res.is_err() {
+        let _ = fs::remove_file(&tmp);
+        return Err(WireError::new(Code::Io));
+    }
+    let _ = marduk_platform::effects::sync_directory(parent);
+    Ok(())
+}
+
+/// Verify all behaviour `file_writes` targets are writable regular/absent leaves
+/// (not symlinks or directories) before committing the deployment.
+pub(crate) fn verify_file_writes_ready(
+    binding: &InstallationBinding,
+    writes: &[FileWrite],
+) -> Result<(), WireError> {
+    for write in writes {
+        match resolve_file_write_target(binding, write.root, &write.path, false) {
+            Ok(resolved) => match marduk_platform::observe_target(&resolved).map_err(root_error)? {
+                TargetObservation::Absent | TargetObservation::Regular { .. } => {}
+                TargetObservation::Unsupported { .. } => {
+                    return Err(WireError::new(Code::RecoveryConflict));
+                }
+            },
+            Err(RootError::MissingParent) if write.root == RootRole::Data => {}
+            Err(err) => return Err(root_error(err)),
+        }
+    }
+    Ok(())
+}
+
+/// Record and apply behaviour-generated `Data`/`GameRoot` file writes under `deploy_op`.
+pub(crate) fn apply_deployed_file_writes(
+    journal: &mut OperationJournal,
+    binding: &InstallationBinding,
+    deploy_op: OperationId,
+    writes: &[FileWrite],
+) -> Result<(), WireError> {
+    if writes.is_empty() {
+        return Ok(());
+    }
+    let mut records = Vec::with_capacity(writes.len());
+    let mut targets = Vec::with_capacity(writes.len());
+    for write in writes {
+        let resolved = resolve_file_write_target(binding, write.root, &write.path, true)
+            .map_err(root_error)?;
+        let target_path = resolved.public_path();
+        let original_bytes = match marduk_platform::observe_target(&resolved).map_err(root_error)? {
+            TargetObservation::Absent => None,
+            TargetObservation::Regular { .. } => {
+                Some(fs::read(&target_path).map_err(|_| WireError::new(Code::Io))?)
+            }
+            TargetObservation::Unsupported { .. } => {
+                return Err(WireError::new(Code::RecoveryConflict));
+            }
+        };
+        let written_sha256: [u8; 32] = Sha256::digest(&write.bytes).into();
+        records.push(DeployedFileWriteRecord {
+            role: write.root,
+            path: write.path.as_str().to_owned(),
+            original_bytes,
+            written_sha256,
+        });
+        targets.push((target_path, write.bytes.as_slice()));
+    }
+    journal
+        .record_deployed_file_writes(deploy_op, &records)
+        .map_err(deploy_error)?;
+
+    let mut applied = 0usize;
+    for (target_path, bytes) in &targets {
+        if let Err(err) = write_atomic_target(target_path, bytes) {
+            for idx in (0..applied).rev() {
+                match &records[idx].original_bytes {
+                    Some(orig) => {
+                        let _ = write_atomic_target(&targets[idx].0, orig);
+                    }
+                    None => {
+                        let _ = fs::remove_file(&targets[idx].0);
+                    }
+                }
+            }
+            let _ = journal.clear_deployed_file_writes(deploy_op);
+            return Err(err);
+        }
+        applied += 1;
+    }
+    Ok(())
+}
+
+/// Restore or remove all recorded `deployed_file_writes` for `deploy_op`.
+pub(crate) fn restore_deployed_file_writes(
+    journal: &mut OperationJournal,
+    binding: &InstallationBinding,
+    deploy_op: OperationId,
+) -> Result<(), WireError> {
+    let records = journal
+        .deployed_file_writes_for(deploy_op)
+        .map_err(deploy_error)?;
+    if records.is_empty() {
+        return Ok(());
+    }
+    let data_root = binding.data_path();
+    for record in records.iter().rev() {
+        let rel =
+            RelativePath::parse(&record.path).map_err(|_| WireError::new(Code::InvalidPath))?;
+        let target_path = match resolve_file_write_target(binding, record.role, &rel, false) {
+            Ok(resolved) => resolved.public_path(),
+            Err(RootError::MissingParent) if record.original_bytes.is_none() => continue,
+            Err(err) => return Err(root_error(err)),
+        };
+        match &record.original_bytes {
+            Some(orig) => {
+                write_atomic_target(&target_path, orig)?;
+            }
+            None => {
+                match fs::remove_file(&target_path) {
+                    Ok(()) => {}
+                    Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+                    Err(_) => return Err(WireError::new(Code::Io)),
+                }
+                if record.role == RootRole::Data {
+                    let mut dir = target_path.parent();
+                    while let Some(current) = dir {
+                        if current == data_root {
+                            break;
+                        }
+                        if fs::remove_dir(current).is_err() {
+                            break;
+                        }
+                        dir = current.parent();
+                    }
+                }
+            }
+        }
+    }
+    journal
+        .clear_deployed_file_writes(deploy_op)
+        .map_err(deploy_error)?;
+    Ok(())
 }
 
 fn read_appmanifest_acf(selected: &SelectedInstallation, title: &Title) -> Option<Vec<u8>> {
@@ -240,6 +482,7 @@ pub(crate) fn plan_behaviour_for_targets<'a>(
     app_data: &Path,
     selected: &SelectedInstallation,
     title: &Title,
+    loadorder_txt: Option<&[u8]>,
     targets: impl Iterator<Item = (u64, &'a RelativePath, &'a RelativePath, Option<Vec<u8>>)>,
 ) -> Result<BehaviourDeployPlan, WireError> {
     let appmanifest = read_appmanifest_acf(selected, title);
@@ -289,6 +532,7 @@ pub(crate) fn plan_behaviour_for_targets<'a>(
     let ctx = DeployContext {
         socket: title.socket_meta(),
         appmanifest_acf: appmanifest.as_deref(),
+        loadorder_txt,
         placed_files: &refs,
         pak_archives: &pak_refs,
     };
@@ -300,6 +544,7 @@ pub(crate) fn plan_behaviour_for_resolved(
     selected: &SelectedInstallation,
     title: &Title,
     resolved: &ResolvedFiles,
+    loadorder_txt: Option<&[u8]>,
     read_transform_bytes: bool,
 ) -> Result<BehaviourDeployPlan, WireError> {
     let mut items = Vec::new();
@@ -324,12 +569,12 @@ pub(crate) fn plan_behaviour_for_resolved(
             bytes,
         ));
     }
-    plan_behaviour_for_targets(app_data, selected, title, items.into_iter())
+    plan_behaviour_for_targets(app_data, selected, title, loadorder_txt, items.into_iter())
 }
 
-/// Apply `route_overrides` to `resolved`, merge colliding canonical targets by
-/// profile member priority, and stage winning `transforms` into
-/// `<app_data>/profiles/<profile>/re_transforms/<mod_id>/<target_path>`.
+/// Apply `skipped_targets`, `route_overrides` to `resolved`, merge colliding
+/// canonical targets by profile member priority, and stage winning `transforms`
+/// into `<app_data>/profiles/<profile>/re_transforms/<mod_id>/<target_path>`.
 ///
 /// Returns the map of `(ModId, lowercase_target_path) -> staged_path` for every
 /// transformed entry so callers scope transform lookups strictly to those keys.
@@ -339,6 +584,15 @@ pub(crate) fn apply_overrides_and_stage_transforms(
     resolved: &mut ResolvedFiles,
     plan: &BehaviourDeployPlan,
 ) -> Result<BTreeMap<(ModId, String), PathBuf>, WireError> {
+    if !plan.skipped_targets.is_empty() {
+        resolved.entries.retain(|entry| {
+            entry.target.root != RootRole::Data
+                || !plan
+                    .skipped_targets
+                    .iter()
+                    .any(|skip| *skip == entry.target.relative)
+        });
+    }
     let mut was_overridden = vec![false; resolved.entries.len()];
     for (index, entry) in resolved.entries.iter_mut().enumerate() {
         if entry.target.root != RootRole::Data {

@@ -350,6 +350,7 @@ fn invalidation_plan_deploy_remaps_rt_converts_tex_and_emits_pak_patches() {
     let rt_ctx = DeployContext {
         socket: socket_for("resident_evil_2"),
         appmanifest_acf: Some(br#""AppState" { "appid" "883710" }"#),
+        loadorder_txt: None,
         placed_files: &placed,
         pak_archives: &paks,
     };
@@ -423,6 +424,7 @@ fn invalidation_plan_deploy_remaps_rt_converts_tex_and_emits_pak_patches() {
     let village_ctx = DeployContext {
         socket: socket_for("resident_evil_village"),
         appmanifest_acf: None,
+        loadorder_txt: None,
         placed_files: &placed,
         pak_archives: &paks,
     };
@@ -461,6 +463,7 @@ fn loose_plan_deploy_routes_dinput8_to_game_root_and_rejects_post_route_collisio
     let ctx = DeployContext {
         socket: wilds,
         appmanifest_acf: None,
+        loadorder_txt: None,
         placed_files: &[
             DeployInputFile {
                 source_package: "REFramework",
