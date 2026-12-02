@@ -84,6 +84,11 @@ const BUILTIN_MODULES: &[(&str, &str)] = &[
     ("CrossplayUI", "e1ce736b-52e6-e713-e9e7-e6abbb15a198"),
 ];
 
+/// Folders whose module metadata belongs to the game itself.
+pub fn builtin_folders() -> Vec<&'static str> {
+    BUILTIN_MODULES.iter().map(|(folder, _)| *folder).collect()
+}
+
 pub fn builtin_ids(campaign: &Module) -> Vec<String> {
     BUILTIN_MODULES
         .iter()

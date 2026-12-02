@@ -20,7 +20,7 @@ pub use game_archives::{
 };
 pub use lspk::{
     LspkError, LspkInspection, LspkMetadata, LspkModule, LspkModuleDetails, inspect_lspk,
-    read_lspk_metadata,
+    inspect_lspk_with_builtin_folders, read_lspk_metadata, read_lspk_metadata_with_builtin_folders,
 };
 pub use marduk_core::import::{ArchiveError, LimitKind};
 

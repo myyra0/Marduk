@@ -72,24 +72,48 @@ struct Entry {
 }
 
 /// Inspect an LSPK package from its own bytes. A `.pak` suffix is never read.
+///
+/// Module selection does not know a title's built-in folders; use
+/// [`read_lspk_metadata_with_builtin_folders`] when it does.
 pub fn read_lspk_metadata(
     input: impl Read + Seek,
     limits: ArchiveLimits,
 ) -> Result<LspkMetadata, LspkError> {
-    Ok(read_lspk(input, limits, false)?.metadata)
+    Ok(read_lspk(input, limits, false, &[])?.metadata)
 }
 
+/// Inspect an LSPK package, preferring a module meta outside `builtin_folders`.
 pub fn inspect_lspk(
     input: impl Read + Seek,
     limits: ArchiveLimits,
 ) -> Result<LspkInspection, LspkError> {
-    read_lspk(input, limits, true)
+    read_lspk(input, limits, true, &[])
+}
+
+/// Read module metadata, preferring a meta outside the title's `builtin_folders`.
+pub fn read_lspk_metadata_with_builtin_folders(
+    input: impl Read + Seek,
+    limits: ArchiveLimits,
+    builtin_folders: &[&str],
+) -> Result<LspkMetadata, LspkError> {
+    Ok(read_lspk(input, limits, false, builtin_folders)?.metadata)
+}
+
+/// Inspect a package, preferring a module meta outside the title's
+/// `builtin_folders` and refusing two authored candidates as ambiguous.
+pub fn inspect_lspk_with_builtin_folders(
+    input: impl Read + Seek,
+    limits: ArchiveLimits,
+    builtin_folders: &[&str],
+) -> Result<LspkInspection, LspkError> {
+    read_lspk(input, limits, true, builtin_folders)
 }
 
 fn read_lspk(
     mut input: impl Read + Seek,
     limits: ArchiveLimits,
     inspect: bool,
+    builtin_folders: &[&str],
 ) -> Result<LspkInspection, LspkError> {
     let len = input
         .seek(SeekFrom::End(0))
@@ -158,7 +182,7 @@ fn read_lspk(
     let table = if table_len == 0 {
         Vec::new()
     } else {
-        decode_lz4(&compressed, table_len, limits.max_directory_bytes)?
+        decode_lz4(&compressed, table_len as u64, limits.max_directory_bytes)?
     };
     if table.len() != table_len {
         return Err(LspkError::Corrupt);
@@ -168,7 +192,7 @@ fn read_lspk(
     for row in table.chunks_exact(entry_bytes) {
         entries.push(parse_entry(version, row)?);
     }
-    let chosen = choose_meta(&entries);
+    let chosen = choose_meta(&entries, builtin_folders)?;
     let has_asset_files = entries
         .iter()
         .enumerate()
@@ -258,26 +282,46 @@ fn read_row<const N: usize>(row: &[u8], offset: usize) -> Result<[u8; N], LspkEr
         .ok_or(LspkError::Corrupt)
 }
 
-fn choose_meta(entries: &[Entry]) -> Option<usize> {
-    let anchored = |entry: &Entry| {
+fn choose_meta(entries: &[Entry], builtin_folders: &[&str]) -> Result<Option<usize>, LspkError> {
+    let readable = |entry: &Entry| entry.part == 0;
+    let builtin = |folder: &str| {
+        builtin_folders
+            .iter()
+            .any(|name| name.eq_ignore_ascii_case(folder))
+    };
+
+    let mut authored = Vec::new();
+    let mut builtin_anchored = None;
+    for (index, entry) in entries.iter().enumerate() {
+        if !readable(entry) {
+            continue;
+        }
         let parts: Vec<&str> = entry
             .name
             .split('/')
             .filter(|part| !part.is_empty())
             .collect();
-        parts.len() == 3
-            && parts[0].eq_ignore_ascii_case("mods")
-            && parts[2].eq_ignore_ascii_case("meta.lsx")
-    };
-    let readable = |entry: &Entry| entry.part == 0;
-    entries
-        .iter()
-        .position(|entry| anchored(entry) && readable(entry))
-        .or_else(|| {
+        if parts.len() != 3
+            || !parts[0].eq_ignore_ascii_case("mods")
+            || !parts[2].eq_ignore_ascii_case("meta.lsx")
+        {
+            continue;
+        }
+        if builtin(parts[1]) {
+            builtin_anchored = builtin_anchored.or(Some(index));
+        } else {
+            authored.push(index);
+        }
+    }
+    match authored.as_slice() {
+        [index] => Ok(Some(*index)),
+        [] => Ok(builtin_anchored.or_else(|| {
             entries.iter().position(|entry| {
                 readable(entry) && entry.name.to_ascii_lowercase().ends_with("meta.lsx")
             })
-        })
+        })),
+        _ => Err(LspkError::InvalidMetadata),
+    }
 }
 
 fn read_metadata_entry(
@@ -294,7 +338,7 @@ fn read_metadata_entry(
         .checked_add(entry.stored)
         .filter(|&end| end <= len)
         .ok_or(LspkError::OutOfBounds)?;
-    if entry.expanded > limits.max_file_bytes || entry.stored > limits.max_file_bytes {
+    if entry.stored > limits.max_file_bytes {
         return Err(LspkError::LimitExceeded);
     }
     seek(input, entry.offset)?;
@@ -303,41 +347,45 @@ fn read_metadata_entry(
     decode_chunk(&packed, entry.method, entry.expanded, limits)
 }
 
+/// Decode one metadata entry within `max_file_bytes`. The declared expanded
+/// size is a hint: stored entries carry `0` and LZ4 hints can be inaccurate.
 fn decode_chunk(
     packed: &[u8],
     method: u8,
-    expanded: u64,
+    hint: u64,
     limits: ArchiveLimits,
 ) -> Result<Vec<u8>, LspkError> {
     let limit = limits.max_file_bytes;
+    if method == 0 {
+        return Ok(packed.to_vec());
+    }
     let bytes = match method {
-        0 => packed.to_vec(),
-        1 => decode_zlib(packed, expanded)?,
-        2 | 3 if packed.len() >= 4 && &packed[..4] == ZSTD_MAGIC => decode_zstd(packed, expanded)?,
-        2 | 3 => decode_lz4(packed, expanded as usize, limit)?,
+        1 => decode_zlib(packed, limit)?,
+        2 | 3 if packed.len() >= 4 && &packed[..4] == ZSTD_MAGIC => decode_zstd(packed, limit)?,
+        2 | 3 => decode_lz4(packed, hint, limit)?,
         method => return Err(LspkError::UnsupportedCompression { method }),
     };
-    if bytes.len() as u64 != expanded {
+    if bytes.is_empty() {
         return Err(LspkError::Corrupt);
+    }
+    if bytes.len() as u64 > limit {
+        return Err(LspkError::LimitExceeded);
     }
     Ok(bytes)
 }
 
-fn decode_zlib(packed: &[u8], expanded: u64) -> Result<Vec<u8>, LspkError> {
+fn decode_zlib(packed: &[u8], limit: u64) -> Result<Vec<u8>, LspkError> {
     let mut decoder = flate2::read::ZlibDecoder::new(packed);
     let mut out = Vec::new();
     decoder
         .by_ref()
-        .take(expanded + 1)
+        .take(limit + 1)
         .read_to_end(&mut out)
         .map_err(|_| LspkError::Corrupt)?;
-    if out.len() as u64 != expanded {
-        return Err(LspkError::Corrupt);
-    }
     Ok(out)
 }
 
-fn decode_zstd(packed: &[u8], expanded: u64) -> Result<Vec<u8>, LspkError> {
+fn decode_zstd(packed: &[u8], limit: u64) -> Result<Vec<u8>, LspkError> {
     let mut decoder = ruzstd::decoding::StreamingDecoder::new_with_max_window_size(
         Cursor::new(packed),
         MAX_ZSTD_WINDOW,
@@ -346,43 +394,28 @@ fn decode_zstd(packed: &[u8], expanded: u64) -> Result<Vec<u8>, LspkError> {
     let mut out = Vec::new();
     decoder
         .by_ref()
-        .take(expanded + 1)
+        .take(limit + 1)
         .read_to_end(&mut out)
         .map_err(|_| LspkError::Corrupt)?;
-    if out.len() as u64 != expanded {
-        return Err(LspkError::Corrupt);
-    }
     Ok(out)
 }
 
-fn decode_lz4(packed: &[u8], expanded: usize, limit: u64) -> Result<Vec<u8>, LspkError> {
-    if expanded as u64 > limit {
-        return Err(LspkError::LimitExceeded);
-    }
-    let mut candidates = Vec::new();
-    if expanded > 0 {
-        for multiple in [1usize, 2, 4, 8, 16, 32] {
-            candidates.push(expanded.saturating_mul(multiple));
+fn decode_lz4(packed: &[u8], hint: u64, limit: u64) -> Result<Vec<u8>, LspkError> {
+    let limit = limit.min(usize::MAX as u64) as usize;
+    let hint = usize::try_from(hint).unwrap_or(usize::MAX).min(limit);
+    let first = hint.max(64 * 1024).min(limit);
+    let mut size = first;
+    loop {
+        let mut out = vec![0u8; size];
+        if let Ok(written) = lz4::block::decompress_to_buffer(packed, Some(size as i32), &mut out) {
+            out.truncate(written);
+            return Ok(out);
         }
-    }
-    // Some paks store a wrong size hint; retry bounded powers of two.
-    let mut power = 64 * 1024usize;
-    while power <= limit.min(usize::MAX as u64) as usize {
-        candidates.push(power);
-        let Some(next) = power.checked_mul(2) else {
-            break;
-        };
-        power = next;
-    }
-    for size in candidates {
-        if size as u64 > limit {
-            continue;
+        if size >= limit {
+            return Err(LspkError::Corrupt);
         }
-        if let Ok(bytes) = lz4::block::decompress(packed, Some(size as i32)) {
-            return Ok(bytes);
-        }
+        size = size.saturating_mul(2).min(limit);
     }
-    Err(LspkError::Corrupt)
 }
 
 fn parse_module(xml: &[u8], inspect: bool) -> Option<(LspkModule, LspkModuleDetails)> {

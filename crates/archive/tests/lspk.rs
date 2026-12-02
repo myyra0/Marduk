@@ -3,7 +3,10 @@
 
 use std::io::Cursor;
 
-use marduk_archive::{LspkError, LspkMetadata, LspkModule, M1_ZIP_LIMITS, read_lspk_metadata};
+use marduk_archive::{
+    LspkError, LspkMetadata, LspkModule, M1_ZIP_LIMITS, read_lspk_metadata,
+    read_lspk_metadata_with_builtin_folders,
+};
 use ruzstd::encoding::{CompressionLevel, compress_to_vec};
 
 const MODULE_XML: &str = concat!(
@@ -36,11 +39,23 @@ const OTHER_MODULE_XML: &str = concat!(
     "</children></node></region></save>",
 );
 
+const STOCK_XML: &str = concat!(
+    "<save><region id=\"ModuleSettings\"><node id=\"root\"><children>",
+    "<node id=\"ModuleInfo\">",
+    "<attribute id=\"Folder\" type=\"LSString\" value=\"GustavX\"/>",
+    "<attribute id=\"Name\" type=\"LSString\" value=\"GustavX\"/>",
+    "<attribute id=\"UUID\" type=\"FixedString\" value=\"cb555efe-2d9e-131f-8195-a89329d218ea\"/>",
+    "</node>",
+    "</children></node></region></save>",
+);
+
 #[derive(Clone, Copy)]
 struct Entry<'a> {
     name: &'a str,
     payload: &'a [u8],
     method: u8,
+    /// Overrides the declared expanded size; stored entries declare `0`.
+    hint: Option<u64>,
 }
 
 fn compressed(payload: &[u8], method: u8) -> Vec<u8> {
@@ -87,10 +102,16 @@ fn build(version: u32, entries: &[Entry<'_>]) -> Vec<u8> {
         let row = &mut table[index * entry_size..(index + 1) * entry_size];
         write_name(row, entry.name);
         let size = payloads[index].len();
+        // LSLib writes 0 for stored entries; the decoder must not compare it.
+        let expanded = entry.hint.unwrap_or(if entry.method == 0 {
+            0
+        } else {
+            entry.payload.len() as u64
+        });
         if version == 15 || version == 16 {
             row[256..264].copy_from_slice(&payload_offset.to_le_bytes());
             row[264..272].copy_from_slice(&(size as u64).to_le_bytes());
-            row[272..280].copy_from_slice(&(entry.payload.len() as u64).to_le_bytes());
+            row[272..280].copy_from_slice(&expanded.to_le_bytes());
             row[280..284].copy_from_slice(&0u32.to_le_bytes());
             row[284..288].copy_from_slice(&(entry.method as u32).to_le_bytes());
         } else {
@@ -99,7 +120,7 @@ fn build(version: u32, entries: &[Entry<'_>]) -> Vec<u8> {
             row[262] = 0;
             row[263] = entry.method;
             row[264..268].copy_from_slice(&(size as u32).to_le_bytes());
-            row[268..272].copy_from_slice(&(entry.payload.len() as u32).to_le_bytes());
+            row[268..272].copy_from_slice(&(expanded as u32).to_le_bytes());
         }
         payload_offset += size as u64;
     }
@@ -134,6 +155,10 @@ fn read(bytes: &[u8]) -> Result<LspkMetadata, LspkError> {
     read_lspk_metadata(Cursor::new(bytes), M1_ZIP_LIMITS)
 }
 
+fn read_with_builtins(bytes: &[u8]) -> Result<LspkMetadata, LspkError> {
+    read_lspk_metadata_with_builtin_folders(Cursor::new(bytes), M1_ZIP_LIMITS, &["GustavX"])
+}
+
 fn module() -> LspkModule {
     LspkModule {
         uuid: "20202020-0000-4000-8000-00000000000a".into(),
@@ -155,11 +180,13 @@ fn every_reviewed_version_decodes_zlib_lz4_and_zstd_module_chunks() {
                         name: "Mods/TestMod/meta.lsx",
                         payload: MODULE_XML.as_bytes(),
                         method,
+                        hint: None,
                     },
                     Entry {
                         name: "Public/TestMod/asset.lsf",
                         payload: b"asset",
                         method: 0,
+                        hint: None,
                     },
                 ],
             );
@@ -185,6 +212,56 @@ fn stored_chunks_and_a_meta_only_package_are_reported_without_assets() {
                 name: "Mods/TestMod/meta.lsx",
                 payload: MODULE_XML.as_bytes(),
                 method: 0,
+                hint: None,
+            }],
+        );
+        assert_eq!(
+            read(&bytes),
+            Ok(LspkMetadata {
+                version,
+                module: Some(module()),
+                has_asset_files: false,
+            }),
+            "v{version}"
+        );
+    }
+}
+
+#[test]
+fn stored_entries_with_a_zero_expanded_size_decode() {
+    for version in [15, 16, 18] {
+        let bytes = build(
+            version,
+            &[Entry {
+                name: "Mods/TestMod/meta.lsx",
+                payload: MODULE_XML.as_bytes(),
+                method: 0,
+                hint: Some(0),
+            }],
+        );
+        assert_eq!(
+            read(&bytes),
+            Ok(LspkMetadata {
+                version,
+                module: Some(module()),
+                has_asset_files: false,
+            }),
+            "v{version}"
+        );
+    }
+}
+
+#[test]
+fn a_wrong_lz4_size_hint_still_yields_the_metadata() {
+    for version in [15, 16, 18] {
+        let payload = MODULE_XML.as_bytes();
+        let bytes = build(
+            version,
+            &[Entry {
+                name: "Mods/TestMod/meta.lsx",
+                payload,
+                method: 2,
+                hint: Some(payload.len() as u64 / 2),
             }],
         );
         assert_eq!(
@@ -208,6 +285,7 @@ fn a_package_without_module_metadata_is_an_override_with_assets() {
                 name: "Public/Shared/asset.lsf",
                 payload: b"override",
                 method: 0,
+                hint: None,
             }],
         );
         assert_eq!(
@@ -231,11 +309,13 @@ fn the_mods_folder_meta_wins_over_an_unanchored_meta() {
                 name: "Public/Other/meta.lsx",
                 payload: OTHER_MODULE_XML.as_bytes(),
                 method: 0,
+                hint: None,
             },
             Entry {
                 name: "Mods/TestMod/meta.lsx",
                 payload: MODULE_XML.as_bytes(),
                 method: 0,
+                hint: None,
             },
         ],
     );
@@ -243,6 +323,53 @@ fn the_mods_folder_meta_wins_over_an_unanchored_meta() {
         read(&bytes).map(|metadata| metadata.module),
         Ok(Some(module()))
     );
+}
+
+#[test]
+fn an_authored_meta_wins_over_a_stock_meta_in_the_same_package() {
+    let bytes = build(
+        18,
+        &[
+            Entry {
+                name: "Mods/GustavX/meta.lsx",
+                payload: STOCK_XML.as_bytes(),
+                method: 0,
+                hint: None,
+            },
+            Entry {
+                name: "Mods/TestMod/meta.lsx",
+                payload: MODULE_XML.as_bytes(),
+                method: 0,
+                hint: None,
+            },
+        ],
+    );
+    assert_eq!(
+        read_with_builtins(&bytes).map(|metadata| metadata.module),
+        Ok(Some(module()))
+    );
+}
+
+#[test]
+fn two_authored_metas_are_refused_as_ambiguous() {
+    let bytes = build(
+        18,
+        &[
+            Entry {
+                name: "Mods/TestMod/meta.lsx",
+                payload: MODULE_XML.as_bytes(),
+                method: 0,
+                hint: None,
+            },
+            Entry {
+                name: "Mods/Other/meta.lsx",
+                payload: OTHER_MODULE_XML.as_bytes(),
+                method: 0,
+                hint: None,
+            },
+        ],
+    );
+    assert_eq!(read_with_builtins(&bytes), Err(LspkError::InvalidMetadata));
 }
 
 #[test]
@@ -297,6 +424,7 @@ fn a_meta_entry_that_points_outside_the_archive_is_refused() {
             name: "Mods/TestMod/meta.lsx",
             payload: MODULE_XML.as_bytes(),
             method: 0,
+            hint: None,
         }],
     );
     let file_list_offset = u32::from_le_bytes(bytes[8..12].try_into().unwrap()) as usize;
@@ -325,6 +453,7 @@ fn unsupported_compression_and_malformed_metadata_are_not_overrides() {
             name: "Mods/TestMod/meta.lsx",
             payload: MODULE_XML.as_bytes(),
             method: 7,
+            hint: None,
         }],
     );
     assert_eq!(
@@ -338,6 +467,7 @@ fn unsupported_compression_and_malformed_metadata_are_not_overrides() {
             name: "Mods/TestMod/meta.lsx",
             payload: b"<save><region/></save>",
             method: 0,
+            hint: None,
         }],
     );
     assert_eq!(read(&bytes), Err(LspkError::InvalidMetadata));

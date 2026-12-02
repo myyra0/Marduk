@@ -8,8 +8,8 @@ use marduk_core::resolve::ResolvedFiles;
 use marduk_core::targets::{RelativePath, RootRole};
 use marduk_games::features::larian::{
     BALDURS_GATE_3 as POLICY, Module, OrderBaseline, PakContent, PakEvidence, PakModule, PakOrigin,
-    Patch, PlacedPak, ProfileScope, Runtime, Store, Variant, builtin_ids, is_campaign, is_override,
-    plan_modsettings, serialize_modsettings,
+    Patch, PlacedPak, ProfileScope, Runtime, Store, Variant, builtin_folders, builtin_ids,
+    is_campaign, is_override, plan_modsettings, serialize_modsettings,
 };
 use marduk_platform::InstallationBinding;
 use marduk_storage::operation_journal::SelectedInstallation;
@@ -281,12 +281,13 @@ fn inspect_pak(path: &Path) -> Result<PakEvidence, WireError> {
         if !file.metadata().ok()?.is_file() {
             return None;
         }
-        marduk_archive::inspect_lspk(
+        marduk_archive::inspect_lspk_with_builtin_folders(
             file,
             marduk_archive::ArchiveLimits {
                 max_file_bytes: MAX_PROFILE_BYTES,
                 ..marduk_archive::M1_ZIP_LIMITS
             },
+            &builtin_folders(),
         )
         .ok()
     };
