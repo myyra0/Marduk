@@ -150,6 +150,20 @@ pub trait GameBehaviour: Sync {
     ) -> Result<BehaviourDeployPlan, BehaviourBlocker> {
         Ok(BehaviourDeployPlan::default())
     }
+
+    fn supports_bundles(&self) -> bool {
+        false
+    }
+
+    fn plan_bundle_import(
+        &self,
+        _socket: &SocketMeta<'_>,
+        _entries: &[RelativePath],
+        _modinfos: &[(&str, &[u8])],
+        _data_root_override: Option<&str>,
+    ) -> Option<Result<ImportOutcome, LayoutError>> {
+        None
+    }
 }
 
 fn target_from_exe(exe: Option<&str>) -> GameTarget {
@@ -547,6 +561,24 @@ impl GameBehaviour for ReEngineBehaviour {
             re_engine::plan_deploy_invalidation(ctx)
         } else {
             re_engine::plan_deploy_loose(ctx)
+        }
+    }
+
+    fn supports_bundles(&self) -> bool {
+        true
+    }
+
+    fn plan_bundle_import(
+        &self,
+        socket: &SocketMeta<'_>,
+        entries: &[RelativePath],
+        modinfos: &[(&str, &[u8])],
+        _data_root_override: Option<&str>,
+    ) -> Option<Result<ImportOutcome, LayoutError>> {
+        if self.invalidation {
+            re_engine::plan_bundle_import_invalidation(entries, modinfos)
+        } else {
+            re_engine::plan_bundle_import_loose(socket, entries, modinfos)
         }
     }
 }

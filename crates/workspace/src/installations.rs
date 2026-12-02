@@ -1441,16 +1441,17 @@ impl Workspace {
                 (title.behaviour(), &owned, data_root)
             }
         };
-        let prepared = if peek_ignored_import(&mut input, behaviour, socket, data_root) {
-            let sha256 = super::installers::archive_sha(&mut input)?;
-            self.catalog
-                .prepare_import_selected(input, plan, sha256, |entries| {
-                    map_import_selected(entries, behaviour, socket, data_root)
-                })
-        } else {
-            self.catalog.prepare_import_mapped(input, plan, |entries| {
+        let prepared = match peek_import_selection(&mut input, behaviour, socket, data_root) {
+            ImportPeek::Selected { modinfos } => {
+                let sha256 = super::installers::archive_sha(&mut input)?;
+                self.catalog
+                    .prepare_import_selected(input, plan, sha256, |entries| {
+                        map_import_selected(entries, behaviour, socket, data_root, &modinfos)
+                    })
+            }
+            ImportPeek::Mapped => self.catalog.prepare_import_mapped(input, plan, |entries| {
                 map_import(entries, behaviour, socket, data_root)
-            })
+            }),
         }
         .map_err(import_error)?;
         Ok(prepared_dto(prepared))
@@ -1506,22 +1507,32 @@ impl Workspace {
         };
         let (title, data_root) = self.selected_import_layout()?;
         let socket = title.socket_meta();
-        let prepared = if peek_ignored_import(&mut input, title.behaviour(), &socket, data_root) {
-            let sha256 = super::installers::archive_sha(&mut input)?;
-            if sha256 != expected {
-                return Err(import_error(ImportError::StageChanged));
+        let prepared =
+            match peek_import_selection(&mut input, title.behaviour(), &socket, data_root) {
+                ImportPeek::Selected { modinfos } => {
+                    let sha256 = super::installers::archive_sha(&mut input)?;
+                    if sha256 != expected {
+                        return Err(import_error(ImportError::StageChanged));
+                    }
+                    self.catalog
+                        .prepare_import_selected(input, plan, expected, |entries| {
+                            map_import_selected(
+                                entries,
+                                title.behaviour(),
+                                &socket,
+                                data_root,
+                                &modinfos,
+                            )
+                        })
+                }
+                ImportPeek::Mapped => {
+                    self.catalog
+                        .prepare_reinstall_mapped(input, plan, expected, |entries| {
+                            map_import(entries, title.behaviour(), &socket, data_root)
+                        })
+                }
             }
-            self.catalog
-                .prepare_import_selected(input, plan, expected, |entries| {
-                    map_import_selected(entries, title.behaviour(), &socket, data_root)
-                })
-        } else {
-            self.catalog
-                .prepare_reinstall_mapped(input, plan, expected, |entries| {
-                    map_import(entries, title.behaviour(), &socket, data_root)
-                })
-        }
-        .map_err(import_error)?;
+            .map_err(import_error)?;
         Ok(prepared_dto(prepared))
     }
 
@@ -1621,29 +1632,58 @@ enum ValidatedImport {
     Selective(SelectiveMapping),
 }
 
+const MAX_BUNDLE_MODINFO_BYTES: u64 = 64 * 1024;
+const MAX_BUNDLE_MODINFOS: usize = 256;
+
+enum ImportPeek {
+    Mapped,
+    Selected { modinfos: Vec<(String, Vec<u8>)> },
+}
+
+struct BoundedModinfoWriter {
+    buf: Vec<u8>,
+}
+
+impl io::Write for BoundedModinfoWriter {
+    fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+        if self.buf.len().saturating_add(data.len()) > MAX_BUNDLE_MODINFO_BYTES as usize {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "modinfo.ini exceeds cap",
+            ));
+        }
+        self.buf.extend_from_slice(data);
+        Ok(data.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
 /// Peek whether a valid plain archive yields any `ImportOutcome::ignored`
-/// entries so `import_preview` can route selective imports through
-/// `prepare_import_selected` while keeping `prepare_import_mapped` for
-/// full-archive imports and error paths. Always rewinds `file` to offset 0.
-fn peek_ignored_import(
+/// entries or a behaviour-recognized bundle so `import_preview` can route
+/// selective imports through `prepare_import_selected` while keeping
+/// `prepare_import_mapped` for full-archive imports and error paths. Always
+/// rewinds `file` to offset 0.
+fn peek_import_selection(
     file: &mut File,
     behaviour: &dyn marduk_games::behaviour::GameBehaviour,
     socket: &marduk_games::behaviour::SocketMeta<'_>,
     data_root: Option<&str>,
-) -> bool {
+) -> ImportPeek {
     if file.seek(SeekFrom::Start(0)).is_err() {
-        return false;
+        return ImportPeek::Mapped;
     }
-    let Ok(admitted) = admit_archive(&mut *file, M1_ZIP_LIMITS) else {
+    let Ok(mut admitted) = admit_archive(&mut *file, M1_ZIP_LIMITS) else {
         let _ = file.seek(SeekFrom::Start(0));
-        return false;
+        return ImportPeek::Mapped;
     };
     let entries: Vec<RelativePath> = admitted
         .entries()
         .iter()
         .map(|entry| entry.path.clone())
         .collect();
-    let _ = file.seek(SeekFrom::Start(0));
     let has_installer = marduk_archive::installers::detect_fomod_marker(&entries)
         .ok()
         .flatten()
@@ -1653,11 +1693,66 @@ fn peek_ignored_import(
             .flatten()
             .is_some();
     if has_installer {
-        return false;
+        let _ = file.seek(SeekFrom::Start(0));
+        return ImportPeek::Mapped;
     }
-    behaviour
+
+    if behaviour.supports_bundles() {
+        let candidates: Vec<(usize, String)> = admitted
+            .entries()
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, entry)| {
+                let path = entry.path.as_str();
+                let (dir, filename) = path.rsplit_once('/').unwrap_or(("", path));
+                if filename.eq_ignore_ascii_case("modinfo.ini")
+                    && entry.uncompressed_len <= MAX_BUNDLE_MODINFO_BYTES
+                {
+                    Some((idx, dir.to_owned()))
+                } else {
+                    None
+                }
+            })
+            .collect();
+
+        if (2..=MAX_BUNDLE_MODINFOS).contains(&candidates.len()) {
+            let mut modinfos = Vec::with_capacity(candidates.len());
+            for (idx, dir) in candidates {
+                let mut writer = BoundedModinfoWriter { buf: Vec::new() };
+                if admitted
+                    .copy_entry_within(idx, &mut writer, M1_ZIP_LIMITS.max_total_bytes)
+                    .is_ok()
+                {
+                    modinfos.push((dir, writer.buf));
+                }
+            }
+            if modinfos.len() >= 2 {
+                let refs: Vec<(&str, &[u8])> = modinfos
+                    .iter()
+                    .map(|(dir, bytes)| (dir.as_str(), bytes.as_slice()))
+                    .collect();
+                if behaviour
+                    .plan_bundle_import(socket, &entries, &refs, data_root)
+                    .is_some()
+                {
+                    let _ = file.seek(SeekFrom::Start(0));
+                    return ImportPeek::Selected { modinfos };
+                }
+            }
+        }
+    }
+
+    let _ = file.seek(SeekFrom::Start(0));
+    if behaviour
         .plan_import(socket, &entries, data_root)
         .is_ok_and(|outcome| !outcome.ignored.is_empty())
+    {
+        ImportPeek::Selected {
+            modinfos: Vec::new(),
+        }
+    } else {
+        ImportPeek::Mapped
+    }
 }
 
 /// Validate a game behaviour's `ImportOutcome` alignment (`files` and
@@ -1668,6 +1763,7 @@ fn validate_import(
     behaviour: &dyn marduk_games::behaviour::GameBehaviour,
     socket: &marduk_games::behaviour::SocketMeta<'_>,
     data_root: Option<&str>,
+    modinfos: &[(String, Vec<u8>)],
 ) -> Result<ValidatedImport, ImportError> {
     // A recognized installer format is a separate session route. It never
     // becomes a plain import by falling through the layout mapper.
@@ -1681,13 +1777,22 @@ fn validate_import(
         return Err(ImportError::UnsupportedInstaller);
     }
     use marduk_games::features::layout::LayoutError;
-    let outcome =
-        behaviour
-            .plan_import(socket, entries, data_root)
-            .map_err(|error| match error {
-                LayoutError::InvalidPath => ImportError::InvalidPath,
-                LayoutError::UnsupportedInstaller => ImportError::UnsupportedInstaller,
-            })?;
+    let outcome = if !modinfos.is_empty() {
+        let refs: Vec<(&str, &[u8])> = modinfos
+            .iter()
+            .map(|(dir, bytes)| (dir.as_str(), bytes.as_slice()))
+            .collect();
+        match behaviour.plan_bundle_import(socket, entries, &refs, data_root) {
+            Some(result) => result,
+            None => behaviour.plan_import(socket, entries, data_root),
+        }
+    } else {
+        behaviour.plan_import(socket, entries, data_root)
+    }
+    .map_err(|error| match error {
+        LayoutError::InvalidPath => ImportError::InvalidPath,
+        LayoutError::UnsupportedInstaller => ImportError::UnsupportedInstaller,
+    })?;
 
     let entry_count = entries.len();
     let mut seen = vec![false; entry_count];
@@ -1752,7 +1857,7 @@ fn map_import(
     socket: &marduk_games::behaviour::SocketMeta<'_>,
     data_root: Option<&str>,
 ) -> Result<ImportMapping, ImportError> {
-    match validate_import(entries, behaviour, socket, data_root)? {
+    match validate_import(entries, behaviour, socket, data_root, &[])? {
         ValidatedImport::All { label, targets } => Ok(ImportMapping { label, targets }),
         ValidatedImport::Selective(_) => Err(ImportError::StalePlan),
     }
@@ -1764,8 +1869,9 @@ fn map_import_selected(
     behaviour: &dyn marduk_games::behaviour::GameBehaviour,
     socket: &marduk_games::behaviour::SocketMeta<'_>,
     data_root: Option<&str>,
+    modinfos: &[(String, Vec<u8>)],
 ) -> Result<SelectiveMapping, ImportError> {
-    match validate_import(entries, behaviour, socket, data_root)? {
+    match validate_import(entries, behaviour, socket, data_root, modinfos)? {
         ValidatedImport::All { label, targets } => Ok(SelectiveMapping {
             label,
             targets_by_entry: targets.into_iter().map(|target| vec![target]).collect(),

@@ -313,16 +313,11 @@ fn partition_ignored(
     (kept, ignored)
 }
 
-pub(crate) fn plan_import_invalidation(
-    entries: &[RelativePath],
+fn route_invalidation_entries(
+    stripped: Vec<(usize, String)>,
+    did_strip: bool,
+    ignored: Vec<usize>,
 ) -> Result<ImportOutcome, LayoutError> {
-    if entries.iter().any(|e| is_fomod_marker(e.as_str())) {
-        return Err(LayoutError::UnsupportedInstaller);
-    }
-
-    let (kept, ignored) = partition_ignored(entries, is_ignored_invalidation);
-    let (stripped, did_strip) = auto_strip_until_required(&kept, INVALIDATION_REQUIRED_DIRS);
-
     let mut routed_lua = false;
     let mut routed = Vec::with_capacity(stripped.len());
     for (source, path) in stripped {
@@ -352,17 +347,24 @@ pub(crate) fn plan_import_invalidation(
     finalize_import(mapping, routed, ignored)
 }
 
-pub(crate) fn plan_import_loose(
-    socket: &SocketMeta<'_>,
+pub(crate) fn plan_import_invalidation(
     entries: &[RelativePath],
 ) -> Result<ImportOutcome, LayoutError> {
     if entries.iter().any(|e| is_fomod_marker(e.as_str())) {
         return Err(LayoutError::UnsupportedInstaller);
     }
 
-    let (kept, ignored) = partition_ignored(entries, is_ignored_loose);
-    let (stripped, did_strip) = auto_strip_until_required(&kept, LOOSE_REQUIRED_DIRS);
+    let (kept, ignored) = partition_ignored(entries, is_ignored_invalidation);
+    let (stripped, did_strip) = auto_strip_until_required(&kept, INVALIDATION_REQUIRED_DIRS);
+    route_invalidation_entries(stripped, did_strip, ignored)
+}
 
+fn route_loose_entries(
+    socket: &SocketMeta<'_>,
+    stripped: Vec<(usize, String)>,
+    did_strip: bool,
+    ignored: Vec<usize>,
+) -> Result<ImportOutcome, LayoutError> {
     let is_mhrise = socket.id == "monster_hunter_rise";
     let mut routed_root_lua = false;
     let mut routed_other = false;
@@ -430,6 +432,61 @@ pub(crate) fn plan_import_loose(
     };
 
     finalize_import(mapping, routed, ignored)
+}
+
+pub(crate) fn plan_import_loose(
+    socket: &SocketMeta<'_>,
+    entries: &[RelativePath],
+) -> Result<ImportOutcome, LayoutError> {
+    if entries.iter().any(|e| is_fomod_marker(e.as_str())) {
+        return Err(LayoutError::UnsupportedInstaller);
+    }
+
+    let (kept, ignored) = partition_ignored(entries, is_ignored_loose);
+    let (stripped, did_strip) = auto_strip_until_required(&kept, LOOSE_REQUIRED_DIRS);
+    route_loose_entries(socket, stripped, did_strip, ignored)
+}
+
+fn prepare_bundle_entries(
+    entries: &[RelativePath],
+    modinfos: &[(&str, &[u8])],
+) -> Option<Result<(Vec<(usize, String)>, Vec<usize>), LayoutError>> {
+    let layout = bundle::detect_bundle(modinfos)?;
+    if entries.iter().any(|e| is_fomod_marker(e.as_str())) {
+        return Some(Err(LayoutError::UnsupportedInstaller));
+    }
+    let selected = bundle::default_selected_dirs(&layout);
+    let resolved = bundle::resolve_bundle_selection(&layout, &selected, entries);
+    let kept_set: HashSet<usize> = resolved.iter().map(|&(idx, _)| idx).collect();
+    let ignored = (0..entries.len())
+        .filter(|idx| !kept_set.contains(idx))
+        .collect();
+    let stripped = resolved
+        .into_iter()
+        .map(|(idx, path)| (idx, path.as_str().to_owned()))
+        .collect();
+    Some(Ok((stripped, ignored)))
+}
+
+pub(crate) fn plan_bundle_import_invalidation(
+    entries: &[RelativePath],
+    modinfos: &[(&str, &[u8])],
+) -> Option<Result<ImportOutcome, LayoutError>> {
+    match prepare_bundle_entries(entries, modinfos)? {
+        Ok((stripped, ignored)) => Some(route_invalidation_entries(stripped, true, ignored)),
+        Err(err) => Some(Err(err)),
+    }
+}
+
+pub(crate) fn plan_bundle_import_loose(
+    socket: &SocketMeta<'_>,
+    entries: &[RelativePath],
+    modinfos: &[(&str, &[u8])],
+) -> Option<Result<ImportOutcome, LayoutError>> {
+    match prepare_bundle_entries(entries, modinfos)? {
+        Ok((stripped, ignored)) => Some(route_loose_entries(socket, stripped, true, ignored)),
+        Err(err) => Some(Err(err)),
+    }
 }
 
 pub(crate) fn plan_deploy_invalidation(

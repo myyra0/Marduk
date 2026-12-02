@@ -172,9 +172,13 @@ fn layout(label: &str, files: &[&str]) -> (String, Vec<String>) {
     (label.to_owned(), paths)
 }
 
-fn assert_script_payload(payload: &Path, target: &str) {
+fn assert_script_payload(payload: &Path, target: &str, expect_readme: bool) {
     assert_eq!(read(&payload.join(target)), SCRIPT_BYTES);
-    assert_eq!(read(&payload.join(README)), README_BYTES);
+    if expect_readme {
+        assert_eq!(read(&payload.join(README)), README_BYTES);
+    } else {
+        assert!(!payload.join(README).exists(), "unexpected {README}");
+    }
     let other = if target == START { AUTORUN } else { START };
     assert!(!payload.join(other).exists(), "unexpected {other}");
 }
@@ -188,39 +192,59 @@ fn declared_lua_policy_changes_prepared_targets() {
 
     let mut actual_layouts = Vec::new();
     let mut expected_layouts = Vec::new();
-    for (title, mapping, target) in [
-        (DUNGEON_SIEGE, "none", START),
-        (RISE, LUA_MAPPING, AUTORUN),
-        (WILDS, LUA_MAPPING, AUTORUN),
-        (PRAGMATA, LUA_MAPPING, AUTORUN),
-        (REQUIEM, LUA_MAPPING, AUTORUN),
+    for (title, mapping, target, expect_readme) in [
+        (DUNGEON_SIEGE, "none", START, true),
+        (RISE, LUA_MAPPING, AUTORUN, false),
+        (WILDS, LUA_MAPPING, AUTORUN, false),
+        (PRAGMATA, LUA_MAPPING, AUTORUN, false),
+        (REQUIEM, LUA_MAPPING, AUTORUN, false),
         (
             ("devil_may_cry_5", 601150, "DevilMayCry5.exe"),
             LUA_MAPPING,
             AUTORUN,
+            false,
         ),
         (
             ("dragons_dogma_2", 2054970, "DD2.exe"),
             LUA_MAPPING,
             AUTORUN,
+            false,
         ),
-        (("resident_evil_2", 883710, "re2.exe"), LUA_MAPPING, AUTORUN),
-        (("resident_evil_3", 952060, "re3.exe"), LUA_MAPPING, AUTORUN),
+        (
+            ("resident_evil_2", 883710, "re2.exe"),
+            LUA_MAPPING,
+            AUTORUN,
+            false,
+        ),
+        (
+            ("resident_evil_3", 952060, "re3.exe"),
+            LUA_MAPPING,
+            AUTORUN,
+            false,
+        ),
         (
             ("resident_evil_4", 2050650, "re4.exe"),
             LUA_MAPPING,
             AUTORUN,
+            false,
         ),
-        (("resident_evil_7", 418370, "re7.exe"), LUA_MAPPING, AUTORUN),
+        (
+            ("resident_evil_7", 418370, "re7.exe"),
+            LUA_MAPPING,
+            AUTORUN,
+            false,
+        ),
         (
             ("resident_evil_village", 1196590, "re8.exe"),
             LUA_MAPPING,
             AUTORUN,
+            false,
         ),
         (
             ("street_fighter_6", 1364780, "StreetFighter6.exe"),
             LUA_MAPPING,
             AUTORUN,
+            false,
         ),
     ] {
         let mut fixture = Fixture::new(title);
@@ -233,12 +257,20 @@ fn declared_lua_policy_changes_prepared_targets() {
         fixture.assert_pristine_game(title.2);
 
         let actual = prepared_layout(&prepared);
-        let expected = layout(mapping, &[target, README]);
+        let expected = if expect_readme {
+            layout(mapping, &[target, README])
+        } else {
+            layout(mapping, &[target])
+        };
         // Report all 13 layouts, but publish only a Prepared that matches review.
         if actual == expected {
             let applied = fixture.apply(&prepared);
             assert_eq!(applied["members"].as_array().unwrap().len(), 1);
-            assert_script_payload(&fixture.payload(&applied["members"][0]), target);
+            assert_script_payload(
+                &fixture.payload(&applied["members"][0]),
+                target,
+                expect_readme,
+            );
             fixture.assert_pristine_game(title.2);
         }
         actual_layouts.push((title.0, actual));
@@ -250,15 +282,66 @@ fn declared_lua_policy_changes_prepared_targets() {
 #[test]
 #[ignore = "requires native staging: TMPDIR=/dev/shm on Linux or a qualified NTFS temp volume on Windows"]
 fn lua_routing_does_not_infer_a_package_root() {
-    let mut fixture = Fixture::new(RISE);
-    for (index, (source, label, target, bytes)) in [
+    const DMC5: Title = ("devil_may_cry_5", 601150, "DevilMayCry5.exe");
+    let mut inv_fixture = Fixture::new(DMC5);
+    for (index, (source, target, bytes)) in [
         (
             "Download/start.lua",
-            "none",
             "Download/start.lua",
             &b"wrapped\n"[..],
         ),
-        ("Data/start.lua", "data", "start.lua", &b"data\n"[..]),
+        ("Data/start.lua", "Data/start.lua", &b"data\n"[..]),
+        (
+            "reframework/autorun/start.lua",
+            "reframework/autorun/start.lua",
+            &b"explicit\n"[..],
+        ),
+        (
+            "Download/Start.LUA",
+            "Download/Start.LUA",
+            &b"wrapped mixed case\n"[..],
+        ),
+        (
+            "Data/Start.LUA",
+            "Data/Start.LUA",
+            &b"data mixed case\n"[..],
+        ),
+        (
+            "reframework/autorun/Start.LUA",
+            "reframework/autorun/Start.LUA",
+            &b"explicit mixed case\n"[..],
+        ),
+        ("natives/foo.dll", "natives/foo.dll", &b"native\n"[..]),
+        ("Root.PAK", "Root.PAK", &b"pak\n"[..]),
+        ("quest.json", "quest.json", &b"quest\n"[..]),
+        ("dinput8.dll", "dinput8.dll", &b"proxy\n"[..]),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let name = format!("Decoy {index}");
+        let archive = inv_fixture.archive(&format!("{index}.zip"), &[(source, bytes)]);
+        let before = inv_fixture.profile();
+        let prepared = expect_ok(inv_fixture.preview(&archive, &before, &name));
+        assert_eq!(
+            prepared_layout(&prepared),
+            layout("none", &[target]),
+            "{source}"
+        );
+        let applied = inv_fixture.apply(&prepared);
+        let payload = inv_fixture.payload(applied["members"].as_array().unwrap().last().unwrap());
+        assert_eq!(read(&payload.join(target)), bytes, "{source}");
+    }
+
+    let mut loose_fixture = Fixture::new(RISE);
+    for (index, (source, label, target, bytes)) in [
+        (
+            "Download/start.lua",
+            "family_layout",
+            AUTORUN,
+            &b"wrapped\n"[..],
+        ),
+        ("Data/start.lua", "family_layout", AUTORUN, &b"data\n"[..]),
         (
             "reframework/autorun/start.lua",
             "none",
@@ -266,22 +349,16 @@ fn lua_routing_does_not_infer_a_package_root() {
             &b"explicit\n"[..],
         ),
         (
-            "Download/Start.LUA",
-            "none",
-            "Download/Start.LUA",
-            &b"wrapped mixed case\n"[..],
+            "Root.PAK",
+            "family_layout",
+            "pak_mods/Root.pak",
+            &b"pak\n"[..],
         ),
         (
-            "Data/Start.LUA",
-            "data",
-            "Start.LUA",
-            &b"data mixed case\n"[..],
-        ),
-        (
-            "reframework/autorun/Start.LUA",
-            "none",
-            "reframework/autorun/Start.LUA",
-            &b"explicit mixed case\n"[..],
+            "quest.json",
+            "family_layout",
+            "reframework/quests/quest.json",
+            &b"quest\n"[..],
         ),
         (
             "natives/foo.dll",
@@ -289,39 +366,34 @@ fn lua_routing_does_not_infer_a_package_root() {
             "natives/foo.dll",
             &b"native\n"[..],
         ),
-        ("Root.PAK", "none", "Root.PAK", &b"pak\n"[..]),
-        ("quest.json", "none", "quest.json", &b"quest\n"[..]),
         ("dinput8.dll", "none", "dinput8.dll", &b"proxy\n"[..]),
     ]
     .into_iter()
     .enumerate()
     {
-        let name = format!("Decoy {index}");
-        let archive = fixture.archive(&format!("{index}.zip"), &[(source, bytes)]);
-        let before = fixture.profile();
-        let prepared = expect_ok(fixture.preview(&archive, &before, &name));
+        let name = format!("Loose {index}");
+        let archive = loose_fixture.archive(&format!("loose-{index}.zip"), &[(source, bytes)]);
+        let before = loose_fixture.profile();
+        let prepared = expect_ok(loose_fixture.preview(&archive, &before, &name));
         assert_eq!(
             prepared_layout(&prepared),
             layout(label, &[target]),
             "{source}"
         );
-        let applied = fixture.apply(&prepared);
-        let payload = fixture.payload(applied["members"].as_array().unwrap().last().unwrap());
-        assert_eq!(read(&payload.join(target)), bytes, "{source}");
     }
 
-    let archive = fixture.archive(
+    let archive = loose_fixture.archive(
         "fomod.zip",
         &[
             ("start.lua", b"not an ordinary import\n"),
             ("fomod/ModuleConfig.xml", b"<config/>"),
         ],
     );
-    let before = fixture.profile();
-    let result = fixture.preview(&archive, &before, "Installer");
+    let before = loose_fixture.profile();
+    let result = loose_fixture.preview(&archive, &before, "Installer");
     expect_code(&support::expect_error(result), "UnsupportedInstaller");
-    assert_eq!(fixture.profile(), before);
-    fixture.assert_pristine_game(RISE.2);
+    assert_eq!(loose_fixture.profile(), before);
+    loose_fixture.assert_pristine_game(RISE.2);
 }
 
 #[test]
@@ -337,7 +409,7 @@ fn archive_lua_case_aliases_refuse_before_mapping() {
     for title in [RISE, DUNGEON_SIEGE] {
         let mut fixture = Fixture::new(title);
         let initial = fixture.setup["profile"].clone();
-        let seed = fixture.archive("seed.zip", &[(README, README_BYTES)]);
+        let seed = fixture.archive("seed.zip", &[("seed.bin", b"seed\n")]);
         let prepared = expect_ok(fixture.preview(&seed, &initial, "Existing member"));
         let before = fixture.apply(&prepared);
         let payload = fixture.payload(&before["members"][0]);
@@ -350,8 +422,8 @@ fn archive_lua_case_aliases_refuse_before_mapping() {
         assert_eq!(error["detail"], json!({ "first": 0, "second": 1 }));
         assert_eq!(fixture.profile(), before);
         assert_eq!(entries(&mods), published);
-        assert_eq!(entries(&payload), [OsString::from(README)]);
-        assert_eq!(read(&payload.join(README)), README_BYTES);
+        assert_eq!(entries(&payload), [OsString::from("seed.bin")]);
+        assert_eq!(read(&payload.join("seed.bin")), b"seed\n");
         fixture.assert_pristine_game(title.2);
     }
 }
@@ -362,7 +434,7 @@ fn lua_mapping_conflicts_refuse_before_publication() {
     let mut fixture = Fixture::new(RISE);
     let mut generic = Fixture::new(DUNGEON_SIEGE);
     let generic_profile = generic.setup["profile"].clone();
-    let seed = fixture.archive("seed.zip", &[("keep.txt", b"already published\n")]);
+    let seed = fixture.archive("seed.zip", &[("keep.bin", b"already published\n")]);
     let initial = fixture.setup["profile"].clone();
     let seed = expect_ok(fixture.preview(&seed, &initial, "Existing member"));
     let before = fixture.apply(&seed);
@@ -396,8 +468,8 @@ fn lua_mapping_conflicts_refuse_before_publication() {
         let result = fixture.preview(&archive, &before, "Collision");
         assert_eq!(fixture.profile(), before, "{path}");
         assert_eq!(entries(&mods), published, "{path}");
-        assert_eq!(entries(&payload), [OsString::from("keep.txt")], "{path}");
-        assert_eq!(read(&payload.join("keep.txt")), b"already published\n");
+        assert_eq!(entries(&payload), [OsString::from("keep.bin")], "{path}");
+        assert_eq!(read(&payload.join("keep.bin")), b"already published\n");
         fixture.assert_pristine_game(RISE.2);
         let outcome = match result {
             Envelope::Error { error } => json!(error.code),
@@ -415,14 +487,11 @@ fn lua_mapping_conflicts_refuse_before_publication() {
         &[(START, SCRIPT_BYTES), (README, README_BYTES)],
     );
     let prepared = expect_ok(fixture.preview(&valid, &before, "Valid Lua"));
-    assert_eq!(
-        prepared_layout(&prepared),
-        layout(LUA_MAPPING, &[AUTORUN, README])
-    );
+    assert_eq!(prepared_layout(&prepared), layout(LUA_MAPPING, &[AUTORUN]));
     let applied = fixture.apply(&prepared);
     assert_eq!(applied["members"].as_array().unwrap().len(), 2);
     assert_eq!(applied["members"][0], before["members"][0]);
-    assert_script_payload(&fixture.payload(&applied["members"][1]), AUTORUN);
+    assert_script_payload(&fixture.payload(&applied["members"][1]), AUTORUN, false);
 }
 
 #[test]
@@ -437,7 +506,7 @@ fn mapped_lua_reinstall_binds_exact_source() {
     let imported = fixture.apply(&first);
     let member_id = &imported["members"][0]["id"];
 
-    let sibling = fixture.archive("sibling.zip", &[("sibling.txt", b"sibling\n")]);
+    let sibling = fixture.archive("sibling.zip", &[("sibling.bin", b"sibling\n")]);
     let sibling = expect_ok(fixture.preview(&sibling, &imported, "Sibling"));
     fixture.apply(&sibling);
     let profile = &initial["id"];
@@ -495,12 +564,9 @@ fn mapped_lua_reinstall_binds_exact_source() {
     assert_eq!(read(&altered), changed);
 
     assert_eq!(prepared_layout(&first), prepared_layout(&again));
-    assert_eq!(
-        prepared_layout(&again),
-        layout(LUA_MAPPING, &[AUTORUN, README])
-    );
-    assert_script_payload(&fixture.payload(&before["members"][0]), AUTORUN);
-    assert_script_payload(&fixture.payload(current), AUTORUN);
+    assert_eq!(prepared_layout(&again), layout(LUA_MAPPING, &[AUTORUN]));
+    assert_script_payload(&fixture.payload(&before["members"][0]), AUTORUN, false);
+    assert_script_payload(&fixture.payload(current), AUTORUN, false);
     fixture.assert_pristine_game(RISE.2);
 }
 
