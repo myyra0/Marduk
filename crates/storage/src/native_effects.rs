@@ -138,6 +138,7 @@ pub struct NativeEffects {
     /// the caller supplied. Directory fsyncs stop here.
     resolved_root: PathBuf,
     library: PathBuf,
+    transformed_sources: Option<BTreeMap<(ModId, String), PathBuf>>,
     transforms_dir: Option<PathBuf>,
     root_gate: WriterGate,
     library_gate: WriterGate,
@@ -406,6 +407,7 @@ impl NativeEffects {
             catalog,
             resolved_root,
             library: app_data.to_path_buf(),
+            transformed_sources: None,
             transforms_dir: None,
             root_gate,
             library_gate,
@@ -425,6 +427,10 @@ impl NativeEffects {
 
     pub fn set_transforms_dir(&mut self, dir: PathBuf) {
         self.transforms_dir = Some(dir);
+    }
+
+    pub fn set_transformed_sources(&mut self, sources: BTreeMap<(ModId, String), PathBuf>) {
+        self.transformed_sources = Some(sources);
     }
 
     /// Borrow the proof seams. Only tests call this.
@@ -712,19 +718,30 @@ impl NativeEffects {
 
     fn source_path(&self, mod_id: ModId, relative: &RelativePath) -> Result<PathBuf, DeployError> {
         let mod_segment = mod_id.get().to_string();
-        if let Some(transforms) = &self.transforms_dir {
-            let transformed_base = transforms.join(&mod_segment);
-            if let Ok(path) =
-                effects::resolve_existing_spelling(&transformed_base, relative.as_str())
-            {
-                return Ok(path);
+        if let Some(sources) = &self.transformed_sources {
+            if let Some(path) = sources.get(&(mod_id, relative.as_str().to_ascii_lowercase())) {
+                return Ok(path.clone());
             }
         }
-        let base = self.library.join("mods").join(mod_segment);
-        effects::resolve_existing_spelling(&base, relative.as_str()).map_err(|error| match error {
-            RootError::AmbiguousName => DeployError::InvalidPath,
-            _ => DeployError::StalePlan,
-        })
+        let base = self.library.join("mods").join(&mod_segment);
+        match effects::resolve_existing_spelling(&base, relative.as_str()) {
+            Ok(path) => Ok(path),
+            Err(RootError::AmbiguousName) => Err(DeployError::InvalidPath),
+            Err(err) => {
+                if self.transformed_sources.is_none()
+                    && let Some(transforms) = &self.transforms_dir
+                {
+                    let transformed_base = transforms.join(&mod_segment);
+                    if let Ok(path) =
+                        effects::resolve_existing_spelling(&transformed_base, relative.as_str())
+                    {
+                        return Ok(path);
+                    }
+                }
+                let _ = err;
+                Err(DeployError::StalePlan)
+            }
+        }
     }
 
     fn resolved(

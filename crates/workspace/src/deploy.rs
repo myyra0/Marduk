@@ -376,16 +376,29 @@ impl Workspace {
         let _ = &behaviour_plan.warnings;
         let transformed = crate::re_engine::apply_overrides_and_stage_transforms(
             &self.app_data,
-            profile,
+            &named.snapshot,
             &mut resolved,
             &behaviour_plan,
         )?;
+        if self
+            .journal
+            .root_state(&selected.data)
+            .is_ok_and(|s| s.pending.is_none() && s.active.is_none())
+            && self
+                .views
+                .unresolved_launches(selected.id)
+                .is_ok_and(|u| u.is_empty())
+        {
+            crate::re_engine::prune_stale_transforms(&self.app_data, profile, &transformed);
+        }
+        let had_transforms = !transformed.is_empty();
         let settings_paths = if requested == DeploymentSettings::Full {
             Some(self.selected_settings_paths(&selected, game)?)
         } else {
             None
         };
         let mut port = self.native_effects(&selected, None, mode, settings_paths, Some(profile))?;
+        port.set_transformed_sources(transformed);
         let (targets, routes) = library_routes(&resolved);
         marduk_core::deployment::deploy_preview(&targets, &routes, |target| {
             inspect_installation_target(binding, target)
@@ -420,7 +433,7 @@ impl Workspace {
         ) {
             Ok(plan) => plan,
             Err(error) => {
-                if !transformed.is_empty()
+                if had_transforms
                     && self
                         .journal
                         .root_state(&selected.data)
@@ -605,6 +618,10 @@ impl Workspace {
             settings_paths,
             Some(stored.profile),
         )?;
+        port.set_transformed_sources(crate::re_engine::plan_transformed_sources(
+            &self.app_data,
+            &stored,
+        ));
         // Validate the reviewed revision, inventory, targets and sources before
         // publishing an owned marker: a refused plan must not leave one behind.
         marduk_core::deployment::preflight_deployment(&mut self.journal, &mut port, plan)

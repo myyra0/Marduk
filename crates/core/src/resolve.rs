@@ -66,6 +66,97 @@ pub struct ResolvedFiles {
     pub entries: Vec<ResolvedEntry>,
 }
 
+impl ResolvedFiles {
+    /// Merge entries that share a canonical `(root, lowercase_relative)` after
+    /// behaviour route overrides, resolving winners by profile member priority.
+    ///
+    /// Within the same member, an un-overridden entry wins over an overridden
+    /// one so dual-branch mods keep their native target. Single entries keep
+    /// their existing `FileOverride` winner untouched.
+    pub fn merge_retargeted(
+        &mut self,
+        profile: &ProfileSnapshot,
+        was_overridden: &[bool],
+    ) -> Result<(), ResolveError> {
+        let priority: BTreeMap<MemberId, usize> = profile
+            .members
+            .iter()
+            .enumerate()
+            .map(|(index, member)| (member.id, index))
+            .collect();
+
+        let mut buckets: BTreeMap<CanonicalTarget, Vec<(ResolvedEntry, bool)>> = BTreeMap::new();
+        for (index, entry) in self.entries.drain(..).enumerate() {
+            let overridden = was_overridden.get(index).copied().unwrap_or(false);
+            buckets
+                .entry(CanonicalTarget::of(&entry.target))
+                .or_default()
+                .push((entry, overridden));
+        }
+
+        let mut merged_groups: BTreeMap<CanonicalTarget, ResolvedEntry> = BTreeMap::new();
+        for (key, mut bucket) in buckets {
+            if bucket.len() == 1 {
+                merged_groups.insert(key, bucket.pop().unwrap().0);
+                continue;
+            }
+            let mut ranked: Vec<((usize, bool), TargetFile, FileCandidate)> = Vec::new();
+            for (entry, overridden) in bucket {
+                let target = entry.target;
+                for candidate in entry.candidates {
+                    let member_rank = priority.get(&candidate.member).copied().unwrap_or(0);
+                    ranked.push(((member_rank, !overridden), target.clone(), candidate));
+                }
+            }
+            ranked.sort_by(|left, right| left.0.cmp(&right.0));
+
+            let mut deduped: Vec<(TargetFile, FileCandidate)> = Vec::with_capacity(ranked.len());
+            for (_, target, candidate) in ranked {
+                if deduped
+                    .last()
+                    .is_some_and(|(_, prev)| prev.member == candidate.member)
+                {
+                    deduped.pop();
+                }
+                deduped.push((target, candidate));
+            }
+
+            let winning_target = deduped
+                .last()
+                .expect("merged bucket is non-empty")
+                .0
+                .clone();
+            let candidates: Vec<FileCandidate> = deduped
+                .into_iter()
+                .map(|(_, candidate)| candidate)
+                .collect();
+            let winner = candidates.len() - 1;
+            merged_groups.insert(
+                key,
+                ResolvedEntry {
+                    target: winning_target,
+                    candidates,
+                    winner,
+                },
+            );
+        }
+
+        for (key, group) in &merged_groups {
+            for depth in 0..key.components.len() {
+                if let Some(ancestor) = merged_groups.get(&key.ancestor(depth)) {
+                    return Err(ResolveError::ConflictingTargetShape {
+                        first: ancestor.target.clone(),
+                        second: group.target.clone(),
+                    });
+                }
+            }
+        }
+
+        self.entries = merged_groups.into_values().collect();
+        Ok(())
+    }
+}
+
 #[derive(Debug)]
 pub struct ResolvedEntry {
     pub target: TargetFile,

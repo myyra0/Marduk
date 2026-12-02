@@ -749,10 +749,21 @@ impl Workspace {
         )?;
         let transformed = crate::re_engine::apply_overrides_and_stage_transforms(
             &self.app_data,
-            profile,
+            &named.snapshot,
             &mut resolved,
             &behaviour_plan,
         )?;
+        if self
+            .views
+            .unresolved_launches(selected.id)
+            .is_ok_and(|u| u.is_empty())
+            && self
+                .journal
+                .root_state(&selected.data)
+                .is_ok_and(|s| s.pending.is_none() && s.active.is_none())
+        {
+            crate::re_engine::prune_stale_transforms(&self.app_data, profile, &transformed);
+        }
         let (targets, routes) = library_routes(&resolved);
         marduk_core::deployment::launch_preview(&targets, &routes, |target| {
             inspect_installation_target(installation, target)
@@ -777,15 +788,9 @@ impl Workspace {
                 .winner()
                 .ok_or_else(|| WireError::new(Code::StalePlan))?;
             let relative = entry.target.relative.as_str().to_owned();
-            let source = if transformed.contains(&(entry.target.root.as_str(), relative.clone())) {
-                crate::re_engine::transformed_source_path(
-                    &self.app_data,
-                    profile,
-                    winner.mod_id.get(),
-                    &winner.input.relative,
-                )?
-            } else {
-                payload_path(&self.app_data, winner.mod_id.get(), &winner.input.relative)
+            let source = match transformed.get(&(winner.mod_id, relative.to_ascii_lowercase())) {
+                Some(staged) => staged.clone(),
+                None => payload_path(&self.app_data, winner.mod_id.get(), &winner.input.relative),
             };
             let live = live_library_fingerprint(&source)?;
             overlay.push(view::OverlayFile {

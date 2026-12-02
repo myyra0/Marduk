@@ -156,12 +156,26 @@ impl Re2Fixture {
     }
 
     fn import_mod(&mut self, tex_bytes: &[u8]) -> Value {
-        let archive = self.temp.path().join("re2-mod.zip");
-        let zip = ClassicZip::new(&[
-            Record::file(b"Mod/natives/x64/test.tex.10", tex_bytes),
-            Record::file(b"dinput8.dll", b"dinput8-proxy-bytes"),
-            Record::file(b"autorun.LUA", b"print('hello')"),
-        ]);
+        let (ordered, _) = self.import_zip_records(
+            "re2-mod.zip",
+            "RE2 Mod",
+            &[
+                Record::file(b"Mod/natives/x64/test.tex.10", tex_bytes),
+                Record::file(b"dinput8.dll", b"dinput8-proxy-bytes"),
+                Record::file(b"autorun.LUA", b"print('hello')"),
+            ],
+        );
+        ordered
+    }
+
+    fn import_zip_records(
+        &mut self,
+        zip_name: &str,
+        mod_name: &str,
+        records: &[Record<'_>],
+    ) -> (Value, (String, u64)) {
+        let archive = self.temp.path().join(zip_name);
+        let zip = ClassicZip::new(records);
         fs::write(&archive, zip.bytes).unwrap();
         let status = ok(&mut self.workspace, "status", json!({}));
         let prepared = ok(
@@ -171,7 +185,7 @@ impl Re2Fixture {
                 "archive": archive,
                 "profileId": status["profile"]["id"],
                 "at": status["profile"]["revision"],
-                "target": { "kind": "append", "name": "RE2 Mod" },
+                "target": { "kind": "append", "name": mod_name },
             }),
         );
         let imported = ok(
@@ -179,15 +193,27 @@ impl Re2Fixture {
             "import_apply",
             json!({ "importId": prepared["id"] }),
         );
-        let member_id = imported["members"][0]["id"].as_str().unwrap().to_owned();
-        ok(
+        let member = imported["members"].as_array().unwrap().last().unwrap();
+        let member_id = member["id"].as_str().unwrap().to_owned();
+        let mod_id = member["modId"].as_str().unwrap().parse::<u64>().unwrap();
+        let mut all_members: Vec<String> = imported["members"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|m| m["id"].as_str().unwrap().to_owned())
+            .collect();
+        if !all_members.contains(&member_id) {
+            all_members.push(member_id.clone());
+        }
+        let ordered = ok(
             &mut self.workspace,
             "order",
             json!({
                 "atRevision": imported["revision"],
-                "memberIds": [member_id],
+                "memberIds": all_members,
             }),
-        )
+        );
+        (ordered, (member_id, mod_id))
     }
 
     fn pak_entry_hash(&self, entry_index: usize) -> Vec<u8> {
@@ -549,4 +575,207 @@ fn spawn_refusal_and_spawning_reconcile_restore_pak_patches() {
     );
     assert!(!fixture.game.join(".mm_pak_restore.json").exists());
     let _ = expect_code;
+}
+
+#[test]
+fn retargeted_entries_merge_by_member_priority_across_and_within_mods() {
+    let mut fixture = Re2Fixture::new(None);
+    let stm_foo_hash = hash_filepath("natives/stm/foo.tex.34");
+    let pak_original = synthetic_pak_v4_with_payload(&[stm_foo_hash], b"PAK_BODY");
+    put(&fixture.game.join("re_chunk_000.pak"), &pak_original);
+
+    let low_v10 = synthetic_v10_tex(10, 1, b"LOW_V10_");
+    let high_v34 = b"HIGH_V34_BYTES";
+
+    let (_, (m_x64, _)) = fixture.import_zip_records(
+        "mod-x64.zip",
+        "Mod X64",
+        &[Record::file(b"Mod/natives/x64/foo.tex.10", &low_v10)],
+    );
+    let (ordered, (m_stm, _)) = fixture.import_zip_records(
+        "mod-stm.zip",
+        "Mod STM",
+        &[Record::file(b"Mod/natives/STM/foo.tex.34", high_v34)],
+    );
+
+    // 1. Mod STM (higher priority) beats Mod X64 on deploy and launch.
+    let preview = ok(
+        &mut fixture.workspace,
+        "deploy_preview",
+        json!({
+            "atRevision": ordered["revision"],
+            "mode": "linux_hardlink",
+            "settings": "assets_only",
+        }),
+    );
+    ok(
+        &mut fixture.workspace,
+        "deploy_apply",
+        json!({ "planId": preview["id"] }),
+    );
+    assert_eq!(read(&fixture.game.join("natives/STM/foo.tex.34")), high_v34);
+    assert_eq!(fixture.pak_entry_hash(0), vec![0u8; 8]);
+    ok(
+        &mut fixture.workspace,
+        "restore",
+        json!({ "installationId": fixture.installation_id }),
+    );
+    assert_eq!(read(&fixture.game.join("re_chunk_000.pak")), pak_original);
+
+    let wrapper = fake_wrapper(&fixture.temp.path().join("bin"), PROBE_OK_AND_RUN);
+    fixture
+        .workspace
+        .proof()
+        .set_game_target(GameTarget::Native);
+    fixture.workspace.proof().set_view_wrapper(wrapper);
+    fixture.workspace.proof().set_settings_roles(Vec::new());
+
+    let intent = ok(
+        &mut fixture.workspace,
+        "launch_preview",
+        json!({
+            "installationId": fixture.installation_id,
+            "atRevision": ordered["revision"],
+            "executable": { "kind": "game" },
+        }),
+    );
+    let launch_id = intent["launchId"].as_str().unwrap().to_owned();
+    ok(
+        &mut fixture.workspace,
+        "launch_apply",
+        json!({ "launchId": launch_id }),
+    );
+    let view_root = fixture.app.join("views").join(&launch_id).join("root");
+    assert_eq!(read(&view_root.join("natives/STM/foo.tex.34")), high_v34);
+    for _ in 0..400 {
+        let status = ok(
+            &mut fixture.workspace,
+            "launch_status",
+            json!({ "launchId": launch_id }),
+        );
+        if status["launch"]["state"] == json!("exited") {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    ok(
+        &mut fixture.workspace,
+        "launch_cleanup",
+        json!({ "launchId": launch_id }),
+    );
+
+    // 2. Reorder so Mod X64 is higher priority -> converted v34 wins over Mod STM.
+    let reordered = ok(
+        &mut fixture.workspace,
+        "order",
+        json!({
+            "atRevision": ordered["revision"],
+            "memberIds": [m_stm, m_x64],
+        }),
+    );
+    let preview2 = ok(
+        &mut fixture.workspace,
+        "deploy_preview",
+        json!({
+            "atRevision": reordered["revision"],
+            "mode": "linux_hardlink",
+            "settings": "assets_only",
+        }),
+    );
+    ok(
+        &mut fixture.workspace,
+        "deploy_apply",
+        json!({ "planId": preview2["id"] }),
+    );
+    let deployed = read(&fixture.game.join("natives/STM/foo.tex.34"));
+    assert_eq!(u32::from_le_bytes(deployed[4..8].try_into().unwrap()), 34);
+    assert!(deployed.ends_with(b"LOW_V10_"));
+    ok(
+        &mut fixture.workspace,
+        "restore",
+        json!({ "installationId": fixture.installation_id }),
+    );
+
+    // 3. Single mod shipping both natives/x64/foo.tex.10 and natives/STM/foo.tex.34
+    // merges cleanly (native RT file wins without InvalidPath).
+    let mut same_mod_fixture = Re2Fixture::new(None);
+    put(
+        &same_mod_fixture.game.join("re_chunk_000.pak"),
+        &pak_original,
+    );
+    let (same_ordered, _) = same_mod_fixture.import_zip_records(
+        "dual-branch.zip",
+        "Dual Branch Mod",
+        &[
+            Record::file(b"Mod/natives/x64/foo.tex.10", &low_v10),
+            Record::file(b"Mod/natives/STM/foo.tex.34", high_v34),
+        ],
+    );
+    let same_preview = ok(
+        &mut same_mod_fixture.workspace,
+        "deploy_preview",
+        json!({
+            "atRevision": same_ordered["revision"],
+            "mode": "linux_hardlink",
+            "settings": "assets_only",
+        }),
+    );
+    ok(
+        &mut same_mod_fixture.workspace,
+        "deploy_apply",
+        json!({ "planId": same_preview["id"] }),
+    );
+    assert_eq!(
+        read(&same_mod_fixture.game.join("natives/STM/foo.tex.34")),
+        high_v34
+    );
+}
+
+#[test]
+fn stale_re_transforms_do_not_shadow_live_mod_files_across_previews() {
+    let mut fixture = Re2Fixture::new(None);
+    let stale_v10 = synthetic_v10_tex(10, 1, b"STALE_V10_PAYLOAD");
+    let (ordered, (_, mod_id)) = fixture.import_zip_records(
+        "stale-test.zip",
+        "Stale Test Mod",
+        &[Record::file(b"Mod/natives/x64/test.tex.10", &stale_v10)],
+    );
+
+    // Preview once (stages re_transforms/.../natives/STM/test.tex.34), do NOT apply.
+    let _first_preview = ok(
+        &mut fixture.workspace,
+        "deploy_preview",
+        json!({
+            "atRevision": ordered["revision"],
+            "mode": "linux_hardlink",
+            "settings": "assets_only",
+        }),
+    );
+
+    // Replace mod contents on disk with pre-converted natives/STM/test.tex.34.
+    let mod_root = fixture.app.join("mods").join(mod_id.to_string());
+    fs::remove_file(mod_root.join("natives/x64/test.tex.10")).unwrap();
+    let live_v34 = b"LIVE_V34_REPLACEMENT_BYTES";
+    put(&mod_root.join("natives/STM/test.tex.34"), live_v34);
+
+    // Re-preview and apply: must deploy live_v34, never stale re_transforms bytes.
+    let second_preview = ok(
+        &mut fixture.workspace,
+        "deploy_preview",
+        json!({
+            "atRevision": ordered["revision"],
+            "mode": "linux_hardlink",
+            "settings": "assets_only",
+        }),
+    );
+    ok(
+        &mut fixture.workspace,
+        "deploy_apply",
+        json!({ "planId": second_preview["id"] }),
+    );
+
+    assert_eq!(
+        read(&fixture.game.join("natives/STM/test.tex.34")),
+        live_v34
+    );
 }

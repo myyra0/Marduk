@@ -8,7 +8,9 @@ use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use marduk_core::ids::ProfileId;
+use marduk_core::deployment::DeploymentPlan;
+use marduk_core::ids::{ModId, ProfileId};
+use marduk_core::profiles::ProfileSnapshot;
 use marduk_core::resolve::ResolvedFiles;
 use marduk_core::targets::{RelativePath, RootRole};
 use marduk_games::Title;
@@ -232,69 +234,154 @@ pub(crate) fn plan_behaviour_for_resolved(
     plan_behaviour_for_targets(selected, title, items.into_iter())
 }
 
-/// Apply `route_overrides` to `resolved` and stage `transforms` into
+/// Apply `route_overrides` to `resolved`, merge colliding canonical targets by
+/// profile member priority, and stage winning `transforms` into
 /// `<app_data>/profiles/<profile>/re_transforms/<mod_id>/<target_path>`.
 ///
-/// Returns the set of `(RootRole::as_str(), target_relative)` pairs
-/// backed by staged transform files so callers know which entries read from `re_transforms`.
+/// Returns the map of `(ModId, lowercase_target_path) -> staged_path` for every
+/// transformed entry so callers scope transform lookups strictly to those keys.
 pub(crate) fn apply_overrides_and_stage_transforms(
     app_data: &Path,
-    profile: ProfileId,
+    snapshot: &ProfileSnapshot,
     resolved: &mut ResolvedFiles,
     plan: &BehaviourDeployPlan,
-) -> Result<BTreeSet<(&'static str, String)>, WireError> {
-    for (orig_path, new_root, new_path) in &plan.route_overrides {
-        for entry in &mut resolved.entries {
-            if entry.target.root == RootRole::Data && entry.target.relative == *orig_path {
-                entry.target.root = *new_root;
-                entry.target.relative = new_path.clone();
-            }
+) -> Result<BTreeMap<(ModId, String), PathBuf>, WireError> {
+    let mut was_overridden = vec![false; resolved.entries.len()];
+    for (index, entry) in resolved.entries.iter_mut().enumerate() {
+        if entry.target.root != RootRole::Data {
+            continue;
+        }
+        if let Some((_, new_root, new_path)) = plan
+            .route_overrides
+            .iter()
+            .find(|(orig, _, _)| *orig == entry.target.relative)
+        {
+            entry.target.root = *new_root;
+            entry.target.relative = new_path.clone();
+            was_overridden[index] = true;
         }
     }
 
-    let mut transformed = BTreeSet::new();
+    resolved
+        .merge_retargeted(snapshot, &was_overridden)
+        .map_err(|_| WireError::new(Code::InvalidPath))?;
+
+    let mut transformed = BTreeMap::new();
     if plan.transforms.is_empty() {
         return Ok(transformed);
     }
 
-    let transforms_root = profile_transforms_dir(app_data, profile);
-    for transform in &plan.transforms {
-        let Some(entry) = resolved.entries.iter_mut().find(|entry| {
-            entry.target.root == transform.target_root
-                && entry.target.relative == transform.target_path
-                && entry
-                    .winner()
-                    .is_some_and(|w| w.mod_id.get().to_string() == transform.source_package)
+    let transforms_root = profile_transforms_dir(app_data, snapshot.id);
+    for entry in &mut resolved.entries {
+        let Some(winner) = entry.winner() else {
+            continue;
+        };
+        let mod_id = winner.mod_id;
+        let mod_pkg = mod_id.get().to_string();
+        let source_rel = winner.input.relative.clone();
+        let Some(transform) = plan.transforms.iter().find(|t| {
+            t.target_root == entry.target.root
+                && t.target_path == entry.target.relative
+                && t.source_package == mod_pkg
+                && t.source_relative == source_rel
         }) else {
             continue;
         };
-        let mod_id = entry
-            .winner()
-            .ok_or_else(|| WireError::new(Code::StalePlan))?
-            .mod_id
-            .get();
-        let mod_dir = transforms_root.join(mod_id.to_string());
+        let mod_dir = transforms_root.join(&mod_pkg);
         let dest = super::join_relative(&mod_dir, transform.target_path.as_str())?;
         stage_bytes_preserving_matching(&dest, &transform.bytes)?;
-        if let Some(winner) = entry.winner_mut() {
-            winner.input.relative = transform.target_path.clone();
+        if let Some(winner_mut) = entry.winner_mut() {
+            winner_mut.input.relative = transform.target_path.clone();
         }
-        transformed.insert((
-            transform.target_root.as_str(),
-            transform.target_path.as_str().to_owned(),
-        ));
+        transformed.insert(
+            (mod_id, transform.target_path.as_str().to_ascii_lowercase()),
+            dest,
+        );
     }
     Ok(transformed)
 }
 
-pub(crate) fn transformed_source_path(
+pub(crate) fn prune_stale_transforms(
     app_data: &Path,
     profile: ProfileId,
-    mod_id: u64,
-    relative: &RelativePath,
-) -> Result<PathBuf, WireError> {
-    let base = profile_transforms_dir(app_data, profile).join(mod_id.to_string());
-    super::join_relative(&base, relative.as_str())
+    keep: &BTreeMap<(ModId, String), PathBuf>,
+) {
+    if keep.is_empty() {
+        cleanup_profile_transforms(app_data, profile);
+        return;
+    }
+    let root = profile_transforms_dir(app_data, profile);
+    if !root.exists() {
+        return;
+    }
+    let keep_paths: BTreeSet<&Path> = keep.values().map(PathBuf::as_path).collect();
+    prune_dir(&root, &keep_paths);
+}
+
+fn prune_dir(dir: &Path, keep: &BTreeSet<&Path>) -> bool {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return false;
+    };
+    let mut empty = true;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if entry.file_type().is_ok_and(|ft| ft.is_dir()) {
+            if prune_dir(&path, keep) {
+                let _ = fs::remove_dir(&path);
+            } else {
+                empty = false;
+            }
+        } else if keep.contains(path.as_path()) {
+            empty = false;
+        } else {
+            let _ = fs::remove_file(&path);
+        }
+    }
+    empty
+}
+
+/// Resolve the subset of `plan.intents` backed by staged transform files.
+pub(crate) fn plan_transformed_sources(
+    app_data: &Path,
+    plan: &DeploymentPlan,
+) -> BTreeMap<(ModId, String), PathBuf> {
+    let transforms_root = profile_transforms_dir(app_data, plan.profile);
+    let mut out = BTreeMap::new();
+    for intent in &plan.intents {
+        let Some(source) = intent.source() else {
+            continue;
+        };
+        let mod_segment = source.mod_id.get().to_string();
+        let Ok(staged) =
+            super::join_relative(&transforms_root.join(&mod_segment), source.path.as_str())
+        else {
+            continue;
+        };
+        let Ok(staged_meta) = fs::symlink_metadata(&staged) else {
+            continue;
+        };
+        if !staged_meta.file_type().is_file() || staged_meta.len() != source.len {
+            continue;
+        }
+        let mod_path = mod_file_path(app_data, source.mod_id.get(), &source.path);
+        if let Ok(mod_meta) = fs::symlink_metadata(&mod_path)
+            && mod_meta.file_type().is_file()
+            && mod_meta.len() == source.len
+            && let Ok(mod_bytes) = fs::read(&mod_path)
+            && <[u8; 32]>::from(Sha256::digest(&mod_bytes)) == source.sha256
+        {
+            continue;
+        }
+        if let Ok(staged_bytes) = fs::read(&staged)
+            && <[u8; 32]>::from(Sha256::digest(&staged_bytes)) == source.sha256
+        {
+            out.insert(
+                (source.mod_id, source.path.as_str().to_ascii_lowercase()),
+                staged,
+            );
+        }
+    }
+    out
 }
 
 fn stage_bytes_preserving_matching(dest: &Path, bytes: &[u8]) -> Result<(), WireError> {
