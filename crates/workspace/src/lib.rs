@@ -25,6 +25,8 @@ mod file_index;
 mod folders;
 mod installations;
 mod installers;
+#[cfg(any(target_os = "linux", windows))]
+mod larian_deploy;
 mod launch;
 #[doc(hidden)]
 pub mod optional_actions;
@@ -69,10 +71,9 @@ use installations::reconciliation;
 #[cfg(test)]
 pub(crate) use installations::retained;
 pub use launch::{
-    LaunchCleanup, LaunchDiscard, LaunchExecutable, LaunchIntent, LaunchProcess, LaunchRecord,
-    LaunchSetting,
+    LaunchCleanup, LaunchDiscard, LaunchExecutable, LaunchExecutableArg, LaunchIdArgs,
+    LaunchIntent, LaunchPreviewArgs, LaunchProcess, LaunchRecord, LaunchSetting,
 };
-use launch::{LaunchIdArgs, LaunchPreviewArgs};
 pub use marduk_games::ConfigCounts;
 pub use marduk_storage::profile_groups::{GroupAdoption, GroupAdoptionSource, GroupSettingsStatus};
 pub use outputs::{
@@ -99,6 +100,7 @@ pub use settings::{
 };
 #[cfg(test)]
 pub(crate) use settings::{MAX_PLUGIN_RECORD_BYTES, read_plugin_header};
+pub use tools::{AddLaunchTool, LaunchTool};
 pub use tools::{ToolApplied, ToolCollision, ToolEnvironment, ToolPlan};
 use tools::{ToolApplyArgs, ToolPreviewArgs};
 pub use wire::*;
@@ -978,6 +980,11 @@ impl Workspace {
                 let args: LaunchIdArgs = decode(request.args)?;
                 Ok(json(self.launch_discard(args)?)?)
             }
+            Op::LaunchTools => {
+                let args: InstallationArgs = decode(request.args)?;
+                Ok(json(self.launch_tools(parse_id(&args.installation_id)?)?)?)
+            }
+            Op::LaunchToolAdd => Ok(json(self.add_launch_tool(decode(request.args)?)?)?),
             Op::OutputList => {
                 let args: OutputListArgs = decode(request.args)?;
                 Ok(json(self.output_list(args)?)?)
@@ -2449,6 +2456,7 @@ mod wire_fixture {
             }],
             plugins: None,
             ini: Vec::new(),
+            user_data: Vec::new(),
             ignored_live_entries: Vec::new(),
             blockers: vec![
                 WireError::with_detail(

@@ -114,6 +114,9 @@ fn v17_steam_registration_keeps_resolving_settings_launch_and_saves() {
     connection
         .execute_batch(
             "ALTER TABLE installations DROP COLUMN steam_app_id; \
+             ALTER TABLE private_views DROP COLUMN tool_review; \
+             DROP TABLE installation_user_data; \
+             DROP TABLE installation_tools; \
              DROP TABLE openmw_config_writes; PRAGMA user_version = 17;",
         )
         .unwrap();
@@ -210,6 +213,7 @@ fn v17_steam_registration_keeps_resolving_settings_launch_and_saves() {
         installation_id: selected.id.to_string(),
         at_revision: revision.to_hex(),
         executable: LaunchExecutableArg {
+            arguments: Vec::new(),
             kind: "game".to_owned(),
             id: None,
         },

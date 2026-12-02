@@ -1568,7 +1568,9 @@ impl Workspace {
             // Settings slots live beside their settings root. This read path
             // opens no settings binding, so reporting them is out of scope;
             // apply still reports them.
-            if step.spec.target.target.root.is_settings() {
+            if step.spec.target.target.root.is_settings()
+                || step.spec.target.target.root.is_generated()
+            {
                 return None;
             }
             let path = marduk_storage::native_effects::retained_slot_path(&self.app_data, at)?;

@@ -63,6 +63,8 @@ pub enum Op {
     LaunchList,
     LaunchCleanup,
     LaunchDiscard,
+    LaunchTools,
+    LaunchToolAdd,
     OutputList,
     OutputPromotePreview,
     OutputPromoteApply,
@@ -797,6 +799,7 @@ pub struct Target {
 pub enum Role {
     Data,
     GameRoot,
+    UserData,
     #[serde(rename = "plugin_settings")]
     PluginSettings,
     #[serde(rename = "game_ini")]
@@ -810,6 +813,7 @@ impl Role {
             marduk_core::targets::RootRole::PluginSettings => Ok(Self::PluginSettings),
             marduk_core::targets::RootRole::GameIni => Ok(Self::GameIni),
             marduk_core::targets::RootRole::GameRoot => Ok(Self::GameRoot),
+            marduk_core::targets::RootRole::UserData => Ok(Self::UserData),
         }
     }
 }
@@ -1748,6 +1752,10 @@ pub struct Preview {
     /// Reviewed INI roles in deployment order.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ini: Vec<PreviewSetting>,
+    /// Generated files reviewed for the installation's user-data root.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(extend("x-marduk-field" = "userData"))]
+    pub user_data: Vec<PreviewSetting>,
     /// Live comments and implicit plugin lines that were dropped.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ignored_live_entries: Vec<String>,

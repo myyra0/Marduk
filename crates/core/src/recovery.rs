@@ -848,7 +848,7 @@ pub(crate) fn inspect_checked<J: Journal, P: CopyEffects>(
     Ok(evidence)
 }
 
-fn recover_deploy<J: Journal, P: CopyEffects>(
+fn recover_deploy<J: Journal, P: crate::deployment::DeploymentInputs>(
     journal: &mut J,
     port: &mut P,
     op: OperationId,
@@ -928,6 +928,11 @@ fn recover_deploy<J: Journal, P: CopyEffects>(
                         return Err(observation_error(&evidence.target));
                     }
                     check_post(port, forward, &evidence)?;
+                    if forward.mode == crate::deployment::DeploymentMode::Copy
+                        && forward.spec.target.target.root == crate::targets::RootRole::UserData
+                    {
+                        port.mark_generated(forward.op, forward.ordinal, StepDirection::Undo);
+                    }
                     let undo = prepare_undo(
                         port,
                         forward,

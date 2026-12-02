@@ -867,6 +867,7 @@ fn hash_rule_target(digest: &mut Sha256, target: &Target) {
         Role::PluginSettings => 2,
         Role::GameIni => 3,
         Role::GameRoot => 4,
+        Role::UserData => 5,
     };
     digest.update([role]);
     hash_rule_path(digest, &target.path);

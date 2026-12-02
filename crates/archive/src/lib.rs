@@ -18,7 +18,10 @@ pub use game_archives::{
     ArchiveLimits, GameArchiveEntry, GameArchiveError, GameArchiveFormat, GameArchiveIndex,
     index_game_archive,
 };
-pub use lspk::{LspkError, LspkMetadata, LspkModule, read_lspk_metadata};
+pub use lspk::{
+    LspkError, LspkInspection, LspkMetadata, LspkModule, LspkModuleDetails, inspect_lspk,
+    read_lspk_metadata,
+};
 pub use marduk_core::import::{ArchiveError, LimitKind};
 
 use marduk_core::import::LimitKind as Limit;

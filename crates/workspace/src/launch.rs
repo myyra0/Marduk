@@ -69,7 +69,7 @@ pub const MODE: &str = view::MODE;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(crate) struct LaunchPreviewArgs {
+pub struct LaunchPreviewArgs {
     pub installation_id: String,
     pub at_revision: String,
     pub executable: LaunchExecutableArg,
@@ -77,15 +77,17 @@ pub(crate) struct LaunchPreviewArgs {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(crate) struct LaunchExecutableArg {
+pub struct LaunchExecutableArg {
     pub kind: String,
     #[serde(default)]
     pub id: Option<String>,
+    #[serde(default)]
+    pub arguments: Vec<String>,
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(crate) struct LaunchIdArgs {
+pub struct LaunchIdArgs {
     pub launch_id: String,
 }
 
@@ -105,6 +107,25 @@ pub struct LaunchExecutable {
     #[schemars(extend("x-marduk-parser" = "parseId"))]
     pub id: Option<String>,
     pub path: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub arguments: Vec<String>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct ToolReview {
+    identity: Vec<u8>,
+    sha256: [u8; 32],
+    len: u64,
+    prefix: Option<Vec<u8>>,
+    needs_z_drive: bool,
+    arguments: Vec<String>,
+}
+
+#[cfg(any(target_os = "linux", windows))]
+fn tool_identity(file: &marduk_core::root_identity::Fingerprint) -> Vec<u8> {
+    marduk_storage::operation_journal::encode_root(
+        &marduk_core::root_identity::RootIdentity::from_adapter_evidence(file.identity),
+    )
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
@@ -178,10 +199,8 @@ pub struct LaunchDiscard {
 
 #[cfg(any(target_os = "linux", windows))]
 impl Workspace {
-    pub(crate) fn launch_preview(
-        &mut self,
-        args: LaunchPreviewArgs,
-    ) -> Result<LaunchIntent, WireError> {
+    pub fn launch_preview(&mut self, args: LaunchPreviewArgs) -> Result<LaunchIntent, WireError> {
+        self.ensure_selected_profile_not_group()?;
         let installation_id = parse_id(&args.installation_id)?;
         let revision = parse_revision(&args.at_revision)?;
         let selected = self
@@ -193,11 +212,12 @@ impl Workspace {
             return Err(WireError::new(Code::StalePlan));
         }
         let definition = self.game(&selected.game_key)?;
+        let is_tool = args.executable.kind == "tool";
         // An external program or no launch lane has no in-root executable;
         // refuse before any view is prepared instead of resolving a missing
         // target.
         let modes = engine_modes(definition.deploy(), definition.launch(), host_platform());
-        if modes.primary_launch != Some(PrimaryLaunch::Managed) {
+        if !is_tool && modes.primary_launch != Some(PrimaryLaunch::Managed) {
             return Err(WireError::new(Code::MissingPrerequisite));
         }
         // Re-prove the selected pair and refuse while a physical generation owns
@@ -206,9 +226,13 @@ impl Workspace {
         // proxies, so its own physical generation is the expected state.
         let binding = self.reopen(&selected)?;
         self.marker_owner(&binding)?;
-        let launcher = definition
-            .behaviour()
-            .launcher(&definition.socket_meta(), &selected.locator);
+        let launcher = (!is_tool)
+            .then(|| {
+                definition
+                    .behaviour()
+                    .launcher(&definition.socket_meta(), &selected.locator)
+            })
+            .flatten();
         let state = self
             .journal
             .root_state(&selected.data)
@@ -228,12 +252,53 @@ impl Workspace {
         }
         // Bind every winner's live library bytes now, so an approved in-game
         // edit is reviewed as it is and a later change is a stale plan.
-        let (_, binding, _) =
-            self.launch_overlay(profile, revision, &binding, &selected, definition)?;
-        let settings = self.launch_settings(&selected, definition)?;
-        let target = self.launch_target(definition);
-        let (kind, executable) =
-            resolve_executable(&selected.locator, definition, &args.executable, target)?;
+        let larian = if definition.behaviour().tag() == "larian_bg3" {
+            self.bind_larian_user_data(&selected)?;
+            Some(self.recorded_larian_user_data(&selected)?)
+        } else {
+            None
+        };
+        let (_, binding, _) = self.launch_overlay(
+            profile,
+            revision,
+            &binding,
+            &selected,
+            definition,
+            larian.as_ref(),
+        )?;
+        let game_target = self.launch_target(definition, &selected.locator);
+        let (executable, target) = if is_tool {
+            let raw_id = args
+                .executable
+                .id
+                .as_deref()
+                .ok_or_else(|| WireError::new(Code::InvalidRequest))?;
+            parse_id(raw_id)?;
+            let tool = self
+                .launch_tools(selected.id)?
+                .into_iter()
+                .find(|tool| tool.id == raw_id)
+                .ok_or_else(|| WireError::new(Code::TargetUnavailable))?;
+            let executable = PathBuf::from(tool.executable);
+            let target = if crate::tools::windows_tool(&executable) {
+                if cfg!(target_os = "linux") && game_target != marduk_games::GameTarget::Windows {
+                    return Err(unqualified_route(
+                        "the selected game does not use a Proton prefix",
+                    ));
+                }
+                marduk_games::GameTarget::Windows
+            } else {
+                marduk_games::GameTarget::Native
+            };
+            (executable, target)
+        } else {
+            if !args.executable.arguments.is_empty() {
+                return Err(WireError::new(Code::InvalidRequest));
+            }
+            let (_, executable) =
+                resolve_executable(&selected.locator, definition, &args.executable, game_target)?;
+            (executable, game_target)
+        };
         let (runtime, runtime_hash, route) =
             match preview_route(self, &selected, definition, target) {
                 Ok(route) => route,
@@ -247,6 +312,24 @@ impl Workspace {
             LaunchRoute::Proton(route) => Some(route.clone()),
             LaunchRoute::Native => None,
         };
+        let mut settings = self.launch_settings(&selected, definition)?;
+        if let Some((_, user)) = &larian {
+            settings.push(("UserData".to_owned(), user.data_path()));
+        }
+        let tool_review = if is_tool {
+            Some(review_tool(
+                &executable,
+                &args.executable.arguments,
+                &route,
+            )?)
+        } else {
+            None
+        };
+        let serialized_review = tool_review
+            .as_ref()
+            .map(serde_json::to_vec)
+            .transpose()
+            .map_err(|_| WireError::new(Code::Io))?;
 
         let output_directory = self
             .app_data
@@ -267,7 +350,7 @@ impl Workspace {
             profile_id: profile.get(),
             revision: *revision.as_bytes(),
             mode: MODE.to_owned(),
-            executable_kind: kind,
+            executable_kind: args.executable.kind.clone(),
             executable: executable.clone(),
             working_directory: selected.locator.clone(),
             game_root: selected.locator.clone(),
@@ -280,7 +363,7 @@ impl Workspace {
         };
         let (launch_id, _view_root, mappings) = self
             .views
-            .create(&record, &settings)
+            .create_with_tool(&record, &settings, serialized_review.as_deref())
             .map_err(deploy_error)?;
 
         Ok(LaunchIntent {
@@ -290,6 +373,9 @@ impl Workspace {
                 kind: args.executable.kind,
                 id: args.executable.id,
                 path: display(&executable),
+                arguments: tool_review
+                    .map(|review| review.arguments)
+                    .unwrap_or_default(),
             },
             working_directory: display(&selected.locator),
             game_root: display(&selected.locator),
@@ -308,7 +394,7 @@ impl Workspace {
         })
     }
 
-    pub(crate) fn launch_apply(&mut self, args: LaunchIdArgs) -> Result<LaunchRecord, WireError> {
+    pub fn launch_apply(&mut self, args: LaunchIdArgs) -> Result<LaunchRecord, WireError> {
         let id = parse_id(&args.launch_id)?;
         let record = self.record(id)?;
         match record.spawn_state {
@@ -359,9 +445,7 @@ impl Workspace {
         // preparing a view or spawning; nothing was attempted, so the record
         // stays retryable and discardable.
         self.marker_owner(&binding)?;
-        let launcher = definition
-            .behaviour()
-            .launcher(&definition.socket_meta(), &record.game_root);
+        let launcher = record_launcher(self, &record);
         let state = self
             .journal
             .root_state(&record.data)
@@ -372,6 +456,9 @@ impl Workspace {
         // Re-verify the recorded route, not the current Steam mapping. A moved
         // tool or runtime is a typed refusal before any view is prepared.
         let route = apply_route(self, &record, definition)?;
+        if record.executable_kind == "tool" {
+            verify_tool_review(&record, &route)?;
+        }
         let named = self
             .catalog
             .named_profile(ProfileId::new(record.profile_id))
@@ -381,19 +468,36 @@ impl Workspace {
         {
             return Err(WireError::new(Code::StalePlan));
         }
+        let larian =
+            if definition.behaviour().tag() == "larian_bg3" {
+                let bound = self.recorded_larian_user_data(&selected)?;
+                if !record.settings.iter().any(|setting| {
+                    setting.role == "UserData" && setting.source == bound.1.data_path()
+                }) {
+                    return Err(WireError::new(Code::StalePlan));
+                }
+                Some(bound)
+            } else {
+                None
+            };
         let (overlay, binding, binary_patches) = self.launch_overlay(
             ProfileId::new(record.profile_id),
             ProfileRevision::from_bytes(record.revision),
             &binding,
             &selected,
             definition,
+            larian.as_ref(),
         )?;
         if binding != record.binding {
             return Err(WireError::new(Code::StalePlan));
         }
         let plan = self.view_plan(&record, overlay)?;
+        if record.executable_kind == "tool" && tool_overlay_collision(&plan) {
+            return Err(WireError::new(Code::TargetCollision));
+        }
 
-        let manifest = match view::prepare(&plan) {
+        let manifest = match view::prepare_with_executable(&plan, record.executable_kind == "tool")
+        {
             Ok(manifest) => manifest,
             Err(error) => {
                 // No spawn was attempted; the launch is retryable and the
@@ -707,9 +811,13 @@ impl Workspace {
     ) -> Result<view::ViewPlan, WireError> {
         let title = self.game(&record.game_key)?;
         let game_root_str = record.game_root.to_string_lossy();
-        let launch_args = title
-            .behaviour()
-            .launch_args(&title.socket_meta(), &game_root_str);
+        let launch_args = if record.executable_kind == "tool" {
+            decode_tool_review(record)?.arguments
+        } else {
+            title
+                .behaviour()
+                .launch_args(&title.socket_meta(), &game_root_str)
+        };
         #[cfg(target_os = "linux")]
         let (wine_dll_overrides, native_launch_wrappers) = {
             let caps = title
@@ -720,11 +828,14 @@ impl Workspace {
                 .iter()
                 .map(|&(dll, mode)| (dll.to_owned(), mode.to_owned()))
                 .collect();
-            let wrappers = caps
-                .native_launch_wrappers
-                .iter()
-                .map(|&wrapper| wrapper.to_owned())
-                .collect();
+            let wrappers = if record.executable_kind == "tool" {
+                Vec::new()
+            } else {
+                caps.native_launch_wrappers
+                    .iter()
+                    .map(|&wrapper| wrapper.to_owned())
+                    .collect()
+            };
             (overrides, wrappers)
         };
         Ok(view::ViewPlan {
@@ -771,6 +882,7 @@ impl Workspace {
         installation: &InstallationBinding,
         selected: &SelectedInstallation,
         title: &Title,
+        larian: Option<&(String, InstallationBinding)>,
     ) -> Result<(Vec<view::OverlayFile>, Vec<LaunchBinding>, Vec<BinaryPatch>), WireError> {
         let (named, _, mut resolved) = self.resolve_profile_files(profile)?;
         if named.snapshot.revision != revision {
@@ -783,7 +895,7 @@ impl Workspace {
             .iter()
             .map(|member| member.mod_id.get())
             .collect();
-        let behaviour_plan = crate::re_engine::plan_behaviour_for_resolved(
+        let mut behaviour_plan = crate::re_engine::plan_behaviour_for_resolved(
             &self.app_data,
             selected,
             title,
@@ -792,6 +904,24 @@ impl Workspace {
             &mod_order,
             true,
         )?;
+        if let Some((runtime, user)) = larian
+            && let Some((path, payload)) = crate::larian_deploy::route_and_generate(
+                &self.app_data,
+                selected,
+                user,
+                runtime,
+                &mut resolved,
+                &mod_order,
+            )?
+        {
+            behaviour_plan
+                .file_writes
+                .push(marduk_games::behaviour::FileWrite {
+                    root: RootRole::UserData,
+                    path,
+                    bytes: payload.bytes,
+                });
+        }
         let transformed = crate::re_engine::apply_overrides_and_stage_transforms(
             &self.app_data,
             &named.snapshot,
@@ -821,7 +951,7 @@ impl Workspace {
         let (mut targets, mut routes) = library_routes(&resolved);
         for (root, path, _) in &staged_writes {
             let reason = match root {
-                RootRole::Data => RouteReason::ModFile,
+                RootRole::Data | RootRole::UserData => RouteReason::ModFile,
                 RootRole::GameRoot => RouteReason::ReviewedGameRootFile,
                 RootRole::PluginSettings | RootRole::GameIni => {
                     return Err(WireError::new(Code::UnsupportedTarget));
@@ -835,6 +965,15 @@ impl Workspace {
             routes.push(ReviewedRoute { target, reason });
         }
         marduk_core::deployment::launch_preview(&targets, &routes, |target| {
+            if let (RootRole::UserData, Some((_, user))) = (target.root, larian) {
+                return inspect_installation_target(
+                    user,
+                    &TargetFile {
+                        root: RootRole::Data,
+                        relative: target.relative.clone(),
+                    },
+                );
+            }
             inspect_installation_target(installation, target)
         })
         .map_err(deploy_error)?;
@@ -852,6 +991,7 @@ impl Workspace {
                 | marduk_core::targets::RootRole::GameIni => {
                     return Err(WireError::new(Code::UnsupportedTarget));
                 }
+                RootRole::UserData => (view::OverlayRoot::UserData, StoredOverlayRoot::UserData),
             };
             let winner = entry
                 .winner()
@@ -881,6 +1021,7 @@ impl Workspace {
             let (overlay_root, stored_root) = match root {
                 RootRole::Data => (view::OverlayRoot::Data, StoredOverlayRoot::Data),
                 RootRole::GameRoot => (view::OverlayRoot::GameRoot, StoredOverlayRoot::GameRoot),
+                RootRole::UserData => (view::OverlayRoot::UserData, StoredOverlayRoot::UserData),
                 RootRole::PluginSettings | RootRole::GameIni => {
                     return Err(WireError::new(Code::UnsupportedTarget));
                 }
@@ -961,14 +1102,11 @@ pub(crate) fn view_data_name(
 
 #[cfg(not(any(target_os = "linux", windows)))]
 impl Workspace {
-    pub(crate) fn launch_preview(
-        &mut self,
-        _args: LaunchPreviewArgs,
-    ) -> Result<LaunchIntent, WireError> {
+    pub fn launch_preview(&mut self, _args: LaunchPreviewArgs) -> Result<LaunchIntent, WireError> {
         Err(super::unsupported_effect())
     }
 
-    pub(crate) fn launch_apply(&mut self, _args: LaunchIdArgs) -> Result<LaunchRecord, WireError> {
+    pub fn launch_apply(&mut self, _args: LaunchIdArgs) -> Result<LaunchRecord, WireError> {
         Err(super::unsupported_effect())
     }
 
@@ -1012,32 +1150,36 @@ fn preview_route(
             Ok((None, None, LaunchRoute::Native))
         }
         marduk_games::GameTarget::Windows => {
-            let (steamapps, app_id) = selected_steam(selected).ok_or_else(|| {
-                unqualified_route("the installation has no verified Steam library")
-            })?;
-            let clients = workspace
-                .proof
-                .steam_clients
-                .clone()
-                .unwrap_or_else(steam::client_roots);
-            let probe = workspace
-                .proof
-                .steam_probe
-                .clone()
-                .or_else(SteamProbe::current)
-                .ok_or_else(|| {
-                    unqualified_route("the current user's Steam evidence is unavailable")
-                })?;
-            let install = SteamInstall {
-                root: selected.locator.clone(),
-                steamapps: steamapps.to_path_buf(),
-                app_id,
-            };
-            let route = steam::discover_proton_route(&clients, &install, app_id, &probe)
-                .map_err(proton_error)?;
+            let route = discover_proton(workspace, selected)?;
             Ok((None, None, LaunchRoute::Proton(route)))
         }
     }
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn discover_proton(
+    workspace: &Workspace,
+    selected: &SelectedInstallation,
+) -> Result<steam::ProtonRoute, WireError> {
+    let (steamapps, app_id) = selected_steam(selected)
+        .ok_or_else(|| unqualified_route("the installation has no verified Steam library"))?;
+    let clients = workspace
+        .proof
+        .steam_clients
+        .clone()
+        .unwrap_or_else(steam::client_roots);
+    let probe = workspace
+        .proof
+        .steam_probe
+        .clone()
+        .or_else(SteamProbe::current)
+        .ok_or_else(|| unqualified_route("the current user's Steam evidence is unavailable"))?;
+    let install = SteamInstall {
+        root: selected.locator.clone(),
+        steamapps: steamapps.to_path_buf(),
+        app_id,
+    };
+    steam::discover_proton_route(&clients, &install, app_id, &probe).map_err(proton_error)
 }
 
 #[cfg(windows)]
@@ -1072,7 +1214,11 @@ fn apply_route(
         steam::verify_proton_route(route, &probe).map_err(proton_error)?;
         return Ok(LaunchRoute::Proton(route.clone()));
     }
-    match workspace.launch_target(definition) {
+    if record.executable_kind == "tool" && !crate::tools::windows_tool(&record.executable) {
+        view::probe(&workspace.view_wrapper).map_err(view_error)?;
+        return Ok(LaunchRoute::Native);
+    }
+    match workspace.launch_target(definition, &record.game_root) {
         marduk_games::GameTarget::Native => Ok(LaunchRoute::Native),
         marduk_games::GameTarget::Windows => Err(unqualified_route(
             "the recorded launch has no Steam/Proton route",
@@ -1120,6 +1266,9 @@ fn record_launcher(
     workspace: &Workspace,
     record: &PrivateViewRecord,
 ) -> Option<marduk_games::behaviour::LauncherPlan> {
+    if record.executable_kind == "tool" {
+        return None;
+    }
     let title = workspace.game(&record.game_key).ok()?;
     title
         .behaviour()
@@ -1275,8 +1424,30 @@ fn resolve_executable(
             // Steam admission matches the marker case-insensitively, so the
             // declared spelling may not be the name on disk. Resolve the one
             // verified spelling and refuse missing or ambiguous names.
-            let path = marduk_platform::effects::resolve_existing_spelling(locator, executable)
-                .map_err(|_| WireError::new(Code::TargetUnavailable))?;
+            let resolved = if definition.behaviour().tag() == "larian_bg3"
+                && target == marduk_games::GameTarget::Native
+            {
+                marduk_platform::effects::resolve_existing_spelling(
+                    locator,
+                    crate::larian_deploy::NATIVE_EXE,
+                )
+            } else {
+                marduk_platform::effects::resolve_existing_spelling(locator, executable).or_else(
+                    |error| {
+                        if definition.behaviour().tag() == "larian_bg3"
+                            && error == marduk_core::root_identity::RootError::MissingParent
+                        {
+                            marduk_platform::effects::resolve_existing_spelling(
+                                locator,
+                                crate::larian_deploy::DX11_EXE,
+                            )
+                        } else {
+                            Err(error)
+                        }
+                    },
+                )
+            };
+            let path = resolved.map_err(|_| WireError::new(Code::TargetUnavailable))?;
             let metadata = std::fs::symlink_metadata(&path)
                 .map_err(|_| WireError::new(Code::TargetUnavailable))?;
             let executable_bit = target == marduk_games::GameTarget::Native;
@@ -1287,7 +1458,6 @@ fn resolve_executable(
             }
             Ok(("game".to_owned(), path))
         }
-        "tool" => Err(tool_role_unsupported()),
         _ => Err(WireError::new(Code::InvalidRequest)),
     }
 }
@@ -1307,7 +1477,20 @@ fn resolve_executable(
             let Some(executable) = in_root_executable(definition) else {
                 return Err(WireError::new(Code::MissingPrerequisite));
             };
-            let path = locator.join(executable);
+            let path = marduk_platform::effects::resolve_existing_spelling(locator, executable)
+                .or_else(|error| {
+                    if definition.behaviour().tag() == "larian_bg3"
+                        && error == marduk_core::root_identity::RootError::MissingParent
+                    {
+                        marduk_platform::effects::resolve_existing_spelling(
+                            locator,
+                            crate::larian_deploy::DX11_EXE,
+                        )
+                    } else {
+                        Err(error)
+                    }
+                })
+                .map_err(|_| WireError::new(Code::TargetUnavailable))?;
             let metadata = std::fs::symlink_metadata(&path)
                 .map_err(|_| WireError::new(Code::TargetUnavailable))?;
             if !metadata.file_type().is_file() {
@@ -1315,20 +1498,126 @@ fn resolve_executable(
             }
             Ok(("game".to_owned(), path))
         }
-        "tool" => Err(tool_role_unsupported()),
         _ => Err(WireError::new(Code::InvalidRequest)),
     }
 }
 
-fn tool_role_unsupported() -> WireError {
-    unqualified_route("tool executable roles are not implemented")
+#[cfg(any(target_os = "linux", windows))]
+fn review_tool(
+    executable: &Path,
+    args: &[String],
+    route: &LaunchRoute,
+) -> Result<ToolReview, WireError> {
+    let file = crate::tools::launch_tool_fingerprint(executable)?;
+    if args.len() > 128
+        || args
+            .iter()
+            .any(|arg| arg.len() > 4096 || arg.contains('\0'))
+    {
+        return Err(WireError::new(Code::InvalidRequest));
+    }
+    let (prefix, needs_z_drive, arguments) = match route {
+        LaunchRoute::Native => (None, false, args.to_vec()),
+        #[cfg(target_os = "linux")]
+        LaunchRoute::Proton(route) => {
+            if !executable.starts_with(&route.game_root)
+                && executable.parent().is_none_or(|parent| {
+                    parent == Path::new("/") || parent.to_string_lossy().contains(':')
+                })
+            {
+                return Err(WireError::new(Code::InvalidPath));
+            }
+            let convert = args.iter().any(|arg| arg.starts_with('/'));
+            let converted = args
+                .iter()
+                .map(|arg| {
+                    if arg.starts_with('/') {
+                        steam::wine_path(arg).ok_or_else(|| WireError::new(Code::InvalidPath))
+                    } else {
+                        Ok(arg.clone())
+                    }
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            (Some(tool_prefix(route, convert)?), convert, converted)
+        }
+    };
+    Ok(ToolReview {
+        identity: tool_identity(&file),
+        sha256: file.sha256,
+        len: file.len,
+        prefix,
+        needs_z_drive,
+        arguments,
+    })
+}
+
+#[cfg(target_os = "linux")]
+fn tool_prefix(route: &steam::ProtonRoute, needs_z_drive: bool) -> Result<Vec<u8>, WireError> {
+    let path = route.compatdata.join("pfx");
+    let prefix = marduk_platform::open_user_data(&path)
+        .map_err(|_| unqualified_route("the game's Proton prefix identity is unavailable"))?;
+    if needs_z_drive
+        && std::fs::canonicalize(path.join("dosdevices/z:"))
+            .ok()
+            .as_deref()
+            != Some(Path::new("/"))
+    {
+        return Err(unqualified_route(
+            "the game's Proton prefix does not map Wine Z: to /",
+        ));
+    }
+    Ok(marduk_storage::operation_journal::encode_root(
+        prefix.identities().0,
+    ))
+}
+
+#[cfg(any(target_os = "linux", windows))]
+fn decode_tool_review(record: &PrivateViewRecord) -> Result<ToolReview, WireError> {
+    record
+        .tool_review
+        .as_deref()
+        .and_then(|bytes| serde_json::from_slice(bytes).ok())
+        .ok_or_else(|| WireError::new(Code::StalePlan))
+}
+
+#[cfg(any(target_os = "linux", windows))]
+fn verify_tool_review(record: &PrivateViewRecord, route: &LaunchRoute) -> Result<(), WireError> {
+    let stale = || WireError::new(Code::StalePlan);
+    let review = decode_tool_review(record)?;
+    let file = crate::tools::launch_tool_fingerprint(&record.executable).map_err(|_| stale())?;
+    if tool_identity(&file) != review.identity
+        || file.sha256 != review.sha256
+        || file.len != review.len
+    {
+        return Err(stale());
+    }
+    let prefix = match route {
+        LaunchRoute::Native => None,
+        #[cfg(target_os = "linux")]
+        LaunchRoute::Proton(route) => Some(tool_prefix(route, review.needs_z_drive)?),
+    };
+    if prefix != review.prefix {
+        return Err(stale());
+    }
+    Ok(())
+}
+
+#[cfg(any(target_os = "linux", windows))]
+fn tool_overlay_collision(plan: &view::ViewPlan) -> bool {
+    plan.overlay.iter().any(|file| {
+        view::overlay_target(plan, file).is_ok_and(|target| {
+            target
+                .to_string_lossy()
+                .eq_ignore_ascii_case(&plan.executable.to_string_lossy())
+        })
+    })
 }
 
 /// Every missing Steam/Proton prerequisite is the same typed refusal. The route
 /// never chooses another tool and never starts the game without the container.
 #[cfg(target_os = "linux")]
 fn proton_error(error: steam::ProtonError) -> WireError {
-    unqualified_route(error.reason())
+    unqualified_route(&format!("Proton: {}", error.reason()))
 }
 
 /// A typed route refusal that names the mode and the unmet requirement. A
@@ -1343,7 +1632,7 @@ fn unqualified_route(requirement: &str) -> WireError {
     }
 }
 
-fn payload_path(
+pub(crate) fn payload_path(
     app_data: &Path,
     mod_id: u64,
     relative: &marduk_core::targets::RelativePath,
@@ -1500,6 +1789,7 @@ fn capture_key<'a>(
             let role = match setting.role.as_str() {
                 "PluginSettings" => "plugin_settings",
                 "GameIni" => "game_ini",
+                "UserData" => "user_data",
                 _ => return None,
             };
             return Some((role, setting.role.clone(), relative));

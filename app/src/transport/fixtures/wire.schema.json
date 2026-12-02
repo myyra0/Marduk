@@ -1,5 +1,25 @@
 {
   "$defs": {
+    "AddLaunchTool": {
+      "additionalProperties": false,
+      "properties": {
+        "executable": {
+          "type": "string"
+        },
+        "installationId": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "installationId",
+        "name",
+        "executable"
+      ],
+      "type": "object"
+    },
     "ArchivePreview": {
       "description": "Bounded metadata for one admitted archive. Entries are listed, never\nextracted; `selected` is the exact member the origin named.",
       "properties": {
@@ -2143,6 +2163,12 @@
     },
     "LaunchExecutable": {
       "properties": {
+        "arguments": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
         "id": {
           "type": [
             "string",
@@ -2291,6 +2317,29 @@
         "role",
         "source",
         "view"
+      ],
+      "type": "object"
+    },
+    "LaunchTool": {
+      "properties": {
+        "bundled": {
+          "type": "boolean"
+        },
+        "executable": {
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "executable",
+        "bundled"
       ],
       "type": "object"
     },
@@ -2475,6 +2524,8 @@
         "launch_list",
         "launch_cleanup",
         "launch_discard",
+        "launch_tools",
+        "launch_tool_add",
         "output_list",
         "output_promote_preview",
         "output_promote_apply",
@@ -2786,6 +2837,14 @@
         "settings": {
           "type": "string",
           "x-marduk-parser": "oneOf:DEPLOY_SETTINGS"
+        },
+        "userData": {
+          "description": "Generated files reviewed for the installation's user-data root.",
+          "items": {
+            "$ref": "#/$defs/PreviewSetting"
+          },
+          "type": "array",
+          "x-marduk-field": "userData"
         }
       },
       "required": [
@@ -3866,6 +3925,7 @@
       "enum": [
         "data",
         "game_root",
+        "user_data",
         "plugin_settings",
         "game_ini"
       ],

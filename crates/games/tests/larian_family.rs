@@ -1087,3 +1087,47 @@ fn patch_seven_and_eight_xml_use_guid_rows_publish_handles_and_no_mod_order() {
         assert!(xml.contains("id=\"PublishHandle\""));
     }
 }
+
+#[test]
+fn bg3_override_classification_keeps_modules_with_their_own_assets_listed() {
+    use marduk_games::features::larian::{builtin_ids, is_campaign, is_override};
+
+    let entries = |paths: &[&str]| {
+        paths
+            .iter()
+            .map(|path| (*path).to_owned())
+            .collect::<Vec<_>>()
+    };
+    assert!(is_override("GustavX", &entries(&[])));
+    assert!(is_override(
+        "MyMod",
+        &entries(&["Public/GustavX/asset.lsf", "Mods/MyMod/meta.lsx"])
+    ));
+    assert!(!is_override(
+        "MyMod",
+        &entries(&["Public/GustavX/asset.lsf", "Public/MyMod/asset.lsf"])
+    ));
+    assert!(!is_override("MyMod", &entries(&["Mods/MyMod/meta.lsx"])));
+    assert!(!is_override(
+        "MyMod",
+        &entries(&["Public/Game/gui/assets/icon.dds"])
+    ));
+
+    let game = title("baldursgate3").unwrap();
+    assert_eq!(game.behaviour().tag(), "larian_bg3");
+    let campaign = Module {
+        uuid: "cb555efe-2d9e-131f-8195-a89329d218ea".to_owned(),
+        folder: "GustavX".to_owned(),
+        name: "GustavX".to_owned(),
+        md5: String::new(),
+        version64: 1,
+        publish_handle: None,
+    };
+    assert!(is_campaign(&campaign));
+    assert!(
+        !builtin_ids(&campaign)
+            .iter()
+            .any(|uuid| uuid == &campaign.uuid)
+    );
+    assert!(builtin_ids(&campaign).len() > 10);
+}

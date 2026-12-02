@@ -99,6 +99,7 @@ pub struct SettingsBinding {
 pub enum OverlayRoot {
     Data,
     GameRoot,
+    UserData,
 }
 
 /// One winner published over the shadow at its exact relative path.
@@ -210,6 +211,13 @@ pub fn probe(program: &Path) -> Result<RouteProof, ViewError> {
 /// filesystem or a link-capable-domain error) refuses the route; the payload is
 /// never copied as a fallback.
 pub fn prepare(plan: &ViewPlan) -> Result<Vec<ManifestEntry>, ViewError> {
+    prepare_with_executable(plan, false)
+}
+
+pub fn prepare_with_executable(
+    plan: &ViewPlan,
+    reviewed_tool: bool,
+) -> Result<Vec<ManifestEntry>, ViewError> {
     if overlaps(&plan.game_root, &plan.view_root) {
         return Err(ViewError::InvalidPath);
     }
@@ -218,7 +226,9 @@ pub fn prepare(plan: &ViewPlan) -> Result<Vec<ManifestEntry>, ViewError> {
         Ok(metadata) if metadata.is_dir() && !metadata.file_type().is_symlink() => {}
         _ => return Err(ViewError::InvalidPath),
     }
-    if !plan.executable.starts_with(&plan.game_root) {
+    if !plan.executable.is_absolute()
+        || (!reviewed_tool && !plan.executable.starts_with(&plan.game_root))
+    {
         return Err(ViewError::MissingExecutable);
     }
     let executable =
@@ -263,6 +273,7 @@ pub fn prepare(plan: &ViewPlan) -> Result<Vec<ManifestEntry>, ViewError> {
         let (target_view, target_prefix) = match overlay.root {
             OverlayRoot::Data => (&data_view, data_prefix.as_str()),
             OverlayRoot::GameRoot => (&root, "root/"),
+            OverlayRoot::UserData => (&user_data(plan)?.view, "settings/UserData/"),
         };
         let (destination, relative) = resolve_shadow_spelling(target_view, &overlay.relative)?;
         if let Some(parent) = destination.parent() {
@@ -300,12 +311,7 @@ pub fn prepare(plan: &ViewPlan) -> Result<Vec<ManifestEntry>, ViewError> {
     walk_files(&root, b"root/", &mod_links, &mut manifest)?;
     for setting in &plan.settings {
         let prefix = format!("settings/{}/", setting.role);
-        walk_files(
-            &setting.view,
-            prefix.as_bytes(),
-            &std::collections::BTreeSet::new(),
-            &mut manifest,
-        )?;
+        walk_files(&setting.view, prefix.as_bytes(), &mod_links, &mut manifest)?;
     }
     manifest.sort_by(|left, right| left.path.cmp(&right.path));
     Ok(manifest)
@@ -316,8 +322,16 @@ pub fn overlay_target(plan: &ViewPlan, overlay: &OverlayFile) -> Result<PathBuf,
     let base = match overlay.root {
         OverlayRoot::Data => plan.game_root.join(&plan.data_name),
         OverlayRoot::GameRoot => plan.game_root.clone(),
+        OverlayRoot::UserData => user_data(plan)?.source.clone(),
     };
     join_relative(&base, &overlay.relative)
+}
+
+fn user_data(plan: &ViewPlan) -> Result<&SettingsBinding, ViewError> {
+    plan.settings
+        .iter()
+        .find(|setting| setting.role == "UserData")
+        .ok_or(ViewError::MissingSettings)
 }
 
 /// Copy files that are new or differ from the prepared manifest into the
@@ -523,10 +537,13 @@ pub fn proton_command(plan: &ViewPlan, route: &crate::steam::ProtonRoute) -> Com
         join_paths(&route.library_paths),
     );
     command.env("STEAM_COMPAT_TOOL_PATHS", join_paths(&route.tool_paths));
-    command.env(
-        "STEAM_COMPAT_MOUNTS",
-        format!("{}:{}", plan.game_root.display(), plan.view_root.display()),
-    );
+    let mut mounts = vec![plan.game_root.clone(), plan.view_root.clone()];
+    if !plan.executable.starts_with(&plan.game_root)
+        && let Some(parent) = plan.executable.parent()
+    {
+        mounts.push(parent.to_path_buf());
+    }
+    command.env("STEAM_COMPAT_MOUNTS", join_paths(&mounts));
     let app_id = route.app_id.to_string();
     command.env("STEAM_COMPAT_APP_ID", &app_id);
     command.env("SteamAppId", &app_id);

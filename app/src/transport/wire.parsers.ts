@@ -2,6 +2,7 @@
 // Regenerate with `UPDATE_WIRE_BINDINGS=1 cargo test -p marduk-workspace --test wire_bindings`.
 
 import type {
+  AddLaunchTool,
   ArchivePreview,
   ArchivePreviewEntry,
   ArchivePreviewFormat,
@@ -92,6 +93,7 @@ import type {
   LaunchProcess,
   LaunchRecord,
   LaunchSetting,
+  LaunchTool,
   LimitKind,
   ListedInstallation,
   Member,
@@ -238,6 +240,15 @@ import {
   SCAN_ISSUE_KINDS,
   SUPPORT_EXPORT_STATES,
 } from './wire.enums';
+
+export function parseAddLaunchTool(value: unknown, field = 'addLaunchTool'): AddLaunchTool {
+  const object = record(value, field);
+  return {
+    executable: text(object.executable, `${field}.executable`),
+    installationId: text(object.installationId, `${field}.installationId`),
+    name: text(object.name, `${field}.name`),
+  };
+}
 
 export function parseArchivePreview(value: unknown, field = 'archivePreview'): ArchivePreview {
   const object = record(value, field);
@@ -1103,6 +1114,7 @@ export function parseLaunchDiscard(value: unknown, field = 'discard'): LaunchDis
 export function parseLaunchExecutable(value: unknown, field = 'executable'): LaunchExecutable {
   const object = record(value, field);
   return {
+    ...(object.arguments == null ? {} : { arguments: list(object.arguments, `${field}.arguments`).map((entry, index) => text(entry, `${field}.arguments[${index}]`)) }),
     ...(object.id == null ? {} : { id: parseId(object.id, `${field}.id`) }),
     kind: oneOf(object.kind, ["game", "tool"] as const, `${field}.kind`),
     path: text(object.path, `${field}.path`),
@@ -1153,6 +1165,16 @@ export function parseLaunchSetting(value: unknown, field = 'launchSetting'): Lau
   };
 }
 
+export function parseLaunchTool(value: unknown, field = 'launchTool'): LaunchTool {
+  const object = record(value, field);
+  return {
+    bundled: bool(object.bundled, `${field}.bundled`),
+    executable: text(object.executable, `${field}.executable`),
+    id: text(object.id, `${field}.id`),
+    name: text(object.name, `${field}.name`),
+  };
+}
+
 export function parseLimitKind(value: unknown, field = 'limitKind'): LimitKind {
   return oneOf(value, LIMIT_KINDS, field);
 }
@@ -1198,7 +1220,7 @@ export function parseModeMatrix(value: unknown, field = 'modes'): ModeMatrix {
 }
 
 export function parseOp(value: unknown, field = 'op'): Op {
-  return oneOf(value, ["setup", "status", "games", "scan_installations", "list_installations", "select_installation", "game_reconfigure_preview", "game_reconfigure_apply", "import_preview", "import_apply", "reinstall_preview", "import_discard", "order", "list_profiles", "profile_view", "select_profile", "create_profile", "copy_profile", "edit_profile", "remove_profile", "edit_modlist", "group_preview", "group_apply", "profile_transfer_preview", "profile_transfer_apply", "plugin_view", "plugin_edit", "file_index", "file_map_export", "file_mutation_preview", "file_mutation_apply", "file_preview", "deploy_preview", "deploy_apply", "restore", "recover", "operation", "launch_preview", "launch_apply", "launch_status", "launch_list", "launch_cleanup", "launch_discard", "output_list", "output_promote_preview", "output_promote_apply", "tool_preview", "tool_apply", "local_wizard_preview", "local_wizard_apply", "open_folder", "installer_open", "installer_get", "installer_update", "installer_resume", "installer_preview", "installer_apply", "installer_close", "save_locations", "save_entries", "save_change_preview", "save_change_apply", "support_snapshot", "support_export_preview", "support_export_apply", "support_exports", "support_clear"] as const, field);
+  return oneOf(value, ["setup", "status", "games", "scan_installations", "list_installations", "select_installation", "game_reconfigure_preview", "game_reconfigure_apply", "import_preview", "import_apply", "reinstall_preview", "import_discard", "order", "list_profiles", "profile_view", "select_profile", "create_profile", "copy_profile", "edit_profile", "remove_profile", "edit_modlist", "group_preview", "group_apply", "profile_transfer_preview", "profile_transfer_apply", "plugin_view", "plugin_edit", "file_index", "file_map_export", "file_mutation_preview", "file_mutation_apply", "file_preview", "deploy_preview", "deploy_apply", "restore", "recover", "operation", "launch_preview", "launch_apply", "launch_status", "launch_list", "launch_cleanup", "launch_discard", "launch_tools", "launch_tool_add", "output_list", "output_promote_preview", "output_promote_apply", "tool_preview", "tool_apply", "local_wizard_preview", "local_wizard_apply", "open_folder", "installer_open", "installer_get", "installer_update", "installer_resume", "installer_preview", "installer_apply", "installer_close", "save_locations", "save_entries", "save_change_preview", "save_change_apply", "support_snapshot", "support_export_preview", "support_export_apply", "support_exports", "support_clear"] as const, field);
 }
 
 export function parseOpened(value: unknown, field = 'opened'): Opened {
@@ -1297,6 +1319,7 @@ export function parsePreview(value: unknown, field = 'preview'): Preview {
     profileId: parseId(object.profileId, `${field}.profileId`),
     revision: parseRevision(object.revision, `${field}.revision`),
     settings: oneOf(object.settings, DEPLOY_SETTINGS, `${field}.settings`),
+    ...(object.userData == null ? {} : { userData: list(object.userData, `${field}.userData`).map((entry, index) => parsePreviewSetting(entry, `${field}.userData[${index}]`)) }),
   };
 }
 

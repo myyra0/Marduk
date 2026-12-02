@@ -1,6 +1,11 @@
 // Generated from fixtures/wire.schema.json; do not edit by hand.
 // Regenerate with `UPDATE_WIRE_BINDINGS=1 cargo test -p marduk-workspace --test wire_bindings`.
 
+export type AddLaunchTool = {
+  executable: string;
+  installationId: string;
+  name: string;
+};
 export type ArchivePreview = {
   archive: Target;
   entries: ArchivePreviewEntry[];
@@ -218,7 +223,7 @@ export type FileRequirement = {
   satisfied: boolean;
   warning: boolean;
 };
-export type FileTargetRole = "data" | "game_root" | "plugin_settings" | "game_ini";
+export type FileTargetRole = "data" | "game_root" | "user_data" | "plugin_settings" | "game_ini";
 export type GameArchiveKind = "bsa" | "bsa_ba2" | "none" | "ba2";
 export type GameCapabilities = {
   archive: GameArchiveKind;
@@ -457,6 +462,7 @@ export type LaunchDiscard = {
   launchId: string;
 };
 export type LaunchExecutable = {
+  arguments?: string[];
   id?: string | null;
   kind: "game" | "tool";
   path: string;
@@ -489,6 +495,12 @@ export type LaunchSetting = {
   source: string;
   view: string;
 };
+export type LaunchTool = {
+  bundled: boolean;
+  executable: string;
+  id: string;
+  name: string;
+};
 export type LimitKind = "ArchiveBytes" | "DirectoryBytes" | "Entries" | "FileBytes" | "TotalBytes" | "DecoderMemory" | "ImageBytes" | "PreviewBytes";
 export type ListedInstallation = {
   gameKey: string;
@@ -514,7 +526,7 @@ export type ModeMatrix = {
   managed?: string | null;
   physical?: string | null;
 };
-export type Op = "setup" | "status" | "games" | "scan_installations" | "list_installations" | "select_installation" | "game_reconfigure_preview" | "game_reconfigure_apply" | "import_preview" | "import_apply" | "reinstall_preview" | "import_discard" | "order" | "list_profiles" | "profile_view" | "select_profile" | "create_profile" | "copy_profile" | "edit_profile" | "remove_profile" | "edit_modlist" | "group_preview" | "group_apply" | "profile_transfer_preview" | "profile_transfer_apply" | "plugin_view" | "plugin_edit" | "file_index" | "file_map_export" | "file_mutation_preview" | "file_mutation_apply" | "file_preview" | "deploy_preview" | "deploy_apply" | "restore" | "recover" | "operation" | "launch_preview" | "launch_apply" | "launch_status" | "launch_list" | "launch_cleanup" | "launch_discard" | "output_list" | "output_promote_preview" | "output_promote_apply" | "tool_preview" | "tool_apply" | "local_wizard_preview" | "local_wizard_apply" | "open_folder" | "installer_open" | "installer_get" | "installer_update" | "installer_resume" | "installer_preview" | "installer_apply" | "installer_close" | "save_locations" | "save_entries" | "save_change_preview" | "save_change_apply" | "support_snapshot" | "support_export_preview" | "support_export_apply" | "support_exports" | "support_clear";
+export type Op = "setup" | "status" | "games" | "scan_installations" | "list_installations" | "select_installation" | "game_reconfigure_preview" | "game_reconfigure_apply" | "import_preview" | "import_apply" | "reinstall_preview" | "import_discard" | "order" | "list_profiles" | "profile_view" | "select_profile" | "create_profile" | "copy_profile" | "edit_profile" | "remove_profile" | "edit_modlist" | "group_preview" | "group_apply" | "profile_transfer_preview" | "profile_transfer_apply" | "plugin_view" | "plugin_edit" | "file_index" | "file_map_export" | "file_mutation_preview" | "file_mutation_apply" | "file_preview" | "deploy_preview" | "deploy_apply" | "restore" | "recover" | "operation" | "launch_preview" | "launch_apply" | "launch_status" | "launch_list" | "launch_cleanup" | "launch_discard" | "launch_tools" | "launch_tool_add" | "output_list" | "output_promote_preview" | "output_promote_apply" | "tool_preview" | "tool_apply" | "local_wizard_preview" | "local_wizard_apply" | "open_folder" | "installer_open" | "installer_get" | "installer_update" | "installer_resume" | "installer_preview" | "installer_apply" | "installer_close" | "save_locations" | "save_entries" | "save_change_preview" | "save_change_apply" | "support_snapshot" | "support_export_preview" | "support_export_apply" | "support_exports" | "support_clear";
 export type Opened = {
   opened: boolean;
 };
@@ -571,6 +583,7 @@ export type Preview = {
   profileId: string;
   revision: string;
   settings: string;
+  userData?: PreviewSetting[];
 };
 export type PreviewFile = {
   candidates: string[];

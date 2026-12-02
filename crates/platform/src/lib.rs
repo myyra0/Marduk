@@ -261,6 +261,24 @@ pub struct InstallationBinding {
     inner: native::Binding,
 }
 
+const USER_DATA_LAYOUT: GameLayout = GameLayout {
+    data: marduk_core::root_identity::DataRoot::Install,
+    markers: &[],
+};
+
+/// Bind an existing user directory via the same checked walk as installations.
+pub fn open_user_data(path: &std::path::Path) -> Result<InstallationBinding, RootError> {
+    let identity = effects::directory_identity(path)?;
+    reopen_user_data(path, &identity)
+}
+
+pub fn reopen_user_data(
+    path: &std::path::Path,
+    identity: &RootIdentity,
+) -> Result<InstallationBinding, RootError> {
+    reopen_installation(path, &USER_DATA_LAYOUT, identity, identity)
+}
+
 impl InstallationBinding {
     /// Installation identity and direct-data identity, in that order.
     pub fn identities(&self) -> (&RootIdentity, &RootIdentity) {

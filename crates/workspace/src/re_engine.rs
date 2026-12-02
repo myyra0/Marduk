@@ -143,9 +143,11 @@ fn resolve_file_write_target<'a>(
             marduk_platform::resolve_existing_parent(binding, relative)
         }
         RootRole::GameRoot => marduk_platform::resolve_game_parent(binding, relative),
-        RootRole::PluginSettings | RootRole::GameIni => Err(RootError::UnsupportedTarget(
-            marduk_core::root_identity::UnsupportedReason::Configuration,
-        )),
+        RootRole::PluginSettings | RootRole::GameIni | RootRole::UserData => {
+            Err(RootError::UnsupportedTarget(
+                marduk_core::root_identity::UnsupportedReason::Configuration,
+            ))
+        }
     }
 }
 

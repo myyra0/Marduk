@@ -35,6 +35,117 @@ use super::{
 /// is added.
 const PATH: &str = "/usr/local/bin:/usr/bin:/bin";
 
+const BUNDLED: &[(&str, &str)] = &[
+    ("SKSE", "skse64_loader.exe"),
+    ("SFSE", "sfse_loader.exe"),
+    ("OBSE64", "obse64_loader.exe"),
+    ("BepInEx", "run_bepinex.sh"),
+];
+
+#[derive(Clone, Debug, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct LaunchTool {
+    pub id: String,
+    pub name: String,
+    pub executable: String,
+    pub bundled: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AddLaunchTool {
+    pub installation_id: String,
+    pub name: String,
+    pub executable: String,
+}
+
+impl Workspace {
+    pub fn launch_tools(&mut self, installation_id: u64) -> Result<Vec<LaunchTool>, WireError> {
+        let selected = self.installation(installation_id)?;
+        self.reopen(&selected)?;
+        let mut tools = Vec::new();
+        for (i, (name, leaf)) in BUNDLED.iter().enumerate() {
+            let Ok(path) =
+                marduk_platform::effects::resolve_existing_spelling(&selected.locator, leaf)
+            else {
+                continue;
+            };
+            if launch_tool_fingerprint(&path).is_ok() {
+                tools.push(tool_entry(i as u64 + 1, name.to_string(), &path, true)?);
+            }
+        }
+        for (id, name, path) in self
+            .journal
+            .installation_tools(installation_id)
+            .map_err(deploy_error)?
+        {
+            tools.push(tool_entry(id + BUNDLED.len() as u64, name, &path, false)?);
+        }
+        Ok(tools)
+    }
+
+    pub fn add_launch_tool(&mut self, args: AddLaunchTool) -> Result<LaunchTool, WireError> {
+        let id = parse_id(&args.installation_id)?;
+        let selected = self.installation(id)?;
+        self.reopen(&selected)?;
+        let name = args.name.trim();
+        if name.is_empty()
+            || name.len() > 120
+            || name
+                .chars()
+                .any(|ch| matches!(ch, '\0'..='\u{1f}' | '\u{7f}'..='\u{9f}'))
+        {
+            return Err(WireError::new(Code::InvalidRequest));
+        }
+        let executable = Path::new(&args.executable);
+        launch_tool_fingerprint(executable)?;
+        let id = self
+            .journal
+            .add_installation_tool(id, name, executable)
+            .map_err(deploy_error)?;
+        tool_entry(
+            id + BUNDLED.len() as u64,
+            name.to_owned(),
+            executable,
+            false,
+        )
+    }
+}
+
+fn tool_entry(
+    id: u64,
+    name: String,
+    executable: &Path,
+    bundled: bool,
+) -> Result<LaunchTool, WireError> {
+    Ok(LaunchTool {
+        id: decimal(id),
+        name,
+        executable: text(executable)?,
+        bundled,
+    })
+}
+
+pub(crate) fn windows_tool(path: &Path) -> bool {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))
+}
+
+pub(crate) fn launch_tool_fingerprint(path: &Path) -> Result<Fingerprint, WireError> {
+    if !path.is_absolute() {
+        return Err(WireError::new(Code::InvalidPath));
+    }
+    let metadata =
+        fs::symlink_metadata(path).map_err(|_| WireError::new(Code::TargetUnavailable))?;
+    if !metadata.file_type().is_file()
+        || (!windows_tool(path) && (cfg!(windows) || !is_executable(&metadata)))
+    {
+        return Err(WireError::new(Code::TargetUnavailable));
+    }
+    marduk_platform::effects::observe_external_file(path).map_err(super::root_error)
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct ToolPreviewArgs {

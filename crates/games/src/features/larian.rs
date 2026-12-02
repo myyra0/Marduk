@@ -62,6 +62,78 @@ pub const BALDURS_GATE_3: TitlePolicy = TitlePolicy {
     pak_versions: &[15, 16, 18],
 };
 
+const BUILTIN_MODULES: &[(&str, &str)] = &[
+    ("Gustav", "991c9c7a-fb80-40cb-8f0d-b92d4e80e9b1"),
+    ("GustavDev", "28ac9ce2-2aba-8cda-b3b5-6e922f71b6b8"),
+    ("GustavX", "cb555efe-2d9e-131f-8195-a89329d218ea"),
+    ("Shared", "ed539163-bb70-431b-96a7-f5b2eda5376b"),
+    ("SharedDev", "3d0c5ff8-c95d-c907-ff3e-34b204f1c630"),
+    ("Engine", "9dff4c3b-fda7-43de-a763-ce1383039999"),
+    ("Honour", "b77b6210-ac50-4cb1-a3d5-5702fb9c744c"),
+    ("HonourX", "767d0062-d82c-279c-e16b-dfee7fe94cdd"),
+    ("DiceSet_01", "e842840a-2449-588c-b0c4-22122cfce31b"),
+    ("DiceSet_02", "b176a0ac-d79f-ed9d-5a87-5c2c80874e10"),
+    ("DiceSet_03", "e0a4d990-7b9b-8fa9-d7c6-04017c6cf5b1"),
+    ("DiceSet_04", "77a2155f-4b35-4f0c-e7ff-4338f91426a4"),
+    ("DiceSet_05", "6efc8f44-cc2a-0273-d4b1-681d3faa411b"),
+    ("DiceSet_06", "ee4989eb-aab8-968f-8674-812ea2f4bfd7"),
+    ("DiceSet_07", "bf19bab4-4908-ef39-9065-ced469c0f877"),
+    ("MainUI", "630daa32-70f8-3da5-41b9-154fe8410236"),
+    ("ModBrowser", "ee5a55ff-eb38-0b27-c5b0-f358dc306d34"),
+    ("PhotoMode", "55ef175c-59e3-b44b-3fb2-8f86acc5d550"),
+    ("CrossplayUI", "e1ce736b-52e6-e713-e9e7-e6abbb15a198"),
+];
+
+pub fn builtin_ids(campaign: &Module) -> Vec<String> {
+    BUILTIN_MODULES
+        .iter()
+        .map(|(_, uuid)| *uuid)
+        .filter(|uuid| !uuid.eq_ignore_ascii_case(&campaign.uuid))
+        .map(str::to_owned)
+        .collect()
+}
+
+pub fn is_campaign(module: &Module) -> bool {
+    BUILTIN_MODULES[..3].iter().any(|(folder, uuid)| {
+        folder.eq_ignore_ascii_case(&module.folder) && uuid.eq_ignore_ascii_case(&module.uuid)
+    })
+}
+
+/// A meta file is not sufficient if all of a package's module assets replace
+/// built-in content. GUI assets used by independent UI mods are not overrides.
+pub fn is_override(folder: &str, entries: &[String]) -> bool {
+    let builtin = |name: &str| {
+        name.eq_ignore_ascii_case("Game")
+            || BUILTIN_MODULES
+                .iter()
+                .any(|(folder, _)| folder.eq_ignore_ascii_case(name))
+    };
+    if builtin(folder) {
+        return true;
+    }
+    let mut replaces = false;
+    let mut own = false;
+    for entry in entries {
+        let mut parts = entry.splitn(3, '/');
+        let (Some(root), Some(module), Some(relative)) = (parts.next(), parts.next(), parts.next())
+        else {
+            continue;
+        };
+        if !(root.eq_ignore_ascii_case("Mods") || root.eq_ignore_ascii_case("Public"))
+            || relative.eq_ignore_ascii_case("meta.lsx")
+        {
+            continue;
+        }
+        if builtin(module) {
+            replaces |= !(module.eq_ignore_ascii_case("game")
+                && relative.to_ascii_lowercase().starts_with("gui/assets/"));
+        } else {
+            own = true;
+        }
+    }
+    replaces && !own
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum UserAnchor<'a> {
     WindowsLocalAppData(&'a Path),
@@ -527,6 +599,19 @@ pub fn plan_import_larian(
             MemberRole::ModSettings => return Err(Refusal::SharedModSettings),
             MemberRole::ExtenderBootstrap | MemberRole::ExtenderConfig => {
                 return Err(Refusal::LoaderBoundary);
+            }
+            MemberRole::Unsupported
+                if starts_with_path(path.as_str(), "bin")
+                    && path.as_str().contains('/')
+                    && !has_component(path.as_str(), "NativeMods")
+                    && !basename(path.as_str()).eq_ignore_ascii_case("meta.lsx")
+                    && !extension(basename(path.as_str()))
+                        .is_some_and(|ext| ext.eq_ignore_ascii_case("exe")) =>
+            {
+                format!(
+                    "bin/{}",
+                    path.as_str().split_once('/').expect("bin child").1
+                )
             }
             MemberRole::Unsupported => return Err(Refusal::UnsupportedLayout),
         };

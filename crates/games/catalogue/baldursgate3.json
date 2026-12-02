@@ -4,6 +4,6 @@
   "behaviour": "larian_bg3",
   "folder": "Baldur's Gate 3",
   "exe": "bin/bg3.exe",
-  "alt_exes": ["bin/bg3_dx11.exe"],
+  "alt_exes": ["bin/bg3_dx11.exe", "bin/bg3"],
   "steam": 1086940
 }

@@ -141,6 +141,7 @@ pub struct ManifestEntry {
 pub enum StoredOverlayRoot {
     Data,
     GameRoot,
+    UserData,
 }
 
 /// One reviewed library binding: the overlay row's root and target, the live
@@ -211,6 +212,7 @@ pub struct PrivateViewRecord {
     pub revision: [u8; 32],
     pub executable_kind: String,
     pub executable: PathBuf,
+    pub tool_review: Option<Vec<u8>>,
     pub working_directory: PathBuf,
     pub game_root: PathBuf,
     pub data_root: PathBuf,
@@ -301,6 +303,15 @@ impl PrivateViewStore {
         new: &NewPrivateView,
         settings: &[(String, PathBuf)],
     ) -> Result<(u64, PathBuf, Vec<PrivateViewSettings>), DeployError> {
+        self.create_with_tool(new, settings, None)
+    }
+
+    pub fn create_with_tool(
+        &mut self,
+        new: &NewPrivateView,
+        settings: &[(String, PathBuf)],
+        tool_review: Option<&[u8]>,
+    ) -> Result<(u64, PathBuf, Vec<PrivateViewSettings>), DeployError> {
         let _guard = self.lock()?;
         let root = self.root.clone();
         let transaction = self.immediate()?;
@@ -310,9 +321,9 @@ impl PrivateViewStore {
                  (installation_id, location, installation, data, game_key, profile_id, revision, \
                   mode, executable_kind, executable, working_directory, game_root, data_root, \
                   output_directory, runtime, runtime_hash, steam_route, binding, launch_state, \
-                  spawn_state, cleanup_state, manifest, created_at) \
+                  spawn_state, cleanup_state, manifest, created_at, tool_review) \
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, \
-                         ?15, ?16, ?17, ?18, 'prepared', 'previewed', 'pending', ?19, ?20)",
+                         ?15, ?16, ?17, ?18, 'prepared', 'previewed', 'pending', ?19, ?20, ?21)",
                 params![
                     sql_id(new.installation_id)?,
                     encode_locator(&new.locator).as_slice(),
@@ -334,6 +345,7 @@ impl PrivateViewStore {
                     encode_bindings(&new.binding),
                     encode_manifest(&[]),
                     timestamp(),
+                    tool_review,
                 ],
             )
             .map_err(|_| DeployError::Io)?;
@@ -682,7 +694,7 @@ impl PrivateViewStore {
                  revision, executable_kind, executable, working_directory, game_root, data_root, \
                  view_root, output_directory, launch_state, spawn_state, pid, pgid, started_at, \
                  exit_observed, cleanup_state, cleanup_reason, manifest, captured, mode, \
-                 runtime, runtime_hash, binding, steam_route \
+                 runtime, runtime_hash, binding, steam_route, tool_review \
                  FROM private_views WHERE id = ?1",
                 [sql_id(id)?],
                 |row| {
@@ -709,6 +721,7 @@ impl PrivateViewStore {
                         revision: row.get(7)?,
                         executable_kind: row.get(8)?,
                         executable: row.get(9)?,
+                        tool_review: row.get(30)?,
                         working_directory: row.get(10)?,
                         game_root: row.get(11)?,
                         data_root: row.get(12)?,
@@ -779,6 +792,7 @@ struct RawRecord {
     revision: Vec<u8>,
     executable_kind: String,
     executable: Vec<u8>,
+    tool_review: Option<Vec<u8>>,
     working_directory: Vec<u8>,
     game_root: Vec<u8>,
     data_root: Vec<u8>,
@@ -827,6 +841,7 @@ impl RawRecord {
             revision: self.revision.try_into().map_err(|_| DeployError::Io)?,
             executable_kind: self.executable_kind,
             executable: decode_locator(&self.executable).ok_or(DeployError::Io)?,
+            tool_review: self.tool_review,
             working_directory: decode_locator(&self.working_directory).ok_or(DeployError::Io)?,
             game_root: decode_locator(&self.game_root).ok_or(DeployError::Io)?,
             data_root: decode_locator(&self.data_root).ok_or(DeployError::Io)?,
@@ -905,6 +920,7 @@ fn encode_bindings(entries: &[LaunchBinding]) -> Vec<u8> {
         let root = match entry.root {
             StoredOverlayRoot::Data => 0u8,
             StoredOverlayRoot::GameRoot => 1u8,
+            StoredOverlayRoot::UserData => 2u8,
         };
         out.push(root);
         out.extend_from_slice(
@@ -935,6 +951,7 @@ fn decode_bindings(blob: &[u8]) -> Result<Vec<LaunchBinding>, DeployError> {
             match cursor.take(1)?[0] {
                 0 => StoredOverlayRoot::Data,
                 1 => StoredOverlayRoot::GameRoot,
+                2 => StoredOverlayRoot::UserData,
                 _ => return Err(DeployError::Io),
             }
         } else {

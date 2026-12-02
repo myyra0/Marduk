@@ -29,7 +29,7 @@ fn target(root: RootRole, path: &str) -> TargetFile {
 
 fn route(target: TargetFile) -> ReviewedRoute {
     let reason = match target.root {
-        RootRole::Data => RouteReason::ModFile,
+        RootRole::Data | RootRole::UserData => RouteReason::ModFile,
         RootRole::GameRoot => RouteReason::ReviewedGameRootFile,
         RootRole::PluginSettings | RootRole::GameIni => RouteReason::ProfileSettings,
     };

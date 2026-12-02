@@ -15,6 +15,8 @@ pub enum RootRole {
     GameIni,
     /// The installation directory for explicitly reviewed game-root files.
     GameRoot,
+    /// The verified user-data directory of the selected game runtime.
+    UserData,
 }
 
 impl RootRole {
@@ -25,6 +27,7 @@ impl RootRole {
             Self::PluginSettings => "plugin_settings",
             Self::GameIni => "game_ini",
             Self::GameRoot => "game_root",
+            Self::UserData => "user_data",
         }
     }
 
@@ -34,12 +37,19 @@ impl RootRole {
             "plugin_settings" => Some(Self::PluginSettings),
             "game_ini" => Some(Self::GameIni),
             "game_root" => Some(Self::GameRoot),
+            "user_data" => Some(Self::UserData),
             _ => None,
         }
     }
 
     pub fn is_settings(self) -> bool {
         matches!(self, Self::PluginSettings | Self::GameIni)
+    }
+
+    /// A reviewed file whose bytes the operation generates and publishes as a
+    /// copy, with a displaced original. `UserData` is not a settings role.
+    pub fn is_generated(self) -> bool {
+        self == Self::UserData
     }
 
     /// Canonical sort identity; keeps ordering out of the public role type.
@@ -49,6 +59,7 @@ impl RootRole {
             Self::PluginSettings => 1,
             Self::GameIni => 2,
             Self::GameRoot => 3,
+            Self::UserData => 4,
         }
     }
 }

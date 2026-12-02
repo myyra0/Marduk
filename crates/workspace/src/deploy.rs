@@ -14,7 +14,7 @@ use marduk_core::root_identity::{NativeIdentity, RootIdentity};
 use marduk_core::targets::{RootRole, TargetFile};
 use marduk_games::{DeployCapability, GameTarget, Title};
 use marduk_platform::{DeploymentOwner, InstallationBinding};
-use marduk_storage::native_effects::{NativeEffects, inspect_installation_target};
+use marduk_storage::native_effects::NativeEffects;
 use marduk_storage::operation_journal::{BinaryPatchScope, SelectedInstallation};
 
 use super::installations::{active_deployment_refusal, operation, retained_receipts, snapshot_dto};
@@ -37,7 +37,7 @@ pub(crate) fn library_routes(resolved: &ResolvedFiles) -> (Vec<TargetFile>, Vec<
         .iter()
         .filter_map(|target| {
             let reason = match target.root {
-                RootRole::Data => RouteReason::ModFile,
+                RootRole::Data | RootRole::UserData => RouteReason::ModFile,
                 RootRole::GameRoot => RouteReason::ReviewedGameRootFile,
                 RootRole::PluginSettings | RootRole::GameIni => return None,
             };
@@ -381,6 +381,33 @@ impl Workspace {
             .iter()
             .map(|member| member.mod_id.get())
             .collect();
+        #[cfg(any(target_os = "linux", windows))]
+        let generated = if game.behaviour().tag() == "larian_bg3" {
+            let user = self.bind_larian_user_data(&selected)?;
+            if !same_rename_domain(binding.identities().0, user.identities().0) {
+                return Err(WireError::with_message(
+                    Code::UnsupportedTarget,
+                    "BG3 user data and the game installation do not share a physical deployment domain",
+                ));
+            }
+            let (runtime, _, _) = self
+                .journal
+                .user_data(&selected)
+                .map_err(deploy_error)?
+                .ok_or_else(|| WireError::new(Code::TargetUnavailable))?;
+            crate::larian_deploy::route_and_generate(
+                &self.app_data,
+                &selected,
+                &user,
+                &runtime,
+                &mut resolved,
+                &mod_order,
+            )?
+        } else {
+            None
+        };
+        #[cfg(not(any(target_os = "linux", windows)))]
+        let generated = None;
         let behaviour_plan = crate::re_engine::plan_behaviour_for_resolved(
             &self.app_data,
             &selected,
@@ -420,7 +447,7 @@ impl Workspace {
         let (mut targets, mut routes) = library_routes(&resolved);
         for write in &behaviour_plan.file_writes {
             let reason = match write.root {
-                RootRole::Data => RouteReason::ModFile,
+                RootRole::Data | RootRole::UserData => RouteReason::ModFile,
                 RootRole::GameRoot => RouteReason::ReviewedGameRootFile,
                 RootRole::PluginSettings | RootRole::GameIni => {
                     return Err(WireError::new(Code::UnsupportedTarget));
@@ -433,8 +460,19 @@ impl Workspace {
             targets.push(target.clone());
             routes.push(ReviewedRoute { target, reason });
         }
+        if let Some((path, _)) = &generated {
+            let target = TargetFile {
+                root: RootRole::UserData,
+                relative: path.clone(),
+            };
+            targets.push(target.clone());
+            routes.push(ReviewedRoute {
+                target,
+                reason: RouteReason::ModFile,
+            });
+        }
         marduk_core::deployment::deploy_preview(&targets, &routes, |target| {
-            inspect_installation_target(binding, target)
+            port.inspect_target(target)
         })
         .map_err(deploy_error)?;
         let (settings_inputs, ignored_live_entries) = if requested == DeploymentSettings::Full {
@@ -452,7 +490,7 @@ impl Workspace {
         };
         #[cfg(target_os = "linux")]
         port.record_preview_parents();
-        let plan = match marduk_core::deployment::preview_deployment_with_resolution(
+        let plan = match marduk_core::deployment::preview_deployment_with_generated(
             &mut self.journal,
             &mut port,
             &named.snapshot,
@@ -463,6 +501,7 @@ impl Workspace {
             requested,
             settings_inputs,
             &resolved,
+            generated,
         ) {
             Ok(plan) => plan,
             Err(error) => {
@@ -525,6 +564,7 @@ impl Workspace {
             .collect::<Result<Vec<_>, WireError>>()?;
         let mut plugins = None;
         let mut ini = Vec::new();
+        let mut user_data = Vec::new();
         for intent in &plan.intents {
             let role = Role::of(intent.target.target.root)?;
             let IntentPayload::Settings(payload) = &intent.payload else {
@@ -539,6 +579,7 @@ impl Workspace {
             match role {
                 Role::PluginSettings => plugins = Some(setting),
                 Role::GameIni => ini.push(setting),
+                Role::UserData => user_data.push(setting),
                 Role::Data | Role::GameRoot => {}
             }
         }
@@ -553,6 +594,7 @@ impl Workspace {
             files,
             plugins,
             ini,
+            user_data,
             ignored_live_entries,
             blockers: Vec::new(),
         })
@@ -685,7 +727,31 @@ impl Workspace {
         // resolution so generated files (a `.me3` profile, a dummy BSA) are
         // regenerated even though the plan records no placement for inputs the
         // behaviour itself suppresses.
-        let (_, _, resolved) = self.resolve_profile_files(stored.profile)?;
+        let (_, _, mut resolved) = self.resolve_profile_files(stored.profile)?;
+        #[cfg(any(target_os = "linux", windows))]
+        if game.behaviour().tag() == "larian_bg3" {
+            let (runtime, user) = self.recorded_larian_user_data(selected)?;
+            let generated = crate::larian_deploy::route_and_generate(
+                &self.app_data,
+                selected,
+                &user,
+                &runtime,
+                &mut resolved,
+                &mod_order,
+            )?;
+            let reviewed = stored.intents.iter().find_map(|intent| {
+                if intent.target.target.root != RootRole::UserData {
+                    return None;
+                }
+                match &intent.payload {
+                    IntentPayload::Settings(bytes) => Some((&intent.target.target.relative, bytes)),
+                    IntentPayload::Library(_) => None,
+                }
+            });
+            if generated.as_ref().map(|(path, bytes)| (path, bytes)) != reviewed {
+                return Err(WireError::new(Code::StalePlan));
+            }
+        }
         let behaviour_plan = crate::re_engine::plan_behaviour_for_resolved(
             &self.app_data,
             selected,
@@ -1097,6 +1163,15 @@ impl Workspace {
             ),
         }
         .map_err(deploy_error)?;
+        #[cfg(any(target_os = "linux", windows))]
+        if game.behaviour().tag() == "larian_bg3"
+            && let Some((_, path, identity)) =
+                self.journal.user_data(selected).map_err(deploy_error)?
+        {
+            port.set_user_data(
+                marduk_platform::reopen_user_data(&path, &identity).map_err(root_error)?,
+            );
+        }
         if let Some(profile) = transforms_profile {
             port.set_transforms_dir(crate::re_engine::profile_transforms_dir(
                 &self.app_data,
@@ -1239,10 +1314,16 @@ impl Workspace {
     }
 
     /// The launch target for this title, including the proof override.
-    pub(crate) fn launch_target(&self, title: &Title) -> GameTarget {
-        self.proof
-            .game_target
-            .unwrap_or(title.installation_target())
+    pub(crate) fn launch_target(&self, title: &Title, root: &Path) -> GameTarget {
+        if let Some(target) = self.proof.game_target {
+            return target;
+        }
+        #[cfg(target_os = "linux")]
+        if title.behaviour().tag() == "larian_bg3" && crate::larian_deploy::native_build(root) {
+            return GameTarget::Native;
+        }
+        let _ = root;
+        title.installation_target()
     }
 
     /// Build the client operation DTO plus the operation-owned locations of

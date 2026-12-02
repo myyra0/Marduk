@@ -475,7 +475,7 @@ impl Workspace {
 fn capture_role(role: Role) -> Result<&'static str, WireError> {
     match role {
         Role::Data => Ok("data"),
-        Role::PluginSettings | Role::GameIni | Role::GameRoot => {
+        Role::PluginSettings | Role::GameIni | Role::GameRoot | Role::UserData => {
             Err(WireError::new(Code::UnsupportedTarget))
         }
     }
@@ -498,6 +498,7 @@ fn wire_role(role: &str) -> Result<Role, WireError> {
         "data" => Ok(Role::Data),
         "plugin_settings" => Ok(Role::PluginSettings),
         "game_ini" => Ok(Role::GameIni),
+        "user_data" => Ok(Role::UserData),
         other => Err(WireError::with_message(
             Code::Storage,
             format!("unknown captured output role: {other}"),

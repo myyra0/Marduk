@@ -46,6 +46,22 @@ pub struct LspkMetadata {
     pub has_asset_files: bool,
 }
 
+#[derive(Clone, Debug)]
+pub struct LspkInspection {
+    pub metadata: LspkMetadata,
+    pub entries: Vec<String>,
+    pub details: LspkModuleDetails,
+    pub extender_config: Option<Vec<u8>>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct LspkModuleDetails {
+    pub md5: String,
+    pub publish_handle: Option<u64>,
+    pub adventure: bool,
+    pub dependencies: Vec<String>,
+}
+
 struct Entry {
     name: String,
     offset: u64,
@@ -57,9 +73,24 @@ struct Entry {
 
 /// Inspect an LSPK package from its own bytes. A `.pak` suffix is never read.
 pub fn read_lspk_metadata(
-    mut input: impl Read + Seek,
+    input: impl Read + Seek,
     limits: ArchiveLimits,
 ) -> Result<LspkMetadata, LspkError> {
+    Ok(read_lspk(input, limits, false)?.metadata)
+}
+
+pub fn inspect_lspk(
+    input: impl Read + Seek,
+    limits: ArchiveLimits,
+) -> Result<LspkInspection, LspkError> {
+    read_lspk(input, limits, true)
+}
+
+fn read_lspk(
+    mut input: impl Read + Seek,
+    limits: ArchiveLimits,
+    inspect: bool,
+) -> Result<LspkInspection, LspkError> {
     let len = input
         .seek(SeekFrom::End(0))
         .map_err(|_| LspkError::Truncated)?;
@@ -142,14 +173,43 @@ pub fn read_lspk_metadata(
         .iter()
         .enumerate()
         .any(|(index, _)| Some(index) != chosen);
-    let module = match chosen {
-        Some(index) => Some(read_module(&mut input, len, &entries[index], limits)?),
-        None => None,
+    let (module, details, extender_config) = match chosen {
+        Some(index) => {
+            let xml = read_metadata_entry(&mut input, len, &entries[index], limits)?;
+            let (module, details) =
+                parse_module(&xml, inspect).ok_or(LspkError::InvalidMetadata)?;
+            let config_name = format!("Mods/{}/ScriptExtender/Config.json", module.folder);
+            let config = if inspect {
+                let mut matched = entries
+                    .iter()
+                    .filter(|entry| entry.name.eq_ignore_ascii_case(&config_name));
+                let config = matched.next();
+                if matched.next().is_some() {
+                    return Err(LspkError::InvalidMetadata);
+                }
+                config
+                    .map(|entry| read_metadata_entry(&mut input, len, entry, limits))
+                    .transpose()?
+            } else {
+                None
+            };
+            (Some(module), details, config)
+        }
+        None => (None, LspkModuleDetails::default(), None),
     };
-    Ok(LspkMetadata {
-        version,
-        module,
-        has_asset_files,
+    Ok(LspkInspection {
+        metadata: LspkMetadata {
+            version,
+            module,
+            has_asset_files,
+        },
+        entries: if inspect {
+            entries.into_iter().map(|entry| entry.name).collect()
+        } else {
+            Vec::new()
+        },
+        details,
+        extender_config,
     })
 }
 
@@ -220,12 +280,15 @@ fn choose_meta(entries: &[Entry]) -> Option<usize> {
         })
 }
 
-fn read_module(
+fn read_metadata_entry(
     input: &mut (impl Read + Seek),
     len: u64,
     entry: &Entry,
     limits: ArchiveLimits,
-) -> Result<LspkModule, LspkError> {
+) -> Result<Vec<u8>, LspkError> {
+    if entry.part != 0 {
+        return Err(LspkError::InvalidMetadata);
+    }
     entry
         .offset
         .checked_add(entry.stored)
@@ -237,8 +300,7 @@ fn read_module(
     seek(input, entry.offset)?;
     let mut packed = vec![0u8; entry.stored as usize];
     read_exact(input, &mut packed)?;
-    let xml = decode_chunk(&packed, entry.method, entry.expanded, limits)?;
-    parse_module(&xml).ok_or(LspkError::InvalidMetadata)
+    decode_chunk(&packed, entry.method, entry.expanded, limits)
 }
 
 fn decode_chunk(
@@ -323,26 +385,39 @@ fn decode_lz4(packed: &[u8], expanded: usize, limit: u64) -> Result<Vec<u8>, Lsp
     Err(LspkError::Corrupt)
 }
 
-fn parse_module(xml: &[u8]) -> Option<LspkModule> {
+fn parse_module(xml: &[u8], inspect: bool) -> Option<(LspkModule, LspkModuleDetails)> {
     let mut reader = Reader::from_reader(xml);
     reader.config_mut().check_end_names = true;
-    let mut inside = false;
+    let mut nodes = Vec::new();
     let mut uuid = None;
     let mut name = None;
     let mut folder = None;
     let mut author = None;
     let mut version64 = None;
+    let mut details = LspkModuleDetails::default();
     loop {
         match reader.read_event().ok()? {
-            Event::Start(start) | Event::Empty(start) if start.local_name().as_ref() == "node" => {
-                let id = attribute(&start, "id")?;
-                inside = id == "ModuleInfo";
+            Event::Start(start) if start.local_name().as_ref() == "node" => {
+                nodes.push(attribute(&start, "id")?);
             }
             Event::Start(start) | Event::Empty(start)
-                if inside && start.local_name().as_ref() == "attribute" =>
+                if start.local_name().as_ref() == "attribute" =>
             {
+                let scope = nodes.last().map(String::as_str);
+                let is_dependency = inspect
+                    && scope == Some("ModuleShortDesc")
+                    && nodes.iter().any(|node| node == "Dependencies");
+                if scope != Some("ModuleInfo") && !is_dependency {
+                    continue;
+                }
                 let id = attribute(&start, "id")?;
                 let value = attribute(&start, "value")?;
+                if is_dependency {
+                    if id == "UUID" && !value.trim().is_empty() {
+                        details.dependencies.push(value.trim().to_owned());
+                    }
+                    continue;
+                }
                 match id.as_str() {
                     "UUID" => uuid = Some(value),
                     "Name" => name = Some(value),
@@ -350,10 +425,19 @@ fn parse_module(xml: &[u8]) -> Option<LspkModule> {
                     "Author" => author = Some(value),
                     "Version64" => version64 = Some(value),
                     "Version" if version64.is_none() => version64 = Some(value),
+                    "MD5" if inspect => details.md5 = value,
+                    "PublishHandle" if inspect => {
+                        details.publish_handle = Some(value.parse().ok()?)
+                    }
+                    "Type" if inspect => {
+                        details.adventure = value.eq_ignore_ascii_case("Adventure")
+                    }
                     _ => {}
                 }
             }
-            Event::End(end) if inside && end.local_name().as_ref() == "node" => inside = false,
+            Event::End(end) if end.local_name().as_ref() == "node" => {
+                nodes.pop()?;
+            }
             Event::Eof => break,
             _ => {}
         }
@@ -362,13 +446,16 @@ fn parse_module(xml: &[u8]) -> Option<LspkModule> {
     if uuid.len() != 36 {
         return None;
     }
-    Some(LspkModule {
-        uuid,
-        name: name?,
-        folder: folder?,
-        author: author.unwrap_or_default(),
-        version64: version64.and_then(|value| value.parse().ok()),
-    })
+    Some((
+        LspkModule {
+            uuid,
+            name: name?,
+            folder: folder?,
+            author: author.unwrap_or_default(),
+            version64: version64.and_then(|value| value.parse().ok()),
+        },
+        details,
+    ))
 }
 
 fn attribute(start: &quick_xml::events::BytesStart<'_>, key: &str) -> Option<String> {

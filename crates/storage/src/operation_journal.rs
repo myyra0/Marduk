@@ -213,6 +213,91 @@ pub struct BinaryPatchRecord {
 const DEFAULT_GAME_KEY: &str = "skyrim_se";
 
 impl OperationJournal {
+    pub fn installation_tools(
+        &self,
+        installation: u64,
+    ) -> Result<Vec<(u64, String, PathBuf)>, DeployError> {
+        let mut statement = self.connection.prepare(
+            "SELECT id, name, executable FROM installation_tools WHERE installation_id = ?1 ORDER BY id",
+        ).map_err(|_| DeployError::Io)?;
+        let rows = statement
+            .query_map([sql_id(installation)?], |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, Vec<u8>>(2)?,
+                ))
+            })
+            .map_err(|_| DeployError::Io)?;
+        rows.map(|row| {
+            let (id, name, path) = row.map_err(|_| DeployError::Io)?;
+            Ok((
+                positive(id)?,
+                name,
+                decode_locator(&path).ok_or(DeployError::Io)?,
+            ))
+        })
+        .collect()
+    }
+
+    pub fn add_installation_tool(
+        &mut self,
+        installation: u64,
+        name: &str,
+        executable: &Path,
+    ) -> Result<u64, DeployError> {
+        let _guard = self.gate.try_lock().map_err(gate_error)?;
+        self.connection.execute(
+            "INSERT INTO installation_tools (installation_id, name, executable) VALUES (?1, ?2, ?3)",
+            params![sql_id(installation)?, name, encode_locator(executable)],
+        ).map_err(|_| DeployError::Io)?;
+        positive(self.connection.last_insert_rowid())
+    }
+
+    pub fn user_data(
+        &self,
+        selected: &SelectedInstallation,
+    ) -> Result<Option<(String, PathBuf, RootIdentity)>, DeployError> {
+        let row: Option<(String, Vec<u8>, Vec<u8>, Vec<u8>)> = self.connection.query_row(
+            "SELECT runtime, location, identity, installation_root FROM installation_user_data WHERE installation_id = ?1",
+            [sql_id(selected.id)?],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        ).optional().map_err(|_| DeployError::Io)?;
+        row.map(|(runtime, path, identity, installation)| {
+            if decode_root(&installation)? != selected.installation {
+                return Err(DeployError::TargetUnavailable);
+            }
+            Ok((
+                runtime,
+                decode_locator(&path).ok_or(DeployError::Io)?,
+                decode_root(&identity)?,
+            ))
+        })
+        .transpose()
+    }
+
+    pub fn bind_user_data(
+        &mut self,
+        selected: &SelectedInstallation,
+        runtime: &str,
+        path: &Path,
+        identity: &RootIdentity,
+    ) -> Result<(), DeployError> {
+        let _guard = self.gate.try_lock().map_err(gate_error)?;
+        self.connection
+            .execute(
+                "INSERT INTO installation_user_data VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![
+                    sql_id(selected.id)?,
+                    encode_root(&selected.installation),
+                    runtime,
+                    encode_locator(path),
+                    encode_root(identity)
+                ],
+            )
+            .map_err(|_| DeployError::Io)?;
+        Ok(())
+    }
     /// Open (and migrate) the shared catalog under the application data root.
     pub fn open(app_data: &Path) -> Result<Self, DeployError> {
         let root_handle =
@@ -2376,7 +2461,12 @@ impl Journal for OperationJournal {
         let digest = steps_digest(ordered)?;
 
         for step in &steps {
-            let expected_mode = if step.spec.target.target.root.is_settings() {
+            let generated =
+                deploy_generated(&transaction, row.kind, row.from_generation, step.ordinal);
+            let expected_mode = if step.spec.target.target.root.is_settings()
+                || matches!(step.spec.output, StepOutput::Settings(_))
+                || generated
+            {
                 DeploymentMode::Copy
             } else {
                 row.mode
@@ -2476,15 +2566,16 @@ impl Journal for OperationJournal {
         let transaction = self.immediate()?;
         let operation = load_operation(&transaction, op)?.ok_or(DeployError::UnknownOperation)?;
         let op_value = sql_id(op.get())?;
-        let (phase, pre, stage, undo, target): (
+        let (phase, pre, stage, undo, target, output): (
             String,
             Vec<u8>,
             Option<Vec<u8>>,
             Option<Vec<u8>>,
             Vec<u8>,
+            Vec<u8>,
         ) = transaction
             .query_row(
-                "SELECT phase, step_pre_observation, stage_fingerprint, undo, target \
+                "SELECT phase, step_pre_observation, stage_fingerprint, undo, target, output \
                  FROM operation_steps WHERE operation_id = ?1 AND ordinal = ?2",
                 params![op_value, ordinal],
                 |row| {
@@ -2494,6 +2585,7 @@ impl Journal for OperationJournal {
                         row.get(2)?,
                         row.get(3)?,
                         row.get(4)?,
+                        row.get(5)?,
                     ))
                 },
             )
@@ -2507,7 +2599,15 @@ impl Journal for OperationJournal {
         let pre = decode_pre_state(&pre)?;
         let stage = stage.as_deref().map(decode_fingerprint).transpose()?;
         let target = decode_bound(&target)?;
-        let mode = if target.target.root.is_settings() {
+        let output = decode_output(&output)?;
+        let mode = if target.target.root.is_settings()
+            || matches!(output, StepOutput::Settings(_))
+            || deploy_generated(
+                &transaction,
+                operation.kind,
+                operation.from_generation,
+                ordinal,
+            ) {
             DeploymentMode::Copy
         } else {
             operation.mode
@@ -3354,7 +3454,10 @@ fn read_steps(connection: &Connection, op: OperationId) -> Result<Vec<StepRecord
             op,
             ordinal,
             direction: StepDirection::Forward,
-            mode: if target.target.root.is_settings() {
+            mode: if target.target.root.is_settings()
+                || matches!(output, StepOutput::Settings(_))
+                || deploy_generated(connection, kind, operation.from_generation, ordinal)
+            {
                 DeploymentMode::Copy
             } else {
                 operation.mode
@@ -3395,6 +3498,7 @@ fn read_steps(connection: &Connection, op: OperationId) -> Result<Vec<StepRecord
                 return Err(DeployError::Io);
             }
         } else if !prepared.spec.target.target.root.is_settings()
+            && !prepared_restore_is_generated(connection, kind, operation.from_generation, ordinal)
             && bindings
                 .as_ref()
                 .and_then(|bindings| bindings.get(&ordinal))
@@ -3501,6 +3605,43 @@ struct DeployBinding {
     original: PreState,
     original_backup: Option<BackupRef>,
     managed: PreState,
+}
+
+fn prepared_restore_is_generated(
+    connection: &Connection,
+    kind: OperationKind,
+    from_generation: Option<i64>,
+    ordinal: u32,
+) -> bool {
+    deploy_generated(connection, kind, from_generation, ordinal)
+}
+
+fn deploy_generated(
+    connection: &Connection,
+    kind: OperationKind,
+    from_generation: Option<i64>,
+    ordinal: u32,
+) -> bool {
+    if kind != OperationKind::Restore {
+        return false;
+    }
+    let Some(generation) = from_generation else {
+        return false;
+    };
+    let output: Option<Vec<u8>> = connection
+        .query_row(
+            "SELECT s.output FROM operation_steps s \
+             JOIN generations g ON g.deploy_op = s.operation_id \
+             WHERE g.id = ?1 AND s.ordinal = ?2",
+            params![generation, i64::from(ordinal)],
+            |row| row.get(0),
+        )
+        .optional()
+        .ok()
+        .flatten();
+    output
+        .and_then(|blob| decode_output(&blob).ok())
+        .is_some_and(|output| matches!(output, StepOutput::Settings(_)))
 }
 
 fn deploy_bindings(
@@ -4065,8 +4206,8 @@ fn read_intents(connection: &Connection, plan: i64) -> Result<Vec<FileIntent>, D
         if usize::try_from(ordinal).ok() != Some(intents.len()) {
             return Err(DeployError::Io);
         }
-        let payload = match role {
-            RootRole::Data | RootRole::GameRoot => {
+        let payload = match (role, payload.is_some()) {
+            (RootRole::Data | RootRole::GameRoot | RootRole::UserData, false) => {
                 let sha_blob = source_sha.ok_or(DeployError::Io)?;
                 IntentPayload::Library(SourceRef {
                     mod_id: marduk_core::ids::ModId::new(positive(
@@ -4079,7 +4220,7 @@ fn read_intents(connection: &Connection, plan: i64) -> Result<Vec<FileIntent>, D
                     len: nonnegative(source_len.ok_or(DeployError::Io)?)?,
                 })
             }
-            RootRole::PluginSettings | RootRole::GameIni => {
+            (RootRole::PluginSettings | RootRole::GameIni | RootRole::UserData, true) => {
                 let bytes = payload.ok_or(DeployError::Io)?;
                 let len = bytes.len() as u64;
                 let mut digest = Sha256::new();
@@ -4087,6 +4228,7 @@ fn read_intents(connection: &Connection, plan: i64) -> Result<Vec<FileIntent>, D
                 let sha256: [u8; 32] = digest.finalize().into();
                 IntentPayload::Settings(SettingsPayload { bytes, sha256, len })
             }
+            _ => return Err(DeployError::Io),
         };
         intents.push(FileIntent {
             target: BoundTarget {
@@ -4756,6 +4898,7 @@ fn bound_role_tag(role: RootRole) -> u8 {
         RootRole::PluginSettings => 1,
         RootRole::GameIni => 2,
         RootRole::GameRoot => 3,
+        RootRole::UserData => 4,
     }
 }
 
@@ -4775,6 +4918,7 @@ fn decode_bound(blob: &[u8]) -> Result<BoundTarget, DeployError> {
         1 => RootRole::PluginSettings,
         2 => RootRole::GameIni,
         3 => RootRole::GameRoot,
+        4 => RootRole::UserData,
         _ => return Err(DeployError::Io),
     };
     let relative = RelativePath::parse(reader.string()?).map_err(|_| DeployError::Io)?;

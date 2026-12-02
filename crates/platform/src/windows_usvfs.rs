@@ -154,6 +154,7 @@ pub struct SettingsBinding {
 pub enum OverlayRoot {
     Data,
     GameRoot,
+    UserData,
 }
 
 /// One winner mapped directly from the library at its exact relative path.
@@ -933,6 +934,13 @@ pub fn mapped_root(plan: &ViewPlan) -> PathBuf {
 /// directly by the spawn. The excluded path keeps the directory mapping from
 /// shadowing or writing through to a vanilla copy of the mod file.
 pub fn prepare(plan: &ViewPlan) -> Result<Vec<ManifestEntry>, ViewError> {
+    prepare_with_executable(plan, false)
+}
+
+pub fn prepare_with_executable(
+    plan: &ViewPlan,
+    reviewed_tool: bool,
+) -> Result<Vec<ManifestEntry>, ViewError> {
     if overlaps(&plan.game_root, &plan.view_root) {
         return Err(ViewError::InvalidPath);
     }
@@ -941,7 +949,9 @@ pub fn prepare(plan: &ViewPlan) -> Result<Vec<ManifestEntry>, ViewError> {
         Ok(metadata) if metadata.is_dir() && !is_reparse(&metadata) => {}
         _ => return Err(ViewError::InvalidPath),
     }
-    if !plan.executable.starts_with(&plan.game_root) {
+    if !plan.executable.is_absolute()
+        || (!reviewed_tool && !plan.executable.starts_with(&plan.game_root))
+    {
         return Err(ViewError::MissingExecutable);
     }
     match fs::symlink_metadata(&plan.executable) {
@@ -952,14 +962,20 @@ pub fn prepare(plan: &ViewPlan) -> Result<Vec<ManifestEntry>, ViewError> {
     // Validate every winner path and prove the reviewed library bytes before a
     // single view file is written.
     let mut excluded = BTreeSet::new();
+    let mut user_excluded = BTreeSet::new();
     for overlay in &plan.overlay {
         let (target_base, target_prefix) = match overlay.root {
             OverlayRoot::Data => (&data, plan.data_name.as_str()),
             OverlayRoot::GameRoot => (&plan.game_root, ""),
+            OverlayRoot::UserData => (&user_data(plan)?.source, ""),
         };
         join_relative(target_base, &overlay.relative)?;
         verify_source(overlay)?;
-        excluded.insert(target_key(target_prefix, &overlay.relative));
+        if overlay.root == OverlayRoot::UserData {
+            user_excluded.insert(target_key("", &overlay.relative));
+        } else {
+            excluded.insert(target_key(target_prefix, &overlay.relative));
+        }
     }
 
     // Create and prove the app-owned view root before writing beneath it.
@@ -982,12 +998,13 @@ pub fn prepare(plan: &ViewPlan) -> Result<Vec<ManifestEntry>, ViewError> {
         }
         fs::create_dir_all(&setting.view).map_err(|_| ViewError::Io)?;
         let mut relative = Vec::new();
-        copy_tree_excluding(
-            &setting.source,
-            &setting.view,
-            &mut relative,
-            &BTreeSet::new(),
-        )?;
+        let empty = BTreeSet::new();
+        let omitted = if setting.role == "UserData" {
+            &user_excluded
+        } else {
+            &empty
+        };
+        copy_tree_excluding(&setting.source, &setting.view, &mut relative, omitted)?;
     }
 
     // A mod-only winner has no vanilla parent directory. The direct file
@@ -997,6 +1014,7 @@ pub fn prepare(plan: &ViewPlan) -> Result<Vec<ManifestEntry>, ViewError> {
         let base_view = match overlay.root {
             OverlayRoot::Data => &data_view,
             OverlayRoot::GameRoot => &root,
+            OverlayRoot::UserData => &user_data(plan)?.view,
         };
         let destination = join_relative(base_view, &overlay.relative)?;
         if let Some(parent) = destination.parent() {
@@ -1019,8 +1037,16 @@ pub fn overlay_target(plan: &ViewPlan, overlay: &OverlayFile) -> Result<PathBuf,
     let base = match overlay.root {
         OverlayRoot::Data => plan.game_root.join(&plan.data_name),
         OverlayRoot::GameRoot => plan.game_root.clone(),
+        OverlayRoot::UserData => user_data(plan)?.source.clone(),
     };
     join_relative(&base, &overlay.relative)
+}
+
+fn user_data(plan: &ViewPlan) -> Result<&SettingsBinding, ViewError> {
+    plan.settings
+        .iter()
+        .find(|setting| setting.role == "UserData")
+        .ok_or(ViewError::MissingSettings)
 }
 
 /// Lowercase path key for a winner target below the given root prefix.

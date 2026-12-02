@@ -305,6 +305,7 @@ fn launch_preview_records_the_registered_apps_compatibility_route() {
         installation_id: registered.id.to_string(),
         at_revision: revision.to_hex(),
         executable: LaunchExecutableArg {
+            arguments: Vec::new(),
             kind: "game".to_owned(),
             id: None,
         },

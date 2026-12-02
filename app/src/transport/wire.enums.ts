@@ -74,6 +74,7 @@ export const FILE_BLACKLIST_MATCHES = [
 export const FILE_TARGET_ROLES = [
   "data",
   "game_root",
+  "user_data",
   "plugin_settings",
   "game_ini",
 ] as const;

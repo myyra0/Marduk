@@ -52,6 +52,40 @@ pub struct SettingsPaths {
     pub ini: PathBuf,
 }
 
+#[cfg(target_os = "linux")]
+pub fn proton_user_data(route: &ProtonRoute, relative: &str) -> PathBuf {
+    route
+        .compatdata
+        .join("pfx/drive_c/users/steamuser/AppData/Local")
+        .join(relative)
+}
+
+#[cfg(target_os = "linux")]
+pub fn wine_path(path: &str) -> Option<String> {
+    if !path.starts_with('/') || path.contains('\\') {
+        return None;
+    }
+    Some(format!("Z:{}", path.replace('/', "\\")))
+}
+
+#[cfg(target_os = "linux")]
+pub fn native_user_data(relative: &str) -> Option<PathBuf> {
+    let base = std::env::var_os("XDG_DATA_HOME")
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+        .or_else(|| {
+            let home = PathBuf::from(std::env::var_os("HOME")?);
+            home.is_absolute().then(|| home.join(".local/share"))
+        })?;
+    Some(base.join(relative))
+}
+
+#[cfg(windows)]
+pub fn native_user_data(relative: &str) -> Option<PathBuf> {
+    let base = PathBuf::from(std::env::var_os("LOCALAPPDATA")?);
+    base.is_absolute().then(|| base.join(relative))
+}
+
 /// Observe the current user's Steam client roots. Nothing is created.
 #[cfg(target_os = "linux")]
 pub fn client_roots() -> Vec<PathBuf> {

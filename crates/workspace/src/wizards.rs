@@ -922,7 +922,9 @@ fn role_root(game_root: &Path, data_root: &Path, role: RootRole) -> Result<PathB
     match role {
         RootRole::GameRoot => Ok(game_root.to_path_buf()),
         RootRole::Data => Ok(data_root.to_path_buf()),
-        RootRole::PluginSettings | RootRole::GameIni => Err(super::unsupported_effect()),
+        RootRole::PluginSettings | RootRole::GameIni | RootRole::UserData => {
+            Err(super::unsupported_effect())
+        }
     }
 }
 
