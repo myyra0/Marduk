@@ -1464,16 +1464,29 @@ pub(crate) fn plan_deploy_fromsoftware(
             package_root(&paths)
         })
         .collect();
-    let loader =
-        mods.iter()
-            .enumerate()
-            .find(|(index, module)| {
-                package_roots[*index].is_none()
-                    && module.files.iter().any(|file| {
-                        classify_deploy_member(&file.target_path) == DeployMember::Proxy
-                    })
-            })
-            .map(|(index, _)| index);
+    // EML is a pair: its proxy DLL plus the loader config. A lone proxy
+    // (ReShade's `dxgi.dll`, for example) is not EML and must not redirect
+    // other DLL mods into `Game/mods`.
+    let loader = mods
+        .iter()
+        .enumerate()
+        .find(|(index, module)| {
+            if package_roots[*index].is_some() {
+                return false;
+            }
+            let members: Vec<DeployMember> = module
+                .files
+                .iter()
+                .map(|file| classify_deploy_member(&file.target_path))
+                .collect();
+            members.contains(&DeployMember::Proxy)
+                && members.contains(&DeployMember::ProxySidecar)
+                && module.files.iter().any(|file| {
+                    classify_deploy_member(&file.target_path) == DeployMember::Proxy
+                        && file_name(file.target_path.as_str()).eq_ignore_ascii_case("dinput8.dll")
+                })
+        })
+        .map(|(index, _)| index);
 
     let mut routed: BTreeSet<String> = BTreeSet::new();
     let mut packages: Vec<(String, PathBuf)> = Vec::new();
@@ -1529,6 +1542,19 @@ pub(crate) fn plan_deploy_fromsoftware(
                             target,
                         ));
                     }
+                }
+            } else if loader.is_none() && dll_only {
+                // me3 loads these itself. The library path is absolute, so no
+                // copy is staged and Restore never touches the library.
+                for (file, member) in module.files.iter().zip(&members) {
+                    if *member != DeployMember::Native {
+                        continue;
+                    }
+                    natives.push(
+                        library
+                            .join(module.id.to_string())
+                            .join(file.target_path.as_str().split('/').collect::<PathBuf>()),
+                    );
                 }
             }
             continue;

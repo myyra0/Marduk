@@ -1220,6 +1220,53 @@ fn without_a_proxy_native_dlls_are_absolute_me3_natives_in_priority_order() {
 }
 
 #[test]
+fn dll_only_mods_without_eml_still_load_as_absolute_me3_natives() {
+    let fixture = plan_deploy(
+        "elden_ring",
+        &[5],
+        &[("5", "mods/Plugin.dll"), ("5", "mods/Plugin/config.ini")],
+    );
+    let text = me3_text(&fixture);
+    let native = format!("{}/5/mods/Plugin.dll", fixture.library.display());
+    assert!(text.contains(&native), "{text}");
+    assert!(!text.contains("config.ini"), "{text}");
+    assert!(routes(&fixture).is_empty(), "{:?}", routes(&fixture));
+    let skipped: Vec<_> = fixture
+        .plan
+        .skipped_targets
+        .iter()
+        .map(|path| path.as_str())
+        .collect();
+    assert!(skipped.contains(&"mods/Plugin.dll"), "{skipped:?}");
+}
+
+#[test]
+fn a_lone_proxy_dll_is_not_treated_as_the_eml_loader() {
+    let fixture = plan_deploy(
+        "elden_ring",
+        &[1, 2],
+        &[
+            ("1", "dxgi.dll"),
+            ("1", "ReShade.ini"),
+            ("2", "mods/Plugin.dll"),
+        ],
+    );
+    let text = me3_text(&fixture);
+    assert!(!text.contains("dxgi.dll"), "{text}");
+    let native = format!("{}/2/mods/Plugin.dll", fixture.library.display());
+    assert!(text.contains(&native), "{text}");
+    assert!(routes(&fixture).is_empty(), "{:?}", routes(&fixture));
+    let skipped: Vec<_> = fixture
+        .plan
+        .skipped_targets
+        .iter()
+        .map(|path| path.as_str())
+        .collect();
+    assert!(skipped.contains(&"dxgi.dll"), "{skipped:?}");
+    assert!(skipped.contains(&"mods/Plugin.dll"), "{skipped:?}");
+}
+
+#[test]
 fn me3_profile_path_and_game_id_follow_each_title_layout() {
     for (key, path, game) in [
         ("elden_ring", "Game/marduk.me3", "eldenring"),
