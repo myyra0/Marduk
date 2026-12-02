@@ -183,7 +183,7 @@ fn layout(label: &str, files: &[&str]) -> (String, Vec<String>) {
 fn assert_pack_payload(payload: &Path, plugin: &str, companion: &str) {
     assert_eq!(read(&payload.join(plugin)), PLUGIN_BYTES);
     assert_eq!(read(&payload.join(companion)), COMPANION_BYTES);
-    assert_eq!(read(&payload.join(README)), README_BYTES);
+    assert!(!payload.join(README).exists());
 }
 
 #[test]
@@ -193,7 +193,7 @@ fn declared_plugin_route_changes_targets_and_preserves_bytes() {
     let archive = shared.path().join("plugin.zip");
     put(&archive, &pack());
 
-    for title in [ROR2, LETHAL] {
+    for title in [ROR2, LETHAL, PEAK] {
         let mut fixture = Fixture::new(title);
         let before = fixture.setup["profile"].clone();
         assert_eq!(before["members"], json!([]));
@@ -203,7 +203,7 @@ fn declared_plugin_route_changes_targets_and_preserves_bytes() {
         assert_eq!(fixture.profile(), before);
         assert_eq!(
             prepared_layout(&prepared),
-            layout(FAMILY, &[ROUTED, ROUTED_COMPANION, README]),
+            layout(FAMILY, &[ROUTED, ROUTED_COMPANION]),
             "{}",
             title.0
         );
@@ -217,7 +217,7 @@ fn declared_plugin_route_changes_targets_and_preserves_bytes() {
         fixture.assert_pristine_game(title.2);
     }
 
-    for title in [PEAK, DUNGEON] {
+    for title in [DUNGEON] {
         let mut fixture = Fixture::new(title);
         let before = fixture.setup["profile"].clone();
         let prepared = expect_ok(fixture.preview(&archive, &before, "Control"));
@@ -254,8 +254,8 @@ fn plugin_route_does_not_reinterpret_other_packages() {
         ),
         (
             &[("BepInExPack/plugins/Fixture.dll", b"wrapped\n".as_slice())][..],
-            "none",
-            &["BepInExPack/plugins/Fixture.dll"][..],
+            FAMILY,
+            &["BepInEx/plugins/Fixture.dll"][..],
         ),
         (
             &[("Fixture.dll", b"bare\n".as_slice())][..],
@@ -267,21 +267,21 @@ fn plugin_route_does_not_reinterpret_other_packages() {
                 ("winhttp.dll", b"bootstrap\n".as_slice()),
                 (PLUGIN, PLUGIN_BYTES),
             ][..],
-            "none",
-            &["winhttp.dll", PLUGIN][..],
+            FAMILY,
+            &["winhttp.dll", ROUTED][..],
         ),
         (
             &[
                 ("config/fixture.cfg", b"config\n".as_slice()),
                 (PLUGIN, PLUGIN_BYTES),
             ][..],
-            "none",
-            &["config/fixture.cfg", PLUGIN][..],
+            FAMILY,
+            &["config/fixture.cfg", ROUTED][..],
         ),
         (
             &[("Data/plugins/Fixture.dll", b"data\n".as_slice())][..],
-            "data",
-            &["plugins/Fixture.dll"][..],
+            "none",
+            &["Data/plugins/Fixture.dll"][..],
         ),
         (
             &[("Download/plugins/Fixture.dll", b"nested\n".as_slice())][..],
@@ -290,8 +290,8 @@ fn plugin_route_does_not_reinterpret_other_packages() {
         ),
         (
             &[(PLUGIN, PLUGIN_BYTES), ("notes.txt", b"notes\n".as_slice())][..],
-            "none",
-            &[PLUGIN, "notes.txt"][..],
+            FAMILY,
+            &[ROUTED, "notes.txt"][..],
         ),
     ]
     .into_iter()
@@ -330,7 +330,7 @@ fn plugin_route_does_not_reinterpret_other_packages() {
     let mixed = fixture.archive(
         "mixed.zip",
         &zip(&[
-            ("Data/plugins/Fixture.dll", b"data\n"),
+            ("BepInEx/plugins/Fixture/Example.DLL", b"data\n"),
             (PLUGIN, PLUGIN_BYTES),
         ]),
     );
@@ -350,7 +350,7 @@ fn plugin_route_does_not_reinterpret_other_packages() {
 #[ignore = "requires native staging: TMPDIR=/dev/shm on Linux or a qualified NTFS temp volume on Windows"]
 fn mapped_plugin_claims_refuse_before_publication() {
     let mut fixture = Fixture::new(ROR2);
-    let mut generic = Fixture::new(PEAK);
+    let mut generic = Fixture::new(DUNGEON);
     let generic_profile = generic.setup["profile"].clone();
     let seed = fixture.archive("seed.zip", &zip(&[("keep.txt", b"already published\n")]));
     let initial = fixture.setup["profile"].clone();
@@ -406,7 +406,7 @@ fn mapped_plugin_claims_refuse_before_publication() {
     let prepared = expect_ok(fixture.preview(&valid, &before, "Valid plugin"));
     assert_eq!(
         prepared_layout(&prepared),
-        layout(FAMILY, &[ROUTED, ROUTED_COMPANION, README])
+        layout(FAMILY, &[ROUTED, ROUTED_COMPANION])
     );
     let applied = fixture.apply(&prepared);
     assert_eq!(applied["members"].as_array().unwrap().len(), 2);
@@ -494,7 +494,7 @@ fn routed_plugin_reinstall_keeps_exact_source_binding() {
     assert_eq!(prepared_layout(&first), prepared_layout(&again));
     assert_eq!(
         prepared_layout(&again),
-        layout(FAMILY, &[ROUTED, ROUTED_COMPANION, README])
+        layout(FAMILY, &[ROUTED, ROUTED_COMPANION])
     );
     assert_pack_payload(
         &fixture.payload(&before["members"][0]),
