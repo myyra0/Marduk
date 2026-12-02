@@ -1,9 +1,8 @@
 {
   "name": "Infection Free Zone",
   "id": "Infection_Free_Zone",
-  "behaviour": "plain_files",
+  "behaviour": "bepinex",
   "folder": "Infection Free Zone",
   "exe": "Infection Free Zone.exe",
-  "data": "BepInEx/plugins",
   "steam": 1465460
 }

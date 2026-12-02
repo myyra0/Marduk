@@ -1,9 +1,8 @@
 {
   "name": "ULTRAKILL",
   "id": "Ultrakill",
-  "behaviour": "plain_files",
+  "behaviour": "bepinex",
   "folder": "ULTRAKILL",
   "exe": "ULTRAKILL.exe",
-  "data": "BepInEx/plugins",
   "steam": 1229490
 }

@@ -1,7 +1,7 @@
 {
   "name": "Graveyard Keeper 2",
   "id": "graveyard_keeper_2",
-  "behaviour": "data_only",
+  "behaviour": "bepinex",
   "folder": "Graveyard Keeper 2",
   "exe": "GraveyardKeeper2.exe",
   "steam": 4358690,

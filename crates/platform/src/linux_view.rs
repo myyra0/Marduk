@@ -137,6 +137,7 @@ pub struct ViewPlan {
     pub settings: Vec<SettingsBinding>,
     pub overlay: Vec<OverlayFile>,
     pub wine_dll_overrides: Vec<(String, String)>,
+    pub native_launch_wrappers: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -447,8 +448,27 @@ pub fn command(program: &Path, plan: &ViewPlan) -> Command {
         value.push(home);
         command.arg(value);
     }
+    if let Some(wrapper) = resolve_native_launch_wrapper(plan) {
+        command.arg("/bin/sh").arg(wrapper);
+    }
     command.arg(&plan.executable);
     command
+}
+
+fn resolve_native_launch_wrapper(plan: &ViewPlan) -> Option<PathBuf> {
+    if !plan.executable_is_native {
+        return None;
+    }
+    let view_root = plan.view_root.join("root");
+    for wrapper in &plan.native_launch_wrappers {
+        if let Ok(found) = crate::effects::resolve_existing_spelling(&view_root, wrapper)
+            && fs::symlink_metadata(&found).is_ok_and(|meta| meta.file_type().is_file())
+            && let Ok(rel) = found.strip_prefix(&view_root)
+        {
+            return Some(plan.game_root.join(rel));
+        }
+    }
+    None
 }
 
 /// Build the Steam Linux Runtime command for a Windows game.
@@ -1066,6 +1086,7 @@ mod tests {
             }],
             overlay: Vec::new(),
             wine_dll_overrides: vec![("dinput8".to_owned(), "native,builtin".to_owned())],
+            native_launch_wrappers: Vec::new(),
         };
         let route = crate::steam::ProtonRoute {
             app_id: 489830,
@@ -1182,6 +1203,7 @@ mod tests {
             settings: Vec::new(),
             overlay: Vec::new(),
             wine_dll_overrides: Vec::new(),
+            native_launch_wrappers: Vec::new(),
         };
         let data_overlay = OverlayFile {
             root: OverlayRoot::Data,

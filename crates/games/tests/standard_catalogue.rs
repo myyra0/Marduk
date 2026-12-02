@@ -134,7 +134,7 @@ const P28_SHA256: [(&str, &str); 57] = [
     ),
     (
         "Green_Hell.json",
-        "14f9af668ecec5c3a20f4216d181b962ac7b258883c3f436a319263e5350d60d",
+        "ac22d46e10eb232f1c9204e651e00351535d84a0f76113fb810fbcee034f9435",
     ),
     (
         "Grim_Dawn.json",
@@ -142,7 +142,7 @@ const P28_SHA256: [(&str, &str); 57] = [
     ),
     (
         "Infection_Free_Zone.json",
-        "db33929ada31442d58a313ddbde6a2e80ccb36f882c7490c5a91082ecc25014f",
+        "b84b6fc49198a19dcebbbfb7c679884a8abc3a838bd73acd9f65e971663667c1",
     ),
     (
         "kerbalspaceprogram.json",
@@ -238,7 +238,7 @@ const P28_SHA256: [(&str, &str); 57] = [
     ),
     (
         "Tainted_Grail_The_Fall_of_Avalon.json",
-        "d9bb8e24c4b201806046adc04071dd0606af6b952ebbd678b90ce861fcc51a3c",
+        "266ed5f2a2ab1c8ba2e5e66bdfed6113de035463c0a588372a9993880ff6f03a",
     ),
     (
         "tdu.json",
@@ -278,7 +278,7 @@ const P28_SHA256: [(&str, &str); 57] = [
     ),
     (
         "Ultrakill.json",
-        "dc463fdae76ae8c2d86d49cc1e37fe5098c2063c89529ad8705b4c67374aa6a0",
+        "98d7dd9326491d2971d1804bf2c5fe660241f098341029417364f17a43867f14",
     ),
     (
         "vampirebloodlines.json",
@@ -308,14 +308,10 @@ const P28_SHA256: [(&str, &str); 57] = [
 
 const PLAIN_FILES_NO_LAUNCH: &[&str] = &[
     "Bloons_TD6",
-    "Green_Hell",
-    "Infection_Free_Zone",
     "Monster_Hunter_World",
     "NieR__Automata",
     "Schedule_1",
-    "Tainted_Grail_The_Fall_of_Avalon",
     "The_Witcher",
-    "Ultrakill",
     "ac",
     "darkestdungeon",
     "darkmessiahofmightandmagic",
@@ -369,7 +365,7 @@ fn p28_documents_and_descriptors_match_each_frozen_row() {
 
         let game = title(id).unwrap_or_else(|_| panic!("{id}: not registered"));
         let exe = row["exe"].as_str().unwrap();
-        let data = row["data"].as_str().unwrap();
+        let data = row.get("data").and_then(Value::as_str).unwrap_or("install");
         let steam = row["steam"].as_u64().map(|id| u32::try_from(id).unwrap());
         let (deploy, launch) = match row["behaviour"].as_str().unwrap() {
             "plain_files" => (
@@ -380,6 +376,7 @@ fn p28_documents_and_descriptors_match_each_frozen_row() {
                     Some(exe)
                 },
             ),
+            "bepinex" => (DeployCapability::Files, Some(exe)),
             "data_only" => (DeployCapability::None, None),
             behaviour => panic!("{id}: unexpected behaviour {behaviour}"),
         };
@@ -448,7 +445,7 @@ fn standard_layouts_need_the_exact_exe_and_declared_data_root() {
     for (id, row) in cases {
         let root = fixture.path().join(&id);
         let exe = root.join(row["exe"].as_str().unwrap());
-        let data = row["data"].as_str().unwrap();
+        let data = row.get("data").and_then(Value::as_str).unwrap_or("install");
         let layout = title(&id).unwrap().layout();
         fs::create_dir_all(&exe).unwrap();
         if data != "install" {

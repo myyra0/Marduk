@@ -108,8 +108,8 @@ const CASES: &[Case] = &[
         target: GameTarget::Windows,
         marker: "GraveyardKeeper2.exe",
         decoy: "Inscryption.exe",
-        deploy: DeployCapability::None,
-        launch: NoPlay,
+        deploy: DeployCapability::Files,
+        launch: InRoot("GraveyardKeeper2.exe"),
     },
     steam(
         "Lethal_Company",

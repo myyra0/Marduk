@@ -682,15 +682,22 @@ impl Workspace {
         overlay: Vec<view::OverlayFile>,
     ) -> Result<view::ViewPlan, WireError> {
         #[cfg(target_os = "linux")]
-        let wine_dll_overrides = {
+        let (wine_dll_overrides, native_launch_wrappers) = {
             let title = self.game(&record.game_key)?;
-            title
+            let caps = title
                 .behaviour()
-                .capabilities(&title.socket_meta(), &mut |_| "")
+                .capabilities(&title.socket_meta(), &mut |_| "");
+            let overrides = caps
                 .wine_dll_overrides
                 .iter()
                 .map(|&(dll, mode)| (dll.to_owned(), mode.to_owned()))
-                .collect()
+                .collect();
+            let wrappers = caps
+                .native_launch_wrappers
+                .iter()
+                .map(|&wrapper| wrapper.to_owned())
+                .collect();
+            (overrides, wrappers)
         };
         Ok(view::ViewPlan {
             game_root: record.game_root.clone(),
@@ -716,6 +723,8 @@ impl Workspace {
             overlay,
             #[cfg(target_os = "linux")]
             wine_dll_overrides,
+            #[cfg(target_os = "linux")]
+            native_launch_wrappers,
         })
     }
 

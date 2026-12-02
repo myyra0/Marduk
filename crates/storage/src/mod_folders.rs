@@ -114,7 +114,9 @@ fn walk(
         if file_type.is_dir() {
             walk(&entry.path(), mod_id, hidden, components, out)?;
         } else if file_type.is_file() {
-            if hidden.contains(&(mod_id, joined.clone())) {
+            if (components.len() == 1 && components[0].eq_ignore_ascii_case("meta.ini"))
+                || hidden.contains(&(mod_id, joined.clone()))
+            {
                 components.pop();
                 continue;
             }

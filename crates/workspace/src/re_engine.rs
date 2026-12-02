@@ -30,6 +30,7 @@ use super::{Code, WireError, deploy_error, hex, selected_steam};
 
 const PAK_MANIFEST_FILE: &str = ".mm_pak_restore.json";
 const MAX_APPMANIFEST_BYTES: u64 = 1024 * 1024;
+const MAX_META_INI_BYTES: u64 = 64 * 1024;
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Default, Serialize, Deserialize)]
@@ -45,6 +46,7 @@ struct OwnedPakInput {
 }
 
 struct OwnedFileBytes {
+    mod_id: u64,
     source_package: String,
     bytes: Option<Vec<u8>>,
 }
@@ -201,40 +203,79 @@ fn mod_file_path(app_data: &Path, mod_id: u64, relative: &RelativePath) -> PathB
     path
 }
 
+fn read_mod_package_id(app_data: &Path, mod_id: u64) -> Option<String> {
+    let meta_path = app_data
+        .join("mods")
+        .join(mod_id.to_string())
+        .join("meta.ini");
+    let meta = fs::symlink_metadata(&meta_path).ok()?;
+    if !meta.file_type().is_file() || meta.len() > MAX_META_INI_BYTES {
+        return None;
+    }
+    let text = fs::read_to_string(&meta_path).ok()?;
+    let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty()
+            || trimmed.starts_with(';')
+            || trimmed.starts_with('#')
+            || trimmed.starts_with('[')
+        {
+            continue;
+        }
+        let Some((key, value)) = trimmed.split_once('=') else {
+            continue;
+        };
+        if key.trim().eq_ignore_ascii_case("package_id") {
+            let value = value.trim();
+            if !value.is_empty() {
+                return Some(value.to_owned());
+            }
+        }
+    }
+    None
+}
+
 pub(crate) fn plan_behaviour_for_targets<'a>(
+    app_data: &Path,
     selected: &SelectedInstallation,
     title: &Title,
     targets: impl Iterator<Item = (u64, &'a RelativePath, &'a RelativePath, Option<Vec<u8>>)>,
 ) -> Result<BehaviourDeployPlan, WireError> {
     let appmanifest = read_appmanifest_acf(selected, title);
-    let pak_inputs = if title
-        .tools()
-        .contains(&marduk_games::ToolKind::RePakRestore)
-    {
+    let pak_inputs = if title.behaviour().needs_pak_headers() {
         read_pak_headers(&selected.locator)?
     } else {
         Vec::new()
     };
 
     let mut owned_files = Vec::new();
+    let mut package_ids: BTreeMap<u64, Option<String>> = BTreeMap::new();
     let mut refs = Vec::new();
     for (mod_id, source_rel, target_rel, bytes) in targets {
+        package_ids
+            .entry(mod_id)
+            .or_insert_with(|| read_mod_package_id(app_data, mod_id));
         owned_files.push((
             source_rel,
             target_rel,
             OwnedFileBytes {
+                mod_id,
                 source_package: mod_id.to_string(),
                 bytes,
             },
         ));
     }
     for (source_rel, target_rel, owned) in &owned_files {
+        let package_id = package_ids
+            .get(&owned.mod_id)
+            .and_then(|value| value.as_deref());
         refs.push(DeployInputFile {
             source_package: &owned.source_package,
             source_relative: source_rel,
             target_path: target_rel,
             bytes: owned.bytes.as_deref(),
-            package_id: None,
+            package_id,
         });
     }
     let pak_refs: Vec<PakHeaderInput<'_>> = pak_inputs
@@ -283,7 +324,7 @@ pub(crate) fn plan_behaviour_for_resolved(
             bytes,
         ));
     }
-    plan_behaviour_for_targets(selected, title, items.into_iter())
+    plan_behaviour_for_targets(app_data, selected, title, items.into_iter())
 }
 
 /// Apply `route_overrides` to `resolved`, merge colliding canonical targets by

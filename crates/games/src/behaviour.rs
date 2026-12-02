@@ -172,6 +172,10 @@ pub trait GameBehaviour: Sync {
         false
     }
 
+    fn needs_pak_headers(&self) -> bool {
+        false
+    }
+
     fn plan_bundle_import(
         &self,
         _socket: &SocketMeta<'_>,
@@ -256,14 +260,10 @@ fn base_capabilities(
 
 const PLAIN_FILES_NO_LAUNCH: &[&str] = &[
     "Bloons_TD6",
-    "Green_Hell",
-    "Infection_Free_Zone",
     "Monster_Hunter_World",
     "NieR__Automata",
     "Schedule_1",
-    "Tainted_Grail_The_Fall_of_Avalon",
     "The_Witcher",
-    "Ultrakill",
     "ac",
     "darkestdungeon",
     "darkmessiahofmightandmagic",
@@ -536,6 +536,10 @@ impl GameBehaviour for ReEngineBehaviour {
 
     fn supports_bundles(&self) -> bool {
         true
+    }
+
+    fn needs_pak_headers(&self) -> bool {
+        self.invalidation
     }
 
     fn plan_bundle_import(

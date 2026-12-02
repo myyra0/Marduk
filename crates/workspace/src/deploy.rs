@@ -627,6 +627,7 @@ impl Workspace {
         marduk_core::deployment::preflight_deployment(&mut self.journal, &mut port, plan)
             .map_err(deploy_error)?;
         let behaviour_plan = crate::re_engine::plan_behaviour_for_targets(
+            &self.app_data,
             selected,
             game,
             stored.intents.iter().filter_map(|intent| {
