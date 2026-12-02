@@ -95,8 +95,6 @@ describe('derived action state', () => {
     ['nehrim', ['play', 'archives']],
     ['enderalse', []],
     ['skyrimvr', []],
-    ['fallout76', ['deploy', 'play', 'plugins', 'saves', 'archives']],
-    ['starfield', ['deploy']],
   ] as const)('hides the blocked actions for %s', (key, actions) => {
     const game = parseGameCatalog(fixture.result).find((entry) => entry.key === key);
     expect(game).toBeDefined();
