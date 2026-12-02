@@ -1,0 +1,8 @@
+{
+  "name": "Dark Souls III",
+  "id": "dark_souls_3",
+  "behaviour": "fromsoftware_me3",
+  "folder": "DARK SOULS III",
+  "exe": "Game/DarkSoulsIII.exe",
+  "steam": 374320
+}

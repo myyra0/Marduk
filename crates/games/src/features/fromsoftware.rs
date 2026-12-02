@@ -1,8 +1,15 @@
 //! P14 pure policy surface; see `docs/research/game-family-fromsoftware.md`.
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use marduk_core::targets::RelativePath;
+
+use crate::behaviour::{
+    BehaviourBlocker, BehaviourDeployPlan, DeployContext, FileWrite, ImportOutcome, LauncherPlan,
+    SocketMeta,
+};
+use crate::features::layout::{LayoutError, LayoutMapping, MappedFile};
 
 pub type Revision = [u8; 32];
 
@@ -237,6 +244,24 @@ pub fn title_policy(game: Game) -> TitlePolicy {
         merge_versions,
         save,
     }
+}
+
+/// The one family identity a bundled title key names. Unknown keys have no
+/// FromSoftware policy; a user socket that borrows this behaviour stays on the
+/// generic loose route.
+pub fn game_for_id(id: &str) -> Option<Game> {
+    Some(match id {
+        "elden_ring" => Game::EldenRing,
+        "nightreign" => Game::Nightreign,
+        "armored_core_6" => Game::ArmoredCoreVi,
+        "dark_souls_3" => Game::DarkSoulsIii,
+        "sekiro" => Game::Sekiro,
+        "darksouls" => Game::DarkSoulsPtde,
+        "dark_souls_2" => Game::DarkSoulsIi,
+        "dark_souls_2_sotfs" => Game::DarkSoulsIiScholar,
+        "dark_souls_remastered" => Game::DarkSoulsRemastered,
+        _ => return None,
+    })
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1079,4 +1104,484 @@ pub fn plan_runtime_capture(
         additions.push(member.clone());
     }
     Ok(additions)
+}
+
+const ME3_PROFILE_FILENAME: &str = "marduk.me3";
+const PROXY_MODS_DIR: &str = "mods";
+const MAX_PACKAGE_DEPTH: usize = 4;
+
+fn is_documentation(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    (lower.starts_with("readme") && lower.ends_with(".txt"))
+        || lower.ends_with(".md")
+        || lower.ends_with(".url")
+        || lower.ends_with(".zip")
+        || matches!(
+            lower.as_str(),
+            "info.xml" | "manifest.json" | "modinfo.ini" | "thumbs.db" | ".ds_store"
+        )
+}
+
+/// The shallowest directory holding a DVDBND asset tree or a lone
+/// `regulation.bin`, searched breadth-first four levels under the archive root.
+fn package_root(entries: &[String]) -> Option<String> {
+    let mut level = vec![String::new()];
+    for _ in 0..MAX_PACKAGE_DEPTH {
+        let mut candidates = Vec::new();
+        for directory in &level {
+            let prefix = if directory.is_empty() {
+                String::new()
+            } else {
+                format!("{directory}/")
+            };
+            let mut found = false;
+            for entry in entries {
+                let Some(rest) = entry.strip_prefix(&prefix) else {
+                    continue;
+                };
+                let mut components = rest.split('/');
+                let first = components.next().unwrap_or("");
+                if components.next().is_some() {
+                    if is_asset_dir(first) {
+                        found = true;
+                        break;
+                    }
+                } else if same_ascii(first, "regulation.bin") {
+                    found = true;
+                    break;
+                }
+            }
+            if found {
+                candidates.push(directory.clone());
+            }
+        }
+        if !candidates.is_empty() {
+            candidates.sort();
+            return Some(candidates.remove(0));
+        }
+        let mut next = Vec::new();
+        for directory in &level {
+            let prefix = if directory.is_empty() {
+                String::new()
+            } else {
+                format!("{directory}/")
+            };
+            let mut seen = BTreeSet::new();
+            for entry in entries {
+                let Some(rest) = entry.strip_prefix(&prefix) else {
+                    continue;
+                };
+                if let Some((child, tail)) = rest.split_once('/')
+                    && !tail.is_empty()
+                    && seen.insert(child.to_ascii_lowercase())
+                {
+                    next.push(if directory.is_empty() {
+                        child.to_owned()
+                    } else {
+                        format!("{directory}/{child}")
+                    });
+                }
+            }
+        }
+        level = next;
+        if level.is_empty() {
+            break;
+        }
+    }
+    None
+}
+
+fn strip_directory(path: &str, directory: &str) -> Option<String> {
+    path.strip_prefix(directory)?
+        .strip_prefix('/')
+        .map(str::to_owned)
+}
+
+fn validate_import_targets(targets: &[MappedFile]) -> Result<(), LayoutError> {
+    let mut exact = BTreeSet::new();
+    let mut folded = BTreeSet::new();
+    for file in targets {
+        let spelling = file.target.as_str();
+        if !exact.insert(spelling.to_owned()) || !folded.insert(spelling.to_ascii_lowercase()) {
+            return Err(LayoutError::InvalidPath);
+        }
+    }
+    for file in targets {
+        let components: Vec<&str> = file.target.as_str().split('/').collect();
+        for end in 1..components.len() {
+            if exact.contains(&components[..end].join("/")) {
+                return Err(LayoutError::InvalidPath);
+            }
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn plan_import_fromsoftware(
+    _socket: &SocketMeta<'_>,
+    entries: &[RelativePath],
+    _data_root_override: Option<&str>,
+) -> Result<ImportOutcome, LayoutError> {
+    if entries.iter().any(|entry| {
+        entry
+            .as_str()
+            .eq_ignore_ascii_case("fomod/ModuleConfig.xml")
+    }) {
+        return Err(LayoutError::UnsupportedInstaller);
+    }
+    let spellings: Vec<String> = entries
+        .iter()
+        .map(|entry| entry.as_str().to_owned())
+        .collect();
+    let root = package_root(&spellings);
+    let mut mapping = LayoutMapping::None;
+    let mut files = Vec::new();
+    let mut ignored = Vec::new();
+    for (source, entry) in spellings.iter().enumerate() {
+        let mut path = match root.as_deref() {
+            Some(root) if !root.is_empty() => match strip_directory(entry, root) {
+                Some(stripped) => {
+                    mapping = LayoutMapping::FamilyLayout;
+                    stripped
+                }
+                None => entry.clone(),
+            },
+            _ => entry.clone(),
+        };
+        let name = file_name(&path).to_owned();
+        if is_documentation(&name) {
+            ignored.push(source);
+            continue;
+        }
+        if let Some(destination) = flat_destination(&name) {
+            let routed = format!("{destination}/{name}");
+            if routed != path {
+                mapping = LayoutMapping::FamilyLayout;
+            }
+            path = routed;
+        }
+        files.push(MappedFile {
+            source,
+            target: RelativePath::parse(&path).map_err(|_| LayoutError::InvalidPath)?,
+        });
+    }
+    validate_import_targets(&files)?;
+    Ok(ImportOutcome {
+        mapping,
+        files,
+        ignored,
+    })
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DeployMember {
+    Asset,
+    Native,
+    Proxy,
+    ProxySidecar,
+    Ignored,
+}
+
+fn classify_deploy_member(path: &RelativePath) -> DeployMember {
+    let name = file_name(path.as_str());
+    if is_proxy_loader(name) {
+        DeployMember::Proxy
+    } else if is_proxy_sidecar(name) {
+        DeployMember::ProxySidecar
+    } else if name.to_ascii_lowercase().ends_with(".dll") {
+        if is_ignored_dll(name) {
+            DeployMember::Ignored
+        } else {
+            DeployMember::Native
+        }
+    } else if is_documentation(name) {
+        DeployMember::Ignored
+    } else {
+        DeployMember::Asset
+    }
+}
+
+struct ModFiles<'a> {
+    id: u64,
+    files: Vec<&'a crate::behaviour::DeployInputFile<'a>>,
+}
+
+fn ordered_mods<'a>(ctx: &DeployContext<'a>) -> Vec<ModFiles<'a>> {
+    let mut order: Vec<u64> = ctx.mod_order.to_vec();
+    for file in ctx.placed_files {
+        let id = file.source_package.parse::<u64>().unwrap_or(0);
+        if !order.contains(&id) {
+            order.push(id);
+        }
+    }
+    order
+        .into_iter()
+        .filter_map(|id| {
+            let files: Vec<_> = ctx
+                .placed_files
+                .iter()
+                .filter(|file| file.source_package.parse::<u64>().ok() == Some(id))
+                .collect();
+            (!files.is_empty()).then_some(ModFiles { id, files })
+        })
+        .collect()
+}
+
+fn exe_directory(policy: &TitlePolicy) -> PathBuf {
+    match Path::new(policy.exe).parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => parent.to_path_buf(),
+        _ => PathBuf::new(),
+    }
+}
+
+fn game_root_path(directory: &Path, leaf: &str) -> Option<RelativePath> {
+    RelativePath::parse(&directory.join(leaf).to_string_lossy().replace('\\', "/")).ok()
+}
+
+/// The generated profile lives beside the EML `mods/` directory, i.e. in the
+/// directory that holds the title executable.
+pub fn me3_profile_path(id: &str) -> Option<RelativePath> {
+    let policy = title_policy(game_for_id(id)?);
+    game_root_path(&exe_directory(&policy), ME3_PROFILE_FILENAME)
+}
+
+pub fn me3_launcher(id: &str, install_root: &Path) -> Option<LauncherPlan> {
+    let policy = title_policy(game_for_id(id)?);
+    let game = policy.me3_game?;
+    let profile = install_root
+        .join(exe_directory(&policy))
+        .join(ME3_PROFILE_FILENAME);
+    Some(LauncherPlan {
+        program: "me3",
+        args: vec![
+            "launch".to_owned(),
+            "-g".to_owned(),
+            game.to_owned(),
+            "-p".to_owned(),
+            profile.to_string_lossy().into_owned(),
+        ],
+        requires: vec![profile],
+    })
+}
+
+fn toml_string(value: &str) -> String {
+    let escaped = value.replace('\\', "\\\\").replace('"', "\\\"");
+    format!("\"{escaped}\"")
+}
+
+fn sanitize_package_id(raw: &str, taken: &mut BTreeSet<String>) -> String {
+    let mut id: String = raw
+        .chars()
+        .map(|character| {
+            if character.is_ascii_alphanumeric() || character == '_' || character == '-' {
+                character
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    id = id.trim_matches('_').to_owned();
+    if id.is_empty() {
+        id = "mod".to_owned();
+    }
+    let base = id.clone();
+    let mut suffix = 2;
+    while !taken.insert(id.clone()) {
+        id = format!("{base}_{suffix}");
+        suffix += 1;
+    }
+    id
+}
+
+fn render_me3_profile(game: &str, packages: &[(String, PathBuf)], natives: &[PathBuf]) -> Vec<u8> {
+    let mut text =
+        String::from("# Generated by Marduk; edits are overwritten on the next deploy.\n");
+    text.push_str("profileVersion = \"v1\"\n");
+    text.push_str("start_online = false\n");
+    text.push_str("disable_arxan = true\n");
+    text.push_str("mem_patch = false\n");
+    text.push_str("\n[[supports]]\n");
+    text.push_str(&format!("game = {}\n", toml_string(game)));
+
+    let mut previous: Option<&str> = None;
+    for (id, path) in packages {
+        text.push_str("\n[[packages]]\n");
+        text.push_str(&format!("id = {}\n", toml_string(id)));
+        text.push_str(&format!(
+            "path = {}\n",
+            toml_string(&path.to_string_lossy())
+        ));
+        if let Some(previous) = previous {
+            text.push_str(&format!(
+                "load_after = [{{ id = {}, optional = false }}]\n",
+                toml_string(previous)
+            ));
+        }
+        previous = Some(id);
+    }
+    for native in natives {
+        text.push_str("\n[[natives]]\n");
+        text.push_str(&format!(
+            "path = {}\n",
+            toml_string(&native.to_string_lossy())
+        ));
+    }
+    text.into_bytes()
+}
+
+fn library_package_path(library: &Path, mod_id: u64, package_root: &str) -> PathBuf {
+    let mut path = library.join(mod_id.to_string());
+    for component in package_root.split('/').filter(|part| !part.is_empty()) {
+        path.push(component);
+    }
+    path
+}
+
+pub(crate) fn plan_deploy_fromsoftware(
+    ctx: &DeployContext<'_>,
+    me3: bool,
+) -> Result<BehaviourDeployPlan, BehaviourBlocker> {
+    let mut plan = BehaviourDeployPlan::default();
+    if !me3 {
+        return plan_deploy_loose(ctx, plan);
+    }
+    let policy = game_for_id(ctx.socket.id)
+        .map(title_policy)
+        .ok_or_else(|| BehaviourBlocker::UnsupportedVariant("unknown FromSoftware title".into()))?;
+    let library = ctx
+        .mod_library
+        .ok_or_else(|| BehaviourBlocker::MissingTool("the mod library is unavailable".into()))?;
+    let mods = ordered_mods(ctx);
+
+    let package_roots: Vec<Option<String>> = mods
+        .iter()
+        .map(|module| {
+            let paths: Vec<String> = module
+                .files
+                .iter()
+                .map(|file| file.target_path.as_str().to_owned())
+                .collect();
+            package_root(&paths)
+        })
+        .collect();
+    let loader =
+        mods.iter()
+            .enumerate()
+            .find(|(index, module)| {
+                package_roots[*index].is_none()
+                    && module.files.iter().any(|file| {
+                        classify_deploy_member(&file.target_path) == DeployMember::Proxy
+                    })
+            })
+            .map(|(index, _)| index);
+
+    let mut routed: BTreeSet<String> = BTreeSet::new();
+    let mut packages: Vec<(String, PathBuf)> = Vec::new();
+    let mut natives: Vec<PathBuf> = Vec::new();
+    let mut taken = BTreeSet::new();
+    let directory = exe_directory(&policy);
+
+    for (index, module) in mods.iter().enumerate() {
+        let members: Vec<DeployMember> = module
+            .files
+            .iter()
+            .map(|file| classify_deploy_member(&file.target_path))
+            .collect();
+        let package = package_roots[index].as_deref();
+
+        if Some(index) == loader {
+            for file in &module.files {
+                let member = classify_deploy_member(&file.target_path);
+                if !matches!(member, DeployMember::Proxy | DeployMember::ProxySidecar) {
+                    continue;
+                }
+                let leaf = file_name(file.target_path.as_str());
+                if let Some(target) = game_root_path(&directory, leaf) {
+                    routed.insert(file.target_path.as_str().to_owned());
+                    plan.route_overrides.push((
+                        file.target_path.clone(),
+                        marduk_core::targets::RootRole::GameRoot,
+                        target,
+                    ));
+                }
+            }
+            continue;
+        }
+
+        if package.is_none() {
+            let dll_only = members.contains(&DeployMember::Native);
+            if loader.is_some() && dll_only {
+                for file in &module.files {
+                    let member = classify_deploy_member(&file.target_path);
+                    if !matches!(member, DeployMember::Native | DeployMember::Asset) {
+                        continue;
+                    }
+                    let relative = file.target_path.as_str();
+                    let relative = relative
+                        .strip_prefix(&format!("{PROXY_MODS_DIR}/"))
+                        .unwrap_or(relative);
+                    if let Some(target) = game_root_path(&directory.join(PROXY_MODS_DIR), relative)
+                    {
+                        routed.insert(file.target_path.as_str().to_owned());
+                        plan.route_overrides.push((
+                            file.target_path.clone(),
+                            marduk_core::targets::RootRole::GameRoot,
+                            target,
+                        ));
+                    }
+                }
+            }
+            continue;
+        }
+
+        let root = package.unwrap_or_default();
+        let id = sanitize_package_id(module.files[0].source_package, &mut taken);
+        packages.push((id, library_package_path(library, module.id, root)));
+
+        if loader.is_none() {
+            for (file, member) in module.files.iter().zip(&members) {
+                if *member != DeployMember::Native {
+                    continue;
+                }
+                natives.push(
+                    library
+                        .join(module.id.to_string())
+                        .join(file.target_path.as_str().split('/').collect::<PathBuf>()),
+                );
+            }
+        }
+    }
+
+    let game = policy
+        .me3_game
+        .ok_or_else(|| BehaviourBlocker::UnsupportedVariant("title has no me3 id".into()))?;
+    if let Some(path) = me3_profile_path(ctx.socket.id) {
+        plan.file_writes.push(FileWrite {
+            root: marduk_core::targets::RootRole::GameRoot,
+            path,
+            bytes: render_me3_profile(game, &packages, &natives),
+        });
+    }
+
+    for file in ctx.placed_files {
+        if !routed.contains(file.target_path.as_str()) {
+            plan.skipped_targets.push(file.target_path.clone());
+        }
+    }
+    Ok(plan)
+}
+
+fn plan_deploy_loose(
+    ctx: &DeployContext<'_>,
+    mut plan: BehaviourDeployPlan,
+) -> Result<BehaviourDeployPlan, BehaviourBlocker> {
+    for file in ctx.placed_files {
+        if matches!(
+            classify_deploy_member(&file.target_path),
+            DeployMember::Ignored
+        ) {
+            plan.skipped_targets.push(file.target_path.clone());
+        }
+    }
+    Ok(plan)
 }

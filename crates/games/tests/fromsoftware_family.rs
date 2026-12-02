@@ -1,7 +1,9 @@
 use std::path::{Path, PathBuf};
 
-use marduk_core::targets::RelativePath;
+use marduk_core::targets::{RelativePath, RootRole};
+use marduk_games::behaviour::{DeployContext, DeployInputFile};
 use marduk_games::features::fromsoftware::*;
+use marduk_games::titles::title;
 
 fn rel(path: &str) -> RelativePath {
     RelativePath::parse(path).expect("portable fixture path")
@@ -975,6 +977,287 @@ fn captures_private_run_additions_inside_output_role_only() {
         assert_eq!(
             plan_runtime_capture(scope, true, &root, from, other),
             Err(Refusal::UnownedRun)
+        );
+    }
+}
+
+#[test]
+fn every_catalogue_title_uses_its_policy_route_and_identity() {
+    for (key, app, behaviour) in [
+        ("elden_ring", 1245620, "fromsoftware_me3"),
+        ("nightreign", 2622380, "fromsoftware_me3"),
+        ("armored_core_6", 1888160, "fromsoftware_me3"),
+        ("dark_souls_3", 374320, "fromsoftware_me3"),
+        ("sekiro", 814380, "fromsoftware_me3"),
+        ("darksouls", 211420, "fromsoftware_loose"),
+        ("dark_souls_2", 236430, "fromsoftware_loose"),
+        ("dark_souls_2_sotfs", 335300, "fromsoftware_loose"),
+        ("dark_souls_remastered", 570940, "fromsoftware_loose"),
+    ] {
+        let game = title(key).unwrap_or_else(|error| panic!("{key}: {error:?}"));
+        assert_eq!(game.steam_app_id(), Some(app), "{key}: Steam app");
+        assert_eq!(game.behaviour().tag(), behaviour, "{key}: behaviour");
+        assert!(game_for_id(key).is_some(), "{key}: family identity");
+    }
+}
+
+fn import_targets(key: &str, entries: &[&str]) -> (String, Vec<String>) {
+    let game = title(key).unwrap();
+    let entries: Vec<_> = entries.iter().map(|entry| rel(entry)).collect();
+    let outcome = game
+        .behaviour()
+        .plan_import(&game.socket_meta(), &entries, None)
+        .unwrap_or_else(|error| panic!("{key}: {error:?}"));
+    (
+        outcome.mapping.as_str().to_owned(),
+        outcome
+            .files
+            .iter()
+            .map(|file| file.target.as_str().to_owned())
+            .collect(),
+    )
+}
+
+#[test]
+fn import_finds_a_shallow_package_root_routes_flat_binders_and_drops_clutter() {
+    let (mapping, targets) = import_targets(
+        "elden_ring",
+        &[
+            "Nexus-1234/MyMod/parts/a.partsbnd.dcx",
+            "Nexus-1234/MyMod/chr/c1000.chrbnd.dcx",
+            "Nexus-1234/MyMod/regulation.bin",
+            "Nexus-1234/MyMod/README.txt",
+            "bare.anibnd.dcx",
+            "flat.partsbnd.dcx",
+            "other.chrbnd.dcx",
+        ],
+    );
+    assert_eq!(mapping, "family_layout");
+    assert_eq!(
+        targets,
+        [
+            "parts/a.partsbnd.dcx",
+            "chr/c1000.chrbnd.dcx",
+            "regulation.bin",
+            "chr/bare.anibnd.dcx",
+            "parts/flat.partsbnd.dcx",
+            "chr/other.chrbnd.dcx",
+        ]
+    );
+
+    let (mapping, targets) = import_targets("darksouls", &["mod/parts/a.partsbnd.dcx"]);
+    assert_eq!(mapping, "family_layout");
+    assert_eq!(targets, ["parts/a.partsbnd.dcx"]);
+}
+
+struct DeployFixture {
+    _library: tempfile::TempDir,
+    library: PathBuf,
+    plan: marduk_games::behaviour::BehaviourDeployPlan,
+}
+
+fn plan_deploy(key: &str, order: &[u64], files: &[(&'static str, &'static str)]) -> DeployFixture {
+    let library = tempfile::tempdir().unwrap();
+    let library_path = library.path().to_path_buf();
+    let rels: Vec<RelativePath> = files.iter().map(|(_, path)| rel(path)).collect();
+    let inputs: Vec<DeployInputFile<'_>> = files
+        .iter()
+        .zip(&rels)
+        .map(|((id, _), path)| DeployInputFile::new(id, path, path, None))
+        .collect();
+    let game = title(key).unwrap();
+    let ctx = DeployContext {
+        socket: game.socket_meta(),
+        appmanifest_acf: None,
+        loadorder_txt: None,
+        placed_files: &inputs,
+        pak_archives: &[],
+        target_is_linux: true,
+        mod_library: Some(&library_path),
+        mod_order: order,
+    };
+    let plan = game
+        .behaviour()
+        .plan_deploy(&ctx)
+        .unwrap_or_else(|error| panic!("{key}: {error:?}"));
+    DeployFixture {
+        _library: library,
+        library: library_path,
+        plan,
+    }
+}
+
+fn me3_text(fixture: &DeployFixture) -> String {
+    let write = fixture
+        .plan
+        .file_writes
+        .iter()
+        .find(|write| write.path.as_str() == "Game/marduk.me3")
+        .unwrap_or_else(|| panic!("no me3 profile: {:?}", fixture.plan.file_writes));
+    assert_eq!(write.root, RootRole::GameRoot);
+    String::from_utf8(write.bytes.clone()).unwrap()
+}
+
+fn routes(fixture: &DeployFixture) -> Vec<(String, RootRole, String)> {
+    fixture
+        .plan
+        .route_overrides
+        .iter()
+        .map(|(from, root, to)| (from.as_str().to_owned(), *root, to.as_str().to_owned()))
+        .collect()
+}
+
+#[test]
+fn eml_proxy_takes_dll_mods_while_assets_stay_absolute_me3_packages() {
+    let fixture = plan_deploy(
+        "elden_ring",
+        &[10, 20, 30, 40],
+        &[
+            ("10", "chr/low.chrbnd.dcx"),
+            ("20", "parts/high.partsbnd.dcx"),
+            ("20", "mods/Extra.dll"),
+            ("20", "mods/modengine2.dll"),
+            ("30", "dinput8.dll"),
+            ("30", "mod_loader_config.ini"),
+            ("40", "mods/Camera.dll"),
+            ("40", "mods/Camera/config.ini"),
+        ],
+    );
+    let text = me3_text(&fixture);
+    assert!(text.contains("profileVersion = \"v1\""), "{text}");
+    assert!(text.contains("start_online = false"), "{text}");
+    assert!(text.contains("disable_arxan = true"), "{text}");
+    assert!(text.contains("mem_patch = false"), "{text}");
+    assert!(
+        text.contains("[[supports]]\ngame = \"eldenring\""),
+        "{text}"
+    );
+    let low = format!("{}/10", fixture.library.display());
+    let high = format!("{}/20", fixture.library.display());
+    let low_at = text.find(&low).unwrap_or_else(|| panic!("{text}"));
+    let high_at = text.find(&high).unwrap_or_else(|| panic!("{text}"));
+    assert!(low_at < high_at, "lowest priority package first:\n{text}");
+    assert!(
+        text.contains("load_after = [{ id = \"10\", optional = false }]"),
+        "{text}"
+    );
+    assert!(!text.contains("[[natives]]"), "{text}");
+
+    assert_eq!(
+        routes(&fixture),
+        vec![
+            (
+                "dinput8.dll".to_owned(),
+                RootRole::GameRoot,
+                "Game/dinput8.dll".to_owned()
+            ),
+            (
+                "mod_loader_config.ini".to_owned(),
+                RootRole::GameRoot,
+                "Game/mod_loader_config.ini".to_owned()
+            ),
+            (
+                "mods/Camera.dll".to_owned(),
+                RootRole::GameRoot,
+                "Game/mods/Camera.dll".to_owned()
+            ),
+            (
+                "mods/Camera/config.ini".to_owned(),
+                RootRole::GameRoot,
+                "Game/mods/Camera/config.ini".to_owned()
+            ),
+        ]
+    );
+    let skipped: Vec<_> = fixture
+        .plan
+        .skipped_targets
+        .iter()
+        .map(|path| path.as_str())
+        .collect();
+    assert!(skipped.contains(&"chr/low.chrbnd.dcx"), "{skipped:?}");
+    assert!(skipped.contains(&"parts/high.partsbnd.dcx"), "{skipped:?}");
+    assert!(skipped.contains(&"mods/Extra.dll"), "{skipped:?}");
+    assert!(skipped.contains(&"mods/modengine2.dll"), "{skipped:?}");
+    assert!(!skipped.contains(&"dinput8.dll"), "{skipped:?}");
+    assert!(!skipped.contains(&"mods/Camera.dll"), "{skipped:?}");
+}
+
+#[test]
+fn without_a_proxy_native_dlls_are_absolute_me3_natives_in_priority_order() {
+    let fixture = plan_deploy(
+        "elden_ring",
+        &[7, 9],
+        &[
+            ("7", "chr/low.chrbnd.dcx"),
+            ("7", "mods/Low.dll"),
+            ("9", "parts/high.partsbnd.dcx"),
+            ("9", "mods/High.dll"),
+            ("9", "mods/me3_mod_host.dll"),
+        ],
+    );
+    let text = me3_text(&fixture);
+    assert!(text.contains("[[natives]]"), "{text}");
+    let low = format!("{}/7/mods/Low.dll", fixture.library.display());
+    let high = format!("{}/9/mods/High.dll", fixture.library.display());
+    let low_at = text.find(&low).unwrap_or_else(|| panic!("{text}"));
+    let high_at = text.find(&high).unwrap_or_else(|| panic!("{text}"));
+    assert!(low_at < high_at, "natives stay in priority order:\n{text}");
+    assert!(!text.contains("me3_mod_host.dll"), "{text}");
+    assert!(
+        text.contains("load_after = [{ id = \"7\", optional = false }]"),
+        "{text}"
+    );
+    assert!(routes(&fixture).is_empty(), "{:?}", routes(&fixture));
+    let skipped: Vec<_> = fixture
+        .plan
+        .skipped_targets
+        .iter()
+        .map(|path| path.as_str())
+        .collect();
+    assert!(skipped.contains(&"mods/Low.dll"), "{skipped:?}");
+    assert!(skipped.contains(&"mods/High.dll"), "{skipped:?}");
+    assert!(skipped.contains(&"mods/me3_mod_host.dll"), "{skipped:?}");
+}
+
+#[test]
+fn me3_profile_path_and_game_id_follow_each_title_layout() {
+    for (key, path, game) in [
+        ("elden_ring", "Game/marduk.me3", "eldenring"),
+        ("nightreign", "Game/marduk.me3", "nightreign"),
+        ("armored_core_6", "Game/marduk.me3", "armoredcore6"),
+        ("dark_souls_3", "Game/marduk.me3", "darksouls3"),
+        ("sekiro", "marduk.me3", "sekiro"),
+    ] {
+        let fixture = plan_deploy(key, &[1], &[("1", "parts/a.partsbnd.dcx")]);
+        let write = fixture
+            .plan
+            .file_writes
+            .iter()
+            .find(|write| write.path.as_str() == path)
+            .unwrap_or_else(|| panic!("{key}: {:?}", fixture.plan.file_writes));
+        let text = String::from_utf8(write.bytes.clone()).unwrap();
+        assert!(
+            text.contains(&format!("game = \"{game}\"")),
+            "{key}: {text}"
+        );
+    }
+}
+
+#[test]
+fn loose_titles_keep_asset_deployment_and_write_no_profile() {
+    for key in [
+        "darksouls",
+        "dark_souls_2",
+        "dark_souls_2_sotfs",
+        "dark_souls_remastered",
+    ] {
+        let fixture = plan_deploy(key, &[1], &[("1", "parts/a.partsbnd.dcx")]);
+        assert!(fixture.plan.file_writes.is_empty(), "{key}");
+        assert!(fixture.plan.route_overrides.is_empty(), "{key}");
+        assert!(
+            fixture.plan.skipped_targets.is_empty(),
+            "{key}: {:?}",
+            fixture.plan.skipped_targets
         );
     }
 }

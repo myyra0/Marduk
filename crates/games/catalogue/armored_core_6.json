@@ -1,0 +1,8 @@
+{
+  "name": "Armored Core VI: Fires of Rubicon",
+  "id": "armored_core_6",
+  "behaviour": "fromsoftware_me3",
+  "folder": "ARMORED CORE VI FIRES OF RUBICON",
+  "exe": "Game/armoredcore6.exe",
+  "steam": 1888160
+}

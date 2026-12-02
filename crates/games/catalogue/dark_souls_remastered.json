@@ -1,0 +1,8 @@
+{
+  "name": "Dark Souls: Remastered",
+  "id": "dark_souls_remastered",
+  "behaviour": "fromsoftware_loose",
+  "folder": "DARK SOULS REMASTERED",
+  "exe": "DarkSoulsRemastered.exe",
+  "steam": 570940
+}

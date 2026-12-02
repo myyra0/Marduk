@@ -4,9 +4,11 @@ use std::ffi::OsString;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
 use marduk_core::root_identity::{Fingerprint, NativeIdentity};
 use marduk_games::LaunchCapability;
+use marduk_games::behaviour::LauncherPlan;
 use marduk_storage::operation_journal::ConfigBinding;
 
 use crate::config_deploy::{ConfigError, ConfigProjectPreview, bound_config_present};
@@ -311,4 +313,53 @@ fn spawn_launch(preview: &ExternalLaunchPreview) -> Result<ExternalLaunchStarted
     )
     .map_err(|_| Code::Io)?;
     Ok(ExternalLaunchStarted { pid, started: true })
+}
+
+fn is_me3_program(path: &Path) -> bool {
+    marduk_platform::external::native_program_executable(path).unwrap_or(false)
+}
+
+/// Resolve the me3 CLI from an explicit proof path, then the host convention
+/// `~/.local/bin/me3`, then `PATH`. No shell is consulted.
+pub(crate) fn me3_program(explicit: Option<&Path>) -> Option<PathBuf> {
+    if let Some(path) = explicit {
+        return is_me3_program(path).then(|| path.to_path_buf());
+    }
+    if let Some(home) = std::env::var_os("HOME") {
+        let candidate = Path::new(&home).join(".local/bin").join("me3");
+        if is_me3_program(&candidate) {
+            return Some(candidate);
+        }
+    }
+    let name = if cfg!(windows) { "me3.exe" } else { "me3" };
+    for directory in std::env::split_paths(&std::env::var_os("PATH")?) {
+        let candidate = directory.join(name);
+        if is_me3_program(&candidate) {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
+/// The reviewed loader command. The Steam Play values pin the same prefix and
+/// runtime the game route recorded; me3 discovers Proton itself.
+pub(crate) fn me3_launch_command(
+    program: &Path,
+    launcher: &LauncherPlan,
+    #[cfg_attr(not(target_os = "linux"), allow(unused_variables))] route: Option<
+        &marduk_platform::steam::ProtonRoute,
+    >,
+) -> Command {
+    let mut command = Command::new(program);
+    command.args(&launcher.args);
+    #[cfg(target_os = "linux")]
+    if let Some(route) = route {
+        command.env("STEAM_COMPAT_CLIENT_INSTALL_PATH", &route.client_root);
+        command.env("STEAM_COMPAT_DATA_PATH", &route.compatdata);
+        command.env("STEAM_COMPAT_INSTALL_PATH", &route.game_root);
+        command.env("STEAM_COMPAT_APP_ID", route.app_id.to_string());
+        command.env("SteamAppId", route.app_id.to_string());
+        command.env("SteamGameId", route.app_id.to_string());
+    }
+    command
 }

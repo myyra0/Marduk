@@ -1558,6 +1558,8 @@ fn ue5_plug_plan_deploy_routes_project_root_title() {
             placed_files: &placed,
             pak_archives: &[],
             target_is_linux: false,
+            mod_library: None,
+            mod_order: &[],
         })
         .unwrap();
 
@@ -1658,6 +1660,8 @@ fn ue5_plug_plan_deploy_routes_direct_pak_title_across_data_and_game_root() {
             placed_files: &placed,
             pak_archives: &[],
             target_is_linux: false,
+            mod_library: None,
+            mod_order: &[],
         })
         .unwrap();
 
@@ -1729,6 +1733,8 @@ fn ue5_plug_warns_on_orphan_utoc_or_ucas_without_blocking() {
             placed_files: &placed,
             pak_archives: &[],
             target_is_linux: false,
+            mod_library: None,
+            mod_order: &[],
         })
         .unwrap();
 

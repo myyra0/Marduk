@@ -410,6 +410,8 @@ fn deploy_routes<'a>(
             placed_files: placed,
             pak_archives: &[],
             target_is_linux: false,
+            mod_library: None,
+            mod_order: &[],
         })
         .unwrap();
     let routes = plan
@@ -594,6 +596,8 @@ fn oblivion_remastered_plug_capabilities_import_and_deploy_routing() {
             placed_files: &placed,
             pak_archives: &[],
             target_is_linux: false,
+            mod_library: None,
+            mod_order: &[],
         })
         .unwrap();
     assert_eq!(plan_no_lo.file_writes.len(), 1);
@@ -618,6 +622,8 @@ fn oblivion_remastered_plug_capabilities_import_and_deploy_routing() {
             placed_files: &placed,
             pak_archives: &[],
             target_is_linux: false,
+            mod_library: None,
+            mod_order: &[],
         })
         .unwrap();
     assert_eq!(plan_with_lo.file_writes.len(), 1);
@@ -734,6 +740,8 @@ fn marvel_rivals_plug_capabilities_import_and_deploy_routing() {
             placed_files: &placed,
             pak_archives: &[],
             target_is_linux: false,
+            mod_library: None,
+            mod_order: &[],
         })
         .unwrap();
     let skipped: Vec<&str> = full_plan

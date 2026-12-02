@@ -1252,6 +1252,8 @@ fn bepinex_plug_plan_deploy_routes_loaders_lanes_tobey_and_thunderstore_namespac
         placed_files: &placed,
         pak_archives: &[],
         target_is_linux: false,
+        mod_library: None,
+        mod_order: &[],
     };
     let plan = plug.plan_deploy(&ctx).unwrap();
 
@@ -1404,6 +1406,8 @@ fn bepinex_plug_plan_deploy_routes_loaders_lanes_tobey_and_thunderstore_namespac
             placed_files: &edge_placed,
             pak_archives: &[],
             target_is_linux: false,
+            mod_library: None,
+            mod_order: &[],
         })
         .unwrap();
     let edge_routes: Vec<(&str, RootRole, &str)> = edge_plan

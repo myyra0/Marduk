@@ -202,17 +202,30 @@ impl Workspace {
         }
         // Re-prove the selected pair and refuse while a physical generation owns
         // the root or another catalog's marker claims it. A private route does
-        // not auto-Restore.
+        // not auto-Restore. A required loader consumes the deployed profile and
+        // proxies, so its own physical generation is the expected state.
         let binding = self.reopen(&selected)?;
         self.marker_owner(&binding)?;
+        let launcher = definition
+            .behaviour()
+            .launcher(&definition.socket_meta(), &selected.locator);
         let state = self
             .journal
             .root_state(&selected.data)
             .map_err(deploy_error)?;
-        if state.pending.is_some() || state.active.is_some() {
+        if state.pending.is_some() || (state.active.is_some() && launcher.is_none()) {
             return Err(WireError::new(Code::Busy));
         }
         let profile = self.current_profile()?;
+        // A required loader is not a fallback: without its generated profile
+        // and the loader itself, Play stays refused and the vanilla executable
+        // is never started in its place.
+        if let Some(launcher) = &launcher
+            && (launcher.requires.iter().any(|path| !path.is_file())
+                || crate::external_launch::me3_program(self.proof.me3_program.as_deref()).is_none())
+        {
+            return Err(WireError::new(Code::MissingPrerequisite));
+        }
         // Bind every winner's live library bytes now, so an approved in-game
         // edit is reviewed as it is and a later change is a stale plan.
         let (_, binding, _) =
@@ -221,7 +234,14 @@ impl Workspace {
         let target = self.launch_target(definition);
         let (kind, executable) =
             resolve_executable(&selected.locator, definition, &args.executable, target)?;
-        let (runtime, runtime_hash, route) = preview_route(self, &selected, definition, target)?;
+        let (runtime, runtime_hash, route) =
+            match preview_route(self, &selected, definition, target) {
+                Ok(route) => route,
+                Err(_) if launcher.is_some() => {
+                    return Err(WireError::new(Code::MissingPrerequisite));
+                }
+                Err(error) => return Err(error),
+            };
         let steam_route = match &route {
             #[cfg(target_os = "linux")]
             LaunchRoute::Proton(route) => Some(route.clone()),
@@ -339,11 +359,14 @@ impl Workspace {
         // preparing a view or spawning; nothing was attempted, so the record
         // stays retryable and discardable.
         self.marker_owner(&binding)?;
+        let launcher = definition
+            .behaviour()
+            .launcher(&definition.socket_meta(), &record.game_root);
         let state = self
             .journal
             .root_state(&record.data)
             .map_err(deploy_error)?;
-        if state.pending.is_some() || state.active.is_some() {
+        if state.pending.is_some() || (state.active.is_some() && launcher.is_none()) {
             return Err(WireError::new(Code::Busy));
         }
         // Re-verify the recorded route, not the current Steam mapping. A moved
@@ -754,12 +777,19 @@ impl Workspace {
             return Err(WireError::new(Code::StalePlan));
         }
         let loadorder = self.catalog.read_loadorder(profile.get()).ok();
+        let mod_order: Vec<u64> = named
+            .snapshot
+            .members
+            .iter()
+            .map(|member| member.mod_id.get())
+            .collect();
         let behaviour_plan = crate::re_engine::plan_behaviour_for_resolved(
             &self.app_data,
             selected,
             title,
             &resolved,
             loadorder.as_deref(),
+            &mod_order,
             true,
         )?;
         let transformed = crate::re_engine::apply_overrides_and_stage_transforms(
@@ -1065,14 +1095,35 @@ fn apply_route(
 fn spawn_route(
     workspace: &Workspace,
     route: &LaunchRoute,
-    _record: &PrivateViewRecord,
+    record: &PrivateViewRecord,
     plan: &view::ViewPlan,
 ) -> Result<(u32, u32), WireError> {
+    if let Some(launcher) = record_launcher(workspace, record) {
+        let program = crate::external_launch::me3_program(workspace.proof.me3_program.as_deref())
+            .ok_or_else(|| WireError::new(Code::MissingPrerequisite))?;
+        let command = crate::external_launch::me3_launch_command(
+            &program,
+            &launcher,
+            record.steam_route.as_ref(),
+        );
+        return view::spawn(command).map_err(view_error);
+    }
     let command = match route {
         LaunchRoute::Native => view::command(&workspace.view_wrapper, plan),
         LaunchRoute::Proton(route) => view::proton_command(plan, route),
     };
     view::spawn(command).map_err(view_error)
+}
+
+#[cfg(any(target_os = "linux", windows))]
+fn record_launcher(
+    workspace: &Workspace,
+    record: &PrivateViewRecord,
+) -> Option<marduk_games::behaviour::LauncherPlan> {
+    let title = workspace.game(&record.game_key).ok()?;
+    title
+        .behaviour()
+        .launcher(&title.socket_meta(), &record.game_root)
 }
 
 #[cfg(windows)]
@@ -1082,6 +1133,14 @@ fn spawn_route(
     record: &PrivateViewRecord,
     plan: &view::ViewPlan,
 ) -> Result<(u32, u32), WireError> {
+    if let Some(launcher) = record_launcher(workspace, record) {
+        let program = crate::external_launch::me3_program(workspace.proof.me3_program.as_deref())
+            .ok_or_else(|| WireError::new(Code::MissingPrerequisite))?;
+        let mut command = crate::external_launch::me3_launch_command(&program, &launcher, None);
+        let child = command.spawn().map_err(|_| WireError::new(Code::Io))?;
+        let pid = child.id();
+        return Ok((pid, pid));
+    }
     let directory = record
         .runtime
         .clone()

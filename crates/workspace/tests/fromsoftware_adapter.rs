@@ -120,15 +120,11 @@ fn elden_ring_deploys_structured_paths_and_restores_after_reopen() {
         json!({ "atRevision": profile["revision"], "mode": "linux_hardlink", "settings": "assets_only" }),
     );
     assert_eq!(preview["blockers"], json!([]));
-    let files = preview["files"].as_array().unwrap();
-    assert_eq!(files.len(), MOD.len());
-    for (index, (path, _)) in MOD.iter().enumerate() {
-        let file = files
-            .iter()
-            .find(|file| file["target"] == json!({ "role": "data", "path": path }))
-            .unwrap_or_else(|| panic!("missing structured target {path}: {files:?}"));
-        assert_eq!(file["needsBackup"], index == 0, "{path}");
-    }
+    assert_eq!(
+        preview["files"],
+        json!([]),
+        "me3 serves the library directly"
+    );
 
     let applied = ok(
         &mut workspace,
@@ -138,6 +134,10 @@ fn elden_ring_deploys_structured_paths_and_restores_after_reopen() {
     assert_eq!(applied["kind"], "deploy");
     assert_eq!(applied["phase"], "completed");
     assert!(root.join(DEPLOYMENT_MARKER).is_file());
+    let mod_id = imported["members"].as_array().unwrap().last().unwrap()["modId"]
+        .as_str()
+        .unwrap();
+    let library = app.join("mods").join(mod_id);
 
     drop(workspace);
     let mut workspace = Workspace::open(&app).unwrap();
@@ -145,10 +145,26 @@ fn elden_ring_deploys_structured_paths_and_restores_after_reopen() {
     assert!(applied["generationId"].is_string());
     assert_eq!(reopened["activeGenerationId"], applied["generationId"]);
     for (path, bytes) in MOD {
-        assert_eq!(fs::read(root.join(path)).unwrap(), bytes, "{path}");
-        assert!(!root.join("Game").join(path).exists(), "{path} under Game/");
+        let relative = path.strip_prefix("mod/").unwrap_or(path);
+        assert_eq!(fs::read(library.join(relative)).unwrap(), bytes, "{path}");
+        assert!(
+            !root.join(relative).exists(),
+            "{path} staged at install root"
+        );
+        if relative != "regulation.bin" {
+            assert!(
+                !root.join("Game").join(relative).exists(),
+                "{path} under Game/"
+            );
+        }
     }
     assert_eq!(fs::read(root.join("Game/regulation.bin")).unwrap(), vanilla);
+    let profile = fs::read(root.join("Game/marduk.me3")).unwrap();
+    let profile = String::from_utf8(profile).unwrap();
+    assert!(
+        profile.contains(&library.display().to_string()),
+        "{profile}"
+    );
 
     let restore = ok(
         &mut workspace,
@@ -160,6 +176,7 @@ fn elden_ring_deploys_structured_paths_and_restores_after_reopen() {
     assert!(ok(&mut workspace, "status", json!({}))["activeGenerationId"].is_null());
     assert_eq!(fs::read(root.join(MOD[0].0)).unwrap(), original);
     assert!(!root.join(MOD[1].0).exists());
+    assert!(!root.join("Game/marduk.me3").exists());
     assert_eq!(fs::read(root.join("Game/regulation.bin")).unwrap(), vanilla);
     assert_eq!(fs::read(root.join(ER_EXE)).unwrap(), EXE_BYTES);
     assert!(!root.join(DEPLOYMENT_MARKER).exists());
@@ -333,7 +350,7 @@ fn dark_souls_play_uses_the_exact_nested_vanilla_executable() {
 }
 
 #[test]
-fn elden_ring_and_nightreign_offer_no_play_even_with_a_steam_runtime() {
+fn elden_ring_and_nightreign_refuse_play_without_me3() {
     for (key, app, exe) in [(ER, ER_APP, ER_EXE), ("nightreign", 2622380, NR_EXE)] {
         let temp = tempfile::tempdir().unwrap();
         let client = temp.path().join("Steam");
@@ -344,7 +361,10 @@ fn elden_ring_and_nightreign_offer_no_play_even_with_a_steam_runtime() {
         proton_fixture(&mut workspace, &client, temp.path(), app);
         assert_eq!(
             status["modes"],
-            json!({ "physical": "linux_hardlink" }),
+            json!({
+                "physical": "linux_hardlink",
+                "managed": "linux_private_view",
+            }),
             "{key}"
         );
         expect_code(

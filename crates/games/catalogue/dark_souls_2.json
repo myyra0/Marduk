@@ -1,0 +1,8 @@
+{
+  "name": "Dark Souls II",
+  "id": "dark_souls_2",
+  "behaviour": "fromsoftware_loose",
+  "folder": "Dark Souls II",
+  "exe": "Game/DarkSoulsII.exe",
+  "steam": 236430
+}

@@ -83,6 +83,8 @@ pub(crate) struct ProofHooks {
     pub(crate) config_after_restore_exchange: Option<fn() -> std::io::Result<()>>,
     /// Proof-lane overrides assigning a non-`Data` root role to staged files.
     pub(crate) target_root_overrides: BTreeMap<(u64, String), RootRole>,
+    /// The me3 CLI the proof lane spawns instead of the host search.
+    pub(crate) me3_program: Option<PathBuf>,
 }
 
 impl Default for ProofHooks {
@@ -110,6 +112,7 @@ impl Default for ProofHooks {
             config_before_ack: None,
             config_after_restore_exchange: None,
             target_root_overrides: BTreeMap::new(),
+            me3_program: None,
         }
     }
 }
@@ -213,6 +216,12 @@ impl Proof<'_> {
     /// lane calls this; a real client resolves them from its registration.
     pub fn set_settings_roles(&mut self, roles: Vec<(String, PathBuf)>) {
         self.workspace.proof.settings_roles = Some(roles);
+    }
+
+    /// Supply the me3 CLI for a synthetic launch. Only the proof lane calls
+    /// this; a real client searches `~/.local/bin` and `PATH`.
+    pub fn set_me3_program(&mut self, program: PathBuf) {
+        self.workspace.proof.me3_program = Some(program);
     }
 
     /// Supply verified settings directories for one synthetic registration.

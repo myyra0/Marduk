@@ -361,6 +361,8 @@ fn classic_oblivion_fallout3_falloutnv_and_script_extender_routing_match_parity(
         .plan_deploy(&DeployContext {
             placed_files: &sse_files,
             target_is_linux: true,
+            mod_library: None,
+            mod_order: &[],
             ..DeployContext::new(sse.socket_meta())
         })
         .unwrap();
@@ -445,6 +447,8 @@ fn layout_recognizes_expanded_known_data_dirs_and_ignores_conflict_clutter() {
             placed_files: &placed,
             pak_archives: &[],
             target_is_linux: false,
+            mod_library: None,
+            mod_order: &[],
         })
         .unwrap();
     // Fallout76Custom.ini is NOT skipped for Skyrim SE, only the 5 shared clutter patterns.
@@ -474,6 +478,8 @@ fn layout_recognizes_expanded_known_data_dirs_and_ignores_conflict_clutter() {
             placed_files: &placed,
             pak_archives: &[],
             target_is_linux: false,
+            mod_library: None,
+            mod_order: &[],
         })
         .unwrap();
     let skipped_fo76: Vec<&str> = fo76_plan

@@ -6,11 +6,13 @@
 //! the filesystem or spawning OS processes.
 
 use std::collections::HashSet;
+use std::path::{Path, PathBuf};
 
 use marduk_core::targets::{RelativePath, RootRole};
 
 use crate::features::{
     bethesda::{self, OrderSource, PluginText},
+    fromsoftware,
     layout::{self, LayoutError, LayoutMapping, MappedFile},
     openmw, re_engine, unity_bepinex, unreal,
 };
@@ -137,6 +139,11 @@ pub struct DeployContext<'a> {
     pub placed_files: &'a [DeployInputFile<'a>],
     pub pak_archives: &'a [PakHeaderInput<'a>],
     pub target_is_linux: bool,
+    /// The immutable mod library root (`<app-data>/mods`); a behaviour that
+    /// references stable library paths instead of copying files needs it.
+    pub mod_library: Option<&'a Path>,
+    /// Enabled mod ids in profile order, lowest priority first.
+    pub mod_order: &'a [u64],
 }
 
 impl<'a> DeployContext<'a> {
@@ -148,8 +155,21 @@ impl<'a> DeployContext<'a> {
             placed_files: &[],
             pak_archives: &[],
             target_is_linux: false,
+            mod_library: None,
+            mod_order: &[],
         }
     }
+}
+
+/// A program the title needs instead of a plain in-root executable. The
+/// workspace resolves the program and spawns it with these arguments; the
+/// behaviour never starts a process.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LauncherPlan {
+    pub program: &'static str,
+    pub args: Vec<String>,
+    /// Files that must already exist before the launch is offered.
+    pub requires: Vec<PathBuf>,
 }
 
 pub trait GameBehaviour: Sync {
@@ -195,6 +215,12 @@ pub trait GameBehaviour: Sync {
 
     fn launch_args(&self, _socket: &SocketMeta<'_>, _game_root: &str) -> Vec<String> {
         Vec::new()
+    }
+
+    /// A required loader program instead of a plain vanilla executable. `None`
+    /// keeps the ordinary in-root launch or a title with no launch lane.
+    fn launcher(&self, _socket: &SocketMeta<'_>, _install_root: &Path) -> Option<LauncherPlan> {
+        None
     }
 }
 
@@ -842,6 +868,50 @@ impl GameBehaviour for VoicesOfTheVoidBehaviour {
     }
 }
 
+struct FromSoftwareBehaviour {
+    me3: bool,
+}
+
+impl GameBehaviour for FromSoftwareBehaviour {
+    fn tag(&self) -> &'static str {
+        if self.me3 {
+            "fromsoftware_me3"
+        } else {
+            "fromsoftware_loose"
+        }
+    }
+
+    fn capabilities(
+        &self,
+        socket: &SocketMeta<'_>,
+        interner: &mut dyn FnMut(&str) -> &'static str,
+    ) -> BehaviourCapabilities {
+        base_capabilities(socket, "install", interner)
+    }
+
+    fn plan_import(
+        &self,
+        socket: &SocketMeta<'_>,
+        entries: &[RelativePath],
+        data_root_override: Option<&str>,
+    ) -> Result<ImportOutcome, LayoutError> {
+        fromsoftware::plan_import_fromsoftware(socket, entries, data_root_override)
+    }
+
+    fn plan_deploy(
+        &self,
+        ctx: &DeployContext<'_>,
+    ) -> Result<BehaviourDeployPlan, BehaviourBlocker> {
+        fromsoftware::plan_deploy_fromsoftware(ctx, self.me3)
+    }
+
+    fn launcher(&self, socket: &SocketMeta<'_>, install_root: &Path) -> Option<LauncherPlan> {
+        self.me3
+            .then(|| fromsoftware::me3_launcher(socket.id, install_root))
+            .flatten()
+    }
+}
+
 struct FamilyAdapterBehaviour {
     tag: &'static str,
     default_data_root: &'static str,
@@ -893,16 +963,8 @@ static UE5: Ue5Behaviour = Ue5Behaviour;
 static OBLIVION_REMASTERED: OblivionRemasteredBehaviour = OblivionRemasteredBehaviour;
 static MARVEL_RIVALS: MarvelRivalsBehaviour = MarvelRivalsBehaviour;
 static VOICES_OF_THE_VOID: VoicesOfTheVoidBehaviour = VoicesOfTheVoidBehaviour;
-static FROMSOFTWARE_ME3: FamilyAdapterBehaviour = FamilyAdapterBehaviour {
-    tag: "fromsoftware_me3",
-    default_data_root: "install",
-    in_root_launch: false,
-};
-static FROMSOFTWARE_LOOSE: FamilyAdapterBehaviour = FamilyAdapterBehaviour {
-    tag: "fromsoftware_loose",
-    default_data_root: "install",
-    in_root_launch: true,
-};
+static FROMSOFTWARE_ME3: FromSoftwareBehaviour = FromSoftwareBehaviour { me3: true };
+static FROMSOFTWARE_LOOSE: FromSoftwareBehaviour = FromSoftwareBehaviour { me3: false };
 static LARIAN_BG3: FamilyAdapterBehaviour = FamilyAdapterBehaviour {
     tag: "larian_bg3",
     default_data_root: "install",

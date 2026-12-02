@@ -1,0 +1,8 @@
+{
+  "name": "Dark Souls II: Scholar of the First Sin",
+  "id": "dark_souls_2_sotfs",
+  "behaviour": "fromsoftware_loose",
+  "folder": "Dark Souls II Scholar of the First Sin",
+  "exe": "Game/DarkSoulsII.exe",
+  "steam": 335300
+}

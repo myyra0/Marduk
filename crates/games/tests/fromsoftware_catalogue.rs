@@ -41,7 +41,7 @@ const CASES: &[Case] = &[
         steam: 1245620,
         marker: "Game/eldenring.exe",
         wrong_marker: "Game/nightreign.exe",
-        launch: LaunchCapability::None,
+        launch: LaunchCapability::InRoot("Game/eldenring.exe"),
     },
     Case {
         key: "nightreign",
@@ -49,7 +49,7 @@ const CASES: &[Case] = &[
         steam: 2622380,
         marker: "Game/nightreign.exe",
         wrong_marker: "Game/eldenring.exe",
-        launch: LaunchCapability::None,
+        launch: LaunchCapability::InRoot("Game/nightreign.exe"),
     },
 ];
 

@@ -150,7 +150,7 @@ fn behaviours_expand_to_the_frozen_capability_matrix() {
         (
             "fromsoftware_me3",
             "files",
-            "none",
+            "in_root",
             Plugin::None,
             false,
             Archive::None,

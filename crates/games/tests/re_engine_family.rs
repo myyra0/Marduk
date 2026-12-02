@@ -354,6 +354,8 @@ fn invalidation_plan_deploy_remaps_rt_converts_tex_and_emits_pak_patches() {
         placed_files: &placed,
         pak_archives: &paks,
         target_is_linux: false,
+        mod_library: None,
+        mod_order: &[],
     };
     let rt_plan = plug.plan_deploy(&rt_ctx).unwrap();
     assert_eq!(
@@ -429,6 +431,8 @@ fn invalidation_plan_deploy_remaps_rt_converts_tex_and_emits_pak_patches() {
         placed_files: &placed,
         pak_archives: &paks,
         target_is_linux: false,
+        mod_library: None,
+        mod_order: &[],
     };
     let village_plan = plug.plan_deploy(&village_ctx).unwrap();
     assert!(village_plan.transforms.is_empty());
@@ -484,6 +488,8 @@ fn loose_plan_deploy_routes_dinput8_to_game_root_and_rejects_post_route_collisio
         ],
         pak_archives: &[],
         target_is_linux: false,
+        mod_library: None,
+        mod_order: &[],
     };
     let plan = plug.plan_deploy(&ctx).unwrap();
     assert_eq!(

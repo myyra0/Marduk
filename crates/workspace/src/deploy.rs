@@ -375,12 +375,19 @@ impl Workspace {
             return Err(WireError::new(Code::StalePlan));
         }
         let loadorder = self.catalog.read_loadorder(profile.get()).ok();
+        let mod_order: Vec<u64> = named
+            .snapshot
+            .members
+            .iter()
+            .map(|member| member.mod_id.get())
+            .collect();
         let behaviour_plan = crate::re_engine::plan_behaviour_for_resolved(
             &self.app_data,
             &selected,
             game,
             &resolved,
             loadorder.as_deref(),
+            &mod_order,
             true,
         )?;
         let _ = &behaviour_plan.warnings;
@@ -664,24 +671,29 @@ impl Workspace {
         marduk_core::deployment::preflight_deployment(&mut self.journal, &mut port, plan)
             .map_err(deploy_error)?;
         let loadorder = self.catalog.read_loadorder(stored.profile.get()).ok();
-        let behaviour_plan = crate::re_engine::plan_behaviour_for_targets(
+        let named = self
+            .catalog
+            .named_profile(stored.profile)
+            .map_err(import_error)?;
+        let mod_order: Vec<u64> = named
+            .snapshot
+            .members
+            .iter()
+            .map(|member| member.mod_id.get())
+            .collect();
+        // Recompute the behaviour plan from the reviewed profile's live
+        // resolution so generated files (a `.me3` profile, a dummy BSA) are
+        // regenerated even though the plan records no placement for inputs the
+        // behaviour itself suppresses.
+        let (_, _, resolved) = self.resolve_profile_files(stored.profile)?;
+        let behaviour_plan = crate::re_engine::plan_behaviour_for_resolved(
             &self.app_data,
             selected,
             game,
+            &resolved,
             loadorder.as_deref(),
-            stored.intents.iter().filter_map(|intent| {
-                let source = intent.source()?;
-                matches!(
-                    intent.target.target.root,
-                    RootRole::Data | RootRole::GameRoot
-                )
-                .then_some((
-                    source.mod_id.get(),
-                    &source.path,
-                    &intent.target.target.relative,
-                    None,
-                ))
-            }),
+            &mod_order,
+            false,
         )?;
         crate::re_engine::verify_binary_patches_ready(
             &selected.locator,

@@ -483,6 +483,7 @@ pub(crate) fn plan_behaviour_for_targets<'a>(
     selected: &SelectedInstallation,
     title: &Title,
     loadorder_txt: Option<&[u8]>,
+    mod_order: &[u64],
     targets: impl Iterator<Item = (u64, &'a RelativePath, &'a RelativePath, Option<Vec<u8>>)>,
 ) -> Result<BehaviourDeployPlan, WireError> {
     let appmanifest = read_appmanifest_acf(selected, title);
@@ -529,6 +530,7 @@ pub(crate) fn plan_behaviour_for_targets<'a>(
             header_and_table: &pak.header_and_table,
         })
         .collect();
+    let mod_library = app_data.join("mods");
     let ctx = DeployContext {
         socket: title.socket_meta(),
         appmanifest_acf: appmanifest.as_deref(),
@@ -536,6 +538,8 @@ pub(crate) fn plan_behaviour_for_targets<'a>(
         placed_files: &refs,
         pak_archives: &pak_refs,
         target_is_linux: cfg!(target_os = "linux"),
+        mod_library: Some(&mod_library),
+        mod_order,
     };
     crate::optional_actions::plan_deploy(title.behaviour(), &ctx)
 }
@@ -546,6 +550,7 @@ pub(crate) fn plan_behaviour_for_resolved(
     title: &Title,
     resolved: &ResolvedFiles,
     loadorder_txt: Option<&[u8]>,
+    mod_order: &[u64],
     read_transform_bytes: bool,
 ) -> Result<BehaviourDeployPlan, WireError> {
     let mut items = Vec::new();
@@ -578,7 +583,14 @@ pub(crate) fn plan_behaviour_for_resolved(
             bytes,
         ));
     }
-    plan_behaviour_for_targets(app_data, selected, title, loadorder_txt, items.into_iter())
+    plan_behaviour_for_targets(
+        app_data,
+        selected,
+        title,
+        loadorder_txt,
+        mod_order,
+        items.into_iter(),
+    )
 }
 
 /// Apply `skipped_targets`, `route_overrides` to `resolved`, merge colliding
