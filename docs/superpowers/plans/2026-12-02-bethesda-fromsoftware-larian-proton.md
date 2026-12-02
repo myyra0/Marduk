@@ -73,11 +73,11 @@
 - Modify: `crates/storage/src/` & `crates/workspace/src/{launch,deploy,tools,wire,lib}.rs` (implement `"tool"` role in `launch_preview`/`launch_apply` running arbitrary/bundled executables inside `linux_view` + `proton_command` using the game's Steam Proton prefix & `WINEDLLOVERRIDES` on Linux, or USVFS on Windows; inspect BG3 `.pak` `meta.lsx` during deploy/launch to emit `modsettings.lsx` and deploy `.pak`s to `Mods/` cleanly; persist per-installation custom tools + auto-discover bundled tools `skse64_loader.exe`/`sfse_loader.exe`/`obse64_loader.exe`/`run_bepinex.sh`)
 - Test: `crates/workspace/tests/larian_parity.rs` & `crates/workspace/tests/proton_tools.rs`
 
-- [ ] **Step 1: Write failing tests for BG3 end-to-end deploy/launch (`Mods/*.pak`, `Data/`, `bin/`, `modsettings.lsx`, `DWrite`) AND running a Windows `.exe` tool through the game's Proton prefix (`tool_launch` / `launch_preview` `"tool"` + custom tools list + Wine `Z:\` arg conversion)**
-- [ ] **Step 2: Run RED tests -> FAIL**
-- [ ] **Step 3: Implement BG3 UserData routing + Proton tool execution + custom/bundled tool management**
-- [ ] **Step 4: Run GREEN (`TMPDIR=/dev/shm cargo test -p marduk-platform -p marduk-storage -p marduk-workspace --locked && cargo fmt --all -- --check`)**
-- [ ] **Step 5: Commit (`feat(workspace): wire BG3 UserData deploy and Proton prefix tool execution`)**
+- [x] **Step 1: Write failing tests for BG3 end-to-end deploy/launch (`Mods/*.pak`, `Data/`, `bin/`, `modsettings.lsx`, `DWrite`) AND running a Windows `.exe` tool through the game's Proton prefix (`tool_launch` / `launch_preview` `"tool"` + custom tools list + Wine `Z:\` arg conversion)**
+- [x] **Step 2: Run RED tests -> FAIL**
+- [x] **Step 3: Implement BG3 UserData routing + Proton tool execution + custom/bundled tool management**
+- [x] **Step 4: Run GREEN (`TMPDIR=/dev/shm cargo test -p marduk-platform -p marduk-storage -p marduk-workspace --locked && cargo fmt --all -- --check`)**
+- [x] **Step 5: Commit (`feat(workspace): wire BG3 UserData deploy and Proton prefix tool execution`)**
 
 ---
 
