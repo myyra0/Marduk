@@ -6,6 +6,7 @@
 
 mod game_archives;
 pub mod installers;
+mod lspk;
 mod names;
 mod sevenz;
 mod tar;
@@ -17,6 +18,7 @@ pub use game_archives::{
     ArchiveLimits, GameArchiveEntry, GameArchiveError, GameArchiveFormat, GameArchiveIndex,
     index_game_archive,
 };
+pub use lspk::{LspkError, LspkMetadata, LspkModule, read_lspk_metadata};
 pub use marduk_core::import::{ArchiveError, LimitKind};
 
 use marduk_core::import::LimitKind as Limit;

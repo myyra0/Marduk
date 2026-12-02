@@ -78,6 +78,7 @@ const BUILT_IN_KEYS: &[&str] = &[
     "X4__Foundations",
     "ac",
     "armored_core_6",
+    "baldursgate3",
     "control",
     "daggerfall_unity",
     "dark_souls_2",

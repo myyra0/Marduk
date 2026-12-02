@@ -39,7 +39,7 @@ fn bundled_catalogue_has_exactly_one_document_per_registered_id() {
         }
         assert!(files.insert(id.to_owned()));
     }
-    assert_eq!(files.len(), 149);
+    assert_eq!(files.len(), 150);
     assert_eq!(
         files,
         registered_titles()

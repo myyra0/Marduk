@@ -13,7 +13,7 @@ fn games_returns_the_builtin_capability_catalog_without_an_installation() {
     let mut fixture = Fixture::new();
     let result = expect_ok(fixture.send("games", json!({})));
     let typed: Vec<GameCapabilities> = serde_json::from_value(result.clone()).unwrap();
-    assert_eq!(typed.len(), 149);
+    assert_eq!(typed.len(), 150);
     assert_eq!(serde_json::to_value(typed).unwrap(), result);
     assert!(
         result

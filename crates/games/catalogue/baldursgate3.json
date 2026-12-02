@@ -1,0 +1,9 @@
+{
+  "name": "Baldur's Gate 3",
+  "id": "baldursgate3",
+  "behaviour": "larian_bg3",
+  "folder": "Baldur's Gate 3",
+  "exe": "bin/bg3.exe",
+  "alt_exes": ["bin/bg3_dx11.exe"],
+  "steam": 1086940
+}

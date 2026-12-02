@@ -12,7 +12,7 @@ use marduk_core::targets::{RelativePath, RootRole};
 
 use crate::features::{
     bethesda::{self, OrderSource, PluginText},
-    fromsoftware,
+    fromsoftware, larian,
     layout::{self, LayoutError, LayoutMapping, MappedFile},
     openmw, re_engine, unity_bepinex, unreal,
 };
@@ -912,15 +912,13 @@ impl GameBehaviour for FromSoftwareBehaviour {
     }
 }
 
-struct FamilyAdapterBehaviour {
-    tag: &'static str,
-    default_data_root: &'static str,
-    in_root_launch: bool,
-}
+const LARIAN_DLL_OVERRIDES: &[(&str, &str)] = &[("DWrite", "native,builtin")];
 
-impl GameBehaviour for FamilyAdapterBehaviour {
+struct LarianBehaviour;
+
+impl GameBehaviour for LarianBehaviour {
     fn tag(&self) -> &'static str {
-        self.tag
+        "larian_bg3"
     }
 
     fn capabilities(
@@ -928,20 +926,20 @@ impl GameBehaviour for FamilyAdapterBehaviour {
         socket: &SocketMeta<'_>,
         interner: &mut dyn FnMut(&str) -> &'static str,
     ) -> BehaviourCapabilities {
-        let mut caps = base_capabilities(socket, self.default_data_root, interner);
-        if !self.in_root_launch {
-            caps.launch = LaunchCapability::None;
+        BehaviourCapabilities {
+            wine_dll_overrides: LARIAN_DLL_OVERRIDES,
+            ..base_capabilities(socket, "install", interner)
         }
-        caps
     }
 
     fn plan_import(
         &self,
-        socket: &SocketMeta<'_>,
+        _socket: &SocketMeta<'_>,
         entries: &[RelativePath],
-        data_root_override: Option<&str>,
+        _data_root_override: Option<&str>,
     ) -> Result<ImportOutcome, LayoutError> {
-        import_via_layout(entries, socket, data_root_override, self.default_data_root)
+        larian::plan_import_larian(&larian::BALDURS_GATE_3, entries)
+            .map_err(|_| LayoutError::InvalidPath)
     }
 }
 
@@ -965,11 +963,7 @@ static MARVEL_RIVALS: MarvelRivalsBehaviour = MarvelRivalsBehaviour;
 static VOICES_OF_THE_VOID: VoicesOfTheVoidBehaviour = VoicesOfTheVoidBehaviour;
 static FROMSOFTWARE_ME3: FromSoftwareBehaviour = FromSoftwareBehaviour { me3: true };
 static FROMSOFTWARE_LOOSE: FromSoftwareBehaviour = FromSoftwareBehaviour { me3: false };
-static LARIAN_BG3: FamilyAdapterBehaviour = FamilyAdapterBehaviour {
-    tag: "larian_bg3",
-    default_data_root: "install",
-    in_root_launch: true,
-};
+static LARIAN_BG3: LarianBehaviour = LarianBehaviour;
 
 static BEHAVIOURS: &[&'static dyn GameBehaviour] = &[
     &PLAIN_FILES,

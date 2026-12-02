@@ -2,6 +2,9 @@ use std::path::{Path, PathBuf};
 
 use marduk_core::targets::RelativePath;
 use marduk_games::features::larian::*;
+use marduk_games::features::layout::LayoutError;
+use marduk_games::title::{ArchiveCapability, DeployCapability, LaunchCapability};
+use marduk_games::titles::title;
 
 const A: &str = "20202020-0000-4000-8000-00000000000a";
 const B: &str = "20202020-0000-4000-8000-00000000000b";
@@ -947,4 +950,140 @@ fn publishing_a_dependent_module_uses_the_extender_boundary() {
         .map(|plan| plan.modules.get(1).map(|m| m.uuid.clone())),
         Ok(Some(A.into()))
     );
+}
+
+#[test]
+fn bg3_catalogue_socket_binds_steam_binary_and_larian_behaviour() {
+    let game = title("baldursgate3").expect("BG3 catalogue row");
+    assert_eq!(game.steam_app_id(), Some(1_086_940));
+    assert_eq!(game.behaviour().tag(), "larian_bg3");
+    assert_eq!(game.deploy(), DeployCapability::Files);
+    assert_eq!(game.launch(), LaunchCapability::InRoot("bin/bg3.exe"));
+    assert_eq!(game.archives(), ArchiveCapability::None);
+    let caps = game
+        .behaviour()
+        .capabilities(&game.socket_meta(), &mut |value| {
+            Box::leak(value.to_owned().into_boxed_str())
+        });
+    assert_eq!(caps.wine_dll_overrides, &[("DWrite", "native,builtin")]);
+    assert_eq!(caps.default_data_root, "install");
+}
+
+#[test]
+fn bg3_import_routes_user_paks_and_loose_data_to_distinct_roots() {
+    let game = title("baldursgate3").unwrap();
+    let entries = [
+        "Wrap/Mods/nested/Cool.PAK",
+        "Wrap/Generated/texture.dds",
+        "Wrap/Public/Test/asset.lsf",
+        "Wrap/Video/intro.bk2",
+        "Wrap/Cursors/pointer.dds",
+        "Wrap/README.txt",
+    ]
+    .map(|path| rel(path));
+    let outcome = game
+        .behaviour()
+        .plan_import(&game.socket_meta(), &entries, None)
+        .unwrap_or_else(|error| panic!("{error:?}"));
+    assert_eq!(outcome.mapping.as_str(), "family_layout");
+    assert_eq!(
+        outcome
+            .files
+            .iter()
+            .map(|file| file.target.as_str())
+            .collect::<Vec<_>>(),
+        [
+            "Mods/Cool.PAK",
+            "Data/Generated/texture.dds",
+            "Data/Public/Test/asset.lsf",
+            "Data/Video/intro.bk2",
+            "Data/Cursors/pointer.dds",
+        ]
+    );
+    assert_eq!(outcome.ignored, vec![5]);
+}
+
+#[test]
+fn bg3_import_refuses_collisions_unknown_layouts_and_profile_or_loader_bytes() {
+    let game = title("baldursgate3").unwrap();
+    for entries in [
+        &["a/One.pak", "b/ONE.PAK"][..],
+        &["Mods/Module/meta.lsx"][..],
+        &["PlayerProfiles/Public/modsettings.lsx"][..],
+        &["bin/DWrite.dll"][..],
+        &["Data/Stock.pak"][..],
+        &["Data/unknown.bin"][..],
+        &["Wrap/Mods/a.pak", "Mods/a.pak"][..],
+    ] {
+        let entries: Vec<_> = entries.iter().map(|path| rel(path)).collect();
+        assert_eq!(
+            game.behaviour()
+                .plan_import(&game.socket_meta(), &entries, None),
+            Err(LayoutError::InvalidPath),
+            "{entries:?}"
+        );
+    }
+}
+
+fn modsettings_xml(settings: &ModSettings) -> String {
+    serialize_modsettings(settings)
+}
+
+#[test]
+fn patch_six_xml_has_a_parallel_uuid_order_fixed_strings_and_no_publish_handle() {
+    let plan = order(
+        &baseline(P6),
+        &[placed(
+            "Mods/one.pak",
+            content(A, "One & Friends", &[]),
+            PakOrigin::Managed,
+        )],
+    )
+    .unwrap();
+    let xml = modsettings_xml(&plan);
+    assert!(xml.starts_with("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<save>\n"));
+    assert!(xml.contains("<version major=\"4\" minor=\"0\" revision=\"10\" build=\"100\"/>"));
+    assert!(xml.contains("<node id=\"ModOrder\">"));
+    assert!(xml.contains("<node id=\"Mods\">"));
+    assert!(xml.find("ModOrder").unwrap() < xml.find("<node id=\"Mods\">").unwrap());
+    assert_eq!(xml.matches("<node id=\"Module\">").count(), 2);
+    assert_eq!(xml.matches("type=\"FixedString\"").count(), 4);
+    assert_eq!(
+        xml.matches(&format!("value=\"{A}\" type=\"FixedString\""))
+            .count(),
+        2
+    );
+    assert!(xml.contains("value=\"One &amp; Friends\" type=\"LSString\""));
+    assert!(xml.contains("value=\"36028797018963968\" type=\"int64\""));
+    assert!(!xml.contains("PublishHandle"));
+    assert!(xml.ends_with("</save>\n"));
+}
+
+#[test]
+fn patch_seven_and_eight_xml_use_guid_rows_publish_handles_and_no_mod_order() {
+    for (variant, major, minor, revision, build, campaign) in [
+        (P7, 4, 7, 1, 200, "28ac9ce2-2aba-8cda-b3b5-6e922f71b6b8"),
+        (P8, 4, 8, 0, 10, "cb555efe-2d9e-131f-8195-a89329d218ea"),
+    ] {
+        let plan = order(
+            &baseline(variant),
+            &[placed(
+                "Mods/one.pak",
+                content(A, "One", &[]),
+                PakOrigin::Managed,
+            )],
+        )
+        .unwrap();
+        let xml = modsettings_xml(&plan);
+        assert!(xml.contains(&format!(
+            "<version major=\"{major}\" minor=\"{minor}\" revision=\"{revision}\" build=\"{build}\"/>"
+        )));
+        assert!(!xml.contains("ModOrder"));
+        assert!(!xml.contains("FixedString"));
+        assert_eq!(xml.matches("type=\"guid\"").count(), 2);
+        assert!(xml.contains(&format!("id=\"UUID\" type=\"guid\" value=\"{campaign}\"")));
+        assert!(xml.contains(&format!("id=\"UUID\" type=\"guid\" value=\"{A}\"")));
+        assert_eq!(xml.matches("type=\"uint64\" value=\"42\"").count(), 2);
+        assert!(xml.contains("id=\"PublishHandle\""));
+    }
 }

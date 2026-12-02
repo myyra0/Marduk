@@ -1,0 +1,405 @@
+//! Bounded Larian LSPK package inspection for v15, v16 and v18.
+//!
+//! The reader returns only the module identity and whether the package carries
+//! non-meta members. It never extracts members or joins a caller path.
+
+use std::io::{self, Cursor, Read, Seek, SeekFrom};
+
+use quick_xml::{Reader, XmlVersion, events::Event};
+
+use crate::ArchiveLimits;
+
+const MAGIC: &[u8; 4] = b"LSPK";
+const ZSTD_MAGIC: &[u8; 4] = b"\x28\xb5\x2f\xfd";
+const NAME_BYTES: usize = 256;
+const V15_ENTRY_BYTES: usize = 296;
+const V18_ENTRY_BYTES: usize = 272;
+/// Zstd frames declare a window that can otherwise request a large allocation.
+const MAX_ZSTD_WINDOW: u64 = 64 << 20;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LspkError {
+    NotLspk,
+    Truncated,
+    UnsupportedVersion { version: u32 },
+    LimitExceeded,
+    OutOfBounds,
+    UnsupportedCompression { method: u8 },
+    Corrupt,
+    InvalidMetadata,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LspkModule {
+    pub uuid: String,
+    pub name: String,
+    pub folder: String,
+    pub author: String,
+    pub version64: Option<i64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LspkMetadata {
+    pub version: u32,
+    pub module: Option<LspkModule>,
+    /// Any indexed member other than the selected `meta.lsx`.
+    pub has_asset_files: bool,
+}
+
+struct Entry {
+    name: String,
+    offset: u64,
+    stored: u64,
+    expanded: u64,
+    part: u32,
+    method: u8,
+}
+
+/// Inspect an LSPK package from its own bytes. A `.pak` suffix is never read.
+pub fn read_lspk_metadata(
+    mut input: impl Read + Seek,
+    limits: ArchiveLimits,
+) -> Result<LspkMetadata, LspkError> {
+    let len = input
+        .seek(SeekFrom::End(0))
+        .map_err(|_| LspkError::Truncated)?;
+    if len > limits.max_archive_bytes {
+        return Err(LspkError::LimitExceeded);
+    }
+    seek(&mut input, 0)?;
+    let mut magic = [0; 4];
+    read_exact(&mut input, &mut magic)?;
+    if &magic != MAGIC {
+        return Err(LspkError::NotLspk);
+    }
+    let version = u32::from_le_bytes(read_array(&mut input)?);
+    let header_len = match version {
+        15 => 24u64,
+        16 | 18 => 40u64,
+        version => return Err(LspkError::UnsupportedVersion { version }),
+    };
+    if len < header_len {
+        return Err(LspkError::Truncated);
+    }
+
+    let file_list_offset = u64::from_le_bytes(read_array(&mut input)?);
+    let file_list_size = u32::from_le_bytes(read_array(&mut input)?) as u64;
+    if version != 15 {
+        let mut rest = [0; 20];
+        read_exact(&mut input, &mut rest)?;
+    }
+    if file_list_offset < header_len
+        || file_list_offset > len
+        || file_list_size > len - file_list_offset
+        || file_list_size > limits.max_directory_bytes
+    {
+        return Err(LspkError::OutOfBounds);
+    }
+    if file_list_offset
+        .checked_add(8)
+        .filter(|&end| end <= len)
+        .is_none()
+    {
+        return Err(LspkError::Truncated);
+    }
+
+    seek(&mut input, file_list_offset)?;
+    let count = u32::from_le_bytes(read_array(&mut input)?) as usize;
+    let compressed_size = u32::from_le_bytes(read_array(&mut input)?) as u64;
+    if count > limits.max_entries || compressed_size > limits.max_directory_bytes {
+        return Err(LspkError::LimitExceeded);
+    }
+    if compressed_size > len - file_list_offset - 8 {
+        return Err(LspkError::OutOfBounds);
+    }
+
+    let entry_bytes = match version {
+        15 => V15_ENTRY_BYTES,
+        16 | 18 => V18_ENTRY_BYTES,
+        _ => unreachable!(),
+    };
+    let table_len = count
+        .checked_mul(entry_bytes)
+        .filter(|&len| len as u64 <= limits.max_directory_bytes)
+        .ok_or(LspkError::LimitExceeded)?;
+    let mut compressed = vec![0u8; compressed_size as usize];
+    read_exact(&mut input, &mut compressed)?;
+    let table = if table_len == 0 {
+        Vec::new()
+    } else {
+        decode_lz4(&compressed, table_len, limits.max_directory_bytes)?
+    };
+
+    let mut entries = Vec::with_capacity(count);
+    for row in table.chunks_exact(entry_bytes) {
+        entries.push(parse_entry(version, row)?);
+    }
+    let chosen = choose_meta(&entries);
+    let has_asset_files = entries
+        .iter()
+        .enumerate()
+        .any(|(index, _)| Some(index) != chosen);
+    let module = match chosen {
+        Some(index) => Some(read_module(&mut input, len, &entries[index], limits)?),
+        None => None,
+    };
+    Ok(LspkMetadata {
+        version,
+        module,
+        has_asset_files,
+    })
+}
+
+fn parse_entry(version: u32, row: &[u8]) -> Result<Entry, LspkError> {
+    let name = row[..NAME_BYTES]
+        .iter()
+        .position(|byte| *byte == 0)
+        .map_or(&row[..NAME_BYTES], |end| &row[..end]);
+    let name = String::from_utf8(name.to_vec()).map_err(|_| LspkError::Corrupt)?;
+    let name = name.replace('\\', "/").trim_start_matches('/').to_owned();
+    if name.is_empty() {
+        return Err(LspkError::Corrupt);
+    }
+    let (offset, stored, expanded, part, method) = if version == 15 {
+        (
+            u64::from_le_bytes(read_row(row, 256)?),
+            u64::from_le_bytes(read_row(row, 264)?),
+            u64::from_le_bytes(read_row(row, 272)?),
+            u32::from_le_bytes(read_row(row, 280)?),
+            u32::from_le_bytes(read_row(row, 284)?) as u8 & 0x0f,
+        )
+    } else {
+        let low = u32::from_le_bytes(read_row(row, 256)?) as u64;
+        let high = u16::from_le_bytes(read_row(row, 260)?) as u64;
+        (
+            low | (high << 32),
+            u32::from_le_bytes(read_row(row, 264)?) as u64,
+            u32::from_le_bytes(read_row(row, 268)?) as u64,
+            row[262] as u32,
+            row[263] & 0x0f,
+        )
+    };
+    Ok(Entry {
+        name,
+        offset,
+        stored,
+        expanded,
+        part,
+        method,
+    })
+}
+
+fn read_row<const N: usize>(row: &[u8], offset: usize) -> Result<[u8; N], LspkError> {
+    row.get(offset..offset + N)
+        .and_then(|bytes| bytes.try_into().ok())
+        .ok_or(LspkError::Corrupt)
+}
+
+fn choose_meta(entries: &[Entry]) -> Option<usize> {
+    let anchored = |entry: &Entry| {
+        let parts: Vec<&str> = entry
+            .name
+            .split('/')
+            .filter(|part| !part.is_empty())
+            .collect();
+        parts.len() == 3
+            && parts[0].eq_ignore_ascii_case("mods")
+            && parts[2].eq_ignore_ascii_case("meta.lsx")
+    };
+    let readable = |entry: &Entry| entry.part == 0;
+    entries
+        .iter()
+        .position(|entry| anchored(entry) && readable(entry))
+        .or_else(|| {
+            entries.iter().position(|entry| {
+                readable(entry) && entry.name.to_ascii_lowercase().ends_with("meta.lsx")
+            })
+        })
+}
+
+fn read_module(
+    input: &mut (impl Read + Seek),
+    len: u64,
+    entry: &Entry,
+    limits: ArchiveLimits,
+) -> Result<LspkModule, LspkError> {
+    entry
+        .offset
+        .checked_add(entry.stored)
+        .filter(|&end| end <= len)
+        .ok_or(LspkError::OutOfBounds)?;
+    if entry.expanded > limits.max_file_bytes || entry.stored > limits.max_file_bytes {
+        return Err(LspkError::LimitExceeded);
+    }
+    seek(input, entry.offset)?;
+    let mut packed = vec![0u8; entry.stored as usize];
+    read_exact(input, &mut packed)?;
+    let xml = decode_chunk(&packed, entry.method, entry.expanded, limits)?;
+    parse_module(&xml).ok_or(LspkError::InvalidMetadata)
+}
+
+fn decode_chunk(
+    packed: &[u8],
+    method: u8,
+    expanded: u64,
+    limits: ArchiveLimits,
+) -> Result<Vec<u8>, LspkError> {
+    let limit = limits.max_file_bytes;
+    let bytes = match method {
+        0 => packed.to_vec(),
+        1 => decode_zlib(packed, expanded)?,
+        2 | 3 if packed.len() >= 4 && &packed[..4] == ZSTD_MAGIC => decode_zstd(packed, expanded)?,
+        2 | 3 => decode_lz4(packed, expanded as usize, limit)?,
+        method => return Err(LspkError::UnsupportedCompression { method }),
+    };
+    if bytes.len() as u64 != expanded {
+        return Err(LspkError::Corrupt);
+    }
+    Ok(bytes)
+}
+
+fn decode_zlib(packed: &[u8], expanded: u64) -> Result<Vec<u8>, LspkError> {
+    let mut decoder = flate2::read::ZlibDecoder::new(packed);
+    let mut out = Vec::new();
+    decoder
+        .by_ref()
+        .take(expanded + 1)
+        .read_to_end(&mut out)
+        .map_err(|_| LspkError::Corrupt)?;
+    if out.len() as u64 != expanded {
+        return Err(LspkError::Corrupt);
+    }
+    Ok(out)
+}
+
+fn decode_zstd(packed: &[u8], expanded: u64) -> Result<Vec<u8>, LspkError> {
+    let mut decoder = ruzstd::decoding::StreamingDecoder::new_with_max_window_size(
+        Cursor::new(packed),
+        MAX_ZSTD_WINDOW,
+    )
+    .map_err(|_| LspkError::Corrupt)?;
+    let mut out = Vec::new();
+    decoder
+        .by_ref()
+        .take(expanded + 1)
+        .read_to_end(&mut out)
+        .map_err(|_| LspkError::Corrupt)?;
+    if out.len() as u64 != expanded {
+        return Err(LspkError::Corrupt);
+    }
+    Ok(out)
+}
+
+fn decode_lz4(packed: &[u8], expanded: usize, limit: u64) -> Result<Vec<u8>, LspkError> {
+    if expanded as u64 > limit {
+        return Err(LspkError::LimitExceeded);
+    }
+    let mut candidates = Vec::new();
+    if expanded > 0 {
+        for multiple in [1usize, 2, 4, 8, 16, 32] {
+            candidates.push(expanded.saturating_mul(multiple));
+        }
+    }
+    // Some paks store a wrong size hint; retry bounded powers of two.
+    let mut power = 64 * 1024usize;
+    while power <= limit.min(usize::MAX as u64) as usize {
+        candidates.push(power);
+        let Some(next) = power.checked_mul(2) else {
+            break;
+        };
+        power = next;
+    }
+    for size in candidates {
+        if size as u64 > limit {
+            continue;
+        }
+        if let Ok(bytes) = lz4::block::decompress(packed, Some(size as i32)) {
+            return Ok(bytes);
+        }
+    }
+    Err(LspkError::Corrupt)
+}
+
+fn parse_module(xml: &[u8]) -> Option<LspkModule> {
+    let mut reader = Reader::from_reader(xml);
+    reader.config_mut().check_end_names = true;
+    let mut inside = false;
+    let mut uuid = None;
+    let mut name = None;
+    let mut folder = None;
+    let mut author = None;
+    let mut version64 = None;
+    loop {
+        match reader.read_event().ok()? {
+            Event::Start(start) | Event::Empty(start) if start.local_name().as_ref() == "node" => {
+                let id = attribute(&start, "id")?;
+                inside = id == "ModuleInfo";
+            }
+            Event::Start(start) | Event::Empty(start)
+                if inside && start.local_name().as_ref() == "attribute" =>
+            {
+                let id = attribute(&start, "id")?;
+                let value = attribute(&start, "value")?;
+                match id.as_str() {
+                    "UUID" => uuid = Some(value),
+                    "Name" => name = Some(value),
+                    "Folder" => folder = Some(value),
+                    "Author" => author = Some(value),
+                    "Version64" => version64 = Some(value),
+                    "Version" if version64.is_none() => version64 = Some(value),
+                    _ => {}
+                }
+            }
+            Event::End(end) if inside && end.local_name().as_ref() == "node" => inside = false,
+            Event::Eof => break,
+            _ => {}
+        }
+    }
+    let uuid = uuid?;
+    if uuid.len() != 36 {
+        return None;
+    }
+    Some(LspkModule {
+        uuid,
+        name: name?,
+        folder: folder?,
+        author: author.unwrap_or_default(),
+        version64: version64.and_then(|value| value.parse().ok()),
+    })
+}
+
+fn attribute(start: &quick_xml::events::BytesStart<'_>, key: &str) -> Option<String> {
+    for attribute in start.attributes().with_checks(false) {
+        let attribute = attribute.ok()?;
+        if attribute.key.as_ref() != key {
+            continue;
+        }
+        return Some(
+            attribute
+                .normalized_value(XmlVersion::Implicit1_0)
+                .ok()?
+                .into_owned(),
+        );
+    }
+    None
+}
+
+fn seek(input: &mut impl Seek, offset: u64) -> Result<(), LspkError> {
+    input
+        .seek(SeekFrom::Start(offset))
+        .map(|_| ())
+        .map_err(|_| LspkError::Truncated)
+}
+
+fn read_exact(input: &mut impl Read, bytes: &mut [u8]) -> Result<(), LspkError> {
+    input.read_exact(bytes).map_err(|error| match error.kind() {
+        io::ErrorKind::UnexpectedEof => LspkError::Truncated,
+        _ => LspkError::Corrupt,
+    })
+}
+
+fn read_array<const N: usize>(input: &mut impl Read) -> Result<[u8; N], LspkError> {
+    let mut bytes = [0; N];
+    read_exact(input, &mut bytes)?;
+    Ok(bytes)
+}

@@ -796,6 +796,18 @@
     {
       "archive": "none",
       "availability": "not_evaluated",
+      "deploy": "files",
+      "displayName": "Baldur's Gate 3",
+      "key": "baldursgate3",
+      "launch": "in_root",
+      "plugin": "none",
+      "save": "none",
+      "settings": "none",
+      "source": "builtin"
+    },
+    {
+      "archive": "none",
+      "availability": "not_evaluated",
       "deploy": "none",
       "displayName": "Control Ultimate Edition",
       "key": "control",

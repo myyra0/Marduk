@@ -5,6 +5,9 @@ use std::path::{Path, PathBuf};
 
 use marduk_core::targets::RelativePath;
 
+use crate::behaviour::ImportOutcome;
+use crate::features::layout::{LayoutMapping, MappedFile};
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Store {
     Steam,
@@ -45,6 +48,19 @@ pub struct TitlePolicy {
     pub loose_dirs: &'static [&'static str],
     pub pak_versions: &'static [u32],
 }
+
+/// Package split for Baldur's Gate 3. Variant gating stays with the caller:
+/// the catalogue does not pin a store, runtime, patch or build on its own.
+pub const BALDURS_GATE_3: TitlePolicy = TitlePolicy {
+    variants: &[],
+    user_dir: "Larian Studios/Baldur's Gate 3",
+    mods_dir: "Mods",
+    data_dir: "Data",
+    profile_dir: "PlayerProfiles/Public",
+    save_dir: "Savegames/Story",
+    loose_dirs: &["Generated", "Public", "Video", "Mods", "Cursors"],
+    pak_versions: &[15, 16, 18],
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum UserAnchor<'a> {
@@ -420,6 +436,119 @@ pub fn classify_member(
         return Ok(MemberRole::LooseData);
     }
     Ok(MemberRole::Unsupported)
+}
+
+fn import_root(policy: &TitlePolicy, component: &str) -> bool {
+    same_ascii(component, policy.mods_dir)
+        || same_ascii(component, policy.data_dir)
+        || ["bin", "NativeMods", "PlayerProfiles"]
+            .iter()
+            .chain(policy.loose_dirs)
+            .any(|root| same_ascii(component, root))
+}
+
+/// Strip a single-column wrapper until a recognized BG3 root is exposed.
+fn strip_import_wrapper(policy: &TitlePolicy, entries: &[RelativePath]) -> Vec<String> {
+    let mut current: Vec<String> = entries
+        .iter()
+        .map(|entry| entry.as_str().to_owned())
+        .collect();
+    loop {
+        let Some(first) = current
+            .first()
+            .and_then(|entry| entry.split('/').next())
+            .filter(|component| !component.is_empty())
+        else {
+            break;
+        };
+        if import_root(policy, first)
+            || !current
+                .iter()
+                .all(|entry| entry.split('/').next() == Some(first))
+        {
+            break;
+        }
+        let mut stripped = Vec::with_capacity(current.len());
+        for entry in &current {
+            let Some((_, remainder)) = entry.split_once('/') else {
+                return current;
+            };
+            if remainder.is_empty() {
+                return current;
+            }
+            stripped.push(remainder.to_owned());
+        }
+        current = stripped;
+    }
+    current
+}
+
+/// Route an admitted package's members across the user `Mods` root and the
+/// game `Data` subtree. This is an import destination map only: `plan_install`
+/// still refuses a package whose combined effects span both roots.
+pub fn plan_import_larian(
+    policy: &TitlePolicy,
+    entries: &[RelativePath],
+) -> Result<ImportOutcome, Refusal> {
+    if entries.iter().any(|entry| {
+        entry
+            .as_str()
+            .eq_ignore_ascii_case("fomod/ModuleConfig.xml")
+    }) {
+        return Err(Refusal::UnsupportedLayout);
+    }
+    let spellings = strip_import_wrapper(policy, entries);
+    let mut files = Vec::new();
+    let mut claims: HashSet<String> = HashSet::new();
+    let mut ignored = Vec::new();
+    for (source, spelling) in spellings.iter().enumerate() {
+        let path = RelativePath::parse(spelling).map_err(|_| Refusal::UnsupportedLayout)?;
+        let role = classify_member(policy, None, &path)?;
+        let destination = match role {
+            MemberRole::Documentation => {
+                ignored.push(source);
+                continue;
+            }
+            MemberRole::Pak => {
+                let route = path.as_str();
+                if starts_with_path(route, policy.data_dir) {
+                    return Err(Refusal::UnsupportedLayout);
+                }
+                format!("{}/{}", policy.mods_dir, basename(route))
+            }
+            MemberRole::LooseData => {
+                let route = path.as_str();
+                if starts_with_path(route, policy.data_dir) {
+                    route.to_owned()
+                } else {
+                    format!("{}/{}", policy.data_dir, route)
+                }
+            }
+            MemberRole::ModSettings => return Err(Refusal::SharedModSettings),
+            MemberRole::ExtenderBootstrap | MemberRole::ExtenderConfig => {
+                return Err(Refusal::LoaderBoundary);
+            }
+            MemberRole::Unsupported => return Err(Refusal::UnsupportedLayout),
+        };
+        let destination =
+            RelativePath::parse(&destination).map_err(|_| Refusal::UnsupportedLayout)?;
+        if !claims.insert(destination.as_str().to_ascii_lowercase()) {
+            return Err(Refusal::AmbiguousDestination);
+        }
+        files.push(MappedFile {
+            source,
+            target: destination,
+        });
+    }
+    Ok(ImportOutcome {
+        mapping: if files.is_empty() {
+            LayoutMapping::None
+        } else {
+            LayoutMapping::FamilyLayout
+        },
+        files,
+        ignored,
+    })
 }
 
 pub fn plan_install(
@@ -847,4 +976,96 @@ pub fn check_extender(
         _ => return Err(Refusal::ExtenderNotReady),
     }
     Ok(())
+}
+
+fn xml_escape(value: &str) -> String {
+    value
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+}
+
+fn write_entry(out: &mut String, module: &Module, patch_six: bool) {
+    out.push_str("            <node id=\"ModuleShortDesc\">\n");
+    if patch_six {
+        out.push_str(&format!(
+            "              <attribute id=\"Folder\" value=\"{}\" type=\"LSString\"/>\n",
+            xml_escape(&module.folder)
+        ));
+        out.push_str(&format!(
+            "              <attribute id=\"MD5\" value=\"{}\" type=\"LSString\"/>\n",
+            xml_escape(&module.md5)
+        ));
+        out.push_str(&format!(
+            "              <attribute id=\"Name\" value=\"{}\" type=\"LSString\"/>\n",
+            xml_escape(&module.name)
+        ));
+        out.push_str(&format!(
+            "              <attribute id=\"UUID\" value=\"{}\" type=\"FixedString\"/>\n",
+            xml_escape(&module.uuid)
+        ));
+        out.push_str(&format!(
+            "              <attribute id=\"Version64\" value=\"{}\" type=\"int64\"/>\n",
+            module.version64
+        ));
+    } else {
+        out.push_str(&format!(
+            "              <attribute id=\"Folder\" type=\"LSString\" value=\"{}\"/>\n",
+            xml_escape(&module.folder)
+        ));
+        out.push_str(&format!(
+            "              <attribute id=\"MD5\" type=\"LSString\" value=\"{}\"/>\n",
+            xml_escape(&module.md5)
+        ));
+        out.push_str(&format!(
+            "              <attribute id=\"Name\" type=\"LSString\" value=\"{}\"/>\n",
+            xml_escape(&module.name)
+        ));
+        out.push_str(&format!(
+            "              <attribute id=\"PublishHandle\" type=\"uint64\" value=\"{}\"/>\n",
+            module.publish_handle.unwrap_or(0)
+        ));
+        out.push_str(&format!(
+            "              <attribute id=\"UUID\" type=\"guid\" value=\"{}\"/>\n",
+            xml_escape(&module.uuid)
+        ));
+        out.push_str(&format!(
+            "              <attribute id=\"Version64\" type=\"int64\" value=\"{}\"/>\n",
+            module.version64
+        ));
+    }
+    out.push_str("            </node>\n");
+}
+
+/// Serialize the profile LSX exactly as the selected patch expects: Patch 6
+/// carries a parallel `ModOrder` and omits `PublishHandle`; 7 and 8 emit only
+/// the ordered `Mods` rows.
+pub fn serialize_modsettings(settings: &ModSettings) -> String {
+    let patch_six = settings.uuid_type == UuidType::FixedString;
+    let [major, minor, revision, build] = settings.version;
+    let mut out = String::new();
+    out.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<save>\n");
+    out.push_str(&format!(
+        "  <version major=\"{major}\" minor=\"{minor}\" revision=\"{revision}\" build=\"{build}\"/>\n"
+    ));
+    out.push_str("  <region id=\"ModuleSettings\">\n    <node id=\"root\">\n      <children>\n");
+    if patch_six {
+        out.push_str("        <node id=\"ModOrder\">\n          <children>\n");
+        for uuid in settings.mod_order.as_deref().unwrap_or_default() {
+            out.push_str("            <node id=\"Module\">\n");
+            out.push_str(&format!(
+                "              <attribute id=\"UUID\" value=\"{}\" type=\"FixedString\"/>\n",
+                xml_escape(uuid)
+            ));
+            out.push_str("            </node>\n");
+        }
+        out.push_str("          </children>\n        </node>\n");
+    }
+    out.push_str("        <node id=\"Mods\">\n          <children>\n");
+    for module in &settings.modules {
+        write_entry(&mut out, module, patch_six);
+    }
+    out.push_str("          </children>\n        </node>\n      </children>\n    </node>\n  </region>\n</save>\n");
+    out
 }
