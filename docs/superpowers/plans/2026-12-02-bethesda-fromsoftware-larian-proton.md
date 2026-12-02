@@ -88,8 +88,8 @@
 - Modify: `app/src/transport/{client,wire.types}.ts`, `app/src/data/transportApi.ts`, `app/src/desktop/DetailPanel.tsx` (populate `data.tools` with discovered + custom installation tools, wire `runTool` to launch inside the game's Proton prefix / USVFS view, wire "Add executable..." picker, wire `re_pak_restore` action cleanly, update tests/fixtures)
 - Test: `app/src/**/*.test.ts*`
 
-- [ ] **Step 1: Write failing frontend/transport test for `ToolsPanel` listing and invoking `runTool` / custom tool addition**
-- [ ] **Step 2: Run RED (`cd app && npm test -- --run`)**
-- [ ] **Step 3: Wire Tauri commands, TS client, `transportApi.ts`, and `DetailPanel.tsx`**
-- [ ] **Step 4: Run GREEN (`cd app && npx tsc --noEmit && npm test -- --run`, `cargo check -p marduk-desktop --tests --locked` if Linux GTK deps allow, plus workspace Rust suite)**
-- [ ] **Step 5: Commit (`feat(app): wire Proton-aware tools panel and custom executable runner in UI`)**
+- [x] **Step 1: Write failing frontend/transport test for `ToolsPanel` listing and invoking `runTool` / custom tool addition**
+- [x] **Step 2: Run RED (`cd app && npm test -- --run`)**
+- [x] **Step 3: Wire Tauri commands, TS client, `transportApi.ts`, and `DetailPanel.tsx`**
+- [x] **Step 4: Run GREEN (`cd app && npx tsc --noEmit && npm test -- --run`, `cargo check -p marduk-desktop --tests --locked` if Linux GTK deps allow, plus workspace Rust suite)**
+- [x] **Step 5: Commit (`feat(app): wire Proton-aware tools panel and custom executable runner in UI`)**
