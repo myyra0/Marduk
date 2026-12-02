@@ -71,7 +71,11 @@ fn write_name(row: &mut [u8], name: &str) {
 
 fn build(version: u32, entries: &[Entry<'_>]) -> Vec<u8> {
     let header_len = if version == 15 { 24 } else { 40 };
-    let entry_size = if version == 15 { 296 } else { 272 };
+    let entry_size = if version == 15 || version == 16 {
+        296
+    } else {
+        272
+    };
 
     let payloads: Vec<Vec<u8>> = entries
         .iter()
@@ -83,7 +87,7 @@ fn build(version: u32, entries: &[Entry<'_>]) -> Vec<u8> {
         let row = &mut table[index * entry_size..(index + 1) * entry_size];
         write_name(row, entry.name);
         let size = payloads[index].len();
-        if version == 15 {
+        if version == 15 || version == 16 {
             row[256..264].copy_from_slice(&payload_offset.to_le_bytes());
             row[264..272].copy_from_slice(&(size as u64).to_le_bytes());
             row[272..280].copy_from_slice(&(entry.payload.len() as u64).to_le_bytes());

@@ -114,8 +114,8 @@ pub fn read_lspk_metadata(
     }
 
     let entry_bytes = match version {
-        15 => V15_ENTRY_BYTES,
-        16 | 18 => V18_ENTRY_BYTES,
+        15 | 16 => V15_ENTRY_BYTES,
+        18 => V18_ENTRY_BYTES,
         _ => unreachable!(),
     };
     let table_len = count
@@ -129,6 +129,9 @@ pub fn read_lspk_metadata(
     } else {
         decode_lz4(&compressed, table_len, limits.max_directory_bytes)?
     };
+    if table.len() != table_len {
+        return Err(LspkError::Corrupt);
+    }
 
     let mut entries = Vec::with_capacity(count);
     for row in table.chunks_exact(entry_bytes) {
@@ -160,7 +163,7 @@ fn parse_entry(version: u32, row: &[u8]) -> Result<Entry, LspkError> {
     if name.is_empty() {
         return Err(LspkError::Corrupt);
     }
-    let (offset, stored, expanded, part, method) = if version == 15 {
+    let (offset, stored, expanded, part, method) = if version == 15 || version == 16 {
         (
             u64::from_le_bytes(read_row(row, 256)?),
             u64::from_le_bytes(read_row(row, 264)?),
