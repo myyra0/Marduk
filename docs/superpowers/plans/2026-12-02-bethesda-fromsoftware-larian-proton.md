@@ -40,12 +40,12 @@
 - Modify: `crates/workspace/src/{launch,external_launch,re_engine,deploy}.rs` (wire `me3` CLI/payload discovery `~/.local/bin/me3` & Proton `me3 launch -g <game> -p <marduk.me3>` or clean `ExternalProgram`/`BehaviourLaunch` execution + `.me3` path generation beside `mods/`)
 - Test: `crates/games/tests/fromsoftware_family.rs` & `crates/workspace/tests/fromsoftware_parity.rs`
 
-- [ ] **Step 1: Write failing tests in `crates/games/tests/fromsoftware_family.rs` (append) and `crates/workspace/tests/fromsoftware_parity.rs`**
+- [x] **Step 1: Write failing tests in `crates/games/tests/fromsoftware_family.rs` (append) and `crates/workspace/tests/fromsoftware_parity.rs`**
   - Verify all 9 FromSoftware titles exist in catalogue, `elden_ring`/`nightreign`/`armored_core_6`/`sekiro`/`dark_souls_3` plan import/deploy with EML vs `me3` separation and reversed `load_after` `.me3` TOML output, and workspace deploys EML proxy + writes `marduk.me3` while keeping DVDBND folders out of `Game/`.
-- [ ] **Step 2: Run RED tests -> FAIL**
-- [ ] **Step 3: Implement FromSoftware plugs, JSONs, and workspace `me3` launch/profile support**
-- [ ] **Step 4: Run GREEN checks (`cargo test -p marduk-games -p marduk-workspace --locked && cargo fmt --all -- --check`)**
-- [ ] **Step 5: Commit (`feat(fromsoftware): wire me3 profile generation, EML proxy routing, and Soulsborne titles`)**
+- [x] **Step 2: Run RED tests -> FAIL**
+- [x] **Step 3: Implement FromSoftware plugs, JSONs, and workspace `me3` launch/profile support**
+- [x] **Step 4: Run GREEN checks (`cargo test -p marduk-games -p marduk-workspace --locked && cargo fmt --all -- --check`)**
+- [x] **Step 5: Commit (`feat(fromsoftware): wire me3 profile generation, EML proxy routing, and Soulsborne titles`)**
 
 ---
 
