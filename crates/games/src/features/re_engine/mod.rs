@@ -1,5 +1,8 @@
 //! Pure RE Engine family policy. The caller owns admission, review and effects.
 
+pub mod pak;
+pub mod tex;
+
 use std::path::{Path, PathBuf};
 
 use marduk_core::targets::RelativePath;
