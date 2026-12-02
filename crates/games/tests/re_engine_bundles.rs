@@ -219,3 +219,22 @@ fn resolve_bundle_selection_strips_prefixes_skips_unselected_and_orders_optional
         ]
     );
 }
+
+#[test]
+fn detect_bundle_handles_multibyte_utf8_crossing_byte_six_in_option_label() {
+    let modinfos: Vec<(&str, &[u8])> = vec![
+        (
+            "OptA",
+            "name=Body pants—1\nnameasbundle=Outfit\n".as_bytes(),
+        ),
+        ("OptB", "name=Mesh aaaaaé\nnameasbundle=Outfit\n".as_bytes()),
+    ];
+
+    let layout = detect_bundle(&modinfos).expect("UTF-8 option labels should detect");
+    let names: Vec<&str> = layout.groups[0]
+        .options
+        .iter()
+        .map(|o| o.name.as_str())
+        .collect();
+    assert_eq!(names, vec!["Body pants—1", "Mesh aaaaaé"]);
+}

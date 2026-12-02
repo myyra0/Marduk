@@ -366,7 +366,10 @@ fn label_sort_key(index: usize, name: &str) -> (u8, String, u32, usize) {
         return (0, String::new(), 0, index);
     }
     let mut rest = &after_word[ws1..];
-    if rest.len() >= 6 && rest[..6].eq_ignore_ascii_case("option") {
+    if rest
+        .get(..6)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("option"))
+    {
         let after_opt = &rest[6..];
         let ws2 = after_opt
             .bytes()
