@@ -222,7 +222,7 @@ fn post_retarget_case_collision_is_refused() {
 
 #[test]
 fn deploy_preview_surfaces_behaviour_warnings_without_mutating_disk() {
-    let mut fixture = SteamFixture::new(DMC5_ID, DMC5_STEAM, DMC5_EXE, &[]);
+    let mut fixture = SteamFixture::new(DMC5_ID, DMC5_STEAM, DMC5_EXE, &["reframework/autorun"]);
     let initial = fixture.setup["profile"].clone();
     let archive = fixture.archive(
         "script.zip",
