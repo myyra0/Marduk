@@ -1,9 +1,14 @@
 //! Pure P15 policy interface. The frozen oracle is `tests/unity_bepinex_family.rs`.
 //! Catalogue decisions are recorded in `docs/research/game-family-unity-bepinex.md`.
 
-use marduk_core::targets::RelativePath;
+use std::collections::HashSet;
 
-use crate::features::layout::LayoutError;
+use marduk_core::targets::{RelativePath, RootRole, portable_name_conflict};
+
+use crate::behaviour::{
+    BehaviourBlocker, BehaviourDeployPlan, DeployContext, ImportOutcome, SocketMeta,
+};
+use crate::features::layout::{LayoutError, LayoutMapping, MappedFile};
 
 pub type Revision = [u8; 32];
 
@@ -384,53 +389,342 @@ pub fn classify_members(game: Game, members: &[RelativePath]) -> Vec<ClassifiedM
         .collect()
 }
 
-/// The explicit plugin-subtree route. It acts only when every member is a
-/// loose `plugins/<subtree>`, an authored `BepInEx/plugins/<subtree>`, or
-/// top-level metadata. Other packages keep the complete generic result.
-pub(crate) fn route_explicit_plugins(
-    entries: &[RelativePath],
-) -> Result<Vec<(usize, RelativePath)>, LayoutError> {
-    let mut has_loose = false;
-    for entry in entries {
-        let spelling = entry.as_str();
-        let Some((first, rest)) = spelling.split_once('/') else {
-            if is_metadata(spelling) {
-                continue;
-            }
-            return Ok(Vec::new());
-        };
-        if same_ascii(first, "plugins") && !rest.is_empty() {
-            has_loose = true;
-            continue;
-        }
-        if same_ascii(first, "BepInEx")
-            && let Some((lane, tail)) = rest.split_once('/')
-            && same_ascii(lane, "plugins")
-            && !tail.is_empty()
-        {
-            continue;
-        }
-        return Ok(Vec::new());
+const MAX_WRAPPER_STRIP_DEPTH: usize = 20;
+
+fn is_fomod_marker(path: &str) -> bool {
+    path.eq_ignore_ascii_case("fomod/ModuleConfig.xml")
+}
+
+fn is_ignored_bepinex(filename: &str) -> bool {
+    let lower = filename.to_ascii_lowercase();
+    lower.ends_with(".md")
+        || lower == "icon.png"
+        || lower == "manifest.json"
+        || lower == "localizationexample.zip"
+        || lower == "steam_appid.txt"
+        || lower == "license"
+        || lower.strip_suffix(".txt").is_some_and(|stem| {
+            stem.contains("read") || stem.starts_with("changelog") || stem.starts_with("license")
+        })
+}
+
+fn extra_pack_prefixes(socket_id: &str) -> &'static [&'static str] {
+    match socket_id {
+        "Valheim" => &["BepInExPack_Valheim"],
+        "inscryption" => &["BepInExPack_Inscryption"],
+        "v_rising" => &["BepInExPack_V_Rising"],
+        "peak" => &["BepInExPack_Peak"],
+        _ => &[],
     }
-    if !has_loose {
-        return Ok(Vec::new());
+}
+
+fn strip_pack_wrappers(path: &str, extra_prefixes: &[&str]) -> (String, bool) {
+    let mut current = path;
+    let mut stripped = false;
+    while let Some((first, rest)) = current.split_once('/') {
+        let is_pack = same_ascii(first, "BepInExPack")
+            || extra_prefixes
+                .iter()
+                .any(|prefix| same_ascii(first, prefix));
+        if is_pack && !rest.is_empty() {
+            current = rest;
+            stripped = true;
+        } else {
+            break;
+        }
+    }
+    (current.to_owned(), stripped)
+}
+
+fn auto_strip_until_bepinex(entries: &[(usize, String)]) -> (Vec<(usize, String)>, bool) {
+    let already_top = entries.iter().any(|(_, path)| {
+        let mut parts = path.split('/');
+        let Some(first) = parts.next() else {
+            return false;
+        };
+        parts.next().is_some() && same_ascii(first, "BepInEx")
+    });
+    if already_top {
+        return (entries.to_vec(), false);
     }
 
-    let mut updates = Vec::new();
-    for (source, entry) in entries.iter().enumerate() {
-        let spelling = entry.as_str();
-        let Some((first, _)) = spelling.split_once('/') else {
-            continue;
-        };
-        if !same_ascii(first, "plugins") {
-            continue;
+    for depth in 1..=MAX_WRAPPER_STRIP_DEPTH {
+        let mut candidate = Vec::with_capacity(entries.len());
+        let mut matched = false;
+        for (idx, path) in entries {
+            let parts: Vec<&str> = path.split('/').collect();
+            if parts.len() <= depth {
+                candidate.push((*idx, (*parts.last().unwrap_or(&path.as_str())).to_owned()));
+                continue;
+            }
+            if parts.len() > depth + 1 && same_ascii(parts[depth], "BepInEx") {
+                matched = true;
+            }
+            candidate.push((*idx, parts[depth..].join("/")));
         }
-        let destination = classify_one(None, spelling, source)
-            .destination
-            .ok_or(LayoutError::InvalidPath)?;
-        updates.push((source, destination));
+        if matched && !candidate.is_empty() {
+            return (candidate, true);
+        }
     }
-    Ok(updates)
+
+    (entries.to_vec(), false)
+}
+
+fn finalize_bepinex_import(
+    mapping: LayoutMapping,
+    routed: Vec<(usize, String)>,
+    ignored: Vec<usize>,
+) -> Result<ImportOutcome, LayoutError> {
+    if routed.iter().any(|(_, path)| is_fomod_marker(path)) {
+        return Err(LayoutError::UnsupportedInstaller);
+    }
+
+    let mut files = Vec::with_capacity(routed.len());
+    let mut exact = HashSet::with_capacity(routed.len());
+    for (source, spelling) in routed {
+        let target = RelativePath::parse(&spelling).map_err(|_| LayoutError::InvalidPath)?;
+        if !exact.insert(target.as_str().to_owned()) {
+            return Err(LayoutError::InvalidPath);
+        }
+        files.push(MappedFile { source, target });
+    }
+
+    portable_name_conflict(
+        files
+            .iter()
+            .map(|file| (file.source, file.target.as_str(), false)),
+    )
+    .map_err(|_| LayoutError::InvalidPath)?;
+
+    Ok(ImportOutcome {
+        mapping,
+        files,
+        ignored,
+    })
+}
+
+pub(crate) fn plan_import_bepinex(
+    socket: &SocketMeta<'_>,
+    entries: &[RelativePath],
+    _data_root_override: Option<&str>,
+) -> Result<ImportOutcome, LayoutError> {
+    if entries.iter().any(|e| is_fomod_marker(e.as_str())) {
+        return Err(LayoutError::UnsupportedInstaller);
+    }
+
+    let mut kept = Vec::with_capacity(entries.len());
+    let mut ignored = Vec::new();
+    for (index, entry) in entries.iter().enumerate() {
+        let path = entry.as_str();
+        let filename = path.rsplit('/').next().unwrap_or(path);
+        if is_ignored_bepinex(filename) {
+            ignored.push(index);
+        } else {
+            kept.push((index, path));
+        }
+    }
+
+    let extra_prefixes = extra_pack_prefixes(socket.id);
+    let mut did_pack_strip = false;
+    let mut after_pack = Vec::with_capacity(kept.len());
+    for (index, path) in kept {
+        let (stripped, changed) = strip_pack_wrappers(path, extra_prefixes);
+        did_pack_strip |= changed;
+        after_pack.push((index, stripped));
+    }
+
+    let (after_auto, did_auto_strip) = auto_strip_until_bepinex(&after_pack);
+
+    let mut retargeted_plugins = false;
+    let mut routed = Vec::with_capacity(after_auto.len());
+    for (index, path) in after_auto {
+        if let Some((first, rest)) = path.split_once('/')
+            && same_ascii(first, "plugins")
+            && !rest.is_empty()
+        {
+            retargeted_plugins = true;
+            routed.push((index, format!("BepInEx/plugins/{rest}")));
+        } else {
+            routed.push((index, path));
+        }
+    }
+
+    let mapping = if retargeted_plugins {
+        LayoutMapping::FamilyLayout
+    } else if did_pack_strip || did_auto_strip {
+        LayoutMapping::Wrapper
+    } else {
+        LayoutMapping::None
+    };
+
+    finalize_bepinex_import(mapping, routed, ignored)
+}
+
+fn is_root_loader_filename(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    matches!(
+        lower.as_str(),
+        "winhttp.dll"
+            | "version.dll"
+            | "run_bepinex.sh"
+            | "libdoorstop.so"
+            | "libdoorstop.dylib"
+            | "doorstop_config.ini"
+            | "qmodmanager-config.json"
+            | "start_game_bepinex.sh"
+            | "start_server_bepinex.sh"
+    ) || lower.ends_with(".doorstop_version")
+        || lower
+            .strip_suffix(".txt")
+            .is_some_and(|stem| stem.starts_with("qmodmanager_log"))
+}
+
+fn root_loader_folder(name: &str) -> Option<&'static str> {
+    if same_ascii(name, "qmods") {
+        Some("qmods")
+    } else if same_ascii(name, "doorstop_libs") {
+        Some("doorstop_libs")
+    } else if same_ascii(name, "dotnet") {
+        Some("dotnet")
+    } else {
+        None
+    }
+}
+
+fn sanitize_package_id<'a>(
+    raw: Option<&'a str>,
+    source_package: &'a str,
+    warned: &mut HashSet<(&'a str, &'a str)>,
+    warnings: &mut Vec<String>,
+) -> Option<&'a str> {
+    let raw = raw?;
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let is_safe = trimmed != "."
+        && trimmed != ".."
+        && !trimmed.contains('/')
+        && !trimmed.contains('\\')
+        && !trimmed.contains('\0')
+        && !trimmed.chars().any(|c| c.is_control() || c.is_whitespace())
+        && RelativePath::parse(trimmed).is_ok();
+    if is_safe {
+        Some(trimmed)
+    } else {
+        if warned.insert((source_package, raw)) {
+            warnings.push(format!(
+                "ignoring unsafe Thunderstore package ID {raw:?} for {source_package:?}"
+            ));
+        }
+        None
+    }
+}
+
+fn apply_plugin_namespace(relative: &str, package_id: Option<&str>) -> String {
+    match package_id {
+        Some(id) => {
+            let first_seg = relative.split('/').next().unwrap_or(relative);
+            if same_ascii(first_seg, id) {
+                format!("BepInEx/plugins/{relative}")
+            } else {
+                format!("BepInEx/plugins/{id}/{relative}")
+            }
+        }
+        None => format!("BepInEx/plugins/{relative}"),
+    }
+}
+
+fn route_plugin_tail<'a>(
+    tail: &str,
+    first_after_plugins: &str,
+    file: &crate::behaviour::DeployInputFile<'a>,
+    warned: &mut HashSet<(&'a str, &'a str)>,
+    warnings: &mut Vec<String>,
+) -> String {
+    if same_ascii(first_after_plugins, "Tobey") {
+        match tail.split_once('/') {
+            Some((_, rest)) => format!("BepInEx/plugins/Tobey/{rest}"),
+            None => "BepInEx/plugins/Tobey".to_owned(),
+        }
+    } else {
+        let pkg = sanitize_package_id(file.package_id, file.source_package, warned, warnings);
+        apply_plugin_namespace(tail, pkg)
+    }
+}
+
+pub(crate) fn plan_deploy_bepinex(
+    ctx: &DeployContext<'_>,
+) -> Result<BehaviourDeployPlan, BehaviourBlocker> {
+    let mut plan = BehaviourDeployPlan::default();
+    let mut warned: HashSet<(&str, &str)> = HashSet::new();
+
+    for file in ctx.placed_files {
+        let orig = file.target_path.as_str();
+        let parts: Vec<&str> = orig.split('/').collect();
+        let first = parts[0];
+        let filename = *parts.last().unwrap_or(&orig);
+
+        let (dest_root, dest_path) = if parts.len() == 1 && is_root_loader_filename(filename) {
+            (RootRole::GameRoot, orig.to_owned())
+        } else if parts.len() > 1
+            && let Some(canon) = root_loader_folder(first)
+        {
+            (
+                RootRole::GameRoot,
+                format!("{canon}/{}", parts[1..].join("/")),
+            )
+        } else if parts.len() >= 3 && same_ascii(first, "BepInEx") {
+            let tail = parts[2..].join("/");
+            if lane(parts[1]) == Some("plugins") {
+                (
+                    RootRole::Data,
+                    route_plugin_tail(&tail, parts[2], file, &mut warned, &mut plan.warnings),
+                )
+            } else if let Some(lane_name) = lane(parts[1]) {
+                (RootRole::Data, format!("BepInEx/{lane_name}/{tail}"))
+            } else {
+                (RootRole::Data, format!("BepInEx/{}", parts[1..].join("/")))
+            }
+        } else if parts.len() >= 2
+            && let Some(lane_name) = lane(first)
+        {
+            let tail = parts[1..].join("/");
+            if lane_name == "plugins" {
+                (
+                    RootRole::Data,
+                    route_plugin_tail(&tail, parts[1], file, &mut warned, &mut plan.warnings),
+                )
+            } else {
+                (RootRole::Data, format!("BepInEx/{lane_name}/{tail}"))
+            }
+        } else if parts.len() == 1 && filename.to_ascii_lowercase().ends_with(".mm.dll") {
+            (RootRole::Data, format!("BepInEx/monomod/{filename}"))
+        } else if parts.len() >= 2 && same_ascii(first, "Tobey") {
+            (
+                RootRole::Data,
+                format!("BepInEx/plugins/Tobey/{}", parts[1..].join("/")),
+            )
+        } else {
+            let pkg = sanitize_package_id(
+                file.package_id,
+                file.source_package,
+                &mut warned,
+                &mut plan.warnings,
+            );
+            (RootRole::Data, apply_plugin_namespace(orig, pkg))
+        };
+
+        if dest_root != RootRole::Data || dest_path != orig {
+            let parsed = RelativePath::parse(&dest_path).map_err(|_| {
+                BehaviourBlocker::UnsupportedVariant(format!("invalid routed path: {dest_path}"))
+            })?;
+            plan.route_overrides
+                .push((file.target_path.clone(), dest_root, parsed));
+        }
+    }
+
+    Ok(plan)
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

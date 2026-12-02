@@ -234,6 +234,7 @@ pub(crate) fn plan_behaviour_for_targets<'a>(
             source_relative: source_rel,
             target_path: target_rel,
             bytes: owned.bytes.as_deref(),
+            package_id: None,
         });
     }
     let pak_refs: Vec<PakHeaderInput<'_>> = pak_inputs

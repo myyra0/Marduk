@@ -316,18 +316,21 @@ fn invalidation_plan_deploy_remaps_rt_converts_tex_and_emits_pak_patches() {
             source_relative: &tex_src,
             target_path: &tex_src,
             bytes: Some(&tex_bytes),
+            package_id: None,
         },
         DeployInputFile {
             source_package: "ModA",
             source_relative: &mesh_src,
             target_path: &mesh_src,
             bytes: None,
+            package_id: None,
         },
         DeployInputFile {
             source_package: "ModB",
             source_relative: &dinput_src,
             target_path: &dinput_src,
             bytes: None,
+            package_id: None,
         },
     ];
     let paks = [
@@ -464,12 +467,14 @@ fn loose_plan_deploy_routes_dinput8_to_game_root_and_rejects_post_route_collisio
                 source_relative: &dinput_src,
                 target_path: &dinput_src,
                 bytes: None,
+                package_id: None,
             },
             DeployInputFile {
                 source_package: "PakMod",
                 source_relative: &pak_src,
                 target_path: &pak_src,
                 bytes: None,
+                package_id: None,
             },
         ],
         pak_archives: &[],

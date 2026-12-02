@@ -1082,3 +1082,402 @@ fn config_capture_refuses_unowned_and_cross_run_inventory() {
         assert_eq!(plan_config_capture(run, before, after), Err(expected));
     }
 }
+
+#[test]
+fn bepinex_plug_ignores_metadata_and_strips_game_and_generic_wrappers() {
+    use marduk_games::behaviour::{SocketMeta, lookup_behaviour};
+    use marduk_games::features::layout::LayoutMapping;
+    use marduk_games::titles::title;
+
+    let plug = lookup_behaviour("bepinex").unwrap();
+
+    let valheim_socket = title("Valheim").unwrap().socket_meta();
+    let entries = paths(&[
+        "BepInExPack_Valheim/BepInEx/core/BepInEx.dll",
+        "BepInExPack_Valheim/start_game_bepinex.sh",
+        "BepInExPack_Valheim/winhttp.dll",
+        "README.md",
+        "CHANGELOG.MD",
+        "icon.png",
+        "manifest.json",
+        "LocalizationExample.zip",
+        "HOW_TO_READ.TXT",
+        "changelog_v1.txt",
+        "steam_appid.txt",
+        "LICENSE",
+        "license-mit.txt",
+    ]);
+    let out = plug.plan_import(&valheim_socket, &entries, None).unwrap();
+    assert_eq!(out.mapping, LayoutMapping::Wrapper);
+    assert_eq!(out.ignored, (3..13).collect::<Vec<_>>());
+    assert_eq!(
+        out.files
+            .iter()
+            .map(|f| (f.source, f.target.as_str()))
+            .collect::<Vec<_>>(),
+        vec![
+            (0, "BepInEx/core/BepInEx.dll"),
+            (1, "start_game_bepinex.sh"),
+            (2, "winhttp.dll"),
+        ]
+    );
+
+    for (id, wrapper) in [
+        ("inscryption", "BepInExPack_Inscryption"),
+        ("v_rising", "BepInExPack_V_Rising"),
+        ("peak", "BepInExPack_Peak"),
+    ] {
+        let socket = title(id).unwrap().socket_meta();
+        let entries = paths(&[
+            &format!("{wrapper}/BepInEx/plugins/Mod.dll"),
+            &format!("{wrapper}/winhttp.dll"),
+        ]);
+        let out = plug.plan_import(&socket, &entries, None).unwrap();
+        assert_eq!(out.mapping, LayoutMapping::Wrapper, "{id}");
+        assert_eq!(
+            out.files
+                .iter()
+                .map(|f| f.target.as_str())
+                .collect::<Vec<_>>(),
+            vec!["BepInEx/plugins/Mod.dll", "winhttp.dll"],
+            "{id}"
+        );
+    }
+
+    // Foreign pack wrapper without BepInEx/ inside is not stripped for another title.
+    let lethal = title("Lethal_Company").unwrap().socket_meta();
+    let foreign = paths(&["BepInExPack_Valheim/Plain.dll"]);
+    let foreign_out = plug.plan_import(&lethal, &foreign, None).unwrap();
+    assert_eq!(foreign_out.mapping, LayoutMapping::None);
+    assert_eq!(
+        foreign_out.files[0].target.as_str(),
+        "BepInExPack_Valheim/Plain.dll"
+    );
+
+    // Generic BepInExPack + plugins/ retargeting + auto-strip outer folder around BepInEx/.
+    let packed_plugins = paths(&["BepInExPack/plugins/AuthorMod/Mod.dll", "manifest.json"]);
+    let packed_out = plug.plan_import(&lethal, &packed_plugins, None).unwrap();
+    assert_eq!(packed_out.mapping, LayoutMapping::FamilyLayout);
+    assert_eq!(packed_out.ignored, vec![1]);
+    assert_eq!(
+        packed_out.files[0].target.as_str(),
+        "BepInEx/plugins/AuthorMod/Mod.dll"
+    );
+
+    let outer = SocketMeta {
+        id: "Valheim",
+        ..valheim_socket
+    };
+    let auto = paths(&["SomeAuthor-Mod-1.0/BepInEx/patchers/Pre.dll"]);
+    let auto_out = plug.plan_import(&outer, &auto, None).unwrap();
+    assert_eq!(auto_out.mapping, LayoutMapping::Wrapper);
+    assert_eq!(
+        auto_out.files[0].target.as_str(),
+        "BepInEx/patchers/Pre.dll"
+    );
+}
+
+#[test]
+fn bepinex_plug_plan_deploy_routes_loaders_lanes_tobey_and_thunderstore_namespaces() {
+    use marduk_core::targets::RootRole;
+    use marduk_games::behaviour::{DeployContext, DeployInputFile, lookup_behaviour};
+    use marduk_games::titles::title;
+
+    let plug = lookup_behaviour("bepinex").unwrap();
+    let socket = title("Valheim").unwrap().socket_meta();
+
+    let paths_in = paths(&[
+        "winhttp.dll",
+        "run_bepinex.sh",
+        "start_game_bepinex.sh",
+        "doorstop_config.ini",
+        ".doorstop_version",
+        "qmods/SubMod/mod.json",
+        "doorstop_libs/libdoorstop.so",
+        "dotnet/coreclr.dll",
+        "core/BepInEx.dll",
+        "config/Mod.cfg",
+        "patchers/Preload.dll",
+        "monomod/Hook.mm.dll",
+        "Legacy.mm.dll",
+        "Tobey/BepInEx/Helper.dll",
+        "CoolMod.dll",
+        "Nested/Companion.json",
+        "BepInEx/plugins/Author-Existing/Already.dll",
+        "UnsafeMod.dll",
+        "SlashMod.dll",
+    ]);
+
+    let placed = vec![
+        DeployInputFile::new("pack", &paths_in[0], &paths_in[0], None),
+        DeployInputFile::new("pack", &paths_in[1], &paths_in[1], None),
+        DeployInputFile::new("pack", &paths_in[2], &paths_in[2], None),
+        DeployInputFile::new("pack", &paths_in[3], &paths_in[3], None),
+        DeployInputFile::new("pack", &paths_in[4], &paths_in[4], None),
+        DeployInputFile::new("qmod", &paths_in[5], &paths_in[5], None),
+        DeployInputFile::new("pack", &paths_in[6], &paths_in[6], None),
+        DeployInputFile::new("pack", &paths_in[7], &paths_in[7], None),
+        DeployInputFile::new("core", &paths_in[8], &paths_in[8], None),
+        DeployInputFile::new("cfg", &paths_in[9], &paths_in[9], None),
+        DeployInputFile::new("pat", &paths_in[10], &paths_in[10], None),
+        DeployInputFile::new("mm1", &paths_in[11], &paths_in[11], None),
+        DeployInputFile::new("mm2", &paths_in[12], &paths_in[12], None),
+        DeployInputFile::new("tobey", &paths_in[13], &paths_in[13], None),
+        DeployInputFile {
+            package_id: Some("Author-Mod"),
+            ..DeployInputFile::new("ts1", &paths_in[14], &paths_in[14], None)
+        },
+        DeployInputFile {
+            package_id: Some("Author-Mod"),
+            ..DeployInputFile::new("ts1", &paths_in[15], &paths_in[15], None)
+        },
+        DeployInputFile {
+            package_id: Some("Author-Existing"),
+            ..DeployInputFile::new("ts2", &paths_in[16], &paths_in[16], None)
+        },
+        DeployInputFile {
+            package_id: Some("../evil"),
+            ..DeployInputFile::new("bad1", &paths_in[17], &paths_in[17], None)
+        },
+        DeployInputFile {
+            package_id: Some("a/b"),
+            ..DeployInputFile::new("bad2", &paths_in[18], &paths_in[18], None)
+        },
+    ];
+
+    let ctx = DeployContext {
+        socket,
+        appmanifest_acf: None,
+        placed_files: &placed,
+        pak_archives: &[],
+    };
+    let plan = plug.plan_deploy(&ctx).unwrap();
+
+    let actual_routes: Vec<(&str, RootRole, &str)> = plan
+        .route_overrides
+        .iter()
+        .map(|(orig, role, dest)| (orig.as_str(), *role, dest.as_str()))
+        .collect();
+
+    assert_eq!(
+        actual_routes,
+        vec![
+            ("winhttp.dll", RootRole::GameRoot, "winhttp.dll"),
+            ("run_bepinex.sh", RootRole::GameRoot, "run_bepinex.sh"),
+            (
+                "start_game_bepinex.sh",
+                RootRole::GameRoot,
+                "start_game_bepinex.sh"
+            ),
+            (
+                "doorstop_config.ini",
+                RootRole::GameRoot,
+                "doorstop_config.ini"
+            ),
+            (".doorstop_version", RootRole::GameRoot, ".doorstop_version"),
+            (
+                "qmods/SubMod/mod.json",
+                RootRole::GameRoot,
+                "qmods/SubMod/mod.json"
+            ),
+            (
+                "doorstop_libs/libdoorstop.so",
+                RootRole::GameRoot,
+                "doorstop_libs/libdoorstop.so"
+            ),
+            (
+                "dotnet/coreclr.dll",
+                RootRole::GameRoot,
+                "dotnet/coreclr.dll"
+            ),
+            (
+                "core/BepInEx.dll",
+                RootRole::Data,
+                "BepInEx/core/BepInEx.dll"
+            ),
+            ("config/Mod.cfg", RootRole::Data, "BepInEx/config/Mod.cfg"),
+            (
+                "patchers/Preload.dll",
+                RootRole::Data,
+                "BepInEx/patchers/Preload.dll"
+            ),
+            (
+                "monomod/Hook.mm.dll",
+                RootRole::Data,
+                "BepInEx/monomod/Hook.mm.dll"
+            ),
+            (
+                "Legacy.mm.dll",
+                RootRole::Data,
+                "BepInEx/monomod/Legacy.mm.dll"
+            ),
+            (
+                "Tobey/BepInEx/Helper.dll",
+                RootRole::Data,
+                "BepInEx/plugins/Tobey/BepInEx/Helper.dll"
+            ),
+            (
+                "CoolMod.dll",
+                RootRole::Data,
+                "BepInEx/plugins/Author-Mod/CoolMod.dll"
+            ),
+            (
+                "Nested/Companion.json",
+                RootRole::Data,
+                "BepInEx/plugins/Author-Mod/Nested/Companion.json"
+            ),
+            // Author-Existing already prefixes Already.dll -> no double-nesting, no route change needed.
+            // Unsafe package IDs fall back to un-namespaced BepInEx/plugins/<file>.
+            (
+                "UnsafeMod.dll",
+                RootRole::Data,
+                "BepInEx/plugins/UnsafeMod.dll"
+            ),
+            (
+                "SlashMod.dll",
+                RootRole::Data,
+                "BepInEx/plugins/SlashMod.dll"
+            ),
+        ]
+    );
+    assert_eq!(plan.warnings.len(), 2, "{:?}", plan.warnings);
+    assert!(plan.warnings.iter().any(|w| w.contains("../evil")));
+    assert!(plan.warnings.iter().any(|w| w.contains("a/b")));
+
+    // Additional edge cases: BepInEx/plugins/<file> namespacing, core/Tobey immunity to package_id,
+    // non-lane BepInEx/Translation passthrough, case canonicalization, and empty vs unsafe IDs.
+    let edge_paths = paths(&[
+        "BepInEx/plugins/Simple.dll",
+        "BepInEx/CORE/BepInEx.dll",
+        "BepInEx/plugins/Tobey/Sub.dll",
+        "BepInEx/Translation/en/text.txt",
+        "QMods/MyQMod/mod.json",
+        "WINHTTP.DLL",
+        "EmptyPkg.dll",
+        "SpacePkg.dll",
+        "BackslashPkg.dll",
+        "DotDotPkg.dll",
+    ]);
+    let edge_placed = vec![
+        DeployInputFile {
+            package_id: Some("Author-Mod"),
+            ..DeployInputFile::new("p1", &edge_paths[0], &edge_paths[0], None)
+        },
+        DeployInputFile {
+            package_id: Some("Author-Mod"),
+            ..DeployInputFile::new("p2", &edge_paths[1], &edge_paths[1], None)
+        },
+        DeployInputFile {
+            package_id: Some("Author-Mod"),
+            ..DeployInputFile::new("p3", &edge_paths[2], &edge_paths[2], None)
+        },
+        DeployInputFile {
+            package_id: Some("Author-Mod"),
+            ..DeployInputFile::new("p4", &edge_paths[3], &edge_paths[3], None)
+        },
+        DeployInputFile::new("q1", &edge_paths[4], &edge_paths[4], None),
+        DeployInputFile::new("w1", &edge_paths[5], &edge_paths[5], None),
+        DeployInputFile {
+            package_id: Some("   "),
+            ..DeployInputFile::new("e1", &edge_paths[6], &edge_paths[6], None)
+        },
+        DeployInputFile {
+            package_id: Some("bad id"),
+            ..DeployInputFile::new("s1", &edge_paths[7], &edge_paths[7], None)
+        },
+        DeployInputFile {
+            package_id: Some("a\\b"),
+            ..DeployInputFile::new("b1", &edge_paths[8], &edge_paths[8], None)
+        },
+        DeployInputFile {
+            package_id: Some(".."),
+            ..DeployInputFile::new("d1", &edge_paths[9], &edge_paths[9], None)
+        },
+    ];
+    let edge_plan = plug
+        .plan_deploy(&DeployContext {
+            socket,
+            appmanifest_acf: None,
+            placed_files: &edge_placed,
+            pak_archives: &[],
+        })
+        .unwrap();
+    let edge_routes: Vec<(&str, RootRole, &str)> = edge_plan
+        .route_overrides
+        .iter()
+        .map(|(orig, role, dest)| (orig.as_str(), *role, dest.as_str()))
+        .collect();
+    assert_eq!(
+        edge_routes,
+        vec![
+            (
+                "BepInEx/plugins/Simple.dll",
+                RootRole::Data,
+                "BepInEx/plugins/Author-Mod/Simple.dll"
+            ),
+            (
+                "BepInEx/CORE/BepInEx.dll",
+                RootRole::Data,
+                "BepInEx/core/BepInEx.dll"
+            ),
+            (
+                "QMods/MyQMod/mod.json",
+                RootRole::GameRoot,
+                "qmods/MyQMod/mod.json"
+            ),
+            ("WINHTTP.DLL", RootRole::GameRoot, "WINHTTP.DLL"),
+            (
+                "EmptyPkg.dll",
+                RootRole::Data,
+                "BepInEx/plugins/EmptyPkg.dll"
+            ),
+            (
+                "SpacePkg.dll",
+                RootRole::Data,
+                "BepInEx/plugins/SpacePkg.dll"
+            ),
+            (
+                "BackslashPkg.dll",
+                RootRole::Data,
+                "BepInEx/plugins/BackslashPkg.dll"
+            ),
+            (
+                "DotDotPkg.dll",
+                RootRole::Data,
+                "BepInEx/plugins/DotDotPkg.dll"
+            ),
+        ]
+    );
+    assert_eq!(edge_plan.warnings.len(), 3, "{:?}", edge_plan.warnings);
+}
+
+#[test]
+fn bepinex_capabilities_expose_dll_overrides_and_native_launch_wrappers() {
+    use marduk_games::behaviour::lookup_behaviour;
+    use marduk_games::titles::title;
+
+    let plug = lookup_behaviour("bepinex").unwrap();
+    let valheim = title("Valheim").unwrap().socket_meta();
+    let lethal = title("Lethal_Company").unwrap().socket_meta();
+
+    let valheim_caps =
+        plug.capabilities(&valheim, &mut |s| Box::leak(s.to_owned().into_boxed_str()));
+    let lethal_caps = plug.capabilities(&lethal, &mut |s| Box::leak(s.to_owned().into_boxed_str()));
+
+    assert_eq!(
+        valheim_caps.wine_dll_overrides,
+        &[("winhttp", "native,builtin"), ("version", "native,builtin")]
+    );
+    assert_eq!(
+        lethal_caps.wine_dll_overrides,
+        &[("winhttp", "native,builtin"), ("version", "native,builtin")]
+    );
+    assert_eq!(
+        valheim_caps.native_launch_wrappers,
+        &["start_game_bepinex.sh", "run_bepinex.sh"]
+    );
+    assert_eq!(
+        lethal_caps.native_launch_wrappers,
+        &["run_bepinex.sh", "start_game_bepinex.sh"]
+    );
+}

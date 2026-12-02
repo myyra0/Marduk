@@ -5,9 +5,7 @@
 //! entries into capabilities, import plans, and deploy plans without touching
 //! the filesystem or spawning OS processes.
 
-use std::collections::HashSet;
-
-use marduk_core::targets::{RelativePath, RootRole, portable_name_conflict};
+use marduk_core::targets::{RelativePath, RootRole};
 
 use crate::features::{
     bethesda::{OrderSource, PluginText},
@@ -43,6 +41,7 @@ pub struct BehaviourCapabilities {
     pub installers: &'static [InstallerKind],
     pub default_data_root: &'static str,
     pub wine_dll_overrides: &'static [(&'static str, &'static str)],
+    pub native_launch_wrappers: &'static [&'static str],
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -100,6 +99,24 @@ pub struct DeployInputFile<'a> {
     pub source_relative: &'a RelativePath,
     pub target_path: &'a RelativePath,
     pub bytes: Option<&'a [u8]>,
+    pub package_id: Option<&'a str>,
+}
+
+impl<'a> DeployInputFile<'a> {
+    pub const fn new(
+        source_package: &'a str,
+        source_relative: &'a RelativePath,
+        target_path: &'a RelativePath,
+        bytes: Option<&'a [u8]>,
+    ) -> Self {
+        Self {
+            source_package,
+            source_relative,
+            target_path,
+            bytes,
+            package_id: None,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -216,54 +233,6 @@ fn import_via_layout(
     })
 }
 
-fn apply_retarget(
-    entries: &[RelativePath],
-    mut outcome: ImportOutcome,
-    label: LayoutMapping,
-    retarget: fn(&[RelativePath]) -> Result<Vec<(usize, RelativePath)>, LayoutError>,
-) -> Result<ImportOutcome, LayoutError> {
-    if outcome.mapping != LayoutMapping::None {
-        return Ok(outcome);
-    }
-    let updates = retarget(entries)?;
-    let mut changed = false;
-    let mut seen = HashSet::with_capacity(updates.len());
-    for (source, target) in updates {
-        if !seen.insert(source) {
-            return Err(LayoutError::InvalidPath);
-        }
-        let file = outcome
-            .files
-            .iter_mut()
-            .find(|file| file.source == source)
-            .ok_or(LayoutError::InvalidPath)?;
-        if file.target != target {
-            file.target = target;
-            changed = true;
-        }
-    }
-    if !changed {
-        return Ok(outcome);
-    }
-    let mut exact = HashSet::with_capacity(outcome.files.len());
-    if outcome
-        .files
-        .iter()
-        .any(|file| !exact.insert(file.target.as_str()))
-    {
-        return Err(LayoutError::InvalidPath);
-    }
-    portable_name_conflict(
-        outcome
-            .files
-            .iter()
-            .map(|file| (file.source, file.target.as_str(), false)),
-    )
-    .map_err(|_| LayoutError::InvalidPath)?;
-    outcome.mapping = label;
-    Ok(outcome)
-}
-
 fn base_capabilities(
     socket: &SocketMeta<'_>,
     default_data_root: &'static str,
@@ -281,6 +250,7 @@ fn base_capabilities(
         installers: &[],
         default_data_root: resolve_data_root(socket, default_data_root, interner),
         wine_dll_overrides: &[],
+        native_launch_wrappers: &[],
     }
 }
 
@@ -584,6 +554,10 @@ impl GameBehaviour for ReEngineBehaviour {
 }
 
 const BEPINEX_NO_LAUNCH: &[&str] = &["Subnautica", "Subnautica_Below_Zero", "Valheim"];
+const BEPINEX_DLL_OVERRIDES: &[(&str, &str)] =
+    &[("winhttp", "native,builtin"), ("version", "native,builtin")];
+const BEPINEX_NATIVE_WRAPPERS_DEFAULT: &[&str] = &["run_bepinex.sh", "start_game_bepinex.sh"];
+const BEPINEX_NATIVE_WRAPPERS_VALHEIM: &[&str] = &["start_game_bepinex.sh", "run_bepinex.sh"];
 
 struct BepInExBehaviour;
 
@@ -601,6 +575,12 @@ impl GameBehaviour for BepInExBehaviour {
         if BEPINEX_NO_LAUNCH.contains(&socket.id) {
             caps.launch = LaunchCapability::None;
         }
+        caps.wine_dll_overrides = BEPINEX_DLL_OVERRIDES;
+        caps.native_launch_wrappers = if socket.id == "Valheim" {
+            BEPINEX_NATIVE_WRAPPERS_VALHEIM
+        } else {
+            BEPINEX_NATIVE_WRAPPERS_DEFAULT
+        };
         caps
     }
 
@@ -610,17 +590,14 @@ impl GameBehaviour for BepInExBehaviour {
         entries: &[RelativePath],
         data_root_override: Option<&str>,
     ) -> Result<ImportOutcome, LayoutError> {
-        let outcome = import_via_layout(entries, socket, data_root_override, "install")?;
-        if matches!(socket.id, "riskofrain2" | "Lethal_Company") {
-            apply_retarget(
-                entries,
-                outcome,
-                LayoutMapping::FamilyLayout,
-                unity_bepinex::route_explicit_plugins,
-            )
-        } else {
-            Ok(outcome)
-        }
+        unity_bepinex::plan_import_bepinex(socket, entries, data_root_override)
+    }
+
+    fn plan_deploy(
+        &self,
+        ctx: &DeployContext<'_>,
+    ) -> Result<BehaviourDeployPlan, BehaviourBlocker> {
+        unity_bepinex::plan_deploy_bepinex(ctx)
     }
 }
 

@@ -595,7 +595,6 @@ fn bundled_unity_rows_carry_bepinex_behaviour() {
                 vec![
                     "BepInEx/plugins/Fixture/Example.dll".to_owned(),
                     "BepInEx/plugins/Fixture/Other.dll".to_owned(),
-                    "README.md".to_owned()
                 ]
             ),
             "{id}"
@@ -603,17 +602,27 @@ fn bundled_unity_rows_carry_bepinex_behaviour() {
     }
     assert_eq!(rows, 2);
 
-    for id in ["peak", "dungeonsiege1"] {
-        let title = crate::titles::title(id).unwrap();
-        assert_eq!(
-            routed(title, &["plugins/Fixture/Example.dll"]),
-            (
-                "none".to_owned(),
-                vec!["plugins/Fixture/Example.dll".to_owned()]
-            ),
-            "{id}"
-        );
-    }
+    assert_eq!(
+        routed(
+            crate::titles::title("peak").unwrap(),
+            &["plugins/Fixture/Example.dll"]
+        ),
+        (
+            "family_layout".to_owned(),
+            vec!["BepInEx/plugins/Fixture/Example.dll".to_owned()]
+        ),
+        "peak"
+    );
+
+    let plain = crate::titles::title("dungeonsiege1").unwrap();
+    assert_eq!(
+        routed(plain, &["plugins/Fixture/Example.dll"]),
+        (
+            "none".to_owned(),
+            vec!["plugins/Fixture/Example.dll".to_owned()]
+        ),
+        "dungeonsiege1"
+    );
 }
 
 #[test]
