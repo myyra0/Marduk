@@ -427,6 +427,18 @@ pub fn observe_linked_target(target: &ResolvedTarget<'_>) -> Result<TargetObserv
     native::observe_linked_target(&target.inner)
 }
 
+/// Stamp strictly ascending mtimes on deployed plugins in `data_dir` so
+/// timestamp-ordered games load them in `ordered` order.
+#[cfg(any(target_os = "linux", windows))]
+pub fn order_timestamps(ordered: &[String], data_dir: &Path) -> Result<usize, RootError> {
+    native::order_timestamps(ordered, data_dir)
+}
+
+#[cfg(not(any(target_os = "linux", windows)))]
+pub fn order_timestamps(_ordered: &[String], _data_dir: &Path) -> Result<usize, RootError> {
+    Ok(0)
+}
+
 #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
 mod opener_tests {
     use super::spawn_folder;
@@ -442,5 +454,62 @@ mod opener_tests {
         assert_eq!(spawn_folder("false", directory.path()), Err(RootError::Io));
         #[cfg(not(target_os = "linux"))]
         assert_eq!(spawn_folder("false", directory.path()), Ok(()));
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod bethesda_helper_tests {
+    use super::{order_timestamps, settings};
+    use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn order_timestamps_stamps_ascending_mtimes_and_skips_when_already_ordered() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().join("Data");
+        std::fs::create_dir_all(&data).unwrap();
+        std::fs::write(data.join("a.esp"), b"a").unwrap();
+        std::fs::write(data.join("b.esp"), b"b").unwrap();
+
+        let order = vec!["B.esp".to_string(), "A.esp".to_string()];
+        let stamped = order_timestamps(&order, &data).unwrap();
+        assert_eq!(stamped, 2);
+
+        let b_mtime = std::fs::metadata(data.join("b.esp"))
+            .unwrap()
+            .modified()
+            .unwrap();
+        let a_mtime = std::fs::metadata(data.join("a.esp"))
+            .unwrap()
+            .modified()
+            .unwrap();
+        assert!(a_mtime > b_mtime);
+
+        // Already ascending: second call is a no-op.
+        assert_eq!(order_timestamps(&order, &data).unwrap(), 0);
+    }
+
+    #[test]
+    fn set_read_only_toggles_mode_without_following_symlinks() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("settings.txt");
+        std::fs::write(&file, b"x").unwrap();
+
+        settings::set_read_only(&file, true).unwrap();
+        assert_eq!(
+            std::fs::metadata(&file).unwrap().permissions().mode() & 0o777,
+            0o444
+        );
+        settings::set_read_only(&file, false).unwrap();
+        assert_eq!(
+            std::fs::metadata(&file).unwrap().permissions().mode() & 0o777,
+            0o644
+        );
+
+        let link = dir.path().join("link.txt");
+        std::os::unix::fs::symlink(&file, &link).unwrap();
+        assert!(matches!(
+            settings::set_read_only(&link, true),
+            Err(marduk_core::root_identity::RootError::OutsideBoundary)
+        ));
     }
 }

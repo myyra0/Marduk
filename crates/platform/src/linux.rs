@@ -2538,6 +2538,105 @@ fn reject_link(parent: &File, name: &str) -> Result<(), RootError> {
     Ok(())
 }
 
+/// Stamp strictly ascending mtimes on deployed plugins in `data_dir` so
+/// timestamp-ordered games load them in `ordered` order.
+pub(crate) fn order_timestamps(ordered: &[String], data_dir: &Path) -> Result<usize, RootError> {
+    let c_dir =
+        CString::new(data_dir.as_os_str().as_bytes()).map_err(|_| RootError::TargetUnavailable)?;
+    let dir_fd = unsafe {
+        libc::open(
+            c_dir.as_ptr(),
+            libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+        )
+    };
+    if dir_fd < 0 {
+        let err = io::Error::last_os_error();
+        return match err.raw_os_error() {
+            Some(libc::ENOENT) => Err(RootError::MissingParent),
+            Some(libc::ELOOP) => Err(RootError::OutsideBoundary),
+            _ => Err(RootError::Io),
+        };
+    }
+    let dir = unsafe { File::from_raw_fd(dir_fd) };
+    let entries = read_directory(&dir)?;
+
+    let mut by_lower: std::collections::HashMap<String, String> =
+        std::collections::HashMap::with_capacity(entries.len());
+    for entry in entries {
+        let lower = entry.to_ascii_lowercase();
+        if by_lower.insert(lower, entry).is_some() {
+            return Err(RootError::AmbiguousName);
+        }
+    }
+
+    let mut seen = std::collections::HashSet::new();
+    let mut files: Vec<(File, (i64, u32))> = Vec::new();
+    for name in ordered {
+        let lower = name.to_ascii_lowercase();
+        if !seen.insert(lower.clone()) {
+            continue;
+        }
+        let Some(actual_name) = by_lower.get(&lower) else {
+            continue;
+        };
+        let c_name =
+            CString::new(actual_name.as_str()).map_err(|_| RootError::TargetUnavailable)?;
+        let fd = unsafe {
+            libc::openat(
+                dir.as_raw_fd(),
+                c_name.as_ptr(),
+                libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+            )
+        };
+        if fd < 0 {
+            let err = io::Error::last_os_error();
+            return match err.raw_os_error() {
+                Some(libc::ELOOP) => Err(RootError::OutsideBoundary),
+                Some(libc::ENOENT) => continue,
+                _ => Err(RootError::Io),
+            };
+        }
+        let file = unsafe { File::from_raw_fd(fd) };
+        let stx = statx_at(dir.as_raw_fd(), actual_name, libc::AT_SYMLINK_NOFOLLOW)
+            .map_err(|_| RootError::Io)?;
+        if stx.stx_mode as u32 & libc::S_IFMT != libc::S_IFREG {
+            continue;
+        }
+        files.push((file, (stx.stx_mtime.tv_sec, stx.stx_mtime.tv_nsec)));
+    }
+
+    if files.is_empty() {
+        return Ok(0);
+    }
+    if files.windows(2).all(|w| w[1].1 > w[0].1) {
+        return Ok(0);
+    }
+
+    let now_secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(1_700_000_000);
+    let base_secs = now_secs.saturating_sub(files.len() as i64);
+    let mut stamped = 0usize;
+    for (idx, (file, _)) in files.iter().enumerate() {
+        let times = [
+            libc::timespec {
+                tv_sec: 0,
+                tv_nsec: libc::UTIME_OMIT,
+            },
+            libc::timespec {
+                tv_sec: base_secs + idx as i64,
+                tv_nsec: 0,
+            },
+        ];
+        if unsafe { libc::futimens(file.as_raw_fd(), times.as_ptr()) } != 0 {
+            return Err(RootError::Io);
+        }
+        stamped += 1;
+    }
+    Ok(stamped)
+}
+
 #[cfg(test)]
 #[path = "linux_root_tests.rs"]
 mod linux_root_tests;

@@ -169,3 +169,129 @@ fn existing_spelling(directory: &Path, name: &str) -> Result<String, crate::Root
     }
     Ok(found.unwrap_or_else(|| name.to_owned()))
 }
+
+/// Set or clear the read-only permission/attribute on a regular settings file
+/// without following symlinks. Absent files are ignored (`Ok(())`).
+pub fn set_read_only(path: &Path, read_only: bool) -> Result<(), crate::RootError> {
+    #[cfg(target_os = "linux")]
+    {
+        use std::ffi::CString;
+        use std::os::fd::{AsRawFd, FromRawFd};
+        use std::os::unix::ffi::OsStrExt;
+
+        let c_path = CString::new(path.as_os_str().as_bytes())
+            .map_err(|_| crate::RootError::TargetUnavailable)?;
+        let fd = unsafe {
+            libc::open(
+                c_path.as_ptr(),
+                libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+            )
+        };
+        if fd < 0 {
+            let err = std::io::Error::last_os_error();
+            return match err.raw_os_error() {
+                Some(libc::ENOENT) => Ok(()),
+                Some(libc::ELOOP) => Err(crate::RootError::OutsideBoundary),
+                _ => Err(crate::RootError::Io),
+            };
+        }
+        let file = unsafe { fs::File::from_raw_fd(fd) };
+        let meta = file.metadata().map_err(|_| crate::RootError::Io)?;
+        if !meta.is_file() {
+            return Err(crate::RootError::UnsupportedTarget(
+                marduk_core::root_identity::UnsupportedReason::Configuration,
+            ));
+        }
+        let mode: libc::mode_t = if read_only { 0o444 } else { 0o644 };
+        if unsafe { libc::fchmod(file.as_raw_fd(), mode) } != 0 {
+            return Err(crate::RootError::Io);
+        }
+        Ok(())
+    }
+    #[cfg(windows)]
+    {
+        use std::mem::size_of;
+        use std::os::windows::ffi::OsStrExt;
+        use std::os::windows::io::{AsRawHandle, FromRawHandle};
+        use windows_sys::Win32::Foundation::{
+            ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND, GetLastError, HANDLE, INVALID_HANDLE_VALUE,
+        };
+        use windows_sys::Win32::Storage::FileSystem::{
+            CreateFileW, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_READONLY,
+            FILE_ATTRIBUTE_REPARSE_POINT, FILE_BASIC_INFO, FILE_FLAG_OPEN_REPARSE_POINT,
+            FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+            FILE_WRITE_ATTRIBUTES, FileBasicInfo, GetFileInformationByHandleEx, OPEN_EXISTING,
+            SetFileInformationByHandle,
+        };
+
+        let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+        let handle = unsafe {
+            CreateFileW(
+                wide.as_ptr(),
+                FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES,
+                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                std::ptr::null(),
+                OPEN_EXISTING,
+                FILE_FLAG_OPEN_REPARSE_POINT,
+                std::ptr::null_mut(),
+            )
+        };
+        if handle == INVALID_HANDLE_VALUE {
+            return match unsafe { GetLastError() } {
+                ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND => Ok(()),
+                _ => Err(crate::RootError::Io),
+            };
+        }
+        let file = unsafe { fs::File::from_raw_handle(handle as _) };
+        let mut info = FILE_BASIC_INFO::default();
+        if unsafe {
+            GetFileInformationByHandleEx(
+                file.as_raw_handle() as HANDLE,
+                FileBasicInfo,
+                (&mut info as *mut FILE_BASIC_INFO).cast(),
+                size_of::<FILE_BASIC_INFO>() as u32,
+            )
+        } == 0
+        {
+            return Err(crate::RootError::Io);
+        }
+        if info.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return Err(crate::RootError::OutsideBoundary);
+        }
+        if info.FileAttributes & FILE_ATTRIBUTE_DIRECTORY != 0 {
+            return Err(crate::RootError::UnsupportedTarget(
+                marduk_core::root_identity::UnsupportedReason::Configuration,
+            ));
+        }
+        let next_attrs = if read_only {
+            info.FileAttributes | FILE_ATTRIBUTE_READONLY
+        } else {
+            let cleared = info.FileAttributes & !FILE_ATTRIBUTE_READONLY;
+            if cleared == 0 {
+                FILE_ATTRIBUTE_NORMAL
+            } else {
+                cleared
+            }
+        };
+        if next_attrs != info.FileAttributes {
+            info.FileAttributes = next_attrs;
+            if unsafe {
+                SetFileInformationByHandle(
+                    file.as_raw_handle() as HANDLE,
+                    FileBasicInfo,
+                    (&info as *const FILE_BASIC_INFO).cast(),
+                    size_of::<FILE_BASIC_INFO>() as u32,
+                )
+            } == 0
+            {
+                return Err(crate::RootError::Io);
+            }
+        }
+        Ok(())
+    }
+    #[cfg(not(any(target_os = "linux", windows)))]
+    {
+        let _ = (path, read_only);
+        Ok(())
+    }
+}

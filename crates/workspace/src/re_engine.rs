@@ -535,6 +535,7 @@ pub(crate) fn plan_behaviour_for_targets<'a>(
         loadorder_txt,
         placed_files: &refs,
         pak_archives: &pak_refs,
+        target_is_linux: cfg!(target_os = "linux"),
     };
     crate::optional_actions::plan_deploy(title.behaviour(), &ctx)
 }
@@ -555,13 +556,21 @@ pub(crate) fn plan_behaviour_for_resolved(
         let winner = entry
             .winner()
             .ok_or_else(|| WireError::new(Code::StalePlan))?;
-        let bytes =
-            if read_transform_bytes && ends_with_ascii(entry.target.relative.as_str(), ".tex.10") {
-                let source = mod_file_path(app_data, winner.mod_id.get(), &winner.input.relative);
-                Some(fs::read(&source).map_err(|_| WireError::new(Code::StalePlan))?)
-            } else {
-                None
-            };
+        let needs_bytes = read_transform_bytes
+            && (ends_with_ascii(entry.target.relative.as_str(), ".tex.10")
+                || entry
+                    .target
+                    .relative
+                    .as_str()
+                    .rsplit('/')
+                    .next()
+                    .is_some_and(|name| name.eq_ignore_ascii_case("enblocal.ini")));
+        let bytes = if needs_bytes {
+            let source = mod_file_path(app_data, winner.mod_id.get(), &winner.input.relative);
+            Some(fs::read(&source).map_err(|_| WireError::new(Code::StalePlan))?)
+        } else {
+            None
+        };
         items.push((
             winner.mod_id.get(),
             &winner.input.relative,

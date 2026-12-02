@@ -33,18 +33,32 @@ pub fn flag_variant(title: &crate::title::Title) -> Option<bethesda::PluginVaria
 }
 
 /// Whether the proven live text adapter may write this title's game-facing list.
-///
-/// The adapter's encoding, implicit-master and generation rules are frozen for
-/// the exact Skyrim SE lane; another declared text lane is metadata until its
-/// own writer is reviewed.
 pub fn live_text_lane(title: &crate::title::Title) -> bool {
-    flag_variant(title).is_some()
+    matches!(title.plugins(), PluginCapability::PluginsTxt(_))
+        && matches!(
+            title.behaviour().tag(),
+            "bethesda_classic" | "bethesda_modern"
+        )
 }
 
 /// Read the TES4 header and its declared record body, nothing after it.
-pub fn read_plugin_header<R: Read>(mut reader: R) -> Result<Vec<u8>, ()> {
+pub fn read_plugin_header<R: Read>(reader: R) -> Result<Vec<u8>, ()> {
+    read_plugin_header_with_size(reader, 24)
+}
+
+/// Read a TES4 header of `header_size` (20 for classic TES4, 24 for modern TES4)
+/// and its declared record body, nothing after it.
+pub fn read_plugin_header_with_size<R: Read>(
+    mut reader: R,
+    header_size: usize,
+) -> Result<Vec<u8>, ()> {
+    if header_size < 20 || header_size > 24 {
+        return Err(());
+    }
     let mut header = [0u8; 24];
-    reader.read_exact(&mut header).map_err(|_| ())?;
+    reader
+        .read_exact(&mut header[..header_size])
+        .map_err(|_| ())?;
     if &header[..4] != b"TES4" {
         return Err(());
     }
@@ -52,13 +66,22 @@ pub fn read_plugin_header<R: Read>(mut reader: R) -> Result<Vec<u8>, ()> {
     if size > MAX_PLUGIN_RECORD_BYTES {
         return Err(());
     }
-    let mut bytes = Vec::with_capacity((24 + size) as usize);
-    bytes.extend_from_slice(&header);
+    let mut bytes = Vec::with_capacity(header_size + size as usize);
+    bytes.extend_from_slice(&header[..header_size]);
     reader.take(size).read_to_end(&mut bytes).map_err(|_| ())?;
-    if bytes.len() as u64 != 24 + size {
+    if bytes.len() as u64 != header_size as u64 + size {
         return Err(());
     }
     Ok(bytes)
+}
+
+/// Whether a modern TES4 header has the Starfield Blueprint flag (`0x0800`) set.
+pub fn is_blueprint_flagged(bytes: &[u8]) -> bool {
+    if bytes.len() < 24 || &bytes[..4] != b"TES4" {
+        return false;
+    }
+    let flags = u32::from_le_bytes([bytes[8], bytes[9], bytes[10], bytes[11]]);
+    flags & 0x0800 != 0
 }
 
 /// The five base masters every Skyrim SE install loads implicitly.

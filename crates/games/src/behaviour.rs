@@ -10,7 +10,7 @@ use std::collections::HashSet;
 use marduk_core::targets::{RelativePath, RootRole};
 
 use crate::features::{
-    bethesda::{OrderSource, PluginText},
+    bethesda::{self, OrderSource, PluginText},
     layout::{self, LayoutError, LayoutMapping, MappedFile},
     openmw, re_engine, unity_bepinex, unreal,
 };
@@ -136,6 +136,7 @@ pub struct DeployContext<'a> {
     pub loadorder_txt: Option<&'a [u8]>,
     pub placed_files: &'a [DeployInputFile<'a>],
     pub pak_archives: &'a [PakHeaderInput<'a>],
+    pub target_is_linux: bool,
 }
 
 impl<'a> DeployContext<'a> {
@@ -146,6 +147,7 @@ impl<'a> DeployContext<'a> {
             loadorder_txt: None,
             placed_files: &[],
             pak_archives: &[],
+            target_is_linux: false,
         }
     }
 }
@@ -346,8 +348,6 @@ impl GameBehaviour for PlainFilesBehaviour {
     }
 }
 
-const STARFIELD_INIS: &[&str] = &["StarfieldPrefs.ini", "StarfieldCustom.ini"];
-
 pub struct DataOnlyBehaviour;
 
 impl GameBehaviour for DataOnlyBehaviour {
@@ -360,20 +360,11 @@ impl GameBehaviour for DataOnlyBehaviour {
         socket: &SocketMeta<'_>,
         interner: &mut dyn FnMut(&str) -> &'static str,
     ) -> BehaviourCapabilities {
-        let mut caps = BehaviourCapabilities {
+        BehaviourCapabilities {
             deploy: DeployCapability::None,
             launch: LaunchCapability::None,
             ..base_capabilities(socket, "install", interner)
-        };
-        if socket.id == "starfield" {
-            caps.plugins = PluginCapability::PluginsTxt(BethesdaPlugin::new(
-                PluginText::Starred,
-                OrderSource::Text,
-            ));
-            caps.settings = SettingsCapability::Ini(STARFIELD_INIS);
-            caps.settings_directory = "Starfield";
         }
-        caps
     }
 
     fn plan_import(
@@ -388,9 +379,18 @@ impl GameBehaviour for DataOnlyBehaviour {
 
 const FO_INIS: &[&str] = &["Fallout.ini", "FalloutPrefs.ini", "FalloutCustom.ini"];
 const FO4_INIS: &[&str] = &["Fallout4.ini", "Fallout4Prefs.ini", "Fallout4Custom.ini"];
+const FO76_INIS: &[&str] = &["Fallout76.ini", "Fallout76Prefs.ini", "Fallout76Custom.ini"];
+const STARFIELD_INIS: &[&str] = &["Starfield.ini", "StarfieldPrefs.ini", "StarfieldCustom.ini"];
 const SKYRIM_LE_INIS: &[&str] = &["Skyrim.ini", "SkyrimPrefs.ini"];
 const SKYRIM_SE_INIS: &[&str] = &["Skyrim.ini", "SkyrimPrefs.ini", "SkyrimCustom.ini"];
 const SKYRIM_VR_INIS: &[&str] = &["SkyrimVR.ini", "SkyrimPrefs.ini"];
+const ENDERAL_INIS: &[&str] = &["Enderal.ini", "EnderalPrefs.ini"];
+const ENDERAL_SE_INIS: &[&str] = &[
+    "Enderal.ini",
+    "EnderalCustom.ini",
+    "Skyrim.ini",
+    "SkyrimCustom.ini",
+];
 const OBLIVION_INIS: &[&str] = &["Oblivion.ini", "OblivionPrefs.ini"];
 const MORROWIND_INIS: &[&str] = &["Morrowind.ini"];
 
@@ -417,7 +417,7 @@ impl GameBehaviour for BethesdaBehaviour {
     ) -> BehaviourCapabilities {
         let mut caps = base_capabilities(socket, "Data", interner);
         caps.plugins = match socket.id {
-            "morrowind" => PluginCapability::None,
+            "morrowind" | "fallout76" => PluginCapability::None,
             "skyrim" | "enderal" => PluginCapability::PluginsTxt(BethesdaPlugin::new(
                 PluginText::ActiveOnly,
                 OrderSource::Text,
@@ -440,6 +440,11 @@ impl GameBehaviour for BethesdaBehaviour {
             "oblivion" => (SettingsCapability::Ini(OBLIVION_INIS), "Oblivion"),
             "nehrim" => (SettingsCapability::Ini(OBLIVION_INIS), "Nehrim"),
             "skyrim" => (SettingsCapability::Ini(SKYRIM_LE_INIS), "Skyrim"),
+            "enderal" => (SettingsCapability::Ini(ENDERAL_INIS), "Enderal"),
+            "enderalse" => (
+                SettingsCapability::Ini(ENDERAL_SE_INIS),
+                "Enderal Special Edition",
+            ),
             "skyrim_se" => (
                 SettingsCapability::Ini(SKYRIM_SE_INIS),
                 "Skyrim Special Edition",
@@ -449,11 +454,13 @@ impl GameBehaviour for BethesdaBehaviour {
             "falloutnv" => (SettingsCapability::Ini(FO_INIS), "FalloutNV"),
             "fallout4" => (SettingsCapability::Ini(FO4_INIS), "Fallout4"),
             "fallout4vr" => (SettingsCapability::Ini(FO4_INIS), "Fallout4VR"),
+            "fallout76" => (SettingsCapability::Ini(FO76_INIS), "Fallout 76"),
+            "starfield" => (SettingsCapability::Ini(STARFIELD_INIS), "Starfield"),
             _ => (SettingsCapability::None, ""),
         };
         caps.archives = match socket.id {
             "morrowind" | "oblivion" | "nehrim" => ArchiveCapability::None,
-            "fallout4" | "fallout4vr" => ArchiveCapability::Ba2Only,
+            "fallout4" | "fallout4vr" | "fallout76" | "starfield" => ArchiveCapability::Ba2Only,
             _ => ArchiveCapability::Bsa,
         };
         if matches!(socket.id, "morrowind" | "nehrim" | "falloutnc" | "ttw") {
@@ -472,7 +479,14 @@ impl GameBehaviour for BethesdaBehaviour {
         entries: &[RelativePath],
         data_root_override: Option<&str>,
     ) -> Result<ImportOutcome, LayoutError> {
-        import_via_layout(entries, socket, data_root_override, "Data")
+        bethesda::plan_import_bethesda(socket, entries, data_root_override)
+    }
+
+    fn plan_deploy(
+        &self,
+        ctx: &DeployContext<'_>,
+    ) -> Result<BehaviourDeployPlan, BehaviourBlocker> {
+        bethesda::plan_deploy_bethesda(ctx)
     }
 }
 

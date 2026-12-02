@@ -896,15 +896,25 @@ impl Workspace {
         let Some((steamapps, app_id)) = selected_steam(selected) else {
             return Err(settings_unavailable());
         };
-        let Some(paths) =
+        if let Some(paths) =
             marduk_platform::steam::settings_paths(steamapps, app_id, title.settings_directory())
-        else {
-            return Err(settings_unavailable());
-        };
-        Ok(vec![
-            ("PluginSettings".to_owned(), paths.plugins),
-            ("GameIni".to_owned(), paths.ini),
-        ])
+        {
+            return Ok(vec![
+                ("PluginSettings".to_owned(), paths.plugins),
+                ("GameIni".to_owned(), paths.ini),
+            ]);
+        }
+        if title.plugins() == marduk_games::PluginCapability::None {
+            let Some(ini) = marduk_platform::steam::ini_settings_path(
+                steamapps,
+                app_id,
+                title.settings_directory(),
+            ) else {
+                return Err(settings_unavailable());
+            };
+            return Ok(vec![("GameIni".to_owned(), ini)]);
+        }
+        Err(settings_unavailable())
     }
 }
 

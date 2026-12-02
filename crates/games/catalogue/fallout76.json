@@ -1,7 +1,7 @@
 {
   "name": "Fallout 76",
   "id": "fallout76",
-  "behaviour": "data_only",
+  "behaviour": "bethesda_modern",
   "folder": "Fallout76",
   "exe": "Fallout76.exe",
   "data": "Data",

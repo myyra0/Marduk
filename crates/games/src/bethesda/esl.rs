@@ -23,7 +23,9 @@ impl PluginVariant {
     /// are not aliases.
     pub fn for_game_key(key: &str) -> Option<Self> {
         match key {
-            "skyrim_se" => Some(Self::SkyrimSe),
+            "skyrim_se" | "skyrimvr" | "fallout4" | "fallout4vr" | "enderalse" => {
+                Some(Self::SkyrimSe)
+            }
             _ => None,
         }
     }

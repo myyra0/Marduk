@@ -267,14 +267,10 @@ fn skyrim_uses_files_in_root_play_plugins_txt_and_documents_saves() {
 }
 
 #[test]
-fn starfield_declares_no_managed_play_or_file_deploy_route() {
+fn starfield_declares_managed_play_and_file_deploy_route() {
     let title = title("starfield").unwrap();
-    assert_eq!(title.deploy(), DeployCapability::None);
-    assert_eq!(
-        title.launch(),
-        LaunchCapability::None,
-        "managed Play would overlay profile winners into the install Data root"
-    );
+    assert_eq!(title.deploy(), DeployCapability::Files);
+    assert_eq!(title.launch(), LaunchCapability::InRoot("Starfield.exe"));
 }
 
 #[test]

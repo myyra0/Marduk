@@ -946,7 +946,7 @@
       "launch": "in_root",
       "plugin": "plugins_txt",
       "save": "documents",
-      "settings": "none",
+      "settings": "ini",
       "source": "builtin"
     },
     {
@@ -958,7 +958,7 @@
       "launch": "in_root",
       "plugin": "plugins_txt",
       "save": "documents",
-      "settings": "none",
+      "settings": "ini",
       "source": "builtin"
     },
     {
@@ -1010,15 +1010,15 @@
       "source": "builtin"
     },
     {
-      "archive": "none",
+      "archive": "ba2",
       "availability": "not_evaluated",
-      "deploy": "none",
+      "deploy": "files",
       "displayName": "Fallout 76",
       "key": "fallout76",
-      "launch": "none",
+      "launch": "in_root",
       "plugin": "none",
       "save": "none",
-      "settings": "none",
+      "settings": "ini",
       "source": "builtin"
     },
     {
@@ -1490,12 +1490,12 @@
       "source": "builtin"
     },
     {
-      "archive": "none",
+      "archive": "ba2",
       "availability": "not_evaluated",
-      "deploy": "none",
+      "deploy": "files",
       "displayName": "Starfield",
       "key": "starfield",
-      "launch": "none",
+      "launch": "in_root",
       "plugin": "plugins_txt",
       "save": "documents",
       "settings": "ini",

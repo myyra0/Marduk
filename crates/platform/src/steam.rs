@@ -172,8 +172,9 @@ pub fn scan_libraries(client_roots: &[PathBuf], app_id: u32) -> SteamScan {
 
 /// Resolve the two settings directories for a matching Steam registration.
 ///
-/// Both directories must reopen as real directories. Nothing is created and a
-/// missing directory is reported as unavailable, never substituted.
+/// Both directories must reopen as real directories, checking `<game>` then
+/// `<game> GOG`. Nothing is created and a missing directory is reported as
+/// unavailable, never substituted.
 pub fn settings_paths(
     steamapps: &Path,
     app_id: u32,
@@ -182,14 +183,22 @@ pub fn settings_paths(
     if !ordinary_component(settings_directory) {
         return None;
     }
-    let (plugins, ini) = platform_settings(steamapps, app_id, settings_directory)?;
-    if crate::effects::directory_identity(&plugins).is_ok()
-        && crate::effects::directory_identity(&ini).is_ok()
-    {
-        Some(SettingsPaths { plugins, ini })
-    } else {
-        None
+    let plugins = resolve_verified_settings_dir(steamapps, app_id, settings_directory, |(p, _)| p)?;
+    let ini = resolve_verified_settings_dir(steamapps, app_id, settings_directory, |(_, i)| i)?;
+    Some(SettingsPaths { plugins, ini })
+}
+
+/// Resolve only the live INI settings directory for a matching Steam
+/// registration, checking `<game>` then `<game> GOG`.
+pub fn ini_settings_path(
+    steamapps: &Path,
+    app_id: u32,
+    settings_directory: &str,
+) -> Option<PathBuf> {
+    if !ordinary_component(settings_directory) {
+        return None;
     }
+    resolve_verified_settings_dir(steamapps, app_id, settings_directory, |(_, i)| i)
 }
 
 /// Resolve only the live plugin settings directory for a matching Steam
@@ -204,8 +213,31 @@ pub fn plugin_settings_path(
     if !ordinary_component(settings_directory) {
         return None;
     }
+    if let Some(verified) =
+        resolve_verified_settings_dir(steamapps, app_id, settings_directory, |(p, _)| p)
+    {
+        return Some(verified);
+    }
     let (plugins, _) = platform_settings(steamapps, app_id, settings_directory)?;
     Some(plugins)
+}
+
+fn resolve_verified_settings_dir(
+    steamapps: &Path,
+    app_id: u32,
+    settings_directory: &str,
+    pick: fn((PathBuf, PathBuf)) -> PathBuf,
+) -> Option<PathBuf> {
+    let primary = pick(platform_settings(steamapps, app_id, settings_directory)?);
+    if crate::effects::directory_identity(&primary).is_ok() {
+        return Some(primary);
+    }
+    let gog_name = format!("{settings_directory} GOG");
+    let gog = pick(platform_settings(steamapps, app_id, &gog_name)?);
+    if crate::effects::directory_identity(&gog).is_ok() {
+        return Some(gog);
+    }
+    None
 }
 
 /// The Documents roots a host offers for one reviewed installation.
@@ -1382,5 +1414,28 @@ mod tests {
             Some(PathBuf::from("/home/tester/Documents"))
         );
         assert_eq!(host_documents(Some(PathBuf::from("relative"))), None);
+    }
+
+    #[test]
+    fn settings_paths_fall_back_to_gog_sibling_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        let steamapps = dir.path().join("steamapps");
+        let user = steamapps.join("compatdata/999999/pfx/drive_c/users/steamuser");
+        let plugins_gog = user.join("AppData/Local/SampleGame GOG");
+        let ini_gog = user.join("Documents/My Games/SampleGame GOG");
+        std::fs::create_dir_all(&plugins_gog).unwrap();
+        std::fs::create_dir_all(&ini_gog).unwrap();
+
+        let paths = settings_paths(&steamapps, 999999, "SampleGame").expect("gog fallback");
+        assert_eq!(paths.plugins, plugins_gog);
+        assert_eq!(paths.ini, ini_gog);
+        assert_eq!(
+            ini_settings_path(&steamapps, 999999, "SampleGame"),
+            Some(ini_gog)
+        );
+        assert_eq!(
+            plugin_settings_path(&steamapps, 999999, "SampleGame"),
+            Some(plugins_gog)
+        );
     }
 }

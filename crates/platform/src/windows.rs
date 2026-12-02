@@ -3352,6 +3352,129 @@ pub(crate) fn deploy_volume_qualified(root: &Path) -> bool {
     )
 }
 
+/// Stamp strictly ascending LastWriteTime values on deployed plugins in
+/// `data_dir` so timestamp-ordered games load them in `ordered` order.
+pub(crate) fn order_timestamps(
+    ordered: &[String],
+    data_dir: &Path,
+) -> Result<usize, marduk_core::root_identity::RootError> {
+    use marduk_core::root_identity::RootError;
+    use std::mem::size_of;
+    use std::os::windows::ffi::OsStrExt;
+    use std::os::windows::io::{AsRawHandle, FromRawHandle};
+    use windows_sys::Win32::Foundation::{
+        ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND, FILETIME, GetLastError, HANDLE,
+        INVALID_HANDLE_VALUE,
+    };
+    use windows_sys::Win32::Storage::FileSystem::{
+        CreateFileW, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_BASIC_INFO,
+        FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ,
+        FILE_SHARE_WRITE, FILE_WRITE_ATTRIBUTES, FileBasicInfo, GetFileInformationByHandleEx,
+        OPEN_EXISTING, SetFileTime,
+    };
+
+    crate::effects::directory_identity(data_dir)?;
+    let read_dir = std::fs::read_dir(data_dir).map_err(|_| RootError::TargetUnavailable)?;
+    let mut by_lower: std::collections::HashMap<String, PathBuf> = std::collections::HashMap::new();
+    for entry in read_dir {
+        let entry = entry.map_err(|_| RootError::Io)?;
+        let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+            continue;
+        };
+        let lower = name.to_ascii_lowercase();
+        if by_lower.insert(lower, entry.path()).is_some() {
+            return Err(RootError::AmbiguousName);
+        }
+    }
+
+    let mut seen = std::collections::HashSet::new();
+    let mut files: Vec<(File, i64)> = Vec::new();
+    for name in ordered {
+        let lower = name.to_ascii_lowercase();
+        if !seen.insert(lower.clone()) {
+            continue;
+        }
+        let Some(path) = by_lower.get(&lower) else {
+            continue;
+        };
+        let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+        let handle = unsafe {
+            CreateFileW(
+                wide.as_ptr(),
+                FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES,
+                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                std::ptr::null(),
+                OPEN_EXISTING,
+                FILE_FLAG_OPEN_REPARSE_POINT,
+                std::ptr::null_mut(),
+            )
+        };
+        if handle == INVALID_HANDLE_VALUE {
+            return match unsafe { GetLastError() } {
+                ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND => continue,
+                _ => Err(RootError::Io),
+            };
+        }
+        let file = unsafe { File::from_raw_handle(handle as _) };
+        let mut info = FILE_BASIC_INFO::default();
+        if unsafe {
+            GetFileInformationByHandleEx(
+                file.as_raw_handle() as HANDLE,
+                FileBasicInfo,
+                (&mut info as *mut FILE_BASIC_INFO).cast(),
+                size_of::<FILE_BASIC_INFO>() as u32,
+            )
+        } == 0
+        {
+            return Err(RootError::Io);
+        }
+        if info.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return Err(RootError::OutsideBoundary);
+        }
+        if info.FileAttributes & FILE_ATTRIBUTE_DIRECTORY != 0 {
+            continue;
+        }
+        files.push((file, info.LastWriteTime));
+    }
+
+    if files.is_empty() {
+        return Ok(0);
+    }
+    if files.windows(2).all(|w| w[1].1 > w[0].1) {
+        return Ok(0);
+    }
+
+    let now_secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(1_700_000_000);
+    let base_secs = now_secs.saturating_sub(files.len() as i64);
+    const UNIX_TO_WIN_EPOCH_SECS: i64 = 11_644_473_600;
+    const TICKS_PER_SEC: i64 = 10_000_000;
+
+    let mut stamped = 0usize;
+    for (idx, (file, _)) in files.iter().enumerate() {
+        let win_ticks = (base_secs + idx as i64 + UNIX_TO_WIN_EPOCH_SECS) * TICKS_PER_SEC;
+        let write_time = FILETIME {
+            dwLowDateTime: win_ticks as u32,
+            dwHighDateTime: (win_ticks >> 32) as u32,
+        };
+        if unsafe {
+            SetFileTime(
+                file.as_raw_handle() as HANDLE,
+                std::ptr::null(),
+                std::ptr::null(),
+                &write_time,
+            )
+        } == 0
+        {
+            return Err(RootError::Io);
+        }
+        stamped += 1;
+    }
+    Ok(stamped)
+}
+
 #[cfg(test)]
 mod private_file_at_shape {
     use super::create_private_file_at;

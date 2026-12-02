@@ -77,7 +77,15 @@ const SKYRIM_SE_INIS: &[&str] = &["Skyrim.ini", "SkyrimPrefs.ini", "SkyrimCustom
 const SKYRIM_VR_INIS: &[&str] = &["SkyrimVR.ini", "SkyrimPrefs.ini"];
 const OBLIVION_INIS: &[&str] = &["Oblivion.ini", "OblivionPrefs.ini"];
 const MORROWIND_INIS: &[&str] = &["Morrowind.ini"];
-const STARFIELD_INIS: &[&str] = &["StarfieldPrefs.ini", "StarfieldCustom.ini"];
+const STARFIELD_INIS: &[&str] = &["Starfield.ini", "StarfieldPrefs.ini", "StarfieldCustom.ini"];
+const FO76_INIS: &[&str] = &["Fallout76.ini", "Fallout76Prefs.ini", "Fallout76Custom.ini"];
+const ENDERAL_INIS: &[&str] = &["Enderal.ini", "EnderalPrefs.ini"];
+const ENDERAL_SE_INIS: &[&str] = &[
+    "Enderal.ini",
+    "EnderalCustom.ini",
+    "Skyrim.ini",
+    "SkyrimCustom.ini",
+];
 const ENDERAL_MASTER: &str = "Enderal - Forgotten Stories.esm";
 const ESS: &[&str] = &["ess"];
 const FOS: &[&str] = &["fos"];
@@ -200,8 +208,8 @@ const CASES: &[Case] = &[
         ],
         Files,
         InRoot("Enderal Launcher.exe"),
-        SettingsCapability::None,
-        "",
+        SettingsCapability::Ini(ENDERAL_INIS),
+        "Enderal",
         PLAIN,
         Documents(&[
             save("My Games/Enderal/Saves", ESS),
@@ -227,8 +235,8 @@ const CASES: &[Case] = &[
         ],
         Files,
         InRoot("Enderal Launcher.exe"),
-        SettingsCapability::None,
-        "",
+        SettingsCapability::Ini(ENDERAL_SE_INIS),
+        "Enderal Special Edition",
         STARRED,
         Documents(&[
             save("My Games/Enderal Special Edition/Saves", ESS),
@@ -465,14 +473,14 @@ const CASES: &[Case] = &[
         &[Steam(1151340), Manual],
         "Data",
         &[Mark::install(&["Fallout76.exe"]), data(&["SeventySix.esm"])],
-        DeployCapability::None,
-        LaunchCapability::None,
-        SettingsCapability::None,
-        "",
+        Files,
+        InRoot("Fallout76.exe"),
+        SettingsCapability::Ini(FO76_INIS),
+        "Fallout 76",
         PluginCapability::None,
         NoSaves,
         &[Ba2],
-        NoPackedRead,
+        Ba2Read,
         &["Fallout76.exe", "Data/Fallout4.esm"]
     ),
     row!(
@@ -481,14 +489,14 @@ const CASES: &[Case] = &[
         &[Steam(1716740), Manual],
         "Data",
         &[Mark::install(&["Starfield.exe"]), data(&["Starfield.esm"])],
-        DeployCapability::None,
-        NoPlay,
+        Files,
+        InRoot("Starfield.exe"),
         SettingsCapability::Ini(STARFIELD_INIS),
         "Starfield",
         STARRED,
         Documents(&[save("My Games/Starfield/Saves", SFS)]),
         &[Ba2],
-        NoPackedRead,
+        Ba2Read,
         &[
             "Starfield.exe",
             "Documents/My Games/Starfield/Data/Starfield.esm"
@@ -519,10 +527,12 @@ fn expected_settings(key: &str) -> SettingsCapability {
         "oblivion" => SettingsCapability::Ini(OBLIVION_INIS),
         "nehrim" => SettingsCapability::Ini(OBLIVION_INIS),
         "skyrim" => SettingsCapability::Ini(SKYRIM_LE_INIS),
-        "enderal" | "enderalse" => SettingsCapability::None,
+        "enderal" => SettingsCapability::Ini(ENDERAL_INIS),
+        "enderalse" => SettingsCapability::Ini(ENDERAL_SE_INIS),
         "skyrimvr" => SettingsCapability::Ini(SKYRIM_VR_INIS),
         "fallout3" | "fallout3goty" | "falloutnv" => SettingsCapability::Ini(FO_INIS),
-        "falloutnc" | "ttw" | "fallout76" => SettingsCapability::None,
+        "falloutnc" | "ttw" => SettingsCapability::None,
+        "fallout76" => SettingsCapability::Ini(FO76_INIS),
         "fallout4" | "fallout4vr" => SettingsCapability::Ini(FO4_INIS),
         "starfield" => SettingsCapability::Ini(STARFIELD_INIS),
         other => panic!("no settings expectation for {other}"),

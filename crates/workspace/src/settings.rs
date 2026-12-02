@@ -3,6 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::fs::File;
+#[cfg(test)]
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
@@ -13,10 +14,10 @@ use marduk_core::resolve::ResolvedFiles;
 use marduk_core::targets::{RelativePath, RootRole};
 use marduk_core::{profiles::ProfileSnapshot, resolve::ResolvedInputs};
 use marduk_games::Title;
-use marduk_games::features::plugins_txt;
 use marduk_games::features::plugins_txt::bethesda::{
     InspectedPlugin, OrderError, OrderRule, PluginSource, propose_order,
 };
+use marduk_games::features::{bethesda, plugins_txt};
 use marduk_storage::operation_journal::{FileEdit, SelectedInstallation};
 use marduk_storage::profile_groups::{
     GroupAdoption, GroupAdoptionSource, GroupSettingsFiles, group_output_path,
@@ -38,6 +39,8 @@ struct SettingsSources {
     loadorder: Vec<u8>,
     ccc: Option<Vec<u8>>,
     ini: Vec<(&'static str, Option<Vec<u8>>)>,
+    live_invalidation_ini: Option<Vec<u8>>,
+    managed_archives: Option<Vec<u8>>,
 }
 
 /// Upper bound on the TES4 record body read from a managed plugin.
@@ -130,13 +133,10 @@ impl Workspace {
         selected: &SelectedInstallation,
         members: &[u64],
     ) -> Result<Vec<u8>, WireError> {
-        let ccc = match fs::read(selected.locator.join(plugins_txt::IMPLICIT_FILE)) {
-            Ok(bytes) => bytes,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
-            Err(error) => return Err(io_error("read the implicit plugin list", &error)),
-        };
-        let implicit: BTreeSet<_> = plugins_txt::implicit_plugins(&ccc)
-            .map_err(plugin_error)?
+        let title = self.game(&selected.game_key)?;
+        let header = header_for_title(title);
+        let ccc = self.read_ccc_for_title(selected, title, None)?;
+        let implicit: BTreeSet<_> = implicit_for_title(title, ccc.as_deref().unwrap_or(&[]))?
             .into_iter()
             .map(|name| name.to_ascii_lowercase())
             .collect();
@@ -149,7 +149,7 @@ impl Workspace {
             let (named, inputs, resolved) = self.resolve_profile_files(profile)?;
             let bytes = self.catalog.read_loadorder(member).map_err(import_error)?;
             let order = plugins_txt::parse_loadorder(&bytes).map_err(plugin_error)?;
-            let managed = self.managed_plugins(&named.snapshot, &inputs, &resolved)?;
+            let managed = self.managed_plugins(title, &named.snapshot, &inputs, &resolved)?;
             let mut eligible: BTreeSet<_> = managed
                 .iter()
                 .map(|row| row.name.to_ascii_lowercase())
@@ -215,7 +215,7 @@ impl Workspace {
             let mod_id = mods.get(owner).ok_or_else(invalid)?;
             winner_plugins.push(plugins_txt::ManagedPlugin {
                 name,
-                facts: self.mod_plugin_facts(*mod_id, relative)?,
+                facts: self.mod_plugin_facts(header, *mod_id, relative)?,
             });
         }
         merged.extend(
@@ -425,6 +425,7 @@ pub struct SortProposal {
 }
 
 /// Read the TES4 header and its declared record body, nothing after it.
+#[cfg(test)]
 pub(crate) fn read_plugin_header<R: Read>(reader: R) -> Result<Vec<u8>, ()> {
     plugins_txt::read_plugin_header(reader)
 }
@@ -437,10 +438,25 @@ pub(crate) fn read_plugin_header<R: Read>(reader: R) -> Result<Vec<u8>, ()> {
 /// through `selected_settings_paths`; the read-only plugin view needs only the
 /// plugin side.
 fn plugin_file(title: &Title) -> Option<&'static str> {
-    if !marduk_games::features::plugins_txt::live_text_lane(title) {
+    if !plugins_txt::live_text_lane(title) {
         return None;
     }
-    crate::optional_actions::plugins(title.plugins()).ok()
+    Some(bethesda::title_policy(title)?.plugins_txt_filename)
+}
+
+fn plugin_text_mode(title: &Title) -> Option<bethesda::PluginText> {
+    match title.plugins() {
+        marduk_games::PluginCapability::PluginsTxt(lane) => Some(lane.text()),
+        _ => None,
+    }
+}
+
+fn header_for_title(title: &Title) -> bethesda::PluginHeader {
+    bethesda::title_policy(title).map_or(bethesda::PluginHeader::ModernTes4, |p| p.header)
+}
+
+fn implicit_for_title(title: &Title, ccc: &[u8]) -> Result<Vec<String>, WireError> {
+    bethesda::implicit_plugins_for(title, ccc).map_err(plugin_error)
 }
 
 impl Workspace {
@@ -472,7 +488,25 @@ impl Workspace {
             return None;
         }
         steam.and_then(|(steamapps, app_id)| {
-            marduk_platform::steam::settings_paths(steamapps, app_id, title.settings_directory())
+            if let Some(paths) = marduk_platform::steam::settings_paths(
+                steamapps,
+                app_id,
+                title.settings_directory(),
+            ) {
+                return Some(paths);
+            }
+            if title.plugins() == marduk_games::PluginCapability::None {
+                let ini = marduk_platform::steam::ini_settings_path(
+                    steamapps,
+                    app_id,
+                    title.settings_directory(),
+                )?;
+                return Some(marduk_platform::steam::SettingsPaths {
+                    plugins: ini.clone(),
+                    ini,
+                });
+            }
+            None
         })
     }
 
@@ -577,6 +611,48 @@ impl Workspace {
     ///
     /// The seal and the payload are derived from these exact values; Apply
     /// re-reads the same inputs and recomputes the seal the same way.
+    fn read_ccc_for_title(
+        &self,
+        selected: &SelectedInstallation,
+        title: &Title,
+        ini_dir: Option<&Path>,
+    ) -> Result<Option<Vec<u8>>, WireError> {
+        let Some(policy) = bethesda::title_policy(title) else {
+            return Ok(None);
+        };
+        let Some((ccc_name, source)) = policy.ccc else {
+            return Ok(None);
+        };
+        let install = match read_optional_file(&selected.locator.join(ccc_name)) {
+            Ok(bytes) => bytes,
+            Err(error) => return Err(io_error("read the implicit plugin list", &error)),
+        };
+        let docs = if source == bethesda::CccSource::DocumentsThenInstall {
+            let dir = ini_dir.map(Path::to_path_buf).or_else(|| {
+                selected_steam(selected).and_then(|(steamapps, app_id)| {
+                    marduk_platform::steam::ini_settings_path(
+                        steamapps,
+                        app_id,
+                        title.settings_directory(),
+                    )
+                })
+            });
+            match dir {
+                Some(dir) => match resolve_component(&dir, ccc_name) {
+                    Ok(path) => read_optional_file(&path)
+                        .map_err(|error| io_error("read the implicit plugin list", &error))?,
+                    Err(()) => None,
+                },
+                None => None,
+            }
+        } else {
+            None
+        };
+        Ok(source
+            .select(docs.as_deref(), install.as_deref())
+            .map(|bytes| bytes.to_vec()))
+    }
+
     fn read_settings_sources(
         &mut self,
         selected: &SelectedInstallation,
@@ -587,11 +663,10 @@ impl Workspace {
             .catalog
             .read_loadorder(profile.get())
             .map_err(import_error)?;
-        let ccc = match fs::read(selected.locator.join(plugins_txt::IMPLICIT_FILE)) {
-            Ok(bytes) => Some(bytes),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-            Err(error) => return Err(io_error("read the implicit plugin list", &error)),
-        };
+        let ini_dir = self
+            .settings_paths_for(selected.id, selected_steam(selected), title)
+            .map(|paths| paths.ini);
+        let ccc = self.read_ccc_for_title(selected, title, ini_dir.as_deref())?;
         let directory = self
             .catalog
             .profile_path_for(profile.get())
@@ -605,10 +680,36 @@ impl Workspace {
             };
             ini.push((*name, bytes));
         }
+        let policy = bethesda::title_policy(title);
+        let live_invalidation_ini =
+            match (policy.and_then(|p| p.invalidation_ini), ini_dir.as_deref()) {
+                (Some(inv_name), Some(dir))
+                    if ini
+                        .iter()
+                        .find(|(name, _)| *name == inv_name)
+                        .and_then(|(_, bytes)| bytes.as_ref())
+                        .is_none() =>
+                {
+                    match resolve_component(dir, inv_name) {
+                        Ok(path) => read_optional_file(&path)
+                            .map_err(|error| io_error("read live settings file", &error))?,
+                        Err(()) => None,
+                    }
+                }
+                _ => None,
+            };
+        let managed_archives = if policy.is_some_and(|p| p.archive_sync_extension().is_some()) {
+            read_optional_file(&directory.join(MANAGED_ARCHIVES_FILE))
+                .map_err(|error| io_error("read managed archive history", &error))?
+        } else {
+            None
+        };
         Ok(SettingsSources {
             loadorder,
             ccc,
             ini,
+            live_invalidation_ini,
+            managed_archives,
         })
     }
 
@@ -647,49 +748,117 @@ impl Workspace {
         let sources = self.read_settings_sources(selected, title, profile)?;
         let loadorder = plugins_txt::parse_loadorder(&sources.loadorder).map_err(plugin_error)?;
         let ccc = sources.ccc.as_deref().unwrap_or(&[]);
-        let implicit = plugins_txt::implicit_plugins(ccc).map_err(plugin_error)?;
-        let managed = self.managed_plugins(snapshot, inputs, resolved)?;
-
-        let plugin_name =
-            plugin_file(title).ok_or_else(|| WireError::new(Code::UnsupportedTarget))?;
-        let live_path = binding
-            .resolve_leaf(
-                RootRole::PluginSettings,
-                &RelativePath::parse(plugin_name).unwrap(),
-            )
-            .map_err(root_error)?
-            .path;
-        let live = match fs::read(&live_path) {
-            Ok(bytes) => plugins_txt::parse_plugins_txt(&bytes).map_err(plugin_error)?,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                plugins_txt::LivePlugins {
-                    entries: Vec::new(),
-                    ignored: Vec::new(),
-                }
-            }
-            Err(error) => return Err(io_error("read the live plugin list", &error)),
-        };
-        let generated = plugins_txt::generate_plugins_txt(&loadorder, &managed, &live, &implicit)
-            .map_err(plugin_error)?;
+        let implicit = implicit_for_title(title, ccc)?;
+        let policy = bethesda::title_policy(title);
 
         let mut files = Vec::new();
-        files.push(settings_file(
-            RootRole::PluginSettings,
-            plugin_name,
-            generated.bytes,
-        ));
+        let mut ignored_live = Vec::new();
+        if title.plugins() != marduk_games::PluginCapability::None {
+            let managed = self.managed_plugins(title, snapshot, inputs, resolved)?;
+            let plugin_name =
+                plugin_file(title).ok_or_else(|| WireError::new(Code::UnsupportedTarget))?;
+            let text_mode =
+                plugin_text_mode(title).ok_or_else(|| WireError::new(Code::UnsupportedTarget))?;
+            let live_path = binding
+                .resolve_leaf(
+                    RootRole::PluginSettings,
+                    &RelativePath::parse(plugin_name).unwrap(),
+                )
+                .map_err(root_error)?
+                .path;
+            let live = match fs::read(&live_path) {
+                Ok(bytes) => text_mode.read(&bytes).map_err(plugin_error)?,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                    plugins_txt::LivePlugins {
+                        entries: Vec::new(),
+                        ignored: Vec::new(),
+                    }
+                }
+                Err(error) => return Err(io_error("read the live plugin list", &error)),
+            };
+            let mut generated = text_mode
+                .generate(&loadorder, &managed, &live, &implicit)
+                .map_err(plugin_error)?;
+            if policy.is_some_and(|p| p.strip_blueprints) {
+                let header = header_for_title(title);
+                let blueprint_flagged = self.blueprint_flagged_plugins(
+                    selected,
+                    header,
+                    snapshot,
+                    inputs,
+                    resolved,
+                    &generated.entries,
+                );
+                generated = bethesda::filter_blueprint_lines(generated, &blueprint_flagged);
+            }
+            ignored_live = generated.ignored_live;
+            files.push(settings_file(
+                RootRole::PluginSettings,
+                plugin_name,
+                generated.bytes,
+            ));
+        }
+
+        let mod_archives = policy
+            .and_then(|p| p.archive_sync_extension())
+            .map(|ext| deployed_mod_archives(snapshot, inputs, resolved, ext))
+            .unwrap_or_default();
+        let mod_archive_refs: Vec<&str> = mod_archives.iter().map(String::as_str).collect();
+        let prev_managed = parse_managed_archives(sources.managed_archives.as_deref());
+        let prev_refs: Vec<&str> = prev_managed.iter().map(String::as_str).collect();
+        let fix_installed = policy
+            .and_then(|p| p.custom_ini_fix_dlls())
+            .is_some_and(|dlls| fix_dll_present(selected, resolved, dlls));
+
+        let mut ini_outputs: Vec<(&'static str, Vec<u8>)> = Vec::new();
+        let mut custom_override: Option<(&'static str, Vec<u8>)> = None;
         for (name, bytes) in &sources.ini {
+            if let Some(policy) = policy
+                && policy.invalidation_ini == Some(*name)
+            {
+                let base = bytes
+                    .as_deref()
+                    .or(sources.live_invalidation_ini.as_deref())
+                    .unwrap_or(&[]);
+                if let Some(edit) = bethesda::plan_bethesda_settings_ini(
+                    &policy,
+                    name,
+                    base,
+                    &mod_archive_refs,
+                    &prev_refs,
+                    fix_installed,
+                )
+                .map_err(plugin_error)?
+                {
+                    ini_outputs.push((*name, edit.primary));
+                    if let Some(custom) = edit.custom_ini {
+                        custom_override = Some(custom);
+                    }
+                    continue;
+                }
+            }
             if let Some(bytes) = bytes {
-                files.push(settings_file(RootRole::GameIni, name, bytes.clone()));
+                ini_outputs.push((*name, bytes.clone()));
             }
         }
+        if let Some((custom_name, custom_bytes)) = custom_override {
+            if let Some(existing) = ini_outputs
+                .iter_mut()
+                .find(|(name, _)| name.eq_ignore_ascii_case(custom_name))
+            {
+                existing.1 = custom_bytes;
+            } else {
+                ini_outputs.push((custom_name, custom_bytes));
+            }
+        }
+        for (name, bytes) in ini_outputs {
+            files.push(settings_file(RootRole::GameIni, name, bytes));
+        }
+
         // The seal is computed from the exact bytes that built the payload, not
         // from a second read.
         let seal = settings_seal(profile, &sources, inputs.inventory);
-        Ok((
-            SettingsInputs { roots, files, seal },
-            generated.ignored_live,
-        ))
+        Ok((SettingsInputs { roots, files, seal }, ignored_live))
     }
 
     fn mod_plugin_path(
@@ -711,6 +880,7 @@ impl Workspace {
 
     fn mod_plugin_facts(
         &self,
+        header: bethesda::PluginHeader,
         mod_id: ModId,
         relative: &RelativePath,
     ) -> Result<plugins_txt::PluginFacts, WireError> {
@@ -722,16 +892,16 @@ impl Workspace {
                 format!("the reviewed plugin {name} could not be read"),
             )
         })?;
-        let bytes = read_plugin_header(file).map_err(|_| {
+        let bytes = header.read_from_reader(file).map_err(|_| {
             WireError::with_message(
                 Code::UnsupportedTarget,
-                format!("the reviewed plugin {name} has no readable TES4 header"),
+                format!("the reviewed plugin {name} has no readable plugin header"),
             )
         })?;
-        plugins_txt::read_plugin_facts(&bytes).map_err(|_| {
+        header.read(&bytes).map_err(|_| {
             WireError::with_message(
                 Code::UnsupportedTarget,
-                format!("the reviewed plugin {name} has no readable TES4 header"),
+                format!("the reviewed plugin {name} has no readable plugin header"),
             )
         })
     }
@@ -750,6 +920,7 @@ impl Workspace {
         selected: &SelectedInstallation,
         profile_id: u64,
     ) -> Result<(String, Vec<PluginEntry>), WireError> {
+        let title = self.game(&selected.game_key)?;
         let profile = ProfileId::new(profile_id);
         let (named, inputs, resolved) = self.resolve_profile_files(profile)?;
         let loadorder_bytes = self
@@ -757,13 +928,9 @@ impl Workspace {
             .read_loadorder(profile_id)
             .map_err(import_error)?;
         let loadorder = plugins_txt::parse_loadorder(&loadorder_bytes).map_err(plugin_error)?;
-        let ccc = match fs::read(selected.locator.join(plugins_txt::IMPLICIT_FILE)) {
-            Ok(bytes) => bytes,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
-            Err(error) => return Err(io_error("read the implicit plugin list", &error)),
-        };
-        let implicit = plugins_txt::implicit_plugins(&ccc).map_err(plugin_error)?;
-        let managed = self.managed_plugins(&named.snapshot, &inputs, &resolved)?;
+        let ccc = self.read_ccc_for_title(&selected, title, None)?;
+        let implicit = implicit_for_title(title, ccc.as_deref().unwrap_or(&[]))?;
+        let managed = self.managed_plugins(title, &named.snapshot, &inputs, &resolved)?;
         Ok((
             sha256_hex(&loadorder_bytes),
             effective_plugin_rows(&loadorder, &managed, &implicit),
@@ -791,11 +958,13 @@ impl Workspace {
             .ok_or_else(full_settings_unsupported)?;
         let plugin_name =
             plugin_file(game).ok_or_else(|| WireError::new(Code::UnsupportedTarget))?;
+        let text_mode =
+            plugin_text_mode(game).ok_or_else(|| WireError::new(Code::UnsupportedTarget))?;
         let live_path =
             marduk_platform::settings::live_leaf(&directory, plugin_name).map_err(root_error)?;
         let live = match fs::read(&live_path) {
             Ok(bytes) => {
-                let parsed = plugins_txt::parse_plugins_txt(&bytes).map_err(plugin_error)?;
+                let parsed = text_mode.read(&bytes).map_err(plugin_error)?;
                 PluginLive {
                     absent: false,
                     entries: parsed
@@ -982,6 +1151,9 @@ impl Workspace {
         if view.header.installation_id != installation_id {
             return Err(WireError::new(Code::InvalidRequest));
         }
+        let title = self.game(&selected.game_key)?;
+        let text_mode =
+            plugin_text_mode(title).ok_or_else(|| WireError::new(Code::UnsupportedTarget))?;
         let profile = ProfileId::new(profile_id);
         let (named, inputs, resolved) = self.resolve_profile_files(profile)?;
         let loadorder_bytes = self
@@ -989,13 +1161,9 @@ impl Workspace {
             .read_loadorder(profile_id)
             .map_err(import_error)?;
         let loadorder = plugins_txt::parse_loadorder(&loadorder_bytes).map_err(plugin_error)?;
-        let ccc = match fs::read(selected.locator.join(plugins_txt::IMPLICIT_FILE)) {
-            Ok(bytes) => bytes,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
-            Err(error) => return Err(io_error("read the implicit plugin list", &error)),
-        };
-        let implicit = plugins_txt::implicit_plugins(&ccc).map_err(plugin_error)?;
-        let managed = self.managed_plugins(&named.snapshot, &inputs, &resolved)?;
+        let ccc = self.read_ccc_for_title(&selected, title, None)?;
+        let implicit = implicit_for_title(title, ccc.as_deref().unwrap_or(&[]))?;
+        let managed = self.managed_plugins(title, &named.snapshot, &inputs, &resolved)?;
         let inspected = inspected_plugins(&managed, &loadorder, &implicit, &resolved);
         let implicit_keys: std::collections::BTreeSet<String> = implicit
             .iter()
@@ -1018,16 +1186,17 @@ impl Workspace {
                     .iter()
                     .map(|plugin| plugin.name.to_ascii_lowercase())
                     .collect();
-                let generated = plugins_txt::generate_plugins_txt(
-                    &entries,
-                    &managed,
-                    &plugins_txt::LivePlugins {
-                        entries: Vec::new(),
-                        ignored: Vec::new(),
-                    },
-                    &implicit,
-                )
-                .map_err(plugin_error)?;
+                let generated = text_mode
+                    .generate(
+                        &entries,
+                        &managed,
+                        &plugins_txt::LivePlugins {
+                            entries: Vec::new(),
+                            ignored: Vec::new(),
+                        },
+                        &implicit,
+                    )
+                    .map_err(plugin_error)?;
                 let text = plugins_txt::decode_cp1252(&generated.bytes).map_err(plugin_error)?;
                 let generated_round_trips = plugins_txt::parse_loadorder(text.as_bytes())
                     .is_ok_and(|parsed| {
@@ -1085,10 +1254,12 @@ impl Workspace {
 
     fn managed_plugins(
         &self,
+        title: &Title,
         snapshot: &ProfileSnapshot,
         inputs: &ResolvedInputs,
         resolved: &ResolvedFiles,
     ) -> Result<Vec<plugins_txt::ManagedPlugin>, WireError> {
+        let header = header_for_title(title);
         let winners = plugin_winners(resolved);
         let mut managed = Vec::new();
         let mut seen = std::collections::BTreeSet::new();
@@ -1110,11 +1281,85 @@ impl Workspace {
                 }
                 managed.push(plugins_txt::ManagedPlugin {
                     name: name.to_owned(),
-                    facts: self.mod_plugin_facts(member.mod_id, &target.relative)?,
+                    facts: self.mod_plugin_facts(header, member.mod_id, &target.relative)?,
                 });
             }
         }
         Ok(managed)
+    }
+
+    fn blueprint_flagged_plugins(
+        &self,
+        selected: &SelectedInstallation,
+        header: bethesda::PluginHeader,
+        snapshot: &ProfileSnapshot,
+        inputs: &ResolvedInputs,
+        resolved: &ResolvedFiles,
+        entries: &[plugins_txt::EffectivePlugin],
+    ) -> BTreeSet<String> {
+        let mut out = BTreeSet::new();
+        let mut checked = BTreeSet::new();
+        let winners = plugin_winners(resolved);
+        for member in snapshot.members.iter().filter(|member| member.enabled) {
+            let Some(manifest) = inputs.manifests.get(&member.mod_id) else {
+                continue;
+            };
+            for target in manifest {
+                if target.root != RootRole::Data || target.relative.as_str().contains('/') {
+                    continue;
+                }
+                let name = target.relative.as_str();
+                if !is_plugin_name(name) {
+                    continue;
+                }
+                let key = name.to_ascii_lowercase();
+                if winners.get(&key) != Some(&member.id.get()) || !checked.insert(key.clone()) {
+                    continue;
+                }
+                if let Ok(path) = self.mod_plugin_path(member.mod_id, &target.relative)
+                    && file_has_blueprint_flag(header, &path)
+                {
+                    out.insert(key);
+                }
+            }
+        }
+        if let Ok(data_dir) = resolve_component(&selected.locator, "Data") {
+            for entry in entries {
+                let key = entry.name.to_ascii_lowercase();
+                if !checked.insert(key.clone()) {
+                    continue;
+                }
+                if let Ok(path) = resolve_component(&data_dir, &entry.name)
+                    && file_has_blueprint_flag(header, &path)
+                {
+                    out.insert(key);
+                }
+            }
+        }
+        out
+    }
+
+    pub(crate) fn effective_plugin_names(
+        &mut self,
+        selected: &SelectedInstallation,
+        title: &Title,
+        profile: ProfileId,
+    ) -> Result<Vec<String>, WireError> {
+        let (named, inputs, resolved) = self.resolve_profile_files(profile)?;
+        let loadorder_bytes = self
+            .catalog
+            .read_loadorder(profile.get())
+            .map_err(import_error)?;
+        let loadorder = plugins_txt::parse_loadorder(&loadorder_bytes).map_err(plugin_error)?;
+        let ccc = self.read_ccc_for_title(&selected, title, None)?;
+        let implicit = implicit_for_title(title, ccc.as_deref().unwrap_or(&[]))?;
+        let managed = self.managed_plugins(title, &named.snapshot, &inputs, &resolved)?;
+        Ok(
+            plugins_txt::effective_plugins(&loadorder, &managed, &implicit)
+                .into_iter()
+                .map(|row| row.name)
+                .collect(),
+        )
     }
 }
 
@@ -1279,34 +1524,162 @@ fn settings_seal(
     inventory: Option<[u8; 32]>,
 ) -> [u8; 32] {
     let mut digest = Sha256::new();
-    digest.update(b"marduk-settings-seal-v1");
+    digest.update(b"marduk-settings-seal-v2");
     digest.update(profile.get().to_le_bytes());
     digest.update(&sources.loadorder);
-    match &sources.ccc {
+    hash_optional(&mut digest, sources.ccc.as_deref());
+    for (name, bytes) in &sources.ini {
+        digest.update(name.as_bytes());
+        hash_optional(&mut digest, bytes.as_deref());
+    }
+    hash_optional(&mut digest, sources.live_invalidation_ini.as_deref());
+    hash_optional(&mut digest, sources.managed_archives.as_deref());
+    hash_optional(&mut digest, inventory.as_ref().map(|b| b.as_slice()));
+    digest.finalize().into()
+}
+
+fn hash_optional(digest: &mut Sha256, bytes: Option<&[u8]>) {
+    match bytes {
         Some(bytes) => {
             digest.update([1]);
             digest.update(bytes);
         }
         None => digest.update([0]),
     }
-    for (name, bytes) in &sources.ini {
-        digest.update(name.as_bytes());
-        match bytes {
-            Some(bytes) => {
-                digest.update([1]);
-                digest.update(bytes);
+}
+
+const MANAGED_ARCHIVES_FILE: &str = "managed_archives.txt";
+
+fn read_optional_file(path: &Path) -> std::io::Result<Option<Vec<u8>>> {
+    match fs::read(path) {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+fn parse_managed_archives(bytes: Option<&[u8]>) -> Vec<String> {
+    let Some(bytes) = bytes else {
+        return Vec::new();
+    };
+    String::from_utf8_lossy(bytes)
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
+pub(crate) fn write_managed_archives(
+    profile_dir: &Path,
+    archives: &[String],
+) -> Result<(), WireError> {
+    let path = profile_dir.join(MANAGED_ARCHIVES_FILE);
+    let body = if archives.is_empty() {
+        String::new()
+    } else {
+        format!("{}\n", archives.join("\n"))
+    };
+    fs::write(&path, body).map_err(|error| io_error("write managed archive history", &error))
+}
+
+pub(crate) fn clear_managed_archives(profile_dir: &Path) {
+    let _ = fs::remove_file(profile_dir.join(MANAGED_ARCHIVES_FILE));
+}
+
+pub(crate) fn deployed_mod_archives(
+    snapshot: &ProfileSnapshot,
+    inputs: &ResolvedInputs,
+    resolved: &ResolvedFiles,
+    extension: &str,
+) -> Vec<String> {
+    let mut winners: BTreeMap<String, (u64, String)> = BTreeMap::new();
+    for entry in &resolved.entries {
+        if entry.target.root != RootRole::Data {
+            continue;
+        }
+        let rel = entry.target.relative.as_str();
+        if rel.contains('/') || !ends_with_ascii_ci(rel, extension) {
+            continue;
+        }
+        if let Some(winner) = entry.winner() {
+            winners.insert(
+                rel.to_ascii_lowercase(),
+                (winner.mod_id.get(), rel.to_owned()),
+            );
+        }
+    }
+    let mut out = Vec::new();
+    let mut seen = BTreeSet::new();
+    for member in snapshot.members.iter().filter(|member| member.enabled) {
+        let Some(manifest) = inputs.manifests.get(&member.mod_id) else {
+            continue;
+        };
+        for target in manifest {
+            if target.root != RootRole::Data {
+                continue;
             }
-            None => digest.update([0]),
+            let rel = target.relative.as_str();
+            if rel.contains('/') || !ends_with_ascii_ci(rel, extension) {
+                continue;
+            }
+            let key = rel.to_ascii_lowercase();
+            if let Some((winner_mod, actual_name)) = winners.get(&key)
+                && *winner_mod == member.mod_id.get()
+                && seen.insert(key)
+            {
+                out.push(actual_name.clone());
+            }
         }
     }
-    match inventory {
-        Some(inventory) => {
-            digest.update([1]);
-            digest.update(inventory);
+    out
+}
+
+fn ends_with_ascii_ci(value: &str, suffix: &str) -> bool {
+    value
+        .len()
+        .checked_sub(suffix.len())
+        .is_some_and(|start| value[start..].eq_ignore_ascii_case(suffix))
+}
+
+fn file_has_blueprint_flag(header: bethesda::PluginHeader, path: &Path) -> bool {
+    let Ok(file) = File::open(path) else {
+        return false;
+    };
+    header
+        .read_from_reader(file)
+        .is_ok_and(|bytes| plugins_txt::is_blueprint_flagged(&bytes))
+}
+
+fn fix_dll_present(
+    selected: &SelectedInstallation,
+    resolved: &ResolvedFiles,
+    dlls: &[&str],
+) -> bool {
+    for entry in &resolved.entries {
+        if !matches!(entry.target.root, RootRole::Data | RootRole::GameRoot) {
+            continue;
         }
-        None => digest.update([0]),
+        if let Some(name) = entry.target.relative.as_str().rsplit('/').next()
+            && dlls.iter().any(|dll| name.eq_ignore_ascii_case(dll))
+        {
+            return true;
+        }
     }
-    digest.finalize().into()
+    for dir in [
+        Some(selected.locator.clone()),
+        resolve_component(&selected.locator, "Data").ok(),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        for dll in dlls {
+            if resolve_component(&dir, dll).is_ok() {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 fn sha256(bytes: &[u8]) -> [u8; 32] {

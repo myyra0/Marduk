@@ -138,20 +138,20 @@ fn blocked_p20_routes_refuse_and_family_routes_are_declared() {
         (
             "fallout76",
             &["Fallout76.exe", "Data/SeventySix.esm"],
+            true,
+            true,
             false,
             false,
-            false,
-            false,
-            false,
+            true,
         ),
         (
             "starfield",
             &["Starfield.exe", "Data/Starfield.esm"],
-            false,
-            false,
             true,
             true,
-            false,
+            true,
+            true,
+            true,
         ),
         (
             "falloutnc",
@@ -289,11 +289,11 @@ fn blocked_p20_routes_refuse_and_family_routes_are_declared() {
 #[test]
 fn a_non_live_plugin_lane_refuses_before_the_profile_write() {
     let mut fixture = support::Fixture::new();
-    let root = fixture.temp.path().join("oblivion");
-    fs::create_dir_all(root.join("Data")).unwrap();
-    fs::write(root.join("Oblivion.exe"), []).unwrap();
-    fs::write(root.join("Data/Oblivion.esm"), []).unwrap();
-    let setup = fixture.send("setup", json!({ "gameKey": "oblivion", "gameDir": root }));
+    let root = fixture.temp.path().join("morrowind");
+    fs::create_dir_all(root.join("Data Files")).unwrap();
+    fs::write(root.join("Morrowind.exe"), []).unwrap();
+    fs::write(root.join("Data Files/Morrowind.esm"), []).unwrap();
+    let setup = fixture.send("setup", json!({ "gameKey": "morrowind", "gameDir": root }));
     let (installation, profile, _) = selected_profile(&mut fixture, setup);
     let loadorder = fixture
         .app

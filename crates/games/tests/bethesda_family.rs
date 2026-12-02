@@ -257,9 +257,10 @@ fn skyrim_se_family_adapters_keep_live_text_ccc_and_capability_boundaries() {
     let oblivion = titles::title("oblivion").unwrap();
     assert_eq!(flag_variant(oblivion), None);
     assert!(
-        !live_text_lane(oblivion),
-        "a declared classic text lane must not inherit the SE live writer"
+        live_text_lane(oblivion),
+        "every reviewed PluginsTxt Bethesda title has a live writer"
     );
+    assert!(!live_text_lane(titles::title("morrowind").unwrap()));
     let implicit = implicit_plugins(b"\xef\xbb\xbfCreation.esl\nCREATION.esl\n").unwrap();
     assert_eq!(implicit.last().map(String::as_str), Some("Creation.esl"));
     let live_text = PluginText::Starred

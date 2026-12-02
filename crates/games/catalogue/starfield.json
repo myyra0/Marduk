@@ -1,7 +1,7 @@
 {
   "name": "Starfield",
   "id": "starfield",
-  "behaviour": "data_only",
+  "behaviour": "bethesda_modern",
   "folder": "Starfield",
   "exe": "Starfield.exe",
   "data": "Data",

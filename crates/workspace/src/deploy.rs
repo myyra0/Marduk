@@ -642,10 +642,12 @@ impl Workspace {
             if stored.settings_roots.is_none() || stored.settings_seal != Some(seal) {
                 return Err(WireError::new(Code::StalePlan));
             }
+            unlock_locked_plugins_txt(game, Some(&paths));
             Some(paths)
         } else {
             None
         };
+        let settings_paths_for_post = settings_paths.clone();
         let mut port = self.native_effects(
             selected,
             None,
@@ -723,6 +725,44 @@ impl Workspace {
                 );
                 return Err(err);
             }
+            if stored.settings == DeploymentSettings::Full
+                && let Some(policy) = marduk_games::features::bethesda::title_policy(game)
+            {
+                if policy.lock_plugins_txt
+                    && let Some(paths) = &settings_paths_for_post
+                {
+                    let live_path = marduk_platform::settings::live_leaf(
+                        &paths.plugins,
+                        policy.plugins_txt_filename,
+                    )
+                    .map_err(root_error)?;
+                    marduk_platform::settings::set_read_only(&live_path, true)
+                        .map_err(root_error)?;
+                }
+                if let Some(ext) = policy.archive_sync_extension() {
+                    let (named, inputs, resolved) = self.resolve_profile_files(stored.profile)?;
+                    let archives = crate::settings::deployed_mod_archives(
+                        &named.snapshot,
+                        &inputs,
+                        &resolved,
+                        ext,
+                    );
+                    let profile_dir = self
+                        .catalog
+                        .profile_path_for(stored.profile.get())
+                        .map_err(import_error)?;
+                    crate::settings::write_managed_archives(&profile_dir, &archives)?;
+                }
+            }
+            if matches!(
+                game.plugins(),
+                marduk_games::PluginCapability::PluginsTxt(lane)
+                    if lane.order() == marduk_games::features::bethesda::OrderSource::Timestamps
+            ) {
+                let ordered = self.effective_plugin_names(selected, game, stored.profile)?;
+                marduk_platform::order_timestamps(&ordered, &binding.data_path())
+                    .map_err(root_error)?;
+            }
         } else if status.phase == Phase::RolledBack {
             crate::re_engine::cleanup_profile_transforms(&self.app_data, stored.profile);
         }
@@ -797,6 +837,8 @@ impl Workspace {
         } else {
             None
         };
+        let game = self.game(&selected.game_key)?;
+        unlock_locked_plugins_txt(game, settings_paths.as_ref());
         let deploy_profile = self
             .journal
             .operation_profile(record.deploy)
@@ -830,6 +872,9 @@ impl Workspace {
                 if status.phase == Phase::Completed {
                     if let Some(profile) = deploy_profile {
                         crate::re_engine::cleanup_profile_transforms(&self.app_data, profile);
+                        if let Ok(dir) = self.catalog.profile_path_for(profile.get()) {
+                            crate::settings::clear_managed_archives(&dir);
+                        }
                     }
                     #[cfg(target_os = "linux")]
                     self.cleanup_restored_preview_parents(record.deploy, &binding);
@@ -1129,6 +1174,9 @@ impl Workspace {
             )?;
             crate::re_engine::restore_deployed_file_writes(&mut self.journal, &binding, deploy)?;
         }
+        if let Ok(game) = self.game(&selected.game_key) {
+            unlock_locked_plugins_txt(game, settings_paths.as_ref());
+        }
         let mut port =
             self.native_effects(&selected, Some(&binding), mode, settings_paths, profile)?;
         let recovered = marduk_core::recovery::recover_pending(
@@ -1162,6 +1210,9 @@ impl Workspace {
                     }
                     if let Some(profile) = profile {
                         crate::re_engine::cleanup_profile_transforms(&self.app_data, profile);
+                        if let Ok(dir) = self.catalog.profile_path_for(profile.get()) {
+                            crate::settings::clear_managed_archives(&dir);
+                        }
                     }
                 }
                 if matches!(owner, DeploymentOwner::Owned(_)) {
@@ -1294,5 +1345,25 @@ fn marker_owner(owner: DeploymentOwner) -> Option<DeploymentInfo> {
         DeploymentOwner::Owned(owner) | DeploymentOwner::Foreign(owner) => {
             Some(deployment_info(&owner))
         }
+    }
+}
+
+fn unlock_locked_plugins_txt(
+    game: &Title,
+    settings_paths: Option<&marduk_platform::steam::SettingsPaths>,
+) {
+    let Some(paths) = settings_paths else {
+        return;
+    };
+    let Some(policy) = marduk_games::features::bethesda::title_policy(game) else {
+        return;
+    };
+    if !policy.lock_plugins_txt {
+        return;
+    }
+    if let Ok(leaf) =
+        marduk_platform::settings::live_leaf(&paths.plugins, policy.plugins_txt_filename)
+    {
+        let _ = marduk_platform::settings::set_read_only(&leaf, false);
     }
 }
