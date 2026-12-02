@@ -117,6 +117,8 @@ describe('desktop capability surface', () => {
       'launch_list',
       'launch_preview',
       'launch_status',
+      'launch_tool_add',
+      'launch_tools',
       'list_installations',
       'list_profiles',
       'open_folder',
@@ -127,12 +129,14 @@ describe('desktop capability surface', () => {
       'pick_installation',
       'pick_relocate_destination',
       'pick_support_export_destination',
+      'pick_tool_executable',
       'pick_zip',
       'plugin_edit',
       'plugin_view',
       'profile_transfer_apply',
       'profile_transfer_preview',
       'profile_view',
+      're_pak_restore',
       'recover',
       'register_game',
       'reinstall_preview',
@@ -151,6 +155,7 @@ describe('desktop capability surface', () => {
       'support_export_preview',
       'support_exports',
       'support_snapshot',
+      'tool_actions',
     ]);
     expect(manifestCommands).toEqual(tsCommands);
     expect(rustCommands).toEqual(tsCommands);

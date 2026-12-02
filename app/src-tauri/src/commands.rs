@@ -11,7 +11,8 @@ use marduk_workspace::{
     GameStartedDto,
     GroupApplyRequest, GroupPreview, GroupPreviewRequest, GroupPublished, InstallationScan,
     InstallerApply, InstallerClosed, InstallerOptionId, InstallerPreview, InstallerSession,
-    LaunchDiscard, LaunchIntent, LaunchRecord, ListedInstallation, Opened, Operation, PluginView,
+    LaunchDiscard, LaunchIntent, LaunchRecord, LaunchTool, ListedInstallation, Opened, Operation,
+    PluginView,
     Prepared, Preview, ProfileHeader, ProfileTransferApplyRequest, ProfileTransferOutcome,
     ProfileTransferPreview, ProfileTransferPreviewRequest, ProfileView, Progress, Purpose,
     ConfigBindPreview, ConfigBindRequest, ConfigBindReviewDto, ConfigProjectCountsDto,
@@ -196,6 +197,57 @@ impl DesktopState {
             return Err(WireError::new(Code::Storage));
         };
         workspace.remember_selection_for(purpose, game_key, path)
+    }
+
+    fn add_launch_tool(
+        &self,
+        installation_id: &str,
+        name: &str,
+        selection_id: &str,
+    ) -> Envelope<LaunchTool> {
+        let installation = match parse_review_id(installation_id) {
+            Ok(id) => id,
+            Err(error) => return Envelope::error(error),
+        };
+        let selection = match SelectionId::parse(selection_id) {
+            Ok(selection) => selection,
+            Err(error) => return Envelope::error(error),
+        };
+        self.with_workspace(|workspace| {
+            match workspace.add_launch_tool_from_selection(
+                installation,
+                name.to_owned(),
+                selection,
+            ) {
+                Ok(tool) => match serde_json::to_value(tool) {
+                    Ok(value) => Envelope::ok(value),
+                    Err(_) => Envelope::error(WireError::new(Code::Storage)),
+                },
+                Err(error) => Envelope::error(error),
+            }
+        })
+    }
+
+    fn tool_actions(&self, installation_id: &str) -> Envelope<Vec<String>> {
+        let installation = match parse_review_id(installation_id) {
+            Ok(id) => id,
+            Err(error) => return Envelope::error(error),
+        };
+        self.with_workspace(|workspace| match workspace.tool_actions(installation) {
+            Ok(actions) => Envelope::ok(serde_json::json!(actions)),
+            Err(error) => Envelope::error(error),
+        })
+    }
+
+    fn restore_re_pak(&self, installation_id: &str) -> Envelope<usize> {
+        let installation = match parse_review_id(installation_id) {
+            Ok(id) => id,
+            Err(error) => return Envelope::error(error),
+        };
+        self.with_workspace(|workspace| match workspace.re_pak_restore_for(installation) {
+            Ok(restored) => Envelope::ok(serde_json::json!(restored)),
+            Err(error) => Envelope::error(error),
+        })
     }
 
     /// Keep the picked engine for later Play presses. A file that cannot be
@@ -911,14 +963,50 @@ pub fn launch_preview(
     at_revision: String,
     executable_kind: String,
     executable_id: Option<String>,
+    arguments: Option<Vec<String>>,
     state: State<'_, DesktopState>,
 ) -> Envelope<LaunchIntent> {
-    state.dispatch(Request::launch_preview(
+    state.dispatch(Request::launch_preview_with_arguments(
         &installation_id,
         &at_revision,
         &executable_kind,
         executable_id.as_deref(),
+        &arguments.unwrap_or_default(),
     ))
+}
+
+#[tauri::command(async)]
+pub fn launch_tools(
+    installation_id: String,
+    state: State<'_, DesktopState>,
+) -> Envelope<Vec<LaunchTool>> {
+    state.dispatch(Request::launch_tools(&installation_id))
+}
+
+#[tauri::command(async)]
+pub fn launch_tool_add(
+    installation_id: String,
+    name: String,
+    selection_id: String,
+    state: State<'_, DesktopState>,
+) -> Envelope<LaunchTool> {
+    state.add_launch_tool(&installation_id, &name, &selection_id)
+}
+
+#[tauri::command(async)]
+pub fn tool_actions(
+    installation_id: String,
+    state: State<'_, DesktopState>,
+) -> Envelope<Vec<String>> {
+    state.tool_actions(&installation_id)
+}
+
+#[tauri::command(async)]
+pub fn re_pak_restore(
+    installation_id: String,
+    state: State<'_, DesktopState>,
+) -> Envelope<usize> {
+    state.restore_re_pak(&installation_id)
 }
 
 #[tauri::command(async)]
@@ -1145,6 +1233,9 @@ enum GamePick {
     Installation,
     Config,
     Program,
+    /// A tool executable shares the external-program handle purpose but must
+    /// not replace the game program remembered for external Play.
+    ToolProgram,
 }
 
 impl GamePick {
@@ -1153,7 +1244,7 @@ impl GamePick {
             #[cfg(test)]
             Self::Installation => Purpose::ConfigInstallation,
             Self::Config => Purpose::GameConfig,
-            Self::Program => Purpose::ExternalProgram,
+            Self::Program | Self::ToolProgram => Purpose::ExternalProgram,
         }
     }
 }
@@ -1735,6 +1826,12 @@ pub async fn pick_external_program(app: AppHandle) -> Envelope<Option<SelectionD
     finish_game_pick(&app.state(), GamePick::Program, picked)
 }
 
+#[tauri::command]
+pub async fn pick_tool_executable(app: AppHandle) -> Envelope<Option<SelectionDto>> {
+    let picked = pick_game_file(&app, GamePick::ToolProgram).await;
+    finish_game_pick(&app.state(), GamePick::ToolProgram, picked)
+}
+
 #[tauri::command(async)]
 pub fn game_config_status(state: State<'_, DesktopState>) -> Envelope<GameConfigStatusDto> {
     state.config_status()
@@ -1842,6 +1939,11 @@ async fn pick_game_file(app: &AppHandle, kind: GamePick) -> Picked {
         }
         GamePick::Program => {
             dialog.set_title("Choose the game program").pick_file(move |selected| {
+                let _ = sender.send(selected);
+            });
+        }
+        GamePick::ToolProgram => {
+            dialog.set_title("Choose a tool executable").pick_file(move |selected| {
                 let _ = sender.send(selected);
             });
         }

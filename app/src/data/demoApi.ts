@@ -508,6 +508,28 @@ export function createDemoApi(seed: WorkspaceData = initialWorkspace()): Workspa
       return commit(next);
     },
 
+    async pickToolExecutable() {
+      return { selectionId: 'demo-tool', label: 'Custom tool.exe' };
+    },
+
+    async addTool(_installationId, _selectionId, name) {
+      const next = copy(current);
+      next.tools.push({
+        id: nextId('tool', next),
+        name,
+        status: 'ready',
+        note: 'Custom executable',
+        lastRun: null,
+        bundled: false,
+        executable: '',
+      });
+      return commit(next);
+    },
+
+    async rePakRestore(_installationId) {
+      return commit(copy(current));
+    },
+
     async setPluginEnabled(id, enabled) {
       const next = copy(current);
       const plugin = next.plugins.find((entry) => entry.id === id);

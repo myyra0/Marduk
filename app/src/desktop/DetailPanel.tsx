@@ -24,7 +24,6 @@ import type {
   FileRequirement,
 } from '../transport/wire';
 import { Icon } from '../ui/Icon';
-import { StatusDot } from '../ui/Feedback';
 import {
   ConflictSections,
   conflictedRows,
@@ -1357,35 +1356,57 @@ function SavesPanel({ data }: { data: WorkspaceData }) {
   );
 }
 
-function ToolsPanel({ data }: { data: WorkspaceData }) {
+export function ToolsPanel({ data }: { data: WorkspaceData }) {
   const { api, mutate, toast } = useWorkspace();
-  const status = useMemo(
-    () => ({
-      ready: { label: 'Ready', tone: 'success' as const },
-      'needs-python': { label: 'Needs Python', tone: 'warning' as const },
-      'needs-resources': { label: 'Needs resources', tone: 'warning' as const },
-    }),
-    [],
-  );
+  const blocked = data.activeInstallationId === '';
+
+  async function addExecutable() {
+    if (api.addTool === undefined) return;
+    try {
+      const selection = await api.pickToolExecutable?.();
+      if (selection == null) return;
+      const next = await mutate(() =>
+        api.addTool!(data.activeInstallationId, selection.selectionId, selection.label),
+      );
+      if (next !== null) {
+        toast(`${selection.label} added.`);
+      }
+    } catch (error) {
+      toast(
+        error instanceof Error ? error.message : 'The executable could not be added.',
+        'error',
+      );
+    }
+  }
 
   return (
     <div className="stack stack--16">
       <div>
         <h2>Tools</h2>
+        {blocked ? (
+          <p className="caption">Select an installation to use tools.</p>
+        ) : (
+          <p className="caption">Tools run inside the game's managed view.</p>
+        )}
       </div>
+      {data.toolsError !== null && <div role="alert">{data.toolsError}</div>}
+      {!blocked && data.tools.length === 0 && (
+        <p className="caption">No tools were found for this installation.</p>
+      )}
       <div className="list">
         {data.tools.map((tool) => (
           <div key={tool.id} className="tool-row">
             <span className="grow truncate">{tool.name}</span>
-            <StatusDot tone={status[tool.status].tone}>{status[tool.status].label}</StatusDot>
+            <span className="caption">{tool.bundled ? 'Bundled' : 'Custom'}</span>
             <button
               type="button"
               className="btn btn--sm"
-              disabled={tool.status !== 'ready'}
+              aria-label={`Run ${tool.name}`}
+              disabled={blocked || tool.status !== 'ready'}
               onClick={() => {
                 void mutate(() => api.runTool(tool.id)).then((next) => {
                   if (next !== null) {
-                    toast(`${tool.name} finished.`);
+                    toast(`${tool.name} launched.`);
                   }
                 });
               }}
@@ -1394,6 +1415,40 @@ function ToolsPanel({ data }: { data: WorkspaceData }) {
             </button>
           </div>
         ))}
+      </div>
+      <div className="row" style={{ gap: 8 }}>
+        <button
+          type="button"
+          className="btn btn--sm"
+          disabled={
+            blocked ||
+            api.addTool === undefined ||
+            api.pickToolExecutable === undefined
+          }
+          onClick={() => {
+            void addExecutable();
+          }}
+        >
+          Add executable…
+        </button>
+        {data.toolActions.includes('re_pak_restore') && api.rePakRestore !== undefined && (
+          <button
+            type="button"
+            className="btn btn--sm"
+            disabled={blocked}
+            onClick={() => {
+              void mutate(() => api.rePakRestore!(data.activeInstallationId)).then(
+                (next) => {
+                  if (next !== null) {
+                    toast('PAK backups checked.');
+                  }
+                },
+              );
+            }}
+          >
+            Restore PAK backups
+          </button>
+        )}
       </div>
     </div>
   );

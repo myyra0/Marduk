@@ -18,6 +18,7 @@ import type {
   Profile,
   ProfileEntry,
   Settings,
+  Tool,
   WorkspaceData,
 } from './model';
 import {
@@ -37,6 +38,7 @@ import type {
   GameCapabilities,
   GroupChange,
   HeaderPatch,
+  LaunchTool,
   ListedInstallation,
   OpenFolderTarget,
   PluginView,
@@ -142,6 +144,9 @@ export type ProjectionInput = {
   views: ReadonlyMap<string, ProfileView>;
   pluginView: PluginView | null;
   pluginError: string | null;
+  tools: Tool[];
+  toolActions: string[];
+  toolsError: string | null;
   collapsed: ReadonlySet<string>;
   settings: Settings;
   preview: Preview | null;
@@ -155,7 +160,22 @@ type Mapping = {
   views: Map<string, ProfileView>;
   pluginView: PluginView | null;
   pluginError: string | null;
+  tools: Tool[];
+  toolActions: string[];
+  toolsError: string | null;
 };
+
+function toolFrom(tool: LaunchTool): Tool {
+  return {
+    id: tool.id,
+    name: tool.name,
+    status: 'ready',
+    note: tool.bundled ? 'Bundled with the game' : 'Custom executable',
+    lastRun: null,
+    bundled: tool.bundled,
+    executable: tool.executable,
+  };
+}
 
 function monogram(label: string): string {
   return label.trim().slice(0, 1).toUpperCase() || '?';
@@ -299,6 +319,9 @@ export function projectWorkspace(input: ProjectionInput): WorkspaceData {
     views,
     pluginView,
     pluginError,
+    tools,
+    toolActions,
+    toolsError,
     collapsed,
     settings,
     preview,
@@ -384,7 +407,9 @@ export function projectWorkspace(input: ProjectionInput): WorkspaceData {
     pluginError,
     archives: [],
     saves: [],
-    tools: [],
+    tools,
+    toolActions,
+    toolsError,
     downloads: [],
     browse: [],
     collections: [],
@@ -507,7 +532,44 @@ export function createTransportApi(transport: WorkspaceTransport): TransportWork
           ? 'No readable profile is selected.'
           : describeBlocker(status.profileError);
     }
-    return { status, installations, headers, views, pluginView, pluginError };
+    // Tool discovery and the title's declared tool actions are per
+    // installation. A failed read leaves the panel empty with a visible
+    // reason; it never invents tool entries or actions.
+    let tools: Tool[] = [];
+    let toolActions: string[] = [];
+    let toolsError: string | null = null;
+    if (installationId !== undefined) {
+      try {
+        tools = resultOf(
+          await transport.launchTools(installationId),
+          'list tools',
+        ).map(toolFrom);
+      } catch (error) {
+        toolsError =
+          error instanceof Error && error.message.length > 0
+            ? error.message
+            : 'Tools could not be read.';
+      }
+      try {
+        toolActions = resultOf(
+          await transport.toolActions(installationId),
+          'list tool actions',
+        );
+      } catch {
+        toolActions = [];
+      }
+    }
+    return {
+      status,
+      installations,
+      headers,
+      views,
+      pluginView,
+      pluginError,
+      tools,
+      toolActions,
+      toolsError,
+    };
   }
 
   async function renderState(state: SessionState): Promise<WorkspaceData> {
@@ -984,6 +1046,14 @@ export function createTransportApi(transport: WorkspaceTransport): TransportWork
       return resultOf(await pick(), 'pick the game program');
     },
 
+    async pickToolExecutable() {
+      const pick = transport.pickToolExecutable;
+      if (pick === undefined) {
+        return unsupported('Tool executable selection');
+      }
+      return resultOf(await pick(), 'pick a tool executable');
+    },
+
     async gameConfigStatus() {
       const read = transport.gameConfigStatus;
       if (read === undefined) {
@@ -1307,8 +1377,49 @@ export function createTransportApi(transport: WorkspaceTransport): TransportWork
       return unsupported('Downloads');
     },
 
-    async runTool(_id) {
-      return unsupported('Tools');
+    async runTool(id) {
+      const status = unwrapSession(await session.status(), 'status').status;
+      if (status.installation == null) {
+        throw new WorkspaceRequestError(
+          'TargetUnavailable',
+          'No installation is selected.',
+        );
+      }
+      if (status.profile == null) {
+        throw new WorkspaceRequestError(
+          status.profileError?.code ?? 'TargetUnavailable',
+          status.profileError == null
+            ? 'No readable profile is selected.'
+            : `No readable profile is selected: ${describeBlocker(status.profileError)}`,
+        );
+      }
+      const intent = resultOf(
+        await transport.launchPreview(
+          status.installation.id,
+          status.profile.revision,
+          'tool',
+          id,
+        ),
+        'review tool',
+      );
+      resultOf(await transport.launchApply(intent.launchId), 'run tool');
+      return load();
+    },
+
+    async addTool(installationId, selectionId, name) {
+      resultOf(
+        await transport.addLaunchTool(installationId, name, selectionId),
+        'add tool',
+      );
+      return load();
+    },
+
+    async rePakRestore(installationId) {
+      resultOf(
+        await transport.rePakRestore(installationId),
+        'restore PAK backups',
+      );
+      return load();
     },
 
     async setPluginEnabled(id, enabled) {

@@ -45,6 +45,7 @@ import {
   type LaunchDiscard,
   type LaunchIntent,
   type LaunchRecord,
+  type LaunchTool,
   type ListedInstallation,
   type InstallerApply,
   type InstallerClosed,
@@ -298,6 +299,20 @@ export function createStubTransport(overrides: Partial<WorkspaceTransport> = {})
   const calls: RecordedCall[] = [];
   let currentHeaders = fixtureProfileHeaders();
   let currentPluginView = fixturePluginView();
+  let currentTools: LaunchTool[] = [
+    {
+      id: '1',
+      name: 'SKSE',
+      executable: '/game/skse64_loader.exe',
+      bundled: true,
+    },
+    {
+      id: '5',
+      name: 'Custom tool',
+      executable: '/tools/custom.exe',
+      bundled: false,
+    },
+  ];
   const currentViews = new Map<string, ProfileView>([
     [currentHeaders[0]!.id, fixtureProfileView()],
     [currentHeaders[1]!.id, fixtureProfileViewTesting()],
@@ -481,8 +496,14 @@ export function createStubTransport(overrides: Partial<WorkspaceTransport> = {})
       record('operation', { operationId });
       return { ok: true, result: fixtureOperation() };
     },
-    async launchPreview(installationId, atRevision, executable, executableId) {
-      record('launch_preview', { installationId, atRevision, executable, executableId });
+    async launchPreview(installationId, atRevision, executable, executableId, arguments_) {
+      record('launch_preview', {
+        installationId,
+        atRevision,
+        executable,
+        executableId,
+        ...(arguments_ === undefined ? {} : { arguments: [...arguments_] }),
+      });
       return { ok: true, result: fixtureLaunchIntent() };
     },
     async launchApply(launchId) {
@@ -511,6 +532,29 @@ export function createStubTransport(overrides: Partial<WorkspaceTransport> = {})
     async launchDiscard(launchId) {
       record('launch_discard', { launchId });
       return { ok: true, result: { ...fixtureLaunchDiscard(), launchId } };
+    },
+    async launchTools(installationId) {
+      record('launch_tools', { installationId });
+      return { ok: true, result: currentTools.map((tool) => ({ ...tool })) };
+    },
+    async addLaunchTool(installationId, name, selectionId) {
+      record('launch_tool_add', { installationId, name, selectionId });
+      const tool: LaunchTool = {
+        id: '6',
+        name,
+        executable: '/tools/picked.exe',
+        bundled: false,
+      };
+      currentTools = [...currentTools, tool];
+      return { ok: true, result: tool };
+    },
+    async toolActions(installationId) {
+      record('tool_actions', { installationId });
+      return { ok: true, result: ['re_pak_restore'] };
+    },
+    async rePakRestore(installationId) {
+      record('re_pak_restore', { installationId });
+      return { ok: true, result: 0 };
     },
     async installerOpen(selectionId, profileId, at) {
       record('installer_open', { selectionId, profileId, at });

@@ -156,6 +156,8 @@ export type Tool = {
   status: 'ready' | 'needs-python' | 'needs-resources';
   note: string;
   lastRun: string | null;
+  bundled: boolean;
+  executable: string;
 };
 
 export type DownloadStatus = 'downloading' | 'queued' | 'paused' | 'installed';
@@ -247,6 +249,10 @@ export type WorkspaceData = {
   archives: Archive[];
   saves: SaveGroup[];
   tools: Tool[];
+  /** Tool actions the selected title declares; empty when none. */
+  toolActions: string[];
+  /** Why the tool list could not be read, or null when it was. */
+  toolsError: string | null;
   downloads: Download[];
   browse: BrowseMod[];
   collections: Collection[];

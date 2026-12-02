@@ -92,6 +92,7 @@ import {
   type LaunchDiscard,
   type LaunchIntent,
   type LaunchRecord,
+  type LaunchTool,
   type ModlistEdit,
   type Operation,
   type OpenFolderTarget,
@@ -138,11 +139,14 @@ import {
   type UnresolvedLaunch,
   type WorkspaceStatus,
 } from './wire';
+import { parseLaunchTool } from './wire.parsers';
+import { integer, text } from './wire.special';
 
 /** Exact command names accepted by the Rust handler. */
 export const COMMANDS = [
   'pick_game_config',
   'pick_external_program',
+  'pick_tool_executable',
   'game_config_status',
   'config_bind_preview',
   'config_bind_apply',
@@ -188,6 +192,10 @@ export const COMMANDS = [
   'launch_list',
   'launch_cleanup',
   'launch_discard',
+  'launch_tools',
+  'launch_tool_add',
+  'tool_actions',
+  're_pak_restore',
   'file_index',
   'file_map_export',
   'file_mutation_preview',
@@ -345,6 +353,7 @@ export interface WorkspaceTransport {
     atRevision: Revision,
     executable: 'game' | 'tool',
     executableId?: Id,
+    arguments_?: readonly string[],
   ): Promise<Envelope<LaunchIntent>>;
   launchApply(launchId: Id): Promise<Envelope<LaunchRecord>>;
   launchStatus(launchId: Id): Promise<Envelope<LaunchRecord>>;
@@ -352,6 +361,18 @@ export interface WorkspaceTransport {
   launchList(installationId: Id): Promise<Envelope<UnresolvedLaunch[]>>;
   launchCleanup(launchId: Id): Promise<Envelope<LaunchRecord>>;
   launchDiscard(launchId: Id): Promise<Envelope<LaunchDiscard>>;
+  /** Bundled and persisted custom tools for one installation. */
+  launchTools(installationId: Id): Promise<Envelope<LaunchTool[]>>;
+  /** Persist one custom executable by its opaque picker handle. */
+  addLaunchTool(
+    installationId: Id,
+    name: string,
+    selectionId: Id,
+  ): Promise<Envelope<LaunchTool>>;
+  /** Tool actions the selected title declares. */
+  toolActions(installationId: Id): Promise<Envelope<string[]>>;
+  /** Restore stranded PAK hash patches for one installation. */
+  rePakRestore(installationId: Id): Promise<Envelope<number>>;
   installerOpen(
     selectionId: Id,
     profileId: Id,
@@ -399,6 +420,8 @@ export interface WorkspaceTransport {
   pickSupportExportDestination?(): Promise<Envelope<string | null>>;
   pickGameConfig?(): Promise<Envelope<Selection | null>>;
   pickExternalProgram?(): Promise<Envelope<Selection | null>>;
+  /** One tool executable pick; it never replaces the remembered game program. */
+  pickToolExecutable?(): Promise<Envelope<Selection | null>>;
   gameConfigStatus?(): Promise<Envelope<GameConfigStatus>>;
   configBindPreview?(installationId: Id, selectionId: Id): Promise<Envelope<ConfigBindReview>>;
   configBindApply?(planId: Id): Promise<Envelope<null>>;
@@ -625,10 +648,18 @@ export function createTauriTransport(
       ),
     operation: (operationId) => request('operation', { operationId }, parseOperation),
     recover: (installationId) => request('recover', { installationId }, parseRecover),
-    launchPreview: (installationId, atRevision, executable, executableId) =>
+    launchPreview: (installationId, atRevision, executable, executableId, arguments_) =>
       request(
         'launch_preview',
-        { installationId, atRevision, executableKind: executable, executableId },
+        {
+          installationId,
+          atRevision,
+          executableKind: executable,
+          executableId,
+          ...(arguments_ === undefined || arguments_.length === 0
+            ? {}
+            : { arguments: [...arguments_] }),
+        },
         parseLaunchIntent,
       ),
     launchApply: (launchId) => request('launch_apply', { launchId }, parseLaunchRecord),
@@ -637,6 +668,26 @@ export function createTauriTransport(
       request('launch_list', { installationId }, parseUnresolvedLaunches),
     launchCleanup: (launchId) => request('launch_cleanup', { launchId }, parseLaunchRecord),
     launchDiscard: (launchId) => request('launch_discard', { launchId }, parseLaunchDiscard),
+    launchTools: (installationId) =>
+      request('launch_tools', { installationId }, (value, field) =>
+        array(value, field).map((entry, index) =>
+          parseLaunchTool(entry, `${field}[${index}]`),
+        ),
+      ),
+    addLaunchTool: (installationId, name, selectionId) =>
+      request(
+        'launch_tool_add',
+        { installationId, name, selectionId },
+        parseLaunchTool,
+      ),
+    toolActions: (installationId) =>
+      request('tool_actions', { installationId }, (value, field) =>
+        array(value, field).map((entry, index) => text(entry, `${field}[${index}]`)),
+      ),
+    rePakRestore: (installationId) =>
+      request('re_pak_restore', { installationId }, (value, field) =>
+        integer(value, field),
+      ),
     installerOpen: (selectionId, profileId, at) =>
       request(
         'installer_open',
@@ -714,6 +765,7 @@ export function createTauriTransport(
       ),
     pickGameConfig: () => request('pick_game_config', undefined, parseSelection),
     pickExternalProgram: () => request('pick_external_program', undefined, parseSelection),
+    pickToolExecutable: () => request('pick_tool_executable', undefined, parseSelection),
     gameConfigStatus: () => request('game_config_status', undefined, parseGameConfigStatus),
     configBindPreview: (installationId, selectionId) =>
       request(

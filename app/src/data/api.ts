@@ -137,6 +137,7 @@ export interface WorkspaceApi {
   pickSupportExportDestination?(): Promise<string | null>;
   pickGameConfig?(): Promise<Selection | null>;
   pickExternalProgram?(): Promise<Selection | null>;
+  pickToolExecutable?(): Promise<Selection | null>;
   gameConfigStatus?(): Promise<GameConfigStatus>;
   configBindPreview?(installationId: string, selectionId: string): Promise<ConfigBindReview>;
   configBindApply?(planId: string): Promise<null>;
@@ -176,6 +177,14 @@ export interface WorkspaceApi {
   installCollection(id: string): Promise<WorkspaceData>;
   setDownloadStatus(id: string, status: DownloadStatus): Promise<WorkspaceData>;
   runTool(id: string): Promise<WorkspaceData>;
+  /** Persist a custom executable by its opaque picker handle. */
+  addTool?(
+    installationId: string,
+    selectionId: string,
+    name: string,
+  ): Promise<WorkspaceData>;
+  /** Restore stranded PAK hash patches for the selected installation. */
+  rePakRestore?(installationId: string): Promise<WorkspaceData>;
   setPluginEnabled(id: string, enabled: boolean): Promise<WorkspaceData>;
   reorderPlugins(orderedIds: string[]): Promise<WorkspaceData>;
   setArchiveEnabled(id: string, enabled: boolean): Promise<WorkspaceData>;

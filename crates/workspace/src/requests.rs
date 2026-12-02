@@ -346,12 +346,32 @@ impl Request {
         executable_kind: &str,
         executable_id: Option<&str>,
     ) -> Self {
+        Self::launch_preview_with_arguments(
+            installation_id,
+            at_revision,
+            executable_kind,
+            executable_id,
+            &[],
+        )
+    }
+
+    pub fn launch_preview_with_arguments(
+        installation_id: &str,
+        at_revision: &str,
+        executable_kind: &str,
+        executable_id: Option<&str>,
+        arguments: &[String],
+    ) -> Self {
         Self {
             op: Op::LaunchPreview,
             args: json!({
                 "installationId": installation_id,
                 "atRevision": at_revision,
-                "executable": { "kind": executable_kind, "id": executable_id },
+                "executable": {
+                    "kind": executable_kind,
+                    "id": executable_id,
+                    "arguments": arguments,
+                },
             }),
         }
     }
@@ -389,6 +409,14 @@ impl Request {
         Self {
             op: Op::LaunchDiscard,
             args: json!({ "launchId": launch_id }),
+        }
+    }
+
+    /// The bundled and persisted custom tools for one installation.
+    pub fn launch_tools(installation_id: &str) -> Self {
+        Self {
+            op: Op::LaunchTools,
+            args: json!({ "installationId": installation_id }),
         }
     }
 

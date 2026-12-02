@@ -88,15 +88,7 @@ impl Workspace {
         let id = parse_id(&args.installation_id)?;
         let selected = self.installation(id)?;
         self.reopen(&selected)?;
-        let name = args.name.trim();
-        if name.is_empty()
-            || name.len() > 120
-            || name
-                .chars()
-                .any(|ch| matches!(ch, '\0'..='\u{1f}' | '\u{7f}'..='\u{9f}'))
-        {
-            return Err(WireError::new(Code::InvalidRequest));
-        }
+        let name = checked_tool_name(&args.name)?;
         let executable = Path::new(&args.executable);
         launch_tool_fingerprint(executable)?;
         let id = self
@@ -110,6 +102,59 @@ impl Workspace {
             false,
         )
     }
+
+    /// Persist one tool from a native picker handle. The renderer never names
+    /// the executable path; the handle is consumed by the same call.
+    pub fn add_launch_tool_from_selection(
+        &mut self,
+        installation_id: u64,
+        name: String,
+        selection: crate::SelectionId,
+    ) -> Result<LaunchTool, WireError> {
+        let executable = self.take_external_program(selection)?;
+        let selected = self.installation(installation_id)?;
+        self.reopen(&selected)?;
+        let name = checked_tool_name(&name)?;
+        launch_tool_fingerprint(&executable)?;
+        let id = self
+            .journal
+            .add_installation_tool(installation_id, name, &executable)
+            .map_err(deploy_error)?;
+        tool_entry(
+            id + BUNDLED.len() as u64,
+            name.to_owned(),
+            &executable,
+            false,
+        )
+    }
+
+    /// Tool actions the selected title declares and the UI may offer. Tool
+    /// discovery is separate: this list carries capabilities, not executables.
+    pub fn tool_actions(&mut self, installation_id: u64) -> Result<Vec<String>, WireError> {
+        let selected = self.installation(installation_id)?;
+        let title = self.game(&selected.game_key)?;
+        Ok(title
+            .tools()
+            .iter()
+            .filter_map(|kind| {
+                matches!(kind, marduk_games::ToolKind::RePakRestore)
+                    .then(|| "re_pak_restore".to_owned())
+            })
+            .collect())
+    }
+}
+
+fn checked_tool_name(name: &str) -> Result<&str, WireError> {
+    let name = name.trim();
+    if name.is_empty()
+        || name.len() > 120
+        || name
+            .chars()
+            .any(|ch| matches!(ch, '\0'..='\u{1f}' | '\u{7f}'..='\u{9f}'))
+    {
+        return Err(WireError::new(Code::InvalidRequest));
+    }
+    Ok(name)
 }
 
 fn tool_entry(

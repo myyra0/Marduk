@@ -271,6 +271,8 @@ export function toDisplayState(
     archives: [],
     saves: [],
     tools: [],
+    toolActions: [],
+    toolsError: null,
     downloads: [],
     browse: [],
     collections: [],

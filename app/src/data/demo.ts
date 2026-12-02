@@ -359,11 +359,11 @@ const SAVES: SaveGroup[] = [
 ];
 
 const TOOLS: Tool[] = [
-  { id: 'loot', name: 'LOOT', status: 'ready', note: 'Sorts load order', lastRun: '3 plugins sorted' },
-  { id: 'sseedit', name: 'SSEEdit', status: 'ready', note: 'Loads the active profile', lastRun: '18 records cleaned in Update.esm' },
-  { id: 'wrye-bash', name: 'Wrye Bash', status: 'needs-python', note: 'Needs Python', lastRun: null },
-  { id: 'bodyslide', name: 'BodySlide', status: 'ready', note: 'Runs with this profile', lastRun: null },
-  { id: 'dyndolod', name: 'DynDOLOD', status: 'needs-resources', note: 'Needs resources', lastRun: null },
+  { id: 'loot', name: 'LOOT', status: 'ready', note: 'Sorts load order', lastRun: '3 plugins sorted', bundled: false, executable: '' },
+  { id: 'sseedit', name: 'SSEEdit', status: 'ready', note: 'Loads the active profile', lastRun: '18 records cleaned in Update.esm', bundled: false, executable: '' },
+  { id: 'wrye-bash', name: 'Wrye Bash', status: 'needs-python', note: 'Needs Python', lastRun: null, bundled: false, executable: '' },
+  { id: 'bodyslide', name: 'BodySlide', status: 'ready', note: 'Runs with this profile', lastRun: null, bundled: false, executable: '' },
+  { id: 'dyndolod', name: 'DynDOLOD', status: 'needs-resources', note: 'Needs resources', lastRun: null, bundled: false, executable: '' },
 ];
 
 const DOWNLOADS: Download[] = [
@@ -644,6 +644,8 @@ export function initialWorkspace(): WorkspaceData {
     archives: ARCHIVES.map((archive) => ({ ...archive })),
     saves: SAVES.map((save) => ({ ...save })),
     tools: TOOLS.map((tool) => ({ ...tool })),
+    toolActions: [],
+    toolsError: null,
     downloads: DOWNLOADS.map((download) => ({ ...download })),
     browse: BROWSE.map((mod) => ({ ...mod })),
     collections: COLLECTIONS.map((collection) => ({ ...collection })),

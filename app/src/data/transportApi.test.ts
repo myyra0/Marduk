@@ -283,10 +283,9 @@ describe('transport workspace API', () => {
     expect(calls.some((call) => call.command === 'recover')).toBe(false);
     expect(data.pendingRecovery).toBeNull();
 
-    // M3+ domains have no workspace data yet and are never fabricated.
+    // Domains without a typed workspace read are never fabricated.
     expect(data.downloads).toEqual([]);
     expect(data.collections).toEqual([]);
-    expect(data.tools).toEqual([]);
     expect(data.browse).toEqual([]);
     expect(data.providers).toEqual([]);
     expect(data.archives).toEqual([]);
@@ -798,7 +797,8 @@ describe('transport workspace API', () => {
     expect(JSON.stringify(edit?.args)).not.toContain('Skyrim.esm');
     expect(JSON.stringify(edit?.args)).not.toContain('Update.esm');
     expect(data.plugins.find((plugin) => plugin.name === 'Two.esp')?.enabled).toBe(true);
-    expect(calls.at(-1)?.command).toBe('plugin_view');
+    const commands = calls.map((call) => call.command);
+    expect(commands.lastIndexOf('plugin_view')).toBeGreaterThan(commands.indexOf('plugin_edit'));
   });
 
   it('reorders only the non-implicit rows and reloads', async () => {
@@ -829,7 +829,8 @@ describe('transport workspace API', () => {
       'Two.esp',
       'One.esp',
     ]);
-    expect(calls.at(-1)?.command).toBe('plugin_view');
+    const commands = calls.map((call) => call.command);
+    expect(commands.lastIndexOf('plugin_view')).toBeGreaterThan(commands.indexOf('plugin_edit'));
   });
 
   it('refuses an unsupported domain instead of succeeding in memory', async () => {
@@ -839,8 +840,92 @@ describe('transport workspace API', () => {
     await expect(api.installDownload('1')).rejects.toThrow(/Downloads/);
     await expect(api.keepCaptured()).rejects.toThrow(/Captured files/);
     await expect(api.setArchiveEnabled('1', true)).rejects.toThrow(/Archives/);
-    await expect(api.runTool('1')).rejects.toThrow(/Tools/);
     expect(calls).toEqual([]);
+  });
+
+  it('projects discovered and custom tools with the declared tool actions', async () => {
+    const { transport, calls } = createStubTransport();
+    const api = createTransportApi(transport);
+
+    const data = await api.load();
+
+    expect(data.tools.map((tool) => [tool.name, tool.bundled])).toEqual([
+      ['SKSE', true],
+      ['Custom tool', false],
+    ]);
+    expect(data.toolActions).toEqual(['re_pak_restore']);
+    expect(calls.filter((call) => call.command === 'launch_tools')).toEqual([
+      { command: 'launch_tools', args: { installationId: indexScope.installationId } },
+    ]);
+    expect(calls.filter((call) => call.command === 'tool_actions')).toEqual([
+      { command: 'tool_actions', args: { installationId: indexScope.installationId } },
+    ]);
+  });
+
+  it('runs a tool through the managed launch preview and apply, then reloads', async () => {
+    const { transport, calls } = createStubTransport();
+    const api = createTransportApi(transport);
+    await api.load();
+    const before = calls.length;
+
+    await api.runTool('5');
+
+    const run = calls.slice(before);
+    expect(run.find((call) => call.command === 'launch_preview')?.args).toEqual({
+      installationId: indexScope.installationId,
+      atRevision: fixtureStatus().profile!.revision,
+      executable: 'tool',
+      executableId: '5',
+    });
+    expect(run.some((call) => call.command === 'launch_apply')).toBe(true);
+    expect(run.some((call) => call.command === 'launch_tools')).toBe(true);
+  });
+
+  it('adds a tool from the opaque picker selection without a renderer path', async () => {
+    const { transport, calls } = createStubTransport();
+    const api = createTransportApi(transport);
+    await api.load();
+
+    await api.addTool!(indexScope.installationId, '41', 'custom.exe');
+
+    expect(calls.find((call) => call.command === 'launch_tool_add')?.args).toEqual({
+      installationId: indexScope.installationId,
+      name: 'custom.exe',
+      selectionId: '41',
+    });
+    expect(JSON.stringify(calls)).not.toContain('/tools/');
+  });
+
+  it('runs PAK restore for the selected installation only when asked', async () => {
+    const { transport, calls } = createStubTransport();
+    const api = createTransportApi(transport);
+    await api.load();
+
+    await api.rePakRestore!(indexScope.installationId);
+
+    expect(calls.find((call) => call.command === 're_pak_restore')?.args).toEqual({
+      installationId: indexScope.installationId,
+    });
+  });
+
+  it('reads no tool list when no installation is selected', async () => {
+    const status = fixtureStatus();
+    const { transport, calls } = createStubTransport({
+      async status() {
+        return { ok: true, result: { ...status, installation: null, profile: null } };
+      },
+      async listInstallations() {
+        return { ok: true, result: [] };
+      },
+    });
+    const api = createTransportApi(transport);
+
+    const data = await api.load();
+
+    expect(data.activeInstallationId).toBe('');
+    expect(data.tools).toEqual([]);
+    expect(data.toolActions).toEqual([]);
+    expect(calls.some((call) => call.command === 'launch_tools')).toBe(false);
   });
 
   it('adds an installation through the native picker, never a renderer path', async () => {
