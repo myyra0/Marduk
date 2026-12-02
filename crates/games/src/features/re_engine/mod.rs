@@ -1,23 +1,28 @@
-//! Pure RE Engine family policy. The caller owns admission, review and effects.
+//! Pure RE Engine family policy: wrapper stripping, routing, Steam branch detection,
+//! TEX v10->v34 conversion, PAK v2/v4 invalidation planning, and bundle parsing.
 
 pub mod bundle;
 pub mod pak;
 pub mod tex;
 
-use std::path::{Path, PathBuf};
+use std::collections::HashSet;
 
-use marduk_core::targets::RelativePath;
+use marduk_core::targets::{RelativePath, RootRole, portable_name_conflict};
 
-use crate::features::layout::LayoutError;
+use crate::behaviour::{
+    BehaviourBlocker, BehaviourDeployPlan, BinaryPatch, DeployContext, ImportOutcome, SocketMeta,
+    TransformedPayload,
+};
+use crate::features::layout::{LayoutError, LayoutMapping, MappedFile};
 
-pub(crate) struct RootSuffix {
-    pub(crate) suffix: &'static str,
-    pub(crate) directory: &'static str,
-    pub(crate) lowercase: bool,
+struct RootSuffix {
+    suffix: &'static str,
+    directory: &'static str,
+    lowercase: bool,
 }
 
 impl RootSuffix {
-    pub(crate) fn target_name(&self, basename: &str) -> Option<String> {
+    fn target_name(&self, basename: &str) -> Option<String> {
         let split = basename.len().checked_sub(self.suffix.len())?;
         let tail = basename.get(split..)?;
         if !tail.eq_ignore_ascii_case(self.suffix) {
@@ -32,119 +37,17 @@ impl RootSuffix {
     }
 }
 
-/// The reviewed REFramework autorun route, shared by the classifier.
-pub(crate) const LUA_RULE: RootSuffix = RootSuffix {
+const LUA_RULE: RootSuffix = RootSuffix {
     suffix: ".lua",
     directory: "reframework/autorun",
     lowercase: true,
 };
 
-pub(crate) fn route_root_lua(
-    entries: &[RelativePath],
-) -> Result<Vec<(usize, RelativePath)>, LayoutError> {
-    let mut updates = Vec::new();
-    for (source, entry) in entries.iter().enumerate() {
-        let spelling = entry.as_str();
-        if spelling.contains('/') {
-            continue;
-        }
-        let Some(destination) = LUA_RULE.target_name(spelling) else {
-            continue;
-        };
-        updates.push((
-            source,
-            RelativePath::parse(&destination).map_err(|_| LayoutError::InvalidPath)?,
-        ));
-    }
-    Ok(updates)
-}
-
-/// REFramework keeps its persistent settings in a fixed file name, independent
-/// of the title.
-const FRAMEWORK_CONFIG: &str = "re2_fw_config.txt";
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Edition {
-    Retail,
-    Demo,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum BuildFlavor {
-    Standard,
-    RayTracing,
-    NonRayTracing,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Build {
-    pub flavor: BuildFlavor,
-    pub edition: Edition,
-    pub fingerprint: [u8; 32],
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct VariantRequirement {
-    pub edition: Edition,
-    pub flavor: Option<BuildFlavor>,
-    /// A reviewed content/entitlement ID, not part of install identity.
-    pub dlc: Option<u32>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum LoadingMode {
-    Hybrid,
-    FrameworkLoose,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum PakMode {
-    Unsupported,
-    NativePatch,
-    FrameworkDirectory,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SteamSave {
-    Remote,
-    Win64,
-    Win64Bin,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct MicrosoftSave {
-    pub package: &'static str,
-    pub account_subdir: bool,
-}
-
-pub struct TitlePolicy {
-    pub editions: &'static [Edition],
-    pub flavors: &'static [BuildFlavor],
-    pub rt_remap: bool,
-    pub loose_modes: &'static [LoadingMode],
-    pub pak_mode: PakMode,
-    pub loose_lua: bool,
-    pub loose_quest_json: bool,
-    pub steam_app: u32,
-    pub steam_save: SteamSave,
-    pub microsoft_save: Option<MicrosoftSave>,
-    pub game_config: Option<&'static str>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Refusal {
-    UnreviewedBuild,
-    WrongVariant,
-    MissingDlc,
-    AmbiguousDestination,
-    UnsupportedMode,
-    BuildDrift,
-    ArchiveDrift,
-    IncompleteArchives,
-    UnsupportedArchive,
-    AmbiguousArchive,
-    LoaderNotReady,
-}
+const INVALIDATION_REQUIRED_DIRS: &[&str] = &["reframework", "natives"];
+const LOOSE_REQUIRED_DIRS: &[&str] = &["reframework", "natives", "pak_mods"];
+const RT_REMAP_TITLES: &[&str] = &["resident_evil_2", "resident_evil_3", "resident_evil_7"];
+const NON_RT_BETA_KEY: &str = "dx11_non-rt";
+const MAX_WRAPPER_STRIP_DEPTH: usize = 20;
 
 fn same_ascii(left: &str, right: &str) -> bool {
     left.eq_ignore_ascii_case(right)
@@ -154,140 +57,6 @@ fn ends_with_ascii(name: &str, suffix: &str) -> bool {
     name.len() >= suffix.len() && same_ascii(&name[name.len() - suffix.len()..], suffix)
 }
 
-fn canonical(path: &RelativePath) -> String {
-    path.as_str().to_ascii_lowercase()
-}
-
-/// Require a reviewed build whose flavour and edition the title policy admits,
-/// and independent evidence for any explicitly required DLC.
-pub fn gate_variant(
-    policy: &TitlePolicy,
-    required: VariantRequirement,
-    build: Option<Build>,
-    reviewed_dlc: &[u32],
-) -> Result<(), Refusal> {
-    let Some(build) = build else {
-        return Err(Refusal::UnreviewedBuild);
-    };
-    if !policy.editions.contains(&build.edition) || !policy.flavors.contains(&build.flavor) {
-        return Err(Refusal::WrongVariant);
-    }
-    if build.edition != required.edition {
-        return Err(Refusal::WrongVariant);
-    }
-    if required.flavor.is_some_and(|flavor| flavor != build.flavor) {
-        return Err(Refusal::WrongVariant);
-    }
-    if required.dlc.is_some_and(|dlc| !reviewed_dlc.contains(&dlc)) {
-        return Err(Refusal::MissingDlc);
-    }
-    Ok(())
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum MemberRole {
-    Native,
-    Framework,
-    Proxy,
-    NativePatchPak,
-    FrameworkPak,
-    PakMetadata,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Placement {
-    pub source: RelativePath,
-    pub path: RelativePath,
-    pub role: MemberRole,
-}
-
-/// The member path below the selected package root, preserving its spelling.
-fn below_root<'a>(root: &RelativePath, member: &'a str) -> Option<&'a str> {
-    let root = root.as_str();
-    let rest = member.get(..root.len())?;
-    if !same_ascii(rest, root) {
-        return None;
-    }
-    let tail = &member[root.len()..];
-    tail.strip_prefix('/').filter(|tail| !tail.is_empty())
-}
-
-/// `None` selects the package root. A placement is a relative candidate, not
-/// permission to write or a claim about file bytes.
-pub fn classify_member(
-    policy: &TitlePolicy,
-    selected_root: Option<&RelativePath>,
-    member: &RelativePath,
-) -> Option<Placement> {
-    let relative = match selected_root {
-        Some(root) => below_root(root, member.as_str())?,
-        None => member.as_str(),
-    };
-    let mut components = relative.split('/');
-    let first = components.next()?;
-    let rest: Vec<&str> = components.collect();
-    let root_level = rest.is_empty();
-
-    let (destination, role) = if same_ascii(first, "natives") {
-        (relative.to_owned(), MemberRole::Native)
-    } else if same_ascii(first, "reframework") {
-        (relative.to_owned(), MemberRole::Framework)
-    } else if root_level && same_ascii(first, "dinput8.dll") {
-        ("dinput8.dll".to_owned(), MemberRole::Proxy)
-    } else if root_level
-        && policy.loose_lua
-        && let Some(destination) = LUA_RULE.target_name(first)
-    {
-        (destination, MemberRole::Framework)
-    } else if root_level && ends_with_ascii(first, ".patch_metadata.json") {
-        if policy.pak_mode != PakMode::FrameworkDirectory {
-            return None;
-        }
-        (format!("pak_mods/{first}"), MemberRole::PakMetadata)
-    } else if root_level && ends_with_ascii(first, ".json") && policy.loose_quest_json {
-        (format!("reframework/quests/{first}"), MemberRole::Framework)
-    } else if !root_level && same_ascii(first, "quests") && policy.loose_quest_json {
-        (
-            format!("reframework/quests/{}", rest.join("/")),
-            MemberRole::Framework,
-        )
-    } else if root_level
-        && ends_with_ascii(first, ".pak")
-        && policy.pak_mode == PakMode::FrameworkDirectory
-    {
-        (
-            format!("pak_mods/{}", pak_name(first)),
-            MemberRole::FrameworkPak,
-        )
-    } else if root_level && policy.pak_mode == PakMode::NativePatch && is_native_patch_name(first) {
-        (first.to_owned(), MemberRole::NativePatchPak)
-    } else if !root_level
-        && policy.pak_mode == PakMode::FrameworkDirectory
-        && same_ascii(first, "pak_mods")
-    {
-        let name = *rest.last()?;
-        if ends_with_ascii(name, ".patch_metadata.json") {
-            (relative.to_owned(), MemberRole::PakMetadata)
-        } else if ends_with_ascii(name, ".pak") {
-            let mut destination = relative.to_owned();
-            destination.truncate(destination.len() - name.len());
-            destination.push_str(&pak_name(name));
-            (destination, MemberRole::FrameworkPak)
-        } else {
-            return None;
-        }
-    } else {
-        return None;
-    };
-
-    Some(Placement {
-        source: member.clone(),
-        path: RelativePath::parse(&destination).ok()?,
-        role,
-    })
-}
-
-/// Keep the stem spelling and give the file the route's portable `.pak` suffix.
 fn pak_name(name: &str) -> String {
     match name.rfind('.') {
         Some(index) => format!("{}.pak", &name[..index]),
@@ -295,472 +64,463 @@ fn pak_name(name: &str) -> String {
     }
 }
 
-/// Numbered native patch slot names (`re_chunk_000.pak.patch_001.pak`), which
-/// are inputs to the native patch route, not a free slot to assign.
-fn is_native_patch_name(name: &str) -> bool {
-    let lower = name.to_ascii_lowercase();
-    let Some(rest) = lower.strip_prefix("re_chunk_") else {
-        return false;
-    };
-    let Some((chunk, tail)) = rest.split_once(".pak") else {
-        return false;
-    };
-    if chunk.is_empty() || !chunk.bytes().all(|byte| byte.is_ascii_digit()) {
-        return false;
-    }
-    let Some(slot) = tail
-        .strip_prefix(".patch_")
-        .or_else(|| tail.strip_prefix(".sub_"))
-    else {
-        return false;
-    };
-    let Some((number, end)) = slot.split_once(".pak") else {
-        return false;
-    };
-    end.is_empty() && !number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit())
+fn is_fomod_marker(path: &str) -> bool {
+    path.eq_ignore_ascii_case("fomod/ModuleConfig.xml")
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct NativeAsset {
-    pub path: RelativePath,
-    pub convert_tex: bool,
+fn is_ignored_invalidation(filename: &str) -> bool {
+    same_ascii(filename, "modinfo.ini")
+        || same_ascii(filename, "readme.txt")
+        || ends_with_ascii(filename, ".png")
+        || ends_with_ascii(filename, ".jpg")
 }
 
-/// Derive a destination and any required conversion from a reviewed build.
-pub fn remap_native(
-    policy: &TitlePolicy,
-    build: Option<Build>,
-    source: &RelativePath,
-) -> Result<NativeAsset, Refusal> {
-    let Some(build) = build else {
-        return Err(Refusal::UnreviewedBuild);
-    };
-    if !policy.editions.contains(&build.edition) || !policy.flavors.contains(&build.flavor) {
-        return Err(Refusal::WrongVariant);
-    }
-
-    let mut components: Vec<String> = source.as_str().split('/').map(str::to_owned).collect();
-    if !components
-        .first()
-        .is_some_and(|component| same_ascii(component, "natives"))
-    {
-        return Err(Refusal::WrongVariant);
-    }
-    components[0] = "natives".to_owned();
-
-    let remap = policy.rt_remap && build.flavor == BuildFlavor::RayTracing;
-    if remap {
-        if let Some(second) = components.get_mut(1) {
-            if same_ascii(second, "x64") {
-                *second = "STM".to_owned();
-            }
-        }
-    }
-
-    let mut convert_tex = false;
-    if remap {
-        if let Some(last) = components.last_mut() {
-            if ends_with_ascii(last, ".tex.10") {
-                let stem = &last[..last.len() - ".tex.10".len()];
-                *last = format!("{stem}.tex.34");
-                convert_tex = true;
-            }
-        }
-    }
-
-    let path = RelativePath::parse(&components.join("/")).map_err(|_| Refusal::WrongVariant)?;
-    Ok(NativeAsset { path, convert_tex })
+fn is_ignored_loose(filename: &str) -> bool {
+    same_ascii(filename, "modinfo.ini")
+        || ends_with_ascii(filename, ".txt")
+        || ends_with_ascii(filename, ".png")
+        || ends_with_ascii(filename, ".jpg")
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct OrderedMember {
-    /// Index into the supplied low-to-high package list.
-    pub package: usize,
-    pub placement: Placement,
+#[derive(Debug, PartialEq, Eq)]
+enum VdfToken {
+    Str(String),
+    LBrace,
+    RBrace,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct OrderInputs {
-    pub files: Vec<OrderedMember>,
-    pub paks: Vec<OrderedMember>,
-}
-
-fn is_pak_role(role: MemberRole) -> bool {
-    matches!(role, MemberRole::FrameworkPak | MemberRole::NativePatchPak)
-}
-
-/// Use final destinations, after any build-specific remap. Later file
-/// placements win a shared portable destination; ordered PAK inputs stay
-/// separate, so a shared PAK destination is ambiguous instead of an override.
-pub fn order_inputs(low_to_high: &[&[Placement]]) -> Result<OrderInputs, Refusal> {
-    let mut files: Vec<OrderedMember> = Vec::new();
-    let mut paks: Vec<OrderedMember> = Vec::new();
-
-    for (package, placements) in low_to_high.iter().enumerate() {
-        for placement in placements.iter() {
-            let key = canonical(&placement.path);
-            if is_pak_role(placement.role) {
-                if paks
-                    .iter()
-                    .any(|member| canonical(&member.placement.path) == key)
-                {
-                    return Err(Refusal::AmbiguousDestination);
+fn tokenize_vdf(text: &str) -> Vec<VdfToken> {
+    let mut tokens = Vec::new();
+    let bytes = text.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b' ' | b'\t' | b'\r' | b'\n' => i += 1,
+            b'/' if bytes.get(i + 1) == Some(&b'/') => {
+                while i < bytes.len() && bytes[i] != b'\n' {
+                    i += 1;
                 }
-                paks.push(OrderedMember {
-                    package,
-                    placement: placement.clone(),
-                });
+            }
+            b'{' => {
+                tokens.push(VdfToken::LBrace);
+                i += 1;
+            }
+            b'}' => {
+                tokens.push(VdfToken::RBrace);
+                i += 1;
+            }
+            b'"' => {
+                i += 1;
+                let mut s = String::new();
+                while i < bytes.len() {
+                    if bytes[i] == b'\\' && i + 1 < bytes.len() {
+                        s.push(bytes[i + 1] as char);
+                        i += 2;
+                    } else if bytes[i] == b'"' {
+                        i += 1;
+                        break;
+                    } else {
+                        let ch = text[i..].chars().next().unwrap();
+                        s.push(ch);
+                        i += ch.len_utf8();
+                    }
+                }
+                tokens.push(VdfToken::Str(s));
+            }
+            _ => {
+                let start = i;
+                while i < bytes.len()
+                    && !matches!(bytes[i], b' ' | b'\t' | b'\r' | b'\n' | b'{' | b'}' | b'"')
+                {
+                    i += 1;
+                }
+                tokens.push(VdfToken::Str(text[start..i].to_owned()));
+            }
+        }
+    }
+    tokens
+}
+
+/// Parses an `appmanifest_<id>.acf` Steam VDF manifest and returns `true` when
+/// the installed `BetaKey` is `"dx11_non-rt"`.
+///
+/// Prefers `MountedConfig` over `UserConfig`, matching Steam's on-disk depot state.
+pub fn detect_non_rt_branch(appmanifest_acf: &[u8]) -> bool {
+    let text = String::from_utf8_lossy(appmanifest_acf);
+    let tokens = tokenize_vdf(&text);
+
+    let mut stack: Vec<String> = Vec::new();
+    let mut mounted: Option<String> = None;
+    let mut user: Option<String> = None;
+    let mut fallback: Option<String> = None;
+
+    let mut i = 0;
+    while i < tokens.len() {
+        match &tokens[i] {
+            VdfToken::RBrace => {
+                stack.pop();
+                i += 1;
+            }
+            VdfToken::LBrace => {
+                // Unexpected block without preceding key; push anonymous marker to balance RBrace.
+                stack.push(String::new());
+                i += 1;
+            }
+            VdfToken::Str(key) => match tokens.get(i + 1) {
+                Some(VdfToken::LBrace) => {
+                    stack.push(key.clone());
+                    i += 2;
+                }
+                Some(VdfToken::Str(val)) => {
+                    if key.eq_ignore_ascii_case("BetaKey") && !val.is_empty() {
+                        let section = stack.last().map(String::as_str).unwrap_or("");
+                        if section.eq_ignore_ascii_case("MountedConfig") && mounted.is_none() {
+                            mounted = Some(val.clone());
+                        } else if section.eq_ignore_ascii_case("UserConfig") && user.is_none() {
+                            user = Some(val.clone());
+                        } else if fallback.is_none() {
+                            fallback = Some(val.clone());
+                        }
+                    }
+                    i += 2;
+                }
+                _ => i += 1,
+            },
+        }
+    }
+
+    mounted.or(user).or(fallback).as_deref() == Some(NON_RT_BETA_KEY)
+}
+
+fn auto_strip_until_required(
+    kept: &[(usize, &str)],
+    required: &[&str],
+) -> (Vec<(usize, String)>, bool) {
+    let already_has_required = kept.iter().any(|(_, path)| {
+        let mut parts = path.split('/');
+        let Some(first) = parts.next() else {
+            return false;
+        };
+        parts.next().is_some() && required.iter().any(|req| same_ascii(first, req))
+    });
+    if already_has_required {
+        return (
+            kept.iter().map(|&(idx, p)| (idx, p.to_owned())).collect(),
+            false,
+        );
+    }
+
+    for depth in 1..=MAX_WRAPPER_STRIP_DEPTH {
+        let mut candidate = Vec::with_capacity(kept.len());
+        let mut matched_required = false;
+        for &(idx, path) in kept {
+            let parts: Vec<&str> = path.split('/').collect();
+            if parts.len() <= depth {
+                candidate.push((idx, (*parts.last().unwrap_or(&path)).to_owned()));
                 continue;
             }
-            if files
-                .iter()
-                .any(|member| member.package == package && canonical(&member.placement.path) == key)
-            {
-                return Err(Refusal::AmbiguousDestination);
+            let stripped = parts[depth..].join("/");
+            if parts.len() > depth + 1 && required.iter().any(|req| same_ascii(parts[depth], req)) {
+                matched_required = true;
             }
-            match files
-                .iter_mut()
-                .find(|member| canonical(&member.placement.path) == key)
-            {
-                Some(existing) => {
-                    existing.package = package;
-                    existing.placement = placement.clone();
-                }
-                None => files.push(OrderedMember {
-                    package,
-                    placement: placement.clone(),
-                }),
-            }
+            candidate.push((idx, stripped));
+        }
+        if matched_required && !candidate.is_empty() {
+            return (candidate, true);
         }
     }
 
-    files.sort_by_key(|member| member.package);
-    Ok(OrderInputs { files, paks })
+    (
+        kept.iter().map(|&(idx, p)| (idx, p.to_owned())).collect(),
+        false,
+    )
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum PakKind {
-    Base,
-    Patch(u32),
-    Dlc,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum PakLayout {
-    V2,
-    V4,
-    Unsupported,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct PakEntry {
-    pub asset: RelativePath,
-    pub hash_offset: u64,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct OriginalPak<'a> {
-    pub path: RelativePath,
-    pub kind: PakKind,
-    pub revision: [u8; 32],
-    pub layout: PakLayout,
-    /// Entries resolved by scoped archive review, not paths asserted by a mod.
-    pub entries: &'a [PakEntry],
-}
-
-#[derive(Clone, Copy, Debug)]
-pub struct InstallEvidence<'a> {
-    pub build: Option<Build>,
-    pub complete: bool,
-    pub archives: &'a [OriginalPak<'a>],
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct LoaderEvidence {
-    pub build: Build,
-    pub loose_files_enabled: bool,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ArchiveEffect {
-    pub path: RelativePath,
-    pub expected_revision: [u8; 32],
-    pub hash_offsets: Vec<u64>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct InvalidationPlan {
-    pub private_natives: Vec<RelativePath>,
-    pub physical_archives: Vec<ArchiveEffect>,
-}
-
-fn inventory_refusal(archives: &[OriginalPak<'_>]) -> Option<Refusal> {
-    if archives
-        .iter()
-        .any(|archive| archive.layout == PakLayout::Unsupported)
-    {
-        return Some(Refusal::UnsupportedArchive);
+fn finalize_import(
+    mapping: LayoutMapping,
+    routed: Vec<(usize, String)>,
+    ignored: Vec<usize>,
+) -> Result<ImportOutcome, LayoutError> {
+    if routed.iter().any(|(_, path)| is_fomod_marker(path)) {
+        return Err(LayoutError::UnsupportedInstaller);
     }
-    for (index, archive) in archives.iter().enumerate() {
-        let key = canonical(&archive.path);
-        if archives[..index]
+
+    let mut files = Vec::with_capacity(routed.len());
+    let mut exact = HashSet::with_capacity(routed.len());
+    for (source, spelling) in routed {
+        let target = RelativePath::parse(&spelling).map_err(|_| LayoutError::InvalidPath)?;
+        if !exact.insert(target.as_str().to_owned()) {
+            return Err(LayoutError::InvalidPath);
+        }
+        files.push(MappedFile { source, target });
+    }
+
+    portable_name_conflict(
+        files
             .iter()
-            .any(|earlier| canonical(&earlier.path) == key)
-        {
-            return Some(Refusal::AmbiguousArchive);
-        }
-    }
-    None
-}
+            .map(|file| (file.source, file.target.as_str(), false)),
+    )
+    .map_err(|_| LayoutError::InvalidPath)?;
 
-fn inventory_order<'a>(archives: &'a [OriginalPak<'a>]) -> Vec<&'a OriginalPak<'a>> {
-    let mut ordered: Vec<&OriginalPak<'a>> = archives.iter().collect();
-    ordered.sort_by(|left, right| {
-        archive_rank(left.kind)
-            .cmp(&archive_rank(right.kind))
-            .then_with(|| canonical(&left.path).cmp(&canonical(&right.path)))
-    });
-    ordered
-}
-
-/// Patch slots descending, then the base archive, then DLC archives.
-fn archive_rank(kind: PakKind) -> (u8, u32) {
-    match kind {
-        PakKind::Patch(index) => (0, u32::MAX - index),
-        PakKind::Base => (1, 0),
-        PakKind::Dlc => (2, 0),
-    }
-}
-
-fn same_inventory(left: &[OriginalPak<'_>], right: &[OriginalPak<'_>]) -> bool {
-    if left.len() != right.len() {
-        return false;
-    }
-    let mut left = inventory_order(left);
-    let mut right = inventory_order(right);
-    left.sort_by_key(|archive| canonical(&archive.path));
-    right.sort_by_key(|archive| canonical(&archive.path));
-
-    left.iter().zip(right.iter()).all(|(left, right)| {
-        canonical(&left.path) == canonical(&right.path)
-            && left.kind == right.kind
-            && left.revision == right.revision
-            && left.layout == right.layout
-            && left.entries.len() == right.entries.len()
-            && left
-                .entries
-                .iter()
-                .zip(right.entries.iter())
-                .all(|(left_entry, right_entry)| {
-                    canonical(&left_entry.asset) == canonical(&right_entry.asset)
-                        && left_entry.hash_offset == right_entry.hash_offset
-                })
+    Ok(ImportOutcome {
+        mapping,
+        files,
+        ignored,
     })
 }
 
-/// Describe the archive side of a private loose placement, without reading
-/// archives, publishing files or constructing a rollback journal.
-pub fn plan_invalidation(
-    policy: &TitlePolicy,
-    mode: LoadingMode,
-    reviewed: InstallEvidence<'_>,
-    current: InstallEvidence<'_>,
-    placed: &[Placement],
-    loader: Option<LoaderEvidence>,
-) -> Result<InvalidationPlan, Refusal> {
-    if !policy.loose_modes.contains(&mode) {
-        return Err(Refusal::UnsupportedMode);
-    }
-
-    let natives: Vec<&Placement> = placed
-        .iter()
-        .filter(|placement| placement.role == MemberRole::Native)
-        .collect();
-    if natives.is_empty() {
-        return Ok(InvalidationPlan {
-            private_natives: Vec::new(),
-            physical_archives: Vec::new(),
-        });
-    }
-
-    let private_natives: Vec<RelativePath> = natives
-        .iter()
-        .map(|placement| placement.path.clone())
-        .collect();
-
-    match mode {
-        LoadingMode::FrameworkLoose => {
-            let Some(loader) = loader else {
-                return Err(Refusal::LoaderNotReady);
-            };
-            if !loader.loose_files_enabled
-                || reviewed.build != Some(loader.build)
-                || current.build.is_some_and(|build| build != loader.build)
-            {
-                return Err(Refusal::LoaderNotReady);
-            }
-            Ok(InvalidationPlan {
-                private_natives,
-                physical_archives: Vec::new(),
-            })
+fn partition_ignored(
+    entries: &[RelativePath],
+    ignore_fn: fn(&str) -> bool,
+) -> (Vec<(usize, &str)>, Vec<usize>) {
+    let mut kept = Vec::with_capacity(entries.len());
+    let mut ignored = Vec::new();
+    for (index, entry) in entries.iter().enumerate() {
+        let path = entry.as_str();
+        let filename = path.rsplit('/').next().unwrap_or(path);
+        if ignore_fn(filename) {
+            ignored.push(index);
+        } else {
+            kept.push((index, path));
         }
-        LoadingMode::Hybrid => {
-            let Some(reviewed_build) = reviewed.build else {
-                return Err(Refusal::UnreviewedBuild);
-            };
-            let Some(current_build) = current.build else {
-                return Err(Refusal::UnreviewedBuild);
-            };
-            if !reviewed.complete || !current.complete {
-                return Err(Refusal::IncompleteArchives);
-            }
-            if reviewed.archives.is_empty() {
-                return Err(Refusal::IncompleteArchives);
-            }
-            if reviewed_build != current_build {
-                return Err(Refusal::BuildDrift);
-            }
-            if let Some(refusal) =
-                inventory_refusal(reviewed.archives).or_else(|| inventory_refusal(current.archives))
-            {
-                return Err(refusal);
-            }
-            if !same_inventory(reviewed.archives, current.archives) {
-                return Err(Refusal::ArchiveDrift);
-            }
+    }
+    (kept, ignored)
+}
 
-            let mut physical_archives = Vec::new();
-            for archive in inventory_order(reviewed.archives) {
-                let mut hash_offsets = Vec::new();
-                for entry in archive.entries {
-                    if natives
-                        .iter()
-                        .any(|native| same_ascii(entry.asset.as_str(), native.path.as_str()))
-                    {
-                        hash_offsets.push(entry.hash_offset);
+pub(crate) fn plan_import_invalidation(
+    entries: &[RelativePath],
+) -> Result<ImportOutcome, LayoutError> {
+    if entries.iter().any(|e| is_fomod_marker(e.as_str())) {
+        return Err(LayoutError::UnsupportedInstaller);
+    }
+
+    let (kept, ignored) = partition_ignored(entries, is_ignored_invalidation);
+    let (stripped, did_strip) = auto_strip_until_required(&kept, INVALIDATION_REQUIRED_DIRS);
+
+    let mut routed_lua = false;
+    let mut routed = Vec::with_capacity(stripped.len());
+    for (source, path) in stripped {
+        let dest = if !path.contains('/') {
+            if same_ascii(&path, "dinput8.dll") {
+                "dinput8.dll".to_owned()
+            } else if let Some(lua_dest) = LUA_RULE.target_name(&path) {
+                routed_lua = true;
+                lua_dest
+            } else {
+                path
+            }
+        } else {
+            path
+        };
+        routed.push((source, dest));
+    }
+
+    let mapping = if did_strip {
+        LayoutMapping::Wrapper
+    } else if routed_lua {
+        LayoutMapping::ReframeworkLua
+    } else {
+        LayoutMapping::None
+    };
+
+    finalize_import(mapping, routed, ignored)
+}
+
+pub(crate) fn plan_import_loose(
+    socket: &SocketMeta<'_>,
+    entries: &[RelativePath],
+) -> Result<ImportOutcome, LayoutError> {
+    if entries.iter().any(|e| is_fomod_marker(e.as_str())) {
+        return Err(LayoutError::UnsupportedInstaller);
+    }
+
+    let (kept, ignored) = partition_ignored(entries, is_ignored_loose);
+    let (stripped, did_strip) = auto_strip_until_required(&kept, LOOSE_REQUIRED_DIRS);
+
+    let is_mhrise = socket.id == "monster_hunter_rise";
+    let mut routed_root_lua = false;
+    let mut routed_other = false;
+    let mut routed = Vec::with_capacity(stripped.len());
+
+    for (source, path) in stripped {
+        let parts: Vec<&str> = path.split('/').collect();
+        let filename = *parts.last().unwrap_or(&path.as_str());
+        let first = parts[0];
+
+        let dest = if same_ascii(filename, "dinput8.dll") {
+            if path != "dinput8.dll" {
+                routed_other = true;
+            }
+            "dinput8.dll".to_owned()
+        } else if ends_with_ascii(filename, ".pak") {
+            let dest = format!("pak_mods/{}", pak_name(filename));
+            if dest != path {
+                routed_other = true;
+            }
+            dest
+        } else if ends_with_ascii(filename, ".patch_metadata.json") {
+            let dest = format!("pak_mods/{filename}");
+            if dest != path {
+                routed_other = true;
+            }
+            dest
+        } else if same_ascii(first, "reframework") || same_ascii(first, "natives") {
+            path
+        } else if let Some(lua_dest) = LUA_RULE.target_name(filename) {
+            if !path.contains('/') {
+                routed_root_lua = true;
+            } else {
+                routed_other = true;
+            }
+            lua_dest
+        } else if is_mhrise {
+            if let Some(pos) = parts[..parts.len() - 1]
+                .iter()
+                .position(|seg| same_ascii(seg, "quests"))
+            {
+                routed_other = true;
+                let tail = parts[pos + 1..].join("/");
+                format!("reframework/quests/{tail}")
+            } else if ends_with_ascii(filename, ".json") {
+                routed_other = true;
+                format!("reframework/quests/{filename}")
+            } else {
+                path
+            }
+        } else {
+            path
+        };
+        routed.push((source, dest));
+    }
+
+    let mapping = if routed_other {
+        LayoutMapping::FamilyLayout
+    } else if did_strip {
+        LayoutMapping::Wrapper
+    } else if routed_root_lua {
+        LayoutMapping::ReframeworkLua
+    } else {
+        LayoutMapping::None
+    };
+
+    finalize_import(mapping, routed, ignored)
+}
+
+pub(crate) fn plan_deploy_invalidation(
+    ctx: &DeployContext<'_>,
+) -> Result<BehaviourDeployPlan, BehaviourBlocker> {
+    let mut plan = BehaviourDeployPlan::default();
+    let apply_rt_remap = RT_REMAP_TITLES.contains(&ctx.socket.id)
+        && !ctx.appmanifest_acf.is_some_and(detect_non_rt_branch);
+
+    let mut native_hashes: Vec<(u32, u32)> = Vec::new();
+    let mut seen_hashes: HashSet<(u32, u32)> = HashSet::new();
+
+    for file in ctx.placed_files {
+        let orig = file.target_path.as_str();
+        if same_ascii(orig, "dinput8.dll") {
+            let root_target = RelativePath::parse("dinput8.dll").expect("valid constant path");
+            plan.route_overrides
+                .push((file.target_path.clone(), RootRole::GameRoot, root_target));
+            continue;
+        }
+
+        let mut remapped = orig.to_owned();
+        let mut path_changed = false;
+        let mut ext_changed = false;
+
+        if apply_rt_remap {
+            if remapped.len() >= "natives/x64/".len()
+                && remapped[.."natives/x64/".len()].eq_ignore_ascii_case("natives/x64/")
+            {
+                remapped = format!("natives/STM/{}", &remapped["natives/x64/".len()..]);
+                path_changed = true;
+            }
+            if ends_with_ascii(&remapped, ".tex.10") {
+                let stem_len = remapped.len() - ".tex.10".len();
+                remapped.truncate(stem_len);
+                remapped.push_str(".tex.34");
+                ext_changed = true;
+            }
+        }
+
+        let final_path = if path_changed || ext_changed {
+            let parsed = RelativePath::parse(&remapped).map_err(|_| {
+                BehaviourBlocker::UnsupportedVariant(format!("invalid remapped path: {remapped}"))
+            })?;
+            plan.route_overrides
+                .push((file.target_path.clone(), RootRole::Data, parsed.clone()));
+            if ext_changed
+                && let Some(bytes) = file.bytes
+                && tex::tex_needs_conversion(bytes)
+            {
+                match tex::convert_tex_v10_to_v34(bytes) {
+                    Ok(converted) => plan.transforms.push(TransformedPayload {
+                        target_root: RootRole::Data,
+                        target_path: parsed.clone(),
+                        source_package: file.source_package.to_owned(),
+                        source_relative: file.source_relative.clone(),
+                        bytes: converted,
+                    }),
+                    Err(err) => plan.warnings.push(format!(
+                        "skipped TEX conversion for {}: {err}",
+                        file.target_path.as_str()
+                    )),
+                }
+            }
+            parsed
+        } else {
+            file.target_path.clone()
+        };
+
+        if final_path
+            .as_str()
+            .split('/')
+            .next()
+            .is_some_and(|first| same_ascii(first, "natives"))
+        {
+            let hash = pak::hash_filepath(&final_path.as_str().to_lowercase());
+            if seen_hashes.insert(hash) {
+                native_hashes.push(hash);
+            }
+        }
+    }
+
+    if !native_hashes.is_empty() {
+        for archive in ctx.pak_archives {
+            match pak::scan_pak_matches(archive.header_and_table, &native_hashes) {
+                Ok(matches) => {
+                    for matched in matches {
+                        plan.binary_patches.push(BinaryPatch {
+                            path: archive.path.clone(),
+                            expected_sha256: archive.sha256,
+                            offset: matched.hash_offset,
+                            original: matched.original_bytes.to_vec(),
+                            replacement: vec![0; 8],
+                        });
                     }
                 }
-                if !hash_offsets.is_empty() {
-                    physical_archives.push(ArchiveEffect {
-                        path: archive.path.clone(),
-                        expected_revision: archive.revision,
-                        hash_offsets,
-                    });
-                }
-            }
-
-            Ok(InvalidationPlan {
-                private_natives,
-                physical_archives,
-            })
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug)]
-pub enum SaveSource<'a> {
-    Steam {
-        userdata: &'a Path,
-        account: u32,
-    },
-    Microsoft {
-        local_app_data: &'a Path,
-        account: Option<&'a RelativePath>,
-    },
-}
-
-#[derive(Clone, Copy, Debug)]
-pub struct UserRootInputs<'a> {
-    pub install: Option<&'a Path>,
-    pub framework_persistent: Option<&'a Path>,
-    pub saves: Option<SaveSource<'a>>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct SaveCandidate {
-    pub directory: PathBuf,
-    pub extension: Option<&'static str>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct UserRootCandidates {
-    pub game_config: Option<PathBuf>,
-    pub framework_config: Option<PathBuf>,
-    pub saves: Option<SaveCandidate>,
-}
-
-/// Only a single account component may be joined below the Microsoft `wgs`
-/// directory; anything deeper is not a candidate.
-fn single_component(path: &RelativePath) -> Option<&str> {
-    let mut components = path.as_str().split('/');
-    let only = components.next()?;
-    components.next().is_none().then_some(only)
-}
-
-/// Candidate locations from explicit caller inputs. No probing, prefix or
-/// account guessing, creation, or new save/config authority.
-pub fn user_root_candidates(
-    policy: &TitlePolicy,
-    inputs: UserRootInputs<'_>,
-) -> UserRootCandidates {
-    let game_config = match (inputs.install, policy.game_config) {
-        (Some(install), Some(config)) if install.is_absolute() => Some(install.join(config)),
-        _ => None,
-    };
-    let framework_config = match inputs.framework_persistent {
-        Some(directory) if directory.is_absolute() => Some(directory.join(FRAMEWORK_CONFIG)),
-        _ => None,
-    };
-
-    let saves = match inputs.saves {
-        Some(SaveSource::Steam { userdata, account }) if userdata.is_absolute() => {
-            let remote = userdata
-                .join(account.to_string())
-                .join(policy.steam_app.to_string())
-                .join("remote");
-            match policy.steam_save {
-                SteamSave::Remote => Some(SaveCandidate {
-                    directory: remote,
-                    extension: None,
-                }),
-                SteamSave::Win64 => Some(SaveCandidate {
-                    directory: remote.join("win64_save"),
-                    extension: None,
-                }),
-                SteamSave::Win64Bin => Some(SaveCandidate {
-                    directory: remote.join("win64_save"),
-                    extension: Some("bin"),
-                }),
+                Err(err) => plan.warnings.push(format!(
+                    "skipped PAK invalidation for {}: {err}",
+                    archive.path.as_str()
+                )),
             }
         }
-        Some(SaveSource::Microsoft {
-            local_app_data,
-            account,
-        }) if local_app_data.is_absolute() => policy.microsoft_save.and_then(|microsoft| {
-            let root = local_app_data
-                .join("Packages")
-                .join(microsoft.package)
-                .join("SystemAppData")
-                .join("wgs");
-            if microsoft.account_subdir {
-                let account = single_component(account?)?;
-                Some(SaveCandidate {
-                    directory: root.join(account),
-                    extension: None,
-                })
-            } else {
-                Some(SaveCandidate {
-                    directory: root,
-                    extension: None,
-                })
-            }
-        }),
-        _ => None,
-    };
-
-    UserRootCandidates {
-        game_config,
-        framework_config,
-        saves,
     }
+
+    Ok(plan)
+}
+
+pub(crate) fn plan_deploy_loose(
+    ctx: &DeployContext<'_>,
+) -> Result<BehaviourDeployPlan, BehaviourBlocker> {
+    let mut plan = BehaviourDeployPlan::default();
+    for file in ctx.placed_files {
+        if same_ascii(file.target_path.as_str(), "dinput8.dll") {
+            let root_target = RelativePath::parse("dinput8.dll").expect("valid constant path");
+            plan.route_overrides
+                .push((file.target_path.clone(), RootRole::GameRoot, root_target));
+        }
+    }
+    Ok(plan)
 }

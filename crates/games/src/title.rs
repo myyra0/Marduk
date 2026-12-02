@@ -158,6 +158,7 @@ pub enum ArchiveCapability {
 pub enum ToolKind {
     Skse64,
     XEdit,
+    RePakRestore,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

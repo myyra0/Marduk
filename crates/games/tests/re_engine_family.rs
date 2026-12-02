@@ -1,755 +1,496 @@
-use std::path::{Path, PathBuf};
-
-use marduk_core::targets::RelativePath;
-use marduk_games::features::re_engine::*;
-
-const RETAIL: &[Edition] = &[Edition::Retail];
-const STANDARD: &[BuildFlavor] = &[BuildFlavor::Standard];
-const RT_SPLIT: &[BuildFlavor] = &[BuildFlavor::RayTracing, BuildFlavor::NonRayTracing];
-const BOTH_MODES: &[LoadingMode] = &[LoadingMode::Hybrid, LoadingMode::FrameworkLoose];
-const LOOSE_ONLY: &[LoadingMode] = &[LoadingMode::FrameworkLoose];
-
-// Representative policy inputs, not catalogue rows or fingerprints of games.
-const VILLAGE: TitlePolicy = TitlePolicy {
-    editions: RETAIL,
-    flavors: STANDARD,
-    rt_remap: false,
-    loose_modes: BOTH_MODES,
-    pak_mode: PakMode::Unsupported,
-    loose_lua: false,
-    loose_quest_json: false,
-    steam_app: 1196590,
-    steam_save: SteamSave::Win64,
-    microsoft_save: None,
-    game_config: Some("config.ini"),
-};
-const RE2: TitlePolicy = TitlePolicy {
-    flavors: RT_SPLIT,
-    rt_remap: true,
-    steam_app: 883710,
-    steam_save: SteamSave::Remote,
-    game_config: None,
-    ..VILLAGE
-};
-const RISE: TitlePolicy = TitlePolicy {
-    loose_modes: LOOSE_ONLY,
-    pak_mode: PakMode::NativePatch,
-    loose_lua: true,
-    loose_quest_json: true,
-    steam_app: 1446780,
-    steam_save: SteamSave::Remote,
-    microsoft_save: Some(MicrosoftSave {
-        package: "F024294D.50755C2F12831_8fty0by30jkny",
-        account_subdir: true,
-    }),
-    ..VILLAGE
-};
-const WILDS: TitlePolicy = TitlePolicy {
-    pak_mode: PakMode::FrameworkDirectory,
-    loose_quest_json: false,
-    steam_app: 2246340,
-    steam_save: SteamSave::Win64,
-    microsoft_save: None,
-    ..RISE
-};
-
-const BUILD: Build = Build {
-    flavor: BuildFlavor::Standard,
-    edition: Edition::Retail,
-    fingerprint: [1; 32],
-};
-const RETAIL_REQUIRED: VariantRequirement = VariantRequirement {
-    edition: Edition::Retail,
-    flavor: None,
-    dlc: None,
+use marduk_core::targets::{RelativePath, RootRole};
+use marduk_games::{
+    ToolKind,
+    behaviour::{DeployContext, DeployInputFile, PakHeaderInput, SocketMeta, lookup_behaviour},
+    features::re_engine::{
+        detect_non_rt_branch,
+        pak::{
+            ENTRY_SIZE_V2, ENTRY_SIZE_V4, HASH_OFFSET_V2, HASH_OFFSET_V4, PAK_HEADER_SIZE,
+            PAK_MAGIC, hash_filepath,
+        },
+        tex::{TEX_MAGIC, V10_HEADER_SIZE, V34_HEADER_SIZE},
+    },
+    titles::title,
 };
 
 fn rel(path: &str) -> RelativePath {
-    RelativePath::parse(path).expect("portable fixture path")
+    RelativePath::parse(path).expect("valid relative fixture path")
 }
 
-/// An absolute root for the host running the test, since the same tests run on Windows.
-fn native(unix: &str, windows: &str) -> PathBuf {
-    PathBuf::from(if cfg!(windows) { windows } else { unix })
+fn rels(paths: &[&str]) -> Vec<RelativePath> {
+    paths.iter().map(|path| rel(path)).collect()
 }
 
-fn placement(source: &str, path: &str, role: MemberRole) -> Placement {
-    Placement {
-        source: rel(source),
-        path: rel(path),
-        role,
+fn socket_for(key: &str) -> SocketMeta<'static> {
+    title(key)
+        .unwrap_or_else(|_| panic!("unknown title {key}"))
+        .socket_meta()
+}
+
+fn synthetic_v10_tex(extension: u32, mip_count: u8, payload: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    out.extend_from_slice(&TEX_MAGIC.to_le_bytes());
+    out.extend_from_slice(&extension.to_le_bytes());
+    out.extend_from_slice(&64u16.to_le_bytes());
+    out.extend_from_slice(&64u16.to_le_bytes());
+    out.push(1);
+    out.push(0);
+    out.push(mip_count);
+    out.push(1);
+    out.extend_from_slice(&71u32.to_le_bytes());
+    out.extend_from_slice(&(-1i32).to_le_bytes());
+    out.extend_from_slice(&0u32.to_le_bytes());
+    out.extend_from_slice(&0u32.to_le_bytes());
+    assert_eq!(out.len(), V10_HEADER_SIZE);
+
+    let mut offset = (V10_HEADER_SIZE + (mip_count as usize) * 16) as u64;
+    for _ in 0..mip_count {
+        out.extend_from_slice(&offset.to_le_bytes());
+        out.extend_from_slice(&256u32.to_le_bytes());
+        out.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+        offset += payload.len() as u64;
     }
+    out.extend_from_slice(payload);
+    out
+}
+
+fn synthetic_pak_v4(entries: &[(u32, u32)]) -> Vec<u8> {
+    let mut out = Vec::new();
+    out.extend_from_slice(&PAK_MAGIC.to_le_bytes());
+    out.push(4);
+    out.push(0);
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&(entries.len() as u32).to_le_bytes());
+    out.extend_from_slice(&0u32.to_le_bytes());
+    assert_eq!(out.len(), PAK_HEADER_SIZE);
+
+    for &(hl, hu) in entries {
+        let mut entry = vec![0u8; ENTRY_SIZE_V4];
+        entry[HASH_OFFSET_V4..HASH_OFFSET_V4 + 4].copy_from_slice(&hl.to_le_bytes());
+        entry[HASH_OFFSET_V4 + 4..HASH_OFFSET_V4 + 8].copy_from_slice(&hu.to_le_bytes());
+        out.extend_from_slice(&entry);
+    }
+    out
+}
+
+fn synthetic_pak_v2(entries: &[(u32, u32)]) -> Vec<u8> {
+    let mut out = Vec::new();
+    out.extend_from_slice(&PAK_MAGIC.to_le_bytes());
+    out.push(2);
+    out.push(0);
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&(entries.len() as u32).to_le_bytes());
+    out.extend_from_slice(&0u32.to_le_bytes());
+    assert_eq!(out.len(), PAK_HEADER_SIZE);
+
+    for &(hl, hu) in entries {
+        let mut entry = vec![0u8; ENTRY_SIZE_V2];
+        entry[HASH_OFFSET_V2..HASH_OFFSET_V2 + 4].copy_from_slice(&hl.to_le_bytes());
+        entry[HASH_OFFSET_V2 + 4..HASH_OFFSET_V2 + 8].copy_from_slice(&hu.to_le_bytes());
+        out.extend_from_slice(&entry);
+    }
+    out
 }
 
 #[test]
-fn classifies_roles_below_the_selected_package_root() {
-    use MemberRole::*;
-    let cases = [
-        (
-            "Natives/STM/body.mesh.1",
-            Some(("Natives/STM/body.mesh.1", Native)),
-        ),
-        (
-            "reframework/data/settings.json",
-            Some(("reframework/data/settings.json", Framework)),
-        ),
-        (
-            "reframework/autorun/sub/init.lua",
-            Some(("reframework/autorun/sub/init.lua", Framework)),
-        ),
-        (
-            "reframework/plugins/local.dll",
-            Some(("reframework/plugins/local.dll", Framework)),
-        ),
-        (
-            "Start.LuA",
-            Some(("reframework/autorun/Start.lua", Framework)),
-        ),
-        ("DINPUT8.dll", Some(("dinput8.dll", Proxy))),
-        ("Body.PAK", Some(("pak_mods/Body.pak", FrameworkPak))),
-        (
-            "pak_mods/Body.patch_metadata.json",
-            Some(("pak_mods/Body.patch_metadata.json", PakMetadata)),
-        ),
-        ("modinfo.ini", None),
-        ("README.txt", None),
-        ("run.exe", None),
-        ("dxgi.dll", None),
-        ("other/payload.lua", None),
-        ("other/natives/STM/chara.mesh", None),
-    ];
-    let prefix = rel("Download/Chosen");
-    for (source, want) in cases {
-        let full = format!("Download/Chosen/{source}");
-        assert_eq!(
-            classify_member(&WILDS, Some(&prefix), &rel(&full)),
-            want.map(|(path, role)| placement(&full, path, role)),
-            "{source}"
-        );
-    }
+fn capabilities_expose_dinput8_override_and_re_pak_restore_tool() {
+    let re2 = title("resident_evil_2").unwrap();
+    let wilds = title("monster_hunter_wilds").unwrap();
+    let mut intern = |s: &str| Box::leak(s.to_owned().into_boxed_str()) as &'static str;
+
+    let inv_caps = re2
+        .behaviour()
+        .capabilities(&re2.socket_meta(), &mut intern);
     assert_eq!(
-        classify_member(
-            &WILDS,
-            Some(&prefix),
-            &rel("Download/Alternative/start.lua")
-        ),
-        None
+        inv_caps.wine_dll_overrides,
+        &[("dinput8", "native,builtin")]
+    );
+    assert_eq!(inv_caps.tools, &[ToolKind::RePakRestore]);
+
+    let loose_caps = wilds
+        .behaviour()
+        .capabilities(&wilds.socket_meta(), &mut intern);
+    assert_eq!(
+        loose_caps.wine_dll_overrides,
+        &[("dinput8", "native,builtin")]
+    );
+    assert!(loose_caps.tools.is_empty());
+}
+
+#[test]
+fn invalidation_strips_wrappers_ignores_noise_and_routes_root_lua() {
+    let plug = lookup_behaviour("re_engine_invalidation").unwrap();
+    let socket = socket_for("resident_evil_2");
+
+    let entries = rels(&[
+        "CoolMod/natives/x64/a.tex.10",
+        "CoolMod/reframework/autorun/helper.lua",
+        "CoolMod/dinput8.dll",
+        "CoolMod/modinfo.ini",
+        "CoolMod/README.txt",
+        "CoolMod/preview.PNG",
+        "CoolMod/shot.jpg",
+    ]);
+    let outcome = plug.plan_import(&socket, &entries, None).unwrap();
+    assert_eq!(outcome.ignored, vec![3, 4, 5, 6]);
+    let targets: Vec<_> = outcome
+        .files
+        .iter()
+        .map(|f| (f.source, f.target.as_str()))
+        .collect();
+    assert_eq!(
+        targets,
+        vec![
+            (0, "natives/x64/a.tex.10"),
+            (1, "reframework/autorun/helper.lua"),
+            (2, "dinput8.dll"),
+        ]
+    );
+
+    let root_lua = plug
+        .plan_import(&socket, &rels(&["MyScript.LUA", "readme.txt"]), None)
+        .unwrap();
+    assert_eq!(root_lua.ignored, vec![1]);
+    assert_eq!(root_lua.files.len(), 1);
+    assert_eq!(
+        root_lua.files[0].target.as_str(),
+        "reframework/autorun/MyScript.lua"
     );
 }
 
 #[test]
-fn pak_and_quest_routes_are_title_policy_not_global_fallbacks() {
-    for (policy, source, want) in [
-        (
-            &RISE,
-            "quest.json",
-            Some(("reframework/quests/quest.json", MemberRole::Framework)),
-        ),
-        (
-            &RISE,
-            "quests/quest.json",
-            Some(("reframework/quests/quest.json", MemberRole::Framework)),
-        ),
-        (&WILDS, "quest.json", None),
-        (&VILLAGE, "quest.json", None),
-        (&VILLAGE, "start.lua", None),
-        (
-            &RISE,
-            "re_chunk_000.pak.patch_000.pak",
-            Some(("re_chunk_000.pak.patch_000.pak", MemberRole::NativePatchPak)),
-        ),
-        (&VILLAGE, "armour.pak", None),
-    ] {
-        assert_eq!(
-            classify_member(policy, None, &rel(source)),
-            want.map(|(path, role)| placement(source, path, role)),
-            "{source}"
-        );
-    }
+fn loose_loading_strips_wrappers_routes_paks_lua_dinput8_and_mhrise_quests() {
+    let plug = lookup_behaviour("re_engine_loose").unwrap();
+    let wilds = socket_for("monster_hunter_wilds");
+
+    let wrapped = plug
+        .plan_import(
+            &wilds,
+            &rels(&[
+                "CoolMod/pak_mods/m.pak",
+                "CoolMod/notes.txt",
+                "CoolMod/pic.jpg",
+            ]),
+            None,
+        )
+        .unwrap();
+    assert_eq!(wrapped.ignored, vec![1, 2]);
+    assert_eq!(wrapped.files.len(), 1);
+    assert_eq!(wrapped.files[0].target.as_str(), "pak_mods/m.pak");
+
+    let routed = plug
+        .plan_import(
+            &wilds,
+            &rels(&[
+                "nested/sub/mod.pak",
+                "nested/sub/mod.patch_metadata.json",
+                "nested/dinput8.dll",
+                "nested/script.LUA",
+                "reframework/autorun/sub/keep.lua",
+                "modinfo.ini",
+            ]),
+            None,
+        )
+        .unwrap();
+    assert_eq!(routed.ignored, vec![5]);
+    let targets: Vec<_> = routed
+        .files
+        .iter()
+        .map(|f| (f.source, f.target.as_str()))
+        .collect();
+    assert_eq!(
+        targets,
+        vec![
+            (0, "pak_mods/mod.pak"),
+            (1, "pak_mods/mod.patch_metadata.json"),
+            (2, "dinput8.dll"),
+            (3, "reframework/autorun/script.lua"),
+            (4, "reframework/autorun/sub/keep.lua"),
+        ]
+    );
+
+    let rise = socket_for("monster_hunter_rise");
+    let rise_out = plug
+        .plan_import(
+            &rise,
+            &rels(&[
+                "quests/custom.json",
+                "loose.json",
+                "mod.patch_metadata.json",
+                "reframework/data/settings.json",
+            ]),
+            None,
+        )
+        .unwrap();
+    assert!(rise_out.ignored.is_empty());
+    let rise_targets: Vec<_> = rise_out
+        .files
+        .iter()
+        .map(|f| (f.source, f.target.as_str()))
+        .collect();
+    assert_eq!(
+        rise_targets,
+        vec![
+            (0, "reframework/quests/custom.json"),
+            (1, "reframework/quests/loose.json"),
+            (2, "pak_mods/mod.patch_metadata.json"),
+            (3, "reframework/data/settings.json"),
+        ]
+    );
 }
 
 #[test]
-fn edition_and_required_dlc_need_independent_evidence() {
-    let requirement = VariantRequirement {
-        dlc: Some(1880360),
-        ..RETAIL_REQUIRED
+fn detect_non_rt_branch_parses_mounted_and_user_config_beta_key() {
+    let non_rt_user = br#"
+"AppState"
+{
+    "appid" "883710"
+    "UserConfig"
+    {
+        "BetaKey" "dx11_non-rt"
+    }
+}
+"#;
+    assert!(detect_non_rt_branch(non_rt_user));
+
+    let mounted_wins_over_user = br#"
+"AppState"
+{
+    "MountedConfig"
+    {
+        "BetaKey" "public"
+    }
+    "UserConfig"
+    {
+        "BetaKey" "dx11_non-rt"
+    }
+}
+"#;
+    assert!(!detect_non_rt_branch(mounted_wins_over_user));
+
+    let mounted_non_rt = br#"
+"AppState"
+{
+    "MountedConfig"
+    {
+        "BetaKey" "dx11_non-rt"
+    }
+}
+"#;
+    assert!(detect_non_rt_branch(mounted_non_rt));
+
+    let default_branch = br#"
+"AppState"
+{
+    "appid" "883710"
+    "UserConfig"
+    {
+        "language" "english"
+    }
+}
+"#;
+    assert!(!detect_non_rt_branch(default_branch));
+}
+
+#[test]
+fn invalidation_plan_deploy_remaps_rt_converts_tex_and_emits_pak_patches() {
+    let plug = lookup_behaviour("re_engine_invalidation").unwrap();
+    let tex_src = rel("natives/x64/chara/body.tex.10");
+    let mesh_src = rel("natives/x64/chara/body.mesh.1808312334");
+    let dinput_src = rel("dinput8.dll");
+    let tex_bytes = synthetic_v10_tex(10, 1, b"PIXELDATA");
+
+    let stm_tex_hash = hash_filepath("natives/stm/chara/body.tex.34");
+    let stm_mesh_hash = hash_filepath("natives/stm/chara/body.mesh.1808312334");
+    let x64_tex_hash = hash_filepath("natives/x64/chara/body.tex.10");
+
+    let pak_v2 = synthetic_pak_v2(&[stm_tex_hash, (1, 2)]);
+    let pak_v4 = synthetic_pak_v4(&[stm_mesh_hash, x64_tex_hash]);
+    let pak_v2_path = rel("re_chunk_000.pak");
+    let pak_v4_path = rel("dlc/re_dlc_stm_001.pak");
+
+    let placed = [
+        DeployInputFile {
+            source_package: "ModA",
+            source_relative: &tex_src,
+            target_path: &tex_src,
+            bytes: Some(&tex_bytes),
+        },
+        DeployInputFile {
+            source_package: "ModA",
+            source_relative: &mesh_src,
+            target_path: &mesh_src,
+            bytes: None,
+        },
+        DeployInputFile {
+            source_package: "ModB",
+            source_relative: &dinput_src,
+            target_path: &dinput_src,
+            bytes: None,
+        },
+    ];
+    let paks = [
+        PakHeaderInput {
+            path: &pak_v2_path,
+            sha256: [0x11; 32],
+            header_and_table: &pak_v2,
+        },
+        PakHeaderInput {
+            path: &pak_v4_path,
+            sha256: [0x22; 32],
+            header_and_table: &pak_v4,
+        },
+    ];
+
+    // RT branch (no BetaKey): x64 -> STM, .tex.10 -> .tex.34, Converted TEX + STM PAK patches
+    let rt_ctx = DeployContext {
+        socket: socket_for("resident_evil_2"),
+        appmanifest_acf: Some(br#""AppState" { "appid" "883710" }"#),
+        placed_files: &placed,
+        pak_archives: &paks,
     };
-    let demo = Build {
-        edition: Edition::Demo,
-        ..BUILD
+    let rt_plan = plug.plan_deploy(&rt_ctx).unwrap();
+    assert_eq!(
+        rt_plan.route_overrides,
+        vec![
+            (
+                rel("natives/x64/chara/body.tex.10"),
+                RootRole::Data,
+                rel("natives/STM/chara/body.tex.34"),
+            ),
+            (
+                rel("natives/x64/chara/body.mesh.1808312334"),
+                RootRole::Data,
+                rel("natives/STM/chara/body.mesh.1808312334"),
+            ),
+            (rel("dinput8.dll"), RootRole::GameRoot, rel("dinput8.dll"),),
+        ]
+    );
+    assert_eq!(rt_plan.transforms.len(), 1);
+    assert_eq!(rt_plan.transforms[0].target_root, RootRole::Data);
+    assert_eq!(
+        rt_plan.transforms[0].target_path,
+        rel("natives/STM/chara/body.tex.34")
+    );
+    assert_eq!(
+        rt_plan.transforms[0].bytes.len(),
+        V34_HEADER_SIZE + 16 + b"PIXELDATA".len()
+    );
+    assert_eq!(
+        u32::from_le_bytes(rt_plan.transforms[0].bytes[4..8].try_into().unwrap()),
+        34
+    );
+
+    assert_eq!(rt_plan.binary_patches.len(), 2);
+    assert_eq!(rt_plan.binary_patches[0].path, pak_v2_path);
+    assert_eq!(rt_plan.binary_patches[0].expected_sha256, [0x11; 32]);
+    assert_eq!(
+        rt_plan.binary_patches[0].offset,
+        (PAK_HEADER_SIZE + HASH_OFFSET_V2) as u64
+    );
+    assert_eq!(rt_plan.binary_patches[0].replacement, vec![0; 8]);
+    assert_eq!(rt_plan.binary_patches[1].path, pak_v4_path);
+    assert_eq!(rt_plan.binary_patches[1].expected_sha256, [0x22; 32]);
+    assert_eq!(
+        rt_plan.binary_patches[1].offset,
+        (PAK_HEADER_SIZE + HASH_OFFSET_V4) as u64
+    );
+
+    // Non-RT beta branch: skips x64->STM and .tex.10->.tex.34, patches x64 hash instead
+    let non_rt_acf = br#""AppState" { "UserConfig" { "BetaKey" "dx11_non-rt" } }"#;
+    let non_rt_ctx = DeployContext {
+        appmanifest_acf: Some(non_rt_acf),
+        ..rt_ctx
     };
+    let non_rt_plan = plug.plan_deploy(&non_rt_ctx).unwrap();
     assert_eq!(
-        gate_variant(&RISE, requirement, Some(BUILD), &[1880360]),
-        Ok(())
+        non_rt_plan.route_overrides,
+        vec![(rel("dinput8.dll"), RootRole::GameRoot, rel("dinput8.dll"))]
     );
+    assert!(non_rt_plan.transforms.is_empty());
+    assert_eq!(non_rt_plan.binary_patches.len(), 1);
+    assert_eq!(non_rt_plan.binary_patches[0].path, pak_v4_path);
     assert_eq!(
-        gate_variant(&RISE, requirement, Some(BUILD), &[1748411]),
-        Err(Refusal::MissingDlc)
+        non_rt_plan.binary_patches[0].offset,
+        (PAK_HEADER_SIZE + ENTRY_SIZE_V4 + HASH_OFFSET_V4) as u64
     );
-    assert_eq!(
-        gate_variant(&RISE, requirement, Some(demo), &[1880360]),
-        Err(Refusal::WrongVariant)
-    );
-    assert_eq!(
-        gate_variant(&RISE, RETAIL_REQUIRED, None, &[]),
-        Err(Refusal::UnreviewedBuild)
-    );
-    assert_eq!(
-        gate_variant(&RISE, RETAIL_REQUIRED, Some(BUILD), &[]),
-        Ok(())
-    );
-}
 
-#[test]
-fn applies_only_the_reviewed_rt_remap_and_requests_real_tex_conversion() {
-    for (policy, flavor, source, path, convert_tex) in [
-        (
-            &RE2,
-            BuildFlavor::RayTracing,
-            "NaTiVeS/X64/chara/body.tex.10",
-            "natives/STM/chara/body.tex.34",
-            true,
-        ),
-        (
-            &RE2,
-            BuildFlavor::NonRayTracing,
-            "natives/x64/chara/body.tex.10",
-            "natives/x64/chara/body.tex.10",
-            false,
-        ),
-        (
-            &RE2,
-            BuildFlavor::RayTracing,
-            "natives/STM/chara/body.tex.34",
-            "natives/STM/chara/body.tex.34",
-            false,
-        ),
-        (
-            &RE2,
-            BuildFlavor::RayTracing,
-            "natives/x64/chara/body.mesh.1",
-            "natives/STM/chara/body.mesh.1",
-            false,
-        ),
-        (
-            &VILLAGE,
-            BuildFlavor::Standard,
-            "natives/x64/chara/body.tex.10",
-            "natives/x64/chara/body.tex.10",
-            false,
-        ),
-    ] {
-        let build = Build { flavor, ..BUILD };
-        assert_eq!(
-            remap_native(policy, Some(build), &rel(source)),
-            Ok(NativeAsset {
-                path: rel(path),
-                convert_tex
-            }),
-            "{flavor:?}: {source}"
-        );
-    }
+    // Non-RT-remapped title (e.g. Village) never remaps x64 -> STM
+    let village_ctx = DeployContext {
+        socket: socket_for("resident_evil_village"),
+        appmanifest_acf: None,
+        placed_files: &placed,
+        pak_archives: &paks,
+    };
+    let village_plan = plug.plan_deploy(&village_ctx).unwrap();
+    assert!(village_plan.transforms.is_empty());
     assert_eq!(
-        gate_variant(
-            &RE2,
-            VariantRequirement {
-                flavor: Some(BuildFlavor::RayTracing),
-                ..RETAIL_REQUIRED
-            },
-            Some(Build {
-                flavor: BuildFlavor::NonRayTracing,
-                ..BUILD
-            }),
-            &[]
-        ),
-        Err(Refusal::WrongVariant)
+        village_plan.route_overrides,
+        vec![(rel("dinput8.dll"), RootRole::GameRoot, rel("dinput8.dll"))]
     );
-    assert_eq!(
-        remap_native(&RE2, None, &rel("natives/x64/body.tex.10")),
-        Err(Refusal::UnreviewedBuild)
-    );
-}
 
-#[test]
-fn separates_loose_winners_from_ordered_paks_in_profile_priority() {
-    let low = [
-        placement("a.mesh", "natives/STM/body.mesh", MemberRole::Native),
-        placement("Z.pak", "pak_mods/Z.pak", MemberRole::FrameworkPak),
-    ];
-    let high = [
-        placement("choice.mesh", "natives/stm/BODY.mesh", MemberRole::Native),
-        placement("A.pak", "pak_mods/A.pak", MemberRole::FrameworkPak),
-    ];
-    assert_eq!(
-        order_inputs(&[&low, &high]),
-        Ok(OrderInputs {
-            files: vec![OrderedMember {
-                package: 1,
-                placement: high[0].clone()
-            }],
-            paks: vec![
-                OrderedMember {
-                    package: 0,
-                    placement: low[1].clone()
-                },
-                OrderedMember {
-                    package: 1,
-                    placement: high[1].clone()
-                },
-            ],
-        })
-    );
-    let alias = placement("copy.pak", "pak_mods/z.PAK", MemberRole::FrameworkPak);
-    assert_eq!(
-        order_inputs(&[&low, &[alias]]),
-        Err(Refusal::AmbiguousDestination)
-    );
-    assert_eq!(
-        order_inputs(&[&[low[0].clone(), high[0].clone()]]),
-        Err(Refusal::AmbiguousDestination)
-    );
-}
-
-fn pak<'a>(path: &str, kind: PakKind, byte: u8, entries: &'a [PakEntry]) -> OriginalPak<'a> {
-    OriginalPak {
-        path: rel(path),
-        kind,
-        revision: [byte; 32],
-        layout: PakLayout::V4,
-        entries,
-    }
-}
-
-fn inventory<'a>(archives: &'a [OriginalPak<'a>]) -> InstallEvidence<'a> {
-    InstallEvidence {
-        build: Some(BUILD),
-        complete: true,
-        archives,
-    }
-}
-
-#[test]
-fn hybrid_plans_private_files_and_each_matching_reviewed_original() {
-    let placed = "natives/STM/chara/body.tex.34";
-    let entries = [
-        PakEntry {
-            asset: rel("NATIVES/stm/CHARA/body.tex.34"),
-            hash_offset: 16,
-        },
-        PakEntry {
-            asset: rel(placed),
-            hash_offset: 64,
-        },
-        PakEntry {
-            asset: rel("natives/stm/other.tex.34"),
-            hash_offset: 112,
-        },
-    ];
-    let archives = [
-        pak("dlc/re_dlc_stm_123.pak", PakKind::Dlc, 7, &entries[..1]),
-        pak("re_chunk_000.pak", PakKind::Base, 3, &entries[..1]),
-        pak(
-            "re_chunk_000.pak.patch_002.pak",
-            PakKind::Patch(2),
-            5,
-            &entries[..1],
-        ),
-        pak(
-            "re_chunk_000.pak.patch_010.pak",
-            PakKind::Patch(10),
-            9,
-            &entries,
-        ),
-        pak(
-            "re_chunk_000.pak.patch_003.pak",
-            PakKind::Patch(3),
-            2,
-            &entries[2..],
-        ),
-    ];
-    let current: Vec<_> = archives.iter().rev().cloned().collect();
-    let files = [
-        placement("natives/x64/chara/body.tex.10", placed, MemberRole::Native),
-        placement(
-            "reframework/autorun/code.lua",
-            "reframework/autorun/code.lua",
-            MemberRole::Framework,
-        ),
-        placement("dinput8.dll", "dinput8.dll", MemberRole::Proxy),
-        placement("pack.pak", "pak_mods/pack.pak", MemberRole::FrameworkPak),
-    ];
-    let build = Some(Build {
-        flavor: BuildFlavor::RayTracing,
-        ..BUILD
-    });
-    assert_eq!(
-        plan_invalidation(
-            &RE2,
-            LoadingMode::Hybrid,
-            InstallEvidence {
-                build,
-                ..inventory(&archives)
-            },
-            InstallEvidence {
-                build,
-                ..inventory(&current)
-            },
-            &files,
-            None
-        ),
-        Ok(InvalidationPlan {
-            private_natives: vec![rel(placed)],
-            physical_archives: vec![
-                ArchiveEffect {
-                    path: rel("re_chunk_000.pak.patch_010.pak"),
-                    expected_revision: [9; 32],
-                    hash_offsets: vec![16, 64]
-                },
-                ArchiveEffect {
-                    path: rel("re_chunk_000.pak.patch_002.pak"),
-                    expected_revision: [5; 32],
-                    hash_offsets: vec![16]
-                },
-                ArchiveEffect {
-                    path: rel("re_chunk_000.pak"),
-                    expected_revision: [3; 32],
-                    hash_offsets: vec![16]
-                },
-                ArchiveEffect {
-                    path: rel("dlc/re_dlc_stm_123.pak"),
-                    expected_revision: [7; 32],
-                    hash_offsets: vec![16]
-                },
-            ],
-        })
-    );
-}
-
-#[test]
-fn v2_candidate_hands_off_the_reviewed_hash_offset_not_a_v4_guess() {
-    let path = "natives/x64/body.mesh";
-    let entries = [PakEntry {
-        asset: rel(path),
-        hash_offset: 32,
+    // Invalid/non-KPKA PAK warns cleanly without failing deploy
+    let bad_pak_path = rel("re_chunk_bad.pak");
+    let bad_paks = [PakHeaderInput {
+        path: &bad_pak_path,
+        sha256: [0x33; 32],
+        header_and_table: b"not a pak",
     }];
-    let archives = [OriginalPak {
-        layout: PakLayout::V2,
-        ..pak("re_chunk_000.pak", PakKind::Base, 2, &entries)
-    }];
-    let evidence = InstallEvidence {
-        build: Some(Build {
-            flavor: BuildFlavor::NonRayTracing,
-            ..BUILD
-        }),
-        ..inventory(&archives)
+    let warn_ctx = DeployContext {
+        pak_archives: &bad_paks,
+        ..rt_ctx
     };
+    let warn_plan = plug.plan_deploy(&warn_ctx).unwrap();
+    assert!(warn_plan.binary_patches.is_empty());
+    assert_eq!(warn_plan.warnings.len(), 1);
+}
+
+#[test]
+fn loose_plan_deploy_routes_dinput8_to_game_root_and_rejects_post_route_collisions() {
+    use marduk_games::features::layout::LayoutError;
+
+    let plug = lookup_behaviour("re_engine_loose").unwrap();
+    let wilds = socket_for("monster_hunter_wilds");
+
+    let dinput_src = rel("dinput8.dll");
+    let pak_src = rel("pak_mods/mod.pak");
+    let ctx = DeployContext {
+        socket: wilds,
+        appmanifest_acf: None,
+        placed_files: &[
+            DeployInputFile {
+                source_package: "REFramework",
+                source_relative: &dinput_src,
+                target_path: &dinput_src,
+                bytes: None,
+            },
+            DeployInputFile {
+                source_package: "PakMod",
+                source_relative: &pak_src,
+                target_path: &pak_src,
+                bytes: None,
+            },
+        ],
+        pak_archives: &[],
+    };
+    let plan = plug.plan_deploy(&ctx).unwrap();
     assert_eq!(
-        plan_invalidation(
-            &RE2,
-            LoadingMode::Hybrid,
-            evidence,
-            evidence,
-            &[placement(path, path, MemberRole::Native)],
+        plan.route_overrides,
+        vec![(rel("dinput8.dll"), RootRole::GameRoot, rel("dinput8.dll"))]
+    );
+    assert!(plan.binary_patches.is_empty());
+    assert!(plan.transforms.is_empty());
+
+    assert_eq!(
+        plug.plan_import(&wilds, &rels(&["a/mod.pak", "b/MOD.pak"]), None),
+        Err(LayoutError::InvalidPath)
+    );
+    assert_eq!(
+        plug.plan_import(
+            &wilds,
+            &rels(&["Wrapper/natives/a.bin", "Wrapper/fomod/ModuleConfig.xml"]),
             None,
         ),
-        Ok(InvalidationPlan {
-            private_natives: vec![rel(path)],
-            physical_archives: vec![ArchiveEffect {
-                path: rel("re_chunk_000.pak"),
-                expected_revision: [2; 32],
-                hash_offsets: vec![32],
-            }],
-        })
+        Err(LayoutError::UnsupportedInstaller)
     );
-}
-
-#[test]
-fn refuses_patch_inventory_or_build_drift_before_producing_effects() {
-    let files = [placement(
-        "natives/a.bin",
-        "natives/a.bin",
-        MemberRole::Native,
-    )];
-    let base = pak("re_chunk_000.pak", PakKind::Base, 2, &[]);
-    let reviewed = [base.clone()];
-    let changed = [OriginalPak {
-        revision: [3; 32],
-        ..base.clone()
-    }];
-    let unsupported = [OriginalPak {
-        layout: PakLayout::Unsupported,
-        ..base.clone()
-    }];
-    let added = [
-        base.clone(),
-        pak("re_chunk_000.pak.patch_001.pak", PakKind::Patch(1), 4, &[]),
-    ];
-    let duplicate = [
-        base.clone(),
-        OriginalPak {
-            path: rel("RE_CHUNK_000.PAK"),
-            ..base
-        },
-    ];
-    let good = inventory(&reviewed);
-    let plan =
-        |before, now| plan_invalidation(&VILLAGE, LoadingMode::Hybrid, before, now, &files, None);
-    assert_eq!(
-        plan(
-            good,
-            InstallEvidence {
-                build: Some(Build {
-                    fingerprint: [2; 32],
-                    ..BUILD
-                }),
-                ..good
-            }
-        ),
-        Err(Refusal::BuildDrift)
-    );
-    assert_eq!(plan(good, inventory(&changed)), Err(Refusal::ArchiveDrift));
-    assert_eq!(plan(good, inventory(&added)), Err(Refusal::ArchiveDrift));
-    assert_eq!(plan(good, inventory(&[])), Err(Refusal::ArchiveDrift));
-    let unscanned = InstallEvidence {
-        complete: false,
-        ..good
-    };
-    assert_eq!(plan(unscanned, unscanned), Err(Refusal::IncompleteArchives));
-    assert_eq!(
-        plan(inventory(&[]), inventory(&[])),
-        Err(Refusal::IncompleteArchives)
-    );
-    assert_eq!(
-        plan(inventory(&unsupported), inventory(&unsupported)),
-        Err(Refusal::UnsupportedArchive)
-    );
-    assert_eq!(
-        plan(inventory(&duplicate), inventory(&duplicate)),
-        Err(Refusal::AmbiguousArchive)
-    );
-    assert_eq!(
-        plan(good, good),
-        Ok(InvalidationPlan {
-            private_natives: vec![rel("natives/a.bin")],
-            physical_archives: vec![]
-        })
-    );
-}
-
-#[test]
-fn framework_loose_needs_enabled_matching_loader_without_fallback() {
-    let files = [
-        placement("natives/a.bin", "natives/a.bin", MemberRole::Native),
-        placement("dinput8.dll", "dinput8.dll", MemberRole::Proxy),
-    ];
-    let evidence = InstallEvidence {
-        complete: false,
-        ..inventory(&[])
-    };
-    let loader = LoaderEvidence {
-        build: BUILD,
-        loose_files_enabled: true,
-    };
-    let plan = |loader| {
-        plan_invalidation(
-            &WILDS,
-            LoadingMode::FrameworkLoose,
-            evidence,
-            evidence,
-            &files,
-            loader,
-        )
-    };
-    assert_eq!(
-        plan(Some(loader)),
-        Ok(InvalidationPlan {
-            private_natives: vec![rel("natives/a.bin")],
-            physical_archives: vec![]
-        })
-    );
-    assert_eq!(plan(None), Err(Refusal::LoaderNotReady));
-    assert_eq!(
-        plan(Some(LoaderEvidence {
-            loose_files_enabled: false,
-            ..loader
-        })),
-        Err(Refusal::LoaderNotReady)
-    );
-    assert_eq!(
-        plan(Some(LoaderEvidence {
-            build: Build {
-                fingerprint: [2; 32],
-                ..BUILD
-            },
-            ..loader
-        })),
-        Err(Refusal::LoaderNotReady)
-    );
-    assert_eq!(
-        plan_invalidation(
-            &WILDS,
-            LoadingMode::Hybrid,
-            evidence,
-            evidence,
-            &files,
-            Some(loader)
-        ),
-        Err(Refusal::UnsupportedMode)
-    );
-}
-
-#[test]
-fn non_natives_never_request_invalidation() {
-    let files = [
-        placement(
-            "start.lua",
-            "reframework/autorun/start.lua",
-            MemberRole::Framework,
-        ),
-        placement("dinput8.dll", "dinput8.dll", MemberRole::Proxy),
-        placement(
-            "armour.pak",
-            "pak_mods/armour.pak",
-            MemberRole::FrameworkPak,
-        ),
-        placement(
-            "armour.patch_metadata.json",
-            "pak_mods/armour.patch_metadata.json",
-            MemberRole::PakMetadata,
-        ),
-    ];
-    let evidence = InstallEvidence {
-        complete: false,
-        ..inventory(&[])
-    };
-    assert_eq!(
-        plan_invalidation(
-            &VILLAGE,
-            LoadingMode::Hybrid,
-            evidence,
-            evidence,
-            &files,
-            None
-        ),
-        Ok(InvalidationPlan {
-            private_natives: vec![],
-            physical_archives: vec![]
-        })
-    );
-}
-
-#[test]
-fn save_and_config_candidates_keep_install_account_and_framework_roots_separate() {
-    let install = native("/library/game", r"C:\library\game");
-    let framework = native("/userdata/framework", r"C:\userdata\framework");
-    let userdata = native("/steam-client/userdata", r"C:\steam-client\userdata");
-    let inputs = UserRootInputs {
-        install: Some(&install),
-        framework_persistent: Some(&framework),
-        saves: Some(SaveSource::Steam {
-            userdata: &userdata,
-            account: 42,
-        }),
-    };
-    for (title, config, save) in [
-        (&RISE, "config.ini", "42/1446780/remote"),
-        (&WILDS, "config.ini", "42/2246340/remote/win64_save"),
-        (
-            &TitlePolicy {
-                game_config: Some("local_config.ini"),
-                steam_app: 2050650,
-                ..VILLAGE
-            },
-            "local_config.ini",
-            "42/2050650/remote/win64_save",
-        ),
-    ] {
-        assert_eq!(
-            user_root_candidates(title, inputs),
-            UserRootCandidates {
-                game_config: Some(install.join(config)),
-                framework_config: Some(framework.join("re2_fw_config.txt")),
-                saves: Some(SaveCandidate {
-                    directory: userdata.join(save),
-                    extension: None
-                }),
-            }
-        );
-    }
-    let dmc5 = TitlePolicy {
-        steam_app: 601150,
-        steam_save: SteamSave::Win64Bin,
-        game_config: Some("dmc5config.ini"),
-        ..VILLAGE
-    };
-    let actual = user_root_candidates(&dmc5, inputs);
-    assert_eq!(
-        actual.saves,
-        Some(SaveCandidate {
-            directory: userdata.join("42/601150/remote/win64_save"),
-            extension: Some("bin"),
-        })
-    );
-    let local = native("/prefix/LocalAppData", r"C:\prefix\LocalAppData");
-    let account = rel("account-42");
-    let microsoft = UserRootInputs {
-        install: Some(Path::new("relative")),
-        framework_persistent: None,
-        saves: Some(SaveSource::Microsoft {
-            local_app_data: &local,
-            account: Some(&account),
-        }),
-    };
-    assert_eq!(
-        user_root_candidates(&RISE, microsoft),
-        UserRootCandidates {
-            game_config: None,
-            framework_config: None,
-            saves: Some(SaveCandidate {
-                directory: local.join(
-                    "Packages/F024294D.50755C2F12831_8fty0by30jkny/SystemAppData/wgs/account-42"
-                ),
-                extension: None,
-            }),
-        }
-    );
-    assert_eq!(user_root_candidates(&WILDS, microsoft).saves, None);
-    let nested_account = rel("other/account");
-    assert_eq!(
-        user_root_candidates(
-            &RISE,
-            UserRootInputs {
-                saves: Some(SaveSource::Microsoft {
-                    local_app_data: &local,
-                    account: Some(&nested_account)
-                }),
-                ..microsoft
-            }
-        )
-        .saves,
-        None
-    );
-}
-
-#[test]
-fn root_pak_metadata_follows_the_pak_route_not_the_quest_route() {
-    let source = "Body.patch_metadata.json";
-    assert_eq!(
-        classify_member(&WILDS, None, &rel(source)),
-        Some(placement(
-            source,
-            "pak_mods/Body.patch_metadata.json",
-            MemberRole::PakMetadata
-        ))
-    );
-    assert_eq!(classify_member(&RISE, None, &rel(source)), None);
-    assert_eq!(classify_member(&VILLAGE, None, &rel(source)), None);
-}
-
-#[test]
-fn nested_pak_destination_takes_the_route_suffix_spelling() {
-    let got =
-        classify_member(&WILDS, None, &rel("pak_mods/Foo.PAK")).expect("nested PAK is placed");
-    assert_eq!(got.role, MemberRole::FrameworkPak);
-    assert_eq!(got.path.as_str(), "pak_mods/Foo.pak");
 }

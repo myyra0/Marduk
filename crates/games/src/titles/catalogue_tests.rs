@@ -20,6 +20,7 @@ fn hex(bytes: [u8; 32]) -> String {
 
 #[test]
 fn bundled_re_engine_definition_pins_stay_stable() {
+    let mut mismatches = Vec::new();
     for (key, expected) in [
         (
             "monster_hunter_rise",
@@ -39,41 +40,45 @@ fn bundled_re_engine_definition_pins_stay_stable() {
         ),
         (
             "devil_may_cry_5",
-            "685a17e399b3089450fbe276bc11ef416a8f84b76be018089e1a0fc4112136e3",
+            "04a278fa57d539867879dce346c7d33e81d67d8baf9a872cd343c727167ea7a2",
         ),
         (
             "dragons_dogma_2",
-            "879d73d711b79676aec217688bdc7e378ff5e9f96125d25c00041c7a5009b0f6",
+            "a4f2212891cc7ffaea5f99be354b32e8cea04eda91a375a9224a55fc1e7ba06c",
         ),
         (
             "resident_evil_2",
-            "db96ca26afd12be886e648487b2bf23e2ea1c83df76c4cee889b8b6a54011c81",
+            "e5804e0b8095a7e7c17d0beb490448ca6967fb862b5a5119bad5d82ba97cddc1",
         ),
         (
             "resident_evil_3",
-            "e74c5c672fd2138cc95f8f08651238d2cb1d09c2ea71393c86591543e8a52c55",
+            "4f95ab1ab225c4c2591bc1442b7f4e94f96252d41f4fc0f69919b5966a6e1944",
         ),
         (
             "resident_evil_4",
-            "939016cca1a9b13d7d60d7a9b6a3a1aaa0ede925c3feedf66f226055ced677bd",
+            "a40fc6fecb7708b9e5739050355b9dd22a0b45666d93bbcf747417eb7f8f1a7d",
         ),
         (
             "resident_evil_7",
-            "01eb6e727fca014365e7fa2ffa425c2f2a80be78a0b06fdbca5ecf6499edbc6c",
+            "66c27598a277cfb2f44dd98126e912ef2842b6c49006251c77f51dbff825593c",
         ),
         (
             "resident_evil_village",
-            "d1d99bda16c2801d3e911ef407aae4b3f8e650de50a03e4f1b1064ba78240378",
+            "c7654d233a39e893ce7e2c0262d3ab201d690a19e9f446ed2cd0ee0bebaf52ff",
         ),
         (
             "street_fighter_6",
-            "4c6b107465e170e213945685bc2a735f89eeffecb1fbafc8a2e31f2e5d778d3f",
+            "20405fceabfa68dd783b327d58c6268e97e5814bd92951f465b8263e97776911",
         ),
     ] {
         let digest = crate::bundled_definition_digest(key)
             .unwrap_or_else(|| panic!("{key}: no bundled definition"));
-        assert_eq!(hex(digest), expected, "{key}");
+        let actual = hex(digest);
+        if actual != expected {
+            mismatches.push((key, actual));
+        }
     }
+    assert!(mismatches.is_empty(), "{mismatches:?}");
 }
 
 fn fixture(behaviour: &str) -> Value {
@@ -481,10 +486,7 @@ fn re_engine_behaviours_route_root_lua_scripts() {
             routed(&title, &["Start.LuA", "README.txt"]),
             (
                 "reframework_lua".to_owned(),
-                vec![
-                    "reframework/autorun/Start.lua".to_owned(),
-                    "README.txt".to_owned()
-                ]
+                vec!["reframework/autorun/Start.lua".to_owned()]
             ),
             "{tag}"
         );
@@ -513,7 +515,7 @@ fn lua_routing_does_not_infer_a_package_root() {
     );
     assert_eq!(
         routed(&title, &["Data/start.lua"]),
-        ("data".to_owned(), vec!["start.lua".to_owned()])
+        ("none".to_owned(), vec!["Data/start.lua".to_owned()])
     );
     assert_eq!(
         routed(&title, &["reframework/autorun/start.lua"]),

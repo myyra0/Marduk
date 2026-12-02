@@ -12,8 +12,8 @@ use std::{
 use marduk_core::{import::ImportTarget, targets::RelativePath};
 use marduk_games::{
     behaviour::{
-        BehaviourBlocker, BehaviourCapabilities, BehaviourDeployPlan, GameBehaviour, ImportOutcome,
-        SocketMeta,
+        BehaviourBlocker, BehaviourCapabilities, BehaviourDeployPlan, DeployContext, GameBehaviour,
+        ImportOutcome, SocketMeta,
     },
     features::layout::{LayoutError, LayoutMapping, MappedFile},
     titles::title,
@@ -304,7 +304,7 @@ fn deploy_preview_surfaces_behaviour_warnings_without_mutating_disk() {
 
         fn plan_deploy(
             &self,
-            _socket: &SocketMeta<'_>,
+            _ctx: &DeployContext<'_>,
         ) -> Result<BehaviourDeployPlan, BehaviourBlocker> {
             match &self.outcome {
                 Ok(warnings) => Ok(BehaviourDeployPlan {
@@ -316,11 +316,11 @@ fn deploy_preview_surfaces_behaviour_warnings_without_mutating_disk() {
         }
     }
 
-    let socket = title(DMC5_ID).unwrap().socket_meta();
+    let ctx = DeployContext::new(title(DMC5_ID).unwrap().socket_meta());
     let warn_plug = WarningAndBlockerPlug {
         outcome: Ok(vec!["rt_remap pending"]),
     };
-    let plan = optional_actions::plan_deploy(&warn_plug, &socket).unwrap();
+    let plan = optional_actions::plan_deploy(&warn_plug, &ctx).unwrap();
     assert_eq!(plan.warnings, vec!["rt_remap pending"]);
 
     for (blocker, expected_code, expected_msg) in [
@@ -348,7 +348,7 @@ fn deploy_preview_surfaces_behaviour_warnings_without_mutating_disk() {
         let blocked_plug = WarningAndBlockerPlug {
             outcome: Err(blocker),
         };
-        let error = optional_actions::plan_deploy(&blocked_plug, &socket).unwrap_err();
+        let error = optional_actions::plan_deploy(&blocked_plug, &ctx).unwrap_err();
         assert_eq!(error.code, expected_code);
         assert_eq!(error.message.as_deref(), Some(expected_msg));
     }

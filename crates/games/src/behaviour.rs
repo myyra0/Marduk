@@ -94,6 +94,40 @@ pub enum BehaviourBlocker {
     UnrecoverableDrift(String),
 }
 
+#[derive(Clone, Copy, Debug)]
+pub struct DeployInputFile<'a> {
+    pub source_package: &'a str,
+    pub source_relative: &'a RelativePath,
+    pub target_path: &'a RelativePath,
+    pub bytes: Option<&'a [u8]>,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct PakHeaderInput<'a> {
+    pub path: &'a RelativePath,
+    pub sha256: [u8; 32],
+    pub header_and_table: &'a [u8],
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct DeployContext<'a> {
+    pub socket: SocketMeta<'a>,
+    pub appmanifest_acf: Option<&'a [u8]>,
+    pub placed_files: &'a [DeployInputFile<'a>],
+    pub pak_archives: &'a [PakHeaderInput<'a>],
+}
+
+impl<'a> DeployContext<'a> {
+    pub fn new(socket: SocketMeta<'a>) -> Self {
+        Self {
+            socket,
+            appmanifest_acf: None,
+            placed_files: &[],
+            pak_archives: &[],
+        }
+    }
+}
+
 pub trait GameBehaviour: Sync {
     fn tag(&self) -> &'static str;
 
@@ -112,7 +146,7 @@ pub trait GameBehaviour: Sync {
 
     fn plan_deploy(
         &self,
-        _socket: &SocketMeta<'_>,
+        _ctx: &DeployContext<'_>,
     ) -> Result<BehaviourDeployPlan, BehaviourBlocker> {
         Ok(BehaviourDeployPlan::default())
     }
@@ -466,8 +500,12 @@ impl GameBehaviour for OpenMwBehaviour {
     }
 }
 
+const RE_ENGINE_DLL_OVERRIDES: &[(&str, &str)] = &[("dinput8", "native,builtin")];
+const RE_ENGINE_INVALIDATION_TOOLS: &[ToolKind] = &[ToolKind::RePakRestore];
+
 struct ReEngineBehaviour {
     tag: &'static str,
+    invalidation: bool,
 }
 
 impl GameBehaviour for ReEngineBehaviour {
@@ -480,22 +518,36 @@ impl GameBehaviour for ReEngineBehaviour {
         socket: &SocketMeta<'_>,
         interner: &mut dyn FnMut(&str) -> &'static str,
     ) -> BehaviourCapabilities {
-        base_capabilities(socket, "install", interner)
+        let mut caps = base_capabilities(socket, "install", interner);
+        caps.wine_dll_overrides = RE_ENGINE_DLL_OVERRIDES;
+        if self.invalidation {
+            caps.tools = RE_ENGINE_INVALIDATION_TOOLS;
+        }
+        caps
     }
 
     fn plan_import(
         &self,
         socket: &SocketMeta<'_>,
         entries: &[RelativePath],
-        data_root_override: Option<&str>,
+        _data_root_override: Option<&str>,
     ) -> Result<ImportOutcome, LayoutError> {
-        let outcome = import_via_layout(entries, socket, data_root_override, "install")?;
-        apply_retarget(
-            entries,
-            outcome,
-            LayoutMapping::ReframeworkLua,
-            re_engine::route_root_lua,
-        )
+        if self.invalidation {
+            re_engine::plan_import_invalidation(entries)
+        } else {
+            re_engine::plan_import_loose(socket, entries)
+        }
+    }
+
+    fn plan_deploy(
+        &self,
+        ctx: &DeployContext<'_>,
+    ) -> Result<BehaviourDeployPlan, BehaviourBlocker> {
+        if self.invalidation {
+            re_engine::plan_deploy_invalidation(ctx)
+        } else {
+            re_engine::plan_deploy_loose(ctx)
+        }
     }
 }
 
@@ -638,9 +690,11 @@ static BETHESDA_MODERN: BethesdaBehaviour = BethesdaBehaviour { modern: true };
 static OPENMW: OpenMwBehaviour = OpenMwBehaviour;
 static RE_ENGINE_INVALIDATION: ReEngineBehaviour = ReEngineBehaviour {
     tag: "re_engine_invalidation",
+    invalidation: true,
 };
 static RE_ENGINE_LOOSE: ReEngineBehaviour = ReEngineBehaviour {
     tag: "re_engine_loose",
+    invalidation: false,
 };
 static BEPINEX: BepInExBehaviour = BepInExBehaviour;
 static UE5: Ue5Behaviour = Ue5Behaviour;

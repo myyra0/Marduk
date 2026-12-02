@@ -5,7 +5,7 @@ use std::{fs, path::Path};
 use marduk_core::root_identity::{DataRoot, MarkerGroup, RootError, UnsupportedReason};
 use marduk_games::{
     ArchiveCapability, DeployCapability, GameTarget, LaunchCapability, PluginCapability,
-    SaveCapability, SettingsCapability, StoreSpec, Title, titles::title,
+    SaveCapability, SettingsCapability, StoreSpec, Title, ToolKind, titles::title,
 };
 use marduk_platform::bind_installation;
 
@@ -160,7 +160,11 @@ fn re_descriptors_pin_steam_identity_and_generic_routes() {
         assert_eq!(game.settings_directory(), "", "{key}: not Documents INI");
         assert_eq!(game.saves(), SaveCapability::None, "{key}: saves");
         assert_eq!(game.archives(), ArchiveCapability::None, "{key}: archives");
-        assert!(game.tools().is_empty(), "{key}: tools");
+        if game.behaviour().tag() == "re_engine_invalidation" {
+            assert_eq!(game.tools(), &[ToolKind::RePakRestore], "{key}: tools");
+        } else {
+            assert!(game.tools().is_empty(), "{key}: tools");
+        }
         assert!(game.installers().is_empty(), "{key}: installers");
     }
 }

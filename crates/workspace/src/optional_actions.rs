@@ -5,7 +5,7 @@ use std::path::Path;
 use marduk_core::import::ImportTarget;
 use marduk_games::{
     ArchiveCapability, InstallerKind, PluginCapability, SaveCapability, ToolKind,
-    behaviour::{BehaviourBlocker, BehaviourDeployPlan, GameBehaviour, SocketMeta},
+    behaviour::{BehaviourBlocker, BehaviourDeployPlan, DeployContext, GameBehaviour, SocketMeta},
     features::bethesda::ArchiveFormat,
 };
 
@@ -33,22 +33,19 @@ pub fn import_preview_with_behaviour(
 
 pub fn plan_deploy(
     behaviour: &dyn GameBehaviour,
-    socket: &SocketMeta<'_>,
+    ctx: &DeployContext<'_>,
 ) -> Result<BehaviourDeployPlan, WireError> {
-    behaviour
-        .plan_deploy(socket)
-        .map_err(|blocker| match blocker {
-            BehaviourBlocker::MissingTool(message)
-            | BehaviourBlocker::IncompleteCompanion(message) => {
-                WireError::with_message(Code::MissingPrerequisite, message)
-            }
-            BehaviourBlocker::UnsupportedVariant(message) => {
-                WireError::with_message(Code::UnsupportedTarget, message)
-            }
-            BehaviourBlocker::UnrecoverableDrift(message) => {
-                WireError::with_message(Code::RecoveryConflict, message)
-            }
-        })
+    behaviour.plan_deploy(ctx).map_err(|blocker| match blocker {
+        BehaviourBlocker::MissingTool(message) | BehaviourBlocker::IncompleteCompanion(message) => {
+            WireError::with_message(Code::MissingPrerequisite, message)
+        }
+        BehaviourBlocker::UnsupportedVariant(message) => {
+            WireError::with_message(Code::UnsupportedTarget, message)
+        }
+        BehaviourBlocker::UnrecoverableDrift(message) => {
+            WireError::with_message(Code::RecoveryConflict, message)
+        }
+    })
 }
 
 pub fn plugins(capability: PluginCapability) -> Result<&'static str, WireError> {
