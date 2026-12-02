@@ -3,11 +3,12 @@ use marduk_games::{
     ToolKind,
     behaviour::{DeployContext, DeployInputFile, PakHeaderInput, SocketMeta, lookup_behaviour},
     features::re_engine::{
-        detect_non_rt_branch,
+        detect_non_rt_branch, ends_with_ascii,
         pak::{
             ENTRY_SIZE_V2, ENTRY_SIZE_V4, HASH_OFFSET_V2, HASH_OFFSET_V4, PAK_HEADER_SIZE,
             PAK_MAGIC, hash_filepath,
         },
+        remap_rt_path,
         tex::{TEX_MAGIC, V10_HEADER_SIZE, V34_HEADER_SIZE},
     },
     titles::title,
@@ -493,4 +494,27 @@ fn loose_plan_deploy_routes_dinput8_to_game_root_and_rejects_post_route_collisio
         ),
         Err(LayoutError::UnsupportedInstaller)
     );
+}
+
+#[test]
+fn non_ascii_filenames_and_prefixes_crossing_byte_boundaries_do_not_panic() {
+    // "説明.tx" is 9 bytes; ".txt" (4 bytes) probes byte offset 5 inside '明' (bytes 3..6).
+    assert!(!ends_with_ascii("説明.tx", ".txt"));
+    assert!(ends_with_ascii("説明.txt", ".txt"));
+    assert!(!ends_with_ascii("ä.pn", ".png"));
+
+    // "natives/x6/" is 11 bytes; "natives/x64/" (12 bytes) probes inside 2-byte 'ä' (bytes 11..13).
+    assert_eq!(remap_rt_path("natives/x6/ä.mesh"), None);
+    assert_eq!(
+        remap_rt_path("natives/x6/ä.tex.10"),
+        Some(("natives/x6/ä.tex.34".to_owned(), true))
+    );
+    assert_eq!(
+        remap_rt_path("natives/x64/説明.tex.10"),
+        Some(("natives/STM/説明.tex.34".to_owned(), true))
+    );
+
+    // Non-ASCII values in VDF appmanifest do not panic or misparse.
+    let vdf_non_ascii = "\"AppState\"\n{\n  \"UserConfig\"\n  {\n    \"Note\" \"説明\"\n    \"BetaKey\" \"dx11_non-rt\"\n  }\n}\n";
+    assert!(detect_non_rt_branch(vdf_non_ascii.as_bytes()));
 }

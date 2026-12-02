@@ -49,12 +49,38 @@ const RT_REMAP_TITLES: &[&str] = &["resident_evil_2", "resident_evil_3", "reside
 const NON_RT_BETA_KEY: &str = "dx11_non-rt";
 const MAX_WRAPPER_STRIP_DEPTH: usize = 20;
 
+const RT_X64_PREFIX: &str = "natives/x64/";
+
 fn same_ascii(left: &str, right: &str) -> bool {
     left.eq_ignore_ascii_case(right)
 }
 
-fn ends_with_ascii(name: &str, suffix: &str) -> bool {
-    name.len() >= suffix.len() && same_ascii(&name[name.len() - suffix.len()..], suffix)
+pub fn ends_with_ascii(name: &str, suffix: &str) -> bool {
+    name.len()
+        .checked_sub(suffix.len())
+        .and_then(|start| name.get(start..))
+        .is_some_and(|tail| same_ascii(tail, suffix))
+}
+
+/// Applies RT-update path (`natives/x64/` -> `natives/STM/`) and texture extension
+/// (`.tex.10` -> `.tex.34`) remaps, returning `(remapped, ext_changed)` when changed.
+pub fn remap_rt_path(path: &str) -> Option<(String, bool)> {
+    let (mut remapped, path_changed) = match path.get(..RT_X64_PREFIX.len()) {
+        Some(head) if same_ascii(head, RT_X64_PREFIX) => (
+            format!("natives/STM/{}", path.get(RT_X64_PREFIX.len()..)?),
+            true,
+        ),
+        _ => (path.to_owned(), false),
+    };
+    let ext_changed = if ends_with_ascii(&remapped, ".tex.10") {
+        let stem_len = remapped.len() - ".tex.10".len();
+        remapped.truncate(stem_len);
+        remapped.push_str(".tex.34");
+        true
+    } else {
+        false
+    };
+    (path_changed || ext_changed).then_some((remapped, ext_changed))
 }
 
 fn pak_name(name: &str) -> String {
@@ -425,26 +451,13 @@ pub(crate) fn plan_deploy_invalidation(
             continue;
         }
 
-        let mut remapped = orig.to_owned();
-        let mut path_changed = false;
-        let mut ext_changed = false;
+        let rt_remapped = if apply_rt_remap {
+            remap_rt_path(orig)
+        } else {
+            None
+        };
 
-        if apply_rt_remap {
-            if remapped.len() >= "natives/x64/".len()
-                && remapped[.."natives/x64/".len()].eq_ignore_ascii_case("natives/x64/")
-            {
-                remapped = format!("natives/STM/{}", &remapped["natives/x64/".len()..]);
-                path_changed = true;
-            }
-            if ends_with_ascii(&remapped, ".tex.10") {
-                let stem_len = remapped.len() - ".tex.10".len();
-                remapped.truncate(stem_len);
-                remapped.push_str(".tex.34");
-                ext_changed = true;
-            }
-        }
-
-        let final_path = if path_changed || ext_changed {
+        let final_path = if let Some((remapped, ext_changed)) = rt_remapped {
             let parsed = RelativePath::parse(&remapped).map_err(|_| {
                 BehaviourBlocker::UnsupportedVariant(format!("invalid remapped path: {remapped}"))
             })?;
