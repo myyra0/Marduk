@@ -140,8 +140,12 @@ fn tokenize_vdf(text: &str) -> Vec<VdfToken> {
                 let mut s = String::new();
                 while i < bytes.len() {
                     if bytes[i] == b'\\' && i + 1 < bytes.len() {
-                        s.push(bytes[i + 1] as char);
-                        i += 2;
+                        if let Some(ch) = text[i + 1..].chars().next() {
+                            s.push(ch);
+                            i += 1 + ch.len_utf8();
+                        } else {
+                            i += 1;
+                        }
                     } else if bytes[i] == b'"' {
                         i += 1;
                         break;

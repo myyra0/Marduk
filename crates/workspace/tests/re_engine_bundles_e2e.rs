@@ -492,4 +492,44 @@ fn addonfor_and_dummymod_bundle_stages_selected_loose_payload_and_overrides_opti
         fallback_paths,
         vec!["natives/stm/a.mesh", "natives/stm/b.mesh"]
     );
+
+    // An archive with two small bundle modinfo.ini files plus one oversized modinfo.ini
+    // (> 64 KiB) must bail out of bundle detection rather than omitting the oversized one.
+    let oversized_ini = vec![b'x'; 65 * 1024];
+    let oversized_bundle = fixture.archive(
+        "oversized-modinfo-bundle.zip",
+        &[
+            ("Opt1/modinfo.ini", b"name=Opt 1\nnameasbundle=BigBundle\n"),
+            ("Opt1/natives/stm/opt1.tex.34", b"opt1"),
+            ("Opt2/modinfo.ini", b"name=Opt 2\nnameasbundle=BigBundle\n"),
+            ("Opt2/natives/stm/opt2.tex.34", b"opt2"),
+            ("Opt3/modinfo.ini", &oversized_ini),
+            ("Opt3/natives/stm/opt3.tex.34", b"opt3"),
+        ],
+    );
+    let bailed = ok(
+        &mut fixture.workspace,
+        "import_preview",
+        json!({
+            "archive": oversized_bundle,
+            "profileId": before["id"],
+            "at": applied["revision"],
+            "target": { "kind": "append", "name": "Oversized Modinfo" },
+        }),
+    );
+    let mut bailed_paths: Vec<&str> = bailed["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["path"].as_str().unwrap())
+        .collect();
+    bailed_paths.sort();
+    assert_eq!(
+        bailed_paths,
+        vec![
+            "natives/stm/opt1.tex.34",
+            "natives/stm/opt2.tex.34",
+            "natives/stm/opt3.tex.34",
+        ]
+    );
 }

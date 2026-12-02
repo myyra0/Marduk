@@ -1698,35 +1698,34 @@ fn peek_import_selection(
     }
 
     if behaviour.supports_bundles() {
-        let candidates: Vec<(usize, String)> = admitted
-            .entries()
-            .iter()
-            .enumerate()
-            .filter_map(|(idx, entry)| {
-                let path = entry.path.as_str();
-                let (dir, filename) = path.rsplit_once('/').unwrap_or(("", path));
-                if filename.eq_ignore_ascii_case("modinfo.ini")
-                    && entry.uncompressed_len <= MAX_BUNDLE_MODINFO_BYTES
-                {
-                    Some((idx, dir.to_owned()))
-                } else {
-                    None
+        let mut candidates = Vec::new();
+        let mut bundle_aborted = false;
+        for (idx, entry) in admitted.entries().iter().enumerate() {
+            let path = entry.path.as_str();
+            let (dir, filename) = path.rsplit_once('/').unwrap_or(("", path));
+            if filename.eq_ignore_ascii_case("modinfo.ini") {
+                if entry.uncompressed_len > MAX_BUNDLE_MODINFO_BYTES {
+                    bundle_aborted = true;
+                    break;
                 }
-            })
-            .collect();
+                candidates.push((idx, dir.to_owned()));
+            }
+        }
 
-        if (2..=MAX_BUNDLE_MODINFOS).contains(&candidates.len()) {
+        if !bundle_aborted && (2..=MAX_BUNDLE_MODINFOS).contains(&candidates.len()) {
             let mut modinfos = Vec::with_capacity(candidates.len());
             for (idx, dir) in candidates {
                 let mut writer = BoundedModinfoWriter { buf: Vec::new() };
                 if admitted
                     .copy_entry_within(idx, &mut writer, M1_ZIP_LIMITS.max_total_bytes)
-                    .is_ok()
+                    .is_err()
                 {
-                    modinfos.push((dir, writer.buf));
+                    bundle_aborted = true;
+                    break;
                 }
+                modinfos.push((dir, writer.buf));
             }
-            if modinfos.len() >= 2 {
+            if !bundle_aborted {
                 let refs: Vec<(&str, &[u8])> = modinfos
                     .iter()
                     .map(|(dir, bytes)| (dir.as_str(), bytes.as_slice()))

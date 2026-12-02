@@ -517,4 +517,8 @@ fn non_ascii_filenames_and_prefixes_crossing_byte_boundaries_do_not_panic() {
     // Non-ASCII values in VDF appmanifest do not panic or misparse.
     let vdf_non_ascii = "\"AppState\"\n{\n  \"UserConfig\"\n  {\n    \"Note\" \"説明\"\n    \"BetaKey\" \"dx11_non-rt\"\n  }\n}\n";
     assert!(detect_non_rt_branch(vdf_non_ascii.as_bytes()));
+
+    // Backslash escapes followed by multi-byte UTF-8 (including `\"` / `\\` + UTF-8 and `\é`) must not panic.
+    let vdf_escaped_utf8 = "\"AppState\"\n{\n  \"UserConfig\"\n  {\n    \"Path\" \"C:\\\\説明\\\\\\\"日本語\\\"\\\\\\é\"\n    \"BetaKey\" \"dx11_non-rt\"\n  }\n}\n";
+    assert!(detect_non_rt_branch(vdf_escaped_utf8.as_bytes()));
 }

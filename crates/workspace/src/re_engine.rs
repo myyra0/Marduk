@@ -2,11 +2,13 @@
 //! `.tex.10` transform staging, journaled byte-range patching, and
 //! `.mm_pak_restore.json` failsafe maintenance.
 
+use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::UNIX_EPOCH;
 
 use marduk_core::deployment::DeploymentPlan;
 use marduk_core::ids::{ModId, ProfileId};
@@ -78,14 +80,40 @@ fn read_appmanifest_acf(selected: &SelectedInstallation, title: &Title) -> Optio
     fs::read(&candidate).ok()
 }
 
-/// Read only the 16-byte header + entry table from each top-level `*.pak` in `game_root`.
-fn read_top_level_pak_headers(game_root: &Path) -> Result<Vec<OwnedPakInput>, WireError> {
-    let entries = match fs::read_dir(game_root) {
+fn read_header_and_table(file: &mut File, file_len: u64) -> io::Result<Vec<u8>> {
+    file.seek(SeekFrom::Start(0))?;
+    let mut header_and_table = Vec::new();
+    if file_len < PAK_HEADER_SIZE as u64 {
+        file.take(PAK_HEADER_SIZE as u64)
+            .read_to_end(&mut header_and_table)?;
+        return Ok(header_and_table);
+    }
+    let mut header_buf = [0u8; PAK_HEADER_SIZE];
+    file.read_exact(&mut header_buf)?;
+    header_and_table.extend_from_slice(&header_buf);
+    if let Ok(header) = parse_pak_header(&header_buf)
+        && let Some(table_size) =
+            (header.entry_count as usize).checked_mul(header.version.entry_size())
+        && file_len >= (PAK_HEADER_SIZE + table_size) as u64
+    {
+        let mut table = vec![0u8; table_size];
+        file.read_exact(&mut table)?;
+        header_and_table.extend_from_slice(&table);
+    }
+    Ok(header_and_table)
+}
+
+fn collect_pak_entries(
+    dir: &Path,
+    prefix: Option<&str>,
+    missing_ok: bool,
+    out: &mut Vec<(String, PathBuf)>,
+) -> Result<(), WireError> {
+    let entries = match fs::read_dir(dir) {
         Ok(entries) => entries,
-        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(err) if missing_ok && err.kind() == io::ErrorKind::NotFound => return Ok(()),
         Err(_) => return Err(WireError::new(Code::Io)),
     };
-    let mut names = Vec::new();
     for entry in entries {
         let entry = entry.map_err(|_| WireError::new(Code::Io))?;
         let name = entry.file_name();
@@ -93,10 +121,53 @@ fn read_top_level_pak_headers(game_root: &Path) -> Result<Vec<OwnedPakInput>, Wi
             continue;
         };
         if ends_with_ascii(name_str, ".pak") {
-            names.push((name_str.to_owned(), entry.path()));
+            let rel = match prefix {
+                Some(p) => format!("{p}/{name_str}"),
+                None => name_str.to_owned(),
+            };
+            out.push((rel, entry.path()));
         }
     }
-    names.sort_by(|left, right| left.0.cmp(&right.0));
+    Ok(())
+}
+
+fn pak_sort_cmp(left: &(String, PathBuf), right: &(String, PathBuf)) -> std::cmp::Ordering {
+    fn group(rel: &str) -> u8 {
+        if rel.starts_with("dlc/") {
+            2
+        } else if rel.to_ascii_lowercase().contains(".patch_") {
+            0
+        } else {
+            1
+        }
+    }
+    let gl = group(&left.0);
+    let gr = group(&right.0);
+    gl.cmp(&gr).then_with(|| {
+        let kl = left.0.to_ascii_lowercase();
+        let kr = right.0.to_ascii_lowercase();
+        if gl == 0 {
+            Reverse(kl)
+                .cmp(&Reverse(kr))
+                .then_with(|| Reverse(&left.0).cmp(&Reverse(&right.0)))
+        } else {
+            kl.cmp(&kr).then_with(|| left.0.cmp(&right.0))
+        }
+    })
+}
+
+/// Read only the 16-byte header + entry table from each top-level `*.pak` and
+/// `dlc/*.pak` in `game_root`, sorted patch -> base -> DLC.
+fn read_pak_headers(game_root: &Path) -> Result<Vec<OwnedPakInput>, WireError> {
+    let mut names = Vec::new();
+    collect_pak_entries(game_root, None, true, &mut names)?;
+    let dlc_dir = game_root.join("dlc");
+    if let Ok(meta) = fs::symlink_metadata(&dlc_dir)
+        && meta.file_type().is_dir()
+    {
+        collect_pak_entries(&dlc_dir, Some("dlc"), true, &mut names)?;
+    }
+    names.sort_by(pak_sort_cmp);
 
     let mut out = Vec::new();
     for (name, path) in names {
@@ -110,28 +181,8 @@ fn read_top_level_pak_headers(game_root: &Path) -> Result<Vec<OwnedPakInput>, Wi
             continue;
         };
         let mut file = File::open(&path).map_err(|_| WireError::new(Code::Io))?;
-        let file_len = meta.len();
-        let mut header_and_table = Vec::new();
-        if file_len < PAK_HEADER_SIZE as u64 {
-            file.take(PAK_HEADER_SIZE as u64)
-                .read_to_end(&mut header_and_table)
-                .map_err(|_| WireError::new(Code::Io))?;
-        } else {
-            let mut header_buf = [0u8; PAK_HEADER_SIZE];
-            file.read_exact(&mut header_buf)
-                .map_err(|_| WireError::new(Code::Io))?;
-            header_and_table.extend_from_slice(&header_buf);
-            if let Ok(header) = parse_pak_header(&header_buf)
-                && let Some(table_size) =
-                    (header.entry_count as usize).checked_mul(header.version.entry_size())
-                && file_len >= (PAK_HEADER_SIZE + table_size) as u64
-            {
-                let mut table = vec![0u8; table_size];
-                file.read_exact(&mut table)
-                    .map_err(|_| WireError::new(Code::Io))?;
-                header_and_table.extend_from_slice(&table);
-            }
-        }
+        let header_and_table =
+            read_header_and_table(&mut file, meta.len()).map_err(|_| WireError::new(Code::Io))?;
         let sha256: [u8; 32] = Sha256::digest(&header_and_table).into();
         out.push(OwnedPakInput {
             path: rel,
@@ -160,7 +211,7 @@ pub(crate) fn plan_behaviour_for_targets<'a>(
         .tools()
         .contains(&marduk_games::ToolKind::RePakRestore)
     {
-        read_top_level_pak_headers(&selected.locator)?
+        read_pak_headers(&selected.locator)?
     } else {
         Vec::new()
     };
@@ -484,15 +535,43 @@ pub(crate) fn verify_binary_patches_ready(
     patches: &[BinaryPatch],
 ) -> Result<(), WireError> {
     let records = records_from_patches(patches);
+    let mut grouped: BTreeMap<&str, Vec<&BinaryPatchRecord>> = BTreeMap::new();
     for record in &records {
-        let path = super::join_relative(game_root, &record.pak_rel)?;
+        grouped
+            .entry(record.pak_rel.as_str())
+            .or_default()
+            .push(record);
+    }
+    for (pak_rel, pak_records) in grouped {
+        let path = super::join_relative(game_root, pak_rel)?;
+        let meta = fs::symlink_metadata(&path).map_err(|_| WireError::new(Code::Io))?;
+        if !meta.file_type().is_file() {
+            return Err(WireError::new(Code::Io));
+        }
         let mut file = OpenOptions::new()
             .read(true)
             .write(true)
             .open(&path)
             .map_err(|_| WireError::new(Code::Io))?;
-        let current = read_range(&mut file, record.offset, record.original.len())?;
-        if current != record.original && current != record.replacement {
+        let mut header_and_table =
+            read_header_and_table(&mut file, meta.len()).map_err(|_| WireError::new(Code::Io))?;
+        for record in &pak_records {
+            let current = read_range(&mut file, record.offset, record.original.len())?;
+            if current == record.replacement {
+                if let Some(end) = (record.offset as usize).checked_add(record.original.len())
+                    && end <= header_and_table.len()
+                {
+                    header_and_table[record.offset as usize..end].copy_from_slice(&record.original);
+                }
+            } else if current != record.original {
+                return Err(WireError::new(Code::RecoveryConflict));
+            }
+        }
+        let expected_sha = Sha256::digest(&header_and_table);
+        if pak_records
+            .iter()
+            .any(|r| r.expected_sha256 != [0u8; 32] && expected_sha.as_slice() != r.expected_sha256)
+        {
             return Err(WireError::new(Code::RecoveryConflict));
         }
     }
@@ -588,19 +667,16 @@ fn apply_records_to_tree(game_root: &Path, records: &[BinaryPatchRecord]) -> Res
     Ok(())
 }
 
-/// Apply the exact same patch byte-ranges to the Linux private shadow root
+/// Apply the exact same patch byte-ranges to the private shadow root
 /// (`<view_root>/root`) without touching SQLite or `.mm_pak_restore.json`.
-#[cfg(target_os = "linux")]
 pub(crate) fn apply_binary_patches_to_view(
     view_root_dir: &Path,
     patches: &[BinaryPatch],
-    manifest: &mut [marduk_platform::linux_view::ManifestEntry],
+    manifest: &mut [marduk_storage::private_views::ManifestEntry],
 ) -> Result<(), WireError> {
     if patches.is_empty() {
         return Ok(());
     }
-    use std::os::unix::fs::MetadataExt;
-
     let records = records_from_patches(patches);
     apply_records_to_tree(view_root_dir, &records)?;
     for record in &records {
@@ -608,9 +684,14 @@ pub(crate) fn apply_binary_patches_to_view(
         if let Some(entry) = manifest.iter_mut().find(|entry| entry.path == key) {
             let path = super::join_relative(view_root_dir, &record.pak_rel)?;
             let meta = fs::symlink_metadata(&path).map_err(|_| WireError::new(Code::Io))?;
+            let (mtime, mtime_nsec) = meta
+                .modified()
+                .ok()
+                .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+                .map_or((0, 0), |dur| (dur.as_secs() as i64, dur.subsec_nanos()));
             entry.len = meta.len();
-            entry.mtime = meta.mtime();
-            entry.mtime_nsec = meta.mtime_nsec() as u32;
+            entry.mtime = mtime;
+            entry.mtime_nsec = mtime_nsec;
         }
     }
     Ok(())
@@ -636,28 +717,85 @@ fn remove_manifest_entries(
     write_atomic_manifest(game_root, &manifest)
 }
 
-fn restore_records(game_root: &Path, records: &[BinaryPatchRecord]) -> Result<usize, WireError> {
-    let mut restored = 0usize;
+fn restore_records_tolerant(
+    game_root: &Path,
+    records: &[BinaryPatchRecord],
+) -> (usize, Vec<BinaryPatchRecord>) {
+    let mut grouped: BTreeMap<&str, Vec<&BinaryPatchRecord>> = BTreeMap::new();
     for record in records {
-        let path = super::join_relative(game_root, &record.pak_rel)?;
-        let mut file = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .open(&path)
-            .map_err(|_| WireError::new(Code::Io))?;
-        let current = read_range(&mut file, record.offset, record.original.len())?;
-        if current == record.replacement {
-            write_range(&mut file, record.offset, &record.original)?;
-            restored += 1;
-        } else if current != record.original {
-            return Err(WireError::new(Code::RecoveryConflict));
+        grouped
+            .entry(record.pak_rel.as_str())
+            .or_default()
+            .push(record);
+    }
+
+    let mut restored = 0usize;
+    let mut resolved = Vec::new();
+    for (pak_rel, pak_records) in grouped {
+        let Ok(path) = super::join_relative(game_root, pak_rel) else {
+            continue;
+        };
+        let Ok(meta) = fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if !meta.file_type().is_file() {
+            continue;
+        }
+        let file_len = meta.len();
+        let Ok(mut file) = OpenOptions::new().read(true).write(true).open(&path) else {
+            continue;
+        };
+
+        if pak_records.iter().any(|r| r.expected_sha256 != [0u8; 32]) {
+            let Ok(mut table_bytes) = read_header_and_table(&mut file, file_len) else {
+                continue;
+            };
+            for record in &pak_records {
+                if let Some(end) = (record.offset as usize).checked_add(record.original.len())
+                    && end <= table_bytes.len()
+                    && &table_bytes[record.offset as usize..end] == record.replacement.as_slice()
+                {
+                    table_bytes[record.offset as usize..end].copy_from_slice(&record.original);
+                }
+            }
+            let actual_sha: [u8; 32] = Sha256::digest(&table_bytes).into();
+            if pak_records
+                .iter()
+                .any(|r| r.expected_sha256 != [0u8; 32] && r.expected_sha256 != actual_sha)
+            {
+                // Archive header/table changed (e.g. Steam update); leave untouched.
+                continue;
+            }
+        }
+
+        for record in pak_records {
+            let Some(end) = record.offset.checked_add(record.original.len() as u64) else {
+                continue;
+            };
+            if end > file_len {
+                continue;
+            }
+            let Ok(current) = read_range(&mut file, record.offset, record.original.len()) else {
+                continue;
+            };
+            if current == record.replacement {
+                if write_range(&mut file, record.offset, &record.original).is_ok() {
+                    restored += 1;
+                    resolved.push(record.clone());
+                }
+            } else if current == record.original {
+                resolved.push(record.clone());
+            }
         }
     }
-    Ok(restored)
+    (restored, resolved)
 }
 
 /// Restore all journaled binary patches for `(scope, scope_id)`, clean matching
 /// entries from `.mm_pak_restore.json`, and clear the SQLite records.
+///
+/// Tolerates missing or Steam-updated PAKs so `Restore` and `launch_cleanup`
+/// never strand deployed files or journal state.
 pub(crate) fn restore_binary_patches(
     journal: &mut OperationJournal,
     game_root: &Path,
@@ -670,7 +808,7 @@ pub(crate) fn restore_binary_patches(
     if records.is_empty() {
         return Ok(0);
     }
-    let restored = restore_records(game_root, &records)?;
+    let (restored, _) = restore_records_tolerant(game_root, &records);
     remove_manifest_entries(game_root, &records)?;
     journal
         .clear_binary_patches(scope, scope_id)
@@ -693,6 +831,10 @@ fn decode_hex_bytes(text: &str) -> Result<Vec<u8>, WireError> {
 }
 
 /// Restore any stranded zeroed PAK entries recorded in `<game_root>/.mm_pak_restore.json`.
+///
+/// Continues across all PAKs/entries so one missing or Steam-updated PAK does
+/// not block healing remaining zeroed slots; unhealed entries stay in the
+/// manifest while healed/clean entries are removed.
 pub(crate) fn restore_from_pak_manifest(game_root: &Path) -> Result<usize, WireError> {
     let manifest_path = game_root.join(PAK_MANIFEST_FILE);
     if !manifest_path.exists() {
@@ -719,7 +861,98 @@ pub(crate) fn restore_from_pak_manifest(game_root: &Path) -> Result<usize, WireE
             });
         }
     }
-    let restored = restore_records(game_root, &records)?;
-    remove_manifest_entries(game_root, &records)?;
+    let (restored, resolved) = restore_records_tolerant(game_root, &records);
+    remove_manifest_entries(game_root, &resolved)?;
     Ok(restored)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use marduk_games::features::re_engine::pak::{
+        ENTRY_SIZE_V4, HASH_OFFSET_V4, PAK_HEADER_SIZE, PAK_MAGIC,
+    };
+    use marduk_storage::private_views::ManifestEntry;
+
+    fn make_pak(hash: (u32, u32)) -> Vec<u8> {
+        let mut out = Vec::new();
+        out.extend_from_slice(&PAK_MAGIC.to_le_bytes());
+        out.push(4);
+        out.push(0);
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&1u32.to_le_bytes());
+        out.extend_from_slice(&0u32.to_le_bytes());
+        let mut entry = vec![0u8; ENTRY_SIZE_V4];
+        entry[HASH_OFFSET_V4..HASH_OFFSET_V4 + 4].copy_from_slice(&hash.0.to_le_bytes());
+        entry[HASH_OFFSET_V4 + 4..HASH_OFFSET_V4 + 8].copy_from_slice(&hash.1.to_le_bytes());
+        out.extend_from_slice(&entry);
+        out
+    }
+
+    #[test]
+    fn read_pak_headers_scans_top_level_and_dlc_in_patch_base_dlc_order() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        fs::create_dir_all(root.join("dlc")).unwrap();
+        fs::write(root.join("re_chunk_000.pak"), make_pak((1, 2))).unwrap();
+        fs::write(
+            root.join("re_chunk_000.pak.patch_001.pak"),
+            make_pak((3, 4)),
+        )
+        .unwrap();
+        fs::write(
+            root.join("re_chunk_000.pak.patch_002.pak"),
+            make_pak((5, 6)),
+        )
+        .unwrap();
+        fs::write(root.join("dlc/re_dlc_stm_002.pak"), make_pak((7, 8))).unwrap();
+        fs::write(root.join("dlc/re_dlc_stm_001.pak"), make_pak((9, 10))).unwrap();
+
+        let paks = read_pak_headers(root).unwrap();
+        let paths: Vec<&str> = paks.iter().map(|p| p.path.as_str()).collect();
+        assert_eq!(
+            paths,
+            vec![
+                "re_chunk_000.pak.patch_002.pak",
+                "re_chunk_000.pak.patch_001.pak",
+                "re_chunk_000.pak",
+                "dlc/re_dlc_stm_001.pak",
+                "dlc/re_dlc_stm_002.pak",
+            ]
+        );
+    }
+
+    #[test]
+    fn apply_binary_patches_to_view_patches_view_root_and_refreshes_manifest() {
+        let temp = tempfile::tempdir().unwrap();
+        let view_root = temp.path().join("view/root");
+        fs::create_dir_all(view_root.join("dlc")).unwrap();
+        let pak_bytes = make_pak((0x1122_3344, 0x5566_7788));
+        let pak_path = view_root.join("dlc/re_dlc_stm_001.pak");
+        fs::write(&pak_path, &pak_bytes).unwrap();
+
+        let expected_sha: [u8; 32] = Sha256::digest(&pak_bytes).into();
+        let offset = (PAK_HEADER_SIZE + HASH_OFFSET_V4) as u64;
+        let patch = BinaryPatch {
+            path: RelativePath::parse("dlc/re_dlc_stm_001.pak").unwrap(),
+            expected_sha256: expected_sha,
+            offset,
+            original: pak_bytes[offset as usize..offset as usize + 8].to_vec(),
+            replacement: vec![0u8; 8],
+        };
+        let mut manifest = vec![ManifestEntry {
+            path: b"root/dlc/re_dlc_stm_001.pak".to_vec(),
+            len: 0,
+            mtime: 0,
+            mtime_nsec: 0,
+            dev: 0,
+            ino: 0,
+        }];
+
+        apply_binary_patches_to_view(&view_root, &[patch], &mut manifest).unwrap();
+        let updated = fs::read(&pak_path).unwrap();
+        assert_eq!(&updated[offset as usize..offset as usize + 8], &[0u8; 8]);
+        assert_eq!(manifest[0].len, pak_bytes.len() as u64);
+        assert!(manifest[0].mtime > 0);
+    }
 }

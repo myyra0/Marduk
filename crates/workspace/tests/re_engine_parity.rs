@@ -779,3 +779,277 @@ fn stale_re_transforms_do_not_shadow_live_mod_files_across_previews() {
         live_v34
     );
 }
+
+#[test]
+fn dlc_pak_archives_are_scanned_and_invalidated_on_deploy_and_launch() {
+    let mut fixture = Re2Fixture::new(None);
+    let dlc_hash = hash_filepath("natives/stm/dlc_asset.tex.34");
+    let dlc_pak_original = synthetic_pak_v4_with_payload(&[dlc_hash], b"DLC_PAK_BODY");
+    let dlc_pak_path = fixture.game.join("dlc/re_dlc_stm_001.pak");
+    put(&dlc_pak_path, &dlc_pak_original);
+
+    let tex_bytes = synthetic_v10_tex(10, 1, b"DLC_TEX_DATA");
+    let (ordered, _) = fixture.import_zip_records(
+        "dlc-mod.zip",
+        "DLC Mod",
+        &[Record::file(
+            b"Mod/natives/x64/dlc_asset.tex.10",
+            &tex_bytes,
+        )],
+    );
+
+    // 1. Deploy + restore patches and restores dlc/re_dlc_stm_001.pak
+    let preview = ok(
+        &mut fixture.workspace,
+        "deploy_preview",
+        json!({
+            "atRevision": ordered["revision"],
+            "mode": "linux_hardlink",
+            "settings": "assets_only",
+        }),
+    );
+    ok(
+        &mut fixture.workspace,
+        "deploy_apply",
+        json!({ "planId": preview["id"] }),
+    );
+    let offset = PAK_HEADER_SIZE + HASH_OFFSET_V4;
+    assert_eq!(
+        &read(&dlc_pak_path)[offset..offset + 8],
+        &[0u8; 8],
+        "DLC PAK entry must be zeroed during deploy"
+    );
+    ok(
+        &mut fixture.workspace,
+        "restore",
+        json!({ "installationId": fixture.installation_id }),
+    );
+    assert_eq!(read(&dlc_pak_path), dlc_pak_original);
+    assert!(!fixture.game.join(".mm_pak_restore.json").exists());
+
+    // 2. Launch + cleanup patches both game root & view_root/root DLC PAK, then restores
+    let wrapper = fake_wrapper(&fixture.temp.path().join("bin"), PROBE_OK_AND_RUN);
+    fixture
+        .workspace
+        .proof()
+        .set_game_target(GameTarget::Native);
+    fixture.workspace.proof().set_view_wrapper(wrapper);
+    fixture.workspace.proof().set_settings_roles(Vec::new());
+
+    let flag = fixture.temp.path().join("dlc_launched.txt");
+    let script = format!("#!/bin/sh\nprintf ok > '{}'\nsleep 0.2\n", flag.display());
+    fs::write(fixture.game.join(RE2_EXE), script).unwrap();
+    fs::set_permissions(
+        fixture.game.join(RE2_EXE),
+        fs::Permissions::from_mode(0o755),
+    )
+    .unwrap();
+
+    let intent = ok(
+        &mut fixture.workspace,
+        "launch_preview",
+        json!({
+            "installationId": fixture.installation_id,
+            "atRevision": ordered["revision"],
+            "executable": { "kind": "game" },
+        }),
+    );
+    let launch_id = intent["launchId"].as_str().unwrap().to_owned();
+    ok(
+        &mut fixture.workspace,
+        "launch_apply",
+        json!({ "launchId": launch_id }),
+    );
+
+    assert_eq!(&read(&dlc_pak_path)[offset..offset + 8], &[0u8; 8]);
+    let view_dlc_pak = fixture
+        .app
+        .join("views")
+        .join(&launch_id)
+        .join("root/dlc/re_dlc_stm_001.pak");
+    assert_eq!(&read(&view_dlc_pak)[offset..offset + 8], &[0u8; 8]);
+
+    for _ in 0..400 {
+        let status = ok(
+            &mut fixture.workspace,
+            "launch_status",
+            json!({ "launchId": launch_id }),
+        );
+        if status["launch"]["state"] == json!("exited") {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    let cleaned = ok(
+        &mut fixture.workspace,
+        "launch_cleanup",
+        json!({ "launchId": launch_id }),
+    );
+    assert_eq!(cleaned["cleanup"]["state"], json!("complete"));
+    assert_eq!(read(&dlc_pak_path), dlc_pak_original);
+    assert!(!fixture.game.join(".mm_pak_restore.json").exists());
+}
+
+#[test]
+fn restore_and_launch_cleanup_tolerate_steam_updated_or_deleted_paks() {
+    // 1. Steam overwrites patched PAK with a new update while deployed -> restore still succeeds.
+    let mut fixture = Re2Fixture::new(None);
+    let tex_bytes = synthetic_v10_tex(10, 1, b"PIXELDATA");
+    let ordered = fixture.import_mod(&tex_bytes);
+    let preview = ok(
+        &mut fixture.workspace,
+        "deploy_preview",
+        json!({
+            "atRevision": ordered["revision"],
+            "mode": "linux_hardlink",
+            "settings": "assets_only",
+        }),
+    );
+    ok(
+        &mut fixture.workspace,
+        "deploy_apply",
+        json!({ "planId": preview["id"] }),
+    );
+    assert_eq!(fixture.pak_entry_hash(0), vec![0u8; 8]);
+
+    let steam_updated_pak = synthetic_pak_v4_with_payload(
+        &[
+            hash_filepath("natives/stm/other_new.tex.34"),
+            hash_filepath("natives/stm/test.tex.34"),
+        ],
+        b"UPDATED_STEAM_PAK",
+    );
+    put(&fixture.game.join("re_chunk_000.pak"), &steam_updated_pak);
+
+    let restored = ok(
+        &mut fixture.workspace,
+        "restore",
+        json!({ "installationId": fixture.installation_id }),
+    );
+    assert_eq!(restored["operation"]["phase"], json!("completed"));
+    assert!(!fixture.game.join("natives/STM/test.tex.34").exists());
+    assert!(!fixture.game.join(".mm_pak_restore.json").exists());
+    assert_eq!(
+        read(&fixture.game.join("re_chunk_000.pak")),
+        steam_updated_pak
+    );
+
+    // 1b. Steam replaces PAK with a new archive whose slot at offset 0 happens to be zeroed
+    // (`expected_sha256` mismatch protects Steam's archive from having old hash bytes written).
+    put(
+        &fixture.game.join("re_chunk_000.pak"),
+        &fixture.pak_original,
+    );
+    let preview_sha = ok(
+        &mut fixture.workspace,
+        "deploy_preview",
+        json!({
+            "atRevision": ordered["revision"],
+            "mode": "linux_hardlink",
+            "settings": "assets_only",
+        }),
+    );
+    ok(
+        &mut fixture.workspace,
+        "deploy_apply",
+        json!({ "planId": preview_sha["id"] }),
+    );
+    let steam_zero_slot_pak =
+        synthetic_pak_v4_with_payload(&[(0, 0), hash_filepath("natives/stm/other.tex.34")], b"NEW");
+    put(&fixture.game.join("re_chunk_000.pak"), &steam_zero_slot_pak);
+    let restored_sha = ok(
+        &mut fixture.workspace,
+        "restore",
+        json!({ "installationId": fixture.installation_id }),
+    );
+    assert_eq!(restored_sha["operation"]["phase"], json!("completed"));
+    assert_eq!(
+        read(&fixture.game.join("re_chunk_000.pak")),
+        steam_zero_slot_pak,
+        "expected_sha256 mismatch must prevent overwriting Steam's new PAK"
+    );
+    assert!(!fixture.game.join(".mm_pak_restore.json").exists());
+
+    // 2. Steam deletes patched PAK while launched -> launch_cleanup still succeeds cleanly.
+    let wrapper = fake_wrapper(&fixture.temp.path().join("bin"), PROBE_OK_AND_RUN);
+    fixture
+        .workspace
+        .proof()
+        .set_game_target(GameTarget::Native);
+    fixture.workspace.proof().set_view_wrapper(wrapper);
+    fixture.workspace.proof().set_settings_roles(Vec::new());
+
+    put(
+        &fixture.game.join("re_chunk_000.pak"),
+        &fixture.pak_original,
+    );
+    let intent = ok(
+        &mut fixture.workspace,
+        "launch_preview",
+        json!({
+            "installationId": fixture.installation_id,
+            "atRevision": ordered["revision"],
+            "executable": { "kind": "game" },
+        }),
+    );
+    let launch_id = intent["launchId"].as_str().unwrap().to_owned();
+    ok(
+        &mut fixture.workspace,
+        "launch_apply",
+        json!({ "launchId": launch_id }),
+    );
+    fs::remove_file(fixture.game.join("re_chunk_000.pak")).unwrap();
+
+    for _ in 0..400 {
+        let status = ok(
+            &mut fixture.workspace,
+            "launch_status",
+            json!({ "launchId": launch_id }),
+        );
+        if status["launch"]["state"] == json!("exited") {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    let cleaned = ok(
+        &mut fixture.workspace,
+        "launch_cleanup",
+        json!({ "launchId": launch_id }),
+    );
+    assert_eq!(cleaned["cleanup"]["state"], json!("complete"));
+    assert!(!fixture.game.join(".mm_pak_restore.json").exists());
+
+    // 3. re_pak_restore heals remaining zeroed PAK even when an earlier entry in
+    // .mm_pak_restore.json is missing or Steam-modified.
+    let pak_b_path = fixture.game.join("dlc/re_dlc_stm_002.pak");
+    let pak_b_original =
+        synthetic_pak_v4_with_payload(&[hash_filepath("natives/stm/test.tex.34")], b"PAK_B");
+    let offset = PAK_HEADER_SIZE + HASH_OFFSET_V4;
+    let orig_hex: String = pak_b_original[offset..offset + 8]
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    let mut pak_b_zeroed = pak_b_original.clone();
+    pak_b_zeroed[offset..offset + 8].fill(0);
+    put(&pak_b_path, &pak_b_zeroed);
+
+    let manifest = json!({
+        "paks": {
+            "re_chunk_000.pak": {
+                offset.to_string(): orig_hex
+            },
+            "dlc/re_dlc_stm_002.pak": {
+                offset.to_string(): orig_hex
+            }
+        }
+    });
+    fs::write(
+        fixture.game.join(".mm_pak_restore.json"),
+        serde_json::to_vec_pretty(&manifest).unwrap(),
+    )
+    .unwrap();
+
+    let healed = fixture.workspace.re_pak_restore().unwrap();
+    assert_eq!(healed, 1);
+    assert_eq!(read(&pak_b_path), pak_b_original);
+}

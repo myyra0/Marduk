@@ -368,8 +368,7 @@ impl Workspace {
         }
         let plan = self.view_plan(&record, overlay)?;
 
-        #[cfg_attr(not(target_os = "linux"), allow(unused_mut))]
-        let mut manifest = match view::prepare(&plan) {
+        let manifest = match view::prepare(&plan) {
             Ok(manifest) => manifest,
             Err(error) => {
                 // No spawn was attempted; the launch is retryable and the
@@ -389,11 +388,12 @@ impl Workspace {
             self.views.mark_failed(id).map_err(deploy_error)?;
             return Err(error);
         }
-        #[cfg(target_os = "linux")]
+        let mut stored: Vec<marduk_storage::private_views::ManifestEntry> =
+            manifest.iter().map(stored_manifest_entry).collect();
         if let Err(error) = crate::re_engine::apply_binary_patches_to_view(
             &plan.view_root.join("root"),
             &binary_patches,
-            &mut manifest,
+            &mut stored,
         ) {
             let _ = crate::re_engine::restore_binary_patches(
                 &mut self.journal,
@@ -405,8 +405,6 @@ impl Workspace {
             self.views.mark_failed(id).map_err(deploy_error)?;
             return Err(error);
         }
-        let stored: Vec<marduk_storage::private_views::ManifestEntry> =
-            manifest.iter().map(stored_manifest_entry).collect();
         self.views
             .mark_prepared(id, &stored)
             .map_err(deploy_error)?;
