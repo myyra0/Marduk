@@ -226,3 +226,153 @@ fn games_rejects_arguments_instead_of_selecting_or_filtering() {
     let error = support::expect_error(fixture.send("games", json!({"gameKey": "skyrim_se"})));
     expect_code(&error, "InvalidRequest");
 }
+
+#[test]
+fn pinned_definition_cannot_hijack_or_delete_user_catalogue_title() {
+    use marduk_workspace::{Code, DefinitionInput, Purpose, Workspace};
+    use sha2::{Digest, Sha256};
+    use std::fs;
+
+    let directory = tempfile::tempdir().unwrap();
+    let app = directory.path().join("app");
+    let games = app.join("games");
+    fs::create_dir_all(&games).unwrap();
+
+    let pinned_only_install = directory.path().join("PinnedOnly");
+    fs::create_dir_all(pinned_only_install.join("Assets")).unwrap();
+    fs::create_dir_all(pinned_only_install.join("OtherAssets")).unwrap();
+    fs::write(pinned_only_install.join("marker.bin"), b"marker").unwrap();
+
+    let other_install = directory.path().join("OtherPinned");
+    fs::create_dir_all(other_install.join("OtherAssets")).unwrap();
+    fs::write(other_install.join("marker.bin"), b"marker").unwrap();
+
+    let user_install = directory.path().join("Daffy");
+    fs::create_dir_all(user_install.join("bin")).unwrap();
+    fs::write(user_install.join("bin/daffy.exe"), b"").unwrap();
+
+    let pinned_bytes = serde_json::to_vec(&json!({
+        "id": "daffy",
+        "name": "Pinned Daffy",
+        "behaviour": "plain_files",
+        "folder": "PinnedOnly",
+        "markers": [{ "root": "install", "any_of": ["marker.bin"] }],
+        "data": "Assets",
+        "stores": ["manual"],
+    }))
+    .unwrap();
+    let pinned_path = directory.path().join("pinned_daffy.json");
+    fs::write(&pinned_path, &pinned_bytes).unwrap();
+    let pinned_sha: [u8; 32] = Sha256::digest(&pinned_bytes).into();
+
+    let upper_pinned_bytes = serde_json::to_vec(&json!({
+        "id": "DAFFY",
+        "name": "Pinned Upper Daffy",
+        "behaviour": "plain_files",
+        "folder": "PinnedOnly",
+        "markers": [{ "root": "install", "any_of": ["marker.bin"] }],
+        "data": "Assets",
+        "stores": ["manual"],
+    }))
+    .unwrap();
+    let upper_pinned_path = directory.path().join("pinned_upper_daffy.json");
+    fs::write(&upper_pinned_path, &upper_pinned_bytes).unwrap();
+    let upper_pinned_sha: [u8; 32] = Sha256::digest(&upper_pinned_bytes).into();
+
+    let other_bytes = serde_json::to_vec(&json!({
+        "id": "other_pinned",
+        "name": "Other Pinned",
+        "behaviour": "plain_files",
+        "folder": "PinnedOnly",
+        "markers": [{ "root": "install", "any_of": ["marker.bin"] }],
+        "data": "OtherAssets",
+        "stores": ["manual"],
+    }))
+    .unwrap();
+    let other_path = directory.path().join("other_pinned.json");
+    fs::write(&other_path, &other_bytes).unwrap();
+    let other_sha: [u8; 32] = Sha256::digest(&other_bytes).into();
+
+    // First register a pinned definition under "daffy" before any user file exists.
+    let mut workspace = Workspace::open(&app).unwrap();
+    let pinned_id = workspace
+        .setup_with_definition(
+            &pinned_only_install,
+            DefinitionInput::UserLocal(&pinned_path),
+            "daffy",
+            pinned_sha,
+        )
+        .unwrap();
+    drop(workspace);
+
+    // Place a valid user catalogue file under the same key and reopen.
+    fs::write(
+        games.join("daffy.json"),
+        json!({
+            "id": "daffy",
+            "name": "User Daffy",
+            "behaviour": "plain_files",
+            "folder": "Daffy",
+            "exe": "bin/daffy.exe"
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let mut workspace = Workspace::open(&app).unwrap();
+
+    // A new setup_with_definition cannot hijack a user_catalogue key (exact or case-folded).
+    let exact_err = workspace
+        .setup_with_definition(
+            &pinned_only_install,
+            DefinitionInput::UserLocal(&pinned_path),
+            "daffy",
+            pinned_sha,
+        )
+        .unwrap_err();
+    assert_eq!(exact_err.code, Code::TargetCollision);
+
+    let case_err = workspace
+        .setup_with_definition(
+            &pinned_only_install,
+            DefinitionInput::UserLocal(&upper_pinned_path),
+            "DAFFY",
+            upper_pinned_sha,
+        )
+        .unwrap_err();
+    assert_eq!(case_err.code, Code::TargetCollision);
+
+    // Switching the existing pinned installation off "daffy" must NOT delete the user_catalogue entry.
+    let listed = support::ok(&mut workspace, "list_installations", json!({}));
+    let rev = listed
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["id"] == json!(pinned_id.to_string()))
+        .unwrap()["revision"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let review = workspace
+        .preview_definition_change(
+            pinned_id,
+            &rev,
+            DefinitionInput::UserLocal(&other_path),
+            "other_pinned",
+            other_sha,
+        )
+        .unwrap();
+    workspace
+        .apply_definition_change(pinned_id, review.id)
+        .unwrap();
+
+    // Ordinary setup for the user catalogue title "daffy" still succeeds.
+    let selection = workspace
+        .remember_selection_for(Purpose::Installation, Some("daffy"), user_install)
+        .expect("user_catalogue title must remain selectable after pinned definition removal");
+    let setup = support::ok(
+        &mut workspace,
+        "setup",
+        json!({ "selectionId": selection.to_string(), "gameKey": "daffy" }),
+    );
+    assert!(setup["installation"]["id"].is_string());
+}

@@ -3,20 +3,25 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::fs::File;
-use std::io;
-use std::io::Read;
+use std::io::{self, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
+use marduk_archive::{M1_ZIP_LIMITS, admit_archive};
 use marduk_core::deployment::{OperationId, OperationKind, OperationStatus, Phase};
 use marduk_core::ids::{MemberId, ProfileId};
 use marduk_core::import::{
     BeginImport, ImportError, ImportId, ImportMapping, ImportTarget, NamedProfile, PreparedImport,
+    SelectiveMapping,
 };
 use marduk_core::recovery::{
     BackupRef, BackupSlot, Journal, PreparedStep, StepDirection, StepRecord,
 };
 use marduk_core::root_identity::{GameLayout, RootIdentity};
 use marduk_core::targets::RelativePath;
+#[cfg_attr(
+    not(all(test, any(target_os = "linux", windows))),
+    allow(unused_imports)
+)]
 use marduk_games::{DEFAULT_GAME_KEY, DeployCapability, Title, titles};
 use marduk_platform::steam::{SteamInstall, SteamIssue, SteamIssueKind, scan_libraries};
 use marduk_storage::library::{QuarantineReason, ReconcileReport};
@@ -24,8 +29,6 @@ use marduk_storage::operation_journal::SelectedInstallation;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
-#[cfg(test)]
-use super::game;
 use super::selection;
 use super::{
     Availability, Blocker, Code, Direction, ImportApplyArgs, InstallationCandidate,
@@ -654,10 +657,7 @@ impl Workspace {
         // Ordinary setup registers compiled titles and user `<app-data>/games`
         // catalogue titles. A pinned definition carries its own digest and must
         // go through `setup_with_definition`, or a deployment would skip drift checks.
-        let game = titles::title(&game_key)
-            .ok()
-            .or_else(|| self.user_catalogue_game(&game_key))
-            .ok_or_else(|| WireError::new(Code::TargetUnavailable))?;
+        let game = self.selectable_game(&game_key)?;
         let binding =
             marduk_platform::bind_installation(&selection, game.layout()).map_err(root_error)?;
         let (installation, data) = binding.identities();
@@ -1373,6 +1373,21 @@ impl Workspace {
         at_revision: String,
         target: ImportTarget,
     ) -> Result<Prepared, WireError> {
+        self.import_preview_for(selection, profile_id, at_revision, target, None)
+    }
+
+    pub(crate) fn import_preview_for(
+        &mut self,
+        selection: Selection,
+        profile_id: String,
+        at_revision: String,
+        target: ImportTarget,
+        override_behaviour: Option<(
+            &dyn marduk_games::behaviour::GameBehaviour,
+            &marduk_games::behaviour::SocketMeta<'_>,
+            Option<&str>,
+        )>,
+    ) -> Result<Prepared, WireError> {
         let revision = parse_revision(&at_revision)?;
         let profile = ProfileId::new(parse_id(&profile_id)?);
         // The preview binds the profile the client is looking at; an import for
@@ -1398,7 +1413,7 @@ impl Workspace {
         if self.catalog.profile_token(profile).map_err(import_error)? != revision {
             return Err(WireError::new(Code::StalePlan));
         }
-        let input = match selection {
+        let mut input = match selection {
             Selection::CliPath(path) => {
                 File::open(&path).map_err(|error| io_error("open the chosen archive", &error))?
             }
@@ -1414,14 +1429,30 @@ impl Workspace {
             expected_revision: revision,
             target,
         };
-        // The selected title maps the archive: a data-only definition keeps its
+        // The selected title maps the archive: a pinned definition keeps its
         // own data root, and a declared family policy may retarget admitted
         // entries.
-        let (title, data_root) = self.selected_import_layout()?;
-        let prepared = self
-            .catalog
-            .prepare_import_mapped(input, plan, |entries| map_import(entries, title, data_root))
-            .map_err(import_error)?;
+        let owned;
+        let (behaviour, socket, data_root) = match override_behaviour {
+            Some((behaviour, socket, data_root)) => (behaviour, socket, data_root),
+            None => {
+                let (title, data_root) = self.selected_import_layout()?;
+                owned = title.socket_meta();
+                (title.behaviour(), &owned, data_root)
+            }
+        };
+        let prepared = if peek_ignored_import(&mut input, behaviour, socket, data_root) {
+            let sha256 = super::installers::archive_sha(&mut input)?;
+            self.catalog
+                .prepare_import_selected(input, plan, sha256, |entries| {
+                    map_import_selected(entries, behaviour, socket, data_root)
+                })
+        } else {
+            self.catalog.prepare_import_mapped(input, plan, |entries| {
+                map_import(entries, behaviour, socket, data_root)
+            })
+        }
+        .map_err(import_error)?;
         Ok(prepared_dto(prepared))
     }
 
@@ -1457,7 +1488,7 @@ impl Workspace {
             .catalog
             .member_import_digest(profile, member)
             .map_err(import_error)?;
-        let input = match args.selection()? {
+        let mut input = match args.selection()? {
             Selection::CliPath(path) => {
                 File::open(&path).map_err(|error| io_error("open the chosen archive", &error))?
             }
@@ -1474,12 +1505,23 @@ impl Workspace {
             target: ImportTarget::Replace { member },
         };
         let (title, data_root) = self.selected_import_layout()?;
-        let prepared = self
-            .catalog
-            .prepare_reinstall_mapped(input, plan, expected, |entries| {
-                map_import(entries, title, data_root)
-            })
-            .map_err(import_error)?;
+        let socket = title.socket_meta();
+        let prepared = if peek_ignored_import(&mut input, title.behaviour(), &socket, data_root) {
+            let sha256 = super::installers::archive_sha(&mut input)?;
+            if sha256 != expected {
+                return Err(import_error(ImportError::StageChanged));
+            }
+            self.catalog
+                .prepare_import_selected(input, plan, expected, |entries| {
+                    map_import_selected(entries, title.behaviour(), &socket, data_root)
+                })
+        } else {
+            self.catalog
+                .prepare_reinstall_mapped(input, plan, expected, |entries| {
+                    map_import(entries, title.behaviour(), &socket, data_root)
+                })
+        }
+        .map_err(import_error)?;
         Ok(prepared_dto(prepared))
     }
 
@@ -1571,13 +1613,62 @@ fn prepared_dto(prepared: PreparedImport) -> Prepared {
     }
 }
 
-/// The game-owned layout rules, expressed as the adapter-neutral mapping the
-/// staging seam consumes.
-fn map_import(
-    entries: &[RelativePath],
-    title: &Title,
+enum ValidatedImport {
+    All {
+        label: String,
+        targets: Vec<RelativePath>,
+    },
+    Selective(SelectiveMapping),
+}
+
+/// Peek whether a valid plain archive yields any `ImportOutcome::ignored`
+/// entries so `import_preview` can route selective imports through
+/// `prepare_import_selected` while keeping `prepare_import_mapped` for
+/// full-archive imports and error paths. Always rewinds `file` to offset 0.
+fn peek_ignored_import(
+    file: &mut File,
+    behaviour: &dyn marduk_games::behaviour::GameBehaviour,
+    socket: &marduk_games::behaviour::SocketMeta<'_>,
     data_root: Option<&str>,
-) -> Result<ImportMapping, ImportError> {
+) -> bool {
+    if file.seek(SeekFrom::Start(0)).is_err() {
+        return false;
+    }
+    let Ok(admitted) = admit_archive(&mut *file, M1_ZIP_LIMITS) else {
+        let _ = file.seek(SeekFrom::Start(0));
+        return false;
+    };
+    let entries: Vec<RelativePath> = admitted
+        .entries()
+        .iter()
+        .map(|entry| entry.path.clone())
+        .collect();
+    let _ = file.seek(SeekFrom::Start(0));
+    let has_installer = marduk_archive::installers::detect_fomod_marker(&entries)
+        .ok()
+        .flatten()
+        .is_some()
+        || marduk_archive::installers::detect_bain(&entries)
+            .ok()
+            .flatten()
+            .is_some();
+    if has_installer {
+        return false;
+    }
+    behaviour
+        .plan_import(socket, &entries, data_root)
+        .is_ok_and(|outcome| !outcome.ignored.is_empty())
+}
+
+/// Validate a game behaviour's `ImportOutcome` alignment (`files` and
+/// `ignored` partition `0..entries.len()` with zero missing or duplicate
+/// indices) and check post-strip FOMOD and case-folded target collisions.
+fn validate_import(
+    entries: &[RelativePath],
+    behaviour: &dyn marduk_games::behaviour::GameBehaviour,
+    socket: &marduk_games::behaviour::SocketMeta<'_>,
+    data_root: Option<&str>,
+) -> Result<ValidatedImport, ImportError> {
     // A recognized installer format is a separate session route. It never
     // becomes a plain import by falling through the layout mapper.
     if marduk_archive::installers::detect_fomod_marker(entries)
@@ -1590,33 +1681,97 @@ fn map_import(
         return Err(ImportError::UnsupportedInstaller);
     }
     use marduk_games::features::layout::LayoutError;
-    let outcome = title
-        .behaviour()
-        .plan_import(&title.socket_meta(), entries, data_root)
-        .map_err(|error| match error {
-            LayoutError::InvalidPath => ImportError::InvalidPath,
-            LayoutError::UnsupportedInstaller => ImportError::UnsupportedInstaller,
-        })?;
+    let outcome =
+        behaviour
+            .plan_import(socket, entries, data_root)
+            .map_err(|error| match error {
+                LayoutError::InvalidPath => ImportError::InvalidPath,
+                LayoutError::UnsupportedInstaller => ImportError::UnsupportedInstaller,
+            })?;
+
+    let entry_count = entries.len();
+    let mut seen = vec![false; entry_count];
+    let mut ignored = outcome.ignored;
+    ignored.sort_unstable();
+    for &index in &ignored {
+        if index >= entry_count || seen[index] {
+            return Err(ImportError::InvalidPath);
+        }
+        seen[index] = true;
+    }
     let mut files = outcome.files;
+    for file in &files {
+        if file.source >= entry_count || seen[file.source] {
+            return Err(ImportError::InvalidPath);
+        }
+        seen[file.source] = true;
+    }
+    if !seen.into_iter().all(|covered| covered) {
+        return Err(ImportError::InvalidPath);
+    }
+
     files.sort_by_key(|file| file.source);
-    let targets: Vec<RelativePath> = files.into_iter().map(|file| file.target).collect();
-    if marduk_archive::installers::detect_fomod_marker(&targets)
+    let kept_targets: Vec<RelativePath> = files.iter().map(|file| file.target.clone()).collect();
+    if marduk_archive::installers::detect_fomod_marker(&kept_targets)
         .map_err(|_| ImportError::UnsupportedInstaller)?
         .is_some()
     {
         return Err(ImportError::UnsupportedInstaller);
     }
     marduk_core::targets::portable_name_conflict(
-        targets
+        kept_targets
             .iter()
             .enumerate()
             .map(|(index, target)| (index, target.as_str(), false)),
     )
     .map_err(|_| ImportError::InvalidPath)?;
-    Ok(ImportMapping {
-        label: outcome.mapping.as_str().to_owned(),
-        targets,
-    })
+
+    let label = outcome.mapping.as_str().to_owned();
+    if ignored.is_empty() {
+        Ok(ValidatedImport::All {
+            label,
+            targets: kept_targets,
+        })
+    } else {
+        let mut targets_by_entry = vec![Vec::new(); entry_count];
+        for file in files {
+            targets_by_entry[file.source] = vec![file.target];
+        }
+        Ok(ValidatedImport::Selective(SelectiveMapping {
+            label,
+            targets_by_entry,
+        }))
+    }
+}
+
+/// The game-owned layout rules, expressed as the adapter-neutral mapping the
+/// staging seam consumes when no entries are ignored.
+fn map_import(
+    entries: &[RelativePath],
+    behaviour: &dyn marduk_games::behaviour::GameBehaviour,
+    socket: &marduk_games::behaviour::SocketMeta<'_>,
+    data_root: Option<&str>,
+) -> Result<ImportMapping, ImportError> {
+    match validate_import(entries, behaviour, socket, data_root)? {
+        ValidatedImport::All { label, targets } => Ok(ImportMapping { label, targets }),
+        ValidatedImport::Selective(_) => Err(ImportError::StalePlan),
+    }
+}
+
+/// Selective layout mapping used when `ImportOutcome::ignored` drops entries.
+fn map_import_selected(
+    entries: &[RelativePath],
+    behaviour: &dyn marduk_games::behaviour::GameBehaviour,
+    socket: &marduk_games::behaviour::SocketMeta<'_>,
+    data_root: Option<&str>,
+) -> Result<SelectiveMapping, ImportError> {
+    match validate_import(entries, behaviour, socket, data_root)? {
+        ValidatedImport::All { label, targets } => Ok(SelectiveMapping {
+            label,
+            targets_by_entry: targets.into_iter().map(|target| vec![target]).collect(),
+        }),
+        ValidatedImport::Selective(mapping) => Ok(mapping),
+    }
 }
 
 pub(crate) fn reconciliation(report: ReconcileReport) -> Reconciliation {

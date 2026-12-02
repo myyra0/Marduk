@@ -1,12 +1,35 @@
 //! Select optional routes from the capability that owns each action.
 
+use std::path::Path;
+
+use marduk_core::import::ImportTarget;
 use marduk_games::{
     ArchiveCapability, InstallerKind, PluginCapability, SaveCapability, ToolKind,
     behaviour::{BehaviourBlocker, BehaviourDeployPlan, GameBehaviour, SocketMeta},
     features::bethesda::ArchiveFormat,
 };
 
-use crate::{Code, WireError};
+use crate::{Code, Prepared, Selection, WireError, Workspace};
+
+#[allow(clippy::too_many_arguments)]
+pub fn import_preview_with_behaviour(
+    workspace: &mut Workspace,
+    archive: &Path,
+    profile_id: String,
+    at_revision: String,
+    target: ImportTarget,
+    behaviour: &dyn GameBehaviour,
+    socket: &SocketMeta<'_>,
+    data_root: Option<&str>,
+) -> Result<Prepared, WireError> {
+    workspace.import_preview_for(
+        Selection::CliPath(archive.to_path_buf()),
+        profile_id,
+        at_revision,
+        target,
+        Some((behaviour, socket, data_root)),
+    )
+}
 
 pub fn plan_deploy(
     behaviour: &dyn GameBehaviour,

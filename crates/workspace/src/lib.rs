@@ -9,7 +9,7 @@
 //! reachable because a crash can leave recorded pending work that must be
 //! reconciled.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
@@ -370,9 +370,9 @@ pub fn app_data_root() -> Result<PathBuf, WireError> {
 }
 
 impl Workspace {
-    /// Resolve a recorded game key against compiled titles and the user or
-    /// pinned socket titles this catalog holds. A non-builtin key never resolves
-    /// through a built-in title with a similar name.
+    /// Resolve a recorded game key against compiled titles, pinned definitions
+    /// and user `<app-data>/games/*.json` titles. A non-builtin key never
+    /// resolves through a built-in title with a similar name.
     pub(crate) fn game(&self, key: &str) -> Result<&'static Title, WireError> {
         if let Ok(title) = titles::title(key) {
             return Ok(title);
@@ -380,6 +380,7 @@ impl Workspace {
         self.definitions
             .get(key)
             .copied()
+            .or_else(|| self.user_catalogue.get(key).copied())
             .ok_or_else(|| WireError::new(Code::TargetUnavailable))
     }
 
@@ -395,10 +396,7 @@ impl Workspace {
     }
 
     pub(crate) fn user_catalogue_game(&self, key: &str) -> Option<&'static Title> {
-        self.user_catalogue
-            .contains(key)
-            .then(|| self.definitions.get(key).copied())
-            .flatten()
+        self.user_catalogue.get(key).copied()
     }
 }
 
@@ -511,10 +509,10 @@ pub struct Workspace {
     wizard_recovery_error: Option<WireError>,
     /// The one current installation reconfiguration review, if any.
     reconfigure_plan: Option<installations::ReconfigurePlan>,
-    /// User catalogue and pinned titles this catalog holds, keyed by game key.
+    /// Pinned installation definitions this catalog holds, keyed by game key.
     definitions: BTreeMap<String, &'static Title>,
-    /// Keys loaded from `<app-data>/games/*.json` at open.
-    user_catalogue: BTreeSet<String>,
+    /// Valid user socket titles loaded from `<app-data>/games/*.json` at open.
+    user_catalogue: BTreeMap<String, &'static Title>,
     /// The one current selected-definition review, if any.
     definition_plan: Option<selected_definitions::DefinitionReviewPlan>,
     /// Monotonic review id for selected-definition changes.
@@ -552,12 +550,11 @@ impl Workspace {
             .iter()
             .map(|issue| catalogue_issue(issue))
             .collect();
-        let mut definitions = BTreeMap::new();
-        let mut user_catalogue = BTreeSet::new();
+        let definitions = BTreeMap::new();
+        let mut user_catalogue = BTreeMap::new();
         for &title in loaded_user_catalogue.titles() {
             if titles::title(title.key()).is_err() {
-                definitions.insert(title.key().to_owned(), title);
-                user_catalogue.insert(title.key().to_owned());
+                user_catalogue.insert(title.key().to_owned(), title);
             }
         }
         let mut catalog = Catalog::open(&app_data).map_err(import_error)?;
@@ -600,7 +597,7 @@ impl Workspace {
             save_recovery_error: None,
             support: diagnostics::SupportState::default(),
         };
-        // Rebuild the admitted view of every recorded data-only definition
+        // Rebuild the admitted view of every recorded pinned definition
         // before any command is served. The stored document is the last
         // known-good route; the source is revalidated separately.
         workspace.load_definitions()?;

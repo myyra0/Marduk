@@ -1025,10 +1025,11 @@ pub fn overlay_target(plan: &ViewPlan, overlay: &OverlayFile) -> Result<PathBuf,
     join_relative(&base, &overlay.relative)
 }
 
-/// Lowercase path key for a winner target below the data root. Windows compares
-/// names case-insensitively, so exclusion uses the same spelling rule.
-fn target_key(data_name: &str, relative: &str) -> Vec<u8> {
-    let mut key = data_name.as_bytes().to_vec();
+/// Lowercase path key for a winner target below the given root prefix.
+/// Windows compares names case-insensitively, so exclusion uses the same
+/// spelling rule.
+fn target_key(prefix: &str, relative: &str) -> Vec<u8> {
+    let mut key = prefix.as_bytes().to_vec();
     if !key.is_empty() {
         key.push(b'/');
     }

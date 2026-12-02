@@ -9,13 +9,13 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use marduk_core::targets::RelativePath;
+use marduk_core::{import::ImportTarget, targets::RelativePath};
 use marduk_games::{
     behaviour::{
         BehaviourBlocker, BehaviourCapabilities, BehaviourDeployPlan, GameBehaviour, ImportOutcome,
         SocketMeta,
     },
-    features::layout::LayoutError,
+    features::layout::{LayoutError, LayoutMapping, MappedFile},
     titles::title,
 };
 use marduk_workspace::{Code, Workspace, optional_actions};
@@ -351,5 +351,268 @@ fn deploy_preview_surfaces_behaviour_warnings_without_mutating_disk() {
         let error = optional_actions::plan_deploy(&blocked_plug, &socket).unwrap_err();
         assert_eq!(error.code, expected_code);
         assert_eq!(error.message.as_deref(), Some(expected_msg));
+    }
+}
+
+#[test]
+fn ignored_entries_are_dropped_without_shifting_kept_bytes_or_targets() {
+    struct IgnoredPlug {
+        outcome_kind: IgnoredCase,
+    }
+
+    #[derive(Clone, Copy)]
+    enum IgnoredCase {
+        DropJunk,
+        DuplicateIgnored,
+        OverlapIgnoredAndKept,
+        MissingIndex,
+        OutOfBoundsIgnored,
+        PostStripFomod,
+        KeptCaseCollision,
+    }
+
+    impl GameBehaviour for IgnoredPlug {
+        fn tag(&self) -> &'static str {
+            "ignored_plug"
+        }
+
+        fn capabilities(
+            &self,
+            socket: &SocketMeta<'_>,
+            interner: &mut dyn FnMut(&str) -> &'static str,
+        ) -> BehaviourCapabilities {
+            title(SKYRIM_SE_ID)
+                .unwrap()
+                .behaviour()
+                .capabilities(socket, interner)
+        }
+
+        fn plan_import(
+            &self,
+            _socket: &SocketMeta<'_>,
+            entries: &[RelativePath],
+            _data_root_override: Option<&str>,
+        ) -> Result<ImportOutcome, LayoutError> {
+            let rel = |s: &str| RelativePath::parse(s).unwrap();
+            match self.outcome_kind {
+                IgnoredCase::DropJunk => {
+                    assert_eq!(entries.len(), 4);
+                    Ok(ImportOutcome {
+                        mapping: LayoutMapping::WrapperData,
+                        // Deliberately unsorted kept and ignored indices.
+                        files: vec![
+                            MappedFile {
+                                source: 3,
+                                target: rel("meshes/second.nif"),
+                            },
+                            MappedFile {
+                                source: 1,
+                                target: rel("textures/first.dds"),
+                            },
+                        ],
+                        ignored: vec![2, 0],
+                    })
+                }
+                IgnoredCase::DuplicateIgnored => Ok(ImportOutcome {
+                    mapping: LayoutMapping::None,
+                    files: vec![MappedFile {
+                        source: 1,
+                        target: rel("textures/first.dds"),
+                    }],
+                    ignored: vec![0, 0],
+                }),
+                IgnoredCase::OverlapIgnoredAndKept => Ok(ImportOutcome {
+                    mapping: LayoutMapping::None,
+                    files: vec![
+                        MappedFile {
+                            source: 0,
+                            target: rel("junk.txt"),
+                        },
+                        MappedFile {
+                            source: 1,
+                            target: rel("textures/first.dds"),
+                        },
+                    ],
+                    ignored: vec![0],
+                }),
+                IgnoredCase::MissingIndex => Ok(ImportOutcome {
+                    mapping: LayoutMapping::None,
+                    files: vec![MappedFile {
+                        source: 1,
+                        target: rel("textures/first.dds"),
+                    }],
+                    ignored: vec![0],
+                }),
+                IgnoredCase::OutOfBoundsIgnored => Ok(ImportOutcome {
+                    mapping: LayoutMapping::None,
+                    files: vec![MappedFile {
+                        source: 1,
+                        target: rel("textures/first.dds"),
+                    }],
+                    ignored: vec![0, 99],
+                }),
+                IgnoredCase::PostStripFomod => Ok(ImportOutcome {
+                    mapping: LayoutMapping::WrapperData,
+                    files: vec![MappedFile {
+                        source: 1,
+                        target: rel("fomod/ModuleConfig.xml"),
+                    }],
+                    ignored: vec![0],
+                }),
+                IgnoredCase::KeptCaseCollision => Ok(ImportOutcome {
+                    mapping: LayoutMapping::WrapperData,
+                    files: vec![
+                        MappedFile {
+                            source: 1,
+                            target: rel("textures/Keep.dds"),
+                        },
+                        MappedFile {
+                            source: 2,
+                            target: rel("textures/keep.DDS"),
+                        },
+                    ],
+                    ignored: vec![0],
+                }),
+            }
+        }
+    }
+
+    let mut fixture = SteamFixture::new(SKYRIM_SE_ID, SKYRIM_SE_STEAM, SKYRIM_SE_EXE, &["Data"]);
+    let profile = fixture.setup["profile"].clone();
+    let profile_id = profile["id"].as_str().unwrap().to_owned();
+    let revision = profile["revision"].as_str().unwrap().to_owned();
+    let socket = title(SKYRIM_SE_ID).unwrap().socket_meta();
+
+    let archive = fixture.archive(
+        "with-ignored.zip",
+        &[
+            ("junk/skip0.txt", b"skip-zero"),
+            ("Wrapper/Data/textures/first.dds", b"first-bytes"),
+            ("junk/skip2.txt", b"skip-two"),
+            ("Wrapper/Data/meshes/second.nif", b"second-bytes"),
+        ],
+    );
+
+    let prepared = optional_actions::import_preview_with_behaviour(
+        &mut fixture.workspace,
+        &archive,
+        profile_id.clone(),
+        revision.clone(),
+        ImportTarget::Append {
+            display_name: "KeptOnly".to_owned(),
+        },
+        &IgnoredPlug {
+            outcome_kind: IgnoredCase::DropJunk,
+        },
+        &socket,
+        None,
+    )
+    .expect("valid ImportOutcome with ignored indices must prepare");
+
+    assert_eq!(prepared.mapping, "wrapper_data");
+    assert_eq!(
+        prepared
+            .files
+            .iter()
+            .map(|f| f.path.as_str())
+            .collect::<Vec<_>>(),
+        ["textures/first.dds", "meshes/second.nif"]
+    );
+
+    let applied = ok(
+        &mut fixture.workspace,
+        "import_apply",
+        json!({ "importId": prepared.id }),
+    );
+    let mod_id = applied["members"][0]["modId"].as_str().unwrap();
+    let mod_root = fixture.app.join("mods").join(mod_id);
+    assert_eq!(
+        tree_snapshot(&mod_root),
+        BTreeMap::from([
+            (PathBuf::from("textures/first.dds"), b"first-bytes".to_vec()),
+            (PathBuf::from("meshes/second.nif"), b"second-bytes".to_vec()),
+        ])
+    );
+
+    let post_rev = applied["revision"].as_str().unwrap().to_owned();
+    let fomod_archive = fixture.archive(
+        "ignored-plus-fomod.zip",
+        &[
+            ("junk/readme.txt", b"readme"),
+            ("Wrapper/Data/fomod/ModuleConfig.xml", b"<config/>"),
+        ],
+    );
+    let err = optional_actions::import_preview_with_behaviour(
+        &mut fixture.workspace,
+        &fomod_archive,
+        profile_id.clone(),
+        post_rev.clone(),
+        ImportTarget::Append {
+            display_name: "FomodAfterStrip".to_owned(),
+        },
+        &IgnoredPlug {
+            outcome_kind: IgnoredCase::PostStripFomod,
+        },
+        &socket,
+        None,
+    )
+    .unwrap_err();
+    assert_eq!(err.code, Code::UnsupportedInstaller);
+
+    let collision_archive = fixture.archive(
+        "ignored-plus-collision.zip",
+        &[
+            ("junk/readme.txt", b"readme"),
+            ("Wrapper/Data/textures/Keep.dds", b"one"),
+            ("Other/textures/keep.DDS", b"two"),
+        ],
+    );
+    let err = optional_actions::import_preview_with_behaviour(
+        &mut fixture.workspace,
+        &collision_archive,
+        profile_id.clone(),
+        post_rev.clone(),
+        ImportTarget::Append {
+            display_name: "CaseCollision".to_owned(),
+        },
+        &IgnoredPlug {
+            outcome_kind: IgnoredCase::KeptCaseCollision,
+        },
+        &socket,
+        None,
+    )
+    .unwrap_err();
+    assert_eq!(err.code, Code::InvalidPath);
+
+    let three_entry_archive = fixture.archive(
+        "three-entries.zip",
+        &[
+            ("junk/readme.txt", b"readme"),
+            ("Wrapper/Data/textures/first.dds", b"one"),
+            ("Wrapper/Data/meshes/extra.nif", b"extra"),
+        ],
+    );
+    for bad_case in [
+        IgnoredCase::DuplicateIgnored,
+        IgnoredCase::OverlapIgnoredAndKept,
+        IgnoredCase::MissingIndex,
+        IgnoredCase::OutOfBoundsIgnored,
+    ] {
+        let err = optional_actions::import_preview_with_behaviour(
+            &mut fixture.workspace,
+            &three_entry_archive,
+            profile_id.clone(),
+            post_rev.clone(),
+            ImportTarget::Append {
+                display_name: "BadAlignment".to_owned(),
+            },
+            &IgnoredPlug {
+                outcome_kind: bad_case,
+            },
+            &socket,
+            None,
+        )
+        .unwrap_err();
+        assert_eq!(err.code, Code::InvalidPath);
     }
 }

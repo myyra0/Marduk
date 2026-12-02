@@ -2,7 +2,7 @@
 
 **Date:** 2026-12-02
 
-**Status:** Accepted. Supersedes the import-policy form and roster decisions in
+**Status:** Superseded by [ADR 0021](0021-game-behaviour-socket-and-plug.md). Previously accepted, superseding the import-policy form and roster decisions in
 [ADR 0019](0019-reframework-lua-import-policy.md); ADR 0019's recorded RE evidence remains valid at its commit.
 The [program plan](../superpowers/plans/2026-12-01-family-policy-program.md) owns the sequence and
 [the results](../research/catalogue-import-layout-results.md) record what was run.

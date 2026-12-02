@@ -149,7 +149,7 @@ impl Workspace {
     /// Admit the exact selected definition and register its installation.
     ///
     /// Every refusal happens before a row is written. The installation takes
-    /// the definition's own layout and marker, so a missing data-only marker
+    /// the definition's own layout and marker, so a missing pinned marker
     /// cannot fall back to a compiled title with a similar name.
     pub fn setup_with_definition(
         &mut self,
@@ -353,7 +353,7 @@ impl Workspace {
         Ok(())
     }
 
-    /// Rebuild the admitted data-only view from the stored documents. This is
+    /// Rebuild the admitted definition view from the stored documents. This is
     /// the last known-good route and is independent of a live source.
     pub(crate) fn load_definitions(&mut self) -> Result<(), WireError> {
         let records = self.journal.definitions().map_err(deploy_error)?;
@@ -381,7 +381,7 @@ impl Workspace {
 
     /// The selected title and any declared data-root override, for mapping a
     /// new archive. An unknown selected key refuses instead of becoming the
-    /// default title. A recorded data-only definition keeps its own key and
+    /// default title. A recorded pinned definition keeps its own key and
     /// named child root.
     pub(crate) fn selected_import_layout(
         &mut self,
@@ -512,7 +512,8 @@ impl Workspace {
 
     /// A key may be reused only by the installation that already owns it or by
     /// an installation selecting the identical pin. A different source, even at
-    /// an equal digest, is a collision.
+    /// an equal digest, or any collision with `<app-data>/games/*.json`, is a
+    /// collision.
     fn require_definition_key_free(
         &mut self,
         key: &str,
@@ -520,6 +521,13 @@ impl Workspace {
         sha256: [u8; 32],
         existing_installation: Option<u64>,
     ) -> Result<(), WireError> {
+        if self
+            .user_catalogue
+            .keys()
+            .any(|existing| existing.eq_ignore_ascii_case(key))
+        {
+            return Err(WireError::new(Code::TargetCollision));
+        }
         for record in self.journal.definitions().map_err(deploy_error)? {
             if record.key != key || Some(record.installation_id) == existing_installation {
                 continue;

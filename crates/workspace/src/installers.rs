@@ -624,7 +624,7 @@ fn capture_entries(
     })
 }
 
-fn archive_sha(file: &mut File) -> Result<[u8; 32], WireError> {
+pub(crate) fn archive_sha(file: &mut File) -> Result<[u8; 32], WireError> {
     file.seek(SeekFrom::Start(0))
         .map_err(|error| crate::io_error("read the chosen archive", &error))?;
     let mut hasher = Sha256::new();

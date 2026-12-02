@@ -145,7 +145,7 @@ impl UserCatalogue {
 }
 
 /// Read `<app-data>/games` without creating it. Individual refusals are reported
-/// without dropping other files. The resulting descriptors are catalogue metadata.
+/// without dropping other files. The resulting descriptors bind user socket titles.
 pub fn load_user_catalogue(app_data: &Path) -> UserCatalogue {
     let mut result = UserCatalogue::default();
     let entries = match fs::read_dir(app_data.join("games")) {
