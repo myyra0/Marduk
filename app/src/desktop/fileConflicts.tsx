@@ -70,6 +70,8 @@ export function targetRoleLabel(target: FileTarget): string {
       return 'Plugin settings';
     case 'game_ini':
       return 'Game INI';
+    case 'user_data':
+      return 'User data';
   }
 }
 
