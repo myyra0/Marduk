@@ -495,4 +495,14 @@ fn a_second_installation_cannot_bind_the_same_native_user_data_root() {
     let refusal = err(&mut f.workspace, "deploy_preview", args);
     expect_code(&refusal, "Busy");
     assert!(!user.join("Mods/Second.pak").exists());
+
+    // The refusal is scoped to the second installation; the recorded first
+    // installation still reopens and restores its own deployment.
+    let restored = ok(
+        &mut f.workspace,
+        "restore",
+        json!({"installationId": f.game_id}),
+    );
+    assert_eq!(restored["operation"]["phase"], "completed");
+    assert!(!user.join("Mods/Override.pak").exists());
 }
