@@ -96,6 +96,17 @@ impl Workspace {
         }
         let binding =
             marduk_platform::open_user_data(&path).map_err(|_| user_root_unavailable())?;
+        if self
+            .journal
+            .user_data_owner_other_than(selected.id, &path, binding.identities().0)
+            .map_err(deploy_error)?
+            .is_some()
+        {
+            return Err(refusal(
+                Code::Busy,
+                "BG3 user-data directory is already bound by another installation",
+            ));
+        }
         self.journal
             .bind_user_data(selected, runtime, &path, binding.identities().0)
             .map_err(deploy_error)?;

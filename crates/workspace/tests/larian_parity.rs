@@ -10,7 +10,7 @@ mod zip_fixture;
 
 use std::fs;
 
-use proton_fixture::{SteamFixture, put};
+use proton_fixture::{SteamFixture, put, script};
 use serde_json::{Value, json};
 use support::{err, expect_code, ok, read};
 use zip_fixture::{ClassicZip, Record};
@@ -428,4 +428,71 @@ fn restore_retains_the_game_rewritten_profile_and_restores_the_original() {
                     })
             })
     );
+}
+
+#[test]
+fn a_second_installation_cannot_bind_the_same_native_user_data_root() {
+    const CHILD: &str = "MARDUK_BG3_SHARED_USER_TEST";
+    let Some(xdg) = std::env::var_os(CHILD) else {
+        let temp = tempfile::tempdir().unwrap();
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "a_second_installation_cannot_bind_the_same_native_user_data_root",
+            ])
+            .env(CHILD, temp.path())
+            .env("XDG_DATA_HOME", temp.path())
+            .status()
+            .unwrap();
+        assert!(status.success());
+        return;
+    };
+    let user = std::path::Path::new(&xdg).join("Larian Studios/Baldur's Gate 3");
+    fs::create_dir_all(&user).unwrap();
+    let mut f = SteamFixture::new(
+        "baldursgate3",
+        1086940,
+        "Baldur's Gate 3",
+        "bin/bg3",
+        false,
+        None,
+    );
+    script(&f.game.join("bin/bg3"), "exit 0");
+    let package = pak("Public/GustavX/asset.lsf", b"first override");
+    import(&mut f, "first", &[("Override.pak", &package)]);
+    let args = deploy_args(&mut f);
+    let plan = ok(&mut f.workspace, "deploy_preview", args);
+    ok(
+        &mut f.workspace,
+        "deploy_apply",
+        json!({"planId": plan["id"]}),
+    );
+
+    let client = f.temp.path().join("Steam2");
+    let game = client.join("steamapps/common/Baldur's Gate 3");
+    script(&game.join("bin/bg3"), "exit 0");
+    put(
+        &client.join("steamapps/appmanifest_1086940.acf"),
+        br#""AppState" { "appid" "1086940" "installdir" "Baldur's Gate 3" }"#,
+    );
+    let scan = f
+        .workspace
+        .proof()
+        .scan_installations_for("baldursgate3", std::slice::from_ref(&client))
+        .unwrap();
+    assert!(scan.issues.is_empty(), "{:?}", scan.issues);
+    let [candidate] = scan.candidates.as_slice() else {
+        panic!("{scan:?}")
+    };
+    ok(
+        &mut f.workspace,
+        "setup",
+        json!({"selectionId": candidate.selection_id}),
+    );
+    let package = pak("Public/GustavX/other.lsf", b"second override");
+    import(&mut f, "second", &[("Second.pak", &package)]);
+    let args = deploy_args(&mut f);
+    let refusal = err(&mut f.workspace, "deploy_preview", args);
+    expect_code(&refusal, "Busy");
+    assert!(!user.join("Mods/Second.pak").exists());
 }

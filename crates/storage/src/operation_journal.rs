@@ -276,6 +276,33 @@ impl OperationJournal {
         .transpose()
     }
 
+    /// Another installation already binding the same verified user-data
+    /// directory or identity. Two physical owners would publish into one
+    /// profile and restore each other's files.
+    pub fn user_data_owner_other_than(
+        &self,
+        installation: u64,
+        path: &Path,
+        identity: &RootIdentity,
+    ) -> Result<Option<u64>, DeployError> {
+        let row: Option<i64> = self
+            .connection
+            .query_row(
+                "SELECT installation_id FROM installation_user_data
+                 WHERE installation_id != ?1 AND (location = ?2 OR identity = ?3)
+                 LIMIT 1",
+                params![
+                    sql_id(installation)?,
+                    encode_locator(path),
+                    encode_root(identity)
+                ],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|_| DeployError::Io)?;
+        row.map(positive).transpose()
+    }
+
     pub fn bind_user_data(
         &mut self,
         selected: &SelectedInstallation,
