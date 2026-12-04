@@ -39,6 +39,7 @@ A static check (filesystem type, target OS, compile success) is never sufficient
 
 - Goal: functional parity with legacy. Nothing else is required.
 - No compatibility with legacy installs, configs, data, internal APIs or plugin code.
+- Marduk has never been deployed or released publicly. Do not add backward compatibility, migrations or fallback paths solely for data, configurations or schemas from earlier development builds unless explicitly requested. Transaction recovery for work started by the current build still applies.
 - Preserve useful behavior, not internal mechanisms. Prefer simpler designs when they meet the same requirements. Explain consequential differences; ask before dropping a retained behavior, narrowing supported configurations, or weakening a safety guarantee.
 - Put small, safe improvements in the owning execution packet with an acceptance check. Optional tangents go to
   `docs/backlog-improvements.md`; blocked existing capabilities go to `docs/backlog-deferred.md` and still count toward parity.
