@@ -1307,6 +1307,7 @@ pub(crate) fn plan_deploy_bethesda(
                 target_path: final_path,
                 source_package: file.source_package.to_owned(),
                 source_relative: file.source_relative.clone(),
+                source_sha256: <sha2::Sha256 as sha2::Digest>::digest(bytes).into(),
                 bytes: updated,
             });
         }

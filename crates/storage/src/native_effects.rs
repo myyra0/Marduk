@@ -39,6 +39,7 @@ use marduk_core::targets::{RelativePath, RootRole, TargetFile};
 use marduk_platform::effects;
 use marduk_platform::{GateError, InstallationBinding, WriterGate, WriterGuard};
 use rusqlite::{Connection, OpenFlags};
+use sha2::{Digest, Sha256};
 
 /// A test seam for observing the order of private durability work relative to
 /// public effects. Recording is off unless a test asks for it.
@@ -116,6 +117,12 @@ impl Proof<'_> {
     }
 }
 
+pub struct TransformedSource {
+    pub original: RelativePath,
+    pub original_sha256: [u8; 32],
+    pub artifact: PathBuf,
+}
+
 /// Live native effect session for one deployment or recovery call.
 pub struct NativeEffects {
     root_handle: File,
@@ -140,7 +147,7 @@ pub struct NativeEffects {
     /// the caller supplied. Directory fsyncs stop here.
     resolved_root: PathBuf,
     library: PathBuf,
-    transformed_sources: Option<BTreeMap<(ModId, String), PathBuf>>,
+    transformed_sources: Option<BTreeMap<(ModId, String), TransformedSource>>,
     transforms_dir: Option<PathBuf>,
     root_gate: WriterGate,
     library_gate: WriterGate,
@@ -446,8 +453,49 @@ impl NativeEffects {
         self.transforms_dir = Some(dir);
     }
 
-    pub fn set_transformed_sources(&mut self, sources: BTreeMap<(ModId, String), PathBuf>) {
+    pub fn set_transformed_sources(
+        &mut self,
+        sources: BTreeMap<(ModId, String), TransformedSource>,
+    ) {
         self.transformed_sources = Some(sources);
+    }
+
+    pub fn has_transformed_source(&self, mod_id: ModId, path: &RelativePath) -> bool {
+        self.transformed_sources.as_ref().is_some_and(|sources| {
+            sources.contains_key(&(mod_id, path.as_str().to_ascii_lowercase()))
+        })
+    }
+
+    pub fn seal_transform_inputs(
+        &self,
+        inventory: Option<[u8; 32]>,
+    ) -> Result<Option<[u8; 32]>, DeployError> {
+        let Some(sources) = self
+            .transformed_sources
+            .as_ref()
+            .filter(|sources| !sources.is_empty())
+        else {
+            return Ok(inventory);
+        };
+        let mut seal = Sha256::new();
+        seal.update(b"marduk-transform-inputs-v1");
+        seal.update(inventory.ok_or(DeployError::StalePlan)?);
+        for ((mod_id, _), source) in sources {
+            let path = self.library_source_path(*mod_id, &source.original)?;
+            let live = self.source_fingerprint(&path)?;
+            if live.sha256 != source.original_sha256 {
+                return Err(DeployError::StalePlan);
+            }
+            seal.update(mod_id.get().to_le_bytes());
+            seal.update((source.original.as_str().len() as u64).to_le_bytes());
+            seal.update(source.original.as_str().as_bytes());
+            seal.update(crate::operation_journal::encode_root(
+                &RootIdentity::from_adapter_evidence(live.identity),
+            ));
+            seal.update(live.len.to_le_bytes());
+            seal.update(live.sha256);
+        }
+        Ok(Some(seal.finalize().into()))
     }
 
     pub fn set_user_data(&mut self, binding: InstallationBinding) {
@@ -792,31 +840,50 @@ impl NativeEffects {
     }
 
     fn source_path(&self, mod_id: ModId, relative: &RelativePath) -> Result<PathBuf, DeployError> {
-        let mod_segment = mod_id.get().to_string();
-        if let Some(sources) = &self.transformed_sources {
-            if let Some(path) = sources.get(&(mod_id, relative.as_str().to_ascii_lowercase())) {
-                return Ok(path.clone());
-            }
+        if let Some(sources) = &self.transformed_sources
+            && let Some(source) = sources.get(&(mod_id, relative.as_str().to_ascii_lowercase()))
+        {
+            return Ok(source.artifact.clone());
         }
+        match self.library_source_path(mod_id, relative) {
+            Err(DeployError::StalePlan) if self.transformed_sources.is_none() => self
+                .transforms_dir
+                .as_ref()
+                .and_then(|transforms| {
+                    let base = transforms.join(mod_id.get().to_string());
+                    effects::resolve_existing_spelling(&base, relative.as_str()).ok()
+                })
+                .ok_or(DeployError::StalePlan),
+            result => result,
+        }
+    }
+
+    fn library_source_path(
+        &self,
+        mod_id: ModId,
+        relative: &RelativePath,
+    ) -> Result<PathBuf, DeployError> {
+        let mod_segment = mod_id.get().to_string();
         let base = self.library.join("mods").join(&mod_segment);
         match effects::resolve_existing_spelling(&base, relative.as_str()) {
             Ok(path) => Ok(path),
             Err(RootError::AmbiguousName) => Err(DeployError::InvalidPath),
-            Err(err) => {
-                if self.transformed_sources.is_none()
-                    && let Some(transforms) = &self.transforms_dir
-                {
-                    let transformed_base = transforms.join(&mod_segment);
-                    if let Ok(path) =
-                        effects::resolve_existing_spelling(&transformed_base, relative.as_str())
-                    {
-                        return Ok(path);
-                    }
-                }
-                let _ = err;
-                Err(DeployError::StalePlan)
-            }
+            Err(_) => Err(DeployError::StalePlan),
         }
+    }
+
+    fn source_fingerprint(&self, path: &Path) -> Result<Fingerprint, DeployError> {
+        if self.hardlink() {
+            effects::fingerprint_linked_path(path)
+        } else {
+            effects::fingerprint_path(path)
+        }
+        .map_err(|error| match error {
+            RootError::TargetUnavailable => DeployError::StalePlan,
+            RootError::UnsupportedTarget(_) => DeployError::UnsupportedTarget,
+            RootError::Io => DeployError::Io,
+            _ => DeployError::InvalidPath,
+        })
     }
 
     fn resolved(
@@ -3055,7 +3122,7 @@ impl DeploymentInputs for NativeEffects {
         let (_, inputs) =
             crate::library::live_inputs(&self.library, &self.root_handle, &connection, profile)
                 .map_err(|_| DeployError::StalePlan)?;
-        Ok(inputs.inventory)
+        self.seal_transform_inputs(inputs.inventory)
     }
 
     fn source(&mut self, mod_id: ModId, path: &RelativePath) -> Result<SourceRef, DeployError> {
@@ -3067,17 +3134,7 @@ impl DeploymentInputs for NativeEffects {
         // per deployed target (and possibly a retained link). The generic
         // single-link fingerprint would refuse a valid library after the first
         // target; the linked variant still checks ownership, bytes and shape.
-        let live = if self.hardlink() {
-            effects::fingerprint_linked_path(&source_path)
-        } else {
-            effects::fingerprint_path(&source_path)
-        }
-        .map_err(|error| match error {
-            RootError::TargetUnavailable => DeployError::StalePlan,
-            RootError::UnsupportedTarget(_) => DeployError::UnsupportedTarget,
-            RootError::Io => DeployError::Io,
-            _ => DeployError::InvalidPath,
-        })?;
+        let live = self.source_fingerprint(&source_path)?;
         Ok(SourceRef {
             mod_id,
             path: path.clone(),

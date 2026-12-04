@@ -83,6 +83,24 @@ pub fn remap_rt_path(path: &str) -> Option<(String, bool)> {
     (path_changed || ext_changed).then_some((remapped, ext_changed))
 }
 
+pub fn uses_rt_paths(title: &str, appmanifest: Option<&[u8]>) -> bool {
+    RT_REMAP_TITLES.contains(&title) && !appmanifest.is_some_and(detect_non_rt_branch)
+}
+
+pub fn loose_route(path: &RelativePath, rt_paths: bool) -> Option<(RootRole, RelativePath)> {
+    if same_ascii(path.as_str(), "dinput8.dll") {
+        return Some((
+            RootRole::GameRoot,
+            RelativePath::parse("dinput8.dll").expect("valid constant path"),
+        ));
+    }
+    let (remapped, _) = rt_paths.then(|| remap_rt_path(path.as_str())).flatten()?;
+    Some((
+        RootRole::Data,
+        RelativePath::parse(&remapped).expect("remap preserves valid path components"),
+    ))
+}
+
 fn pak_name(name: &str) -> String {
     match name.rfind('.') {
         Some(index) => format!("{}.pak", &name[..index]),
@@ -497,55 +515,39 @@ pub(crate) fn plan_deploy_invalidation(
     ctx: &DeployContext<'_>,
 ) -> Result<BehaviourDeployPlan, BehaviourBlocker> {
     let mut plan = BehaviourDeployPlan::default();
-    let apply_rt_remap = RT_REMAP_TITLES.contains(&ctx.socket.id)
-        && !ctx.appmanifest_acf.is_some_and(detect_non_rt_branch);
+    let rt_paths = uses_rt_paths(ctx.socket.id, ctx.appmanifest_acf);
 
     let mut native_hashes: Vec<(u32, u32)> = Vec::new();
     let mut seen_hashes: HashSet<(u32, u32)> = HashSet::new();
 
     for file in ctx.placed_files {
-        let orig = file.target_path.as_str();
-        if same_ascii(orig, "dinput8.dll") {
-            let root_target = RelativePath::parse("dinput8.dll").expect("valid constant path");
+        let route = loose_route(file.target_path, rt_paths);
+        if let Some((root, path)) = &route {
             plan.route_overrides
-                .push((file.target_path.clone(), RootRole::GameRoot, root_target));
-            continue;
+                .push((file.target_path.clone(), *root, path.clone()));
         }
-
-        let rt_remapped = if apply_rt_remap {
-            remap_rt_path(orig)
-        } else {
-            None
-        };
-
-        let final_path = if let Some((remapped, ext_changed)) = rt_remapped {
-            let parsed = RelativePath::parse(&remapped).map_err(|_| {
-                BehaviourBlocker::UnsupportedVariant(format!("invalid remapped path: {remapped}"))
-            })?;
-            plan.route_overrides
-                .push((file.target_path.clone(), RootRole::Data, parsed.clone()));
-            if ext_changed
-                && let Some(bytes) = file.bytes
-                && tex::tex_needs_conversion(bytes)
-            {
-                match tex::convert_tex_v10_to_v34(bytes) {
-                    Ok(converted) => plan.transforms.push(TransformedPayload {
-                        target_root: RootRole::Data,
-                        target_path: parsed.clone(),
-                        source_package: file.source_package.to_owned(),
-                        source_relative: file.source_relative.clone(),
-                        bytes: converted,
-                    }),
-                    Err(err) => plan.warnings.push(format!(
-                        "skipped TEX conversion for {}: {err}",
-                        file.target_path.as_str()
-                    )),
-                }
+        let final_path = route.as_ref().map_or(file.target_path, |(_, path)| path);
+        if rt_paths
+            && ends_with_ascii(file.source_relative.as_str(), ".tex.10")
+            && ends_with_ascii(final_path.as_str(), ".tex.34")
+            && let Some(bytes) = file.bytes
+            && tex::tex_needs_conversion(bytes)
+        {
+            match tex::convert_tex_v10_to_v34(bytes) {
+                Ok(converted) => plan.transforms.push(TransformedPayload {
+                    target_root: RootRole::Data,
+                    target_path: final_path.clone(),
+                    source_package: file.source_package.to_owned(),
+                    source_relative: file.source_relative.clone(),
+                    source_sha256: <sha2::Sha256 as sha2::Digest>::digest(bytes).into(),
+                    bytes: converted,
+                }),
+                Err(err) => plan.warnings.push(format!(
+                    "skipped TEX conversion for {}: {err}",
+                    file.target_path.as_str()
+                )),
             }
-            parsed
-        } else {
-            file.target_path.clone()
-        };
+        }
 
         if final_path
             .as_str()
@@ -590,10 +592,9 @@ pub(crate) fn plan_deploy_loose(
 ) -> Result<BehaviourDeployPlan, BehaviourBlocker> {
     let mut plan = BehaviourDeployPlan::default();
     for file in ctx.placed_files {
-        if same_ascii(file.target_path.as_str(), "dinput8.dll") {
-            let root_target = RelativePath::parse("dinput8.dll").expect("valid constant path");
+        if let Some((root, path)) = loose_route(file.target_path, false) {
             plan.route_overrides
-                .push((file.target_path.clone(), RootRole::GameRoot, root_target));
+                .push((file.target_path.clone(), root, path));
         }
     }
     Ok(plan)

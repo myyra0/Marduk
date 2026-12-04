@@ -77,6 +77,7 @@ pub struct TransformedPayload {
     pub target_path: RelativePath,
     pub source_package: String,
     pub source_relative: RelativePath,
+    pub source_sha256: [u8; 32],
     pub bytes: Vec<u8>,
 }
 

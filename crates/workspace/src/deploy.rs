@@ -1,5 +1,6 @@
 //! Deployment preview, apply, restore and recovery handlers.
 
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -403,7 +404,8 @@ impl Workspace {
             DeploymentSettings::parse(settings).ok_or_else(full_settings_unsupported)?;
         let game = self.game(&selected.game_key)?;
         let profile = self.current_profile()?;
-        let (named, inputs, mut resolved) = self.resolve_profile_files(profile)?;
+        let (named, mut inputs, mut resolved) =
+            self.resolve_routed_profile_files(profile, &selected, game)?;
         if named.snapshot.revision != revision {
             return Err(WireError::new(Code::StalePlan));
         }
@@ -448,16 +450,17 @@ impl Workspace {
             &resolved,
             loadorder.as_deref(),
             &mod_order,
-            true,
         )?;
         let _ = &behaviour_plan.warnings;
-        let transformed = crate::re_engine::apply_overrides_and_stage_transforms(
-            &self.app_data,
-            &named.snapshot,
-            &mut resolved,
-            &behaviour_plan,
-        )?;
+        crate::re_engine::apply_behaviour_routes(&named.snapshot, &mut resolved, &behaviour_plan)?;
         crate::re_engine::remove_generated_collisions(&mut resolved, &behaviour_plan.file_writes);
+        let transformed = crate::re_engine::transformed_sources(
+            &self.app_data,
+            profile,
+            &resolved,
+            &behaviour_plan,
+            true,
+        )?;
         if self
             .journal
             .root_state(&selected.data)
@@ -477,6 +480,9 @@ impl Workspace {
         };
         let mut port = self.native_effects(&selected, None, mode, settings_paths, Some(profile))?;
         port.set_transformed_sources(transformed);
+        inputs.inventory = port
+            .seal_transform_inputs(inputs.inventory)
+            .map_err(deploy_error)?;
         let timestamps = self.reviewed_plugin_timestamps(
             &selected,
             game,
@@ -520,6 +526,16 @@ impl Workspace {
         };
         #[cfg(target_os = "linux")]
         port.record_preview_parents();
+        // The native intent points at the publishable artifact; its original
+        // source remains bound by the inventory seal above.
+        for entry in &mut resolved.entries {
+            let target = entry.target.relative.clone();
+            if let Some(winner) = entry.winner_mut()
+                && port.has_transformed_source(winner.mod_id, &target)
+            {
+                winner.input.relative = target;
+            }
+        }
         let plan = match marduk_core::deployment::preview_deployment_with_generated(
             &mut self.journal,
             &mut port,
@@ -560,6 +576,16 @@ impl Workspace {
                     .map_err(deploy_error)?;
             }
         }
+        let by_target: BTreeMap<_, _> = resolved
+            .entries
+            .iter()
+            .map(|entry| {
+                (
+                    (entry.target.root.as_str(), entry.target.relative.as_str()),
+                    entry,
+                )
+            })
+            .collect();
         let files = plan
             .intents
             .iter()
@@ -568,13 +594,9 @@ impl Workspace {
                 let source = intent
                     .source()
                     .ok_or_else(|| WireError::new(Code::StalePlan))?;
-                let entry = resolved
-                    .entries
-                    .iter()
-                    .find(|entry| {
-                        entry.target.root == intent.target.target.root
-                            && entry.target.relative == intent.target.target.relative
-                    })
+                let target = &intent.target.target;
+                let entry = by_target
+                    .get(&(target.root.as_str(), target.relative.as_str()))
                     .ok_or_else(|| WireError::new(Code::StalePlan))?;
                 let winner = entry
                     .winner()
@@ -749,16 +771,9 @@ impl Workspace {
             settings_paths,
             Some(stored.profile),
         )?;
-        port.set_transformed_sources(crate::re_engine::plan_transformed_sources(
-            &self.app_data,
-            &stored,
-        ));
-        // Validate the reviewed revision, inventory, targets and sources before
-        // publishing an owned marker: a refused plan must not leave one behind.
-        marduk_core::deployment::preflight_deployment(&mut self.journal, &mut port, plan)
-            .map_err(deploy_error)?;
         let loadorder = self.catalog.read_loadorder(stored.profile.get()).ok();
-        let (named, inputs, mut resolved) = self.resolve_profile_files(stored.profile)?;
+        let (named, inputs, mut resolved) =
+            self.resolve_routed_profile_files(stored.profile, selected, game)?;
         let mod_order: Vec<u64> = named
             .snapshot
             .members
@@ -792,8 +807,19 @@ impl Workspace {
             &resolved,
             loadorder.as_deref(),
             &mod_order,
-            false,
         )?;
+        crate::re_engine::apply_behaviour_routes(&named.snapshot, &mut resolved, &behaviour_plan)?;
+        crate::re_engine::remove_generated_collisions(&mut resolved, &behaviour_plan.file_writes);
+        port.set_transformed_sources(crate::re_engine::transformed_sources(
+            &self.app_data,
+            stored.profile,
+            &resolved,
+            &behaviour_plan,
+            false,
+        )?);
+        // A stale transform must be refused before publishing an owned marker.
+        marduk_core::deployment::preflight_deployment(&mut self.journal, &mut port, plan)
+            .map_err(deploy_error)?;
         let mut reviewed_timestamps: Vec<_> = stored
             .intents
             .iter()
