@@ -636,20 +636,24 @@ impl Workspace {
                 .operation_deploy_op(pending)
                 .map_err(deploy_error)?
         {
-            restored += crate::re_engine::restore_re_pak_patches(
+            restored += crate::re_engine::restore_archive_scope(
                 &mut self.journal,
                 &binding,
+                selected.id,
                 BinaryPatchScope::Deploy,
                 deploy_op.get(),
+                true,
             )?;
         }
         if let Some(active) = state.active {
             let record = self.journal.generation(active).map_err(deploy_error)?;
-            restored += crate::re_engine::restore_re_pak_patches(
+            restored += crate::re_engine::restore_archive_scope(
                 &mut self.journal,
                 &binding,
+                selected.id,
                 BinaryPatchScope::Deploy,
                 record.deploy.get(),
+                true,
             )?;
         }
 
@@ -658,11 +662,13 @@ impl Workspace {
             .unresolved_launches(selected.id)
             .map_err(deploy_error)?;
         for launch in unresolved {
-            restored += crate::re_engine::restore_re_pak_patches(
+            restored += crate::re_engine::restore_archive_scope(
                 &mut self.journal,
                 &binding,
+                selected.id,
                 BinaryPatchScope::Launch,
                 launch.id,
+                true,
             )?;
         }
 

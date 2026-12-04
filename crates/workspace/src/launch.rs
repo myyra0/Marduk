@@ -73,14 +73,18 @@ pub const MODE: &str = view::MODE;
 fn restore_launch_archive(
     journal: &mut OperationJournal,
     binding: &InstallationBinding,
+    installation_id: u64,
     re_pak: bool,
     id: u64,
 ) -> Result<usize, WireError> {
-    if re_pak {
-        crate::re_engine::restore_re_pak_patches(journal, binding, BinaryPatchScope::Launch, id)
-    } else {
-        crate::re_engine::restore_binary_patches(journal, binding, BinaryPatchScope::Launch, id)
-    }
+    crate::re_engine::restore_archive_scope(
+        journal,
+        binding,
+        installation_id,
+        BinaryPatchScope::Launch,
+        id,
+        re_pak,
+    )
 }
 
 #[derive(Deserialize)]
@@ -553,7 +557,13 @@ impl Workspace {
             .map_err(deploy_error)?
             .is_empty()
         {
-            restore_launch_archive(&mut self.journal, &installation_binding, re_pak, id)?;
+            restore_launch_archive(
+                &mut self.journal,
+                &installation_binding,
+                record.installation_id,
+                re_pak,
+                id,
+            )?;
         }
         if self
             .journal
@@ -680,6 +690,7 @@ impl Workspace {
             let _ = restore_launch_archive(
                 &mut self.journal,
                 &installation_binding,
+                record.installation_id,
                 re_pak,
                 id,
             );
@@ -701,8 +712,13 @@ impl Workspace {
             Err(error) => {
                 // The route refused before the child existed: the record is
                 // terminal and is never replayed as a plain launch.
-                let _ =
-                    restore_launch_archive(&mut self.journal, &installation_binding, re_pak, id);
+                let _ = restore_launch_archive(
+                    &mut self.journal,
+                    &installation_binding,
+                    record.installation_id,
+                    re_pak,
+                    id,
+                );
                 self.views.mark_spawn_refused(id).map_err(deploy_error)?;
                 return Err(error);
             }
@@ -815,7 +831,13 @@ impl Workspace {
             // never spawned.
             SpawnState::Failed | SpawnState::Previewed => {
                 let installation_binding = self.recorded_installation_binding(&record)?;
-                restore_launch_archive(&mut self.journal, &installation_binding, re_pak, id)?;
+                restore_launch_archive(
+                    &mut self.journal,
+                    &installation_binding,
+                    record.installation_id,
+                    re_pak,
+                    id,
+                )?;
                 if let Err(error) = view::remove_view(&view_root) {
                     self.views
                         .mark_blocked(id, cleanup_reason(error))
@@ -868,7 +890,13 @@ impl Workspace {
                     }
                 }
                 let installation_binding = self.recorded_installation_binding(&record)?;
-                restore_launch_archive(&mut self.journal, &installation_binding, re_pak, id)?;
+                restore_launch_archive(
+                    &mut self.journal,
+                    &installation_binding,
+                    record.installation_id,
+                    re_pak,
+                    id,
+                )?;
                 if let Err(error) = view::remove_view(&view_root) {
                     self.views
                         .mark_blocked(id, cleanup_reason(error))
@@ -906,7 +934,13 @@ impl Workspace {
                 .contains(&ToolKind::RePakRestore);
             // A failed undo leaves the view and the journal rows in place for a
             // retry; it never reports the discard as done.
-            restore_launch_archive(&mut self.journal, &binding, re_pak, id)?;
+            restore_launch_archive(
+                &mut self.journal,
+                &binding,
+                record.installation_id,
+                re_pak,
+                id,
+            )?;
         }
         if let Some(view_root) = &record.view_root {
             view::remove_view(view_root).map_err(view_error)?;
@@ -973,7 +1007,13 @@ impl Workspace {
                 && record.cleanup_state != CleanupState::Blocked
             {
                 if let Ok(binding) = self.recorded_installation_binding(record) {
-                    let _ = restore_launch_archive(&mut self.journal, &binding, re_pak, record.id);
+                    let _ = restore_launch_archive(
+                        &mut self.journal,
+                        &binding,
+                        record.installation_id,
+                        re_pak,
+                        record.id,
+                    );
                 }
             }
             return Ok(record.clone());
@@ -1014,7 +1054,13 @@ impl Workspace {
             .map_err(deploy_error)?;
         if participants == Participants::Empty {
             if let Ok(binding) = self.recorded_installation_binding(record) {
-                let _ = restore_launch_archive(&mut self.journal, &binding, re_pak, record.id);
+                let _ = restore_launch_archive(
+                    &mut self.journal,
+                    &binding,
+                    record.installation_id,
+                    re_pak,
+                    record.id,
+                );
             }
         }
         self.record(record.id)

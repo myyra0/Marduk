@@ -811,10 +811,8 @@ pub(crate) fn archive_seal(patches: &[BinaryPatch]) -> Result<Option<[u8; 32]>, 
     if patches.is_empty() {
         return Ok(None);
     }
-    validate_patch_batch(patches)?;
     let grouped = group_patches(patches);
-    let mut proofs = Vec::with_capacity(grouped.len());
-    let mut range_sets = Vec::with_capacity(grouped.len());
+    let mut built = Vec::with_capacity(grouped.len());
     for (_, group) in &grouped {
         let reviewed_len = consistent_patch_proof(group)?;
         let ranges: Vec<PatchRange<'_>> = group
@@ -826,21 +824,14 @@ pub(crate) fn archive_seal(patches: &[BinaryPatch]) -> Result<Option<[u8; 32]>, 
             })
             .collect();
         let first = group[0];
-        proofs.push(binary_patch::PatchFile {
-            path: &first.path,
-            expected_sha256: first.expected_sha256,
-            reviewed_len,
-            ranges: &[],
-        });
-        range_sets.push(ranges);
+        built.push((&first.path, first.expected_sha256, reviewed_len, ranges));
     }
-    let files: Vec<PatchFile<'_>> = proofs
-        .into_iter()
-        .zip(&range_sets)
-        .map(|(proof, ranges)| PatchFile {
-            path: proof.path,
-            expected_sha256: proof.expected_sha256,
-            reviewed_len: proof.reviewed_len,
+    let files: Vec<PatchFile<'_>> = built
+        .iter()
+        .map(|(path, expected_sha256, reviewed_len, ranges)| PatchFile {
+            path,
+            expected_sha256: *expected_sha256,
+            reviewed_len: *reviewed_len,
             ranges,
         })
         .collect();
@@ -1382,11 +1373,29 @@ pub(crate) fn restore_binary_patches(
     Ok(restored)
 }
 
+/// Restore one archive-edit scope through the engine mirror only where the
+/// title declares the repair capability.
+pub(crate) fn restore_archive_scope(
+    journal: &mut OperationJournal,
+    binding: &InstallationBinding,
+    installation_id: u64,
+    scope: BinaryPatchScope,
+    scope_id: u64,
+    re_pak: bool,
+) -> Result<usize, WireError> {
+    if re_pak {
+        restore_re_pak_patches(journal, binding, installation_id, scope, scope_id)
+    } else {
+        restore_binary_patches(journal, binding, scope, scope_id)
+    }
+}
+
 /// RE Engine wrapper: settle the journal and then remove the engine's repair
 /// mirror. The mirror format is not part of the shared effect seam.
 pub(crate) fn restore_re_pak_patches(
     journal: &mut OperationJournal,
     binding: &InstallationBinding,
+    installation_id: u64,
     scope: BinaryPatchScope,
     scope_id: u64,
 ) -> Result<usize, WireError> {
@@ -1394,12 +1403,19 @@ pub(crate) fn restore_re_pak_patches(
         .binary_patches_for(scope, scope_id)
         .map_err(deploy_error)?;
     if records.is_empty() {
-        // A cut between the mirror write and the first journaled record leaves
-        // engine-readable evidence with no scope rows. The manifest route
-        // settles an already-original archive and removes that entry without
-        // writing; an unproven archive keeps it for retry.
-        let _ = restore_from_pak_manifest(binding);
-        return Ok(0);
+        // The mirror has no scope identity. Only a Deploy scope with no other
+        // owner may run the manifest route; a Launch cleanup must never settle
+        // another scope's live entries.
+        if scope == BinaryPatchScope::Launch {
+            return Ok(0);
+        }
+        if journal
+            .archive_scope_present_for_installation(installation_id, scope, scope_id)
+            .map_err(deploy_error)?
+        {
+            return Ok(0);
+        }
+        return restore_from_pak_manifest(binding);
     }
     let restored = restore_binary_patches(journal, binding, scope, scope_id)?;
     let manifest_path = pak_manifest_path(binding)?;
@@ -1955,7 +1971,7 @@ mod tests {
         // A cut before the journal row leaves no scope rows; the manifest
         // route still settles an already-original archive and removes it.
         assert_eq!(
-            restore_re_pak_patches(&mut journal, &binding, BinaryPatchScope::Deploy, 9),
+            restore_re_pak_patches(&mut journal, &binding, 1, BinaryPatchScope::Deploy, 9),
             Ok(0)
         );
         assert!(!game.join(PAK_MANIFEST_FILE).exists());

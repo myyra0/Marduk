@@ -80,6 +80,43 @@ cargo test --workspace --no-fail-fast \
 
 All target cases passed.
 
+## Fix round 1
+
+Base `5b13925d4f9104bac57290c1a7602d64326b337e`.
+
+```sh
+cargo test -p marduk-workspace --test archive_recovery_lifecycle
+# 6 passed; 0 failed.
+
+cargo test -p marduk-core --lib binary_patch
+# 4 passed, including duplicate-path batch refusal.
+
+cargo test -p marduk-workspace --test re_engine_parity
+# 17 passed.
+
+cargo test -p marduk-workspace --test private_linux --test launch_gameroot_overlay \
+  --test recovery_route --test m3_openmw_launch --test m3_openmw_launch_safety
+# private_linux 19 passed, 6 ignored; launch/recovery targets green.
+
+cargo test -p marduk-core -p marduk-platform -p marduk-storage
+# Every binary green; journal_fixes 13 passed including the cross-scope
+# presence query case.
+
+cargo test --workspace --no-fail-fast
+# One target failed: the known baseline marduk-cli
+# tests::managed_launch_ops_are_exposed. Every other target passed.
+```
+
+`archive_recovery_lifecycle` proves: deploy replay after a hook failure returns
+the recorded `applying` status and blocker; a legacy preview with archive
+effects but no seal is `StalePlan`; a second physical scope is `Busy`; manual
+repair refuses live, blocked and unconfirmed launches; a launch re-Apply
+settles a cut first; and launch cleanup with no rows leaves an active
+deployment's PAK and mirror untouched.
+
+Native Windows execution remains unverified; the VM is shut off and the cross
+linker is absent.
+
 ## Configuration and gaps
 
 - Linux, unprivileged user. Root skips the mode-bit refusals by design; the

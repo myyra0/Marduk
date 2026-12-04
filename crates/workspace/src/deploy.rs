@@ -853,11 +853,12 @@ impl Workspace {
             &binding,
             &behaviour_plan.binary_patches,
         )?;
-        if self
-            .journal
-            .outstanding_archive_scope(selected.id)
-            .map_err(deploy_error)?
-            .is_some()
+        if self.journal.claimed(plan).map_err(deploy_error)?.is_none()
+            && self
+                .journal
+                .outstanding_archive_scope(selected.id)
+                .map_err(deploy_error)?
+                .is_some()
         {
             return Err(WireError::new(Code::Busy));
         }
@@ -1020,25 +1021,16 @@ impl Workspace {
                 }
             },
             |journal, _op| {
-                if re_pak {
-                    crate::re_engine::restore_re_pak_patches(
-                        journal,
-                        &binding,
-                        BinaryPatchScope::Deploy,
-                        deploy_op.get(),
-                    )
-                    .map(|_| ())
-                    .map_err(phase_hook_error)
-                } else {
-                    crate::re_engine::restore_binary_patches(
-                        journal,
-                        &binding,
-                        BinaryPatchScope::Deploy,
-                        deploy_op.get(),
-                    )
-                    .map(|_| ())
-                    .map_err(phase_hook_error)
-                }
+                crate::re_engine::restore_archive_scope(
+                    journal,
+                    &binding,
+                    selected.id,
+                    BinaryPatchScope::Deploy,
+                    deploy_op.get(),
+                    re_pak,
+                )
+                .map(|_| ())
+                .map_err(phase_hook_error)
             },
         ) {
             Ok(status) => {
@@ -1365,25 +1357,16 @@ impl Workspace {
                 let deploy = journal
                     .operation_deploy_op(op)?
                     .ok_or(DeployError::UnknownOperation)?;
-                if re_pak {
-                    crate::re_engine::restore_re_pak_patches(
-                        journal,
-                        &binding,
-                        BinaryPatchScope::Deploy,
-                        deploy.get(),
-                    )
-                    .map(|_| ())
-                    .map_err(phase_hook_error)
-                } else {
-                    crate::re_engine::restore_binary_patches(
-                        journal,
-                        &binding,
-                        BinaryPatchScope::Deploy,
-                        deploy.get(),
-                    )
-                    .map(|_| ())
-                    .map_err(phase_hook_error)
-                }
+                crate::re_engine::restore_archive_scope(
+                    journal,
+                    &binding,
+                    selected.id,
+                    BinaryPatchScope::Deploy,
+                    deploy.get(),
+                    re_pak,
+                )
+                .map(|_| ())
+                .map_err(phase_hook_error)
             },
         );
         match recovered {

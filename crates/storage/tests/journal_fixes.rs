@@ -9,7 +9,7 @@ use marduk_core::recovery::*;
 use marduk_core::root_identity::{FileMetadata, Fingerprint, NativeIdentity, RootIdentity};
 use marduk_core::targets::{RelativePath, RootRole, TargetFile};
 use marduk_storage::operation_journal::OperationJournal;
-use rusqlite::{Connection, params};
+use rusqlite::{params, Connection};
 use sha2::{Digest, Sha256};
 use tempfile::TempDir;
 
@@ -317,11 +317,9 @@ fn restore_seal_rejects_a_ref_owned_by_the_restore_operation() {
         })
         .unwrap();
     let wrong = BackupRef::from_record(restore, 0, StepDirection::Forward, BackupSlot::Original);
-    assert!(
-        journal
-            .seal(restore, vec![restore_step(restore, wrong)])
-            .is_err()
-    );
+    assert!(journal
+        .seal(restore, vec![restore_step(restore, wrong)])
+        .is_err());
 }
 
 #[test]
@@ -646,6 +644,57 @@ fn archive_review_seal_round_trips_and_is_replaced_for_the_same_plan() {
     assert_eq!(journal.archive_review(plan.id).unwrap(), Some([3; 32]));
     journal.record_archive_review(plan.id, [4; 32]).unwrap();
     assert_eq!(journal.archive_review(plan.id).unwrap(), Some([4; 32]));
+}
+
+#[test]
+fn archive_scope_presence_sees_another_deploy_scope() {
+    use marduk_storage::operation_journal::{BinaryPatchRecord, BinaryPatchScope};
+
+    let record = || BinaryPatchRecord {
+        pak_rel: "re_chunk_000.pak".into(),
+        expected_sha256: [7; 32],
+        offset: 16,
+        original: vec![1, 2, 3, 4, 5, 6, 7, 8],
+        replacement: vec![0; 8],
+        reviewed_len: Some(64),
+        file_identity: Some(root(9)),
+    };
+    let dir = fixture_v1();
+    let mut journal = open_fixture(&dir);
+    let selected = journal.selected_installation().unwrap().unwrap();
+    let first = plan(&mut journal);
+    let first_op = journal.claim(Claim::Deploy(first)).unwrap();
+    journal
+        .record_binary_patches(BinaryPatchScope::Deploy, first_op.get(), &[record()])
+        .unwrap();
+    assert!(!journal
+        .archive_scope_present_for_installation(
+            selected.id,
+            BinaryPatchScope::Deploy,
+            first_op.get(),
+        )
+        .unwrap());
+    journal.finish(first_op, Finalize::Cancelled).unwrap();
+
+    let second = plan(&mut journal);
+    let second_op = journal.claim(Claim::Deploy(second)).unwrap();
+    journal
+        .record_binary_patches(BinaryPatchScope::Deploy, second_op.get(), &[record()])
+        .unwrap();
+    assert!(journal
+        .archive_scope_present_for_installation(
+            selected.id,
+            BinaryPatchScope::Deploy,
+            second_op.get(),
+        )
+        .unwrap());
+    journal.finish(second_op, Finalize::Cancelled).unwrap();
+    journal
+        .clear_binary_patches(BinaryPatchScope::Deploy, first_op.get())
+        .unwrap();
+    journal
+        .clear_binary_patches(BinaryPatchScope::Deploy, second_op.get())
+        .unwrap();
 }
 
 #[test]

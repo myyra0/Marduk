@@ -136,7 +136,7 @@ pub fn seal(files: &[PatchFile<'_>]) -> [u8; 32] {
     hasher.finalize().into()
 }
 
-/// Validate a batch and require one consistent proof per path.
+/// Validate a batch and require exactly one proof per path.
 pub fn validate_batch(files: &[PatchFile<'_>]) -> Result<(), DeployError> {
     if files.is_empty() {
         return Err(DeployError::RecoveryConflict);
@@ -145,13 +145,8 @@ pub fn validate_batch(files: &[PatchFile<'_>]) -> Result<(), DeployError> {
         validate_file(file)?;
     }
     for (index, file) in files.iter().enumerate() {
-        for other in &files[..index] {
-            if file.path == other.path
-                && (file.expected_sha256 != other.expected_sha256
-                    || file.reviewed_len != other.reviewed_len)
-            {
-                return Err(DeployError::RecoveryConflict);
-            }
+        if files[..index].iter().any(|other| file.path == other.path) {
+            return Err(DeployError::RecoveryConflict);
         }
     }
     Ok(())
@@ -299,6 +294,29 @@ mod tests {
             ranges: &ranges_b,
         }];
         assert_ne!(seal(&first), seal(&changed));
+    }
+
+    #[test]
+    fn batch_validation_refuses_two_entries_for_the_same_path() {
+        let path = RelativePath::parse("re_chunk_000.pak").unwrap();
+        let original = [1u8, 2, 3, 4];
+        let replacement = [9u8, 8, 7, 6];
+        let ranges = vec![PatchRange {
+            offset: 16,
+            original: &original,
+            replacement: &replacement,
+        }];
+        let file = PatchFile {
+            path: &path,
+            expected_sha256: [7; 32],
+            reviewed_len: 64,
+            ranges: &ranges,
+        };
+        assert_eq!(
+            validate_batch(&[file, file]),
+            Err(DeployError::RecoveryConflict)
+        );
+        assert_eq!(validate_batch(&[file]), Ok(()));
     }
 
     #[test]

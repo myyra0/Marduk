@@ -1797,6 +1797,39 @@ impl OperationJournal {
         transaction.commit().map_err(|_| DeployError::Io)
     }
 
+    /// Whether any other archive-edit scope still records rows for an
+    /// installation. Active deployments count as owners: a mirror entry cannot
+    /// be attributed to a scope that has none.
+    pub fn archive_scope_present_for_installation(
+        &mut self,
+        installation_id: u64,
+        scope: BinaryPatchScope,
+        scope_id: u64,
+    ) -> Result<bool, DeployError> {
+        let read = self.connection.transaction().map_err(|_| DeployError::Io)?;
+        let present: bool = read
+            .query_row(
+                "SELECT EXISTS( \
+                   SELECT 1 FROM binary_patches AS b \
+                   LEFT JOIN operations AS o \
+                     ON b.scope_kind = 'deploy' AND o.id = b.scope_id \
+                   LEFT JOIN private_views AS v \
+                     ON b.scope_kind = 'launch' AND v.id = b.scope_id \
+                   WHERE NOT (b.scope_kind = ?2 AND b.scope_id = ?3) \
+                     AND ((b.scope_kind = 'deploy' AND o.installation_id = ?1) \
+                       OR (b.scope_kind = 'launch' AND v.installation_id = ?1)))",
+                params![
+                    sql_id(installation_id)?,
+                    scope.as_str(),
+                    sql_id(scope_id)?,
+                ],
+                |row| row.get(0),
+            )
+            .map_err(|_| DeployError::Io)?;
+        read.commit().map_err(|_| DeployError::Io)?;
+        Ok(present)
+    }
+
     /// Persist the canonical archive review seal for one deployment plan.
     pub fn record_archive_review(
         &mut self,
