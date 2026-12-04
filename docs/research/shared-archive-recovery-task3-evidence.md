@@ -8,7 +8,31 @@ All test commands used `--locked`, `CARGO_PROFILE_TEST_DEBUG=0`,
 `CARGO_INCREMENTAL=0` and the focused target
 `/tmp/opencode/marduk-review.DjIxrG/execution-target`.
 
-## Frozen lifecycle oracle
+## Smaller recovery implementation
+
+On an unprivileged Linux checkout of `a8c4d34`, the two unchanged
+`read_only_archive_*` tests failed: both Restore and Cleanup reported
+completion despite denying write access to the real PAK. Both pass with the
+shared undo routine. The focused tests also cover persisted state after the
+first archive write, a private launch with its own copy, cross-scope cleanup, and
+truncation followed by Recover. The plain `archive.dat` test checks journal
+retention and exact byte restoration without a PAK header or repair file.
+
+`cargo test --locked --offline --workspace --no-fail-fast`: 1,640 passed,
+102 ignored. `re_engine_parity` passed all 17 cases and
+`archive_recovery_lifecycle` passed all 13. The only failure was
+`marduk-cli::tests::managed_launch_ops_are_exposed`, reproduced on `a8c4d34`.
+
+The implementation follows the bounded PAK writes and installation repair
+record in `src/Utils/re_engine/pak.py`; it saves the journal before writing.
+MO2's `src/usvfsconnector.cpp` informs the private-view behavior. Clearing
+virtual mappings does not undo a physical archive edit. The current behavior
+is specified in [deployment and launch](../contracts/m2-deployment-and-launch.md).
+
+The Windows GNU compile check stopped in `lz4-sys`: the host lacks
+`x86_64-w64-mingw32-gcc`. Native Windows runtime was not run.
+
+## Earlier implementation: frozen lifecycle oracle
 
 ```sh
 cargo test -p marduk-workspace --test re_engine_parity

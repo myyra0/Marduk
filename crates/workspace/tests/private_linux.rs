@@ -24,7 +24,7 @@ use marduk_storage::Catalog;
 use marduk_storage::operation_journal::OperationJournal;
 use marduk_storage::private_views::PrivateViewStore;
 use marduk_workspace::{Code, Envelope, Workspace};
-use rusqlite::{params, Connection};
+use rusqlite::{Connection, params};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use support::{expect_error, expect_ok};
@@ -1204,8 +1204,8 @@ fn launch_discard_settles_an_archive_cut_before_the_reservation() {
             .execute(
                 "INSERT INTO binary_patches \
                  (scope_kind, scope_id, pak_rel, expected_sha256, offset, original, \
-                  replacement, reviewed_len, file_identity) \
-                 VALUES ('launch', ?1, 're_chunk_000.pak', ?2, 16, ?3, ?4, 64, NULL)",
+                  replacement, reviewed_len) \
+                 VALUES ('launch', ?1, 're_chunk_000.pak', ?2, 16, ?3, ?4, 64)",
                 params![
                     launch_id.parse::<i64>().unwrap(),
                     digest.as_slice(),
@@ -1262,8 +1262,8 @@ fn launch_apply_refuses_a_second_archive_scope() {
         .execute(
             "INSERT INTO binary_patches \
              (scope_kind, scope_id, pak_rel, expected_sha256, offset, original, \
-              replacement, reviewed_len, file_identity) \
-             VALUES ('launch', ?1, 're_chunk_000.pak', ?2, 16, ?3, ?4, 64, NULL)",
+              replacement, reviewed_len) \
+             VALUES ('launch', ?1, 're_chunk_000.pak', ?2, 16, ?3, ?4, 64)",
             params![
                 first_id.parse::<i64>().unwrap(),
                 digest.as_slice(),

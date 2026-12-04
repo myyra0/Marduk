@@ -101,10 +101,7 @@ pub(crate) fn prepare(connection: &mut Connection) -> Result<[u8; 16], SchemaErr
     Ok(id)
 }
 
-/// Add the reviewed-prefix and native-identity evidence to a binary patch
-/// table created before those columns existed. The table is additive and not
-/// version-gated, so the upgrade inspects the live columns instead of assuming
-/// a schema generation.
+/// Add the reviewed prefix length to older binary patch tables.
 fn upgrade_binary_patch_evidence(connection: &Connection) -> Result<(), SchemaError> {
     let mut statement = connection.prepare("PRAGMA table_info(binary_patches)")?;
     let names: Vec<String> = statement
@@ -114,12 +111,6 @@ fn upgrade_binary_patch_evidence(connection: &Connection) -> Result<(), SchemaEr
     if !names.iter().any(|name| name == "reviewed_len") {
         connection.execute(
             "ALTER TABLE binary_patches ADD COLUMN reviewed_len INTEGER",
-            [],
-        )?;
-    }
-    if !names.iter().any(|name| name == "file_identity") {
-        connection.execute(
-            "ALTER TABLE binary_patches ADD COLUMN file_identity BLOB",
             [],
         )?;
     }

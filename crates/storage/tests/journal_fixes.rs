@@ -9,7 +9,7 @@ use marduk_core::recovery::*;
 use marduk_core::root_identity::{FileMetadata, Fingerprint, NativeIdentity, RootIdentity};
 use marduk_core::targets::{RelativePath, RootRole, TargetFile};
 use marduk_storage::operation_journal::OperationJournal;
-use rusqlite::{params, Connection};
+use rusqlite::{Connection, params};
 use sha2::{Digest, Sha256};
 use tempfile::TempDir;
 
@@ -317,9 +317,11 @@ fn restore_seal_rejects_a_ref_owned_by_the_restore_operation() {
         })
         .unwrap();
     let wrong = BackupRef::from_record(restore, 0, StepDirection::Forward, BackupSlot::Original);
-    assert!(journal
-        .seal(restore, vec![restore_step(restore, wrong)])
-        .is_err());
+    assert!(
+        journal
+            .seal(restore, vec![restore_step(restore, wrong)])
+            .is_err()
+    );
 }
 
 #[test]
@@ -609,7 +611,6 @@ fn outstanding_archive_scope_tracks_a_pending_deploy_and_settles_with_it() {
         original: vec![1, 2, 3, 4, 5, 6, 7, 8],
         replacement: vec![0; 8],
         reviewed_len: Some(64),
-        file_identity: Some(root(9)),
     };
     journal
         .record_binary_patches(BinaryPatchScope::Deploy, op.get(), &[record])
@@ -638,57 +639,6 @@ fn archive_review_seal_round_trips_and_is_replaced_for_the_same_plan() {
 }
 
 #[test]
-fn archive_scope_presence_sees_another_deploy_scope() {
-    use marduk_storage::operation_journal::{BinaryPatchRecord, BinaryPatchScope};
-
-    let record = || BinaryPatchRecord {
-        pak_rel: "re_chunk_000.pak".into(),
-        expected_sha256: [7; 32],
-        offset: 16,
-        original: vec![1, 2, 3, 4, 5, 6, 7, 8],
-        replacement: vec![0; 8],
-        reviewed_len: Some(64),
-        file_identity: Some(root(9)),
-    };
-    let dir = fixture_v1();
-    let mut journal = open_fixture(&dir);
-    let selected = journal.selected_installation().unwrap().unwrap();
-    let first = plan(&mut journal);
-    let first_op = journal.claim(Claim::Deploy(first)).unwrap();
-    journal
-        .record_binary_patches(BinaryPatchScope::Deploy, first_op.get(), &[record()])
-        .unwrap();
-    assert!(!journal
-        .archive_scope_present_for_installation(
-            selected.id,
-            BinaryPatchScope::Deploy,
-            first_op.get(),
-        )
-        .unwrap());
-    journal.finish(first_op, Finalize::Cancelled).unwrap();
-
-    let second = plan(&mut journal);
-    let second_op = journal.claim(Claim::Deploy(second)).unwrap();
-    journal
-        .record_binary_patches(BinaryPatchScope::Deploy, second_op.get(), &[record()])
-        .unwrap();
-    assert!(journal
-        .archive_scope_present_for_installation(
-            selected.id,
-            BinaryPatchScope::Deploy,
-            second_op.get(),
-        )
-        .unwrap());
-    journal.finish(second_op, Finalize::Cancelled).unwrap();
-    journal
-        .clear_binary_patches(BinaryPatchScope::Deploy, first_op.get())
-        .unwrap();
-    journal
-        .clear_binary_patches(BinaryPatchScope::Deploy, second_op.get())
-        .unwrap();
-}
-
-#[test]
 fn binary_patch_recording_keeps_evidence_and_refuses_a_second_intent() {
     use marduk_storage::operation_journal::{BinaryPatchRecord, BinaryPatchScope};
 
@@ -701,7 +651,6 @@ fn binary_patch_recording_keeps_evidence_and_refuses_a_second_intent() {
         original: vec![1, 2, 3, 4, 5, 6, 7, 8],
         replacement: vec![0; 8],
         reviewed_len: Some(64),
-        file_identity: Some(root(9)),
     };
     journal
         .record_binary_patches(BinaryPatchScope::Deploy, 7, &[first.clone()])
@@ -715,7 +664,6 @@ fn binary_patch_recording_keeps_evidence_and_refuses_a_second_intent() {
         .unwrap();
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].reviewed_len, Some(64));
-    assert_eq!(rows[0].file_identity, Some(root(9)));
 
     let mut changed_original = first.clone();
     changed_original.original = vec![9; 8];
@@ -723,14 +671,7 @@ fn binary_patch_recording_keeps_evidence_and_refuses_a_second_intent() {
     changed_replacement.replacement = vec![1; 8];
     let mut changed_len = first.clone();
     changed_len.reviewed_len = Some(65);
-    let mut changed_identity = first.clone();
-    changed_identity.file_identity = Some(root(10));
-    for changed in [
-        changed_original,
-        changed_replacement,
-        changed_len,
-        changed_identity,
-    ] {
+    for changed in [changed_original, changed_replacement, changed_len] {
         assert_eq!(
             journal.record_binary_patches(BinaryPatchScope::Deploy, 7, &[changed]),
             Err(DeployError::RecoveryConflict)
@@ -743,5 +684,4 @@ fn binary_patch_recording_keeps_evidence_and_refuses_a_second_intent() {
     assert_eq!(rows[0].original, vec![1, 2, 3, 4, 5, 6, 7, 8]);
     assert_eq!(rows[0].replacement, vec![0; 8]);
     assert_eq!(rows[0].reviewed_len, Some(64));
-    assert_eq!(rows[0].file_identity, Some(root(9)));
 }

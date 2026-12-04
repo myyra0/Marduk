@@ -639,7 +639,6 @@ impl Workspace {
             restored += crate::re_engine::restore_archive_scope(
                 &mut self.journal,
                 &binding,
-                selected.id,
                 BinaryPatchScope::Deploy,
                 deploy_op.get(),
                 true,
@@ -650,7 +649,6 @@ impl Workspace {
             restored += crate::re_engine::restore_archive_scope(
                 &mut self.journal,
                 &binding,
-                selected.id,
                 BinaryPatchScope::Deploy,
                 record.deploy.get(),
                 true,
@@ -665,7 +663,6 @@ impl Workspace {
             restored += crate::re_engine::restore_archive_scope(
                 &mut self.journal,
                 &binding,
-                selected.id,
                 BinaryPatchScope::Launch,
                 launch.id,
                 true,

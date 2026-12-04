@@ -240,20 +240,6 @@ pub fn open_checked_leaf(
     crate::native::open_checked_leaf(&target.inner, writable)
 }
 
-/// The native identity of an already checked regular-file handle.
-pub fn checked_file_identity(file: &File) -> Result<RootIdentity, RootError> {
-    crate::native::checked_file_identity(file)
-}
-
-/// Length of an already checked file handle.
-pub fn checked_file_len(file: &File) -> Result<u64, RootError> {
-    let metadata = file.metadata().map_err(|_| RootError::Io)?;
-    if !metadata.file_type().is_file() {
-        return Err(RootError::UnsupportedTarget(UnsupportedReason::ObjectKind));
-    }
-    Ok(metadata.len())
-}
-
 /// Read one bounded range from an already checked handle.
 pub fn read_file_range(file: &mut File, offset: u64, len: usize) -> Result<Vec<u8>, RootError> {
     use std::io::{Read, Seek, SeekFrom};

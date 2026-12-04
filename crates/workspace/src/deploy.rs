@@ -849,10 +849,7 @@ impl Workspace {
             (Some(current), Some(recorded)) if current == recorded => {}
             _ => return Err(WireError::new(Code::StalePlan)),
         }
-        crate::re_engine::verify_binary_patches_ready(
-            &binding,
-            &behaviour_plan.binary_patches,
-        )?;
+        crate::re_engine::verify_binary_patches_ready(&binding, &behaviour_plan.binary_patches)?;
         if self
             .journal
             .outstanding_archive_scope(selected.id)
@@ -875,25 +872,15 @@ impl Workspace {
             || false,
             |event| feed.emit(event),
             |journal, op| {
-                if re_pak {
-                    crate::re_engine::apply_re_pak_patches(
-                        journal,
-                        binding.as_ref(),
-                        BinaryPatchScope::Deploy,
-                        op.get(),
-                        archive_patches,
-                    )
-                    .map_err(phase_hook_error)
-                } else {
-                    crate::re_engine::apply_binary_patches(
-                        journal,
-                        binding.as_ref(),
-                        BinaryPatchScope::Deploy,
-                        op.get(),
-                        archive_patches,
-                    )
-                    .map_err(phase_hook_error)
-                }
+                crate::re_engine::apply_binary_patches(
+                    journal,
+                    binding.as_ref(),
+                    BinaryPatchScope::Deploy,
+                    op.get(),
+                    archive_patches,
+                    re_pak,
+                )
+                .map_err(phase_hook_error)
             },
         );
         self.clear_marker_if_idle(binding, selected)?;
@@ -1022,7 +1009,6 @@ impl Workspace {
                 crate::re_engine::restore_archive_scope(
                     journal,
                     &binding,
-                    selected.id,
                     BinaryPatchScope::Deploy,
                     deploy_op.get(),
                     re_pak,
@@ -1358,7 +1344,6 @@ impl Workspace {
                 crate::re_engine::restore_archive_scope(
                     journal,
                     &binding,
-                    selected.id,
                     BinaryPatchScope::Deploy,
                     deploy.get(),
                     re_pak,

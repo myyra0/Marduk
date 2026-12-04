@@ -209,8 +209,6 @@ pub struct BinaryPatchRecord {
     /// Reviewed prefix length for a record written with build evidence. Legacy
     /// rows leave this `None` and are decoded by the engine's PAK adapter.
     pub reviewed_len: Option<u64>,
-    /// Native identity of the file at record time for a new record.
-    pub file_identity: Option<RootIdentity>,
 }
 
 /// Game key used by the path-only selection shape. A scanned registration
@@ -1648,16 +1646,9 @@ impl OperationJournal {
         let scope_kind = scope.as_str();
         let scope_id = sql_id(scope_id)?;
         for patch in patches {
-            let identity = patch.file_identity.as_ref().map(encode_root);
-            let existing: Option<(
-                Vec<u8>,
-                Vec<u8>,
-                Vec<u8>,
-                Option<i64>,
-                Option<Vec<u8>>,
-            )> = transaction
+            let existing: Option<(Vec<u8>, Vec<u8>, Vec<u8>, Option<i64>)> = transaction
                 .query_row(
-                    "SELECT expected_sha256, original, replacement, reviewed_len, file_identity \
+                    "SELECT expected_sha256, original, replacement, reviewed_len \
                      FROM binary_patches \
                      WHERE scope_kind = ?1 AND scope_id = ?2 AND pak_rel = ?3 AND offset = ?4",
                     params![
@@ -1666,27 +1657,16 @@ impl OperationJournal {
                         patch.pak_rel,
                         sql_nonnegative(patch.offset)?,
                     ],
-                    |row| {
-                        Ok((
-                            row.get(0)?,
-                            row.get(1)?,
-                            row.get(2)?,
-                            row.get(3)?,
-                            row.get(4)?,
-                        ))
-                    },
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
                 )
                 .optional()
                 .map_err(|_| DeployError::Io)?;
             let requested_len = patch.reviewed_len.map(sql_nonnegative).transpose()?;
-            if let Some((expected, original, replacement, reviewed_len, recorded_identity)) =
-                existing
-            {
+            if let Some((expected, original, replacement, reviewed_len)) = existing {
                 if expected.as_slice() != patch.expected_sha256
                     || original != patch.original
                     || replacement != patch.replacement
                     || reviewed_len != requested_len
-                    || recorded_identity.as_deref() != identity.as_deref()
                 {
                     // The recorded originals are the only rollback source. A
                     // second intent for the same range is a refusal, never a
@@ -1698,8 +1678,8 @@ impl OperationJournal {
             transaction
                 .execute(
                     "INSERT INTO binary_patches \
-                     (scope_kind, scope_id, pak_rel, expected_sha256, offset, original, replacement, reviewed_len, file_identity) \
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                     (scope_kind, scope_id, pak_rel, expected_sha256, offset, original, replacement, reviewed_len) \
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
                     params![
                         scope_kind,
                         scope_id,
@@ -1708,8 +1688,7 @@ impl OperationJournal {
                         sql_nonnegative(patch.offset)?,
                         patch.original.as_slice(),
                         patch.replacement.as_slice(),
-                        patch.reviewed_len.map(sql_nonnegative).transpose()?,
-                        identity.as_deref(),
+                        requested_len,
                     ],
                 )
                 .map_err(|_| DeployError::Io)?;
@@ -1726,8 +1705,7 @@ impl OperationJournal {
         let read = self.connection.transaction().map_err(|_| DeployError::Io)?;
         let mut statement = read
             .prepare(
-                "SELECT pak_rel, expected_sha256, offset, original, replacement, \
-                        reviewed_len, file_identity \
+                "SELECT pak_rel, expected_sha256, offset, original, replacement, reviewed_len \
                  FROM binary_patches WHERE scope_kind = ?1 AND scope_id = ?2 ORDER BY id",
             )
             .map_err(|_| DeployError::Io)?;
@@ -1740,13 +1718,12 @@ impl OperationJournal {
                     row.get::<_, Vec<u8>>(3)?,
                     row.get::<_, Vec<u8>>(4)?,
                     row.get::<_, Option<i64>>(5)?,
-                    row.get::<_, Option<Vec<u8>>>(6)?,
                 ))
             })
             .map_err(|_| DeployError::Io)?;
         let mut patches = Vec::new();
         for row in rows {
-            let (pak_rel, sha_blob, offset, original, replacement, reviewed_len, identity) =
+            let (pak_rel, sha_blob, offset, original, replacement, reviewed_len) =
                 row.map_err(|_| DeployError::Io)?;
             patches.push(BinaryPatchRecord {
                 pak_rel,
@@ -1755,9 +1732,6 @@ impl OperationJournal {
                 original,
                 replacement,
                 reviewed_len: reviewed_len.map(nonnegative).transpose()?,
-                file_identity: identity
-                    .map(|blob| decode_root(&blob))
-                    .transpose()?,
             });
         }
         drop(statement);
@@ -1780,39 +1754,6 @@ impl OperationJournal {
             )
             .map_err(|_| DeployError::Io)?;
         transaction.commit().map_err(|_| DeployError::Io)
-    }
-
-    /// Whether any other archive-edit scope still records rows for an
-    /// installation. Active deployments count as owners: a mirror entry cannot
-    /// be attributed to a scope that has none.
-    pub fn archive_scope_present_for_installation(
-        &mut self,
-        installation_id: u64,
-        scope: BinaryPatchScope,
-        scope_id: u64,
-    ) -> Result<bool, DeployError> {
-        let read = self.connection.transaction().map_err(|_| DeployError::Io)?;
-        let present: bool = read
-            .query_row(
-                "SELECT EXISTS( \
-                   SELECT 1 FROM binary_patches AS b \
-                   LEFT JOIN operations AS o \
-                     ON b.scope_kind = 'deploy' AND o.id = b.scope_id \
-                   LEFT JOIN private_views AS v \
-                     ON b.scope_kind = 'launch' AND v.id = b.scope_id \
-                   WHERE NOT (b.scope_kind = ?2 AND b.scope_id = ?3) \
-                     AND ((b.scope_kind = 'deploy' AND o.installation_id = ?1) \
-                       OR (b.scope_kind = 'launch' AND v.installation_id = ?1)))",
-                params![
-                    sql_id(installation_id)?,
-                    scope.as_str(),
-                    sql_id(scope_id)?,
-                ],
-                |row| row.get(0),
-            )
-            .map_err(|_| DeployError::Io)?;
-        read.commit().map_err(|_| DeployError::Io)?;
-        Ok(present)
     }
 
     /// Persist the canonical archive review seal for one deployment plan.

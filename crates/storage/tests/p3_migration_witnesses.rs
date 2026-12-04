@@ -177,7 +177,6 @@ fn binary_patch_rows_gain_reviewed_evidence_and_keep_legacy_bytes() {
         .collect::<Result<_, _>>()
         .unwrap();
     assert!(columns.iter().any(|name| name == "reviewed_len"));
-    assert!(columns.iter().any(|name| name == "file_identity"));
     assert_eq!(
         db.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))
             .unwrap(),
@@ -192,5 +191,4 @@ fn binary_patch_rows_gain_reviewed_evidence_and_keep_legacy_bytes() {
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].original, vec![1, 2, 3, 4, 5, 6, 7, 8]);
     assert_eq!(rows[0].reviewed_len, None);
-    assert_eq!(rows[0].file_identity, None);
 }

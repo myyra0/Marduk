@@ -17,6 +17,7 @@ mod base64;
 mod config_deploy;
 mod config_scope;
 mod content_edits;
+mod binary_patch;
 mod deploy;
 mod diagnostics;
 mod errors;

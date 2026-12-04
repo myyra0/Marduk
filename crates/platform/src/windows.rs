@@ -559,12 +559,6 @@ mod root {
         Ok(file)
     }
 
-    /// Read the durable identity of an already checked regular-file handle
-    /// without hashing or copying its contents.
-    pub(crate) fn checked_file_identity(file: &File) -> Result<RootIdentity, RootError> {
-        Ok(RootIdentity::from_adapter_evidence(identity(file)?))
-    }
-
     pub(crate) fn observe_target(
         target: &ResolvedTarget<'_>,
     ) -> Result<TargetObservation, RootError> {

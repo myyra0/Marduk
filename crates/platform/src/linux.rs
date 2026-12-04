@@ -1048,18 +1048,6 @@ pub(crate) fn open_checked_leaf(
     Ok(file)
 }
 
-/// Read the durable identity of an already checked regular-file handle without
-/// hashing or copying its contents.
-pub(crate) fn checked_file_identity(file: &File) -> Result<RootIdentity, RootError> {
-    let stx = statx_fd(file)?;
-    if stx.stx_mode as u32 & libc::S_IFMT != libc::S_IFREG {
-        return Err(RootError::UnsupportedTarget(UnsupportedReason::ObjectKind));
-    }
-    Ok(RootIdentity::from_adapter_evidence(identity_from(
-        file, &stx,
-    )?))
-}
-
 fn reopen_pinned_file(pinned: &File) -> Result<File, RootError> {
     // O_PATH cannot perform the metadata ioctls. Reopen the already checked
     // inode via kernel procfs, never a second lookup of the mod's filename.

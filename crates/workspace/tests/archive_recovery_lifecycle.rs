@@ -10,13 +10,13 @@ use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use marduk_games::features::re_engine::pak::{
-    hash_filepath, ENTRY_SIZE_V4, HASH_OFFSET_V4, PAK_HEADER_SIZE, PAK_MAGIC,
-};
 use marduk_games::GameTarget;
+use marduk_games::features::re_engine::pak::{
+    ENTRY_SIZE_V4, HASH_OFFSET_V4, PAK_HEADER_SIZE, PAK_MAGIC, hash_filepath,
+};
 use marduk_workspace::{Code, Workspace};
-use rusqlite::{params, Connection};
-use serde_json::{json, Value};
+use rusqlite::{Connection, params};
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use support::{err, expect_code, ok};
 use zip_fixture::{ClassicZip, Record};
@@ -280,8 +280,8 @@ impl Re2Fixture {
             .execute(
                 "INSERT INTO binary_patches \
                  (scope_kind, scope_id, pak_rel, expected_sha256, offset, original, \
-                  replacement, reviewed_len, file_identity) \
-                 VALUES ('launch', ?1, ?2, ?3, ?4, ?5, ?6, ?7, NULL)",
+                  replacement, reviewed_len) \
+                 VALUES ('launch', ?1, ?2, ?3, ?4, ?5, ?6, ?7)",
                 params![
                     launch_id.parse::<i64>().unwrap(),
                     pak_rel,
@@ -390,7 +390,7 @@ fn deploy_apply_refuses_a_second_archive_scope() {
 }
 
 #[test]
-fn truncated_patched_slot_skips_and_manual_repair_heals_after_length_restored() {
+fn truncated_patched_slot_keeps_journal_until_recover_can_undo() {
     let mut fixture = Re2Fixture::new();
     let ordered = fixture.import_texture();
     let plan = fixture.deploy_preview(&ordered);
@@ -409,33 +409,32 @@ fn truncated_patched_slot_skips_and_manual_repair_heals_after_length_restored() 
     // Truncated below the reviewed prefix but still holding the patched slot.
     let truncated = patched_bytes[..HASH_START + 8].to_vec();
     fs::write(&pak, &truncated).unwrap();
-    let restored = ok(
+    let error = err(
         &mut fixture.workspace,
         "restore",
         json!({ "installationId": fixture.installation_id }),
     );
-    assert_eq!(restored["operation"]["phase"], "completed", "{restored}");
+    expect_code(&error, "RecoveryConflict");
     assert_eq!(fs::read(&pak).unwrap(), truncated);
-    assert_eq!(fixture.deploy_rows(), 0, "journal rows retire");
-    let mirror: Value =
-        serde_json::from_slice(&fs::read(fixture.game.join(REPAIR_RECORD)).unwrap()).unwrap();
-    assert!(
-        mirror["paks"][MAIN_PAK][HASH_START.to_string()].is_string(),
-        "a short archive keeps its mirror entry: {mirror}"
-    );
+    assert!(fixture.deploy_rows() > 0);
+    assert!(fixture.game.join(REPAIR_RECORD).exists());
 
     fs::write(&pak, &patched_bytes).unwrap();
-    let healed = fixture
-        .workspace
-        .re_pak_restore_for(fixture.installation_id.parse::<u64>().unwrap())
-        .unwrap();
-    assert!(healed > 0);
+    drop(fixture.workspace);
+    fixture.workspace = Workspace::open(&fixture.app).unwrap();
+    let recovered = ok(
+        &mut fixture.workspace,
+        "recover",
+        json!({ "installationId": fixture.installation_id }),
+    );
+    assert_eq!(recovered["phase"], "completed", "{recovered}");
+    assert_eq!(fixture.deploy_rows(), 0);
     assert_eq!(fs::read(&pak).unwrap(), fixture.pak_original);
     assert!(!fixture.game.join(REPAIR_RECORD).exists());
 }
 
 #[test]
-fn shorter_self_consistent_build_skips_and_keeps_the_mirror_until_settled() {
+fn shorter_self_consistent_build_skips_without_writing_old_bytes() {
     let mut fixture = Re2Fixture::new();
     let ordered = fixture.import_texture();
     let plan = fixture.deploy_preview(&ordered);
@@ -458,16 +457,6 @@ fn shorter_self_consistent_build_skips_and_keeps_the_mirror_until_settled() {
     assert_eq!(restored["operation"]["phase"], "completed", "{restored}");
     assert_eq!(fs::read(&pak).unwrap(), shorter);
     assert_eq!(fixture.deploy_rows(), 0);
-    let mirror: Value =
-        serde_json::from_slice(&fs::read(fixture.game.join(REPAIR_RECORD)).unwrap()).unwrap();
-    assert!(mirror["paks"][MAIN_PAK][HASH_START.to_string()].is_string());
-
-    fs::write(&pak, &fixture.pak_original).unwrap();
-    fixture
-        .workspace
-        .re_pak_restore_for(fixture.installation_id.parse::<u64>().unwrap())
-        .unwrap();
-    assert_eq!(fs::read(&pak).unwrap(), fixture.pak_original);
     assert!(!fixture.game.join(REPAIR_RECORD).exists());
 }
 
