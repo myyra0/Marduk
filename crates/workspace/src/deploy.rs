@@ -12,7 +12,7 @@ use marduk_core::recovery::{CopyEffects, Journal};
 use marduk_core::resolve::{ResolvedFiles, ReviewedRoute, RouteReason};
 use marduk_core::root_identity::{NativeIdentity, RootIdentity};
 use marduk_core::targets::{RootRole, TargetFile};
-use marduk_games::{DeployCapability, GameTarget, Title};
+use marduk_games::{DeployCapability, GameTarget, Title, ToolKind};
 use marduk_platform::{DeploymentOwner, InstallationBinding};
 use marduk_storage::native_effects::NativeEffects;
 use marduk_storage::operation_journal::{BinaryPatchScope, SelectedInstallation};
@@ -24,8 +24,8 @@ use super::{
     Availability, AvailabilitySet, CaptureView, Code, DeploymentInfo, Installation, ModeMatrix,
     Operation, Preview, PreviewFile, PreviewSetting, Progress, ProgressFeed, RestoreResult, Role,
     Target, UnresolvedLaunch, WireError, Workspace, WorkspaceStatus, decimal, deploy_error,
-    engine_modes, hex, host_modes, host_platform, import_error, label, physical_unsupported,
-    root_error, unsupported_effect,
+    phase_hook_error, engine_modes, hex, host_modes, host_platform, import_error, label,
+    physical_unsupported, root_error, unsupported_effect,
 };
 
 pub(crate) fn library_routes(resolved: &ResolvedFiles) -> (Vec<TargetFile>, Vec<ReviewedRoute>) {
@@ -560,6 +560,11 @@ impl Workspace {
                     .map_err(deploy_error)?;
             }
         }
+        if let Some(seal) = crate::re_engine::archive_seal(&behaviour_plan.binary_patches)? {
+            self.journal
+                .record_archive_review(plan.id, seal)
+                .map_err(deploy_error)?;
+        }
         let files = plan
             .intents
             .iter()
@@ -837,33 +842,64 @@ impl Workspace {
         {
             return Err(WireError::new(Code::StalePlan));
         }
+        let reviewed_seal = crate::re_engine::archive_seal(&behaviour_plan.binary_patches)?;
+        let recorded_seal = self.journal.archive_review(plan).map_err(deploy_error)?;
+        match (reviewed_seal, recorded_seal) {
+            (None, None) => {}
+            (Some(current), Some(recorded)) if current == recorded => {}
+            _ => return Err(WireError::new(Code::StalePlan)),
+        }
         crate::re_engine::verify_binary_patches_ready(
             &binding,
             &behaviour_plan.binary_patches,
         )?;
+        if self
+            .journal
+            .outstanding_archive_scope(selected.id)
+            .map_err(deploy_error)?
+            .is_some()
+        {
+            return Err(WireError::new(Code::Busy));
+        }
+        let re_pak = game.tools().contains(&ToolKind::RePakRestore);
+        let archive_patches = &behaviour_plan.binary_patches;
         if let DeploymentOwner::Foreign(owner) = binding
             .claim_deployment(self.catalog.id(), &self.app_data)
             .map_err(deploy_error)?
         {
             return Err(foreign_deployment(&owner));
         }
-        let committed = marduk_core::deployment::commit_deployment_with_progress(
+        let committed = marduk_core::deployment::commit_deployment_with_progress_and_archive(
             &mut self.journal,
             &mut port,
             plan,
             || false,
             |event| feed.emit(event),
+            |journal, op| {
+                if re_pak {
+                    crate::re_engine::apply_re_pak_patches(
+                        journal,
+                        binding.as_ref(),
+                        BinaryPatchScope::Deploy,
+                        op.get(),
+                        archive_patches,
+                    )
+                    .map_err(phase_hook_error)
+                } else {
+                    crate::re_engine::apply_binary_patches(
+                        journal,
+                        binding.as_ref(),
+                        BinaryPatchScope::Deploy,
+                        op.get(),
+                        archive_patches,
+                    )
+                    .map_err(phase_hook_error)
+                }
+            },
         );
         self.clear_marker_if_idle(binding, selected)?;
         let status = committed.map_err(deploy_error)?;
         if status.phase == Phase::Completed {
-            crate::re_engine::apply_re_pak_patches(
-                &mut self.journal,
-                &binding,
-                BinaryPatchScope::Deploy,
-                status.id.get(),
-                &behaviour_plan.binary_patches,
-            )?;
             if stored.settings == DeploymentSettings::Full
                 && let Some(policy) = marduk_games::features::bethesda::title_policy(game)
             {
@@ -960,12 +996,11 @@ impl Workspace {
             .journal
             .operation_profile(record.deploy)
             .map_err(deploy_error)?;
-        crate::re_engine::restore_re_pak_patches(
-            &mut self.journal,
-            &binding,
-            BinaryPatchScope::Deploy,
-            record.deploy.get(),
-        )?;
+        let deploy_op = record.deploy;
+        let re_pak = self
+            .game(&selected.game_key)?
+            .tools()
+            .contains(&ToolKind::RePakRestore);
         crate::re_engine::restore_previous_file_writes(&mut self.journal, &binding, record.deploy)?;
         let mut port = self.native_effects(
             &selected,
@@ -974,7 +1009,7 @@ impl Workspace {
             settings_paths,
             deploy_profile,
         )?;
-        match marduk_core::deployment::restore_with_progress(
+        match marduk_core::deployment::restore_with_progress_and_archive(
             &mut self.journal,
             &mut port,
             &selected.installation,
@@ -982,6 +1017,27 @@ impl Workspace {
             |event| {
                 if event.phase != Phase::Completed {
                     feed.emit(event);
+                }
+            },
+            |journal, _op| {
+                if re_pak {
+                    crate::re_engine::restore_re_pak_patches(
+                        journal,
+                        &binding,
+                        BinaryPatchScope::Deploy,
+                        deploy_op.get(),
+                    )
+                    .map(|_| ())
+                    .map_err(phase_hook_error)
+                } else {
+                    crate::re_engine::restore_binary_patches(
+                        journal,
+                        &binding,
+                        BinaryPatchScope::Deploy,
+                        deploy_op.get(),
+                    )
+                    .map(|_| ())
+                    .map_err(phase_hook_error)
                 }
             },
         ) {
@@ -1292,21 +1348,43 @@ impl Workspace {
         if let Some(deploy) = deploy_op
             && deploy != pending
         {
-            crate::re_engine::restore_re_pak_patches(
-                &mut self.journal,
-                &binding,
-                BinaryPatchScope::Deploy,
-                deploy.get(),
-            )?;
             crate::re_engine::restore_previous_file_writes(&mut self.journal, &binding, deploy)?;
         }
+        let re_pak = self
+            .game(&selected.game_key)?
+            .tools()
+            .contains(&ToolKind::RePakRestore);
         let mut port =
             self.native_effects(&selected, Some(&binding), mode, settings_paths, profile)?;
-        let recovered = marduk_core::recovery::recover_pending(
+        let recovered = marduk_core::recovery::recover_pending_with_archive(
             &mut self.journal,
             &mut port,
             &selected.installation,
             &selected.data,
+            |journal, op| {
+                let deploy = journal
+                    .operation_deploy_op(op)?
+                    .ok_or(DeployError::UnknownOperation)?;
+                if re_pak {
+                    crate::re_engine::restore_re_pak_patches(
+                        journal,
+                        &binding,
+                        BinaryPatchScope::Deploy,
+                        deploy.get(),
+                    )
+                    .map(|_| ())
+                    .map_err(phase_hook_error)
+                } else {
+                    crate::re_engine::restore_binary_patches(
+                        journal,
+                        &binding,
+                        BinaryPatchScope::Deploy,
+                        deploy.get(),
+                    )
+                    .map(|_| ())
+                    .map_err(phase_hook_error)
+                }
+            },
         );
         match recovered {
             Ok(status) => {
@@ -1318,14 +1396,6 @@ impl Workspace {
                     .root_state(&selected.data)
                     .map_err(deploy_error)?;
                 if post_state.pending.is_none() && post_state.active.is_none() {
-                    if let Some(deploy) = deploy_op {
-                        let _ = crate::re_engine::restore_re_pak_patches(
-                            &mut self.journal,
-                            &binding,
-                            BinaryPatchScope::Deploy,
-                            deploy.get(),
-                        );
-                    }
                     if let Some(profile) = profile {
                         crate::re_engine::cleanup_profile_transforms(&self.app_data, profile);
                         if let Ok(dir) = self.catalog.profile_path_for(profile.get()) {

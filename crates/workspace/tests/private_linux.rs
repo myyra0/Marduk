@@ -24,6 +24,7 @@ use marduk_storage::Catalog;
 use marduk_storage::operation_journal::OperationJournal;
 use marduk_storage::private_views::PrivateViewStore;
 use marduk_workspace::{Code, Envelope, Workspace};
+use rusqlite::{params, Connection};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use support::{expect_error, expect_ok};
@@ -1176,6 +1177,109 @@ fn private_launch_refuses_physical_root() {
     // The launch is still discardable because no spawn was attempted.
     let discarded = expect_ok(fixture.send("launch_discard", json!({ "launchId": launch_id })));
     assert_eq!(discarded["discarded"], json!(true));
+}
+
+#[test]
+fn launch_discard_settles_an_archive_cut_before_the_reservation() {
+    let _serial = serial();
+    let mut fixture = Fixture::new();
+    let installation = fixture.setup_steam(&fixture.a.clone());
+    let (revision, _) = fixture.import_and_order();
+    let wrapper = fake_wrapper(&fixture.temp.path().join("bin"), PROBE_OK_NOOP);
+    fixture.workspace.proof().set_view_wrapper(wrapper);
+    let preview = fixture.preview(&installation, &revision);
+    let launch_id = preview["launchId"].as_str().unwrap().to_owned();
+
+    // A cut after the archive edit but before `mark_spawning` leaves the
+    // record `previewed` and its launch-scope journal rows behind.
+    let archive = fixture.a.game.join("re_chunk_000.pak");
+    let original = vec![0x41u8; 64];
+    let mut patched = original.clone();
+    patched[16..24].fill(0);
+    fs::write(&archive, &patched).unwrap();
+    let digest: [u8; 32] = Sha256::digest(&original).into();
+    {
+        let connection = Connection::open(fixture.app.join("catalog.sqlite3")).unwrap();
+        connection
+            .execute(
+                "INSERT INTO binary_patches \
+                 (scope_kind, scope_id, pak_rel, expected_sha256, offset, original, \
+                  replacement, reviewed_len, file_identity) \
+                 VALUES ('launch', ?1, 're_chunk_000.pak', ?2, 16, ?3, ?4, 64, NULL)",
+                params![
+                    launch_id.parse::<i64>().unwrap(),
+                    digest.as_slice(),
+                    &original[16..24],
+                    &[0u8; 8][..],
+                ],
+            )
+            .unwrap();
+    }
+
+    let discarded = expect_ok(fixture.send("launch_discard", json!({ "launchId": launch_id })));
+    assert_eq!(discarded["discarded"], json!(true));
+    assert_eq!(
+        fs::read(&archive).unwrap(),
+        original,
+        "discard restores the archive pre-image before removing the view"
+    );
+    assert!(
+        !fixture.view_root(&launch_id).exists(),
+        "the cut record's view is removed after the undo"
+    );
+    let remaining: i64 = Connection::open(fixture.app.join("catalog.sqlite3"))
+        .unwrap()
+        .query_row(
+            "SELECT COUNT(*) FROM binary_patches WHERE scope_kind = 'launch' AND scope_id = ?1",
+            [launch_id.parse::<i64>().unwrap()],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(remaining, 0);
+}
+
+#[test]
+fn launch_apply_refuses_a_second_archive_scope() {
+    let _serial = serial();
+    let mut fixture = Fixture::new();
+    let installation = fixture.setup_steam(&fixture.a.clone());
+    let (revision, _) = fixture.import_and_order();
+    let wrapper = fake_wrapper(&fixture.temp.path().join("bin"), PROBE_OK_NOOP);
+    fixture.workspace.proof().set_view_wrapper(wrapper);
+    let first = fixture.preview(&installation, &revision);
+    let first_id = first["launchId"].as_str().unwrap().to_owned();
+    let second = fixture.preview(&installation, &revision);
+    let second_id = second["launchId"].as_str().unwrap().to_owned();
+
+    let archive = fixture.a.game.join("re_chunk_000.pak");
+    let original = vec![0x42u8; 64];
+    let mut patched = original.clone();
+    patched[16..24].fill(0);
+    fs::write(&archive, &patched).unwrap();
+    let digest: [u8; 32] = Sha256::digest(&original).into();
+    Connection::open(fixture.app.join("catalog.sqlite3"))
+        .unwrap()
+        .execute(
+            "INSERT INTO binary_patches \
+             (scope_kind, scope_id, pak_rel, expected_sha256, offset, original, \
+              replacement, reviewed_len, file_identity) \
+             VALUES ('launch', ?1, 're_chunk_000.pak', ?2, 16, ?3, ?4, 64, NULL)",
+            params![
+                first_id.parse::<i64>().unwrap(),
+                digest.as_slice(),
+                &original[16..24],
+                &[0u8; 8][..],
+            ],
+        )
+        .unwrap();
+
+    let error = expect_error(fixture.send("launch_apply", json!({ "launchId": second_id })));
+    assert_eq!(error["code"], json!("Busy"), "{error}");
+    assert!(
+        !fixture.view_root(&second_id).join("root").exists(),
+        "a refused scope creates no view"
+    );
+    assert_eq!(fs::read(&archive).unwrap(), patched);
 }
 
 #[test]

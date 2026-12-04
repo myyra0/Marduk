@@ -188,6 +188,21 @@ impl BinaryPatchScope {
             Self::Launch => "launch",
         }
     }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "deploy" => Some(Self::Deploy),
+            "launch" => Some(Self::Launch),
+            _ => None,
+        }
+    }
+}
+
+/// An outstanding archive-edit scope for one installation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ArchiveScope {
+    pub kind: BinaryPatchScope,
+    pub id: u64,
 }
 
 /// One behaviour-generated `Data`/`GameRoot` file write persisted for restore.
@@ -1780,6 +1795,79 @@ impl OperationJournal {
             )
             .map_err(|_| DeployError::Io)?;
         transaction.commit().map_err(|_| DeployError::Io)
+    }
+
+    /// Persist the canonical archive review seal for one deployment plan.
+    pub fn record_archive_review(
+        &mut self,
+        plan_id: PlanId,
+        seal: [u8; 32],
+    ) -> Result<(), DeployError> {
+        let _guard = self.lock()?;
+        let transaction = self.immediate()?;
+        transaction
+            .execute(
+                "INSERT INTO archive_reviews (plan_id, seal) VALUES (?1, ?2) \
+                 ON CONFLICT(plan_id) DO UPDATE SET seal = excluded.seal",
+                params![sql_id(plan_id.get())?, seal.as_slice()],
+            )
+            .map_err(|_| DeployError::Io)?;
+        transaction.commit().map_err(|_| DeployError::Io)
+    }
+
+    /// Read the review seal recorded for one deployment plan.
+    pub fn archive_review(&mut self, plan_id: PlanId) -> Result<Option<[u8; 32]>, DeployError> {
+        let read = self.connection.transaction().map_err(|_| DeployError::Io)?;
+        let seal: Option<Vec<u8>> = read
+            .query_row(
+                "SELECT seal FROM archive_reviews WHERE plan_id = ?1",
+                [sql_id(plan_id.get())?],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|_| DeployError::Io)?;
+        read.commit().map_err(|_| DeployError::Io)?;
+        seal.map(|seal| seal.try_into().map_err(|_| DeployError::Io))
+            .transpose()
+    }
+
+    /// The first archive-edit scope that still owns an installation's bytes.
+    ///
+    /// A deploy scope counts while its operation is pending. A launch scope
+    /// counts until its private view is cleaned up. A completed active
+    /// deployment is settled work, not an outstanding edit.
+    pub fn outstanding_archive_scope(
+        &mut self,
+        installation_id: u64,
+    ) -> Result<Option<ArchiveScope>, DeployError> {
+        let read = self.connection.transaction().map_err(|_| DeployError::Io)?;
+        let found: Option<(String, i64)> = read
+            .query_row(
+                "SELECT b.scope_kind, b.scope_id FROM binary_patches AS b \
+                 LEFT JOIN operations AS o \
+                   ON b.scope_kind = 'deploy' AND o.id = b.scope_id \
+                 LEFT JOIN private_views AS v \
+                   ON b.scope_kind = 'launch' AND v.id = b.scope_id \
+                 WHERE ((b.scope_kind = 'deploy' AND o.installation_id = ?1 \
+                         AND o.phase IN ('preparing', 'prepared', 'applying', \
+                                         'rolling_back', 'restoring')) \
+                     OR (b.scope_kind = 'launch' AND v.installation_id = ?1 \
+                         AND v.cleanup_state != 'complete')) \
+                 ORDER BY b.id LIMIT 1",
+                [sql_id(installation_id)?],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()
+            .map_err(|_| DeployError::Io)?;
+        read.commit().map_err(|_| DeployError::Io)?;
+        found
+            .map(|(kind, id)| {
+                Ok(ArchiveScope {
+                    kind: BinaryPatchScope::parse(&kind).ok_or(DeployError::Io)?,
+                    id: nonnegative(id)?,
+                })
+            })
+            .transpose()
     }
 
     /// Read all recorded deployed file writes for a deploy operation in insertion order.

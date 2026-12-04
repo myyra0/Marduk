@@ -52,6 +52,7 @@ fn launch(profile_id: u64) -> NewPrivateView {
         runtime_hash: None,
         steam_route: None,
         binding: Vec::new(),
+        archive_seal: None,
     }
 }
 

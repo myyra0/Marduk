@@ -5,6 +5,8 @@
 //! or chooses the archive: the caller supplies the checked identity and the
 //! bytes it read.
 
+use sha2::{Digest, Sha256};
+
 use crate::deployment::DeployError;
 use crate::targets::RelativePath;
 
@@ -85,6 +87,53 @@ pub fn validate_file(file: &PatchFile<'_>) -> Result<(), DeployError> {
         }
     }
     Ok(())
+}
+
+/// A canonical, order-independent digest of one validated patch batch.
+///
+/// The digest covers the path, reviewed prefix digest and length, and every
+/// range's offset, original and replacement bytes. Paths and ranges are sorted
+/// before hashing so the same reviewed batch seals to the same value regardless
+/// of discovery order. Call [`validate_batch`] first; this function only hashes.
+pub fn seal(files: &[PatchFile<'_>]) -> [u8; 32] {
+    let mut canonical: Vec<(&str, [u8; 32], u64, Vec<(u64, &[u8], &[u8])>)> = files
+        .iter()
+        .map(|file| {
+            let mut ranges: Vec<(u64, &[u8], &[u8])> = file
+                .ranges
+                .iter()
+                .map(|range| (range.offset, range.original, range.replacement))
+                .collect();
+            ranges.sort_unstable_by_key(|range| range.0);
+            (
+                file.path.as_str(),
+                file.expected_sha256,
+                file.reviewed_len,
+                ranges,
+            )
+        })
+        .collect();
+    canonical.sort_unstable_by_key(|file| file.0);
+
+    fn write_bytes(hasher: &mut Sha256, bytes: &[u8]) {
+        hasher.update((bytes.len() as u64).to_le_bytes());
+        hasher.update(bytes);
+    }
+
+    let mut hasher = Sha256::new();
+    write_bytes(&mut hasher, b"marduk-archive-review-v1");
+    for (path, expected, reviewed_len, ranges) in canonical {
+        write_bytes(&mut hasher, path.as_bytes());
+        hasher.update(expected);
+        hasher.update(reviewed_len.to_le_bytes());
+        hasher.update((ranges.len() as u64).to_le_bytes());
+        for (offset, original, replacement) in ranges {
+            hasher.update(offset.to_le_bytes());
+            write_bytes(&mut hasher, original);
+            write_bytes(&mut hasher, replacement);
+        }
+    }
+    hasher.finalize().into()
 }
 
 /// Validate a batch and require one consistent proof per path.
@@ -186,6 +235,70 @@ mod tests {
                 Err(DeployError::RecoveryConflict)
             );
         }
+    }
+
+    #[test]
+    fn seal_is_canonical_over_range_and_file_order() {
+        let path_a = RelativePath::parse("re_chunk_000.pak").unwrap();
+        let path_b = RelativePath::parse("dlc/re_dlc_stm_001.pak").unwrap();
+        let original = [1u8, 2, 3, 4];
+        let replacement = [9u8, 8, 7, 6];
+        let ranges_a = vec![
+            PatchRange {
+                offset: 32,
+                original: &original,
+                replacement: &replacement,
+            },
+            PatchRange {
+                offset: 16,
+                original: &original,
+                replacement: &replacement,
+            },
+        ];
+        let mut reversed = ranges_a.clone();
+        reversed.reverse();
+        let ranges_b = vec![PatchRange {
+            offset: 16,
+            original: &original,
+            replacement: &replacement,
+        }];
+        let first = [
+            PatchFile {
+                path: &path_a,
+                expected_sha256: [7; 32],
+                reviewed_len: 64,
+                ranges: &ranges_a,
+            },
+            PatchFile {
+                path: &path_b,
+                expected_sha256: [8; 32],
+                reviewed_len: 64,
+                ranges: &ranges_b,
+            },
+        ];
+        let reordered = [
+            PatchFile {
+                path: &path_b,
+                expected_sha256: [8; 32],
+                reviewed_len: 64,
+                ranges: &ranges_b,
+            },
+            PatchFile {
+                path: &path_a,
+                expected_sha256: [7; 32],
+                reviewed_len: 64,
+                ranges: &reversed,
+            },
+        ];
+        assert_eq!(seal(&first), seal(&reordered));
+
+        let changed = [PatchFile {
+            path: &path_a,
+            expected_sha256: [7; 32],
+            reviewed_len: 64,
+            ranges: &ranges_b,
+        }];
+        assert_ne!(seal(&first), seal(&changed));
     }
 
     #[test]

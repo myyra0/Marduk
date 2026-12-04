@@ -13,8 +13,8 @@ use crate::recovery::{
     Observation, PreImage, PreparedStep, StepDirection, StepOutput, StepPhase, StepSpec,
 };
 use crate::resolve::{
-    CanonicalTarget, NativeTarget, ResolveError, ResolvedFiles, ResolvedInputs, ReviewedRoute,
-    RootIntent, RouteReason, resolve_files,
+    resolve_files, CanonicalTarget, NativeTarget, ResolveError, ResolvedFiles, ResolvedInputs,
+    ReviewedRoute, RootIntent, RouteReason,
 };
 use crate::root_identity::{Fingerprint, NativeIdentity, RootError, RootIdentity};
 use crate::targets::{RelativePath, RootRole, TargetFile};
@@ -1236,8 +1236,28 @@ pub fn commit_deployment_with_progress<J: Journal, P: DeploymentInputs>(
     journal: &mut J,
     port: &mut P,
     id: PlanId,
+    cancelled: impl FnMut() -> bool,
+    progress: impl FnMut(StepEvent),
+) -> Result<OperationStatus, DeployError> {
+    commit_deployment_with_progress_and_archive(journal, port, id, cancelled, progress, |_, _| {
+        Ok(())
+    })
+}
+
+/// [`commit_deployment_with_progress`] with one adapter hook that runs after
+/// every file placement has been validated and immediately before the
+/// deployment is finalized.
+///
+/// The hook receives the claimed operation id. A hook error leaves the
+/// operation `Applying` (or blocked with the reported cause) so recovery can
+/// roll back the placed files and the hook's own recorded effects.
+pub fn commit_deployment_with_progress_and_archive<J: Journal, P: DeploymentInputs>(
+    journal: &mut J,
+    port: &mut P,
+    id: PlanId,
     mut cancelled: impl FnMut() -> bool,
     mut progress: impl FnMut(StepEvent),
+    mut hook: impl FnMut(&mut J, OperationId) -> Result<(), DeployError>,
 ) -> Result<OperationStatus, DeployError> {
     if let Some(status) = journal.claimed(id)? {
         replay_terminal(&status, &mut progress);
@@ -1336,6 +1356,11 @@ pub fn commit_deployment_with_progress<J: Journal, P: DeploymentInputs>(
         }
     }
 
+    if let Err(error) = hook(journal, op) {
+        journal.block(op, Some(error))?;
+        return Err(error);
+    }
+
     let status = finish(journal, op, Finalize::DeployCommitted)?;
     progress(StepEvent::at(
         op,
@@ -1366,7 +1391,24 @@ pub fn restore_with_progress<J: Journal, P: DeploymentInputs>(
     port: &mut P,
     installation: &RootIdentity,
     data: &RootIdentity,
+    progress: impl FnMut(StepEvent),
+) -> Result<OperationStatus, DeployError> {
+    restore_with_progress_and_archive(journal, port, installation, data, progress, |_, _| Ok(()))
+}
+
+/// [`restore_with_progress`] with one adapter hook that runs after the restore
+/// phase is durable and its settings have been captured, immediately before the
+/// first reverse file placement.
+///
+/// The hook receives the claimed Restore operation id. A hook error blocks and
+/// leaves the pending restore with its originals; no reverse placement runs.
+pub fn restore_with_progress_and_archive<J: Journal, P: DeploymentInputs>(
+    journal: &mut J,
+    port: &mut P,
+    installation: &RootIdentity,
+    data: &RootIdentity,
     mut progress: impl FnMut(StepEvent),
+    mut hook: impl FnMut(&mut J, OperationId) -> Result<(), DeployError>,
 ) -> Result<OperationStatus, DeployError> {
     let _root = port.try_root_gate()?;
     port.verify_root(installation, data)?;
@@ -1491,6 +1533,11 @@ pub fn restore_with_progress<J: Journal, P: DeploymentInputs>(
             journal.block(op, Some(DeployError::Io))?;
             return Err(error);
         }
+    }
+
+    if let Err(error) = hook(journal, op) {
+        journal.block(op, Some(error))?;
+        return Err(error);
     }
 
     for (completed, step) in steps.iter().enumerate() {

@@ -42,6 +42,7 @@ fn record(steam_route: Option<ProtonRoute>) -> NewPrivateView {
         runtime_hash: None,
         steam_route,
         binding: Vec::new(),
+        archive_seal: None,
     }
 }
 

@@ -1,0 +1,93 @@
+# Shared archive recovery: Task 3 evidence
+
+Date: 2026-12-04. Branch `fix/shared-archive-recovery`, base
+`3bf5d6d4d1e07224a0dded6530b3a7423d767970`.
+
+This records the runtime evidence for the deployment/launch archive lifecycle.
+All test commands used `--locked`, `CARGO_PROFILE_TEST_DEBUG=0`,
+`CARGO_INCREMENTAL=0` and the focused target
+`/tmp/opencode/marduk-review.DjIxrG/execution-target`.
+
+## Frozen lifecycle oracle
+
+```sh
+cargo test -p marduk-workspace --test re_engine_parity
+# 17 passed; 0 failed; 0 ignored.
+```
+
+The six formerly red cases now pass:
+
+- `archive_review_refuses_changed_patch_set`
+- `archive_review_refuses_changed_patch_set_on_private_launch`
+- `archive_permission_failure_after_loose_placement_leaves_deployment_recoverable`
+- `recover_deploy_after_first_archive_write_before_acknowledgement`
+- `read_only_archive_restore_retains_recovery_and_retries`
+- `spawn_refusal_and_spawning_reconcile_restore_pak_patches`
+
+The last case now asserts the corrected uncertain-spawn behavior: an
+unconfirmed spawn keeps the patched PAK and both records, reports cleanup
+`blocked`, and a replay returns `LaunchFailed` without a child.
+
+Two cut cases print their intentional `catch_unwind` panic text
+(`cut before archive writes after the last loose placement`, `cut before
+detaching the first loose file`) and still report the test as passed.
+
+## Required suites
+
+```sh
+cargo test -p marduk-core -p marduk-platform -p marduk-storage
+# Every test binary green; no failures.
+
+cargo test -p marduk-workspace --test re_engine_parity --test physical_hardlink \
+  --test native_deployment --test proton_tools --test larian_parity
+# re_engine_parity 17 passed; proton_tools 5 passed; larian_parity green.
+# physical_hardlink and native_deployment have no non-ignored Linux cases in
+# this environment (15 and 11 ignored).
+
+cargo test -p marduk-workspace --lib
+# 42 passed.
+
+cargo test -p marduk-workspace --test private_linux
+# 19 passed; 0 failed; 6 ignored (native wrapper cases).
+
+cargo test --workspace --no-fail-fast \
+  --target-dir /home/parth/.cache/marduk-task3-target
+# One target failed: the known baseline `marduk-cli`
+# `tests::managed_launch_ops_are_exposed`. Every other target passed,
+# including the 17-case `re_engine_parity` oracle and `private_linux`.
+```
+
+## Focused new cases
+
+- `marduk_core::binary_patch::tests::seal_is_canonical_over_range_and_file_order`
+  proves the review seal ignores range/file discovery order and changes when
+  the batch changes.
+- `re_engine::tests::mirror_precedes_bytes_and_an_empty_scope_settles_the_mirror`
+  proves a read-only archive keeps its bytes while the repair mirror already
+  exists, and the manifest-only route removes an already-original entry when no
+  scope rows remain.
+- `journal_fixes::outstanding_archive_scope_tracks_a_pending_deploy_and_settles_with_it`
+  proves an outstanding deploy scope is reported and disappears when the
+  operation settles.
+- `journal_fixes::archive_review_seal_round_trips_and_is_replaced_for_the_same_plan`
+  proves the physical plan seal is durable and idempotently replaced.
+- `private_linux::launch_discard_settles_an_archive_cut_before_the_reservation`
+  seeds a launch-scope row for a previewed record, discards it, and proves the
+  archive pre-image and row are settled before the view is removed.
+- `private_linux::launch_apply_refuses_a_second_archive_scope` seeds an
+  outstanding launch scope and proves a second launch Apply returns `Busy`
+  before preparing a view or changing the archive.
+
+All target cases passed.
+
+## Configuration and gaps
+
+- Linux, unprivileged user. Root skips the mode-bit refusals by design; the
+  frozen `unprivileged` guard is retained.
+- Windows was not executed. The VM is shut off and the cross linker is absent,
+  so this record makes no Windows availability claim.
+- `physical_hardlink` and `native_deployment` non-ignored Linux cases are
+  covered by the workspace run above; their ignored cases need the native
+  environment named in the contract.
+- The known baseline failure `marduk-cli tests::managed_launch_ops_are_exposed`
+  is outside this packet and was not used as evidence.

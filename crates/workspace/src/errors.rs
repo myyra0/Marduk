@@ -128,6 +128,20 @@ pub(super) fn deploy_error(error: DeployError) -> WireError {
     }
 }
 
+/// Map an adapter refusal back into the engine's typed error for a phase hook.
+pub(super) fn phase_hook_error(error: WireError) -> DeployError {
+    match error.code {
+        Code::StalePlan => DeployError::StalePlan,
+        Code::Busy => DeployError::Busy,
+        Code::TargetUnavailable => DeployError::TargetUnavailable,
+        Code::TargetCollision => DeployError::InstallationConflict,
+        Code::UnsupportedTarget => DeployError::UnsupportedTarget,
+        Code::InvalidPath => DeployError::InvalidPath,
+        Code::RecoveryConflict => DeployError::RecoveryConflict,
+        _ => DeployError::Io,
+    }
+}
+
 pub(super) fn root_error(error: RootError) -> WireError {
     match error {
         RootError::TargetUnavailable => WireError::new(Code::TargetUnavailable),

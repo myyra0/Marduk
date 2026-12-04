@@ -806,6 +806,48 @@ fn validate_patch_batch(patches: &[BinaryPatch]) -> Result<(), WireError> {
     Ok(())
 }
 
+/// Canonical seal of the admitted archive batch. `None` when the batch is empty.
+pub(crate) fn archive_seal(patches: &[BinaryPatch]) -> Result<Option<[u8; 32]>, WireError> {
+    if patches.is_empty() {
+        return Ok(None);
+    }
+    validate_patch_batch(patches)?;
+    let grouped = group_patches(patches);
+    let mut proofs = Vec::with_capacity(grouped.len());
+    let mut range_sets = Vec::with_capacity(grouped.len());
+    for (_, group) in &grouped {
+        let reviewed_len = consistent_patch_proof(group)?;
+        let ranges: Vec<PatchRange<'_>> = group
+            .iter()
+            .map(|patch| PatchRange {
+                offset: patch.offset,
+                original: &patch.original,
+                replacement: &patch.replacement,
+            })
+            .collect();
+        let first = group[0];
+        proofs.push(binary_patch::PatchFile {
+            path: &first.path,
+            expected_sha256: first.expected_sha256,
+            reviewed_len,
+            ranges: &[],
+        });
+        range_sets.push(ranges);
+    }
+    let files: Vec<PatchFile<'_>> = proofs
+        .into_iter()
+        .zip(&range_sets)
+        .map(|(proof, ranges)| PatchFile {
+            path: proof.path,
+            expected_sha256: proof.expected_sha256,
+            reviewed_len: proof.reviewed_len,
+            ranges,
+        })
+        .collect();
+    binary_patch::validate_batch(&files).map_err(|_| conflict())?;
+    Ok(Some(binary_patch::seal(&files)))
+}
+
 fn resolve_patch_target<'a>(
     binding: &'a InstallationBinding,
     path: &RelativePath,
@@ -988,10 +1030,12 @@ pub(crate) fn apply_re_pak_patches(
     scope_id: u64,
     patches: &[BinaryPatch],
 ) -> Result<(), WireError> {
-    apply_binary_patches(journal, binding, scope, scope_id, patches)?;
     if patches.is_empty() {
         return Ok(());
     }
+    validate_patch_batch(patches)?;
+    // The repair mirror is written before the byte effect so a cut between the
+    // write and its SQLite acknowledgement still has engine-readable evidence.
     let manifest_path = pak_manifest_path(binding)?;
     let records = mirror_records_from_patches(patches)?;
     let mut manifest = read_manifest(&manifest_path)?;
@@ -1014,7 +1058,8 @@ pub(crate) fn apply_re_pak_patches(
             );
         }
     }
-    write_atomic_manifest(&manifest_path, &manifest)
+    write_atomic_manifest(&manifest_path, &manifest)?;
+    apply_binary_patches(journal, binding, scope, scope_id, patches)
 }
 
 fn mirror_records_from_patches(
@@ -1349,6 +1394,11 @@ pub(crate) fn restore_re_pak_patches(
         .binary_patches_for(scope, scope_id)
         .map_err(deploy_error)?;
     if records.is_empty() {
+        // A cut between the mirror write and the first journaled record leaves
+        // engine-readable evidence with no scope rows. The manifest route
+        // settles an already-original archive and removes that entry without
+        // writing; an unproven archive keeps it for retry.
+        let _ = restore_from_pak_manifest(binding);
         return Ok(0);
     }
     let restored = restore_binary_patches(journal, binding, scope, scope_id)?;
@@ -1851,6 +1901,65 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn mirror_precedes_bytes_and_an_empty_scope_settles_the_mirror() {
+        use std::os::unix::fs::PermissionsExt;
+
+        if unsafe { libc::geteuid() } == 0 {
+            eprintln!("skip: root can bypass archive mode bits");
+            return;
+        }
+        let temp = tempfile::tempdir().unwrap();
+        let app = temp.path().join("app");
+        fs::create_dir(&app).unwrap();
+        let game = temp.path().join("game");
+        fs::create_dir_all(&game).unwrap();
+        let pak_bytes = make_pak((0x1122_3344, 0x5566_7788));
+        let pak = game.join("re_chunk_000.pak");
+        fs::write(&pak, &pak_bytes).unwrap();
+        let binding = bind_test_game(&game);
+        let mut journal = OperationJournal::open(&app).unwrap();
+        let offset = (PAK_HEADER_SIZE + HASH_OFFSET_V4) as u64;
+        let patch = BinaryPatch {
+            path: RelativePath::parse("re_chunk_000.pak").unwrap(),
+            expected_sha256: Sha256::digest(&pak_bytes).into(),
+            reviewed_len: pak_bytes.len(),
+            offset,
+            original: pak_bytes[offset as usize..offset as usize + 8].to_vec(),
+            replacement: vec![0u8; 8],
+        };
+        fs::set_permissions(&pak, fs::Permissions::from_mode(0o444)).unwrap();
+
+        // The writable open is refused, but the repair mirror already exists.
+        assert_eq!(
+            apply_re_pak_patches(
+                &mut journal,
+                &binding,
+                BinaryPatchScope::Deploy,
+                9,
+                &[patch],
+            ),
+            Err(WireError::new(Code::Io))
+        );
+        let mirror: serde_json::Value =
+            serde_json::from_slice(&fs::read(game.join(PAK_MANIFEST_FILE)).unwrap()).unwrap();
+        assert_eq!(
+            mirror["paks"]["re_chunk_000.pak"][offset.to_string()],
+            hex(&pak_bytes[offset as usize..offset as usize + 8])
+        );
+        assert_eq!(fs::read(&pak).unwrap(), pak_bytes);
+
+        // A cut before the journal row leaves no scope rows; the manifest
+        // route still settles an already-original archive and removes it.
+        assert_eq!(
+            restore_re_pak_patches(&mut journal, &binding, BinaryPatchScope::Deploy, 9),
+            Ok(0)
+        );
+        assert!(!game.join(PAK_MANIFEST_FILE).exists());
+        assert_eq!(fs::read(&pak).unwrap(), pak_bytes);
     }
 
     #[cfg(target_os = "linux")]

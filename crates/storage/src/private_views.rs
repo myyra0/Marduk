@@ -14,7 +14,7 @@ use marduk_core::deployment::DeployError;
 use marduk_core::root_identity::{NativeIdentity, RootIdentity};
 use marduk_platform::steam::ProtonRoute;
 use marduk_platform::{GateError, WriterGate, WriterGuard};
-use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
+use rusqlite::{params, Connection, OpenFlags, OptionalExtension, TransactionBehavior};
 
 use crate::operation_journal::{
     decode_identity_blob, decode_locator, decode_root, encode_identity_blob, encode_locator,
@@ -198,6 +198,9 @@ pub struct NewPrivateView {
     pub steam_route: Option<ProtonRoute>,
     /// The live library fingerprints reviewed at Preview, in overlay order.
     pub binding: Vec<LaunchBinding>,
+    /// Canonical digest of the archive edits reviewed at Preview. `None` means
+    /// the reviewed route has no archive effects.
+    pub archive_seal: Option<[u8; 32]>,
 }
 
 #[derive(Clone, Debug)]
@@ -223,6 +226,7 @@ pub struct PrivateViewRecord {
     pub runtime_hash: Option<String>,
     pub steam_route: Option<ProtonRoute>,
     pub binding: Vec<LaunchBinding>,
+    pub archive_seal: Option<[u8; 32]>,
     pub settings: Vec<PrivateViewSettings>,
     pub launch_state: LaunchState,
     pub spawn_state: SpawnState,
@@ -321,9 +325,9 @@ impl PrivateViewStore {
                  (installation_id, location, installation, data, game_key, profile_id, revision, \
                   mode, executable_kind, executable, working_directory, game_root, data_root, \
                   output_directory, runtime, runtime_hash, steam_route, binding, launch_state, \
-                  spawn_state, cleanup_state, manifest, created_at, tool_review) \
+                  spawn_state, cleanup_state, manifest, created_at, archive_seal, tool_review) \
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, \
-                         ?15, ?16, ?17, ?18, 'prepared', 'previewed', 'pending', ?19, ?20, ?21)",
+                         ?15, ?16, ?17, ?18, 'prepared', 'previewed', 'pending', ?19, ?20, ?21, ?22)",
                 params![
                     sql_id(new.installation_id)?,
                     encode_locator(&new.locator).as_slice(),
@@ -345,6 +349,7 @@ impl PrivateViewStore {
                     encode_bindings(&new.binding),
                     encode_manifest(&[]),
                     timestamp(),
+                    new.archive_seal.as_ref().map(|seal| seal.as_slice()),
                     executable_review,
                 ],
             )
@@ -694,7 +699,7 @@ impl PrivateViewStore {
                  revision, executable_kind, executable, working_directory, game_root, data_root, \
                  view_root, output_directory, launch_state, spawn_state, pid, pgid, started_at, \
                  exit_observed, cleanup_state, cleanup_reason, manifest, captured, mode, \
-                 runtime, runtime_hash, binding, steam_route, tool_review \
+                 runtime, runtime_hash, binding, steam_route, tool_review, archive_seal \
                  FROM private_views WHERE id = ?1",
                 [sql_id(id)?],
                 |row| {
@@ -742,6 +747,7 @@ impl PrivateViewStore {
                         cleanup_reason: row.get(22)?,
                         manifest,
                         captured,
+                        archive_seal: row.get(31)?,
                     })
                 },
             )
@@ -813,6 +819,7 @@ struct RawRecord {
     cleanup_reason: Option<String>,
     manifest: Vec<u8>,
     captured: i64,
+    archive_seal: Option<Vec<u8>>,
 }
 
 impl RawRecord {
@@ -877,6 +884,10 @@ impl RawRecord {
             cleanup_reason: self.cleanup_reason,
             manifest: decode_manifest(&self.manifest)?,
             captured: self.captured == 1,
+            archive_seal: self
+                .archive_seal
+                .map(|seal| seal.try_into().map_err(|_| DeployError::Io))
+                .transpose()?,
         }))
     }
 }

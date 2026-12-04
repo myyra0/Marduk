@@ -596,6 +596,59 @@ fn clean_slot_never_latches() {
 }
 
 #[test]
+fn outstanding_archive_scope_tracks_a_pending_deploy_and_settles_with_it() {
+    use marduk_storage::operation_journal::{ArchiveScope, BinaryPatchRecord, BinaryPatchScope};
+
+    let dir = fixture_v1();
+    let mut journal = open_fixture(&dir);
+    let selected = journal.selected_installation().unwrap().unwrap();
+    let plan = plan(&mut journal);
+    let op = journal.claim(Claim::Deploy(plan)).unwrap();
+    let record = BinaryPatchRecord {
+        pak_rel: "re_chunk_000.pak".into(),
+        expected_sha256: [7; 32],
+        offset: 16,
+        original: vec![1, 2, 3, 4, 5, 6, 7, 8],
+        replacement: vec![0; 8],
+        reviewed_len: Some(64),
+        file_identity: Some(root(9)),
+    };
+    journal
+        .record_binary_patches(BinaryPatchScope::Deploy, op.get(), &[record])
+        .unwrap();
+
+    assert_eq!(
+        journal.outstanding_archive_scope(selected.id).unwrap(),
+        Some(ArchiveScope {
+            kind: BinaryPatchScope::Deploy,
+            id: op.get(),
+        })
+    );
+
+    journal.finish(op, Finalize::Cancelled).unwrap();
+    assert_eq!(
+        journal.outstanding_archive_scope(selected.id).unwrap(),
+        None
+    );
+    journal
+        .clear_binary_patches(BinaryPatchScope::Deploy, op.get())
+        .unwrap();
+}
+
+#[test]
+fn archive_review_seal_round_trips_and_is_replaced_for_the_same_plan() {
+    let dir = fixture_v1();
+    let mut journal = open_fixture(&dir);
+    let plan = plan(&mut journal);
+
+    assert_eq!(journal.archive_review(plan.id).unwrap(), None);
+    journal.record_archive_review(plan.id, [3; 32]).unwrap();
+    assert_eq!(journal.archive_review(plan.id).unwrap(), Some([3; 32]));
+    journal.record_archive_review(plan.id, [4; 32]).unwrap();
+    assert_eq!(journal.archive_review(plan.id).unwrap(), Some([4; 32]));
+}
+
+#[test]
 fn binary_patch_recording_keeps_evidence_and_refuses_a_second_intent() {
     use marduk_storage::operation_journal::{BinaryPatchRecord, BinaryPatchScope};
 

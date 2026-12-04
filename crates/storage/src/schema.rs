@@ -56,6 +56,9 @@ const DEFINITION_RECORDS: &str = include_str!("../migrations/installation_defini
 /// Additive binary patch records. Idempotent, so a schema-20 catalog gains the
 /// table on open without a layout-version change.
 const BINARY_PATCHES: &str = include_str!("../migrations/binary_patches.sql");
+/// Additive archive review seals keyed by deployment plan. Idempotent on
+/// schema-20 catalogs.
+const ARCHIVE_REVIEWS: &str = include_str!("../migrations/archive_reviews.sql");
 /// Additive journaled file-write records. Idempotent, so a schema-20 catalog gains
 /// the table on open without a layout-version change.
 const DEPLOYED_FILE_WRITES: &str = include_str!("../migrations/deployed_file_writes.sql");
@@ -88,6 +91,8 @@ pub(crate) fn prepare(connection: &mut Connection) -> Result<[u8; 16], SchemaErr
     transaction.execute_batch(DEFINITION_RECORDS)?;
     transaction.execute_batch(BINARY_PATCHES)?;
     upgrade_binary_patch_evidence(&transaction)?;
+    transaction.execute_batch(ARCHIVE_REVIEWS)?;
+    upgrade_private_view_archive_seal(&transaction)?;
     transaction.execute_batch(DEPLOYED_FILE_WRITES)?;
     transaction.execute_batch(GAME_PREVIEW_PARENTS)?;
     let id = catalog_id(&transaction)?;
@@ -117,6 +122,21 @@ fn upgrade_binary_patch_evidence(connection: &Connection) -> Result<(), SchemaEr
             "ALTER TABLE binary_patches ADD COLUMN file_identity BLOB",
             [],
         )?;
+    }
+    Ok(())
+}
+
+/// Add the launch archive review seal to a private-view table created before
+/// the column existed. The private-view schema is version-gated, so an existing
+/// catalog is upgraded in place without changing `user_version`.
+fn upgrade_private_view_archive_seal(connection: &Connection) -> Result<(), SchemaError> {
+    let mut statement = connection.prepare("PRAGMA table_info(private_views)")?;
+    let names: Vec<String> = statement
+        .query_map([], |row| row.get::<_, String>(1))?
+        .collect::<Result<_, _>>()?;
+    drop(statement);
+    if !names.iter().any(|name| name == "archive_seal") {
+        connection.execute("ALTER TABLE private_views ADD COLUMN archive_seal BLOB", [])?;
     }
     Ok(())
 }

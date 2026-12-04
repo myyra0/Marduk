@@ -24,6 +24,7 @@ use marduk_core::targets::RelativePath;
 use marduk_games::tools::xedit;
 use marduk_platform::process::{ToolRun, ToolRunError, run_tool};
 use marduk_storage::operation_journal::{BinaryPatchScope, SelectedInstallation};
+use marduk_storage::private_views::{CleanupState, LaunchState, SpawnState};
 use serde::{Deserialize, Serialize};
 
 use super::{
@@ -603,6 +604,26 @@ impl Workspace {
         let title = self.game(&selected.game_key)?;
         super::optional_actions::tool(title.tools(), marduk_games::ToolKind::RePakRestore)?;
         let binding = self.reopen(&selected)?;
+
+        // A live, unconfirmed or blocked launch owns its archive bytes. Refuse
+        // the whole manual batch before restoring anything instead of reporting
+        // a partial repair as done.
+        for launch in self
+            .views
+            .unresolved_launches(selected.id)
+            .map_err(deploy_error)?
+        {
+            let Some(view) = self.views.get(launch.id).map_err(deploy_error)? else {
+                continue;
+            };
+            let blocked = view.spawn_state == SpawnState::Spawning
+                || (view.spawn_state == SpawnState::Spawned
+                    && view.launch_state != LaunchState::Exited)
+                || view.cleanup_state == CleanupState::Blocked;
+            if blocked {
+                return Err(WireError::new(Code::Busy));
+            }
+        }
 
         let mut restored = 0usize;
         let state = self

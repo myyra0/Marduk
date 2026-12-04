@@ -18,7 +18,7 @@ use std::path::{Path, PathBuf};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use marduk_games::{LaunchCapability, Title};
+use marduk_games::{LaunchCapability, Title, ToolKind};
 
 use super::{Code, WireError, Workspace};
 
@@ -42,7 +42,7 @@ use {
     marduk_games::behaviour::BinaryPatch,
     marduk_platform::InstallationBinding,
     marduk_storage::native_effects::inspect_installation_target,
-    marduk_storage::operation_journal::{BinaryPatchScope, SelectedInstallation},
+    marduk_storage::operation_journal::{BinaryPatchScope, OperationJournal, SelectedInstallation},
     marduk_storage::private_views::{
         CaptureOutput, CleanupState, LaunchBinding, LaunchState, NewPrivateView, PrivateViewRecord,
         SpawnState, StoredOverlayRoot,
@@ -67,6 +67,21 @@ enum LaunchRoute {
 
 #[cfg(any(target_os = "linux", windows))]
 pub const MODE: &str = view::MODE;
+
+/// Undo one private launch's journaled archive edits through the checked seam.
+#[cfg(any(target_os = "linux", windows))]
+fn restore_launch_archive(
+    journal: &mut OperationJournal,
+    binding: &InstallationBinding,
+    re_pak: bool,
+    id: u64,
+) -> Result<usize, WireError> {
+    if re_pak {
+        crate::re_engine::restore_re_pak_patches(journal, binding, BinaryPatchScope::Launch, id)
+    } else {
+        crate::re_engine::restore_binary_patches(journal, binding, BinaryPatchScope::Launch, id)
+    }
+}
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -325,7 +340,7 @@ impl Workspace {
         } else {
             None
         };
-        let (_, binding, _) = self.launch_overlay(
+        let (_, binding, archive_patches) = self.launch_overlay(
             profile,
             revision,
             &binding,
@@ -333,6 +348,7 @@ impl Workspace {
             definition,
             larian.as_ref(),
         )?;
+        let archive_seal = crate::re_engine::archive_seal(&archive_patches)?;
         let game_target = self.launch_target(definition, &selected.locator);
         let (executable, target) = if is_tool {
             let raw_id = args
@@ -428,6 +444,7 @@ impl Workspace {
             runtime_hash,
             steam_route,
             binding,
+            archive_seal,
         };
         let (launch_id, _view_root, mappings) = self
             .views
@@ -526,6 +543,26 @@ impl Workspace {
         if state.pending.is_some() || (state.active.is_some() && launcher.is_none()) {
             return Err(WireError::new(Code::Busy));
         }
+        let re_pak = definition.tools().contains(&ToolKind::RePakRestore);
+        // A cut after the archive edit but before the reservation leaves the
+        // record `previewed` with its journal rows. Undo those bytes before any
+        // re-Apply or Discard can reuse the launch.
+        if !self
+            .journal
+            .binary_patches_for(BinaryPatchScope::Launch, id)
+            .map_err(deploy_error)?
+            .is_empty()
+        {
+            restore_launch_archive(&mut self.journal, &installation_binding, re_pak, id)?;
+        }
+        if self
+            .journal
+            .outstanding_archive_scope(selected.id)
+            .map_err(deploy_error)?
+            .is_some()
+        {
+            return Err(WireError::new(Code::Busy));
+        }
         let me3_review = launcher
             .as_ref()
             .map(|launcher| {
@@ -591,6 +628,12 @@ impl Workspace {
         if binding != record.binding {
             return Err(WireError::new(Code::StalePlan));
         }
+        let reviewed_seal = crate::re_engine::archive_seal(&binary_patches)?;
+        match (reviewed_seal, record.archive_seal) {
+            (None, None) => {}
+            (Some(current), Some(recorded)) if current == recorded => {}
+            _ => return Err(WireError::new(Code::StalePlan)),
+        }
         let plan = self.view_plan(&record, overlay)?;
         if record.executable_kind == "tool" && tool_overlay_collision(&plan) {
             return Err(WireError::new(Code::TargetCollision));
@@ -606,13 +649,23 @@ impl Workspace {
                 return Err(view_error(error));
             }
         };
-        if let Err(error) = crate::re_engine::apply_re_pak_patches(
-            &mut self.journal,
-            &installation_binding,
-            BinaryPatchScope::Launch,
-            id,
-            &binary_patches,
-        ) {
+        if let Err(error) = if re_pak {
+            crate::re_engine::apply_re_pak_patches(
+                &mut self.journal,
+                &installation_binding,
+                BinaryPatchScope::Launch,
+                id,
+                &binary_patches,
+            )
+        } else {
+            crate::re_engine::apply_binary_patches(
+                &mut self.journal,
+                &installation_binding,
+                BinaryPatchScope::Launch,
+                id,
+                &binary_patches,
+            )
+        } {
             let _ = view::remove_view(&plan.view_root);
             self.views.mark_failed(id).map_err(deploy_error)?;
             return Err(error);
@@ -624,10 +677,10 @@ impl Workspace {
             &binary_patches,
             &mut stored,
         ) {
-            let _ = crate::re_engine::restore_re_pak_patches(
+            let _ = restore_launch_archive(
                 &mut self.journal,
                 &installation_binding,
-                BinaryPatchScope::Launch,
+                re_pak,
                 id,
             );
             let _ = view::remove_view(&plan.view_root);
@@ -648,12 +701,8 @@ impl Workspace {
             Err(error) => {
                 // The route refused before the child existed: the record is
                 // terminal and is never replayed as a plain launch.
-                let _ = crate::re_engine::restore_re_pak_patches(
-                    &mut self.journal,
-                    &installation_binding,
-                    BinaryPatchScope::Launch,
-                    id,
-                );
+                let _ =
+                    restore_launch_archive(&mut self.journal, &installation_binding, re_pak, id);
                 self.views.mark_spawn_refused(id).map_err(deploy_error)?;
                 return Err(error);
             }
@@ -743,6 +792,10 @@ impl Workspace {
     pub(crate) fn launch_cleanup(&mut self, args: LaunchIdArgs) -> Result<LaunchRecord, WireError> {
         let id = parse_id(&args.launch_id)?;
         let record = self.record(id)?;
+        let re_pak = self
+            .game(&record.game_key)?
+            .tools()
+            .contains(&ToolKind::RePakRestore);
         if record.cleanup_state == CleanupState::Complete {
             return Ok(record_dto(&record));
         }
@@ -762,12 +815,7 @@ impl Workspace {
             // never spawned.
             SpawnState::Failed | SpawnState::Previewed => {
                 let installation_binding = self.recorded_installation_binding(&record)?;
-                crate::re_engine::restore_re_pak_patches(
-                    &mut self.journal,
-                    &installation_binding,
-                    BinaryPatchScope::Launch,
-                    id,
-                )?;
+                restore_launch_archive(&mut self.journal, &installation_binding, re_pak, id)?;
                 if let Err(error) = view::remove_view(&view_root) {
                     self.views
                         .mark_blocked(id, cleanup_reason(error))
@@ -820,12 +868,7 @@ impl Workspace {
                     }
                 }
                 let installation_binding = self.recorded_installation_binding(&record)?;
-                crate::re_engine::restore_re_pak_patches(
-                    &mut self.journal,
-                    &installation_binding,
-                    BinaryPatchScope::Launch,
-                    id,
-                )?;
+                restore_launch_archive(&mut self.journal, &installation_binding, re_pak, id)?;
                 if let Err(error) = view::remove_view(&view_root) {
                     self.views
                         .mark_blocked(id, cleanup_reason(error))
@@ -849,6 +892,21 @@ impl Workspace {
             return Err(launch_failed(
                 "a spawn may have occurred; the view is preserved",
             ));
+        }
+        if !self
+            .journal
+            .binary_patches_for(BinaryPatchScope::Launch, id)
+            .map_err(deploy_error)?
+            .is_empty()
+        {
+            let binding = self.recorded_installation_binding(&record)?;
+            let re_pak = self
+                .game(&record.game_key)?
+                .tools()
+                .contains(&ToolKind::RePakRestore);
+            // A failed undo leaves the view and the journal rows in place for a
+            // retry; it never reports the discard as done.
+            restore_launch_archive(&mut self.journal, &binding, re_pak, id)?;
         }
         if let Some(view_root) = &record.view_root {
             view::remove_view(view_root).map_err(view_error)?;
@@ -898,29 +956,24 @@ impl Workspace {
     /// evidence and a successful empty-participant proof. A gone pid, an
     /// unreadable process list or a surviving participant is `blocked`.
     fn reconcile(&mut self, record: &PrivateViewRecord) -> Result<PrivateViewRecord, WireError> {
+        let re_pak = self
+            .game(&record.game_key)?
+            .tools()
+            .contains(&ToolKind::RePakRestore);
         if record.cleanup_state == CleanupState::Complete
             || record.spawn_state != SpawnState::Spawned
         {
             if record.spawn_state == SpawnState::Spawning {
+                // An unconfirmed spawn owns the archive bytes and both
+                // receipts. Cleanup stays blocked; nothing is undone here.
                 self.views.mark_uncertain(record.id).map_err(deploy_error)?;
-                if let Ok(binding) = self.recorded_installation_binding(record) {
-                    let _ = crate::re_engine::restore_re_pak_patches(
-                        &mut self.journal,
-                        &binding,
-                        BinaryPatchScope::Launch,
-                        record.id,
-                    );
-                }
                 return self.record(record.id);
             }
-            if record.spawn_state == SpawnState::Failed {
+            if record.spawn_state == SpawnState::Failed
+                && record.cleanup_state != CleanupState::Blocked
+            {
                 if let Ok(binding) = self.recorded_installation_binding(record) {
-                    let _ = crate::re_engine::restore_re_pak_patches(
-                        &mut self.journal,
-                        &binding,
-                        BinaryPatchScope::Launch,
-                        record.id,
-                    );
+                    let _ = restore_launch_archive(&mut self.journal, &binding, re_pak, record.id);
                 }
             }
             return Ok(record.clone());
@@ -961,12 +1014,7 @@ impl Workspace {
             .map_err(deploy_error)?;
         if participants == Participants::Empty {
             if let Ok(binding) = self.recorded_installation_binding(record) {
-                let _ = crate::re_engine::restore_re_pak_patches(
-                    &mut self.journal,
-                    &binding,
-                    BinaryPatchScope::Launch,
-                    record.id,
-                );
+                let _ = restore_launch_archive(&mut self.journal, &binding, re_pak, record.id);
             }
         }
         self.record(record.id)

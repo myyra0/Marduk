@@ -287,7 +287,7 @@ pub trait CopyEffects {
     fn durability_barrier(&mut self, step: &PreparedStep, observed: &Evidence) -> BarrierOutcome;
     /// Verify a durable pre-image without creating a stage or touching a target.
     fn validate_backup(&mut self, at: BackupRef, expected: &Fingerprint)
-    -> Result<(), DeployError>;
+        -> Result<(), DeployError>;
     /// Verify a pre-image with the target context that selects a settings slot
     /// instead of an installation-owned one. Ports without settings roles keep
     /// the generic check.
@@ -625,6 +625,22 @@ pub fn recover_pending<J: Journal, P: crate::deployment::DeploymentInputs>(
     installation: &RootIdentity,
     data: &RootIdentity,
 ) -> Result<Option<OperationStatus>, DeployError> {
+    recover_pending_with_archive(journal, port, installation, data, |_, _| Ok(()))
+}
+
+/// [`recover_pending`] with one adapter hook that runs after the pending
+/// operation enters its rollback/restore phase and before any reverse file
+/// placement.
+///
+/// The hook receives the pending operation id. A hook error blocks the pending
+/// operation with its originals retained; no finalization occurs.
+pub fn recover_pending_with_archive<J: Journal, P: crate::deployment::DeploymentInputs>(
+    journal: &mut J,
+    port: &mut P,
+    installation: &RootIdentity,
+    data: &RootIdentity,
+    mut hook: impl FnMut(&mut J, OperationId) -> Result<(), DeployError>,
+) -> Result<Option<OperationStatus>, DeployError> {
     let _root = port.try_root_gate()?;
 
     let state = journal.root_state(data)?;
@@ -686,8 +702,8 @@ pub fn recover_pending<J: Journal, P: crate::deployment::DeploymentInputs>(
         return blocked(journal, op, DeployError::TargetUnavailable);
     }
     match status.kind {
-        OperationKind::Deploy => recover_deploy(journal, port, op, status, scans),
-        OperationKind::Restore => recover_restore(journal, port, op, status, scans),
+        OperationKind::Deploy => recover_deploy(journal, port, op, status, scans, &mut hook),
+        OperationKind::Restore => recover_restore(journal, port, op, status, scans, &mut hook),
     }
 }
 
@@ -854,6 +870,7 @@ fn recover_deploy<J: Journal, P: crate::deployment::DeploymentInputs>(
     op: OperationId,
     status: OperationStatus,
     scans: Vec<ScannedRow>,
+    hook: &mut impl FnMut(&mut J, OperationId) -> Result<(), DeployError>,
 ) -> Result<Option<OperationStatus>, DeployError> {
     let rows = journal.steps(op)?;
     match status.phase {
@@ -869,6 +886,9 @@ fn recover_deploy<J: Journal, P: crate::deployment::DeploymentInputs>(
         Phase::Applying => journal.set_phase(op, Phase::Applying, Phase::RollingBack)?,
         Phase::RollingBack => {}
         _ => return Ok(Some(status)),
+    }
+    if let Err(error) = hook(journal, op) {
+        return blocked(journal, op, error);
     }
     // Every row's complete rollback state is classified before the first
     // effect, so a later conflict cannot follow an earlier mutation.
@@ -1145,6 +1165,7 @@ fn recover_restore<J: Journal, P: crate::deployment::DeploymentInputs>(
     op: OperationId,
     status: OperationStatus,
     scans: Vec<ScannedRow>,
+    hook: &mut impl FnMut(&mut J, OperationId) -> Result<(), DeployError>,
 ) -> Result<Option<OperationStatus>, DeployError> {
     let rows = journal.steps(op)?;
     match status.phase {
@@ -1171,6 +1192,9 @@ fn recover_restore<J: Journal, P: crate::deployment::DeploymentInputs>(
         {
             return blocked(journal, op, error);
         }
+    }
+    if let Err(error) = hook(journal, op) {
+        return blocked(journal, op, error);
     }
     // A row that cannot continue is typed before the first reverse effect, so
     // a readable earlier row cannot mutate ahead of a later conflict.
