@@ -615,7 +615,7 @@ fn archive_review_refuses_changed_patch_set() {
 fn archive_review_refuses_changed_patch_set_on_private_launch() {
     let mut fixture = Re2Fixture::new(None);
     let ordered = fixture.import_mod(&synthetic_v10_tex(10, 1, b"PIXELDATA"));
-    fixture.record_child_launches();
+    let (_, children) = fixture.record_child_launches();
     let intent = fixture.launch_preview(&ordered);
     let launch_id = intent["launchId"].as_str().unwrap();
     let archive = fixture.game.join(MAIN_PAK);
@@ -625,6 +625,7 @@ fn archive_review_refuses_changed_patch_set_on_private_launch() {
     let args = json!({ "launchId": launch_id });
     let applied = send(&mut fixture.workspace, "launch_apply", args.clone());
     assert_no_thread_child();
+    assert!(!children.exists());
     expect_code(&expect_error(applied), "StalePlan");
     assert_eq!(read(&archive), changed);
     assert_loose_paths(&fixture.game, false);
@@ -1169,6 +1170,7 @@ fn spawn_refusal_and_spawning_reconcile_restore_pak_patches() {
     set_native_launch_proof(&mut fixture.workspace, wrapper);
     let status = ok(&mut fixture.workspace, "launch_status", args.clone());
     assert_no_thread_child();
+    assert_eq!(read(&children), b"child\n");
     assert_eq!(status["launch"]["state"], json!("failed"));
     assert_eq!(status["cleanup"]["state"], "blocked", "{status}");
     assert_eq!(
@@ -1184,6 +1186,7 @@ fn spawn_refusal_and_spawning_reconcile_restore_pak_patches() {
     );
     let replay = send(&mut fixture.workspace, "launch_apply", args);
     assert_no_thread_child();
+    assert_eq!(read(&children), b"child\n");
     expect_code(&expect_error(replay), "LaunchFailed");
     assert_eq!(read(&fixture.game.join(MAIN_PAK)), patched);
     fixture.assert_archive_records(
