@@ -64,6 +64,7 @@ pub struct SelectedInstallation {
     pub locator: PathBuf,
     pub installation: RootIdentity,
     pub data: RootIdentity,
+    pub data_directory: Option<String>,
     pub game_key: String,
     /// The library that owned the verified Steam manifest, when one was bound.
     pub steamapps: Option<PathBuf>,
@@ -398,6 +399,7 @@ impl OperationJournal {
             steam_app_id,
             installation,
             data,
+            Some("Data"),
             None,
         )
     }
@@ -409,6 +411,7 @@ impl OperationJournal {
         steam: (&Path, u32),
         installation: &RootIdentity,
         data: &RootIdentity,
+        data_directory: Option<&str>,
     ) -> Result<SelectedInstallation, DeployError> {
         self.store_verified_installation_definition(
             locator,
@@ -417,6 +420,7 @@ impl OperationJournal {
             Some(steam.1),
             installation,
             data,
+            data_directory,
             None,
         )
     }
@@ -430,6 +434,7 @@ impl OperationJournal {
         steamapps: Option<&Path>,
         installation: &RootIdentity,
         data: &RootIdentity,
+        data_directory: Option<&str>,
         definition: &StoredDefinition,
     ) -> Result<SelectedInstallation, DeployError> {
         self.store_verified_installation_definition(
@@ -439,6 +444,7 @@ impl OperationJournal {
             None,
             installation,
             data,
+            data_directory,
             Some(definition),
         )
     }
@@ -454,6 +460,7 @@ impl OperationJournal {
         steamapps: Option<&Path>,
         installation: &RootIdentity,
         data: &RootIdentity,
+        data_directory: Option<&str>,
     ) -> Result<SelectedInstallation, DeployError> {
         self.store_verified_installation_definition(
             locator,
@@ -462,6 +469,7 @@ impl OperationJournal {
             None,
             installation,
             data,
+            data_directory,
             None,
         )
     }
@@ -475,6 +483,7 @@ impl OperationJournal {
         steam_app_id: Option<u32>,
         installation: &RootIdentity,
         data: &RootIdentity,
+        data_directory: Option<&str>,
         definition: Option<&StoredDefinition>,
     ) -> Result<SelectedInstallation, DeployError> {
         let _guard = self.lock()?;
@@ -554,8 +563,8 @@ impl OperationJournal {
             transaction
                 .execute(
                     "INSERT INTO installations \
-                     (selected, location, installation, data, game_key, steamapps, steam_app_id) \
-                     VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6) \
+                     (selected, location, installation, data, game_key, steamapps, steam_app_id, data_directory) \
+                     VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7) \
                      ON CONFLICT (installation, data) DO UPDATE SET selected = 1",
                     params![
                         location.as_slice(),
@@ -563,7 +572,8 @@ impl OperationJournal {
                         data_blob.as_slice(),
                         game_key,
                         steamapps_blob.as_deref(),
-                        steam_app_id.map(i64::from)
+                        steam_app_id.map(i64::from),
+                        data_directory,
                     ],
                 )
                 .map_err(|_| DeployError::Io)?;
@@ -571,10 +581,10 @@ impl OperationJournal {
             transaction
                 .execute(
                     "INSERT INTO installations \
-                     (selected, location, installation, data, game_key, steamapps, steam_app_id) \
-                     VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6) \
+                     (selected, location, installation, data, game_key, steamapps, steam_app_id, data_directory) \
+                     VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7) \
                      ON CONFLICT (installation, data) DO UPDATE SET \
-                       selected = 1, location = excluded.location, \
+                       selected = 1, location = excluded.location, data_directory = excluded.data_directory, \
                        steamapps = COALESCE(excluded.steamapps, installations.steamapps), \
                        steam_app_id = COALESCE(excluded.steam_app_id, installations.steam_app_id)",
                     params![
@@ -583,7 +593,8 @@ impl OperationJournal {
                         data_blob.as_slice(),
                         game_key,
                         steamapps_blob.as_deref(),
-                        steam_app_id.map(i64::from)
+                        steam_app_id.map(i64::from),
+                        data_directory,
                     ],
                 )
                 .map_err(|_| DeployError::Io)?;
@@ -602,7 +613,7 @@ impl OperationJournal {
         let mut statement = read
             .prepare(
                 "SELECT i.id, i.location, i.installation, i.data, i.game_key, i.steamapps, \
-                 i.selected, i.steam_app_id, d.source, d.key, d.sha256 \
+                  i.selected, i.steam_app_id, d.source, d.key, d.sha256, i.data_directory \
                  FROM installations AS i \
                  LEFT JOIN installation_definitions AS d ON d.installation_id = i.id \
                  ORDER BY i.id",
@@ -622,6 +633,7 @@ impl OperationJournal {
                     row.get::<_, Option<String>>(8)?,
                     row.get::<_, Option<String>>(9)?,
                     row.get::<_, Option<Vec<u8>>>(10)?,
+                    row.get::<_, Option<String>>(11)?,
                 ))
             })
             .map_err(|_| DeployError::Io)?;
@@ -639,6 +651,7 @@ impl OperationJournal {
                 source,
                 key,
                 sha256,
+                data_directory,
             ) = row.map_err(|_| DeployError::Io)?;
             let id = positive(id)?;
             let steamapps = steamapps
@@ -651,6 +664,7 @@ impl OperationJournal {
                 &location,
                 &installation,
                 &data,
+                data_directory.as_deref(),
                 &game_key,
                 steamapps.as_deref(),
                 steam_app_id,
@@ -689,10 +703,11 @@ impl OperationJournal {
             Option<String>,
             Option<String>,
             Option<Vec<u8>>,
+            Option<String>,
         )> = read
             .query_row(
                 "SELECT i.location, i.installation, i.data, i.game_key, i.steamapps, \
-                 i.steam_app_id, d.source, d.key, d.sha256 \
+                  i.steam_app_id, d.source, d.key, d.sha256, i.data_directory \
                  FROM installations AS i \
                  LEFT JOIN installation_definitions AS d ON d.installation_id = i.id \
                  WHERE i.id = ?1",
@@ -708,6 +723,7 @@ impl OperationJournal {
                         row.get(6)?,
                         row.get(7)?,
                         row.get(8)?,
+                        row.get(9)?,
                     ))
                 },
             )
@@ -724,6 +740,7 @@ impl OperationJournal {
             source,
             key,
             sha256,
+            data_directory,
         )) = row
         else {
             return Ok(None);
@@ -737,6 +754,7 @@ impl OperationJournal {
             &location,
             &installation,
             &data,
+            data_directory.as_deref(),
             &game_key,
             steamapps.as_deref(),
             optional_steam_app_id(steam_app_id)?,
@@ -786,6 +804,7 @@ impl OperationJournal {
         game_key: &str,
         installation: &RootIdentity,
         data: &RootIdentity,
+        data_directory: Option<&str>,
         definition: &StoredDefinition,
     ) -> Result<(), DeployError> {
         let _guard = self.lock()?;
@@ -794,12 +813,13 @@ impl OperationJournal {
         let data_blob = encode_root(data);
         let changed = transaction
             .execute(
-                "UPDATE installations SET game_key = ?1, installation = ?2, data = ?3 \
-                 WHERE id = ?4",
+                "UPDATE installations SET game_key = ?1, installation = ?2, data = ?3, \
+                   data_directory = ?4 WHERE id = ?5",
                 params![
                     game_key,
                     installation_blob.as_slice(),
                     data_blob.as_slice(),
+                    data_directory,
                     sql_id(installation_id)?
                 ],
             )
@@ -1043,9 +1063,10 @@ impl OperationJournal {
             String,
             Option<Vec<u8>>,
             Option<i64>,
+            Option<String>,
         )> = transaction
             .query_row(
-                "SELECT location, installation, data, game_key, steamapps, steam_app_id \
+                "SELECT location, installation, data, game_key, steamapps, steam_app_id, data_directory \
                  FROM installations WHERE id = ?1",
                 [id],
                 |row| {
@@ -1056,12 +1077,13 @@ impl OperationJournal {
                         row.get(3)?,
                         row.get(4)?,
                         row.get(5)?,
+                        row.get(6)?,
                     ))
                 },
             )
             .optional()
             .map_err(|_| DeployError::Io)?;
-        let Some((location, installation, data, game_key, steamapps, steam_app_id)) = row else {
+        let Some((location, installation, data, game_key, steamapps, steam_app_id, data_directory)) = row else {
             return Err(DeployError::TargetUnavailable);
         };
         let steamapps = steamapps
@@ -1073,6 +1095,7 @@ impl OperationJournal {
             &location,
             &installation,
             &data,
+            data_directory.as_deref(),
             &game_key,
             steamapps.as_deref(),
             optional_steam_app_id(steam_app_id)?,
@@ -1124,6 +1147,7 @@ impl OperationJournal {
         locator: &Path,
         installation: &RootIdentity,
         data: &RootIdentity,
+        data_directory: Option<&str>,
         steam: Option<(&Path, u32)>,
     ) -> Result<SelectedInstallation, DeployError> {
         let _guard = self.lock()?;
@@ -1138,10 +1162,11 @@ impl OperationJournal {
             Option<i64>,
             Option<i64>,
             Option<i64>,
+            Option<String>,
         )> = transaction
             .query_row(
                 "SELECT i.location, i.installation, i.data, i.game_key, i.steamapps, \
-                 l.pending_op, l.active_generation, i.steam_app_id \
+                 l.pending_op, l.active_generation, i.steam_app_id, i.data_directory \
                  FROM installations i \
                  LEFT JOIN root_leases l \
                    ON l.data = i.data AND l.installation = i.installation \
@@ -1157,6 +1182,7 @@ impl OperationJournal {
                         row.get(5)?,
                         row.get(6)?,
                         row.get(7)?,
+                        row.get(8)?,
                     ))
                 },
             )
@@ -1171,6 +1197,7 @@ impl OperationJournal {
             pending,
             active,
             steam_app_id,
+            recorded_data_directory,
         )) = row
         else {
             return Err(DeployError::TargetUnavailable);
@@ -1185,6 +1212,7 @@ impl OperationJournal {
             &location,
             &recorded_installation,
             &recorded_data,
+            recorded_data_directory.as_deref(),
             &game_key,
             recorded_steamapps.as_deref(),
             optional_steam_app_id(steam_app_id)?,
@@ -1213,13 +1241,14 @@ impl OperationJournal {
         transaction
             .execute(
                 "UPDATE installations SET location = ?1, installation = ?2, data = ?3, \
-                 steamapps = ?4, steam_app_id = ?5 WHERE id = ?6",
+                 steamapps = ?4, steam_app_id = ?5, data_directory = ?6 WHERE id = ?7",
                 params![
                     location.as_slice(),
                     installation.as_slice(),
                     data.as_slice(),
                     steamapps.as_deref(),
                     steam_app_id,
+                    data_directory,
                     id
                 ],
             )
@@ -1475,10 +1504,11 @@ fn read_installation(
         Option<i64>,
         Option<i64>,
         Option<i64>,
+        Option<String>,
     )> = connection
         .query_row(
             "SELECT i.id, i.location, i.installation, i.data, i.game_key, i.steamapps, \
-             l.pending_op, l.active_generation, i.steam_app_id \
+             l.pending_op, l.active_generation, i.steam_app_id, i.data_directory \
              FROM installations i \
              LEFT JOIN root_leases l \
                ON l.data = i.data AND l.installation = i.installation \
@@ -1495,6 +1525,7 @@ fn read_installation(
                     row.get(6)?,
                     row.get(7)?,
                     row.get(8)?,
+                    row.get(9)?,
                 ))
             },
         )
@@ -1510,6 +1541,7 @@ fn read_installation(
         pending,
         active,
         steam_app_id,
+        data_directory,
     )) = row
     else {
         return Ok(None);
@@ -1531,6 +1563,7 @@ fn read_installation(
         locator,
         installation,
         data,
+        data_directory,
         game_key,
         steamapps: steamapps
             .map(|blob| decode_locator(&blob).ok_or(DeployError::Io))
@@ -4613,6 +4646,7 @@ fn installation_revision(
     location: &[u8],
     installation: &[u8],
     data: &[u8],
+    data_directory: Option<&str>,
     game_key: &str,
     steamapps: Option<&Path>,
     steam_app_id: Option<u32>,
@@ -4621,7 +4655,7 @@ fn installation_revision(
     let mut hasher = Sha256::new();
     hasher.update(b"marduk.installation.v1\0");
     hasher.update(id.to_le_bytes());
-    for blob in [location, installation, data] {
+    for blob in [location, installation, data, data_directory.unwrap_or_default().as_bytes()] {
         hasher.update((blob.len() as u64).to_le_bytes());
         hasher.update(blob);
     }

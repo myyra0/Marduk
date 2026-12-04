@@ -120,7 +120,7 @@ impl Proof<'_> {
 pub struct NativeEffects {
     root_handle: File,
     locator: PathBuf,
-    layout: GameLayout,
+    admission_layout: Option<GameLayout>,
     binding: Arc<InstallationBinding>,
     #[cfg(target_os = "linux")]
     preview_parents: Option<Vec<(RelativePath, RootIdentity)>>,
@@ -340,7 +340,7 @@ impl NativeEffects {
         Self::bind(
             app_data,
             locator,
-            layout,
+            Some(layout),
             Arc::new(binding),
             mode,
             settings_paths,
@@ -351,14 +351,13 @@ impl NativeEffects {
     pub fn from_binding(
         app_data: &Path,
         locator: &Path,
-        layout: GameLayout,
         binding: Arc<InstallationBinding>,
         mode: DeploymentMode,
         settings_paths: Option<marduk_platform::steam::SettingsPaths>,
     ) -> Result<Self, DeployError> {
         Self::check_availability(app_data, locator, mode)?;
         binding.verify().map_err(map_root)?;
-        Self::bind(app_data, locator, layout, binding, mode, settings_paths)
+        Self::bind(app_data, locator, None, binding, mode, settings_paths)
     }
 
     fn check_availability(
@@ -378,7 +377,7 @@ impl NativeEffects {
     fn bind(
         app_data: &Path,
         locator: &Path,
-        layout: GameLayout,
+        admission_layout: Option<GameLayout>,
         binding: Arc<InstallationBinding>,
         mode: DeploymentMode,
         settings_paths: Option<marduk_platform::steam::SettingsPaths>,
@@ -404,7 +403,7 @@ impl NativeEffects {
         Ok(Self {
             root_handle,
             locator: locator.to_path_buf(),
-            layout,
+            admission_layout,
             binding,
             #[cfg(target_os = "linux")]
             preview_parents: None,
@@ -2777,9 +2776,21 @@ impl DeploymentInputs for NativeEffects {
         // Reopen the recorded locator rather than trusting the handles from
         // composition. A substituted, moved or mismatched pair is refused; the
         // adapter never adopts the replacement.
-        let binding =
-            marduk_platform::reopen_installation(&self.locator, &self.layout, installation, data)
-                .map_err(map_root)?;
+        let binding = match &self.admission_layout {
+            Some(layout) => marduk_platform::reopen_installation(
+                &self.locator,
+                layout,
+                installation,
+                data,
+            ),
+            None => marduk_platform::reopen_recorded_installation(
+                &self.locator,
+                self.binding.data_directory(),
+                installation,
+                data,
+            ),
+        }
+        .map_err(map_root)?;
         self.binding = Arc::new(binding);
         Ok(())
     }

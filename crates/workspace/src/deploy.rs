@@ -24,9 +24,20 @@ use super::{
     Availability, AvailabilitySet, CaptureView, Code, DeploymentInfo, Installation, ModeMatrix,
     Operation, Preview, PreviewFile, PreviewSetting, Progress, ProgressFeed, RestoreResult, Role,
     Target, UnresolvedLaunch, WireError, Workspace, WorkspaceStatus, decimal, deploy_error,
-    phase_hook_error, engine_modes, hex, host_modes, host_platform, import_error, label,
+    engine_modes, hex, host_modes, host_platform, import_error, label, phase_hook_error,
     physical_unsupported, root_error, unsupported_effect,
 };
+
+fn reopen_deployment(selected: &SelectedInstallation) -> Result<Arc<InstallationBinding>, WireError> {
+    marduk_platform::reopen_recorded_installation(
+        &selected.locator,
+        selected.data_directory.as_deref(),
+        &selected.installation,
+        &selected.data,
+    )
+    .map(Arc::new)
+    .map_err(root_error)
+}
 
 pub(crate) fn library_routes(resolved: &ResolvedFiles) -> (Vec<TargetFile>, Vec<ReviewedRoute>) {
     let targets: Vec<_> = resolved
@@ -256,6 +267,7 @@ impl Workspace {
             available: false,
             blocker: Some(unsupported_effect()),
         };
+        let mut restore = None;
 
         if let Some(selected) = selected {
             match self.reopen(&selected) {
@@ -269,6 +281,13 @@ impl Workspace {
                 Err(error) => {
                     target.blocker = Some(error.clone());
                     effects.blocker = Some(error);
+                    if selected.active_generation.is_some()
+                        && let Ok(binding) = reopen_deployment(&selected)
+                    {
+                        let (availability, info) = self.deployment_state(&selected, &binding);
+                        restore = Some(availability);
+                        deployment = info;
+                    }
                 }
             }
             let SelectedInstallation {
@@ -351,7 +370,7 @@ impl Workspace {
                 target,
                 import,
                 deploy: effects.clone(),
-                restore: effects,
+                restore: restore.unwrap_or(effects),
             },
             modes,
             pending,
@@ -927,7 +946,7 @@ impl Workspace {
     ) -> Result<RestoreResult, WireError> {
         let mut feed = ProgressFeed::new(progress);
         let selected = self.installation(installation_id)?;
-        let binding = self.reopen(&selected);
+        let binding = reopen_deployment(&selected);
         let owner = binding
             .as_ref()
             .ok()
@@ -1220,7 +1239,6 @@ impl Workspace {
             Some(binding) => NativeEffects::from_binding(
                 &self.app_data,
                 &selected.locator,
-                *game.layout(),
                 Arc::clone(binding),
                 mode,
                 settings,
@@ -1288,7 +1306,7 @@ impl Workspace {
         installation_id: u64,
     ) -> Result<Option<Operation>, WireError> {
         let selected = self.installation(installation_id)?;
-        let binding = self.reopen(&selected)?;
+        let binding = reopen_deployment(&selected)?;
         let owner = self.marker_owner(&binding)?;
         let state = self
             .journal

@@ -689,6 +689,7 @@ impl Workspace {
                 (steamapps, *app_id),
                 installation,
                 data,
+                binding.data_directory(),
             ),
             None => self.journal.select_verified_game_installation(
                 &selection,
@@ -696,6 +697,7 @@ impl Workspace {
                 None,
                 installation,
                 data,
+                binding.data_directory(),
             ),
         }
         .map_err(deploy_error)?;
@@ -1003,7 +1005,7 @@ impl Workspace {
         self.reconfigure_work_state(installation_id, &selected)?;
         let game = self.game(&plan.game_key)?;
 
-        let (locator, installation, data, steam) = match &plan.destination {
+        let (locator, installation, data, data_directory, steam) = match &plan.destination {
             ReconfigureTarget::Existing {
                 locator,
                 installation,
@@ -1020,6 +1022,7 @@ impl Workspace {
                     locator.clone(),
                     installation.clone(),
                     data.clone(),
+                    current.data_directory().map(str::to_owned),
                     selected.steamapps.clone().zip(selected.steam_app_id),
                 )
             }
@@ -1071,6 +1074,7 @@ impl Workspace {
                     locator.clone(),
                     installation.clone(),
                     data.clone(),
+                    current.data_directory().map(str::to_owned),
                     steam.clone(),
                 )
             }
@@ -1133,6 +1137,7 @@ impl Workspace {
                     locator.clone(),
                     installation.clone(),
                     data.clone(),
+                    binding.data_directory().map(str::to_owned),
                     selected.steamapps.clone().zip(selected.steam_app_id),
                 )
             }
@@ -1144,6 +1149,7 @@ impl Workspace {
             &locator,
             &installation,
             &data,
+            data_directory.as_deref(),
             steam
                 .as_ref()
                 .map(|(steamapps, app_id)| (steamapps.as_path(), *app_id)),

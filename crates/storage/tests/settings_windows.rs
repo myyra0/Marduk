@@ -20,20 +20,20 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use marduk_core::deployment::{
-    DeploymentInputs, DeploymentMode, DeploymentSettings, OperationId, Phase, PreState,
-    SettingsDigest, SettingsFile, SettingsInputs, SettingsRead, SettingsRoots, commit_deployment,
-    preview_deployment_with_settings, restore,
+    commit_deployment, preview_deployment_with_settings, restore, DeploymentInputs, DeploymentMode,
+    DeploymentSettings, OperationId, Phase, PreState, SettingsDigest, SettingsFile, SettingsInputs,
+    SettingsRead, SettingsRoots,
 };
 use marduk_core::ids::ProfileId;
 use marduk_core::recovery::{
-    CopyEffects, EffectOutcome, Observation, PreImage, StepDirection, StepOutput, StepSpec,
-    recover_pending,
+    recover_pending, CopyEffects, EffectOutcome, Observation, PreImage, StepDirection, StepOutput,
+    StepSpec,
 };
 use marduk_core::root_identity::{GameLayout, NativeIdentity, RootIdentity};
 use marduk_core::targets::{RelativePath, RootRole, TargetFile};
-use marduk_storage::Catalog;
 use marduk_storage::native_effects::NativeEffects;
 use marduk_storage::operation_journal::OperationJournal;
+use marduk_storage::Catalog;
 use sha2::{Digest, Sha256};
 
 const LAYOUT: GameLayout = GameLayout::nested(
@@ -591,7 +591,14 @@ impl ComposedFixture {
 
         let mut journal = OperationJournal::open(app.path()).unwrap();
         let selected = journal
-            .select_verified_game_installation(&game, "skyrim_se", None, &installation, &data)
+            .select_verified_game_installation(
+                &game,
+                "skyrim_se",
+                None,
+                &installation,
+                &data,
+                Some("Data"),
+            )
             .unwrap();
         let mut catalog = Catalog::open(app.path()).unwrap();
         let view = catalog

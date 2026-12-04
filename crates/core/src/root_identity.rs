@@ -118,14 +118,14 @@ pub enum TargetObservation {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum DataRoot {
+pub enum DataRoot<'a> {
     Install,
-    Child(&'static str),
-    Alternatives(&'static [&'static str]),
+    Child(&'a str),
+    Alternatives(&'a [&'a str]),
 }
 
-impl DataRoot {
-    pub const fn child_name(self) -> Option<&'static str> {
+impl<'a> DataRoot<'a> {
+    pub const fn child_name(self) -> Option<&'a str> {
         match self {
             Self::Child(name) => Some(name),
             _ => None,
@@ -159,7 +159,7 @@ impl MarkerGroup {
 /// Descriptor consumed by the platform's installation binder.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct GameLayout {
-    pub data: DataRoot,
+    pub data: DataRoot<'static>,
     pub markers: &'static [MarkerGroup],
 }
 

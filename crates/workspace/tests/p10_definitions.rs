@@ -11,12 +11,12 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use marduk_games::{DefinitionError, DefinitionSource, load_definition};
+use marduk_games::{load_definition, DefinitionError, DefinitionSource};
 use marduk_workspace::{
     Code, DefinitionChangeReview, DefinitionInput, DefinitionPin, GameArchiveKind, GameDeployKind,
     GameLaunchKind, GamePluginKind, GameSaveKind, GameSettingsKind, WireError, Workspace,
 };
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use support::{err, expect_code, ok, read};
 use zip_fixture::{ClassicZip, Record};
@@ -401,11 +401,9 @@ fn pinned_data_only_route_imports_deploys_and_restores_through_common_lanes() {
     let files = plan["files"].as_array().unwrap();
     assert_eq!(files.len(), 2);
     for path in ["sample.dds", "Data/literal.txt"] {
-        assert!(
-            files
-                .iter()
-                .any(|file| file["target"] == json!({ "role": "data", "path": path }))
-        );
+        assert!(files
+            .iter()
+            .any(|file| file["target"] == json!({ "role": "data", "path": path })));
     }
     assert_eq!(read(&deployed_file), VANILLA);
     let applied = ok(
@@ -450,6 +448,105 @@ fn pinned_data_only_route_imports_deploys_and_restores_through_common_lanes() {
     assert!(!f.game.join(OLD).join("Data/literal.txt").exists());
     assert_eq!(read(&f.game.join("Data/sample.dds")), b"decoy\n");
     assert_eq!(read(&f.game.join(NEW).join("sample.dds")), b"other\n");
+}
+
+#[test]
+fn edited_custom_data_root_does_not_redirect_restore_or_recover() {
+    for operation in ["restore", "recover"] {
+        let mut f = Fixture::new();
+        let games = f.app.join("games");
+        fs::create_dir_all(&games).unwrap();
+        let definition = games.join(format!("{KEY}.json"));
+        fs::write(&definition, document(KEY, OLD)).unwrap();
+        f.reopen();
+        let installation = ok(
+            &mut f.workspace,
+            "setup",
+            json!({ "gameDir": f.game, "gameKey": KEY }),
+        );
+        let profile = profile(&mut f.workspace);
+        let archive = f.source(
+            "change.zip",
+            &ClassicZip::new(&[Record::file(b"sample.dds", MOD)]).bytes,
+        );
+        let prepared = ok(
+            &mut f.workspace,
+            "import_preview",
+            json!({
+                "archive": archive,
+                "profileId": profile["id"],
+                "at": profile["revision"],
+                "target": { "kind": "append", "name": "One" },
+            }),
+        );
+        let imported = ok(
+            &mut f.workspace,
+            "import_apply",
+            json!({ "importId": prepared["id"] }),
+        );
+        let plan = ok(
+            &mut f.workspace,
+            "deploy_preview",
+            json!({ "atRevision": imported["revision"], "mode": "linux_hardlink", "settings": "assets_only" }),
+        );
+        let apply = json!({ "planId": plan["id"] });
+        let old = f.game.join(OLD).join("sample.dds");
+        if operation == "recover" {
+            use marduk_workspace::{Op, Request};
+            let cut = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                f.workspace
+                    .dispatch_streaming(Request::new(Op::DeployApply, apply), |event| {
+                        if event.phase == "applying" && read(&old) == MOD {
+                            panic!("interrupt after placement");
+                        }
+                    });
+            }));
+            assert!(cut.is_err());
+        } else {
+            ok(&mut f.workspace, "deploy_apply", apply);
+        }
+        assert_eq!(read(&old), MOD);
+
+        fs::write(&definition, document(KEY, NEW)).unwrap();
+        f.reopen();
+        if operation == "restore" {
+            let status = ok(&mut f.workspace, "status", json!({}));
+            assert_eq!(
+                status["availability"]["restore"]["available"], true,
+                "{status}"
+            );
+            assert_eq!(
+                status["availability"]["deploy"]["available"], false,
+                "{status}"
+            );
+            let saved = f.game.join("SavedAssets");
+            fs::rename(f.game.join(OLD), &saved).unwrap();
+            fs::create_dir(f.game.join(OLD)).unwrap();
+            fs::write(&old, b"replacement directory").unwrap();
+            let error = err(
+                &mut f.workspace,
+                "restore",
+                json!({ "installationId": installation["installation"]["id"] }),
+            );
+            expect_code(&error, "TargetUnavailable");
+            assert_eq!(read(&old), b"replacement directory");
+            assert_eq!(read(&saved.join("sample.dds")), MOD);
+            fs::rename(f.game.join(OLD), f.game.join("ReplacementAssets")).unwrap();
+            fs::rename(&saved, f.game.join(OLD)).unwrap();
+        }
+        let result = ok(
+            &mut f.workspace,
+            operation,
+            json!({ "installationId": installation["installation"]["id"] }),
+        );
+        if operation == "recover" {
+            assert_eq!(result["phase"], "rolled_back", "{result}");
+        } else {
+            assert_eq!(result["operation"]["phase"], "completed", "{result}");
+        }
+        assert_eq!(read(&old), VANILLA);
+        assert_eq!(read(&f.game.join(NEW).join("sample.dds")), b"other\n");
+    }
 }
 
 #[test]

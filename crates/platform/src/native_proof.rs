@@ -108,7 +108,10 @@ impl ProofSession {
         library: &Path,
         checkpoint: Box<dyn FnMut(Checkpoint) -> Fault>,
     ) -> Result<Self, RootError> {
-        let binding = native::reopen_installation(location, layout, installation, data)?;
+        layout
+            .validate()
+            .map_err(|_| RootError::TargetUnavailable)?;
+        let binding = native::reopen_installation(location, layout.data, installation, data)?;
         fs::create_dir_all(private).map_err(|_| RootError::Io)?;
         let root_gate = WriterGate::open(private.join("root-gate")).map_err(|_| RootError::Io)?;
         let library_gate =

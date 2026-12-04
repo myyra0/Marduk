@@ -16,7 +16,7 @@ use std::process::{Command, Stdio};
 
 #[cfg(not(any(target_os = "linux", windows, target_os = "macos")))]
 use marduk_core::root_identity::UnsupportedReason;
-use marduk_core::root_identity::{GameLayout, RootError, RootIdentity, TargetObservation};
+use marduk_core::root_identity::{DataRoot, GameLayout, RootError, RootIdentity, TargetObservation};
 use marduk_core::targets::RelativePath;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -291,6 +291,12 @@ impl InstallationBinding {
         self.inner.data_path()
     }
 
+    /// Verified data-directory spelling relative to the installation.
+    /// `None` denotes the installation directory itself.
+    pub fn data_directory(&self) -> Option<&str> {
+        self.inner.data_directory()
+    }
+
     /// Re-prove the live installation/data pair through its pinned handles. A
     /// renamed, replaced or redirected root is refused; no replacement binding
     /// is adopted.
@@ -359,7 +365,20 @@ pub fn reopen_installation(
     installation: &RootIdentity,
     data: &RootIdentity,
 ) -> Result<InstallationBinding, RootError> {
-    native::reopen_installation(location, layout, installation, data)
+    layout.validate().map_err(|_| RootError::TargetUnavailable)?;
+    native::reopen_installation(location, layout.data, installation, data)
+        .map(|inner| InstallationBinding { inner })
+}
+
+/// Reopen the exact registered data path without consulting the current game layout.
+pub fn reopen_recorded_installation(
+    location: &Path,
+    data_directory: Option<&str>,
+    installation: &RootIdentity,
+    data: &RootIdentity,
+) -> Result<InstallationBinding, RootError> {
+    let root = data_directory.map_or(DataRoot::Install, DataRoot::Child);
+    native::reopen_installation(location, root, installation, data)
         .map(|inner| InstallationBinding { inner })
 }
 

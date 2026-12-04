@@ -8,6 +8,7 @@ CREATE TABLE installations (
     location BLOB NOT NULL,
     installation BLOB NOT NULL,
     data BLOB NOT NULL,
+    data_directory TEXT,
     game_key TEXT NOT NULL,
     steamapps BLOB,
     UNIQUE (installation, data)

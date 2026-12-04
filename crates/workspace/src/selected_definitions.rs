@@ -181,6 +181,7 @@ impl Workspace {
                 None,
                 installation,
                 data,
+                binding.data_directory(),
                 &stored,
             )
             .map_err(deploy_error)?;
@@ -330,6 +331,7 @@ impl Workspace {
                 &admitted.pin.key,
                 installation,
                 data,
+                binding.data_directory(),
                 &stored,
             )
             .map_err(deploy_error)?;

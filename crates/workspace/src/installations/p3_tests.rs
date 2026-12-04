@@ -115,7 +115,14 @@ fn same_pair_under_another_title_refuses_without_changing_registration() {
     let (first_install, first_data) = first_binding.identities();
     let (second_install, second_data) = second_binding.identities();
     let registered = journal
-        .select_verified_game_installation(&first, TITLE, None, first_install, first_data)
+        .select_verified_game_installation(
+            &first,
+            TITLE,
+            None,
+            first_install,
+            first_data,
+            first_binding.data_directory(),
+        )
         .unwrap();
     let other = journal
         .select_verified_game_installation(
@@ -124,6 +131,7 @@ fn same_pair_under_another_title_refuses_without_changing_registration() {
             None,
             second_install,
             second_data,
+            second_binding.data_directory(),
         )
         .unwrap();
     assert_ne!(registered.id, other.id);
@@ -135,6 +143,7 @@ fn same_pair_under_another_title_refuses_without_changing_registration() {
             None,
             first_install,
             first_data,
+            first_binding.data_directory(),
         ),
         Err(DeployError::InstallationConflict)
     );
@@ -228,7 +237,7 @@ fn launch_preview_records_the_registered_apps_compatibility_route() {
     use std::{os::unix::fs::PermissionsExt, process::Command};
 
     use crate::launch::{LaunchExecutableArg, LaunchPreviewArgs};
-    use marduk_platform::steam::{RUNTIME_ENTRY_POINT, RUNTIME_SANDBOX, SteamProbe};
+    use marduk_platform::steam::{SteamProbe, RUNTIME_ENTRY_POINT, RUNTIME_SANDBOX};
 
     fn executable(path: &Path) {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -275,13 +284,11 @@ fn launch_preview_records_the_registered_apps_compatibility_route() {
     executable(&runtime.join(RUNTIME_ENTRY_POINT));
     executable(&runtime.join(RUNTIME_SANDBOX));
     fs::write(client.join("steam.pid"), b"4242\n").unwrap();
-    assert!(
-        Command::new("mkfifo")
-            .arg(client.join("steam.pipe"))
-            .status()
-            .unwrap()
-            .success()
-    );
+    assert!(Command::new("mkfifo")
+        .arg(client.join("steam.pipe"))
+        .status()
+        .unwrap()
+        .success());
     let proc_root = temp.path().join("proc");
     fs::create_dir_all(proc_root.join("4242")).unwrap();
     fs::write(proc_root.join("4242/comm"), b"steam\n").unwrap();

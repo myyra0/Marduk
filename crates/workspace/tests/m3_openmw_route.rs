@@ -13,8 +13,8 @@ use marduk_storage::{library::Catalog, operation_journal::OperationJournal};
 use marduk_workspace::{
     Code, ConfigBindRequest, ConfigError, ConfigProjectRequest, Envelope, Workspace,
 };
-use serde_json::{Value, json};
-use support::{Fixture, ok, send};
+use serde_json::{json, Value};
+use support::{ok, send, Fixture};
 
 const GAME: &str = "morrowind_openmw";
 const BEFORE: &str = "# untouched\ncontent=Old.esp\n";
@@ -26,7 +26,7 @@ fn v17_reopens_the_exact_installation_config_binding() {
 
     use marduk_storage::operation_journal::encode_root;
     use marduk_workspace::ExternalLaunchRequest;
-    use rusqlite::{Connection, params};
+    use rusqlite::{params, Connection};
 
     macro_rules! migration {
         ($file:literal) => {
@@ -86,8 +86,8 @@ fn v17_reopens_the_exact_installation_config_binding() {
         let binding = marduk_platform::bind_installation(path, &LAYOUT).unwrap();
         let (installation, data) = binding.identities();
         db.execute(
-            "INSERT INTO installations (id, selected, location, installation, data, game_key)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            "INSERT INTO installations (id, selected, location, installation, data, game_key, data_directory)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
             params![
                 id,
                 id == 23,
@@ -95,6 +95,7 @@ fn v17_reopens_the_exact_installation_config_binding() {
                 encode_root(installation),
                 encode_root(data),
                 GAME,
+                binding.data_directory(),
             ],
         )
         .unwrap();
@@ -248,7 +249,14 @@ impl Route {
         let (installation, data_identity) = binding.identities();
         let selected = OperationJournal::open(&app)
             .unwrap()
-            .select_verified_game_installation(&root, GAME, None, installation, data_identity)
+            .select_verified_game_installation(
+                &root,
+                GAME,
+                None,
+                installation,
+                data_identity,
+                binding.data_directory(),
+            )
             .unwrap();
         let mut catalog = Catalog::open(&app).unwrap();
         let profile = catalog

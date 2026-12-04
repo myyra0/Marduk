@@ -274,6 +274,7 @@ mod root {
         ancestors: Vec<RootDir>,
         installation: RootDir,
         data: RootDir,
+        data_name: Option<String>,
     }
 
     impl Binding {
@@ -290,6 +291,10 @@ mod root {
 
         pub(crate) fn data_path(&self) -> PathBuf {
             PathBuf::from(&self.data.final_path)
+        }
+
+        pub(crate) fn data_directory(&self) -> Option<&str> {
+            self.data_name.as_deref()
         }
 
         pub(crate) fn check_roots(&self) -> Result<(), RootError> {
@@ -371,7 +376,8 @@ mod root {
         selection: &Path,
         layout: &GameLayout,
     ) -> Result<Binding, RootError> {
-        let binding = bind_pair(selection, layout)?;
+        layout.validate()?;
+        let binding = bind_pair(selection, layout.data)?;
         if !has_marker(&binding, layout)? {
             return Err(RootError::UnsupportedTarget(
                 UnsupportedReason::Configuration,
@@ -383,11 +389,11 @@ mod root {
 
     pub(crate) fn reopen_installation(
         location: &Path,
-        layout: &GameLayout,
+        data_root: marduk_core::root_identity::DataRoot<'_>,
         installation: &RootIdentity,
         data: &RootIdentity,
     ) -> Result<Binding, RootError> {
-        let reopened = bind_pair(location, layout).map_err(|_| RootError::TargetUnavailable)?;
+        let reopened = bind_pair(location, data_root).map_err(|_| RootError::TargetUnavailable)?;
         if reopened.installation.identity != *installation || reopened.data.identity != *data {
             return Err(RootError::TargetUnavailable);
         }
@@ -406,7 +412,7 @@ mod root {
     ) -> crate::SourceMove {
         use crate::SourceMove;
 
-        if reopen_installation(location, layout, installation, data).is_ok() {
+        if crate::reopen_installation(location, layout, installation, data).is_ok() {
             return SourceMove::StillBound;
         }
         let mut chain = match probe_open_selection(location) {
@@ -423,7 +429,7 @@ mod root {
         if matches!(layout.data, marduk_core::root_identity::DataRoot::Install) {
             return SourceMove::Unverifiable;
         }
-        let name = match data_child(&current, layout) {
+        let name = match data_child(&current, layout.data) {
             Ok(name) => name,
             Err(RootError::MissingParent) => return SourceMove::Moved,
             Err(_) => return SourceMove::Unverifiable,
@@ -439,27 +445,31 @@ mod root {
         SourceMove::Unverifiable
     }
 
-    fn bind_pair(location: &Path, layout: &GameLayout) -> Result<Binding, RootError> {
-        layout.validate()?;
+    fn bind_pair(
+        location: &Path,
+        data_root: marduk_core::root_identity::DataRoot<'_>,
+    ) -> Result<Binding, RootError> {
         let mut ancestors = open_selection(location, false)?;
         let installation = ancestors.pop().expect("volume root is pinned");
         let unsupported = RootError::UnsupportedTarget(UnsupportedReason::Configuration);
-        let data = match layout.data {
-            marduk_core::root_identity::DataRoot::Install => reopen_root(&installation)?,
+        let (data, data_name) = match data_root {
+            marduk_core::root_identity::DataRoot::Install => (reopen_root(&installation)?, None),
             marduk_core::root_identity::DataRoot::Child(name) => {
-                let (data, _) =
+                let (data, bound) =
                     pin_declared_directory(&installation, name).map_err(|_| unsupported)?;
-                data
+                (data, Some(bound))
             }
             marduk_core::root_identity::DataRoot::Alternatives(_) => {
-                let name = data_child(&installation, layout)?;
-                pin_directory(&installation, &name).map_err(|_| unsupported)?
+                let name = data_child(&installation, data_root)?;
+                let data = pin_directory(&installation, &name).map_err(|_| unsupported)?;
+                (data, Some(name))
             }
         };
         Ok(Binding {
             ancestors,
             installation,
             data,
+            data_name,
         })
     }
 
@@ -908,10 +918,13 @@ mod root {
     /// Every declared alternative is matched against the directory's listed
     /// entries. Zero matches is a layout refusal; more than one entry is
     /// ambiguous even when the spellings differ only by case.
-    fn data_child(installation: &RootDir, layout: &GameLayout) -> Result<String, RootError> {
+    fn data_child(
+        installation: &RootDir,
+        data_root: marduk_core::root_identity::DataRoot<'_>,
+    ) -> Result<String, RootError> {
         use marduk_core::root_identity::DataRoot;
 
-        match layout.data {
+        match data_root {
             DataRoot::Child(name) => {
                 let (_, bound) = pin_declared_directory(installation, name)?;
                 Ok(bound)
