@@ -59,6 +59,8 @@ pub struct ImportOutcome {
 pub struct BinaryPatch {
     pub path: RelativePath,
     pub expected_sha256: [u8; 32],
+    /// Length of the reviewed prefix that `expected_sha256` covers.
+    pub reviewed_len: usize,
     pub offset: u64,
     pub original: Vec<u8>,
     pub replacement: Vec<u8>,

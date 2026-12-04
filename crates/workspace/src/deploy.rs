@@ -838,7 +838,7 @@ impl Workspace {
             return Err(WireError::new(Code::StalePlan));
         }
         crate::re_engine::verify_binary_patches_ready(
-            &selected.locator,
+            &binding,
             &behaviour_plan.binary_patches,
         )?;
         if let DeploymentOwner::Foreign(owner) = binding
@@ -859,7 +859,7 @@ impl Workspace {
         if status.phase == Phase::Completed {
             crate::re_engine::apply_binary_patches(
                 &mut self.journal,
-                &selected.locator,
+                &binding,
                 BinaryPatchScope::Deploy,
                 status.id.get(),
                 &behaviour_plan.binary_patches,
@@ -962,7 +962,7 @@ impl Workspace {
             .map_err(deploy_error)?;
         crate::re_engine::restore_binary_patches(
             &mut self.journal,
-            &selected.locator,
+            &binding,
             BinaryPatchScope::Deploy,
             record.deploy.get(),
         )?;
@@ -1294,7 +1294,7 @@ impl Workspace {
         {
             crate::re_engine::restore_binary_patches(
                 &mut self.journal,
-                &selected.locator,
+                &binding,
                 BinaryPatchScope::Deploy,
                 deploy.get(),
             )?;
@@ -1321,7 +1321,7 @@ impl Workspace {
                     if let Some(deploy) = deploy_op {
                         let _ = crate::re_engine::restore_binary_patches(
                             &mut self.journal,
-                            &selected.locator,
+                            &binding,
                             BinaryPatchScope::Deploy,
                             deploy.get(),
                         );

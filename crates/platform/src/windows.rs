@@ -529,6 +529,42 @@ mod root {
         Ok(true)
     }
 
+    /// Open the resolved leaf through the verified parent. Read-only
+    /// examination requests no write access; a caller that has already
+    /// classified a required write asks for it explicitly.
+    pub(crate) fn open_checked_leaf(
+        target: &ResolvedTarget<'_>,
+        writable: bool,
+    ) -> Result<File, RootError> {
+        target.check_chain()?;
+        let parent = target.parent();
+        let Some(entry) = leaf_match(parent, &target.logical_leaf)? else {
+            return Err(RootError::MissingParent);
+        };
+        if entry.is_reparse() || entry.attributes & FILE_ATTRIBUTE_DIRECTORY != 0 {
+            return Err(RootError::UnsupportedTarget(UnsupportedReason::ObjectKind));
+        }
+        let access = if writable {
+            GENERIC_READ | GENERIC_WRITE
+        } else {
+            GENERIC_READ
+        };
+        let file = open_entry_shared(
+            parent,
+            &entry,
+            access,
+            FILE_SHARE_READ | FILE_SHARE_WRITE,
+        )?;
+        target.check_chain()?;
+        Ok(file)
+    }
+
+    /// Read the durable identity of an already checked regular-file handle
+    /// without hashing or copying its contents.
+    pub(crate) fn checked_file_identity(file: &File) -> Result<RootIdentity, RootError> {
+        Ok(RootIdentity::from_adapter_evidence(identity(file)?))
+    }
+
     pub(crate) fn observe_target(
         target: &ResolvedTarget<'_>,
     ) -> Result<TargetObservation, RootError> {

@@ -6,6 +6,10 @@ use marduk_core::root_identity::{
     GameLayout, NativeIdentity, RootError, RootIdentity, TargetObservation, UnsupportedReason,
 };
 use marduk_core::targets::RelativePath;
+use marduk_platform::effects::{
+    checked_file_identity, checked_file_len, open_checked_leaf, read_file_range,
+    write_file_range_sync,
+};
 use marduk_platform::{
     WriterGate, bind_installation, observe_target, open_or_create_private_file,
     open_private_directory, reopen_installation, resolve_existing_parent, verify_private_directory,
@@ -310,4 +314,33 @@ fn substituted_ancestor_cannot_redirect_lock_or_catalog_writes() {
     );
     assert!(!root.join("library.lock").exists());
     assert_eq!(fs::read(&outside).unwrap(), b"outside");
+}
+
+#[test]
+fn checked_leaf_reads_a_read_only_archive_without_requesting_write_access() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let temp = tempfile::tempdir_in("/var/tmp").unwrap();
+    layout(temp.path());
+    let blob = temp.path().join("Data/blob.bin");
+    fs::write(&blob, b"0123456789abcdef").unwrap();
+    let bound = bind_installation(temp.path(), &LAYOUT).unwrap();
+    let target = resolve_existing_parent(&bound, &RelativePath::parse("blob.bin").unwrap()).unwrap();
+
+    let identity = checked_file_identity(&open_checked_leaf(&target, false).unwrap()).unwrap();
+    fs::set_permissions(&blob, fs::Permissions::from_mode(0o444)).unwrap();
+    let mut read_only = open_checked_leaf(&target, false).unwrap();
+    assert_eq!(checked_file_identity(&read_only).unwrap(), identity);
+    assert_eq!(checked_file_len(&read_only).unwrap(), 16);
+    assert_eq!(read_file_range(&mut read_only, 4, 4).unwrap(), b"4567");
+    assert!(
+        open_checked_leaf(&target, true).is_err(),
+        "read-only examination must not need write access, and a write attempt must fail"
+    );
+
+    fs::set_permissions(&blob, fs::Permissions::from_mode(0o644)).unwrap();
+    let mut writable = open_checked_leaf(&target, true).unwrap();
+    write_file_range_sync(&mut writable, 4, b"WXYZ").unwrap();
+    drop(writable);
+    assert_eq!(fs::read(&blob).unwrap(), b"0123WXYZ89abcdef");
 }

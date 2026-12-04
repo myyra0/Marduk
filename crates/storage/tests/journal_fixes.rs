@@ -594,3 +594,39 @@ fn clean_slot_never_latches() {
     let mut journal = OperationJournal::open(dir.path()).unwrap();
     assert!(!journal.has_unresolved_displacement(op).unwrap());
 }
+
+#[test]
+fn binary_patch_recording_refuses_a_second_intent_for_the_same_range() {
+    use marduk_storage::operation_journal::{BinaryPatchRecord, BinaryPatchScope};
+
+    let dir = TempDir::new().unwrap();
+    let mut journal = OperationJournal::open(dir.path()).unwrap();
+    let first = BinaryPatchRecord {
+        pak_rel: "re_chunk_000.pak".into(),
+        expected_sha256: [7; 32],
+        offset: 16,
+        original: vec![1, 2, 3, 4, 5, 6, 7, 8],
+        replacement: vec![0; 8],
+        reviewed_len: Some(64),
+        file_identity: Some(root(9)),
+    };
+    journal
+        .record_binary_patches(BinaryPatchScope::Deploy, 7, &[first.clone()])
+        .unwrap();
+    // Repeating the same intent is an idempotent retry.
+    journal
+        .record_binary_patches(BinaryPatchScope::Deploy, 7, std::slice::from_ref(&first))
+        .unwrap();
+
+    let mut changed = first;
+    changed.original = vec![9; 8];
+    assert_eq!(
+        journal.record_binary_patches(BinaryPatchScope::Deploy, 7, &[changed]),
+        Err(DeployError::RecoveryConflict)
+    );
+    let rows = journal
+        .binary_patches_for(BinaryPatchScope::Deploy, 7)
+        .unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].original, vec![1, 2, 3, 4, 5, 6, 7, 8]);
+}

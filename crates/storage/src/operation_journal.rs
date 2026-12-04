@@ -206,6 +206,11 @@ pub struct BinaryPatchRecord {
     pub offset: u64,
     pub original: Vec<u8>,
     pub replacement: Vec<u8>,
+    /// Reviewed prefix length for a record written with build evidence. Legacy
+    /// rows leave this `None` and are decoded by the engine's PAK adapter.
+    pub reviewed_len: Option<u64>,
+    /// Native identity of the file at record time for a new record.
+    pub file_identity: Option<RootIdentity>,
 }
 
 /// Game key used by the path-only selection shape. A scanned registration
@@ -1643,15 +1648,58 @@ impl OperationJournal {
         let scope_kind = scope.as_str();
         let scope_id = sql_id(scope_id)?;
         for patch in patches {
+            let identity = patch.file_identity.as_ref().map(encode_root);
+            let existing: Option<(
+                Vec<u8>,
+                Vec<u8>,
+                Vec<u8>,
+                Option<i64>,
+                Option<Vec<u8>>,
+            )> = transaction
+                .query_row(
+                    "SELECT expected_sha256, original, replacement, reviewed_len, file_identity \
+                     FROM binary_patches \
+                     WHERE scope_kind = ?1 AND scope_id = ?2 AND pak_rel = ?3 AND offset = ?4",
+                    params![
+                        scope_kind,
+                        scope_id,
+                        patch.pak_rel,
+                        sql_nonnegative(patch.offset)?,
+                    ],
+                    |row| {
+                        Ok((
+                            row.get(0)?,
+                            row.get(1)?,
+                            row.get(2)?,
+                            row.get(3)?,
+                            row.get(4)?,
+                        ))
+                    },
+                )
+                .optional()
+                .map_err(|_| DeployError::Io)?;
+            let requested_len = patch.reviewed_len.map(sql_nonnegative).transpose()?;
+            if let Some((expected, original, replacement, reviewed_len, recorded_identity)) =
+                existing
+            {
+                if expected.as_slice() != patch.expected_sha256
+                    || original != patch.original
+                    || replacement != patch.replacement
+                    || reviewed_len != requested_len
+                    || recorded_identity.as_deref() != identity.as_deref()
+                {
+                    // The recorded originals are the only rollback source. A
+                    // second intent for the same range is a refusal, never a
+                    // replacement of the known pre-image.
+                    return Err(DeployError::RecoveryConflict);
+                }
+                continue;
+            }
             transaction
                 .execute(
                     "INSERT INTO binary_patches \
-                     (scope_kind, scope_id, pak_rel, expected_sha256, offset, original, replacement) \
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7) \
-                     ON CONFLICT (scope_kind, scope_id, pak_rel, offset) DO UPDATE SET \
-                         expected_sha256 = excluded.expected_sha256, \
-                         original = excluded.original, \
-                         replacement = excluded.replacement",
+                     (scope_kind, scope_id, pak_rel, expected_sha256, offset, original, replacement, reviewed_len, file_identity) \
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
                     params![
                         scope_kind,
                         scope_id,
@@ -1660,6 +1708,8 @@ impl OperationJournal {
                         sql_nonnegative(patch.offset)?,
                         patch.original.as_slice(),
                         patch.replacement.as_slice(),
+                        patch.reviewed_len.map(sql_nonnegative).transpose()?,
+                        identity.as_deref(),
                     ],
                 )
                 .map_err(|_| DeployError::Io)?;
@@ -1676,7 +1726,8 @@ impl OperationJournal {
         let read = self.connection.transaction().map_err(|_| DeployError::Io)?;
         let mut statement = read
             .prepare(
-                "SELECT pak_rel, expected_sha256, offset, original, replacement \
+                "SELECT pak_rel, expected_sha256, offset, original, replacement, \
+                        reviewed_len, file_identity \
                  FROM binary_patches WHERE scope_kind = ?1 AND scope_id = ?2 ORDER BY id",
             )
             .map_err(|_| DeployError::Io)?;
@@ -1688,12 +1739,14 @@ impl OperationJournal {
                     row.get::<_, i64>(2)?,
                     row.get::<_, Vec<u8>>(3)?,
                     row.get::<_, Vec<u8>>(4)?,
+                    row.get::<_, Option<i64>>(5)?,
+                    row.get::<_, Option<Vec<u8>>>(6)?,
                 ))
             })
             .map_err(|_| DeployError::Io)?;
         let mut patches = Vec::new();
         for row in rows {
-            let (pak_rel, sha_blob, offset, original, replacement) =
+            let (pak_rel, sha_blob, offset, original, replacement, reviewed_len, identity) =
                 row.map_err(|_| DeployError::Io)?;
             patches.push(BinaryPatchRecord {
                 pak_rel,
@@ -1701,6 +1754,10 @@ impl OperationJournal {
                 offset: nonnegative(offset)?,
                 original,
                 replacement,
+                reviewed_len: reviewed_len.map(nonnegative).transpose()?,
+                file_identity: identity
+                    .map(|blob| decode_root(&blob))
+                    .transpose()?,
             });
         }
         drop(statement);

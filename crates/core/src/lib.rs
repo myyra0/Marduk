@@ -1,5 +1,6 @@
 //! Marduk domain engine.
 
+pub mod binary_patch;
 pub mod deployment;
 pub mod file_index;
 pub mod ids;

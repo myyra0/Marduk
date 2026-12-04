@@ -9,6 +9,10 @@ CREATE TABLE IF NOT EXISTS binary_patches (
     offset INTEGER NOT NULL CHECK (offset >= 0),
     original BLOB NOT NULL,
     replacement BLOB NOT NULL,
+    -- New records pin the reviewed prefix and the live native identity. Legacy
+    -- rows leave both NULL and are checked through the engine's PAK adapter.
+    reviewed_len INTEGER CHECK (reviewed_len IS NULL OR reviewed_len > 0),
+    file_identity BLOB,
     UNIQUE (scope_kind, scope_id, pak_rel, offset)
 ) STRICT;
 

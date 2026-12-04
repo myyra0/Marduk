@@ -4,7 +4,7 @@
 //! app id. These observations are additive; the frozen replay test stays
 //! byte-identical.
 
-use marduk_storage::operation_journal::OperationJournal;
+use marduk_storage::operation_journal::{BinaryPatchScope, OperationJournal};
 use rusqlite::{Connection, OptionalExtension};
 
 fn seed_v17(db: &Connection) {
@@ -80,4 +80,59 @@ fn v17_steam_rows_gain_their_historical_app_id() {
         None,
         "a key outside the built-in list records no guessed id"
     );
+}
+
+#[test]
+fn binary_patch_rows_gain_reviewed_evidence_and_keep_legacy_bytes() {
+    let dir = tempfile::tempdir().unwrap();
+    drop(OperationJournal::open(dir.path()).unwrap());
+    let path = dir.path().join("catalog.sqlite3");
+    let db = Connection::open(&path).unwrap();
+    // A schema-22 catalog from before the evidence columns existed.
+    db.execute_batch(
+        "DROP TABLE binary_patches;
+         CREATE TABLE binary_patches (
+             id INTEGER PRIMARY KEY AUTOINCREMENT CHECK (id > 0),
+             scope_kind TEXT NOT NULL CHECK (scope_kind IN ('deploy', 'launch')),
+             scope_id INTEGER NOT NULL CHECK (scope_id > 0),
+             pak_rel TEXT NOT NULL,
+             expected_sha256 BLOB NOT NULL CHECK (length(expected_sha256) = 32),
+             offset INTEGER NOT NULL CHECK (offset >= 0),
+             original BLOB NOT NULL,
+             replacement BLOB NOT NULL,
+             UNIQUE (scope_kind, scope_id, pak_rel, offset)
+         ) STRICT;
+         INSERT INTO binary_patches
+             (scope_kind, scope_id, pak_rel, expected_sha256, offset, original, replacement)
+             VALUES ('deploy', 1, 're_chunk_000.pak', zeroblob(32), 16, X'0102030405060708', zeroblob(8));",
+    )
+    .unwrap();
+    drop(db);
+
+    let mut journal = OperationJournal::open(dir.path()).unwrap();
+    let db = Connection::open(&path).unwrap();
+    let columns: Vec<String> = db
+        .prepare("PRAGMA table_info(binary_patches)")
+        .unwrap()
+        .query_map([], |row| row.get::<_, String>(1))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert!(columns.iter().any(|name| name == "reviewed_len"));
+    assert!(columns.iter().any(|name| name == "file_identity"));
+    assert_eq!(
+        db.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))
+            .unwrap(),
+        22,
+        "the additive evidence must not renumber the catalog"
+    );
+    drop(db);
+
+    let rows = journal
+        .binary_patches_for(BinaryPatchScope::Deploy, 1)
+        .unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].original, vec![1, 2, 3, 4, 5, 6, 7, 8]);
+    assert_eq!(rows[0].reviewed_len, None);
+    assert_eq!(rows[0].file_identity, None);
 }

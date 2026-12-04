@@ -10,11 +10,12 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::UNIX_EPOCH;
 
+use marduk_core::binary_patch::{self, PatchFile, PatchRange};
 use marduk_core::deployment::{DeploymentPlan, OperationId};
 use marduk_core::ids::{ModId, ProfileId};
 use marduk_core::profiles::ProfileSnapshot;
 use marduk_core::resolve::ResolvedFiles;
-use marduk_core::root_identity::{RootError, TargetObservation};
+use marduk_core::root_identity::{RootError, RootIdentity, TargetObservation};
 use marduk_core::targets::{RelativePath, RootRole};
 use marduk_games::Title;
 use marduk_games::behaviour::{
@@ -39,6 +40,16 @@ static TEMP_COUNTER: AtomicU64 = AtomicU64::new(1);
 struct PakRestoreManifest {
     #[serde(default)]
     paks: BTreeMap<String, BTreeMap<String, String>>,
+    /// Additive build evidence. `paks` stays the compatible repair map; older
+    /// readers ignore this map and new readers use it before writing originals.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    builds: BTreeMap<String, PakBuildEvidence>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+struct PakBuildEvidence {
+    reviewed_len: u64,
+    sha256: String,
 }
 
 struct OwnedPakInput {
@@ -705,20 +716,20 @@ fn stage_bytes_preserving_matching(dest: &Path, bytes: &[u8]) -> Result<(), Wire
     Ok(())
 }
 
-fn write_atomic_manifest(game_root: &Path, manifest: &PakRestoreManifest) -> Result<(), WireError> {
-    let path = game_root.join(PAK_MANIFEST_FILE);
+fn write_atomic_manifest(path: &Path, manifest: &PakRestoreManifest) -> Result<(), WireError> {
+    let parent = path.parent().ok_or_else(|| WireError::new(Code::Io))?;
     if manifest.paks.is_empty() {
-        match fs::remove_file(&path) {
+        match fs::remove_file(path) {
             Ok(()) => {}
             Err(err) if err.kind() == io::ErrorKind::NotFound => {}
             Err(_) => return Err(WireError::new(Code::Io)),
         }
-        let _ = marduk_platform::effects::sync_directory(game_root);
+        let _ = marduk_platform::effects::sync_directory(parent);
         return Ok(());
     }
     let json = serde_json::to_vec_pretty(manifest).map_err(|_| WireError::new(Code::Storage))?;
     let seq = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-    let tmp = game_root.join(format!(
+    let tmp = parent.join(format!(
         "{PAK_MANIFEST_FILE}.tmp.{}.{seq}",
         std::process::id()
     ));
@@ -734,13 +745,12 @@ fn write_atomic_manifest(game_root: &Path, manifest: &PakRestoreManifest) -> Res
         let _ = fs::remove_file(&tmp);
         return Err(WireError::new(Code::Io));
     }
-    let _ = marduk_platform::effects::sync_directory(game_root);
+    let _ = marduk_platform::effects::sync_directory(parent);
     Ok(())
 }
 
-fn read_manifest(game_root: &Path) -> Result<PakRestoreManifest, WireError> {
-    let path = game_root.join(PAK_MANIFEST_FILE);
-    let bytes = match fs::read(&path) {
+fn read_manifest(path: &Path) -> Result<PakRestoreManifest, WireError> {
+    let bytes = match fs::read(path) {
         Ok(bytes) => bytes,
         Err(err) if err.kind() == io::ErrorKind::NotFound => {
             return Ok(PakRestoreManifest::default());
@@ -750,90 +760,150 @@ fn read_manifest(game_root: &Path) -> Result<PakRestoreManifest, WireError> {
     serde_json::from_slice(&bytes).map_err(|_| WireError::new(Code::InvalidRequest))
 }
 
-fn records_from_patches(patches: &[BinaryPatch]) -> Vec<BinaryPatchRecord> {
-    patches
-        .iter()
-        .map(|patch| BinaryPatchRecord {
-            pak_rel: patch.path.as_str().to_owned(),
-            expected_sha256: patch.expected_sha256,
-            offset: patch.offset,
-            original: patch.original.clone(),
-            replacement: patch.replacement.clone(),
+fn conflict() -> WireError {
+    WireError::new(Code::RecoveryConflict)
+}
+
+fn group_patches<'a>(patches: &'a [BinaryPatch]) -> BTreeMap<&'a str, Vec<&'a BinaryPatch>> {
+    let mut grouped: BTreeMap<&str, Vec<&BinaryPatch>> = BTreeMap::new();
+    for patch in patches {
+        grouped.entry(patch.path.as_str()).or_default().push(patch);
+    }
+    grouped
+}
+
+fn consistent_patch_proof(group: &[&BinaryPatch]) -> Result<u64, WireError> {
+    let first = group.first().ok_or_else(conflict)?;
+    if group.iter().any(|patch| {
+        patch.expected_sha256 != first.expected_sha256
+            || patch.reviewed_len != first.reviewed_len
+    }) {
+        return Err(conflict());
+    }
+    u64::try_from(first.reviewed_len).map_err(|_| conflict())
+}
+
+fn validate_patch_batch(patches: &[BinaryPatch]) -> Result<(), WireError> {
+    for (_, group) in group_patches(patches) {
+        let reviewed_len = consistent_patch_proof(&group)?;
+        let ranges: Vec<PatchRange<'_>> = group
+            .iter()
+            .map(|patch| PatchRange {
+                offset: patch.offset,
+                original: &patch.original,
+                replacement: &patch.replacement,
+            })
+            .collect();
+        let first = group[0];
+        binary_patch::validate_file(&PatchFile {
+            path: &first.path,
+            expected_sha256: first.expected_sha256,
+            reviewed_len,
+            ranges: &ranges,
         })
-        .collect()
+        .map_err(|_| conflict())?;
+    }
+    Ok(())
+}
+
+fn resolve_patch_target<'a>(
+    binding: &'a InstallationBinding,
+    path: &RelativePath,
+) -> Result<Option<marduk_platform::ResolvedTarget<'a>>, WireError> {
+    match marduk_platform::resolve_game_parent(binding, path) {
+        Ok(target) => Ok(Some(target)),
+        Err(RootError::MissingParent) => Ok(None),
+        Err(error) => Err(root_error(error)),
+    }
+}
+
+fn open_patch_file(
+    target: &marduk_platform::ResolvedTarget<'_>,
+    writable: bool,
+) -> Result<Option<(File, RootIdentity, u64)>, WireError> {
+    match marduk_platform::effects::open_checked_leaf(target, writable) {
+        Ok(file) => {
+            let identity = marduk_platform::effects::checked_file_identity(&file)
+                .map_err(root_error)?;
+            let len = marduk_platform::effects::checked_file_len(&file).map_err(root_error)?;
+            Ok(Some((file, identity, len)))
+        }
+        Err(RootError::MissingParent) => Ok(None),
+        Err(error) => Err(root_error(error)),
+    }
+}
+
+fn inspect_patch_prefix(
+    file: &mut File,
+    file_len: u64,
+    group: &[&BinaryPatch],
+    reviewed_len: u64,
+    expected_sha256: [u8; 32],
+) -> Result<(), WireError> {
+    if file_len < reviewed_len {
+        return Err(conflict());
+    }
+    let len = usize::try_from(reviewed_len).map_err(|_| conflict())?;
+    let mut prefix =
+        marduk_platform::effects::read_file_range(file, 0, len).map_err(root_error)?;
+    for patch in group {
+        let start = usize::try_from(patch.offset).map_err(|_| conflict())?;
+        let end = start
+            .checked_add(patch.original.len())
+            .ok_or_else(conflict)?;
+        let range = prefix.get_mut(start..end).ok_or_else(conflict)?;
+        match binary_patch::restore_bytes(range, &patch.original, &patch.replacement) {
+            Ok(true) => range.copy_from_slice(&patch.original),
+            Ok(false) => {}
+            Err(_) => return Err(conflict()),
+        }
+    }
+    if expected_sha256 != [0u8; 32]
+        && Sha256::digest(&prefix).as_slice() != expected_sha256
+    {
+        return Err(conflict());
+    }
+    Ok(())
+}
+
+fn pak_manifest_path(binding: &InstallationBinding) -> Result<PathBuf, WireError> {
+    let relative =
+        RelativePath::parse(PAK_MANIFEST_FILE).map_err(|_| WireError::new(Code::InvalidPath))?;
+    let target = marduk_platform::resolve_game_parent(binding, &relative).map_err(root_error)?;
+    Ok(target.public_path())
 }
 
 pub(crate) fn verify_binary_patches_ready(
-    game_root: &Path,
+    binding: &InstallationBinding,
     patches: &[BinaryPatch],
 ) -> Result<(), WireError> {
-    let records = records_from_patches(patches);
-    let mut grouped: BTreeMap<&str, Vec<&BinaryPatchRecord>> = BTreeMap::new();
-    for record in &records {
-        grouped
-            .entry(record.pak_rel.as_str())
-            .or_default()
-            .push(record);
+    if patches.is_empty() {
+        return Ok(());
     }
-    for (pak_rel, pak_records) in grouped {
-        let path = super::join_relative(game_root, pak_rel)?;
-        let meta = fs::symlink_metadata(&path).map_err(|_| WireError::new(Code::Io))?;
-        if !meta.file_type().is_file() {
+    validate_patch_batch(patches)?;
+    for (_, group) in group_patches(patches) {
+        let reviewed_len = consistent_patch_proof(&group)?;
+        let first = group[0];
+        let Some(target) = resolve_patch_target(binding, &first.path)? else {
             return Err(WireError::new(Code::Io));
-        }
-        let mut file = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .open(&path)
-            .map_err(|_| WireError::new(Code::Io))?;
-        let mut header_and_table =
-            read_header_and_table(&mut file, meta.len()).map_err(|_| WireError::new(Code::Io))?;
-        for record in &pak_records {
-            let current = read_range(&mut file, record.offset, record.original.len())?;
-            if current == record.replacement {
-                if let Some(end) = (record.offset as usize).checked_add(record.original.len())
-                    && end <= header_and_table.len()
-                {
-                    header_and_table[record.offset as usize..end].copy_from_slice(&record.original);
-                }
-            } else if current != record.original {
-                return Err(WireError::new(Code::RecoveryConflict));
-            }
-        }
-        let expected_sha = Sha256::digest(&header_and_table);
-        if pak_records
-            .iter()
-            .any(|r| r.expected_sha256 != [0u8; 32] && expected_sha.as_slice() != r.expected_sha256)
-        {
-            return Err(WireError::new(Code::RecoveryConflict));
-        }
+        };
+        let Some((mut file, _, file_len)) = open_patch_file(&target, false)? else {
+            return Err(WireError::new(Code::Io));
+        };
+        inspect_patch_prefix(
+            &mut file,
+            file_len,
+            &group,
+            reviewed_len,
+            first.expected_sha256,
+        )?;
     }
     Ok(())
 }
 
-fn read_range(file: &mut File, offset: u64, len: usize) -> Result<Vec<u8>, WireError> {
-    file.seek(SeekFrom::Start(offset))
-        .map_err(|_| WireError::new(Code::Io))?;
-    let mut buf = vec![0u8; len];
-    file.read_exact(&mut buf)
-        .map_err(|_| WireError::new(Code::RecoveryConflict))?;
-    Ok(buf)
-}
-
-fn write_range(file: &mut File, offset: u64, bytes: &[u8]) -> Result<(), WireError> {
-    file.seek(SeekFrom::Start(offset))
-        .map_err(|_| WireError::new(Code::Io))?;
-    file.write_all(bytes)
-        .map_err(|_| WireError::new(Code::Io))?;
-    file.sync_data().map_err(|_| WireError::new(Code::Io))?;
-    Ok(())
-}
-
-/// Persist `BinaryPatchRecord`s in SQLite and `<game_root>/.mm_pak_restore.json`,
-/// then apply the byte-range patches. Rolls back on any error.
 pub(crate) fn apply_binary_patches(
     journal: &mut OperationJournal,
-    game_root: &Path,
+    binding: &InstallationBinding,
     scope: BinaryPatchScope,
     scope_id: u64,
     patches: &[BinaryPatch],
@@ -841,14 +911,47 @@ pub(crate) fn apply_binary_patches(
     if patches.is_empty() {
         return Ok(());
     }
-    let records = records_from_patches(patches);
-    verify_binary_patches_ready(game_root, patches)?;
+    validate_patch_batch(patches)?;
+    let manifest_path = pak_manifest_path(binding)?;
+    let mut prepared: Vec<(File, Vec<BinaryPatchRecord>)> = Vec::new();
+    let mut records = Vec::new();
+    for (_, group) in group_patches(patches) {
+        let reviewed_len = consistent_patch_proof(&group)?;
+        let first = group[0];
+        let Some(target) = resolve_patch_target(binding, &first.path)? else {
+            return Err(WireError::new(Code::Io));
+        };
+        let Some((mut file, identity, file_len)) = open_patch_file(&target, true)? else {
+            return Err(WireError::new(Code::Io));
+        };
+        inspect_patch_prefix(
+            &mut file,
+            file_len,
+            &group,
+            reviewed_len,
+            first.expected_sha256,
+        )?;
+        let file_records: Vec<BinaryPatchRecord> = group
+            .iter()
+            .map(|patch| BinaryPatchRecord {
+                pak_rel: patch.path.as_str().to_owned(),
+                expected_sha256: patch.expected_sha256,
+                offset: patch.offset,
+                original: patch.original.clone(),
+                replacement: patch.replacement.clone(),
+                reviewed_len: Some(reviewed_len),
+                file_identity: Some(identity.clone()),
+            })
+            .collect();
+        records.extend(file_records.iter().cloned());
+        prepared.push((file, file_records));
+    }
 
     journal
         .record_binary_patches(scope, scope_id, &records)
         .map_err(deploy_error)?;
 
-    let mut manifest = read_manifest(game_root)?;
+    let mut manifest = read_manifest(&manifest_path)?;
     for record in &records {
         manifest
             .paks
@@ -856,45 +959,42 @@ pub(crate) fn apply_binary_patches(
             .or_default()
             .entry(record.offset.to_string())
             .or_insert_with(|| hex(&record.original));
+        if let Some(reviewed_len) = record.reviewed_len
+            && record.expected_sha256 != [0u8; 32]
+        {
+            manifest.builds.insert(
+                record.pak_rel.clone(),
+                PakBuildEvidence {
+                    reviewed_len,
+                    sha256: hex(&record.expected_sha256),
+                },
+            );
+        }
     }
-    write_atomic_manifest(game_root, &manifest)?;
+    // The journal is the receipt. If the mirror or a write fails, the records
+    // stay so the next Recover can classify the observed bytes.
+    write_atomic_manifest(&manifest_path, &manifest)?;
 
-    if let Err(err) = apply_records_to_tree(game_root, &records) {
-        let _ = remove_manifest_entries(game_root, &records);
-        let _ = journal.clear_binary_patches(scope, scope_id);
-        return Err(err);
-    }
-    Ok(())
-}
-
-fn apply_records_to_tree(game_root: &Path, records: &[BinaryPatchRecord]) -> Result<(), WireError> {
-    let mut written: Vec<&BinaryPatchRecord> = Vec::new();
-    for record in records {
-        let res = (|| -> Result<(), WireError> {
-            let path = super::join_relative(game_root, &record.pak_rel)?;
-            let mut file = OpenOptions::new()
-                .read(true)
-                .write(true)
-                .open(&path)
-                .map_err(|_| WireError::new(Code::Io))?;
-            let current = read_range(&mut file, record.offset, record.original.len())?;
-            if current == record.original {
-                write_range(&mut file, record.offset, &record.replacement)?;
-                written.push(record);
-            } else if current != record.replacement {
-                return Err(WireError::new(Code::RecoveryConflict));
+    for (mut file, file_records) in prepared {
+        for record in &file_records {
+            let current = marduk_platform::effects::read_file_range(
+                &mut file,
+                record.offset,
+                record.original.len(),
+            )
+            .map_err(root_error)?;
+            if current == record.replacement {
+                continue;
             }
-            Ok(())
-        })();
-        if let Err(err) = res {
-            for prev in written.into_iter().rev() {
-                if let Ok(path) = super::join_relative(game_root, &prev.pak_rel)
-                    && let Ok(mut file) = OpenOptions::new().read(true).write(true).open(&path)
-                {
-                    let _ = write_range(&mut file, prev.offset, &prev.original);
-                }
+            match binary_patch::restore_bytes(&current, &record.original, &record.replacement) {
+                Ok(_) => marduk_platform::effects::write_file_range_sync(
+                    &mut file,
+                    record.offset,
+                    &record.replacement,
+                )
+                .map_err(root_error)?,
+                Err(_) => return Err(conflict()),
             }
-            return Err(err);
         }
     }
     Ok(())
@@ -910,12 +1010,49 @@ pub(crate) fn apply_binary_patches_to_view(
     if patches.is_empty() {
         return Ok(());
     }
-    let records = records_from_patches(patches);
-    apply_records_to_tree(view_root_dir, &records)?;
-    for record in &records {
-        let key = format!("root/{}", record.pak_rel).into_bytes();
+    validate_patch_batch(patches)?;
+    for (pak_rel, group) in group_patches(patches) {
+        let reviewed_len = consistent_patch_proof(&group)?;
+        let first = group[0];
+        let path = super::join_relative(view_root_dir, pak_rel)?;
+        let meta = fs::symlink_metadata(&path).map_err(|_| WireError::new(Code::Io))?;
+        if !meta.file_type().is_file() {
+            return Err(WireError::new(Code::Io));
+        }
+        let mut file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&path)
+            .map_err(|_| WireError::new(Code::Io))?;
+        inspect_patch_prefix(
+            &mut file,
+            meta.len(),
+            &group,
+            reviewed_len,
+            first.expected_sha256,
+        )?;
+        for patch in &group {
+            let current = marduk_platform::effects::read_file_range(
+                &mut file,
+                patch.offset,
+                patch.original.len(),
+            )
+            .map_err(root_error)?;
+            if current == patch.replacement {
+                continue;
+            }
+            match binary_patch::restore_bytes(&current, &patch.original, &patch.replacement) {
+                Ok(_) => marduk_platform::effects::write_file_range_sync(
+                    &mut file,
+                    patch.offset,
+                    &patch.replacement,
+                )
+                .map_err(root_error)?,
+                Err(_) => return Err(conflict()),
+            }
+        }
+        let key = format!("root/{pak_rel}").into_bytes();
         if let Some(entry) = manifest.iter_mut().find(|entry| entry.path == key) {
-            let path = super::join_relative(view_root_dir, &record.pak_rel)?;
             let meta = fs::symlink_metadata(&path).map_err(|_| WireError::new(Code::Io))?;
             let (mtime, mtime_nsec) = meta
                 .modified()
@@ -930,108 +1067,182 @@ pub(crate) fn apply_binary_patches_to_view(
     Ok(())
 }
 
+fn read_prefix_for_records(
+    file: &mut File,
+    file_len: u64,
+    reviewed_len: Option<u64>,
+) -> Result<Option<Vec<u8>>, WireError> {
+    match reviewed_len {
+        Some(len) => {
+            if file_len < len {
+                return Ok(None);
+            }
+            let len = usize::try_from(len).map_err(|_| conflict())?;
+            Ok(Some(
+                marduk_platform::effects::read_file_range(file, 0, len)
+                    .map_err(root_error)?,
+            ))
+        }
+        None => {
+            let prefix = read_header_and_table(file, file_len)
+                .map_err(|_| WireError::new(Code::Io))?;
+            Ok(Some(prefix))
+        }
+    }
+}
+
+fn normalize_records_in_prefix(
+    prefix: &mut [u8],
+    group: &[&BinaryPatchRecord],
+) -> (bool, bool) {
+    let mut needs_write = false;
+    let mut conflict = false;
+    for record in group {
+        let start = match usize::try_from(record.offset) {
+            Ok(start) => start,
+            Err(_) => {
+                conflict = true;
+                continue;
+            }
+        };
+        let Some(end) = start.checked_add(record.original.len()) else {
+            conflict = true;
+            continue;
+        };
+        let Some(range) = prefix.get_mut(start..end) else {
+            conflict = true;
+            continue;
+        };
+        match binary_patch::restore_bytes(range, &record.original, &record.replacement) {
+            Ok(true) => {
+                range.copy_from_slice(&record.original);
+                needs_write = true;
+            }
+            Ok(false) => {}
+            Err(_) => conflict = true,
+        }
+    }
+    (needs_write, conflict)
+}
+
+fn restore_one_pak(
+    binding: &InstallationBinding,
+    pak_rel: &str,
+    group: &[&BinaryPatchRecord],
+) -> Result<usize, WireError> {
+    let relative = RelativePath::parse(pak_rel).map_err(|_| WireError::new(Code::InvalidPath))?;
+    let Some(target) = resolve_patch_target(binding, &relative)? else {
+        return Ok(0);
+    };
+    let Some((mut file, identity, file_len)) = open_patch_file(&target, false)? else {
+        return Ok(0);
+    };
+
+    let first = group.first().ok_or_else(conflict)?;
+    let reviewed_len = first.reviewed_len;
+    if group
+        .iter()
+        .any(|record| record.reviewed_len != reviewed_len || record.expected_sha256 != first.expected_sha256)
+    {
+        return Err(conflict());
+    }
+    if let Some(recorded) = group.iter().find_map(|record| record.file_identity.as_ref())
+        && recorded != &identity
+    {
+        // The path now names another object: a proven different build.
+        return Ok(0);
+    }
+
+    let Some(mut prefix) = read_prefix_for_records(&mut file, file_len, reviewed_len)? else {
+        return Ok(0);
+    };
+    let (needs_write, unrecognized) = normalize_records_in_prefix(&mut prefix, group);
+    let build_known = first.expected_sha256 != [0u8; 32];
+    let build_matches =
+        !build_known || Sha256::digest(&prefix).as_slice() == first.expected_sha256;
+    if !build_matches {
+        // A different archive build keeps its bytes and the records settle
+        // without writing old bytes into the new build.
+        return Ok(0);
+    }
+    if unrecognized {
+        return Err(conflict());
+    }
+    if !needs_write {
+        return Ok(0);
+    }
+
+    let Some((mut writable, live_identity, live_len)) = open_patch_file(&target, true)? else {
+        return Err(WireError::new(Code::Io));
+    };
+    if live_identity != identity {
+        return Err(WireError::new(Code::TargetUnavailable));
+    }
+    let Some(mut live_prefix) =
+        read_prefix_for_records(&mut writable, live_len, reviewed_len)?
+    else {
+        return Ok(0);
+    };
+    let (_, live_conflict) = normalize_records_in_prefix(&mut live_prefix, group);
+    if live_conflict
+        || (build_known && Sha256::digest(&live_prefix).as_slice() != first.expected_sha256)
+    {
+        // The file changed between the read-only pass and the writable open.
+        // Do not write; the next pass classifies from fresh bytes.
+        return Ok(0);
+    }
+
+    let mut restored = 0usize;
+    for record in group {
+        let current = marduk_platform::effects::read_file_range(
+            &mut writable,
+            record.offset,
+            record.original.len(),
+        )
+        .map_err(root_error)?;
+        match binary_patch::restore_bytes(&current, &record.original, &record.replacement) {
+            Ok(true) => {
+                marduk_platform::effects::write_file_range_sync(
+                    &mut writable,
+                    record.offset,
+                    &record.original,
+                )
+                .map_err(root_error)?;
+                restored += 1;
+            }
+            Ok(false) => {}
+            Err(_) => return Err(conflict()),
+        }
+    }
+    Ok(restored)
+}
+
 fn remove_manifest_entries(
-    game_root: &Path,
+    manifest_path: &Path,
     records: &[BinaryPatchRecord],
 ) -> Result<(), WireError> {
-    let manifest_path = game_root.join(PAK_MANIFEST_FILE);
     if !manifest_path.exists() {
         return Ok(());
     }
-    let mut manifest = read_manifest(game_root)?;
+    let mut manifest = read_manifest(manifest_path)?;
     for record in records {
         if let Some(offsets) = manifest.paks.get_mut(&record.pak_rel) {
             offsets.remove(&record.offset.to_string());
             if offsets.is_empty() {
                 manifest.paks.remove(&record.pak_rel);
+                manifest.builds.remove(&record.pak_rel);
             }
         }
     }
-    write_atomic_manifest(game_root, &manifest)
-}
-
-fn restore_records_tolerant(
-    game_root: &Path,
-    records: &[BinaryPatchRecord],
-) -> (usize, Vec<BinaryPatchRecord>) {
-    let mut grouped: BTreeMap<&str, Vec<&BinaryPatchRecord>> = BTreeMap::new();
-    for record in records {
-        grouped
-            .entry(record.pak_rel.as_str())
-            .or_default()
-            .push(record);
-    }
-
-    let mut restored = 0usize;
-    let mut resolved = Vec::new();
-    for (pak_rel, pak_records) in grouped {
-        let Ok(path) = super::join_relative(game_root, pak_rel) else {
-            continue;
-        };
-        let Ok(meta) = fs::symlink_metadata(&path) else {
-            continue;
-        };
-        if !meta.file_type().is_file() {
-            continue;
-        }
-        let file_len = meta.len();
-        let Ok(mut file) = OpenOptions::new().read(true).write(true).open(&path) else {
-            continue;
-        };
-
-        if pak_records.iter().any(|r| r.expected_sha256 != [0u8; 32]) {
-            let Ok(mut table_bytes) = read_header_and_table(&mut file, file_len) else {
-                continue;
-            };
-            for record in &pak_records {
-                if let Some(end) = (record.offset as usize).checked_add(record.original.len())
-                    && end <= table_bytes.len()
-                    && &table_bytes[record.offset as usize..end] == record.replacement.as_slice()
-                {
-                    table_bytes[record.offset as usize..end].copy_from_slice(&record.original);
-                }
-            }
-            let actual_sha: [u8; 32] = Sha256::digest(&table_bytes).into();
-            if pak_records
-                .iter()
-                .any(|r| r.expected_sha256 != [0u8; 32] && r.expected_sha256 != actual_sha)
-            {
-                // Archive header/table changed (e.g. Steam update); leave untouched.
-                continue;
-            }
-        }
-
-        for record in pak_records {
-            let Some(end) = record.offset.checked_add(record.original.len() as u64) else {
-                continue;
-            };
-            if end > file_len {
-                continue;
-            }
-            let Ok(current) = read_range(&mut file, record.offset, record.original.len()) else {
-                continue;
-            };
-            if current == record.replacement {
-                if write_range(&mut file, record.offset, &record.original).is_ok() {
-                    restored += 1;
-                    resolved.push(record.clone());
-                }
-            } else if current == record.original {
-                resolved.push(record.clone());
-            }
-        }
-    }
-    (restored, resolved)
+    write_atomic_manifest(manifest_path, &manifest)
 }
 
 /// Restore all journaled binary patches for `(scope, scope_id)`, clean matching
-/// entries from `.mm_pak_restore.json`, and clear the SQLite records.
-///
-/// Tolerates missing or Steam-updated PAKs so `Restore` and `launch_cleanup`
-/// never strand deployed files or journal state.
+/// entries from `.mm_pak_restore.json`, and clear the SQLite records only after
+/// every recorded file settled.
 pub(crate) fn restore_binary_patches(
     journal: &mut OperationJournal,
-    game_root: &Path,
+    binding: &InstallationBinding,
     scope: BinaryPatchScope,
     scope_id: u64,
 ) -> Result<usize, WireError> {
@@ -1041,8 +1252,33 @@ pub(crate) fn restore_binary_patches(
     if records.is_empty() {
         return Ok(0);
     }
-    let (restored, _) = restore_records_tolerant(game_root, &records);
-    remove_manifest_entries(game_root, &records)?;
+    let manifest_path = pak_manifest_path(binding)?;
+    let mut grouped: BTreeMap<&str, Vec<&BinaryPatchRecord>> = BTreeMap::new();
+    for record in &records {
+        grouped
+            .entry(record.pak_rel.as_str())
+            .or_default()
+            .push(record);
+    }
+
+    let mut restored = 0usize;
+    let mut failure = None;
+    for (pak_rel, group) in grouped {
+        match restore_one_pak(binding, pak_rel, &group) {
+            Ok(count) => restored += count,
+            Err(error) => {
+                if failure.is_none() {
+                    failure = Some(error);
+                }
+            }
+        }
+    }
+    if let Some(error) = failure {
+        // Keep both receipts: the originals are still the only rollback source.
+        return Err(error);
+    }
+
+    remove_manifest_entries(&manifest_path, &records)?;
     journal
         .clear_binary_patches(scope, scope_id)
         .map_err(deploy_error)?;
@@ -1063,23 +1299,42 @@ fn decode_hex_bytes(text: &str) -> Result<Vec<u8>, WireError> {
     Ok(out)
 }
 
-/// Restore any stranded zeroed PAK entries recorded in `<game_root>/.mm_pak_restore.json`.
+fn decode_sha256_hex(text: &str) -> Result<[u8; 32], WireError> {
+    if text.len() != 64 || !text.is_ascii() {
+        return Err(WireError::new(Code::InvalidRequest));
+    }
+    let mut out = [0u8; 32];
+    for (index, chunk) in text.as_bytes().chunks(2).enumerate() {
+        let pair = std::str::from_utf8(chunk).map_err(|_| WireError::new(Code::InvalidRequest))?;
+        out[index] =
+            u8::from_str_radix(pair, 16).map_err(|_| WireError::new(Code::InvalidRequest))?;
+    }
+    Ok(out)
+}
+
+/// Restore any stranded PAK entries recorded in `<game_root>/.mm_pak_restore.json`.
 ///
-/// Continues across all PAKs/entries so one missing or Steam-updated PAK does
-/// not block healing remaining zeroed slots; unhealed entries stay in the
-/// manifest while healed/clean entries are removed.
+/// Continues across all PAKs/entries so one missing or updated PAK does not
+/// block healing remaining slots; unhealed entries stay in the manifest while
+/// healed/clean entries are removed. A manifest written with build evidence is
+/// verified before any bytes are written.
 pub(crate) fn restore_from_pak_manifest(game_root: &Path) -> Result<usize, WireError> {
     let manifest_path = game_root.join(PAK_MANIFEST_FILE);
     if !manifest_path.exists() {
         return Ok(0);
     }
-    let manifest = read_manifest(game_root)?;
+    let manifest = read_manifest(&manifest_path)?;
     let mut records = Vec::new();
     for (pak_rel, offsets) in &manifest.paks {
         let pak_rel = RelativePath::parse(pak_rel)
             .map_err(|_| WireError::new(Code::InvalidPath))?
             .as_str()
             .to_owned();
+        let evidence = manifest.builds.get(&pak_rel);
+        let expected_sha256 = evidence
+            .map(|evidence| decode_sha256_hex(&evidence.sha256))
+            .transpose()?
+            .unwrap_or([0u8; 32]);
         for (offset_str, hex_original) in offsets {
             let offset: u64 = offset_str
                 .parse()
@@ -1087,15 +1342,82 @@ pub(crate) fn restore_from_pak_manifest(game_root: &Path) -> Result<usize, WireE
             let original = decode_hex_bytes(hex_original)?;
             records.push(BinaryPatchRecord {
                 pak_rel: pak_rel.clone(),
-                expected_sha256: [0u8; 32],
+                expected_sha256,
                 offset,
                 original,
                 replacement: vec![0u8; 8],
+                reviewed_len: evidence.map(|evidence| evidence.reviewed_len),
+                file_identity: None,
             });
         }
     }
-    let (restored, resolved) = restore_records_tolerant(game_root, &records);
-    remove_manifest_entries(game_root, &resolved)?;
+
+    let mut grouped: BTreeMap<&str, Vec<&BinaryPatchRecord>> = BTreeMap::new();
+    for record in &records {
+        grouped
+            .entry(record.pak_rel.as_str())
+            .or_default()
+            .push(record);
+    }
+    let mut restored = 0usize;
+    let mut resolved: Vec<BinaryPatchRecord> = Vec::new();
+    for (pak_rel, group) in grouped {
+        let Ok(path) = super::join_relative(game_root, pak_rel) else {
+            continue;
+        };
+        let Ok(meta) = fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if !meta.file_type().is_file() {
+            continue;
+        }
+        let Ok(mut file) = OpenOptions::new().read(true).write(true).open(&path) else {
+            continue;
+        };
+        let first = group[0];
+        let prefix = read_prefix_for_records(&mut file, meta.len(), first.reviewed_len);
+        let Ok(Some(mut prefix)) = prefix else {
+            // A read failure keeps the entry so a later pass can retry.
+            continue;
+        };
+        let (_, unrecognized) = normalize_records_in_prefix(&mut prefix, &group);
+        if unrecognized {
+            continue;
+        }
+        if first.expected_sha256 != [0u8; 32]
+            && Sha256::digest(&prefix).as_slice() != first.expected_sha256
+        {
+            // A different build keeps its bytes and its manifest entry.
+            continue;
+        }
+        for record in group {
+            let current = marduk_platform::effects::read_file_range(
+                &mut file,
+                record.offset,
+                record.original.len(),
+            );
+            let Ok(current) = current else {
+                continue;
+            };
+            match binary_patch::restore_bytes(&current, &record.original, &record.replacement) {
+                Ok(true) => {
+                    if marduk_platform::effects::write_file_range_sync(
+                        &mut file,
+                        record.offset,
+                        &record.original,
+                    )
+                    .is_ok()
+                    {
+                        restored += 1;
+                        resolved.push(record.clone());
+                    }
+                }
+                Ok(false) => resolved.push(record.clone()),
+                Err(_) => {}
+            }
+        }
+    }
+    remove_manifest_entries(&manifest_path, &resolved)?;
     Ok(restored)
 }
 
@@ -1120,6 +1442,108 @@ mod tests {
         entry[HASH_OFFSET_V4 + 4..HASH_OFFSET_V4 + 8].copy_from_slice(&hash.1.to_le_bytes());
         out.extend_from_slice(&entry);
         out
+    }
+
+
+    #[cfg(target_os = "linux")]
+    fn legacy_record(pak: &[u8], path: &str) -> BinaryPatchRecord {
+        let hash_start = PAK_HEADER_SIZE + HASH_OFFSET_V4;
+        BinaryPatchRecord {
+            pak_rel: path.to_owned(),
+            expected_sha256: Sha256::digest(pak).into(),
+            offset: hash_start as u64,
+            original: pak[hash_start..hash_start + 8].to_vec(),
+            replacement: vec![0u8; 8],
+            reviewed_len: None,
+            file_identity: None,
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn bind_test_game(root: &Path) -> InstallationBinding {
+        use marduk_core::root_identity::{GameLayout, MarkerGroup};
+
+        const MARKERS: &[&str] = &["fixture.marker"];
+        const GROUPS: &[MarkerGroup] = &[MarkerGroup::install(MARKERS)];
+        fs::create_dir_all(root.join("Data")).unwrap();
+        fs::write(root.join("fixture.marker"), b"inert").unwrap();
+        let layout = GameLayout::nested("Data", GROUPS);
+        marduk_platform::bind_installation(root, &layout).unwrap()
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn legacy_journal_row_settles_an_already_original_read_only_pak() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let temp = tempfile::tempdir().unwrap();
+        let app = temp.path().join("app");
+        fs::create_dir(&app).unwrap();
+        let game = temp.path().join("game");
+        let pak_bytes = make_pak((0x1122_3344, 0x5566_7788));
+        fs::create_dir_all(&game).unwrap();
+        fs::write(game.join("re_chunk_000.pak"), &pak_bytes).unwrap();
+        let binding = bind_test_game(&game);
+        let mut journal = OperationJournal::open(&app).unwrap();
+        journal
+            .record_binary_patches(
+                BinaryPatchScope::Deploy,
+                9,
+                &[legacy_record(&pak_bytes, "re_chunk_000.pak")],
+            )
+            .unwrap();
+        fs::set_permissions(
+            game.join("re_chunk_000.pak"),
+            fs::Permissions::from_mode(0o444),
+        )
+        .unwrap();
+
+        let restored =
+            restore_binary_patches(&mut journal, &binding, BinaryPatchScope::Deploy, 9).unwrap();
+        assert_eq!(restored, 0);
+        assert_eq!(fs::read(game.join("re_chunk_000.pak")).unwrap(), pak_bytes);
+        assert!(
+            journal
+                .binary_patches_for(BinaryPatchScope::Deploy, 9)
+                .unwrap()
+                .is_empty()
+        );
+        assert!(!game.join(PAK_MANIFEST_FILE).exists());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn legacy_journal_row_keeps_a_steam_updated_pak_untouched() {
+        let temp = tempfile::tempdir().unwrap();
+        let app = temp.path().join("app");
+        fs::create_dir(&app).unwrap();
+        let game = temp.path().join("game");
+        let original = make_pak((0x1122_3344, 0x5566_7788));
+        fs::create_dir_all(&game).unwrap();
+        let pak = game.join("re_chunk_000.pak");
+        fs::write(&pak, &original).unwrap();
+        let binding = bind_test_game(&game);
+        let mut journal = OperationJournal::open(&app).unwrap();
+        journal
+            .record_binary_patches(
+                BinaryPatchScope::Deploy,
+                9,
+                &[legacy_record(&original, "re_chunk_000.pak")],
+            )
+            .unwrap();
+
+        let updated = make_pak((0x99AA_BBCC, 0xDDEE_FF00));
+        fs::write(&pak, &updated).unwrap();
+        let restored =
+            restore_binary_patches(&mut journal, &binding, BinaryPatchScope::Deploy, 9).unwrap();
+        assert_eq!(restored, 0);
+        assert_eq!(fs::read(&pak).unwrap(), updated);
+        assert!(
+            journal
+                .binary_patches_for(BinaryPatchScope::Deploy, 9)
+                .unwrap()
+                .is_empty()
+        );
     }
 
     #[test]
@@ -1169,6 +1593,7 @@ mod tests {
         let patch = BinaryPatch {
             path: RelativePath::parse("dlc/re_dlc_stm_001.pak").unwrap(),
             expected_sha256: expected_sha,
+            reviewed_len: pak_bytes.len(),
             offset,
             original: pak_bytes[offset as usize..offset as usize + 8].to_vec(),
             replacement: vec![0u8; 8],

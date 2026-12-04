@@ -1,17 +1,17 @@
 use marduk_core::targets::{RelativePath, RootRole};
 use marduk_games::{
-    ToolKind,
-    behaviour::{DeployContext, DeployInputFile, PakHeaderInput, SocketMeta, lookup_behaviour},
+    behaviour::{lookup_behaviour, DeployContext, DeployInputFile, PakHeaderInput, SocketMeta},
     features::re_engine::{
         detect_non_rt_branch, ends_with_ascii,
         pak::{
-            ENTRY_SIZE_V2, ENTRY_SIZE_V4, HASH_OFFSET_V2, HASH_OFFSET_V4, PAK_HEADER_SIZE,
-            PAK_MAGIC, hash_filepath,
+            hash_filepath, ENTRY_SIZE_V2, ENTRY_SIZE_V4, HASH_OFFSET_V2, HASH_OFFSET_V4,
+            PAK_HEADER_SIZE, PAK_MAGIC,
         },
         remap_rt_path,
         tex::{TEX_MAGIC, V10_HEADER_SIZE, V34_HEADER_SIZE},
     },
     titles::title,
+    ToolKind,
 };
 
 fn rel(path: &str) -> RelativePath {
@@ -392,6 +392,7 @@ fn invalidation_plan_deploy_remaps_rt_converts_tex_and_emits_pak_patches() {
     assert_eq!(rt_plan.binary_patches.len(), 2);
     assert_eq!(rt_plan.binary_patches[0].path, pak_v2_path);
     assert_eq!(rt_plan.binary_patches[0].expected_sha256, [0x11; 32]);
+    assert_eq!(rt_plan.binary_patches[0].reviewed_len, pak_v2.len());
     assert_eq!(
         rt_plan.binary_patches[0].offset,
         (PAK_HEADER_SIZE + HASH_OFFSET_V2) as u64

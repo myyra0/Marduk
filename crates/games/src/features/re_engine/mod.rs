@@ -568,6 +568,7 @@ pub(crate) fn plan_deploy_invalidation(
                         plan.binary_patches.push(BinaryPatch {
                             path: archive.path.clone(),
                             expected_sha256: archive.sha256,
+                            reviewed_len: archive.header_and_table.len(),
                             offset: matched.hash_offset,
                             original: matched.original_bytes.to_vec(),
                             replacement: vec![0; 8],

@@ -507,7 +507,7 @@ impl Workspace {
         }
 
         let definition = self.game(&record.game_key)?;
-        let binding = marduk_platform::reopen_installation(
+        let installation_binding = marduk_platform::reopen_installation(
             &record.locator,
             definition.layout(),
             &record.installation,
@@ -517,7 +517,7 @@ impl Workspace {
         // A foreign marker may have appeared since the review. Refuse before
         // preparing a view or spawning; nothing was attempted, so the record
         // stays retryable and discardable.
-        self.marker_owner(&binding)?;
+        self.marker_owner(&installation_binding)?;
         let launcher = record_launcher(self, &record);
         let state = self
             .journal
@@ -544,7 +544,7 @@ impl Workspace {
                         ProfileId::new(record.profile_id),
                         ProfileRevision::from_bytes(record.revision),
                         &review.profile,
-                        &binding,
+                        &installation_binding,
                     )? != review.profile_file
                 {
                     return Err(stale());
@@ -583,7 +583,7 @@ impl Workspace {
         let (overlay, binding, binary_patches) = self.launch_overlay(
             ProfileId::new(record.profile_id),
             ProfileRevision::from_bytes(record.revision),
-            &binding,
+            &installation_binding,
             &selected,
             definition,
             larian.as_ref(),
@@ -608,7 +608,7 @@ impl Workspace {
         };
         if let Err(error) = crate::re_engine::apply_binary_patches(
             &mut self.journal,
-            &record.game_root,
+            &installation_binding,
             BinaryPatchScope::Launch,
             id,
             &binary_patches,
@@ -626,7 +626,7 @@ impl Workspace {
         ) {
             let _ = crate::re_engine::restore_binary_patches(
                 &mut self.journal,
-                &record.game_root,
+                &installation_binding,
                 BinaryPatchScope::Launch,
                 id,
             );
@@ -650,7 +650,7 @@ impl Workspace {
                 // terminal and is never replayed as a plain launch.
                 let _ = crate::re_engine::restore_binary_patches(
                     &mut self.journal,
-                    &record.game_root,
+                    &installation_binding,
                     BinaryPatchScope::Launch,
                     id,
                 );
@@ -761,9 +761,10 @@ impl Workspace {
             // A refused spawn left no participating child. A previewed launch
             // never spawned.
             SpawnState::Failed | SpawnState::Previewed => {
+                let installation_binding = self.recorded_installation_binding(&record)?;
                 crate::re_engine::restore_binary_patches(
                     &mut self.journal,
-                    &record.game_root,
+                    &installation_binding,
                     BinaryPatchScope::Launch,
                     id,
                 )?;
@@ -818,9 +819,10 @@ impl Workspace {
                         }
                     }
                 }
+                let installation_binding = self.recorded_installation_binding(&record)?;
                 crate::re_engine::restore_binary_patches(
                     &mut self.journal,
-                    &record.game_root,
+                    &installation_binding,
                     BinaryPatchScope::Launch,
                     id,
                 )?;
@@ -860,6 +862,22 @@ impl Workspace {
         })
     }
 
+    /// Re-prove the recorded installation pair for a private-launch repair.
+    /// A moved or replaced root is a typed refusal; archive records stay put.
+    fn recorded_installation_binding(
+        &self,
+        record: &PrivateViewRecord,
+    ) -> Result<InstallationBinding, WireError> {
+        let definition = self.game(&record.game_key)?;
+        marduk_platform::reopen_installation(
+            &record.locator,
+            definition.layout(),
+            &record.installation,
+            &record.data,
+        )
+        .map_err(root_error)
+    }
+
     fn record(&mut self, id: u64) -> Result<PrivateViewRecord, WireError> {
         let record = self
             .views
@@ -885,21 +903,25 @@ impl Workspace {
         {
             if record.spawn_state == SpawnState::Spawning {
                 self.views.mark_uncertain(record.id).map_err(deploy_error)?;
-                let _ = crate::re_engine::restore_binary_patches(
-                    &mut self.journal,
-                    &record.game_root,
-                    BinaryPatchScope::Launch,
-                    record.id,
-                );
+                if let Ok(binding) = self.recorded_installation_binding(record) {
+                    let _ = crate::re_engine::restore_binary_patches(
+                        &mut self.journal,
+                        &binding,
+                        BinaryPatchScope::Launch,
+                        record.id,
+                    );
+                }
                 return self.record(record.id);
             }
             if record.spawn_state == SpawnState::Failed {
-                let _ = crate::re_engine::restore_binary_patches(
-                    &mut self.journal,
-                    &record.game_root,
-                    BinaryPatchScope::Launch,
-                    record.id,
-                );
+                if let Ok(binding) = self.recorded_installation_binding(record) {
+                    let _ = crate::re_engine::restore_binary_patches(
+                        &mut self.journal,
+                        &binding,
+                        BinaryPatchScope::Launch,
+                        record.id,
+                    );
+                }
             }
             return Ok(record.clone());
         }
@@ -938,12 +960,14 @@ impl Workspace {
             .record_reconcile(record.id, LaunchState::Exited, observed, cleanup, reason)
             .map_err(deploy_error)?;
         if participants == Participants::Empty {
-            let _ = crate::re_engine::restore_binary_patches(
-                &mut self.journal,
-                &record.game_root,
-                BinaryPatchScope::Launch,
-                record.id,
-            );
+            if let Ok(binding) = self.recorded_installation_binding(record) {
+                let _ = crate::re_engine::restore_binary_patches(
+                    &mut self.journal,
+                    &binding,
+                    BinaryPatchScope::Launch,
+                    record.id,
+                );
+            }
         }
         self.record(record.id)
     }

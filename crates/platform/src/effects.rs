@@ -226,6 +226,55 @@ pub fn open_file(path: &std::path::Path) -> Result<File, RootError> {
         .map_err(|_| RootError::TargetUnavailable)
 }
 
+/// Open the resolved leaf through its verified GameRoot or Data parent.
+///
+/// The handle is bound to the same object the parent was checked against. A
+/// missing leaf is [`RootError::MissingParent`]; every other open failure is an
+/// I/O refusal, so a caller can distinguish absence from a read that has to be
+/// retried. `writable` requests write access only when the caller must mutate;
+/// a read-only examination of a read-only file never asks for it.
+pub fn open_checked_leaf(
+    target: &crate::ResolvedTarget<'_>,
+    writable: bool,
+) -> Result<File, RootError> {
+    crate::native::open_checked_leaf(&target.inner, writable)
+}
+
+/// The native identity of an already checked regular-file handle.
+pub fn checked_file_identity(file: &File) -> Result<RootIdentity, RootError> {
+    crate::native::checked_file_identity(file)
+}
+
+/// Length of an already checked file handle.
+pub fn checked_file_len(file: &File) -> Result<u64, RootError> {
+    let metadata = file.metadata().map_err(|_| RootError::Io)?;
+    if !metadata.file_type().is_file() {
+        return Err(RootError::UnsupportedTarget(UnsupportedReason::ObjectKind));
+    }
+    Ok(metadata.len())
+}
+
+/// Read one bounded range from an already checked handle.
+pub fn read_file_range(file: &mut File, offset: u64, len: usize) -> Result<Vec<u8>, RootError> {
+    use std::io::{Read, Seek, SeekFrom};
+
+    file.seek(SeekFrom::Start(offset))
+        .map_err(|_| RootError::Io)?;
+    let mut bytes = vec![0u8; len];
+    file.read_exact(&mut bytes).map_err(|_| RootError::Io)?;
+    Ok(bytes)
+}
+
+/// Overwrite one bounded range and flush that handle before returning.
+pub fn write_file_range_sync(file: &mut File, offset: u64, bytes: &[u8]) -> Result<(), RootError> {
+    use std::io::{Seek, SeekFrom, Write};
+
+    file.seek(SeekFrom::Start(offset))
+        .map_err(|_| RootError::Io)?;
+    file.write_all(bytes).map_err(|_| RootError::Io)?;
+    file.sync_data().map_err(|_| RootError::Io)
+}
+
 /// Move a complete directory to a new sibling name without replacing an
 /// existing destination.
 ///
@@ -359,7 +408,7 @@ pub fn publish_document<'a>(
         use std::io::Write as _;
         use windows_sys::Win32::Foundation::GetLastError;
         use windows_sys::Win32::Storage::FileSystem::{
-            MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, MoveFileExW,
+            MoveFileExW, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH,
         };
 
         let target = directory_path.join(name);
@@ -445,7 +494,7 @@ pub fn publish_document_protected<'a>(
         use std::io::Write as _;
         use windows_sys::Win32::Foundation::GetLastError;
         use windows_sys::Win32::Storage::FileSystem::{
-            MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, MoveFileExW,
+            MoveFileExW, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH,
         };
 
         let target = directory_path.join(name);
@@ -1078,16 +1127,17 @@ pub fn copy_file(
     use std::os::windows::fs::OpenOptionsExt;
     use std::os::windows::io::AsRawHandle;
     use windows_sys::Win32::Foundation::{
-        ERROR_ALREADY_EXISTS, ERROR_FILE_EXISTS, ERROR_INSUFFICIENT_BUFFER, ERROR_LOCK_VIOLATION,
-        ERROR_SHARING_VIOLATION, GENERIC_WRITE, GetLastError,
+        GetLastError, ERROR_ALREADY_EXISTS, ERROR_FILE_EXISTS, ERROR_INSUFFICIENT_BUFFER,
+        ERROR_LOCK_VIOLATION, ERROR_SHARING_VIOLATION, GENERIC_WRITE,
     };
     use windows_sys::Win32::Security::{
-        DACL_SECURITY_INFORMATION, GROUP_SECURITY_INFORMATION, GetKernelObjectSecurity,
-        OWNER_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION, SetKernelObjectSecurity,
+        GetKernelObjectSecurity, SetKernelObjectSecurity, DACL_SECURITY_INFORMATION,
+        GROUP_SECURITY_INFORMATION, OWNER_SECURITY_INFORMATION,
+        PROTECTED_DACL_SECURITY_INFORMATION,
     };
     use windows_sys::Win32::Storage::FileSystem::{
-        FILE_ATTRIBUTE_REPARSE_POINT, FILE_BASIC_INFO, FileBasicInfo, GetFileInformationByHandleEx,
-        SetFileInformationByHandle, WRITE_DAC, WRITE_OWNER,
+        FileBasicInfo, GetFileInformationByHandleEx, SetFileInformationByHandle,
+        FILE_ATTRIBUTE_REPARSE_POINT, FILE_BASIC_INFO, WRITE_DAC, WRITE_OWNER,
     };
 
     let unsupported = || CopyError::Unsupported(UnsupportedReason::Metadata);
@@ -1240,10 +1290,10 @@ fn source_dacl_grants_only_current_user(
     use std::mem::{offset_of, size_of};
     use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
     use windows_sys::Win32::Security::{
-        ACCESS_ALLOWED_ACE, ACE_HEADER, ACL, CreateWellKnownSid, EqualSid, GetAce, GetLengthSid,
-        GetSecurityDescriptorDacl, GetTokenInformation, INHERIT_ONLY_ACE, IsValidAcl, IsValidSid,
-        SECURITY_MAX_SID_SIZE, TOKEN_QUERY, TOKEN_USER, TokenUser, WinBuiltinAdministratorsSid,
-        WinLocalSystemSid,
+        CreateWellKnownSid, EqualSid, GetAce, GetLengthSid, GetSecurityDescriptorDacl,
+        GetTokenInformation, IsValidAcl, IsValidSid, TokenUser, WinBuiltinAdministratorsSid,
+        WinLocalSystemSid, ACCESS_ALLOWED_ACE, ACE_HEADER, ACL, INHERIT_ONLY_ACE,
+        SECURITY_MAX_SID_SIZE, TOKEN_QUERY, TOKEN_USER,
     };
     use windows_sys::Win32::Storage::FileSystem::{
         FILE_APPEND_DATA, FILE_DELETE_CHILD, FILE_GENERIC_WRITE, FILE_WRITE_ATTRIBUTES,
@@ -1429,7 +1479,7 @@ fn creation_time(file: &File) -> Result<i64, RootError> {
     use std::mem::size_of;
     use std::os::windows::io::AsRawHandle;
     use windows_sys::Win32::Storage::FileSystem::{
-        FILE_BASIC_INFO, FileBasicInfo, GetFileInformationByHandleEx,
+        FileBasicInfo, GetFileInformationByHandleEx, FILE_BASIC_INFO,
     };
 
     let mut basic = FILE_BASIC_INFO::default();
@@ -1454,7 +1504,7 @@ fn restore_creation_time(file: &File, expected: i64) -> Result<(), RootError> {
     use std::os::windows::io::AsRawHandle;
     use windows_sys::Win32::Foundation::FILETIME;
     use windows_sys::Win32::Storage::FileSystem::{
-        FILE_BASIC_INFO, FileBasicInfo, GetFileInformationByHandleEx, SetFileTime,
+        FileBasicInfo, GetFileInformationByHandleEx, SetFileTime, FILE_BASIC_INFO,
     };
 
     // Null access/write pointers leave those times unchanged.

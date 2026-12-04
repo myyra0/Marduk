@@ -87,12 +87,38 @@ pub(crate) fn prepare(connection: &mut Connection) -> Result<[u8; 16], SchemaErr
     transaction.execute_batch(RECOVERY_PROOFS)?;
     transaction.execute_batch(DEFINITION_RECORDS)?;
     transaction.execute_batch(BINARY_PATCHES)?;
+    upgrade_binary_patch_evidence(&transaction)?;
     transaction.execute_batch(DEPLOYED_FILE_WRITES)?;
     transaction.execute_batch(GAME_PREVIEW_PARENTS)?;
     let id = catalog_id(&transaction)?;
     transaction.commit()?;
     verify_pragmas(connection)?;
     Ok(id)
+}
+
+/// Add the reviewed-prefix and native-identity evidence to a binary patch
+/// table created before those columns existed. The table is additive and not
+/// version-gated, so the upgrade inspects the live columns instead of assuming
+/// a schema generation.
+fn upgrade_binary_patch_evidence(connection: &Connection) -> Result<(), SchemaError> {
+    let mut statement = connection.prepare("PRAGMA table_info(binary_patches)")?;
+    let names: Vec<String> = statement
+        .query_map([], |row| row.get::<_, String>(1))?
+        .collect::<Result<_, _>>()?;
+    drop(statement);
+    if !names.iter().any(|name| name == "reviewed_len") {
+        connection.execute(
+            "ALTER TABLE binary_patches ADD COLUMN reviewed_len INTEGER",
+            [],
+        )?;
+    }
+    if !names.iter().any(|name| name == "file_identity") {
+        connection.execute(
+            "ALTER TABLE binary_patches ADD COLUMN file_identity BLOB",
+            [],
+        )?;
+    }
+    Ok(())
 }
 
 /// Re-prove the catalog leaf and the pinned root after SQLite opened the

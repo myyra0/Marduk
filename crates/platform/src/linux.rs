@@ -1006,6 +1006,60 @@ fn open_leaf(parent_fd: RawFd, name: &str) -> Result<File, RootError> {
     })
 }
 
+/// Open the resolved leaf through the verified parent, never by rebuilding an
+/// absolute pathname. Read-only examination uses `O_RDONLY`; only a caller that
+/// has already classified a required write asks for `O_RDWR`.
+pub(crate) fn open_checked_leaf(
+    target: &ResolvedTarget<'_>,
+    writable: bool,
+) -> Result<File, RootError> {
+    target.check_chain()?;
+    let parent = target.parents.parent();
+    let Some(name) = leaf_matches(parent, &target.logical_leaf)? else {
+        return Err(RootError::MissingParent);
+    };
+    let access = if writable {
+        libc::O_RDWR
+    } else {
+        libc::O_RDONLY
+    };
+    let file = openat2(
+        parent.as_raw_fd(),
+        name.as_ref(),
+        (access | libc::O_CLOEXEC | libc::O_NOFOLLOW | libc::O_NONBLOCK) as u64,
+        OPEN_RESOLVE,
+    )
+    .map_err(|error| match error.raw_os_error() {
+        Some(libc::ENOENT) | Some(libc::ENOTDIR) => RootError::MissingParent,
+        Some(libc::ELOOP) | Some(libc::EXDEV) => RootError::TargetUnavailable,
+        _ => RootError::Io,
+    })?;
+    let stx = statx_fd(&file)?;
+    if stx.stx_mode as u32 & libc::S_IFMT != libc::S_IFREG {
+        return Err(RootError::UnsupportedTarget(UnsupportedReason::ObjectKind));
+    }
+    let root = if target.game_root {
+        &target.binding.installation
+    } else {
+        &target.binding.data
+    };
+    ensure_within(root, &file, &stx)?;
+    target.check_chain()?;
+    Ok(file)
+}
+
+/// Read the durable identity of an already checked regular-file handle without
+/// hashing or copying its contents.
+pub(crate) fn checked_file_identity(file: &File) -> Result<RootIdentity, RootError> {
+    let stx = statx_fd(file)?;
+    if stx.stx_mode as u32 & libc::S_IFMT != libc::S_IFREG {
+        return Err(RootError::UnsupportedTarget(UnsupportedReason::ObjectKind));
+    }
+    Ok(RootIdentity::from_adapter_evidence(identity_from(
+        file, &stx,
+    )?))
+}
+
 fn reopen_pinned_file(pinned: &File) -> Result<File, RootError> {
     // O_PATH cannot perform the metadata ioctls. Reopen the already checked
     // inode via kernel procfs, never a second lookup of the mod's filename.

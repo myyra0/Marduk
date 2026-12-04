@@ -602,7 +602,7 @@ impl Workspace {
         let selected = self.installation(installation_id)?;
         let title = self.game(&selected.game_key)?;
         super::optional_actions::tool(title.tools(), marduk_games::ToolKind::RePakRestore)?;
-        let _binding = self.reopen(&selected)?;
+        let binding = self.reopen(&selected)?;
 
         let mut restored = 0usize;
         let state = self
@@ -617,7 +617,7 @@ impl Workspace {
         {
             restored += crate::re_engine::restore_binary_patches(
                 &mut self.journal,
-                &selected.locator,
+                &binding,
                 BinaryPatchScope::Deploy,
                 deploy_op.get(),
             )?;
@@ -626,7 +626,7 @@ impl Workspace {
             let record = self.journal.generation(active).map_err(deploy_error)?;
             restored += crate::re_engine::restore_binary_patches(
                 &mut self.journal,
-                &selected.locator,
+                &binding,
                 BinaryPatchScope::Deploy,
                 record.deploy.get(),
             )?;
@@ -639,7 +639,7 @@ impl Workspace {
         for launch in unresolved {
             restored += crate::re_engine::restore_binary_patches(
                 &mut self.journal,
-                &selected.locator,
+                &binding,
                 BinaryPatchScope::Launch,
                 launch.id,
             )?;
