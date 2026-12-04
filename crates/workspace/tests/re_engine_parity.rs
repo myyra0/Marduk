@@ -6,24 +6,35 @@ mod support;
 mod zip_fixture;
 
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, UNIX_EPOCH};
 
 use marduk_games::GameTarget;
 use marduk_games::features::re_engine::pak::{
     ENTRY_SIZE_V4, HASH_OFFSET_V4, PAK_HEADER_SIZE, PAK_MAGIC, hash_filepath,
 };
 use marduk_games::features::re_engine::tex::{TEX_MAGIC, V10_HEADER_SIZE, V34_HEADER_SIZE};
-use marduk_workspace::{Code, Workspace};
-use rusqlite::Connection;
+use marduk_platform::linux_view::{ExitObservation, observe_exit};
+use marduk_workspace::{Code, Envelope, Op, Request, Workspace};
+use rusqlite::{Connection, params};
 use serde_json::{Value, json};
-use support::{err, expect_code, ok, read};
+use sha2::{Digest, Sha256};
+use support::{err, expect_code, ok, read, send};
 use zip_fixture::{ClassicZip, Record};
 
 const RE2_ID: &str = "resident_evil_2";
 const RE2_STEAM: u32 = 883710;
 const RE2_EXE: &str = "re2.exe";
+const MAIN_PAK: &str = "re_chunk_000.pak";
+const SECOND_PAK: &str = "re_chunk_001.pak";
+const REPAIR_RECORD: &str = ".mm_pak_restore.json";
+const HASH_START: usize = PAK_HEADER_SIZE + HASH_OFFSET_V4;
+const LOOSE_PATHS: [&str; 3] = [
+    "natives/STM/test.tex.34",
+    "dinput8.dll",
+    "reframework/autorun/autorun.lua",
+];
 
 const PROBE_OK_AND_RUN: &str = r#"case "$*" in
   *--help*) printf '  --bind\n  --dev-bind\n'; exit 0;;
@@ -32,6 +43,12 @@ const PROBE_OK_AND_RUN: &str = r#"case "$*" in
     for arg in "$@"; do last="$arg"; done
     exec "$last"
     ;;
+esac"#;
+
+const PROBE_OK_AND_RECORD_CHILD: &str = r#"case "$*" in
+  *--help*) printf '  --bind\n  --dev-bind\n'; exit 0;;
+  *"exit 0"*) exit 0;;
+  *) printf 'child\n' >> "${0%/*}/children";;
 esac"#;
 
 fn put(path: &Path, bytes: &[u8]) {
@@ -221,6 +238,132 @@ impl Re2Fixture {
         let start = PAK_HEADER_SIZE + entry_index * ENTRY_SIZE_V4 + HASH_OFFSET_V4;
         pak[start..start + 8].to_vec()
     }
+
+    fn deploy_preview(&mut self, ordered: &Value) -> Value {
+        ok(
+            &mut self.workspace,
+            "deploy_preview",
+            json!({
+                "atRevision": ordered["revision"],
+                "mode": "linux_hardlink",
+                "settings": "assets_only",
+            }),
+        )
+    }
+
+    fn deploy_texture(&mut self) {
+        let ordered = self.import_mod(&synthetic_v10_tex(10, 1, b"PIXELDATA"));
+        let plan = self.deploy_preview(&ordered);
+        let applied = ok(
+            &mut self.workspace,
+            "deploy_apply",
+            json!({ "planId": plan["id"] }),
+        );
+        assert_eq!(applied["phase"], "completed");
+        assert_loose_paths(&self.game, true);
+        assert_eq!(read(&self.game.join(MAIN_PAK)), patched(&self.pak_original));
+    }
+
+    fn record_child_launches(&mut self) -> (PathBuf, PathBuf) {
+        let bin = self.temp.path().join("bin");
+        // The proof wrapper is the child and records execution without running
+        // the target executable, which still has to pass normal launch review.
+        put(
+            &self.game.join(RE2_EXE),
+            b"#!/bin/sh\nprintf 'unexpected\\n' > \"${0%/*}/game-started\"\nexit 99\n",
+        );
+        let wrapper = fake_wrapper(&bin, PROBE_OK_AND_RECORD_CHILD);
+        self.workspace.proof().set_game_target(GameTarget::Native);
+        self.workspace.proof().set_view_wrapper(wrapper.clone());
+        self.workspace.proof().set_settings_roles(Vec::new());
+        (wrapper, bin.join("children"))
+    }
+
+    fn launch_preview(&mut self, ordered: &Value) -> Value {
+        ok(
+            &mut self.workspace,
+            "launch_preview",
+            json!({
+                "installationId": self.installation_id,
+                "atRevision": ordered["revision"],
+                "executable": { "kind": "game" },
+            }),
+        )
+    }
+
+    fn catalog(&self) -> Connection {
+        Connection::open(self.app.join("catalog.sqlite3")).unwrap()
+    }
+
+    fn assert_archive_records(&self, scope: &str, original: &[u8]) {
+        let original_in_sqlite: Vec<u8> = self
+            .catalog()
+            .query_row(
+                "SELECT original FROM binary_patches WHERE scope_kind = ?1 AND pak_rel = ?2 AND offset = ?3",
+                params![scope, MAIN_PAK, HASH_START as i64],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(original_in_sqlite, original[HASH_START..HASH_START + 8]);
+        assert!(self.game.join(REPAIR_RECORD).is_file());
+    }
+
+    fn assert_no_archive_records(&self) {
+        let count: i64 = self
+            .catalog()
+            .query_row("SELECT COUNT(*) FROM binary_patches", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(count, 0);
+        assert!(!self.game.join(REPAIR_RECORD).exists());
+    }
+}
+
+fn patched(original: &[u8]) -> Vec<u8> {
+    let mut bytes = original.to_vec();
+    bytes[HASH_START..HASH_START + 8].fill(0);
+    assert_ne!(bytes, original);
+    bytes
+}
+
+fn assert_loose_paths(root: &Path, present: bool) {
+    for relative in LOOSE_PATHS {
+        let path = root.join(relative);
+        assert_eq!(
+            path.exists(),
+            present,
+            "unexpected state for {}",
+            path.display()
+        );
+    }
+}
+
+fn set_mode(path: &Path, mode: u32) {
+    fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+}
+
+fn make_archive_read_only(path: &Path) {
+    set_mode(path, 0o444);
+    let error = fs::OpenOptions::new().write(true).open(path).unwrap_err();
+    assert_eq!(error.kind(), std::io::ErrorKind::PermissionDenied);
+}
+
+fn unprivileged() -> bool {
+    if unsafe { libc::geteuid() } == 0 {
+        eprintln!("skip: root can write to a read-only archive");
+        return false;
+    }
+    true
+}
+
+fn await_child_exit(workspace: &mut Workspace, args: &Value) {
+    for _ in 0..400 {
+        let status = ok(workspace, "launch_status", args.clone());
+        if status["launch"]["state"] == "exited" {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    panic!("proof child did not reach a verified exit");
 }
 
 #[test]
@@ -299,6 +442,349 @@ fn linux_hardlink_deploy_and_restore_convert_tex_place_gameroot_and_patch_pak() 
         read(&fixture.game.join("re_chunk_000.pak")),
         fixture.pak_original
     );
+}
+
+#[test]
+fn read_only_archive_restore_retains_recovery_and_retries() {
+    if !unprivileged() {
+        return;
+    }
+    let mut fixture = Re2Fixture::new(None);
+    fixture.deploy_texture();
+    fixture.assert_archive_records("deploy", &fixture.pak_original);
+    let pak = fixture.game.join(MAIN_PAK);
+    make_archive_read_only(&pak);
+
+    let args = json!({ "installationId": fixture.installation_id });
+    let error = err(&mut fixture.workspace, "restore", args.clone());
+    expect_code(&error, "Io");
+    assert_eq!(read(&pak), patched(&fixture.pak_original));
+    fixture.assert_archive_records("deploy", &fixture.pak_original);
+    assert_loose_paths(&fixture.game, true);
+    let pending = ok(&mut fixture.workspace, "restore", args.clone());
+    assert_eq!(pending["operation"]["phase"], "restoring", "{pending}");
+
+    drop(fixture.workspace);
+    fixture.workspace = Workspace::open(&fixture.app).unwrap();
+    set_mode(&pak, 0o644);
+    let recovered = ok(&mut fixture.workspace, "recover", args.clone());
+    assert_eq!(recovered["id"], pending["operation"]["id"]);
+    assert_eq!(recovered["phase"], "completed", "{recovered}");
+    assert_eq!(read(&pak), fixture.pak_original);
+    assert_loose_paths(&fixture.game, false);
+    fixture.assert_no_archive_records();
+    let noop = ok(&mut fixture.workspace, "restore", args);
+    assert_eq!(noop["code"], "NoActiveDeployment", "{noop}");
+}
+
+#[test]
+fn read_only_archive_cleanup_retains_recovery_and_retries() {
+    if !unprivileged() {
+        return;
+    }
+    let mut fixture = Re2Fixture::new(None);
+    let ordered = fixture.import_mod(&synthetic_v10_tex(10, 1, b"PIXELDATA"));
+    let (_, children) = fixture.record_child_launches();
+    let intent = fixture.launch_preview(&ordered);
+    let launch_id = intent["launchId"].as_str().unwrap();
+    let args = json!({ "launchId": launch_id });
+    ok(&mut fixture.workspace, "launch_apply", args.clone());
+
+    let pak = fixture.game.join(MAIN_PAK);
+    let view_pak = fixture
+        .app
+        .join("views")
+        .join(launch_id)
+        .join("root")
+        .join(MAIN_PAK);
+    let installed = fs::metadata(&pak).unwrap();
+    let shadow = fs::metadata(&view_pak).unwrap();
+    assert_ne!(
+        (installed.dev(), installed.ino()),
+        (shadow.dev(), shadow.ino())
+    );
+    assert_eq!(read(&pak), patched(&fixture.pak_original));
+    assert_eq!(read(&view_pak), patched(&fixture.pak_original));
+    fixture.assert_archive_records("launch", &fixture.pak_original);
+    make_archive_read_only(&pak);
+    await_child_exit(&mut fixture.workspace, &args);
+    assert_eq!(read(&children), b"child\n");
+    assert!(!fixture.game.join("game-started").exists());
+    assert!(!view_pak.with_file_name("game-started").exists());
+    match send(&mut fixture.workspace, "launch_cleanup", args.clone()) {
+        Envelope::Ok { result } => assert_ne!(result["cleanup"]["state"], "complete", "{result}"),
+        Envelope::Error { error } => assert_eq!(error.code, Code::Io, "{error:?}"),
+    }
+    assert_eq!(read(&pak), patched(&fixture.pak_original));
+    fixture.assert_archive_records("launch", &fixture.pak_original);
+
+    drop(fixture.workspace);
+    fixture.workspace = Workspace::open(&fixture.app).unwrap();
+    set_mode(&pak, 0o644);
+    let cleaned = ok(&mut fixture.workspace, "launch_cleanup", args);
+    assert_eq!(cleaned["cleanup"]["state"], "complete", "{cleaned}");
+    assert_eq!(read(&pak), fixture.pak_original);
+    assert!(!view_pak.exists());
+    fixture.assert_no_archive_records();
+    assert_eq!(read(&children), b"child\n");
+}
+
+fn changed_archive() -> Vec<u8> {
+    synthetic_pak_v4_with_payload(
+        &[
+            hash_filepath("natives/stm/new_entry.tex.34"),
+            hash_filepath("natives/stm/test.tex.34"),
+        ],
+        b"PAK_PAYLOAD_BODY",
+    )
+}
+
+#[test]
+fn archive_review_refuses_changed_patch_set() {
+    let mut fixture = Re2Fixture::new(None);
+    let ordered = fixture.import_mod(&synthetic_v10_tex(10, 1, b"PIXELDATA"));
+    let plan = fixture.deploy_preview(&ordered);
+    let archive = fixture.game.join(MAIN_PAK);
+    let changed = changed_archive();
+    put(&archive, &changed);
+
+    let error = err(
+        &mut fixture.workspace,
+        "deploy_apply",
+        json!({ "planId": plan["id"] }),
+    );
+    expect_code(&error, "StalePlan");
+    assert_eq!(read(&archive), changed);
+    assert_loose_paths(&fixture.game, false);
+    fixture.assert_no_archive_records();
+}
+
+#[test]
+fn archive_review_refuses_changed_patch_set_on_private_launch() {
+    let mut fixture = Re2Fixture::new(None);
+    let ordered = fixture.import_mod(&synthetic_v10_tex(10, 1, b"PIXELDATA"));
+    let (_, children) = fixture.record_child_launches();
+    let intent = fixture.launch_preview(&ordered);
+    let launch_id = intent["launchId"].as_str().unwrap();
+    let archive = fixture.game.join(MAIN_PAK);
+    let changed = changed_archive();
+    put(&archive, &changed);
+
+    let args = json!({ "launchId": launch_id });
+    let error = err(&mut fixture.workspace, "launch_apply", args.clone());
+    expect_code(&error, "StalePlan");
+    assert_eq!(read(&archive), changed);
+    assert_loose_paths(&fixture.game, false);
+    assert!(
+        !fixture
+            .app
+            .join("views")
+            .join(launch_id)
+            .join("root")
+            .exists()
+    );
+    let status = ok(&mut fixture.workspace, "launch_status", args);
+    assert!(status["launch"]["pid"].is_null(), "{status}");
+    assert!(!children.exists());
+    fixture.assert_no_archive_records();
+}
+
+fn install_second_archive(fixture: &Re2Fixture) -> Vec<u8> {
+    let original = synthetic_pak_v4_with_payload(
+        &[hash_filepath("natives/stm/test.tex.34")],
+        b"SECOND_ARCHIVE_BODY",
+    );
+    put(&fixture.game.join(SECOND_PAK), &original);
+    original
+}
+
+fn all_loose_paths_present(root: &Path) -> bool {
+    LOOSE_PATHS
+        .iter()
+        .all(|relative| root.join(relative).is_file())
+}
+
+#[test]
+fn second_archive_apply_failure_leaves_deployment_recoverable() {
+    if !unprivileged() {
+        return;
+    }
+    let mut fixture = Re2Fixture::new(None);
+    let second_original = install_second_archive(&fixture);
+    let ordered = fixture.import_mod(&synthetic_v10_tex(10, 1, b"PIXELDATA"));
+    let plan = fixture.deploy_preview(&ordered);
+    let second_pak = fixture.game.join(SECOND_PAK);
+    let request = Request::new(Op::DeployApply, json!({ "planId": plan["id"] }));
+    let mut applying = None;
+    let result = fixture.workspace.dispatch_streaming(request, |progress| {
+        if progress.phase == "applying" && all_loose_paths_present(&fixture.game) {
+            make_archive_read_only(&second_pak);
+            applying = Some(progress.operation_id);
+        }
+    });
+    let applying = applying.expect("Apply placed all loose files before the archive failure");
+    match result {
+        Envelope::Error { error } => assert_eq!(error.code, Code::Io, "{error:?}"),
+        Envelope::Ok { result } => panic!("Apply succeeded with a read-only archive: {result}"),
+    }
+    assert_eq!(read(&second_pak), second_original);
+
+    drop(fixture.workspace);
+    fixture.workspace = Workspace::open(&fixture.app).unwrap();
+    set_mode(&second_pak, 0o644);
+    let recovered = ok(
+        &mut fixture.workspace,
+        "recover",
+        json!({ "installationId": fixture.installation_id }),
+    );
+    assert_eq!(recovered["phase"], "rolled_back", "{recovered}");
+    assert_eq!(recovered["id"], applying);
+    assert_eq!(read(&fixture.game.join(MAIN_PAK)), fixture.pak_original);
+    assert_eq!(read(&second_pak), second_original);
+    assert_loose_paths(&fixture.game, false);
+    fixture.assert_no_archive_records();
+}
+
+#[test]
+fn recover_deploy_after_first_archive_write_before_acknowledgement() {
+    let mut fixture = Re2Fixture::new(None);
+    let second_original = install_second_archive(&fixture);
+    let ordered = fixture.import_mod(&synthetic_v10_tex(10, 1, b"PIXELDATA"));
+    let plan = fixture.deploy_preview(&ordered);
+    let request = Request::new(Op::DeployApply, json!({ "planId": plan["id"] }));
+    let mut applying = None;
+    let cut = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        fixture.workspace.dispatch_streaming(request, |progress| {
+            if progress.phase == "applying" && all_loose_paths_present(&fixture.game) {
+                applying = Some(progress.operation_id);
+                panic!("cut before archive writes after the last loose placement");
+            }
+        })
+    }));
+    assert!(cut.is_err());
+    let applying = applying.expect("Apply reached the cut");
+    assert_loose_paths(&fixture.game, true);
+    let pak = fixture.game.join(MAIN_PAK);
+    assert_eq!(read(&pak), fixture.pak_original);
+    fixture.assert_no_archive_records();
+    drop(fixture.workspace);
+
+    // Seed the next reachable cut using the original SQLite row and mirror
+    // formats: both intents are recorded, but only the first PAK was written.
+    let catalog = Connection::open(fixture.app.join("catalog.sqlite3")).unwrap();
+    let op = applying.parse::<i64>().unwrap();
+    let mut paks = serde_json::Map::new();
+    for (name, original, entries) in [
+        (MAIN_PAK, &fixture.pak_original, 2),
+        (SECOND_PAK, &second_original, 1),
+    ] {
+        let prefix = &original[..PAK_HEADER_SIZE + entries * ENTRY_SIZE_V4];
+        let digest = Sha256::digest(prefix);
+        let hash = &original[HASH_START..HASH_START + 8];
+        catalog
+            .execute(
+                "INSERT INTO binary_patches \
+                 (scope_kind, scope_id, pak_rel, expected_sha256, offset, original, replacement) \
+                 VALUES ('deploy', ?1, ?2, ?3, ?4, ?5, ?6)",
+                params![
+                    op,
+                    name,
+                    &digest[..],
+                    HASH_START as i64,
+                    hash,
+                    &[0u8; 8][..]
+                ],
+            )
+            .unwrap();
+        let hex = hash
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>();
+        paks.insert(name.to_owned(), json!({ HASH_START.to_string(): hex }));
+    }
+    put(
+        &fixture.game.join(REPAIR_RECORD),
+        &serde_json::to_vec(&json!({ "paks": paks })).unwrap(),
+    );
+    let first_written = patched(&fixture.pak_original);
+    put(&pak, &first_written);
+    assert_eq!(read(&pak), first_written);
+    assert_eq!(read(&fixture.game.join(SECOND_PAK)), second_original);
+    drop(catalog);
+
+    fixture.workspace = Workspace::open(&fixture.app).unwrap();
+    let recovered = ok(
+        &mut fixture.workspace,
+        "recover",
+        json!({ "installationId": fixture.installation_id }),
+    );
+    assert_eq!(recovered["phase"], "rolled_back", "{recovered}");
+    assert_eq!(recovered["id"], applying);
+    assert_eq!(read(&pak), fixture.pak_original);
+    assert_eq!(read(&fixture.game.join(SECOND_PAK)), second_original);
+    assert_loose_paths(&fixture.game, false);
+    fixture.assert_no_archive_records();
+}
+
+#[test]
+fn recover_restore_with_original_archive_and_only_sqlite_record() {
+    let mut fixture = Re2Fixture::new(None);
+    fixture.deploy_texture();
+    let catalog = fixture.catalog();
+    catalog
+        .execute(
+            "CREATE TEMP TABLE saved_patches AS SELECT * FROM binary_patches",
+            [],
+        )
+        .unwrap();
+    let args = json!({ "installationId": fixture.installation_id });
+    fixture.workspace.proof().set_before_effect(|| {
+        std::panic::panic_any("cut before detaching the first loose file");
+    });
+    let cut = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        send(&mut fixture.workspace, "restore", args.clone())
+    }))
+    .expect_err("Restore must reach the existing before-effect proof");
+    assert_eq!(
+        cut.downcast_ref::<&str>(),
+        Some(&"cut before detaching the first loose file")
+    );
+    let pending = ok(&mut fixture.workspace, "restore", args.clone());
+    assert_eq!(pending["operation"]["phase"], "restoring", "{pending}");
+    let pak = fixture.game.join(MAIN_PAK);
+    assert_eq!(read(&pak), fixture.pak_original);
+    assert_loose_paths(&fixture.game, true);
+    fixture.assert_no_archive_records();
+    drop(fixture.workspace);
+
+    // Represent a cut just before SQLite retirement: the archive and mirror
+    // already settled, and the real recorded intent is still present.
+    assert_eq!(
+        catalog
+            .execute("INSERT INTO binary_patches SELECT * FROM saved_patches", [])
+            .unwrap(),
+        1
+    );
+    drop(catalog);
+    let original_time = UNIX_EPOCH + Duration::from_secs(946_684_800);
+    fs::File::open(&pak)
+        .unwrap()
+        .set_times(fs::FileTimes::new().set_modified(original_time))
+        .unwrap();
+    set_mode(&pak, 0o444);
+    let before = fs::metadata(&pak).unwrap();
+    assert_eq!(before.modified().unwrap(), original_time);
+
+    fixture.workspace = Workspace::open(&fixture.app).unwrap();
+    let recovered = ok(&mut fixture.workspace, "recover", args);
+    assert_eq!(recovered["phase"], "completed", "{recovered}");
+    assert_eq!(recovered["id"], pending["operation"]["id"]);
+    assert_eq!(read(&pak), fixture.pak_original);
+    let after = fs::metadata(&pak).unwrap();
+    assert_eq!((after.dev(), after.ino()), (before.dev(), before.ino()));
+    assert_eq!(after.modified().unwrap(), original_time);
+    assert_loose_paths(&fixture.game, false);
+    fixture.assert_no_archive_records();
 }
 
 #[test]
@@ -531,10 +1017,9 @@ fn spawn_refusal_and_spawning_reconcile_restore_pak_patches() {
     );
     assert_eq!(cleaned["cleanup"]["state"], json!("complete"));
 
-    // 2. Crash during Spawning: simulate active launch interrupted at spawn_state = 'spawning',
-    // reopen Workspace, and verify reconcile via launch_status restores the PAK immediately.
-    let wrapper = fake_wrapper(&fixture.temp.path().join("bin"), PROBE_OK_AND_RUN);
-    fixture.workspace.proof().set_view_wrapper(wrapper);
+    // 2. Lose the spawn acknowledgement after the proof child exits. Without
+    // a recorded pid or exit, reconciliation must preserve the archive edits.
+    let (wrapper, children) = fixture.record_child_launches();
     let intent2 = ok(
         &mut fixture.workspace,
         "launch_preview",
@@ -545,36 +1030,59 @@ fn spawn_refusal_and_spawning_reconcile_restore_pak_patches() {
         }),
     );
     let crashed_launch_id = intent2["launchId"].as_str().unwrap().to_owned();
-    ok(
+    let launched = ok(
         &mut fixture.workspace,
         "launch_apply",
         json!({ "launchId": crashed_launch_id }),
     );
     assert_eq!(fixture.pak_entry_hash(0), vec![0u8; 8]);
+    let args = json!({ "launchId": crashed_launch_id });
+    let pid = u32::try_from(launched["launch"]["pid"].as_u64().unwrap()).unwrap();
+    let mut exit = observe_exit(pid).unwrap();
+    for _ in 0..400 {
+        if exit != ExitObservation::Running {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(25));
+        exit = observe_exit(pid).unwrap();
+    }
+    assert_eq!(exit, ExitObservation::Exited);
+    assert_eq!(read(&children), b"child\n");
+    let patched = patched(&fixture.pak_original);
+    assert_eq!(read(&fixture.game.join(MAIN_PAK)), patched);
+    fixture.assert_archive_records("launch", &fixture.pak_original);
 
     {
         let conn = Connection::open(fixture.app.join("catalog.sqlite3")).unwrap();
-        conn.execute(
-            "UPDATE private_views SET spawn_state = 'spawning', pid = NULL, pgid = NULL, started_at = NULL WHERE id = ?1",
-            [crashed_launch_id.parse::<i64>().unwrap()],
-        )
-        .unwrap();
+        assert_eq!(
+            conn.execute(
+                "UPDATE private_views SET spawn_state = 'spawning', launch_state = 'prepared', \
+             cleanup_state = 'pending', cleanup_reason = NULL, exit_observed = 0, \
+             pid = NULL, pgid = NULL, started_at = NULL WHERE id = ?1",
+                [crashed_launch_id.parse::<i64>().unwrap()],
+            )
+            .unwrap(),
+            1
+        );
     }
 
-    let mut reopened = Workspace::open(&fixture.app).unwrap();
-    let status = ok(
-        &mut reopened,
-        "launch_status",
-        json!({ "launchId": crashed_launch_id }),
-    );
+    drop(fixture.workspace);
+    fixture.workspace = Workspace::open(&fixture.app).unwrap();
+    fixture.workspace.proof().set_view_wrapper(wrapper);
+    let status = ok(&mut fixture.workspace, "launch_status", args.clone());
     assert_eq!(status["launch"]["state"], json!("failed"));
+    assert_eq!(status["cleanup"]["state"], "blocked", "{status}");
     assert_eq!(
-        read(&fixture.game.join("re_chunk_000.pak")),
-        fixture.pak_original,
-        "reconcile of interrupted Spawning launch must restore PAK bytes"
+        read(&fixture.game.join(MAIN_PAK)),
+        patched,
+        "reconcile of an unconfirmed spawn must retain exact patched PAK bytes"
     );
-    assert!(!fixture.game.join(".mm_pak_restore.json").exists());
-    let _ = expect_code;
+    fixture.assert_archive_records("launch", &fixture.pak_original);
+    let replay = err(&mut fixture.workspace, "launch_apply", args);
+    expect_code(&replay, "LaunchFailed");
+    assert_eq!(read(&children), b"child\n");
+    assert_eq!(read(&fixture.game.join(MAIN_PAK)), patched);
+    fixture.assert_archive_records("launch", &fixture.pak_original);
 }
 
 #[test]
