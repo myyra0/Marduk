@@ -124,6 +124,31 @@ blocks on a malformed or unwritable mirror document instead of ignoring it.
 Native Windows execution remains unverified; the VM is shut off and the cross
 linker is absent.
 
+## Fix round 2
+
+Base `275028d78515caffd82ee1faf49d14b1d0b151a6`; fix commit
+`387191df8d9ee32c842055de27140f2bee975d13`.
+
+```sh
+cargo test -p marduk-workspace --test archive_recovery_lifecycle --test re_engine_parity
+# archive_recovery_lifecycle 6 passed; re_engine_parity 17 passed.
+
+cargo test -p marduk-workspace --test private_linux
+# 19 passed; 6 ignored.
+
+cargo test -p marduk-storage --test journal_fixes
+# 13 passed.
+
+cargo test --workspace --no-fail-fast
+# Only the known marduk-cli baseline failure.
+```
+
+The manual-repair case now covers `spawned/running/pending` and asserts the
+PAK, mirror and journal rows are untouched for every refusal. The cross-scope
+case has both previewed cleanup and spawned/exit reconcile arms. The
+claimed-replay test was removed because claimed plans are replayed before the
+one-scope refusal and the test passed at base.
+
 ## Configuration and gaps
 
 - Linux, unprivileged user. Root skips the mode-bit refusals by design; the
