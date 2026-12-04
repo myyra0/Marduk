@@ -114,12 +114,16 @@ the PAK, mirror or rows; a launch re-Apply settles a cut first; and launch
 cleanup and spawned/exit reconcile with no rows leave an active deployment's
 PAK, mirror and journal rows untouched.
 
-The archive call sites no longer discard the RE wrapper result, so a malformed
-or unreadable repair document blocks recovery while per-entry restore errors
-remain intentionally retained. Two deliberate residuals follow: a launch's own
-mirror-only cut (or a mirror-removal failure after the journal rows cleared)
-waits for manual repair with bytes untouched; a Deploy empty-scope recovery
-blocks on a malformed or unwritable mirror document instead of ignoring it.
+The deploy, restore and cleanup call sites now propagate the RE wrapper result,
+so a malformed or unreadable repair document blocks those recovery paths while
+per-entry restore errors remain intentionally retained. Launch cleanup/status
+sites deliberately keep `let _`: they are best-effort post-terminal or
+uncertain-spawn passes that must not turn a cleanup observation into a write
+failure; a failed launch undo leaves its records for manual repair. Two
+deliberate residuals follow: a launch's own mirror-only cut (or a
+mirror-removal failure after the journal rows cleared) waits for manual repair
+with bytes untouched; a Deploy empty-scope recovery blocks on a malformed or
+unwritable mirror document instead of ignoring it.
 
 Native Windows execution remains unverified; the VM is shut off and the cross
 linker is absent.
@@ -148,6 +152,49 @@ PAK, mirror and journal rows are untouched for every refusal. The cross-scope
 case has both previewed cleanup and spawned/exit reconcile arms. The
 claimed-replay test was removed because claimed plans are replayed before the
 one-scope refusal and the test passed at base.
+
+## Final wave
+
+Base `5dfa4cce12df359f0d70a4871c73a6d0fea96b29`.
+
+```sh
+cargo test -p marduk-workspace --test archive_recovery_lifecycle
+# 10 passed; includes short-archive retention, manifest-only blocked repair and
+# retry, workspace-reopen seals for physical and private Apply, and exact
+# no-second-write replay.
+
+cargo test -p marduk-workspace --lib re_engine::tests
+# 10 passed; includes the short legacy header/table retention case.
+
+cargo test -p marduk-workspace --test re_engine_parity
+# 17 passed.
+
+cargo test -p marduk-core --lib binary_patch
+# 3 passed after deleting the unused normalize_prefix helper and its test.
+
+cargo test -p marduk-storage --test p3_migration_witnesses --test journal_fixes
+# p3 3 passed (schema-22 gains archive_reviews and private_views.archive_seal,
+# legacy row reads with no seal); journal_fixes 13 passed.
+
+cargo test -p marduk-workspace --test private_linux --test re_engine_adapter \
+  --test recovery_route
+# private_linux 19 passed, 6 ignored; re_engine_adapter 7 passed; recovery_route
+# 8 passed, 2 ignored.
+
+cargo test -p marduk-core -p marduk-platform -p marduk-storage
+# Every binary green.
+
+cargo test --workspace --no-fail-fast
+# Only the known marduk-cli baseline failure.
+```
+
+A shorter archive than the reviewed prefix now returns a retain error instead
+of `Unproven`, and the legacy short header/table path does the same. The
+manifest-only route removes resolved entries but returns the first per-entry
+error, so a read-only patched archive blocks manual repair and succeeds after
+permissions are restored. `outstanding_archive_scope` now returns `bool`; its
+test-only scope struct is gone. The two apply loops remain separate on purpose:
+one writes the physical archive, the other patches the private view copy.
 
 ## Configuration and gaps
 

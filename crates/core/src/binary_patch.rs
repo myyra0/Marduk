@@ -152,32 +152,6 @@ pub fn validate_batch(files: &[PatchFile<'_>]) -> Result<(), DeployError> {
     Ok(())
 }
 
-/// Substitute the recorded original bytes for every classified replacement byte
-/// in `prefix`.
-///
-/// Returns whether the prefix changed. A byte that is neither the original nor
-/// the replacement is a conflict. The caller compares the normalized prefix
-/// digest against the reviewed digest before writing anything.
-pub fn normalize_prefix(
-    prefix: &mut [u8],
-    offset: u64,
-    original: &[u8],
-    replacement: &[u8],
-) -> Result<bool, DeployError> {
-    let start = usize::try_from(offset).map_err(|_| DeployError::RecoveryConflict)?;
-    let end = start
-        .checked_add(original.len())
-        .ok_or(DeployError::RecoveryConflict)?;
-    let current = prefix
-        .get_mut(start..end)
-        .ok_or(DeployError::RecoveryConflict)?;
-    let needs_original = restore_bytes(current, original, replacement)?;
-    if needs_original {
-        current.copy_from_slice(original);
-    }
-    Ok(needs_original)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -317,28 +291,5 @@ mod tests {
             Err(DeployError::RecoveryConflict)
         );
         assert_eq!(validate_batch(&[file]), Ok(()));
-    }
-
-    #[test]
-    fn normalizing_recorded_old_new_bytes_reconstructs_the_prefix() {
-        let mut prefix = *b"1234";
-        assert_eq!(
-            normalize_prefix(&mut prefix, 0, b"1234", b"WXYZ"),
-            Ok(false)
-        );
-        assert_eq!(&prefix, b"1234");
-
-        let mut partial = *b"WX34";
-        assert_eq!(
-            normalize_prefix(&mut partial, 0, b"1234", b"WXYZ"),
-            Ok(true)
-        );
-        assert_eq!(&partial, b"1234");
-
-        let mut unknown = *b"WQ34";
-        assert_eq!(
-            normalize_prefix(&mut unknown, 0, b"1234", b"WXYZ"),
-            Err(DeployError::RecoveryConflict)
-        );
     }
 }

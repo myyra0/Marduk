@@ -1149,7 +1149,10 @@ fn read_prefix_for_records(
     match reviewed_len {
         Some(len) => {
             if file_len < len {
-                return Ok(None);
+                // A shorter archive cannot prove which build it is. It may be a
+                // truncation of the recorded build with patched slots still
+                // present, so keep the originals instead of settling.
+                return Err(WireError::new(Code::Io));
             }
             let len = usize::try_from(len).map_err(|_| conflict())?;
             Ok(Some(
@@ -1160,6 +1163,17 @@ fn read_prefix_for_records(
         None => {
             let prefix = read_header_and_table(file, file_len)
                 .map_err(|_| WireError::new(Code::Io))?;
+            if file_len < PAK_HEADER_SIZE as u64 {
+                return Err(WireError::new(Code::Io));
+            }
+            if let Ok(header) = parse_pak_header(&prefix[..PAK_HEADER_SIZE])
+                && let Some(table_size) = (header.entry_count as usize)
+                    .checked_mul(header.version.entry_size())
+                && let Ok(table_end) = u64::try_from(PAK_HEADER_SIZE + table_size)
+                && file_len < table_end
+            {
+                return Err(WireError::new(Code::Io));
+            }
             Ok(Some(prefix))
         }
     }
@@ -1212,9 +1226,9 @@ fn normalize_records_in_prefix(prefix: &mut [u8], group: &[&BinaryPatchRecord]) 
 enum PakRestoreOutcome {
     /// The archive is already original, or the recorded edits were applied.
     Settled(usize),
-    /// The archive is absent, truncated, or a proven different build. The
-    /// journal route retires such records; the manifest route keeps the entry
-    /// for operator repair.
+    /// The archive is absent, or a proven different build. The journal route
+    /// retires such records; the manifest route keeps the entry for operator
+    /// repair. A shorter archive is a retained error, never `Unproven`.
     Unproven,
 }
 
@@ -1500,18 +1514,26 @@ pub(crate) fn restore_from_pak_manifest(binding: &InstallationBinding) -> Result
     }
     let mut restored = 0usize;
     let mut resolved: Vec<BinaryPatchRecord> = Vec::new();
+    let mut failure = None;
     for (pak_rel, group) in grouped {
         match restore_one_pak(binding, pak_rel, &group) {
             Ok(PakRestoreOutcome::Settled(count)) => {
                 restored += count;
                 resolved.extend(group.iter().map(|record| (*record).clone()));
             }
-            // Missing, truncated or different-build entries stay for repair.
+            // Missing and different-build entries stay for repair.
             Ok(PakRestoreOutcome::Unproven) => {}
-            Err(_) => {}
+            Err(error) => {
+                if failure.is_none() {
+                    failure = Some(error);
+                }
+            }
         }
     }
     remove_manifest_entries(&manifest_path, &resolved)?;
+    if let Some(error) = failure {
+        return Err(error);
+    }
     Ok(restored)
 }
 
@@ -1976,6 +1998,48 @@ mod tests {
         );
         assert!(!game.join(PAK_MANIFEST_FILE).exists());
         assert_eq!(fs::read(&pak).unwrap(), pak_bytes);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn legacy_short_header_keeps_originals_instead_of_settling() {
+        let temp = tempfile::tempdir().unwrap();
+        let app = temp.path().join("app");
+        fs::create_dir(&app).unwrap();
+        let game = temp.path().join("game");
+        fs::create_dir_all(&game).unwrap();
+        let pak = game.join("re_chunk_000.pak");
+        fs::write(&pak, b"short").unwrap();
+        let binding = bind_test_game(&game);
+        let mut journal = OperationJournal::open(&app).unwrap();
+        journal
+            .record_binary_patches(
+                BinaryPatchScope::Deploy,
+                9,
+                &[BinaryPatchRecord {
+                    pak_rel: "re_chunk_000.pak".into(),
+                    expected_sha256: [0; 32],
+                    offset: 0,
+                    original: vec![1, 2, 3, 4, 5, 6, 7, 8],
+                    replacement: vec![0; 8],
+                    reviewed_len: None,
+                    file_identity: None,
+                }],
+            )
+            .unwrap();
+
+        assert_eq!(
+            restore_binary_patches(&mut journal, &binding, BinaryPatchScope::Deploy, 9),
+            Err(WireError::new(Code::Io))
+        );
+        assert_eq!(fs::read(&pak).unwrap(), b"short");
+        assert_eq!(
+            journal
+                .binary_patches_for(BinaryPatchScope::Deploy, 9)
+                .unwrap()
+                .len(),
+            1
+        );
     }
 
     #[cfg(target_os = "linux")]

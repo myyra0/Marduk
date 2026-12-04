@@ -83,6 +83,64 @@ fn v17_steam_rows_gain_their_historical_app_id() {
 }
 
 #[test]
+fn schema_22_gains_archive_reviews_and_private_view_seal() {
+    let dir = tempfile::tempdir().unwrap();
+    drop(OperationJournal::open(dir.path()).unwrap());
+    let path = dir.path().join("catalog.sqlite3");
+    let db = Connection::open(&path).unwrap();
+    db.pragma_update(None, "foreign_keys", 0).unwrap();
+    // A schema-22 catalog from before the review tables existed.
+    db.execute_batch(
+        "DROP TABLE archive_reviews;
+         ALTER TABLE private_views DROP COLUMN archive_seal;
+         INSERT INTO private_views
+             (id, installation_id, location, installation, data, game_key, profile_id,
+              revision, mode, executable_kind, executable, working_directory, game_root,
+              data_root, output_directory, launch_state, spawn_state, cleanup_state,
+              manifest, created_at)
+             VALUES (1, 1, X'00', X'01', X'02', 'skyrim_se', 1, zeroblob(32),
+                     'linux_private_view', 'game', X'00', X'00', X'00', X'00', X'00',
+                     'prepared', 'previewed', 'pending', X'00000000', 'now');",
+    )
+    .unwrap();
+    drop(db);
+
+    let _journal = OperationJournal::open(dir.path()).unwrap();
+    let db = Connection::open(&path).unwrap();
+    let has_reviews: bool = db
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_schema \
+             WHERE type = 'table' AND name = 'archive_reviews')",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(has_reviews);
+    let columns: Vec<String> = db
+        .prepare("PRAGMA table_info(private_views)")
+        .unwrap()
+        .query_map([], |row| row.get::<_, String>(1))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert!(columns.iter().any(|name| name == "archive_seal"));
+    let seal: Option<Vec<u8>> = db
+        .query_row(
+            "SELECT archive_seal FROM private_views WHERE id = 1",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(seal, None, "a legacy private view reads with no seal");
+    assert_eq!(
+        db.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))
+            .unwrap(),
+        22,
+        "the additive archive tables must not renumber the catalog"
+    );
+}
+
+#[test]
 fn binary_patch_rows_gain_reviewed_evidence_and_keep_legacy_bytes() {
     let dir = tempfile::tempdir().unwrap();
     drop(OperationJournal::open(dir.path()).unwrap());

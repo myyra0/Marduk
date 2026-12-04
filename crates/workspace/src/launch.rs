@@ -569,7 +569,6 @@ impl Workspace {
             .journal
             .outstanding_archive_scope(selected.id)
             .map_err(deploy_error)?
-            .is_some()
         {
             return Err(WireError::new(Code::Busy));
         }

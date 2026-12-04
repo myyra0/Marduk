@@ -6,17 +6,17 @@ mod support;
 mod zip_fixture;
 
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use marduk_games::GameTarget;
 use marduk_games::features::re_engine::pak::{
-    ENTRY_SIZE_V4, HASH_OFFSET_V4, PAK_HEADER_SIZE, PAK_MAGIC, hash_filepath,
+    hash_filepath, ENTRY_SIZE_V4, HASH_OFFSET_V4, PAK_HEADER_SIZE, PAK_MAGIC,
 };
+use marduk_games::GameTarget;
 use marduk_workspace::{Code, Workspace};
-use rusqlite::{Connection, params};
-use serde_json::{Value, json};
+use rusqlite::{params, Connection};
+use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use support::{err, expect_code, ok};
 use zip_fixture::{ClassicZip, Record};
@@ -111,6 +111,18 @@ fn loose_present(root: &Path) -> bool {
     LOOSE_PATHS
         .iter()
         .any(|relative| root.join(relative).exists())
+}
+
+fn hash_hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+fn unprivileged() -> bool {
+    if unsafe { libc::geteuid() } == 0 {
+        eprintln!("skip: root can bypass archive mode bits");
+        return false;
+    }
+    true
 }
 
 fn await_exit(workspace: &mut Workspace, launch_id: &str) {
@@ -283,6 +295,27 @@ impl Re2Fixture {
             .unwrap();
     }
 
+    fn seed_mirror(&self, pak_rel: &str, original: &[u8], offset: u64) {
+        let hash = &original[offset as usize..offset as usize + 8];
+        let digest: [u8; 32] = Sha256::digest(original).into();
+        let manifest = json!({
+            "paks": { pak_rel: { offset.to_string(): hash_hex(hash) } },
+            "builds": { pak_rel: {
+                "reviewed_len": original.len(),
+                "sha256": hash_hex(&digest),
+            } },
+        });
+        fs::write(
+            self.game.join(REPAIR_RECORD),
+            serde_json::to_vec_pretty(&manifest).unwrap(),
+        )
+        .unwrap();
+    }
+
+    fn reopen(&mut self) {
+        self.workspace = Workspace::open(&self.app).unwrap();
+    }
+
     fn deploy_rows(&self) -> i64 {
         Connection::open(self.app.join("catalog.sqlite3"))
             .unwrap()
@@ -357,6 +390,157 @@ fn deploy_apply_refuses_a_second_archive_scope() {
 }
 
 #[test]
+fn short_archive_retains_originals_and_completes_after_length_is_restored() {
+    let mut fixture = Re2Fixture::new();
+    let ordered = fixture.import_texture();
+    let plan = fixture.deploy_preview(&ordered);
+    let applied = ok(
+        &mut fixture.workspace,
+        "deploy_apply",
+        json!({ "planId": plan["id"] }),
+    );
+    assert_eq!(applied["phase"], "completed", "{applied}");
+    let pak = fixture.game.join(MAIN_PAK);
+    assert_eq!(fs::read(&pak).unwrap(), patched(&fixture.pak_original));
+    assert!(fixture.deploy_rows() > 0);
+    assert!(fixture.game.join(REPAIR_RECORD).exists());
+
+    // A truncation below the reviewed prefix may still hold a patched slot.
+    let truncated = &fixture.pak_original[..HASH_START];
+    fs::write(&pak, truncated).unwrap();
+    let error = err(
+        &mut fixture.workspace,
+        "restore",
+        json!({ "installationId": fixture.installation_id }),
+    );
+    expect_code(&error, "Io");
+    assert_eq!(fs::read(&pak).unwrap(), truncated);
+    assert!(fixture.deploy_rows() > 0, "originals were retired");
+    assert!(fixture.game.join(REPAIR_RECORD).exists());
+
+    fs::write(&pak, &fixture.pak_original).unwrap();
+    let recovered = ok(
+        &mut fixture.workspace,
+        "recover",
+        json!({ "installationId": fixture.installation_id }),
+    );
+    assert_eq!(recovered["phase"], "completed", "{recovered}");
+    assert_eq!(fs::read(&pak).unwrap(), fixture.pak_original);
+    assert_eq!(fixture.deploy_rows(), 0);
+    assert!(!fixture.game.join(REPAIR_RECORD).exists());
+}
+
+#[test]
+fn manifest_only_manual_repair_blocks_on_an_unreadable_archive_and_retries() {
+    if !unprivileged() {
+        return;
+    }
+    let mut fixture = Re2Fixture::new();
+    let pak = fixture.game.join(MAIN_PAK);
+    let patched = patched(&fixture.pak_original);
+    fs::write(&pak, &patched).unwrap();
+    fixture.seed_mirror(MAIN_PAK, &fixture.pak_original, HASH_START as u64);
+    fs::set_permissions(&pak, fs::Permissions::from_mode(0o444)).unwrap();
+    let installation = fixture.installation_id.parse::<u64>().unwrap();
+
+    let error = fixture
+        .workspace
+        .re_pak_restore_for(installation)
+        .unwrap_err();
+    assert_eq!(error.code, Code::Io);
+    assert_eq!(fs::read(&pak).unwrap(), patched);
+    assert!(fixture.game.join(REPAIR_RECORD).exists());
+    assert_eq!(fixture.deploy_rows(), 0);
+
+    fs::set_permissions(&pak, fs::Permissions::from_mode(0o644)).unwrap();
+    let restored = fixture.workspace.re_pak_restore_for(installation).unwrap();
+    assert!(restored > 0);
+    assert_eq!(fs::read(&pak).unwrap(), fixture.pak_original);
+    assert!(!fixture.game.join(REPAIR_RECORD).exists());
+}
+
+#[test]
+fn reopen_between_preview_and_apply_uses_the_stored_seals() {
+    let mut fixture = Re2Fixture::new();
+    let ordered = fixture.import_texture();
+    let plan = fixture.deploy_preview(&ordered);
+    fixture.reopen();
+    let applied = ok(
+        &mut fixture.workspace,
+        "deploy_apply",
+        json!({ "planId": plan["id"] }),
+    );
+    assert_eq!(applied["phase"], "completed", "{applied}");
+    assert_eq!(
+        fs::read(fixture.game.join(MAIN_PAK)).unwrap(),
+        patched(&fixture.pak_original)
+    );
+    ok(
+        &mut fixture.workspace,
+        "restore",
+        json!({ "installationId": fixture.installation_id }),
+    );
+
+    let wrapper = fixture.with_wrapper();
+    let launch = fixture.launch_preview(&ordered);
+    let launch_id = launch["launchId"].as_str().unwrap().to_owned();
+    fixture.reopen();
+    set_native_launch_proof(&mut fixture.workspace, wrapper);
+    let launched = ok(
+        &mut fixture.workspace,
+        "launch_apply",
+        json!({ "launchId": launch_id }),
+    );
+    assert!(launched["launch"]["pid"].is_u64(), "{launched}");
+    await_exit(&mut fixture.workspace, &launch_id);
+}
+
+#[test]
+fn deploy_replay_after_hook_failure_reports_recorded_status_without_writing() {
+    if !unprivileged() {
+        return;
+    }
+    let mut fixture = Re2Fixture::new();
+    let ordered = fixture.import_texture();
+    let plan = fixture.deploy_preview(&ordered);
+    let pak = fixture.game.join(MAIN_PAK);
+    fs::set_permissions(&pak, fs::Permissions::from_mode(0o444)).unwrap();
+
+    let error = err(
+        &mut fixture.workspace,
+        "deploy_apply",
+        json!({ "planId": plan["id"] }),
+    );
+    expect_code(&error, "Io");
+    let loose = fixture.game.join("natives/STM/test.tex.34");
+    let before = fs::metadata(&loose).unwrap();
+
+    let replay = ok(
+        &mut fixture.workspace,
+        "deploy_apply",
+        json!({ "planId": plan["id"] }),
+    );
+    assert_eq!(replay["phase"], "applying", "{replay}");
+    assert_eq!(replay["blocker"]["code"], "Io", "{replay}");
+    let after = fs::metadata(&loose).unwrap();
+    assert_eq!(
+        (before.dev(), before.ino(), before.modified().unwrap()),
+        (after.dev(), after.ino(), after.modified().unwrap()),
+        "replay must not place the loose file again"
+    );
+
+    fs::set_permissions(&pak, fs::Permissions::from_mode(0o644)).unwrap();
+    let recovered = ok(
+        &mut fixture.workspace,
+        "recover",
+        json!({ "installationId": fixture.installation_id }),
+    );
+    assert_eq!(recovered["phase"], "rolled_back", "{recovered}");
+    assert!(!loose_present(&fixture.game));
+    assert_eq!(fs::read(&pak).unwrap(), fixture.pak_original);
+}
+
+#[test]
 fn manual_repair_refuses_live_unconfirmed_and_blocked_launches() {
     let mut fixture = Re2Fixture::new();
     let ordered = fixture.import_texture();
@@ -364,6 +548,16 @@ fn manual_repair_refuses_live_unconfirmed_and_blocked_launches() {
     let launch = fixture.launch_preview(&ordered);
     let launch_id = launch["launchId"].as_str().unwrap().to_owned();
     let installation = fixture.installation_id.parse::<u64>().unwrap();
+    let pak = fixture.game.join(MAIN_PAK);
+    let patched_bytes = patched(&fixture.pak_original);
+    fs::write(&pak, &patched_bytes).unwrap();
+    fixture.seed_launch_row(
+        &launch_id,
+        MAIN_PAK,
+        &fixture.pak_original,
+        HASH_START as u64,
+    );
+    fixture.seed_mirror(MAIN_PAK, &fixture.pak_original, HASH_START as u64);
 
     for (spawn, state, cleanup, pid, pgid, started) in [
         ("spawning", "prepared", "pending", None, None, None),
@@ -399,12 +593,14 @@ fn manual_repair_refuses_live_unconfirmed_and_blocked_launches() {
             .re_pak_restore_for(installation)
             .unwrap_err();
         assert_eq!(error.code, Code::Busy, "{spawn}/{state}/{cleanup}");
-        assert_eq!(
-            fs::read(fixture.game.join(MAIN_PAK)).unwrap(),
-            fixture.pak_original
+        assert_eq!(fs::read(&pak).unwrap(), patched_bytes);
+        let mirror: Value =
+            serde_json::from_slice(&fs::read(fixture.game.join(REPAIR_RECORD)).unwrap()).unwrap();
+        assert!(
+            mirror["paks"][MAIN_PAK][HASH_START.to_string()].is_string(),
+            "manual repair removed the mirror entry: {mirror}"
         );
-        assert!(!fixture.game.join(REPAIR_RECORD).exists());
-        assert_eq!(fixture.launch_rows(&launch_id), 0);
+        assert_eq!(fixture.launch_rows(&launch_id), 1);
         assert_eq!(fixture.deploy_rows(), 0);
     }
 }

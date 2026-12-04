@@ -188,21 +188,6 @@ impl BinaryPatchScope {
             Self::Launch => "launch",
         }
     }
-
-    pub fn parse(value: &str) -> Option<Self> {
-        match value {
-            "deploy" => Some(Self::Deploy),
-            "launch" => Some(Self::Launch),
-            _ => None,
-        }
-    }
-}
-
-/// An outstanding archive-edit scope for one installation.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct ArchiveScope {
-    pub kind: BinaryPatchScope,
-    pub id: u64,
 }
 
 /// One behaviour-generated `Data`/`GameRoot` file write persisted for restore.
@@ -1864,43 +1849,32 @@ impl OperationJournal {
             .transpose()
     }
 
-    /// The first archive-edit scope that still owns an installation's bytes.
+    /// Whether any archive-edit scope still owns an installation's bytes.
     ///
     /// A deploy scope counts while its operation is pending. A launch scope
     /// counts until its private view is cleaned up. A completed active
     /// deployment is settled work, not an outstanding edit.
-    pub fn outstanding_archive_scope(
-        &mut self,
-        installation_id: u64,
-    ) -> Result<Option<ArchiveScope>, DeployError> {
+    pub fn outstanding_archive_scope(&mut self, installation_id: u64) -> Result<bool, DeployError> {
         let read = self.connection.transaction().map_err(|_| DeployError::Io)?;
-        let found: Option<(String, i64)> = read
+        let found: bool = read
             .query_row(
-                "SELECT b.scope_kind, b.scope_id FROM binary_patches AS b \
-                 LEFT JOIN operations AS o \
-                   ON b.scope_kind = 'deploy' AND o.id = b.scope_id \
-                 LEFT JOIN private_views AS v \
-                   ON b.scope_kind = 'launch' AND v.id = b.scope_id \
-                 WHERE ((b.scope_kind = 'deploy' AND o.installation_id = ?1 \
-                         AND o.phase IN ('preparing', 'prepared', 'applying', \
-                                         'rolling_back', 'restoring')) \
-                     OR (b.scope_kind = 'launch' AND v.installation_id = ?1 \
-                         AND v.cleanup_state != 'complete')) \
-                 ORDER BY b.id LIMIT 1",
+                "SELECT EXISTS( \
+                   SELECT 1 FROM binary_patches AS b \
+                   LEFT JOIN operations AS o \
+                     ON b.scope_kind = 'deploy' AND o.id = b.scope_id \
+                   LEFT JOIN private_views AS v \
+                     ON b.scope_kind = 'launch' AND v.id = b.scope_id \
+                   WHERE ((b.scope_kind = 'deploy' AND o.installation_id = ?1 \
+                           AND o.phase IN ('preparing', 'prepared', 'applying', \
+                                           'rolling_back', 'restoring')) \
+                       OR (b.scope_kind = 'launch' AND v.installation_id = ?1 \
+                           AND v.cleanup_state != 'complete')))",
                 [sql_id(installation_id)?],
-                |row| Ok((row.get(0)?, row.get(1)?)),
+                |row| row.get(0),
             )
-            .optional()
             .map_err(|_| DeployError::Io)?;
         read.commit().map_err(|_| DeployError::Io)?;
-        found
-            .map(|(kind, id)| {
-                Ok(ArchiveScope {
-                    kind: BinaryPatchScope::parse(&kind).ok_or(DeployError::Io)?,
-                    id: nonnegative(id)?,
-                })
-            })
-            .transpose()
+        Ok(found)
     }
 
     /// Read all recorded deployed file writes for a deploy operation in insertion order.

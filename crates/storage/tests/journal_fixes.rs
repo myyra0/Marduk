@@ -595,7 +595,7 @@ fn clean_slot_never_latches() {
 
 #[test]
 fn outstanding_archive_scope_tracks_a_pending_deploy_and_settles_with_it() {
-    use marduk_storage::operation_journal::{ArchiveScope, BinaryPatchRecord, BinaryPatchScope};
+    use marduk_storage::operation_journal::{BinaryPatchRecord, BinaryPatchScope};
 
     let dir = fixture_v1();
     let mut journal = open_fixture(&dir);
@@ -615,19 +615,10 @@ fn outstanding_archive_scope_tracks_a_pending_deploy_and_settles_with_it() {
         .record_binary_patches(BinaryPatchScope::Deploy, op.get(), &[record])
         .unwrap();
 
-    assert_eq!(
-        journal.outstanding_archive_scope(selected.id).unwrap(),
-        Some(ArchiveScope {
-            kind: BinaryPatchScope::Deploy,
-            id: op.get(),
-        })
-    );
+    assert!(journal.outstanding_archive_scope(selected.id).unwrap());
 
     journal.finish(op, Finalize::Cancelled).unwrap();
-    assert_eq!(
-        journal.outstanding_archive_scope(selected.id).unwrap(),
-        None
-    );
+    assert!(!journal.outstanding_archive_scope(selected.id).unwrap());
     journal
         .clear_binary_patches(BinaryPatchScope::Deploy, op.get())
         .unwrap();
