@@ -853,12 +853,11 @@ impl Workspace {
             &binding,
             &behaviour_plan.binary_patches,
         )?;
-        if self.journal.claimed(plan).map_err(deploy_error)?.is_none()
-            && self
-                .journal
-                .outstanding_archive_scope(selected.id)
-                .map_err(deploy_error)?
-                .is_some()
+        if self
+            .journal
+            .outstanding_archive_scope(selected.id)
+            .map_err(deploy_error)?
+            .is_some()
         {
             return Err(WireError::new(Code::Busy));
         }

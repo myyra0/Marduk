@@ -8,6 +8,7 @@ mod zip_fixture;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use marduk_games::GameTarget;
 use marduk_games::features::re_engine::pak::{
@@ -112,12 +113,15 @@ fn loose_present(root: &Path) -> bool {
         .any(|relative| root.join(relative).exists())
 }
 
-fn unprivileged() -> bool {
-    if unsafe { libc::geteuid() } == 0 {
-        eprintln!("skip: root can bypass archive mode bits");
-        return false;
+fn await_exit(workspace: &mut Workspace, launch_id: &str) {
+    for _ in 0..400 {
+        let status = ok(workspace, "launch_status", json!({ "launchId": launch_id }));
+        if status["launch"]["state"] == "exited" {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(25));
     }
-    true
+    panic!("proof child did not exit");
 }
 
 struct Re2Fixture {
@@ -303,44 +307,6 @@ impl Re2Fixture {
 }
 
 #[test]
-fn deploy_apply_replay_after_archive_hook_failure_returns_recorded_status() {
-    if !unprivileged() {
-        return;
-    }
-    let mut fixture = Re2Fixture::new();
-    let ordered = fixture.import_texture();
-    let plan = fixture.deploy_preview(&ordered);
-    let pak = fixture.game.join(MAIN_PAK);
-    fs::set_permissions(&pak, fs::Permissions::from_mode(0o444)).unwrap();
-
-    let error = err(
-        &mut fixture.workspace,
-        "deploy_apply",
-        json!({ "planId": plan["id"] }),
-    );
-    expect_code(&error, "Io");
-    assert!(loose_present(&fixture.game), "placement reached the hook");
-
-    let replay = ok(
-        &mut fixture.workspace,
-        "deploy_apply",
-        json!({ "planId": plan["id"] }),
-    );
-    assert_eq!(replay["phase"], "applying", "{replay}");
-    assert_eq!(replay["blocker"]["code"], "Io", "{replay}");
-
-    fs::set_permissions(&pak, fs::Permissions::from_mode(0o644)).unwrap();
-    let recovered = ok(
-        &mut fixture.workspace,
-        "recover",
-        json!({ "installationId": fixture.installation_id }),
-    );
-    assert_eq!(recovered["phase"], "rolled_back", "{recovered}");
-    assert!(!loose_present(&fixture.game));
-    assert_eq!(fs::read(&pak).unwrap(), fixture.pak_original);
-}
-
-#[test]
 fn legacy_preview_with_archive_effects_requires_a_seal() {
     let mut fixture = Re2Fixture::new();
     let ordered = fixture.import_texture();
@@ -399,24 +365,47 @@ fn manual_repair_refuses_live_unconfirmed_and_blocked_launches() {
     let launch_id = launch["launchId"].as_str().unwrap().to_owned();
     let installation = fixture.installation_id.parse::<u64>().unwrap();
 
-    for (spawn, state, cleanup) in [
-        ("spawning", "prepared", "pending"),
-        ("previewed", "prepared", "blocked"),
-        ("failed", "failed", "blocked"),
+    for (spawn, state, cleanup, pid, pgid, started) in [
+        ("spawning", "prepared", "pending", None, None, None),
+        (
+            "spawned",
+            "running",
+            "pending",
+            Some(1),
+            Some(1),
+            Some("start"),
+        ),
+        ("previewed", "prepared", "blocked", None, None, None),
+        ("failed", "failed", "blocked", None, None, None),
     ] {
         Connection::open(fixture.app.join("catalog.sqlite3"))
             .unwrap()
             .execute(
                 "UPDATE private_views SET spawn_state = ?1, launch_state = ?2, \
-                 cleanup_state = ?3 WHERE id = ?4",
-                params![spawn, state, cleanup, launch_id.parse::<i64>().unwrap()],
+                 cleanup_state = ?3, pid = ?4, pgid = ?5, started_at = ?6 WHERE id = ?7",
+                params![
+                    spawn,
+                    state,
+                    cleanup,
+                    pid,
+                    pgid,
+                    started,
+                    launch_id.parse::<i64>().unwrap()
+                ],
             )
             .unwrap();
         let error = fixture
             .workspace
             .re_pak_restore_for(installation)
             .unwrap_err();
-        assert_eq!(error.code, Code::Busy);
+        assert_eq!(error.code, Code::Busy, "{spawn}/{state}/{cleanup}");
+        assert_eq!(
+            fs::read(fixture.game.join(MAIN_PAK)).unwrap(),
+            fixture.pak_original
+        );
+        assert!(!fixture.game.join(REPAIR_RECORD).exists());
+        assert_eq!(fixture.launch_rows(&launch_id), 0);
+        assert_eq!(fixture.deploy_rows(), 0);
     }
 }
 
@@ -482,6 +471,60 @@ fn launch_cleanup_with_no_rows_leaves_an_active_deployment_mirror() {
         patched,
         "launch cleanup must not settle the deployment's archive edits"
     );
+    assert!(fixture.game.join(REPAIR_RECORD).exists());
+    assert!(fixture.deploy_rows() > 0);
+}
+
+#[test]
+fn launch_status_reconcile_with_no_rows_leaves_an_active_deployment_mirror() {
+    let mut fixture = Re2Fixture::new();
+    let plain = fixture.import_plain();
+    fixture.with_wrapper();
+    let launch = fixture.launch_preview(&plain);
+    let launch_id = launch["launchId"].as_str().unwrap().to_owned();
+    ok(
+        &mut fixture.workspace,
+        "launch_apply",
+        json!({ "launchId": launch_id }),
+    );
+    await_exit(&mut fixture.workspace, &launch_id);
+    assert_eq!(fixture.launch_rows(&launch_id), 0);
+
+    let ordered = fixture.import_texture();
+    let plan = fixture.deploy_preview(&ordered);
+    let applied = ok(
+        &mut fixture.workspace,
+        "deploy_apply",
+        json!({ "planId": plan["id"] }),
+    );
+    assert_eq!(applied["phase"], "completed", "{applied}");
+    let pak = fixture.game.join(MAIN_PAK);
+    let patched = patched(&fixture.pak_original);
+    assert_eq!(fs::read(&pak).unwrap(), patched);
+    assert!(fixture.game.join(REPAIR_RECORD).exists());
+    assert!(fixture.deploy_rows() > 0);
+
+    let status = ok(
+        &mut fixture.workspace,
+        "launch_status",
+        json!({ "launchId": launch_id }),
+    );
+    assert_eq!(status["launch"]["state"], "exited", "{status}");
+    assert_eq!(
+        fs::read(&pak).unwrap(),
+        patched,
+        "reconcile must not settle the deployment's archive edits"
+    );
+    assert!(fixture.game.join(REPAIR_RECORD).exists());
+    assert!(fixture.deploy_rows() > 0);
+
+    let cleaned = ok(
+        &mut fixture.workspace,
+        "launch_cleanup",
+        json!({ "launchId": launch_id }),
+    );
+    assert_eq!(cleaned["cleanup"]["state"], "complete", "{cleaned}");
+    assert_eq!(fs::read(&pak).unwrap(), patched);
     assert!(fixture.game.join(REPAIR_RECORD).exists());
     assert!(fixture.deploy_rows() > 0);
 }

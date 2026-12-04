@@ -107,12 +107,19 @@ cargo test --workspace --no-fail-fast
 # tests::managed_launch_ops_are_exposed. Every other target passed.
 ```
 
-`archive_recovery_lifecycle` proves: deploy replay after a hook failure returns
-the recorded `applying` status and blocker; a legacy preview with archive
-effects but no seal is `StalePlan`; a second physical scope is `Busy`; manual
-repair refuses live, blocked and unconfirmed launches; a launch re-Apply
-settles a cut first; and launch cleanup with no rows leaves an active
-deployment's PAK and mirror untouched.
+`archive_recovery_lifecycle` proves: a legacy preview with archive effects but
+no seal is `StalePlan`; a second physical scope is `Busy`; manual repair
+refuses spawning, live-spawned, blocked and failed launches without touching
+the PAK, mirror or rows; a launch re-Apply settles a cut first; and launch
+cleanup and spawned/exit reconcile with no rows leave an active deployment's
+PAK, mirror and journal rows untouched.
+
+The archive call sites no longer discard the RE wrapper result, so a malformed
+or unreadable repair document blocks recovery while per-entry restore errors
+remain intentionally retained. Two deliberate residuals follow: a launch's own
+mirror-only cut (or a mirror-removal failure after the journal rows cleared)
+waits for manual repair with bytes untouched; a Deploy empty-scope recovery
+blocks on a malformed or unwritable mirror document instead of ignoring it.
 
 Native Windows execution remains unverified; the VM is shut off and the cross
 linker is absent.
