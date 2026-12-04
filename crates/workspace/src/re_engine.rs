@@ -1145,38 +1145,33 @@ fn read_prefix_for_records(
     file: &mut File,
     file_len: u64,
     reviewed_len: Option<u64>,
-) -> Result<Option<Vec<u8>>, WireError> {
+) -> Result<Vec<u8>, WireError> {
     match reviewed_len {
         Some(len) => {
-            if file_len < len {
-                // A shorter archive cannot prove which build it is. It may be a
-                // truncation of the recorded build with patched slots still
-                // present, so keep the originals instead of settling.
-                return Err(WireError::new(Code::Io));
-            }
             let len = usize::try_from(len).map_err(|_| conflict())?;
-            Ok(Some(
-                marduk_platform::effects::read_file_range(file, 0, len)
-                    .map_err(root_error)?,
-            ))
+            marduk_platform::effects::read_file_range(file, 0, len).map_err(root_error)
         }
-        None => {
-            let prefix = read_header_and_table(file, file_len)
-                .map_err(|_| WireError::new(Code::Io))?;
-            if file_len < PAK_HEADER_SIZE as u64 {
-                return Err(WireError::new(Code::Io));
-            }
-            if let Ok(header) = parse_pak_header(&prefix[..PAK_HEADER_SIZE])
-                && let Some(table_size) = (header.entry_count as usize)
-                    .checked_mul(header.version.entry_size())
-                && let Ok(table_end) = u64::try_from(PAK_HEADER_SIZE + table_size)
-                && file_len < table_end
-            {
-                return Err(WireError::new(Code::Io));
-            }
-            Ok(Some(prefix))
-        }
+        None => read_header_and_table(file, file_len).map_err(|_| WireError::new(Code::Io)),
     }
+}
+
+/// Whether the live archive is shorter than what the record reviewed.
+///
+/// A shorter file is `Unproven`: it may be an interrupted update or a truncation
+/// that still holds a patched slot. Its mirror entry stays as repair evidence.
+fn prefix_is_short(file_len: u64, reviewed_len: Option<u64>, prefix: &[u8]) -> bool {
+    if let Some(len) = reviewed_len {
+        return file_len < len;
+    }
+    if file_len < PAK_HEADER_SIZE as u64 || prefix.len() < PAK_HEADER_SIZE {
+        return true;
+    }
+    parse_pak_header(&prefix[..PAK_HEADER_SIZE]).is_ok_and(|header| {
+        (header.entry_count as usize)
+            .checked_mul(header.version.entry_size())
+            .and_then(|table_size| u64::try_from(PAK_HEADER_SIZE + table_size).ok())
+            .is_some_and(|table_end| file_len < table_end)
+    })
 }
 
 /// Substitute the recorded originals for every recorded range to reconstruct
@@ -1227,9 +1222,20 @@ enum PakRestoreOutcome {
     /// The archive is already original, or the recorded edits were applied.
     Settled(usize),
     /// The archive is absent, or a proven different build. The journal route
-    /// retires such records; the manifest route keeps the entry for operator
-    /// repair. A shorter archive is a retained error, never `Unproven`.
+    /// retires such records; the manifest route keeps the entry only when it
+    /// cannot prove settlement.
     Unproven,
+    /// The live archive is shorter than what the record reviewed. Never write
+    /// old bytes; retire the journal rows but keep the engine mirror entry as
+    /// the durable repair source.
+    Retain,
+}
+
+/// The settled count plus the pak paths whose mirror entries must survive.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct RestoredScope {
+    pub restored: usize,
+    pub retained: Vec<String>,
 }
 
 fn restore_one_pak(
@@ -1253,9 +1259,13 @@ fn restore_one_pak(
         return Err(conflict());
     }
 
-    let Some(mut prefix) = read_prefix_for_records(&mut file, file_len, reviewed_len)? else {
-        return Ok(PakRestoreOutcome::Unproven);
-    };
+    if reviewed_len.is_some_and(|len| file_len < len) {
+        return Ok(PakRestoreOutcome::Retain);
+    }
+    let mut prefix = read_prefix_for_records(&mut file, file_len, reviewed_len)?;
+    if prefix_is_short(file_len, reviewed_len, &prefix) {
+        return Ok(PakRestoreOutcome::Retain);
+    }
     let (needs_write, unrecognized) = normalize_records_in_prefix(&mut prefix, group);
     let build_known = first.expected_sha256 != [0u8; 32];
     let build_matches = !build_known || Sha256::digest(&prefix).as_slice() == first.expected_sha256;
@@ -1280,10 +1290,10 @@ fn restore_one_pak(
         // The read-only object and the writable object are not the same file.
         return Err(WireError::new(Code::TargetUnavailable));
     }
-    let Some(mut live_prefix) = read_prefix_for_records(&mut writable, live_len, reviewed_len)?
-    else {
-        return Err(conflict());
-    };
+    let mut live_prefix = read_prefix_for_records(&mut writable, live_len, reviewed_len)?;
+    if prefix_is_short(live_len, reviewed_len, &live_prefix) {
+        return Ok(PakRestoreOutcome::Retain);
+    }
     let (_, live_unrecognized) = normalize_records_in_prefix(&mut live_prefix, group);
     if live_unrecognized
         || (build_known && Sha256::digest(&live_prefix).as_slice() != first.expected_sha256)
@@ -1348,12 +1358,15 @@ pub(crate) fn restore_binary_patches(
     binding: &InstallationBinding,
     scope: BinaryPatchScope,
     scope_id: u64,
-) -> Result<usize, WireError> {
+) -> Result<RestoredScope, WireError> {
     let records = journal
         .binary_patches_for(scope, scope_id)
         .map_err(deploy_error)?;
     if records.is_empty() {
-        return Ok(0);
+        return Ok(RestoredScope {
+            restored: 0,
+            retained: Vec::new(),
+        });
     }
     let mut grouped: BTreeMap<&str, Vec<&BinaryPatchRecord>> = BTreeMap::new();
     for record in &records {
@@ -1364,11 +1377,13 @@ pub(crate) fn restore_binary_patches(
     }
 
     let mut restored = 0usize;
+    let mut retained = Vec::new();
     let mut failure = None;
     for (pak_rel, group) in grouped {
         match restore_one_pak(binding, pak_rel, &group) {
             Ok(PakRestoreOutcome::Settled(count)) => restored += count,
             Ok(PakRestoreOutcome::Unproven) => {}
+            Ok(PakRestoreOutcome::Retain) => retained.push(pak_rel.to_owned()),
             Err(error) => {
                 if failure.is_none() {
                     failure = Some(error);
@@ -1384,7 +1399,7 @@ pub(crate) fn restore_binary_patches(
     journal
         .clear_binary_patches(scope, scope_id)
         .map_err(deploy_error)?;
-    Ok(restored)
+    Ok(RestoredScope { restored, retained })
 }
 
 /// Restore one archive-edit scope through the engine mirror only where the
@@ -1400,7 +1415,7 @@ pub(crate) fn restore_archive_scope(
     if re_pak {
         restore_re_pak_patches(journal, binding, installation_id, scope, scope_id)
     } else {
-        restore_binary_patches(journal, binding, scope, scope_id)
+        restore_binary_patches(journal, binding, scope, scope_id).map(|outcome| outcome.restored)
     }
 }
 
@@ -1431,10 +1446,15 @@ pub(crate) fn restore_re_pak_patches(
         }
         return restore_from_pak_manifest(binding);
     }
-    let restored = restore_binary_patches(journal, binding, scope, scope_id)?;
+    let outcome = restore_binary_patches(journal, binding, scope, scope_id)?;
     let manifest_path = pak_manifest_path(binding)?;
-    remove_manifest_entries(&manifest_path, &records)?;
-    Ok(restored)
+    let retained: BTreeSet<&str> = outcome.retained.iter().map(String::as_str).collect();
+    let removable: Vec<BinaryPatchRecord> = records
+        .into_iter()
+        .filter(|record| !retained.contains(record.pak_rel.as_str()))
+        .collect();
+    remove_manifest_entries(&manifest_path, &removable)?;
+    Ok(outcome.restored)
 }
 
 fn decode_hex_bytes(text: &str) -> Result<Vec<u8>, WireError> {
@@ -1521,8 +1541,8 @@ pub(crate) fn restore_from_pak_manifest(binding: &InstallationBinding) -> Result
                 restored += count;
                 resolved.extend(group.iter().map(|record| (*record).clone()));
             }
-            // Missing and different-build entries stay for repair.
-            Ok(PakRestoreOutcome::Unproven) => {}
+            // Missing, different-build and short entries stay for repair.
+            Ok(PakRestoreOutcome::Unproven | PakRestoreOutcome::Retain) => {}
             Err(error) => {
                 if failure.is_none() {
                     failure = Some(error);
@@ -1615,7 +1635,9 @@ mod tests {
         .unwrap();
 
         let restored =
-            restore_binary_patches(&mut journal, &binding, BinaryPatchScope::Deploy, 9).unwrap();
+            restore_binary_patches(&mut journal, &binding, BinaryPatchScope::Deploy, 9)
+                .unwrap()
+                .restored;
         assert_eq!(restored, 0);
         assert_eq!(fs::read(game.join("re_chunk_000.pak")).unwrap(), pak_bytes);
         assert!(
@@ -1657,7 +1679,9 @@ mod tests {
         ]);
         fs::write(&pak, &updated).unwrap();
         let restored =
-            restore_binary_patches(&mut journal, &binding, BinaryPatchScope::Deploy, 9).unwrap();
+            restore_binary_patches(&mut journal, &binding, BinaryPatchScope::Deploy, 9)
+                .unwrap()
+                .restored;
         assert_eq!(restored, 0);
         assert_eq!(fs::read(&pak).unwrap(), updated);
         assert!(
@@ -1842,7 +1866,9 @@ mod tests {
         fs::write(&pak, &partial).unwrap();
 
         let restored =
-            restore_binary_patches(&mut journal, &binding, BinaryPatchScope::Deploy, 9).unwrap();
+            restore_binary_patches(&mut journal, &binding, BinaryPatchScope::Deploy, 9)
+                .unwrap()
+                .restored;
         assert_eq!(restored, 1);
         assert_eq!(fs::read(&pak).unwrap(), original);
         assert!(
@@ -1930,7 +1956,9 @@ mod tests {
         assert_ne!(pak_identity(&binding, "re_chunk_000.pak"), old_identity);
 
         let restored =
-            restore_binary_patches(&mut journal, &binding, BinaryPatchScope::Deploy, 9).unwrap();
+            restore_binary_patches(&mut journal, &binding, BinaryPatchScope::Deploy, 9)
+                .unwrap()
+                .restored;
         assert_eq!(restored, 1);
         assert_eq!(fs::read(&pak).unwrap(), original);
         assert!(
@@ -2002,44 +2030,57 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[test]
-    fn legacy_short_header_keeps_originals_instead_of_settling() {
-        let temp = tempfile::tempdir().unwrap();
-        let app = temp.path().join("app");
-        fs::create_dir(&app).unwrap();
-        let game = temp.path().join("game");
-        fs::create_dir_all(&game).unwrap();
-        let pak = game.join("re_chunk_000.pak");
-        fs::write(&pak, b"short").unwrap();
-        let binding = bind_test_game(&game);
-        let mut journal = OperationJournal::open(&app).unwrap();
-        journal
-            .record_binary_patches(
-                BinaryPatchScope::Deploy,
-                9,
-                &[BinaryPatchRecord {
-                    pak_rel: "re_chunk_000.pak".into(),
-                    expected_sha256: [0; 32],
-                    offset: 0,
-                    original: vec![1, 2, 3, 4, 5, 6, 7, 8],
-                    replacement: vec![0; 8],
-                    reviewed_len: None,
-                    file_identity: None,
-                }],
-            )
-            .unwrap();
-
-        assert_eq!(
-            restore_binary_patches(&mut journal, &binding, BinaryPatchScope::Deploy, 9),
-            Err(WireError::new(Code::Io))
-        );
-        assert_eq!(fs::read(&pak).unwrap(), b"short");
-        assert_eq!(
+    fn legacy_short_header_or_table_skips_and_keeps_the_mirror_evidence() {
+        for (label, bytes) in [
+            ("short header", b"short".to_vec()),
+            (
+                "table larger than the file",
+                {
+                    let mut pak = make_pak((1, 2));
+                    pak[8..12].copy_from_slice(&5u32.to_le_bytes());
+                    pak
+                },
+            ),
+        ] {
+            let temp = tempfile::tempdir().unwrap();
+            let app = temp.path().join("app");
+            fs::create_dir(&app).unwrap();
+            let game = temp.path().join("game");
+            fs::create_dir_all(&game).unwrap();
+            let pak = game.join("re_chunk_000.pak");
+            fs::write(&pak, &bytes).unwrap();
+            let binding = bind_test_game(&game);
+            let mut journal = OperationJournal::open(&app).unwrap();
             journal
-                .binary_patches_for(BinaryPatchScope::Deploy, 9)
-                .unwrap()
-                .len(),
-            1
-        );
+                .record_binary_patches(
+                    BinaryPatchScope::Deploy,
+                    9,
+                    &[BinaryPatchRecord {
+                        pak_rel: "re_chunk_000.pak".into(),
+                        expected_sha256: [0; 32],
+                        offset: 0,
+                        original: vec![1, 2, 3, 4, 5, 6, 7, 8],
+                        replacement: vec![0; 8],
+                        reviewed_len: None,
+                        file_identity: None,
+                    }],
+                )
+                .unwrap();
+
+            let outcome =
+                restore_binary_patches(&mut journal, &binding, BinaryPatchScope::Deploy, 9)
+                    .unwrap();
+            assert_eq!(outcome.restored, 0, "{label}");
+            assert_eq!(outcome.retained, vec!["re_chunk_000.pak"], "{label}");
+            assert_eq!(fs::read(&pak).unwrap(), bytes, "{label}");
+            assert!(
+                journal
+                    .binary_patches_for(BinaryPatchScope::Deploy, 9)
+                    .unwrap()
+                    .is_empty(),
+                "{label}: journal rows retire"
+            );
+        }
     }
 
     #[cfg(target_os = "linux")]

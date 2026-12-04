@@ -119,11 +119,13 @@ so a malformed or unreadable repair document blocks those recovery paths while
 per-entry restore errors remain intentionally retained. Launch cleanup/status
 sites deliberately keep `let _`: they are best-effort post-terminal or
 uncertain-spawn passes that must not turn a cleanup observation into a write
-failure; a failed launch undo leaves its records for manual repair. Two
-deliberate residuals follow: a launch's own mirror-only cut (or a
-mirror-removal failure after the journal rows cleared) waits for manual repair
-with bytes untouched; a Deploy empty-scope recovery blocks on a malformed or
-unwritable mirror document instead of ignoring it.
+failure. A cleanup-blocked or unconfirmed launch refuses archive repair with
+`Busy` on purpose; its records stay with the launch lifecycle and are handled
+once the launch settles or through manual repair. Two deliberate residuals
+follow: a launch's own mirror-only cut (or a mirror-removal failure after the
+journal rows cleared) waits for manual repair with bytes untouched; a Deploy
+empty-scope recovery blocks on a malformed or unwritable mirror document
+instead of ignoring it.
 
 Native Windows execution remains unverified; the VM is shut off and the cross
 linker is absent.
@@ -159,12 +161,14 @@ Base `5dfa4cce12df359f0d70a4871c73a6d0fea96b29`.
 
 ```sh
 cargo test -p marduk-workspace --test archive_recovery_lifecycle
-# 10 passed; includes short-archive retention, manifest-only blocked repair and
+# 13 passed after the short-build correction; includes legitimate shorter-build
+# skip, truncated patched-slot skip plus manual-repair heal, full-length Steam
+# update skip, read-only journaled retry, manifest-only blocked repair and
 # retry, workspace-reopen seals for physical and private Apply, and exact
 # no-second-write replay.
 
 cargo test -p marduk-workspace --lib re_engine::tests
-# 10 passed; includes the short legacy header/table retention case.
+# 10 passed; includes legacy short header and oversized-table skip cases.
 
 cargo test -p marduk-workspace --test re_engine_parity
 # 17 passed.
@@ -188,13 +192,20 @@ cargo test --workspace --no-fail-fast
 # Only the known marduk-cli baseline failure.
 ```
 
-A shorter archive than the reviewed prefix now returns a retain error instead
-of `Unproven`, and the legacy short header/table path does the same. The
-manifest-only route removes resolved entries but returns the first per-entry
-error, so a read-only patched archive blocks manual repair and succeeds after
-permissions are restored. `outstanding_archive_scope` now returns `bool`; its
-test-only scope struct is gone. The two apply loops remain separate on purpose:
-one writes the physical archive, the other patches the private view copy.
+A live file shorter than the recorded reviewed prefix is `Unproven` on both
+the reviewed-length and legacy header/table paths. It is skipped, never
+written with old bytes, its journal rows retire so the operation can complete,
+and that pak's engine mirror entry is kept as the durable repair source. The
+cleanup filters mirror removal to settled or proven-different entries.
+Manifest-only repair skips a short file and keeps its entry; after a valid
+full-length build appears, manual repair heals from the retained entry.
+Residual: a stale repair entry can remain for a shorter build until manual
+repair runs after settlement. The manifest-only route removes resolved entries
+but returns the first per-entry error, so a read-only patched archive blocks
+manual repair and succeeds after permissions are restored.
+`outstanding_archive_scope` returns `bool`; its test-only scope struct is gone.
+The two apply loops remain separate on purpose: one writes the physical
+archive, the other patches the private view copy.
 
 ## Configuration and gaps
 
