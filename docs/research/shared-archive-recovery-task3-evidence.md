@@ -170,7 +170,8 @@ cargo test -p marduk-workspace --test archive_recovery_lifecycle
 # no-second-write replay.
 
 cargo test -p marduk-workspace --lib re_engine::tests
-# 10 passed; includes legacy short header and oversized-table skip cases.
+# 12 passed; includes generic and RE short retention, legacy missing-mirror
+# reconstruction, and oversized-table skip cases.
 
 cargo test -p marduk-workspace --test re_engine_parity
 # 17 passed.
@@ -194,17 +195,23 @@ cargo test --workspace --no-fail-fast
 # Only the known marduk-cli baseline failure.
 ```
 
-A live file shorter than the recorded reviewed prefix is `Unproven` on both
-the reviewed-length and legacy header/table paths. It is skipped, never
-written with old bytes, its journal rows retire so the operation can complete,
-and that pak's engine mirror entry is kept as the durable repair source. The
-cleanup filters mirror removal to settled or proven-different entries.
-Manifest-only repair skips a short file and keeps its entry; after a valid
-full-length build appears, manual repair heals from the retained entry.
-Residual: a stale repair entry can remain for a shorter build until manual
-repair runs after settlement. The manifest-only route removes resolved entries
-but returns the first per-entry error, so a read-only patched archive blocks
-manual repair and succeeds after permissions are restored.
+A live file shorter than the recorded reviewed prefix returns `Retain` from the
+shared restore outcome on both the reviewed-length and legacy header/table
+paths; `Unproven` remains absent or a proven full-length different build. A
+`Retain` pak is skipped, never written with old bytes, and its journal records
+stay in the returned retained set. The generic, no-mirror route therefore
+returns `RecoveryConflict` and keeps every row, so the pending operation stays
+retryable. The RE wrapper first ensures a durable mirror entry exists for every
+retained record, writing it from the journal row through the atomic mirror
+writer when absent, then clears the scope and removes entries only for
+`Settled` or `Unproven` records. Manifest-only repair treats `Retain` the same
+way: skip and keep the entry until a valid build allows healing. Residual: a
+stale repair entry can remain for a shorter build until manual repair runs after
+settlement. A pre-existing legacy mirror without build evidence still relies on
+the zeroed-slot shape; that slot alone cannot prove the expected build, so the
+old skip behavior is unchanged in this packet. The manifest-only route removes
+resolved entries but returns the first per-entry error, so a read-only patched
+archive blocks manual repair and succeeds after permissions are restored.
 `outstanding_archive_scope` returns `bool`; its test-only scope struct is gone.
 The two apply loops remain separate on purpose: one writes the physical
 archive, the other patches the private view copy.
