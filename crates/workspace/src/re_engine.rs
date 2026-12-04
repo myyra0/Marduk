@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::UNIX_EPOCH;
 
 use marduk_core::binary_patch::{PatchFile, PatchRange};
-use marduk_core::deployment::{DeploymentPlan, OperationId};
+use marduk_core::deployment::OperationId;
 use marduk_core::ids::{ModId, ProfileId};
 use marduk_core::profiles::ProfileSnapshot;
 use marduk_core::resolve::ResolvedFiles;
@@ -24,6 +24,7 @@ use marduk_games::behaviour::{
 use marduk_games::features::re_engine::ends_with_ascii;
 use marduk_games::features::re_engine::pak::{PAK_HEADER_SIZE, parse_pak_header};
 use marduk_platform::InstallationBinding;
+use marduk_storage::native_effects::TransformedSource;
 use marduk_storage::operation_journal::SelectedInstallation;
 use marduk_storage::operation_journal::{BinaryPatchRecord, BinaryPatchScope, OperationJournal};
 use serde::{Deserialize, Serialize};
@@ -233,7 +234,10 @@ pub(crate) fn restore_previous_file_writes(
     Ok(())
 }
 
-fn read_appmanifest_acf(selected: &SelectedInstallation, title: &Title) -> Option<Vec<u8>> {
+pub(crate) fn read_appmanifest_acf(
+    selected: &SelectedInstallation,
+    title: &Title,
+) -> Option<Vec<u8>> {
     let candidate = if let Some((steamapps, app_id)) = selected_steam(selected) {
         steamapps.join(format!("appmanifest_{app_id}.acf"))
     } else if let Some(app_id) = title.steam_app_id() {
@@ -479,7 +483,6 @@ pub(crate) fn plan_behaviour_for_resolved(
     resolved: &ResolvedFiles,
     loadorder_txt: Option<&[u8]>,
     mod_order: &[u64],
-    read_transform_bytes: bool,
 ) -> Result<BehaviourDeployPlan, WireError> {
     let mut items = Vec::new();
     for entry in &resolved.entries {
@@ -489,15 +492,14 @@ pub(crate) fn plan_behaviour_for_resolved(
         let winner = entry
             .winner()
             .ok_or_else(|| WireError::new(Code::StalePlan))?;
-        let needs_bytes = read_transform_bytes
-            && (ends_with_ascii(entry.target.relative.as_str(), ".tex.10")
-                || entry
-                    .target
-                    .relative
-                    .as_str()
-                    .rsplit('/')
-                    .next()
-                    .is_some_and(|name| name.eq_ignore_ascii_case("enblocal.ini")));
+        let needs_bytes = ends_with_ascii(winner.input.relative.as_str(), ".tex.10")
+            || entry
+                .target
+                .relative
+                .as_str()
+                .rsplit('/')
+                .next()
+                .is_some_and(|name| name.eq_ignore_ascii_case("enblocal.ini"));
         let bytes = if needs_bytes {
             let source = mod_file_path(app_data, winner.mod_id.get(), &winner.input.relative);
             Some(fs::read(&source).map_err(|_| WireError::new(Code::StalePlan))?)
@@ -521,18 +523,14 @@ pub(crate) fn plan_behaviour_for_resolved(
     )
 }
 
-/// Apply `skipped_targets`, `route_overrides` to `resolved`, merge colliding
-/// canonical targets by profile member priority, and stage winning `transforms`
-/// into `<app_data>/profiles/<profile>/re_transforms/<mod_id>/<target_path>`.
-///
-/// Returns the map of `(ModId, lowercase_target_path) -> staged_path` for every
-/// transformed entry so callers scope transform lookups strictly to those keys.
-pub(crate) fn apply_overrides_and_stage_transforms(
-    app_data: &Path,
+pub(crate) fn apply_behaviour_routes(
     snapshot: &ProfileSnapshot,
     resolved: &mut ResolvedFiles,
     plan: &BehaviourDeployPlan,
-) -> Result<BTreeMap<(ModId, String), PathBuf>, WireError> {
+) -> Result<(), WireError> {
+    if plan.skipped_targets.is_empty() && plan.route_overrides.is_empty() {
+        return Ok(());
+    }
     if !plan.skipped_targets.is_empty() {
         resolved.entries.retain(|entry| {
             entry.target.root != RootRole::Data
@@ -560,15 +558,25 @@ pub(crate) fn apply_overrides_and_stage_transforms(
 
     resolved
         .merge_retargeted(snapshot, &was_overridden)
-        .map_err(|_| WireError::new(Code::InvalidPath))?;
+        .map_err(|_| WireError::new(Code::InvalidPath))
+}
 
+/// Project winning transforms into the native source map. Apply can reopen the
+/// reviewed artifacts without writing to staging.
+pub(crate) fn transformed_sources(
+    app_data: &Path,
+    profile: ProfileId,
+    resolved: &ResolvedFiles,
+    plan: &BehaviourDeployPlan,
+    stage: bool,
+) -> Result<BTreeMap<(ModId, String), TransformedSource>, WireError> {
     let mut transformed = BTreeMap::new();
     if plan.transforms.is_empty() {
         return Ok(transformed);
     }
 
-    let transforms_root = profile_transforms_dir(app_data, snapshot.id);
-    for entry in &mut resolved.entries {
+    let transforms_root = profile_transforms_dir(app_data, profile);
+    for entry in &resolved.entries {
         let Some(winner) = entry.winner() else {
             continue;
         };
@@ -585,13 +593,16 @@ pub(crate) fn apply_overrides_and_stage_transforms(
         };
         let mod_dir = transforms_root.join(&mod_pkg);
         let dest = super::join_relative(&mod_dir, transform.target_path.as_str())?;
-        stage_bytes_preserving_matching(&dest, &transform.bytes)?;
-        if let Some(winner_mut) = entry.winner_mut() {
-            winner_mut.input.relative = transform.target_path.clone();
+        if stage {
+            stage_bytes_preserving_matching(&dest, &transform.bytes)?;
         }
         transformed.insert(
             (mod_id, transform.target_path.as_str().to_ascii_lowercase()),
-            dest,
+            TransformedSource {
+                original: source_rel,
+                original_sha256: transform.source_sha256,
+                artifact: dest,
+            },
         );
     }
     Ok(transformed)
@@ -600,7 +611,7 @@ pub(crate) fn apply_overrides_and_stage_transforms(
 pub(crate) fn prune_stale_transforms(
     app_data: &Path,
     profile: ProfileId,
-    keep: &BTreeMap<(ModId, String), PathBuf>,
+    keep: &BTreeMap<(ModId, String), TransformedSource>,
 ) {
     if keep.is_empty() {
         cleanup_profile_transforms(app_data, profile);
@@ -610,7 +621,10 @@ pub(crate) fn prune_stale_transforms(
     if !root.exists() {
         return;
     }
-    let keep_paths: BTreeSet<&Path> = keep.values().map(PathBuf::as_path).collect();
+    let keep_paths: BTreeSet<&Path> = keep
+        .values()
+        .map(|source| source.artifact.as_path())
+        .collect();
     prune_dir(&root, &keep_paths);
 }
 
@@ -634,50 +648,6 @@ fn prune_dir(dir: &Path, keep: &BTreeSet<&Path>) -> bool {
         }
     }
     empty
-}
-
-/// Resolve the subset of `plan.intents` backed by staged transform files.
-pub(crate) fn plan_transformed_sources(
-    app_data: &Path,
-    plan: &DeploymentPlan,
-) -> BTreeMap<(ModId, String), PathBuf> {
-    let transforms_root = profile_transforms_dir(app_data, plan.profile);
-    let mut out = BTreeMap::new();
-    for intent in &plan.intents {
-        let Some(source) = intent.source() else {
-            continue;
-        };
-        let mod_segment = source.mod_id.get().to_string();
-        let Ok(staged) =
-            super::join_relative(&transforms_root.join(&mod_segment), source.path.as_str())
-        else {
-            continue;
-        };
-        let Ok(staged_meta) = fs::symlink_metadata(&staged) else {
-            continue;
-        };
-        if !staged_meta.file_type().is_file() || staged_meta.len() != source.len {
-            continue;
-        }
-        let mod_path = mod_file_path(app_data, source.mod_id.get(), &source.path);
-        if let Ok(mod_meta) = fs::symlink_metadata(&mod_path)
-            && mod_meta.file_type().is_file()
-            && mod_meta.len() == source.len
-            && let Ok(mod_bytes) = fs::read(&mod_path)
-            && <[u8; 32]>::from(Sha256::digest(&mod_bytes)) == source.sha256
-        {
-            continue;
-        }
-        if let Ok(staged_bytes) = fs::read(&staged)
-            && <[u8; 32]>::from(Sha256::digest(&staged_bytes)) == source.sha256
-        {
-            out.insert(
-                (source.mod_id, source.path.as_str().to_ascii_lowercase()),
-                staged,
-            );
-        }
-    }
-    out
 }
 
 fn stage_bytes_preserving_matching(dest: &Path, bytes: &[u8]) -> Result<(), WireError> {

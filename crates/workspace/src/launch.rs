@@ -1064,7 +1064,8 @@ impl Workspace {
         title: &Title,
         larian: Option<&(String, InstallationBinding)>,
     ) -> Result<(Vec<view::OverlayFile>, Vec<LaunchBinding>, Vec<BinaryPatch>), WireError> {
-        let (named, _, mut resolved) = self.resolve_profile_files(profile)?;
+        let (named, _, mut resolved) =
+            self.resolve_routed_profile_files(profile, selected, title)?;
         if named.snapshot.revision != revision {
             return Err(WireError::new(Code::StalePlan));
         }
@@ -1082,7 +1083,6 @@ impl Workspace {
             &resolved,
             loadorder.as_deref(),
             &mod_order,
-            true,
         )?;
         if let Some((runtime, user)) = larian
             && let Some((path, payload)) = crate::larian_deploy::route_and_generate(
@@ -1102,13 +1102,15 @@ impl Workspace {
                     bytes: payload.bytes,
                 });
         }
-        let transformed = crate::re_engine::apply_overrides_and_stage_transforms(
-            &self.app_data,
-            &named.snapshot,
-            &mut resolved,
-            &behaviour_plan,
-        )?;
+        crate::re_engine::apply_behaviour_routes(&named.snapshot, &mut resolved, &behaviour_plan)?;
         crate::re_engine::remove_generated_collisions(&mut resolved, &behaviour_plan.file_writes);
+        let transformed = crate::re_engine::transformed_sources(
+            &self.app_data,
+            profile,
+            &resolved,
+            &behaviour_plan,
+            true,
+        )?;
         let staged_writes = crate::re_engine::stage_file_writes(
             &self.app_data,
             profile,
@@ -1178,7 +1180,7 @@ impl Workspace {
                 .ok_or_else(|| WireError::new(Code::StalePlan))?;
             let relative = entry.target.relative.as_str().to_owned();
             let source = match transformed.get(&(winner.mod_id, relative.to_ascii_lowercase())) {
-                Some(staged) => staged.clone(),
+                Some(staged) => staged.artifact.clone(),
                 None => payload_path(&self.app_data, winner.mod_id.get(), &winner.input.relative),
             };
             let live = live_library_fingerprint(&source)?;

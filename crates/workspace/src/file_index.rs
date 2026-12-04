@@ -19,9 +19,13 @@ use marduk_core::{
     },
     targets::{RelativePath, RootRole, TargetFile},
 };
+use marduk_games::{
+    Title,
+    features::re_engine::{loose_route, uses_rt_paths},
+};
 use marduk_storage::{
     library::FILE_RULES_FILE,
-    operation_journal::{FileEdit, FileEditBinding},
+    operation_journal::{FileEdit, FileEditBinding, SelectedInstallation},
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -243,12 +247,79 @@ pub(crate) struct FileInputs {
     pub(crate) inputs: ResolvedInputs,
     pub(crate) rules: FileRules,
     pub(crate) rule_bytes: Option<Vec<u8>>,
-    /// Manifest spellings only; file rules are hashed separately so an
+    /// Live path spellings and routing; file rules are hashed separately so an
     /// invalid rule can be cleared without changing the repair scope.
     pub(crate) spelling: [u8; 32],
+    re_routes: Option<bool>,
 }
 
 impl FileInputs {
+    fn routed(mut self, installation: &SelectedInstallation, title: &Title) -> Self {
+        self.re_routes = match title.behaviour().tag() {
+            "re_engine_invalidation" => Some(uses_rt_paths(
+                title.socket_meta().id,
+                crate::re_engine::read_appmanifest_acf(installation, title).as_deref(),
+            )),
+            "re_engine_loose" => Some(false),
+            _ => None,
+        };
+        if let Some(rt_paths) = self.re_routes {
+            let mut digest = Sha256::new();
+            digest.update(self.spelling);
+            digest.update([u8::from(rt_paths)]);
+            self.spelling = digest.finalize().into();
+        }
+        self
+    }
+
+    fn resolve(&self, overrides: &[(Target, ModFile)]) -> Result<ResolvedFiles, WireError> {
+        let mut resolved = self.rules.resolve(&self.named, &self.inputs)?;
+        if let Some(rt_paths) = self.re_routes {
+            let retargeted: Vec<_> = resolved
+                .entries
+                .iter_mut()
+                .map(|entry| {
+                    if entry.target.root == RootRole::Data
+                        && let Some((root, relative)) =
+                            loose_route(&entry.target.relative, rt_paths)
+                    {
+                        entry.target = TargetFile { root, relative };
+                        return true;
+                    }
+                    false
+                })
+                .collect();
+            if retargeted.contains(&true) {
+                resolved
+                    .merge_retargeted(&self.named.snapshot, &retargeted)
+                    .map_err(|_| WireError::new(Code::InvalidPath))?;
+                resolved.entries.retain(|entry| {
+                    !Role::of(entry.target.root).is_ok_and(|role| {
+                        self.rules.matches_blacklist(
+                            role,
+                            entry.target.relative.as_str(),
+                            FileBlacklistKind::Deployment,
+                        )
+                    })
+                });
+            }
+        }
+        let overrides = overrides
+            .iter()
+            .map(|(target, origin)| {
+                let (member, mod_id, source) = origin_fields(origin)?;
+                Ok(FileOverride {
+                    target: routed_rule_target(self.re_routes, target)?,
+                    member,
+                    mod_id,
+                    source,
+                })
+            })
+            .collect::<Result<Vec<_>, WireError>>()?;
+        resolved.apply_overrides(&overrides).map_err(|_| stale())?;
+        Ok(resolved)
+    }
+
     fn scope(&self, installation: u64, effective_rules: [u8; 32]) -> FileIndexScope {
         let profile = &self.named.snapshot;
         let revision = profile.revision.to_hex();
@@ -367,27 +438,6 @@ impl FileRules {
         named: &NamedProfile,
         inputs: &ResolvedInputs,
     ) -> Result<ResolvedFiles, WireError> {
-        self.resolve_with(named, inputs, &self.overrides)
-    }
-
-    fn resolve_with(
-        &self,
-        named: &NamedProfile,
-        inputs: &ResolvedInputs,
-        overrides: &[(Target, ModFile)],
-    ) -> Result<ResolvedFiles, WireError> {
-        let overrides = overrides
-            .iter()
-            .map(|(target, origin)| {
-                let (member, mod_id, source) = origin_fields(origin)?;
-                Ok(FileOverride {
-                    target: data_target(target)?,
-                    member,
-                    mod_id,
-                    source,
-                })
-            })
-            .collect::<Result<Vec<_>, WireError>>()?;
         let exclusions: Vec<FileExclusion> = self
             .exclusions
             .iter()
@@ -406,7 +456,7 @@ impl FileRules {
         for (target, _, _) in &self.blacklist {
             data_target(target)?;
         }
-        resolve_files_with_rules(&named.snapshot, inputs, &overrides, &exclusions, |target| {
+        resolve_files_with_rules(&named.snapshot, inputs, &[], &exclusions, |target| {
             Role::of(target.root).is_ok_and(|role| {
                 self.matches_blacklist(
                     role,
@@ -457,6 +507,7 @@ impl Workspace {
             rules,
             rule_bytes,
             spelling,
+            re_routes: None,
         })
     }
 
@@ -465,18 +516,24 @@ impl Workspace {
         &self,
         profile: ProfileId,
     ) -> Result<(NamedProfile, ResolvedInputs, ResolvedFiles), WireError> {
-        let FileInputs {
-            named,
-            inputs,
-            rules,
-            ..
-        } = self.local_file_inputs(profile)?;
-        let resolved = rules.resolve(&named, &inputs)?;
-        Ok((named, inputs, resolved))
+        let files = self.local_file_inputs(profile)?;
+        let resolved = files.resolve(&files.rules.overrides)?;
+        Ok((files.named, files.inputs, resolved))
+    }
+
+    pub(crate) fn resolve_routed_profile_files(
+        &self,
+        profile: ProfileId,
+        installation: &SelectedInstallation,
+        title: &Title,
+    ) -> Result<(NamedProfile, ResolvedInputs, ResolvedFiles), WireError> {
+        let files = self.local_file_inputs(profile)?.routed(installation, title);
+        let resolved = files.resolve(&files.rules.overrides)?;
+        Ok((files.named, files.inputs, resolved))
     }
 
     pub(crate) fn scoped_inputs(
-        &self,
+        &mut self,
         installation: u64,
         profile: u64,
     ) -> Result<FileInputs, WireError> {
@@ -488,7 +545,11 @@ impl Workspace {
         {
             return Err(WireError::new(Code::InvalidRequest));
         }
-        self.local_file_inputs(ProfileId::new(profile))
+        let selected = self.installation(installation)?;
+        let title = self.game(&selected.game_key)?;
+        Ok(self
+            .local_file_inputs(ProfileId::new(profile))?
+            .routed(&selected, title))
     }
 
     pub(crate) fn ensure_sources_idle(&mut self, edits: &[FileEdit]) -> Result<(), WireError> {
@@ -515,9 +576,7 @@ impl Workspace {
         let (valid, invalid_rules) = classify_overrides(&inputs)?;
         let effective = inputs.rules.effective_digest(&valid)?;
         let scope = inputs.scope(installation, effective);
-        let resolved = inputs
-            .rules
-            .resolve_with(&inputs.named, &inputs.inputs, &valid)?;
+        let resolved = inputs.resolve(&valid)?;
         let mut view = file_index_view(scope.clone(), &resolved, &[], &[])?;
         view.invalid_rules = invalid_rules;
         for row in &mut view.loose {
@@ -581,14 +640,13 @@ impl Workspace {
                 if inputs.scope(installation, effective) != args.scope {
                     return Err(stale());
                 }
-                let resolved = inputs
-                    .rules
-                    .resolve_with(&inputs.named, &inputs.inputs, &valid)?;
+                let resolved = inputs.resolve(&valid)?;
                 FileMap {
                     revision: args.scope.revision,
                     files: conflict_index(&resolved, &[])
                         .loose
                         .into_iter()
+                        .filter(|row| row.target.root != RootRole::GameRoot)
                         .map(|row| {
                             Ok(FileMapRow {
                                 target: target_dto(row.target)?,
@@ -682,13 +740,14 @@ impl Workspace {
                 plan.id == args.plan_id && plan.scope.installation_id == decimal(installation)
             })
             .ok_or_else(stale)?;
-        let profile = parse_id(&plan.scope.profile_id)?;
+        let scope = plan.scope.clone();
+        let profile = parse_id(&scope.profile_id)?;
         let guard = self.catalog.lock().map_err(import_error)?;
         self.journal
             .recover_file_edits(&mut self.catalog, &guard)
             .map_err(import_error)?;
         let inputs = self.scoped_inputs(installation, profile)?;
-        if current_scope(&inputs, installation)? != plan.scope {
+        if current_scope(&inputs, installation)? != scope {
             return Err(stale());
         }
         let plan = self.file_plan.take().ok_or_else(stale)?;
@@ -765,16 +824,19 @@ fn review_edits(
                 rules_changed = true;
             }
             FileMutation::SetOverride { target, origin } => {
-                data_target(target)?;
-                inputs
-                    .rules
-                    .overrides
-                    .retain(|(entry, _)| !same_target(entry, target));
+                let route = routed_rule_target(inputs.re_routes, target)?;
+                let re_routes = inputs.re_routes;
+                inputs.rules.overrides.retain(|(entry, _)| {
+                    !routed_rule_target(re_routes, entry).is_ok_and(|entry| {
+                        entry.root == route.root
+                            && entry
+                                .relative
+                                .as_str()
+                                .eq_ignore_ascii_case(route.relative.as_str())
+                    })
+                });
                 if let Some(origin) = origin {
-                    let (_, source) = checked_origin(&inputs, origin)?;
-                    if !source.as_str().eq_ignore_ascii_case(&target.path) {
-                        return Err(stale());
-                    }
+                    checked_origin(&inputs, origin)?;
                     selected.insert(target.path.to_ascii_lowercase());
                     inputs
                         .rules
@@ -831,15 +893,17 @@ fn review_edits(
 fn classify_overrides(
     inputs: &FileInputs,
 ) -> Result<(Vec<(Target, ModFile)>, Vec<InvalidFileRule>), WireError> {
-    let eligible = inputs
-        .rules
-        .resolve_with(&inputs.named, &inputs.inputs, &[])?;
+    let eligible = inputs.resolve(&[])?;
     let mut targets = BTreeSet::new();
     let mut valid = Vec::new();
     let mut invalid = Vec::new();
     for (target, origin) in &inputs.rules.overrides {
-        if override_is_eligible(inputs, &eligible, target, origin)
-            && targets.insert(target.path.to_ascii_lowercase())
+        if let Ok(destination) = routed_rule_target(inputs.re_routes, target)
+            && override_is_eligible(inputs, &eligible, &destination, origin)
+            && targets.insert((
+                destination.root.as_str(),
+                destination.relative.as_str().to_ascii_lowercase(),
+            ))
         {
             valid.push((target.clone(), origin.clone()));
         } else {
@@ -889,23 +953,20 @@ fn hash_rule_path(digest: &mut Sha256, path: &str) {
 fn override_is_eligible(
     inputs: &FileInputs,
     eligible: &ResolvedFiles,
-    target: &Target,
+    target: &TargetFile,
     origin: &ModFile,
 ) -> bool {
-    if target.role != Role::Data || RelativePath::parse(&target.path).is_err() {
-        return false;
-    }
     let Ok((member, mod_id, source)) = origin_fields(origin) else {
         return false;
     };
     checked_origin(inputs, origin).is_ok()
         && eligible.entries.iter().any(|entry| {
-            entry.target.root == RootRole::Data
+            entry.target.root == target.root
                 && entry
                     .target
                     .relative
                     .as_str()
-                    .eq_ignore_ascii_case(&target.path)
+                    .eq_ignore_ascii_case(target.relative.as_str())
                 && entry.candidates.iter().any(|candidate| {
                     candidate.member == member
                         && candidate.mod_id == mod_id
@@ -1012,6 +1073,14 @@ pub(crate) fn origin_fields(
 
 fn same_target(left: &Target, right: &Target) -> bool {
     left.role == right.role && left.path.eq_ignore_ascii_case(&right.path)
+}
+
+fn routed_rule_target(rt_paths: Option<bool>, target: &Target) -> Result<TargetFile, WireError> {
+    let file = data_target(target)?;
+    // Older rules may name the pre-route target; use the same key as new rules.
+    Ok(rt_paths
+        .and_then(|rt| loose_route(&file.relative, rt))
+        .map_or(file, |(root, relative)| TargetFile { root, relative }))
 }
 
 pub(crate) fn data_target(target: &Target) -> Result<TargetFile, WireError> {

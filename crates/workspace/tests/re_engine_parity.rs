@@ -419,6 +419,180 @@ fn await_child_exit(workspace: &mut Workspace, args: &Value) {
 }
 
 #[test]
+fn file_index_and_export_show_the_routed_texture_with_its_original_source() {
+    let mut fixture = Re2Fixture::new(None);
+    fixture.import_mod(&synthetic_v10_tex(10, 1, b"PIXELS"));
+    let status = ok(&mut fixture.workspace, "status", json!({}));
+    let index = ok(
+        &mut fixture.workspace,
+        "file_index",
+        json!({
+            "installationId": fixture.installation_id,
+            "profileId": status["profile"]["id"],
+        }),
+    );
+    let rows = index["loose"].as_array().unwrap();
+    assert!(
+        rows.iter().any(|row| {
+            row["target"]["path"] == "natives/STM/test.tex.34"
+                && row["winner"]["source"] == "natives/x64/test.tex.10"
+        }),
+        "{rows:?}"
+    );
+    assert!(
+        !rows
+            .iter()
+            .any(|row| row["target"]["path"] == "natives/x64/test.tex.10")
+    );
+    let output = fixture.temp.path().join("export");
+    fs::create_dir(&output).unwrap();
+    let export = ok(
+        &mut fixture.workspace,
+        "file_map_export",
+        json!({ "scope": index["scope"], "outputDir": output }),
+    );
+    let map: Value =
+        serde_json::from_slice(&read(Path::new(export["path"].as_str().unwrap()))).unwrap();
+    assert!(map["files"].as_array().unwrap().iter().any(|row| {
+        row["target"]["path"] == "natives/STM/test.tex.34"
+            && row["winner"]["source"] == "natives/x64/test.tex.10"
+    }));
+    assert!(!fixture.game.join("natives").exists());
+    assert!(
+        !fixture
+            .app
+            .join("profiles")
+            .join(status["profile"]["id"].as_str().unwrap())
+            .join("re_transforms")
+            .exists()
+    );
+}
+
+#[test]
+fn deploy_apply_refuses_an_edited_texture_behind_a_reviewed_conversion() {
+    let mut fixture = Re2Fixture::new(None);
+    let original = synthetic_v10_tex(10, 1, b"OLD_PIXELS");
+    let replacement = synthetic_v10_tex(10, 1, b"NEW_PIXELS");
+    let (ordered, (_, mod_id)) = fixture.import_zip_records(
+        "transform.zip",
+        "Transform",
+        &[Record::file(b"Mod/natives/x64/test.tex.10", &original)],
+    );
+    let plan = ok(
+        &mut fixture.workspace,
+        "deploy_preview",
+        json!({
+            "atRevision": ordered["revision"],
+            "mode": "linux_hardlink",
+            "settings": "assets_only",
+        }),
+    );
+    let source = fixture
+        .app
+        .join("mods")
+        .join(mod_id.to_string())
+        .join("natives/x64/test.tex.10");
+    put(&source, &replacement);
+    fixture.workspace = Workspace::open(&fixture.app).unwrap();
+    let error = err(
+        &mut fixture.workspace,
+        "deploy_apply",
+        json!({ "planId": plan["id"] }),
+    );
+    assert_eq!(error["code"], "StalePlan");
+    assert!(!fixture.game.join("natives/STM/test.tex.34").exists());
+    assert_eq!(
+        read(&fixture.game.join("re_chunk_000.pak")),
+        fixture.pak_original
+    );
+    let fresh = ok(
+        &mut fixture.workspace,
+        "deploy_preview",
+        json!({
+            "atRevision": ordered["revision"],
+            "mode": "linux_hardlink",
+            "settings": "assets_only",
+        }),
+    );
+    ok(
+        &mut fixture.workspace,
+        "deploy_apply",
+        json!({ "planId": fresh["id"] }),
+    );
+    assert!(read(&fixture.game.join("natives/STM/test.tex.34")).ends_with(b"NEW_PIXELS"));
+}
+
+#[test]
+fn routed_file_override_selects_the_original_source_from_the_collision() {
+    let mut fixture = Re2Fixture::new(None);
+    let (_, (source_member, source_mod)) = fixture.import_zip_records(
+        "old.zip",
+        "Old texture",
+        &[Record::file(
+            b"Mod/natives/x64/test.tex.10",
+            &synthetic_v10_tex(10, 1, b"PINNED_PIXELS"),
+        )],
+    );
+    let (_, (native_member, _)) = fixture.import_zip_records(
+        "new.zip",
+        "Native texture",
+        &[Record::file(b"Mod/natives/STM/test.tex.34", b"NATIVE")],
+    );
+    let status = ok(&mut fixture.workspace, "status", json!({}));
+    let index = ok(
+        &mut fixture.workspace,
+        "file_index",
+        json!({
+            "installationId": fixture.installation_id,
+            "profileId": status["profile"]["id"],
+        }),
+    );
+    let [row] = index["loose"].as_array().unwrap().as_slice() else {
+        panic!("expected a single routed conflict: {index}");
+    };
+    assert_eq!(row["target"]["path"], "natives/STM/test.tex.34");
+    assert_eq!(row["candidates"].as_array().unwrap().len(), 2);
+    assert_eq!(row["winner"]["memberId"], native_member);
+    let rule = ok(
+        &mut fixture.workspace,
+        "file_mutation_preview",
+        json!({
+            "scope": index["scope"],
+            "changes": [{
+                "kind": "set_override",
+                "target": row["target"],
+                "origin": {
+                    "memberId": source_member, "modId": source_mod.to_string(),
+                    "source": "natives/x64/test.tex.10",
+                },
+            }],
+        }),
+    );
+    ok(
+        &mut fixture.workspace,
+        "file_mutation_apply",
+        json!({ "installationId": fixture.installation_id, "planId": rule["planId"] }),
+    );
+    let status = ok(&mut fixture.workspace, "status", json!({}));
+    let plan = ok(
+        &mut fixture.workspace,
+        "deploy_preview",
+        json!({
+            "atRevision": status["profile"]["revision"],
+            "mode": "linux_hardlink",
+            "settings": "assets_only",
+        }),
+    );
+    assert_eq!(plan["files"][0]["winner"], source_member);
+    ok(
+        &mut fixture.workspace,
+        "deploy_apply",
+        json!({ "planId": plan["id"] }),
+    );
+    assert!(read(&fixture.game.join("natives/STM/test.tex.34")).ends_with(b"PINNED_PIXELS"));
+}
+
+#[test]
 fn linux_hardlink_deploy_and_restore_convert_tex_place_gameroot_and_patch_pak() {
     let mut fixture = Re2Fixture::new(None);
     let tex_bytes = synthetic_v10_tex(10, 1, b"PIXELDATA");

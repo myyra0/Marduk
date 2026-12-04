@@ -238,31 +238,44 @@ pub fn resolve_files_with_rules(
             })
     })
     .map_err(FileResolutionError::Resolve)?;
-    let mut seen = BTreeSet::new();
-    for (index, choice) in overrides.iter().enumerate() {
-        let refused = FileResolutionError::IneligibleOverride { index };
-        let key = CanonicalTarget::of(&choice.target);
-        let entry_index = resolved
-            .entries
-            .binary_search_by(|entry| CanonicalTarget::of(&entry.target).cmp(&key))
-            .map_err(|_| FileResolutionError::IneligibleOverride { index })?;
-        if !seen.insert(entry_index) {
-            return Err(refused);
-        }
-        let entry = &mut resolved.entries[entry_index];
-        let winner = entry
-            .candidates
-            .iter()
-            .position(|candidate| {
-                candidate.member == choice.member
-                    && candidate.mod_id == choice.mod_id
-                    && candidate.input.relative == choice.source
-            })
-            .ok_or(refused)?;
-        entry.winner = winner;
-        entry.target = entry.candidates[winner].input.clone();
-    }
+    resolved.apply_overrides(overrides)?;
     Ok(resolved)
+}
+
+impl ResolvedFiles {
+    pub fn apply_overrides(
+        &mut self,
+        overrides: &[FileOverride],
+    ) -> Result<(), FileResolutionError> {
+        let mut seen = BTreeSet::new();
+        for (index, choice) in overrides.iter().enumerate() {
+            let refused = FileResolutionError::IneligibleOverride { index };
+            let key = CanonicalTarget::of(&choice.target);
+            let entry_index = self
+                .entries
+                .binary_search_by(|entry| CanonicalTarget::of(&entry.target).cmp(&key))
+                .map_err(|_| FileResolutionError::IneligibleOverride { index })?;
+            if !seen.insert(entry_index) {
+                return Err(refused);
+            }
+            let entry = &mut self.entries[entry_index];
+            let winner = entry
+                .candidates
+                .iter()
+                .position(|candidate| {
+                    candidate.member == choice.member
+                        && candidate.mod_id == choice.mod_id
+                        && candidate.input.relative == choice.source
+                })
+                .ok_or(refused)?;
+            entry.winner = winner;
+            let source = &entry.candidates[winner].input;
+            if CanonicalTarget::of(source) == key {
+                entry.target = source.clone();
+            }
+        }
+        Ok(())
+    }
 }
 
 /// Canonical comparison identity: root role plus ASCII-lowercased components.
