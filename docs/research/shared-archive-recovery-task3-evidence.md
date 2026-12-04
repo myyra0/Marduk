@@ -157,7 +157,9 @@ one-scope refusal and the test passed at base.
 
 ## Final wave
 
-Base `5dfa4cce12df359f0d70a4871c73a6d0fea96b29`.
+Base `5dfa4cce12df359f0d70a4871c73a6d0fea96b29`; short-build fix
+`92f33166976e0a4e896d027cbd1e3f354186cb79`, parent
+`0cc7d2b05b6f9785eeef598bccba872ed682289e`.
 
 ```sh
 cargo test -p marduk-workspace --test archive_recovery_lifecycle
