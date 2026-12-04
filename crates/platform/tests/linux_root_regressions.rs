@@ -333,9 +333,25 @@ fn checked_leaf_reads_a_read_only_archive_without_requesting_write_access() {
     assert_eq!(checked_file_identity(&read_only).unwrap(), identity);
     assert_eq!(checked_file_len(&read_only).unwrap(), 16);
     assert_eq!(read_file_range(&mut read_only, 4, 4).unwrap(), b"4567");
-    assert!(
-        open_checked_leaf(&target, true).is_err(),
-        "read-only examination must not need write access, and a write attempt must fail"
+    if unsafe { libc::geteuid() } != 0 {
+        assert!(
+            open_checked_leaf(&target, true).is_err(),
+            "read-only examination must not need write access, and a write attempt must fail"
+        );
+    }
+
+    let missing =
+        resolve_existing_parent(&bound, &RelativePath::parse("missing.bin").unwrap()).unwrap();
+    assert_eq!(
+        open_checked_leaf(&missing, false).err(),
+        Some(RootError::MissingParent)
+    );
+    fs::create_dir(temp.path().join("Data/subdir")).unwrap();
+    let directory =
+        resolve_existing_parent(&bound, &RelativePath::parse("subdir").unwrap()).unwrap();
+    assert_eq!(
+        open_checked_leaf(&directory, false).err(),
+        Some(RootError::UnsupportedTarget(UnsupportedReason::ObjectKind))
     );
 
     fs::set_permissions(&blob, fs::Permissions::from_mode(0o644)).unwrap();

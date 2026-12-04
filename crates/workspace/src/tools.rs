@@ -615,7 +615,7 @@ impl Workspace {
                 .operation_deploy_op(pending)
                 .map_err(deploy_error)?
         {
-            restored += crate::re_engine::restore_binary_patches(
+            restored += crate::re_engine::restore_re_pak_patches(
                 &mut self.journal,
                 &binding,
                 BinaryPatchScope::Deploy,
@@ -624,7 +624,7 @@ impl Workspace {
         }
         if let Some(active) = state.active {
             let record = self.journal.generation(active).map_err(deploy_error)?;
-            restored += crate::re_engine::restore_binary_patches(
+            restored += crate::re_engine::restore_re_pak_patches(
                 &mut self.journal,
                 &binding,
                 BinaryPatchScope::Deploy,
@@ -637,7 +637,7 @@ impl Workspace {
             .unresolved_launches(selected.id)
             .map_err(deploy_error)?;
         for launch in unresolved {
-            restored += crate::re_engine::restore_binary_patches(
+            restored += crate::re_engine::restore_re_pak_patches(
                 &mut self.journal,
                 &binding,
                 BinaryPatchScope::Launch,
@@ -645,7 +645,7 @@ impl Workspace {
             )?;
         }
 
-        restored += crate::re_engine::restore_from_pak_manifest(&selected.locator)?;
+        restored += crate::re_engine::restore_from_pak_manifest(&binding)?;
         Ok(restored)
     }
 }

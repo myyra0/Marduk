@@ -912,7 +912,6 @@ pub(crate) fn apply_binary_patches(
         return Ok(());
     }
     validate_patch_batch(patches)?;
-    let manifest_path = pak_manifest_path(binding)?;
     let mut prepared: Vec<(File, Vec<BinaryPatchRecord>)> = Vec::new();
     let mut records = Vec::new();
     for (_, group) in group_patches(patches) {
@@ -951,30 +950,8 @@ pub(crate) fn apply_binary_patches(
         .record_binary_patches(scope, scope_id, &records)
         .map_err(deploy_error)?;
 
-    let mut manifest = read_manifest(&manifest_path)?;
-    for record in &records {
-        manifest
-            .paks
-            .entry(record.pak_rel.clone())
-            .or_default()
-            .entry(record.offset.to_string())
-            .or_insert_with(|| hex(&record.original));
-        if let Some(reviewed_len) = record.reviewed_len
-            && record.expected_sha256 != [0u8; 32]
-        {
-            manifest.builds.insert(
-                record.pak_rel.clone(),
-                PakBuildEvidence {
-                    reviewed_len,
-                    sha256: hex(&record.expected_sha256),
-                },
-            );
-        }
-    }
-    // The journal is the receipt. If the mirror or a write fails, the records
-    // stay so the next Recover can classify the observed bytes.
-    write_atomic_manifest(&manifest_path, &manifest)?;
-
+    // The journal is the receipt. If a write fails, the records stay so the
+    // next Recover can classify the observed bytes.
     for (mut file, file_records) in prepared {
         for record in &file_records {
             let current = marduk_platform::effects::read_file_range(
@@ -998,6 +975,67 @@ pub(crate) fn apply_binary_patches(
         }
     }
     Ok(())
+}
+
+/// Record RE Engine repair evidence after the generic checked apply.
+///
+/// The mirror format is engine-specific; the common apply seam above only owns
+/// the journal and the checked byte effect.
+pub(crate) fn apply_re_pak_patches(
+    journal: &mut OperationJournal,
+    binding: &InstallationBinding,
+    scope: BinaryPatchScope,
+    scope_id: u64,
+    patches: &[BinaryPatch],
+) -> Result<(), WireError> {
+    apply_binary_patches(journal, binding, scope, scope_id, patches)?;
+    if patches.is_empty() {
+        return Ok(());
+    }
+    let manifest_path = pak_manifest_path(binding)?;
+    let records = mirror_records_from_patches(patches)?;
+    let mut manifest = read_manifest(&manifest_path)?;
+    for record in &records {
+        manifest
+            .paks
+            .entry(record.pak_rel.clone())
+            .or_default()
+            .entry(record.offset.to_string())
+            .or_insert_with(|| hex(&record.original));
+        if let Some(reviewed_len) = record.reviewed_len
+            && record.expected_sha256 != [0u8; 32]
+        {
+            manifest.builds.insert(
+                record.pak_rel.clone(),
+                PakBuildEvidence {
+                    reviewed_len,
+                    sha256: hex(&record.expected_sha256),
+                },
+            );
+        }
+    }
+    write_atomic_manifest(&manifest_path, &manifest)
+}
+
+fn mirror_records_from_patches(
+    patches: &[BinaryPatch],
+) -> Result<Vec<BinaryPatchRecord>, WireError> {
+    let mut records = Vec::new();
+    for (_, group) in group_patches(patches) {
+        let reviewed_len = consistent_patch_proof(&group)?;
+        for patch in group {
+            records.push(BinaryPatchRecord {
+                pak_rel: patch.path.as_str().to_owned(),
+                expected_sha256: patch.expected_sha256,
+                offset: patch.offset,
+                original: patch.original.clone(),
+                replacement: patch.replacement.clone(),
+                reviewed_len: Some(reviewed_len),
+                file_identity: None,
+            });
+        }
+    }
+    Ok(records)
 }
 
 /// Apply the exact same patch byte-ranges to the private shadow root
@@ -1091,26 +1129,31 @@ fn read_prefix_for_records(
     }
 }
 
-fn normalize_records_in_prefix(
-    prefix: &mut [u8],
-    group: &[&BinaryPatchRecord],
-) -> (bool, bool) {
+/// Substitute the recorded originals for every recorded range to reconstruct
+/// the reviewed build candidate.
+///
+/// Returns `(needs_write, unrecognized)`. A range that is neither the original
+/// nor the replacement still contributes its recorded original to the candidate
+/// so a same-build damaged slot can be distinguished from a different build by
+/// the reviewed digest. The caller must retain the record when `unrecognized`
+/// is true, even if the reconstructed candidate matches.
+fn normalize_records_in_prefix(prefix: &mut [u8], group: &[&BinaryPatchRecord]) -> (bool, bool) {
     let mut needs_write = false;
-    let mut conflict = false;
+    let mut unrecognized = false;
     for record in group {
         let start = match usize::try_from(record.offset) {
             Ok(start) => start,
             Err(_) => {
-                conflict = true;
+                unrecognized = true;
                 continue;
             }
         };
         let Some(end) = start.checked_add(record.original.len()) else {
-            conflict = true;
+            unrecognized = true;
             continue;
         };
         let Some(range) = prefix.get_mut(start..end) else {
-            conflict = true;
+            unrecognized = true;
             continue;
         };
         match binary_patch::restore_bytes(range, &record.original, &record.replacement) {
@@ -1119,77 +1162,85 @@ fn normalize_records_in_prefix(
                 needs_write = true;
             }
             Ok(false) => {}
-            Err(_) => conflict = true,
+            Err(_) => {
+                // A different build also needs a complete candidate; the
+                // digest then decides whether the slot is damaged or updated.
+                range.copy_from_slice(&record.original);
+                unrecognized = true;
+            }
         }
     }
-    (needs_write, conflict)
+    (needs_write, unrecognized)
+}
+
+enum PakRestoreOutcome {
+    /// The archive is already original, or the recorded edits were applied.
+    Settled(usize),
+    /// The archive is absent, truncated, or a proven different build. The
+    /// journal route retires such records; the manifest route keeps the entry
+    /// for operator repair.
+    Unproven,
 }
 
 fn restore_one_pak(
     binding: &InstallationBinding,
     pak_rel: &str,
     group: &[&BinaryPatchRecord],
-) -> Result<usize, WireError> {
+) -> Result<PakRestoreOutcome, WireError> {
     let relative = RelativePath::parse(pak_rel).map_err(|_| WireError::new(Code::InvalidPath))?;
     let Some(target) = resolve_patch_target(binding, &relative)? else {
-        return Ok(0);
+        return Ok(PakRestoreOutcome::Unproven);
     };
     let Some((mut file, identity, file_len)) = open_patch_file(&target, false)? else {
-        return Ok(0);
+        return Ok(PakRestoreOutcome::Unproven);
     };
 
     let first = group.first().ok_or_else(conflict)?;
     let reviewed_len = first.reviewed_len;
-    if group
-        .iter()
-        .any(|record| record.reviewed_len != reviewed_len || record.expected_sha256 != first.expected_sha256)
-    {
+    if group.iter().any(|record| {
+        record.reviewed_len != reviewed_len || record.expected_sha256 != first.expected_sha256
+    }) {
         return Err(conflict());
-    }
-    if let Some(recorded) = group.iter().find_map(|record| record.file_identity.as_ref())
-        && recorded != &identity
-    {
-        // The path now names another object: a proven different build.
-        return Ok(0);
     }
 
     let Some(mut prefix) = read_prefix_for_records(&mut file, file_len, reviewed_len)? else {
-        return Ok(0);
+        return Ok(PakRestoreOutcome::Unproven);
     };
     let (needs_write, unrecognized) = normalize_records_in_prefix(&mut prefix, group);
     let build_known = first.expected_sha256 != [0u8; 32];
-    let build_matches =
-        !build_known || Sha256::digest(&prefix).as_slice() == first.expected_sha256;
+    let build_matches = !build_known || Sha256::digest(&prefix).as_slice() == first.expected_sha256;
     if !build_matches {
-        // A different archive build keeps its bytes and the records settle
+        // The reviewed prefix proves another build. Keep its bytes and settle
         // without writing old bytes into the new build.
-        return Ok(0);
+        return Ok(PakRestoreOutcome::Unproven);
     }
     if unrecognized {
+        // The build matches but a slot is neither old nor new. Preserve the
+        // originals instead of treating the damaged file as restored.
         return Err(conflict());
     }
     if !needs_write {
-        return Ok(0);
+        return Ok(PakRestoreOutcome::Settled(0));
     }
 
     let Some((mut writable, live_identity, live_len)) = open_patch_file(&target, true)? else {
         return Err(WireError::new(Code::Io));
     };
     if live_identity != identity {
+        // The read-only object and the writable object are not the same file.
         return Err(WireError::new(Code::TargetUnavailable));
     }
-    let Some(mut live_prefix) =
-        read_prefix_for_records(&mut writable, live_len, reviewed_len)?
+    let Some(mut live_prefix) = read_prefix_for_records(&mut writable, live_len, reviewed_len)?
     else {
-        return Ok(0);
+        return Err(conflict());
     };
-    let (_, live_conflict) = normalize_records_in_prefix(&mut live_prefix, group);
-    if live_conflict
+    let (_, live_unrecognized) = normalize_records_in_prefix(&mut live_prefix, group);
+    if live_unrecognized
         || (build_known && Sha256::digest(&live_prefix).as_slice() != first.expected_sha256)
     {
         // The file changed between the read-only pass and the writable open.
-        // Do not write; the next pass classifies from fresh bytes.
-        return Ok(0);
+        // Do not write; retain the recorded originals.
+        return Err(conflict());
     }
 
     let mut restored = 0usize;
@@ -1214,7 +1265,7 @@ fn restore_one_pak(
             Err(_) => return Err(conflict()),
         }
     }
-    Ok(restored)
+    Ok(PakRestoreOutcome::Settled(restored))
 }
 
 fn remove_manifest_entries(
@@ -1237,9 +1288,11 @@ fn remove_manifest_entries(
     write_atomic_manifest(manifest_path, &manifest)
 }
 
-/// Restore all journaled binary patches for `(scope, scope_id)`, clean matching
-/// entries from `.mm_pak_restore.json`, and clear the SQLite records only after
-/// every recorded file settled.
+/// Restore and retire the journaled byte edits for one scope.
+///
+/// This is the format-independent seam: it uses only the checked GameRoot
+/// handles and the recorded proof, and it never reads or writes an engine
+/// repair record. The engine adapter cleans its own mirror after this returns.
 pub(crate) fn restore_binary_patches(
     journal: &mut OperationJournal,
     binding: &InstallationBinding,
@@ -1252,7 +1305,6 @@ pub(crate) fn restore_binary_patches(
     if records.is_empty() {
         return Ok(0);
     }
-    let manifest_path = pak_manifest_path(binding)?;
     let mut grouped: BTreeMap<&str, Vec<&BinaryPatchRecord>> = BTreeMap::new();
     for record in &records {
         grouped
@@ -1265,7 +1317,8 @@ pub(crate) fn restore_binary_patches(
     let mut failure = None;
     for (pak_rel, group) in grouped {
         match restore_one_pak(binding, pak_rel, &group) {
-            Ok(count) => restored += count,
+            Ok(PakRestoreOutcome::Settled(count)) => restored += count,
+            Ok(PakRestoreOutcome::Unproven) => {}
             Err(error) => {
                 if failure.is_none() {
                     failure = Some(error);
@@ -1278,10 +1331,29 @@ pub(crate) fn restore_binary_patches(
         return Err(error);
     }
 
-    remove_manifest_entries(&manifest_path, &records)?;
     journal
         .clear_binary_patches(scope, scope_id)
         .map_err(deploy_error)?;
+    Ok(restored)
+}
+
+/// RE Engine wrapper: settle the journal and then remove the engine's repair
+/// mirror. The mirror format is not part of the shared effect seam.
+pub(crate) fn restore_re_pak_patches(
+    journal: &mut OperationJournal,
+    binding: &InstallationBinding,
+    scope: BinaryPatchScope,
+    scope_id: u64,
+) -> Result<usize, WireError> {
+    let records = journal
+        .binary_patches_for(scope, scope_id)
+        .map_err(deploy_error)?;
+    if records.is_empty() {
+        return Ok(0);
+    }
+    let restored = restore_binary_patches(journal, binding, scope, scope_id)?;
+    let manifest_path = pak_manifest_path(binding)?;
+    remove_manifest_entries(&manifest_path, &records)?;
     Ok(restored)
 }
 
@@ -1312,14 +1384,15 @@ fn decode_sha256_hex(text: &str) -> Result<[u8; 32], WireError> {
     Ok(out)
 }
 
-/// Restore any stranded PAK entries recorded in `<game_root>/.mm_pak_restore.json`.
+/// Repair entries in the engine's `<game_root>/.mm_pak_restore.json` record.
 ///
-/// Continues across all PAKs/entries so one missing or updated PAK does not
-/// block healing remaining slots; unhealed entries stay in the manifest while
-/// healed/clean entries are removed. A manifest written with build evidence is
-/// verified before any bytes are written.
-pub(crate) fn restore_from_pak_manifest(game_root: &Path) -> Result<usize, WireError> {
-    let manifest_path = game_root.join(PAK_MANIFEST_FILE);
+/// Entries absent from a verified parent, entries whose reviewed build cannot
+/// be proven, and entries whose recorded slots are not old/new bytes stay in
+/// the record. Healed or already-clean entries are removed. The operation uses
+/// the same checked GameRoot handle and bounded-prefix proof as the journal
+/// route; a read-only already-original archive is settled without write access.
+pub(crate) fn restore_from_pak_manifest(binding: &InstallationBinding) -> Result<usize, WireError> {
+    let manifest_path = pak_manifest_path(binding)?;
     if !manifest_path.exists() {
         return Ok(0);
     }
@@ -1362,59 +1435,14 @@ pub(crate) fn restore_from_pak_manifest(game_root: &Path) -> Result<usize, WireE
     let mut restored = 0usize;
     let mut resolved: Vec<BinaryPatchRecord> = Vec::new();
     for (pak_rel, group) in grouped {
-        let Ok(path) = super::join_relative(game_root, pak_rel) else {
-            continue;
-        };
-        let Ok(meta) = fs::symlink_metadata(&path) else {
-            continue;
-        };
-        if !meta.file_type().is_file() {
-            continue;
-        }
-        let Ok(mut file) = OpenOptions::new().read(true).write(true).open(&path) else {
-            continue;
-        };
-        let first = group[0];
-        let prefix = read_prefix_for_records(&mut file, meta.len(), first.reviewed_len);
-        let Ok(Some(mut prefix)) = prefix else {
-            // A read failure keeps the entry so a later pass can retry.
-            continue;
-        };
-        let (_, unrecognized) = normalize_records_in_prefix(&mut prefix, &group);
-        if unrecognized {
-            continue;
-        }
-        if first.expected_sha256 != [0u8; 32]
-            && Sha256::digest(&prefix).as_slice() != first.expected_sha256
-        {
-            // A different build keeps its bytes and its manifest entry.
-            continue;
-        }
-        for record in group {
-            let current = marduk_platform::effects::read_file_range(
-                &mut file,
-                record.offset,
-                record.original.len(),
-            );
-            let Ok(current) = current else {
-                continue;
-            };
-            match binary_patch::restore_bytes(&current, &record.original, &record.replacement) {
-                Ok(true) => {
-                    if marduk_platform::effects::write_file_range_sync(
-                        &mut file,
-                        record.offset,
-                        &record.original,
-                    )
-                    .is_ok()
-                    {
-                        restored += 1;
-                        resolved.push(record.clone());
-                    }
-                }
-                Ok(false) => resolved.push(record.clone()),
-                Err(_) => {}
+        match restore_one_pak(binding, pak_rel, &group) {
+            Ok(PakRestoreOutcome::Settled(count)) => {
+                restored += count;
+                resolved.extend(group.iter().map(|record| (*record).clone()));
             }
+            // Missing, truncated or different-build entries stay for repair.
+            Ok(PakRestoreOutcome::Unproven) => {}
+            Err(_) => {}
         }
     }
     remove_manifest_entries(&manifest_path, &resolved)?;
@@ -1518,7 +1546,10 @@ mod tests {
         let app = temp.path().join("app");
         fs::create_dir(&app).unwrap();
         let game = temp.path().join("game");
-        let original = make_pak((0x1122_3344, 0x5566_7788));
+        let original = make_pak_with_hashes(&[
+            (0x1122_3344, 0x5566_7788),
+            (0x99AA_BBCC, 0xDDEE_FF00),
+        ]);
         fs::create_dir_all(&game).unwrap();
         let pak = game.join("re_chunk_000.pak");
         fs::write(&pak, &original).unwrap();
@@ -1532,7 +1563,10 @@ mod tests {
             )
             .unwrap();
 
-        let updated = make_pak((0x99AA_BBCC, 0xDDEE_FF00));
+        let updated = make_pak_with_hashes(&[
+            (0x0123_4567, 0x89AB_CDEF),
+            (0xFEDC_BA98, 0x7654_3210),
+        ]);
         fs::write(&pak, &updated).unwrap();
         let restored =
             restore_binary_patches(&mut journal, &binding, BinaryPatchScope::Deploy, 9).unwrap();
@@ -1612,5 +1646,245 @@ mod tests {
         assert_eq!(&updated[offset as usize..offset as usize + 8], &[0u8; 8]);
         assert_eq!(manifest[0].len, pak_bytes.len() as u64);
         assert!(manifest[0].mtime > 0);
+    }
+
+    fn make_pak_with_hashes(hashes: &[(u32, u32)]) -> Vec<u8> {
+        let mut out = Vec::new();
+        out.extend_from_slice(&PAK_MAGIC.to_le_bytes());
+        out.push(4);
+        out.push(0);
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&(hashes.len() as u32).to_le_bytes());
+        out.extend_from_slice(&0u32.to_le_bytes());
+        for &(hash_low, hash_high) in hashes {
+            let mut entry = vec![0u8; ENTRY_SIZE_V4];
+            entry[HASH_OFFSET_V4..HASH_OFFSET_V4 + 4]
+                .copy_from_slice(&hash_low.to_le_bytes());
+            entry[HASH_OFFSET_V4 + 4..HASH_OFFSET_V4 + 8]
+                .copy_from_slice(&hash_high.to_le_bytes());
+            out.extend_from_slice(&entry);
+        }
+        out
+    }
+
+    #[cfg(target_os = "linux")]
+    fn pak_identity(binding: &InstallationBinding, pak_rel: &str) -> RootIdentity {
+        let relative = RelativePath::parse(pak_rel).unwrap();
+        let target = marduk_platform::resolve_game_parent(binding, &relative).unwrap();
+        let file = marduk_platform::effects::open_checked_leaf(&target, false).unwrap();
+        marduk_platform::effects::checked_file_identity(&file).unwrap()
+    }
+
+    #[cfg(target_os = "linux")]
+    fn evidence_record(
+        pak: &[u8],
+        identity: RootIdentity,
+        pak_rel: &str,
+    ) -> BinaryPatchRecord {
+        let hash_start = PAK_HEADER_SIZE + HASH_OFFSET_V4;
+        BinaryPatchRecord {
+            pak_rel: pak_rel.to_owned(),
+            expected_sha256: Sha256::digest(pak).into(),
+            offset: hash_start as u64,
+            original: pak[hash_start..hash_start + 8].to_vec(),
+            replacement: vec![0u8; 8],
+            reviewed_len: Some(pak.len() as u64),
+            file_identity: Some(identity),
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn write_manifest(
+        game: &Path,
+        pak_rel: &str,
+        pak: &[u8],
+        offset: usize,
+        hash: &[u8],
+        with_build: bool,
+    ) {
+        let mut paks = serde_json::Map::new();
+        paks.insert(
+            pak_rel.to_owned(),
+            serde_json::json!({ offset.to_string(): hex(hash) }),
+        );
+        let mut manifest = serde_json::json!({ "paks": paks });
+        if with_build {
+            manifest["builds"] = serde_json::json!({
+                pak_rel: {
+                    "reviewed_len": pak.len(),
+                    "sha256": hex(&Sha256::digest(pak)),
+                }
+            });
+        }
+        fs::write(
+            game.join(PAK_MANIFEST_FILE),
+            serde_json::to_vec(&manifest).unwrap(),
+        )
+        .unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn reviewed_evidence_recognizes_a_partial_write_and_reconstructs_the_original() {
+        let temp = tempfile::tempdir().unwrap();
+        let app = temp.path().join("app");
+        fs::create_dir(&app).unwrap();
+        let game = temp.path().join("game");
+        let original = make_pak((0x1122_3344, 0x5566_7788));
+        fs::create_dir_all(&game).unwrap();
+        let pak = game.join("re_chunk_000.pak");
+        fs::write(&pak, &original).unwrap();
+        let binding = bind_test_game(&game);
+        let mut journal = OperationJournal::open(&app).unwrap();
+        journal
+            .record_binary_patches(
+                BinaryPatchScope::Deploy,
+                9,
+                &[evidence_record(
+                    &original,
+                    pak_identity(&binding, "re_chunk_000.pak"),
+                    "re_chunk_000.pak",
+                )],
+            )
+            .unwrap();
+
+        let hash_start = PAK_HEADER_SIZE + HASH_OFFSET_V4;
+        let mut partial = original.clone();
+        partial[hash_start..hash_start + 2].fill(0);
+        fs::write(&pak, &partial).unwrap();
+
+        let restored =
+            restore_binary_patches(&mut journal, &binding, BinaryPatchScope::Deploy, 9).unwrap();
+        assert_eq!(restored, 1);
+        assert_eq!(fs::read(&pak).unwrap(), original);
+        assert!(
+            journal
+                .binary_patches_for(BinaryPatchScope::Deploy, 9)
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn reviewed_evidence_retains_originals_for_an_unrecognized_changed_slot() {
+        let temp = tempfile::tempdir().unwrap();
+        let app = temp.path().join("app");
+        fs::create_dir(&app).unwrap();
+        let game = temp.path().join("game");
+        let original = make_pak((0x1122_3344, 0x5566_7788));
+        fs::create_dir_all(&game).unwrap();
+        let pak = game.join("re_chunk_000.pak");
+        fs::write(&pak, &original).unwrap();
+        let binding = bind_test_game(&game);
+        let mut journal = OperationJournal::open(&app).unwrap();
+        journal
+            .record_binary_patches(
+                BinaryPatchScope::Deploy,
+                9,
+                &[evidence_record(
+                    &original,
+                    pak_identity(&binding, "re_chunk_000.pak"),
+                    "re_chunk_000.pak",
+                )],
+            )
+            .unwrap();
+
+        let hash_start = PAK_HEADER_SIZE + HASH_OFFSET_V4;
+        let mut damaged = original.clone();
+        damaged[hash_start] = 0xAA;
+        damaged[hash_start + 1] = 0xBB;
+        fs::write(&pak, &damaged).unwrap();
+
+        assert_eq!(
+            restore_binary_patches(&mut journal, &binding, BinaryPatchScope::Deploy, 9),
+            Err(WireError::new(Code::RecoveryConflict))
+        );
+        assert_eq!(fs::read(&pak).unwrap(), damaged);
+        assert_eq!(
+            journal
+                .binary_patches_for(BinaryPatchScope::Deploy, 9)
+                .unwrap()
+                .len(),
+            1
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn reviewed_evidence_heals_a_same_content_new_identity_archive() {
+        let temp = tempfile::tempdir().unwrap();
+        let app = temp.path().join("app");
+        fs::create_dir(&app).unwrap();
+        let game = temp.path().join("game");
+        let original = make_pak((0x1122_3344, 0x5566_7788));
+        fs::create_dir_all(&game).unwrap();
+        let pak = game.join("re_chunk_000.pak");
+        fs::write(&pak, &original).unwrap();
+        let binding = bind_test_game(&game);
+        let old_identity = pak_identity(&binding, "re_chunk_000.pak");
+        let mut journal = OperationJournal::open(&app).unwrap();
+        journal
+            .record_binary_patches(
+                BinaryPatchScope::Deploy,
+                9,
+                &[evidence_record(&original, old_identity.clone(), "re_chunk_000.pak")],
+            )
+            .unwrap();
+
+        let mut patched = original.clone();
+        let hash_start = PAK_HEADER_SIZE + HASH_OFFSET_V4;
+        patched[hash_start..hash_start + 8].fill(0);
+        let replacement = game.join("replacement.tmp");
+        fs::write(&replacement, &patched).unwrap();
+        fs::remove_file(&pak).unwrap();
+        fs::rename(&replacement, &pak).unwrap();
+        assert_ne!(pak_identity(&binding, "re_chunk_000.pak"), old_identity);
+
+        let restored =
+            restore_binary_patches(&mut journal, &binding, BinaryPatchScope::Deploy, 9).unwrap();
+        assert_eq!(restored, 1);
+        assert_eq!(fs::read(&pak).unwrap(), original);
+        assert!(
+            journal
+                .binary_patches_for(BinaryPatchScope::Deploy, 9)
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn manifest_build_evidence_heals_a_matching_build_and_keeps_a_different_one() {
+        let temp = tempfile::tempdir().unwrap();
+        let game = temp.path().join("game");
+        let original = make_pak((0x1122_3344, 0x5566_7788));
+        fs::create_dir_all(&game).unwrap();
+        let pak = game.join("re_chunk_000.pak");
+        let binding = bind_test_game(&game);
+        let hash_start = PAK_HEADER_SIZE + HASH_OFFSET_V4;
+        let hash = &original[hash_start..hash_start + 8];
+
+        let mut patched = original.clone();
+        patched[hash_start..hash_start + 8].fill(0);
+        fs::write(&pak, &patched).unwrap();
+        write_manifest(&game, "re_chunk_000.pak", &original, hash_start, hash, true);
+        assert_eq!(restore_from_pak_manifest(&binding).unwrap(), 1);
+        assert_eq!(fs::read(&pak).unwrap(), original);
+        assert!(!game.join(PAK_MANIFEST_FILE).exists());
+
+        let changed = make_pak_with_hashes(&[(1, 2), (3, 4)]);
+        fs::write(&pak, &changed).unwrap();
+        write_manifest(&game, "re_chunk_000.pak", &original, hash_start, hash, true);
+        assert_eq!(restore_from_pak_manifest(&binding).unwrap(), 0);
+        assert_eq!(fs::read(&pak).unwrap(), changed);
+        let mirror: serde_json::Value =
+            serde_json::from_slice(&fs::read(game.join(PAK_MANIFEST_FILE)).unwrap()).unwrap();
+        assert!(
+            mirror["paks"]["re_chunk_000.pak"]
+                [hash_start.to_string()]
+                .is_string(),
+            "an unproven build keeps its repair entry: {mirror}"
+        );
     }
 }

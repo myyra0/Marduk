@@ -606,7 +606,7 @@ impl Workspace {
                 return Err(view_error(error));
             }
         };
-        if let Err(error) = crate::re_engine::apply_binary_patches(
+        if let Err(error) = crate::re_engine::apply_re_pak_patches(
             &mut self.journal,
             &installation_binding,
             BinaryPatchScope::Launch,
@@ -624,7 +624,7 @@ impl Workspace {
             &binary_patches,
             &mut stored,
         ) {
-            let _ = crate::re_engine::restore_binary_patches(
+            let _ = crate::re_engine::restore_re_pak_patches(
                 &mut self.journal,
                 &installation_binding,
                 BinaryPatchScope::Launch,
@@ -648,7 +648,7 @@ impl Workspace {
             Err(error) => {
                 // The route refused before the child existed: the record is
                 // terminal and is never replayed as a plain launch.
-                let _ = crate::re_engine::restore_binary_patches(
+                let _ = crate::re_engine::restore_re_pak_patches(
                     &mut self.journal,
                     &installation_binding,
                     BinaryPatchScope::Launch,
@@ -762,7 +762,7 @@ impl Workspace {
             // never spawned.
             SpawnState::Failed | SpawnState::Previewed => {
                 let installation_binding = self.recorded_installation_binding(&record)?;
-                crate::re_engine::restore_binary_patches(
+                crate::re_engine::restore_re_pak_patches(
                     &mut self.journal,
                     &installation_binding,
                     BinaryPatchScope::Launch,
@@ -820,7 +820,7 @@ impl Workspace {
                     }
                 }
                 let installation_binding = self.recorded_installation_binding(&record)?;
-                crate::re_engine::restore_binary_patches(
+                crate::re_engine::restore_re_pak_patches(
                     &mut self.journal,
                     &installation_binding,
                     BinaryPatchScope::Launch,
@@ -904,7 +904,7 @@ impl Workspace {
             if record.spawn_state == SpawnState::Spawning {
                 self.views.mark_uncertain(record.id).map_err(deploy_error)?;
                 if let Ok(binding) = self.recorded_installation_binding(record) {
-                    let _ = crate::re_engine::restore_binary_patches(
+                    let _ = crate::re_engine::restore_re_pak_patches(
                         &mut self.journal,
                         &binding,
                         BinaryPatchScope::Launch,
@@ -915,7 +915,7 @@ impl Workspace {
             }
             if record.spawn_state == SpawnState::Failed {
                 if let Ok(binding) = self.recorded_installation_binding(record) {
-                    let _ = crate::re_engine::restore_binary_patches(
+                    let _ = crate::re_engine::restore_re_pak_patches(
                         &mut self.journal,
                         &binding,
                         BinaryPatchScope::Launch,
@@ -961,7 +961,7 @@ impl Workspace {
             .map_err(deploy_error)?;
         if participants == Participants::Empty {
             if let Ok(binding) = self.recorded_installation_binding(record) {
-                let _ = crate::re_engine::restore_binary_patches(
+                let _ = crate::re_engine::restore_re_pak_patches(
                     &mut self.journal,
                     &binding,
                     BinaryPatchScope::Launch,

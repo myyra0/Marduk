@@ -596,7 +596,7 @@ fn clean_slot_never_latches() {
 }
 
 #[test]
-fn binary_patch_recording_refuses_a_second_intent_for_the_same_range() {
+fn binary_patch_recording_keeps_evidence_and_refuses_a_second_intent() {
     use marduk_storage::operation_journal::{BinaryPatchRecord, BinaryPatchScope};
 
     let dir = TempDir::new().unwrap();
@@ -617,16 +617,38 @@ fn binary_patch_recording_refuses_a_second_intent_for_the_same_range() {
     journal
         .record_binary_patches(BinaryPatchScope::Deploy, 7, std::slice::from_ref(&first))
         .unwrap();
+    let rows = journal
+        .binary_patches_for(BinaryPatchScope::Deploy, 7)
+        .unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].reviewed_len, Some(64));
+    assert_eq!(rows[0].file_identity, Some(root(9)));
 
-    let mut changed = first;
-    changed.original = vec![9; 8];
-    assert_eq!(
-        journal.record_binary_patches(BinaryPatchScope::Deploy, 7, &[changed]),
-        Err(DeployError::RecoveryConflict)
-    );
+    let mut changed_original = first.clone();
+    changed_original.original = vec![9; 8];
+    let mut changed_replacement = first.clone();
+    changed_replacement.replacement = vec![1; 8];
+    let mut changed_len = first.clone();
+    changed_len.reviewed_len = Some(65);
+    let mut changed_identity = first.clone();
+    changed_identity.file_identity = Some(root(10));
+    for changed in [
+        changed_original,
+        changed_replacement,
+        changed_len,
+        changed_identity,
+    ] {
+        assert_eq!(
+            journal.record_binary_patches(BinaryPatchScope::Deploy, 7, &[changed]),
+            Err(DeployError::RecoveryConflict)
+        );
+    }
     let rows = journal
         .binary_patches_for(BinaryPatchScope::Deploy, 7)
         .unwrap();
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].original, vec![1, 2, 3, 4, 5, 6, 7, 8]);
+    assert_eq!(rows[0].replacement, vec![0; 8]);
+    assert_eq!(rows[0].reviewed_len, Some(64));
+    assert_eq!(rows[0].file_identity, Some(root(9)));
 }

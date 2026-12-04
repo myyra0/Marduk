@@ -857,7 +857,7 @@ impl Workspace {
         self.clear_marker_if_idle(binding, selected)?;
         let status = committed.map_err(deploy_error)?;
         if status.phase == Phase::Completed {
-            crate::re_engine::apply_binary_patches(
+            crate::re_engine::apply_re_pak_patches(
                 &mut self.journal,
                 &binding,
                 BinaryPatchScope::Deploy,
@@ -960,7 +960,7 @@ impl Workspace {
             .journal
             .operation_profile(record.deploy)
             .map_err(deploy_error)?;
-        crate::re_engine::restore_binary_patches(
+        crate::re_engine::restore_re_pak_patches(
             &mut self.journal,
             &binding,
             BinaryPatchScope::Deploy,
@@ -1292,7 +1292,7 @@ impl Workspace {
         if let Some(deploy) = deploy_op
             && deploy != pending
         {
-            crate::re_engine::restore_binary_patches(
+            crate::re_engine::restore_re_pak_patches(
                 &mut self.journal,
                 &binding,
                 BinaryPatchScope::Deploy,
@@ -1319,7 +1319,7 @@ impl Workspace {
                     .map_err(deploy_error)?;
                 if post_state.pending.is_none() && post_state.active.is_none() {
                     if let Some(deploy) = deploy_op {
-                        let _ = crate::re_engine::restore_binary_patches(
+                        let _ = crate::re_engine::restore_re_pak_patches(
                             &mut self.journal,
                             &binding,
                             BinaryPatchScope::Deploy,
