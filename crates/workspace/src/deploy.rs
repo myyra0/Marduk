@@ -1032,7 +1032,6 @@ impl Workspace {
             .game(&selected.game_key)?
             .tools()
             .contains(&ToolKind::RePakRestore);
-        crate::re_engine::restore_previous_file_writes(&mut self.journal, &binding, record.deploy)?;
         let mut port = self.native_effects(
             &selected,
             Some(&binding),
@@ -1357,19 +1356,10 @@ impl Workspace {
         } else {
             None
         };
-        let deploy_op = self
-            .journal
-            .operation_deploy_op(pending)
-            .map_err(deploy_error)?;
         let profile = self
             .journal
             .operation_profile(pending)
             .map_err(deploy_error)?;
-        if let Some(deploy) = deploy_op
-            && deploy != pending
-        {
-            crate::re_engine::restore_previous_file_writes(&mut self.journal, &binding, deploy)?;
-        }
         let re_pak = self
             .game(&selected.game_key)?
             .tools()

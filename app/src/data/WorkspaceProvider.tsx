@@ -23,9 +23,14 @@ export type Toast = {
 
 type WorkspaceContextValue = {
   data: WorkspaceData | null;
+  loadError: string | null;
   api: WorkspaceApi;
   busy: boolean;
-  mutate: (action: () => Promise<WorkspaceData>) => Promise<WorkspaceData | null>;
+  setSettingsPreview: (settings: Settings | null) => void;
+  mutate: (
+    action: () => Promise<WorkspaceData>,
+    onError?: (message: string) => void,
+  ) => Promise<WorkspaceData | null>;
   openFolder: (target: OpenFolderTarget, label: string) => Promise<void>;
   toasts: Toast[];
   toast: (message: string, tone?: Tone) => void;
@@ -33,15 +38,6 @@ type WorkspaceContextValue = {
 };
 
 const WorkspaceContext = createContext<WorkspaceContextValue | null>(null);
-
-function applySettings(settings: Settings) {
-  const root = document.documentElement;
-  root.dataset.theme = settings.theme;
-  root.dataset.accent = settings.accent;
-  root.dataset.density = settings.density;
-}
-
-export { applySettings };
 
 export function WorkspaceProvider({
   api,
@@ -51,6 +47,8 @@ export function WorkspaceProvider({
   children: ReactNode;
 }) {
   const [data, setData] = useState<WorkspaceData | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [settingsPreview, setSettingsPreview] = useState<Settings | null>(null);
   const [busy, setBusy] = useState(false);
   const [toasts, setToasts] = useState<Toast[]>([]);
   const nextToast = useRef(1);
@@ -58,24 +56,17 @@ export function WorkspaceProvider({
 
   useEffect(() => {
     let live = true;
+    setLoadError(null);
     api
       .load()
       .then((loaded) => {
         if (live) {
           setData(loaded);
-          applySettings(loaded.settings);
         }
       })
       .catch((error: unknown) => {
         if (live) {
-          setToasts((current) => [
-            ...current,
-            {
-              id: nextToast.current++,
-              message: error instanceof Error ? error.message : 'Workspace could not be loaded.',
-              tone: 'error',
-            },
-          ]);
+          setLoadError(error instanceof Error ? error.message : 'Workspace could not be loaded.');
         }
       });
     return () => {
@@ -83,11 +74,16 @@ export function WorkspaceProvider({
     };
   }, [api]);
 
+  const appearance = settingsPreview ?? data?.settings;
   useEffect(() => {
-    if (data !== null) {
-      applySettings(data.settings);
+    if (appearance !== undefined) {
+      const root = document.documentElement;
+      root.dataset.theme = appearance.theme;
+      root.dataset.accent = appearance.accent;
+      root.dataset.density = appearance.density;
+      root.style.zoom = `${appearance.interfaceScale}%`;
     }
-  }, [data?.settings]);
+  }, [appearance]);
 
   useEffect(
     () => () => {
@@ -112,14 +108,19 @@ export function WorkspaceProvider({
   );
 
   const mutate = useCallback(
-    async (action: () => Promise<WorkspaceData>) => {
+    async (action: () => Promise<WorkspaceData>, onError?: (message: string) => void) => {
       setBusy(true);
       try {
         const next = await action();
         setData(next);
         return next;
       } catch (error) {
-        toast(error instanceof Error ? error.message : 'The action failed.', 'error');
+        const message = error instanceof Error ? error.message : 'The action failed.';
+        if (onError === undefined) {
+          toast(message, 'error');
+        } else {
+          onError(message);
+        }
         return null;
       } finally {
         setBusy(false);
@@ -144,8 +145,8 @@ export function WorkspaceProvider({
   );
 
   const value = useMemo(
-    () => ({ data, api, busy, mutate, openFolder, toasts, toast, dismissToast }),
-    [data, api, busy, mutate, openFolder, toasts, toast, dismissToast],
+    () => ({ data, loadError, api, busy, setSettingsPreview, mutate, openFolder, toasts, toast, dismissToast }),
+    [data, loadError, api, busy, mutate, openFolder, toasts, toast, dismissToast],
   );
 
   return <WorkspaceContext.Provider value={value}>{children}</WorkspaceContext.Provider>;

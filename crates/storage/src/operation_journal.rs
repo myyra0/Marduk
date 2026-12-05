@@ -191,15 +191,6 @@ impl BinaryPatchScope {
     }
 }
 
-/// One behaviour-generated `Data`/`GameRoot` file write persisted for restore.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct DeployedFileWriteRecord {
-    pub role: RootRole,
-    pub path: String,
-    pub original_bytes: Option<Vec<u8>>,
-    pub written_sha256: [u8; 32],
-}
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BinaryPatchRecord {
     pub pak_rel: String,
@@ -1849,57 +1840,6 @@ impl OperationJournal {
             .map_err(|_| DeployError::Io)?;
         read.commit().map_err(|_| DeployError::Io)?;
         Ok(found)
-    }
-
-    /// Read all recorded deployed file writes for a deploy operation in insertion order.
-    pub fn deployed_file_writes_for(
-        &mut self,
-        op: OperationId,
-    ) -> Result<Vec<DeployedFileWriteRecord>, DeployError> {
-        let read = self.connection.transaction().map_err(|_| DeployError::Io)?;
-        let mut statement = read
-            .prepare(
-                "SELECT role, path, original_bytes, written_sha256 \
-                 FROM deployed_file_writes WHERE operation_id = ?1 ORDER BY id",
-            )
-            .map_err(|_| DeployError::Io)?;
-        let rows = statement
-            .query_map([sql_id(op.get())?], |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    row.get::<_, String>(1)?,
-                    row.get::<_, Option<Vec<u8>>>(2)?,
-                    row.get::<_, Vec<u8>>(3)?,
-                ))
-            })
-            .map_err(|_| DeployError::Io)?;
-        let mut writes = Vec::new();
-        for row in rows {
-            let (role, path, original_bytes, written_sha) = row.map_err(|_| DeployError::Io)?;
-            let role = RootRole::from_token(&role).ok_or(DeployError::Io)?;
-            writes.push(DeployedFileWriteRecord {
-                role,
-                path,
-                original_bytes,
-                written_sha256: sha(&written_sha)?,
-            });
-        }
-        drop(statement);
-        read.commit().map_err(|_| DeployError::Io)?;
-        Ok(writes)
-    }
-
-    /// Delete all recorded deployed file writes for a deploy operation once restored.
-    pub fn clear_deployed_file_writes(&mut self, op: OperationId) -> Result<(), DeployError> {
-        let _guard = self.lock()?;
-        let transaction = self.immediate()?;
-        transaction
-            .execute(
-                "DELETE FROM deployed_file_writes WHERE operation_id = ?1",
-                [sql_id(op.get())?],
-            )
-            .map_err(|_| DeployError::Io)?;
-        transaction.commit().map_err(|_| DeployError::Io)
     }
 
     /// The deploy operation that produced an operation's plan (the operation

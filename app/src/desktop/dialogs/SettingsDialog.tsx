@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 
-import { applySettings, useWorkspace } from '../../data/WorkspaceProvider';
+import { useWorkspace } from '../../data/WorkspaceProvider';
+import { ACCENTS, INTERFACE_SCALE } from '../../data/desktopPreferences';
 import {
   gameCapability,
   type Settings,
@@ -94,9 +95,10 @@ export function SettingsDialog({
   onSetup: () => void;
   onReconfigure: (installationId: string) => void;
 }) {
-  const { api, mutate, toast } = useWorkspace();
+  const { api, busy, mutate, setSettingsPreview, toast } = useWorkspace();
   const [section, setSection] = useState<SettingsSection>(initialSection);
   const [draft, setDraft] = useState<Settings>(data.settings);
+  const [saveError, setSaveError] = useState<string | null>(null);
   const [snapshot, setSnapshot] = useState<SupportSnapshot | null>(null);
   const [exportReview, setExportReview] = useState<SupportExportPreview | null>(null);
   const [exportHistory, setExportHistory] = useState<SupportExportHistoryEntry[] | null>(null);
@@ -200,32 +202,37 @@ export function SettingsDialog({
     }
   }
 
-  useEffect(() => {
-    applySettings(draft);
-    document.documentElement.style.zoom = `${draft.interfaceScale}%`;
-  }, [draft]);
+  useEffect(() => () => setSettingsPreview(null), [setSettingsPreview]);
 
   function update<K extends keyof Settings>(key: K, value: Settings[K]) {
-    setDraft((current) => ({ ...current, [key]: value }));
-  }
-
-  function close() {
-    // A binding review owns the dialog until it is applied or cancelled, so
-    // Escape cannot dismiss the Settings sheet mid-write. The busy check is
-    // direct because switching sections clears the review while Apply settles.
-    if (bindReview !== null || bindBusy) {
+    if (busy) {
       return;
     }
-    void mutate(() => api.saveSettings(draft));
-    onClose();
+    const next = { ...draft, [key]: value };
+    setDraft(next);
+    setSettingsPreview(next);
   }
 
-  function saveThen(action: () => void) {
-    void mutate(() => api.saveSettings(draft)).then((next) => {
-      if (next !== null) {
-        action();
-      }
-    });
+  // The binding review can be cancelled in its own section, but the sheet
+  // cannot be dismissed while the reviewed binding or a save is in flight.
+  const settingsBlocked = busy || bindReview !== null || bindBusy;
+
+  function close() {
+    if (!settingsBlocked) {
+      onClose();
+    }
+  }
+
+  async function save() {
+    if (settingsBlocked || draft === data.settings) {
+      return;
+    }
+    setSaveError(null);
+    const next = await mutate(() => api.saveSettings(draft), setSaveError);
+    setSettingsPreview(null);
+    if (next !== null) {
+      onClose();
+    }
   }
 
   function unavailable(domain: string) {
@@ -445,8 +452,23 @@ export function SettingsDialog({
       wide
       label="Settings"
       closeText="Close"
-      closeDisabled={bindBusy}
-      footer={undefined}
+      closeDisabled={settingsBlocked}
+      footer={
+        <>
+          {saveError !== null && <p className="caption grow" role="alert">{saveError}</p>}
+          <button type="button" className="btn" disabled={settingsBlocked} onClick={close}>
+            Discard changes
+          </button>
+          <button
+            type="button"
+            className="btn btn--primary"
+            disabled={settingsBlocked || draft === data.settings}
+            onClick={() => void save()}
+          >
+            Save settings
+          </button>
+        </>
+      }
     >
       <div className="settings-modal">
         <div className="tabs tabs--settings" role="tablist" aria-label="Settings sections">
@@ -505,6 +527,21 @@ export function SettingsDialog({
 
               <Fieldset legend="User interface">
                 <div className="settings-row">
+                  <label className="settings-row__label" htmlFor="accent">Accent color</label>
+                  <select
+                    id="accent"
+                    className="select"
+                    value={draft.accent}
+                    onChange={(event) => update('accent', event.target.value as Settings['accent'])}
+                  >
+                    {ACCENTS.map((accent) => (
+                      <option key={accent} value={accent}>
+                        {accent === 'amber' ? 'Theme default' : accent[0].toUpperCase() + accent.slice(1)}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div className="settings-row">
                   <label className="settings-row__label" htmlFor="density">
                     Density
                   </label>
@@ -527,15 +564,17 @@ export function SettingsDialog({
                       type="button"
                       className="btn btn--icon btn--ghost"
                       aria-label="Decrease interface scale"
-                      onClick={() => update('interfaceScale', Math.max(80, draft.interfaceScale - 5))}
+                      onClick={() => update('interfaceScale', Math.max(
+                        INTERFACE_SCALE.min, draft.interfaceScale - INTERFACE_SCALE.step,
+                      ))}
                     >
                       −
                     </button>
                     <input
                       type="range"
-                      min={80}
-                      max={120}
-                      step={5}
+                      min={INTERFACE_SCALE.min}
+                      max={INTERFACE_SCALE.max}
+                      step={INTERFACE_SCALE.step}
                       value={draft.interfaceScale}
                       aria-label="Interface scale"
                       onChange={(event) => update('interfaceScale', Number(event.target.value))}
@@ -544,7 +583,9 @@ export function SettingsDialog({
                       type="button"
                       className="btn btn--icon btn--ghost"
                       aria-label="Increase interface scale"
-                      onClick={() => update('interfaceScale', Math.min(120, draft.interfaceScale + 5))}
+                      onClick={() => update('interfaceScale', Math.min(
+                        INTERFACE_SCALE.max, draft.interfaceScale + INTERFACE_SCALE.step,
+                      ))}
                     >
                       +
                     </button>
@@ -586,11 +627,6 @@ export function SettingsDialog({
                   checked={draft.deploySettingsFiles}
                   onChange={(checked) => update('deploySettingsFiles', checked)}
                 />
-                <Check
-                  label="Warn about missing masters before deploy"
-                  checked={draft.warnMissingMasters}
-                  onChange={(checked) => update('warnMissingMasters', checked)}
-                />
               </Fieldset>
 
               <Fieldset legend="Method">
@@ -606,33 +642,10 @@ export function SettingsDialog({
 
               <Fieldset legend="Restore">
                 <Check
-                  label="Restore settings files into the profile"
-                  checked={draft.restoreSettingsFiles}
-                  onChange={(checked) => update('restoreSettingsFiles', checked)}
-                />
-                <Check
                   label="Confirm before restoring"
                   checked={draft.confirmRestore}
                   onChange={(checked) => update('confirmRestore', checked)}
                 />
-                <div className="settings-row">
-                  <label className="settings-row__label" htmlFor="retain">
-                    Keep retained originals
-                  </label>
-                  <select
-                    id="retain"
-                    className="select"
-                    value={draft.retainOriginals}
-                    onChange={(event) =>
-                      update('retainOriginals', event.target.value as Settings['retainOriginals'])
-                    }
-                  >
-                    <option value="7">7 days</option>
-                    <option value="30">30 days</option>
-                    <option value="90">90 days</option>
-                    <option value="forever">Forever</option>
-                  </select>
-                </div>
               </Fieldset>
             </>
           )}
@@ -894,8 +907,8 @@ export function SettingsDialog({
                     <button
                       type="button"
                       className="btn btn--sm"
-                      disabled={bindBusy}
-                      onClick={() => saveThen(() => onReconfigure(listed.id))}
+                      disabled={settingsBlocked}
+                      onClick={() => onReconfigure(listed.id)}
                     >
                       Change location
                     </button>
@@ -950,8 +963,8 @@ export function SettingsDialog({
                 <button
                   type="button"
                   className="btn"
-                  disabled={bindBusy}
-                  onClick={() => saveThen(onSetup)}
+                  disabled={settingsBlocked}
+                  onClick={onSetup}
                 >
                   Set up another game
                 </button>

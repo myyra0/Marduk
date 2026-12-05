@@ -78,7 +78,7 @@ export function DesktopApp({ api }: { api: WorkspaceApi }) {
 }
 
 function DesktopShell() {
-  const { data, api, mutate, toast, toasts, dismissToast } = useWorkspace();
+  const { data, loadError, api, mutate, toast, toasts, dismissToast } = useWorkspace();
   const [view, setView] = useState<View>('workspace');
   const [tab, setTab] = useState<DetailTab>('conflicts');
   const [dialog, setDialog] = useState<DialogKind>('none');
@@ -184,13 +184,6 @@ function DesktopShell() {
       available.find((row) => row.wins.length > 0 || row.loses.length > 0) ??
       available[0];
     setSelectedIds(first === undefined ? [] : [first.mod.id]);
-  }, [data]);
-
-  useEffect(() => {
-    if (data === null) {
-      return;
-    }
-    document.documentElement.style.zoom = `${data.settings.interfaceScale}%`;
   }, [data]);
 
   // A profile or installation change invalidates every pending launch review.
@@ -521,7 +514,11 @@ function DesktopShell() {
     return (
       <div className="loading">
         <span className="brand-mark">M</span>
-        <p className="caption">Loading workspace…</p>
+        {loadError === null ? (
+          <p className="caption">Loading workspace…</p>
+        ) : (
+          <p className="callout" role="alert">{loadError}</p>
+        )}
       </div>
     );
   }

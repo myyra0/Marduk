@@ -10,6 +10,7 @@
  */
 
 import { describeBlocker } from '../format';
+import { DEFAULT_SETTINGS } from './desktopPreferences';
 import {
   isTransportFault,
   type ProgressFaultHandler,
@@ -42,7 +43,6 @@ import type {
   PendingRecovery,
   Profile,
   ProfileEntry,
-  Settings,
   WorkspaceData,
 } from './model';
 
@@ -122,32 +122,6 @@ export interface TransportSession {
   launchCleanup(launchId: Id): Promise<SessionResult<LaunchRecord>>;
   launchDiscard(launchId: Id): Promise<SessionResult<LaunchDiscard>>;
 }
-
-export const DEFAULT_SETTINGS: Settings = {
-  theme: 'dark',
-  accent: 'amber',
-  density: 'comfortable',
-  interfaceScale: 100,
-  showPlay: true,
-  showDeploymentState: true,
-  compactButtons: false,
-  showStatusBar: true,
-  deploySettingsFiles: false,
-  warnMissingMasters: true,
-  restoreSettingsFiles: false,
-  confirmRestore: true,
-  retainOriginals: '7',
-  clearArchiveAfterInstall: false,
-  importNewModsDisabled: false,
-  defaultInstallName: 'mod-name',
-  maxConcurrentDownloads: 4,
-  speedLimit: 'unlimited',
-  nexusServer: 'automatic',
-  useNxm: false,
-  maxExtractions: 2,
-  cpuThreads: 'half',
-  lowPriorityExtractions: false,
-};
 
 function libraryFrom(status: WorkspaceStatus): ModDefinition[] {
   return (status.profile?.members ?? []).map((member) => ({

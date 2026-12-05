@@ -1,6 +1,6 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { createDemoApi } from '../data/demoApi';
 import { createTransportApi } from '../data/transportApi';
@@ -30,6 +30,8 @@ import type {
   ProfileView,
 } from '../transport/wire';
 import { DesktopApp } from './DesktopApp';
+
+afterEach(() => window.localStorage.removeItem('marduk.desktop.preferences'));
 
 async function renderWorkspace() {
   render(<DesktopApp api={createDemoApi()} />);
@@ -1235,14 +1237,67 @@ describe('desktop workspace', () => {
     expect(screen.getByText('Clear archive after install')).toBeInTheDocument();
 
     await user.click(screen.getByRole('tab', { name: 'Appearance' }));
+    expect(screen.getByRole('option', { name: 'Theme default' })).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: 'Dracula' }));
     expect(document.documentElement.dataset.theme).toBe('dracula');
 
-    await user.click(screen.getByRole('button', { name: 'Close' }));
+    await user.click(screen.getByRole('button', { name: 'Save settings' }));
     await waitFor(() =>
       expect(screen.queryByRole('dialog', { name: 'Settings' })).not.toBeInTheDocument(),
     );
     expect(document.documentElement.dataset.theme).toBe('dracula');
+  });
+
+  it('discards a desktop appearance preview when Settings is dismissed', async () => {
+    const user = userEvent.setup();
+    await renderTransportWorkspace();
+    await user.click(screen.getByRole('button', { name: 'Settings' }));
+    await user.click(screen.getByRole('button', { name: 'Dracula' }));
+    await user.click(screen.getByRole('button', { name: 'Increase interface scale' }));
+    expect(document.documentElement.dataset.theme).toBe('dracula');
+    expect(document.documentElement.style.zoom).toBe('105%');
+
+    await user.keyboard('{Escape}');
+    expect(screen.queryByRole('dialog', { name: 'Settings' })).not.toBeInTheDocument();
+    expect(document.documentElement.dataset.theme).toBe('dark');
+    expect(document.documentElement.style.zoom).toBe('100%');
+
+    await user.click(screen.getByRole('button', { name: 'Settings' }));
+    expect(screen.getByRole('button', { name: 'Dark' })).toHaveAttribute('aria-pressed', 'true');
+  });
+
+  it('shows why the workspace could not open instead of leaving it loading', async () => {
+    const { transport } = createStubTransport({
+      async status() {
+        return { ok: false, error: { code: 'UnsupportedCatalog', message: 'Catalog left unchanged.' } };
+      },
+    });
+    render(<DesktopApp api={createTransportApi(transport)} />);
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('Catalog left unchanged.');
+    expect(screen.queryByText('Loading workspace…')).not.toBeInTheDocument();
+  });
+
+  it('shows a rejected save inside Settings and keeps the draft for a retry', async () => {
+    const user = userEvent.setup();
+    await renderTransportWorkspace();
+    await user.click(screen.getByRole('button', { name: 'Settings' }));
+    const dialog = screen.getByRole('dialog', { name: 'Settings' });
+    await user.click(within(dialog).getByRole('button', { name: 'Nord' }));
+    const write = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+      throw new DOMException('Storage is full', 'QuotaExceededError');
+    });
+    try {
+      await user.click(within(dialog).getByRole('button', { name: 'Save settings' }));
+      expect(await within(dialog).findByRole('alert')).toHaveTextContent(/could not be saved/i);
+      expect(document.documentElement.dataset.theme).toBe('dark');
+      expect(within(dialog).getByRole('button', { name: 'Nord' })).toHaveAttribute('aria-pressed', 'true');
+    } finally {
+      write.mockRestore();
+    }
+    await user.click(within(dialog).getByRole('button', { name: 'Save settings' }));
+    expect(screen.queryByRole('dialog', { name: 'Settings' })).not.toBeInTheDocument();
+    expect(document.documentElement.dataset.theme).toBe('nord');
   });
 
   it('renames a mod from the context menu without losing typed text', async () => {
@@ -1504,7 +1559,7 @@ describe('desktop workspace', () => {
     await user.click(
       screen.getByRole('checkbox', { name: /Deploy settings files/i }),
     );
-    await user.click(screen.getByRole('button', { name: 'Close' }));
+    await user.click(screen.getByRole('button', { name: 'Save settings' }));
 
     await user.click(screen.getByRole('button', { name: 'Tools' }));
     await user.click(screen.getByRole('menuitem', { name: /Deploy/ }));

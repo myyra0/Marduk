@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { createTransportApi } from './transportApi';
 import { createTauriTransport } from '../transport/client';
@@ -13,6 +13,72 @@ import {
   fixtureProfileViewTesting,
   fixtureStatus,
 } from '../test/fixtureTransport';
+
+describe('desktop preferences', () => {
+  const key = 'marduk.desktop.preferences';
+
+  it('restores saved preferences in a fresh client', async () => {
+    const { transport } = createStubTransport();
+    const api = createTransportApi(transport);
+    try {
+      const { settings } = await api.load();
+      const preferences = {
+        theme: 'nord',
+        accent: 'sage',
+        density: 'compact',
+        interfaceScale: 115,
+        compactButtons: true,
+        showStatusBar: false,
+        confirmRestore: false,
+      } as const;
+      await api.saveSettings({ ...settings, ...preferences });
+
+      const reopened = await createTransportApi(transport).load();
+      expect(reopened.settings).toMatchObject(preferences);
+    } finally {
+      localStorage.removeItem(key);
+    }
+  });
+
+  it('loads usable preferences when another stored field is invalid', async () => {
+    const { transport } = createStubTransport();
+    try {
+      localStorage.setItem(key, JSON.stringify({
+        theme: 'nord',
+        density: 'tiny',
+        interfaceScale: 999,
+        showPlay: false,
+        confirmRestore: 'false',
+      }));
+      const reopened = await createTransportApi(transport).load();
+      expect(reopened.settings).toMatchObject({
+        theme: 'nord',
+        density: 'comfortable',
+        interfaceScale: 100,
+        showPlay: false,
+        confirmRestore: true,
+      });
+    } finally {
+      localStorage.removeItem(key);
+    }
+  });
+
+  it('keeps the last applied preferences when storage refuses a save', async () => {
+    const { transport } = createStubTransport();
+    const api = createTransportApi(transport);
+    const { settings } = await api.load();
+    const write = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+      throw new DOMException('Storage is full', 'QuotaExceededError');
+    });
+    try {
+      await expect(api.saveSettings({ ...settings, theme: 'nord' })).rejects.toThrow();
+      expect((await api.load()).settings.theme).toBe(settings.theme);
+    } finally {
+      write.mockRestore();
+      localStorage.removeItem(key);
+    }
+  });
+});
 
 const statusRevision =
   '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';

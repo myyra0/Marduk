@@ -9,6 +9,7 @@
 
 import { describeBlocker } from '../format';
 import type { DeployApplied, DeployReview, ReconfigureApplied, TransportWorkspaceApi } from './api';
+import { loadDesktopPreferences, saveDesktopPreferences } from './desktopPreferences';
 import type {
   DownloadStatus,
   Installation,
@@ -24,7 +25,6 @@ import type {
 import {
   conflictsFrom,
   createTransportSession,
-  DEFAULT_SETTINGS,
   pendingRecoveryFrom,
   type SessionFailure,
   type SessionResult,
@@ -427,7 +427,7 @@ export function projectWorkspace(input: ProjectionInput): WorkspaceData {
 
 export function createTransportApi(transport: WorkspaceTransport): TransportWorkspaceApi {
   const session = createTransportSession(transport);
-  let settings: Settings = { ...DEFAULT_SETTINGS };
+  let settings = loadDesktopPreferences();
   let collapsed = new Set<string>();
   let recoveryAttempted: string | null = null;
   let recoveryMessage: string | null = null;
@@ -1289,7 +1289,7 @@ export function createTransportApi(transport: WorkspaceTransport): TransportWork
     },
 
     async saveSettings(next) {
-      settings = { ...next };
+      settings = saveDesktopPreferences(next);
       if (lastMapping === null) {
         return load();
       }

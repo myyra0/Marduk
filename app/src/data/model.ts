@@ -27,10 +27,7 @@ export type Settings = {
   compactButtons: boolean;
   showStatusBar: boolean;
   deploySettingsFiles: boolean;
-  warnMissingMasters: boolean;
-  restoreSettingsFiles: boolean;
   confirmRestore: boolean;
-  retainOriginals: '7' | '30' | '90' | 'forever';
   clearArchiveAfterInstall: boolean;
   importNewModsDisabled: boolean;
   defaultInstallName: 'file-name' | 'mod-name';

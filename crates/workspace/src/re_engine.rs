@@ -11,11 +11,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::UNIX_EPOCH;
 
 use marduk_core::binary_patch::{PatchFile, PatchRange};
-use marduk_core::deployment::OperationId;
 use marduk_core::ids::{ModId, ProfileId};
 use marduk_core::profiles::ProfileSnapshot;
 use marduk_core::resolve::ResolvedFiles;
-use marduk_core::root_identity::{RootError, TargetObservation};
 use marduk_core::targets::{RelativePath, RootRole};
 use marduk_games::Title;
 use marduk_games::behaviour::{
@@ -31,7 +29,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use super::binary_patch::{self, conflict};
-use super::{Code, WireError, deploy_error, hex, root_error, selected_steam};
+use super::{Code, WireError, deploy_error, hex, selected_steam};
 
 const PAK_MANIFEST_FILE: &str = ".mm_pak_restore.json";
 const MAX_APPMANIFEST_BYTES: u64 = 1024 * 1024;
@@ -135,103 +133,6 @@ pub(crate) fn remove_generated_collisions(resolved: &mut ResolvedFiles, writes: 
                     .eq_ignore_ascii_case(entry.target.relative.as_str())
         })
     });
-}
-
-fn resolve_file_write_target<'a>(
-    binding: &'a InstallationBinding,
-    role: RootRole,
-    relative: &RelativePath,
-) -> Result<marduk_platform::ResolvedTarget<'a>, RootError> {
-    match role {
-        RootRole::Data => marduk_platform::resolve_existing_parent(binding, relative),
-        RootRole::GameRoot => marduk_platform::resolve_game_parent(binding, relative),
-        RootRole::PluginSettings | RootRole::GameIni | RootRole::UserData => {
-            Err(RootError::UnsupportedTarget(
-                marduk_core::root_identity::UnsupportedReason::Configuration,
-            ))
-        }
-    }
-}
-
-fn write_atomic_target(dest: &Path, bytes: &[u8]) -> Result<(), WireError> {
-    let parent = dest.parent().ok_or_else(|| WireError::new(Code::Io))?;
-    let leaf = dest
-        .file_name()
-        .and_then(|n| n.to_str())
-        .ok_or_else(|| WireError::new(Code::InvalidPath))?;
-    let seq = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-    let tmp = parent.join(format!(".{leaf}.tmp.{}.{seq}", std::process::id()));
-    let write_res = (|| -> io::Result<()> {
-        let mut file = OpenOptions::new().write(true).create_new(true).open(&tmp)?;
-        file.write_all(bytes)?;
-        file.sync_all()?;
-        drop(file);
-        fs::rename(&tmp, dest)?;
-        Ok(())
-    })();
-    if write_res.is_err() {
-        let _ = fs::remove_file(&tmp);
-        return Err(WireError::new(Code::Io));
-    }
-    marduk_platform::effects::sync_directory(parent).map_err(root_error)
-}
-
-/// Pre-v22 records lack a sealed displacement step. Refuse an edit on that
-/// compatibility path rather than overwriting it without an owned receipt.
-pub(crate) fn restore_previous_file_writes(
-    journal: &mut OperationJournal,
-    binding: &InstallationBinding,
-    deploy_op: OperationId,
-) -> Result<(), WireError> {
-    let records = journal
-        .deployed_file_writes_for(deploy_op)
-        .map_err(deploy_error)?;
-    if records.is_empty() {
-        return Ok(());
-    }
-    let mut restore = Vec::new();
-    for record in records.iter().rev() {
-        let rel =
-            RelativePath::parse(&record.path).map_err(|_| WireError::new(Code::InvalidPath))?;
-        let target = match resolve_file_write_target(binding, record.role, &rel) {
-            Ok(resolved) => resolved,
-            Err(RootError::MissingParent) if record.original_bytes.is_none() => continue,
-            Err(err) => return Err(root_error(err)),
-        };
-        match marduk_platform::observe_target(&target).map_err(root_error)? {
-            TargetObservation::Absent if record.original_bytes.is_none() => continue,
-            TargetObservation::Regular { fingerprint } => {
-                if record.original_bytes.as_ref().is_some_and(|bytes| {
-                    <[u8; 32]>::from(Sha256::digest(bytes)) == fingerprint.sha256
-                }) {
-                    continue;
-                }
-                if fingerprint.sha256 != record.written_sha256 {
-                    return Err(WireError::new(Code::RecoveryConflict));
-                }
-            }
-            _ => return Err(WireError::new(Code::RecoveryConflict)),
-        }
-        restore.push((target.public_path(), &record.original_bytes));
-    }
-    for (target, original) in restore {
-        match original {
-            Some(orig) => {
-                write_atomic_target(&target, orig)?;
-            }
-            None => {
-                fs::remove_file(&target).map_err(|_| WireError::new(Code::Io))?;
-                marduk_platform::effects::sync_directory(
-                    target.parent().ok_or_else(|| WireError::new(Code::Io))?,
-                )
-                .map_err(root_error)?;
-            }
-        }
-    }
-    journal
-        .clear_deployed_file_writes(deploy_op)
-        .map_err(deploy_error)?;
-    Ok(())
 }
 
 pub(crate) fn read_appmanifest_acf(

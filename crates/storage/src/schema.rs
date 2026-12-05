@@ -59,9 +59,6 @@ const BINARY_PATCHES: &str = include_str!("../migrations/binary_patches.sql");
 /// Additive archive review seals keyed by deployment plan. Idempotent on
 /// schema-20 catalogs.
 const ARCHIVE_REVIEWS: &str = include_str!("../migrations/archive_reviews.sql");
-/// Additive journaled file-write records. Idempotent, so a schema-20 catalog gains
-/// the table on open without a layout-version change.
-const DEPLOYED_FILE_WRITES: &str = include_str!("../migrations/deployed_file_writes.sql");
 /// Additive GameRoot preview-parent records. Idempotent on schema-20 catalogs.
 const GAME_PREVIEW_PARENTS: &str = include_str!("../migrations/game_preview_parents.sql");
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -93,7 +90,6 @@ pub(crate) fn prepare(connection: &mut Connection) -> Result<[u8; 16], SchemaErr
     upgrade_binary_patch_evidence(&transaction)?;
     transaction.execute_batch(ARCHIVE_REVIEWS)?;
     upgrade_private_view_archive_seal(&transaction)?;
-    transaction.execute_batch(DEPLOYED_FILE_WRITES)?;
     transaction.execute_batch(GAME_PREVIEW_PARENTS)?;
     let id = catalog_id(&transaction)?;
     transaction.commit()?;
@@ -149,6 +145,22 @@ pub(crate) fn verify_pinned(
 fn admit_layout(connection: &Connection) -> Result<(), SchemaError> {
     let version = user_version(connection)?;
     if (10..=MIGRATION_VERSION).contains(&version) {
+        // Those pre-images can only be recovered by the build that wrote them.
+        let has_retired_table: bool = connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_schema \
+              WHERE type = 'table' AND name = 'deployed_file_writes')",
+            [],
+            |row| row.get(0),
+        )?;
+        if has_retired_table
+            && connection.query_row(
+                "SELECT EXISTS(SELECT 1 FROM deployed_file_writes)",
+                [],
+                |row| row.get(0),
+            )?
+        {
+            return Err(SchemaError::UnsupportedLayout);
+        }
         return Ok(());
     }
     if version != 0 {

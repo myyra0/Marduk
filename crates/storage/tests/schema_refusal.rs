@@ -214,3 +214,34 @@ fn version_nine_catalog_is_refused_without_modification() {
         .unwrap();
     assert_eq!(version, 9);
 }
+
+#[test]
+fn retired_generated_file_backups_are_refused_intact() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("catalog");
+    drop(Catalog::open(&root).unwrap());
+    let path = root.join("catalog.sqlite3");
+    let connection = Connection::open(&path).unwrap();
+    connection
+        .execute_batch(
+            "CREATE TABLE IF NOT EXISTS deployed_file_writes (
+                id INTEGER PRIMARY KEY,
+                operation_id INTEGER NOT NULL,
+                role TEXT NOT NULL,
+                path TEXT NOT NULL,
+                original_bytes BLOB,
+                written_sha256 BLOB NOT NULL
+             ) STRICT;
+             INSERT INTO deployed_file_writes
+             VALUES (1, 1, 'game_root', 'Game/marduk.me3', x'707265696d616765', zeroblob(32));",
+        )
+        .unwrap();
+    drop(connection);
+    let before = fs::read(&path).unwrap();
+
+    assert!(matches!(
+        Catalog::open(&root),
+        Err(ImportError::UnsupportedCatalog)
+    ));
+    assert_eq!(fs::read(&path).unwrap(), before);
+}
