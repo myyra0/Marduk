@@ -13,8 +13,8 @@ use crate::recovery::{
     Observation, PreImage, PreparedStep, StepDirection, StepOutput, StepPhase, StepSpec,
 };
 use crate::resolve::{
-    resolve_files, CanonicalTarget, NativeTarget, ResolveError, ResolvedFiles, ResolvedInputs,
-    ReviewedRoute, RootIntent, RouteReason,
+    CanonicalTarget, NativeTarget, ResolveError, ResolvedFiles, ResolvedInputs, ReviewedRoute,
+    RootIntent, RouteReason, resolve_files,
 };
 use crate::root_identity::{Fingerprint, NativeIdentity, RootError, RootIdentity};
 use crate::targets::{RelativePath, RootRole, TargetFile};

@@ -124,10 +124,6 @@ export function DeployReview({
                 <dd>{preview.files.length} files</dd>
               </div>
               <div>
-                <dt>Will replace</dt>
-                <dd>{conflicts.length} files</dd>
-              </div>
-              <div>
                 <dt>Plan</dt>
                 <dd className="mono">#{preview.id ?? '—'}</dd>
               </div>

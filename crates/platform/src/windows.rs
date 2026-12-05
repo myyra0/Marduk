@@ -559,12 +559,7 @@ mod root {
         } else {
             GENERIC_READ
         };
-        let file = open_entry_shared(
-            parent,
-            &entry,
-            access,
-            FILE_SHARE_READ | FILE_SHARE_WRITE,
-        )?;
+        let file = open_entry_shared(parent, &entry, access, FILE_SHARE_READ | FILE_SHARE_WRITE)?;
         target.check_chain()?;
         Ok(file)
     }
@@ -3354,11 +3349,12 @@ mod root {
 pub(crate) use root::{
     Binding, PrivateFile, ResolvedTarget, StagedDirectory, StagingTree, bind_installation,
     copy_document_protection, create_private_file_at, directory_identity, existing_file_leaf,
-    fingerprint_path, observe_external_file, observe_target, open_or_create_private_file,
-    open_private_child_directory, open_private_child_directory_existing, open_private_directory,
-    open_private_file, private_child_path, probe_installation_move, reopen_installation,
-    resolve_existing_parent, resolve_game_parent, staged_entry_is_private,
-    staging_volume_qualified, verify_private_directory, volume_class,
+    fingerprint_path, observe_external_file, observe_target, open_checked_leaf,
+    open_or_create_private_file, open_private_child_directory,
+    open_private_child_directory_existing, open_private_directory, open_private_file,
+    private_child_path, probe_installation_move, reopen_installation, resolve_existing_parent,
+    resolve_game_parent, staged_entry_is_private, staging_volume_qualified,
+    verify_private_directory, volume_class,
 };
 
 /// Product library import on Windows is answered by the record: it needs the

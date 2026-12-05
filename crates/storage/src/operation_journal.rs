@@ -1074,7 +1074,9 @@ impl OperationJournal {
             )
             .optional()
             .map_err(|_| DeployError::Io)?;
-        let Some((location, installation, data, game_key, steamapps, steam_app_id, data_directory)) = row else {
+        let Some((location, installation, data, game_key, steamapps, steam_app_id, data_directory)) =
+            row
+        else {
             return Err(DeployError::TargetUnavailable);
         };
         let steamapps = steamapps
@@ -4595,7 +4597,12 @@ fn installation_revision(
     let mut hasher = Sha256::new();
     hasher.update(b"marduk.installation.v1\0");
     hasher.update(id.to_le_bytes());
-    for blob in [location, installation, data, data_directory.unwrap_or_default().as_bytes()] {
+    for blob in [
+        location,
+        installation,
+        data,
+        data_directory.unwrap_or_default().as_bytes(),
+    ] {
         hasher.update((blob.len() as u64).to_le_bytes());
         hasher.update(blob);
     }

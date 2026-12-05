@@ -1215,10 +1215,12 @@ describe('desktop workspace', () => {
 
     await user.click(screen.getByRole('button', { name: 'Tools' }));
     await user.click(screen.getByRole('menuitem', { name: /Deploy/ }));
-    expect(screen.getByRole('dialog', { name: 'Review deployment' })).toBeInTheDocument();
+    const review = screen.getByRole('dialog', { name: 'Review deployment' });
 
-    const apply = screen.getByRole('button', { name: /Apply deployment/i });
+    const apply = within(review).getByRole('button', { name: /Apply deployment/i });
     await waitFor(() => expect(apply).toBeEnabled());
+    expect(within(review).getByText('Will write')).toBeInTheDocument();
+    expect(within(review).queryByText('Will replace')).not.toBeInTheDocument();
     await user.click(apply);
 
     expect(await screen.findByText(/Deployed Default/i)).toBeInTheDocument();

@@ -1,17 +1,17 @@
 use marduk_core::targets::{RelativePath, RootRole};
 use marduk_games::{
-    behaviour::{lookup_behaviour, DeployContext, DeployInputFile, PakHeaderInput, SocketMeta},
+    ToolKind,
+    behaviour::{DeployContext, DeployInputFile, PakHeaderInput, SocketMeta, lookup_behaviour},
     features::re_engine::{
         detect_non_rt_branch, ends_with_ascii,
         pak::{
-            hash_filepath, ENTRY_SIZE_V2, ENTRY_SIZE_V4, HASH_OFFSET_V2, HASH_OFFSET_V4,
-            PAK_HEADER_SIZE, PAK_MAGIC,
+            ENTRY_SIZE_V2, ENTRY_SIZE_V4, HASH_OFFSET_V2, HASH_OFFSET_V4, PAK_HEADER_SIZE,
+            PAK_MAGIC, hash_filepath,
         },
         remap_rt_path,
         tex::{TEX_MAGIC, V10_HEADER_SIZE, V34_HEADER_SIZE},
     },
     titles::title,
-    ToolKind,
 };
 
 fn rel(path: &str) -> RelativePath {

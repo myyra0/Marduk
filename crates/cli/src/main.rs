@@ -733,7 +733,7 @@ mod tests {
             json!({
                 "installationId": "9007199254740993",
                 "atRevision": "9223372036854775807",
-                "executable": { "kind": "game", "id": null },
+                "executable": { "kind": "game", "id": null, "arguments": [] },
             })
         );
 

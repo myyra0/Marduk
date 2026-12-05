@@ -11,12 +11,12 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use marduk_games::{load_definition, DefinitionError, DefinitionSource};
+use marduk_games::{DefinitionError, DefinitionSource, load_definition};
 use marduk_workspace::{
     Code, DefinitionChangeReview, DefinitionInput, DefinitionPin, GameArchiveKind, GameDeployKind,
     GameLaunchKind, GamePluginKind, GameSaveKind, GameSettingsKind, WireError, Workspace,
 };
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use support::{err, expect_code, ok, read};
 use zip_fixture::{ClassicZip, Record};
@@ -401,9 +401,11 @@ fn pinned_data_only_route_imports_deploys_and_restores_through_common_lanes() {
     let files = plan["files"].as_array().unwrap();
     assert_eq!(files.len(), 2);
     for path in ["sample.dds", "Data/literal.txt"] {
-        assert!(files
-            .iter()
-            .any(|file| file["target"] == json!({ "role": "data", "path": path })));
+        assert!(
+            files
+                .iter()
+                .any(|file| file["target"] == json!({ "role": "data", "path": path }))
+        );
     }
     assert_eq!(read(&deployed_file), VANILLA);
     let applied = ok(

@@ -29,7 +29,9 @@ use super::{
     physical_unsupported, root_error, unsupported_effect,
 };
 
-fn reopen_deployment(selected: &SelectedInstallation) -> Result<Arc<InstallationBinding>, WireError> {
+fn reopen_deployment(
+    selected: &SelectedInstallation,
+) -> Result<Arc<InstallationBinding>, WireError> {
     marduk_platform::reopen_recorded_installation(
         &selected.locator,
         selected.data_directory.as_deref(),

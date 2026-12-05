@@ -13,8 +13,8 @@ use marduk_storage::{library::Catalog, operation_journal::OperationJournal};
 use marduk_workspace::{
     Code, ConfigBindRequest, ConfigError, ConfigProjectRequest, Envelope, Workspace,
 };
-use serde_json::{json, Value};
-use support::{ok, send, Fixture};
+use serde_json::{Value, json};
+use support::{Fixture, ok, send};
 
 const GAME: &str = "morrowind_openmw";
 const BEFORE: &str = "# untouched\ncontent=Old.esp\n";
@@ -26,7 +26,7 @@ fn v17_reopens_the_exact_installation_config_binding() {
 
     use marduk_storage::operation_journal::encode_root;
     use marduk_workspace::ExternalLaunchRequest;
-    use rusqlite::{params, Connection};
+    use rusqlite::{Connection, params};
 
     macro_rules! migration {
         ($file:literal) => {

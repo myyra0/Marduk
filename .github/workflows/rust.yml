@@ -61,6 +61,12 @@ jobs:
         if: matrix.os == 'ubuntu-24.04'
         run: |
           TMPDIR=/dev/shm cargo test -p marduk-cli --test stdio -- --ignored --test-threads=1
+      - name: Run qualified deployment and game-family effects on tmpfs
+        if: matrix.os == 'ubuntu-24.04'
+        run: |
+          TMPDIR=/dev/shm cargo test --workspace --locked \
+            --test deployment_marker_cross_platform --test family_policy_wiring \
+            --test unity_family_policy -- --ignored --test-threads=1
   desktop-frontend:
     name: Desktop frontend (${{ matrix.os }})
     runs-on: ${{ matrix.os }}

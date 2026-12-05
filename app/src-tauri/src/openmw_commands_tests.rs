@@ -1,8 +1,8 @@
 use std::fs;
 use std::path::Path;
 
-use marduk_workspace::{ListedInstallation, Op, ConfigBindRequest, WorkspaceStatus};
-use serde_json::{json, Value};
+use marduk_workspace::{ConfigBindRequest, ListedInstallation, Op, WorkspaceStatus};
+use serde_json::{Value, json};
 
 use super::*;
 
@@ -104,17 +104,22 @@ fn registration_uses_only_the_openmw_folder_pick_and_rechecks_its_pair() {
         ),
         Code::InvalidRequest,
     );
-    assert!(ok(finish_game_pick(
-        &f.state,
-        GamePick::Installation,
-        Picked::Cancelled
-    ))
-    .is_none());
+    assert!(
+        ok(finish_game_pick(
+            &f.state,
+            GamePick::Installation,
+            Picked::Cancelled
+        ))
+        .is_none()
+    );
 
     let stale = f.pick(GamePick::Installation, root.clone(), "Morrowind");
     fs::rename(root.join("Data Files"), root.join("old")).unwrap();
     fs::create_dir(root.join("Data Files")).unwrap();
-    refusal(f.state.register_config_installation(&stale), Code::TargetUnavailable);
+    refusal(
+        f.state.register_config_installation(&stale),
+        Code::TargetUnavailable,
+    );
     let listed: Vec<ListedInstallation> = ok(f.state.dispatch(Request::list_installations()));
     assert!(listed.is_empty());
 
@@ -126,7 +131,10 @@ fn registration_uses_only_the_openmw_folder_pick_and_rechecks_its_pair() {
     );
     let selected = f.pick(GamePick::Installation, root, "Morrowind");
     ok(f.state.register_config_installation(&selected));
-    refusal(f.state.register_config_installation(&selected), Code::InvalidRequest);
+    refusal(
+        f.state.register_config_installation(&selected),
+        Code::InvalidRequest,
+    );
     let listed: Vec<ListedInstallation> = ok(f.state.dispatch(Request::list_installations()));
     assert_eq!(listed.len(), 1);
     assert_eq!(listed[0].game_key, GAME);
@@ -246,7 +254,10 @@ fn projection_reviews_the_selected_profile_and_publishes_only_once() {
         format!(
             "# keep this\n\ndata=\"{}\"\ncontent=Morrowind.esm\ncontent=Tribunal.esm\ncontent=Bloodmoon.esm\n\
              fallback-archive=Morrowind.bsa\nfallback-archive=Tribunal.bsa\nfallback-archive=Bloodmoon.bsa\n",
-            root.join("Data Files").display().to_string().replace('&', "&&")
+            root.join("Data Files")
+                .display()
+                .to_string()
+                .replace('&', "&&")
         )
     );
     let retained: Vec<_> = fs::read_dir(config.parent().unwrap())
@@ -485,7 +496,8 @@ fn combined_play_consumes_both_reviews_and_rechecks_the_executable() {
 
     fake_program(&executable, b"#!/bin/sh\n: > must-not-run\n");
     refusal(
-        f.state.apply_external_play(&project.plan_id, &launch.plan_id),
+        f.state
+            .apply_external_play(&project.plan_id, &launch.plan_id),
         Code::StalePlan,
     );
     assert_eq!(fs::read(&config).unwrap(), ORIGINAL);
@@ -493,7 +505,8 @@ fn combined_play_consumes_both_reviews_and_rechecks_the_executable() {
 
     // One Apply consumes both reviews, even when it refuses.
     refusal(
-        f.state.apply_external_play(&project.plan_id, &launch.plan_id),
+        f.state
+            .apply_external_play(&project.plan_id, &launch.plan_id),
         Code::StalePlan,
     );
 }
@@ -546,6 +559,9 @@ fn combined_play_uncertain_write_reports_a_generic_remedy() {
         message,
         "could not confirm the write; a backup was retained beside the config file; check before retrying"
     );
-    assert!(!message.contains("openmw.cfg"), "{message} names no config file");
+    assert!(
+        !message.contains("openmw.cfg"),
+        "{message} names no config file"
+    );
     assert!(!message.contains('/'), "{message} carries no path");
 }

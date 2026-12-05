@@ -16,7 +16,9 @@ use std::process::{Command, Stdio};
 
 #[cfg(not(any(target_os = "linux", windows, target_os = "macos")))]
 use marduk_core::root_identity::UnsupportedReason;
-use marduk_core::root_identity::{DataRoot, GameLayout, RootError, RootIdentity, TargetObservation};
+use marduk_core::root_identity::{
+    DataRoot, GameLayout, RootError, RootIdentity, TargetObservation,
+};
 use marduk_core::targets::RelativePath;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -365,7 +367,9 @@ pub fn reopen_installation(
     installation: &RootIdentity,
     data: &RootIdentity,
 ) -> Result<InstallationBinding, RootError> {
-    layout.validate().map_err(|_| RootError::TargetUnavailable)?;
+    layout
+        .validate()
+        .map_err(|_| RootError::TargetUnavailable)?;
     native::reopen_installation(location, layout.data, installation, data)
         .map(|inner| InstallationBinding { inner })
 }

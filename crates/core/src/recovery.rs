@@ -287,7 +287,7 @@ pub trait CopyEffects {
     fn durability_barrier(&mut self, step: &PreparedStep, observed: &Evidence) -> BarrierOutcome;
     /// Verify a durable pre-image without creating a stage or touching a target.
     fn validate_backup(&mut self, at: BackupRef, expected: &Fingerprint)
-        -> Result<(), DeployError>;
+    -> Result<(), DeployError>;
     /// Verify a pre-image with the target context that selects a settings slot
     /// instead of an installation-owned one. Ports without settings roles keep
     /// the generic check.

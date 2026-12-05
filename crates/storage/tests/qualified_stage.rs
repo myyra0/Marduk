@@ -13,7 +13,7 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
-use marduk_core::ids::{ProfileId, ProfileRevision};
+use marduk_core::ids::ProfileId;
 use marduk_core::import::{BeginImport, ImportId, ImportTarget};
 use marduk_storage::Catalog;
 use zip_fixture::{ClassicZip, Record};
@@ -23,16 +23,6 @@ const BYTES: &[u8] = b"qualified private stage bytes";
 
 fn zip() -> Vec<u8> {
     ClassicZip::new(&[Record::file(FILE.as_bytes(), BYTES)]).bytes
-}
-
-fn append() -> BeginImport {
-    BeginImport {
-        profile: ProfileId::new(1),
-        expected_revision: ProfileRevision::from_u64(0),
-        target: ImportTarget::Append {
-            display_name: "Qualified".into(),
-        },
-    }
 }
 
 fn revision_dir(root: &Path, id: ImportId) -> PathBuf {
@@ -51,9 +41,19 @@ fn qualified_volume_stages_the_payload_through_the_production_catalog() {
 
     let mut catalog = Catalog::open(root).unwrap();
     assert!(catalog.stage_available());
-    let prepared = catalog.prepare_import(zip().as_slice(), append()).unwrap();
+    catalog.proof_seed_installation();
+    let profile = catalog.create_profile(1, "Fixture", &[]).unwrap();
+    let profile = ProfileId::new(profile.header.id);
+    let append = BeginImport {
+        profile,
+        expected_revision: catalog.profile_token(profile).unwrap(),
+        target: ImportTarget::Append {
+            display_name: "Qualified".into(),
+        },
+    };
+    let prepared = catalog.prepare_import(zip().as_slice(), append).unwrap();
 
-    assert_eq!(prepared.profile, ProfileId::new(1));
+    assert_eq!(prepared.profile, profile);
     assert_eq!(prepared.files.len(), 1);
     assert_eq!(prepared.files[0].relative.as_str(), FILE);
 
@@ -69,7 +69,7 @@ fn qualified_volume_stages_the_payload_through_the_production_catalog() {
     );
 
     // A prepared stage never becomes a visible revision.
-    let named = catalog.named_profile(ProfileId::new(1)).unwrap();
+    let named = catalog.named_profile(profile).unwrap();
     assert!(named.snapshot.members.is_empty());
     assert!(named.names.is_empty());
 

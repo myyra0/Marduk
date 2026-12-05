@@ -14,10 +14,10 @@ use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 mod base64;
+mod binary_patch;
 mod config_deploy;
 mod config_scope;
 mod content_edits;
-mod binary_patch;
 mod deploy;
 mod diagnostics;
 mod errors;

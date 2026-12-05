@@ -14,8 +14,8 @@ use std::path::{Path, PathBuf};
 
 use marduk_workspace::{Code, Workspace};
 use rusqlite::Connection;
-use serde_json::{json, Value};
-use support::{canonical_id, err, expect_code, message, ok, read, sha256_hex, Fixture};
+use serde_json::{Value, json};
+use support::{Fixture, canonical_id, err, expect_code, message, ok, read, sha256_hex};
 use zip_fixture::{ClassicZip, Record};
 
 mod support;
@@ -918,11 +918,13 @@ fn profile_lifecycle_is_local_to_installation() {
         "list_profiles",
         json!({ "installationId": installation_a }),
     );
-    assert!(headers_a
-        .as_array()
-        .unwrap()
-        .iter()
-        .all(|header| header["id"] != json!(a)));
+    assert!(
+        headers_a
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|header| header["id"] != json!(a))
+    );
     let headers_a = ok(
         workspace,
         "list_profiles",
@@ -1450,11 +1452,12 @@ fn copies_inis_as_opaque_files() {
         .join(&installation_one)
         .join("SkyrimPrefs.ini");
     assert_eq!(read(&baseline_one), b"baseline\n");
-    assert!(!app
-        .join("profiles/baselines")
-        .join(&installation_one)
-        .join("Skyrim.ini")
-        .exists());
+    assert!(
+        !app.join("profiles/baselines")
+            .join(&installation_one)
+            .join("Skyrim.ini")
+            .exists()
+    );
 
     let new = create_profile(&mut workspace, &installation_one, "New");
     let new_id = new["profile"]["id"].as_str().unwrap().to_owned();
@@ -1462,11 +1465,12 @@ fn copies_inis_as_opaque_files() {
         read(&app.join("profiles").join(&new_id).join("SkyrimPrefs.ini")),
         b"baseline\n"
     );
-    assert!(!app
-        .join("profiles")
-        .join(&new_id)
-        .join("SkyrimCustom.ini")
-        .exists());
+    assert!(
+        !app.join("profiles")
+            .join(&new_id)
+            .join("SkyrimCustom.ini")
+            .exists()
+    );
 
     // A hand-changed profile INI is opaque text: Copy takes the source bytes,
     // not the baseline and not the live file.
@@ -1595,10 +1599,12 @@ fn zip_append_publication_is_file_visible_and_not_replayed() {
         json!("synthetic.txt"),
         "preview names the staged payload"
     );
-    assert!(profile_view(workspace, &profile_id)["rows"]
-        .as_array()
-        .unwrap()
-        .is_empty());
+    assert!(
+        profile_view(workspace, &profile_id)["rows"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
     assert_eq!(read(&profile_root.join("modlist.toml")), before_modlist);
     assert_eq!(token(workspace), before_token);
     assert_eq!(tree(&fixture.game), before_game);
@@ -1912,10 +1918,12 @@ fn post_intent_failure_is_not_replayed_or_reclaimed() {
         Code::ImportNotPrepared.as_str(),
     );
     assert_eq!(read(&profile_root.join("modlist.toml")), before_modlist);
-    assert!(profile_view(workspace, &profile_id)["rows"]
-        .as_array()
-        .unwrap()
-        .is_empty());
+    assert!(
+        profile_view(workspace, &profile_id)["rows"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
 
     // Reopen and recover neither add a row nor reclaim the possibly published
     // folder.

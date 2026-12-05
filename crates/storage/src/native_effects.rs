@@ -2844,12 +2844,9 @@ impl DeploymentInputs for NativeEffects {
         // composition. A substituted, moved or mismatched pair is refused; the
         // adapter never adopts the replacement.
         let binding = match &self.admission_layout {
-            Some(layout) => marduk_platform::reopen_installation(
-                &self.locator,
-                layout,
-                installation,
-                data,
-            ),
+            Some(layout) => {
+                marduk_platform::reopen_installation(&self.locator, layout, installation, data)
+            }
             None => marduk_platform::reopen_recorded_installation(
                 &self.locator,
                 self.binding.data_directory(),

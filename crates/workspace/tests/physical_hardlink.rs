@@ -1076,7 +1076,7 @@ fn edited_inputs_refuse_reviewed_hardlink_plan() {
 
 /// A mod may add a top-level directory the vanilla install does not contain.
 /// The reviewed plan names the created parent; apply publishes the file and
-/// Restore removes it. Empty created directories remain (recorded residual).
+/// Restore removes it and reclaims the recorded empty parents (ADR 0012).
 #[test]
 #[ignore = "requires TMPDIR on Btrfs"]
 fn deploy_creates_missing_parent_directories_and_restore_removes_the_file() {
@@ -1148,7 +1148,7 @@ fn deploy_creates_missing_parent_directories_and_restore_removes_the_file() {
         b"keep\n"
     );
     assert!(
-        fixture.target("brandnew/deep").is_dir(),
-        "empty parent remains"
+        !fixture.target("brandnew").exists(),
+        "Restore removes the empty parents created for this plan"
     );
 }

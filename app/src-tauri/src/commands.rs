@@ -3,31 +3,24 @@ use std::sync::Mutex;
 use std::sync::mpsc;
 
 use marduk_workspace::{
-    Code, Envelope, FileIndexRequest, FileIndexView, FileMapExport, FileMapExportRequest,
-    FileMutationApplied, FileMutationApplyRequest, FileMutationPreview, FileMutationPreviewRequest,
-    FilePreview, FilePreviewRequest,
-    GameCapabilities,
-    GameConfigStatusDto,
-    GameStartedDto,
-    GroupApplyRequest, GroupPreview, GroupPreviewRequest, GroupPublished, InstallationScan,
-    InstallerApply, InstallerClosed, InstallerOptionId, InstallerPreview, InstallerSession,
-    LaunchDiscard, LaunchIntent, LaunchRecord, LaunchTool, ListedInstallation, Opened, Operation,
-    PluginView,
-    Prepared, Preview, ProfileHeader, ProfileTransferApplyRequest, ProfileTransferOutcome,
-    ProfileTransferPreview, ProfileTransferPreviewRequest, ProfileView, Progress, Purpose,
-    ConfigBindPreview, ConfigBindRequest, ConfigBindReviewDto, ConfigProjectCountsDto,
-    ConfigProjectRequest, ConfigProjectReviewDto,
-    ConfigCounts, ConfigError, ConfigProjectPreview, ExternalLaunchPreview,
-    ExternalLaunchRequest, ExternalLaunchReviewDto, ExternalPlayError, ExternalProgram,
+    Code, ConfigBindPreview, ConfigBindRequest, ConfigBindReviewDto, ConfigCounts, ConfigError,
+    ConfigProjectCountsDto, ConfigProjectPreview, ConfigProjectRequest, ConfigProjectReviewDto,
+    Envelope, ExternalLaunchPreview, ExternalLaunchRequest, ExternalLaunchReviewDto,
+    ExternalPlayError, ExternalProgram, FileIndexRequest, FileIndexView, FileMapExport,
+    FileMapExportRequest, FileMutationApplied, FileMutationApplyRequest, FileMutationPreview,
+    FileMutationPreviewRequest, FilePreview, FilePreviewRequest, GameCapabilities,
+    GameConfigStatusDto, GameStartedDto, GroupApplyRequest, GroupPreview, GroupPreviewRequest,
+    GroupPublished, InstallationScan, InstallerApply, InstallerClosed, InstallerOptionId,
+    InstallerPreview, InstallerSession, LaunchDiscard, LaunchIntent, LaunchRecord, LaunchTool,
+    ListedInstallation, Opened, Operation, PluginView, Prepared, Preview, ProfileHeader,
+    ProfileTransferApplyRequest, ProfileTransferOutcome, ProfileTransferPreview,
+    ProfileTransferPreviewRequest, ProfileView, Progress, Purpose, ReconfigureDestinationDto,
+    ReconfigurePreview, ReconfigureResult, RemovedProfile, Request, RestoreResult,
+    SaveChangeApplied, SaveChangeApplyRequest, SaveChangePreview, SaveChangePreviewRequest,
+    SaveEntriesRequest, SaveEntriesView, SaveLocationsView, SaveScope, SelectionDto, SelectionId,
+    Snapshot, SupportClearResult, SupportExportHistory, SupportExportPreview, SupportExported,
+    SupportSnapshot, UnresolvedLaunch, WireError, Workspace, WorkspaceStatus,
     external_program_identity,
-    ReconfigureDestinationDto, ReconfigurePreview, ReconfigureResult, RemovedProfile, Request,
-    RestoreResult,
-    SaveChangeApplied, SaveChangeApplyRequest,
-    SaveChangePreview, SaveChangePreviewRequest, SaveEntriesRequest, SaveEntriesView,
-    SaveLocationsView, SaveScope, SelectionDto, SelectionId, Snapshot, SupportClearResult,
-    SupportExported,
-    SupportExportHistory, SupportExportPreview, SupportSnapshot, UnresolvedLaunch, WireError,
-    Workspace, WorkspaceStatus,
 };
 use serde::de::DeserializeOwned;
 use serde_json::Value;
@@ -214,11 +207,8 @@ impl DesktopState {
             Err(error) => return Envelope::error(error),
         };
         self.with_workspace(|workspace| {
-            match workspace.add_launch_tool_from_selection(
-                installation,
-                name.to_owned(),
-                selection,
-            ) {
+            match workspace.add_launch_tool_from_selection(installation, name.to_owned(), selection)
+            {
                 Ok(tool) => match serde_json::to_value(tool) {
                     Ok(value) => Envelope::ok(value),
                     Err(_) => Envelope::error(WireError::new(Code::Storage)),
@@ -244,10 +234,12 @@ impl DesktopState {
             Ok(id) => id,
             Err(error) => return Envelope::error(error),
         };
-        self.with_workspace(|workspace| match workspace.re_pak_restore_for(installation) {
-            Ok(restored) => Envelope::ok(serde_json::json!(restored)),
-            Err(error) => Envelope::error(error),
-        })
+        self.with_workspace(
+            |workspace| match workspace.re_pak_restore_for(installation) {
+                Ok(restored) => Envelope::ok(serde_json::json!(restored)),
+                Err(error) => Envelope::error(error),
+            },
+        )
     }
 
     /// Keep the picked engine for later Play presses. A file that cannot be
@@ -267,12 +259,7 @@ pub async fn pick_installation(
     game_key: Option<String>,
 ) -> Envelope<Option<SelectionDto>> {
     let picked = pick(&app, Purpose::Installation).await;
-    finish_pick(
-        &app,
-        Purpose::Installation,
-        game_key.as_deref(),
-        picked,
-    )
+    finish_pick(&app, Purpose::Installation, game_key.as_deref(), picked)
 }
 
 #[tauri::command]
@@ -285,9 +272,7 @@ pub async fn pick_zip(app: AppHandle) -> Envelope<Option<SelectionDto>> {
 /// path is refused as a collision; the command never binds or creates it.
 /// The path stays in Rust and is returned only as a one-use selection handle.
 #[tauri::command]
-pub async fn pick_relocate_destination(
-    app: AppHandle,
-) -> Envelope<Option<SelectionDto>> {
+pub async fn pick_relocate_destination(app: AppHandle) -> Envelope<Option<SelectionDto>> {
     let picked = pick_new_location(&app).await;
     let path = match picked {
         Picked::Path(path) => path,
@@ -380,10 +365,9 @@ mod reconfigure_destination_tests {
             serde_json::to_value(&destination).expect("destination serializes"),
             serde_json::json!({ "kind": "rebind", "selectionId": "7" })
         );
-        let decoded: ReconfigureDestinationDto = serde_json::from_value(
-            serde_json::json!({ "kind": "relocate", "selectionId": "9" }),
-        )
-        .expect("a reviewed destination deserializes");
+        let decoded: ReconfigureDestinationDto =
+            serde_json::from_value(serde_json::json!({ "kind": "relocate", "selectionId": "9" }))
+                .expect("a reviewed destination deserializes");
         assert!(matches!(
             decoded,
             ReconfigureDestinationDto::Relocate { selection_id } if selection_id == "9"
@@ -418,8 +402,7 @@ mod reconfigure_destination_tests {
             ("kind".to_owned(), serde_json::json!("rebind")),
             ("gameDir".to_owned(), serde_json::json!("/tmp/x")),
         ]));
-        let envelope =
-            reconfigure_preview(&state, "1".to_owned(), "0".repeat(64), destination);
+        let envelope = reconfigure_preview(&state, "1".to_owned(), "0".repeat(64), destination);
         match envelope {
             Envelope::Error { error } => assert_eq!(error.code, Code::InvalidRequest),
             Envelope::Ok { .. } => panic!("a raw path must not reach dispatch"),
@@ -1002,10 +985,7 @@ pub fn tool_actions(
 }
 
 #[tauri::command(async)]
-pub fn re_pak_restore(
-    installation_id: String,
-    state: State<'_, DesktopState>,
-) -> Envelope<usize> {
+pub fn re_pak_restore(installation_id: String, state: State<'_, DesktopState>) -> Envelope<usize> {
     state.restore_re_pak(&installation_id)
 }
 
@@ -1371,7 +1351,10 @@ impl GameReviews {
         {
             return Err(WireError::new(Code::StalePlan));
         }
-        Ok(self.project.take().expect("project review was just matched"))
+        Ok(self
+            .project
+            .take()
+            .expect("project review was just matched"))
     }
 
     #[cfg(test)]
@@ -1409,7 +1392,9 @@ impl GameReviews {
             return Err(WireError::new(Code::StalePlan));
         }
         Ok((
-            self.project.take().expect("project review was just matched"),
+            self.project
+                .take()
+                .expect("project review was just matched"),
             self.launch.take().expect("launch review was just matched"),
         ))
     }
@@ -1420,17 +1405,13 @@ fn config_error(error: ConfigError) -> WireError {
         ConfigError::Refused(code) => WireError::new(code),
         // The path-free remedy stands in for the retained sibling: the renderer
         // never receives a native spelling.
-        ConfigError::Uncertain { .. } => WireError::with_message(
-            Code::Io,
-            UNCERTAIN_PLAY_WRITE,
-        ),
+        ConfigError::Uncertain { .. } => WireError::with_message(Code::Io, UNCERTAIN_PLAY_WRITE),
     }
 }
 
 /// Combined Play reports an unconfirmed publication without naming the config
 /// file: the renderer only knows the installation, so the remedy stays generic.
-const UNCERTAIN_PLAY_WRITE: &str =
-    "could not confirm the write; a backup was retained beside the config file; check before retrying";
+const UNCERTAIN_PLAY_WRITE: &str = "could not confirm the write; a backup was retained beside the config file; check before retrying";
 
 fn external_play_error(error: ExternalPlayError) -> WireError {
     match error {
@@ -1507,11 +1488,7 @@ const NATIVE_ENCODING: &str = "unixHex";
 const NATIVE_ENCODING: &str = "windowsUtf16Hex";
 
 fn launch_payload(review: &ExternalLaunchPreview) -> (Vec<String>, String, &'static str) {
-    let utf8_argv: Option<Vec<&str>> = review
-        .argv()
-        .iter()
-        .map(|arg| arg.to_str())
-        .collect();
+    let utf8_argv: Option<Vec<&str>> = review.argv().iter().map(|arg| arg.to_str()).collect();
     if let (Some(argv), Some(cwd)) = (utf8_argv, review.working_directory().to_str()) {
         return (
             argv.into_iter().map(str::to_owned).collect(),
@@ -1926,9 +1903,11 @@ async fn pick_game_file(app: &AppHandle, kind: GamePick) -> Picked {
     match kind {
         #[cfg(test)]
         GamePick::Installation => {
-            dialog.set_title("Choose the game folder").pick_folder(move |selected| {
-                let _ = sender.send(selected);
-            });
+            dialog
+                .set_title("Choose the game folder")
+                .pick_folder(move |selected| {
+                    let _ = sender.send(selected);
+                });
         }
         GamePick::Config => {
             dialog
@@ -1938,14 +1917,18 @@ async fn pick_game_file(app: &AppHandle, kind: GamePick) -> Picked {
                 });
         }
         GamePick::Program => {
-            dialog.set_title("Choose the game program").pick_file(move |selected| {
-                let _ = sender.send(selected);
-            });
+            dialog
+                .set_title("Choose the game program")
+                .pick_file(move |selected| {
+                    let _ = sender.send(selected);
+                });
         }
         GamePick::ToolProgram => {
-            dialog.set_title("Choose a tool executable").pick_file(move |selected| {
-                let _ = sender.send(selected);
-            });
+            dialog
+                .set_title("Choose a tool executable")
+                .pick_file(move |selected| {
+                    let _ = sender.send(selected);
+                });
         }
     }
     await_native(receiver).await
@@ -2177,10 +2160,8 @@ mod tests {
             Envelope::Ok { .. } => panic!("an unknown installation must not be selected"),
         }
 
-        let profile: Envelope<ProfileView> = state.dispatch(Request::new(
-            Op::ProfileView,
-            json!({ "profileId": "1" }),
-        ));
+        let profile: Envelope<ProfileView> =
+            state.dispatch(Request::new(Op::ProfileView, json!({ "profileId": "1" })));
         match profile {
             Envelope::Error { error } => assert_eq!(error.code, Code::InvalidRequest),
             Envelope::Ok { .. } => panic!("an unknown profile must not be read"),

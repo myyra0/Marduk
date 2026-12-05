@@ -30,29 +30,25 @@ const uiTimeoutMs = Number(process.env.MARDUK_UI_TIMEOUT_MS ?? 90_000);
 /** Evaluated in the page. Reports only what the shell actually rendered. */
 const DOM_STATE = `
   const root = document.getElementById('root');
-  const shell = root !== null && root.querySelector('main.shell') !== null;
-  const heading = document.querySelector('h1');
-  const text = document.body ? document.body.innerText : '';
-  const rows = Array.from(document.querySelectorAll('.availability')).map(function (row) {
-    return row.textContent ? row.textContent.trim() : '';
-  });
-  const revision = Array.from(document.querySelectorAll('code'))
-    .map(function (node) { return (node.textContent || '').trim(); })
-    .find(function (value) { return value.startsWith('revision '); }) || null;
-  const installationRendered =
-    text.includes('No installation bound.') || /installation\\s+\\S/.test(text);
+  const shell = root && root.querySelector('.app__shell');
+  const game = shell && shell.querySelector('[aria-label="Game installation"]');
+  const profile = shell && shell.querySelector('[aria-label="Active profile"]');
+  const emptyMods = shell && Array.from(shell.querySelectorAll('h2'))
+    .some(function (heading) { return heading.textContent.trim() === 'No mods yet'; });
   return {
     documentTitle: document.title,
-    root: root !== null,
-    rootChildren: root ? root.children.length : 0,
-    shell: shell,
-    heading: heading ? heading.textContent : null,
-    text: text,
-    rows: rows,
-    revision: revision,
-    installationRendered: installationRendered,
+    game: game ? game.innerText : null,
+    profile: profile ? profile.innerText : null,
+    emptyMods: emptyMods === true,
   };
 `;
+
+interface DesktopState {
+  documentTitle: string;
+  game: string | null;
+  profile: string | null;
+  emptyMods: boolean;
+}
 
 /** Evaluated in the page on failure. Captures the rendered state for diagnosis. */
 const DIAG_STATE = `
@@ -168,24 +164,6 @@ async function waitFor<T>(
   throw new Error(`timed out after ${timeoutMs}ms waiting for ${label}; last: ${last}`);
 }
 
-async function waitUntil(
-  label: string,
-  timeoutMs: number,
-  probe: () => Promise<boolean>,
-): Promise<void> {
-  const deadline = Date.now() + timeoutMs;
-  let last = 'not ready';
-  while (Date.now() < deadline) {
-    try {
-      if (await probe()) return;
-    } catch (error) {
-      last = describe(error);
-    }
-    await sleep(500);
-  }
-  throw new Error(`timed out after ${timeoutMs}ms waiting for ${label}; last: ${last}`);
-}
-
 let sessionId: string | null = null;
 let execute: ((script: string) => Promise<unknown>) | null = null;
 let executeAsync: ((script: string) => Promise<unknown>) | null = null;
@@ -214,6 +192,16 @@ try {
     http('POST', `/session/${sessionId}/execute/sync`, { script, args: [] }, 60_000);
   executeAsync = (script: string): Promise<unknown> =>
     http('POST', `/session/${sessionId}/execute/async`, { script, args: [] }, 60_000);
+
+  // The driver can attach to the webview before it has loaded the workspace.
+  const rendered = await waitFor('the desktop workspace to load', uiTimeoutMs, async () => {
+    const state = (await execute(DOM_STATE)) as DesktopState;
+    return state.game !== null && state.profile !== null ? state : null;
+  });
+  assert(rendered.documentTitle === 'Marduk', `document title was ${JSON.stringify(rendered.documentTitle)}`);
+  assert(rendered.game?.includes('No game'), `desktop game selector was ${JSON.stringify(rendered.game)}`);
+  assert(rendered.profile?.includes('No profile'), `desktop profile selector was ${JSON.stringify(rendered.profile)}`);
+  assert(rendered.emptyMods, 'desktop did not render the empty mod list');
 
   const nativeTitle = await http('GET', `/session/${sessionId}/title`);
   assert(nativeTitle === 'Marduk', `native window title was ${JSON.stringify(nativeTitle)}`);
@@ -247,57 +235,7 @@ try {
     `group commands did not all reach Workspace: ${JSON.stringify(groupCommands)}`,
   );
 
-  // 1. The shell starts and the bundled frontend mounts.
-  const booted = await waitFor('the bundled frontend to mount', uiTimeoutMs, async () => {
-    const state = (await execute(DOM_STATE)) as { root: boolean; rootChildren: number };
-    return state.root && state.rootChildren > 0 ? state : null;
-  });
-  const boot = booted as { documentTitle: string; heading: string | null };
-  assert(
-    boot.documentTitle === 'Marduk',
-    `document title was ${JSON.stringify(boot.documentTitle)}`,
-  );
-  assert(boot.heading?.trim() === 'Marduk', `root heading was ${JSON.stringify(boot.heading)}`);
-
-  // 2. The status view loads from the real workspace, not a fixture. A typed
-  //    failure is a failure here: a fresh catalog root must open successfully.
-  await waitUntil('the authoritative status view', uiTimeoutMs, async () => {
-    const result = await execute(
-      `return document.querySelector('main.shell') !== null && document.body.innerText.includes('No installation bound.');`,
-    );
-    const value =
-      result !== null && typeof result === 'object' && 'value' in (result as object)
-        ? (result as { value: unknown }).value
-        : result;
-    return value === true;
-  });
-  const statusView = (await execute(DOM_STATE)) as { text: string; rows: string[] };
-  if (statusView.text.includes('Status unavailable')) {
-    throw new Error(`the shell rendered its typed failure state: ${statusView.text.slice(0, 600)}`);
-  }
-
-  assert(
-    statusView.text.includes('No installation bound.'),
-    'a fresh catalog root did not render the empty installation state',
-  );
-  const deployRow = statusView.rows.find((row) => row.startsWith('Deploy'));
-  assert(
-    deployRow !== undefined &&
-      deployRow.includes('Blocked') &&
-      deployRow.includes('UnsupportedTarget'),
-    `deploy availability was not the typed unavailable state: ${JSON.stringify(deployRow)}`,
-  );
-  const restoreRow = statusView.rows.find((row) => row.startsWith('Restore'));
-  assert(
-    restoreRow !== undefined &&
-      restoreRow.includes('Blocked') &&
-      restoreRow.includes('UnsupportedTarget'),
-    `restore availability was not the typed unavailable state: ${JSON.stringify(restoreRow)}`,
-  );
-
-  // 3. The command surface exists. This is the same IPC entry point the
-  //    bundled transport calls; the rendered view above already proves the
-  //    app's envelope parsers accepted the same command on mount.
+  // Check that the real status command agrees with the rendered workspace.
   const invoked = (await executeAsync(`
     const done = arguments[arguments.length - 1];
     const internals = window.__TAURI_INTERNALS__;
@@ -322,10 +260,10 @@ try {
     error?: unknown;
     result?: {
       installation?: unknown;
-      profile?: { id?: unknown; revision?: unknown; members?: unknown };
+      profile?: unknown;
       availability?: {
         deploy?: { available?: unknown; blocker?: { code?: unknown } };
-        restore?: { available?: unknown };
+        restore?: { available?: unknown; blocker?: { code?: unknown } };
       };
       pending?: unknown;
     };
@@ -338,36 +276,17 @@ try {
   const result = envelope.result;
   assert(result !== null && typeof result === 'object', 'status envelope had no result');
   assert(result.installation === null, 'fresh app data unexpectedly bound an installation');
-  assert(typeof result.profile?.id === 'string' && /^\d+$/.test(result.profile.id), 'profile id was not a decimal string');
-  assert(
-    typeof result.profile?.revision === 'string' && /^\d+$/.test(result.profile.revision),
-    'profile revision was not a decimal string',
-  );
-  assert(Array.isArray(result.profile?.members), 'profile members were not an array');
-  assert(
-    result.availability?.deploy?.available === false,
-    'status claimed deploy is available; the native effect port is not connected',
-  );
-  assert(
-    result.availability?.deploy?.blocker?.code === 'UnsupportedTarget',
-    `deploy blocker was ${JSON.stringify(result.availability?.deploy?.blocker)}`,
-  );
-  assert(
-    result.availability?.restore?.available === false,
-    'status claimed restore is available; the native effect port is not connected',
-  );
+  assert(result.profile === null, 'fresh app data unexpectedly selected a profile');
+  for (const action of ['deploy', 'restore'] as const) {
+    const availability = result.availability?.[action];
+    assert(
+      availability?.available === false && availability.blocker?.code === 'UnsupportedTarget',
+      `${action} should be blocked without an installation: ${JSON.stringify(availability)}`,
+    );
+  }
   assert(result.pending === null, 'fresh workspace reported pending work');
 
-  // The rendered revision and the command result must be the same authority.
-  const after = (await execute(DOM_STATE)) as { revision: string | null };
-  assert(
-    after.revision === `revision ${result.profile.revision}`,
-    `rendered revision ${JSON.stringify(after.revision)} does not match command revision ${result.profile.revision}`,
-  );
-
-  console.log(
-    `desktop smoke passed: session ${sessionId}, profile ${result.profile.id} revision ${result.profile.revision}, deploy/restore unavailable`,
-  );
+  console.log('desktop smoke passed: empty workspace, no game or profile, deploy/restore unavailable');
 } catch (error) {
   console.error(`desktop smoke failed: ${describe(error)}`);
   if (sessionId !== null && execute !== null) {

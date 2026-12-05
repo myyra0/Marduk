@@ -14,7 +14,7 @@ use marduk_core::deployment::DeployError;
 use marduk_core::root_identity::{NativeIdentity, RootIdentity};
 use marduk_platform::steam::ProtonRoute;
 use marduk_platform::{GateError, WriterGate, WriterGuard};
-use rusqlite::{params, Connection, OpenFlags, OptionalExtension, TransactionBehavior};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
 
 use crate::operation_journal::{
     decode_identity_blob, decode_locator, decode_root, encode_identity_blob, encode_locator,
