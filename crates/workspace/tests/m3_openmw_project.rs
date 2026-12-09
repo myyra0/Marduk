@@ -129,8 +129,21 @@ fn assignments<'a>(config: &'a str, key: &str) -> Vec<&'a str> {
         .collect()
 }
 
-fn data_line(path: &Path) -> String {
-    format!("\"{}\"", path.to_str().unwrap().replace('&', "&&"))
+fn data_lines(paths: &[PathBuf]) -> Vec<String> {
+    paths
+        .iter()
+        .map(|path| format!("\"{}\"", path.to_str().unwrap().replace('&', "&&")))
+        .collect()
+}
+
+fn assert_same_data_dirs(actual: &[PathBuf], expected: &[PathBuf]) {
+    let canonicalize = |paths: &[PathBuf]| {
+        paths
+            .iter()
+            .map(|path| fs::canonicalize(path).unwrap())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(canonicalize(actual), canonicalize(expected));
 }
 
 #[test]
@@ -149,19 +162,10 @@ fn projects_enabled_mods_in_priority_order_with_vanilla_first() {
     }
 
     let preview = project.preview();
-    assert_eq!(
-        preview.data_dirs(),
-        &[vanilla.clone(), lower_path.clone(), upper_path.clone()]
-    );
+    assert_same_data_dirs(preview.data_dirs(), &[vanilla, lower_path, upper_path]);
+    let reviewed_data = data_lines(preview.data_dirs());
     let applied = project.apply(preview).unwrap();
-    assert_eq!(
-        assignments(&project.config(), "data"),
-        [
-            data_line(&vanilla),
-            data_line(&lower_path),
-            data_line(&upper_path)
-        ]
-    );
+    assert_eq!(assignments(&project.config(), "data"), reviewed_data);
     assert_eq!(fs::read(&applied.retained_path).unwrap(), BEFORE.as_bytes());
     #[cfg(unix)]
     {
@@ -189,10 +193,8 @@ fn project_skips_disabled_mods_and_keeps_plugin_order() {
     project.loadorder("*Z.esp\nOff.esp\n*A.omwaddon\n*builtin.omwscripts\n*morrowind.esm\n");
 
     let preview = project.preview();
-    assert_eq!(
-        preview.data_dirs(),
-        &[project.data_dir.clone(), enabled.clone()]
-    );
+    assert_same_data_dirs(preview.data_dirs(), &[project.data_dir.clone(), enabled]);
+    let reviewed_data = data_lines(preview.data_dirs());
     let content = [
         "Morrowind.esm",
         "Tribunal.esm",
@@ -204,10 +206,7 @@ fn project_skips_disabled_mods_and_keeps_plugin_order() {
     project.apply(preview).unwrap();
     let config = project.config();
     assert_eq!(assignments(&config, "content"), content);
-    assert_eq!(
-        assignments(&config, "data"),
-        [data_line(&project.data_dir), data_line(&enabled)]
-    );
+    assert_eq!(assignments(&config, "data"), reviewed_data);
     assert_eq!(
         assignments(&config, "fallback-archive"),
         ["Morrowind.bsa", "Tribunal.bsa", "Bloodmoon.bsa"]
@@ -309,7 +308,7 @@ fn project_preview_reports_without_writing() {
     let modlist = fs::read(project.profile_path("modlist.toml")).unwrap();
 
     let preview = project.preview();
-    assert_eq!(preview.data_dirs(), &[project.data_dir.clone(), folder]);
+    assert_same_data_dirs(preview.data_dirs(), &[project.data_dir.clone(), folder]);
     assert_eq!(preview.content(), &VANILLA);
     assert_eq!(
         preview.managed(),

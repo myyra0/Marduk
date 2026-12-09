@@ -45,3 +45,9 @@ Linux fixture run at the oracle/skeleton diff over `6914cdb`. No OpenMW process,
 - `cargo test -p marduk-workspace --locked --test m3_openmw_config --test m3_openmw_project --test m3_openmw_launch --test m3_openmw_route`: 23 passed, including reviewed argv with the inert process.
 - `cargo test -p marduk-workspace --locked --test m3_openmw_project_safety --test p8_config_recovery --test p8_config_recovery_safety`: 21 passed, including archive drift refusal and exact first-baseline Restore after redeploy.
 - `cargo fmt --all -- --check`: passed.
+
+## Windows data-path probe (2026-12-05)
+
+On Windows 10 LTSC x64/NTFS, the official [OpenMW 0.51.0 Windows x64 build](https://github.com/OpenMW/openmw/releases/tag/openmw-0.51.0) (`f4bec41444`, installer SHA-256 `56f6ccda630860a3197fb10c802e047740ea92230474dc442a39674e227f9ce7`) was unpacked into scratch without installing it. The bundled `openmw-navmeshtool.exe` read a header-only TES3 fixture from `Data Files` through both `data="C:\…\Data Files"` and `data="\\?\Volume{…}\…\Data Files"`. Both logs record `Loading ESM file …\marduk-path-witness.omwgame`, then `Loaded` and `Prepared` records. The missing-directory control logged `No such dir` and did not load the fixture. All runs used `--replace config --config <scratch directory>` and a separate scratch user-data path.
+
+`openmw.exe` read both configs but stopped after renderer initialization on the VM's Microsoft GDI Generic OpenGL 1.1 driver, before content loading. The tool run verifies path handling through OpenMW's shared config parsing and file collection for this fixture; full gameplay and packaged launch remain unverified.

@@ -1098,6 +1098,15 @@ fn me3_text(fixture: &DeployFixture) -> String {
     String::from_utf8(write.bytes.clone()).unwrap()
 }
 
+fn me3_paths(profile: &toml::Table, section: &str) -> Vec<PathBuf> {
+    profile[section]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|entry| PathBuf::from(entry["path"].as_str().unwrap()))
+        .collect()
+}
+
 fn routes(fixture: &DeployFixture) -> Vec<(String, RootRole, String)> {
     fixture
         .plan
@@ -1132,11 +1141,12 @@ fn eml_proxy_takes_dll_mods_while_assets_stay_absolute_me3_packages() {
         text.contains("[[supports]]\ngame = \"eldenring\""),
         "{text}"
     );
-    let low = format!("{}/10", fixture.library.display());
-    let high = format!("{}/20", fixture.library.display());
-    let low_at = text.find(&low).unwrap_or_else(|| panic!("{text}"));
-    let high_at = text.find(&high).unwrap_or_else(|| panic!("{text}"));
-    assert!(low_at < high_at, "lowest priority package first:\n{text}");
+    let profile = toml::from_str(&text).unwrap();
+    assert_eq!(
+        me3_paths(&profile, "packages"),
+        [fixture.library.join("10"), fixture.library.join("20")],
+        "lowest priority package first"
+    );
     assert!(
         text.contains("load_after = [{ id = \"10\", optional = false }]"),
         "{text}"
@@ -1196,12 +1206,15 @@ fn without_a_proxy_native_dlls_are_absolute_me3_natives_in_priority_order() {
         ],
     );
     let text = me3_text(&fixture);
-    assert!(text.contains("[[natives]]"), "{text}");
-    let low = format!("{}/7/mods/Low.dll", fixture.library.display());
-    let high = format!("{}/9/mods/High.dll", fixture.library.display());
-    let low_at = text.find(&low).unwrap_or_else(|| panic!("{text}"));
-    let high_at = text.find(&high).unwrap_or_else(|| panic!("{text}"));
-    assert!(low_at < high_at, "natives stay in priority order:\n{text}");
+    let profile = toml::from_str(&text).unwrap();
+    assert_eq!(
+        me3_paths(&profile, "natives"),
+        [
+            fixture.library.join("7").join("mods").join("Low.dll"),
+            fixture.library.join("9").join("mods").join("High.dll"),
+        ],
+        "natives stay in priority order"
+    );
     assert!(!text.contains("me3_mod_host.dll"), "{text}");
     assert!(
         text.contains("load_after = [{ id = \"7\", optional = false }]"),
@@ -1227,8 +1240,11 @@ fn dll_only_mods_without_eml_still_load_as_absolute_me3_natives() {
         &[("5", "mods/Plugin.dll"), ("5", "mods/Plugin/config.ini")],
     );
     let text = me3_text(&fixture);
-    let native = format!("{}/5/mods/Plugin.dll", fixture.library.display());
-    assert!(text.contains(&native), "{text}");
+    let profile = toml::from_str(&text).unwrap();
+    assert_eq!(
+        me3_paths(&profile, "natives"),
+        [fixture.library.join("5").join("mods").join("Plugin.dll")]
+    );
     assert!(!text.contains("config.ini"), "{text}");
     assert!(routes(&fixture).is_empty(), "{:?}", routes(&fixture));
     let skipped: Vec<_> = fixture
@@ -1253,8 +1269,11 @@ fn a_lone_proxy_dll_is_not_treated_as_the_eml_loader() {
     );
     let text = me3_text(&fixture);
     assert!(!text.contains("dxgi.dll"), "{text}");
-    let native = format!("{}/2/mods/Plugin.dll", fixture.library.display());
-    assert!(text.contains(&native), "{text}");
+    let profile = toml::from_str(&text).unwrap();
+    assert_eq!(
+        me3_paths(&profile, "natives"),
+        [fixture.library.join("2").join("mods").join("Plugin.dll")]
+    );
     assert!(routes(&fixture).is_empty(), "{:?}", routes(&fixture));
     let skipped: Vec<_> = fixture
         .plan

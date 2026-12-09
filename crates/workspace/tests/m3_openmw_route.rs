@@ -426,11 +426,20 @@ fn binds_an_openmw_config_and_projects_from_the_installation() {
         .workspace
         .config_project_preview(route.request.clone())
         .unwrap();
-    assert_eq!(preview.data_dirs(), &[route.data.clone()]);
+    let [reviewed_data] = preview.data_dirs() else {
+        panic!(
+            "expected one reviewed data directory: {:?}",
+            preview.data_dirs()
+        );
+    };
+    assert_eq!(
+        fs::canonicalize(reviewed_data).unwrap(),
+        fs::canonicalize(&route.data).unwrap()
+    );
+    let expected_data_line = format!("data=\"{}\"", reviewed_data.display());
     let applied = route.workspace.config_project_apply(preview).unwrap();
     assert_eq!(fs::read_to_string(&applied.retained_path).unwrap(), BEFORE);
     assert_eq!(applied.retained_path.parent(), destination.parent());
-    let expected_data_line = format!("data=\"{}\"", route.data.display());
     let rendered = fs::read_to_string(&destination).unwrap();
     assert!(rendered.lines().any(|line| line == expected_data_line));
     assert_eq!(fs::read_to_string(decoy).unwrap(), BEFORE);
@@ -466,10 +475,19 @@ fn binds_an_openmw_config_and_projects_from_the_installation() {
         Err(ConfigError::Refused(Code::StalePlan))
     );
     assert_eq!(fs::read_dir(rebound.parent().unwrap()).unwrap().count(), 1);
-    assert_eq!(
-        fs::read_dir(destination.parent().unwrap()).unwrap().count(),
-        1
-    );
+    let mut expected = vec![destination.clone()];
+    if cfg!(windows) {
+        // Restore copies the retained original on Windows; Linux exchanges it back.
+        assert_eq!(fs::read_to_string(&applied.retained_path).unwrap(), BEFORE);
+        expected.push(applied.retained_path);
+    }
+    let mut siblings = fs::read_dir(destination.parent().unwrap())
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .collect::<Vec<_>>();
+    siblings.sort();
+    expected.sort();
+    assert_eq!(siblings, expected);
     assert_eq!(fs::read_to_string(&rebound).unwrap(), rendered);
     assert_eq!(fs::read_to_string(&destination).unwrap(), BEFORE);
 

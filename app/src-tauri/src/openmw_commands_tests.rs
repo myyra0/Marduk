@@ -249,15 +249,24 @@ fn projection_reviews_the_selected_profile_and_publishes_only_once() {
         counts
     );
     let projected = fs::read_to_string(&config).unwrap();
+    let data = projected
+        .lines()
+        .find_map(|line| line.strip_prefix("data="))
+        .unwrap();
+    let data_path = data
+        .strip_prefix('"')
+        .and_then(|path| path.strip_suffix('"'))
+        .unwrap()
+        .replace("&&", "&");
+    assert_eq!(
+        fs::canonicalize(data_path).unwrap(),
+        fs::canonicalize(root.join("Data Files")).unwrap()
+    );
     assert_eq!(
         projected,
         format!(
-            "# keep this\n\ndata=\"{}\"\ncontent=Morrowind.esm\ncontent=Tribunal.esm\ncontent=Bloodmoon.esm\n\
-             fallback-archive=Morrowind.bsa\nfallback-archive=Tribunal.bsa\nfallback-archive=Bloodmoon.bsa\n",
-            root.join("Data Files")
-                .display()
-                .to_string()
-                .replace('&', "&&")
+            "# keep this\n\ndata={data}\ncontent=Morrowind.esm\ncontent=Tribunal.esm\ncontent=Bloodmoon.esm\n\
+                 fallback-archive=Morrowind.bsa\nfallback-archive=Tribunal.bsa\nfallback-archive=Bloodmoon.bsa\n"
         )
     );
     let retained: Vec<_> = fs::read_dir(config.parent().unwrap())
