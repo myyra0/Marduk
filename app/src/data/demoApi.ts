@@ -13,6 +13,7 @@ import type {
   GameCapabilities,
   OpenFolderTarget,
   Operation,
+  OverwritePreview,
   Preview,
 } from '../transport/wire';
 
@@ -66,14 +67,7 @@ function entryKey(entry: ProfileEntry): string {
 }
 
 function insertEntry(profile: Profile, entry: ProfileEntry) {
-  const overwrite = profile.entries.findIndex(
-    (candidate) => candidate.kind === 'separator' && candidate.name.toLowerCase() === 'overwrite',
-  );
-  if (overwrite >= 0) {
-    profile.entries.splice(overwrite, 0, entry);
-  } else {
-    profile.entries.push(entry);
-  }
+  profile.entries.push(entry);
 }
 
 function nextProfileId(profiles: Profile[]): string {
@@ -134,15 +128,27 @@ function completedDeploy(): Operation {
 /** In-memory implementation used until the native client is wired. */
 export function createDemoApi(seed: WorkspaceData = initialWorkspace()): WorkspaceApi {
   let current = copy(seed);
+  let overwritePreview: OverwritePreview | null = null;
+  let nextOverwritePlan = 0;
+
+  const snapshot = () => {
+    const data = copy(current);
+    if (data.overwrite !== null) {
+      data.overwrite.files = data.activeInstallationId === seed.activeInstallationId
+        ? data.overwrite.files.filter((file) => file.profileId === data.activeProfileId)
+        : [];
+    }
+    return data;
+  };
 
   const commit = (next: WorkspaceData) => {
     current = next;
-    return copy(current);
+    return snapshot();
   };
 
   return {
     async load() {
-      return copy(current);
+      return snapshot();
     },
 
     async games() {
@@ -564,36 +570,54 @@ export function createDemoApi(seed: WorkspaceData = initialWorkspace()): Workspa
       return commit(next);
     },
 
-    async keepCaptured() {
-      const next = copy(current);
-      const id = nextId('captured', next);
-      const startsEnabled = !current.settings.importNewModsDisabled;
-      next.library.push({
-        id,
-        modId: id,
-        name: 'Captured output',
-        version: '1.0',
-        category: 'Generated',
-        source: 'Game folder',
-        author: 'Tools and the game',
-        installedAt: now(),
-        size: '22.7 MB',
-        notes: 'Captured files kept as a mod.',
-        missingMaster: null,
-        files: next.capturedFiles.map((file) => file.path),
-      });
-      const profile = next.profiles.find((entry) => entry.id === next.activeProfileId);
-      if (profile !== undefined) {
-        insertEntry(profile, { kind: 'mod', modId: id, enabled: startsEnabled, pinned: false });
+    async previewOverwrite({ installationId, profileId, files, action }) {
+      if (installationId !== current.activeInstallationId || profileId !== current.activeProfileId
+          || files.length === 0 || files.some((file) => file.profileId !== profileId)) {
+        throw new Error('The Overwrite selection changed.');
       }
-      next.capturedFiles = [];
-      return commit(next);
+      overwritePreview = { planId: String(++nextOverwritePlan), files, action };
+      return overwritePreview;
     },
 
-    async deleteCaptured() {
+    async applyOverwrite({ installationId, planId }) {
+      const review = overwritePreview;
+      overwritePreview = null;
+      if (review?.planId !== planId || installationId !== current.activeInstallationId
+          || review.files.some((file) => file.profileId !== current.activeProfileId)) {
+        throw new Error('The Overwrite review expired.');
+      }
       const next = copy(current);
-      next.capturedFiles = [];
-      return commit(next);
+      const profile = activeProfile(next);
+      if (profile === undefined || next.overwrite === null) {
+        throw new Error('No active profile.');
+      }
+      const paths = review.files.map((file) => file.path);
+      let memberId: string | null = null;
+      if (review.action.kind === 'move') {
+        const target = review.action.target;
+        if (target.kind === 'new') {
+          memberId = nextId('captured', next);
+          next.library.push({
+            id: memberId, modId: memberId, name: target.name, files: paths,
+            version: '', category: 'Generated', source: 'Overwrite', author: '',
+            installedAt: now(), size: '', notes: '', missingMaster: null,
+          });
+          insertEntry(profile, { kind: 'mod', modId: memberId, enabled: false, pinned: false });
+        } else {
+          memberId = target.memberId;
+          const mod = next.library.find((entry) => entry.id === memberId);
+          if (mod === undefined || paths.some((path) =>
+            mod.files.some((existing) => existing.toLowerCase() === path.toLowerCase()))) {
+            throw new Error('The destination already has a reviewed file or is unavailable.');
+          }
+          mod.files.push(...paths);
+        }
+      }
+      next.overwrite.files = next.overwrite.files.filter(
+        (file) => file.profileId !== profile.id || !paths.includes(file.path),
+      );
+      commit(next);
+      return { memberId, entries: paths.map((path) => ({ path, status: 'applied' as const })) };
     },
 
     async addInstallation(label, path) {

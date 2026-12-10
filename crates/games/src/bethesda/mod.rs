@@ -5,9 +5,9 @@ mod order;
 
 use marduk_core::ids::MemberId;
 
-use super::{PluginError, PluginFacts, read_plugin_facts};
-pub use esl::{ESL_FLAG, FlagEdit, FlagSkip, PluginVariant, edit_flag};
-pub use order::{OrderError, OrderRule, propose_order, validate_order};
+use super::{read_plugin_facts, PluginError, PluginFacts};
+pub use esl::{edit_flag, FlagEdit, FlagSkip, PluginVariant, ESL_FLAG};
+pub use order::{propose_order, validate_order, OrderError, OrderRule};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PluginSource {
@@ -15,6 +15,7 @@ pub enum PluginSource {
     Dlc,
     /// The reviewed loose Data winner, identified by its profile member.
     EligibleMod(MemberId),
+    CapturedOutput,
     IneligibleMod(MemberId),
 }
 
@@ -40,9 +41,10 @@ pub fn inspect_plugins(inputs: &[PluginInput<'_>]) -> Result<Vec<InspectedPlugin
         .map(|input| {
             let facts = match input.source {
                 PluginSource::IneligibleMod(_) => None,
-                PluginSource::Vanilla | PluginSource::Dlc | PluginSource::EligibleMod(_) => {
-                    Some(read_plugin_facts(input.header)?)
-                }
+                PluginSource::Vanilla
+                | PluginSource::Dlc
+                | PluginSource::EligibleMod(_)
+                | PluginSource::CapturedOutput => Some(read_plugin_facts(input.header)?),
             };
             Ok(InspectedPlugin {
                 name: input.name.to_owned(),

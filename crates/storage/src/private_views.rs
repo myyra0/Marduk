@@ -14,7 +14,7 @@ use marduk_core::deployment::DeployError;
 use marduk_core::root_identity::{NativeIdentity, RootIdentity};
 use marduk_platform::steam::ProtonRoute;
 use marduk_platform::{GateError, WriterGate, WriterGuard};
-use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
+use rusqlite::{params, Connection, OpenFlags, OptionalExtension, TransactionBehavior};
 
 use crate::operation_journal::{
     decode_identity_blob, decode_locator, decode_root, encode_identity_blob, encode_locator,
@@ -572,34 +572,78 @@ impl PrivateViewStore {
     /// The capture-owned outputs of one recorded launch, in role/path order.
     /// Nothing is observed or inferred here; a missing row is not an output.
     pub fn captures(&mut self, id: u64) -> Result<Vec<CaptureOutput>, DeployError> {
-        let mut statement = self
-            .connection
-            .prepare(
-                "SELECT role, path, identity, sha256, len FROM capture_outputs \
+        Ok(self
+            .query_captures(
+                "SELECT launch_id, role, path, identity, sha256, len FROM capture_outputs \
                  WHERE launch_id = ?1 ORDER BY role, path",
-            )
-            .map_err(|_| DeployError::Io)?;
+                [sql_id(id)?],
+            )?
+            .into_iter()
+            .map(|(_, capture)| capture)
+            .collect())
+    }
+
+    /// Newest published receipt for each Data path of the owning profile.
+    pub fn profile_data_captures(
+        &self,
+        installation: u64,
+        profile: u64,
+    ) -> Result<Vec<(u64, CaptureOutput)>, DeployError> {
+        self.query_captures(
+            "SELECT c.launch_id, c.role, c.path, c.identity, c.sha256, c.len \
+             FROM capture_outputs c WHERE c.rowid IN (\
+                 SELECT max(o.rowid) FROM capture_outputs o JOIN private_views v \
+                 ON v.id = o.launch_id WHERE v.installation_id = ?1 AND v.profile_id = ?2 \
+                 AND v.captured = 1 AND o.role = 'data' GROUP BY o.path\
+             ) ORDER BY c.path",
+            [sql_id(installation)?, sql_id(profile)?],
+        )
+    }
+
+    pub fn has_active_profile_view(
+        &self,
+        installation: u64,
+        profile: u64,
+    ) -> Result<bool, DeployError> {
+        self.connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM private_views WHERE installation_id = ?1 AND profile_id = ?2 \
+             AND spawn_state IN ('spawning', 'spawned') AND cleanup_state != 'complete')",
+            [sql_id(installation)?, sql_id(profile)?],
+            |row| row.get(0),
+        ).map_err(|_| DeployError::Io)
+    }
+
+    fn query_captures(
+        &self,
+        sql: &str,
+        args: impl rusqlite::Params,
+    ) -> Result<Vec<(u64, CaptureOutput)>, DeployError> {
+        let mut statement = self.connection.prepare(sql).map_err(|_| DeployError::Io)?;
         let rows = statement
-            .query_map([sql_id(id)?], |row| {
+            .query_map(args, |row| {
                 Ok((
-                    row.get::<_, String>(0)?,
+                    row.get::<_, i64>(0)?,
                     row.get::<_, String>(1)?,
-                    row.get::<_, Vec<u8>>(2)?,
+                    row.get::<_, String>(2)?,
                     row.get::<_, Vec<u8>>(3)?,
-                    row.get::<_, i64>(4)?,
+                    row.get::<_, Vec<u8>>(4)?,
+                    row.get::<_, i64>(5)?,
                 ))
             })
             .map_err(|_| DeployError::Io)?;
         let mut captures = Vec::new();
         for row in rows {
-            let (role, path, identity, sha256, len) = row.map_err(|_| DeployError::Io)?;
-            captures.push(CaptureOutput {
-                role,
-                path,
-                identity: decode_identity_blob(&identity)?,
-                sha256: sha256.try_into().map_err(|_| DeployError::Io)?,
-                len: u64::try_from(len).map_err(|_| DeployError::Io)?,
-            });
+            let (launch, role, path, identity, sha256, len) = row.map_err(|_| DeployError::Io)?;
+            captures.push((
+                u64::try_from(launch).map_err(|_| DeployError::Io)?,
+                CaptureOutput {
+                    role,
+                    path,
+                    identity: decode_identity_blob(&identity)?,
+                    sha256: sha256.try_into().map_err(|_| DeployError::Io)?,
+                    len: u64::try_from(len).map_err(|_| DeployError::Io)?,
+                },
+            ));
         }
         Ok(captures)
     }

@@ -145,6 +145,34 @@ pub fn resolve_existing_spelling(
     Ok(path)
 }
 
+/// Reuse existing directory and leaf spelling when publishing captured Data.
+pub(crate) fn capture_spelling(
+    root: &std::path::Path,
+    relative: &str,
+) -> Result<(std::path::PathBuf, String), RootError> {
+    let mut path = root.to_path_buf();
+    let mut names = Vec::new();
+    for component in relative.split('/') {
+        if component.is_empty() || component == "." || component == ".." {
+            return Err(RootError::OutsideBoundary);
+        }
+        match std::fs::symlink_metadata(&path) {
+            Ok(_) => {
+                directory_identity(&path)?;
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(_) => return Err(RootError::TargetUnavailable),
+        }
+        let name = existing_component(&path, component)?
+            .map(|name| name.into_string().map_err(|_| RootError::OutsideBoundary))
+            .transpose()?
+            .unwrap_or_else(|| component.to_owned());
+        path.push(&name);
+        names.push(name);
+    }
+    Ok((path, names.join("/")))
+}
+
 /// The single case-insensitive spelling of `component` among `names`.
 ///
 /// `Ok(None)` when no name matches; two or more matches report `AmbiguousName`.
@@ -394,7 +422,7 @@ pub fn publish_document<'a>(
         use std::io::Write as _;
         use windows_sys::Win32::Foundation::GetLastError;
         use windows_sys::Win32::Storage::FileSystem::{
-            MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, MoveFileExW,
+            MoveFileExW, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH,
         };
 
         let target = directory_path.join(name);
@@ -480,7 +508,7 @@ pub fn publish_document_protected<'a>(
         use std::io::Write as _;
         use windows_sys::Win32::Foundation::GetLastError;
         use windows_sys::Win32::Storage::FileSystem::{
-            MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, MoveFileExW,
+            MoveFileExW, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH,
         };
 
         let target = directory_path.join(name);
@@ -1113,16 +1141,17 @@ pub fn copy_file(
     use std::os::windows::fs::OpenOptionsExt;
     use std::os::windows::io::AsRawHandle;
     use windows_sys::Win32::Foundation::{
-        ERROR_ALREADY_EXISTS, ERROR_FILE_EXISTS, ERROR_INSUFFICIENT_BUFFER, ERROR_LOCK_VIOLATION,
-        ERROR_SHARING_VIOLATION, GENERIC_WRITE, GetLastError,
+        GetLastError, ERROR_ALREADY_EXISTS, ERROR_FILE_EXISTS, ERROR_INSUFFICIENT_BUFFER,
+        ERROR_LOCK_VIOLATION, ERROR_SHARING_VIOLATION, GENERIC_WRITE,
     };
     use windows_sys::Win32::Security::{
-        DACL_SECURITY_INFORMATION, GROUP_SECURITY_INFORMATION, GetKernelObjectSecurity,
-        OWNER_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION, SetKernelObjectSecurity,
+        GetKernelObjectSecurity, SetKernelObjectSecurity, DACL_SECURITY_INFORMATION,
+        GROUP_SECURITY_INFORMATION, OWNER_SECURITY_INFORMATION,
+        PROTECTED_DACL_SECURITY_INFORMATION,
     };
     use windows_sys::Win32::Storage::FileSystem::{
-        FILE_ATTRIBUTE_REPARSE_POINT, FILE_BASIC_INFO, FileBasicInfo, GetFileInformationByHandleEx,
-        SetFileInformationByHandle, WRITE_DAC, WRITE_OWNER,
+        FileBasicInfo, GetFileInformationByHandleEx, SetFileInformationByHandle,
+        FILE_ATTRIBUTE_REPARSE_POINT, FILE_BASIC_INFO, WRITE_DAC, WRITE_OWNER,
     };
 
     let unsupported = || CopyError::Unsupported(UnsupportedReason::Metadata);
@@ -1275,10 +1304,10 @@ fn source_dacl_grants_only_current_user(
     use std::mem::{offset_of, size_of};
     use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
     use windows_sys::Win32::Security::{
-        ACCESS_ALLOWED_ACE, ACE_HEADER, ACL, CreateWellKnownSid, EqualSid, GetAce, GetLengthSid,
-        GetSecurityDescriptorDacl, GetTokenInformation, INHERIT_ONLY_ACE, IsValidAcl, IsValidSid,
-        SECURITY_MAX_SID_SIZE, TOKEN_QUERY, TOKEN_USER, TokenUser, WinBuiltinAdministratorsSid,
-        WinLocalSystemSid,
+        CreateWellKnownSid, EqualSid, GetAce, GetLengthSid, GetSecurityDescriptorDacl,
+        GetTokenInformation, IsValidAcl, IsValidSid, TokenUser, WinBuiltinAdministratorsSid,
+        WinLocalSystemSid, ACCESS_ALLOWED_ACE, ACE_HEADER, ACL, INHERIT_ONLY_ACE,
+        SECURITY_MAX_SID_SIZE, TOKEN_QUERY, TOKEN_USER,
     };
     use windows_sys::Win32::Storage::FileSystem::{
         FILE_APPEND_DATA, FILE_DELETE_CHILD, FILE_GENERIC_WRITE, FILE_WRITE_ATTRIBUTES,
@@ -1464,7 +1493,7 @@ fn creation_time(file: &File) -> Result<i64, RootError> {
     use std::mem::size_of;
     use std::os::windows::io::AsRawHandle;
     use windows_sys::Win32::Storage::FileSystem::{
-        FILE_BASIC_INFO, FileBasicInfo, GetFileInformationByHandleEx,
+        FileBasicInfo, GetFileInformationByHandleEx, FILE_BASIC_INFO,
     };
 
     let mut basic = FILE_BASIC_INFO::default();
@@ -1489,7 +1518,7 @@ fn restore_creation_time(file: &File, expected: i64) -> Result<(), RootError> {
     use std::os::windows::io::AsRawHandle;
     use windows_sys::Win32::Foundation::FILETIME;
     use windows_sys::Win32::Storage::FileSystem::{
-        FILE_BASIC_INFO, FileBasicInfo, GetFileInformationByHandleEx, SetFileTime,
+        FileBasicInfo, GetFileInformationByHandleEx, SetFileTime, FILE_BASIC_INFO,
     };
 
     // Null access/write pointers leave those times unchanged.

@@ -328,6 +328,18 @@ export function createStubTransport(overrides: Partial<WorkspaceTransport> = {})
   }
 
   const transport: WorkspaceTransport = {
+    async overwriteList(request) {
+      record('overwrite_list', { request });
+      return { ok: true, result: { at: currentStatus().profile?.revision ?? '', files: [] } };
+    },
+    async overwriteChangePreview(request) {
+      record('overwrite_change_preview', { request });
+      return { ok: true, result: { planId: '1', files: request.files, action: request.action } };
+    },
+    async overwriteChangeApply(request) {
+      record('overwrite_change_apply', { request });
+      return { ok: true, result: { memberId: null, entries: [] } };
+    },
     async games() {
       record('games');
       return { ok: true, result: fixtureGames() };

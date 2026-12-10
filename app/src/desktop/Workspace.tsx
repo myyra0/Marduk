@@ -23,6 +23,7 @@ type Props = {
   onToggle: (id: string) => void;
   onReorder: (entryIds: string[]) => void;
   onOpenInfo: (id: string) => void;
+  onOpenOverwrite: () => void;
   onContextMenu: (id: string, x: number, y: number) => void;
   setSelectedEnabled: (enabled: boolean) => void;
   showDetail: boolean;
@@ -40,6 +41,7 @@ export function Workspace({
   onToggle,
   onReorder,
   onOpenInfo,
+  onOpenOverwrite,
   onContextMenu,
   setSelectedEnabled,
   showDetail,
@@ -108,6 +110,19 @@ export function Workspace({
           onContextMenu={onContextMenu}
           empty={empty}
         />
+        {profile !== undefined && (
+          <button
+            type="button"
+            className="btn btn--ghost"
+            aria-label="Open Overwrite"
+            onClick={onOpenOverwrite}
+          >
+            Overwrite
+            <span className="caption">
+              {data.overwrite === null ? 'Unavailable' : `${data.overwrite.files.length} files`}
+            </span>
+          </button>
+        )}
       </section>
 
       {showDetail && (

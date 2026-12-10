@@ -19,7 +19,7 @@ use std::fs::OpenOptions;
 use std::io::Write as _;
 
 #[cfg(test)]
-use marduk_archive::{M1_ZIP_LIMITS, admit_archive};
+use marduk_archive::{admit_archive, M1_ZIP_LIMITS};
 use marduk_core::ids::{InstalledRevisionId, MemberId, ModId, ProfileId, ProfileRevision};
 #[cfg(test)]
 use marduk_core::import::ArchiveError;
@@ -39,18 +39,19 @@ use marduk_core::targets::RelativePath;
 use marduk_core::targets::{RootRole, TargetFile};
 use marduk_platform::library_stage::NativeStage;
 use marduk_platform::{GateError, WriterGate, WriterGuard};
-use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
+use rusqlite::{params, Connection, OpenFlags, OptionalExtension, TransactionBehavior};
 use sha2::{Digest, Sha256};
 
-use crate::mod_folders::{MODS_DIR, ModFolderError, ModInventory};
+use crate::mod_folders::{ModFolderError, ModInventory, MODS_DIR};
 use crate::profile_files::{
-    Document, GROUP_FILE, LOADORDER_FILE, MODLIST_FILE, ModlistDocument, PENDING_TRANSFER_FILE,
-    PROFILE_FILE, PROFILES_DIR, ProfileDocument, ProfileFileError, Row, StagedProfileDir,
     read_modlist, read_profile, revision_token, validate_name, write_modlist, write_profile,
+    Document, ModlistDocument, ProfileDocument, ProfileFileError, Row, StagedProfileDir,
+    GROUP_FILE, LOADORDER_FILE, MODLIST_FILE, PENDING_TRANSFER_FILE, PROFILES_DIR, PROFILE_FILE,
 };
 use crate::profile_groups::{
-    GroupMemberKeyRecord, GroupRecord, MoveMethod, PendingTransfer, ProfileTransferKind,
-    ProfileTransferPlan, ProfileTransferRequest, TransferApply, TransferBoundary, reviewed_scope,
+    reviewed_scope, GroupMemberKeyRecord, GroupRecord, MoveMethod, PendingTransfer,
+    ProfileTransferKind, ProfileTransferPlan, ProfileTransferRequest, TransferApply,
+    TransferBoundary,
 };
 
 #[cfg(test)]
@@ -1613,6 +1614,7 @@ impl Catalog {
         let mut next = current.value.clone();
         let floor = next.rows.iter().map(Row::member_id).max().unwrap_or(0);
 
+        let create_enabled = matches!(&edit, ModlistEdit::CreateEmpty { .. });
         match edit {
             ModlistEdit::SetMember { member_id, patch } => {
                 let index = mod_index(&next, member_id)?;
@@ -1664,7 +1666,7 @@ impl Catalog {
                 }
                 next.rows = kept;
             }
-            ModlistEdit::CreateEmpty { name } => {
+            ModlistEdit::CreateEmpty { name } | ModlistEdit::CreateDisabled { name } => {
                 validate_name(&name).map_err(|_| ProfileEditError::InvalidRequest)?;
                 let member_id = allocate(&mut self.connection, "member", floor)
                     .map_err(|_| ProfileEditError::Storage)?;
@@ -1676,7 +1678,7 @@ impl Catalog {
                     member_id,
                     mod_id,
                     name: name.trim().to_owned(),
-                    enabled: true,
+                    enabled: create_enabled,
                     notes: String::new(),
                     url: String::new(),
                     properties: BTreeMap::new(),
@@ -4606,6 +4608,9 @@ pub enum ModlistEdit {
         member_ids: Vec<u64>,
     },
     CreateEmpty {
+        name: String,
+    },
+    CreateDisabled {
         name: String,
     },
     AddSeparator {

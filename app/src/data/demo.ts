@@ -6,7 +6,6 @@
 import type {
   Archive,
   BrowseMod,
-  CapturedFile,
   Collection,
   ConflictFile,
   DataEntry,
@@ -22,6 +21,7 @@ import type {
   Tool,
   WorkspaceData,
 } from './model';
+import type { OutputEntry } from '../transport/wire';
 
 const INSTALLATIONS: Installation[] = [
   {
@@ -199,19 +199,6 @@ const LIBRARY: Omit<ModDefinition, 'modId'>[] = [
     missingMaster: 'Patch_Resources.esm',
     files: ['rdo - compatibility patch.esp'],
   },
-  {
-    id: 'overwrite',
-    name: 'Overwrite',
-    version: '—',
-    category: '—',
-    source: 'Game folder',
-    author: 'Tools and the game',
-    installedAt: '2 days ago',
-    size: '22.7 MB',
-    notes: 'Files written by tools or the game that no mod owns.',
-    missingMaster: null,
-    files: [],
-  },
 ];
 
 const CONFLICTS: ConflictFile[] = [
@@ -287,8 +274,6 @@ const PROFILES: Profile[] = [
       modEntry('alternate-start', false),
       modEntry('wintersun'),
       modEntry('rdo-patch'),
-      separator('sep-overwrite', 'Overwrite'),
-      modEntry('overwrite', true, true),
     ],
   },
   {
@@ -315,8 +300,6 @@ const PROFILES: Profile[] = [
       separator('test-gameplay', 'Gameplay'),
       modEntry('ordinator'),
       modEntry('wintersun'),
-      separator('test-overwrite', 'Overwrite'),
-      modEntry('overwrite', true, true),
     ],
   },
 ];
@@ -578,12 +561,19 @@ const PROVIDERS: Provider[] = [
   },
 ];
 
-const CAPTURED: CapturedFile[] = [
-  { path: 'textures/generated/riftenplaza01.dds', writer: 'DynDOLOD', size: '18.2 MB', modified: '2 days ago' },
-  { path: 'meshes/generated/riftenplaza01.nif', writer: 'DynDOLOD', size: '4.1 MB', modified: '2 days ago' },
-  { path: 'interface/skyui/config.txt', writer: 'SkyUI', size: '2 KB', modified: '2 days ago' },
-  { path: 'SKSE/Plugins/po3_Tweaks.dll', writer: 'po3 Tweaks', size: '410 KB', modified: '5 days ago' },
-];
+const CAPTURED: OutputEntry[] = [
+  { path: 'textures/generated/riftenplaza01.dds', len: 18_200_000 },
+  { path: 'meshes/generated/riftenplaza01.nif', len: 4_100_000 },
+  { path: 'interface/skyui/config.txt', len: 2_000 },
+  { path: 'SKSE/Plugins/po3_Tweaks.dll', len: 410_000 },
+].map((file, index) => ({
+  ...file,
+  profileId: 'default',
+  launchId: '1',
+  role: 'data',
+  identity: String(index),
+  sha256: '0'.repeat(64),
+}));
 
 const DATA_ENTRIES: DataEntry[] = [
   { path: 'textures/', depth: 0, kind: 'folder', winner: null },
@@ -647,7 +637,8 @@ export function initialWorkspace(): WorkspaceData {
     browse: BROWSE.map((mod) => ({ ...mod })),
     collections: COLLECTIONS.map((collection) => ({ ...collection })),
     providers: PROVIDERS.map((provider) => ({ ...provider })),
-    capturedFiles: CAPTURED.map((file) => ({ ...file })),
+    overwrite: { at: 'demo', files: CAPTURED.map((file) => ({ ...file })) },
+    overwriteError: null,
     dataEntries: DATA_ENTRIES.map((entry) => ({ ...entry })),
     pendingRecovery: null,
     unresolvedLaunches: [],

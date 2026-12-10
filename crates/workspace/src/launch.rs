@@ -336,7 +336,7 @@ impl Workspace {
         } else {
             None
         };
-        let (_, binding, archive_patches) = self.launch_overlay(
+        let (_, _, binding, archive_patches) = self.launch_overlay(
             profile,
             revision,
             &binding,
@@ -612,7 +612,7 @@ impl Workspace {
             } else {
                 None
             };
-        let (overlay, binding, binary_patches) = self.launch_overlay(
+        let (overlay, overwrite, binding, binary_patches) = self.launch_overlay(
             ProfileId::new(record.profile_id),
             ProfileRevision::from_bytes(record.revision),
             &installation_binding,
@@ -623,6 +623,13 @@ impl Workspace {
         if binding != record.binding {
             return Err(WireError::new(Code::StalePlan));
         }
+        if !overwrite.is_empty()
+            && self.views.has_active_profile_view(selected.id, record.profile_id).map_err(deploy_error)?
+        {
+            return Err(WireError::with_message(
+                Code::Busy, "Finish the profile’s managed launch before reusing Overwrite.",
+            ));
+        }
         let reviewed_seal = crate::re_engine::archive_seal(&binary_patches)?;
         match (reviewed_seal, record.archive_seal) {
             (None, None) => {}
@@ -630,11 +637,13 @@ impl Workspace {
             _ => return Err(WireError::new(Code::StalePlan)),
         }
         let plan = self.view_plan(&record, overlay)?;
-        if record.executable_kind == "tool" && tool_overlay_collision(&plan) {
+        if record.executable_kind == "tool" && tool_overlay_collision(&plan, &overwrite) {
             return Err(WireError::new(Code::TargetCollision));
         }
 
-        let manifest = match view::prepare_with_executable(&plan, record.executable_kind == "tool")
+        let manifest = match view::prepare_with_overwrite(
+            &plan, record.executable_kind == "tool", &overwrite,
+        )
         {
             Ok(manifest) => manifest,
             Err(error) => {
@@ -1063,7 +1072,9 @@ impl Workspace {
         selected: &SelectedInstallation,
         title: &Title,
         larian: Option<&(String, InstallationBinding)>,
-    ) -> Result<(Vec<view::OverlayFile>, Vec<LaunchBinding>, Vec<BinaryPatch>), WireError> {
+    ) -> Result<(
+        Vec<view::OverlayFile>, Vec<view::OverlayFile>, Vec<LaunchBinding>, Vec<BinaryPatch>,
+    ), WireError> {
         let (named, _, mut resolved) =
             self.resolve_routed_profile_files(profile, selected, title)?;
         if named.snapshot.revision != revision {
@@ -1104,6 +1115,8 @@ impl Workspace {
         }
         crate::re_engine::apply_behaviour_routes(&named.snapshot, &mut resolved, &behaviour_plan)?;
         crate::re_engine::remove_generated_collisions(&mut resolved, &behaviour_plan.file_writes);
+        let overwrite = self.current_overwrite(selected.id, profile.get(), title)?;
+        crate::overwrite::apply_priority(&overwrite, &mut resolved, &behaviour_plan.file_writes)?;
         let transformed = crate::re_engine::transformed_sources(
             &self.app_data,
             profile,
@@ -1131,6 +1144,11 @@ impl Workspace {
             crate::re_engine::prune_stale_generated(&self.app_data, profile, &keep_generated);
         }
         let (mut targets, mut routes) = library_routes(&resolved);
+        for file in &overwrite {
+            let target = file.target()?;
+            targets.push(target.clone());
+            routes.push(ReviewedRoute { target, reason: RouteReason::ModFile });
+        }
         for (root, path, _) in &staged_writes {
             let reason = match root {
                 RootRole::Data | RootRole::UserData => RouteReason::ModFile,
@@ -1225,7 +1243,23 @@ impl Workspace {
                 sha256: live.sha256,
             });
         }
-        Ok((overlay, binding, behaviour_plan.binary_patches))
+        let copies = overwrite.into_iter().map(|file| {
+            binding.push(LaunchBinding {
+                root: StoredOverlayRoot::Data,
+                relative: file.capture.path.clone(),
+                identity: file.capture.identity,
+                len: file.capture.len,
+                sha256: file.capture.sha256,
+            });
+            view::OverlayFile {
+                root: view::OverlayRoot::Data,
+                source: file.source,
+                relative: file.capture.path,
+                len: file.capture.len,
+                sha256: file.capture.sha256,
+            }
+        }).collect();
+        Ok((overlay, copies, binding, behaviour_plan.binary_patches))
     }
 
     /// The verified settings roles for a synthetic or registered installation.
@@ -1804,8 +1838,8 @@ fn verify_tool_review(record: &PrivateViewRecord, route: &LaunchRoute) -> Result
 }
 
 #[cfg(any(target_os = "linux", windows))]
-fn tool_overlay_collision(plan: &view::ViewPlan) -> bool {
-    plan.overlay.iter().any(|file| {
+fn tool_overlay_collision(plan: &view::ViewPlan, overwrite: &[view::OverlayFile]) -> bool {
+    plan.overlay.iter().chain(overwrite).any(|file| {
         view::overlay_target(plan, file).is_ok_and(|target| {
             target
                 .to_string_lossy()

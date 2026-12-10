@@ -25,19 +25,19 @@ use std::{
 };
 
 use marduk_archive::{
-    AdmittedArchive, ArchiveError, ArchiveFormat, ArchiveLimits, GameArchiveError,
-    GameArchiveFormat, GameArchiveIndex, admit_archive, index_game_archive,
+    admit_archive, index_game_archive, AdmittedArchive, ArchiveError, ArchiveFormat, ArchiveLimits,
+    GameArchiveError, GameArchiveFormat, GameArchiveIndex,
 };
 use marduk_core::{import::LimitKind, targets::RelativePath};
-use marduk_games::ArchiveCapability;
 use marduk_games::features::bethesda::ArchiveFormat as BethesdaArchiveFormat;
+use marduk_games::ArchiveCapability;
 
 use crate::base64::base64;
 use crate::file_index::FileInputs;
 use crate::{
-    ArchivePreview, ArchivePreviewEntry, ArchivePreviewFormat, Code, FileOriginDto, FilePreview,
-    FilePreviewRequest, LimitKindDto, PreviewContent, PreviewUnavailable, WireError, Workspace,
-    decimal, parse_id,
+    decimal, parse_id, ArchivePreview, ArchivePreviewEntry, ArchivePreviewFormat, Code,
+    FileOriginDto, FilePreview, FilePreviewRequest, LimitKindDto, PreviewContent,
+    PreviewUnavailable, WireError, Workspace,
 };
 
 /// Largest UTF-8 payload a text preview returns, in bytes.
@@ -230,9 +230,14 @@ impl Workspace {
                 } = self.archive_origin_path(installation, archive, entry)?;
                 Self::read_archive(&path, target, entry, capability)?
             }
-            FileOriginDto::CapturedOutput { .. } => PreviewContent::Unavailable {
-                reason: PreviewUnavailable::UnsupportedFormat,
-            },
+            FileOriginDto::CapturedOutput { profile_id, source } => {
+                let file = inputs
+                    .overwrite
+                    .iter()
+                    .find(|file| file.entry.profile_id == *profile_id && file.entry.path == *source)
+                    .ok_or_else(crate::file_index::stale)?;
+                Self::read_mod(&file.source)?
+            }
         };
 
         Ok(FilePreview {

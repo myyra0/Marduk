@@ -147,6 +147,8 @@ export type ProjectionInput = {
   tools: Tool[];
   toolActions: string[];
   toolsError: string | null;
+  overwrite: WorkspaceData['overwrite'];
+  overwriteError: string | null;
   collapsed: ReadonlySet<string>;
   settings: Settings;
   preview: Preview | null;
@@ -163,6 +165,8 @@ type Mapping = {
   tools: Tool[];
   toolActions: string[];
   toolsError: string | null;
+  overwrite: WorkspaceData['overwrite'];
+  overwriteError: string | null;
 };
 
 function toolFrom(tool: LaunchTool): Tool {
@@ -322,6 +326,8 @@ export function projectWorkspace(input: ProjectionInput): WorkspaceData {
     tools,
     toolActions,
     toolsError,
+    overwrite,
+    overwriteError,
     collapsed,
     settings,
     preview,
@@ -414,7 +420,8 @@ export function projectWorkspace(input: ProjectionInput): WorkspaceData {
     browse: [],
     collections: [],
     providers: [],
-    capturedFiles: [],
+    overwrite,
+    overwriteError,
     dataEntries: [],
     pendingRecovery: recoveryFrom(status, recoveryMessage),
     unresolvedLaunches: status.unresolvedLaunches,
@@ -559,6 +566,17 @@ export function createTransportApi(transport: WorkspaceTransport): TransportWork
         toolActions = [];
       }
     }
+    let overwrite: WorkspaceData['overwrite'] = null;
+    let overwriteError: string | null = null;
+    if (installationId !== undefined && selectedProfileId !== undefined) {
+      try {
+        overwrite = resultOf(await transport.overwriteList({
+          installationId, profileId: selectedProfileId,
+        }), 'read Overwrite');
+      } catch (error) {
+        overwriteError = error instanceof Error ? error.message : 'Overwrite could not be read.';
+      }
+    }
     return {
       status,
       installations,
@@ -569,6 +587,8 @@ export function createTransportApi(transport: WorkspaceTransport): TransportWork
       tools,
       toolActions,
       toolsError,
+      overwrite,
+      overwriteError,
     };
   }
 
@@ -1483,12 +1503,12 @@ export function createTransportApi(transport: WorkspaceTransport): TransportWork
       return unsupported('Archives');
     },
 
-    async keepCaptured() {
-      return unsupported('Captured files');
+    async previewOverwrite(request) {
+      return resultOf(await transport.overwriteChangePreview(request), 'review Overwrite change');
     },
 
-    async deleteCaptured() {
-      return unsupported('Captured files');
+    async applyOverwrite(request) {
+      return resultOf(await transport.overwriteChangeApply(request), 'apply Overwrite change');
     },
 
     async addInstallation(_label, _path) {

@@ -10,6 +10,7 @@ import type {
   Availability,
   CatalogueIssue,
   GameCapabilities,
+  OverwriteView,
   PendingProfileTransfer,
 } from '../transport/wire';
 
@@ -202,13 +203,6 @@ export type Collection = {
   installed: boolean;
 };
 
-export type CapturedFile = {
-  path: string;
-  writer: string;
-  size: string;
-  modified: string;
-};
-
 export type PendingRecovery = {
   operationId: string;
   kind: 'deploy' | 'restore';
@@ -254,7 +248,8 @@ export type WorkspaceData = {
   browse: BrowseMod[];
   collections: Collection[];
   providers: Provider[];
-  capturedFiles: CapturedFile[];
+  overwrite: OverwriteView | null;
+  overwriteError: string | null;
   dataEntries: DataEntry[];
   pendingRecovery: PendingRecovery | null;
   /** Recorded launches that block a configuration change; clear by id. */

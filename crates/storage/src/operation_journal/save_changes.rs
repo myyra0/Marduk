@@ -15,7 +15,7 @@ use marduk_core::root_identity::{Fingerprint, RootIdentity};
 use marduk_platform::effects::{self, CopyError};
 use rusqlite::params;
 
-use super::{OperationJournal, decode_locator, decode_root, encode_locator, encode_root, sql_id};
+use super::{decode_locator, decode_root, encode_locator, encode_root, sql_id, OperationJournal};
 
 pub const STAGE_PREFIX: &str = ".marduk-save-";
 pub const REMOVE_PREFIX: &str = ".marduk-save-remove-";

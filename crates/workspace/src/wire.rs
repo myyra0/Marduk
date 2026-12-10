@@ -68,6 +68,9 @@ pub enum Op {
     OutputList,
     OutputPromotePreview,
     OutputPromoteApply,
+    OverwriteList,
+    OverwriteChangePreview,
+    OverwriteChangeApply,
     ToolPreview,
     ToolApply,
     LocalWizardPreview,
@@ -1746,6 +1749,8 @@ pub struct Preview {
     #[schemars(extend("x-marduk-parser" = "oneOf:DEPLOY_SETTINGS"))]
     pub settings: String,
     pub files: Vec<PreviewFile>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub overwrite_files: Vec<crate::OutputEntry>,
     /// The reviewed `plugins.txt` role for a `full` plan.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub plugins: Option<PreviewSetting>,

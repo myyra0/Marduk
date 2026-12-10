@@ -526,7 +526,7 @@ export type ModeMatrix = {
   managed?: string | null;
   physical?: string | null;
 };
-export type Op = "setup" | "status" | "games" | "scan_installations" | "list_installations" | "select_installation" | "game_reconfigure_preview" | "game_reconfigure_apply" | "import_preview" | "import_apply" | "reinstall_preview" | "import_discard" | "order" | "list_profiles" | "profile_view" | "select_profile" | "create_profile" | "copy_profile" | "edit_profile" | "remove_profile" | "edit_modlist" | "group_preview" | "group_apply" | "profile_transfer_preview" | "profile_transfer_apply" | "plugin_view" | "plugin_edit" | "file_index" | "file_map_export" | "file_mutation_preview" | "file_mutation_apply" | "file_preview" | "deploy_preview" | "deploy_apply" | "restore" | "recover" | "operation" | "launch_preview" | "launch_apply" | "launch_status" | "launch_list" | "launch_cleanup" | "launch_discard" | "launch_tools" | "launch_tool_add" | "output_list" | "output_promote_preview" | "output_promote_apply" | "tool_preview" | "tool_apply" | "local_wizard_preview" | "local_wizard_apply" | "open_folder" | "installer_open" | "installer_get" | "installer_update" | "installer_resume" | "installer_preview" | "installer_apply" | "installer_close" | "save_locations" | "save_entries" | "save_change_preview" | "save_change_apply" | "support_snapshot" | "support_export_preview" | "support_export_apply" | "support_exports" | "support_clear";
+export type Op = "setup" | "status" | "games" | "scan_installations" | "list_installations" | "select_installation" | "game_reconfigure_preview" | "game_reconfigure_apply" | "import_preview" | "import_apply" | "reinstall_preview" | "import_discard" | "order" | "list_profiles" | "profile_view" | "select_profile" | "create_profile" | "copy_profile" | "edit_profile" | "remove_profile" | "edit_modlist" | "group_preview" | "group_apply" | "profile_transfer_preview" | "profile_transfer_apply" | "plugin_view" | "plugin_edit" | "file_index" | "file_map_export" | "file_mutation_preview" | "file_mutation_apply" | "file_preview" | "deploy_preview" | "deploy_apply" | "restore" | "recover" | "operation" | "launch_preview" | "launch_apply" | "launch_status" | "launch_list" | "launch_cleanup" | "launch_discard" | "launch_tools" | "launch_tool_add" | "output_list" | "output_promote_preview" | "output_promote_apply" | "overwrite_list" | "overwrite_change_preview" | "overwrite_change_apply" | "tool_preview" | "tool_apply" | "local_wizard_preview" | "local_wizard_apply" | "open_folder" | "installer_open" | "installer_get" | "installer_update" | "installer_resume" | "installer_preview" | "installer_apply" | "installer_close" | "save_locations" | "save_entries" | "save_change_preview" | "save_change_apply" | "support_snapshot" | "support_export_preview" | "support_export_apply" | "support_exports" | "support_clear";
 export type Opened = {
   opened: boolean;
 };
@@ -539,6 +539,60 @@ export type Operation = {
   phase: string;
   retained: Retained[];
   retainedFiles?: RetainedFile[];
+};
+export type OutputEntry = {
+  identity: string;
+  launchId: string;
+  len: number;
+  path: string;
+  profileId: string;
+  role: FileTargetRole;
+  sha256: string;
+};
+export type OutputPromoteTarget = {
+  kind: "existing";
+  memberId: string;
+} | {
+  kind: "new";
+  name: string;
+};
+export type OverwriteAction = {
+  kind: "move";
+  target: OutputPromoteTarget;
+} | {
+  kind: "delete";
+};
+export type OverwriteApplied = {
+  entries: OverwriteEntryOutcome[];
+  memberId?: string | null;
+};
+export type OverwriteApplyRequest = {
+  installationId: string;
+  planId: string;
+};
+export type OverwriteEntryOutcome = {
+  path: string;
+  status: SaveCleanupStatus;
+};
+export type OverwriteListRequest = {
+  installationId: string;
+  profileId: string;
+};
+export type OverwritePreview = {
+  action: OverwriteAction;
+  files: OutputEntry[];
+  planId: string;
+};
+export type OverwritePreviewRequest = {
+  action: OverwriteAction;
+  at: string;
+  files: OutputEntry[];
+  installationId: string;
+  profileId: string;
+};
+export type OverwriteView = {
+  at: string;
+  files: OutputEntry[];
 };
 export type PendingProfileTransfer = {
   sourceMemberId: string;
@@ -579,6 +633,7 @@ export type Preview = {
   installationId: string;
   label: string;
   mode: string;
+  overwriteFiles?: OutputEntry[];
   plugins?: PreviewSetting | null;
   profileId: string;
   revision: string;

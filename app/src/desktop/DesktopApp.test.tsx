@@ -1326,13 +1326,28 @@ describe('desktop workspace', () => {
     const user = userEvent.setup();
     await renderWorkspace();
 
-    for (const name of ['Fixes', 'Interface', 'Textures', 'Gameplay', 'Overwrite']) {
+    for (const name of ['Fixes', 'Interface', 'Textures', 'Gameplay']) {
       const toggle = screen.getByRole('button', { name: new RegExp(`^${name.replace('Interface', 'Interface')} \\(`) });
       await user.click(toggle);
     }
 
     expect(await screen.findByText('All sections are collapsed')).toBeInTheDocument();
     expect(screen.queryByText('No mods yet')).not.toBeInTheDocument();
+  });
+
+  it('moves selected Overwrite files only after reviewing a named mod', async () => {
+    const user = userEvent.setup();
+    await renderWorkspace();
+    await user.click(screen.getByRole('button', { name: 'Open Overwrite' }));
+    await user.click(screen.getAllByRole('checkbox', { name: /select .+/i })[0]!);
+    await user.type(screen.getByRole('textbox', { name: 'New mod name' }), 'Generated patch');
+    await user.click(screen.getByRole('button', { name: 'Review move' }));
+    expect(await screen.findByText(/starts disabled/i)).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Cancel' }));
+    expect(screen.getAllByRole('checkbox', { name: /select .+/i })[0]).toBeChecked();
+    await user.click(screen.getByRole('button', { name: 'Review move' }));
+    await user.click(await screen.findByRole('button', { name: 'Move reviewed files' }));
+    expect(await screen.findByText('Moved 1 file.')).toBeInTheDocument();
   });
 
   it('refuses to delete a deployed profile', async () => {

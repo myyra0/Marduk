@@ -28,12 +28,12 @@ use std::time::{Duration, Instant};
 use marduk_core::recovery::{Claim, Finalize, Journal};
 use marduk_games::skyrim_se::LAYOUT;
 use marduk_platform::windows_usvfs as usvfs;
-use marduk_platform::{DEPLOYMENT_MARKER, DeploymentOwner};
-use marduk_storage::Catalog;
+use marduk_platform::{DeploymentOwner, DEPLOYMENT_MARKER};
 use marduk_storage::operation_journal::OperationJournal;
 use marduk_storage::private_views::PrivateViewStore;
+use marduk_storage::Catalog;
 use marduk_workspace::{Code, Envelope, Workspace};
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use support::{expect_error, expect_ok};
 use tempfile::TempDir;
 use zip_fixture::{ClassicZip, Record};
@@ -588,6 +588,142 @@ fn copy_directory(source: &Path, destination: &Path) {
 
 #[test]
 #[ignore = "requires the packaged USVFS runtime"]
+fn overwrite_replays_into_hooked_child_and_moves_to_disabled_mod() {
+    let _serial = serial();
+    let mut fixture = Fixture::new();
+    let installation = fixture.register();
+    let (revision, _) = fixture.import_and_order();
+    fixture.install_child();
+    proof_environment(&fixture, "direct");
+
+    let preview = fixture.preview(&installation, &revision);
+    let launch = preview["launchId"].as_str().unwrap();
+    fixture.apply(launch);
+    fixture.wait_cleanup(launch);
+    assert_eq!(
+        fs::read(fixture.output("Data/textures/vanilla-only.txt")).unwrap(),
+        b"vanilla-edited\n"
+    );
+
+    let archive = fixture.temp.path().join("lower-priority.zip");
+    fs::write(
+        &archive,
+        ClassicZip::new(&[Record::file(b"Textures/Vanilla-Only.txt", POST)]).bytes,
+    )
+    .unwrap();
+    let prepared = expect_ok(fixture.send(
+        "import_preview",
+        json!({
+            "archive": archive.to_str().unwrap(), "profileId": "1", "at": "0",
+            "target": { "kind": "append", "name": "Lower priority" },
+        }),
+    ));
+    let lower = expect_ok(fixture.send("import_apply", json!({ "importId": prepared["id"] })));
+    let lower_mod = lower["members"].as_array().unwrap().last().unwrap()["modId"]
+        .as_str()
+        .unwrap();
+    let revision = fixture.token();
+    let preview = fixture.preview(&installation, &revision);
+    let launch = preview["launchId"].as_str().unwrap();
+    fixture.apply(launch);
+    fixture.wait_cleanup(launch);
+    assert_eq!(
+        fs::read_to_string(fixture.output("Data/observed.txt")).unwrap(),
+        "edited\n|vanilla-edited\n|only\n|plugins-original\n|ini-original\n",
+        "the second hooked child reads Overwrite ahead of the lower-priority mod"
+    );
+    assert_eq!(
+        fs::read(
+            fixture
+                .app
+                .join("mods")
+                .join(lower_mod)
+                .join("Textures/Vanilla-Only.txt")
+        )
+        .unwrap(),
+        POST
+    );
+    assert_eq!(
+        fs::read(fixture.target("Data/textures/vanilla-only.txt")).unwrap(),
+        VANILLA_ONLY
+    );
+
+    let listed = expect_ok(fixture.send(
+        "overwrite_list",
+        json!({ "installationId": installation, "profileId": "1" }),
+    ));
+    let files = listed["files"].as_array().unwrap();
+    assert!(files.iter().all(|file| file["role"] == "data"));
+    let generated = files
+        .iter()
+        .find(|file| file["path"] == "textures/created.txt")
+        .unwrap();
+    let review = expect_ok(fixture.send(
+        "overwrite_change_preview",
+        json!({
+            "installationId": installation, "profileId": "1", "at": listed["at"],
+            "files": [generated], "action": {
+                "kind": "move", "target": { "kind": "new", "name": "Generated" }
+            },
+        }),
+    ));
+    let applied = expect_ok(fixture.send(
+        "overwrite_change_apply",
+        json!({ "installationId": installation, "planId": review["planId"] }),
+    ));
+    assert_eq!(applied["entries"][0]["status"], "applied");
+    let profile = expect_ok(fixture.send("profile_view", json!({ "profileId": "1" })));
+    let member = profile["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["memberId"] == applied["memberId"])
+        .unwrap();
+    assert_eq!(member["enabled"], false);
+    assert_eq!(
+        fs::read(
+            fixture
+                .app
+                .join("mods")
+                .join(member["modId"].as_str().unwrap())
+                .join("textures/created.txt")
+        )
+        .unwrap(),
+        b"created\n"
+    );
+    assert!(!fixture.output("Data/textures/created.txt").exists());
+    assert!(fixture.output("Data/observed.txt").exists());
+    assert!(!fixture.target("Data/textures/created.txt").exists());
+
+    let remaining = expect_ok(fixture.send(
+        "overwrite_list",
+        json!({ "installationId": installation, "profileId": "1" }),
+    ));
+    let observation = remaining["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|file| file["path"] == "observed.txt")
+        .unwrap();
+    let deletion = expect_ok(fixture.send(
+        "overwrite_change_preview",
+        json!({
+            "installationId": installation, "profileId": "1", "at": remaining["at"],
+            "files": [observation], "action": { "kind": "delete" },
+        }),
+    ));
+    let deleted = expect_ok(fixture.send(
+        "overwrite_change_apply",
+        json!({ "installationId": installation, "planId": deletion["planId"] }),
+    ));
+    assert_eq!(deleted["entries"][0]["status"], "applied");
+    assert!(!fixture.output("Data/observed.txt").exists());
+    assert!(fixture.output("Data/textures/vanilla-only.txt").exists());
+    clear_proof_environment();
+}
+
+#[test]
+#[ignore = "requires the packaged USVFS runtime"]
 fn view_edit_changes_mod_and_captures_new_files() {
     let _serial = serial();
     let mut fixture = Fixture::new();
@@ -810,11 +946,9 @@ echo x86-ini> \"{}\"\r\n",
         fs::read(view_root.join("root/Data/textures/vanilla-only.txt")).unwrap(),
         b"x86-vanilla\r\n"
     );
-    assert!(
-        view_root
-            .join("root/Data/textures/x86-created.txt")
-            .is_file()
-    );
+    assert!(view_root
+        .join("root/Data/textures/x86-created.txt")
+        .is_file());
     assert_eq!(
         fs::read(view_root.join("settings/GameIni/Skyrim.ini")).unwrap(),
         b"x86-ini\r\n"
@@ -870,12 +1004,10 @@ fn capture_keeps_a_rename_over_inode() {
 
     // The recorded name still carries the prepared identity: capture skips it.
     assert!(usvfs::capture(&plan, &manifest).unwrap().is_empty());
-    assert!(
-        !plan
-            .output_directory
-            .join("Data/textures/winner.dds")
-            .exists()
-    );
+    assert!(!plan
+        .output_directory
+        .join("Data/textures/winner.dds")
+        .exists());
 
     // A tool writes a temp file and renames it over the recorded name, which
     // installs a new identity at that path.

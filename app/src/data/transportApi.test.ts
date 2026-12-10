@@ -86,6 +86,54 @@ const defaultProfileId = '9007199254740995';
 const testingProfileId = '9007199254741011';
 const defaultMemberId = '9007199254741001';
 
+it('uses the native Overwrite list, review and apply commands for the selected profile', async () => {
+  const stub = createStubTransport();
+  const file = {
+    profileId: defaultProfileId,
+    launchId: '9007199254742991',
+    role: 'data' as const,
+    path: 'textures/Generated.dds',
+    identity: 'capture-identity',
+    sha256: 'a'.repeat(64),
+    len: 42,
+  };
+  const calls: unknown[] = [];
+  const native = createTauriTransport(async (command, args) => {
+    calls.push([command, args]);
+    if (command === 'overwrite_list') {
+      return { ok: true, result: { at: statusRevision, files: [file] } };
+    }
+    if (command === 'overwrite_change_preview') {
+      return { ok: true, result: { planId: '9', files: [file], action: { kind: 'delete' } } };
+    }
+    if (command === 'overwrite_change_apply') {
+      return { ok: true, result: {
+        memberId: null,
+        entries: [{ path: file.path, status: 'applied' }],
+      } };
+    }
+    throw new Error(`Unexpected command: ${command}`);
+  });
+  const api = createTransportApi({
+    ...stub.transport,
+    overwriteList: native.overwriteList,
+    overwriteChangePreview: native.overwriteChangePreview,
+    overwriteChangeApply: native.overwriteChangeApply,
+  });
+  const data = await api.load();
+  expect(data.overwrite?.files).toEqual([file]);
+  const scope = { installationId: data.activeInstallationId, profileId: defaultProfileId };
+  const request = { ...scope, at: statusRevision, files: [file], action: { kind: 'delete' as const } };
+  const review = await api.previewOverwrite(request);
+  const apply = { installationId: scope.installationId, planId: review.planId };
+  expect((await api.applyOverwrite(apply)).entries).toEqual([{ path: file.path, status: 'applied' }]);
+  expect(calls).toEqual([
+    ['overwrite_list', { request: scope }],
+    ['overwrite_change_preview', { request }],
+    ['overwrite_change_apply', { request: apply }],
+  ]);
+});
+
 const indexScope = {
   installationId: '9007199254740993',
   profileId: defaultProfileId,
@@ -904,7 +952,6 @@ describe('transport workspace API', () => {
     const api = createTransportApi(transport);
 
     await expect(api.installDownload('1')).rejects.toThrow(/Downloads/);
-    await expect(api.keepCaptured()).rejects.toThrow(/Captured files/);
     await expect(api.setArchiveEnabled('1', true)).rejects.toThrow(/Archives/);
     expect(calls).toEqual([]);
   });

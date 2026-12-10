@@ -475,6 +475,8 @@ impl Workspace {
         let _ = &behaviour_plan.warnings;
         crate::re_engine::apply_behaviour_routes(&named.snapshot, &mut resolved, &behaviour_plan)?;
         crate::re_engine::remove_generated_collisions(&mut resolved, &behaviour_plan.file_writes);
+        let overwrite = self.current_overwrite(selected.id, profile.get(), game)?;
+        crate::overwrite::apply_priority(&overwrite, &mut resolved, &behaviour_plan.file_writes)?;
         let transformed = crate::re_engine::transformed_sources(
             &self.app_data,
             profile,
@@ -512,7 +514,9 @@ impl Workspace {
             &resolved,
             binding,
         )?;
-        let generated = generated_writes(behaviour_plan.file_writes, generated);
+        let mut captured = crate::overwrite::deployment_writes(&overwrite)?;
+        captured.extend(generated_writes(behaviour_plan.file_writes, generated));
+        let generated = captured;
         let (mut targets, mut routes) = library_routes(&resolved);
         for (target, _) in &generated {
             let reason = match target.root {
@@ -678,6 +682,7 @@ impl Workspace {
             mode: plan.mode.as_str().to_owned(),
             settings: plan.settings.as_str().to_owned(),
             files,
+            overwrite_files: overwrite.into_iter().map(|file| file.entry).collect(),
             plugins,
             ini,
             user_data,
@@ -836,6 +841,8 @@ impl Workspace {
         )?;
         crate::re_engine::apply_behaviour_routes(&named.snapshot, &mut resolved, &behaviour_plan)?;
         crate::re_engine::remove_generated_collisions(&mut resolved, &behaviour_plan.file_writes);
+        let overwrite = self.current_overwrite(selected.id, stored.profile.get(), game)?;
+        crate::overwrite::apply_priority(&overwrite, &mut resolved, &behaviour_plan.file_writes)?;
         port.set_transformed_sources(crate::re_engine::transformed_sources(
             &self.app_data,
             stored.profile,
@@ -872,7 +879,8 @@ impl Workspace {
         {
             return Err(WireError::new(Code::StalePlan));
         }
-        let generated = generated_writes(behaviour_plan.file_writes, user_generated);
+        let mut generated = crate::overwrite::deployment_writes(&overwrite)?;
+        generated.extend(generated_writes(behaviour_plan.file_writes, user_generated));
         let reviewed = stored
             .intents
             .iter()

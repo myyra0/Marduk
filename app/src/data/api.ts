@@ -10,6 +10,10 @@ import type {
   GroupChange,
   GroupPreview,
   InstallationScan,
+  OverwriteApplied,
+  OverwriteApplyRequest,
+  OverwritePreview,
+  OverwritePreviewRequest,
   InstallerApply,
   InstallerClosed,
   InstallerOptionId,
@@ -188,8 +192,8 @@ export interface WorkspaceApi {
   setPluginEnabled(id: string, enabled: boolean): Promise<WorkspaceData>;
   reorderPlugins(orderedIds: string[]): Promise<WorkspaceData>;
   setArchiveEnabled(id: string, enabled: boolean): Promise<WorkspaceData>;
-  keepCaptured(): Promise<WorkspaceData>;
-  deleteCaptured(): Promise<WorkspaceData>;
+  previewOverwrite(request: OverwritePreviewRequest): Promise<OverwritePreview>;
+  applyOverwrite(request: OverwriteApplyRequest): Promise<OverwriteApplied>;
   addInstallation(label: string, path: string): Promise<WorkspaceData>;
   finishSetup(installationId: string, profileName: string): Promise<WorkspaceData>;
 }

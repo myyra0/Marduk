@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::super::{LoadOrderEntry, has_master_extension, is_master_plugin};
+use super::super::{has_master_extension, is_master_plugin, LoadOrderEntry};
 use super::{InspectedPlugin, PluginSource};
 
 /// A precedence rule from caller-selected local data.
@@ -40,12 +40,17 @@ impl<'a> Universe<'a> {
                 PluginSource::IneligibleMod(_) => {
                     ineligible.insert(key(&plugin.name));
                 }
-                PluginSource::EligibleMod(_) => {}
+                PluginSource::EligibleMod(_) | PluginSource::CapturedOutput => {}
             }
         }
         let eligible = plugins
             .iter()
-            .filter(|plugin| matches!(plugin.source, PluginSource::EligibleMod(_)))
+            .filter(|plugin| {
+                matches!(
+                    plugin.source,
+                    PluginSource::EligibleMod(_) | PluginSource::CapturedOutput
+                )
+            })
             .map(|plugin| (key(&plugin.name), plugin))
             .filter(|(name, _)| !implicit.contains(name) && !mounted.contains(name))
             .collect();
@@ -155,7 +160,10 @@ pub fn propose_order(
     // record cannot seed the tie-break for an eligible row.
     let mut next_index = current.len();
     for plugin in plugins {
-        if !matches!(plugin.source, PluginSource::EligibleMod(_)) {
+        if !matches!(
+            plugin.source,
+            PluginSource::EligibleMod(_) | PluginSource::CapturedOutput
+        ) {
             continue;
         }
         let plugin_key = key(&plugin.name);

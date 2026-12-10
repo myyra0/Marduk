@@ -21,8 +21,8 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use super::{
-    Code, Role, WireError, Workspace, decimal, edit_error, hex, import_error, join_relative,
-    parse_id, parse_revision,
+    decimal, edit_error, hex, import_error, join_relative, parse_id, parse_revision, Code, Role,
+    WireError, Workspace,
 };
 
 #[derive(Deserialize)]
@@ -52,11 +52,13 @@ pub(crate) struct OutputPromoteApplyArgs {
 }
 
 /// One recorded captured file with the identity and digest capture observed.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct OutputEntry {
+    #[schemars(extend("x-marduk-parser" = "parseId"))]
     pub launch_id: String,
     /// The launching profile that owns the output root.
+    #[schemars(extend("x-marduk-parser" = "parseId"))]
     pub profile_id: String,
     pub role: Role,
     /// Role-relative path of the captured file.
@@ -64,6 +66,7 @@ pub struct OutputEntry {
     /// Opaque native identity token recorded at capture.
     pub identity: String,
     /// Lowercase SHA-256 of the recorded bytes.
+    #[schemars(extend("x-marduk-parser" = "parseSha256"))]
     pub sha256: String,
     pub len: u64,
 }
@@ -78,7 +81,7 @@ pub struct OutputView {
 
 /// The explicit promotion destination. There is no default and no overwrite
 /// flag; a conflict is a separate reviewed choice.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(
     tag = "kind",
     rename_all = "snake_case",

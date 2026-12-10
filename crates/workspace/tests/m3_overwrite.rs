@@ -18,7 +18,7 @@ use std::time::Duration;
 
 use marduk_games::GameTarget;
 use marduk_workspace::{Code, Envelope, Workspace};
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use support::{canonical_id, expect_code, expect_error, expect_ok, sha256_hex};
 use tempfile::TempDir;
 use zip_fixture::{ClassicZip, Record};
@@ -891,6 +891,291 @@ fn output_codes_are_stable_strings() {
 /// The local sandbox occasionally reports a spurious `EWOULDBLOCK` from `flock`
 /// while unrelated app roots hold their own locks; production gate semantics are
 /// unchanged and this test file does not race itself.
+#[test]
+fn overwrite_lists_one_current_receipt_and_moves_only_reviewed_data() {
+    let _guard = serial();
+    let mut fixture = Fixture::new();
+    let game = fixture.a.clone();
+    let installation = fixture.setup_steam(&game);
+    let (at, _, _) = fixture.base_import();
+    fixture.capture_one(&installation, &at, false);
+    let launch = fixture.capture_one(&installation, &at, false);
+    let unowned = fixture.output("Data/textures/unowned.txt");
+    fs::write(&unowned, SENTINEL).unwrap();
+
+    let scoped = json!({"installationId": installation, "profileId": "1"});
+    let listed = expect_ok(fixture.send("overwrite_list", scoped.clone()));
+    let files = listed["files"].as_array().unwrap();
+    assert_eq!(files.len(), 1);
+    assert_eq!(files[0]["launchId"], launch);
+    assert_eq!(files[0]["path"], "textures/captured.txt");
+
+    let review = expect_ok(fixture.send(
+        "overwrite_change_preview",
+        json!({
+            "installationId": installation,
+            "profileId": "1",
+            "at": listed["at"],
+            "files": files,
+            "action": {"kind": "move", "target": {"kind": "new", "name": "Tool Output"}}
+        }),
+    ));
+    let applied = expect_ok(fixture.send(
+        "overwrite_change_apply",
+        json!({"installationId": installation, "planId": review["planId"]}),
+    ));
+    assert_eq!(applied["entries"][0]["status"], "applied");
+    assert_eq!(
+        fs::read(
+            payload_named(&fixture.app.join("mods"), "captured.txt")
+                .pop()
+                .unwrap()
+        )
+        .unwrap(),
+        CAPTURED
+    );
+    assert!(!fixture.output("Data/textures/captured.txt").exists());
+    assert_eq!(fs::read(unowned).unwrap(), SENTINEL);
+    let listed = expect_ok(fixture.send("overwrite_list", scoped));
+    assert_eq!(listed["files"], json!([]));
+}
+
+#[test]
+fn captured_data_is_visible_on_the_next_managed_launch() {
+    let _guard = serial();
+    let mut fixture = Fixture::new();
+    let game = fixture.a.clone();
+    let installation = fixture.setup_steam(&game);
+    let (at, _, _) = fixture.base_import();
+    fixture.capture_one(&installation, &at, false);
+    let data = fixture
+        .temp
+        .path()
+        .join("library-a/steamapps/common")
+        .join(TITLE)
+        .join("Data");
+    fs::rename(data.join("textures"), data.join("Textures")).unwrap();
+
+    let review = fixture.preview(&installation, &at);
+    let launch_id = review["launchId"].as_str().unwrap();
+    fixture.apply(launch_id);
+    let materialized = fixture
+        .view_root(launch_id)
+        .join("root/Data/Textures/captured.txt");
+    let visible = fs::read(&materialized);
+    assert_eq!(visible.as_deref().ok(), Some(CAPTURED), "{visible:?}");
+    fs::write(materialized, CHANGED).unwrap();
+    let source = fixture.output("Data/textures/captured.txt");
+    assert_eq!(fs::read(&source).unwrap(), CAPTURED);
+    fixture.wait_state(launch_id, "exited");
+    fixture.wait_cleanup(launch_id);
+    assert_eq!(fs::read(source).unwrap(), CHANGED);
+    assert!(!fixture.output("Data/Textures/captured.txt").exists());
+}
+
+#[test]
+fn overwrite_priority_matches_file_index_and_physical_deploy() {
+    let _guard = serial();
+    let mut fixture = Fixture::new();
+    let game = fixture.a.clone();
+    let installation = fixture.setup_steam(&game);
+    let at = fixture.token();
+    fixture.capture_one(&installation, &at, false);
+    let (at, _, member) = fixture.import(&[Record::file(b"Textures/CAPTURED.txt", POST)]);
+
+    let index = expect_ok(fixture.send(
+        "file_index",
+        json!({"installationId": installation, "profileId": "1"}),
+    ));
+    let row = &index["loose"][0];
+    assert_eq!(row["winner"]["kind"], "captured_output");
+    assert_eq!(row["candidates"][0]["memberId"], member);
+
+    let review = expect_ok(fixture.send(
+        "deploy_preview",
+        json!({
+            "atRevision": at, "mode": "linux_hardlink", "settings": "assets_only",
+        }),
+    ));
+    assert_eq!(review["overwriteFiles"][0]["path"], "textures/captured.txt");
+    let applied = expect_ok(fixture.send("deploy_apply", json!({"planId": review["id"]})));
+    assert_eq!(applied["phase"], "completed");
+    let destination = fixture
+        .temp
+        .path()
+        .join("library-a/steamapps/common")
+        .join(TITLE)
+        .join("Data/textures/captured.txt");
+    assert_eq!(fs::read(&destination).unwrap(), CAPTURED);
+    expect_ok(fixture.send("restore", json!({"installationId": installation})));
+    assert!(!destination.exists());
+    assert_eq!(
+        fs::read(fixture.output("Data/textures/captured.txt")).unwrap(),
+        CAPTURED
+    );
+}
+
+#[test]
+fn captured_plugin_is_available_in_profile_order() {
+    let _guard = serial();
+    let mut fixture = Fixture::new();
+    let game = fixture.a.clone();
+    let installation = fixture.setup_steam(&game);
+    let at = fixture.token();
+    fixture.use_inert_wrapper();
+    let review = fixture.preview(&installation, &at);
+    let launch = review["launchId"].as_str().unwrap();
+    fixture.apply(launch);
+    let mut plugin = [0; 24];
+    plugin[..4].copy_from_slice(b"TES4");
+    fs::write(
+        fixture.view_root(launch).join("root/Data/Generated.esp"),
+        plugin,
+    )
+    .unwrap();
+    fixture.wait_cleanup(launch);
+    let view = expect_ok(fixture.send(
+        "plugin_view",
+        json!({
+            "installationId": installation, "profileId": "1",
+        }),
+    ));
+    assert!(view["profile"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|entry| entry["name"] == "Generated.esp" && entry["implicit"] == false));
+    let sort = fixture
+        .workspace
+        .plugin_sort_proposal(installation.parse().unwrap(), 1, &[])
+        .unwrap();
+    assert!(sort
+        .entries
+        .iter()
+        .any(|entry| entry.name == "Generated.esp"));
+}
+
+#[test]
+fn overwrite_refuses_case_collision_and_stale_delete() {
+    let _guard = serial();
+    let mut fixture = Fixture::new();
+    let game = fixture.a.clone();
+    let installation = fixture.setup_steam(&game);
+    let at = fixture.token();
+    fixture.capture_one(&installation, &at, false);
+    let (_, _, member) = fixture.import(&[Record::file(b"Textures/CAPTURED.txt", POST)]);
+    let listed = expect_ok(fixture.send(
+        "overwrite_list",
+        json!({"installationId": installation, "profileId": "1"}),
+    ));
+    let request = json!({
+        "installationId": installation, "profileId": "1", "at": listed["at"],
+        "files": listed["files"], "action": {
+            "kind": "move", "target": {"kind": "existing", "memberId": member}
+        },
+    });
+    expect_code(
+        &expect_error(fixture.send("overwrite_change_preview", request.clone())),
+        "TargetCollision",
+    );
+    let mut deletion = request;
+    deletion["action"] = json!({"kind": "delete"});
+    let review = expect_ok(fixture.send("overwrite_change_preview", deletion.clone()));
+    let source = fixture.output("Data/textures/captured.txt");
+    fs::write(&source, CHANGED).unwrap();
+    expect_code(
+        &expect_error(fixture.send(
+            "overwrite_change_apply",
+            json!({
+                "installationId": installation, "planId": review["planId"],
+            }),
+        )),
+        "StalePlan",
+    );
+    assert_eq!(fs::read(&source).unwrap(), CHANGED);
+    assert_eq!(
+        fs::read(
+            payload_named(&fixture.app.join("mods"), "CAPTURED.txt")
+                .pop()
+                .unwrap()
+        )
+        .unwrap(),
+        POST,
+    );
+    fs::write(&source, CAPTURED).unwrap();
+    let review = expect_ok(fixture.send("overwrite_change_preview", deletion));
+    let applied = expect_ok(fixture.send(
+        "overwrite_change_apply",
+        json!({
+            "installationId": installation, "planId": review["planId"],
+        }),
+    ));
+    assert_eq!(applied["entries"][0]["status"], "applied");
+    assert!(!source.exists());
+}
+
+#[test]
+fn overwrite_recovers_interrupted_move_after_verified_publication() {
+    if let Some(app) = std::env::var_os("MARDUK_OVERWRITE_CUT_APP") {
+        let mut workspace = Workspace::open(Path::new(&app)).unwrap();
+        let args: Value =
+            serde_json::from_str(&std::env::var("MARDUK_OVERWRITE_CUT_ARGS").unwrap()).unwrap();
+        let review = expect_ok(
+            workspace.dispatch(
+                serde_json::from_value(json!({
+                    "op": "overwrite_change_preview", "args": args,
+                }))
+                .unwrap(),
+            ),
+        );
+        let result = workspace.dispatch(
+            serde_json::from_value(json!({
+                "op": "overwrite_change_apply",
+                "args": {"installationId": args["installationId"], "planId": review["planId"]},
+            }))
+            .unwrap(),
+        );
+        panic!("move returned before the journal cut: {result:?}");
+    }
+    let _guard = serial();
+    let mut fixture = Fixture::new();
+    let game = fixture.a.clone();
+    let installation = fixture.setup_steam(&game);
+    let at = fixture.token();
+    fixture.capture_one(&installation, &at, false);
+    let listed = expect_ok(fixture.send(
+        "overwrite_list",
+        json!({"installationId": installation, "profileId": "1"}),
+    ));
+    let args = json!({
+        "installationId": installation, "profileId": "1", "at": listed["at"],
+        "files": listed["files"], "action": {"kind": "move",
+            "target": {"kind": "new", "name": "Recovered output"}},
+    });
+    let app = fixture.app.clone();
+    let source = fixture.output("Data/textures/captured.txt");
+    let _temp = fixture.temp;
+    drop(fixture.workspace);
+    let cut = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "overwrite_recovers_interrupted_move_after_verified_publication",
+        ])
+        .env("MARDUK_TEST_SAVE_CUT_POINT", "after_target_confirmed")
+        .env("MARDUK_OVERWRITE_CUT_APP", &app)
+        .env("MARDUK_OVERWRITE_CUT_ARGS", args.to_string())
+        .output()
+        .unwrap();
+    assert_eq!(cut.status.code(), Some(42), "{cut:?}");
+    assert_eq!(fs::read(&source).unwrap(), CAPTURED);
+
+    let _reopened = Workspace::open(&app).unwrap();
+    assert!(!source.exists());
+    let files = payload_named(&app.join("mods"), "captured.txt");
+    assert_eq!(files.len(), 1);
+    assert_eq!(fs::read(&files[0]).unwrap(), CAPTURED);
+}
+
 fn serial() -> std::sync::MutexGuard<'static, ()> {
     static LOCK: std::sync::OnceLock<std::sync::Mutex<()>> = std::sync::OnceLock::new();
     LOCK.get_or_init(|| std::sync::Mutex::new(()))

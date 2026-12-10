@@ -39,7 +39,7 @@ export function originName(data: WorkspaceData, origin: FileOrigin): string {
     case 'archive':
       return origin.archive.path;
     case 'captured_output':
-      return 'Captured output';
+      return 'Overwrite';
   }
 }
 

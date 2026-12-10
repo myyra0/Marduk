@@ -239,17 +239,6 @@ function DesktopShell() {
     setDialog('info');
   }, []);
 
-  const openMod = useCallback(
-    (id: string) => {
-      const row = rows.find((entry) => entry.mod.id === id);
-      if (row?.pinned && row.mod.name === 'Overwrite') {
-        setView('overwrite');
-        return;
-      }
-      openInfo(id);
-    },
-    [openInfo, rows],
-  );
 
   const navigate = useCallback((next: View) => {
     setView(next);
@@ -468,7 +457,7 @@ function DesktopShell() {
         event.preventDefault();
         const id = selectedIds[0];
         if (id !== undefined) {
-          openMod(id);
+          openInfo(id);
         }
       } else if (event.key === 'F4') {
         event.preventDefault();
@@ -501,7 +490,7 @@ function DesktopShell() {
     capability?.displayName,
     deploy,
     modalOpen,
-    openMod,
+    openInfo,
     play,
     restore,
     restoreServed,
@@ -585,7 +574,8 @@ function DesktopShell() {
                   onTab={setTab}
                   onToggle={toggle}
                   onReorder={reorder}
-                  onOpenInfo={openMod}
+                  onOpenInfo={openInfo}
+                  onOpenOverwrite={() => navigate('overwrite')}
                   onContextMenu={(id, x, y) => setContext({ id, x, y })}
                   setSelectedEnabled={setSelectedEnabled}
                   showDetail={paneVisible}
@@ -602,7 +592,13 @@ function DesktopShell() {
               {view === 'collections' && <CollectionsScreen data={data} />}
               {view === 'profiles' && <ProfilesScreen data={data} />}
               {view === 'saves' && savesServed && <SavesScreen data={data} />}
-              {view === 'overwrite' && <OverwriteScreen data={data} onNavigate={navigate} />}
+              {view === 'overwrite' && (
+                <OverwriteScreen
+                  key={`${data.activeInstallationId}/${data.activeProfileId}`}
+                  data={data}
+                  onNavigate={navigate}
+                />
+              )}
           </>
         </div>
 

@@ -218,6 +218,15 @@ pub fn prepare_with_executable(
     plan: &ViewPlan,
     reviewed_tool: bool,
 ) -> Result<Vec<ManifestEntry>, ViewError> {
+    prepare_with_overwrite(plan, reviewed_tool, &[])
+}
+
+/// Captured output is copied into the writable view and observed by capture.
+pub fn prepare_with_overwrite(
+    plan: &ViewPlan,
+    reviewed_tool: bool,
+    overwrite: &[OverlayFile],
+) -> Result<Vec<ManifestEntry>, ViewError> {
     if overlaps(&plan.game_root, &plan.view_root) {
         return Err(ViewError::InvalidPath);
     }
@@ -306,6 +315,22 @@ pub fn prepare_with_executable(
             dev: linked.dev(),
             ino: linked.ino(),
         });
+    }
+
+    for file in overwrite {
+        let (destination, _) = resolve_shadow_spelling(&data_view, &file.relative)?;
+        let parent = destination.parent().ok_or(ViewError::InvalidPath)?;
+        fs::create_dir_all(parent).map_err(|_| ViewError::Io)?;
+        match fs::remove_file(&destination) {
+            Ok(()) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(_) => return Err(ViewError::Io),
+        }
+        let (len, digest) = crate::effects::copy_file(&file.source, &destination)
+            .map_err(|_| ViewError::Io)?;
+        if len != file.len || digest != file.sha256 {
+            return Err(ViewError::SourceChanged);
+        }
     }
 
     walk_files(&root, b"root/", &mod_links, &mut manifest)?;
@@ -427,7 +452,17 @@ fn capture_area(
         if !changed {
             continue;
         }
-        let destination = output_root.join(OsStr::from_bytes(&relative));
+        let destination = if key_prefix.starts_with(b"root/")
+            && let Ok(relative) = std::str::from_utf8(&relative)
+        {
+            let (destination, spelling) = crate::effects::capture_spelling(output_root, relative)
+                .map_err(|_| ViewError::InvalidPath)?;
+            key.truncate(key_prefix.len());
+            key.extend_from_slice(spelling.as_bytes());
+            destination
+        } else {
+            output_root.join(OsStr::from_bytes(&relative))
+        };
         if let Some(parent) = destination.parent() {
             fs::create_dir_all(parent).map_err(|_| ViewError::Io)?;
         }

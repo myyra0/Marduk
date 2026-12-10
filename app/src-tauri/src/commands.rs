@@ -12,7 +12,9 @@ use marduk_workspace::{
     GameConfigStatusDto, GameStartedDto, GroupApplyRequest, GroupPreview, GroupPreviewRequest,
     GroupPublished, InstallationScan, InstallerApply, InstallerClosed, InstallerOptionId,
     InstallerPreview, InstallerSession, LaunchDiscard, LaunchIntent, LaunchRecord, LaunchTool,
-    ListedInstallation, Opened, Operation, PluginView, Prepared, Preview, ProfileHeader,
+    ListedInstallation, Opened, Op, Operation, OverwriteApplied, OverwriteApplyRequest,
+    OverwriteListRequest, OverwritePreview, OverwritePreviewRequest, OverwriteView, PluginView,
+    Prepared, Preview, ProfileHeader,
     ProfileTransferApplyRequest, ProfileTransferOutcome, ProfileTransferPreview,
     ProfileTransferPreviewRequest, ProfileView, Progress, Purpose, ReconfigureDestinationDto,
     ReconfigurePreview, ReconfigureResult, RemovedProfile, Request, RestoreResult,
@@ -1010,6 +1012,27 @@ pub fn launch_list(
 #[tauri::command(async)]
 pub fn launch_cleanup(launch_id: String, state: State<'_, DesktopState>) -> Envelope<LaunchRecord> {
     state.dispatch(Request::launch_cleanup(&launch_id))
+}
+
+#[tauri::command(async)]
+pub fn overwrite_list(
+    request: OverwriteListRequest, state: State<'_, DesktopState>,
+) -> Envelope<OverwriteView> {
+    state.dispatch(Request::new(Op::OverwriteList, serde_json::json!(request)))
+}
+
+#[tauri::command(async)]
+pub fn overwrite_change_preview(
+    request: OverwritePreviewRequest, state: State<'_, DesktopState>,
+) -> Envelope<OverwritePreview> {
+    state.dispatch(Request::new(Op::OverwriteChangePreview, serde_json::json!(request)))
+}
+
+#[tauri::command(async)]
+pub fn overwrite_change_apply(
+    request: OverwriteApplyRequest, state: State<'_, DesktopState>,
+) -> Envelope<OverwriteApplied> {
+    state.dispatch(Request::new(Op::OverwriteChangeApply, serde_json::json!(request)))
 }
 
 #[tauri::command(async)]

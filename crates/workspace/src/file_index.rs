@@ -1,5 +1,5 @@
 use std::{
-    collections::{BTreeSet, VecDeque},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     io::Cursor,
     path::{Path, PathBuf},
     sync::{Mutex, OnceLock},
@@ -251,9 +251,35 @@ pub(crate) struct FileInputs {
     /// invalid rule can be cleared without changing the repair scope.
     pub(crate) spelling: [u8; 32],
     re_routes: Option<bool>,
+    pub(crate) overwrite: Vec<crate::overwrite::OwnedOutput>,
 }
 
 impl FileInputs {
+    fn project_overwrite(&self, view: &mut FileIndexView) {
+        let mut rows: BTreeMap<_, _> = std::mem::take(&mut view.loose)
+            .into_iter()
+            .map(|row| ((row.target.role as u8, row.target.path.to_ascii_lowercase()), row))
+            .collect();
+        for file in &self.overwrite {
+            let path = &file.entry.path;
+            let origin = FileOriginDto::CapturedOutput {
+                profile_id: file.entry.profile_id.clone(),
+                source: path.clone(),
+            };
+            let target = Target { role: Role::Data, path: path.clone() };
+            let row = rows.entry((Role::Data as u8, path.to_ascii_lowercase())).or_insert(FileIndexRow {
+                target: target.clone(),
+                candidates: Vec::new(),
+                winner: origin.clone(),
+                warning_suppressed: false,
+            });
+            row.target = target;
+            row.winner = origin.clone();
+            row.candidates.push(origin);
+        }
+        view.loose = rows.into_values().collect();
+    }
+
     fn routed(mut self, installation: &SelectedInstallation, title: &Title) -> Self {
         self.re_routes = match title.behaviour().tag() {
             "re_engine_invalidation" => Some(uses_rt_paths(
@@ -508,6 +534,7 @@ impl Workspace {
             rule_bytes,
             spelling,
             re_routes: None,
+            overwrite: Vec::new(),
         })
     }
 
@@ -547,9 +574,21 @@ impl Workspace {
         }
         let selected = self.installation(installation)?;
         let title = self.game(&selected.game_key)?;
-        Ok(self
-            .local_file_inputs(ProfileId::new(profile))?
-            .routed(&selected, title))
+        let mut inputs = self.local_file_inputs(ProfileId::new(profile))?.routed(&selected, title);
+        inputs.overwrite = self.current_overwrite(installation, profile, title)?;
+        if !inputs.overwrite.is_empty() {
+            let mut seal = Sha256::new();
+            seal.update(inputs.spelling);
+            for file in &inputs.overwrite {
+                seal.update(file.entry.launch_id.as_bytes());
+                seal.update([0]);
+                seal.update(file.entry.path.as_bytes());
+                seal.update([0]);
+                seal.update(file.capture.sha256);
+            }
+            inputs.spelling = seal.finalize().into();
+        }
+        Ok(inputs)
     }
 
     pub(crate) fn ensure_sources_idle(&mut self, edits: &[FileEdit]) -> Result<(), WireError> {
@@ -578,6 +617,9 @@ impl Workspace {
         let scope = inputs.scope(installation, effective);
         let resolved = inputs.resolve(&valid)?;
         let mut view = file_index_view(scope.clone(), &resolved, &[], &[])?;
+        if !inputs.overwrite.is_empty() {
+            inputs.project_overwrite(&mut view);
+        }
         view.invalid_rules = invalid_rules;
         for row in &mut view.loose {
             row.warning_suppressed = inputs.rules.matches_blacklist(
@@ -641,19 +683,16 @@ impl Workspace {
                     return Err(stale());
                 }
                 let resolved = inputs.resolve(&valid)?;
+                let mut view = file_index_view(args.scope.clone(), &resolved, &[], &[])?;
+                if !inputs.overwrite.is_empty() {
+                    inputs.project_overwrite(&mut view);
+                }
                 FileMap {
                     revision: args.scope.revision,
-                    files: conflict_index(&resolved, &[])
-                        .loose
+                    files: view.loose
                         .into_iter()
-                        .filter(|row| row.target.root != RootRole::GameRoot)
-                        .map(|row| {
-                            Ok(FileMapRow {
-                                target: target_dto(row.target)?,
-                                winner: origin_dto(row.winner)?,
-                            })
-                        })
-                        .collect::<Result<_, WireError>>()?,
+                        .map(|row| FileMapRow { target: row.target, winner: row.winner })
+                        .collect(),
                 }
             }
         };
@@ -836,6 +875,13 @@ fn review_edits(
                     })
                 });
                 if let Some(origin) = origin {
+                    if route.root == RootRole::Data && inputs.overwrite.iter().any(|file|
+                        file.entry.path.eq_ignore_ascii_case(route.relative.as_str())
+                    ) {
+                        return Err(WireError::with_message(
+                            Code::TargetCollision, "Move or delete the Overwrite file before choosing another winner.",
+                        ));
+                    }
                     checked_origin(&inputs, origin)?;
                     selected.insert(target.path.to_ascii_lowercase());
                     inputs

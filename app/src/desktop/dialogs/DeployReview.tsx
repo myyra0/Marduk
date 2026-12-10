@@ -68,7 +68,8 @@ export function DeployReview({
       return;
     }
     if (operation.phase === 'completed') {
-      toast(`Deployed ${profile?.name ?? 'the profile'}. ${review.preview.files.length} files written.`);
+      const written = review.preview.files.length + (review.preview.overwriteFiles?.length ?? 0);
+      toast(`Deployed ${profile?.name ?? 'the profile'}. ${written} files written.`);
     } else {
       toast(`Deployment ${operation.phase}.`);
     }
@@ -80,7 +81,8 @@ export function DeployReview({
     preview === null
       ? []
       : preview.files.filter((file) => file.candidates.length > 1);
-  const enabled = preview?.files.length ?? 0;
+  const overwrite = preview?.overwriteFiles ?? [];
+  const enabled = (preview?.files.length ?? 0) + overwrite.length;
 
   return (
     <Modal
@@ -121,7 +123,7 @@ export function DeployReview({
             <dl className="deploy-counts">
               <div>
                 <dt>Will write</dt>
-                <dd>{preview.files.length} files</dd>
+                <dd>{enabled} files</dd>
               </div>
               <div>
                 <dt>Plan</dt>
@@ -134,6 +136,15 @@ export function DeployReview({
             </p>
 
             <hr className="sep" />
+
+            {overwrite.length > 0 && (
+              <section className="stack" aria-label="Overwrite files">
+                <h3>Overwrite</h3>
+                <ul>
+                  {overwrite.map((file) => <li key={file.path} className="mono">{file.path}</li>)}
+                </ul>
+              </section>
+            )}
 
             <section className="stack" style={{ gap: 8 }}>
               <h3>Conflicts</h3>

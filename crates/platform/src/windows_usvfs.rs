@@ -14,7 +14,7 @@
 //! owns the filesystem, ABI and process work and reports typed outcomes.
 
 use std::collections::BTreeSet;
-use std::ffi::{OsStr, OsString, c_void};
+use std::ffi::{c_void, OsStr, OsString};
 use std::fs::{self, OpenOptions};
 use std::io::{self, Read, Write};
 use std::os::windows::ffi::OsStrExt;
@@ -28,16 +28,16 @@ use windows_sys::Win32::Foundation::{
     CloseHandle, FreeLibrary, HANDLE, HMODULE, WAIT_OBJECT_0, WAIT_TIMEOUT,
 };
 use windows_sys::Win32::Storage::FileSystem::{
-    BY_HANDLE_FILE_INFORMATION, FILE_FLAG_OPEN_REPARSE_POINT, GetFileInformationByHandle,
-    MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, MoveFileExW, SYNCHRONIZE,
+    GetFileInformationByHandle, MoveFileExW, BY_HANDLE_FILE_INFORMATION,
+    FILE_FLAG_OPEN_REPARSE_POINT, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, SYNCHRONIZE,
 };
 use windows_sys::Win32::System::LibraryLoader::{
-    GetProcAddress, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW,
+    GetProcAddress, LoadLibraryExW, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR, LOAD_LIBRARY_SEARCH_SYSTEM32,
 };
 use windows_sys::Win32::System::Threading::{
-    CREATE_UNICODE_ENVIRONMENT, GetExitCodeProcess, OpenProcess, PROCESS_INFORMATION,
-    PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE, STARTUPINFOW, TerminateProcess,
-    WaitForSingleObject,
+    GetExitCodeProcess, OpenProcess, TerminateProcess, WaitForSingleObject,
+    CREATE_UNICODE_ENVIRONMENT, PROCESS_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION,
+    PROCESS_TERMINATE, STARTUPINFOW,
 };
 
 /// The durable token for this private-view route.
@@ -941,6 +941,15 @@ pub fn prepare_with_executable(
     plan: &ViewPlan,
     reviewed_tool: bool,
 ) -> Result<Vec<ManifestEntry>, ViewError> {
+    prepare_with_overwrite(plan, reviewed_tool, &[])
+}
+
+/// Captured output belongs in the writable tree rather than direct mappings.
+pub fn prepare_with_overwrite(
+    plan: &ViewPlan,
+    reviewed_tool: bool,
+    overwrite: &[OverlayFile],
+) -> Result<Vec<ManifestEntry>, ViewError> {
     if overlaps(&plan.game_root, &plan.view_root) {
         return Err(ViewError::InvalidPath);
     }
@@ -963,7 +972,7 @@ pub fn prepare_with_executable(
     // single view file is written.
     let mut excluded = BTreeSet::new();
     let mut user_excluded = BTreeSet::new();
-    for overlay in &plan.overlay {
+    for overlay in plan.overlay.iter().chain(overwrite) {
         let (target_base, target_prefix) = match overlay.root {
             OverlayRoot::Data => (&data, plan.data_name.as_str()),
             OverlayRoot::GameRoot => (&plan.game_root, ""),
@@ -1022,6 +1031,15 @@ pub fn prepare_with_executable(
         }
     }
 
+    for file in overwrite {
+        let destination = join_relative(&data_view, &file.relative)?;
+        let parent = destination.parent().ok_or(ViewError::InvalidPath)?;
+        fs::create_dir_all(parent).map_err(|_| ViewError::Io)?;
+        let (len, digest) = copy_file(&file.source, &destination)?;
+        if len != file.len || digest != file.sha256 {
+            return Err(ViewError::SourceChanged);
+        }
+    }
     let mut manifest = Vec::new();
     walk_files(&root, b"root/", &mut manifest)?;
     for setting in &plan.settings {
@@ -1186,12 +1204,20 @@ fn capture_area(
         if !changed {
             continue;
         }
-        let destination = output_root.join(OsString::from(
-            String::from_utf8_lossy(&relative).into_owned(),
-        ));
-        // The boundary must be checked before creating a missing parent, or a
-        // reparse point would be followed by `create_dir_all`.
-        refuse_reparse_chain(&destination, output_boundary)?;
+        let relative = String::from_utf8_lossy(&relative);
+        let requested = output_root.join(relative.as_ref());
+        // Check the chain before looking up its stored spelling or creating a
+        // missing parent.
+        refuse_reparse_chain(&requested, output_boundary)?;
+        let destination = if key_prefix.starts_with(b"root/") {
+            let (destination, spelling) = crate::effects::capture_spelling(output_root, &relative)
+                .map_err(|_| ViewError::InvalidPath)?;
+            key.truncate(key_prefix.len());
+            key.extend_from_slice(spelling.as_bytes());
+            destination
+        } else {
+            requested
+        };
         if let Some(parent) = destination.parent() {
             fs::create_dir_all(parent).map_err(|_| ViewError::Io)?;
         }
@@ -1223,12 +1249,8 @@ fn replace_capture(source: &Path, destination: &Path, output_root: &Path) -> Res
     // A stale temporary from an interrupted capture is not an artifact; remove
     // it before the exclusive create.
     let _ = fs::remove_file(&temporary);
-    let mut output = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
-        .open(&temporary)
-        .map_err(|_| ViewError::Io)?;
+    let mut output =
+        crate::effects::create_private_document(&temporary).map_err(|_| ViewError::Io)?;
     let result = (|| {
         let mut buffer = [0u8; 64 * 1024];
         let mut input = input;

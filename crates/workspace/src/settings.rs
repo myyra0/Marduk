@@ -791,7 +791,7 @@ impl Workspace {
                     inputs,
                     resolved,
                     &generated.entries,
-                );
+                )?;
                 generated = bethesda::filter_blueprint_lines(generated, &blueprint_flagged);
             }
             ignored_live = generated.ignored_live;
@@ -891,8 +891,15 @@ impl Workspace {
         relative: &RelativePath,
     ) -> Result<plugins_txt::PluginFacts, WireError> {
         let path = self.mod_plugin_path(mod_id, relative)?;
-        let name = relative.as_str();
-        let file = File::open(&path).map_err(|_| {
+        Self::loose_plugin_facts(header, &path, relative.as_str())
+    }
+
+    fn loose_plugin_facts(
+        header: bethesda::PluginHeader,
+        path: &Path,
+        name: &str,
+    ) -> Result<plugins_txt::PluginFacts, WireError> {
+        let file = File::open(path).map_err(|_| {
             WireError::with_message(
                 Code::UnsupportedTarget,
                 format!("the reviewed plugin {name} could not be read"),
@@ -1170,7 +1177,8 @@ impl Workspace {
         let ccc = self.read_ccc_for_title(&selected, title, None)?;
         let implicit = implicit_for_title(title, ccc.as_deref().unwrap_or(&[]))?;
         let managed = self.managed_plugins(title, &named.snapshot, &inputs, &resolved)?;
-        let inspected = inspected_plugins(&managed, &loadorder, &implicit, &resolved);
+        let overwrite = self.overwrite_plugins(title, profile_id)?;
+        let inspected = inspected_plugins(&managed, &loadorder, &implicit, &resolved, &overwrite);
         let implicit_keys: std::collections::BTreeSet<String> = implicit
             .iter()
             .map(|name| name.to_ascii_lowercase())
@@ -1247,9 +1255,24 @@ impl Workspace {
             ),
             Err(OrderError::InvalidOrder) => return Err(WireError::new(Code::InvalidOrder)),
         };
+        let base_inventory = marduk_storage::library::inventory_seal(&inputs);
+        let inventory = if overwrite.is_empty() {
+            base_inventory
+        } else {
+            let mut digest = Sha256::new();
+            digest.update(base_inventory);
+            for (name, file) in &overwrite {
+                digest.update(name.as_bytes());
+                digest.update([0]);
+                digest.update(file.entry.launch_id.as_bytes());
+                digest.update([0]);
+                digest.update(file.capture.sha256);
+            }
+            digest.finalize().into()
+        };
         Ok(SortState {
             profile_token: sha256_hex(&loadorder_bytes),
-            inventory: hex(&marduk_storage::library::inventory_seal(&inputs)),
+            inventory: hex(&inventory),
             rules: sort_rules_digest(rules),
             entries,
             diagnostics,
@@ -1268,7 +1291,8 @@ impl Workspace {
         let header = header_for_title(title);
         let winners = plugin_winners(resolved);
         let mut managed = Vec::new();
-        let mut seen = std::collections::BTreeSet::new();
+        let overwrite = self.overwrite_plugins(title, snapshot.id.get())?;
+        let mut seen: BTreeSet<_> = overwrite.keys().cloned().collect();
         for member in snapshot.members.iter().filter(|member| member.enabled) {
             let Some(manifest) = inputs.manifests.get(&member.mod_id) else {
                 continue;
@@ -1291,7 +1315,25 @@ impl Workspace {
                 });
             }
         }
+        for (_, file) in overwrite {
+            managed.push(plugins_txt::ManagedPlugin {
+                facts: Self::loose_plugin_facts(header, &file.source, &file.entry.path)?,
+                name: file.entry.path,
+            });
+        }
         Ok(managed)
+    }
+
+    fn overwrite_plugins(
+        &self,
+        title: &Title,
+        profile: u64,
+    ) -> Result<BTreeMap<String, crate::overwrite::OwnedOutput>, WireError> {
+        let installation = self.catalog.profile_installation_id(profile).map_err(import_error)?;
+        Ok(self.current_overwrite(installation, profile, title)?.into_iter()
+            .filter(|file| !file.entry.path.contains('/') && is_plugin_name(&file.entry.path))
+            .map(|file| (file.entry.path.to_ascii_lowercase(), file))
+            .collect())
     }
 
     fn blueprint_flagged_plugins(
@@ -1302,9 +1344,15 @@ impl Workspace {
         inputs: &ResolvedInputs,
         resolved: &ResolvedFiles,
         entries: &[plugins_txt::EffectivePlugin],
-    ) -> BTreeSet<String> {
+    ) -> Result<BTreeSet<String>, WireError> {
         let mut out = BTreeSet::new();
         let mut checked = BTreeSet::new();
+        for (key, file) in self.overwrite_plugins(self.game(&selected.game_key)?, snapshot.id.get())? {
+            if file_has_blueprint_flag(header, &file.source) {
+                out.insert(key.clone());
+            }
+            checked.insert(key);
+        }
         let winners = plugin_winners(resolved);
         for member in snapshot.members.iter().filter(|member| member.enabled) {
             let Some(manifest) = inputs.manifests.get(&member.mod_id) else {
@@ -1342,7 +1390,7 @@ impl Workspace {
                 }
             }
         }
-        out
+        Ok(out)
     }
 
     pub(crate) fn reviewed_plugin_timestamps(
@@ -1360,6 +1408,11 @@ impl Workspace {
                 if lane.order() == bethesda::OrderSource::Timestamps
         ) {
             return Ok(Vec::new());
+        }
+        if !self.overwrite_plugins(title, snapshot.id.get())?.is_empty() {
+            return Err(WireError::with_message(Code::UnsupportedTarget,
+                "This game orders physical plugins by timestamp. Move Overwrite plugins into a mod before deploying.",
+            ));
         }
         let loadorder_bytes = self
             .catalog
@@ -1477,6 +1530,7 @@ fn inspected_plugins(
     loadorder: &[plugins_txt::LoadOrderEntry],
     implicit: &[String],
     resolved: &ResolvedFiles,
+    overwrite: &BTreeMap<String, crate::overwrite::OwnedOutput>,
 ) -> Vec<InspectedPlugin> {
     let winners = plugin_winners(resolved);
     let implicit_keys: BTreeSet<String> = implicit
@@ -1490,12 +1544,14 @@ fn inspected_plugins(
         if implicit_keys.contains(&key) || !keys.insert(key.clone()) {
             continue;
         }
-        let Some(&member) = winners.get(&key) else {
-            continue;
+        let source = match winners.get(&key) {
+            _ if overwrite.contains_key(&key) => PluginSource::CapturedOutput,
+            Some(&member) => PluginSource::EligibleMod(MemberId::new(member)),
+            None => continue,
         };
         inspected.push(InspectedPlugin {
             name: plugin.name.clone(),
-            source: PluginSource::EligibleMod(MemberId::new(member)),
+            source,
             facts: Some(plugin.facts.clone()),
         });
     }

@@ -1205,7 +1205,7 @@ function DataPanel({
                         </button>
                       );
                     })}
-                  {entry.candidates.length > 1 &&
+                  {entry.winner.kind !== 'captured_output' && entry.candidates.length > 1 &&
                     losers.map((candidate) => {
                       const file = modFileOf(candidate);
                       if (file === null) {

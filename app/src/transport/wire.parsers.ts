@@ -102,6 +102,16 @@ import type {
   Op,
   Opened,
   Operation,
+  OutputEntry,
+  OutputPromoteTarget,
+  OverwriteAction,
+  OverwriteApplied,
+  OverwriteApplyRequest,
+  OverwriteEntryOutcome,
+  OverwriteListRequest,
+  OverwritePreview,
+  OverwritePreviewRequest,
+  OverwriteView,
   PendingProfileTransfer,
   PluginEntry,
   PluginLive,
@@ -1220,7 +1230,7 @@ export function parseModeMatrix(value: unknown, field = 'modes'): ModeMatrix {
 }
 
 export function parseOp(value: unknown, field = 'op'): Op {
-  return oneOf(value, ["setup", "status", "games", "scan_installations", "list_installations", "select_installation", "game_reconfigure_preview", "game_reconfigure_apply", "import_preview", "import_apply", "reinstall_preview", "import_discard", "order", "list_profiles", "profile_view", "select_profile", "create_profile", "copy_profile", "edit_profile", "remove_profile", "edit_modlist", "group_preview", "group_apply", "profile_transfer_preview", "profile_transfer_apply", "plugin_view", "plugin_edit", "file_index", "file_map_export", "file_mutation_preview", "file_mutation_apply", "file_preview", "deploy_preview", "deploy_apply", "restore", "recover", "operation", "launch_preview", "launch_apply", "launch_status", "launch_list", "launch_cleanup", "launch_discard", "launch_tools", "launch_tool_add", "output_list", "output_promote_preview", "output_promote_apply", "tool_preview", "tool_apply", "local_wizard_preview", "local_wizard_apply", "open_folder", "installer_open", "installer_get", "installer_update", "installer_resume", "installer_preview", "installer_apply", "installer_close", "save_locations", "save_entries", "save_change_preview", "save_change_apply", "support_snapshot", "support_export_preview", "support_export_apply", "support_exports", "support_clear"] as const, field);
+  return oneOf(value, ["setup", "status", "games", "scan_installations", "list_installations", "select_installation", "game_reconfigure_preview", "game_reconfigure_apply", "import_preview", "import_apply", "reinstall_preview", "import_discard", "order", "list_profiles", "profile_view", "select_profile", "create_profile", "copy_profile", "edit_profile", "remove_profile", "edit_modlist", "group_preview", "group_apply", "profile_transfer_preview", "profile_transfer_apply", "plugin_view", "plugin_edit", "file_index", "file_map_export", "file_mutation_preview", "file_mutation_apply", "file_preview", "deploy_preview", "deploy_apply", "restore", "recover", "operation", "launch_preview", "launch_apply", "launch_status", "launch_list", "launch_cleanup", "launch_discard", "launch_tools", "launch_tool_add", "output_list", "output_promote_preview", "output_promote_apply", "overwrite_list", "overwrite_change_preview", "overwrite_change_apply", "tool_preview", "tool_apply", "local_wizard_preview", "local_wizard_apply", "open_folder", "installer_open", "installer_get", "installer_update", "installer_resume", "installer_preview", "installer_apply", "installer_close", "save_locations", "save_entries", "save_change_preview", "save_change_apply", "support_snapshot", "support_export_preview", "support_export_apply", "support_exports", "support_clear"] as const, field);
 }
 
 export function parseOpened(value: unknown, field = 'opened'): Opened {
@@ -1246,6 +1256,114 @@ export function parseOperation(value: unknown, field = 'operation'): Operation {
     phase: oneOf(object.phase, PHASES, `${field}.phase`),
     retained: list(object.retained, `${field}.retained`).map((entry, index) => parseRetained(entry, `${field}.retained[${index}]`)),
     ...(object.retainedFiles == null ? {} : { retainedFiles: list(object.retainedFiles, `${field}.retainedFiles`).map((entry, index) => parseRetainedFile(entry, `${field}.retainedFiles[${index}]`)) }),
+  };
+}
+
+export function parseOutputEntry(value: unknown, field = 'outputEntry'): OutputEntry {
+  const object = record(value, field);
+  return {
+    identity: text(object.identity, `${field}.identity`),
+    launchId: parseId(object.launchId, `${field}.launchId`),
+    len: integer(object.len, `${field}.len`),
+    path: text(object.path, `${field}.path`),
+    profileId: parseId(object.profileId, `${field}.profileId`),
+    role: parseFileTargetRole(object.role, `${field}.role`),
+    sha256: parseSha256(object.sha256, `${field}.sha256`),
+  };
+}
+
+export function parseOutputPromoteTarget(value: unknown, field = 'outputPromoteTarget'): OutputPromoteTarget {
+  const object = record(value, field);
+  switch (object.kind) {
+    case "existing":
+      return {
+        kind: "existing",
+        memberId: text(object.memberId, `${field}.memberId`),
+      };
+    case "new":
+      return {
+        kind: "new",
+        name: text(object.name, `${field}.name`),
+      };
+    default:
+      throw new WireFormatError(`${field}.kind: unknown value`);
+  }
+}
+
+export function parseOverwriteAction(value: unknown, field = 'overwriteAction'): OverwriteAction {
+  const object = record(value, field);
+  switch (object.kind) {
+    case "move":
+      return {
+        kind: "move",
+        target: parseOutputPromoteTarget(object.target, `${field}.target`),
+      };
+    case "delete":
+      return {
+        kind: "delete",
+      };
+    default:
+      throw new WireFormatError(`${field}.kind: unknown value`);
+  }
+}
+
+export function parseOverwriteApplied(value: unknown, field = 'overwriteApplied'): OverwriteApplied {
+  const object = record(value, field);
+  return {
+    entries: list(object.entries, `${field}.entries`).map((entry, index) => parseOverwriteEntryOutcome(entry, `${field}.entries[${index}]`)),
+    ...(object.memberId == null ? {} : { memberId: text(object.memberId, `${field}.memberId`) }),
+  };
+}
+
+export function parseOverwriteApplyRequest(value: unknown, field = 'overwriteApplyRequest'): OverwriteApplyRequest {
+  const object = record(value, field);
+  return {
+    installationId: text(object.installationId, `${field}.installationId`),
+    planId: text(object.planId, `${field}.planId`),
+  };
+}
+
+export function parseOverwriteEntryOutcome(value: unknown, field = 'overwriteEntryOutcome'): OverwriteEntryOutcome {
+  const object = record(value, field);
+  return {
+    path: text(object.path, `${field}.path`),
+    status: parseSaveCleanupStatus(object.status, `${field}.status`),
+  };
+}
+
+export function parseOverwriteListRequest(value: unknown, field = 'overwriteListRequest'): OverwriteListRequest {
+  const object = record(value, field);
+  return {
+    installationId: text(object.installationId, `${field}.installationId`),
+    profileId: text(object.profileId, `${field}.profileId`),
+  };
+}
+
+export function parseOverwritePreview(value: unknown, field = 'overwritePreview'): OverwritePreview {
+  const object = record(value, field);
+  return {
+    action: parseOverwriteAction(object.action, `${field}.action`),
+    files: list(object.files, `${field}.files`).map((entry, index) => parseOutputEntry(entry, `${field}.files[${index}]`)),
+    planId: parseId(object.planId, `${field}.planId`),
+  };
+}
+
+export function parseOverwritePreviewRequest(value: unknown, field = 'overwritePreviewRequest'): OverwritePreviewRequest {
+  const object = record(value, field);
+  return {
+    action: parseOverwriteAction(object.action, `${field}.action`),
+    at: text(object.at, `${field}.at`),
+    files: list(object.files, `${field}.files`).map((entry, index) => parseOutputEntry(entry, `${field}.files[${index}]`)),
+    installationId: text(object.installationId, `${field}.installationId`),
+    profileId: text(object.profileId, `${field}.profileId`),
+  };
+}
+
+export function parseOverwriteView(value: unknown, field = 'overwriteView'): OverwriteView {
+  const object = record(value, field);
+  return {
+    at: parseRevision(object.at, `${field}.at`),
+    files: list(object.files, `${field}.files`).map((entry, index) => parseOutputEntry(entry, `${field}.files[${index}]`)),
   };
 }
 
@@ -1315,6 +1433,7 @@ export function parsePreview(value: unknown, field = 'preview'): Preview {
     installationId: parseId(object.installationId, `${field}.installationId`),
     label: text(object.label, `${field}.label`),
     mode: oneOf(object.mode, PHYSICAL_MODES, `${field}.mode`),
+    ...(object.overwriteFiles == null ? {} : { overwriteFiles: list(object.overwriteFiles, `${field}.overwriteFiles`).map((entry, index) => parseOutputEntry(entry, `${field}.overwriteFiles[${index}]`)) }),
     ...(object.plugins == null ? {} : { plugins: parsePreviewSetting(object.plugins, `${field}.plugins`) }),
     profileId: parseId(object.profileId, `${field}.profileId`),
     revision: parseRevision(object.revision, `${field}.revision`),

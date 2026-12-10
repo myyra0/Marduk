@@ -32,6 +32,7 @@ mod launch;
 #[doc(hidden)]
 pub mod optional_actions;
 mod outputs;
+mod overwrite;
 mod previews;
 mod profiles;
 mod proof;
@@ -82,6 +83,10 @@ pub use outputs::{
     OutputPromotionPreview, OutputView,
 };
 use outputs::{OutputListArgs, OutputPromoteApplyArgs, OutputPromotePreviewArgs};
+pub use overwrite::{
+    OverwriteAction, OverwriteApplied, OverwriteApplyRequest, OverwriteEntryOutcome,
+    OverwriteListRequest, OverwritePreview, OverwritePreviewRequest, OverwriteView,
+};
 pub use previews::{
     ARCHIVE_PREVIEW_ARCHIVE_BYTES, ARCHIVE_PREVIEW_DIRECTORY_BYTES, ARCHIVE_PREVIEW_ENTRIES,
     ARCHIVE_PREVIEW_MEMBER_BYTES, ARCHIVE_PREVIEW_TOTAL_BYTES, IMAGE_PREVIEW_ENCODED_BYTES,
@@ -506,6 +511,7 @@ pub struct Workspace {
     plans: profiles::ProfilePlans,
     /// The one current captured-output promotion review, if any.
     output_plan: Option<outputs::OutputPlan>,
+    overwrite_plan: Option<overwrite::OverwritePlan>,
     /// Reviewed local tool runs, keyed by plan. A preview writes none.
     tool_plans: std::collections::BTreeMap<u64, tools::ToolRunPlan>,
     /// Reviewed local wizard installs, keyed by plan. A preview writes none.
@@ -584,6 +590,7 @@ impl Workspace {
             installer_sessions: installers::InstallerSessions::default(),
             plans: profiles::ProfilePlans::new(),
             output_plan: None,
+            overwrite_plan: None,
             tool_plans: std::collections::BTreeMap::new(),
             wizard_plans: std::collections::BTreeMap::new(),
             wizard_recovery_error: None,
@@ -997,6 +1004,13 @@ impl Workspace {
             Op::OutputPromoteApply => {
                 let args: OutputPromoteApplyArgs = decode(request.args)?;
                 Ok(json(self.output_promote_apply(args)?)?)
+            }
+            Op::OverwriteList => Ok(json(self.overwrite_list(decode(request.args)?)?)?),
+            Op::OverwriteChangePreview => {
+                Ok(json(self.overwrite_change_preview(decode(request.args)?)?)?)
+            }
+            Op::OverwriteChangeApply => {
+                Ok(json(self.overwrite_change_apply(decode(request.args)?)?)?)
             }
             Op::ToolPreview => {
                 self.ensure_selected_profile_not_group()?;
@@ -2455,6 +2469,7 @@ mod wire_fixture {
                 candidates: vec![LARGE_C.to_owned(), LARGE_E.to_owned()],
                 needs_backup: true,
             }],
+            overwrite_files: Vec::new(),
             plugins: None,
             ini: Vec::new(),
             user_data: Vec::new(),

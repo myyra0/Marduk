@@ -129,6 +129,47 @@ export function WorkspaceProvider({
     [toast],
   );
 
+  const launches = data?.unresolvedLaunches;
+  useEffect(() => {
+    const cleanupLaunch = api.launchCleanup;
+    if (cleanupLaunch === undefined || busy || launches === undefined) {
+      return;
+    }
+    const active = launches.filter(({ launch, cleanup }) =>
+      launch === 'running' || (launch === 'exited' && cleanup === 'pending'));
+    if (active.length === 0) {
+      return;
+    }
+    let stopped = false;
+    let timer: number | undefined;
+    async function check(cleanup: NonNullable<WorkspaceApi['launchCleanup']>) {
+      try {
+        const records = await Promise.all(active.map(({ launchId }) => cleanup(launchId)));
+        if (stopped) {
+          return;
+        }
+        if (records.some(({ launch, cleanup }) =>
+          launch.state !== 'running' && cleanup.reason !== 'live_child')) {
+          if (records.some(({ launch }) => launch.state === 'capture_failed')) {
+            toast('Overwrite capture failed. The launch files were kept for cleanup.', 'error');
+          }
+          await mutate(() => api.load());
+        } else {
+          timer = window.setTimeout(() => void check(cleanup), 1500);
+        }
+      } catch (error) {
+        if (!stopped) {
+          toast(error instanceof Error ? error.message : 'Launch cleanup could not be checked.', 'error');
+        }
+      }
+    }
+    timer = window.setTimeout(() => void check(cleanupLaunch), 1500);
+    return () => {
+      stopped = true;
+      window.clearTimeout(timer);
+    };
+  }, [api, busy, launches, mutate, toast]);
+
   const openFolder = useCallback(
     async (target: OpenFolderTarget, label: string) => {
       try {

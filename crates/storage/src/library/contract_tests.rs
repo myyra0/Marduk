@@ -13,7 +13,7 @@ mod library_contract {
     use marduk_core::targets::RootRole;
     use sha2::{Digest, Sha256};
 
-    use super::super::{Catalog, ModlistEdit, identity_mapping};
+    use super::super::{identity_mapping, Catalog, ModlistEdit};
     use super::zip_fixture::{ClassicZip, Record};
 
     const FILE: &str = "textures/synthetic.dds";

@@ -30,6 +30,9 @@ import {
   parseLaunchRecord,
   parseListedInstallation,
   parseOperation,
+  parseOverwriteApplied,
+  parseOverwritePreview,
+  parseOverwriteView,
   parseConfigBindReview,
   parseExternalLaunchReview,
   parseConfigProjectReview,
@@ -102,6 +105,12 @@ import {
   type GameStarted,
   type GameConfigStatus,
   type Opened,
+  type OverwriteApplied,
+  type OverwriteApplyRequest,
+  type OverwriteListRequest,
+  type OverwritePreview,
+  type OverwritePreviewRequest,
+  type OverwriteView,
   type PhysicalMode,
   type Discarded,
   type ImportTarget,
@@ -190,6 +199,9 @@ export const COMMANDS = [
   'launch_apply',
   'launch_status',
   'launch_list',
+  'overwrite_list',
+  'overwrite_change_preview',
+  'overwrite_change_apply',
   'launch_cleanup',
   'launch_discard',
   'launch_tools',
@@ -406,6 +418,9 @@ export interface WorkspaceTransport {
     changes: readonly SaveChange[],
   ): Promise<Envelope<SaveChangePreview>>;
   saveChangeApply?(installationId: Id, planId: Id): Promise<Envelope<SaveChangeApplied>>;
+  overwriteList(request: OverwriteListRequest): Promise<Envelope<OverwriteView>>;
+  overwriteChangePreview(request: OverwritePreviewRequest): Promise<Envelope<OverwritePreview>>;
+  overwriteChangeApply(request: OverwriteApplyRequest): Promise<Envelope<OverwriteApplied>>;
   /** Local support seam; the Tauri command bindings are added with the UI wiring. */
   supportSnapshot?(): Promise<Envelope<SupportSnapshot>>;
   supportExportPreview?(
@@ -734,6 +749,11 @@ export function createTauriTransport(
         { installationId, planId },
         parseSaveChangeApplied,
       ),
+    overwriteList: (args) => request('overwrite_list', { request: args }, parseOverwriteView),
+    overwriteChangePreview: (args) =>
+      request('overwrite_change_preview', { request: args }, parseOverwritePreview),
+    overwriteChangeApply: (args) =>
+      request('overwrite_change_apply', { request: args }, parseOverwriteApplied),
     reconfigurePreview: (installationId, at, destination) =>
       request(
         'game_reconfigure_preview',

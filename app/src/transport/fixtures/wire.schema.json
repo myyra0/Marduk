@@ -2529,6 +2529,9 @@
         "output_list",
         "output_promote_preview",
         "output_promote_apply",
+        "overwrite_list",
+        "overwrite_change_preview",
+        "overwrite_change_apply",
         "tool_preview",
         "tool_apply",
         "local_wizard_preview",
@@ -2624,6 +2627,267 @@
         "kind",
         "phase",
         "retained"
+      ],
+      "type": "object"
+    },
+    "OutputEntry": {
+      "additionalProperties": false,
+      "description": "One recorded captured file with the identity and digest capture observed.",
+      "properties": {
+        "identity": {
+          "description": "Opaque native identity token recorded at capture.",
+          "type": "string"
+        },
+        "launchId": {
+          "type": "string",
+          "x-marduk-parser": "parseId"
+        },
+        "len": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "path": {
+          "description": "Role-relative path of the captured file.",
+          "type": "string"
+        },
+        "profileId": {
+          "description": "The launching profile that owns the output root.",
+          "type": "string",
+          "x-marduk-parser": "parseId"
+        },
+        "role": {
+          "$ref": "#/$defs/Role"
+        },
+        "sha256": {
+          "description": "Lowercase SHA-256 of the recorded bytes.",
+          "type": "string",
+          "x-marduk-parser": "parseSha256"
+        }
+      },
+      "required": [
+        "launchId",
+        "profileId",
+        "role",
+        "path",
+        "identity",
+        "sha256",
+        "len"
+      ],
+      "type": "object"
+    },
+    "OutputPromoteTarget": {
+      "description": "The explicit promotion destination. There is no default and no overwrite\nflag; a conflict is a separate reviewed choice.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "Add the file to an existing named mod.",
+          "properties": {
+            "kind": {
+              "const": "existing",
+              "type": "string"
+            },
+            "memberId": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "memberId"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Create one new mod with the approved name.",
+          "properties": {
+            "kind": {
+              "const": "new",
+              "type": "string"
+            },
+            "name": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "name"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "OverwriteAction": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "move",
+              "type": "string"
+            },
+            "target": {
+              "$ref": "#/$defs/OutputPromoteTarget"
+            }
+          },
+          "required": [
+            "kind",
+            "target"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "delete",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "OverwriteApplied": {
+      "properties": {
+        "entries": {
+          "items": {
+            "$ref": "#/$defs/OverwriteEntryOutcome"
+          },
+          "type": "array"
+        },
+        "memberId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "entries"
+      ],
+      "type": "object"
+    },
+    "OverwriteApplyRequest": {
+      "additionalProperties": false,
+      "properties": {
+        "installationId": {
+          "type": "string"
+        },
+        "planId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "installationId",
+        "planId"
+      ],
+      "type": "object"
+    },
+    "OverwriteEntryOutcome": {
+      "properties": {
+        "path": {
+          "type": "string"
+        },
+        "status": {
+          "$ref": "#/$defs/SaveCleanupStatus"
+        }
+      },
+      "required": [
+        "path",
+        "status"
+      ],
+      "type": "object"
+    },
+    "OverwriteListRequest": {
+      "additionalProperties": false,
+      "properties": {
+        "installationId": {
+          "type": "string"
+        },
+        "profileId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "installationId",
+        "profileId"
+      ],
+      "type": "object"
+    },
+    "OverwritePreview": {
+      "properties": {
+        "action": {
+          "$ref": "#/$defs/OverwriteAction"
+        },
+        "files": {
+          "items": {
+            "$ref": "#/$defs/OutputEntry"
+          },
+          "type": "array"
+        },
+        "planId": {
+          "type": "string",
+          "x-marduk-parser": "parseId"
+        }
+      },
+      "required": [
+        "planId",
+        "files",
+        "action"
+      ],
+      "type": "object"
+    },
+    "OverwritePreviewRequest": {
+      "additionalProperties": false,
+      "properties": {
+        "action": {
+          "$ref": "#/$defs/OverwriteAction"
+        },
+        "at": {
+          "type": "string"
+        },
+        "files": {
+          "items": {
+            "$ref": "#/$defs/OutputEntry"
+          },
+          "type": "array"
+        },
+        "installationId": {
+          "type": "string"
+        },
+        "profileId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "installationId",
+        "profileId",
+        "at",
+        "files",
+        "action"
+      ],
+      "type": "object"
+    },
+    "OverwriteView": {
+      "properties": {
+        "at": {
+          "type": "string",
+          "x-marduk-parser": "parseRevision"
+        },
+        "files": {
+          "items": {
+            "$ref": "#/$defs/OutputEntry"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "at",
+        "files"
       ],
       "type": "object"
     },
@@ -2814,6 +3078,12 @@
         "mode": {
           "type": "string",
           "x-marduk-parser": "oneOf:PHYSICAL_MODES"
+        },
+        "overwriteFiles": {
+          "items": {
+            "$ref": "#/$defs/OutputEntry"
+          },
+          "type": "array"
         },
         "plugins": {
           "anyOf": [

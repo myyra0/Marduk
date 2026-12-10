@@ -688,28 +688,24 @@
 
 .captured {
   border-top: 1px solid var(--border);
+  padding: 0;
+  margin: 6px 0 0;
+  list-style: none;
 }
 
-.captured-head,
 .captured-row {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 110px 76px 92px;
+  grid-template-columns: minmax(0, 1fr) auto;
   gap: 12px;
   align-items: center;
-  padding: 0 4px;
-}
-
-.captured-head {
-  height: 26px;
-  border-bottom: 1px solid var(--border);
-  background: var(--panel);
-  color: var(--muted);
-  font-size: 11px;
-}
-
-.captured-row {
   min-height: 46px;
+  padding: 6px 4px;
   border-bottom: 1px solid var(--border);
+}
+
+.captured-row .mono,
+.overwrite__aside li {
+  overflow-wrap: anywhere;
 }
 
 .overwrite__aside {
