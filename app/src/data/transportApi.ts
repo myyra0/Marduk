@@ -144,6 +144,7 @@ export type ProjectionInput = {
   views: ReadonlyMap<string, ProfileView>;
   pluginView: PluginView | null;
   pluginError: string | null;
+  contentEditing?: WorkspaceData['contentEditing'];
   tools: Tool[];
   toolActions: string[];
   toolsError: string | null;
@@ -162,6 +163,7 @@ type Mapping = {
   views: Map<string, ProfileView>;
   pluginView: PluginView | null;
   pluginError: string | null;
+  contentEditing?: WorkspaceData['contentEditing'];
   tools: Tool[];
   toolActions: string[];
   toolsError: string | null;
@@ -323,6 +325,7 @@ export function projectWorkspace(input: ProjectionInput): WorkspaceData {
     views,
     pluginView,
     pluginError,
+    contentEditing,
     tools,
     toolActions,
     toolsError,
@@ -411,7 +414,7 @@ export function projectWorkspace(input: ProjectionInput): WorkspaceData {
     cachePath: '',
     plugins: pluginsFrom(pluginView),
     pluginError,
-    archives: [],
+    contentEditing,
     saves: [],
     tools,
     toolActions,
@@ -584,6 +587,8 @@ export function createTransportApi(transport: WorkspaceTransport): TransportWork
       views,
       pluginView,
       pluginError,
+      contentEditing: pluginView?.lightFlagEdits === true ? 'esl'
+        : pluginKind === 'content_list' ? 'groundcover' : undefined,
       tools,
       toolActions,
       toolsError,
@@ -1316,30 +1321,49 @@ export function createTransportApi(transport: WorkspaceTransport): TransportWork
       return render(lastMapping, lastPreview);
     },
 
-    async addMod(name, source) {
+    async addMod(name) {
       const trimmed = name.trim();
       if (trimmed === '') {
         throw new WorkspaceRequestError('InvalidName', 'A mod name is required.');
       }
-      if (source !== 'archive') {
-        const { status, view } = await currentView();
-        if (status.profile == null) {
-          return load();
-        }
-        resultOf(
-          await transport.editModlist(status.profile.id, view.modlistAt, {
-            kind: 'create_empty',
-            name: trimmed,
-          }),
-          'create empty mod',
-        );
+      const { status, view } = await currentView();
+      if (status.profile == null) {
         return load();
       }
-      const imported = unwrapSession(
-        await session.importArchive(trimmed),
-        'import archive',
+      resultOf(
+        await transport.editModlist(status.profile.id, view.modlistAt, {
+          kind: 'create_empty',
+          name: trimmed,
+        }),
+        'create empty mod',
       );
-      return renderState(imported);
+      return load();
+    },
+
+    async previewArchive(name, selectionId, beforeMemberId) {
+      const review = await session.previewArchive(name, selectionId, beforeMemberId);
+      if (!review.ok && review.failure.kind === 'cancelled') {
+        return null;
+      }
+      return unwrapSession(review, 'review archive');
+    },
+
+    async applyArchive(importId) {
+      return renderState(unwrapSession(await session.applyArchive(importId), 'import archive'));
+    },
+
+    async discardArchive(importId) {
+      unwrapSession(await session.discardArchive(importId), 'discard archive review');
+    },
+
+    watchArchiveDrop: transport.watchArchiveDrop,
+
+    async nextDroppedArchive(batchId) {
+      return resultOf(await transport.nextDroppedArchive(batchId), 'open dropped archive');
+    },
+
+    async cancelArchiveDrop(batchId) {
+      resultOf(await transport.cancelArchiveDrop(batchId), 'cancel archive drop');
     },
 
     async installerOpen(selectionId, profileId, at) {
@@ -1499,8 +1523,23 @@ export function createTransportApi(transport: WorkspaceTransport): TransportWork
       return load();
     },
 
-    async setArchiveEnabled(_id, _enabled) {
-      return unsupported('Archives');
+    async archiveView(installationId, profileId) {
+      return resultOf(await transport.archiveView(installationId, profileId), 'read game archives');
+    },
+    async previewLightFlags(installationId, profileId, names, enabled) {
+      const readIndex = transport.fileIndex;
+      if (readIndex === undefined) return unsupported('Plugin sources');
+      const { scope } = resultOf(await readIndex(installationId, profileId), 'read plugin sources');
+      return resultOf(await transport.previewLightFlags({ scope, names, enabled }), 'review plugin flags');
+    },
+    async applyLightFlags(installationId, planId) {
+      return resultOf(await transport.applyLightFlags(installationId, planId), 'apply plugin flags');
+    },
+    async groundcoverView(installationId, profileId) {
+      return resultOf(await transport.groundcoverView(installationId, profileId), 'read groundcover');
+    },
+    async editGroundcover(installationId, request) {
+      return resultOf(await transport.editGroundcover(installationId, request), 'edit groundcover');
     },
 
     async previewOverwrite(request) {

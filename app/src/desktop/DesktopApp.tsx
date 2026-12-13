@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from 'react';
 
 import type { WorkspaceApi } from '../data/api';
 import { WorkspaceProvider, useWorkspace } from '../data/WorkspaceProvider';
@@ -10,12 +10,13 @@ import {
   modRows,
 } from '../data/model';
 import type { ConfigProjectReview, ExternalLaunchReview, GameCapabilities } from '../transport/wire';
+import type { ArchiveDrop } from '../transport/client';
 import { Toasts } from '../ui/Feedback';
 import { isModalOpen } from '../ui/Modal';
 import { TopBar, type ServedActions, type ShellActions } from './TopBar';
 import { fileScopeKey, useInvalidOverride } from './fileConflicts';
 import { Workspace } from './Workspace';
-import { AddModDialog } from './dialogs/AddModDialog';
+import { AddModDialog, type ImportDrop } from './dialogs/AddModDialog';
 import { ContextMenu } from './dialogs/ContextMenu';
 import { DeployReview } from './dialogs/DeployReview';
 import { GameLaunchReview } from './dialogs/GameLaunchReview';
@@ -78,10 +79,11 @@ export function DesktopApp({ api }: { api: WorkspaceApi }) {
 }
 
 function DesktopShell() {
-  const { data, loadError, api, mutate, toast, toasts, dismissToast } = useWorkspace();
+  const { data, loadError, api, busy, mutate, toast, toasts, dismissToast } = useWorkspace();
   const [view, setView] = useState<View>('workspace');
   const [tab, setTab] = useState<DetailTab>('conflicts');
   const [dialog, setDialog] = useState<DialogKind>('none');
+  const [archiveDrop, setArchiveDrop] = useState<ImportDrop>();
   const [settingsSection, setSettingsSection] = useState<SettingsSection | null>(null);
   const [reconfigureId, setReconfigureId] = useState<string | null>(null);
   const [search, setSearch] = useState('');
@@ -202,8 +204,47 @@ function DesktopShell() {
     if (!first) {
       scopeGeneration.current += 1;
       setPlayReview(null);
+      if (dialog === 'add-mod') {
+        if (archiveDrop !== undefined) {
+          void api.cancelArchiveDrop?.(archiveDrop.batchId).catch(() => {});
+        }
+        setArchiveDrop(undefined);
+        setDialog('none');
+      }
     }
-  }, [data]);
+  }, [api, archiveDrop, data, dialog]);
+
+  const onArchiveDrop = useEffectEvent(({ batchId, x, y }: ArchiveDrop) => {
+    const hit = document.elementFromPoint(x, y);
+    if (busy || modalOpen || view !== 'workspace' || data?.activeProfileId == null ||
+        !hit?.closest('[data-archive-drop-surface]')) {
+      void api.cancelArchiveDrop?.(batchId).catch(() => {});
+      return;
+    }
+    const beforeMemberId = search.trim() === ''
+      ? hit.closest<HTMLElement>('[data-archive-before]')?.dataset.archiveBefore
+      : undefined;
+    setArchiveDrop({ batchId, beforeMemberId });
+    setDialog('add-mod');
+  });
+
+  useEffect(() => {
+    if (api.watchArchiveDrop === undefined) return;
+    let live = true;
+    let stop: (() => void) | undefined;
+    void api.watchArchiveDrop((event) => {
+      if (live) onArchiveDrop(event);
+    }).then((unsubscribe) => {
+      if (live) stop = unsubscribe;
+      else unsubscribe();
+    }).catch(() => {
+      if (live) toast('Native archive drop could not be enabled.', 'error');
+    });
+    return () => {
+      live = false;
+      stop?.();
+    };
+  }, [api, toast]);
 
   const setSelectedEnabled = useCallback(
     (enabled: boolean) => {
@@ -656,7 +697,10 @@ function DesktopShell() {
           onRestored={() => setDialog('none')}
         />
       )}
-      {dialog === 'add-mod' && <AddModDialog onClose={() => setDialog('none')} />}
+      {dialog === 'add-mod' && <AddModDialog drop={archiveDrop} onClose={() => {
+        setArchiveDrop(undefined);
+        setDialog('none');
+      }} />}
       {playReview !== null && (
         <GameLaunchReview
           project={playReview.project}

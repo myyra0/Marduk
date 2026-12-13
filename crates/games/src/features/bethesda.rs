@@ -912,6 +912,20 @@ pub fn filter_blueprint_lines(
     generated
 }
 
+/// Recognize the exact plugin stem and its ` - Main`/` - Textures` form.
+pub fn archive_matches_plugin(archive: &str, plugin: &str) -> bool {
+    let Some((archive, _)) = archive.rsplit_once('.') else {
+        return false;
+    };
+    let Some((plugin, _)) = plugin.rsplit_once('.') else {
+        return false;
+    };
+    archive
+        .get(..plugin.len())
+        .is_some_and(|stem| stem.eq_ignore_ascii_case(plugin))
+        && (archive.len() == plugin.len() || archive[plugin.len()..].starts_with(" - "))
+}
+
 pub fn patch_enblocal_linux_version(bytes: &[u8]) -> Option<Vec<u8>> {
     if let Some(current) = existing_section_value(bytes, "GLOBAL", "LinuxVersion")
         && trim_ascii(&current).eq_ignore_ascii_case(b"true")

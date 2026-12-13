@@ -131,14 +131,6 @@ export type Plugin = {
   liveEnabled: boolean | null;
 };
 
-export type Archive = {
-  id: string;
-  name: string;
-  owner: string;
-  size: string;
-  enabled: boolean;
-};
-
 export type SaveGroup = {
   id: string;
   character: string;
@@ -237,7 +229,7 @@ export type WorkspaceData = {
   plugins: Plugin[];
   /** Why the plugin projection is unavailable, or null when it was read. */
   pluginError: string | null;
-  archives: Archive[];
+  contentEditing?: 'esl' | 'groundcover';
   saves: SaveGroup[];
   tools: Tool[];
   /** Tool actions the selected title declares; empty when none. */

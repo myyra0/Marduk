@@ -93,6 +93,30 @@
       ],
       "type": "string"
     },
+    "ArchiveView": {
+      "properties": {
+        "installationId": {
+          "type": "string",
+          "x-marduk-parser": "parseId"
+        },
+        "profileId": {
+          "type": "string",
+          "x-marduk-parser": "parseId"
+        },
+        "rows": {
+          "items": {
+            "$ref": "#/$defs/GameArchiveRow"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "installationId",
+        "profileId",
+        "rows"
+      ],
+      "type": "object"
+    },
     "Availability": {
       "properties": {
         "available": {
@@ -292,6 +316,144 @@
         "counts"
       ],
       "type": "object"
+    },
+    "ContentEditApplied": {
+      "properties": {
+        "items": {
+          "description": "The reviewed dispositions. Only `WouldEdit` entries were published.",
+          "items": {
+            "$ref": "#/$defs/ContentEditItem"
+          },
+          "type": "array"
+        },
+        "scope": {
+          "$ref": "#/$defs/FileIndexScope"
+        }
+      },
+      "required": [
+        "scope",
+        "items"
+      ],
+      "type": "object"
+    },
+    "ContentEditDisposition": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "would_edit",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "skipped",
+              "type": "string"
+            },
+            "reason": {
+              "$ref": "#/$defs/ContentEditSkip"
+            }
+          },
+          "required": [
+            "kind",
+            "reason"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "ContentEditItem": {
+      "description": "One reviewed batch entry in request order.",
+      "properties": {
+        "disposition": {
+          "$ref": "#/$defs/ContentEditDisposition"
+        },
+        "plugin": {
+          "description": "The reviewed plugin name the entry names.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "plugin",
+        "disposition"
+      ],
+      "type": "object"
+    },
+    "ContentEditPreview": {
+      "properties": {
+        "items": {
+          "items": {
+            "$ref": "#/$defs/ContentEditItem"
+          },
+          "type": "array"
+        },
+        "planId": {
+          "type": "string",
+          "x-marduk-parser": "parseId"
+        },
+        "scope": {
+          "$ref": "#/$defs/FileIndexScope"
+        }
+      },
+      "required": [
+        "scope",
+        "planId",
+        "items"
+      ],
+      "type": "object"
+    },
+    "ContentEditSkip": {
+      "description": "Why one batch entry would not change a file. A skip is reported as-is; the\nreview never repairs an ineligible candidate.",
+      "oneOf": [
+        {
+          "const": "unsupported_flag",
+          "description": "The requested bit is not the supported ESL/light flag.",
+          "type": "string"
+        },
+        {
+          "const": "content_owner",
+          "description": "The reviewed origin is not the exact winning loose plugin of an enabled\nmod, or a same-name sibling owns the Data path.",
+          "type": "string"
+        },
+        {
+          "const": "not_plugin",
+          "description": "The name is not a `.esp` or `.esm` plugin.",
+          "type": "string"
+        },
+        {
+          "const": "already_light",
+          "description": "The plugin is light already (`.esl` or `0x200` set).",
+          "type": "string"
+        },
+        {
+          "const": "already_regular",
+          "description": "The plugin is regular already and no light bit would be cleared.",
+          "type": "string"
+        },
+        {
+          "const": "unreadable_header",
+          "description": "The bytes are not one readable TES4 record.",
+          "type": "string"
+        },
+        {
+          "const": "eligibility_unavailable",
+          "description": "The plugin's records or local FormIDs cannot be positively checked as\nlight-compatible.",
+          "type": "string"
+        },
+        {
+          "const": "shared",
+          "description": "The reviewed mod folder is still read by another profile, so rewriting\nthis plugin would change bytes that profile also reads.",
+          "type": "string"
+        }
+      ]
     },
     "DeploymentInfo": {
       "description": "The catalog root a readable deployment marker records.",
@@ -957,6 +1119,37 @@
         }
       ]
     },
+    "GameArchiveRow": {
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "owner": {
+          "type": "string"
+        },
+        "reason": {
+          "type": "string"
+        },
+        "state": {
+          "$ref": "#/$defs/GameArchiveState"
+        }
+      },
+      "required": [
+        "name",
+        "owner",
+        "state",
+        "reason"
+      ],
+      "type": "object"
+    },
+    "GameArchiveState": {
+      "enum": [
+        "active",
+        "inactive",
+        "unknown"
+      ],
+      "type": "string"
+    },
     "GameCapabilities": {
       "description": "A catalogue entry, not an observation of an installation.",
       "properties": {
@@ -1102,6 +1295,83 @@
       },
       "required": [
         "pid"
+      ],
+      "type": "object"
+    },
+    "GroundcoverEditRequest": {
+      "additionalProperties": false,
+      "description": "Classify or remove eligible names in one profile. `at` is the token the\ncaller last read; a changed token (including a first write over an existing\ndocument) refuses without touching either selection.",
+      "properties": {
+        "at": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "x-marduk-always": true
+        },
+        "classified": {
+          "type": "boolean"
+        },
+        "names": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "profileId": {
+          "type": "string",
+          "x-marduk-parser": "parseId"
+        }
+      },
+      "required": [
+        "profileId",
+        "names",
+        "classified"
+      ],
+      "type": "object"
+    },
+    "GroundcoverPanel": {
+      "properties": {
+        "eligible": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "selection": {
+          "$ref": "#/$defs/GroundcoverView"
+        }
+      },
+      "required": [
+        "selection",
+        "eligible"
+      ],
+      "type": "object"
+    },
+    "GroundcoverView": {
+      "description": "One profile's groundcover classification.\n\n`at` is the token of the profile's groundcover document. `None` means no\ndocument exists: the selection is inherited from the OpenMW config and is\nnot an explicit empty selection.",
+      "properties": {
+        "at": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "x-marduk-always": true
+        },
+        "plugins": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "profileId": {
+          "type": "string",
+          "x-marduk-parser": "parseId"
+        }
+      },
+      "required": [
+        "profileId",
+        "plugins"
       ],
       "type": "object"
     },
@@ -2343,6 +2613,29 @@
       ],
       "type": "object"
     },
+    "LightFlagReviewRequest": {
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "names": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "scope": {
+          "$ref": "#/$defs/FileIndexScope"
+        }
+      },
+      "required": [
+        "scope",
+        "names",
+        "enabled"
+      ],
+      "type": "object"
+    },
     "LimitKindDto": {
       "oneOf": [
         {
@@ -2508,6 +2801,11 @@
         "profile_transfer_apply",
         "plugin_view",
         "plugin_edit",
+        "light_flags_preview",
+        "light_flags_apply",
+        "groundcover_view",
+        "groundcover_edit",
+        "archive_view",
         "file_index",
         "file_map_export",
         "file_mutation_preview",
@@ -2973,6 +3271,12 @@
           "description": "Lowercase SHA-256 of the exact `loadorder.txt` bytes.",
           "type": "string",
           "x-marduk-parser": "parseRevision"
+        },
+        "lightFlagEdits": {
+          "type": [
+            "boolean",
+            "null"
+          ]
         },
         "live": {
           "$ref": "#/$defs/PluginLive"

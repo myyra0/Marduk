@@ -16,10 +16,18 @@
 
 use std::fs;
 
-use marduk_core::{ids::ProfileId, targets::RootRole};
+use marduk_core::{
+    ids::{ModId, ProfileId},
+    resolve::ResolvedFiles,
+    targets::{RelativePath, RootRole},
+};
+use marduk_games::PluginCapability;
 use marduk_games::features::groundcover::{self, GroundcoverError};
-use marduk_games::features::plugins_txt::bethesda::{FlagEdit, FlagSkip, PluginVariant, edit_flag};
+use marduk_games::features::plugins_txt::bethesda::{
+    ESL_FLAG, FlagEdit, FlagSkip, PluginVariant, edit_flag,
+};
 use marduk_storage::operation_journal::{FileEdit, FileEditBinding};
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -78,9 +86,17 @@ pub struct ContentEditPreviewRequest {
     pub edits: Vec<ContentEdit>,
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct LightFlagReviewRequest {
+    pub scope: FileIndexScope,
+    pub names: Vec<String>,
+    pub enabled: bool,
+}
+
 /// Why one batch entry would not change a file. A skip is reported as-is; the
 /// review never repairs an ineligible candidate.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum ContentEditSkip {
     /// The requested bit is not the supported ESL/light flag.
@@ -104,7 +120,7 @@ pub enum ContentEditSkip {
     Shared,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(
     tag = "kind",
     rename_all = "snake_case",
@@ -117,7 +133,7 @@ pub enum ContentEditDisposition {
 }
 
 /// One reviewed batch entry in request order.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ContentEditItem {
     /// The reviewed plugin name the entry names.
@@ -125,22 +141,23 @@ pub struct ContentEditItem {
     pub disposition: ContentEditDisposition,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ContentEditPreview {
     pub scope: FileIndexScope,
+    #[schemars(extend("x-marduk-parser" = "parseId"))]
     pub plan_id: String,
     pub items: Vec<ContentEditItem>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ContentEditApplyRequest {
     pub installation_id: String,
     pub plan_id: String,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ContentEditApplied {
     pub scope: FileIndexScope,
@@ -153,10 +170,12 @@ pub struct ContentEditApplied {
 /// `at` is the token of the profile's groundcover document. `None` means no
 /// document exists: the selection is inherited from the OpenMW config and is
 /// not an explicit empty selection.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct GroundcoverView {
+    #[schemars(extend("x-marduk-parser" = "parseId"))]
     pub profile_id: String,
+    #[schemars(extend("x-marduk-always" = true))]
     pub at: Option<String>,
     pub plugins: Vec<String>,
 }
@@ -164,13 +183,28 @@ pub struct GroundcoverView {
 /// Classify or remove eligible names in one profile. `at` is the token the
 /// caller last read; a changed token (including a first write over an existing
 /// document) refuses without touching either selection.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct GroundcoverEditRequest {
+    #[schemars(extend("x-marduk-parser" = "parseId"))]
     pub profile_id: String,
+    #[schemars(extend("x-marduk-always" = true))]
     pub at: Option<String>,
     pub names: Vec<String>,
     pub classified: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct GroundcoverPanel {
+    pub selection: GroundcoverView,
+    pub eligible: Vec<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct ScopedGroundcoverEdit {
+    pub installation_id: String,
+    pub request: GroundcoverEditRequest,
 }
 
 impl Workspace {
@@ -180,25 +214,7 @@ impl Workspace {
         &mut self,
         args: ContentEditPreviewRequest,
     ) -> Result<ContentEditPreview, WireError> {
-        let installation = parse_id(&args.scope.installation_id)?;
-        let profile = parse_id(&args.scope.profile_id)?;
-        if self
-            .catalog
-            .selected_profile(installation)
-            .map_err(import_error)?
-            != Some(profile)
-        {
-            return Err(stale());
-        }
-        let inputs = self.scoped_inputs(installation, profile)?;
-        if current_scope(&inputs, installation)? != args.scope {
-            return Err(stale());
-        }
-        let selected = self.installation(installation)?;
-        let title = self.game(&selected.game_key)?;
-        let variant = marduk_games::features::plugins_txt::flag_variant(title)
-            .ok_or_else(|| WireError::new(Code::UnsupportedTarget))?;
-        let (_, _, resolved) = self.resolve_profile_files(ProfileId::new(profile))?;
+        let (profile, variant, resolved) = self.content_review_context(&args.scope)?;
         let mut edits = Vec::new();
         let mut items = Vec::with_capacity(args.edits.len());
         for edit in &args.edits {
@@ -216,6 +232,91 @@ impl Workspace {
                 disposition,
             });
         }
+        self.remember_content_plan(args.scope, profile, edits, items)
+    }
+
+    fn content_review_context(
+        &mut self,
+        scope: &FileIndexScope,
+    ) -> Result<(u64, PluginVariant, ResolvedFiles), WireError> {
+        let installation = parse_id(&scope.installation_id)?;
+        let profile = parse_id(&scope.profile_id)?;
+        if self
+            .catalog
+            .selected_profile(installation)
+            .map_err(import_error)?
+            != Some(profile)
+        {
+            return Err(stale());
+        }
+        let inputs = self.scoped_inputs(installation, profile)?;
+        if &current_scope(&inputs, installation)? != scope {
+            return Err(stale());
+        }
+        let selected = self.installation(installation)?;
+        let title = self.game(&selected.game_key)?;
+        let variant = marduk_games::features::plugins_txt::flag_variant(title)
+            .ok_or_else(|| WireError::new(Code::UnsupportedTarget))?;
+        let (_, _, resolved) = self.resolve_profile_files(ProfileId::new(profile))?;
+        Ok((profile, variant, resolved))
+    }
+
+    pub(crate) fn preview_light_flags(
+        &mut self,
+        args: LightFlagReviewRequest,
+    ) -> Result<ContentEditPreview, WireError> {
+        self.require_content_installation(parse_id(&args.scope.installation_id)?)?;
+        let (profile, variant, resolved) = self.content_review_context(&args.scope)?;
+        let mut edits = Vec::new();
+        let mut names = std::collections::BTreeSet::new();
+        let mut items = Vec::with_capacity(args.names.len());
+        for plugin in args.names {
+            if plugin.is_empty()
+                || plugin.contains(['/', '\\', ':'])
+                || !names.insert(plugin.to_ascii_lowercase())
+            {
+                return Err(WireError::new(Code::InvalidRequest));
+            }
+            let winner = resolved
+                .entries
+                .iter()
+                .find(|entry| {
+                    entry.target.root == RootRole::Data
+                        && entry.target.relative.as_str().eq_ignore_ascii_case(&plugin)
+                })
+                .and_then(|entry| entry.winner())
+                .filter(|winner| {
+                    winner.input.root == RootRole::Data
+                        && winner.input.relative.as_str().eq_ignore_ascii_case(&plugin)
+                });
+            let disposition = match winner {
+                Some(winner) => self.review_owned_flag(
+                    profile,
+                    variant,
+                    winner.mod_id,
+                    winner.input.relative.clone(),
+                    None,
+                    ESL_FLAG,
+                    args.enabled,
+                    &mut edits,
+                )?,
+                None => skipped(ContentEditSkip::ContentOwner),
+            };
+            items.push(ContentEditItem {
+                plugin,
+                disposition,
+            });
+        }
+        self.remember_content_plan(args.scope, profile, edits, items)
+    }
+
+    fn remember_content_plan(
+        &mut self,
+        scope: FileIndexScope,
+        profile: u64,
+        edits: Vec<FileEdit>,
+        items: Vec<ContentEditItem>,
+    ) -> Result<ContentEditPreview, WireError> {
         let bindings = self
             .catalog
             .review_file_edits(profile, &edits)
@@ -223,13 +324,13 @@ impl Workspace {
         let id = decimal(self.plans.next_id());
         self.content_plan = Some(ContentPlan {
             id: id.clone(),
-            scope: args.scope.clone(),
+            scope: scope.clone(),
             edits,
             bindings,
             items: items.clone(),
         });
         Ok(ContentEditPreview {
-            scope: args.scope,
+            scope,
             plan_id: id,
             items,
         })
@@ -265,6 +366,29 @@ impl Workspace {
         if !owns_path {
             return Ok(skipped(ContentEditSkip::ContentOwner));
         }
+        self.review_owned_flag(
+            profile,
+            variant,
+            mod_id,
+            source,
+            Some(&target.expected_sha256),
+            flag,
+            enabled,
+            edits,
+        )
+    }
+
+    fn review_owned_flag(
+        &self,
+        profile: u64,
+        variant: PluginVariant,
+        mod_id: ModId,
+        source: RelativePath,
+        expected_sha: Option<&str>,
+        flag: u32,
+        enabled: bool,
+        edits: &mut Vec<FileEdit>,
+    ) -> Result<ContentEditDisposition, WireError> {
         if self
             .catalog
             .mod_shared_with_other_profile(profile, mod_id.get())
@@ -283,8 +407,10 @@ impl Workspace {
             Err(_) => return Err(WireError::new(Code::Io)),
         };
         let digest: [u8; 32] = Sha256::digest(&bytes).into();
-        if digest != parse_sha256(&target.expected_sha256)? {
-            return Err(stale());
+        if let Some(expected) = expected_sha {
+            if digest != parse_sha256(expected)? {
+                return Err(stale());
+            }
         }
         Ok(
             match edit_flag(variant, source.as_str(), &bytes, flag, enabled) {
@@ -415,6 +541,72 @@ impl Workspace {
             profile_id: decimal(profile_id),
             at: state.as_deref().map(|bytes| hex(&Sha256::digest(bytes))),
             plugins,
+        })
+    }
+
+    pub(crate) fn require_groundcover_scope(
+        &mut self,
+        installation: u64,
+        profile: u64,
+    ) -> Result<(), WireError> {
+        self.require_content_installation(installation)?;
+        if self
+            .catalog
+            .profile_installation_id(profile)
+            .map_err(import_error)?
+            != installation
+            || self
+                .catalog
+                .selected_profile(installation)
+                .map_err(import_error)?
+                != Some(profile)
+        {
+            return Err(stale());
+        }
+        let selected = self.installation(installation)?;
+        let title = self.game(&selected.game_key)?;
+        if !matches!(title.plugins(), PluginCapability::ContentList(_)) {
+            return Err(WireError::new(Code::UnsupportedTarget));
+        }
+        Ok(())
+    }
+
+    fn require_content_installation(&mut self, installation: u64) -> Result<(), WireError> {
+        match self
+            .journal
+            .selected_installation()
+            .map_err(crate::deploy_error)?
+        {
+            Some(selected) if selected.id == installation => Ok(()),
+            _ => Err(stale()),
+        }
+    }
+
+    pub(crate) fn groundcover_panel(
+        &mut self,
+        installation: u64,
+        profile: u64,
+    ) -> Result<GroundcoverPanel, WireError> {
+        self.require_groundcover_scope(installation, profile)?;
+        let selection = self.groundcover_view(profile)?;
+        let (_, _, resolved) = self.resolve_profile_files(ProfileId::new(profile))?;
+        let mut eligible = std::collections::BTreeMap::new();
+        for name in resolved
+            .entries
+            .iter()
+            .filter(|entry| entry.target.root == RootRole::Data && entry.winner().is_some())
+            .map(|entry| entry.target.relative.as_str())
+            .chain(selection.plugins.iter().map(String::as_str))
+        {
+            if groundcover::is_classifiable(name) {
+                eligible
+                    .entry(name.to_ascii_lowercase())
+                    .or_insert_with(|| name.to_owned());
+            }
+        }
+        Ok(GroundcoverPanel {
+            selection,
+            eligible: eligible.into_values().collect(),
         })
     }
 

@@ -7,9 +7,15 @@
  */
 
 import { Channel, invoke as tauriInvoke } from '@tauri-apps/api/core';
+import { listen } from '@tauri-apps/api/event';
 
 import {
   CLIENT_DEPLOY_SETTINGS,
+  parseArchiveView,
+  parseContentEditApplied,
+  parseContentEditPreview,
+  parseGroundcoverPanel,
+  parseGroundcoverView,
   parseEnvelope,
   parseFileIndex,
   parseFileMapExport,
@@ -20,6 +26,7 @@ import {
   parseGameCatalog,
   parseGroupPreview,
   parseGroupPublished,
+  parseId,
   parseInstallationScan,
   parseInstallerApply,
   parseInstallerClosed,
@@ -72,6 +79,13 @@ import {
   type ClientDeploySettings,
   type Envelope,
   type FileIndexScope,
+  type ArchiveView,
+  type ContentEditApplied,
+  type ContentEditPreview,
+  type GroundcoverEditRequest,
+  type GroundcoverPanel,
+  type GroundcoverView,
+  type LightFlagReviewRequest,
   type FileIndexView,
   type FileMapExport,
   type FileMutation,
@@ -163,7 +177,14 @@ export const COMMANDS = [
   'external_launch_preview',
   'game_play_apply',
   'pick_installation',
-  'pick_zip',
+  'pick_archive',
+  'archive_drop_next',
+  'archive_drop_cancel',
+  'archive_view',
+  'light_flags_preview',
+  'light_flags_apply',
+  'groundcover_view',
+  'groundcover_edit',
   'register_game',
   'status',
   'games',
@@ -260,9 +281,20 @@ export type ProgressHandler = (progress: Progress) => void;
  */
 export type ProgressFaultHandler = () => void;
 
+export type ArchiveDrop = { batchId: string; x: number; y: number };
+type ArchiveImportTarget = ImportTarget | { kind: 'append'; name: string; beforeMemberId: Id };
+
 export interface WorkspaceTransport {
   pickInstallation(gameKey?: string): Promise<Envelope<Selection | null>>;
-  pickZip(): Promise<Envelope<Selection | null>>;
+  pickArchive(): Promise<Envelope<Selection | null>>;
+  watchArchiveDrop?(listener: (drop: ArchiveDrop) => void): Promise<() => void>;
+  nextDroppedArchive(batchId: string): Promise<Envelope<Selection | null>>;
+  cancelArchiveDrop(batchId: string): Promise<Envelope<Discarded>>;
+  archiveView(installationId: Id, profileId: Id): Promise<Envelope<ArchiveView>>;
+  previewLightFlags(request: LightFlagReviewRequest): Promise<Envelope<ContentEditPreview>>;
+  applyLightFlags(installationId: Id, planId: Id): Promise<Envelope<ContentEditApplied>>;
+  groundcoverView(installationId: Id, profileId: Id): Promise<Envelope<GroundcoverPanel>>;
+  editGroundcover(installationId: Id, request: GroundcoverEditRequest): Promise<Envelope<GroundcoverView>>;
   registerGame(selectionId: Id, gameKey?: string): Promise<Envelope<WorkspaceStatus>>;
   status(): Promise<Envelope<WorkspaceStatus>>;
   /** The declared catalogue; no selection, installation or path is involved. */
@@ -275,7 +307,7 @@ export interface WorkspaceTransport {
     selectionId: Id,
     profileId: Id,
     atRevision: Revision,
-    target: ImportTarget,
+    target: ArchiveImportTarget,
   ): Promise<Envelope<Prepared>>;
   reinstallPreview(
     selectionId: Id,
@@ -534,7 +566,33 @@ export function createTauriTransport(
         gameKey === undefined ? undefined : { gameKey },
         parseSelection,
       ),
-    pickZip: () => request('pick_zip', undefined, parseSelection),
+    pickArchive: () => request('pick_archive', undefined, parseSelection),
+    watchArchiveDrop: invoke === tauriInvoke
+      ? (listener) => listen<unknown>('archive-drop', ({ payload }) => {
+          if (typeof payload !== 'object' || payload === null) return;
+          const { batchId, x, y } = payload as Partial<ArchiveDrop>;
+          if (typeof x !== 'number' || !Number.isFinite(x) ||
+              typeof y !== 'number' || !Number.isFinite(y)) return;
+          let id: string;
+          try {
+            id = parseId(batchId, 'batchId');
+          } catch {
+            return;
+          }
+          listener({ batchId: id, x, y });
+        }, { target: 'main' })
+      : undefined,
+    nextDroppedArchive: (batchId) => request('archive_drop_next', { batchId }, parseSelection),
+    cancelArchiveDrop: (batchId) => request('archive_drop_cancel', { batchId }, parseDiscarded),
+    archiveView: (installationId, profileId) =>
+      request('archive_view', { installationId, profileId }, parseArchiveView),
+    previewLightFlags: (args) => request('light_flags_preview', { request: args }, parseContentEditPreview),
+    applyLightFlags: (installationId, planId) =>
+      request('light_flags_apply', { installationId, planId }, parseContentEditApplied),
+    groundcoverView: (installationId, profileId) =>
+      request('groundcover_view', { installationId, profileId }, parseGroundcoverPanel),
+    editGroundcover: (installationId, args) =>
+      request('groundcover_edit', { installationId, request: args }, parseGroundcoverView),
     registerGame: (selectionId, gameKey) =>
       request(
         'register_game',

@@ -58,8 +58,16 @@ pub struct BeginImport {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ImportTarget {
-    Append { display_name: String },
-    Replace { member: MemberId },
+    Append {
+        display_name: String,
+    },
+    InsertBefore {
+        display_name: String,
+        anchor: MemberId,
+    },
+    Replace {
+        member: MemberId,
+    },
 }
 
 #[derive(Clone, Debug)]

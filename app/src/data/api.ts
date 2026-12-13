@@ -1,4 +1,10 @@
 import type {
+  ArchiveView,
+  ContentEditApplied,
+  ContentEditPreview,
+  GroundcoverEditRequest,
+  GroundcoverPanel,
+  GroundcoverView,
   ClientDeploySettings,
   FileIndexScope,
   FileIndexView,
@@ -29,6 +35,7 @@ import type {
   GameStarted,
   GameConfigStatus,
   Operation,
+  Prepared,
   Preview,
   ProfileTransferApplyRequest,
   ProfileTransferOutcome,
@@ -51,6 +58,7 @@ import type {
   SupportSnapshot,
   UnresolvedLaunch,
 } from '../transport/wire';
+import type { ArchiveDrop } from '../transport/client';
 import type {
   DownloadStatus,
   Settings,
@@ -106,7 +114,18 @@ export interface WorkspaceApi {
   launch(): Promise<WorkspaceData>;
   openFolder(target: OpenFolderTarget): Promise<void>;
   saveSettings(settings: Settings): Promise<WorkspaceData>;
-  addMod(name: string, source?: 'archive'): Promise<WorkspaceData>;
+  addMod(name: string): Promise<WorkspaceData>;
+  previewArchive?(name: string, selectionId?: string, beforeMemberId?: string): Promise<Prepared | null>;
+  applyArchive?(importId: string): Promise<WorkspaceData>;
+  discardArchive?(importId: string): Promise<void>;
+  watchArchiveDrop?(listener: (drop: ArchiveDrop) => void): Promise<() => void>;
+  nextDroppedArchive?(batchId: string): Promise<Selection | null>;
+  cancelArchiveDrop?(batchId: string): Promise<void>;
+  archiveView?(installationId: string, profileId: string): Promise<ArchiveView>;
+  previewLightFlags?(installationId: string, profileId: string, names: string[], enabled: boolean): Promise<ContentEditPreview>;
+  applyLightFlags?(installationId: string, planId: string): Promise<ContentEditApplied>;
+  groundcoverView?(installationId: string, profileId: string): Promise<GroundcoverPanel>;
+  editGroundcover?(installationId: string, request: GroundcoverEditRequest): Promise<GroundcoverView>;
   installerOpen?(selectionId: string, profileId: string, at: string): Promise<InstallerSession>;
   installerGet?(sessionId: string): Promise<InstallerSession>;
   installerUpdate?(
@@ -191,7 +210,6 @@ export interface WorkspaceApi {
   rePakRestore?(installationId: string): Promise<WorkspaceData>;
   setPluginEnabled(id: string, enabled: boolean): Promise<WorkspaceData>;
   reorderPlugins(orderedIds: string[]): Promise<WorkspaceData>;
-  setArchiveEnabled(id: string, enabled: boolean): Promise<WorkspaceData>;
   previewOverwrite(request: OverwritePreviewRequest): Promise<OverwritePreview>;
   applyOverwrite(request: OverwriteApplyRequest): Promise<OverwriteApplied>;
   addInstallation(label: string, path: string): Promise<WorkspaceData>;

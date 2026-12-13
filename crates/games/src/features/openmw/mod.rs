@@ -274,6 +274,12 @@ impl ConfigFormat {
     pub fn emitted_names(self, bytes: &[u8]) -> Vec<String> {
         emitted_names(bytes, self.content_key())
     }
+
+    pub fn fallback_archives(self, bytes: &[u8]) -> Vec<String> {
+        match self {
+            Self::OpenMw => emitted_names(bytes, "fallback-archive"),
+        }
+    }
 }
 
 const VANILLA_BSAS: [&str; 3] = ["Morrowind.bsa", "Tribunal.bsa", "Bloodmoon.bsa"];

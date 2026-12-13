@@ -182,12 +182,16 @@ describe('transport session', () => {
   it('runs the import preview, apply and reload sequence', async () => {
     const status = statusWith();
     const stub = withStatus(status);
-    const result = await createTransportSession(stub.transport).importArchive('  Textures  ');
+    const session = createTransportSession(stub.transport);
+    const review = await session.previewArchive('  Textures  ');
+    expect(stub.calls.map((call) => call.command)).not.toContain('import_apply');
+    if (!review.ok) throw new Error('Expected the archive review.');
+    const result = await session.applyArchive(review.value.id);
 
     expect(result.ok).toBe(true);
     expect(stub.calls.map((call) => call.command)).toEqual([
       'status',
-      'pick_zip',
+      'pick_archive',
       'import_preview',
       'import_apply',
       'status',
@@ -212,13 +216,13 @@ describe('transport session', () => {
 
   it('refuses an empty mod name before picking an archive', async () => {
     const stub = withStatus(statusWith());
-    const result = await createTransportSession(stub.transport).importArchive('   ');
+    const result = await createTransportSession(stub.transport).previewArchive('   ');
 
     expect(result.ok).toBe(false);
     if (!result.ok) {
       expect(result.failure.kind).toBe('invalid-request');
     }
-    expect(stub.calls.some((call) => call.command === 'pick_zip')).toBe(false);
+    expect(stub.calls.some((call) => call.command === 'pick_archive')).toBe(false);
   });
 
   it.each(['StalePlan', 'StageChanged'] as const)(
@@ -229,7 +233,7 @@ describe('transport session', () => {
         stub.calls.push({ command: 'import_preview' });
         return { ok: false, error: { code } };
       };
-      const result = await createTransportSession(stub.transport).importArchive('Textures');
+      const result = await createTransportSession(stub.transport).previewArchive('Textures');
 
       expect(result.ok).toBe(false);
       if (!result.ok) {
@@ -251,7 +255,10 @@ describe('transport session', () => {
         stub.calls.push({ command: 'import_apply', args: { importId } });
         return { ok: false, error: { code } };
       };
-      const result = await createTransportSession(stub.transport).importArchive('Textures');
+      const session = createTransportSession(stub.transport);
+      const review = await session.previewArchive('Textures');
+      if (!review.ok) throw new Error('Expected the archive review.');
+      const result = await session.applyArchive(review.value.id);
 
       expect(result.ok).toBe(false);
       if (!result.ok) {
@@ -559,14 +566,14 @@ describe('transport session', () => {
 
   it('refuses import when staging is unavailable', async () => {
     const stub = createStubTransport();
-    const result = await createTransportSession(stub.transport).importArchive('Textures');
+    const result = await createTransportSession(stub.transport).previewArchive('Textures');
 
     expect(result.ok).toBe(false);
     if (!result.ok && result.failure.kind === 'unavailable') {
       expect(result.failure.capability).toBe('import');
       expect(result.failure.blocker?.code).toBe('StageUnavailable');
     }
-    expect(stub.calls.some((call) => call.command === 'pick_zip')).toBe(false);
+    expect(stub.calls.some((call) => call.command === 'pick_archive')).toBe(false);
   });
 
   it('returns a typed fault instead of throwing', async () => {

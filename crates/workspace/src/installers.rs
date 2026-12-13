@@ -1047,7 +1047,10 @@ fn duplicate_targets(targets: &[ImportTarget]) -> Option<(usize, usize)> {
     let mut seen: BTreeMap<TargetKey<'_>, usize> = BTreeMap::new();
     for (index, target) in targets.iter().enumerate() {
         let key = match target {
-            ImportTarget::Append { display_name } => TargetKey::Append(display_name.as_str()),
+            ImportTarget::Append { display_name }
+            | ImportTarget::InsertBefore { display_name, .. } => {
+                TargetKey::Append(display_name.as_str())
+            }
             ImportTarget::Replace { member } => TargetKey::Replace(member.get()),
         };
         if let Some(first) = seen.insert(key, index) {
@@ -1237,7 +1240,7 @@ fn preview_child(
     }
     Ok(InstallerPreviewChild {
         index,
-        target: installer_target(&child.target),
+        target: installer_target(&child.target)?,
         files,
     })
 }
@@ -1279,7 +1282,10 @@ pub(crate) fn apply(workspace: &mut Workspace, args: Value) -> Result<Value, Wir
         .profile_token(key.profile)
         .map_err(crate::import_error)?
         .to_hex();
-    let children = results.into_iter().map(child_result).collect();
+    let children = results
+        .into_iter()
+        .map(child_result)
+        .collect::<Result<_, _>>()?;
     Ok(json(InstallerApply {
         plan_id: crate::decimal(id),
         profile_id: crate::decimal(key.profile.get()),
@@ -1312,15 +1318,16 @@ pub(crate) fn close(workspace: &mut Workspace, args: Value) -> Result<Value, Wir
     Ok(json(InstallerClosed { closed: true })?)
 }
 
-fn installer_target(target: &ImportTarget) -> InstallerTarget {
-    match target {
+fn installer_target(target: &ImportTarget) -> Result<InstallerTarget, WireError> {
+    Ok(match target {
         ImportTarget::Append { display_name } => InstallerTarget::Append {
             name: display_name.clone(),
         },
         ImportTarget::Replace { member } => InstallerTarget::Replace {
             member_id: crate::decimal(member.get()),
         },
-    }
+        ImportTarget::InsertBefore { .. } => return Err(WireError::new(Code::InvalidRequest)),
+    })
 }
 
 fn child_receipt(receipt: &InstallerChildReceipt) -> (String, String, String, String) {
@@ -1332,7 +1339,7 @@ fn child_receipt(receipt: &InstallerChildReceipt) -> (String, String, String, St
     )
 }
 
-fn child_result(row: DraftChildResult) -> InstallerChildResult {
+fn child_result(row: DraftChildResult) -> Result<InstallerChildResult, WireError> {
     let outcome = match row.outcome {
         InstallerChildOutcome::Complete(receipt) => {
             let (import_id, member_id, mod_id, revision) = child_receipt(&receipt);
@@ -1358,11 +1365,11 @@ fn child_result(row: DraftChildResult) -> InstallerChildResult {
         },
         InstallerChildOutcome::Unstarted => InstallerChildOutcomeView::Unstarted,
     };
-    InstallerChildResult {
+    Ok(InstallerChildResult {
         index: row.index,
-        target: installer_target(&row.target),
+        target: installer_target(&row.target)?,
         outcome,
-    }
+    })
 }
 
 fn option_state(state: OptionState) -> InstallerOptionStateDto {

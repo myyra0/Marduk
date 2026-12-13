@@ -6,6 +6,7 @@ import type {
   ArchivePreview,
   ArchivePreviewEntry,
   ArchivePreviewFormat,
+  ArchiveView,
   AvailabilitySet,
   CaptureView,
   CatalogueIssue,
@@ -13,6 +14,11 @@ import type {
   ConfigBindReview,
   ConfigProjectCounts,
   ConfigProjectReview,
+  ContentEditApplied,
+  ContentEditDisposition,
+  ContentEditItem,
+  ContentEditPreview,
+  ContentEditSkip,
   DeploymentInfo,
   Direction,
   Discarded,
@@ -40,6 +46,8 @@ import type {
   FileRequirement,
   FileTargetRole,
   GameArchiveKind,
+  GameArchiveRow,
+  GameArchiveState,
   GameCapabilities,
   GameCatalogAvailability,
   GameConfigStatus,
@@ -49,6 +57,9 @@ import type {
   GameSaveKind,
   GameSettingsKind,
   GameStarted,
+  GroundcoverEditRequest,
+  GroundcoverPanel,
+  GroundcoverView,
   GroupApplyRequest,
   GroupChange,
   GroupCounts,
@@ -94,6 +105,7 @@ import type {
   LaunchRecord,
   LaunchSetting,
   LaunchTool,
+  LightFlagReviewRequest,
   LimitKind,
   ListedInstallation,
   Member,
@@ -284,6 +296,15 @@ export function parseArchivePreviewFormat(value: unknown, field = 'archivePrevie
   return oneOf(value, ARCHIVE_PREVIEW_FORMATS, field);
 }
 
+export function parseArchiveView(value: unknown, field = 'archiveView'): ArchiveView {
+  const object = record(value, field);
+  return {
+    installationId: parseId(object.installationId, `${field}.installationId`),
+    profileId: parseId(object.profileId, `${field}.profileId`),
+    rows: list(object.rows, `${field}.rows`).map((entry, index) => parseGameArchiveRow(entry, `${field}.rows[${index}]`)),
+  };
+}
+
 export function parseAvailabilitySet(value: unknown, field = 'availabilitySet'): AvailabilitySet {
   const object = record(value, field);
   return {
@@ -341,6 +362,52 @@ export function parseConfigProjectReview(value: unknown, field = 'configProjectR
     counts: parseConfigProjectCounts(object.counts, `${field}.counts`),
     planId: parseId(object.planId, `${field}.planId`),
   };
+}
+
+export function parseContentEditApplied(value: unknown, field = 'contentEditApplied'): ContentEditApplied {
+  const object = record(value, field);
+  return {
+    items: list(object.items, `${field}.items`).map((entry, index) => parseContentEditItem(entry, `${field}.items[${index}]`)),
+    scope: parseFileIndexScope(object.scope, `${field}.scope`),
+  };
+}
+
+export function parseContentEditDisposition(value: unknown, field = 'contentEditDisposition'): ContentEditDisposition {
+  const object = record(value, field);
+  switch (object.kind) {
+    case "would_edit":
+      return {
+        kind: "would_edit",
+      };
+    case "skipped":
+      return {
+        kind: "skipped",
+        reason: parseContentEditSkip(object.reason, `${field}.reason`),
+      };
+    default:
+      throw new WireFormatError(`${field}.kind: unknown value`);
+  }
+}
+
+export function parseContentEditItem(value: unknown, field = 'contentEditItem'): ContentEditItem {
+  const object = record(value, field);
+  return {
+    disposition: parseContentEditDisposition(object.disposition, `${field}.disposition`),
+    plugin: text(object.plugin, `${field}.plugin`),
+  };
+}
+
+export function parseContentEditPreview(value: unknown, field = 'contentEditPreview'): ContentEditPreview {
+  const object = record(value, field);
+  return {
+    items: list(object.items, `${field}.items`).map((entry, index) => parseContentEditItem(entry, `${field}.items[${index}]`)),
+    planId: parseId(object.planId, `${field}.planId`),
+    scope: parseFileIndexScope(object.scope, `${field}.scope`),
+  };
+}
+
+export function parseContentEditSkip(value: unknown, field = 'contentEditSkip'): ContentEditSkip {
+  return oneOf(value, ["unsupported_flag", "content_owner", "not_plugin", "already_light", "already_regular", "unreadable_header", "eligibility_unavailable", "shared"] as const, field);
 }
 
 export function parseDeploymentInfo(value: unknown, field = 'deploymentInfo'): DeploymentInfo {
@@ -654,6 +721,20 @@ export function parseGameArchiveKind(value: unknown, field = 'gameArchiveKind'):
   return oneOf(value, GAME_ARCHIVE_KINDS, field);
 }
 
+export function parseGameArchiveRow(value: unknown, field = 'gameArchiveRow'): GameArchiveRow {
+  const object = record(value, field);
+  return {
+    name: text(object.name, `${field}.name`),
+    owner: text(object.owner, `${field}.owner`),
+    reason: text(object.reason, `${field}.reason`),
+    state: parseGameArchiveState(object.state, `${field}.state`),
+  };
+}
+
+export function parseGameArchiveState(value: unknown, field = 'gameArchiveState'): GameArchiveState {
+  return oneOf(value, ["active", "inactive", "unknown"] as const, field);
+}
+
 export function parseGameCapabilities(value: unknown, field = 'game'): GameCapabilities {
   const object = record(value, field);
   for (const key of ["archive", "availability", "deploy", "displayName", "key", "launch", "plugin", "save", "settings", "source"]) {
@@ -716,6 +797,33 @@ export function parseGameStarted(value: unknown, field = 'gameStarted'): GameSta
   const object = record(value, field);
   return {
     pid: integer(object.pid, `${field}.pid`, 4294967295),
+  };
+}
+
+export function parseGroundcoverEditRequest(value: unknown, field = 'groundcoverEditRequest'): GroundcoverEditRequest {
+  const object = record(value, field);
+  return {
+    at: object.at == null ? null : text(object.at, `${field}.at`),
+    classified: bool(object.classified, `${field}.classified`),
+    names: list(object.names, `${field}.names`).map((entry, index) => text(entry, `${field}.names[${index}]`)),
+    profileId: parseId(object.profileId, `${field}.profileId`),
+  };
+}
+
+export function parseGroundcoverPanel(value: unknown, field = 'groundcoverPanel'): GroundcoverPanel {
+  const object = record(value, field);
+  return {
+    eligible: list(object.eligible, `${field}.eligible`).map((entry, index) => text(entry, `${field}.eligible[${index}]`)),
+    selection: parseGroundcoverView(object.selection, `${field}.selection`),
+  };
+}
+
+export function parseGroundcoverView(value: unknown, field = 'groundcoverView'): GroundcoverView {
+  const object = record(value, field);
+  return {
+    at: object.at == null ? null : text(object.at, `${field}.at`),
+    plugins: list(object.plugins, `${field}.plugins`).map((entry, index) => text(entry, `${field}.plugins[${index}]`)),
+    profileId: parseId(object.profileId, `${field}.profileId`),
   };
 }
 
@@ -1185,6 +1293,15 @@ export function parseLaunchTool(value: unknown, field = 'launchTool'): LaunchToo
   };
 }
 
+export function parseLightFlagReviewRequest(value: unknown, field = 'lightFlagReviewRequest'): LightFlagReviewRequest {
+  const object = record(value, field);
+  return {
+    enabled: bool(object.enabled, `${field}.enabled`),
+    names: list(object.names, `${field}.names`).map((entry, index) => text(entry, `${field}.names[${index}]`)),
+    scope: parseFileIndexScope(object.scope, `${field}.scope`),
+  };
+}
+
 export function parseLimitKind(value: unknown, field = 'limitKind'): LimitKind {
   return oneOf(value, LIMIT_KINDS, field);
 }
@@ -1230,7 +1347,7 @@ export function parseModeMatrix(value: unknown, field = 'modes'): ModeMatrix {
 }
 
 export function parseOp(value: unknown, field = 'op'): Op {
-  return oneOf(value, ["setup", "status", "games", "scan_installations", "list_installations", "select_installation", "game_reconfigure_preview", "game_reconfigure_apply", "import_preview", "import_apply", "reinstall_preview", "import_discard", "order", "list_profiles", "profile_view", "select_profile", "create_profile", "copy_profile", "edit_profile", "remove_profile", "edit_modlist", "group_preview", "group_apply", "profile_transfer_preview", "profile_transfer_apply", "plugin_view", "plugin_edit", "file_index", "file_map_export", "file_mutation_preview", "file_mutation_apply", "file_preview", "deploy_preview", "deploy_apply", "restore", "recover", "operation", "launch_preview", "launch_apply", "launch_status", "launch_list", "launch_cleanup", "launch_discard", "launch_tools", "launch_tool_add", "output_list", "output_promote_preview", "output_promote_apply", "overwrite_list", "overwrite_change_preview", "overwrite_change_apply", "tool_preview", "tool_apply", "local_wizard_preview", "local_wizard_apply", "open_folder", "installer_open", "installer_get", "installer_update", "installer_resume", "installer_preview", "installer_apply", "installer_close", "save_locations", "save_entries", "save_change_preview", "save_change_apply", "support_snapshot", "support_export_preview", "support_export_apply", "support_exports", "support_clear"] as const, field);
+  return oneOf(value, ["setup", "status", "games", "scan_installations", "list_installations", "select_installation", "game_reconfigure_preview", "game_reconfigure_apply", "import_preview", "import_apply", "reinstall_preview", "import_discard", "order", "list_profiles", "profile_view", "select_profile", "create_profile", "copy_profile", "edit_profile", "remove_profile", "edit_modlist", "group_preview", "group_apply", "profile_transfer_preview", "profile_transfer_apply", "plugin_view", "plugin_edit", "light_flags_preview", "light_flags_apply", "groundcover_view", "groundcover_edit", "archive_view", "file_index", "file_map_export", "file_mutation_preview", "file_mutation_apply", "file_preview", "deploy_preview", "deploy_apply", "restore", "recover", "operation", "launch_preview", "launch_apply", "launch_status", "launch_list", "launch_cleanup", "launch_discard", "launch_tools", "launch_tool_add", "output_list", "output_promote_preview", "output_promote_apply", "overwrite_list", "overwrite_change_preview", "overwrite_change_apply", "tool_preview", "tool_apply", "local_wizard_preview", "local_wizard_apply", "open_folder", "installer_open", "installer_get", "installer_update", "installer_resume", "installer_preview", "installer_apply", "installer_close", "save_locations", "save_entries", "save_change_preview", "save_change_apply", "support_snapshot", "support_export_preview", "support_export_apply", "support_exports", "support_clear"] as const, field);
 }
 
 export function parseOpened(value: unknown, field = 'opened'): Opened {
@@ -1400,6 +1517,7 @@ export function parsePluginView(value: unknown, field = 'pluginView'): PluginVie
   const object = record(value, field);
   return {
     at: parseRevision(object.at, `${field}.at`),
+    ...(object.lightFlagEdits == null ? {} : { lightFlagEdits: bool(object.lightFlagEdits, `${field}.lightFlagEdits`) }),
     live: parsePluginLive(object.live, `${field}.live`),
     profile: list(object.profile, `${field}.profile`).map((entry, index) => parsePluginEntry(entry, `${field}.profile[${index}]`)),
   };

@@ -5,7 +5,9 @@ fn main() {
     tauri_build::try_build(tauri_build::Attributes::new().app_manifest(
         tauri_build::AppManifest::new().commands(&[
             "pick_installation",
-            "pick_zip",
+            "pick_archive",
+            "archive_drop_next",
+            "archive_drop_cancel",
             "pick_relocate_destination",
             "register_game",
             "status",
@@ -52,6 +54,11 @@ fn main() {
             "tool_actions",
             "re_pak_restore",
             "file_index",
+            "archive_view",
+            "light_flags_preview",
+            "light_flags_apply",
+            "groundcover_view",
+            "groundcover_edit",
             "file_map_export",
             "file_preview",
             "file_mutation_preview",

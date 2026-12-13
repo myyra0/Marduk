@@ -7,7 +7,7 @@ import type {
 } from './model';
 import { activeProfile, modRows, resolvedConflicts } from './model';
 import type { WorkspaceApi } from './api';
-import { initialWorkspace } from './demo';
+import { DEMO_ARCHIVES, initialWorkspace } from './demo';
 import type {
   ClientDeploySettings,
   GameCapabilities,
@@ -402,7 +402,7 @@ export function createDemoApi(seed: WorkspaceData = initialWorkspace()): Workspa
       return commit(next);
     },
 
-    async addMod(name, source) {
+    async addMod(name) {
       const next = copy(current);
       const id = nextId('imported', next);
       const startsEnabled = !current.settings.importNewModsDisabled;
@@ -412,7 +412,7 @@ export function createDemoApi(seed: WorkspaceData = initialWorkspace()): Workspa
         name: name.trim(),
         version: '1.0',
         category: 'Uncategorized',
-        source: source === 'archive' ? 'Imported archive' : 'Created in Marduk',
+        source: 'Created in Marduk',
         author: 'Unknown',
         installedAt: now(),
         size: '—',
@@ -561,13 +561,12 @@ export function createDemoApi(seed: WorkspaceData = initialWorkspace()): Workspa
       return commit(next);
     },
 
-    async setArchiveEnabled(id, enabled) {
-      const next = copy(current);
-      const archive = next.archives.find((entry) => entry.id === id);
-      if (archive !== undefined) {
-        archive.enabled = enabled;
-      }
-      return commit(next);
+    async archiveView(installationId, profileId) {
+      return { installationId, profileId, rows: DEMO_ARCHIVES.map((archive) => ({
+        ...archive,
+        state: 'active',
+        reason: 'Demo profile',
+      })) };
     },
 
     async previewOverwrite({ installationId, profileId, files, action }) {

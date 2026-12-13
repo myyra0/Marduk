@@ -104,7 +104,9 @@ export type TransportSessionOptions = {
 export interface TransportSession {
   status(): Promise<SessionResult<SessionState>>;
   bindInstallation(): Promise<SessionResult<SessionState>>;
-  importArchive(name: string): Promise<SessionResult<SessionState>>;
+  previewArchive(name: string, selectionId?: string, beforeMemberId?: string): Promise<SessionResult<Prepared>>;
+  applyArchive(importId: string): Promise<SessionResult<SessionState>>;
+  discardArchive(importId: string): Promise<SessionResult<void>>;
   reorderMembers(
     atRevision: Revision,
     memberIds: readonly Id[],
@@ -242,7 +244,6 @@ export function toDisplayState(
     cachePath: '',
     plugins: [],
     pluginError: null,
-    archives: [],
     saves: [],
     tools: [],
     toolActions: [],
@@ -474,7 +475,9 @@ export function createTransportSession(
     return refreshStatus();
   }
 
-  async function importArchive(name: string): Promise<SessionResult<SessionState>> {
+  async function previewArchive(
+    name: string, selectionId?: string, beforeMemberId?: string,
+  ): Promise<SessionResult<Prepared>> {
     const ready = await ensureStatus();
     if (!ready.ok) {
       return ready;
@@ -497,38 +500,55 @@ export function createTransportSession(
     }
     // Starting a new import abandons any previously prepared one.
     prepared = null;
-    const picked = await call(() => transport.pickZip());
-    if (!picked.ok) {
-      return readFailure(picked);
-    }
-    const selection = picked.value;
-    if (selection === null) {
-      return { ok: false, failure: { kind: 'cancelled', selection: 'archive' } };
+    let selected = selectionId;
+    if (selected === undefined) {
+      const picked = await call(() => transport.pickArchive());
+      if (!picked.ok) {
+        return readFailure(picked);
+      }
+      if (picked.value === null) {
+        return { ok: false, failure: { kind: 'cancelled', selection: 'archive' } };
+      }
+      selected = picked.value.selectionId;
     }
     if (status.profile === null) {
       return unavailable('import', status.profileError ?? null, 'no readable profile is selected');
     }
+    const sourceId = selected;
     const previewed = await call(() =>
       transport.importPreview(
-        selection.selectionId,
+        sourceId,
         status.profile!.id,
         status.profile!.revision,
-        { kind: 'append', name: trimmed },
+        { kind: 'append', name: trimmed, ...(beforeMemberId === undefined ? {} : { beforeMemberId }) },
       ),
     );
     if (!previewed.ok) {
       return commandFailure(previewed);
     }
     prepared = previewed.value;
-    const applied = await call(() => transport.importApply(previewed.value.id));
+    return { ok: true, value: prepared };
+  }
+
+  async function applyArchive(importId: string): Promise<SessionResult<SessionState>> {
+    if (prepared?.id !== importId) {
+      return {
+        ok: false,
+        failure: { kind: 'invalid-request', detail: 'Review the archive again before applying.', state: liveState() },
+      };
+    }
+    const applied = await call(() => transport.importApply(importId));
+    prepared = null;
     if (!applied.ok) {
-      // No public operation applies a prepared import, so a refused apply
-      // cannot leave one behind.
-      prepared = null;
       return commandFailure(applied);
     }
-    prepared = null;
     return refreshStatus();
+  }
+
+  async function discardArchive(importId: string): Promise<SessionResult<void>> {
+    if (prepared?.id === importId) prepared = null;
+    const discarded = await call(() => transport.importDiscard(importId));
+    return discarded.ok ? { ok: true, value: undefined } : commandFailure(discarded);
   }
 
   async function reorderMembers(
@@ -778,7 +798,9 @@ export function createTransportSession(
   return {
     status: refreshStatus,
     bindInstallation,
-    importArchive,
+    previewArchive,
+    applyArchive,
+    discardArchive,
     reorderMembers,
     reviewDeploy,
     discardDeploy,

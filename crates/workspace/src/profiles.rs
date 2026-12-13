@@ -161,10 +161,17 @@ impl Workspace {
         installation: u64,
         profile: u64,
     ) -> Result<ProfileView, WireError> {
+        let previous = self
+            .catalog
+            .selected_profile(installation)
+            .map_err(import_error)?;
         let view = self
             .catalog
             .select_profile(installation, profile)
             .map_err(import_error)?;
+        if previous != Some(profile) {
+            self.content_plan = None;
+        }
         let mut view = profile_view_dto(view);
         self.mark_group(&mut view.profile.kind, &view.profile.id)?;
         Ok(view)

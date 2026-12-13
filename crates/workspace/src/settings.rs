@@ -928,7 +928,7 @@ impl Workspace {
 
     /// The profile plugin rows and `at` token. It reads only the profile
     /// loadorder and the reviewed inventory; the live file is not consulted.
-    fn plugin_rows(
+    pub(crate) fn plugin_rows(
         &mut self,
         selected: &SelectedInstallation,
         profile_id: u64,
@@ -997,7 +997,12 @@ impl Workspace {
             },
             Err(error) => return Err(io_error("read the live plugin list", &error)),
         };
-        Ok(PluginView { at, profile, live })
+        Ok(PluginView {
+            at,
+            profile,
+            live,
+            light_flag_edits: plugins_txt::flag_variant(game).is_some().then_some(true),
+        })
     }
 
     pub(crate) fn plugin_edit(
@@ -1027,6 +1032,7 @@ impl Workspace {
                 absent: true,
                 entries: Vec::new(),
             },
+            light_flag_edits: None,
         };
         let implicit_names: std::collections::BTreeSet<String> = current
             .profile
@@ -1329,8 +1335,13 @@ impl Workspace {
         title: &Title,
         profile: u64,
     ) -> Result<BTreeMap<String, crate::overwrite::OwnedOutput>, WireError> {
-        let installation = self.catalog.profile_installation_id(profile).map_err(import_error)?;
-        Ok(self.current_overwrite(installation, profile, title)?.into_iter()
+        let installation = self
+            .catalog
+            .profile_installation_id(profile)
+            .map_err(import_error)?;
+        Ok(self
+            .current_overwrite(installation, profile, title)?
+            .into_iter()
             .filter(|file| !file.entry.path.contains('/') && is_plugin_name(&file.entry.path))
             .map(|file| (file.entry.path.to_ascii_lowercase(), file))
             .collect())
@@ -1347,7 +1358,9 @@ impl Workspace {
     ) -> Result<BTreeSet<String>, WireError> {
         let mut out = BTreeSet::new();
         let mut checked = BTreeSet::new();
-        for (key, file) in self.overwrite_plugins(self.game(&selected.game_key)?, snapshot.id.get())? {
+        for (key, file) in
+            self.overwrite_plugins(self.game(&selected.game_key)?, snapshot.id.get())?
+        {
             if file_has_blueprint_flag(header, &file.source) {
                 out.insert(key.clone());
             }
@@ -1410,7 +1423,8 @@ impl Workspace {
             return Ok(Vec::new());
         }
         if !self.overwrite_plugins(title, snapshot.id.get())?.is_empty() {
-            return Err(WireError::with_message(Code::UnsupportedTarget,
+            return Err(WireError::with_message(
+                Code::UnsupportedTarget,
                 "This game orders physical plugins by timestamp. Move Overwrite plugins into a mod before deploying.",
             ));
         }

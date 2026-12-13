@@ -4,7 +4,6 @@
  * `demoApi.ts` leaves the UI untouched.
  */
 import type {
-  Archive,
   BrowseMod,
   Collection,
   ConflictFile,
@@ -327,12 +326,12 @@ const PLUGINS: Plugin[] = [
   },
 ];
 
-const ARCHIVES: Archive[] = [
-  { id: 'skyui.bsa', name: 'SkyUI_SE.bsa', owner: 'SkyUI', size: '12.4 MB', enabled: true },
-  { id: 'smim.bsa', name: 'SMIM-SE-Merged-All.bsa', owner: 'SMIM', size: '684 MB', enabled: true },
-  { id: 'textures.bsa', name: 'Skyrim - Textures0.bsa', owner: 'Game', size: '1.2 GB', enabled: true },
-  { id: 'meshes.bsa', name: 'Skyrim - Meshes0.bsa', owner: 'Game', size: '842 MB', enabled: true },
-  { id: 'wintersun.bsa', name: 'Wintersun.bsa', owner: 'Wintersun', size: '96 MB', enabled: true },
+export const DEMO_ARCHIVES = [
+  { name: 'SkyUI_SE.bsa', owner: 'SkyUI' },
+  { name: 'SMIM-SE-Merged-All.bsa', owner: 'SMIM' },
+  { name: 'Skyrim - Textures0.bsa', owner: 'Game' },
+  { name: 'Skyrim - Meshes0.bsa', owner: 'Game' },
+  { name: 'Wintersun.bsa', owner: 'Wintersun' },
 ];
 
 const SAVES: SaveGroup[] = [
@@ -628,7 +627,6 @@ export function initialWorkspace(): WorkspaceData {
     cachePath: '~/.cache/marduk',
     plugins: PLUGINS.map((plugin) => ({ ...plugin })),
     pluginError: null,
-    archives: ARCHIVES.map((archive) => ({ ...archive })),
     saves: SAVES.map((save) => ({ ...save })),
     tools: TOOLS.map((tool) => ({ ...tool })),
     toolActions: [],

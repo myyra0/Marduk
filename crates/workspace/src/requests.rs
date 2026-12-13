@@ -178,6 +178,43 @@ impl Request {
         Self::new(Op::FileIndex, json!(args))
     }
 
+    pub fn archive_view(installation_id: &str, profile_id: &str) -> Self {
+        Self::new(
+            Op::ArchiveView,
+            json!({
+                "installationId": installation_id, "profileId": profile_id,
+            }),
+        )
+    }
+
+    pub fn light_flags_preview(args: &crate::LightFlagReviewRequest) -> Self {
+        Self::new(Op::LightFlagsPreview, json!(args))
+    }
+
+    pub fn light_flags_apply(installation_id: &str, plan_id: &str) -> Self {
+        Self::new(
+            Op::LightFlagsApply,
+            json!({ "installationId": installation_id, "planId": plan_id }),
+        )
+    }
+
+    pub fn groundcover_view(installation_id: &str, profile_id: &str) -> Self {
+        Self::new(
+            Op::GroundcoverView,
+            json!({ "installationId": installation_id, "profileId": profile_id }),
+        )
+    }
+
+    pub fn groundcover_edit(
+        installation_id: &str,
+        request: &crate::GroundcoverEditRequest,
+    ) -> Self {
+        Self::new(
+            Op::GroundcoverEdit,
+            json!({ "installationId": installation_id, "request": request }),
+        )
+    }
+
     pub fn file_map_export(args: &FileMapExportRequest) -> Self {
         Self::new(Op::FileMapExport, json!(args))
     }

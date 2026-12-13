@@ -12,22 +12,21 @@ use marduk_workspace::{
     GameConfigStatusDto, GameStartedDto, GroupApplyRequest, GroupPreview, GroupPreviewRequest,
     GroupPublished, InstallationScan, InstallerApply, InstallerClosed, InstallerOptionId,
     InstallerPreview, InstallerSession, LaunchDiscard, LaunchIntent, LaunchRecord, LaunchTool,
-    ListedInstallation, Opened, Op, Operation, OverwriteApplied, OverwriteApplyRequest,
+    ListedInstallation, Op, Opened, Operation, OverwriteApplied, OverwriteApplyRequest,
     OverwriteListRequest, OverwritePreview, OverwritePreviewRequest, OverwriteView, PluginView,
-    Prepared, Preview, ProfileHeader,
-    ProfileTransferApplyRequest, ProfileTransferOutcome, ProfileTransferPreview,
-    ProfileTransferPreviewRequest, ProfileView, Progress, Purpose, ReconfigureDestinationDto,
-    ReconfigurePreview, ReconfigureResult, RemovedProfile, Request, RestoreResult,
-    SaveChangeApplied, SaveChangeApplyRequest, SaveChangePreview, SaveChangePreviewRequest,
-    SaveEntriesRequest, SaveEntriesView, SaveLocationsView, SaveScope, SelectionDto, SelectionId,
-    Snapshot, SupportClearResult, SupportExportHistory, SupportExportPreview, SupportExported,
-    SupportSnapshot, UnresolvedLaunch, WireError, Workspace, WorkspaceStatus,
-    external_program_identity,
+    Prepared, Preview, ProfileHeader, ProfileTransferApplyRequest, ProfileTransferOutcome,
+    ProfileTransferPreview, ProfileTransferPreviewRequest, ProfileView, Progress, Purpose,
+    ReconfigureDestinationDto, ReconfigurePreview, ReconfigureResult, RemovedProfile, Request,
+    RestoreResult, SaveChangeApplied, SaveChangeApplyRequest, SaveChangePreview,
+    SaveChangePreviewRequest, SaveEntriesRequest, SaveEntriesView, SaveLocationsView, SaveScope,
+    SelectionDto, SelectionId, Snapshot, SupportClearResult, SupportExportHistory,
+    SupportExportPreview, SupportExported, SupportSnapshot, UnresolvedLaunch, WireError, Workspace,
+    WorkspaceStatus, external_program_identity,
 };
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 use tauri::ipc::Channel;
-use tauri::{AppHandle, Manager, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_dialog::{DialogExt, FilePath};
 
 /// Decode one desktop argument payload into its request type. A request payload
@@ -68,6 +67,13 @@ pub struct DesktopState {
     /// Opaque OpenMW reviews. Always locked while the workspace guard is held,
     /// so a preview and its apply cannot interleave.
     game_reviews: Mutex<GameReviews>,
+    archive_drop: Mutex<ArchiveDrop>,
+}
+
+#[derive(Default)]
+struct ArchiveDrop {
+    id: u64,
+    paths: std::collections::VecDeque<PathBuf>,
 }
 
 /// The desktop status projection. It is the workspace struct itself: the
@@ -84,6 +90,7 @@ impl DesktopState {
             workspace: Mutex::new(None),
             support_export_destination: Mutex::new(None),
             game_reviews: Mutex::new(GameReviews::default()),
+            archive_drop: Mutex::new(ArchiveDrop::default()),
         }
     }
 
@@ -265,9 +272,90 @@ pub async fn pick_installation(
 }
 
 #[tauri::command]
-pub async fn pick_zip(app: AppHandle) -> Envelope<Option<SelectionDto>> {
+pub async fn pick_archive(app: AppHandle) -> Envelope<Option<SelectionDto>> {
     let picked = pick(&app, Purpose::Archive).await;
     finish_pick(&app, Purpose::Archive, None, picked)
+}
+
+pub(crate) fn notify_archive_drop(
+    window: &tauri::Window,
+    paths: &[PathBuf],
+    position: &tauri::PhysicalPosition<f64>,
+) {
+    let state = window.state::<DesktopState>();
+    let Ok(scale) = window.scale_factor() else {
+        return;
+    };
+    if paths.is_empty() || paths.len() > 32 {
+        return;
+    }
+    let batch_id = {
+        let Ok(mut batch) = state.archive_drop.lock() else {
+            return;
+        };
+        if !batch.paths.is_empty() {
+            return;
+        }
+        batch.id += 1;
+        batch.paths.extend(paths.iter().cloned());
+        batch.id.to_string()
+    };
+    let (x, y) = archive_drop_css_position(*position, scale);
+    if window
+        .emit_to(
+            window.label(),
+            "archive-drop",
+            serde_json::json!({
+                "batchId": batch_id,
+                "x": x,
+                "y": y,
+            }),
+        )
+        .is_err()
+        && let Ok(mut batch) = state.archive_drop.lock()
+    {
+        batch.paths.clear();
+    }
+}
+
+fn archive_drop_css_position(position: tauri::PhysicalPosition<f64>, scale: f64) -> (f64, f64) {
+    // Wry forwards GTK widget coordinates already in logical pixels.
+    let divisor = if cfg!(target_os = "linux") {
+        1.0
+    } else {
+        scale
+    };
+    (position.x / divisor, position.y / divisor)
+}
+
+#[tauri::command(async)]
+pub fn archive_drop_next(app: AppHandle, batch_id: String) -> Envelope<Option<SelectionDto>> {
+    let state = app.state::<DesktopState>();
+    let path = match state.archive_drop.lock() {
+        Ok(mut batch) if batch.id.to_string() == batch_id => batch.paths.pop_front(),
+        Ok(_) => None,
+        Err(_) => return Envelope::error(WireError::new(Code::Storage)),
+    };
+    let picked = match path {
+        Some(path) if path.is_file() => Picked::Path(path),
+        Some(_) => Picked::Failed(Code::InvalidPath),
+        None => Picked::Cancelled,
+    };
+    finish_pick(&app, Purpose::Archive, None, picked)
+}
+
+#[tauri::command(async)]
+pub fn archive_drop_cancel(
+    batch_id: String,
+    state: State<'_, DesktopState>,
+) -> Envelope<marduk_workspace::Discarded> {
+    let Ok(mut batch) = state.archive_drop.lock() else {
+        return Envelope::error(WireError::new(Code::Storage));
+    };
+    if batch.id.to_string() == batch_id {
+        batch.paths.clear();
+    }
+    Envelope::ok(marduk_workspace::Discarded { discarded: true })
 }
 
 /// Choose a directory that does not exist yet for a relocation. An existing
@@ -746,6 +834,52 @@ pub fn plugin_edit(
 }
 
 #[tauri::command(async)]
+pub fn light_flags_preview(
+    request: Value,
+    state: State<'_, DesktopState>,
+) -> Envelope<marduk_workspace::ContentEditPreview> {
+    let args = decode_args!(marduk_workspace::LightFlagReviewRequest, request);
+    state.dispatch(Request::light_flags_preview(&args))
+}
+
+#[tauri::command(async)]
+pub fn light_flags_apply(
+    installation_id: String,
+    plan_id: String,
+    state: State<'_, DesktopState>,
+) -> Envelope<marduk_workspace::ContentEditApplied> {
+    state.dispatch(Request::light_flags_apply(&installation_id, &plan_id))
+}
+
+#[tauri::command(async)]
+pub fn groundcover_view(
+    installation_id: String,
+    profile_id: String,
+    state: State<'_, DesktopState>,
+) -> Envelope<marduk_workspace::GroundcoverPanel> {
+    state.dispatch(Request::groundcover_view(&installation_id, &profile_id))
+}
+
+#[tauri::command(async)]
+pub fn groundcover_edit(
+    installation_id: String,
+    request: Value,
+    state: State<'_, DesktopState>,
+) -> Envelope<marduk_workspace::GroundcoverView> {
+    let args = decode_args!(marduk_workspace::GroundcoverEditRequest, request);
+    state.dispatch(Request::groundcover_edit(&installation_id, &args))
+}
+
+#[tauri::command(async)]
+pub fn archive_view(
+    installation_id: String,
+    profile_id: String,
+    state: State<'_, DesktopState>,
+) -> Envelope<marduk_workspace::ArchiveView> {
+    state.dispatch(Request::archive_view(&installation_id, &profile_id))
+}
+
+#[tauri::command(async)]
 pub fn file_index(
     installation_id: String,
     profile_id: String,
@@ -1016,23 +1150,32 @@ pub fn launch_cleanup(launch_id: String, state: State<'_, DesktopState>) -> Enve
 
 #[tauri::command(async)]
 pub fn overwrite_list(
-    request: OverwriteListRequest, state: State<'_, DesktopState>,
+    request: OverwriteListRequest,
+    state: State<'_, DesktopState>,
 ) -> Envelope<OverwriteView> {
     state.dispatch(Request::new(Op::OverwriteList, serde_json::json!(request)))
 }
 
 #[tauri::command(async)]
 pub fn overwrite_change_preview(
-    request: OverwritePreviewRequest, state: State<'_, DesktopState>,
+    request: OverwritePreviewRequest,
+    state: State<'_, DesktopState>,
 ) -> Envelope<OverwritePreview> {
-    state.dispatch(Request::new(Op::OverwriteChangePreview, serde_json::json!(request)))
+    state.dispatch(Request::new(
+        Op::OverwriteChangePreview,
+        serde_json::json!(request),
+    ))
 }
 
 #[tauri::command(async)]
 pub fn overwrite_change_apply(
-    request: OverwriteApplyRequest, state: State<'_, DesktopState>,
+    request: OverwriteApplyRequest,
+    state: State<'_, DesktopState>,
 ) -> Envelope<OverwriteApplied> {
-    state.dispatch(Request::new(Op::OverwriteChangeApply, serde_json::json!(request)))
+    state.dispatch(Request::new(
+        Op::OverwriteChangeApply,
+        serde_json::json!(request),
+    ))
 }
 
 #[tauri::command(async)]
@@ -1907,7 +2050,13 @@ async fn pick(app: &AppHandle, purpose: Purpose) -> Picked {
             app.dialog()
                 .file()
                 .set_title("Choose a mod archive")
-                .add_filter("ZIP archive", &["zip"])
+                .add_filter(
+                    "Mod archives",
+                    &[
+                        "zip", "7z", "tar", "tar.gz", "tgz", "tar.bz2", "tbz2", "tar.xz", "txz",
+                    ],
+                )
+                .add_filter("All files", &["*"])
                 .pick_file(move |selected| {
                     let _ = sender.send(selected);
                 });
@@ -2202,5 +2351,199 @@ mod tests {
             Envelope::Error { error } => assert_eq!(error.code, Code::InvalidRequest),
             Envelope::Ok { .. } => panic!("an unknown profile must not be edited"),
         }
+    }
+}
+
+#[cfg(test)]
+mod archive_command_tests {
+    use super::*;
+    use serde_json::json;
+    use std::fs;
+
+    fn result<T: DeserializeOwned>(state: &DesktopState, request: Request) -> T {
+        match state.dispatch(request) {
+            Envelope::Ok { result } => result,
+            Envelope::Error { error } => panic!("desktop request failed: {error:?}"),
+        }
+    }
+
+    #[test]
+    fn trusted_main_window_exposes_the_archive_picker() {
+        let capability: Value =
+            serde_json::from_str(include_str!("../capabilities/main.json")).unwrap();
+        assert_eq!(capability["windows"], json!(["main"]));
+        assert!(
+            capability["permissions"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("allow-pick-archive")),
+            "the active desktop picker must be callable as pick_archive"
+        );
+    }
+
+    #[test]
+    fn archive_drop_hits_css_coordinates_on_a_scaled_display() {
+        let position = tauri::PhysicalPosition::new(180.0, 90.0);
+        #[cfg(target_os = "linux")]
+        let expected = (180.0, 90.0);
+        #[cfg(not(target_os = "linux"))]
+        let expected = (90.0, 45.0);
+        assert_eq!(archive_drop_css_position(position, 2.0), expected);
+    }
+
+    #[test]
+    fn local_archive_drop_shares_picker_review() {
+        let dir = tempfile::tempdir().unwrap();
+        let app_data = dir.path().join("app");
+        let state = DesktopState::new(app_data.clone(), None);
+        let game = dir.path().join("Skyrim Special Edition");
+        fs::create_dir_all(game.join("Data")).unwrap();
+        fs::write(game.join("SkyrimSE.exe"), b"").unwrap();
+        let game_selection = state.remember(Purpose::Installation, game).unwrap();
+        let registered: Value = result(
+            &state,
+            Request::setup_from_selection(&game_selection.to_string()),
+        );
+        let installation = registered["installation"]["id"].as_str().unwrap();
+        let created: Value = result(
+            &state,
+            Request::create_profile(installation, "Archive test"),
+        );
+        let profile = created["profile"]["id"].as_str().unwrap();
+        let _: ProfileView = result(&state, Request::select_profile(installation, profile));
+        let status: Value = result(&state, Request::status());
+        if status["availability"]["import"]["available"] != true {
+            return;
+        }
+        let at = status["profile"]["revision"].as_str().unwrap();
+        let published_mods = || fs::read_dir(app_data.join("mods")).unwrap().count();
+
+        let source = dir.path().join("private-source-directory");
+        fs::create_dir(&source).unwrap();
+        let fixtures = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../crates/archive/tests/fixtures/m2");
+        for (original, name) in [
+            ("payload.zip", "First.ZIP"),
+            ("payload-solid.7z", "Solid.7Z"),
+            ("payload.tar", "Plain.TAR"),
+            ("payload.tar.gz", "Gzip.TAR.GZ"),
+            ("payload.tar.bz2", "Bzip.TAR.BZ2"),
+            ("payload.tar.xz", "Xz.TAR.XZ"),
+            ("payload-solid.7z", "Misnamed.txt"),
+        ] {
+            fs::copy(fixtures.join(original), source.join(name)).unwrap();
+        }
+        fs::copy(fixtures.join("truncated.7z"), source.join("Broken.7Z")).unwrap();
+        fs::write(source.join("Refused.RAR"), b"Rar!\x1a\x07\x00").unwrap();
+        fs::write(source.join("Disguised.ZIP"), b"Rar!\x1a\x07\x01\x00").unwrap();
+
+        // Stand in for OS callbacks at the existing Rust selection broker.
+        let complete = |name: &str| {
+            let path = source.join(name);
+            let selection = SelectionDto {
+                label: label(&path),
+                selection_id: state.remember(Purpose::Archive, path).unwrap().to_string(),
+            };
+            assert_eq!(
+                serde_json::to_value(&selection).unwrap(),
+                json!({ "selectionId": selection.selection_id, "label": name })
+            );
+            selection
+        };
+        let preview = |selection_id: &str, name: &str, revision: &str| {
+            Request::import_preview(
+                Some(selection_id),
+                None,
+                profile,
+                revision,
+                json!({ "kind": "append", "name": name }),
+            )
+        };
+        let checked = |selection: &SelectionDto, revision: &str| {
+            let review: Value = result(
+                &state,
+                preview(&selection.selection_id, &selection.label, revision),
+            );
+            assert_eq!(review["profileId"], profile);
+            assert_eq!(review["expectedRevision"], revision);
+            let data_role = marduk_workspace::Role::Data;
+            assert_eq!(review["mapping"], json!(data_role));
+            assert_eq!(
+                review["files"],
+                json!([{ "role": data_role, "path": "textures/winner.dds" }])
+            );
+            assert_eq!(review["archiveSha256"].as_str().unwrap().len(), 64);
+            assert!(!review.to_string().contains("private-source-directory"));
+            review
+        };
+        let discard = |review: &Value| {
+            let id = review["id"].as_str().unwrap();
+            let discarded: Value = result(&state, Request::import_discard(id));
+            assert_eq!(discarded, json!({ "discarded": true }));
+            assert!(matches!(
+                state.dispatch::<Snapshot>(Request::import_apply(id)),
+                Envelope::Error { error } if error.code == Code::ImportNotPrepared
+            ));
+        };
+
+        let forged = source.join("First.ZIP");
+        assert!(matches!(
+            state.dispatch::<Prepared>(preview(forged.to_str().unwrap(), "Forged", at)),
+            Envelope::Error { error } if error.code == Code::InvalidRequest
+        ));
+        for name in [
+            "First.ZIP",
+            "Solid.7Z",
+            "Plain.TAR",
+            "Gzip.TAR.GZ",
+            "Bzip.TAR.BZ2",
+            "Xz.TAR.XZ",
+            "Misnamed.txt",
+        ] {
+            let picked = complete(name);
+            let review = checked(&picked, at);
+            assert_eq!(published_mods(), 0, "{name} still awaits Apply");
+            discard(&review);
+            assert_eq!(published_mods(), 0);
+        }
+        for name in ["Refused.RAR", "Disguised.ZIP"] {
+            let selection = complete(name);
+            assert!(matches!(
+                state.dispatch::<Prepared>(preview(&selection.selection_id, name, at)),
+                Envelope::Error { error } if error.code == Code::UnsupportedContainer
+            ));
+        }
+
+        let first = complete("First.ZIP");
+        let first = checked(&first, at);
+        assert_eq!(published_mods(), 0);
+        let applied: Value = result(&state, Request::import_apply(first["id"].as_str().unwrap()));
+        let revision = applied["revision"].as_str().unwrap();
+        let broken = complete("Broken.7Z");
+        assert!(matches!(
+            state.dispatch::<Prepared>(preview(&broken.selection_id, &broken.label, revision)),
+            Envelope::Error { error } if error.code == Code::InvalidContainer
+        ));
+        let last = complete("Solid.7Z");
+        let last = checked(&last, revision);
+        assert_ne!(last["id"], first["id"]);
+        assert_ne!(last["archiveSha256"], first["archiveSha256"]);
+        assert_eq!(published_mods(), 1);
+        discard(&last);
+        let current: Value = result(&state, Request::status());
+        assert_eq!(current["profile"]["members"], applied["members"]);
+        assert_eq!(applied["members"][0]["displayName"], "First.ZIP");
+        assert_eq!(
+            fs::read(
+                app_data
+                    .join("mods")
+                    .join(applied["members"][0]["modId"].as_str().unwrap())
+                    .join("textures/winner.dds")
+            )
+            .unwrap(),
+            b"mod\n"
+        );
+        assert_eq!(published_mods(), 1);
+        assert_eq!(fs::read_dir(&source).unwrap().count(), 10);
     }
 }

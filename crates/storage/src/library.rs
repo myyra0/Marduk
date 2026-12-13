@@ -19,7 +19,7 @@ use std::fs::OpenOptions;
 use std::io::Write as _;
 
 #[cfg(test)]
-use marduk_archive::{admit_archive, M1_ZIP_LIMITS};
+use marduk_archive::{M1_ZIP_LIMITS, admit_archive};
 use marduk_core::ids::{InstalledRevisionId, MemberId, ModId, ProfileId, ProfileRevision};
 #[cfg(test)]
 use marduk_core::import::ArchiveError;
@@ -39,19 +39,18 @@ use marduk_core::targets::RelativePath;
 use marduk_core::targets::{RootRole, TargetFile};
 use marduk_platform::library_stage::NativeStage;
 use marduk_platform::{GateError, WriterGate, WriterGuard};
-use rusqlite::{params, Connection, OpenFlags, OptionalExtension, TransactionBehavior};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
 use sha2::{Digest, Sha256};
 
-use crate::mod_folders::{ModFolderError, ModInventory, MODS_DIR};
+use crate::mod_folders::{MODS_DIR, ModFolderError, ModInventory};
 use crate::profile_files::{
+    Document, GROUP_FILE, LOADORDER_FILE, MODLIST_FILE, ModlistDocument, PENDING_TRANSFER_FILE,
+    PROFILE_FILE, PROFILES_DIR, ProfileDocument, ProfileFileError, Row, StagedProfileDir,
     read_modlist, read_profile, revision_token, validate_name, write_modlist, write_profile,
-    Document, ModlistDocument, ProfileDocument, ProfileFileError, Row, StagedProfileDir,
-    GROUP_FILE, LOADORDER_FILE, MODLIST_FILE, PENDING_TRANSFER_FILE, PROFILES_DIR, PROFILE_FILE,
 };
 use crate::profile_groups::{
-    reviewed_scope, GroupMemberKeyRecord, GroupRecord, MoveMethod, PendingTransfer,
-    ProfileTransferKind, ProfileTransferPlan, ProfileTransferRequest, TransferApply,
-    TransferBoundary,
+    GroupMemberKeyRecord, GroupRecord, MoveMethod, PendingTransfer, ProfileTransferKind,
+    ProfileTransferPlan, ProfileTransferRequest, TransferApply, TransferBoundary, reviewed_scope,
 };
 
 #[cfg(test)]
@@ -2004,12 +2003,7 @@ impl Catalog {
         expected_archive_sha256: [u8; 32],
         map: impl FnMut(&[RelativePath]) -> Result<SelectiveMapping, ImportError>,
     ) -> Result<PreparedImport, ImportError> {
-        let target = match &plan.target {
-            ImportTarget::Append { display_name } => ImportTarget::Append {
-                display_name: validate_label(display_name)?,
-            },
-            ImportTarget::Replace { member } => ImportTarget::Replace { member: *member },
-        };
+        let target = validated_import_target(&plan.target)?;
 
         let expected = self.check_import_plan(&plan)?;
 
@@ -2078,13 +2072,17 @@ impl Catalog {
             return Err(ImportError::ProfileLocked);
         }
         // Both editable documents must be readable before a stage is reserved.
-        read_modlist(&directory).map_err(profile_error)?;
+        let modlist = read_modlist(&directory).map_err(profile_error)?;
         let token = self.profile_token(plan.profile)?;
         if token != plan.expected_revision {
             return Err(ImportError::StalePlan);
         }
-        if let ImportTarget::Replace { member } = &plan.target {
-            self.ensure_member(plan.profile, member.get())?;
+        match &plan.target {
+            ImportTarget::Append { .. } => {}
+            ImportTarget::InsertBefore { anchor, .. } => {
+                import_anchor(&modlist.value, *anchor)?;
+            }
+            ImportTarget::Replace { member } => self.ensure_member(plan.profile, member.get())?,
         }
         Ok(*token.as_bytes())
     }
@@ -2113,12 +2111,7 @@ impl Catalog {
     where
         M: FnMut(&[RelativePath]) -> Result<ImportMapping, ImportError>,
     {
-        let target = match &plan.target {
-            ImportTarget::Append { display_name } => ImportTarget::Append {
-                display_name: validate_label(display_name)?,
-            },
-            ImportTarget::Replace { member } => ImportTarget::Replace { member: *member },
-        };
+        let target = validated_import_target(&plan.target)?;
 
         let _guard = self.lock()?;
         let expected = self.check_import_plan(&plan)?;
@@ -2280,6 +2273,11 @@ impl Catalog {
             return Err(ImportError::StalePlan);
         }
         let directory = self.profile_directory(&registration)?;
+        let current = read_modlist(&directory).map_err(profile_error)?;
+        let insertion = match &target {
+            ImportTarget::InsertBefore { anchor, .. } => import_anchor(&current.value, *anchor)?,
+            _ => current.value.rows.len(),
+        };
 
         // A non-replayable intent before the move: a later attempt for this ID
         // reports `ImportNotPrepared` instead of adopting the moved folder.
@@ -2301,21 +2299,24 @@ impl Catalog {
             .map_err(storage_error)?;
 
         // The visibility point: one complete `modlist.toml` write.
-        let current = read_modlist(&directory).map_err(profile_error)?;
         let mut next = current.value.clone();
         match target {
-            ImportTarget::Append { display_name } => {
+            ImportTarget::Append { display_name }
+            | ImportTarget::InsertBefore { display_name, .. } => {
                 let floor = next.rows.iter().map(Row::member_id).max().unwrap_or(0);
                 let member_id = allocate(&mut self.connection, "member", floor)?;
-                next.rows.push(Row::Mod {
-                    member_id,
-                    mod_id,
-                    name: display_name,
-                    enabled: true,
-                    notes: String::new(),
-                    url: String::new(),
-                    properties: BTreeMap::new(),
-                });
+                next.rows.insert(
+                    insertion,
+                    Row::Mod {
+                        member_id,
+                        mod_id,
+                        name: display_name,
+                        enabled: true,
+                        notes: String::new(),
+                        url: String::new(),
+                        properties: BTreeMap::new(),
+                    },
+                );
             }
             ImportTarget::Replace { member } => {
                 let row = next
@@ -3290,6 +3291,30 @@ fn finish_prepared(
     })
 }
 
+fn import_anchor(modlist: &ModlistDocument, anchor: MemberId) -> Result<usize, ImportError> {
+    modlist
+        .rows
+        .iter()
+        .position(|row| row.member_id() == anchor.get())
+        .ok_or(ImportError::MemberNotFound)
+}
+
+fn validated_import_target(target: &ImportTarget) -> Result<ImportTarget, ImportError> {
+    Ok(match target {
+        ImportTarget::Append { display_name } => ImportTarget::Append {
+            display_name: validate_label(display_name)?,
+        },
+        ImportTarget::InsertBefore {
+            display_name,
+            anchor,
+        } => ImportTarget::InsertBefore {
+            display_name: validate_label(display_name)?,
+            anchor: *anchor,
+        },
+        ImportTarget::Replace { member } => ImportTarget::Replace { member: *member },
+    })
+}
+
 fn reserve_import(
     connection: &mut Connection,
     profile: ProfileId,
@@ -3299,6 +3324,14 @@ fn reserve_import(
     let profile_value = sql_profile_id(profile)?;
     let (kind, display_name, member_id) = match target {
         ImportTarget::Append { display_name } => ("append", Some(display_name.as_str()), None),
+        ImportTarget::InsertBefore {
+            display_name,
+            anchor,
+        } => (
+            "insert_before",
+            Some(display_name.as_str()),
+            Some(sql_member_id(*anchor)?),
+        ),
         ImportTarget::Replace { member } => ("replace", None, Some(sql_member_id(*member)?)),
     };
 
@@ -3991,6 +4024,10 @@ fn load_import(connection: &Connection, id: ImportId) -> Result<ImportRecord, Im
     let target = match target.as_str() {
         "append" => ImportTarget::Append {
             display_name: display_name.ok_or(ImportError::Storage)?,
+        },
+        "insert_before" => ImportTarget::InsertBefore {
+            display_name: display_name.ok_or(ImportError::Storage)?,
+            anchor: MemberId::new(positive_id(member_id.ok_or(ImportError::Storage)?)?),
         },
         "replace" => ImportTarget::Replace {
             member: MemberId::new(positive_id(member_id.ok_or(ImportError::Storage)?)?),

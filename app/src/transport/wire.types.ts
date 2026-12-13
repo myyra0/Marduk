@@ -19,6 +19,11 @@ export type ArchivePreviewEntry = {
   len: number;
 };
 export type ArchivePreviewFormat = "bsa" | "ba2_general" | "ba2_texture" | "zip" | "seven_z" | "tar" | "tar_gz" | "tar_bz2" | "tar_xz";
+export type ArchiveView = {
+  installationId: string;
+  profileId: string;
+  rows: GameArchiveRow[];
+};
 export type Availability = {
   available: boolean;
   blocker?: WireError | null;
@@ -55,6 +60,26 @@ export type ConfigProjectReview = {
   counts: ConfigProjectCounts;
   planId: string;
 };
+export type ContentEditApplied = {
+  items: ContentEditItem[];
+  scope: FileIndexScope;
+};
+export type ContentEditDisposition = {
+  kind: "would_edit";
+} | {
+  kind: "skipped";
+  reason: ContentEditSkip;
+};
+export type ContentEditItem = {
+  disposition: ContentEditDisposition;
+  plugin: string;
+};
+export type ContentEditPreview = {
+  items: ContentEditItem[];
+  planId: string;
+  scope: FileIndexScope;
+};
+export type ContentEditSkip = "unsupported_flag" | "content_owner" | "not_plugin" | "already_light" | "already_regular" | "unreadable_header" | "eligibility_unavailable" | "shared";
 export type DeploymentInfo = {
   owner: string;
 };
@@ -225,6 +250,13 @@ export type FileRequirement = {
 };
 export type FileTargetRole = "data" | "game_root" | "user_data" | "plugin_settings" | "game_ini";
 export type GameArchiveKind = "bsa" | "bsa_ba2" | "none" | "ba2";
+export type GameArchiveRow = {
+  name: string;
+  owner: string;
+  reason: string;
+  state: GameArchiveState;
+};
+export type GameArchiveState = "active" | "inactive" | "unknown";
 export type GameCapabilities = {
   archive: GameArchiveKind;
   availability: GameCatalogAvailability;
@@ -251,6 +283,21 @@ export type GameSaveKind = "documents" | "game_relative" | "none";
 export type GameSettingsKind = "ini" | "config_file" | "none";
 export type GameStarted = {
   pid: number;
+};
+export type GroundcoverEditRequest = {
+  at?: string | null;
+  classified: boolean;
+  names: string[];
+  profileId: string;
+};
+export type GroundcoverPanel = {
+  eligible: string[];
+  selection: GroundcoverView;
+};
+export type GroundcoverView = {
+  at?: string | null;
+  plugins: string[];
+  profileId: string;
 };
 export type GroupApplyRequest = {
   installationId: string;
@@ -501,6 +548,11 @@ export type LaunchTool = {
   id: string;
   name: string;
 };
+export type LightFlagReviewRequest = {
+  enabled: boolean;
+  names: string[];
+  scope: FileIndexScope;
+};
 export type LimitKind = "ArchiveBytes" | "DirectoryBytes" | "Entries" | "FileBytes" | "TotalBytes" | "DecoderMemory" | "ImageBytes" | "PreviewBytes";
 export type ListedInstallation = {
   gameKey: string;
@@ -526,7 +578,7 @@ export type ModeMatrix = {
   managed?: string | null;
   physical?: string | null;
 };
-export type Op = "setup" | "status" | "games" | "scan_installations" | "list_installations" | "select_installation" | "game_reconfigure_preview" | "game_reconfigure_apply" | "import_preview" | "import_apply" | "reinstall_preview" | "import_discard" | "order" | "list_profiles" | "profile_view" | "select_profile" | "create_profile" | "copy_profile" | "edit_profile" | "remove_profile" | "edit_modlist" | "group_preview" | "group_apply" | "profile_transfer_preview" | "profile_transfer_apply" | "plugin_view" | "plugin_edit" | "file_index" | "file_map_export" | "file_mutation_preview" | "file_mutation_apply" | "file_preview" | "deploy_preview" | "deploy_apply" | "restore" | "recover" | "operation" | "launch_preview" | "launch_apply" | "launch_status" | "launch_list" | "launch_cleanup" | "launch_discard" | "launch_tools" | "launch_tool_add" | "output_list" | "output_promote_preview" | "output_promote_apply" | "overwrite_list" | "overwrite_change_preview" | "overwrite_change_apply" | "tool_preview" | "tool_apply" | "local_wizard_preview" | "local_wizard_apply" | "open_folder" | "installer_open" | "installer_get" | "installer_update" | "installer_resume" | "installer_preview" | "installer_apply" | "installer_close" | "save_locations" | "save_entries" | "save_change_preview" | "save_change_apply" | "support_snapshot" | "support_export_preview" | "support_export_apply" | "support_exports" | "support_clear";
+export type Op = "setup" | "status" | "games" | "scan_installations" | "list_installations" | "select_installation" | "game_reconfigure_preview" | "game_reconfigure_apply" | "import_preview" | "import_apply" | "reinstall_preview" | "import_discard" | "order" | "list_profiles" | "profile_view" | "select_profile" | "create_profile" | "copy_profile" | "edit_profile" | "remove_profile" | "edit_modlist" | "group_preview" | "group_apply" | "profile_transfer_preview" | "profile_transfer_apply" | "plugin_view" | "plugin_edit" | "light_flags_preview" | "light_flags_apply" | "groundcover_view" | "groundcover_edit" | "archive_view" | "file_index" | "file_map_export" | "file_mutation_preview" | "file_mutation_apply" | "file_preview" | "deploy_preview" | "deploy_apply" | "restore" | "recover" | "operation" | "launch_preview" | "launch_apply" | "launch_status" | "launch_list" | "launch_cleanup" | "launch_discard" | "launch_tools" | "launch_tool_add" | "output_list" | "output_promote_preview" | "output_promote_apply" | "overwrite_list" | "overwrite_change_preview" | "overwrite_change_apply" | "tool_preview" | "tool_apply" | "local_wizard_preview" | "local_wizard_apply" | "open_folder" | "installer_open" | "installer_get" | "installer_update" | "installer_resume" | "installer_preview" | "installer_apply" | "installer_close" | "save_locations" | "save_entries" | "save_change_preview" | "save_change_apply" | "support_snapshot" | "support_export_preview" | "support_export_apply" | "support_exports" | "support_clear";
 export type Opened = {
   opened: boolean;
 };
@@ -613,6 +665,7 @@ export type PluginLive = {
 };
 export type PluginView = {
   at: string;
+  lightFlagEdits?: boolean | null;
   live: PluginLive;
   profile: PluginEntry[];
 };

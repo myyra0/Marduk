@@ -402,7 +402,6 @@ describe('transport workspace API', () => {
     expect(data.collections).toEqual([]);
     expect(data.browse).toEqual([]);
     expect(data.providers).toEqual([]);
-    expect(data.archives).toEqual([]);
     expect(data.saves).toEqual([]);
     expect(data.plugins.map((plugin) => plugin.name)).toEqual([
       'Skyrim.esm',
@@ -481,7 +480,7 @@ describe('transport workspace API', () => {
 
     await api.addMod('New mod');
 
-    expect(calls.some((call) => call.command === 'pick_zip')).toBe(false);
+    expect(calls.some((call) => call.command === 'pick_archive')).toBe(false);
     const edit = calls.find((call) => call.command === 'edit_modlist');
     expect(edit?.args).toEqual({
       profileId: defaultProfileId,
@@ -498,9 +497,9 @@ describe('transport workspace API', () => {
     });
     const api = createTransportApi(transport);
 
-    await api.addMod('Imported mod', 'archive');
+    const reviewed = await api.previewArchive!('Imported mod');
 
-    expect(calls.map((call) => call.command)).toContain('pick_zip');
+    expect(calls.map((call) => call.command)).toContain('pick_archive');
     const preview = calls.find((call) => call.command === 'import_preview');
     expect(preview?.args).toEqual({
       selectionId: '2',
@@ -508,6 +507,8 @@ describe('transport workspace API', () => {
       atRevision: statusRevision,
       target: { kind: 'append', name: 'Imported mod' },
     });
+    expect(calls.map((call) => call.command)).not.toContain('import_apply');
+    await api.applyArchive!(reviewed!.id);
     expect(calls.map((call) => call.command)).toContain('import_apply');
   });
 
@@ -952,7 +953,7 @@ describe('transport workspace API', () => {
     const api = createTransportApi(transport);
 
     await expect(api.installDownload('1')).rejects.toThrow(/Downloads/);
-    await expect(api.setArchiveEnabled('1', true)).rejects.toThrow(/Archives/);
+    expect(api).not.toHaveProperty('setArchiveEnabled');
     expect(calls).toEqual([]);
   });
 

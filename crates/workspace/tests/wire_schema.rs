@@ -56,15 +56,8 @@ fn root_schema() -> Value {
 /// - the output types in `outputs.rs`: `OutputEntry`, `OutputView`,
 ///   `OutputPromoteTarget`, `OutputConflictChoice`, `OutputPromotionFile`,
 ///   `OutputPromotionPreview`, `OutputPromoted` (7);
-/// - the content-edit types in `content_edits.rs`: `ContentEditTarget`,
-///   `ContentEdit`, `ContentEditPreviewRequest`, `ContentEditSkip`,
-///   `ContentEditDisposition`, `ContentEditItem`, `ContentEditPreview`,
-///   `ContentEditApplyRequest`, `ContentEditApplied`, `GroundcoverView`,
-///   `GroundcoverEditRequest` (11).
-///
-/// Those 18 types have no `$defs` entry yet and are outside the current
-/// desktop vocabulary.
-/// A follow-up task derives `JsonSchema` for them and adds them to this list.
+/// - the digest-bound `ContentEditTarget`, `ContentEdit` and
+///   `ContentEditPreviewRequest`, which are internal to workspace callers.
 ///
 /// `tools.rs` (4 DTOs) and `wizards.rs` (5 DTOs) cross `dispatch` but are not
 /// client-parsed yet and have no `JsonSchema` derive.
@@ -215,6 +208,18 @@ fn schema_refs(generator: &mut SchemaGenerator) -> Vec<&'static str> {
         wire::PluginEntry,
         wire::PluginLive,
         wire::PluginView,
+        marduk_workspace::LightFlagReviewRequest,
+        marduk_workspace::ContentEditSkip,
+        marduk_workspace::ContentEditDisposition,
+        marduk_workspace::ContentEditItem,
+        marduk_workspace::ContentEditPreview,
+        marduk_workspace::ContentEditApplied,
+        marduk_workspace::GroundcoverView,
+        marduk_workspace::GroundcoverEditRequest,
+        marduk_workspace::GroundcoverPanel,
+        wire::ArchiveView,
+        wire::GameArchiveRow,
+        wire::GameArchiveState,
         wire::RetainedFile,
         wire::CaptureView,
         wire::RestoreResult,

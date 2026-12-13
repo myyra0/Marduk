@@ -13,6 +13,7 @@ use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
+mod archive_view;
 mod base64;
 mod binary_patch;
 mod config_deploy;
@@ -54,7 +55,8 @@ pub use config_scope::GameConfigScope;
 pub use content_edits::{
     ContentEdit, ContentEditApplied, ContentEditApplyRequest, ContentEditDisposition,
     ContentEditItem, ContentEditPreview, ContentEditPreviewRequest, ContentEditSkip,
-    ContentEditTarget, GroundcoverEditRequest, GroundcoverView,
+    ContentEditTarget, GroundcoverEditRequest, GroundcoverPanel, GroundcoverView,
+    LightFlagReviewRequest,
 };
 pub use diagnostics::{
     SUPPORT_EXPORT_HISTORY_KEPT, SUPPORT_LOG_HISTORY_KEPT, SUPPORT_LOG_TAIL_BYTES,
@@ -1037,6 +1039,24 @@ impl Workspace {
             Op::InstallerPreview => installers::preview(self, request.args),
             Op::InstallerApply => installers::apply(self, request.args),
             Op::InstallerClose => installers::close(self, request.args),
+            Op::ArchiveView => json(self.archive_view(decode(request.args)?)?),
+            Op::LightFlagsPreview => json(self.preview_light_flags(decode(request.args)?)?),
+            Op::LightFlagsApply => json(self.content_edit_apply(decode(request.args)?)?),
+            Op::GroundcoverView => {
+                let args: FileIndexRequest = decode(request.args)?;
+                json(self.groundcover_panel(
+                    parse_id(&args.installation_id)?,
+                    parse_id(&args.profile_id)?,
+                )?)
+            }
+            Op::GroundcoverEdit => {
+                let args: content_edits::ScopedGroundcoverEdit = decode(request.args)?;
+                self.require_groundcover_scope(
+                    parse_id(&args.installation_id)?,
+                    parse_id(&args.request.profile_id)?,
+                )?;
+                json(self.groundcover_edit(args.request)?)
+            }
             Op::FileIndex => json(self.file_index(decode(request.args)?)?),
             Op::FileMapExport => json(self.file_map_export(decode(request.args)?)?),
             Op::FileMutationPreview => json(self.file_mutation_preview(decode(request.args)?)?),
@@ -1182,14 +1202,29 @@ impl ImportPreviewArgs {
     rename_all_fields = "camelCase"
 )]
 enum ImportTargetArgs {
-    Append { name: String },
-    Replace { member_id: String },
+    Append {
+        name: String,
+        before_member_id: Option<String>,
+    },
+    Replace {
+        member_id: String,
+    },
 }
 
 impl ImportTargetArgs {
     fn into_target(self) -> Result<ImportTarget, WireError> {
         match self {
-            Self::Append { name } => Ok(ImportTarget::Append { display_name: name }),
+            Self::Append {
+                name,
+                before_member_id: None,
+            } => Ok(ImportTarget::Append { display_name: name }),
+            Self::Append {
+                name,
+                before_member_id: Some(anchor),
+            } => Ok(ImportTarget::InsertBefore {
+                display_name: name,
+                anchor: MemberId::new(parse_id(&anchor)?),
+            }),
             Self::Replace { member_id } => Ok(ImportTarget::Replace {
                 member: MemberId::new(parse_id(&member_id)?),
             }),

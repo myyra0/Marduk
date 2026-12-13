@@ -47,6 +47,11 @@ pub enum Op {
     ProfileTransferApply,
     PluginView,
     PluginEdit,
+    LightFlagsPreview,
+    LightFlagsApply,
+    GroundcoverView,
+    GroundcoverEdit,
+    ArchiveView,
     FileIndex,
     FileMapExport,
     FileMutationPreview,
@@ -1801,6 +1806,8 @@ pub struct PluginView {
     pub at: String,
     pub profile: Vec<PluginEntry>,
     pub live: PluginLive,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub light_flag_edits: Option<bool>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
@@ -2217,6 +2224,33 @@ pub struct SelectionDto {
     #[schemars(extend("x-marduk-parser" = "parseId"))]
     pub selection_id: String,
     pub label: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum GameArchiveState {
+    Active,
+    Inactive,
+    Unknown,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct GameArchiveRow {
+    pub name: String,
+    pub owner: String,
+    pub state: GameArchiveState,
+    pub reason: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ArchiveView {
+    #[schemars(extend("x-marduk-parser" = "parseId"))]
+    pub installation_id: String,
+    #[schemars(extend("x-marduk-parser" = "parseId"))]
+    pub profile_id: String,
+    pub rows: Vec<GameArchiveRow>,
 }
 
 /// The desktop review destination. The renderer names one-use picker handles

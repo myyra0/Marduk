@@ -19,6 +19,7 @@ import {
   type WorkspaceData,
 } from '../data/model';
 import type {
+  ArchiveView,
   FileIndexView,
   FileMutation,
   FileRequirement,
@@ -40,6 +41,7 @@ import {
 } from './fileConflicts';
 import type { DetailTab, DetailTabEntry } from './navigation';
 import { ModInfoDialog } from './dialogs/ModInfoDialog';
+import { PluginContentActions } from './PluginContentActions';
 
 type Props = {
   data: WorkspaceData;
@@ -658,6 +660,8 @@ function PluginsPanel({ data }: { data: WorkspaceData }) {
           </div>
         </div>
       )}
+
+      <PluginContentActions key={`${data.activeInstallationId}:${data.activeProfileId}`} data={data} />
 
       {warningPlugin?.missingMaster != null && (
         <div className="missing-master">
@@ -1295,30 +1299,37 @@ function DataPanel({
 }
 
 function ArchivesPanel({ data }: { data: WorkspaceData }) {
-  const { api, mutate } = useWorkspace();
+  const { api } = useWorkspace();
+  const [view, setView] = useState<{ data: WorkspaceData; result?: ArchiveView; error?: string }>();
+  useEffect(() => {
+    let live = true;
+    if (api.archiveView === undefined) return;
+    void api.archiveView(data.activeInstallationId, data.activeProfileId).then((result) => {
+      if (live && result.installationId === data.activeInstallationId &&
+          result.profileId === data.activeProfileId) setView({ data, result });
+    }, (error: unknown) => {
+      if (live) setView({ data, error: errorMessage(error) });
+    });
+    return () => { live = false; };
+  }, [api, data]);
+  const current = view?.data === data ? view : undefined;
+  const rows = current?.result?.rows;
+  const labels = { active: 'Active', inactive: 'Inactive', unknown: 'Unknown' };
   return (
     <div className="stack stack--16">
       <div>
         <h2>Archives</h2>
       </div>
+      {api.archiveView === undefined && <p className="caption">Game archives are unavailable.</p>}
+      {api.archiveView !== undefined && current === undefined && <p role="status">Reading game archives…</p>}
+      {current?.error !== undefined && <p role="alert">Could not read game archives: {current.error}</p>}
+      {rows?.length === 0 && <p className="caption">No game archives in this profile.</p>}
       <div className="list">
-        {data.archives.map((archive) => (
-          <div key={archive.id} className="list-row">
-            <button
-              type="button"
-              role="checkbox"
-              aria-checked={archive.enabled}
-              aria-label={`${archive.enabled ? 'Disable' : 'Enable'} ${archive.name}`}
-              className="checkbox"
-              onClick={() => {
-                void mutate(() => api.setArchiveEnabled(archive.id, !archive.enabled));
-              }}
-            >
-              {archive.enabled && <Icon name="check" size={10} strokeWidth={2.4} />}
-            </button>
+        {rows?.map((archive) => (
+          <div key={archive.name} className="list-row">
             <span className="grow truncate">{archive.name}</span>
             <span className="caption truncate">{archive.owner}</span>
-            <span className="caption mono">{archive.size}</span>
+            <span className="caption" title={archive.reason}>{labels[archive.state]}</span>
           </div>
         ))}
       </div>

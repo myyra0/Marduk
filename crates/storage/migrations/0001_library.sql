@@ -49,7 +49,7 @@ CREATE TABLE imports (
     id INTEGER PRIMARY KEY AUTOINCREMENT CHECK (id > 0),
     profile_id INTEGER NOT NULL REFERENCES profiles (id),
     expected_revision BLOB NOT NULL CHECK (length(expected_revision) = 32),
-    target TEXT NOT NULL CHECK (target IN ('append', 'replace')),
+    target TEXT NOT NULL CHECK (target IN ('append', 'insert_before', 'replace')),
     display_name TEXT,
     member_id INTEGER CHECK (member_id IS NULL OR member_id > 0),
     state TEXT NOT NULL CHECK (state IN ('writing', 'prepared', 'committed', 'discarded')),
@@ -60,6 +60,7 @@ CREATE TABLE imports (
     result_revision BLOB CHECK (result_revision IS NULL OR length(result_revision) = 32),
     CHECK (
         (target = 'append' AND display_name IS NOT NULL AND member_id IS NULL)
+        OR (target = 'insert_before' AND display_name IS NOT NULL AND member_id IS NOT NULL)
         OR (target = 'replace' AND member_id IS NOT NULL AND display_name IS NULL)
     ),
     CHECK (

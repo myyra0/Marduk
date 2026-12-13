@@ -1365,6 +1365,7 @@ impl Workspace {
         // selection, including a change away and back to the same row.
         self.selection_generation = self.selection_generation.wrapping_add(1);
         if before.map(|selected| selected.id) != Some(after.id) {
+            self.content_plan = None;
             self.selections.discard(Purpose::Installation);
             self.selections.discard(Purpose::ConfigInstallation);
             self.selections.discard(Purpose::GameConfig);

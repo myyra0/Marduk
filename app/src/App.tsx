@@ -409,7 +409,7 @@ export function App({ transport }: Props) {
     setPrepared(null);
     await perform(
       async () => {
-        const picked = await transport.pickZip();
+        const picked = await transport.pickArchive();
         if (!mounted.current) return null;
         if (!picked.ok) {
           setNotice(describeBlocker(picked.error));

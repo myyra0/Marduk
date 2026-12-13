@@ -230,7 +230,7 @@ export function ModTable({
   }
 
   return (
-    <div className="mod-table" ref={list}>
+    <div className="mod-table" data-archive-drop-surface ref={list}>
       <div className="mod-head">
         <span />
         <span>Mods</span>
@@ -253,6 +253,7 @@ export function ModTable({
             {section.separator !== null && section.show && (
               <div
                 className="mod-separator"
+                data-archive-before={section.separator.id}
                 draggable
                 onDragStart={(event) => {
                   setDragging(section.separator?.id ?? null);
@@ -378,6 +379,7 @@ export function ModTable({
                     role="option"
                     aria-selected={selectedRow}
                     aria-disabled={!row.enabled}
+                    data-archive-before={row.pinned ? undefined : row.mod.id}
                     className={[
                       'mod-row',
                       selectedRow ? 'mod-row--selected' : '',

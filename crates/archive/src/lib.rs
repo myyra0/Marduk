@@ -42,13 +42,12 @@ pub enum ArchiveFormat {
 
 enum Inner<R: Read + Seek> {
     Zip(AdmittedZip<R>),
-    SevenZ(sevenz::SevenZState<R>),
-    Tar(tar::TarState<R>),
+    SevenZ(sevenz::SevenZState<R>, Vec<ZipEntry>),
+    Tar(tar::TarState<R>, Vec<ZipEntry>),
 }
 
 pub struct AdmittedArchive<R: Read + Seek> {
     format: ArchiveFormat,
-    entries: Vec<ZipEntry>,
     inner: Inner<R>,
 }
 
@@ -75,55 +74,34 @@ pub fn admit_archive<R: Read + Seek>(
         let (state, entries) = sevenz::admit(input, &limits)?;
         return Ok(AdmittedArchive {
             format: ArchiveFormat::SevenZ,
-            entries,
-            inner: Inner::SevenZ(state),
+            inner: Inner::SevenZ(state, entries),
         });
     }
     if prefix.starts_with(&[0x50, 0x4b, 0x03, 0x04])
         || prefix.starts_with(&[0x50, 0x4b, 0x05, 0x06])
     {
         let zip = admit_zip(input, limits)?;
-        let entries = zip.entries().to_vec();
         return Ok(AdmittedArchive {
             format: ArchiveFormat::Zip,
-            entries,
             inner: Inner::Zip(zip),
         });
     }
-    if let Some(kind) = tar::detect_kind(prefix) {
-        if !tar::compressed_is_tar(&mut input, kind)? {
-            return Err(ArchiveError::UnsupportedContainer);
-        }
-        let (format, state, entries) = match kind {
-            tar::TarKind::Gzip => {
-                let (state, entries) = tar::TarState::admit(input, kind, &limits)?;
-                (ArchiveFormat::TarGz, state, entries)
-            }
-            tar::TarKind::Bzip2 => {
-                let (state, entries) = tar::TarState::admit(input, kind, &limits)?;
-                (ArchiveFormat::TarBz2, state, entries)
-            }
-            tar::TarKind::Xz => {
-                let (state, entries) = tar::TarState::admit(input, kind, &limits)?;
-                (ArchiveFormat::TarXz, state, entries)
-            }
-            tar::TarKind::Plain => unreachable!("compressed detection never yields plain"),
-        };
-        return Ok(AdmittedArchive {
-            format,
-            entries,
-            inner: Inner::Tar(state),
-        });
-    }
-    if tar::plain_is_tar(&mut input)? {
-        let (state, entries) = tar::TarState::admit(input, tar::TarKind::Plain, &limits)?;
-        return Ok(AdmittedArchive {
-            format: ArchiveFormat::Tar,
-            entries,
-            inner: Inner::Tar(state),
-        });
-    }
-    Err(ArchiveError::UnsupportedContainer)
+    let kind = match tar::detect_kind(prefix) {
+        Some(kind) if tar::compressed_is_tar(&mut input, kind)? => kind,
+        None if tar::plain_is_tar(&mut input)? => tar::TarKind::Plain,
+        _ => return Err(ArchiveError::UnsupportedContainer),
+    };
+    let format = match kind {
+        tar::TarKind::Plain => ArchiveFormat::Tar,
+        tar::TarKind::Gzip => ArchiveFormat::TarGz,
+        tar::TarKind::Bzip2 => ArchiveFormat::TarBz2,
+        tar::TarKind::Xz => ArchiveFormat::TarXz,
+    };
+    let (state, entries) = tar::TarState::admit(input, kind, &limits)?;
+    Ok(AdmittedArchive {
+        format,
+        inner: Inner::Tar(state, entries),
+    })
 }
 
 fn read_prefix<R: Read>(input: &mut R, buffer: &mut [u8]) -> Result<usize, ArchiveError> {
@@ -145,7 +123,10 @@ impl<R: Read + Seek> AdmittedArchive<R> {
     }
 
     pub fn entries(&self) -> &[ZipEntry] {
-        &self.entries
+        match &self.inner {
+            Inner::Zip(zip) => zip.entries(),
+            Inner::SevenZ(_, entries) | Inner::Tar(_, entries) => entries,
+        }
     }
 
     /// Read exactly one admitted member, leaving every other entry untouched.
@@ -164,10 +145,10 @@ impl<R: Read + Seek> AdmittedArchive<R> {
     ) -> Result<u64, ArchiveError> {
         match &mut self.inner {
             Inner::Zip(zip) => zip.copy_entry(index, out),
-            Inner::SevenZ(state) => {
-                state.copy_entry_within(&self.entries, index, out, prefix_budget)
+            Inner::SevenZ(state, entries) => {
+                state.copy_entry_within(entries, index, out, prefix_budget)
             }
-            Inner::Tar(state) => state.copy_entry(&self.entries, index, out),
+            Inner::Tar(state, entries) => state.copy_entry(entries, index, out),
         }
     }
 
@@ -177,8 +158,8 @@ impl<R: Read + Seek> AdmittedArchive<R> {
     ) -> Result<(), ArchiveError> {
         match &mut self.inner {
             Inner::Zip(zip) => zip.stream_entries(&mut visit),
-            Inner::SevenZ(state) => state.stream_entries(&self.entries, &mut visit),
-            Inner::Tar(state) => state.stream_entries(&self.entries, &mut visit),
+            Inner::SevenZ(state, entries) => state.stream_entries(entries, &mut visit),
+            Inner::Tar(state, entries) => state.stream_entries(entries, &mut visit),
         }
     }
 }

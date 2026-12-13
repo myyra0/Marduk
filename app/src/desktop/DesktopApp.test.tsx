@@ -16,7 +16,7 @@ import {
   fixtureSnapshot,
   fixtureStatus,
 } from '../test/fixtureTransport';
-import { createTauriTransport, type InvokeFn } from '../transport/client';
+import { createTauriTransport, type ArchiveDrop, type InvokeFn } from '../transport/client';
 import catalog from '../transport/fixtures/games.json';
 import type {
   FileIndexView,
@@ -48,6 +48,128 @@ async function renderTransportWorkspace() {
   await screen.findByRole('option', { name: /Weather overhaul/i });
   return stub;
 }
+
+it('reviews a picked archive before publishing it', async () => {
+  const user = userEvent.setup();
+  const status = fixtureStatus();
+  const { calls, transport } = createStubTransport({
+    async status() {
+      return { ok: true, result: { ...status, pending: null, availability: {
+        ...status.availability, import: { available: true },
+      } } };
+    },
+  });
+  render(<DesktopApp api={createTransportApi(transport)} />);
+  await user.click(await screen.findByRole('button', { name: 'Add mod' }));
+  await user.click(screen.getByRole('menuitem', { name: 'Import archive' }));
+  const dialog = await screen.findByRole('dialog', { name: 'Import archive' });
+  await user.type(within(dialog).getByRole('textbox', { name: 'Mod name' }), 'Local textures');
+  await user.click(within(dialog).getByRole('button', { name: 'Import archive' }));
+  await waitFor(() => expect(calls.some((call) => call.command === 'import_preview')).toBe(true));
+  expect(calls.some((call) => call.command === 'import_apply')).toBe(false);
+  await user.click(await within(dialog).findByRole('button', { name: 'Apply import' }));
+  await waitFor(() => expect(calls.some((call) => call.command === 'import_apply')).toBe(true));
+});
+
+it('reviews a dropped archive at the mod row before publishing it', async () => {
+  const status = fixtureStatus();
+  let drop: ((value: ArchiveDrop) => void) | undefined;
+  const { calls, transport } = createStubTransport({
+    async status() {
+      return { ok: true, result: { ...status, pending: null, availability: {
+        ...status.availability, import: { available: true },
+      } } };
+    },
+    async watchArchiveDrop(listener) {
+      drop = listener;
+      return () => { drop = undefined; };
+    },
+    nextDroppedArchive: vi.fn()
+      .mockResolvedValueOnce({ ok: false, error: { code: 'InvalidPath' } })
+      .mockResolvedValueOnce({ ok: true, result: { selectionId: '44', label: 'Archive.tar.gz' } })
+      .mockResolvedValueOnce({ ok: true, result: { selectionId: '45', label: 'Broken.zip' } })
+      .mockResolvedValueOnce({ ok: true, result: { selectionId: '46', label: 'Later.7z' } })
+      .mockResolvedValueOnce({ ok: true, result: null }),
+  });
+  const importPreview = transport.importPreview;
+  transport.importPreview = (selectionId, profileId, at, target) =>
+    selectionId === '45'
+      ? Promise.resolve({ ok: false, error: { code: 'UnsupportedContainer' } })
+      : importPreview(selectionId, profileId, at, target);
+  render(<DesktopApp api={createTransportApi(transport)} />);
+  const row = await screen.findByRole('option', { name: /Weather overhaul/i });
+  const hitTest = document.elementFromPoint;
+  document.elementFromPoint = () => row;
+  try {
+    await waitFor(() => expect(drop).toBeDefined());
+    await act(async () => drop?.({ batchId: '19', x: 0, y: 0 }));
+    const dialog = await screen.findByRole('dialog', { name: 'Import archive' });
+    expect(within(dialog).getByRole('textbox', { name: 'Mod name' })).toHaveValue('Archive');
+    const user = userEvent.setup();
+    await user.click(within(dialog).getByRole('button', { name: 'Import archive' }));
+    const apply = await within(dialog).findByRole('button', { name: 'Apply import' });
+    expect(calls.find((call) => call.command === 'import_preview')?.args?.target).toEqual({
+      kind: 'append', name: 'Archive', beforeMemberId: '9007199254741001',
+    });
+    expect(calls.some((call) => call.command === 'import_apply')).toBe(false);
+    await user.click(apply);
+    await waitFor(() => expect(calls.some((call) => call.command === 'import_apply')).toBe(true));
+    const name = await within(dialog).findByRole('textbox', { name: 'Mod name' });
+    expect(name).toHaveValue('Broken');
+    await user.click(within(dialog).getByRole('button', { name: 'Import archive' }));
+    await waitFor(() => expect(name).toHaveValue('Later'));
+    await user.click(within(dialog).getByRole('button', { name: 'Import archive' }));
+    await within(dialog).findByRole('button', { name: 'Apply import' });
+    await user.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Import archive' })).not.toBeInTheDocument());
+    expect(calls.filter((call) => call.command === 'import_apply')).toHaveLength(1);
+    expect(calls.filter((call) => call.command === 'import_discard')).toHaveLength(1);
+    expect(calls.filter((call) => call.command === 'archive_drop_cancel')).toHaveLength(1);
+  } finally {
+    document.elementFromPoint = hitTest;
+  }
+});
+
+it('accepts a native drop through the existing listener after filtering the mod list', async () => {
+  const status = fixtureStatus();
+  const listeners = new Set<(value: ArchiveDrop) => void>();
+  const { transport, calls } = createStubTransport({
+    async status() {
+      return { ok: true, result: { ...status, pending: null, availability: {
+        ...status.availability, import: { available: true },
+      } } };
+    },
+    async watchArchiveDrop(listener) {
+      listeners.add(listener);
+      return () => { listeners.delete(listener); };
+    },
+    async nextDroppedArchive() {
+      return { ok: true, result: { selectionId: '44', label: 'Archive.zip' } };
+    },
+  });
+  const user = userEvent.setup();
+  render(<DesktopApp api={createTransportApi(transport)} />);
+  await screen.findByRole('option', { name: /Weather overhaul/i });
+  const listening = [...listeners];
+  await user.type(screen.getByRole('textbox', { name: /search mods/i }), 'Weather');
+  const hitTest = document.elementFromPoint;
+  document.elementFromPoint = () => screen.getByRole('option', { name: /Weather overhaul/i });
+  try {
+    await act(async () => {
+      for (const listener of listening) {
+        if (listeners.has(listener)) listener({ batchId: '19', x: 0, y: 0 });
+      }
+    });
+    const dialog = await screen.findByRole('dialog', { name: 'Import archive' });
+    await user.click(within(dialog).getByRole('button', { name: 'Import archive' }));
+    await within(dialog).findByRole('button', { name: 'Apply import' });
+    expect(calls.find((call) => call.command === 'import_preview')?.args?.target).toEqual({
+      kind: 'append', name: 'Archive',
+    });
+  } finally {
+    document.elementFromPoint = hitTest;
+  }
+});
 
 async function renderGroupTransport({
   existing = false,

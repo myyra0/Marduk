@@ -115,6 +115,13 @@ impl ConfigProjectPreview {
     pub fn content(&self) -> &[String] {
         &self.content
     }
+
+    pub(crate) fn fallback_archives(&self) -> Vec<String> {
+        self.request
+            .spec
+            .format()
+            .fallback_archives(&self.write.bytes)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

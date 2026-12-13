@@ -348,9 +348,37 @@ export function createStubTransport(overrides: Partial<WorkspaceTransport> = {})
       record('pick_installation');
       return { ok: true, result: { selectionId: '1', label: 'Skyrim Special Edition' } };
     },
-    async pickZip() {
-      record('pick_zip');
+    async pickArchive() {
+      record('pick_archive');
       return { ok: true, result: { selectionId: '2', label: 'mods.zip' } };
+    },
+    async nextDroppedArchive(batchId) {
+      record('archive_drop_next', { batchId });
+      return { ok: true, result: null };
+    },
+    async cancelArchiveDrop(batchId) {
+      record('archive_drop_cancel', { batchId });
+      return { ok: true, result: { discarded: true } };
+    },
+    async archiveView(installationId, profileId) {
+      record('archive_view', { installationId, profileId });
+      return { ok: true, result: { installationId, profileId, rows: [] } };
+    },
+    async previewLightFlags(request) {
+      record('light_flags_preview', { request });
+      return { ok: false, error: { code: 'UnsupportedTarget' } };
+    },
+    async applyLightFlags(installationId, planId) {
+      record('light_flags_apply', { installationId, planId });
+      return { ok: false, error: { code: 'UnsupportedTarget' } };
+    },
+    async groundcoverView(installationId, profileId) {
+      record('groundcover_view', { installationId, profileId });
+      return { ok: true, result: { selection: { profileId, at: null, plugins: [] }, eligible: [] } };
+    },
+    async editGroundcover(installationId, request) {
+      record('groundcover_edit', { installationId, request });
+      return { ok: false, error: { code: 'UnsupportedTarget' } };
     },
     async registerGame(selectionId) {
       record('register_game', { selectionId });

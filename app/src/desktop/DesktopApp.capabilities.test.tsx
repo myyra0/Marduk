@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest';
 
 import { createTransportApi } from '../data/transportApi';
 import { deferred, desktopCommands } from '../test/desktopCommands';
-import { createStubTransport, fixtureInstallations, fixtureStatus } from '../test/fixtureTransport';
+import { createStubTransport, fixtureInstallations, fixturePluginView, fixtureStatus } from '../test/fixtureTransport';
 import catalog from '../transport/fixtures/games.json';
 import { DesktopApp } from './DesktopApp';
 
@@ -103,6 +103,87 @@ const detail = () => within(screen.getByRole('tablist', { name: 'Detail views' }
 const deployReview = () => screen.queryByRole('dialog', { name: 'Review deployment' });
 const launchReview = () => screen.queryByRole('dialog', { name: 'Game launch review' });
 const bindReview = () => screen.queryByRole('region', { name: /config binding review/i });
+
+it('archives_tab_shows_current_read_only_rows', async () => {
+  const status = fixtureStatus();
+  const { transport } = createStubTransport({
+    async status() { return ok({ ...status, pending: null }); },
+    async archiveView(installationId, profileId) {
+      return ok({ installationId, profileId, rows: [
+        { name: 'Weather.bsa', owner: 'Weather overhaul', state: 'active', reason: 'Weather.esp' },
+      ] });
+    },
+  });
+  render(<DesktopApp api={createTransportApi(transport)} />);
+  await userEvent.click(await screen.findByRole('tab', { name: 'Archives' }));
+  const panel = screen.getByRole('tabpanel', { name: 'Archives' });
+  expect(await within(panel).findByText('Weather.bsa')).toBeInTheDocument();
+  expect(within(panel).getByText('Active')).toBeInTheDocument();
+  expect(within(panel).queryByRole('checkbox', { name: /Weather.bsa/ })).not.toBeInTheDocument();
+});
+
+it('desktop_reviews_light_flag_batch_before_apply', async () => {
+  const status = fixtureStatus();
+  const rows = fixturePluginView();
+  const scope = {
+    installationId: status.installation!.id, profileId: status.profile!.id,
+    revision: status.profile!.revision, indexId: 'a'.repeat(64),
+  };
+  const applyCalls: unknown[] = [];
+  const first = rows.profile.find((row) => !row.implicit)!.name;
+  const { transport } = createStubTransport({
+    async status() { return ok({ ...status, pending: null }); },
+    async pluginView() { return ok({ ...rows, lightFlagEdits: true }); },
+    async fileIndex() { return ok({ scope, loose: [], packed: [], requirements: [], invalidRules: [] }); },
+    async previewLightFlags(request) {
+      expect(request).toEqual({ scope, names: [first], enabled: true });
+      return ok({ scope, planId: '73', items: [{ plugin: first, disposition: { kind: 'would_edit' } }] });
+    },
+    async applyLightFlags(installationId, planId) {
+      applyCalls.push({ installationId, planId });
+      return ok({ scope, items: [{ plugin: first, disposition: { kind: 'would_edit' } }] });
+    },
+  });
+  render(<DesktopApp api={createTransportApi(transport)} />);
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole('tab', { name: 'Plugins' }));
+  await user.selectOptions(await screen.findByRole('listbox', { name: 'Plugins to edit' }), first);
+  await user.click(screen.getByRole('button', { name: 'Mark as Light (ESL)' }));
+  const apply = await screen.findByRole('button', { name: 'Apply flag changes' });
+  expect(applyCalls).toEqual([]);
+  await user.click(apply);
+  await waitFor(() => expect(applyCalls).toEqual([{ installationId: scope.installationId, planId: '73' }]));
+});
+
+it('desktop_groundcover_is_profile_scoped', async () => {
+  const base = fixtureStatus();
+  const applied: unknown[] = [];
+  const profile = { ...base.profile!, installationId: config.id };
+  const { transport } = createStubTransport({
+    async status() {
+      return ok({ ...base, pending: null, profile, installation: { id: config.id, label: config.label } });
+    },
+    async listInstallations() { return ok([{ ...config, selected: true }]); },
+    async groundcoverView(installationId, profileId) {
+      expect([installationId, profileId]).toEqual([config.id, profile.id]);
+      return ok({ selection: { profileId, at: null, plugins: [] }, eligible: ['Grass.esp'] });
+    },
+    async editGroundcover(installationId, request) {
+      applied.push({ installationId, request });
+      return ok({ profileId: profile.id, at: 'b'.repeat(64), plugins: ['Grass.esp'] });
+    },
+  });
+  render(<DesktopApp api={createTransportApi(transport)} />);
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole('tab', { name: 'Plugins' }));
+  expect(await screen.findByText('Inherited from the game config')).toBeInTheDocument();
+  await user.selectOptions(screen.getByRole('listbox', { name: 'Groundcover plugins' }), 'Grass.esp');
+  await user.click(screen.getByRole('button', { name: 'Add as groundcover' }));
+  expect(await screen.findByText('Profile selection')).toBeInTheDocument();
+  expect(applied).toEqual([{ installationId: config.id, request: {
+    profileId: profile.id, at: null, names: ['Grass.esp'], classified: true,
+  } }]);
+});
 
 describe('generic desktop capability cutover', () => {
   it('serves file Deploy and Skyrim detail views without an installation config row', async () => {

@@ -46,9 +46,18 @@ pub fn run() {
             app.manage(DesktopState::new(app_data, usvfs_artifacts));
             Ok(())
         })
+        .on_window_event(|window, event| {
+            if window.label() == "main"
+                && let tauri::WindowEvent::DragDrop(tauri::DragDropEvent::Drop { paths, position }) = event
+            {
+                commands::notify_archive_drop(window, paths, position);
+            }
+        })
         .invoke_handler(tauri::generate_handler![
             commands::pick_installation,
-            commands::pick_zip,
+            commands::pick_archive,
+            commands::archive_drop_next,
+            commands::archive_drop_cancel,
             commands::pick_relocate_destination,
             commands::register_game,
             commands::status,
@@ -95,6 +104,11 @@ pub fn run() {
             commands::tool_actions,
             commands::re_pak_restore,
             commands::file_index,
+            commands::archive_view,
+            commands::light_flags_preview,
+            commands::light_flags_apply,
+            commands::groundcover_view,
+            commands::groundcover_edit,
             commands::file_map_export,
             commands::file_preview,
             commands::file_mutation_preview,

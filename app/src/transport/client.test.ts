@@ -292,10 +292,10 @@ describe('Tauri transport', () => {
     const transport = createTauriTransport(invoke);
 
     await expect(transport.pickInstallation()).resolves.toEqual(selectionFixture);
-    await expect(transport.pickZip()).resolves.toEqual(selectionFixture);
+    await expect(transport.pickArchive()).resolves.toEqual(selectionFixture);
 
     expect(invoke).toHaveBeenNthCalledWith(1, 'pick_installation');
-    expect(invoke).toHaveBeenNthCalledWith(2, 'pick_zip');
+    expect(invoke).toHaveBeenNthCalledWith(2, 'pick_archive');
   });
 
   it('passes the exact import, deploy and operation arguments', async () => {

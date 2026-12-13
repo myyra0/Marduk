@@ -604,19 +604,25 @@ enum TargetKey {
     Replace(MemberId),
 }
 
-fn target_key(target: &ImportTarget) -> TargetKey {
-    match target {
+fn target_key(target: &ImportTarget) -> Result<TargetKey, DraftError> {
+    Ok(match target {
         ImportTarget::Append { display_name } => TargetKey::Append(display_name.clone()),
         ImportTarget::Replace { member } => TargetKey::Replace(*member),
-    }
+        ImportTarget::InsertBefore { .. } => {
+            return Err(DraftError::Import(ImportError::InvalidRequest));
+        }
+    })
 }
 
-fn plan_child(index: usize, child: &InstallerChild) -> PlanChildFile {
+fn plan_child(index: usize, child: &InstallerChild) -> Result<PlanChildFile, DraftError> {
     let (kind, display_name, target_member) = match &child.target {
         ImportTarget::Append { display_name } => ("append", Some(display_name.clone()), None),
         ImportTarget::Replace { member } => ("replace", None, Some(member.get())),
+        ImportTarget::InsertBefore { .. } => {
+            return Err(DraftError::Import(ImportError::InvalidRequest));
+        }
     };
-    PlanChildFile {
+    Ok(PlanChildFile {
         index,
         kind: kind.to_owned(),
         display_name,
@@ -639,7 +645,7 @@ fn plan_child(index: usize, child: &InstallerChild) -> PlanChildFile {
         receipt_mod: None,
         revision: None,
         error: None,
-    }
+    })
 }
 
 /// Open the profile's draft directory, optionally creating it.
@@ -1117,7 +1123,7 @@ impl Catalog {
         }
         let mut seen: BTreeMap<TargetKey, usize> = BTreeMap::new();
         for (index, child) in list.iter().enumerate() {
-            if let Some(first) = seen.insert(target_key(&child.target), index) {
+            if let Some(first) = seen.insert(target_key(&child.target)?, index) {
                 return Err(DraftError::TargetCollision {
                     first,
                     second: index,
@@ -1241,7 +1247,7 @@ impl Catalog {
                 .iter()
                 .enumerate()
                 .map(|(index, child)| plan_child(index, child))
-                .collect(),
+                .collect::<Result<_, _>>()?,
         };
         persist_plan(&directory, &handle, &document)?;
         Ok(ReviewedInstallerPlan {
@@ -1445,6 +1451,9 @@ impl Catalog {
                 )
                 .optional()
                 .map_err(|_| storage())?,
+            ImportTarget::InsertBefore { .. } => {
+                return Err(DraftError::Import(ImportError::InvalidRequest));
+            }
         };
         let Some(member) = member else {
             return Ok(None);
