@@ -106,3 +106,21 @@ Both target graphs also used the baseline lock's `cfg-if`, `crc32fast` and `memc
 Windows x86-64 MSVC: dependency metadata only; build and native runs **not run**. After the strict-reader gap is closed, run the four variants, refusal/limit matrix and native publication/no-partial-publication oracle on the exact locked Linux and Windows builds, then review release notices and artifacts. No availability claim.
 
 Regression: `cargo test -p marduk-archive --locked --test rar_admission --test m2_archive` reported no `rar_admission` target because no adapter was added. `cargo test -p marduk-archive --locked --test m2_archive` passed six tests. `cargo test --workspace --locked --no-fail-fast` passed (684 passed, 87 ignored); `cargo fmt --all -- --check` passed.
+
+## Reference-reader recheck
+
+- MO2 `4ba22f0d` includes `rar` in `src/installationmanager.cpp` and installs the 7-Zip DLL through `src/CMakeLists.txt`. This is source evidence, not an MO2 runtime run.
+- Legacy `08fe1a481` normally lists RAR with 7-Zip and falls back to `rarfile` when listing fails with a format error or 7-Zip is absent. Its extraction order for RAR is 7-Zip, `unrar`, then `bsdtar`.
+- On Linux, `7z t` with 7-Zip 26.06 returned 0 and `Everything is Ok` for both `r5-store` and the checksummed incomplete-extra-record fixture above. Legacy's normal `list_archive` returned the same regular two-byte member for both. Its direct `rarfile` fallback listed the valid fixture and refused the malformed one. This tested listing and archive integrity reporting, not legacy installation or the Windows DLL.
+- The installed 7-Zip license (`/usr/share/licenses/7zip/License.txt`) identifies the UnRAR restriction on its RAR codec; `/usr/share/licenses/unrar/LICENSE` separately permits redistribution of the standalone utility. The two distribution cases are distinct. Calling an installed tool would still need independent admission and resource checks.
+- In `rars` 0.13.3, `crates/rars/src/rar50.rs::parse_extra_records` reports incomplete framing to its caller, which keeps the result as rewrite metadata.
+
+### `rars` 0.13.4 (2026-12-13)
+
+The published 0.13.4 crate (SHA-256 `463f90a07f4283c4e186dd001ff4b6f93a544538fd52903746a9ac3237624e18`) still accepts the incomplete record. A two-case Linux probe with default features disabled passed the valid stored RAR5 fixture and failed its malformed counterpart before patching. Returning `InvalidHeader` from the existing `parse_extra_records` when it stops short outside salvage made both cases pass. The valid case read the member to EOF and verified `b\n`. The patched reader also passed all 490 library tests with default features disabled.
+
+The broader upstream integration target does not compile with default features disabled because it imports a write-only API. With `write` enabled, it reported 829 passed, 7 failed and 14 ignored. Two tests expect ordinary reading to tolerate an incomplete record, and failed after this patch; the other five require encryption or recovery features that were disabled in this run. A correction that preserves the library's default behavior should let Marduk opt into strict checks.
+
+The revised patch preserves default behavior and exposes `with_strict_rar5_extra_records(true)`. The Linux read-only probe confirmed that default reading still opens the damaged fixture, strict reading rejects it, and the valid fixture decodes in strict mode. The change was submitted in [rars PR #1144](https://github.com/bitplane/rars/pull/1144).
+
+This is reader-only evidence, not import qualification. No dependency, extraction fallback, or second parser was added to Marduk.
